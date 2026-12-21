@@ -7,18 +7,13 @@ from collections.abc import Sequence
 from typing import Any
 
 #: The rows of a derivation step (:mod:`loopty.streaming`), which the gate
-#: weighs as it weighs a rewrite's: its equality and what isl decides for it.
 _DERIVATION_KINDS = ("derivation", "derivation-decided")
 
 
 def proof_gate(
     schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
 ) -> tuple[str | None, str, list[Any]]:
-    """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
-
-    ``baseline`` are the facts of the kernel as written, whose assumptions
-    are not a candidate's own.
-    """
+    """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts."""
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
     from loopty.oracle import settle
@@ -28,9 +23,6 @@ def proof_gate(
         from lanky.check import establish
 
         # Account for the cited claims, including their faithful readings.
-        # Never upgrade a tested row simply because its claim was proved.
-        # A claim a rewrite into= a program only cites is not one the row rests
-        # on: nothing checks the program against it, so it is not support.
         known_ids = {fact.id for fact in facts}
         claims = [
             step.identity.theorem
@@ -66,8 +58,6 @@ def proof_gate(
             return f"refuted: {reason}", "refuted", facts
     if minimum is not None:
         # A missing equality row cannot pass the minimum vacuously. Structural
-        # rewrites may bundle several applications into a single row. Count
-        # each citation only when the ledger also tracks its prerequisite.
         required = Counter(
             step.identity.fact_id
             for change in getattr(schedule, "rewrites", ())

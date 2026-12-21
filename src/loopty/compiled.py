@@ -1,43 +1,4 @@
-"""A compiled call: a schedule built once, then called on arrays where they are.
-
-``schedule.compiled(queue)`` traces, checks and builds a device schedule once,
-for the context of the caller's pyopencl queue, and returns a callable that
-takes the kernel's arguments by name as device arrays, enqueues the kernel on
-that queue and writes its outputs into the arrays passed::
-
-    schedule = Schedule(p2p, target="opencl").on_groups(p2p.t)
-    p2p_on_device = schedule.compiled(queue)
-    p2p_on_device(
-        cnt=cnt_d, x=x_d, y=y_d, q=q_d,
-        lst=Rows(lst_d, offsets=offsets_d),             # a ragged argument
-        contribution=Rows(contribution_d, offsets=offsets_d),
-        pot=pot_d,                                       # written in place
-    )
-
-Nothing is copied to the host and nothing is converted. An array is passed as
-the dtype the kernel reads it as, contiguous, and in the queue's context, or
-the call is refused naming the argument and the dtype; :meth:`LoopyExecutor.run
-<loopty.executor.LoopyExecutor.run>` is the call that converts and copies.
-The argument contract every call owes the term is checked on the device
-(:mod:`loopty.device_contract`): the same checks, the same messages, and only
-counts read back. :meth:`Compiled.checking_once` checks named arguments once
-per buffer, for arrays built once and used many times.
-
-A call returns once the kernel is enqueued, as a pyopencl kernel does: read
-an output on the host after waiting for :attr:`Compiled.last_event`, or
-through a ``.get()``, which waits. It waits for the device itself only where
-the contract's counts are read, before the launch, and where the kernel has a
-checked point, whose flag of four bytes is read after it to raise the error
-the native run raises.
-
-``schedule.compiled()`` on a C schedule is the same call on the host: numpy
-arrays in, used as they are, outputs written in place, the kernel built once,
-and the argument contract checked on the host.
-
-:class:`Rows` is a ragged argument of a compiled call: flat values and row
-offsets, kept where they are. :class:`~loopty.arr.Arr` stays the host's
-array; ``Rows.numpy()`` makes the host copy, when one is wanted.
-"""
+"""A compiled call: a schedule built once, then called on arrays where they are."""
 
 from __future__ import annotations
 
@@ -70,19 +31,7 @@ __all__ = [
 
 
 class SlowCall(UserWarning):
-    """A compiled call that runs the kernel's body in Python before the kernel.
-
-    Issued once per compiled call, the first time it does so. Four causes
-    make a call replay the body on its arguments, which can cost thousands of
-    times the kernel: an access whose in-bounds fact is not decided at the
-    call's sizes; index arithmetic computed in a numpy integer that may wrap
-    at the call's sizes and scalars, so that the facts, which count exactly,
-    may not hold natively; an access that reads its index from an array the
-    kernel writes, whose element sort the contract checked only when the call
-    started; and a conversion or a store whose safety the argument values
-    decide. The message names the cause it found and how to have it decided
-    instead.
-    """
+    """A compiled call that runs the kernel's body in Python before the kernel."""
 
 
 def on_a_device(value: Any) -> bool:
@@ -97,19 +46,7 @@ def _where(value: Any) -> str:
 
 
 class Rows:
-    """A ragged argument of a compiled call: flat values and where each row starts.
-
-    ``Rows(values, offsets=offsets)`` is the ragged array whose row ``r`` is
-    ``values[offsets[r]:offsets[r + 1]]``, as :meth:`loopty.arr.Arr.ragged`
-    lays one out, with both arrays kept where they are: device arrays for a
-    call on a device, numpy arrays for a C call. Building one reads no value;
-    a compiled call checks the offsets where they are, and refuses offsets of
-    another dtype than the kernel reads a row's start as. Several ragged
-    arguments of one counts family may share one offsets array.
-
-    :meth:`numpy` copies the rows to the host, as an :class:`~loopty.arr.Arr`:
-    a copy made on purpose, and the only one.
-    """
+    """A ragged argument of a compiled call: flat values and where each row starts."""
 
     __slots__ = ("__weakref__", "_offsets", "_values")
 
@@ -167,11 +104,7 @@ class Rows:
         return on_a_device(self._values)
 
     def numpy(self) -> Any:
-        """The rows on the host, as a ragged :class:`~loopty.arr.Arr`; a copy.
-
-        From a device, both arrays are copied; numpy arrays are shared, with
-        the offsets as 64-bit integers, the dtype an ``Arr`` keeps them in.
-        """
+        """The rows on the host, as a ragged :class:`~loopty.arr.Arr`; a copy."""
         from loopty.arr import Arr
 
         if self.on_device:
@@ -187,12 +120,7 @@ class Rows:
 
 
 def compiled_only(supplied: Mapping[str, Any]) -> None:
-    """Refuse a device array or a :class:`Rows` where numpy arrays are taken.
-
-    A native call, :meth:`~loopty.executor.LoopyExecutor.run` and the
-    differential comparison take numpy arrays and :class:`~loopty.arr.Arr`;
-    the call that takes arrays where they are is a compiled call.
-    """
+    """Refuse a device array or a :class:`Rows` where numpy arrays are taken."""
     for name, value in supplied.items():
         if isinstance(value, Rows):
             raise TypeError(
@@ -213,7 +141,6 @@ class _Missing:
 
 
 #: How many sets of sizes a compiled call keeps what it made for; past them
-#: it starts again.
 _SIZED_KEPT = 1024
 
 
@@ -221,13 +148,7 @@ _NEEDS_VALUES = _Missing()
 
 
 def _with_auto_offsets(kernel: Any, lowering: Any) -> Any:
-    """Give every OpenCL ``GlobalArg`` ``offset=lp.auto`` for zero-copy views.
-
-    Compiled OpenCL calls accept contiguous ``pyopencl.array.Array`` slices
-    starting at an element-aligned byte offset in their buffer without copying.
-    Internal checked-point flags (always allocated fresh at offset 0 by
-    :class:`Compiled`) keep ``offset=0``.
-    """
+    """Give every OpenCL ``GlobalArg`` ``offset=lp.auto`` for zero-copy views."""
     import loopy as lp
 
     flags = set(lowering.checks)
@@ -263,11 +184,7 @@ def _with_auto_offsets(kernel: Any, lowering: Any) -> Any:
 
 
 def _resolve_opencl_binding(ctx_or_queue: Any) -> tuple[Any, Any, Any]:
-    """Resolve ``ctx_or_queue`` into ``(queue_or_None, context, device_or_None)``.
-
-    Accepts either a ``pyopencl.CommandQueue`` or a ``pyopencl.Context`` without
-    eagerly importing ``pyopencl``.
-    """
+    """Resolve ``ctx_or_queue`` into ``(queue_or_None, context, device_or_None)``."""
     if ctx_or_queue is None:
         return None, None, None
     if hasattr(ctx_or_queue, "context") and hasattr(ctx_or_queue, "device"):
@@ -291,11 +208,7 @@ _FLEX_INDEX_DTYPES = (
 
 
 def _value_deps(expr: Any, promoted: set[str]) -> set[str]:
-    """Variable names in ``expr`` whose element/scalar dtype drives its value.
-
-    Excludes subscript indices of arrays not in ``promoted`` (e.g. ``x[idx[i]]``
-    has ``x``'s dtype, not ``idx``'s) and boolean comparison expressions.
-    """
+    """Variable names in ``expr`` whose element/scalar dtype drives its value."""
     import pymbolic.primitives as prim
     from loopy.symbolic import CombineMapper
 
@@ -396,8 +309,6 @@ def _with_variant(
         }
         if promoted:
             # Promote int32 temporaries whose assigned values derive from
-            # promoted int64 offsets or index arrays (e.g., row-length counts,
-            # hoisted loop-invariant scalars, or staged index buffers).
             while True:
                 added = False
                 for insn in sub.instructions:
@@ -542,20 +453,7 @@ def _choose_wg_tile(
     target_wg: int | None = None,
     force_gpu: bool = False,
 ) -> tuple[int, int]:
-    """Choose a portable ``(in_wg, out_wg)`` work-group tile for ``device``.
-
-    Returns ``(in_wg, out_wg)`` where ``in_wg`` tiles the ``inner`` loop (on
-    ``l.0`` when ``prefer_inner=True``) and ``out_wg`` tiles the ``outer`` loop
-    (on ``l.1`` when ``in_wg > 1``, or ``l.0`` when ``in_wg == 1``).
-
-    * On CPU devices (``CL_DEVICE_TYPE_CPU``) or ``device is None`` (unless
-      ``force_gpu=True``), returns ``(1, 1)`` (``on_groups(outer)``, keeping
-      ``inner`` sequential for CPU cache locality and LLVM/PoCL SIMD).
-    * On GPU devices (or when ``force_gpu=True``), packs ``inner`` first (when
-      ``prefer_inner=True``) for coalesced memory access and fills remaining
-      warp/wavefront lanes with ``outer`` without exceeding
-      ``max_work_group_size`` or ``max_work_item_sizes[0..1]``.
-    """
+    """Choose a portable ``(in_wg, out_wg)`` work-group tile for ``device``."""
     if device is None and not force_gpu:
         return (1, 1)
     dev_type = getattr(device, "type", 0) if device is not None else 0
@@ -701,13 +599,7 @@ def _static_local_wg_size(kernel: Any) -> int | None:
 
 
 def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
-    """Re-replay ``schedule`` with local split product ``<= max_wg``.
-
-    Handles both 1D single-split and 2D multi-split schedules. For 2D local
-    splits, shrinks the higher local axis (``l.1``, typically ``outer``) first
-    before shrinking ``l.0`` (typically ``inner``), compacting remaining local
-    axes so hardware axes stay numbered from 0 with none skipped.
-    """
+    """Re-replay ``schedule`` with local split product ``<= max_wg``."""
     from loopty.schedule import Schedule, _replaying
 
     if not isinstance(schedule, Schedule):
@@ -1060,13 +952,7 @@ class _CompiledCore:
 
 
 def _inner_context(context: Any) -> Any:
-    """Return a distinct Python wrapper to the same C ``cl_context``.
-
-    Allows ``WeakKeyDictionary[cl.Context, ...]`` entries to hold OpenCL
-    programs/executors without creating a strong reference back to the caller's
-    ``Context`` wrapper object: when the caller drops ``context``, the weak
-    entry evicts immediately and releases the retained C ``cl_context``.
-    """
+    """Return a distinct Python wrapper to the same C ``cl_context``."""
     ptr = getattr(context, "int_ptr", None)
     from_ptr = getattr(type(context), "from_int_ptr", None)
     if ptr is not None and callable(from_ptr):
@@ -1125,18 +1011,7 @@ def _context_cache_key(
 
 
 class Compiled:
-    """A kernel built once, called on arrays where they are.
-
-    Made by :meth:`loopty.schedule.Schedule.compiled`; see the module for
-    what a call does. On OpenCL, accepts either a ``pyopencl.Context`` or a
-    ``pyopencl.CommandQueue`` and shares its compiled build weakly per context.
-    A call takes the kernel's arguments by name, optional ``queue=`` (defaulting
-    to the bound queue or inferred from the first device array), and
-    ``wait_for=``, the pyopencl events to wait for before the contract's
-    checks and the kernel run; it returns the outputs, the arrays passed for
-    them, by name. :attr:`last_event` is the event of the last launch
-    (``None`` on the C target).
-    """
+    """A kernel built once, called on arrays where they are."""
 
     def __init__(self, obj: Any, queue: Any = None) -> None:
         from loopty.device_contract import CallContract
@@ -1169,17 +1044,12 @@ class Compiled:
         self._plan = ArgumentPlan(term, lowering)
         self._offsets_args = _entry_offsets(term, lowering)
         #: What a call at a set of sizes needs beside its arrays, by the sizes
-        #: (:meth:`_sized_at`); at most :data:`_SIZED_KEPT` of them.
         self._sized: dict[tuple[Any, ...], dict[str, Any]] = {}
         #: A C program's executor with its arrays on the heap, by the arrays
-        #: moved there, which is the same code at every size (:meth:`_heap`).
         self._heaps: dict[frozenset[str], Any] = {}
         self._pads: dict[np.dtype, Any] = {}
         self._variants: dict[tuple[Any, ...], Any] = {}
         #: The key of the last host call whose checks read only their layout,
-        #: with its sizes, as one tuple that a call reads and replaces whole,
-        #: so that two threads never pair one call's key with another's
-        #: sizes; see :meth:`_layout_key`.
         self._checked: tuple[tuple[Any, ...], Mapping[str, Any]] | None = None
         #: Whether :class:`SlowCall` was issued; shared with a copy.
         self._said_slow = [False]
@@ -1303,25 +1173,13 @@ class Compiled:
         self._find_probes()
         if target == "opencl" and self._core is not None:
             # ``_find_probes()`` queries isl sets on ``self._term``, which can
-            # simplify their C-level representation in place and shift
-            # ``build_cache.digest(self._term)`` on subsequent lookups.
             post_key = _context_cache_key(obj, plan, self._term, self._device)
             if post_key is not None:
                 with _CONTEXT_CACHE_LOCK:
                     _context_bucket(self._context).setdefault(post_key, self._core)
 
     def _find_probes(self) -> None:
-        """Find now what every call asks of its sizes, the same at every size.
-
-        The typing of the walk that refuses where the native run does
-        (:func:`loopty.refusal.walk_of`) and the accesses whose in-bounds
-        fact the sizes leave open (:attr:`loopty.term.Term.access_check_sizes`),
-        with the index arithmetic each size bounds
-        (:attr:`loopty.term.Term.subscript_spans`) and the arithmetic of the
-        conditions isl states (:attr:`loopty.term.Term.condition_spans`),
-        which the first call made otherwise. One that raises is left to the
-        call, which raises it where it did.
-        """
+        """Find now what every call asks of its sizes, the same at every size."""
         from loopty._isl_quota import IslQuotaExceeded, isl_quota
         from loopty.isl_reading import declining
         from loopty.refusal import walk_of
@@ -1360,12 +1218,7 @@ class Compiled:
         return self._term.name
 
     def _build(self, executor: Any) -> Any:
-        """Generate and build the code now, where every argument's dtype is known.
-
-        loopy builds on the first call otherwise; building here makes the call
-        what it says, built once, and a kernel that cannot be built is refused
-        where it is compiled and not where it is first run.
-        """
+        """Generate and build the code now, where every argument's dtype is known."""
         from loopty.executor import _quiet_parameter_finder
         from loopty.isl_reading import declining
         from loopty.refusal import naming_the_fix
@@ -1386,7 +1239,6 @@ class Compiled:
         checking = f", checking {', '.join(once)} once per buffer" if once else ""
         return f"<compiled {self._display()} {where}{checking}>"
 
-    # {{{ the surface
 
     @property
     def last_event(self) -> Any:
@@ -1414,12 +1266,7 @@ class Compiled:
 
     @property
     def dtypes(self) -> dict[str, np.dtype]:
-        """The dtype the kernel reads each array argument as, by name.
-
-        A ragged argument's is its values'; where its rows start is
-        :attr:`offsets_dtypes`. An array passed in another dtype is refused,
-        so these are the dtypes to make the arrays in, once.
-        """
+        """The dtype the kernel reads each array argument as, by name."""
         from loopty.term import ArrType
 
         return {
@@ -1430,12 +1277,7 @@ class Compiled:
 
     @property
     def offsets_dtypes(self) -> dict[str, np.dtype]:
-        """The dtype the kernel reads where each ragged argument's rows start in.
-
-        That of the offsets argument the lowering flattens it through: the
-        sort of an offsets parameter the kernel declares (``Nat``, 64 bits),
-        or 32 bits for the one the lowering adds.
-        """
+        """The dtype the kernel reads where each ragged argument's rows start in."""
         return {
             name: self._plan.dtypes[offsets]
             for name, offsets in self._lowering.ragged.items()
@@ -1443,18 +1285,7 @@ class Compiled:
         }
 
     def checking_once(self, *names: str) -> Compiled:
-        """This call, checking ``names`` on first use of each buffer only.
-
-        The arguments named are checked the first time a call passes a given
-        array for them, and assumed unchanged on the calls after that pass the
-        same array: for a tree built once and applied many times, whose index
-        arrays the contract would otherwise read at every call. A new array,
-        a new counts or offsets array beside it, or new bounds (new sizes) is
-        checked again. The rows :meth:`facts` gives these arguments read
-        *assumed*: their values are taken on trust between the first call and
-        the next one with another array. With no names, every argument whose
-        values a call checks is checked so. The build is shared.
-        """
+        """This call, checking ``names`` on first use of each buffer only."""
         known = [
             name for name in self._plan.names if self._contract.properties(name)
         ]
@@ -1470,24 +1301,13 @@ class Compiled:
 
     @property
     def contract(self) -> tuple[str, ...]:
-        """The argument contract, a line per argument whose values a call checks.
-
-        ``lst: rows laid out by its offsets, rows as long as cnt says, in
-        bounds, checked on the device at every call (tested)``, or, for an
-        argument :meth:`checking_once` names, ``... checked on first use of
-        this buffer, assumed unchanged since (assumed)``.
-        """
+        """The argument contract, a line per argument whose values a call checks."""
         return tuple(
             f"{fact.statement} ({fact.status.value})" for fact in self.facts()
         )
 
     def facts(self) -> list[Any]:
-        """The argument contract as ledger facts, one per argument checked.
-
-        ``tested`` for an argument checked at every call, on the device or on
-        the host, and ``assumed`` for one :meth:`checking_once` names, whose
-        values are checked on first use of a buffer and taken on trust after.
-        """
+        """The argument contract as ledger facts, one per argument checked."""
         from lanky.ledger import Fact, Status, fact_id
 
         from loopty.schedule import Schedule, definition_of
@@ -1526,9 +1346,6 @@ class Compiled:
             )
         return rows
 
-    # }}}
-
-    # {{{ a call
 
     def _resolve_call_queue(self, queue: Any, supplied: Mapping[str, Any]) -> Any:
         """Resolve the OpenCL ``CommandQueue`` for a call and validate its context."""
@@ -1603,13 +1420,7 @@ class Compiled:
     def __call__(
         self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
     ) -> dict[str, Any]:
-        """Enqueue the kernel on ``arguments``, by name; return the outputs.
-
-        The outputs are the arrays passed for them, written in place, by name.
-        On OpenCL, ``queue=`` overrides the default queue (or supplies one when
-        compiled with a ``pyopencl.Context``); if omitted on a context-bound
-        call, the queue is inferred from the first device array.
-        """
+        """Enqueue the kernel on ``arguments``, by name; return the outputs."""
         return self._invoke(
             queue,
             wait_for,
@@ -1628,19 +1439,7 @@ class Compiled:
         auto_events: bool = True,
         **kwargs: Any,
     ) -> Any:
-        """Enqueue the kernel on ``queue`` and return the ``cl.Event`` directly.
-
-        When ``checking_once`` is given (``True``, a parameter name, or an
-        iterable of parameter names), behaves like
-        ``self.checking_once(...).launch(...)`` while reusing a cached
-        contract view.
-
-        When ``auto_events=True`` (the default), pending ``cla.Array.events``
-        are collected from all device-array arguments (including inside
-        :class:`Rows` and sequences), combined with explicit ``wait_for``, and
-        the returned ``cl.Event`` is attached via ``arr.add_event(evt)`` onto
-        every output device array without allocating an output ``dict``.
-        """
+        """Enqueue the kernel on ``queue`` and return the ``cl.Event`` directly."""
         once_key = _normalize_checking_once(checking_once)
         if once_key != ():
             with self._lock:
@@ -1912,17 +1711,7 @@ class Compiled:
         return event
 
     def _layout_key(self, supplied: Mapping[str, Any]) -> tuple[Any, ...] | None:
-        """What the checks of a host call read, where they read nothing else.
-
-        For a call on the host whose arguments are numpy arrays and numbers,
-        none of whose values the contract checks (an index array's bounds, a
-        ``Nat``'s sign): each array's address, shape, strides, dtype and
-        whether it may be written, and each number. Every check such a call
-        makes (layout, dtypes, shapes, sizes, storage shared between
-        arguments) is a function of these, so a call with the key of the last
-        one that passed passes them too, and is not checked again. ``None``
-        for any other call, which is checked in full.
-        """
+        """What the checks of a host call read, where they read nothing else."""
         from loopty.term import ArrType
 
         if self._context is not None:
@@ -1950,24 +1739,7 @@ class Compiled:
         return tuple(parts)
 
     def prepare(self, **arguments: Any) -> Prepared:
-        """Check this call once and reuse it on the same host arrays.
-
-        ``step = call.prepare(x=x, y=y)`` makes every check a call makes (the
-        argument contract, the sizes, the layout), runs the kernel once, and
-        returns a :class:`Prepared` call: calling it, ``step()``, runs the
-        kernel again on the same arrays. A direct binding still guards buffer
-        layout and permissions on every invocation. For a kernel
-        applied many times to arrays refilled in place, where the checks of an
-        ordinary call cost more than the kernel. The caller promises what
-        :meth:`checking_once` assumes, for every argument: the values of the
-        arrays a call checks (index arrays, counts, offsets) do not change
-        between runs; refilling the other arrays in place is what the
-        prepared call is for. It keeps the arrays alive. Host builds only.
-
-        Refused where a call's safety rests on the argument values, which a
-        prepared call would not ask again (an access the facts leave to the
-        values): make that ordinary call instead.
-        """
+        """Check this call once and reuse it on the same host arrays."""
         if self._context is not None:
             raise ValueError(
                 f"{self._display()} runs on a device; prepare() is for a host "
@@ -2078,8 +1850,7 @@ class Compiled:
         return family is not None and family not in self._plan.types
 
     def _is_flexible_index_array(self, name: str, typ: Any) -> bool:
-        """Whether ``name`` is a ``Fin[...]`` / ``Distinct[Fin[...]]`` index array
-        eligible for lazy ``int32 | int64 | uint32`` variant dispatch."""
+        """Whether ``name`` is a ``Fin[...]`` / ``Distinct[Fin[...]]`` index array..."""
         from loopty.contract import _index_sort
         from loopty.term import ArrType
 
@@ -2097,14 +1868,7 @@ class Compiled:
         tuple[tuple[str, np.dtype], ...],
         tuple[tuple[str, np.dtype], ...],
     ]:
-        """Validate argument layouts and return strided, offset, and index overrides.
-
-        On OpenCL, dense ``pyopencl.array.Array`` views with element-aligned
-        offsets and strides (positive or negative) are accepted via lazy
-        strided kernel specialization. Synthetic ragged offsets and
-        ``Fin[...]`` / ``Distinct[Fin[...]]`` index arrays accept both
-        ``int32`` and ``int64`` via lazy variant specialization.
-        """
+        """Validate argument layouts and return strided, offset, and index overrides."""
         from loopty.arr import Arr
         from loopty.term import ArrType
 
@@ -2350,22 +2114,11 @@ class Compiled:
         _is_strided, idx_override = self._require_array(name, value.numpy(), typ)
         return idx_override
 
-    # }}}
-
-    # {{{ what the sizes decide, kept per size
 
     def _sized_at(
         self, sizes: Mapping[str, int], supplied: Mapping[str, Any], queue: Any
     ) -> dict[str, Any]:
-        """What a call at ``sizes`` needs beside its arrays, made once per size.
-
-        The layouts of the program's arrays over domains, their tables of
-        rows and lengths, the sizes the kernel takes as values, the checks of
-        the sizes (assumptions, allocations, and :func:`refuse_where_native_does
-        <loopty.refusal.refuse_where_native_does>` from the sizes alone), and
-        on the C target the kernel with a program's arrays on the heap and its
-        executor.
-        """
+        """What a call at ``sizes`` needs beside its arrays, made once per size."""
         from loopty.arr import Arr
 
         domains = frozenset(
@@ -2465,14 +2218,7 @@ class Compiled:
         moved: frozenset[str],
         at: tuple[Mapping[str, Any], Mapping[str, int]] | None,
     ) -> Any:
-        """The executor of the kernel with the arrays ``moved`` on the heap, built once.
-
-        Its code is the same at every size at which the same arrays are moved:
-        their shapes stay symbolic, and only an array with no cells at the
-        sizes stays on the stack (:func:`loopty.lower.heap_temporaries`).
-        ``at`` is a call's arguments and the lengths of its arrays, or
-        ``None`` for every array moved.
-        """
+        """The executor of the kernel with the arrays ``moved`` on the heap, built..."""
         from loopty.executor import _off_the_stack, _quiet_parameter_finder
         from loopty.isl_reading import declining
         from loopty.refusal import naming_the_fix
@@ -2602,12 +2348,7 @@ class Compiled:
         sized: Mapping[str, Any] | None = None,
         sizes: Mapping[str, int] | None = None,
     ) -> None:
-        """A call whose refusal question its values decide: the host's, or none.
-
-        On the host the body is replayed on the arguments, as
-        :meth:`~loopty.executor.LoopyExecutor.run` does; on a device that
-        would copy every argument to the host, and the call is refused.
-        """
+        """A call whose refusal question its values decide: the host's, or none."""
         from loopty.isl_reading import declining
         from loopty.refusal import refuse_where_native_does
 
@@ -2642,9 +2383,6 @@ class Compiled:
         if refused is not None:
             raise refused
 
-    # }}}
-
-    # {{{ the kernel's arguments
 
     def _call(
         self,
@@ -2653,14 +2391,7 @@ class Compiled:
         queue: Any,
         launch_wait: list[Any],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The kernel's arguments for one call, and the flags of its checked points.
-
-        :meth:`loopty.executor.ArgumentPlan.host_call` without a conversion:
-        each array as it was passed, a :class:`Rows` as its values and its
-        offsets, an :class:`~loopty.arr.Arr` as its buffer. Helper device
-        allocations/transfers append their events to ``launch_wait`` for
-        out-of-order queue safety.
-        """
+        """The kernel's arguments for one call, and the flags of its checked points."""
         from loopty.arr import Arr
         from loopty.executor import _as_scalar
 
@@ -2729,8 +2460,6 @@ class Compiled:
             value = call.get(name)
             if value is not None and getattr(value, "size", 1) == 0:
                 # An empty flat buffer is given one inert cell, which no index
-                # reaches (loopty.executor._pad_empty_arrays); the caller's
-                # array stays as it was passed.
                 pad = self._pad(np.dtype(value.dtype), queue)
                 if device and on_a_device(pad):
                     launch_wait.extend(getattr(pad, "events", ()))
@@ -2772,19 +2501,9 @@ class Compiled:
             return value.counts.astype(dtype)
         raise ValueError(f"the ragged argument {owner} needs its physical row offsets")
 
-    # }}}
-
 
 class PolymorphicCompiled:
-    """Auto-dispatching compiled callable for generic ``DType`` / ``Const`` schedules.
-
-    Exposes the same interface as :class:`Compiled`:
-    ``__call__(..., queue=..., wait_for=..., **args)``,
-    ``launch(queue, *args, wait_for=..., auto_events=..., **kwargs)``,
-    ``.checking_once(...)``, ``.last_event``, and ``.specialize(...)``.
-    Concrete specializations are inferred from runtime arguments and cached
-    lazily per ``(context, device, dtypes, consts)``.
-    """
+    """Auto-dispatching compiled callable for generic ``DType`` / ``Const`` schedu..."""
 
     def __init__(
         self,
@@ -2850,12 +2569,7 @@ class PolymorphicCompiled:
         return self._target
 
     def _representative_compiled(self) -> Compiled | AdaptiveCompiled | None:
-        """Return a representative concrete compiled variant if available.
-
-        Prefers the most recently used cached specialization; otherwise falls
-        back to compiling with declared ``DType`` / ``Const`` defaults when
-        every unbound parameter has a default.
-        """
+        """Return a representative concrete compiled variant if available."""
         import inspect
 
         with self._lock:
@@ -3094,13 +2808,7 @@ class PolymorphicCompiled:
 
 
 def _all_domains_empty(term: Any, sizes: Mapping[str, int]) -> bool:
-    """Return True when every statement's compiled domain is empty at ``sizes``.
-
-    Uses ``stmt.loop_domain`` whenever :func:`loopty.lower.guarded_on_its_loops`
-    keeps the traced loop limits and evaluates the guard as a runtime predicate
-    (so a scalar guard whose arithmetic wraps natively — where ISL's exact
-    integer count is empty — is still executed by the compiled kernel).
-    """
+    """Return True when every statement's compiled domain is empty at ``sizes``."""
     import islpy as isl
 
     from loopty.lower import guarded_on_its_loops
@@ -3166,21 +2874,7 @@ def _extract_loop_extent(
 
 
 class AdaptiveCompiled:
-    """Adaptive OpenCL compiled callable for multi-axis / auto ``parallel_for``.
-
-    Exposes the same interface as :class:`Compiled`:
-    ``__call__(..., queue=..., wait_for=..., **args)``,
-    ``launch(queue, *args, wait_for=..., auto_events=..., **kwargs)``,
-    ``.checking_once(...)``, ``.last_event``, ``.dtypes``, ``.offsets_dtypes``,
-    ``.contract``, ``.facts()``, ``.queue``, ``.context``, and ``.target``.
-
-    At launch time, computes runtime loop extents from call arguments, selects
-    a portable ``(in_wg, out_wg)`` tile via :func:`_choose_wg_tile`, compiles
-    and caches the corresponding checked :class:`Schedule` per ``(ctx, tile)``
-    under an ``RLock``, and—when ``fallback == "shrink"``—automatically shrinks
-    and caches a working fallback tile down to ``(1, 1)`` (``on_groups(outer)``)
-    on OpenCL work-group launch errors.
-    """
+    """Adaptive OpenCL compiled callable for multi-axis / auto ``parallel_for``."""
 
     def __init__(
         self,
@@ -3623,12 +3317,7 @@ class AdaptiveCompiled:
 
 
 def _bind_host(executor, call):
-    """Freeze one Loopy C invocation after the checked run.
-
-    Ask the actual generated invoker for ABI order and inferred sizes. Only
-    bind a single direct call on the original buffers. More elaborate launch
-    plans, packing, copied arguments and unknown Loopy APIs keep the executor.
-    """
+    """Freeze one Loopy C invocation after the checked run."""
     from loopy.target.c import c_execution as host
 
     try:
@@ -3687,8 +3376,6 @@ _Direct = DirectBinding
 
 def check_buffers(buffers, borrow=c_char.from_buffer):
     # Borrow a single byte to query the current address of writable C arrays.
-    # Never retain the view across calls. Even an array with the same shape
-    # can have moved after a resize. Read-only inputs need the NumPy path.
     for a, address, shape, strides, dtype, writable, direct in buffers:
         # Matching strides, shape and dtype imply unchanged contiguity.
         # Cache the address query choice, never the result of that query.
@@ -3708,13 +3395,7 @@ _check_buffers = check_buffers
 
 
 class Prepared:
-    """A host call on fixed arrays, checked once: :meth:`Compiled.prepare`.
-
-    Calling it runs the kernel again on the arrays it was prepared with and
-    returns the outputs, those arrays, by name. A program's checked point is
-    still asked after every run, and a temporary the build keeps on the heap
-    is zeroed before it, as an ordinary call does.
-    """
+    """A host call on fixed arrays, checked once: :meth:`Compiled.prepare`."""
 
     def __init__(
         self,

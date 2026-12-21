@@ -184,8 +184,6 @@ def _program(
             f"{found.id} has an unexpected or reversed backend endpoint",
         )
         # The complete actual dependency table was just checked against the
-        # independently bound source endpoints; retain the other fields for
-        # structural equality with the verified storage output.
         normalized.append(found.copy(happens_after=old.happens_after))
     aligned = actual.copy(
         instructions=normalized,

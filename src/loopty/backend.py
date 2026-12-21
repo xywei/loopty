@@ -1,10 +1,4 @@
-"""Internal loopy operations, with explicit requests and support limits.
-
-Schedule owns the source obligations. This adapter owns storage realization;
-additional operations can accept their own request types without exposing
-backend-specific constructors to the user. Capability absence is different
-from a failed check: failures never select a weaker implementation.
-"""
+"""Internal loopy operations, with explicit requests and support limits."""
 
 from __future__ import annotations
 
@@ -102,11 +96,7 @@ def _bounded_shape(request: WindowRequest) -> tuple[int, ...] | None:
 
 
 def lower_window(request: WindowRequest) -> StorageResult:
-    """Realize a window using the existing released-loopy implementation.
-
-    Preserve automatic register selection and target buildability reporting.
-    No optional compute import or version-dependent default dispatch occurs.
-    """
+    """Realize a window using the existing released-loopy implementation."""
     entry = request.kernel.default_entrypoint
     name = win.window_name(request.array, set(entry.all_variable_names()))
     is_gpu = request.target in ("opencl", "cuda")
@@ -239,13 +229,7 @@ def _substitute_iname_in_domain(
     tid_name: str,
     width: int,
 ) -> Any:
-    """Rewrite ``old_name = width * bk_name + tid_name`` in one ISL domain.
-
-    Works identically for constant, dense symbolic, ragged (temporary-bounded),
-    and multi-binder or triangular domains: substituting a unimodular equality
-    into a convex ``BasicSet`` introduces no divisibility constraint and stays
-    a single ``BasicSet``.
-    """
+    """Rewrite ``old_name = width * bk_name + tid_name`` in one ISL domain."""
     d = as_isl(dom)
     if isinstance(d, isl.BasicSet):
         d = d.to_set()
@@ -390,20 +374,7 @@ def _enclosing_local_axes(
 
 
 def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResult:
-    """Lower one reduction binder into a two-phase work-group tree reduction.
-
-    Phase 1 runs a strided sequential partial sum per lane ``0 <= tid < W``
-    (with ``iname = W * k + tid``) into ``__local`` storage. Because ``tid``
-    has a static constant domain ``[0, W)``, dense symbolic and ragged CSR
-    reductions both satisfy Loopy's data-dependent and constant-extent rules
-    (including empty ``B == 0`` and short ``B < W`` rows).
-
-    Phase 2 performs an unrolled power-of-two halving tree in ``__local``
-    memory with unpredicated ``barrier(CLK_LOCAL_MEM_FENCE)`` fences inserted
-    by Loopy outside every ``if (tid < stride)`` predicate, followed by a
-    ``tid == 0`` predicated writeback applying any outer scalar expression or
-    ``+=`` accumulation.
-    """
+    """Lower one reduction binder into a two-phase work-group tree reduction."""
     from loopy.symbolic import Reduction as LoopyReduction
     from loopy.symbolic import SubstitutionMapper
     from pymbolic.mapper.substitutor import make_subst_func
@@ -738,13 +709,7 @@ def lower_native_exp2(
     *,
     target: str = "opencl",
 ) -> Any:
-    """Rewrite single-precision ``exp2``/``exp2f`` calls to GPU SFU intrinsics.
-
-    On OpenCL emits ``native_exp2(...)``; on CUDA emits ``exp2f(...)`` (the
-    standard CUDA device math intrinsic; ``__exp2f`` is undefined in nvcc).
-    Only single-precision (``float32``) calls in the selected instructions are
-    rewritten; ``float64`` calls remain ``exp2``.
-    """
+    """Rewrite single-precision ``exp2``/``exp2f`` calls to GPU SFU intrinsics."""
     import numpy as np
     from loopy.symbolic import IdentityMapper, ResolvedFunction
     from loopy.type_inference import CallablesInferenceContext, TypeInferenceMapper
@@ -854,15 +819,7 @@ def lower_vectorized_global_loads(
     width: int = 4,
     target: str | None = None,
 ) -> Any:
-    """Enable 128-bit aligned global vector loads (``float4`` / ``vload4``).
-
-    On CUDA attaches ``_loopty_ldg_f4`` / ``_loopty_ldg_u4``
-    (``reinterpret_cast<const float4 *>`` / ``reinterpret_cast<const uint4 *>``)
-    and splits/vectorizes aligned stride-1 innermost array reads when width
-    matches ``4`` (FP32) or ``8`` (FP16). On OpenCL attaches a clean
-    ``vload4`` helper preamble. Works on either a :class:`~loopty.Schedule`
-    or a Loopy ``TranslationUnit``.
-    """
+    """Enable 128-bit aligned global vector loads (``float4`` / ``vload4``)."""
     if width not in (2, 4, 8):
         raise ValueError(f"vector load width must be 2, 4, or 8, got {width}")
     is_sched = hasattr(sched_or_tunit, "_code")
@@ -905,12 +862,7 @@ def lower_cuda_cp_async(
     *,
     stages: int = 2,
 ) -> Any:
-    """Attach guarded ``sm_80+`` ``cp.async.cg.shared.global`` prefetch helpers.
-
-    Adds ``_loopty_cp_async_cg_16``, ``_loopty_cp_async_commit_group``,
-    ``_loopty_cp_async_wait_group<N>``, and ``_loopty_cp_async_wait_all``
-    guarded by ``#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)``.
-    """
+    """Attach guarded ``sm_80+`` ``cp.async.cg.shared.global`` prefetch helpers."""
     if stages < 1:
         raise ValueError(f"cp.async stages must be >= 1, got {stages}")
     from loopty.cuda.target import cp_async_preamble

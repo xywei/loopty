@@ -1,8 +1,4 @@
-"""Error classes, workgroup helpers, source-location, and formatting helpers.
-
-Extracted from :mod:`loopty.schedule` for modularity; every symbol remains
-re-exported from :mod:`loopty.schedule` for full backward compatibility.
-"""
+"""Error classes, workgroup helpers, source-location, and formatting helpers."""
 
 from __future__ import annotations
 
@@ -181,19 +177,9 @@ def _apply_wg_tile(
     )
 
 #: Iname tags that impose no order: two instances differing only in such an
-#: iname may run in either order, or at the same time. ``ilp`` and ``vec`` are
-#: among them although neither is launched in parallel: loopy runs such a loop
-#: around each instruction of its body separately (unrolled, or in vectors),
-#: so two statements of the loop no longer interleave as the source wrote.
-#: ``g.*`` and ``l.*`` are launched in parallel, and the other loops do not
-#: order their instances either; :func:`_work_items` is the rest of that.
 _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 
 #: The host's own concurrency on the C target, which loopy 2025.2 has no tag
-#: for: ``"threads"``, the iterations of a loop on OpenMP threads
-#: (:meth:`Schedule.parallel`), and ``"lanes"``, in vector lanes
-#: (:meth:`Schedule.simd`). loopy runs the loop in sequence, and loopty's C
-#: code puts the pragma before it (:class:`loopty.lower.HostThreads`).
 # omp_simd requests the same code generation as simd(), with an additional
 # full-width split requirement checked on every subsequent schedule step.
 _HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes, "omp_simd": HostLanes}
@@ -213,10 +199,7 @@ def parallel_tag(tag: str) -> bool:
     )
 
 
-# {{{ where a schedule and its steps are written
-
 #: The line a step being replayed was first taken at (see :func:`_replaying`):
-#: its facts stay at that line, not at the code that replays it.
 _REPLAYED_AT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "loopty_replayed_at", default=None
 )
@@ -229,17 +212,7 @@ def _author_namespace() -> dict[str, Any] | None:
 
 
 def _called_at() -> str:
-    """``file:line`` of the code that called into loopty, or ``""``.
-
-    The innermost frame outside this module that is no part of the standard
-    library or an installed package: the line of the step,
-    ``.split(mass_action.c, 4)``, which in a chain written over several lines
-    is a line of its own, or of ``Schedule(...)``. A step being replayed is
-    at the line it was first taken at (:func:`_replaying`). ``""`` where
-    loopty or lanky made the call, as ``loopty run`` makes a schedule for a
-    kernel the file schedules nowhere, or where no code of the user's calls:
-    whoever asked places its facts at the kernel then.
-    """
+    """``file:line`` of the code that called into loopty, or ``""``."""
     replayed = _REPLAYED_AT.get()
     if replayed is not None:
         return replayed
@@ -276,11 +249,7 @@ def _source_frame() -> Any:
 
 @functools.lru_cache(maxsize=256)
 def _library_file(filename: str) -> bool:
-    """Whether ``filename`` is code of no user's: the standard library's, a package's.
-
-    A body made by ``exec`` (``<string>``) counts as one, since no line of
-    a file names it.
-    """
+    """Whether ``filename`` is code of no user's: the standard library's, a packag..."""
     if not filename or filename.startswith("<"):
         return True
     return os.path.realpath(filename).startswith(_library_roots())
@@ -317,9 +286,6 @@ def _replaying(
         finally:
             _REPLAYED_AT.reset(token)
     return schedule
-
-
-# }}}
 
 
 def _illegal_cast_fix_hint(message: str, fact: Any) -> str:
@@ -424,26 +390,7 @@ def _unbuildable_fix_hint(reason: str, target: str, step: str | None) -> str:
 
 
 class IllegalCast(TypeError):
-    """A transformation that would change the meaning of the program.
-
-    ``witness`` is a ``(source_instance, sink_instance)`` pair from the isl
-    oracle, and ``str()`` renders the explanation: which dependence, which two
-    instances, and which way round the new order would run them, followed by
-    structured ``Error / Where / Witness / Fix`` lines. ``summary`` holds the
-    concise single-line explanation (matching ``fact.provenance['reason']``).
-    ``fact`` is the ``REFUTED`` ledger entry, carried on the exception because
-    the schedule that would have held it was never built; its ``reason`` is
-    this summary, and its ``witness`` this witness when isl gave one. A
-    substitution refused on a question isl could not answer carries it
-    ``ASSUMED`` instead (see :meth:`Schedule.substitute`).
-
-    The witness names each statement by its id, as a map per statement and a
-    fact's provenance do: ``(('S0', {'t': 0, 'i': 8}), ('S0', {'t': 1, 'i':
-    7}), {'nt': 16, 'nx': 16})``. ``instances`` names its instances as the
-    message does, each statement by its text and line: ``('u[t + 1, i] = ...
-    (stencil_skew.py:62) at t=0, i=8', 'the same statement at t=1, i=7')``,
-    and is empty where the witness is no such pair.
-    """
+    """A transformation that would change the meaning of the program."""
 
     def __init__(
         self,
@@ -463,16 +410,7 @@ class IllegalCast(TypeError):
 
 
 class UnbuildableSchedule(TypeError):
-    """A schedule the checker accepts and the backend cannot generate code for.
-
-    This is not an :class:`IllegalCast`: nothing about the meaning of the
-    program is wrong, and the cast facts stay ``DECIDED``. What is wrong is the
-    combination of the schedule and the target, so the exception carries
-    ``reason`` in the words of the limit it hits, ``step`` naming the exact
-    schedule step that flipped ``buildable`` to ``False``, and ``fact``, the
-    ``REFUTED`` ``buildable`` entry the schedule has been carrying since the
-    step that caused it, whose ``reason`` is the same words.
-    """
+    """A schedule the checker accepts and the backend cannot generate code for."""
 
     def __init__(
         self,
@@ -485,7 +423,6 @@ class UnbuildableSchedule(TypeError):
         self.reason = reason
         self.fact = fact
         self.step = step
-
 
 
 def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
@@ -541,11 +478,7 @@ def _key(name: str, target: str, steps: Sequence[tuple[str, tuple, dict]]) -> st
 
 
 def _steps_text(target: str | None, steps: Sequence[tuple[str, tuple, dict]]) -> str:
-    """``[c].split(spmv.j, 2)``: a key after the name.
-
-    With no target, the steps alone, ``split(spmv.j, 2)``, which is what a
-    cast's fact is keyed by. A handle is written as its path.
-    """
+    """``[c].split(spmv.j, 2)``: a key after the name."""
     calls = [_call_text(step) for step in steps]
     if target is None:
         return ".".join(calls)
@@ -553,11 +486,7 @@ def _steps_text(target: str | None, steps: Sequence[tuple[str, tuple, dict]]) ->
 
 
 def _call_text(step: tuple[str, tuple, dict]) -> str:
-    """One recipe as the call it is, every argument written out.
-
-    An isl map or union map, which is what :meth:`Schedule.affine` records,
-    is written as its text, which is what ``affine`` also accepts.
-    """
+    """One recipe as the call it is, every argument written out."""
     method, args, kwargs = step
 
     def shown(value: Any) -> str:
@@ -594,13 +523,7 @@ def _is_theorem(value: Any) -> bool:
 def _sizes_text(
     params: dict[str, int], hint: dict[str, int], hidden: Iterable[str] = ()
 ) -> str:
-    """`` at n=16, nx=16`` (`` hinted``), or nothing when there are no sizes.
-
-    ``hidden`` are parameters that are no size of the user's: those that
-    stand for an array's cell, ``nl_cnt_i`` for the row length ``cnt[i]``
-    (see :class:`loopty.idx.Reflections`), whose value isl picked for a
-    row the pair need not be in.
-    """
+    """`` at n=16, nx=16`` (`` hinted``), or nothing when there are no sizes."""
     params = {name: value for name, value in params.items() if name not in hidden}
     if not params:
         return ""
@@ -611,16 +534,7 @@ def _sizes_text(
 
 
 def _no_update_text(stmt: Stmt, named: Named) -> str:
-    """What a statement that writes an array does instead of updating it.
-
-    ``y[cell[c, k]] = y[cell[c, k]] * yl[c, k] (f.py:12), which is not
-    y[cell[c, k]] plus a value that reads nothing else of y``, for
-    :meth:`Schedule.atomic`, the statement named as ``named`` names it, with
-    what it writes where its text is shortened (``y[cell[c, k]] = ... (f.py:12)
-    writes y[cell[c, k]] = ...``) or where it has none; the sum of a value
-    that is not an integer into an integer array is named as such (see
-    :func:`loopty.trace.update_exactness`).
-    """
+    """What a statement that writes an array does instead of updating it."""
     from lanky.terms import render
 
     from loopty.trace import update_operands
@@ -647,7 +561,6 @@ def _no_update_text(stmt: Stmt, named: Named) -> str:
 
 
 #: How many pairs that touch one cell a refusal asks of one example input
-#: before it tries the next (see :meth:`Schedule._real_pair`).
 _PAIRS_ASKED = 200
 
 
@@ -667,13 +580,7 @@ def _at_sizes(relation: isl.Map, sizes: Mapping[str, int]) -> isl.Map:
 
 
 def _subscript_text(dep: _Dep, term: Term | None = None) -> str:
-    """``y[cell[c, j]]``: the cell an end of ``dep`` reads from an array, as written.
-
-    The source's, unless only the sink's subscript is one isl cannot read
-    (:func:`_widened`): ``y[i]`` written and ``y[p[j]]`` read names the read.
-    Its loops as the source spells them, ``i`` where a program named the
-    loop ``i_0`` (:attr:`loopty.term.Stmt.spelled`), when ``term`` is given.
-    """
+    """``y[cell[c, j]]``: the cell an end of ``dep`` reads from an array, as written."""
     from lanky.terms import render
 
     from loopty.schedule import _unread
@@ -715,16 +622,11 @@ def _set_over(stmt: Stmt) -> isl.Set:
 
 
 #: Exactness classes, strictest first. ``exact`` is a request for the bits;
-#: ``approx`` promises only a few digits.
 _EXACTNESS_ORDER = ("exact", "reassoc", "approx")
 
 
 def _element_exactness(term: Term, name: str) -> str:
-    """The exactness class of an array's element type.
-
-    A program's temporaries are arrays with element sorts too
-    (:attr:`loopty.term.Term.temporaries`), and are asked like parameters.
-    """
+    """The exactness class of an array's element type."""
     for param, typ in (*term.params, *term.temporaries):
         if param != name:
             continue
@@ -741,14 +643,7 @@ def _element_exactness(term: Term, name: str) -> str:
 def _slot_pair_text(
     dep: _Dep, witness: tuple, stmts: Mapping[str, Stmt], now: bool = False
 ) -> str:
-    """Two accesses to one slot of a window, in words, ``source`` first.
-
-    ``div[i] = f[i + 1] - f[i] (fusion.py:40) at i=1 reads f[0] from slot 0
-    of the window lambda j: j % 3, which f[j] = ... (fusion.py:31) at j=3
-    overwrites with f[3]``, each instance named as :func:`~loopty.source.instances_text`
-    names it. With ``now``, the second is what a step would run first:
-    ``which ... would now overwrite with f[3] first``.
-    """
+    """Two accesses to one slot of a window, in words, ``source`` first."""
     (source_id, source_coords), (sink_id, sink_coords), params = witness
     mine = _cell_text(dep.source_indices, source_coords, params)
     theirs = _cell_text(dep.sink_indices, sink_coords, params)
@@ -803,12 +698,7 @@ def _slot_index(values: Sequence[Any]) -> str:
 def _cell_names(
     producers: Sequence[Stmt], rank: int, taken: Collection[str] = ()
 ) -> tuple[str, ...]:
-    """Names for the indices of a cell, as a placement names them.
-
-    The loop variables the first producer stores at, ``j`` for ``f[j]``, when
-    it stores at its loop variables, each once; ``i0``, ``i1``, ...
-    otherwise.
-    """
+    """Names for the indices of a cell, as a placement names them."""
     producer = producers[0]
     indices = producer.assignee.indices
     names = [
@@ -836,15 +726,7 @@ def _joined(names: Iterable[str], word: str = "and") -> str:
 def _not_pointwise(
     stmt: Stmt, array: str, term: Term, named: Named | None = None
 ) -> str | None:
-    """Why :meth:`Schedule.substitute` cannot compute ``stmt`` where it is read.
-
-    ``None`` when it can: an assignment of one cell per instance, at its own
-    loop variables, each once (``f[j]``, or ``f[k, j]`` in loops ``j`` and
-    ``k``), of an expression with no sum in it, under no guard isl cannot
-    state, and reading nothing of ``array``. Then each read ``f[e]`` is the
-    expression with the loop variables replaced by ``e``, which is what
-    loopy's ``assignment_to_subst`` writes.
-    """
+    """Why :meth:`Schedule.substitute` cannot compute ``stmt`` where it is read."""
     named = named or statement_names(term)
     said = named(stmt.id)
     indices = stmt.assignee.indices
@@ -886,13 +768,7 @@ def _not_pointwise(
 
 
 def _computed_in(term: Term, producer: Stmt) -> Any:
-    """The dtype the lowered code computes ``producer``'s value in, or ``None``.
-
-    :class:`loopty.promotion.Promotion`'s, the one the lowering plans every
-    operation of the value by, or ``None`` where it is not known there;
-    :func:`_substituted_kernel` compares it with the dtype the array is
-    stored in.
-    """
+    """The dtype the lowered code computes ``producer``'s value in, or ``None``."""
     from loopty.promotion import Promotion
 
     _native, computed = Promotion(term).types(producer.expr)
@@ -915,12 +791,7 @@ def _loopy_dtype(kernel: Any, insn_id: str) -> Any:
 
 
 def _widens(value: Any, stored: Any) -> bool:
-    """Whether storing an integer of dtype ``value`` as ``stored`` keeps it.
-
-    A wider integer holds every value of a narrower one, and an unsigned one
-    every value of a narrower unsigned one; ``np.can_cast`` with ``"safe"``
-    says exactly that, and nothing of a float.
-    """
+    """Whether storing an integer of dtype ``value`` as ``stored`` keeps it."""
     import numpy as np
 
     return (
@@ -929,8 +800,6 @@ def _widens(value: Any, stored: Any) -> bool:
         and stored.kind in "iu"
         and np.can_cast(value, stored, casting="safe")
     )
-
-
 
 
 def _dim_names(mapping: isl.Map, kind: Any) -> tuple[str, ...]:

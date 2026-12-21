@@ -1,77 +1,4 @@
-"""Math steps of a schedule: what a statement computes, rewritten by a theorem.
-
-The design idea. A kernel's body says what it computes, and a schedule says
-how. Most steps of a schedule change only the order of the instances (a
-cast) or where values live (a storage step), and the kernel computes the
-same numbers in another order. A *math step* changes the expression: sumpy
-divides through the conjugate, ``x * conj(alpha) * (1 / real(alpha *
-conj(alpha)))``, where the math says ``x / alpha``, and grudge applies the
-Kronecker product of three matrices one axis at a time where the math says
-the dense sum. A math step is a "how" that needs a "why", so it cites a
-theorem::
-
-    as_sumpy_computes = Schedule(single_layer).rewrite(
-        single_layer.out, by=(conjugate_form, log_of_the_modulus)
-    )
-
-reads "as sumpy computes it: the single layer, with ``out`` rewritten by the
-conjugate form and the log of the modulus". Each theorem reads left to
-right, from what the kernel says to what it should compute: wherever what
-``out`` stores contains the theorem's left side, the schedule computes its
-right side instead (:func:`rewrite_term`).
-
-*Matching, by type.* The theorem's left side is matched against what the
-statement stores, outermost first, in the theorem's spelling
-(:func:`loopty.math.as_stated`): a theorem's variable binds only a term of
-its sort, so ``conjugate_form``'s ``alpha``, a ``Complex``, binds ``c[t] -
-y[s]`` and never the order ``k`` the trace wrote out, which is an integer,
-in ``-(ratio**k) / k`` of the same shape. A family binds an array, or a
-section of one (``Fr[d]`` of ``Fr[d, i, a]``), as a program's theorems are
-matched (:class:`loopty.unfolding._Sections`). The theorems of ``by=(f,
-g)`` apply in order, each once, to the statement as the one before left it,
-and a theorem never rewrites its own output.
-
-*Two terms.* The schedule keeps both: ``T``, the term the body traces, which
-postconditions, cited theorems and ``trace-faithful`` stay about, and ``T'``,
-the rewritten term it compiles. The loopy instruction is generated from
-``T'`` by today's lowering, never edited beside it, so the Lean row and the
-compiled code come from one term, and the compared run covers the lowering.
-
-*What is checked, and by whom.* Each theorem's step is one row
-(:class:`MathRewrite`): over the reals or the complex numbers, the statement
-as the step found it equals the statement as it leaves it, wherever the
-theorem's conditions hold. Lean proves it, one part per statement, with the
-theorem restated as it was proved (:func:`cited`) and rewritten into the
-goal under the sums too, each condition stated over the domain of the sum it
-is under; without Lean the row reads ``tested``, from draws of ``T == T'``
-on the term interpreter. The theorem's conditions are rows of their own,
-split by kind (:class:`Condition`): a condition on indices is decided by
-isl; one on data, ``c[t] - y[s] != 0``, is tested on the native runs and
-never proved; one on a constant table is tested at the table's digits. The
-class of the output becomes ``approx`` (an ``exact`` output is refused, as
-``realize`` refuses it), and the compared row says how far the floats moved,
-in words every machine prints alike (``measured at roundoff``; the figure is
-in its provenance): on the example inputs, where a failure fails the row, and at
-drawn magnitude extremes, where a failure is a note with the input, since a
-rewrite like sumpy's changes the float range on purpose
-(:func:`compared_fact`).
-
-*Passes derived from the math.* A theorem whose right side nests sums,
-``sum_factorization``, saves nothing until the sums it nests are stored:
-``keep=("r_pass", "s_pass")`` stores them, innermost first, each in an
-array of the schedule's own over the loops it reads, in a statement that
-runs before the rewritten one (:func:`keep_term`), and the matches one
-written-out sum gave, one per term, are folded back into one nest. The
-kept arrays and their loops have handles, ``factored.r_pass`` and
-``factored.r_pass.c``. ``into=passes`` names a program the file has as the
-target instead (:func:`into_term`). Either way the claim is that what the
-schedule compiles leaves the kernel's statement in the array, proved as a
-program's postcondition is, by unfolding what its statements store and
-rewriting with the theorem (:func:`structural_proof`, R4).
-
-*What is never claimed.* No floating-point result is called proved: the
-rows say "over the reals" or "over the complex numbers".
-"""
+"""Math steps of a schedule: what a statement computes, rewritten by a theorem."""
 
 from __future__ import annotations
 
@@ -125,7 +52,6 @@ __all__ = [
 ]
 
 #: The kind of a math step's equality row: lanky's rewrite shape
-#: (:func:`lanky.rewrites.rewrite_fact`).
 KIND = "rewrite"
 
 #: The kind of a row that tests or decides a theorem's condition at the kernel.
@@ -139,18 +65,11 @@ _MOST_NODES = 50_000
 
 
 class IllegalRewrite(TypeError):
-    """A math step loopty refuses, with the reason and the fix in the user's terms.
-
-    ``fact`` is the ``refuted`` row the step would have carried, where there
-    is one: a match that draws tell apart from what the kernel computes.
-    """
+    """A math step loopty refuses, with the reason and the fix in the user's terms."""
 
     def __init__(self, message: str, fact: Any = None) -> None:
         super().__init__(message)
         self.fact = fact
-
-
-# {{{ the theorems
 
 
 def _base(sort: Any) -> Any:
@@ -161,13 +80,7 @@ def _base(sort: Any) -> Any:
 
 @dataclass(frozen=True, eq=False)
 class Identity:
-    """A theorem read as a rewrite rule: its left side, its right side, its conditions.
-
-    ``variables`` are the theorem's, by name with their sorts; ``functions``
-    the families among them (``Fn[...]``), which bind arrays or sections of
-    arrays, and ``scalars`` the rest. ``hypotheses`` are its named
-    conditions, which each match states at the kernel (:class:`Condition`).
-    """
+    """A theorem read as a rewrite rule: its left side, its right side, its condit..."""
 
     theorem: Any
     name: str
@@ -184,17 +97,7 @@ class Identity:
 
 
 def identity_of(theorem: Any, text: str, *, cite: bool = False) -> Identity:
-    """``theorem`` as a rule that turns its left side into its right side.
-
-    With ``cite``, the claim may be one a program named by ``into=`` rests
-    on, cited and not applied, so its right side may name what its left
-    side does not bind; one that matches is refused for it then
-    (:func:`rewrite_term`).
-
-    Raises:
-        IllegalRewrite: If it is no theorem whose conclusion is an equation,
-            or its left side is a bare variable, which would match every term.
-    """
+    """``theorem`` as a rule that turns its left side into its right side."""
     name = getattr(theorem, "__name__", None) or getattr(theorem, "qualname", None)
     goal = getattr(theorem, "goal", None)
     variables = getattr(theorem, "variables", None)
@@ -237,11 +140,7 @@ def identity_of(theorem: Any, text: str, *, cite: bool = False) -> Identity:
 
 
 def _refuse_unbound(identity: Identity, text: str) -> None:
-    """Refuse a rule whose right side names what its left side does not bind.
-
-    Raises:
-        IllegalRewrite: If it does: a match would not say what to compute.
-    """
+    """Refuse a rule whose right side names what its left side does not bind."""
     names = identity.functions | identity.scalars
     unbound = _names(identity.right) & names - _names(identity.left)
     if unbound:
@@ -254,21 +153,8 @@ def _refuse_unbound(identity: Identity, text: str) -> None:
 
 
 def cited(theorem: Any) -> Any:
-    """The statement a rewrite's part states ``theorem`` by, as a hypothesis: its term.
-
-    The part names the theorem as a citation (:func:`loopty.obligations.cited`),
-    so lanky's Lean oracle restates the hypothesis from the text the
-    theorem's own command proved, ``as_cited``, byte for byte, and refuses a
-    part whose hypothesis is not the theorem's statement; a theorem with no
-    proved text is restated by the printer, and its row says so.
-    """
+    """The statement a rewrite's part states ``theorem`` by, as a hypothesis: its..."""
     return getattr(theorem, "term", None)
-
-
-# }}}
-
-
-# {{{ names and kinds
 
 
 def _names(expr: Any) -> set[str]:
@@ -341,24 +227,9 @@ def _number_name(sort: Any) -> str | None:
     return getattr(found, "name", None)
 
 
-# }}}
-
-
-# {{{ matching
-
-
 @dataclass(frozen=True, eq=False)
 class Condition:
-    """A condition a theorem needs, at the kernel: tested, decided or proved by kind.
-
-    ``claim`` is the theorem's hypothesis at a match, in the theorem's
-    spelling, over the loops of the statement and the sums it is under,
-    ``over``, each with its exclusive bound. ``kind`` is ``"index"`` for a
-    claim of integers alone, which isl decides; ``"data"`` for one that
-    reads an argument of the kernel, which is tested on the native runs and
-    never proved; ``"table"`` for one that reads only constant tables,
-    tested at the table's digits.
-    """
+    """A condition a theorem needs, at the kernel: tested, decided or proved by kind."""
 
     theorem: str
     hypothesis: str
@@ -369,10 +240,8 @@ class Condition:
     #: How the source names the statement's loops, ``(("x_0", "x"), ...)``.
     spelled: tuple[tuple[str, str], ...] = ()
     #: The statement as the source writes it, where the same claim is a row
-    #: of more than one statement, and empty otherwise.
     statement: str = ""
     #: The statement's guard where it reads data, which isl leaves out of the
-    #: domain: the condition is needed, and tested, only where it holds.
     runs_where: str = ""
     read_equality: bool = False
 
@@ -383,11 +252,7 @@ class Condition:
 
     @property
     def text(self) -> str:
-        """``c[t] - y[s] != 0 for every t and every s``.
-
-        With ``, in out[i] = x[i] / a[i]`` after it where another statement
-        needs the same claim over its own instances.
-        """
+        """``c[t] - y[s] != 0 for every t and every s``."""
         text = self.shown
         if self.over:
             names = dict(self.spelled)
@@ -419,15 +284,7 @@ def _respelled(expr: Any, spelled: Sequence[tuple[str, str]]) -> Any:
 
 @dataclass(frozen=True, eq=False)
 class Match:
-    """One place a theorem's left side was found, and what replaced it.
-
-    ``old`` and ``new`` are in the kernel's spelling, the node of the
-    statement and the term the schedule compiles in its place; ``stated``
-    and ``replaced`` the same in the theorem's spelling, its sums lanky's.
-    ``sigma`` binds the theorem's variables, in the theorem's spelling, and
-    ``within`` names the sums of the statement the node is under, outermost
-    first, each with its bound.
-    """
+    """One place a theorem's left side was found, and what replaced it."""
 
     identity: Identity
     stmt: str
@@ -441,13 +298,7 @@ class Match:
 
 
 def _statement_outer(stmt: Stmt, term: Term | None = None) -> frozenset[str]:
-    """Where the statement runs, conjunct by conjunct, and every size not negative.
-
-    What a sum's domain repeats of where the statement runs, and the
-    non-negativity of a size, which every claim about the term assumes
-    (:class:`loopty.obligations.Claim`): :func:`loopty.unfolding.as_sums`
-    leaves these out of the sum's guard.
-    """
+    """Where the statement runs, conjunct by conjunct, and every size not negative."""
     from loopty.description import description_of
 
     names = set(stmt.domain.get_var_names(isl.dim_type.param))
@@ -632,13 +483,7 @@ class _Walk:
 def _of_its_sorts(
     identity: Identity, sigma: Mapping[str, Any], types: Mapping[str, Any], term: Term
 ) -> str | None:
-    """Why a binding is not of the sort the theorem takes it at, or ``None``.
-
-    A theorem's scalar binds only a term of its kind (``ℂ``, ``ℝ`` or an
-    integer), as Lean reads the kernel's term; a family binds an array, or a
-    section of one, whose cells are numbers of its values' sort and which
-    has as many axes left as the family takes arguments.
-    """
+    """Why a binding is not of the sort the theorem takes it at, or ``None``."""
     variables = dict(identity.variables)
     for name, value in sigma.items():
         sort = variables.get(name)
@@ -713,20 +558,8 @@ def _stored_class(term: Term, stmt: Stmt) -> str:
     return element_class(typ.dtype) if isinstance(typ, ArrType) else "approx"
 
 
-# }}}
-
-
-# {{{ the right side, in the kernel's spelling
-
-
 def _as_kernel(expr: Any, stmt: Stmt, within: tuple, exactness: str, term: Term) -> Any:
-    """A theorem's side, instantiated, as the kernel spells it: calls, loopty's sums.
-
-    lanky's functions become the calls the lowering knows
-    (:func:`loopty.math.as_traced`), and each of lanky's sums a
-    :class:`~loopty.term.Reduction` over the statement's loops and its own
-    binders, under the sums the match is under (:func:`_sum_domain`).
-    """
+    """A theorem's side, instantiated, as the kernel spells it: calls, loopty's sums."""
     from loopty.math import as_traced
 
     def visit(node: Any, enclosing: tuple) -> Any:
@@ -769,13 +602,7 @@ def _as_kernel(expr: Any, stmt: Stmt, within: tuple, exactness: str, term: Term)
 
 
 def _sum_domain(stmt: Stmt, enclosing: tuple, binders: tuple, term: Term) -> isl.Set:
-    """The domain of a new sum: the statement's loops, then the sum's own binders.
-
-    The statement's own constraints, each enclosing sum's binder bounded as a
-    parameter, as the trace states a nested sum's domain, and ``0 <= b <
-    bound`` for each of its binders, with the description loopty keeps on
-    the sets it writes, which a Lean statement reads the sum back from.
-    """
+    """The domain of a new sum: the statement's loops, then the sum's own binders."""
     from loopty.description import Description, Disjunct, describe, description_of
     from loopty.flow import _assemble, expr_text, free_names
 
@@ -832,12 +659,6 @@ def _sum_domain(stmt: Stmt, enclosing: tuple, binders: tuple, term: Term) -> isl
     )
 
 
-# }}}
-
-
-# {{{ the conditions
-
-
 def _conditions(
     identity: Identity,
     sigma: Mapping[str, Any],
@@ -845,11 +666,7 @@ def _conditions(
     within: tuple,
     term: Term,
 ) -> tuple[Condition, ...]:
-    """The theorem's conditions at a match, each with its kind and what it is over.
-
-    Its hypotheses at the bindings, and for a scalar of a ``Fin[n]`` or a
-    ``Nat`` sort, that the term it matched is a point of the sort.
-    """
+    """The theorem's conditions at a match, each with its kind and what it is over."""
     from loopty.unfolding import _instantiate
 
     variables = dict(identity.variables)
@@ -907,19 +724,7 @@ def _conjunction(parts: Sequence[Any]) -> Any:
 
 
 def _condition_kind(claim: Any, term: Term, over: Sequence[Any] = ()) -> str:
-    """``index``, ``table`` or ``data``: who settles a condition.
-
-    A condition on a scalar input of numbers, ``a != 0`` for ``a: Real``,
-    is on data, as one on an array is: isl would read ``a`` as an integer
-    parameter (Codex, #341).
-
-    A condition is on tables where it reads only the kernel's constant
-    tables, or where it reads arrays at no loop of the statement and no sum
-    around the match (``over`` is empty): ``M^-1 M`` is the identity, a
-    property of ``Mi`` and ``M`` as wholes, whichever cell the statement
-    computes. Its equations are tested at the tables' digits
-    (:func:`failing_point`).
-    """
+    """``index``, ``table`` or ``data``: who settles a condition."""
     from loopty.summands import _number_sort
     from loopty.unfolding import _read
 
@@ -937,20 +742,9 @@ def _condition_kind(claim: Any, term: Term, over: Sequence[Any] = ()) -> str:
     return "data"
 
 
-# }}}
-
-
-# {{{ the rewrite of a term
-
-
 @dataclass(frozen=True, eq=False)
 class Kept:
-    """An array ``keep=`` stores a nested sum in, and the statement that stores it.
-
-    ``indices`` are the loops the statement runs over, as the term names
-    them, and ``spelled`` as the source names them; ``stmt`` is the
-    statement's id, and ``reads`` the arrays its sum reads.
-    """
+    """An array ``keep=`` stores a nested sum in, and the statement that stores it."""
 
     name: str
     stmt: str
@@ -971,13 +765,7 @@ class Step:
 
 @dataclass(frozen=True, eq=False)
 class Rewritten:
-    """A rewrite of one array's statements by theorems, in order.
-
-    ``before`` is the term the step was taken on, ``after`` the one it
-    compiles, and ``steps`` each theorem's part of it. ``text`` is the step
-    as written, ``rewrite(single_layer.out, by=conjugate_form)``, and
-    ``array`` the array whose statements were rewritten.
-    """
+    """A rewrite of one array's statements by theorems, in order."""
 
     array: str
     shown: str
@@ -990,18 +778,10 @@ class Rewritten:
     #: The program ``into=`` names as the target, or ``None``.
     into: Any = None
     #: The claims ``by=`` names that match nowhere in what the array stores,
-    #: kept with ``into=`` as claims the row cites: never applied, and not
-    #: checked against the program, so the row does not rest on them
-    #: (:func:`rewrite_term`).
     cited: tuple[Identity, ...] = ()
     #: The claim of a structural rewrite, for Lean: the kernel's statement as
-    #: the postcondition of what the schedule compiles, proved by unfolding
-    #: what its statements store (:class:`loopty.unfolding.Unfolded`), and the
-    #: facts that claim rests on; ``None`` for a rewrite inside a statement.
     proof: Any = None
     #: Whether ``kept`` holds sums of tables, each computed once over the
-    #: indices it reads (:func:`keep_term`), rather than the passes of a
-    #: theorem's nested sums.
     tables: bool = False
 
     @property
@@ -1010,14 +790,7 @@ class Rewritten:
 
     @property
     def conditions(self) -> tuple[Condition, ...]:
-        """Every condition of every match, once, with every theorem that needs it.
-
-        Once per statement and per range: a condition is tested or decided
-        over the instances of its statement and the sums it is under, so the
-        same claim needed by two statements is two rows, each over its own
-        (Codex, #341). One row for both was tested over the first statement's
-        instances alone, and a failure among the second's passed.
-        """
+        """Every condition of every match, once, with every theorem that needs it."""
         from loopty.hypotheses import structural_key
 
         found: dict[Any, Condition] = {}
@@ -1034,10 +807,6 @@ class Rewritten:
                 )
                 if key not in found and condition.kind == "index":
                     # a statement's conditions on indices under the same sums
-                    # are one row, as isl decides them in one question; under
-                    # other sums they are rows of their own, since one sum's
-                    # empty range must not make another's condition vacuous
-                    # (Codex, #341)
                     index.setdefault(_index_group(condition), []).append(key)
                 found.setdefault(key, condition)
                 names = needs.setdefault(key, [])
@@ -1092,11 +861,7 @@ class Rewritten:
 
 
 def _index_group(condition: Condition) -> Any:
-    """Which index conditions share a row: one statement's, under the same sums.
-
-    The statement's own loops (no bound of their own) do not part them; the
-    sums a condition is under, each with its range, do.
-    """
+    """Which index conditions share a row: one statement's, under the same sums."""
     from loopty.hypotheses import structural_key
 
     sums = tuple((name, bound) for name, bound in condition.over if bound is not None)
@@ -1111,11 +876,7 @@ def _listed(names: Sequence[str]) -> str:
 
 
 def _named(term: Term) -> set[str]:
-    """Every name ``term``'s statements mention: arrays, sizes, loops, in sums too.
-
-    The domains' parameters are named, and a reflected one, ``nl_cnt_r``,
-    names what it stands for, ``cnt[r]``.
-    """
+    """Every name ``term``'s statements mention: arrays, sizes, loops, in sums too."""
     out: set[str] = set()
     reflected = dict(term.reflected)
 
@@ -1145,14 +906,7 @@ def _named(term: Term) -> set[str]:
 
 
 def set_aside(before: Term, after: Term) -> Term:
-    """``after`` with the arrays it does not read, that ``before`` read, set aside.
-
-    A math step can leave an argument unread: once the inverse mass has
-    cancelled the mass, ``M`` is read nowhere. The schedule still takes it,
-    as the kernel does, and the compiled code has no argument for it
-    (:attr:`loopty.term.Term.set_aside`). An array an earlier step set
-    aside stays aside through the next, which does not read it either.
-    """
+    """``after`` with the arrays it does not read, that ``before`` read, set aside."""
     named = _named(after)
     before_named = _named(before)
     unread = tuple(
@@ -1186,21 +940,7 @@ def rewrite_term(
     equal_reads: bool = False,
     cite: bool = False,
 ) -> Rewritten:
-    """``term`` with what ``array`` stores rewritten by each theorem in turn.
-
-    With ``cite`` (a rewrite ``into=`` a program), a theorem whose left side
-    is nowhere in what ``array`` stores is not refused: it is kept as a claim
-    the row cites and applies nowhere. FlashAttention's
-    ``rewrite(window.o, by=online_softmax, into=streaming)`` is one: the claim
-    is about the program's loop, not about what the kernel stores. Nothing
-    checks the program against it, so the row does not rest on it: it says
-    the claim is not checked against the program.
-
-    Raises:
-        IllegalRewrite: If ``term`` stores nothing in ``array``, or a theorem's
-            left side is nowhere in what it stores: "state it the other way
-            round" where its right side is, and the statement otherwise.
-    """
+    """``term`` with what ``array`` stores rewritten by each theorem in turn."""
     from loopty.handles import statement_names
 
     stmts = [stmt for stmt in term.stmts if stmt.assignee.array == array]
@@ -1263,12 +1003,6 @@ def rewrite_term(
     )
 
 
-# }}}
-
-
-# {{{ the equality row
-
-
 def _over_words(term: Term, identity: Identity) -> str:
     """``the complex numbers`` or ``the reals``: what the row reads the terms over."""
     from loopty.summands import _number_sort
@@ -1289,16 +1023,7 @@ def _stated_statement(stmt: Stmt, term: Term) -> Any:
 
 @dataclass(frozen=True, eq=False)
 class MathRewrite(RewriteTerm):
-    """One theorem's step as the claim of its row, for Lean: ``T == T'`` where it holds.
-
-    One part per statement the step rewrote: for every instance of the
-    statement, wherever the theorem's conditions hold over the sums they are
-    under, what it stored before the step equals what it stores after,
-    over the reals or the complex numbers. The theorem is a hypothesis of the
-    part, restated as it was proved (:func:`cited`), and Lean rewrites the
-    goal with it, under the sums as well, each condition shown from the
-    part's hypotheses and the range of the sum it is under.
-    """
+    """One theorem's step as the claim of its row, for Lean: ``T == T'`` where it..."""
 
     step: Any = None
     owner: str = ""
@@ -1340,8 +1065,6 @@ class MathRewrite(RewriteTerm):
                 claim.hypotheses.extend(_domain_conditions(old))
                 if old.unnarrowed and old.guard is not None:
                     # the statement runs only where its guard holds, which its
-                    # domain does not say, and its conditions are tested there
-                    # (failing_point): T == T' is claimed there too (Codex, #341)
                     from loopty.math import as_stated
 
                     claim.hypotheses.append(as_stated(old.guard))
@@ -1404,16 +1127,7 @@ class MathRewrite(RewriteTerm):
 
 
 def _instances(step: Step, stmt_id: str, theorem: Any) -> list[tuple[Any, ...]]:
-    """The theorem at each place it matched, where its right side holds its left.
-
-    ``exp(x) == exp2(x * log2(exp(1)))`` states ``exp2`` as ``exp(... *
-    log(2))``, and Lean's ``simp only [h]`` rewrites the ``exp`` it puts
-    there again, and again: it never stops. Rewritten at each place it
-    matched instead, ``rw [h (s i)]``, it rewrites that place once. That
-    takes a theorem with no condition and places under no sum, where ``rw``
-    cannot reach; anywhere else, and for any other theorem, the list is
-    empty and the goal is rewritten by ``simp`` as before.
-    """
+    """The theorem at each place it matched, where its right side holds its left."""
     identity = step.identity
     if not isinstance(theorem, Forall) or theorem.guard is not None:
         return []
@@ -1493,12 +1207,7 @@ def _stmt_conditions(step: Step, stmt_id: str) -> list[Condition]:
 
 
 def _quantified(condition: Condition, stmt: Stmt) -> Any:
-    """A condition over the sums it is under, as a hypothesis of the statement's part.
-
-    ``c[t] - y[s] != 0`` under the sum over ``s`` is ``all(c[t] - y[s] != 0
-    for s in Fin[ns])``: the statement's loops are the part's own
-    variables, and a sum's binder is quantified over the sum's range.
-    """
+    """A condition over the sums it is under, as a hypothesis of the statement's p..."""
     loops = set(stmt.inames)
     binders = [
         (Var(name), FinType(bound))
@@ -1512,12 +1221,6 @@ def _quantified(condition: Condition, stmt: Stmt) -> Any:
             f"{condition.text} is under a sum with no bound loopty wrote"
         )
     return Forall(tuple(binders), condition.claim, None)
-
-
-# }}}
-
-
-# {{{ the rows
 
 
 def _drawn_equal(
@@ -1542,13 +1245,7 @@ def _drawn_equal(
 def _tables_at_hand(
     conditions: Sequence[Condition], term: Term, arguments: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    """The arrays the conditions on tables read, as the example inputs give them.
-
-    A draw keeps these and draws the rest: tables drawn at random are never
-    the inverse of one another, so every draw would break ``M^-1 M`` is the
-    identity and none would be compared. ``None`` where no condition is on
-    an array the kernel takes.
-    """
+    """The arrays the conditions on tables read, as the example inputs give them."""
     from loopty.unfolding import _read
 
     constant = {name for name, _ in term.tables}
@@ -1583,11 +1280,7 @@ def _data_conditions(groups: Any) -> tuple[Condition, ...]:
 
 
 def _meets(conditions: Sequence[Condition], term: Term, arguments: Any) -> bool:
-    """Whether a draw meets every condition at every point it is over.
-
-    With the term's constant tables beside the draw, which a condition on a
-    table reads, as :func:`condition_fact` gives them (Codex, #341).
-    """
+    """Whether a draw meets every condition at every point it is over."""
     given = {**dict(arguments), **dict(term.tables)}
     for condition in conditions:
         try:
@@ -1608,15 +1301,7 @@ def _drawn_terms(
     conditions: Sequence[Condition] = (),
     tables: Mapping[str, Any] | None = None,
 ) -> tuple[bool | None, str]:
-    """``before`` and ``after`` at drawn inputs agree in ``array``, on the interpreter.
-
-    ``True`` when every draw agrees at the array's class, ``False`` with the
-    first cell that differs, and ``None`` with why when nothing could be
-    compared. ``what`` names the step in the words. A draw that breaks one
-    of ``conditions``, the theorems' conditions on data, is not compared:
-    the theorems say nothing there (Codex, #341). ``tables`` are arrays each
-    draw takes as they are, the tables at hand (:func:`_tables_at_hand`).
-    """
+    """``before`` and ``after`` at drawn inputs agree in ``array``, on the interpr..."""
     from loopty.faithful import _NoSample, sample_arguments
     from loopty.interpret import InterpretError, interpret
     from loopty.tolerance import disagreement, output_class
@@ -1645,8 +1330,6 @@ def _drawn_terms(
         want, got = np.asarray(want), np.asarray(got)
         with np.errstate(all="ignore"):
             # a cell where one side is finite and the other is not is a
-            # disagreement (Codex, #341); one where both left the float range
-            # is not compared, since a draw may break the theorem's conditions
             either = np.isfinite(want) | np.isfinite(got)
             differs = np.asarray(disagreement(got, want, exactness)) & either
         if differs.any():
@@ -1687,12 +1370,7 @@ def equality_facts(
     condition_ids: Sequence[tuple[str, Condition]],
     arguments: Mapping[str, Any] | None = None,
 ) -> list[Fact]:
-    """One row per theorem: over ℝ or ℂ, what the array stores is unchanged.
-
-    ``identifier(detail)`` names a row; ``condition_ids`` are the rows of the
-    data conditions and read equalities used as hypotheses.
-    ``arguments`` are the example inputs, whose tables the draws keep.
-    """
+    """One row per theorem: over ℝ or ℂ, what the array stores is unchanged."""
     from loopty.hypotheses import structural_key
 
     out = []
@@ -1767,12 +1445,7 @@ def equality_facts(
 
 
 def _equality_words(rewritten: Rewritten, step: Step) -> str:
-    """The row's statement, in the ledger's words.
-
-    ``rewrite(out, by=conjugate_form): over the complex numbers, what out
-    stores is unchanged wherever c[t] - y[s] != 0: -(z[t] - c[t]) / (c[t] -
-    y[s]) becomes its conjugate form, in 5 places``.
-    """
+    """The row's statement, in the ledger's words."""
     from loopty.hypotheses import held_under, structural_key
 
     identity = step.identity
@@ -1821,12 +1494,6 @@ def _equality_words(rewritten: Rewritten, step: Step) -> str:
         f"{_over_words(step.before, identity)}, what {rewritten.array} stores is "
         f"unchanged{wherever}: {said} {becomes}, {places}"
     )
-
-
-# }}}
-
-
-# {{{ the conditions' rows
 
 
 def _sizes_of(term: Term, arguments: Mapping[str, Any]) -> dict[str, int]:
@@ -1901,7 +1568,6 @@ def _statement_points(stmt: Stmt, sizes: Mapping[str, int]) -> list[dict[str, in
 _MOST_POINTS = 2_000_000
 
 #: The decimal digits a table of each floating dtype carries: every number of
-#: that many significant digits is held exactly (C's ``DBL_DIG``, ``FLT_DIG``).
 _DIGITS = {
     np.dtype(np.float64): 15,
     np.dtype(np.complex128): 15,
@@ -1924,12 +1590,7 @@ def table_digits(claim: Any, values: Mapping[str, Any]) -> int:
 
 
 def _magnitude(expr: Any) -> Any:
-    """``expr`` with every value it reads taken positive and every term added.
-
-    ``sum(Mi[p, c] * M[c, q] for c ...)`` becomes ``sum(|Mi[p, c]| * |M[c,
-    q]| for c ...)``: the size of the terms a sum of table values adds,
-    which its rounding is relative to.
-    """
+    """``expr`` with every value it reads taken positive and every term added."""
     if isinstance(expr, bool | np.bool_):
         return expr
     if isinstance(expr, int | float | complex | np.number):
@@ -1978,17 +1639,7 @@ def _true(value: Any) -> bool:
 
 
 class _AtTheDigits:
-    """A condition on tables evaluated with its equations at the tables' digits.
-
-    Each table value is the exact number rounded to ``digits`` significant
-    digits, so a product of ``k`` of them is within ``k`` units of its
-    ``digits``-th digit, and so is a sum of such products of the sum of their
-    sizes. An equation ``a == b`` holds at the digits where ``|a - b| <=
-    k * 10**(1 - digits) * (|a| + |b|)``, the sizes those of :func:`_magnitude`
-    and ``k`` the cells it reads (at least one). Everything else is evaluated
-    as it is written. ``worst`` keeps the equation that came nearest its
-    allowance, as words.
-    """
+    """A condition on tables evaluated with its equations at the tables' digits."""
 
     def __init__(self, digits: int) -> None:
         self.digits = digits
@@ -2055,17 +1706,7 @@ def failing_point(
     term: Term,
     arguments: Mapping[str, Any],
 ) -> tuple[bool, str]:
-    """Whether ``condition`` holds at every point it is over, on ``arguments``.
-
-    ``(True, "4752 points")`` when it does, and ``(False, words)`` naming the
-    first point where it does not, as the body writes the claim.
-
-    A condition on tables is read with its equations at the tables' digits
-    (:class:`_AtTheDigits`): ``sum(Mi[p, c] * M[c, p] for c ...) == 1``
-    holds of a table of 15 digits where it is off by a few units of the
-    15th. One over no loop and no sum, a property of the tables as wholes,
-    is evaluated once, where the statement runs at all.
-    """
+    """Whether ``condition`` holds at every point it is over, on ``arguments``."""
     from lanky.terms import evaluate
 
     stmt = term.stmt(condition.stmt)
@@ -2151,11 +1792,7 @@ def condition_fact(
     where: str,
     text: str,
 ) -> Fact:
-    """The row of one condition: tested on the inputs, decided by isl, or at a table.
-
-    ``arguments`` are the example inputs, which a data condition is tested
-    on; without them the row is ``assumed`` and says so.
-    """
+    """The row of one condition: tested on the inputs, decided by isl, or at a table."""
     verb = "need" if " and " in condition.theorem else "needs"
     statement = f"{condition.text}, which {condition.theorem} {verb}"
     provenance: dict[str, Any] = {
@@ -2246,8 +1883,6 @@ def _decided_by_isl(condition: Condition, term: Term) -> tuple[bool | None, str]
         return None, "the statement runs over a set isl computed"
     pieces = list(described.disjuncts[0].constraints)
     # A theorem can mention a reduction extent absent from the output
-    # domain. Use the same size premises as Claim.close for those names.
-    # A signed scalar from a guard is not a size.
     nonneg = set(described.disjuncts[0].nonneg) | size_names(term)
     dims = list(described.dims)
     loops = set(stmt.inames)
@@ -2293,12 +1928,6 @@ def _decided_by_isl(condition: Condition, term: Term) -> tuple[bool | None, str]
     return True, f"{render(condition.claim)} holds on every point, isl decides"
 
 
-# }}}
-
-
-# {{{ the compared row
-
-
 #: The magnitudes the compared row draws the inputs at, beside the example's.
 EXTREMES = (1e-170, 1e170)
 
@@ -2309,15 +1938,7 @@ DRAWS = 3
 def _within_precision(
     arguments: Mapping[str, Any], factor: float, written: set[str]
 ) -> float:
-    """``factor``, or, where the narrowest floating array read cannot hold it,
-    the square root of that precision's largest (or smallest normal) number.
-
-    A single-precision kernel scaled by 1e170 would see every input as
-    infinity and every small one as zero, and the note would say nothing;
-    scaled by about 1.8e19 (or 1.1e-19), its inputs are still numbers, and
-    a product of two of them still fits. Double precision holds both of
-    :data:`EXTREMES`, so they stay as they are.
-    """
+    """``factor``, or, where the narrowest floating array read cannot hold it, the..."""
     widths = [
         np.finfo(array.dtype)
         for name, value in arguments.items()
@@ -2424,19 +2045,7 @@ def compared_fact(
     where: str,
     name: str,
 ) -> Fact:
-    """The compiled rewritten schedule against the native kernel, measured.
-
-    The schedule compiled is ``rows.schedule``, the one the step made, and
-    not a later schedule the facts are asked of: a step after it, failing or
-    undoing it, leaves this row as it was. Only the example inputs come from
-    the schedule asked.
-
-    On the example inputs, where a disagreement fails the row, and with the
-    inputs scaled to the magnitude extremes of :data:`EXTREMES`, where a
-    cell the native run computes finite and the compiled one does not, or
-    one beyond the class's tolerance, is a note with the input: the rewrite
-    changes the float range, as sumpy's arithmetic does, and the row says so.
-    """
+    """The compiled rewritten schedule against the native kernel, measured."""
     from loopty.executor import exactness_of_output
 
     kernel = rows.kernel
@@ -2584,21 +2193,8 @@ def compared_fact(
     return fact(Status.TESTED, words, outputs=outputs, notes=notes, drawn=drawn)
 
 
-# }}}
-
-
-# {{{ the rows of one math step
-
-
 class Rows:
-    """The rows of one math step, made when they are first asked for.
-
-    ``schedule`` is the schedule the step left, which the compared row
-    compiles, ``kernel`` the kernel whose body is the reference, and
-    ``where`` the line the step was taken at. The rows of a schedule built
-    on from this one are the same rows: each is keyed by the steps up to the
-    math step (:meth:`facts`).
-    """
+    """The rows of one math step, made when they are first asked for."""
 
     def __init__(
         self,
@@ -2655,9 +2251,6 @@ class Rows:
             return cached[1]
         made = self._make(schedule, arguments)
         # the arguments are kept with their rows, so that their id is not
-        # reused by another schedule's while the entry lives, and what they
-        # hold is in the key, so that inputs changed in place are asked
-        # again (Codex, #341)
         self._made[key] = (arguments, made)
         return made
 
@@ -2690,8 +2283,6 @@ class Rows:
         ]
         if rewritten.tables:
             # sums of tables kept once: each theorem's step is a row, as with
-            # no keep=, and reading the kept tables where their sums were is
-            # one more (hoisted_facts)
             equal = [
                 *equality_facts(
                     rewritten, owner, self.identifier, self.where, data, arguments
@@ -2800,12 +2391,7 @@ def _schedule_name(rows: Rows, kernel: Any) -> str | None:
 
 
 def _cost_notes(rewritten: Rewritten) -> list[str]:
-    """What a rewrite that nests sums and stores none costs each cell, and the fix.
-
-    Without ``keep=``, a cell of the array still adds every term of every
-    nested sum: the nesting saves nothing until the sums it nests are
-    stored.
-    """
+    """What a rewrite that nests sums and stores none costs each cell, and the fix."""
     from loopty.term import Reduction as Kernels
 
     notes = []
@@ -2831,20 +2417,8 @@ def _nesting(expr: Any, kind: type) -> int:
     return 0
 
 
-# }}}
-
-
-# {{{ structural rewrites: keep= and into=
-
-
 def _fold(exprs: Sequence[Any], binder: str) -> Any:
-    """The one term ``exprs`` are at ``binder = 0, 1, ...``, or ``None``.
-
-    The matches a sum the trace wrote out gives, one per term, differ only
-    where the sum's binder was: ``Fr[0, i, a]``, ``Fr[1, i, a]``,
-    ``Fr[2, i, a]`` are ``Fr[d, i, a]``. Every other place is the same in
-    all of them.
-    """
+    """The one term ``exprs`` are at ``binder = 0, 1, ...``, or ``None``."""
     from loopty.hypotheses import structural_key
 
     count = len(exprs)
@@ -2885,13 +2459,7 @@ _NO_FOLD = object()
 
 
 def _chain(expr: Any, depth: int) -> list[Any] | None:
-    """The sums nested in ``expr``, outermost first, each a factor of the one outside.
-
-    ``sum(Ft[k, c] * sum(Fs[j, b] * sum(Fr[i, a] * u[c, b, a] ...) ...) ...)``
-    is three: the sum over ``c``, the one over ``b`` in its body, and the one
-    over ``a`` in that. ``None`` when ``expr`` nests fewer than ``depth``
-    such sums.
-    """
+    """The sums nested in ``expr``, outermost first, each a factor of the one outs..."""
     out = []
     node = expr
     while isinstance(node, LankySum) and len(out) < depth:
@@ -2934,15 +2502,7 @@ def _replaced_node(expr: Any, old: Any, new: Any) -> Any:
 def _kept_indices(
     inner: LankySum, loops: Sequence[str], summed: Sequence[str] = ()
 ) -> list[str] | None:
-    """The loops a kept sum is stored over, in the order the passes run.
-
-    The cell of the array the sum reads along its binder, ``w[x, d, e, c, b,
-    a]`` in ``sum(Fr[d, i, a] * w[x, d, e, c, b, a] for a ...)``, with the
-    binder's place taken by the loop of the factor that runs along it,
-    ``i``: the pass along ``r`` stores ``w`` with ``a`` replaced by ``i``.
-    Any other loop the sum names is put after, in the statement's order.
-    ``None`` when the sum's free names are not loops.
-    """
+    """The loops a kept sum is stored over, in the order the passes run."""
     from loopty.hypotheses import _names as names_of
 
     ((binder, _sort),) = inner.binders
@@ -2988,12 +2548,7 @@ def _index_tuple(cell: prim.Subscript) -> tuple[Any, ...]:
 
 
 def _extent(name: str, stmt: Stmt, term: Term, bounds: Mapping[str, Any]) -> Any:
-    """The extent of a loop of a kept array: a sum's bound, or an axis the loop indexes.
-
-    A loop of the statement is as long as the axis it indexes on its own in
-    the cell the statement stores, ``x`` of ``grad[x, e, k, j, i]`` the
-    first axis of ``grad``.
-    """
+    """The extent of a loop of a kept array: a sum's bound, or an axis the loop in..."""
     if name in bounds:
         return bounds[name]
     types = term.array_types
@@ -3017,26 +2572,7 @@ def _fresh_name(stem: str, taken: set[str]) -> str:
 
 
 def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
-    """The rewrite with the sums its right side nests stored, ``keep=("r_pass", ...)``.
-
-    Where the right sides add sums of tables, and are no one nest of passes
-    or the theorems need conditions on data or tables, each name stores one
-    sum of tables, in the order the statement reads them, computed once
-    (:func:`_keep_sums`): ``keep=("D", "L")``. Otherwise:
-
-    Each name stores one nested sum, innermost first, over the loops it reads
-    (:func:`_kept_indices`), in a statement of its own that runs before the
-    rewritten one; the next sum out reads the kept array where it summed.
-    The matches one written-out sum gave, one per term, are folded back into
-    one nest over the sum's binder (:func:`_fold`). The kept arrays are the
-    term's own, as a program's are, and each nest is a scope its handle
-    names: ``factored.r_pass`` and ``factored.r_pass.c``.
-
-    Raises:
-        IllegalRewrite: If the names are not new names, the rewrite changed
-            more than one statement, the theorem nests fewer sums than are
-            kept, or the matches do not fold.
-    """
+    """The rewrite with the sums its right side nests stored, ``keep=("r_pass", ....."""
     from loopty.flow import domain_set
     from loopty.hypotheses import substitute
     from loopty.term import Access, Binder, Callsite
@@ -3067,8 +2603,6 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
     stmt = term.stmt(stmt_id)
     original = rewritten.before.stmt(stmt_id)
     # sums of tables, each computed once, where the right sides are no one nest
-    # of passes, or where the theorems need conditions on data or tables: each
-    # theorem's step is then a row of its own, which Lean proves under them
     conditional = any(
         condition.kind != "index" for match in matches for condition in match.conditions
     )
@@ -3206,8 +2740,6 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
         cell = prim.Subscript(Var(name), tuple(Var(index) for index in indices))
         outer = _replaced_node(outer, inner, cell)
     # A theorem can spell the surviving reduction differently from its
-    # source. For a whole two-axis reduction, keep its first loop handle
-    # usable by alpha-renaming the outer sum when capture is impossible.
     if (
         len(names) == len(matches) == 1
         and matches[0].old is original.expr
@@ -3246,12 +2778,7 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
 
 
 def _one_chain(stmt: Stmt, matches: Sequence[Match], kept: int) -> bool:
-    """Whether the matches are one theorem's nest of sums, as ``keep=`` stores passes.
-
-    One match, or the matches one written-out sum gave, of one theorem, whose
-    right side nests at least ``kept + 1`` sums, each a factor of the one
-    outside it (:func:`_chain`).
-    """
+    """Whether the matches are one theorem's nest of sums, as ``keep=`` stores pas..."""
     if len({id(match.identity) for match in matches}) != 1:
         return False
     generic = matches[0].replaced
@@ -3267,14 +2794,7 @@ def _one_chain(stmt: Stmt, matches: Sequence[Match], kept: int) -> bool:
 
 @dataclass(frozen=True, eq=False)
 class _TableSum:
-    """The sums of tables of a rewritten statement that are one sum at other indices.
-
-    ``template`` is the sum's body with its binders ``_b0, ...`` and each
-    index that names none of them a parameter ``_p0, ...``; ``bounds`` the
-    binders' bounds; ``occurrences`` each place the sum is, with the indices
-    its parameters stand for there; ``axes`` the extent of each parameter,
-    the axis of the array it first indexes.
-    """
+    """The sums of tables of a rewritten statement that are one sum at other indices."""
 
     template: Any
     binders: tuple[str, ...]
@@ -3285,16 +2805,7 @@ class _TableSum:
 
 
 def _table_sums(rewritten: Rewritten, stmt_id: str) -> list[_TableSum] | None:
-    """The sums the theorems' right sides add that read only tables, in order.
-
-    A sum of tables is innermost (it holds no other sum), reads only arrays
-    no statement writes, and reads them at its own binders and at indices
-    that name none of them, which become its parameters: ``sum(Mi[i, a] *
-    S[a, r] for a ...)`` is ``D[i, r]``, and ``sum(Mi[j, b] * S[b, s] for b
-    ...)`` the same sum at ``(j, s)``. The sums are grouped so, in the order
-    the statement first reads them. ``None`` where the rewrite added no such
-    sum.
-    """
+    """The sums the theorems' right sides add that read only tables, in order."""
     from loopty.hypotheses import structural_key
     from loopty.trace import reductions_in
 
@@ -3349,17 +2860,7 @@ def _table_sums(rewritten: Rewritten, stmt_id: str) -> list[_TableSum] | None:
 def _templated(
     found: Reduction, written: set[str], types: Mapping[str, Any]
 ) -> tuple[Any, tuple[Any, ...], tuple[Any, ...]] | None:
-    """A sum's body as a template: binders ``_b*``, the other indices ``_p*``.
-
-    Returns the template, the indices each parameter stands for here, and
-    the extent of the axis each first indexes; ``None`` where the sum reads
-    an array some statement writes, a variable outside an index, or an
-    array whose axes are not a box of extents, or reads one index on axes of
-    two extents: a kept table would run over the first array's axis, and
-    read the other's past its end. So is a sum with an index that mixes its
-    binder with a name of the loops around it, ``T[q + i]``, which would
-    leave ``i`` free in the table.
-    """
+    """A sum's body as a template: binders ``_b*``, the other indices ``_p*``."""
     from loopty.hypotheses import structural_key, substitute
 
     binders = {iname: Var(f"_b{k}") for k, iname in enumerate(found.inames)}
@@ -3426,15 +2927,7 @@ def _keep_sums(
     text: str,
     at: str,
 ) -> Rewritten:
-    """The rewrite with its first sums of tables each computed once, by name.
-
-    ``keep=("D", "L")`` stores the first sum of tables the statement reads
-    in ``D`` and the next in ``L``, each over its parameters (:func:`_table_sums`),
-    in a statement of its own that runs before the rewritten one and no
-    loop of it encloses; the statement then reads ``D[i, r]`` where the sum
-    was. Its cells are what the sum is at every index of the tables, so
-    each is computed once, however many elements the statement runs over.
-    """
+    """The rewrite with its first sums of tables each computed once, by name."""
     from loopty.flow import domain_set
     from loopty.hypotheses import substitute
     from loopty.term import Access, Binder, Callsite
@@ -3452,8 +2945,6 @@ def _keep_sums(
     for depth, (name, found) in enumerate(zip(names, sums, strict=False)):
         occurrence, first = found.occurrences[0]
         # each loop as the source names the index it stands for, at its first
-        # occurrence; an index that is a number there, the face's end of
-        # ends[0, c], by a letter of its own
         stems = [
             spelled.get(item.name, item.name)
             if isinstance(item, prim.Variable)
@@ -3539,13 +3030,7 @@ def _keep_sums(
 
 
 def _kept_dtype(reduction: Reduction, term: Term) -> Any:
-    """Store the whole reduction in the type the lowering computes it in.
-
-    Promotion includes literals, operators, conversions and accumulation, as
-    it does when lowering the unkept expression. Looking only at array types
-    misses integer true division and real or complex literals (#349). An
-    unknown type cannot safely be guessed from the eventual output.
-    """
+    """Store the whole reduction in the type the lowering computes it in."""
     from lanky.prelude import Complex, Real
 
     from loopty.contract import compiled_storage
@@ -3607,12 +3092,7 @@ def _replaced_identity(expr: Any, old: Any, new: Any) -> Any:
 
 
 def _renumbered(stmts: Sequence[Stmt]) -> tuple[Stmt, ...]:
-    """The statements in sequence at the top of the loop tree, in this order.
-
-    Each statement's position among the outermost blocks is the first entry
-    of its :attr:`~loopty.term.Stmt.order`; a statement that shared a block
-    with the one before keeps sharing it.
-    """
+    """The statements in sequence at the top of the loop tree, in this order."""
     out: list[Stmt] = []
     block = -1
     previous = None
@@ -3627,18 +3107,7 @@ def _renumbered(stmts: Sequence[Stmt]) -> tuple[Stmt, ...]:
 
 
 def into_term(rewritten: Rewritten, target: Any, source: Any, text: str) -> Rewritten:
-    """The rewrite with a program the file has as what the schedule compiles.
-
-    ``rewrite(weak_grad.grad, by=sum_factorization, into=passes)``: the
-    program takes the kernel's arguments, by name and in order, and its
-    term is what the schedule compiles. The claim is that it leaves what the
-    kernel's statement says, which today's unfolding of what its calls
-    store proves (:func:`structural_proof`).
-
-    Raises:
-        IllegalRewrite: If ``target`` is no program, or does not take the
-            kernel's arguments.
-    """
+    """The rewrite with a program the file has as what the schedule compiles."""
     from loopty.kernel import Program
 
     if not isinstance(target, Program):
@@ -3666,12 +3135,7 @@ def _arity_of(typ: Any) -> int | None:
 
 
 def statement_claims(term: Term, arrays: Sequence[str]) -> list[Any]:
-    """What ``term``'s statements store in ``arrays``, as claims about what it leaves.
-
-    One per statement: at every instance, the cell it stores is what it
-    computes, read over the reals or the complex numbers, the sums lanky's.
-    The postcondition a structural rewrite's passes are proved to leave.
-    """
+    """What ``term``'s statements store in ``arrays``, as claims about what it lea..."""
     out = []
     for stmt in term.stmts:
         if stmt.assignee.array not in arrays:
@@ -3689,17 +3153,7 @@ def structural_proof(
     owner: str,
     identifier: Any,
 ) -> tuple[Any, tuple[Fact, ...], str]:
-    """The claim of a structural rewrite for Lean, and the facts it rests on.
-
-    The kernel's statement of the rewritten array is the postcondition of
-    what the schedule compiles, and :func:`loopty.unfolding.unfolded`
-    proves it from what that term's statements store and the theorems, as a
-    program's postcondition is proved (R4): unfold the kept arrays (or the
-    program's calls), rewrite each instance of a theorem's side, write the
-    literal sums out, ``ring``. Returns the term of the row (``None`` with
-    the reason when nothing unfolds), the ``single-assignment`` facts the
-    equations rest on, and words for the provenance.
-    """
+    """The claim of a structural rewrite for Lean, and the facts it rests on."""
     from loopty.dataflow import _stored, program_stores
     from loopty.unfolding import unfolded
 
@@ -3746,15 +3200,7 @@ def structural(
     shown: str,
     at: str = "",
 ) -> Rewritten:
-    """The rewrite with its nested sums stored (``keep=``), or into a program.
-
-    Raises:
-        IllegalRewrite: If both are given, or a rewritten statement runs
-            under a guard: the passes run at every instance, so a kept pass
-            would compute, and read, where the guard keeps the statement
-            from, and the claim Lean is asked would say more than the kernel
-            (Codex, #341).
-    """
+    """The rewrite with its nested sums stored (``keep=``), or into a program."""
     if keep is not None and into is not None:
         raise IllegalRewrite(
             f"{text}: keep= derives the passes and into= names them; give one"
@@ -3869,19 +3315,9 @@ def structural_facts(
     condition_ids: Sequence[str],
     arguments: Mapping[str, Any] | None = None,
 ) -> list[Fact]:
-    """The rows of a structural rewrite: what the passes leave, and their own facts.
-
-    The claim that what the schedule compiles leaves the kernel's statement
-    in the array, tested by draws of both terms on the interpreter and
-    proved by Lean through :func:`structural_proof`; the
-    ``single-assignment`` facts its equations rest on; and the kept arrays'
-    facts, in bounds, distinct writes and stored before read, decided by
-    isl (:func:`kept_facts`).
-    """
+    """The rows of a structural rewrite: what the passes leave, and their own facts."""
     proof, assignment, detail_words = structural_proof(rewritten, owner, identifier)
     # A claim cited into= a program rewrites no term of the statement, and nothing
-    # ties it to the program's loop: the row is worth the runs that test it and not
-    # the claim, so the claim is not among what the row rests on.
     conditions = _data_conditions(match.conditions for match in rewritten.matches)
     agreed, detail = _drawn_terms(
         rewritten.before,
@@ -3940,14 +3376,7 @@ def structural_facts(
 def hoisted_facts(
     rewritten: Rewritten, owner: str, identifier: Any, where: str
 ) -> list[Fact]:
-    """The rows of sums of tables kept once: reading them changes nothing; their facts.
-
-    The claim that the statement, reading each kept table where its sum was,
-    stores what it stored with the sums in place: tested by draws of both
-    terms on the interpreter, and proved by Lean by unfolding each kept
-    table into the sum it stores (:func:`loopty.unfolding.unfolded`, with no
-    theorem). Then the kept tables' own facts (:func:`kept_facts`).
-    """
+    """The rows of sums of tables kept once: reading them changes nothing; their f..."""
     from loopty.dataflow import _stored
     from loopty.unfolding import unfolded
 
@@ -4055,11 +3484,7 @@ def _subscripts(expr: Any) -> list[Any]:
 
 
 def kept_facts(rewritten: Rewritten, owner: str, identifier: Any) -> list[Fact]:
-    """The kept arrays' facts: in bounds, distinct writes, and stored before read.
-
-    Stated as for a kernel whose arrays the kept ones are, decided by isl
-    where they are made, so that ``loopty run`` shows them settled.
-    """
+    """The kept arrays' facts: in bounds, distinct writes, and stored before read."""
     if not rewritten.kept:
         return []
     from loopty.oracle import IslOracle
@@ -4101,6 +3526,3 @@ def kept_facts(rewritten: Rewritten, owner: str, identifier: Any) -> list[Fact]:
             pass
         out.append(fact)
     return out
-
-
-# }}}

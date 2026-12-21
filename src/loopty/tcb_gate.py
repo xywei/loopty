@@ -1,29 +1,4 @@
-"""Permanent TCB default-deny domain-contract gate for backend ISA templates.
-
-Closes the class of backend template soundness bugs where a specialized ISA
-lowering template (``wmma``, ``dmma``, ``dot_isa``, ``wasm`` ``kbatch`` / SIMD
-dot idioms, etc.) could silently drop a ``Where[...]`` mask, ragged ``Sigma``
-bound, reduction ``if`` clause, or statement guard and emit unmasked code.
-
-Design invariants:
-- **Zero heavy top-level imports**: importing this module never pulls in
-  ``islpy``, ``loopy``, ``pyopencl``, ``numpy``, or ``lanky``, keeping
-  ``import loopty`` fast and lazy.
-- **Strict default-deny exact ISL set equality**: every statement domain,
-  reduction domain, and polyhedral array domain is checked for exact ISL set
-  equality against canonical masks:
-  - ``"dense"``: exact box ``0 <= ax < N`` on every axis;
-  - ``"causal"``: exact box cut by ``0 <= j <= i`` (with outer axis ``i``
-    strictly preceding inner axis ``j``);
-  - ``"sliding_window"``: exact box cut by ``max(0, i - W + 1) <= j <= i``
-    (with positive window width ``W >= 2`` for constant ``W``, or symbolic
-    ``W >= 1``).
-- **Never loose regex or name matching**: any unrecognized ``Where``
-  constraint (e.g., ``j % 2 == 0``, ``j >= i``, ``i != j``, ``i + j < n``),
-  ragged/reflected bound, union domain, or unsupported ``if`` guard raises
-  :class:`UnsupportedTemplateLowering` naming the exact template, statement,
-  and offending ISL constraint.
-"""
+"""Permanent TCB default-deny domain-contract gate for backend ISA templates."""
 
 from __future__ import annotations
 
@@ -43,17 +18,7 @@ KNOWN_MASKS: frozenset[str] = frozenset({"dense", "causal", "sliding_window"})
 
 
 class UnsupportedTemplateLowering(ValueError):
-    """Raised when a backend ISA template refuses an unsupported domain/guard.
-
-    Attributes
-    ----------
-    template_name:
-        Exact name of the backend lowering template that refused the kernel.
-    stmt_id:
-        Statement id (or array name) whose domain or guard failed verification.
-    constraint:
-        Offending ISL domain / constraint / guard description.
-    """
+    """Raised when a backend ISA template refuses an unsupported domain/guard."""
 
     def __init__(
         self,
@@ -208,11 +173,7 @@ def _domain_uses_param(dset: Any, param_name: str) -> bool:
 
 
 def _build_canonical_box(dset: Any) -> Any | None:
-    """Build exact canonical box ``{ [x_0, ..., x_{k-1}] : 0 <= x_d <= hi_d }``.
-
-    Returns ``None`` if any axis has non-zero lower bound or a piecewise
-    (multi-branch ``min``/``max``) upper bound.
-    """
+    """Build exact canonical box ``{ [x_0, ..., x_{k-1}] : 0 <= x_d <= hi_d }``."""
     import islpy as isl
 
     dset = dset.coalesce()
@@ -288,12 +249,7 @@ def _classify_isl_domain(
     ref_box: Any | None = None,
     reduction_axes: frozenset[str] | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Classify an ISL set via strict exact ISL set equality.
-
-    Returns ``(mask_kind, metadata)`` where ``mask_kind`` is one of
-    ``"dense"``, ``"causal"``, ``"sliding_window"``, or ``None`` if the set
-    does not exactly match any canonical mask.
-    """
+    """Classify an ISL set via strict exact ISL set equality."""
     import islpy as isl
 
     dset = dset.coalesce()
@@ -476,46 +432,7 @@ def verify_template_domain_contract(
     reduction_axes: Sequence[str] | None = None,
     allow_guards: bool = False,
 ) -> DomainContractCertificate:
-    """Strictly verify that ``term_or_sched`` obeys a template's domain contract.
-
-    Inspects EVERY active statement domain, reduction domain, guard/predicate,
-    and polyhedral array domain using exact ISL set equality (default-deny).
-
-    Parameters
-    ----------
-    term_or_sched:
-        A Loopty :class:`~loopty.term.Term`, :class:`~loopty.kernel.Kernel`,
-        or :class:`~loopty.schedule.Schedule`.
-    template_name:
-        Human-readable backend template name (included in certificates and
-        refusal diagnostics).
-    supported_masks:
-        Canonical mask kinds accepted by the template; subset of
-        ``("dense", "causal", "sliding_window")``. Defaults to ``("dense",)``.
-    reduction_axes:
-        Optional collection of reduction/key axis names; when supplied, any
-        ``"causal"`` or ``"sliding_window"`` mask on a domain containing one
-        of these axes must constrain one of them.
-    allow_guards:
-        When ``False`` (default), any statement guard, reduction ``if`` clause,
-        or inline ``If``/``Masked`` predicate is refused loudly. When ``True``,
-        affine guards fully captured by ISL (empty ``unnarrowed``) are still
-        checked against ``supported_masks`` via exact ISL equality, while
-        unnarrowed guards (e.g. ``i != j`` or data-dependent predicates) are
-        still refused.
-
-    Returns
-    -------
-    DomainContractCertificate
-        Issued only when every checked domain and predicate passes exact ISL
-        verification.
-
-    Raises
-    ------
-    UnsupportedTemplateLowering
-        On any unrecognized ``Where`` constraint, unsupported canonical mask,
-        ragged/reflected bound, union domain, or disallowed ``if`` guard.
-    """
+    """Strictly verify that ``term_or_sched`` obeys a template's domain contract."""
     from loopty.named import as_isl_set
 
     allowed_masks = _normalize_supported_masks(supported_masks)

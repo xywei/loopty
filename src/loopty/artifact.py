@@ -1,59 +1,4 @@
-"""The compiled-artifact check: what the C build of a schedule actually does.
-
-The design idea. A schedule's facts are about its term, and the term is
-lowered to C and compiled. A property that holds of the term can be broken
-by the compiler: a sum the term keeps in source order, reassociated by a
-vectorizer; a product and a sum the kernel keeps apart, fused into one
-multiply-add; a library function replaced by a vector or finite-only
-variant. Proof-gated systems that verify down to machine code (Selune is
-one) found exactly this: a property proved of the source and broken by the
-compiler, caught only by reading its intermediate code and its machine
-code. :func:`artifact_facts` reads them.
-
-*What it reads.* The schedule is compiled on its example inputs as the
-executor compiles it, and the shared library loaded for the call, its
-source and its kernel symbol are found in loopy's executor. The same source
-is built again in a scratch directory with the identical command and a dump
-option: GCC's optimized GIMPLE (``-fdump-tree-optimized``), or clang's LLVM
-IR (``-S -emit-llvm``). The rebuilt kernel symbol's machine code is compared
-with the loaded one's, so that the dump is bound to the build that runs;
-where they differ, the check declines. Then, in the kernel's function only:
-
-* a floating reduction GCC reassociates (``.REDUC_PLUS``, ``REDUC_PLUS_EXPR``,
-  ``.REDUC_FMAX``, ``.REDUC_FMIN``; ``.FOLD_LEFT_PLUS`` keeps the order and
-  is allowed), or an LLVM ``fadd``, ``fsub``, ``fmul`` or vector reduction
-  carrying ``reassoc`` or ``fast``;
-* a fused multiply-add: GCC's ``.FMA``, ``.FMS``, ``.FNMA``, ``.FNMS``,
-  LLVM's ``llvm.fmuladd``, ``llvm.fma`` or a ``contract`` flag, and in the
-  machine code of the kernel symbol the x86-64 ``vfmadd``, ``vfmsub``,
-  ``vfnmadd``, ``vfnmsub`` and the AArch64 ``fmadd``, ``fmsub``,
-  ``fnmadd``, ``fnmsub``, ``fmla``, ``fmls`` (a call into the C library is
-  outside the symbol);
-* the effective flags, ``-Q --help=optimizers`` under the command (GCC):
-  ``-fassociative-math``, ``-freciprocal-math``,
-  ``-funsafe-math-optimizations`` or ``-ffinite-math-only`` enabled, or
-  ``-ffp-contract=fast`` where the kernel pins contraction off;
-* the imports, ``nm -D --undefined-only``: a ``*_finite`` variant or a
-  vector variant (``_ZGV*``) of a library function.
-
-*What it states.* One fact of kind ``compiled-artifact``: the build keeps
-every exact accumulation in source order (where the kernel has one), fuses
-no multiply-add (where the kernel pins contraction off), enables no unsafe
-floating-point optimization, and calls the library functions it names in
-their scalar, IEEE form; a function the build computes in its own code, as
-``sqrt`` is an instruction where a call sets no ``errno``, is named apart
-and not said to be called. ``decided`` by ``loopty-artifact`` at the trust
-class of a decision procedure for the fragment it reads, resting on one
-``assumed`` fact about the compilers: GCC reassociates floating-point
-operations only under ``-fassociative-math`` and LLVM only where an
-instruction carries ``reassoc``, and neither fuses where its intermediate
-code shows no fused operation. ``refuted`` with the offending line as the
-witness. ``assumed`` where it declines: an OpenCL build, whose device
-compiler is not read in this pass; a build loopy's executor does not expose;
-a dump that cannot be bound to the build; a reassociating construct in a
-kernel that also has an accumulation allowed to reassociate, which this
-check cannot attribute.
-"""
+"""The compiled-artifact check: what the C build of a schedule actually does."""
 
 from __future__ import annotations
 
@@ -82,7 +27,6 @@ __all__ = [
 KIND = "compiled-artifact"
 
 #: Flags appended to the rebuild that binds the dump to the loaded library,
-#: and to nothing else: a test sets it to show a rebuild that does not match.
 _REBUILD_EXTRA: tuple[str, ...] = ()
 
 #: GIMPLE internal functions and codes that reassociate a floating reduction.
@@ -105,9 +49,6 @@ _UNSAFE = (
 )
 
 
-# {{{ scans
-
-
 def _function_blocks(text: str, start: re.Pattern[str], end: Any) -> str | None:
     """The lines of every function ``start`` matches the header of, or ``None``."""
     out: list[str] = []
@@ -126,11 +67,7 @@ def _function_blocks(text: str, start: re.Pattern[str], end: Any) -> str | None:
 
 
 def gimple_function(dump: str, symbol: str) -> str | None:
-    """``symbol``'s function in GCC's optimized GIMPLE dump, and its clones.
-
-    A part GCC splits out of it, ``symbol.part.0``, or a clone of it, is
-    read with it: the code moved there is the kernel's too.
-    """
+    """``symbol``'s function in GCC's optimized GIMPLE dump, and its clones."""
     name = re.escape(symbol)
     return _function_blocks(
         dump,
@@ -160,12 +97,7 @@ def _declared_types(block: str) -> dict[str, str]:
 
 
 def scan_gimple(block: str) -> tuple[list[str], list[str]]:
-    """The reassociating reductions and the fused multiply-adds of a GIMPLE function.
-
-    A reduction is counted where its operand is declared floating, or where
-    its type is not found (a construct of unknown type is not assumed
-    harmless).
-    """
+    """The reassociating reductions and the fused multiply-adds of a GIMPLE function."""
     types = _declared_types(block)
     reassociating = []
     fused = []
@@ -245,12 +177,6 @@ def bad_imports(symbols: Sequence[str]) -> list[str]:
     ]
 
 
-# }}}
-
-
-# {{{ running tools
-
-
 def _run(command: Sequence[str], *, cwd: str | None = None) -> tuple[int, str, str]:
     try:
         done = subprocess.run(
@@ -267,12 +193,7 @@ def _run(command: Sequence[str], *, cwd: str | None = None) -> tuple[int, str, s
 
 
 def disassembly(library: str, symbol: str) -> str | None:
-    """The instruction lines of ``symbol`` in ``library``, and of its clones.
-
-    Addresses and bytes are kept, so that two libraries built alike give the
-    same text; a part the compiler split out of the symbol
-    (``symbol.part.0``, a local symbol) is read with it.
-    """
+    """The instruction lines of ``symbol`` in ``library``, and of its clones."""
     code, out, _err = _run(["objdump", "-d", library])
     if code != 0:
         return None
@@ -303,12 +224,6 @@ def _sha256(data: bytes | str) -> str:
     if isinstance(data, str):
         data = data.encode()
     return hashlib.sha256(data).hexdigest()
-
-
-# }}}
-
-
-# {{{ the build
 
 
 @dataclass
@@ -395,11 +310,7 @@ class VectorizationReport:
 def vectorization_report(
     schedule: Any, arguments: Mapping[str, Any]
 ) -> VectorizationReport:
-    """Run a checked host call on copies, then replay the build with diagnostics.
-
-    Locations in the compiler output refer to ``source``. A compiler can
-    report several attempts for the same line, including failed alternatives.
-    """
+    """Run a checked host call on copies, then replay the build with diagnostics."""
     if schedule.target != "c":
         raise ValueError("vectorization remarks require a host C schedule")
     build = loaded_build(schedule, arguments)
@@ -426,12 +337,6 @@ def vectorization_report(
 def _shared(build: Build, source: str, out: str, extra: Sequence[str]) -> list[str]:
     """The command building ``source`` into the library ``out``, as codepy does."""
     return [*build.command, *extra, *build.link, source, *build.libraries, "-o", out]
-
-
-# }}}
-
-
-# {{{ the facts
 
 
 def assumption_fact(compiler: str) -> Fact:
@@ -488,11 +393,7 @@ def _accumulations(term: Any) -> tuple[bool, bool]:
 
 
 def _library_calls(term: Any) -> list[str]:
-    """The C library's functions the term calls, by the names the C library has.
-
-    A function of :mod:`loopty.math` by its own name, and a library function
-    (:mod:`loopty.library`) by the symbol it calls on the C target.
-    """
+    """The C library's functions the term calls, by the names the C library has."""
     import pymbolic.primitives as prim
 
     from loopty.library import registered
@@ -512,8 +413,7 @@ def _library_calls(term: Any) -> list[str]:
 
 
 def _imported(name: str, listed: Sequence[str]) -> bool:
-    """Whether a library imports ``name``: itself, its ``float`` or complex
-    form, or ``sincos`` for ``sin`` and ``cos``."""
+    """Whether a library imports ``name``: itself, its ``float`` or complex form,..."""
     symbols = {symbol.split("@", 1)[0] for symbol in listed}
     forms = {name, f"{name}f", f"c{name}"}
     if name in ("sin", "cos"):
@@ -522,13 +422,7 @@ def _imported(name: str, listed: Sequence[str]) -> bool:
 
 
 def _call_parts(calls: Sequence[str], listed: Sequence[str] | None) -> list[str]:
-    """What the statement says of the library functions the kernel calls.
-
-    Those the build imports are called from the C library; the rest it
-    computes in its own code, as ``sqrt`` is an instruction where a call sets
-    no ``errno`` (:data:`loopty.lower.MATH_ERRNO_FLAG`). Where the imports are
-    not read, the statement says either.
-    """
+    """What the statement says of the library functions the kernel calls."""
     if not calls:
         return []
     if listed is None:
@@ -556,14 +450,7 @@ def artifact_facts(
     *,
     build_flags: Sequence[str] | None = None,
 ) -> tuple[Fact, ...]:
-    """The ``compiled-artifact`` fact of ``schedule``'s C build, and its assumption.
-
-    ``arguments`` are the call the schedule is compiled for, its example
-    inputs (or its file's) when none are given. ``build_flags`` reads a
-    build of the same source with those flags added, instead of the library
-    the executor loaded, which is how a test shows a build that breaks the
-    fact; the fact then says so.
-    """
+    """The ``compiled-artifact`` fact of ``schedule``'s C build, and its assumption."""
     from loopty.lower import allows_contraction
     from loopty.rewriting import examples_of
 
@@ -857,7 +744,5 @@ def _libm() -> str:
 
     return libm()
 
-
-# }}}
 
 # vim: foldmethod=marker

@@ -1,78 +1,4 @@
-"""Checked layout maps: where each cell of an array is stored, and what holds of it.
-
-A layout is a map from an array's cells to the addresses of its buffer, and
-one that sends two cells to one address, or one that leaves a cell outside
-the buffer, is a bug that no run of a kernel through it need show. loopy's
-shaped arrays (loopy #1053) take a layout's injectivity as a trusted
-contract. Here it is a checked fact, decided by isl and proved by Lean.
-
-A layout is written as what it is, a Python function from a cell's indices
-to its address, whose annotations say which cells and which addresses::
-
-    @layout
-    def dof_array(e: Fin[ne], a: Fin[N], b: Fin[N], c: Fin[N]) -> Fin[ne * N**3]:
-        return N**3 * e + (a + N * b + N**2 * c)
-
-The parameters are the cell's indices, one ``Fin`` per axis, or one
-parameter over a domain whose points are the cells, ``cell: Where[a: Fin[2],
-b: Fin[Q], a + b < Q]``, unpacked in the body. The return annotation is the
-buffer, ``Fin[k]`` or a tuple such as ``(Fin[ne], Fin[N**3])``. The annotations
-are read as a kernel's are, so the sizes need no definition. The body runs once
-on symbolic indices. A quasi-affine address is a sum of indices times numbers, with
-``//`` and
-``%`` by numbers. The numbers it computes with are module constants, as
-``N`` is here, and ``ne``, which only the annotations name, is not read there.
-
-The body may compute with a size the annotations name, too, and then the
-layout is one for every value of it::
-
-    @layout
-    def dof_array(e: Fin[ne], i: Fin[n], j: Fin[n], k: Fin[n]) -> Fin[ne * n**3]:
-        return n**3 * e + (i + n * j + n**2 * k)
-
-is grudge's DOFArray at every order. Its address multiplies an index by a
-size, which isl cannot state: isl decides each fact at a few sizes, ``n``
-from 1 to 6, so the fact is ``tested`` there, and Lean proves it for every
-``n``. An address that is a sum of the indices times polynomials in the
-sizes is read so; a call gives the sizes it computes with by name,
-``dof_array(e, i, j, k, n=4)``.
-
-A layout of several pieces, each over its own cells, is ``layout(centre,
-derivatives)``: sumpy keeps the value at the centre at address 0 and the two
-derivatives of each order after it, which no one formula gives.
-
-Each layout claims three facts, and ``lanky check`` asks them:
-
-* every cell is stored at an address of the buffer (``layout-in-bounds``);
-* no two cells are stored at one address (``layout-one-for-one``);
-* every address of the buffer stores a cell (``layout-onto``): together, the
-  layout is a bijection onto its buffer.
-
-And two layouts of the same cells may be claimed to be one,
-``dof_array.same_as("N3,N0,N1,N2")``: every cell is stored at the same address
-by both (``layout-same``). A string is loopy's ``dim_tags``, a nesting
-level per axis, ``N0`` the fastest, which is how grudge #418 writes the
-layout of its outputs; a wrong nesting is refuted with the cell the two put
-apart.
-
-Lean states each fact from the functions' own terms and the cells as the
-annotations write them; isl's inverse of a layout, in pieces with ``//`` and
-``%``, is the witness that every address has its cell. A layout at every
-size is stated the same way, its address as the function writes it, and two
-layouts the same is then a polynomial identity, which Lean multiplies out.
-Two layouts at a number are stated as written too: Python folds ``N**3 * e``
-to ``27*e`` when ``N = 3``, so the body is run once more with each module
-constant it reads a symbol, and the number put back unfolded, and loopy's
-dim_tags give each stride as the product of the extents nested inside it,
-``3 ^ 3 * e + a + 3 * b + 3 ^ 2 * c = 3 * 3 * 3 * e + a + 3 * b + 3 * 3 *
-c``, whose arithmetic is Lean's and not Python's.
-Where its strides are each the product of the extents nested inside, as
-loopy's dim_tags make them (a mixed radix), loopty gives Lean the steps
-``omega`` lacks: the products that bound each digit's term, ``0 ≤ n * (n - 1
-- j)``, the case split on the first digit two cells differ in, and, for onto,
-the digits of an address by division, ``address % n`` and ``address // n %
-n``, which is the inverse isl gives at a number.
-"""
+"""Checked layout maps: where each cell of an array is stored, and what holds of it."""
 
 from __future__ import annotations
 
@@ -127,22 +53,7 @@ def _buffer_text(shape: Any) -> str:
 
 @dataclass(frozen=True, eq=False)
 class Piece:
-    """One function of a layout: its cells, its address, its buffer.
-
-    ``names`` name the cell's indices as the function names them, ``cells``
-    is the isl set of them, described (:mod:`loopty.description`), and
-    ``address`` the term the function returns. ``buffer`` is the bound of the
-    return annotation's ``Fin``. ``packed`` says the function takes the cell
-    as one tuple, ``cell: Where[...]``. ``sizes`` are the sizes the function
-    computes with, which it is run with as themselves (see the module), and
-    ``extents`` the bound of each index's ``Fin``, for a box.
-
-    ``written`` is the address as the function writes it, where Python folded
-    the module constants it computes with: ``3**3 * e + (a + 3 * b + 3**2 *
-    c)`` where ``address`` is ``27*e + a + 3*b + 9*c``. Lean states two
-    layouts the same with it, so the arithmetic is Lean's (#275); ``None``
-    where it is ``address``.
-    """
+    """One function of a layout: its cells, its address, its buffer."""
 
     fn: Any
     names: tuple[str, ...]
@@ -160,12 +71,7 @@ class Piece:
         return any(not _affine(a) for a in components(self.address))
 
     def run(self, args: Sequence[Any], sizes: dict[str, Any] | None = None) -> Any:
-        """The function called with ``args``, ``sizes`` the sizes it computes with.
-
-        A layout loopy's dim_tags make (:func:`dim_tags`) has no function of
-        its own: its address is the term built from the strides, evaluated
-        at the cell.
-        """
+        """The function called with ``args``, ``sizes`` the sizes it computes with."""
         if isinstance(self.fn, _Named):
             from pymbolic import evaluate
 
@@ -183,17 +89,7 @@ class Piece:
     def stated(
         self, indices: Sequence[Any], got: Any, sizes: dict[str, Any] | None = None
     ) -> str | None:
-        """Why ``got``, the function's address at ``indices``, is not the stated one.
-
-        The facts are about :attr:`address`, the term the function returned
-        when the layout was declared, and a call runs the function again, so
-        anything it computes with besides the indices (a module constant, a
-        helper) may have changed since. At a cell of numbers the address is
-        compared with the term's value there; at symbolic indices, in a
-        traced kernel, ``got`` is the term the trace records, and it is
-        compared with the stated term at those indices and at the ``sizes``
-        the call gave (:func:`_same_address`). ``None`` when they agree.
-        """
+        """Why ``got``, the function's address at ``indices``, is not the stated one."""
         import numbers
 
         from lanky.terms import render
@@ -265,13 +161,7 @@ def _sizes(expr: Any, names: Sequence[str]) -> set[str]:
 
 
 def _with_sizes(fn: Any, sizes: dict[str, Any]) -> Any:
-    """``fn`` with each name of ``sizes`` bound in its globals, a size it computes with.
-
-    A layout's function reads a size as a module would read a constant, so
-    it is run in a copy of its module's namespace that has the size: as
-    itself, a symbol, when the layout is declared, and as a number when a
-    call gives one.
-    """
+    """``fn`` with each name of ``sizes`` bound in its globals, a size it computes..."""
     import types
 
     bound = types.FunctionType(
@@ -300,7 +190,6 @@ def _affine(expr: Any) -> bool:
 
 
 #: A polynomial: each monomial, its names and their powers in order, to its
-#: integer coefficient.
 Polynomial = dict[tuple[tuple[str, int], ...], int]
 
 
@@ -317,11 +206,7 @@ def _times(one: Polynomial, other: Polynomial) -> Polynomial:
 
 
 def polynomial(expr: Any) -> Polynomial | None:
-    """``expr`` multiplied out, a polynomial with integer coefficients, or ``None``.
-
-    Sums, products, natural powers, names and integers; anything else (a
-    division, a remainder, a read of an array) is no polynomial.
-    """
+    """``expr`` multiplied out, a polynomial with integer coefficients, or ``None``."""
     from loopty.lower import _plain
 
     expr = _plain(expr)
@@ -397,11 +282,7 @@ def _folded(expr: Any, values: dict[str, int]) -> Any:
 
 
 def _normal(expr: Any) -> Any:
-    """``expr`` multiplied out where its products of unknowns cancel, else itself.
-
-    ``n * i - n * i + i`` is ``i``, which isl states; a layout whose address
-    or buffer reads so is one isl decides at every size.
-    """
+    """``expr`` multiplied out where its products of unknowns cancel, else itself."""
     if isinstance(expr, bool) or _affine(expr):
         return expr
     found = polynomial(expr)
@@ -412,13 +293,7 @@ def _normal(expr: Any) -> Any:
 
 
 def _same_address(got: Any, stated: Any) -> bool:
-    """Whether two addresses are one term at every value of what they name.
-
-    The same term; the same polynomial multiplied out, ``n * i - n * i + i``
-    and ``i``; or, quasi-affine, the same function of its names as isl reads
-    it, ``(i + 1) + b`` and ``i + (1 + b)``, with a read of an array or a
-    product of unknowns one name wherever it is the same term.
-    """
+    """Whether two addresses are one term at every value of what they name."""
     from lanky.terms import structurally_equal
 
     from loopty.lower import _plain
@@ -568,11 +443,7 @@ def _piece(fn: Any) -> Piece:
 
 
 def _constants(fn: Any, skip: Collection[str]) -> dict[str, int]:
-    """The module constants ``fn`` reads, the numbers by name: ``{"N": 3}``.
-
-    The names its code reads from its module, which hold an integer there,
-    and none of ``skip``, the cell's indices and the sizes.
-    """
+    """The module constants ``fn`` reads, the numbers by name: ``{"N": 3}``."""
     out: dict[str, int] = {}
     for name in fn.__code__.co_names:
         value = fn.__globals__.get(name)
@@ -585,17 +456,7 @@ def _constants(fn: Any, skip: Collection[str]) -> dict[str, int]:
 def _written(
     fn: Any, args: Any, names: Sequence[str], sizes: dict[str, Any], address: Any
 ) -> Any:
-    """The address as ``fn`` writes it, its module constants not folded, or ``None``.
-
-    Run on the cell with ``N = 3`` a number, ``N**3 * e + (a + N * b + N**2
-    * c)`` is ``27*e + a + 3*b + 9*c`` before anyone reads it. Run once
-    more, with each module constant the body reads a symbol, the address is
-    the term the function writes, and each symbol put back as its number,
-    unfolded, ``3**3 * e + (a + 3 * b + 3**2 * c)``, is the address as
-    written. It is kept only where it is the same function of the cell as
-    ``address`` (:func:`_same_address`): a body that branches on a constant,
-    or gives another address for a symbol, keeps the folded one alone.
-    """
+    """The address as ``fn`` writes it, its module constants not folded, or ``None``."""
     from lanky.terms import Var, structurally_equal
 
     from loopty.hypotheses import substitute
@@ -642,12 +503,7 @@ def _register(obj: Any) -> None:
 
 @dataclass(frozen=True)
 class Level:
-    """One digit of a mixed-radix layout (:meth:`Layout.radix`).
-
-    ``name`` is the index, ``extent`` the bound of its ``Fin`` and ``stride``
-    the product of the extents nested inside it, as a term: ``1`` for the
-    innermost, then ``n``, then ``n * n``.
-    """
+    """One digit of a mixed-radix layout (:meth:`Layout.radix`)."""
 
     name: str
     extent: Any
@@ -655,10 +511,7 @@ class Level:
 
 
 class Layout:
-    """A layout: functions from cells to addresses, the pieces of one map.
-
-    Made by :func:`layout`. Its facts are in :meth:`facts`; see the module.
-    """
+    """A layout: functions from cells to addresses, the pieces of one map."""
 
     def __init__(self, pieces: Sequence[Piece]) -> None:
         self.pieces = tuple(pieces)
@@ -712,11 +565,7 @@ class Layout:
 
     @property
     def polynomial(self) -> bool:
-        """Whether a size multiplies an index, in an address or the buffer's bound.
-
-        isl cannot state such a layout at every size, and asks its facts at a
-        few (see the module).
-        """
+        """Whether a size multiplies an index, in an address or the buffer's bound."""
         return any(piece.polynomial for piece in self.pieces) or any(
             not _affine(extent) for extent in components(self.buffer)
         )
@@ -727,13 +576,7 @@ class Layout:
         return tuple(sorted({name for piece in self.pieces for name in piece.sizes}))
 
     def __call__(self, *indices: Any, **sizes: Any) -> Any:
-        """The address of a cell, as the layout's one function computes it.
-
-        So a kernel reads through the layout it declares, ``flat[dof_array(e,
-        a, b, c)]``, natively and traced. A layout of pieces has a function
-        per piece, and each is called as itself. A layout that computes with a
-        size is given it by name, ``dof_array(e, i, j, k, n=4)``.
-        """
+        """The address of a cell, as the layout's one function computes it."""
         if len(self.pieces) != 1:
             raise LayoutError(
                 f"{self.name} has pieces, "
@@ -769,13 +612,7 @@ class Layout:
         return got
 
     def relation(self) -> isl.Map:
-        """The layout as one isl map, ``{ [c0, ...] -> [address] }``.
-
-        Raises:
-            LayoutError: For a layout whose address multiplies an index by a
-                size, which isl cannot state; it has a map at each size,
-                :meth:`at`.
-        """
+        """The layout as one isl map, ``{ [c0, ...] -> [address] }``."""
         if self.polynomial:
             sizes = ", ".join(f"{name}=4" for name in self.sampled())
             raise LayoutError(
@@ -868,14 +705,7 @@ class Layout:
         return frozenset(names)
 
     def sampled(self) -> tuple[str, ...]:
-        """The sizes isl asks a layout at every size at, a few values each.
-
-        Every size a monomial multiplies an index by, and of a monomial of
-        sizes alone, every one but its last: fixed, they leave every address
-        and the buffer's bound a sum of the indices and one size times
-        numbers, which isl states. ``ne * n**3`` with ``n`` fixed is ``64 *
-        ne`` at ``n = 4``. Empty for a layout isl states as it is.
-        """
+        """The sizes isl asks a layout at every size at, a few values each."""
         if not self.polynomial:
             return ()
         indices = set(self.pieces[0].names)
@@ -900,16 +730,7 @@ class Layout:
         return tuple(sorted(fixed))
 
     def radix(self) -> tuple[Level, ...] | None:
-        """The layout's digits, innermost first, where it is a mixed radix.
-
-        A box whose address is each index times the product of the extents
-        nested inside it, and whose buffer is the product of every extent:
-        ``n**3 * e + (i + n * j + n**2 * k)`` over ``ne x n x n x n``, whose
-        digits are ``i``, ``j``, ``k`` and ``e``, of strides ``1``, ``n``,
-        ``n * n`` and ``n * n * n``. Each is in bounds, one for one and onto
-        by the same few steps, which Lean is given (see the module). ``None``
-        for any other layout, and for one of pieces.
-        """
+        """The layout's digits, innermost first, where it is a mixed radix."""
         if len(self.pieces) != 1 or len(components(self.buffer)) != 1:
             return None
         (piece,) = self.pieces
@@ -952,11 +773,7 @@ class Layout:
         return tuple(levels)
 
     def at(self, **values: int) -> Layout:
-        """The layout at the sizes ``values``, which isl states: ``dof_array.at(n=4)``.
-
-        A layout of its own, which ``lanky check`` does not collect: it is how
-        isl asks the facts of a layout at every size, at each of a few.
-        """
+        """The layout at the sizes ``values``, which isl states: ``dof_array.at(n=..."""
         out = object.__new__(Layout)
         out.pieces = tuple(piece.at(values) for piece in self.pieces)
         out.rank = self.rank
@@ -971,12 +788,7 @@ class Layout:
         return out
 
     def same_as(self, other: Any) -> SameLayout:
-        """The claim that ``other`` stores every cell where this layout does.
-
-        ``other`` is a layout of the same cells, or a string of loopy's
-        ``dim_tags``, ``"N3,N0,N1,N2"``: a nesting level per axis, ``N0`` the
-        fastest (see :func:`dim_tags`).
-        """
+        """The claim that ``other`` stores every cell where this layout does."""
         import sys
 
         if isinstance(other, str):
@@ -1010,12 +822,7 @@ class Layout:
         ]
 
     def _questions(self, lean: bool = True) -> list[Any]:
-        """isl's question of each fact, in the order :meth:`facts` has them.
-
-        ``lean`` gives each the statement Lean is asked; a layout at a size
-        (:meth:`at`) has none of its own, since Lean is asked about the layout
-        at every size.
-        """
+        """isl's question of each fact, in the order :meth:`facts` has them."""
         from loopty.obligations import (
             Stated,
             layout_bounds_obligation,
@@ -1079,11 +886,7 @@ class Layout:
         ]
 
     def _sampled_questions(self) -> list[Any]:
-        """Each fact's question for a layout isl cannot state at every size.
-
-        isl asks it at each of a few sizes (:meth:`sampled`), of the layout
-        there (:meth:`at`), and Lean about the layout at every size.
-        """
+        """Each fact's question for a layout isl cannot state at every size."""
         from loopty.obligations import (
             Stated,
             layout_bounds_obligation,
@@ -1232,7 +1035,6 @@ def _sampled_question(layout: Layout, position: int, values: dict[str, int]) -> 
 
 
 #: The values isl asks a layout at every size at, by how many sizes it fixes:
-#: one size from 1 to 6, two from 1 to 3 each, more from 1 to 2.
 _SAMPLED = {1: 6, 2: 3}
 
 
@@ -1248,11 +1050,7 @@ def _samples(names: Sequence[str]) -> tuple[dict[str, int], ...]:
 
 
 def _why_sampled(layout: Layout, sampled: Sequence[str]) -> str:
-    """Why isl asks ``layout`` at a few sizes: what multiplies an index, in words.
-
-    ``n multiplies an index in the address of dof_array, which isl cannot
-    state for every n; Lean proves it for every n``.
-    """
+    """Why isl asks ``layout`` at a few sizes: what multiplies an index, in words."""
     said = " and ".join(sampled)
     verb = "multiplies" if len(sampled) == 1 else "multiply"
     return (
@@ -1284,11 +1082,7 @@ def _fixed(obj: Any, params: Any) -> Any:
 
 
 def _without(obj: Any, values: Any) -> Any:
-    """``obj`` at the sizes ``values``, which are then no parameters of it.
-
-    A size left a parameter, fixed, would leave the buffer's addresses at
-    every other value of it uncovered by the cells.
-    """
+    """``obj`` at the sizes ``values``, which are then no parameters of it."""
     for name, value in values.items():
         at = obj.find_dim_by_name(isl.dim_type.param, name)
         if at >= 0:
@@ -1320,12 +1114,7 @@ def _cell_at(layout: Layout, address: Any, params: Any) -> tuple[int, ...] | Non
 
 
 def _explained(layout: Layout, kind: str, verdict: Any) -> str | None:
-    """A refuted fact of ``layout``, in words: the cells and the address.
-
-    ``fold stores (a=1, b=3) and (a=3, b=2) both at 7``; ``wide stores
-    (a=3, b=4) at 16, outside Fin(16)``; ``fold stores no cell at 15 of
-    Fin(16)``. ``None`` where the witness cannot be read so.
-    """
+    """A refuted fact of ``layout``, in words: the cells and the address."""
     witness = verdict.witness
     params = dict(verdict.parameters or {})
     at = _sizes_words(params)
@@ -1353,11 +1142,7 @@ def _explained(layout: Layout, kind: str, verdict: Any) -> str | None:
 
 
 def _explained_apart(first: Layout, second: Layout, verdict: Any) -> str | None:
-    """A refuted ``same_as``, in words: the cell, and the address each gives it.
-
-    ``dof_array stores (e=0, a=1, b=0, c=2) at 19, and dim_tags N3,N2,N1,N0
-    at 11``.
-    """
+    """A refuted ``same_as``, in words: the cell, and the address each gives it."""
     params = dict(verdict.parameters or {})
     try:
         cell = tuple(verdict.witness[: first.rank])
@@ -1386,11 +1171,7 @@ def _labels(layout: Layout) -> tuple[str, ...]:
 
 
 def layout(*fns: Any) -> Layout:
-    """A layout of one function, or of several, each over its own cells.
-
-    As a decorator, ``@layout`` over one function; as a call,
-    ``layout(centre, derivatives)``, a layout of pieces. See the module.
-    """
+    """A layout of one function, or of several, each over its own cells."""
     if not fns:
         raise LayoutError("layout() takes the functions of the layout")
     return Layout([_piece(fn) for fn in fns])
@@ -1400,17 +1181,7 @@ _TAG = re.compile(r"^N(\d+)$")
 
 
 def dim_tags(tags: str, of: Layout) -> Layout:
-    """The layout loopy's ``dim_tags`` give the cells of ``of``.
-
-    ``tags`` has one nesting level per axis, ``"N3,N0,N1,N2"``: the axis of
-    ``N0`` is contiguous, and each next level's stride is the product of the
-    extents of the levels below it. So ``(e, a, b, c)`` with ``N3,N0,N1,N2``
-    over ``ne x N x N x N`` is stored at ``N**3 e + N**2 c + N b + a``. An
-    extent that is a size gives the strides as loopy's rule writes them, the
-    product of the extents nested inside: ``n * n * n * e + i + n * j + n * n
-    * k`` over ``ne x n x n x n``, the layout at every ``n``. The layout is of
-    the cells of ``of``'s one piece, a box of one ``Fin`` per axis.
-    """
+    """The layout loopy's ``dim_tags`` give the cells of ``of``."""
 
     parts = [part.strip() for part in tags.split(",")]
     levels = []
@@ -1528,30 +1299,11 @@ class _Named:
 
 
 # ---------------------------------------------------------------------------
-# Proposal #6: Bounded sub-byte types (UInt4 / Int4) & checked LayoutTransform
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class SubByteDType:
-    """Bounded sub-byte integer element type backed by ``Fin[2**bits]``.
-
-    Two canonical instances are exported:
-
-    * :data:`UInt4` — unsigned values in ``[0, 15]``, backed by ``Fin[16]``,
-      stored 2 values per ``uint8`` byte.
-    * :data:`Int4` — signed values in ``[-8, 7]``, stored as biased
-      ``u4 = v + 8`` in ``[0, 15]`` (backed by ``Fin[16]``) with exact
-      ``bias = 8`` metadata.
-
-    Both support two packing modes along the last axis:
-
-    * ``mode="nibble"``: adjacent pairs ``(x[2*j], x[2*j + 1])`` packed as
-      ``lo | (hi << 4)``.
-    * ``mode="split_half"``: GGUF Q4_0 / Q4_K block packing where each
-      ``block_size`` (default 32) block packs ``b[j]`` in the low nibble and
-      ``b[j + block_size // 2]`` in the high nibble of byte ``j``.
-    """
+    """Bounded sub-byte integer element type backed by ``Fin[2**bits]``."""
 
     name: str
     bits: int
@@ -1737,12 +1489,7 @@ def _prove_isl_bijection(
     isl_map: isl.Map,
     packed_domain: isl.Set,
 ) -> Fact:
-    """Formally prove in ISL that ``isl_map`` is a bijection onto ``packed_domain``.
-
-    Checks in-bounds, single-valuedness, injectivity (one-for-one), and
-    surjectivity (onto). Raises :class:`~loopty.schedule.IllegalCast` with an
-    explicit ISL counterexample witness if any condition fails.
-    """
+    """Formally prove in ISL that ``isl_map`` is a bijection onto ``packed_domain``."""
     from loopty.schedule import IllegalCast
 
     m = isl_map.align_params(packed_domain.get_space())
@@ -1804,13 +1551,7 @@ def _prove_isl_bijection(
 
 
 class LayoutTransform:
-    """Checked affine layout bijection with ISL proof, host packer, and kernel remapper.
-
-    Can be instantiated directly with an explicit ISL affine map string and
-    packed domain string (for custom checked layouts), or used through its
-    structured subclasses :class:`RowBlockLayout`, :class:`TilePackLayout`, and
-    :class:`QuantBlockLayout`.
-    """
+    """Checked affine layout bijection with ISL proof, host packer, and kernel rem..."""
 
     def __init__(
         self,
@@ -1858,12 +1599,8 @@ class LayoutTransform:
         )
 
 
-def _rewrite_subscript_for_layout(
-    expr: Any,
-    arg_name: str,
-    index_fn: Any,
-) -> Any:
-    """Recursively rewrite ``arg_name[r, k]`` reads in ``expr`` via ``index_fn``."""
+def _map_term_expr(expr: Any, on_subscript: Any) -> Any:
+    """Rewrite a Loopty term expression, applying ``on_subscript(mapper, node)``."""
     import numbers
 
     from pymbolic.mapper import IdentityMapper
@@ -1875,16 +1612,7 @@ def _rewrite_subscript_for_layout(
             return self.rec(node)
 
         def map_subscript(self, node: prim.Subscript) -> Any:
-            if (
-                isinstance(node.aggregate, prim.Variable)
-                and node.aggregate.name == arg_name
-            ):
-                raw_idx = (
-                    node.index if isinstance(node.index, tuple) else (node.index,)
-                )
-                rewritten_idx = tuple(self.rec(i) for i in raw_idx)
-                return index_fn(rewritten_idx)
-            return type(node)(self.rec(node.aggregate), self.rec(node.index))
+            return on_subscript(self, node)
 
         def map_call(self, node: prim.Call) -> Any:
             return type(node)(
@@ -1893,9 +1621,7 @@ def _rewrite_subscript_for_layout(
 
         def map_if(self, node: prim.If) -> Any:
             return type(node)(
-                self.rec(node.condition),
-                self.rec(node.then),
-                self.rec(node.else_),
+                self.rec(node.condition), self.rec(node.then), self.rec(node.else_)
             )
 
         def rec(self, node: Any) -> Any:
@@ -1908,9 +1634,7 @@ def _rewrite_subscript_for_layout(
                     exactness=node.exactness,
                     loop_domain=node.loop_domain,
                     unnarrowed=node.unnarrowed,
-                    clause=(
-                        self.rec(node.clause) if node.clause is not None else None
-                    ),
+                    clause=self.rec(node.clause) if node.clause is not None else None,
                     outer=node.outer,
                     dtype=node.dtype,
                 )
@@ -1923,20 +1647,26 @@ def _rewrite_subscript_for_layout(
     return _Mapper().rec(expr)
 
 
+def _rewrite_subscript_for_layout(
+    expr: Any,
+    arg_name: str,
+    index_fn: Any,
+) -> Any:
+    """Recursively rewrite ``arg_name[r, k]`` reads in ``expr`` via ``index_fn``."""
+    def _on_sub(mapper: Any, node: prim.Subscript) -> Any:
+        if (
+            isinstance(node.aggregate, prim.Variable)
+            and node.aggregate.name == arg_name
+        ):
+            raw_idx = node.index if isinstance(node.index, tuple) else (node.index,)
+            return index_fn(tuple(mapper.rec(i) for i in raw_idx))
+        return type(node)(mapper.rec(node.aggregate), mapper.rec(node.index))
+
+    return _map_term_expr(expr, _on_sub)
+
+
 class RowBlockLayout(LayoutTransform):
-    """Checked 2D row-block / tile-interleaved layout transform.
-
-    Maps logical 2D ``(r, k)`` in ``[0, tile_r * m_t) × [0, block_k * k_b)``
-    bijectively to 4D packed coordinates:
-
-    * ``order="rt_kb_ri_ki"`` (default):
-      ``(r // tile_r, k // block_k, r % tile_r, k % block_k)``
-    * ``order="rt_kb_ki_ri"`` (row-interleaved inside each K-block):
-      ``(r // tile_r, k // block_k, k % block_k, r % tile_r)``
-
-    Bijectivity over the symbolic domain ``m_t >= 0, k_b >= 0`` is formally
-    proved in ISL on construction.
-    """
+    """Checked 2D row-block / tile-interleaved layout transform."""
 
     def __init__(
         self,
@@ -2081,14 +1811,7 @@ class RowBlockLayout(LayoutTransform):
         *,
         name: str | None = None,
     ) -> Any:
-        """Rewrite ``kernel`` so ``arg_name`` is accessed through this packed layout.
-
-        Users write pure mathematical ``W[r, k]``; this produces a first-class
-        Loopty ``@kernel`` whose ``arg_name`` parameter has the packed 4D
-        shape, whose accesses are rewritten via the ISL-proved bijection, and
-        whose obligations are all re-checked via :class:`~loopty.oracle.IslOracle`
-        (asserting ``0 REFUTED``).
-        """
+        """Rewrite ``kernel`` so ``arg_name`` is accessed through this packed layout."""
         import numbers
 
         from loopty.fusion import (
@@ -2348,14 +2071,7 @@ class TilePackLayout(RowBlockLayout):
 
 
 class QuantBlockLayout(RowBlockLayout):
-    """Checked 2D row-block layout with sub-byte ``UInt4`` / ``Int4`` packing.
-
-    Tiles ``(M, K) -> (M // tile_r, K // block_k, tile_r, block_k)`` (ISL
-    bijectivity proved on construction) and packs the inner ``block_k`` axis
-    into ``block_k // 2`` ``uint8`` bytes using ``element_type`` (:data:`UInt4`
-    or :data:`Int4`) in either ``"split_half"`` (GGUF Q4_0 style) or
-    ``"nibble"`` mode.
-    """
+    """Checked 2D row-block layout with sub-byte ``UInt4`` / ``Int4`` packing."""
 
     def __init__(
         self,
@@ -2439,4 +2155,3 @@ class QuantBlockLayout(RowBlockLayout):
 
             return Difference((nibble, float(self.element_type.bias)))
         return nibble
-

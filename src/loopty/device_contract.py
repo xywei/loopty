@@ -1,55 +1,4 @@
-"""The argument contract of a compiled call, checked where its arrays are.
-
-A compiled call (:mod:`loopty.compiled`) takes its arrays where they already
-are: numpy arrays for a C schedule, device arrays for an OpenCL one. They owe
-the term what every call's arguments owe it (:mod:`loopty.contract`), and they
-are checked where they are, so that no device array is copied to the host to
-be checked:
-
-* an element of an index array, ``Fin[m]`` or ``Nat``, lies in its range: one
-  reduction counts the elements outside bounds evaluated from the sizes on the
-  host. An integral sort needs an integral dtype on the device, and a float
-  array is refused by its dtype, where the host reads every value and accepts
-  whole numbers;
-* an element of ``Bool`` is 0 or 1: one reduction;
-* ``Distinct[Fin[m]]``: each element adds one, atomically, to its cell of a
-  zeroed buffer of ``m`` counts, and one reduction takes their maximum, so the
-  check is linear on the device where the host sorts;
-* the rows of a :class:`~loopty.compiled.Rows`: its offsets start at 0, never
-  decrease, end at the number of values, and give each row the length the
-  counts array of its type holds, all in one reduction; two ragged arguments of
-  one family, and an offsets argument passed beside one, hold the same offsets,
-  one reduction each where they are not one buffer;
-* two arguments share no storage where the kernel writes either, read off the
-  extents of their buffers on the host;
-* scalars and sizes are checked on the host, as for every call. The checks
-  that read shapes alone are the host's own function,
-  :func:`loopty.contract.shape_checks`, which reads a device array's and a
-  :class:`~loopty.compiled.Rows`' extents without their values, so a check
-  added there reaches every compiled call too.
-
-Only counts come back, one number per check, all read after a single wait.
-The messages are the host checks' own (:func:`loopty.contract.outside_message`
-and its neighbours, :mod:`loopty.arr`'s for offsets), and building one reads
-back the few values it names, on a call that is refused and on no other.
-
-A C call's arrays are numpy arrays, and the host checks run on them as they
-are (:func:`loopty.contract.check_arguments`), a :class:`Rows` as the ragged
-:class:`~loopty.arr.Arr` over the same buffers.
-
-:meth:`loopty.compiled.Compiled.checking_once` names arguments to check on
-the first call that passes a buffer, and to assume unchanged on the calls
-after that pass the same one: a tree built once and applied many times is
-checked once. What a check reads is remembered by identity, with the bounds
-it was checked against; a new array, a new companion (the counts array, an
-offsets array) or new bounds is checked again. The row
-:meth:`~loopty.compiled.Compiled.facts` gives such an argument says that
-it is assumed.
-
-The checks on a device are plain pyopencl reductions and elementwise kernels,
-not loopty kernels, so that what checks a kernel's arguments is not itself
-something loopty compiled.
-"""
+"""The argument contract of a compiled call, checked where its arrays are."""
 
 from __future__ import annotations
 
@@ -119,12 +68,7 @@ def _perf_warnings_disabled() -> bool:
 
 
 def integral_dtype_message(name: str, dtype: Any, sort: Any) -> str:
-    """The refusal of an array of an integral sort stored as floats on a device.
-
-    The host reads such an array value by value and accepts whole numbers
-    (:func:`loopty.contract._not_an_integer`); on the device the values stay
-    where they are, and the dtype is what is asked.
-    """
+    """The refusal of an array of an integral sort stored as floats on a device."""
     return (
         f"the argument {name} holds {np.dtype(dtype)}, and its elements are "
         f"values of {sort}, which are whole numbers. A compiled call reads "
@@ -155,13 +99,7 @@ _TOKEN_IDS = itertools.count(1)
 
 
 class _BufferToken:
-    """Weakly-keyable identity token bound to a single live buffer object.
-
-    Attached to ``pyopencl.Buffer.__dict__`` (or tracked via a weakref callback
-    for ``np.ndarray``) so cached ``checking_once`` proofs auto-evict when the
-    buffer is garbage collected and can never collide with a recycled ``cl_mem``
-    pointer.
-    """
+    """Weakly-keyable identity token bound to a single live buffer object."""
 
     __slots__ = ("invalidated", "mem_ptr", "parent_ptr", "uid", "__weakref__")
 
@@ -179,14 +117,11 @@ class _BufferToken:
 
 
 #: Weakly-keyed proof store: ``_BufferToken -> set[proof_signature]``.
-#: Never keyed by raw ``int_ptr`` alone; freeing the live buffer drops its
-#: ``_BufferToken`` and evicts all cached proofs immediately.
 _BUFFER_PROOF_CACHE: weakref.WeakKeyDictionary[_BufferToken, set[tuple[Any, ...]]] = (
     weakref.WeakKeyDictionary()
 )
 
 #: Weak set of live device buffer tokens, used only by ``invalidate_checked``
-#: so invalidating a parent buffer also invalidates derived sub-buffers.
 _LIVE_DEVICE_TOKENS: weakref.WeakSet[_BufferToken] = weakref.WeakSet()
 
 #: Weakly-evicted uncached device check counts and one-time warning flags.
@@ -284,11 +219,7 @@ def _view_signature(array: Any) -> tuple[Any, ...]:
 
 
 def invalidate_checked(arr_or_buf: Any) -> None:
-    """Clear cached ``checking_once`` proofs for a buffer, array, or :class:`Rows`.
-
-    Call this after mutating a ``checking_once`` device buffer or array in place
-    so the next call re-verifies its contract.
-    """
+    """Clear cached ``checking_once`` proofs for a buffer, array, or :class:`Rows`."""
     if arr_or_buf is None:
         return
     if isinstance(arr_or_buf, Rows):
@@ -351,16 +282,7 @@ def _properties(typ: Any, family_given: bool) -> list[str]:
 
 
 class CallContract:
-    """The argument contract of one compiled call, checked where the arrays are.
-
-    Made by :class:`loopty.compiled.Compiled` and handed to
-    :func:`loopty.contract.check_arguments` as ``checks``. ``queue`` is the
-    call's (``None`` for a C call); ``once`` names the arguments
-    :meth:`~loopty.compiled.Compiled.checking_once` checks on first use of a
-    buffer. ``wait_for`` is set by the call for the length of one check, the
-    events the device checks wait for. :attr:`runs` counts, by argument,
-    the calls that checked its values.
-    """
+    """The argument contract of one compiled call, checked where the arrays are."""
 
     def __init__(
         self,
@@ -402,7 +324,6 @@ class CallContract:
         view.runs = self.runs
         return view
 
-    # {{{ what is checked, in words
 
     def properties(self, name: str) -> list[str]:
         """What is checked of ``name``'s values, in words; empty for none."""
@@ -410,9 +331,6 @@ class CallContract:
         family = counts_family(typ) if isinstance(typ, ArrType) else None
         return _properties(typ, family is not None and family in self.types)
 
-    # }}}
-
-    # {{{ once per buffer
 
     def _proof_inputs(
         self,
@@ -509,12 +427,7 @@ class CallContract:
         extents: tuple[tuple[Any, int], ...],
         device: bool,
     ) -> tuple[frozenset[str], dict[str, tuple[_BufferToken, tuple[Any, ...]]]]:
-        """The ``once`` arguments already proven for these live buffers.
-
-        Returns the names whose checks are assumed on this call, and the
-        ``(token, proof_signature)`` of every ``once`` argument passed, to
-        record in :data:`_BUFFER_PROOF_CACHE` once the call's checks pass.
-        """
+        """The ``once`` arguments already proven for these live buffers."""
         if not self.once:
             return frozenset(), {}
         deferred = set(deferred_counts)
@@ -576,7 +489,6 @@ class CallContract:
                     proofs.clear()
                 proofs.add(proof_sig)
 
-    # }}}
 
     def check(
         self,
@@ -684,9 +596,6 @@ class CallContract:
         self._remember(keys)
 
 
-# {{{ the host, for a C call
-
-
 def _host_view(value: Any) -> Any:
     """A :class:`Rows` of numpy arrays as the ragged :class:`Arr` over them."""
     if isinstance(value, Rows):
@@ -706,12 +615,7 @@ def _on_the_host(
     *,
     wide_indices: frozenset[str] = frozenset(),
 ) -> None:
-    """:func:`loopty.contract.check_arguments`' checks of a C call's numpy arrays.
-
-    An argument ``assumed`` is left out of the checks of values; one of its
-    family stays in the comparison of offsets wherever another member is
-    checked.
-    """
+    """:func:`loopty.contract.check_arguments`' checks of a C call's numpy arrays."""
     buffers = {
         name: value.values if isinstance(value, Rows) else value
         for name, value in supplied.items()
@@ -773,20 +677,8 @@ def _offsets_unshared(
                 raise ValueError(offsets_shared_message(name, owner))
 
 
-# }}}
-
-
-# {{{ the device, for an OpenCL call
-
-
 def _extent(array: Any) -> tuple[Any, int, int] | None:
-    """``(buffer, low, high)`` in bytes of a device array; ``None`` if empty.
-
-    Computes the true byte span across positive and negative strides::
-
-        low  = offset + sum(min(0, s * (n - 1)))
-        high = offset + sum(max(0, s * (n - 1))) + itemsize
-    """
+    """``(buffer, low, high)`` in bytes of a device array; ``None`` if empty."""
     base = getattr(array, "base_data", None)
     if base is None or not array.nbytes:
         return None
@@ -820,12 +712,7 @@ def _device_overlap(left: Any, right: Any) -> bool:
 def _disjoint_on_device(
     supplied: Mapping[str, Any], written: tuple[str, ...] | None
 ) -> None:
-    """:func:`loopty.contract.disjoint_arguments` of device arrays, in its words.
-
-    Two parameters' buffers overlap when they are one OpenCL buffer and their
-    byte ranges meet, which is read off each array's ``base_data``,
-    ``offset`` and ``nbytes``; nothing is read from the device.
-    """
+    """:func:`loopty.contract.disjoint_arguments` of device arrays, in its words."""
     buffers = [
         (name, value.values if isinstance(value, Rows) else value)
         for name, value in supplied.items()
@@ -986,12 +873,7 @@ class _Kernels:
         return self._get(("first_repeated",), make)
 
     def rows(self, offsets: np.dtype, counts: np.dtype) -> Any:
-        """The ways the offsets ``off`` fail to lay out rows, as bits.
-
-        1: ``off[0]`` is not 0; 2: an offset is less than the one before it;
-        4: the last offset is not ``nvalues``; 8 (with ``with_counts``): a
-        row's length is not its entry of ``cnt``.
-        """
+        """The ways the offsets ``off`` fail to lay out rows, as bits."""
         from pyopencl.reduction import ReductionKernel
         from pyopencl.tools import dtype_to_ctype
 
@@ -1178,11 +1060,7 @@ def _flat(value: Any, pending: _Pending | None = None) -> tuple[Any, Any]:
 def _cell(
     pending: _Pending, name: str, value: Any, position: int
 ) -> str:
-    """``lst[3, 1]``: where in a device argument the flat ``position`` is.
-
-    :func:`loopty.contract._cell_label` of a device array or a :class:`Rows`:
-    the row of a ragged argument is counted on the device.
-    """
+    """``lst[3, 1]``: where in a device argument the flat ``position`` is."""
     if isinstance(value, Rows):
         offsets = value.offsets
         count = pending.reduce(
@@ -1434,12 +1312,7 @@ def _on_the_device(
     wait_for: Any = None,
     wide_indices: frozenset[str] = frozenset(),
 ) -> None:
-    """:func:`loopty.contract.check_arguments`' checks, on the device, in its order.
-
-    Every check that reads values is enqueued first, and their counts are read
-    after one wait; they are then judged in the host's order: the rows, the
-    sizes (on the host), the elements, and the scalars (on the host).
-    """
+    """:func:`loopty.contract.check_arguments`' checks, on the device, in its order."""
     if queue is None:
         queue = contract.queue
     if queue is None:
@@ -1509,6 +1382,3 @@ def _on_the_device(
     loopty.contract.shape_checks(types, supplied, sizes)
     pending.judge("elements")
     scalar_parameters(types, supplied, sizes, extents)
-
-
-# }}}

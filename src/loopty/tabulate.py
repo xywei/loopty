@@ -1,47 +1,4 @@
-"""Tabulate: a function of one real argument read from a piecewise polynomial.
-
-The design idea. A special function costs tens of multiply-adds on most
-machines, and a polynomial of low degree on a short interval costs a few.
-``tabulate`` replaces each call of a function in what one array stores by a
-polynomial on the panel its argument falls in, where the argument is in a
-declared domain, and by the call itself elsewhere::
-
-    quick = Schedule(pairs).tabulate(pairs.y, exp, domain=(-30.0, 0.0), panels=64)
-
-reads "tabulate exp in y over [-30, 0], on 64 panels". It is an approximate
-step: the value changes, the step claims a bound on how far, and the output's
-class becomes ``approx``. It never claims an equality.
-
-*What is computed.* The domain is cut into ``panels`` panels of equal width.
-On each, the function is interpolated at the Chebyshev points of the first
-kind in mpmath at 113 bits, the interpolant is written in the monomial basis
-of the panel's own variable ``u = (x - center) * scale`` (``u`` in
-``[-1, 1]``), and each coefficient is rounded to binary64. The statement
-reads::
-
-    (P(x) if lo <= x <= hi else f(x))
-
-where ``P`` picks the panel by a balanced tree of comparisons with the
-panels' ends and evaluates its polynomial by Horner's rule. The comparisons
-are false for a NaN, so a NaN and the infinities take the call itself. Every
-node is one the term already has (a conditional value, a comparison, sums,
-products, literals), so nothing new is lowered: the coefficients are
-literals written with every digit, C's ``?:`` evaluates one branch, and the
-interpreter and the native run read it as they read any conditional value.
-
-*What is checked.* The ``tabulation-bound`` row: the largest absolute error
-of the binary64 evaluation, exactly as compiled (the same comparisons, the
-same operations in the same order), against mpmath at 113 bits, at the
-Chebyshev extrema of every panel, both its ends and their neighbouring
-binary64 numbers, and 64 drawn points; the bound claimed is twice the
-largest error sampled, plus the rounding of one multiply-add per degree on
-the largest coefficients where the kernel may contract. ``tested``, with the
-number of points it reached (``goal_reached``), never ``decided``: sampling
-is not a proof, and the upgrade path is a validated enclosure of each
-panel's remainder. The ``tabulation-table`` row: the coefficients the term
-holds are the binary64 roundings of the coefficients computed again,
-``decided`` by recomputing them and comparing every bit.
-"""
+"""Tabulate: a function of one real argument read from a piecewise polynomial."""
 
 from __future__ import annotations
 
@@ -90,7 +47,6 @@ BITS = 113
 DRAWS = 64
 
 #: The functions a table may stand for, by the name a term's call gives each,
-#: with the name of mpmath's function that is the reference.
 FUNCTIONS: dict[str, str] = {
     "exp": "exp",
     "log": "log",
@@ -131,12 +87,7 @@ def _mpmath() -> Any:
 
 
 def function_name(function: Any) -> str:
-    """The name a term's call gives ``function``: ``exp`` for ``loopty.math.exp``.
-
-    Raises:
-        IllegalTabulate: If it names no function of one real argument with a
-            high-precision reference.
-    """
+    """The name a term's call gives ``function``: ``exp`` for ``loopty.math.exp``."""
     if isinstance(function, str):
         name = function
     else:
@@ -164,11 +115,7 @@ def _reference(name: str) -> Callable[[Any], Any]:
 
 
 def _binary64(value: Any) -> float:
-    """``value``, an mpmath number, rounded to the nearest binary64, ties to even.
-
-    Through its exact rational value, which Python rounds correctly, so that
-    nothing depends on how mpmath rounds a conversion.
-    """
+    """``value``, an mpmath number, rounded to the nearest binary64, ties to even."""
     mpmath = _mpmath()
     value = mpmath.mpf(value)
     if mpmath.isnan(value) or mpmath.isinf(value):
@@ -180,19 +127,9 @@ def _binary64(value: Any) -> float:
     return float(-exact if sign else exact)
 
 
-# {{{ the coefficients
-
-
 @dataclass(frozen=True, eq=False)
 class Panels:
-    """A table's panels: their ends, centers and scales, and the coefficients.
-
-    ``ends`` are the binary64 ends of the panels, ``panels + 1`` of them;
-    panel ``i`` is selected for ``ends[i] <= x < ends[i + 1]`` (the last one
-    for ``x <= ends[-1]``). ``centers`` and ``scales`` are binary64, and
-    ``u = (x - centers[i]) * scales[i]``. ``coefficients[i, k]`` multiplies
-    ``u**k``.
-    """
+    """A table's panels: their ends, centers and scales, and the coefficients."""
 
     name: str
     lo: float
@@ -223,17 +160,7 @@ def _chebyshev_monomials(degree: int) -> list[list[int]]:
 
 
 def coefficients(name: str, lo: float, hi: float, degree: int, panels: int) -> Panels:
-    """The coefficients of a table of ``name`` on ``[lo, hi]``, computed at 113 bits.
-
-    Chebyshev interpolation at the points of the first kind on each panel,
-    written in the monomial basis of the panel's variable, each coefficient
-    rounded to binary64; the panels' ends, centers and scales rounded too.
-    Deterministic: the same arguments give the same bits.
-
-    Raises:
-        IllegalTabulate: If the function is not real at an interpolation
-            point of the domain.
-    """
+    """The coefficients of a table of ``name`` on ``[lo, hi]``, computed at 113 bits."""
     mpmath = _mpmath()
     f = _reference(name)
     monomials = _chebyshev_monomials(degree)
@@ -309,12 +236,7 @@ def _panel_of(panels: Panels, x: float) -> int:
 
 
 def evaluate(panels: Panels, x: float) -> float:
-    """The table at ``x``, in binary64, as the compiled code computes it.
-
-    The panel the comparison tree picks, ``u = (x + -center) * scale``, and
-    Horner's rule from the highest coefficient, each operation rounded, as
-    C computes the statement without contraction.
-    """
+    """The table at ``x``, in binary64, as the compiled code computes it."""
     x = np.float64(x)
     i = _panel_of(panels, float(x))
     u = (x + np.float64(-panels.centers[i])) * np.float64(panels.scales[i])
@@ -325,20 +247,9 @@ def evaluate(panels: Panels, x: float) -> float:
     return float(inner)
 
 
-# }}}
-
-
-# {{{ the bound
-
-
 @dataclass(frozen=True)
 class Bound:
-    """A sampled bound of a table's absolute error on its domain.
-
-    ``sampled`` is the largest error found, at ``worst``; ``claimed`` the
-    bound the row states; ``points`` how many points were evaluated, each
-    in the domain, which is the row's ``goal_reached``.
-    """
+    """A sampled bound of a table's absolute error on its domain."""
 
     sampled: float
     claimed: float
@@ -353,12 +264,7 @@ def _neighbours(x: float) -> list[float]:
 
 
 def sample_points(panels: Panels, seed: int = 0) -> list[float]:
-    """Where a table's bound is sampled: extrema, ends and their neighbours, draws.
-
-    Per panel the extrema of ``T_(degree + 1)`` mapped to it, both ends and
-    their neighbouring binary64 numbers, and :data:`DRAWS` uniform draws,
-    all inside the domain.
-    """
+    """Where a table's bound is sampled: extrema, ends and their neighbours, draws."""
     rng = np.random.default_rng(seed)
     points: list[float] = []
     degree = panels.degree
@@ -374,13 +280,7 @@ def sample_points(panels: Panels, seed: int = 0) -> list[float]:
 
 
 def sample_bound(panels: Panels, contraction: bool, seed: int = 0) -> Bound:
-    """The sampled bound of ``panels``' absolute error against mpmath at 113 bits.
-
-    Twice the largest error at :func:`sample_points`, plus, where the kernel
-    may contract, ``degree * 2**-53 * sum(|a_k|)`` for the panel with the
-    largest coefficients: a fused multiply-add rounds once where Horner's
-    rule rounds twice.
-    """
+    """The sampled bound of ``panels``' absolute error against mpmath at 113 bits."""
     mpmath = _mpmath()
     f = _reference(panels.name)
     worst, at = 0.0, panels.lo
@@ -415,11 +315,7 @@ def panels_within(
     contraction: bool,
     most: int = 4096,
 ) -> tuple[Panels, Bound]:
-    """The fewest power-of-two panels whose sampled bound meets ``within``.
-
-    Raises:
-        IllegalTabulate: If ``most`` panels do not meet it.
-    """
+    """The fewest power-of-two panels whose sampled bound meets ``within``."""
     count = 1
     while count <= most:
         found = coefficients(name, lo, hi, degree, count)
@@ -431,12 +327,6 @@ def panels_within(
         f"no table of {name} of degree {degree} on [{lo}, {hi}] meets {within:g} "
         f"with {most} panels or fewer; raise the degree or narrow the domain"
     )
-
-
-# }}}
-
-
-# {{{ the term
 
 
 @dataclass(frozen=True, eq=False)
@@ -557,13 +447,7 @@ def _double(promotion: Any, node: Any) -> bool:
 
 
 def reached_from(term: Term, array: str) -> tuple[str, ...]:
-    """``array``, and every array whose statement reads it, to any depth.
-
-    A tabulation changes what ``array`` stores, and so what every statement
-    that reads it computes: a table a precompute made is read by the
-    statement it came from, whose array then holds an approximation too.
-    ``array`` first, the others as they are found.
-    """
+    """``array``, and every array whose statement reads it, to any depth."""
     from loopty.term import Access
     from loopty.trace import _nodes
 
@@ -604,14 +488,7 @@ def tabulate_term(
     *,
     contraction: bool,
 ) -> Tabulated:
-    """``term`` with each call of ``name`` in ``array``'s statement read from a table.
-
-    Raises:
-        IllegalTabulate: If the domain is not a finite interval, the degree
-            or the panels are out of range, both or neither of ``panels`` and
-            ``within`` are given, the function is not real on the domain, or
-            the statement calls it nowhere in double precision.
-    """
+    """``term`` with each call of ``name`` in ``array``'s statement read from a ta..."""
     from loopty.precompute import statement_of
     from loopty.promotion import Promotion
 
@@ -675,13 +552,7 @@ def tabulate_term(
 
 
 def table_check(done: Tabulated) -> str | None:
-    """Whether the term reads the coefficients computed again, every bit; else why.
-
-    The coefficients, ends, centers and scales are computed again from the
-    function, the domain, the degree and the count of panels and compared
-    bit for bit with the record's; the statement is built again from the
-    statement before the step and compared with the term's, node for node.
-    """
+    """Whether the term reads the coefficients computed again, every bit; else why."""
     from loopty.precompute import same
     from loopty.promotion import Promotion
 
@@ -709,12 +580,6 @@ def table_check(done: Tabulated) -> str | None:
     return None
 
 
-# }}}
-
-
-# {{{ the rows
-
-
 class TabulateRows:
     """The rows of one tabulation, made when they are first asked for."""
 
@@ -731,7 +596,6 @@ class TabulateRows:
         self.where = where
         self.was = was
         #: Each array whose value the table reaches and its class before the
-        #: step: the tabulated array first, then what reads it, to any depth.
         self.reached = reached or ((done.array, was),)
         self._rows: tuple[Fact, ...] | None = None
 
@@ -854,7 +718,5 @@ class TabulateRows:
         )
         return (bound_fact, table_fact, *exactness)
 
-
-# }}}
 
 # vim: foldmethod=marker

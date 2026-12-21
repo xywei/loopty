@@ -1,26 +1,4 @@
-"""Timsort-style checked runtime + ISL specialization guards and dispatchers.
-
-This module sits in core :mod:`loopty` with **zero heavy top-level imports**
-(no ``loopy``, ``islpy``, ``pyopencl``, ``lanky``, or ``numpy`` at import time),
-preserving fast lazy ``import loopty``.
-
-Provides:
-- Composable typed guard predicates: :class:`Guard`, :class:`Divisible`,
-  :class:`RangeBound`, :class:`Eq`, :class:`StrideOne`, :class:`All`,
-  :class:`Any`, and :class:`Not`.
-- Exact runtime evaluation (:meth:`Guard.eval_runtime`), C/OpenCL/CUDA boolean
-  expression lowering (:meth:`Guard.to_c_expr`), and exact Presburger ISL
-  constraint lowering (:meth:`Guard.to_isl_constraints`) with explicit
-  :attr:`Guard.is_presburger` classification.
-- ISL-verified partition checks (:func:`covers_all`, :func:`disjoint`) guarded
-  by :func:`~loopty._isl_quota.isl_quota`.
-- :class:`DispatchBranch`, :class:`DispatchSchedule`, and
-  :class:`CompiledDispatch`: Timsort-style checked multi-branch specialization
-  with ISL ``gist`` / parameter assumptions on fast paths, an ISL-verified
-  100% total domain coverage certificate (``lanky.ledger.Fact``), guaranteed
-  general fallback, and per-branch hit counters
-  (:meth:`CompiledDispatch.dispatch_stats`).
-"""
+"""Timsort-style checked runtime + ISL specialization guards and dispatchers."""
 
 from __future__ import annotations
 
@@ -304,12 +282,7 @@ class Eq(Guard):
 
 @dataclass(frozen=True)
 class StrideOne(Guard):
-    """Runtime-only guard checking unit element stride along ``axis`` of ``array_name``.
-
-    Non-Presburger (``is_presburger == False``): cannot be lowered to a pure
-    parameter Presburger constraint, so :meth:`to_isl_constraints` returns
-    ``None`` and :meth:`to_c_expr` returns ``None``.
-    """
+    """Runtime-only guard checking unit element stride along ``axis`` of ``array_n..."""
 
     array_name: str
     axis: int = -1
@@ -548,9 +521,6 @@ def _check_params_cover(
         )
 
 
-# {{{ ISL partition verification (with isl_quota)
-
-
 def _normalize_param_list(
     params: Sequence[str] | Iterable[str],
     guards: Sequence[Guard],
@@ -595,17 +565,7 @@ def _guard_to_isl_set(
     *,
     mode: str = "exact",
 ) -> TypingAny:
-    """Convert ``guard`` to an ISL parameter set inside ``universe``.
-
-    Parameters
-    ----------
-    mode:
-        - ``"exact"``: requires ``guard.is_presburger`` (raises ValueError otherwise).
-        - ``"under"``: sound under-approximation (non-Presburger atoms map to empty
-          set; safe for proving coverage).
-        - ``"over"``: sound over-approximation (non-Presburger atoms map to
-          ``universe``; safe for proving disjointness).
-    """
+    """Convert ``guard`` to an ISL parameter set inside ``universe``."""
     import islpy as isl
 
     hdr = f"[{', '.join(param_names)}] -> " if param_names else ""
@@ -664,12 +624,7 @@ def covers_all(
     domain_constraints: str | None = None,
     max_ops: int | None = None,
 ) -> bool:
-    """Return ``True`` iff ISL proves ``guards`` exhaustively cover ``params``.
-
-    Uses a sound under-approximation for non-Presburger runtime predicates
-    (such as :class:`StrideOne`) so ``True`` is always mathematically sound,
-    and executes under :func:`~loopty._isl_quota.isl_quota`.
-    """
+    """Return ``True`` iff ISL proves ``guards`` exhaustively cover ``params``."""
     import islpy as isl
 
     from loopty._isl_quota import isl_quota
@@ -700,12 +655,7 @@ def disjoint(
     domain_constraints: str | None = None,
     max_ops: int | None = None,
 ) -> bool:
-    """Return ``True`` iff ISL proves ``g1`` and ``g2`` never simultaneously hold.
-
-    Uses a sound over-approximation for non-Presburger runtime predicates so
-    ``True`` guarantees mutual exclusion across all parameter assignments, and
-    executes under :func:`~loopty._isl_quota.isl_quota`.
-    """
+    """Return ``True`` iff ISL proves ``g1`` and ``g2`` never simultaneously hold."""
     import islpy as isl
 
     from loopty._isl_quota import isl_quota
@@ -721,12 +671,6 @@ def disjoint(
         s2 = _guard_to_isl_set(g2, param_names, universe, mode="over")
         s1, s2 = isl.align_two(s1, s2)
         return bool(s1.intersect(s2).is_empty())
-
-
-# }}}
-
-
-# {{{ Narrowing specialized schedules with ISL gist + parameter assumptions
 
 
 def _extract_conjunctive_presburger_atoms(guard: Guard) -> list[Guard]:
@@ -745,12 +689,7 @@ def _apply_guard_assumptions_and_gist(
     base_schedule: TypingAny,
     guard: Guard,
 ) -> tuple[TypingAny, dict[str, TypingAny]]:
-    """Narrow ``base_schedule`` using ``guard``'s Presburger constraints and ISL gist.
-
-    Returns ``(narrowed_schedule, certificate_details)`` where
-    ``certificate_details`` captures the applied parameter assumptions and
-    ISL ``gist_params`` simplification summary.
-    """
+    """Narrow ``base_schedule`` using ``guard``'s Presburger constraints and ISL g..."""
     from loopty._isl_quota import isl_quota
 
     sched = base_schedule
@@ -837,10 +776,6 @@ def _build_coverage_certificate(
         all_guards = (fallback_guard,)
 
     # When all branch guards are Presburger, ISL verifies exact 100% partition
-    # coverage of (g_1 | ... | g_k | ~(g_1 | ... | g_k)) == universe.
-    # Even with non-Presburger runtime guards (e.g. StrideOne), the structural
-    # catch-all fallback executes whenever every prior guard evaluates False,
-    # guaranteeing 100% runtime totality.
     presburger_verified = all(g.is_presburger for g in branch_guards) and covers_all(
         all_guards, params, non_negative=True
     )
@@ -910,12 +845,6 @@ def _build_coverage_certificate(
     return coverage_fact, tuple(branch_facts)
 
 
-# }}}
-
-
-# {{{ DispatchBranch, DispatchSchedule, CompiledDispatch
-
-
 @dataclass(frozen=True)
 class DispatchBranch:
     """One priority-ordered checked specialization branch."""
@@ -935,13 +864,7 @@ class DispatchBranch:
 
 
 class DispatchSchedule:
-    """Timsort-style checked multi-branch schedule with guaranteed general fallback.
-
-    Evaluates branch guards in priority order at runtime, dispatching to the
-    first matching specialized compiled kernel or falling back cleanly to the
-    general :attr:`fallback` schedule. Carries an ISL-verified 100% total
-    coverage certificate (:attr:`coverage_fact`).
-    """
+    """Timsort-style checked multi-branch schedule with guaranteed general fallback."""
 
     def __init__(
         self,
@@ -1127,14 +1050,7 @@ class DispatchSchedule:
 
 
 class CompiledDispatch:
-    """Compiled runtime dispatcher for a :class:`DispatchSchedule`.
-
-    Resolves symbolic size parameters from incoming arrays (via
-    :func:`~loopty.contract.resolve_sizes`), evaluates guards in priority order,
-    dispatches to the first matching specialized compiled kernel or the
-    guaranteed general fallback, and tracks per-branch hit counters via
-    :meth:`dispatch_stats`.
-    """
+    """Compiled runtime dispatcher for a :class:`DispatchSchedule`."""
 
     def __init__(
         self,
@@ -1245,14 +1161,7 @@ def specialize_when(
     label: str | None = None,
     name: str | None = None,
 ) -> DispatchSchedule:
-    """Create a Timsort-style :class:`DispatchSchedule` from ``schedule``.
-
-    Narrows a copy of ``schedule`` under ``guard`` (applying ISL parameter
-    assumptions and ``gist_params`` simplification), applies ``transform`` to
-    obtain the checked specialized branch, optionally applies
-    ``fallback_transform`` to obtain the general fallback, and emits an
-    ISL-verified 100% total domain coverage certificate.
-    """
+    """Create a Timsort-style :class:`DispatchSchedule` from ``schedule``."""
     if isinstance(schedule, DispatchSchedule):
         return schedule.specialize_when(
             guard,
@@ -1286,6 +1195,3 @@ def specialize_when(
         name=name,
         base_schedule=schedule,
     )
-
-
-# }}}

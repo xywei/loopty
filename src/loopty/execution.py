@@ -32,11 +32,7 @@ class ExecutionPlan:
     def then(
         self, other: ExecutionPlan, *, syncs: Iterable[Sync] = ()
     ) -> ExecutionPlan:
-        """Concatenate fragments without implicitly fencing different agents.
-
-        Check the assembled plan to diagnose incomplete handoffs. Event names
-        must be unique across fragments. Equal resource names identify aliases.
-        """
+        """Concatenate fragments without implicitly fencing different agents."""
         return ExecutionPlan(
             self.events + other.events,
             self.syncs + tuple(syncs) + other.syncs,

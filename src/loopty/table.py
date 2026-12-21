@@ -1,46 +1,4 @@
-"""Constant tables: values a kernel reads that are known when it is compiled.
-
-Quadrature weights, a basis tabulated at the quadrature points, a
-differentiation matrix: the numbers are fixed before the kernel runs, and a
-code generator writes them into the kernel rather than passing them in.
-TSFC's element kernels are written so, with each table a read-only loopy
-temporary with an initializer. In loopty a table is declared once, next to
-the kernel, as the numpy array it is::
-
-    #: The 3-point rule on the reference triangle, and the P1 basis at it.
-    W = table([1 / 6, 1 / 6, 1 / 6])
-    PHI = table([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
-
-    @kernel
-    def mass(u: Arr[Fin[nc], Fin[3], Real], y: Arr[Fin[nc], Fin[3], Real]):
-        for c in y.dom:
-            for j in y.dom[c]:
-                y[c, j] = reduce_sum(
-                    W[q] * PHI[q, j] * PHI[q, k] * u[c, k]
-                    for q in W.dom
-                    for k in PHI.dom[q]
-                )
-
-and the body reads it as it reads an array. Natively a :class:`Table` is a
-read-only numpy array, ``W[q]`` a numpy scalar of its dtype. When the body is
-traced, the table is recorded in the term under the name the body reads it
-by (``W``), each read is an access whose in-bounds fact isl decides over the
-table's shape, and the lowering declares it as a read-only loopy temporary
-with the values as its initializer: a ``static`` array on the C target, a
-``__constant`` one on OpenCL, written with every digit, so that both runs
-read the same numbers. The interpreter reads the same values.
-
-A table is copied when it is declared and cannot be written afterwards, by
-the kernel or by anyone: its values are part of the kernel's code, and a
-change after the kernel was compiled would make the native run read numbers
-the compiled one does not. For the same reason it is not an argument: a
-kernel reads it by name, and an array of its values is what is passed.
-Tables containing a NaN or infinity store their IEEE bit patterns in the
-compiled kernel, including both components of a complex number.
-
-Natively a table is read as an array is, one value at a time: an index is a
-point of its axis, never counted from the end.
-"""
+"""Constant tables: values a kernel reads that are known when it is compiled."""
 
 from __future__ import annotations
 
@@ -105,7 +63,6 @@ class Table:
             shape = (*array.shape, 2) if array.dtype.kind == "c" else array.shape
             self._words = self._values.view(word).reshape(shape)
 
-    # {{{ what it holds
 
     @property
     def values(self) -> np.ndarray:
@@ -148,29 +105,15 @@ class Table:
         sort = f", sort={self.index_sort}" if self.index_sort is not None else ""
         return f"table({self._values.tolist()!r}, dtype=np.{self.dtype.name}{sort})"
 
-    # }}}
-
-    # {{{ read by a kernel
 
     @property
     def dom(self) -> Any:
-        """The points of the table's first axis, as an array's ``.dom`` is.
-
-        ``W.dom`` runs over ``Fin[3]`` for three weights, and ``PHI.dom[q]``
-        over the second axis at ``q``. When the body is traced it is the
-        recorded table's, so that a loop or a sum over it binds a variable.
-        """
+        """The points of the table's first axis, as an array's ``.dom`` is."""
         proxy = _traced(self)
         return self._array.dom if proxy is None else proxy.dom
 
     def __getitem__(self, key: Any) -> Any:
-        """The value at ``key``, natively; an access of the table, when traced.
-
-        Natively a table is read as an array is: an index is a point of the
-        axis, so a negative one is refused with an ``IndexError`` rather than
-        counted from the end, as the compiled kernel would read in front of
-        the table.
-        """
+        """The value at ``key``, natively; an access of the table, when traced."""
         proxy = _traced(self)
         if proxy is not None:
             return proxy[key]
@@ -231,18 +174,9 @@ class Table:
             "may write instead"
         )
 
-    # }}}
-
 
 def table(values: Any, dtype: Any = None, *, sort: Any = None) -> Table:
-    """A constant table of ``values``, a kernel reads; see :mod:`loopty.table`.
-
-    ``values`` is anything ``numpy.array`` takes, of numbers, with at
-    least one axis; ``dtype`` is the dtype to hold them in, ``float64`` for
-    floats by default, as numpy chooses. The values are copied, and cannot be
-    changed afterwards. An optional fixed ``sort=Fin[m]`` checks the stored
-    integers against that range so a read can prove an indirect index in bounds.
-    """
+    """A constant table of ``values``, a kernel reads; see :mod:`loopty.table`."""
     return Table(values, dtype, sort=sort)
 
 
@@ -263,22 +197,13 @@ def annotation_tables():
 
 
 #: The floating and complex dtypes a table may be held in: those C and OpenCL
-#: C have. ``float16`` and ``longdouble`` failed when the kernel was lowered.
 _COMPILED_FLOATS = frozenset(
     np.dtype(t) for t in (np.float32, np.float64, np.complex64, np.complex128)
 )
 
 
 def _frozen(array: np.ndarray) -> np.ndarray:
-    """``array``'s values in an array no one can make writeable again.
-
-    An array that owns its buffer can be made writeable by anyone who holds
-    it (``W.values.flags.writeable = True``), and so can the base of a view.
-    This one's buffer is a ``bytes`` object, which is immutable, so numpy
-    refuses the flag ("cannot set WRITEABLE flag to True of this array") on
-    it and on every view of it: a change after a kernel was compiled would
-    make the native run read numbers the compiled one does not.
-    """
+    """``array``'s values in an array no one can make writeable again."""
     contiguous = np.ascontiguousarray(array)
     return np.frombuffer(contiguous.tobytes(), dtype=contiguous.dtype).reshape(
         contiguous.shape
@@ -311,12 +236,7 @@ def table_type(values: Table, *, for_indices: bool = False) -> Any:
 
 
 def _traced(table: Table) -> Any:
-    """The tracer's proxy for ``table`` while a body is traced, else ``None``.
-
-    The table is recorded under the name the frame that reads it gives it,
-    a global, a closure variable or a local of the body or of a helper it
-    calls (:meth:`loopty.trace.Tracer.table`).
-    """
+    """The tracer's proxy for ``table`` while a body is traced, else ``None``."""
     import sys
 
     from loopty.trace import current_tracer

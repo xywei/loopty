@@ -1,8 +1,4 @@
-"""Finite transfer plans for external target adapters.
-
-Addresses and capacities count elements of one value. Callers supply one
-simultaneously live tile, physical layouts and an instruction emitter.
-"""
+"""Finite transfer plans for external target adapters."""
 
 from __future__ import annotations
 
@@ -46,12 +42,7 @@ def transfers(
     *,
     layouts: Mapping[Stage, Callable[..., int]],
 ) -> tuple[Transfer, ...]:
-    """Resolve explicit edges and check one concrete tile before emitting code.
-
-    A stage's placement maps a logical cell to a slot. Its layout maps that
-    slot to a physical element offset within the named pool. All supplied
-    cells and stages are treated as live together, in one owner per pool.
-    """
+    """Resolve explicit edges and check one concrete tile before emitting code."""
     from pymbolic import evaluate
 
     stages = plan.stages

@@ -33,11 +33,7 @@ class Group:
 
 @dataclass(frozen=True)
 class Instruction[**P]:
-    """Expand adapter-defined operands into a scoped execution plan fragment.
-
-    A collective must include an event on each member. Check ordering on
-    the assembled plan, since completion may belong to another fragment.
-    """
+    """Expand adapter-defined operands into a scoped execution plan fragment."""
 
     name: str
     effects: Callable[Concatenate[Group, P], ExecutionPlan]

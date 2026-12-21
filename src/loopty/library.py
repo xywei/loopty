@@ -1,75 +1,4 @@
-"""Functions of a target's library, called from a kernel and written in Python.
-
-A kernel computes with the functions of :mod:`loopty.math`, which numpy has
-natively and every target has compiled. Many a kernel needs one numpy has
-not: the integer-order Bessel functions of a Helmholtz kernel, which glibc
-has as ``jn`` and pyopencl as OpenCL source. ``@library`` names the symbol
-each target calls beside a Python body that computes the same function::
-
-    import scipy.special as sc
-    from lanky.prelude import Int, Real
-    from loopty import library
-
-    @library(c="jn", opencl="bessel_jn", opencl_include="pyopencl-bessel-j.cl",
-             within=1e-14)
-    def bessel_j(n: Int, x: Real) -> Real:
-        \"\"\"Bessel function of the first kind, integer order n.\"\"\"
-        return sc.jv(n, x)
-
-A kernel calls it as it calls ``sqrt``, one value per argument,
-``bessel_j(k[i], x[i])``:
-
-* **The body is the reference.** The native run calls it on the numbers it
-  is given, and so does the interpreter the trace-faithful fact runs; the
-  result is a double, or a ``float32`` where every real argument is one.
-  The body runs nowhere else: traced, a call is a term, and compiled it is
-  the target's symbol.
-* **The annotations are sorts**, as a kernel's are: an integer (``Int``,
-  ``Nat``, ``Fin[m]`` or ``int``) or a real (``Real`` or ``float``) for each
-  parameter, and a real result. A call whose argument has another sort is
-  refused, natively and when the body is traced, in those words: ``bessel_j
-  takes an integer n; got a Real``. An integer is passed to the symbol as
-  C's ``int``, and a real as a ``double``.
-* **``c=`` and ``opencl=`` name the symbol** each target calls.
-  ``c_float32=`` and ``opencl_float32=`` name the single-precision one,
-  where the library has it; without one a call on ``float32`` arguments is
-  refused on that target. On C the symbol is declared from the sorts after
-  ``math.h``, which ``-std=c99`` keeps POSIX's ``jn`` and ``yn`` out of;
-  ``c_include=`` names another header the compiler finds, which declares
-  it. On OpenCL ``opencl_include=`` names a file the OpenCL compiler finds,
-  such as pyopencl's sources, and ``opencl_source=`` a file of the user's
-  own, which is put in the kernel's code. A target with no symbol is
-  refused when a kernel is lowered for it: ``bessel_j has no OpenCL
-  implementation; give @library(opencl=...)``.
-* **``within=`` is the agreement the symbol owes the body**, in loopty's
-  relative measure, ``|a - b| <= within * (|b| + 1)`` per value
-  (:mod:`loopty.tolerance`). A statement that calls a library function, or
-  reads what one wrote, is compared at the ``approx`` class, whatever its
-  sort says, since a library and its reference round alike only by chance;
-  ``within`` is at most that class's allowance, so the comparison is at
-  that tolerance or wider. The tests of a library function compare its
-  symbol with the body at ``within`` over the arguments a kernel uses.
-
-A claim cannot name a library function yet: no oracle reads one, so ``all(y[i]
-== bessel_j(0, x[i]) ...)`` in a postcondition is refused, and the claim is
-stated of the kernel's outputs instead. Nor can an array function
-(:mod:`loopty.xp`) call one; a kernel's body does.
-
-The entries loopty ships are :func:`bessel_j` and :func:`bessel_y`, of an
-integer order, :func:`expm1`, :func:`log1p`, :func:`hypot` and
-:func:`asinh`, which :mod:`loopty.math` exports, and :func:`hankel1`,
-written in Python over the two Bessel functions. The Bessel references
-call scipy, an optional dependency needed only for their native runs.
-
-A call's term is ``bessel_j(n, x)``, a call of the function's name, which is
-what the interpreter, the promotion of types, the trace's refusals, the
-exactness of outputs and the lowering look up here (:func:`registered`). Two
-functions of one name from two places are refused; defining one again where
-it was defined, as a notebook cell run twice does, replaces it. The lowering
-registers a loopy callable per function a kernel calls (:class:`LibraryCallable`),
-whose fields are the function's name, symbols and headers and the text of its
-source, so loopy's caches key on all of them.
-"""
+"""Functions of a target's library, called from a kernel and written in Python."""
 
 from __future__ import annotations
 
@@ -103,9 +32,6 @@ __all__ = [
 ]
 
 #: The widest ``within=`` a library function may declare: the allowance of the
-#: ``approx`` class (:data:`loopty.tolerance.TOLERANCE`), which a statement
-#: that calls one is compared at. Kept here so that defining one imports no
-#: more than numpy; a test holds the two equal.
 WIDEST = 1e-6
 
 #: The targets a symbol is named for, by the keyword that names it.
@@ -121,7 +47,6 @@ _KEYWORDS = (
 _REGISTRY: dict[str, LibraryFunction] = {}
 
 #: The names of the functions the interpreter knows besides :mod:`loopty.math`'s,
-#: which a library function may not take.
 _INTERPRETED = frozenset({"abs", "fabs", "ipow"})
 
 
@@ -134,17 +59,8 @@ def _identifier(name: str) -> bool:
     return name.isascii() and name.isidentifier() and not keyword.iskeyword(name)
 
 
-# {{{ sorts
-
-
 def _kind_of_sort(sort: Any) -> str | None:
-    """``"integer"`` or ``"real"`` for a sort, or ``None`` for any other.
-
-    Read without importing the sorts' modules: lanky's ``Int``, ``Nat`` and
-    ``Real`` by their names (a refinement by its base, ``Real.exact`` too),
-    an index type ``Fin[m]`` by its bound, Python's ``int`` and ``float``, and
-    a numpy type by its kind.
-    """
+    """``"integer"`` or ``"real"`` for a sort, or ``None`` for any other."""
     if sort is int:
         return "integer"
     if sort is float:
@@ -207,20 +123,8 @@ _TAKES = {"integer": frozenset({"Int"}), "real": frozenset({"Int", "Real"})}
 _KIND_WORDS = {"integer": "an integer", "real": "a real"}
 
 
-# }}}
-
-
 class LibraryFunction:
-    """A function of a target's library, with its Python reference: see the module.
-
-    Made by :func:`library`. Calling it calls the reference on numbers and
-    makes a call term on traced values.
-
-    Attributes:
-        name: The name a term's call gives it, the function's own.
-        reference: The Python function, which computes it natively.
-        within: The relative agreement its symbol owes the reference.
-    """
+    """A function of a target's library, with its Python reference: see the module."""
 
     def __init__(
         self,
@@ -250,7 +154,6 @@ class LibraryFunction:
         self.origin = (getattr(function, "__module__", None), function.__qualname__)
         self.kinds, self.result = self._sorts()
 
-    # {{{ declaration
 
     def _sorts(self) -> tuple[tuple[str, ...], str]:
         """The kind of each parameter and of the result, refused where not a sort."""
@@ -304,11 +207,7 @@ class LibraryFunction:
         return tuple(kinds), result
 
     def symbol(self, target: str | None, single: bool = False) -> str | None:
-        """The symbol ``target`` calls, ``None`` where the function has none.
-
-        ``target`` is a target's name, ``"c"``, ``"c-source"`` or
-        ``"opencl"``; ``single`` asks for the single-precision symbol.
-        """
+        """The symbol ``target`` calls, ``None`` where the function has none."""
         return self._symbols[_family(target)][1 if single else 0]
 
     @property
@@ -342,9 +241,6 @@ class LibraryFunction:
             f"{', '.join(named)}, within {self.within:g}>"
         )
 
-    # }}}
-
-    # {{{ calls
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """The reference's value on numbers; a call term on traced values."""
@@ -448,11 +344,7 @@ class LibraryFunction:
         return np.array(cells).reshape(shaped[0].shape)
 
     def _single(self, dtypes: Any) -> bool:
-        """Whether the call is in single precision: every real argument a ``float32``.
-
-        ``dtypes`` gives each argument's type, ``None`` for a Python number or
-        an unknown one, which is a double.
-        """
+        """Whether the call is in single precision: every real argument a ``float3..."""
         reals = [
             dtype
             for dtype, kind in zip(dtypes, self.kinds, strict=True)
@@ -462,15 +354,10 @@ class LibraryFunction:
             dtype is not None and dtype == np.float32 for dtype in reals
         )
 
-    # }}}
-
 
 def _family(target: str | None) -> str:
     """The family of symbols a target calls: ``"opencl"``, or ``"c"`` for C's."""
     return "opencl" if target == "opencl" else "c"
-
-
-# {{{ the decorator
 
 
 def library(
@@ -487,21 +374,7 @@ def library(
     within: float | None = None,
     **unknown: Any,
 ) -> Callable[[Callable[..., Any]], LibraryFunction]:
-    """Declare a function of a target's library, with its Python reference.
-
-    See the module for what each keyword means::
-
-        @library(c="jn", opencl="bessel_jn",
-                 opencl_include="pyopencl-bessel-j.cl", within=1e-14)
-        def bessel_j(n: Int, x: Real) -> Real:
-            return scipy.special.jv(n, x)
-
-    Raises:
-        LibraryError: If a keyword is not one of these, no target has a
-            symbol, ``within`` is missing or wider than the ``approx``
-            class, or, once the function is given, its parameters have no
-            sorts or its name is another function's.
-    """
+    """Declare a function of a target's library, with its Python reference."""
     if function is not None:
         raise LibraryError(
             "@library takes the symbol each target calls and the agreement it "
@@ -637,19 +510,9 @@ def refused_in_array_function(name: str) -> str:
 
 
 def refuse_in_array_function(name: Any) -> None:
-    """Refuse ``xp.name`` in an array function where ``name`` is a library function.
-
-    Not where numpy has a function of the name, ``expm1`` say, which is the
-    array namespace's own.
-    """
+    """Refuse ``xp.name`` in an array function where ``name`` is a library function."""
     if registered(name) is not None and not hasattr(np, name):
         raise LibraryError(refused_in_array_function(name))
-
-
-# }}}
-
-
-# {{{ the lookups: interpreter, promotion, trace, exactness, xp
 
 
 def native_function(name: Any) -> Callable[..., Any] | None:
@@ -661,13 +524,7 @@ def native_function(name: Any) -> Callable[..., Any] | None:
 def library_types(
     name: Any, operands: Sequence[tuple[Any, np.dtype | None]]
 ) -> tuple[Any, np.dtype] | None:
-    """The native type and compiled dtype of a call of ``name``, if a library one.
-
-    ``operands`` is each argument's, as :class:`loopty.promotion.Promotion`
-    has them. A double, or a ``float32`` where every real argument is one
-    (:meth:`LibraryFunction._single`), in both runs. The reference is not
-    run: the type is the declaration's, which the native run converts to.
-    """
+    """The native type and compiled dtype of a call of ``name``, if a library one."""
     entry = registered(name)
     if entry is None or len(operands) != len(entry.kinds):
         return None
@@ -690,12 +547,7 @@ def _native_dtype(native: Any) -> np.dtype | None:
 
 
 def refuse_library_operands(node: Any, promotion: Any, where: str) -> None:
-    """Refuse a traced call of a library function on an argument of another sort.
-
-    The trace's counterpart of the native refusal, read off the types
-    :class:`loopty.promotion.Promotion` gives the arguments: ``bessel_j(x[i],
-    x[i]) at f.py:9: bessel_j takes an integer n; got a Real, x[i]``.
-    """
+    """Refuse a traced call of a library function on an argument of another sort."""
     entry = _called(node)
     if entry is None or len(node.parameters) != len(entry.kinds):
         return
@@ -716,14 +568,7 @@ def refuse_library_operands(node: Any, promotion: Any, where: str) -> None:
 
 
 def library_outputs(term: Any) -> frozenset[str]:
-    """The arrays of ``term`` a library call's value reaches, which are ``approx``.
-
-    An array a statement writes that calls a library function, or that reads
-    an array one of these is, to any depth: a temporary computed with
-    ``bessel_j`` and copied out carries the library's rounding with it. Kept
-    per term while it lives, until a function is registered, since the
-    exactness of every output asks it.
-    """
+    """The arrays of ``term`` a library call's value reaches, which are ``approx``."""
     key = id(term)
     kept = _REACHED.get(key)
     if kept is not None and kept[0]() is term and kept[1] == _VERSION[0]:
@@ -738,7 +583,6 @@ def library_outputs(term: Any) -> frozenset[str]:
 
 
 #: :func:`library_outputs` of each living term, by its id, with the
-#: registration it was computed at.
 _REACHED: dict[int, tuple[Any, int, frozenset[str]]] = {}
 
 #: How many registrations there have been, which outdates what was kept.
@@ -780,10 +624,7 @@ def _nodes(expr: Any) -> Iterator[Any]:
 
 
 def called_names(term: Any, guards: bool = True) -> frozenset[str]:
-    """The library functions ``term``'s statements call, by name.
-
-    ``guards`` false leaves out what only a statement's guard calls.
-    """
+    """The library functions ``term``'s statements call, by name."""
     names: set[str] = set()
     for stmt in term.stmts:
         sources = (stmt.expr, tuple(stmt.assignee.indices))
@@ -809,21 +650,8 @@ def called_symbols(name: Any) -> frozenset[str]:
     )
 
 
-# }}}
-
-
-# {{{ lowering
-
-
 def lowered_call(lowerer: Any, expr: Any) -> Any:
-    """``expr`` lowered, if it calls a library function; ``None`` otherwise.
-
-    A call of the loopy name the function is registered under
-    (:func:`register_callables`), with its arguments lowered as they are; the
-    callable gives loopy the types they are passed in, which C converts them
-    to. Refused where the target has no symbol, for the precision the
-    arguments ask for.
-    """
+    """``expr`` lowered, if it calls a library function; ``None`` otherwise."""
     entry = _called(expr)
     if entry is None:
         return None
@@ -860,12 +688,7 @@ def refuse_missing_symbol(
 
 
 def register_callables(kernel: Any, term: Any, target: str | None) -> Any:
-    """``kernel`` with a loopy callable for each library function ``term`` calls.
-
-    A function only a guard calls is refused, as loopy's own are: loopy types
-    a call by the values that make it and never by a guard (note 20 in
-    ``docs/loopy-notes.md``), so the callable would never learn its symbol.
-    """
+    """``kernel`` with a loopy callable for each library function ``term`` calls."""
     names = called_names(term)
     if not names:
         return kernel
@@ -930,13 +753,7 @@ def _include(header: str) -> str:
 
 @functools.cache
 def _callable_class() -> type:
-    """:class:`LibraryCallable`, made the first time loopy is needed.
-
-    loopy is imported when a kernel is lowered and not before, and defining
-    a library function does not lower anything. The class is a module
-    attribute once made (:func:`__getattr__`), so loopy's caches pickle and
-    read back its instances as any other callable's.
-    """
+    """:class:`LibraryCallable`, made the first time loopy is needed."""
     from dataclasses import dataclass
 
     from constantdict import constantdict
@@ -945,12 +762,7 @@ def _callable_class() -> type:
 
     @dataclass(frozen=True, init=False)
     class LibraryCallable(ScalarCallable):
-        """A library function as loopy calls it: its symbol, typed by its sorts.
-
-        Every field is hashed into loopy's cache keys, the symbols, the lines
-        that include a header and the text of a source file among them, so
-        changing a registration changes the key (``identity`` is its digest).
-        """
+        """A library function as loopy calls it: its symbol, typed by its sorts."""
 
         function: str
         kinds: tuple[str, ...]
@@ -1024,8 +836,6 @@ def _callable_class() -> type:
             if not self.declare or self.name_in_target is None:
                 return
             # -std=c99 keeps POSIX's functions of math.h, jn and yn, out of
-            # it, and C has no implicit declarations: the symbol is declared
-            # from the sorts, as C's int and double (float).
             result = self.arg_id_to_dtype[-1].numpy_dtype
             real = "float" if result == np.float32 else "double"
             arguments = ", ".join(
@@ -1050,12 +860,6 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-# }}}
-
-
-# {{{ the entries loopty ships
-
-
 def _scipy_special() -> Any:
     """``scipy.special``, the reference runs' library."""
     import scipy.special
@@ -1071,11 +875,7 @@ def _scipy_special() -> Any:
     within=1e-14,
 )
 def bessel_j(n: int, x: float) -> float:
-    """The Bessel function of the first kind of integer order ``n``, ``J_n(x)``.
-
-    glibc's ``jn`` (``jnf`` of a ``float32``) on C, pyopencl's ``bessel_jn``
-    on OpenCL, and scipy's ``jv`` natively.
-    """
+    """The Bessel function of the first kind of integer order ``n``, ``J_n(x)``."""
     return _scipy_special().jv(n, x)
 
 
@@ -1087,23 +887,12 @@ def bessel_j(n: int, x: float) -> float:
     within=1e-14,
 )
 def bessel_y(n: int, x: float) -> float:
-    """The Bessel function of the second kind of integer order ``n``, ``Y_n(x)``.
-
-    glibc's ``yn`` (``ynf`` of a ``float32``) on C, pyopencl's ``bessel_yn``
-    on OpenCL, and scipy's ``yv`` natively. ``-inf`` at ``x = 0`` and ``nan``
-    for a negative ``x``.
-    """
+    """The Bessel function of the second kind of integer order ``n``, ``Y_n(x)``."""
     return _scipy_special().yv(n, x)
 
 
 def hankel1(n: Any, x: Any) -> Any:
-    """The Hankel function of the first kind of integer order ``n``: ``J_n + i Y_n``.
-
-    Written in Python over :func:`bessel_j` and :func:`bessel_y`, so it is
-    two real calls and a complex number made of them, in every run: a
-    ``complex128`` natively and on C, pyopencl's ``cdouble_t`` on OpenCL.
-    ``hankel1(0, k * r)`` is the outgoing wave of the 2D Helmholtz kernel.
-    """
+    """The Hankel function of the first kind of integer order ``n``: ``J_n + i Y_n``."""
     return bessel_j(n, x) + 1j * bessel_y(n, x)
 
 
@@ -1156,6 +945,3 @@ def hypot(x: float, y: float) -> float:
 def asinh(x: float) -> float:
     """Inverse hyperbolic sine, including arguments close to zero."""
     return np.arcsinh(x, dtype=np.float32 if isinstance(x, np.float32) else np.float64)
-
-
-# }}}

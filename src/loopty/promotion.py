@@ -1,90 +1,4 @@
-"""The type each operation of a term computes in, natively and compiled.
-
-The native run computes with numpy's arithmetic, and the compiled one with C's,
-and the two disagree about types in more places than a bare constant (note 17
-in ``docs/loopy-notes.md``). numpy promotes by NEP 50: a numpy scalar is
-*strong* and keeps its dtype, a Python number is *weak* and takes the dtype of
-what stands beside it, and true division of two integers is a double. C
-converts by its usual arithmetic conversions: a ``float`` beside any integer is
-a ``float``, and ``/`` of two integers is integer division. So, among others:
-
-* ``k[i] / 2 * 2`` of an integer ``k`` is ``3.0`` natively at ``k = 3`` and
-  ``2`` compiled, where the quotient is C's integer division (#82);
-* ``x[i] * 0.1`` of a ``float32`` ``x`` is single precision natively, since
-  ``0.1`` is weak, and double compiled, where the literal is a double
-  (#91);
-* ``x[i] * k[i]`` of a ``float32`` ``x`` and an integer ``k`` is a double
-  natively, since ``k`` is a strong 64-bit integer, and a ``float`` compiled;
-* ``x[i] ** 3`` is the C library's ``pow`` natively and loopy's repeated
-  multiplication compiled, which rounds at every step.
-
-:class:`Promotion` reads both types off a term and says, for each operation,
-which operand the lowering has to convert so that C computes it in the type
-numpy computes it in (:class:`Step`). The native type is found by doing the
-operation in numpy on a sample of each operand's type (the literal itself for a
-literal), so the rules are numpy's own and not a table of them. The compiled
-type is C's, with the operands typed as the lowering declares them
-(:func:`loopty.contract.compiled_storage`), and an operation the plan converts
-is then computed in numpy's type.
-
-A leaf's native type is the one the native run gives it. An array element is a
-numpy scalar of :func:`loopty.contract.native_storage`'s dtype (64 bits for an
-integral sort). A loop variable, a size and a reduction binder are Python
-ints. A scalar argument is a numpy scalar of that dtype too, however the
-caller passed it (:func:`loopty.contract.native_scalar`, #102). Anything whose
-type is not known here (a call of a function the interpreter does not know, a
-``min``) is left as it is, and its type is unknown above it, and so is an
-operation numpy refuses (an integer to a negative integer power, which the
-trace refuses, #109), which the native run raises on whatever the compiled run
-does.
-
-Integer arithmetic is computed in 64 bits (#101), as numpy computes an
-element's: ``Nat`` and ``Int`` are stored so compiled, and an operation that
-can leave the range of its operands (a sum, a product, a power, a left shift)
-whose operands C would compute in fewer bits, a ``Fin[m]`` element's (stored
-in 32) or a loop variable's, has one converted. A floor division, a
-remainder, an ``^`` and a right shift stay inside their operands' range and
-are left as they are, and so is a sum of loop variables, sizes and literals
-alone, the index arithmetic loopy computes every loop bound in, 32 bits wide;
-a product of them is not, since ``i * i`` leaves 32 bits at ``i = 46341``,
-and nor is a sum whose literals total ``2**30`` or more (``i + 2**31 - 1``).
-The lowering widens an integer in a guard that reads no array as everywhere
-else, with no cast (``if i * i < m:`` wrapped round at ``i = 46341``), and
-in a subscript as everywhere else (``x[(i * i) % n]``, #129), unless loopy
-reads the subscript as affine with no division, which it then computes in
-its 32-bit index type whatever is written, and which wraps round to the cell
-it names (:meth:`loopty.lower.ExpressionLowerer._index`). In any other
-subscript a sum of loop variables and sizes is widened too
-(:meth:`Promotion.index_sum`, #149), since a division or a remainder of it
-uses its value as it is; in a value and in a guard on the loops it is not
-(#162). A result outside 64 bits wraps round compiled and is refused or
-wraps natively, which is numpy's limit too.
-
-The type C computes an operation in is C's, by its integer promotion and its
-usual arithmetic conversions (:func:`_c_result`), and not numpy's, in two
-more places (#122):
-
-* an integer narrower than ``int`` (``np.int8``, ``np.uint16``, a truth
-  value) is computed as an ``int``, where numpy computes ``int8 * int8`` in
-  ``int8``: ``a[i] * a[i] // 2`` at ``a[i] = 100`` was ``8`` natively and
-  ``-120`` compiled. Where numpy computes an operation in such a type, its
-  result is converted back into it (:attr:`Step.result`), which wraps round
-  as numpy's does;
-* an unsigned integer beside a signed one of no more bits is unsigned in C,
-  where numpy computes in a signed type that holds both: ``u[i] + k[i]`` of a
-  ``uint32`` ``u`` and an ``int32`` ``k`` is ``int64`` natively, and was
-  ``4294967295`` compiled at ``0 + -1``. The operands are converted then,
-  and a comparison of integers, which numpy compares exactly whatever their
-  types, is compared on the sign first where C would compare a negative
-  value as an unsigned one (:attr:`Step.sign`).
-
-An operation the lowering writes as a call of a function, ``//``, ``%``,
-``<<``, ``>>`` and ``**``, is computed in the type loopy infers for it
-(:func:`_loopy_result`), and is converted back the same way where that is not
-numpy's. An integer literal past 64 bits has no type loopy can give it, and is
-written in numpy's type where numpy computes in one that holds it, a real or
-a ``uint64``, and refused by the trace elsewhere (#140).
-"""
+"""The type each operation of a term computes in, natively and compiled."""
 
 from __future__ import annotations
 
@@ -111,8 +25,6 @@ from loopty.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtr
 __all__ = ["Promotion", "Step"]
 
 #: What the native type of an expression is: one sample value of each type the
-#: native run may give it, a numpy scalar for a strong type and a Python number
-#: for a weak one, or ``None`` when it is not known.
 Native = tuple[Any, ...] | None
 
 #: The operator of each arithmetic node, applied to samples.
@@ -131,7 +43,6 @@ _ARITHMETIC: dict[type, Callable[[Any, Any], Any]] = {
 }
 
 #: Binary bitwise math calls planned with the exact same integer promotion
-#: rules as arithmetic operators: ``(native_op, kind, uses_helper)``.
 _BITWISE_CALLS: dict[str, tuple[Callable[[Any, Any], Any], str, bool]] = {
     "bit_and": (operator.and_, "bounded", False),
     "bit_or": (operator.or_, "bounded", False),
@@ -143,20 +54,7 @@ _BITWISE_CALLS: dict[str, tuple[Callable[[Any, Any], Any], str, bool]] = {
 
 @dataclass(frozen=True)
 class Step:
-    """One binary operation of a term, as the lowering has to write it.
-
-    ``left`` and ``right`` are the dtypes to convert the two operands into, or
-    ``None`` to leave one as it is; a literal is written in that dtype, and
-    anything else is cast. ``native`` and ``compiled`` are the types of the
-    result, natively and as the lowered operation computes it.
-
-    ``result`` is the dtype to convert the operation's result into, or
-    ``None``: numpy computes it in that integer type, and C in a wider one or
-    one of another sign, ``int`` for ``int8 * int8`` (#122). ``sign`` is, for
-    a comparison of integers that C would compute in an unsigned type, the
-    position (``0`` or ``1``) of the operand that may be negative, which the
-    lowering compares with zero first; ``None`` otherwise.
-    """
+    """One binary operation of a term, as the lowering has to write it."""
 
     left: np.dtype | None
     right: np.dtype | None
@@ -199,13 +97,7 @@ def _sample(dtype: np.dtype, weak: bool) -> Any:
 
 
 def _apply(function: Callable[..., Any], *operands: Native) -> Native:
-    """The native types of ``function`` of operands of the given native types.
-
-    Every combination of the operands' samples is evaluated, with numpy's
-    warnings off, since only the type of the result is wanted. Any evaluation
-    that raises makes the whole result unknown: the native run would raise
-    too, on some input.
-    """
+    """The native types of ``function`` of operands of the given native types."""
     if any(samples is None for samples in operands):
         return None
     combinations: list[tuple[Any, ...]] = [()]
@@ -249,11 +141,7 @@ def _operands(expr: Any) -> tuple[Any, ...]:
 
 
 def closed_constant(expr: Any) -> bool:
-    """Whether ``expr`` calls :mod:`loopty.math` of numbers alone, all the way down.
-
-    ``log2(exp(1))`` and ``1 / log(2)`` are; ``exp2(i)`` of a loop variable
-    is not, and neither is a number by itself, which is a literal.
-    """
+    """Whether ``expr`` calls :mod:`loopty.math` of numbers alone, all the way down."""
     if not isinstance(expr, prim.Call):
         return False
 
@@ -286,21 +174,13 @@ def _one_dtype(native: Native) -> np.dtype | None:
 
 
 #: The functions of :mod:`loopty.math`, which the lowering writes in the type
-#: numpy computes each in (:meth:`loopty.lower.ExpressionLowerer._math`).
 MATH_FUNCTIONS = frozenset(_MATH) - {"ipow"}
 
 
 def _math_compiled(
     name: str, native: Native, operand: np.dtype | None
 ) -> np.dtype | None:
-    """The type the lowering computes a function of :mod:`loopty.math` in.
-
-    Of a complex operand the library's: complex, and the real type of its
-    width for ``real`` and ``imag``. Of any other numpy's, to which the
-    lowering converts the operand, a double for ``sqrt`` of an integer, or
-    writes the result, the operand itself for ``real`` and ``conj`` and a
-    zero for ``imag``. ``None`` where numpy's is not one type.
-    """
+    """The type the lowering computes a function of :mod:`loopty.math` in."""
     if operand is None:
         return None
     if operand.kind == "c":
@@ -323,8 +203,6 @@ def _precision(dtype: np.dtype) -> int:
 
 
 #: The magnitude from which the integer literals of a sum are not index
-#: arithmetic: beside a loop variable they can leave 32 bits, ``i + 2**31 - 1``
-#: at ``i = 1``, and so can several smaller ones, ``i + 2**29 + ... + 2**29``.
 _INDEX_LITERAL = 2**30
 
 
@@ -334,11 +212,7 @@ def _integer_literal(expr: Any) -> bool:
 
 
 def _literal_total(expr: Any) -> int:
-    """The magnitude of the integer literals of a sum, the sums in it included.
-
-    lanky builds ``i + a + b`` as ``(i + a) + b``, so the literals of a sum
-    written in one line are spread over the sums inside it.
-    """
+    """The magnitude of the integer literals of a sum, the sums in it included."""
     if _integer_literal(expr):
         return abs(int(expr))
     if isinstance(expr, prim.Sum):
@@ -352,11 +226,7 @@ def _large_literals(expr: Any) -> bool:
 
 
 def _negation(expr: Any) -> bool:
-    """Whether a product is a negation, ``-i``, which pymbolic builds as ``-1 * i``.
-
-    It is planned as a sum is (:func:`_plan`): ``n - 1 - i`` is index
-    arithmetic, and a negated loop variable stays inside 32 bits.
-    """
+    """Whether a product is a negation, ``-i``, which pymbolic builds as ``-1 * i``."""
     return (
         isinstance(expr, prim.Product)
         and not isinstance(expr, ExplicitProduct)
@@ -379,11 +249,7 @@ def _subtrahend(expr: Any) -> Any:
 
 
 def _weak_integers(*natives: Native) -> bool:
-    """Whether every sample of every native type is a Python int (or bool).
-
-    Loop variables, sizes, reduction binders and integer literals are, and
-    arithmetic of them alone is index arithmetic (see :func:`_plan`).
-    """
+    """Whether every sample of every native type is a Python int (or bool)."""
     return all(
         native is not None
         and all(
@@ -395,25 +261,14 @@ def _weak_integers(*natives: Native) -> bool:
 
 
 def _c_integer(dtype: np.dtype) -> np.dtype:
-    """C's integer promotion: a truth value or an integer narrower than ``int``.
-
-    Either is computed as an ``int``, which holds every value of it.
-    """
+    """C's integer promotion: a truth value or an integer narrower than ``int``."""
     if dtype.kind in "biu" and dtype.itemsize < 4:
         return np.dtype(np.int32)
     return dtype
 
 
 def _c_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
-    """The type C computes an operation of two operands of these types in.
-
-    Its usual arithmetic conversions: the widest floating type of the two when
-    either is floating, complex when either is, and otherwise an integer
-    after the integer promotion (:func:`_c_integer`): the wider of two of one
-    sign, the unsigned one beside a signed one of no more bits (``uint32``
-    beside ``int32``, where numpy computes ``int64``), and the signed one
-    beside an unsigned one of fewer bits, which it holds.
-    """
+    """The type C computes an operation of two operands of these types in."""
     if left is None or right is None:
         return None
     kinds = {left.kind, right.kind}
@@ -434,16 +289,7 @@ def _c_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
 
 
 def _loopy_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
-    """The type loopy infers for an operation of two operands of these types.
-
-    loopy promotes as numpy promotes two arrays, but for a ``float32`` beside
-    an ``int32``, which it keeps in single precision (``combine`` in
-    ``loopy.type_inference``). It is the type of the function a ``//``, a
-    ``%``, a ``<<``, a ``>>`` or an integer ``**`` is computed by
-    (:mod:`loopty.operations`, loopy's ``loopy_pow``), and the type loopy
-    takes the result of any operation to be, which is what it casts an operand
-    of such a function by and writes a literal beside it in.
-    """
+    """The type loopy infers for an operation of two operands of these types."""
     if left is None or right is None:
         return None
     if {left, right} == {np.dtype(np.int32), np.dtype(np.float32)}:
@@ -454,14 +300,7 @@ def _loopy_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | N
 def _loopy_sum(
     left: np.dtype | None, right: np.dtype | None, literals: tuple[Any, Any]
 ) -> np.dtype | None:
-    """The type loopy infers for a sum or a product of two such operands.
-
-    :func:`_loopy_result`, but for an integer literal of magnitude below 1024
-    beside an operand that is no integer, a truth value or a real, which
-    loopy leaves out of the promotion (``map_sum`` in
-    ``loopy.type_inference``): ``-1 + (a[i] < b[i])`` is a truth value to
-    loopy, and a sum of them was accumulated in a ``bool``.
-    """
+    """The type loopy infers for a sum or a product of two such operands."""
     for k, literal in enumerate(literals):
         other = (left, right)[1 - k]
         if (
@@ -475,7 +314,6 @@ def _loopy_sum(
 
 
 #: The integer literals loopy types, as ``int32`` or ``int64``; any other is
-#: refused by its type inference ("integer constant too large", #140).
 _LOOPY_INTEGERS = (-(2**63), 2**63)
 
 
@@ -494,12 +332,7 @@ def _literal_of(expr: Any) -> Any:
 
 
 def _holds(dtype: np.dtype, value: int) -> bool:
-    """Whether the numpy dtype ``dtype`` holds the integer ``value``.
-
-    An integer type exactly; a real or a complex one wherever a double does,
-    which numpy rounds the integer into (``int too large to convert to
-    float`` past that).
-    """
+    """Whether the numpy dtype ``dtype`` holds the integer ``value``."""
     if dtype.kind in "iu":
         info = np.iinfo(dtype)
         return int(info.min) <= value <= int(info.max)
@@ -520,13 +353,7 @@ def _strong_integer(native: Native) -> bool:
 
 
 def _maybe_negative(literal: Any, compiled: np.dtype | None) -> bool:
-    """Whether an integer operand may hold a negative value.
-
-    ``literal`` is the operand when it is an integer literal, which says, and
-    ``None`` otherwise; anything else may when its compiled type is signed: an
-    element or a scalar of a signed type, a loop variable, or arithmetic of
-    them.
-    """
+    """Whether an integer operand may hold a negative value."""
     if literal is not None:
         return int(literal) < 0
     return compiled is not None and compiled.kind == "i"
@@ -541,35 +368,7 @@ def _plan(
     helper: bool = False,
     literals: tuple[Any, Any] = (None, None),
 ) -> Step:
-    """Which operands to convert so that C computes in numpy's type ``common``.
-
-    ``common`` is the type numpy computes the operation in, and ``native`` the
-    type of its result, which differ for a comparison. ``kind`` is
-    ``"comparison"``, ``"power"``, ``"sum"``, ``"growing"`` (a product or a
-    left shift, which can leave the range of its operands) or ``"bounded"``
-    (a quotient, a floor division, a remainder, an ``^`` or a right shift,
-    which cannot). ``helper`` says that the lowering writes the operation as
-    a call of a function, computed in the type loopy infers for it
-    (:func:`_loopy_result`), and not as C's operator, computed in C's type
-    (:func:`_c_result`). ``literals`` holds each operand that is an integer
-    literal, and ``None`` for one that is not.
-
-    A comparison is planned by :func:`_compared`, and an operation with an
-    integer literal loopy cannot type by :func:`_beyond`.
-
-    Where ``common`` is one floating dtype and C would compute in another,
-    each floating operand of another precision is converted to it, and if C
-    would still compute in another type (two integers), the left one is.
-
-    A power with a floating result is computed by numpy with the C library's
-    ``pow``, its exponent converted too, where loopy computes an integer
-    exponent by repeated multiplication, which rounds at every step and
-    differs from ``pow`` in the last bit. So both of its operands are
-    converted, which makes loopy call ``pow`` (``powf`` in single precision).
-
-    Where ``common`` is one integer dtype, :func:`_widened` says what to
-    convert.
-    """
+    """Which operands to convert so that C computes in numpy's type ``common``."""
     (_, lc), (_, rc) = left, right
     if kind == "comparison":
         return _compared(left, right, common, native, literals)
@@ -603,8 +402,6 @@ def _plan(
         to_left = target
         if result_of(target, to_right or rc) != target:
             # An integer beside a float32 that numpy keeps weak, a loop
-            # variable's, which loopy computes beside it in double where it
-            # is 64 bits wide.
             to_right = target
     return Step(to_left, to_right, native, target)
 
@@ -618,16 +415,7 @@ def _beyond(
     big: tuple[bool, ...],
     result_of: Callable[[Any, Any], np.dtype | None],
 ) -> Step:
-    """The plan for an operation with an integer literal loopy cannot type (#140).
-
-    loopy types an integer literal as ``int32`` or ``int64`` and refuses any
-    other ("integer constant too large"). Where numpy computes the operation
-    in a type that holds the literal, a real (``x[i] * 2**70``) or a
-    ``uint64`` (``u[i] + 2**63``), the literal is written in that type, and
-    the other operand is converted too where C would compute in another.
-    Anywhere else (``i + 2**64``, which Python computes exactly) the literal
-    is left, its type unknown, and the trace refuses it, naming a real.
-    """
+    """The plan for an operation with an integer literal loopy cannot type (#140)."""
     if target is None or not all(
         _holds(target, int(literal))
         for literal, beyond in zip(literals, big, strict=True)
@@ -653,32 +441,7 @@ def _widened(
     helper: bool,
     literals: tuple[Any, Any],
 ) -> Step:
-    """The plan for an operation numpy computes in the integer dtype ``target``.
-
-    Where the compiled type is no integer at all, every operand of another
-    type is converted, whatever the operation: loopy types an ``np.uint64``
-    beside a signed integer as numpy types two arrays, in double, where numpy
-    keeps a Python int or a loop variable beside it weak, and computes ``u[i]
-    % 3`` in ``uint64``.
-
-    Where numpy computes in a numpy integer type (:func:`_strong`), the
-    compiled run computes in it too, by :func:`_strong`.
-
-    Otherwise, where ``target`` is wider than the integer C would compute in,
-    which is 64 bits against a ``Fin[m]`` element's 32 or a loop variable's,
-    and the operation can leave the range of its operands, the narrower
-    operands are converted to it, so that the compiled run computes integer
-    arithmetic in 64 bits as numpy does (#101); of a power, the base. A
-    ``"bounded"`` operation is not converted, since its result is inside 32
-    bits when its operands are, and neither is a sum of Python ints alone
-    (loop variables, sizes and literals): that is index arithmetic, which
-    loopy computes in 32 bits as it does every loop bound and subscript, and
-    a sum of a few of them stays inside 32 bits while the sizes do; the
-    caller plans a negation, ``-1 * i``, as a sum too. A product, a power or a
-    left shift of them does not, and is converted, and so is a sum whose
-    literals total ``2**30`` or more, which the caller plans as
-    ``"growing"``: ``i + 2**31 - 1`` left 32 bits at ``i = 1``.
-    """
+    """The plan for an operation numpy computes in the integer dtype ``target``."""
     (left_native, lc), (right_native, rc) = left, right
     if compiled.kind not in "biu":
         to_left = target if lc != target else None
@@ -713,29 +476,7 @@ def _strong(
     helper: bool,
     literals: tuple[Any, Any],
 ) -> Step | None:
-    """The plan for an operation numpy computes in the numpy integer ``target``.
-
-    ``None`` where :func:`_widened`'s rules for a wider ``target`` apply: the
-    compiled run computes in an integer of ``target``'s sign and no more bits
-    than it, as C computes it and loopy types it. Otherwise numpy's type is
-    had one of two ways (#122):
-
-    * an operand that C would take round, a signed one beside an unsigned
-      one of as many bits (``uint32 + int32``, which numpy computes in
-      ``int64``), and an operation loopy types otherwise than C computes it
-      (``u[i] + i`` of a ``uint32`` ``u``, ``int64`` to loopy) or computes in
-      a wider type (``u[i] << 3``, by loopy's ``int64`` function), have the
-      operands converted into ``target``, which holds them, ``target`` being
-      at least 32 bits wide;
-    * where that does not do, the result is converted into ``target``
-      (:attr:`Step.result`), which wraps round as numpy's arithmetic in it
-      does. C computes an integer narrower than ``int`` as an ``int``, so
-      ``a[i] * a[i]`` of an ``np.int8`` ``a`` is ``(int8_t) (a[i] * a[i])``,
-      and a negative literal beside an unsigned integer has no conversion
-      into it, so ``u[i] - 1``, which pymbolic builds as ``u[i] + -1``, is
-      ``(uint32_t) (u[i] + -1)``. A power is converted so too, its exponent
-      left to loopy.
-    """
+    """The plan for an operation numpy computes in the numpy integer ``target``."""
     (_, lc), (_, rc) = left, right
     if helper:
         loopy = compiled
@@ -776,30 +517,7 @@ def _compared(
     native: Native,
     literals: tuple[Any, Any],
 ) -> Step:
-    """The plan for a comparison, which numpy computes exactly on integers.
-
-    numpy compares two integers of any types by their values, and an integer
-    with a Python int outside its type's range too (``u[i] > -1`` of a
-    ``uint64`` is true, NEP 50). C compares two integers exactly but where its
-    usual arithmetic conversions take a negative value round into an unsigned
-    type: ``u[i] < k[i]`` of a ``uint32`` ``u`` and an ``int32`` ``k``, and
-    ``u[i] == -1``. There the operand that may be negative is compared with
-    zero first (:attr:`Step.sign`), and C compares the two only where it is
-    not, which it does exactly. An integer literal loopy cannot type is
-    written as a ``uint64`` where one holds it and the other operand is an
-    integer, in the real or complex type numpy computes it in beside a real
-    or a complex operand (``f[i] < 2**70 + 2**46`` of a ``float32`` ``f``
-    compares with the ``float32`` ``2**70``, as numpy does, where the double
-    ``2**70 + 2**46`` was false at ``2**70``), and as a double elsewhere;
-    beside an integer, the lowering writes that double as ``2.0 ** 65`` with
-    the literal's sign, past which every integer of 64 bits compares as with
-    the literal (:func:`loopty.lower._beyond_integers`). One past the largest
-    double beside anything but an integer is given no type, and the trace
-    refuses it.
-
-    A comparison with a real or a complex operand is computed in numpy's
-    ``common`` type, as :func:`_plan` converts any operation.
-    """
+    """The plan for a comparison, which numpy computes exactly on integers."""
     (_, lc), (_, rc) = left, right
     big = [_untyped(literal) for literal in literals]
     types = [lc, rc]
@@ -842,23 +560,11 @@ def _compared(
 
 
 class Promotion:
-    """The native and compiled types of a term's expressions, and the plan.
-
-    ``types(expr)`` is the pair of the native type (:data:`Native`) and the
-    dtype the lowered code computes ``expr`` in, given that every operation
-    inside it is lowered as :meth:`steps` says. ``steps(expr)`` is the plan for
-    one arithmetic node or comparison: one :class:`Step` for a binary one, and
-    one per operand after the first for a sum or a product of several, which
-    numpy and C both evaluate from the left.
-
-    The types are memoized by node, since the lowering asks for the steps of
-    every node it rebuilds and for the types of each one's operands.
-    """
+    """The native and compiled types of a term's expressions, and the plan."""
 
     def __init__(self, term: Term) -> None:
         self.arrays: dict[str, ArrType] = term.array_types
         #: The term, whose checked points widen what they read compiled
-        #: (:func:`loopty.contract.array_storage`); ``None`` before there is one.
         self.term: Term | None = term
         self.scalars: dict[str, Any] = {
             name: sort for name, sort in term.params if not isinstance(sort, ArrType)
@@ -870,12 +576,7 @@ class Promotion:
 
     @classmethod
     def of_sorts(cls, sorts: Mapping[str, Any]) -> Promotion:
-        """The promotion of expressions over named sorts, before there is a term.
-
-        ``sorts`` maps an array's name to its :class:`~loopty.term.ArrType`
-        and a scalar's to its sort, as the tracer holds them; the trace asks
-        it of an expression it is about to record (:mod:`loopty.trace`).
-        """
+        """The promotion of expressions over named sorts, before there is a term."""
         promotion = cls.__new__(cls)
         # A term being traced has no checked points yet: those come of
         # composing calls, so each array is stored as its sort is.
@@ -907,15 +608,7 @@ class Promotion:
         return bool(native) and all(isinstance(sample, np.int64) for sample in native)
 
     def index_sum(self, expr: Any) -> bool:
-        """Whether ``expr`` is a sum the plan leaves in 32 bits as index arithmetic.
-
-        A sum of loop variables, sizes and integer literals totalling less
-        than ``2**30``, Python ints natively, which no step converts and C
-        computes in fewer than 64 bits: ``i + n``, ``n - 1 - i``. That is how
-        loopy computes a loop bound, and the lowering leaves it so but in a
-        subscript whose value it is used in as it is, where it is widened
-        (:meth:`loopty.lower.ExpressionLowerer._index`, #149).
-        """
+        """Whether ``expr`` is a sum the plan leaves in 32 bits as index arithmetic."""
         if not isinstance(expr, prim.Sum):
             return False
         steps = self.steps(expr)
@@ -938,15 +631,10 @@ class Promotion:
             self._types[key] = self._compute(expr)
         return self._types[key]
 
-    # {{{ leaves
 
     @staticmethod
     def _literal(value: Any) -> tuple[Native, np.dtype | None]:
-        """A literal is its own sample; compiled, loopy types it by its value.
-
-        An integer as ``int32`` or ``int64``, and one past 64 bits not at all
-        (#140): its compiled type is unknown until a step writes it in one.
-        """
+        """A literal is its own sample; compiled, loopy types it by its value."""
         if isinstance(value, np.generic):
             return (value,), value.dtype
         if isinstance(value, bool):
@@ -970,12 +658,7 @@ class Promotion:
         return native, array_storage(self.term, name, typ.dtype)
 
     def _variable(self, name: str) -> tuple[Native, np.dtype | None]:
-        """A scalar argument by its sort; a loop variable or a size is an int.
-
-        :func:`loopty.contract.native_scalar` converts a scalar into a numpy
-        scalar of its sort's native dtype, however the caller passed it, so
-        it is strong (#102).
-        """
+        """A scalar argument by its sort; a loop variable or a size is an int."""
         if name in self.arrays:
             return self._element(name)
         if name not in self.scalars:
@@ -987,7 +670,6 @@ class Promotion:
             return None, compiled
         return (_sample(stored, False),), compiled
 
-    # }}}
 
     def _compute(self, expr: Any) -> tuple[Native, np.dtype | None]:
         if isinstance(expr, Access):
@@ -1049,14 +731,7 @@ class Promotion:
         return native, compiled
 
     def _summed(self, expr: Any, body: Any) -> tuple[Native, np.dtype | None]:
-        """A sum of ``body``: natively ``reduce_sum`` adds the terms to ``0``.
-
-        loopy accumulates in the type of the body. Where numpy adds the terms
-        in a wider integer, the body is converted to it, a :class:`Step`
-        whose ``right`` is the body: the sum of a ``Bool`` array's elements is
-        a count natively, which a byte holds up to 127, and the sum of a
-        ``Fin[m]`` array's or of a binder leaves 32 bits as readily.
-        """
+        """A sum of ``body``: natively ``reduce_sum`` adds the terms to ``0``."""
         body_native, compiled = self.types(body)
         if getattr(expr, "op", "sum") in ("argmin", "argmax"):
             # Returns an index in Fin[n]: int64 natively and compiled.
@@ -1121,16 +796,11 @@ class Promotion:
             literals = (literal, _literal_of(operand))
             if minus and literals[1] is not None:
                 # pymbolic builds u - 1 as u + -1, and c - -32768 as c +
-                # 32768: the body subtracted the literal's negation, which
-                # numpy computes in u's type and c's (#151), where it refuses
-                # u + -1 and c + 32768 beside a uint64 and an int16.
                 native = _apply(operator.sub, accumulated[0], (-literals[1],))
             else:
                 native = _apply(function, accumulated[0], right[0])
             if native is None and _subtrahend(expr) is not None:
                 # pymbolic builds -u as -1 * u, which numpy refuses of an
-                # unsigned integer, and the negation, which it computes,
-                # taken round in u's type.
                 native = _apply(operator.neg, right[0])
             step = _plan(accumulated, right, native, native, kind, helper, literals)
             steps.append(step)
@@ -1142,28 +812,7 @@ class Promotion:
     def _subtracted(
         self, node: prim.Product, accumulated: tuple[Native, np.dtype | None]
     ) -> tuple[Native, np.dtype | None]:
-        """``-1 * x`` that a :class:`~loopty.term.Difference` subtracts.
-
-        pymbolic builds ``a - b`` as ``a + -1 * b``, and numpy computes the
-        difference in the type of the two, where the term negates ``b`` in its
-        own type first. That wraps round where the difference does not: ``-1 *
-        b[i]`` of an ``int32`` ``-2**31`` is itself, and of a ``uint32`` it
-        is taken round modulo ``2**32``, so ``k[i] - u[i]``, ``int64``
-        natively, was computed in ``uint32`` compiled. A negation any other
-        sum adds, ``a + -b``, is numpy's negation of ``b`` in its own type,
-        and is planned as a product is (#151). Where numpy computes
-        the difference in a numpy type, ``b`` is negated in it, converted
-        into it where it is an integer of another type natively (``-1 *
-        (int64_t) (u[i])``), and the sum adds a value of that type. A real is
-        negated exactly in its own type, and the sum's step converts it. A
-        negation of a Python int, a loop variable's, is planned as it stands
-        (:func:`_negation`), but where the difference is a real: numpy
-        converts ``i`` into the real's type first, and ``x[i] - i`` is ``-0.0``
-        at ``x[i] = -0.0`` and ``i = 0``, where ``-1 * i`` is the integer
-        ``0``, which C adds as ``0.0``, and ``-0.0 + 0.0`` is ``0.0``. So ``i``
-        is converted into the real's type and negated there, ``-1 * (double)
-        (i)``, which is ``-0.0`` at ``i = 0``.
-        """
+        """``-1 * x`` that a :class:`~loopty.term.Difference` subtracts."""
         x = _subtrahend(node)
         x_native, x_compiled = self.types(x)
         difference = _apply(operator.sub, accumulated[0], x_native)
@@ -1196,8 +845,6 @@ class Promotion:
             loopy = _loopy_sum(np.dtype(np.int32), convert or x_compiled, (-1, None))
             if loopy != computed:
                 # loopy takes -1 * u of a uint64 for a double, and of a
-                # uint32 for an int64: the product is converted into the
-                # type C computes it in, so that the sum is typed so too.
                 result = computed
         native = (_sample(target, False),)
         self._seen.append(node)
@@ -1218,17 +865,7 @@ class Promotion:
     def _absolute(
         self, expr: Any, operand: Any, function: Callable[[Any], Any]
     ) -> tuple[Native, np.dtype | None]:
-        """``abs`` of ``operand``, by numpy's ``function``; of an integer, #123.
-
-        The lowering writes ``abs`` of an integer as ``(k ^ s) - s`` with ``s
-        = k >> 63`` in its own type
-        (:meth:`loopty.lower.ExpressionLowerer._absolute`), and ``abs`` of a
-        truth value or an unsigned integer as the operand itself, as numpy
-        computes them. C computes that of an integer narrower than ``int`` as
-        an ``int``, where numpy keeps it in its type, in which ``abs`` of the
-        smallest value is that value: the result is converted back into it
-        (:attr:`Step.result`).
-        """
+        """``abs`` of ``operand``, by numpy's ``function``; of an integer, #123."""
         native, compiled = self.types(operand)
         result = _apply(function, native)
         if native and all(isinstance(sample, bool | np.bool_) for sample in native):
@@ -1250,15 +887,7 @@ class Promotion:
         return result, compiled
 
     def _call(self, expr: prim.Call) -> tuple[Native, np.dtype | None]:
-        """A library function, by the numpy function the interpreter calls.
-
-        A call of numbers alone, ``log2(exp(1))``, is a constant, which a body
-        never holds (``log2(np.e)`` is computed before the trace sees it) and
-        a math step writes where its theorem has one: ``exp(x) == exp2(x *
-        log2(exp(1)))``. It is weak, a Python float as a literal is, so that
-        ``x[i] * log2(exp(1))`` of a ``float32`` is single precision, as the
-        statement it rewrites is (:func:`closed_constant`).
-        """
+        """A library function, by the numpy function the interpreter calls."""
         function = expr.function
         name = function.name if isinstance(function, prim.Variable) else None
         if closed_constant(expr):
@@ -1282,8 +911,6 @@ class Promotion:
             return self._absolute(expr, expr.parameters[0], abs)
         if name in CONVERSIONS and len(expr.parameters) == 1:
             # A scalar a called kernel converts into its sort's storage
-            # (loopty.calls): a numpy scalar of that type, whatever it was, and
-            # the type the lowering casts it to.
             self.types(expr.parameters[0])
             dtype = CONVERSIONS[name]
             return (_sample(dtype, False),), dtype

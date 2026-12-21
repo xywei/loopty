@@ -1,32 +1,7 @@
-"""Dynamic multi-tile waterfall lowering with ISL partition proofs (Pass #3).
-
-Decomposes any symbolic outer/batch loop ``0 <= t < T`` into strictly disjoint,
-exhaustive greedy register-blocked strips — e.g., ``widths=(8, 4, 1)``:
-
-* ``0 <= t < 8 * (T // 8)`` processed in unrolled 8-wide strips (hoisting
-  ``t``-invariant operands such as weight loads ``W[r, k]`` ONCE per 8 lanes),
-* ``s4 <= t < s4 + 4 * n4`` processed in unrolled 4-wide strips,
-* remainder ``s1 <= t < T`` processed in 1-wide tail strips.
-
-Every waterfall transformation passes a formal ISL verification gate:
-
-1. **Exhaustive partition proof**: ISL proves
-   :math:`\\bigcup_j S_j = \\{t : 0 \\le t < T\\}` for ALL symbolic :math:`T \\ge 0`.
-2. **Pairwise disjointness proof**: ISL proves
-   :math:`S_a \\cap S_b = \\emptyset` for all :math:`a < b` and all :math:`T \\ge 0`.
-3. **Full obligation discharge**: The synthesized waterfall ``@kernel`` is
-   traced and checked against :class:`~loopty.oracle.IslOracle` (``0 REFUTED``).
-
-Zero padding waste for arbitrary dynamic ``T = 0, 1, 3, 7, 8, 11, 13, ...``,
-and composes cleanly with :meth:`Schedule.quantize` (Pass #2).
-
-This module imports no ``loopy``, ``islpy``, or ``pyopencl`` at module import
-time so ``import loopty`` remains lazy.
-"""
+"""Dynamic multi-tile waterfall lowering with ISL partition proofs (Pass #3)."""
 
 from __future__ import annotations
 
-import numbers
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -54,12 +29,7 @@ class WaterfallStrip:
 
 @dataclass(frozen=True)
 class WaterfallSchedule:
-    """Result of :meth:`Schedule.tile_waterfall` / :func:`tile_waterfall`.
-
-    Holds the synthesized zero-padding waterfall ``@kernel`` and ``Schedule``,
-    formal ISL partition & disjointness facts (``Status.DECIDED``), and all
-    discharged kernel obligations (``0 REFUTED``).
-    """
+    """Result of :meth:`Schedule.tile_waterfall` / :func:`tile_waterfall`."""
 
     kernel: Any
     schedule: Any
@@ -122,12 +92,7 @@ class WaterfallSchedule:
         executor: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """Execute the waterfall kernel natively or via a compiled executor.
-
-        When composed on top of a :class:`~loopty.quantize.QuantizedSchedule`,
-        accepts ``(packed_weights, x, bias=..., executor=...)`` identically to
-        :meth:`~loopty.quantize.QuantizedSchedule.run`.
-        """
+        """Execute the waterfall kernel natively or via a compiled executor."""
         if self.quantized is not None and (args or "packed" in kwargs):
             packed = args[0] if len(args) >= 1 else kwargs.pop("packed")
             x = args[1] if len(args) >= 2 else kwargs.pop("x")
@@ -168,8 +133,6 @@ class WaterfallSchedule:
         return executor.run(self.schedule, *args, **kwargs)
 
 
-# ---------------------------------------------------------------------------
-# Formal ISL partition & disjointness verifier
 # ---------------------------------------------------------------------------
 
 
@@ -219,12 +182,7 @@ def _prove_waterfall_partition(
     widths: Sequence[int],
     extent_py: str,
 ) -> tuple[tuple[WaterfallStrip, ...], Any, Any]:
-    """Validate ``widths`` and prove exhaustive, disjoint partition in ISL.
-
-    Raises :class:`~loopty.schedule.IllegalCast` with an explicit ISL
-    counterexample witness if ``widths`` is empty, non-positive, not strictly
-    decreasing, missing a unit tail ``1``, or fails ISL coverage/disjointness.
-    """
+    """Validate ``widths`` and prove exhaustive, disjoint partition in ISL."""
     import islpy as isl
     from lanky.ledger import Fact, Status, fact_id
 
@@ -329,8 +287,6 @@ def _prove_waterfall_partition(
     return tuple(final_strips), partition_fact, disjoint_fact
 
 
-# ---------------------------------------------------------------------------
-# Expression & statement helpers for waterfall lowering
 # ---------------------------------------------------------------------------
 
 
@@ -457,56 +413,15 @@ def _collect_hoistable_subscripts(
 
 def _replace_subscripts(expr: Any, replacements: Mapping[str, Any]) -> Any:
     """Replace exact subscript nodes matching ``repr(node)`` in ``replacements``."""
-    import pymbolic.primitives as prim
-    from pymbolic.mapper import IdentityMapper
+    from loopty.layout import _map_term_expr
 
-    from loopty.term import Reduction
+    def _on_sub(mapper: Any, node: Any) -> Any:
+        key = repr(node)
+        if key in replacements:
+            return replacements[key]
+        return type(node)(mapper.rec(node.aggregate), mapper.rec(node.index))
 
-    class _SubReplacer(IdentityMapper):
-        def rec_arith(self, node: Any, *args: Any, **kwargs: Any) -> Any:
-            return self.rec(node)
-
-        def map_subscript(self, node: prim.Subscript) -> Any:
-            key = repr(node)
-            if key in replacements:
-                return replacements[key]
-            return type(node)(self.rec(node.aggregate), self.rec(node.index))
-
-        def map_call(self, node: prim.Call) -> Any:
-            return type(node)(
-                node.function, tuple(self.rec(p) for p in node.parameters)
-            )
-
-        def map_if(self, node: prim.If) -> Any:
-            return type(node)(
-                self.rec(node.condition),
-                self.rec(node.then),
-                self.rec(node.else_),
-            )
-
-        def rec(self, node: Any) -> Any:
-            if isinstance(node, Reduction):
-                return Reduction(
-                    op=node.op,
-                    inames=node.inames,
-                    domain=node.domain,
-                    body=self.rec(node.body),
-                    exactness=node.exactness,
-                    loop_domain=node.loop_domain,
-                    unnarrowed=node.unnarrowed,
-                    clause=(
-                        self.rec(node.clause) if node.clause is not None else None
-                    ),
-                    outer=node.outer,
-                    dtype=node.dtype,
-                )
-            if isinstance(node, tuple):
-                return tuple(self.rec(x) for x in node)
-            if isinstance(node, numbers.Number | str | bool | type(None)):
-                return node
-            return super().rec(node)
-
-    return _SubReplacer().rec(expr)
+    return _map_term_expr(expr, _on_sub)
 
 
 def _zero_literal_for_dtype(dtype: Any) -> str:
@@ -877,30 +792,7 @@ def tile_waterfall(
     target: str | None = None,
     name: str | None = None,
 ) -> WaterfallSchedule:
-    """Apply ISL-proved dynamic multi-tile waterfall lowering along ``loop``.
-
-    Parameters
-    ----------
-    kernel_or_sched:
-        A Loopty ``@kernel``, :class:`~loopty.schedule.Schedule`, or
-        :class:`~loopty.quantize.QuantizedSchedule`.
-    loop:
-        Name or handle of the symbolic loop variable ``0 <= loop < T`` to
-        decompose into greedy waterfall strips (e.g. ``"t"`` or ``"p"``).
-    widths:
-        Strictly decreasing positive strip widths ending in ``1``
-        (default ``(8, 4, 1)``). Invalid widths raise
-        :class:`~loopty.schedule.IllegalCast`.
-    hoist:
-        Optional array name or sequence of array names to hoist across each
-        unrolled strip via ``loopty.let``. When ``None`` (default), all
-        ``loop``-invariant array reads are hoisted automatically.
-    target:
-        Target backend (``"c"``, ``"wasm"``, etc.). Defaults to the input
-        schedule's target (or ``"c"`` for a bare ``@kernel``).
-    name:
-        Optional name for the synthesized waterfall ``@kernel``.
-    """
+    """Apply ISL-proved dynamic multi-tile waterfall lowering along ``loop``."""
     from lanky.ledger import Status
 
     from loopty.fusion import (

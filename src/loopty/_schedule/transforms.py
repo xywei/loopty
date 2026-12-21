@@ -1,8 +1,4 @@
-"""Loopy kernel rewriting, domain planning, OpenCL local prep, and lattice steps.
-
-Extracted from :mod:`loopty.schedule` for modularity; every symbol remains
-re-exported from :mod:`loopty.schedule` for full backward compatibility.
-"""
+"""Loopy kernel rewriting, domain planning, OpenCL local prep, and lattice steps."""
 
 from __future__ import annotations
 
@@ -19,18 +15,7 @@ from loopty.named import as_isl, domains_of, to_named, with_domains
 
 
 def _unconverted_in_subscripts(kernel: Any, rules: Mapping[str, Any]) -> Any:
-    """``kernel``, each rule of ``rules`` read in a subscript without its cast.
-
-    ``rules`` maps the name of a substitution rule whose body is a widening
-    (loopy's ``TypeCast`` to a wider integer) to the name of a rule with the
-    same arguments and the body inside the cast. An invocation of the first
-    inside a subscript becomes one of the second; a read used as a value
-    keeps the conversion. The walk is loopy's uncached mapper: its cached
-    one keys a result by the expression alone, so a read used as a value
-    after the same read in a subscript, ``x[q[i]] + q[i] * q[i]``, was given
-    the subscript's rule, and ``q[i] * q[i]`` of a 32-bit ``t[i]`` stored in
-    64 bits was computed in 32.
-    """
+    """``kernel``, each rule of ``rules`` read in a subscript without its cast."""
     from loopy.kernel.data import SubstitutionRule
     from loopy.symbolic import UncachedIdentityMapper
 
@@ -84,35 +69,7 @@ def _substituted_kernel(
     producer: str,
     computed: Any = None,
 ) -> tuple[Any, str | None]:
-    """``kernel`` with ``array`` computed where it is read, or why not.
-
-    The instructions ``removed`` go first: they zero the array where the
-    program made it, and loopy's ``assignment_to_subst`` takes an array
-    whose every read has one writer before it. That writer, the instruction
-    ``producer``, becomes a substitution rule, and loopy drops it, the
-    temporary and the loops it leaves empty once no read is left; the loops
-    the zeros leave empty go too, which loopy would otherwise warn of.
-
-    A store converts the value to the array's element type: ``u[j] * 0.1``
-    of a ``Real`` ``u`` is a double, which a ``float32`` cell rounds, and a
-    ``Real`` stored in a ``Nat`` cell is truncated. The rule would hand
-    every read the value unconverted. So where the dtype the value is
-    computed in (``computed``, from :func:`_computed_in`, or loopy's own
-    reading of the instruction where that is not known) is not the array's,
-    the producer's value is cast to the array's dtype first (loopy's
-    ``TypeCast``), which C converts exactly as it converts a store. A read
-    in a subscript gets it too, and loopy generates the subscript with the
-    cast, since its isl reader declines one (:mod:`loopty.isl_reading`):
-    ``x[(int16_t) (t[i])]`` of a 32-bit value stored in sixteen bits. But a
-    widening, an integer stored in a wider integer, keeps the value it
-    converts, and is the last thing done to it, so a read in a subscript
-    reads the value inside it (#145): ``x[t[i]]`` of a ``Fin[n]`` entry
-    stored in a ``Nat`` array, and ``x[n - 1 - i]`` of an index computed in
-    32 bits, which loopy reads as affine. A conversion inside the value
-    (``(t[j] + 1) % n`` of a ``Fin[n]`` entry is computed in 64 bits, with
-    ``t[j]`` cast) widens the arithmetic, not the value, and is kept
-    everywhere. Returns the kernel, or ``None`` and the reason in words.
-    """
+    """``kernel`` with ``array`` computed where it is read, or why not."""
     from loopy.symbolic import TypeCast
 
     value = computed
@@ -166,12 +123,7 @@ def _substituted_kernel(
 
 
 def _shifts(shift: int | tuple[int, ...], depth: int, text: str) -> tuple[int, ...]:
-    """The shift of each loop :meth:`Schedule.fuse` fuses, as it was given.
-
-    A number shifts the one loop of a fusion of one loop, and ``0`` every
-    loop of any fusion; otherwise there is one number per loop, outermost
-    first.
-    """
+    """The shift of each loop :meth:`Schedule.fuse` fuses, as it was given."""
     if isinstance(shift, bool):
         raise TypeError(f"{text}: a shift is a whole number, not {shift!r}")
     if isinstance(shift, int):
@@ -206,14 +158,7 @@ class _Inexpressible(ValueError):
 def _nested_domain_maps(
     entry: Any, mapping: isl.Map
 ) -> tuple[isl.Map, isl.Map] | None:
-    """Factor a total two-coordinate map along an actual loopy domain nest.
-
-    The new row must depend on the old row alone. At a fixed old row, the
-    new fiber coordinate can depend on both; the old row is a parameter of
-    that map. Separate bijectivity makes each inverse available to loopy.
-    Coverage of the backend row domain keeps its length lookup even when
-    the fiber is empty.
-    """
+    """Factor a total two-coordinate map along an actual loopy domain nest."""
     source = _dim_names(mapping, isl.dim_type.in_)
     target = _dim_names(mapping, isl.dim_type.out)
     if len(source) != 2 or len(target) != 2 or not set(source) <= entry.all_inames():
@@ -254,62 +199,7 @@ def _affine_kernel(
     pieces: Mapping[str, isl.Map] | None = None,
     sizes: Sequence[str] = (),
 ) -> tuple[Any, str | None]:
-    """The loopy kernel reindexed along ``mapping``, or why it cannot be.
-
-    ``lp.map_domain`` would be the obvious call, and it is what the skew used
-    to make. It solves the map for each old iname and accepts only an equation
-    with a unit coefficient, so it refuses every map that is not unimodular,
-    the diamond among them ("No suitable equation for 't' found"), and some
-    that are, depending on the order in which isl eliminates. The same rewrite
-    is done here from what isl says about the map directly:
-
-    * the domain that defines the mapped loops becomes its image under the
-      map (the identity on its other loops), which isl states exactly, with an
-      existentially quantified constraint where the image has holes;
-    * a domain nested in it, which names mapped loops as parameters (the fiber
-      of a ragged loop, the domain of a reduction), becomes its image too, with
-      the new loops as its parameters;
-    * each old loop variable is replaced, in every instruction, by the
-      quasi-affine expression of the new ones that isl gives for the inverse on
-      that domain, such as ``floor((a + b)/2)``, which is exact on the image.
-
-    ``pieces``, when given, maps each instruction in the mapped loops to a
-    map of its own, all of them over the loops ``mapping`` names on both
-    sides. Maps that are all one map are that map. Otherwise loopy still
-    gives the new loops one domain, since the statements share them, and the
-    rewrite gives each instruction back its own part of it (see
-    :func:`_shared_image`): the domain is the union of the images, or the
-    polyhedral hull of the union when that is not one basic set, and in each
-    instruction the old loops are replaced by its own inverse, and it is
-    predicated on its own image, such as ``(1 + a + b) mod 2 = 0`` for a
-    statement moved half a step along the diamond. A domain nested in the
-    loops moves along the map of the instructions that run in it, and has to
-    have one, and so does the instruction that computes a ragged row's length
-    for the fiber of those instructions (see :func:`_with_bound_maps`).
-
-    A total two-coordinate map over a row and a nested fiber may factor
-    into one bijection on the row and one on each fiber, parameterized by
-    its row. Both steps then rewrite actual loopy domains, including the
-    instruction that reads the fiber length (see :func:`_nested_domain_maps`).
-
-    Maps per statement that take different loops to the same new ones fuse
-    those loops (see :meth:`Schedule.fuse`), and each statement's loops are
-    then a domain of their own: two loops in sequence. The new loops get one
-    domain all the same, the union of every statement's image as above, in
-    place of the domains the maps take, and a domain nested in one of those
-    moves along the map of the statements in it (see :func:`_fused_plan`).
-
-    The map is the same object the checker reasons about, so the two cannot
-    drift apart. What cannot be written this way comes back as the reason, and
-    the kernel unchanged: loops that no one domain defines, an image that is
-    not one basic set, an inverse that is piecewise, an instruction in some of
-    the mapped loops and not the others, and, with maps per statement, a
-    nested domain whose instructions move by different maps, a row's length
-    that bounds fibers whose statements do, or an instruction in the loops
-    that is no statement's and bounds none of their loops; and, for maps
-    that fuse, loops that share a domain with a loop no map takes, and that
-    are not its outer ones (see :func:`_cut_for`).
-    """
+    """The loopy kernel reindexed along ``mapping``, or why it cannot be."""
     from loopy.match import Id, parse_stack_match
     from loopy.symbolic import (
         RuleAwareSubstitutionMapper,
@@ -352,8 +242,6 @@ def _affine_kernel(
         return kernel, f"isl could not rewrite the kernel along the map: {exc}"
 
     # loopy's own transforms refuse to remap an iname a loop priority
-    # mentions, and the old priority names loops that no longer exist. The
-    # caller sets the priority to the nest it has just checked.
     entry = with_domains(
         entry, domains, instructions=insns, loop_priority=frozenset()
     )
@@ -384,9 +272,6 @@ def _affine_kernel(
 
 
 #: What a plan of :func:`_affine_kernel` gives: the new domains, the
-#: instructions in their new loops, each instruction's substitution of its old
-#: loops (``None`` for every instruction), and the predicate of each that runs
-#: at fewer points than the loops it shares.
 _Plan = tuple[list[Any], list[Any], dict[Any, dict[str, Any]], dict[str, Any]]
 
 
@@ -396,12 +281,7 @@ def _shared_plan(
     pieces: Mapping[str, isl.Map] | None,
     sizes: Sequence[str] = (),
 ) -> _Plan:
-    """The rewrite along one map, or maps per statement over the same loops.
-
-    One domain defines every loop the map takes, and the new loops replace
-    them there; see :func:`_affine_kernel`. Raises :class:`_Inexpressible`
-    with what cannot be written.
-    """
+    """The rewrite along one map, or maps per statement over the same loops."""
     inputs = _dim_names(mapping, isl.dim_type.in_)
     outputs = _dim_names(mapping, isl.dim_type.out)
     mapped = set(inputs)
@@ -466,23 +346,7 @@ def _shared_plan(
 def _fused_plan(
     entry: Any, pieces: Mapping[str, isl.Map], sizes: Sequence[str] = ()
 ) -> _Plan:
-    """The rewrite along maps per statement that fuse loops of two domains.
-
-    The maps take different loops to the same new ones, and the statements
-    of each take loops that one domain defines and no other loop: two loops
-    the lowering wrote one after the other, ``{ [j] }`` and ``{ [i] }``, or
-    the outer loops of a domain, which is cut after them first
-    (:func:`_cut_for`).
-    Each such domain goes, and the new loops get one domain in place of the
-    first of them, the union of every statement's image under its own map,
-    or its polyhedral hull, with each statement predicated on its own image
-    and given its own inverse, as for maps per statement over one domain
-    (see :func:`_shared_image`). A domain nested in the loops a map takes
-    moves along that map; the list is then nested again, since a domain
-    nested in the second loop now hangs from the first
-    (:func:`loopty.lower._nest_domains`). Raises :class:`_Inexpressible`
-    with what cannot be written.
-    """
+    """The rewrite along maps per statement that fuse loops of two domains."""
     from loopty.lower import _nest_domains
 
     outputs = _dim_names(next(iter(pieces.values())), isl.dim_type.out)
@@ -561,23 +425,7 @@ def _fused_plan(
 
 
 def _cut_for(domains: Sequence[Any], groups: Iterable[Sequence[str]]) -> list[Any]:
-    """``domains``, with each one whose outer loops a map takes cut after them.
-
-    A fusion of the outer loop of a nest, ``{ [i, j] }``, with a loop of one
-    level, ``{ [w] }``, takes ``i`` and not ``j``, and the two share one
-    domain because no statement of the kernel left the nest between them.
-    The domain is cut as the lowering cuts it when one does
-    (:func:`loopty.lower._statement_domains`): ``{ [i] }`` over the loops the
-    map takes, and ``[i] -> { [j] }``, nested in it, with every constraint of
-    the domain. The loops a map takes are the outer ones of its statements'
-    nest, and are found in the domain by name: a domain's order of loops is
-    not the nest's (loopy main keeps a domain's loops in namedisl's order, so
-    a tile of ``r`` and ``c`` gives ``[r_inner, r_outer, c_outer, c_inner]``,
-    and loopy 2025.2 puts the two loops of a split after the others,
-    ``[j, i_outer, i_inner]``), so they are put first (:func:`_leading`)
-    before the cut. A domain that does not have every loop a map takes is
-    left as it is, and refused by :func:`_fused_plan`.
-    """
+    """``domains``, with each one whose outer loops a map takes cut after them."""
     from loopty.lower import _outer_part
 
     out = list(domains)
@@ -608,11 +456,7 @@ def _cut_for(domains: Sequence[Any], groups: Iterable[Sequence[str]]) -> list[An
 
 
 def _leading(domain: Any, first: Sequence[str]) -> Any:
-    """``domain`` with the loops ``first`` as its first dimensions, in that order.
-
-    The other loops follow in the order the domain has them. Only the order
-    of the dimensions changes, not the points, and a basic set stays one.
-    """
+    """``domain`` with the loops ``first`` as its first dimensions, in that order."""
     names = list(domain.get_var_names(isl.dim_type.set))
     order = [*first, *(name for name in names if name not in first)]
     if order == names:
@@ -628,20 +472,7 @@ def _leading(domain: Any, first: Sequence[str]) -> Any:
 
 
 def _first(own: Any, others: frozenset[Any]) -> frozenset[Any]:
-    """The predicates ``own`` and ``others``, with ``own`` evaluated first.
-
-    loopy joins an instruction's predicates with ``&&`` in no particular
-    order, and a condition of an ``if`` among them may read an array. At a point of
-    the shared loops that is another statement's, this instruction's inverse
-    names a loop value it does not have, so each other predicate that could
-    fault there, by reading an array, calling a function or dividing by
-    something that is not a number, becomes ``own and it``, which C
-    evaluates left to right; one that only compares loop variables and sizes
-    is safe anywhere and stays as it is. ``own`` stays a predicate of its
-    own: loopy's bounds check reads the instruction's domain off the
-    predicates it can turn into sets, and skips one it cannot, such as a
-    conjunction with a guard that reads an array.
-    """
+    """The predicates ``own`` and ``others``, with ``own`` evaluated first."""
     from loopty.lower import walk
 
     def could_fault(node: Any) -> bool:
@@ -702,8 +533,6 @@ def _common_strides(images: isl.Set, hull: isl.BasicSet) -> isl.BasicSet:
         difference = isl.Aff.var_on_domain(space, kind, axis) - offset
         while stride > 1:
             # Different pieces may be cosets of one larger stride. A point
-            # excluded by that candidate gives an actual displacement that
-            # every common stride must divide. Each retry strictly reduces it.
             lattice = difference.mod_val(stride).zero_basic_set()
             missed = prefix.subtract(lattice.to_set())
             if missed.is_empty():
@@ -718,33 +547,7 @@ def _common_strides(images: isl.Set, hull: isl.BasicSet) -> isl.BasicSet:
 def _shared_image(
     images: Mapping[str, isl.Set], before: Any, sizes: Sequence[str] = ()
 ) -> tuple[isl.BasicSet, dict[str, Any]]:
-    """One domain for loops whose statements move by maps of their own.
-
-    loopy gives a loop one domain, and a statement one set of loops, so two
-    statements that interleave in the new loops have to share them, and the
-    loops have to run over every point either statement has. The domain is
-    the union of the images when isl coalesces it into one basic set, which
-    keeps a lattice both images lie on (the diamond's parity, say) for
-    :func:`_stepped` to step over. Otherwise the polyhedral hull is
-    intersected with each stride shared by every image at a fixed prefix.
-    Each instruction whose image is less than that domain gets it back as
-    a predicate, the gist of its image
-    in the domain as loopy writes a condition, as the lowering cuts back a
-    statement an ``if`` narrows; a gist loopy cannot write is refused rather
-    than dropped, since the instruction would then run at points it does not
-    have.
-
-    The hull of two loops that run to two sizes, ``{ [j] : 0 <= j < n }``
-    and ``{ [j] : 0 <= j < m }`` fused, has no upper bound where a size may
-    be negative, and loopy can write no loop over it. ``sizes``, the
-    program's sizes, are never negative (the contract refuses an argument
-    that would make one so, :func:`loopty.contract.sizes_not_negative`), and
-    the hull is taken where they are not: ``j < n + m``, the statements
-    predicated on their own images within it. A hull that is unbounded all
-    the same is refused, with the union.
-
-    Returns the domain and the predicate of each instruction that needs one.
-    """
+    """One domain for loops whose statements move by maps of their own."""
     from loopy.symbolic import set_to_cond_expr
 
     union: isl.Set | None = None
@@ -795,23 +598,12 @@ def _shared_image(
 def _with_bound_maps(
     entry: Any, mapped: set[str], pieces: Mapping[str, isl.Map]
 ) -> dict[str, isl.Map]:
-    """``pieces``, with a map for every other instruction in the mapped loops.
-
-    Such an instruction is no statement's: it computes the length of a
-    ragged row, which bounds the fiber of the statements inside it, in the
-    row's loop, once per row. It moves along the map of the statements whose
-    loops it bounds, which is where the checker counts its read, as part of
-    each statement over the loops up to the row, and it has to have one. An
-    instruction that bounds nothing is refused, and so is one whose
-    statements move by different maps.
-    """
+    """``pieces``, with a map for every other instruction in the mapped loops."""
     out = dict(pieces)
     for insn in entry.instructions:
         if insn.id in out or not mapped & insn.within_inames:
             continue
         # a statement's sum held once in a private temporary, ``m_step_sum0``
-        # (loopty.lower), is computed at the statement's instance and moves
-        # with it
         owners = [key for key in pieces if insn.id.startswith(f"{key}_sum")]
         if owners:
             out[insn.id] = pieces[max(owners, key=len)]
@@ -840,12 +632,7 @@ def _with_bound_maps(
 
 
 def _governing(entry: Any, domain: Any, pieces: Mapping[str, isl.Map]) -> isl.Map:
-    """The map a domain nested in the mapped loops moves along.
-
-    The one map of the instructions that run in it, as loops or as the loops
-    of a reduction; a domain that holds instructions moving by different maps
-    would have to be two domains, one per map, which is refused.
-    """
+    """The map a domain nested in the mapped loops moves along."""
     names = set(domain.get_var_names(isl.dim_type.set))
     users = [
         insn.id
@@ -865,11 +652,7 @@ def _governing(entry: Any, domain: Any, pieces: Mapping[str, isl.Map]) -> isl.Ma
 
 
 def _picking(count: int, positions: Sequence[int]) -> isl.Map:
-    """The map that keeps the dimensions at ``positions`` of a ``count``-tuple.
-
-    Placeholder names, so that a loop variable spelled like an isl keyword
-    never reaches the parser; isl matches the tuple by its length.
-    """
+    """The map that keeps the dimensions at ``positions`` of a ``count``-tuple."""
     source = ", ".join(f"d{k}" for k in range(count))
     target = ", ".join(f"d{k}" for k in positions)
     return isl.Map(f"{{ [{source}] -> [{target}] }}")
@@ -917,13 +700,7 @@ def _image_set(domain: Any, mapping: isl.Map) -> isl.Set:
 
 
 def _image_of_params(domain: Any, mapping: isl.Map) -> isl.BasicSet:
-    """A domain nested in the mapped loops, with the new loops as parameters.
-
-    The mapped loops are moved from its parameters to the front of its own
-    dimensions (a mapped loop it does not name is added, unconstrained), the
-    map is applied to them, and the loops that replace them are moved back to
-    the parameters, which is where loopy reads the nesting from.
-    """
+    """A domain nested in the mapped loops, with the new loops as parameters."""
     inputs = _dim_names(mapping, isl.dim_type.in_)
     outputs = _dim_names(mapping, isl.dim_type.out)
     own = list(domain.get_var_names(isl.dim_type.set))
@@ -948,12 +725,7 @@ def _image_of_params(domain: Any, mapping: isl.Map) -> isl.BasicSet:
 
 
 def _inverse(mapping: isl.Map, domain: Any) -> isl.PwMultiAff:
-    """The old loops as functions of the new ones, on the loops that exist.
-
-    Restricted to the domain first, because a map need only be one for one
-    on the instances: ``(i, j) -> 10 i + j`` merges points, and is invertible
-    wherever ``j`` stays below 10.
-    """
+    """The old loops as functions of the new ones, on the loops that exist."""
     inputs = _dim_names(mapping, isl.dim_type.in_)
     names = list(domain.get_var_names(isl.dim_type.set))
     reached = _as_set(domain).apply(
@@ -969,9 +741,6 @@ def _as_set(domain: Any) -> isl.Set:
     return domain
 
 
-# {{{ loops over a lattice
-
-
 def _ranked(names: Sequence[str], order: Sequence[str]) -> list[str]:
     """``names`` outermost first: in ``order``, then the rest as they come."""
     rank = {name: k for k, name in enumerate(order)}
@@ -981,12 +750,7 @@ def _ranked(names: Sequence[str], order: Sequence[str]) -> list[str]:
 
 
 def _stride_of(domain: Any, name: str, inner: Sequence[str]) -> tuple[int, Any]:
-    """The stride of ``name`` in ``domain`` given its outer loops, and its offset.
-
-    The loops inside it are projected out first, so that the offset is an
-    affine function of the parameters and the loops outside it only; isl's
-    ``get_stride_info`` would otherwise express it in any of the others.
-    """
+    """The stride of ``name`` in ``domain`` given its outer loops, and its offset."""
     projected = _as_set(domain)
     for other in inner:
         dims = projected.get_var_names(isl.dim_type.set)
@@ -1003,35 +767,7 @@ def _stride_of(domain: Any, name: str, inner: Sequence[str]) -> tuple[int, Any]:
 def _stepped(
     kernel: Any, order: Sequence[str], tags: Mapping[str, str]
 ) -> tuple[Any, dict[str, str]]:
-    """``kernel`` with each loop over a lattice written as a count of steps.
-
-    The image of a map that is not unimodular has holes: the diamond's is the
-    points where ``a + b`` is even, which isl states as an existentially
-    quantified constraint. loopy loops over such a domain's bounding box and
-    tests the constraint with an ``if`` in the innermost loop, so that half
-    the iterations of that loop do nothing (note 13 of
-    ``docs/loopy-notes.md``). Here every loop is asked, outermost first,
-    whether isl finds a stride for it given the loops outside it: ``b`` steps
-    by 2 from ``-a``. Such a loop is replaced by a counter, ``b = 2*b_step -
-    a``, in the domain (whose preimage has no holes left) and in every
-    instruction, and the new loop runs over the counter. For fixed values of
-    the loops outside it, the counter and the loop it replaces increase
-    together and meet the same points, so the kernel runs the same instances
-    in the same order: the change of variables is the one the order the
-    checker approved already fixes, and isl confirms, for each loop, that the
-    new domain maps back onto the old one exactly.
-
-    Done last, on the kernel code is generated from, and not in the kernel
-    later steps transform: a tile of ``b`` splits the loop the checker knows,
-    not the counter. A loop is left as loopy has it when it carries a tag
-    (a hardware axis is not a loop loopy steps through), is the loop of a
-    reduction, is named by another domain as a parameter (a fiber nested in
-    it), or has a stride whose offset involves a loop that does not run
-    around every instruction in it.
-
-    Returns the kernel, and for each loop replaced the expression it became,
-    as text: ``{"b": "2*b_step - a"}``.
-    """
+    """``kernel`` with each loop over a lattice written as a count of steps."""
     if kernel is None:
         return None, {}
     from loopy.match import parse_stack_match
@@ -1059,6 +795,19 @@ def _stepped(
     renamed: dict[str, str] = {}
     shown: dict[str, str] = {}
     for position, domain in enumerate(domains):
+        # A single convex BasicSet with no existential divs and no equalities
+        # contains every integer point between its bounds (stride is always 1).
+        if isinstance(domain, isl.BasicSet):
+            if domain.dim(isl.dim_type.div) == 0 and not any(
+                c.is_equality() for c in domain.get_constraints()
+            ):
+                continue
+        elif domain.n_basic_set() == 1:
+            (bset,) = domain.get_basic_sets()
+            if bset.dim(isl.dim_type.div) == 0 and not any(
+                c.is_equality() for c in bset.get_constraints()
+            ):
+                continue
         params = set(domain.get_var_names(isl.dim_type.param))
         ranked = _ranked(list(domain.get_var_names(isl.dim_type.set)), order)
         for k, name in enumerate(ranked):
@@ -1234,21 +983,7 @@ def _zero_base_unrolled(kernel: Any) -> Any:
 
 
 def _prepare_opencl_local(kernel: Any) -> Any:
-    """Normalize local-tagged domains and replicate private-only instructions.
-
-    On OpenCL kernels with ``LocalInameTag`` axes:
-    1. Detach any local-tagged inner iname whose domain sits under a sequential
-       ancestor into its own root bounding-box domain ``0 <= loc < width``,
-       moving any remaining data- or outer-loop-dependent constraints (such as
-       causal/window masks) onto predicates of instructions running in ``loc``.
-       This prevents ``CannotBranchDomainTree`` when multiple sibling stages
-       inside a sequential loop share a local axis.
-    2. When every non-private instruction already covers every local axis and
-       each local axis has a positive constant extent, replicate any
-       private-temporary-only instruction missing a local axis onto a fresh
-       root domain for that axis so every work item maintains its own private
-       copy without data races.
-    """
+    """Normalize local-tagged domains and replicate private-only instructions."""
     if kernel is None:
         return None
     from loopy.diagnostic import StaticValueFindingError
@@ -1298,9 +1033,6 @@ def _prepare_opencl_local(kernel: Any) -> Any:
         return None
 
     # Pass 1: detach local-tagged inames nested under sequential loops when
-    # multiple inames share that local axis, or partial-tile local inames above
-    # a sequential loop in a kernel with __local memory so every work-item
-    # reaches barriers uniformly.
     has_local_temps = any(
         tv.address_space == lp.AddressSpace.LOCAL
         for tv in entry.temporary_variables.values()
@@ -1473,9 +1205,6 @@ def _prepare_opencl_local(kernel: Any) -> Any:
             kernel = kernel.with_kernel(entry)
 
     # Pass 1.5: widen sequential loop domains whose bounds depend on a local
-    # work-item axis (e.g. sliding_window / causal j_outer depending on i_inner)
-    # to the work-group union range and move per-row bounds onto instruction
-    # predicates so local barriers inside the sequential loop are uniform.
     has_local_temps = any(
         tv.address_space == lp.AddressSpace.LOCAL
         for tv in entry.temporary_variables.values()
@@ -1487,9 +1216,6 @@ def _prepare_opencl_local(kernel: Any) -> Any:
             if bnds is not None:
                 wg_bounds[lname] = bnds
         # Also include constant-extent inner sequential loops (e.g. a register
-        # tile loop `i_inner_inner` of extent R_r) that loop_priority orders
-        # inside a sequential outer loop (`j_outer`) whose domain mentions them
-        # (such as banded sliding-window / causal masks).
         red_inames_pre: set[str] = set()
         for insn in entry.instructions:
             red_inames_pre |= set(insn.reduction_inames())
@@ -1541,10 +1267,6 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                     continue
                 try:
                     # Move dependent local params to set dims, intersect with
-                    # work-group box bounds, then project them out. Avoid
-                    # intersect_params(assumptions) before simple_hull() so
-                    # divisibility assumptions (e.g. n % B == 0) do not inject
-                    # existential divs into the widened domain.
                     full = as_isl_set(dom)
                     for loc in dep_param_locs:
                         p_pos = full.find_dim_by_name(isl.dim_type.param, loc)
@@ -1767,14 +1489,8 @@ def _prepare_opencl_local(kernel: Any) -> Any:
     return shrink_private_axes(kernel)
 
 
-
 def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
-    """``domain`` over ``counter`` in place of ``name``, where ``name = value``.
-
-    The preimage of the domain under the change of variables, which isl
-    confirms maps back onto the domain exactly. ``None`` when it does not, or
-    is not one basic set.
-    """
+    """``domain`` over ``counter`` in place of ``name``, where ``name = value``."""
     from loopty.named import aff_from_expr
 
     before = _as_set(domain)
@@ -1801,9 +1517,6 @@ def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
     (out,) = after.get_basic_sets()
     if out.dim(isl.dim_type.div):
         # Reindexing a tiled lattice can leave redundant existential integer
-        # variables. Loopy's scheduler explores them even though they exclude
-        # no integer points. Compare full sets at every parameter value before
-        # giving it the simpler domain.
         simpler = out.remove_divs()
         if out.is_equal(simpler):
             return simpler
@@ -1813,13 +1526,7 @@ def _counted(domain: Any, name: str, counter: str, value: Any) -> Any:
 def _stepped_text(
     stride: int, counter: str, offset: Any, order: Sequence[str] = ()
 ) -> str:
-    """``2*b_step - a``: a loop as its counter, the way a reader writes it.
-
-    The loops in the offset come outermost first, in ``order``, and the
-    sizes after them: loopy main keeps a domain's loops in an order of
-    namedisl's, sorted by name after a split, and the text does not follow
-    it.
-    """
+    """``2*b_step - a``: a loop as its counter, the way a reader writes it."""
     from loopy.symbolic import aff_to_expr
 
     if offset.dim(isl.dim_type.div) or offset.get_denominator_val().to_python() != 1:
@@ -1846,6 +1553,3 @@ def _stepped_text(
     if constant:
         out += f" {'-' if constant < 0 else '+'} {abs(constant)}"
     return out
-
-
-# }}}

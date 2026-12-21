@@ -1,10 +1,4 @@
-"""Check a storage rewrite against the actual input and output kernels.
-
-This checks correspondence, not lifetime legality: the latter is independently
-stated by Schedule before lowering. The first supported fragment is modulo
-windows. Register shifts require another correspondence rule and are explicitly
-outside this check. No backend verdict or fingerprint is treated as a proof.
-"""
+"""Check a storage rewrite against the actual input and output kernels."""
 
 from __future__ import annotations
 
@@ -54,11 +48,7 @@ def _request_key(request: Any, name: str, space: Any) -> str:
 
 @dataclass(frozen=True)
 class WindowEvidence:
-    """A scoped record of a checked modulo rewrite, not a proof certificate.
-
-    ``verify`` checks correspondence again; identities reject stale replay but
-    never replace the check. Scheduling after this phase needs its own evidence.
-    """
+    """A scoped record of a checked modulo rewrite, not a proof certificate."""
 
     input_key: str
     output_key: str
@@ -216,8 +206,6 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
         )
     )
     # Compare structure as well as identity: an omitted instruction, changed
-    # guard/domain/assumption, wrong dtype, new dependency or altered expression
-    # must not be hidden behind a matching access summary.
     if expected != output:
         raise InvalidStorageEvidence(
             "the output does not preserve the requested accesses and values "

@@ -28,13 +28,7 @@ class ReadComparison:
 def compare_reads(
     term: Term, stmt: Stmt, left: prim.Subscript, right: prim.Subscript
 ) -> ReadComparison:
-    """Do both reads reach the same cell for every active instance?
-
-    Only an input with no writer has one version everywhere. Restrict indices
-    to integer affine expressions in this statement's loops. In particular,
-    never equate two widened access relations from non-affine subscripts.
-    This result applies only inside the given statement, under its guard.
-    """
+    """Do both reads reach the same cell for every active instance?"""
     if not any(s is stmt for s in term.stmts) or stmt.unnarrowed:
         return ReadComparison(False, "need the term's exact statement domain")
     if not all(

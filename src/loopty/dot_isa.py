@@ -1,37 +1,4 @@
-"""ISA-aware widening integer dot-product IR detection, proofs, and lowering.
-
-This module sits in core :mod:`loopty` with zero top-level imports of
-``loopy``, ``islpy``, ``pyopencl``, or ``lanky`` so importing :mod:`loopty`
-stays lazy.
-
-Provides:
-- :class:`DotSpec`: formal value-range, block-length, accumulator-width, and
-  ISA specification for a widening integer dot-product block.
-- :func:`range_for_type`: infer exact ``(min_val, max_val)`` integer bounds
-  from :data:`~loopty.layout.UInt4`, :data:`~loopty.layout.Int4`, ``Fin[k]``,
-  and NumPy integer dtypes.
-- :func:`check_dot_obligations`: formally verify operand range, intermediate
-  ``int16`` non-overflow, and accumulator non-overflow obligations, emitting
-  :class:`lanky.ledger.Fact` objects (``DECIDED`` or ``REFUTED`` with concrete
-  counterexample witnesses).
-- :func:`detect_widening_dots`: walk Loopty :class:`~loopty.term.Term` IR to
-  detect exact widening integer dot-product reductions (direct ``int8`` /
-  ``Fin[k]`` dots, packed 4-bit split-half nibble dots, and 4-row batched
-  dots) without fragile C-source regexes.
-- :func:`emit_isa_dot_helper`: emit verified, portable hardware dot-product
-  helpers across all supported ISAs:
-  - ``"wasm_simd128"`` (``wasm_i32x4_dot_i16x8``)
-  - ``"wasm_relaxed_simd"`` (``wasm_i16x8_relaxed_dot_i8x16_i7x16`` /
-    ``wasm_i32x4_relaxed_dot_i8x16_i7x16_add``)
-  - ``"x86_avx2"`` (``_mm256_maddubs_epi16`` + ``_mm256_madd_epi16`` /
-    signed ``_mm256_cvtepi8_epi16`` + ``_mm256_madd_epi16``)
-  - ``"x86_avx_vnni"`` (``_mm256_dpbusd_epi32`` with AVX2 fallback)
-  - ``"x86_avx512_vnni"`` (``_mm512_dpbusd_epi32`` with AVX-VNNI/AVX2 fallback)
-  - ``"arm_neon"`` (``vdotq_s32`` / ``vdotq_u32`` with portable NEON fallback)
-  - ``"cuda_dp4a"`` (``__dp4a``)
-- :func:`lower_widening_dot`: end-to-end IR detection + obligation checking +
-  multi-ISA helper and C lowering.
-"""
+"""ISA-aware widening integer dot-product IR detection, proofs, and lowering."""
 
 from __future__ import annotations
 
@@ -92,12 +59,7 @@ def _normalize_isa(isa: str) -> str:
 
 
 def range_for_type(dtype_or_range: Any) -> tuple[int, int]:
-    """Infer exact integer ``(min_val, max_val)`` bounds from a type or range.
-
-    Supports ``(lo, hi)`` tuples, :class:`~loopty.layout.SubByteDType`
-    (:data:`~loopty.layout.UInt4`, :data:`~loopty.layout.Int4`), ``Fin[k]``,
-    and NumPy integer dtypes.
-    """
+    """Infer exact integer ``(min_val, max_val)`` bounds from a type or range."""
     import numpy as np
 
     if (
@@ -231,9 +193,6 @@ class DotSpec:
         return 1
 
 
-# {{{ Formal range & non-overflow obligation checker
-
-
 def _worst_product_extremes(
     lhs_range: tuple[int, int],
     rhs_range: tuple[int, int],
@@ -251,13 +210,7 @@ def _worst_product_extremes(
 
 
 def check_dot_obligations(spec: DotSpec) -> tuple[Any, ...]:
-    """Formally check operand-range & non-overflow obligations for ``spec``.
-
-    Returns a tuple of :class:`lanky.ledger.Fact` objects, each either
-    ``Status.DECIDED`` (formally proved by exact interval arithmetic) or
-    ``Status.REFUTED`` with a concrete counterexample witness in
-    ``fact.provenance["witness"]``.
-    """
+    """Formally check operand-range & non-overflow obligations for ``spec``."""
     from lanky.ledger import Fact, Status, fact_id
 
     lhs_min, lhs_max = spec.lhs_range
@@ -410,9 +363,6 @@ def check_dot_obligations(spec: DotSpec) -> tuple[Any, ...]:
     # 2. Intermediate int16 non-overflow obligation (Wasm i16x8 / AVX2 vpmaddubsw)
     if spec.uses_i16_intermediate():
         # AVX2 only uses vpmaddubsw (which saturates at int16) when rhs is unsigned;
-        # if rhs is signed on x86_avx2 and pair_fold_factor was not explicitly set,
-        # we still check the vpmaddubsw int16 bound so callers see whether
-        # vpmaddubsw is safe vs requiring signed widen-to-i16 fallback.
         fold = spec.effective_pair_fold()
         n_products = 2 * fold
         max_pair_sum = n_products * max_abs_lhs * max_abs_rhs
@@ -581,12 +531,6 @@ def _assert_obligations_decided(spec: DotSpec) -> tuple[Any, ...]:
         )
         raise ValueError(f"dot lowering obligation(s) refuted: {details}")
     return facts
-
-
-# }}}
-
-
-# {{{ IR-level widening dot detection on Loopty Term / Schedule
 
 
 @dataclass(frozen=True)
@@ -871,16 +815,7 @@ def detect_widening_dots(
     *,
     isa: str = "wasm_simd128",
 ) -> tuple[DetectedDot, ...]:
-    """Walk a Loopty ``Term``, ``Kernel``, or ``Schedule`` to detect widening dots.
-
-    Detects:
-    1. Direct integer widening dot reductions (``int8 × int8``, ``int8 × Fin[k]``,
-       ``int8 × UInt4``, etc.).
-    2. Packed 4-bit split-half nibble dot reductions (``(w & 15) * x[k] +
-       (w >> 4) * x[k + B/2]`` with optional ``-8`` bias for ``Int4``).
-    3. 4-row batched dot patterns (when an enclosing extent-4 loop indexes one
-       operand while broadcasting the activation vector).
-    """
+    """Walk a Loopty ``Term``, ``Kernel``, or ``Schedule`` to detect widening dots."""
     import pymbolic.primitives as prim
     from lanky.terms import Add
 
@@ -1043,12 +978,6 @@ def detect_widening_dots(
                 )
 
     return tuple(detected)
-
-
-# }}}
-
-
-# {{{ Multi-ISA hardware dot-product helper codegen
 
 
 def _default_helper_name(spec: DotSpec) -> str:
@@ -1760,12 +1689,7 @@ def emit_isa_dot_helper(
     verify: bool = True,
     include_headers: bool = False,
 ) -> str:
-    """Emit a verified hardware dot-product helper function for ``spec``.
-
-    When ``verify=True`` (default), formally checks :func:`check_dot_obligations`
-    and refuses code generation with a concrete counterexample if any obligation
-    is ``REFUTED``.
-    """
+    """Emit a verified hardware dot-product helper function for ``spec``."""
     if verify:
         _assert_obligations_decided(spec)
 
@@ -1793,12 +1717,6 @@ def emit_isa_dot_helper(
         "cuda_dp4a": "#include <stdint.h>\n#include <string.h>\n\n",
     }
     return headers[spec.isa] + body
-
-
-# }}}
-
-
-# {{{ End-to-end widening dot lowering
 
 
 @dataclass(frozen=True)
@@ -1830,28 +1748,7 @@ def lower_widening_dot(
     include_headers: bool = True,
     relaxed_dot_mode: str = "auto",
 ) -> WideningDotLowering:
-    """Detect widening dot reductions in ``source``, prove obligations, emit ISA code.
-
-    Parameters
-    ----------
-    source:
-        A :class:`~loopty.schedule.Schedule`, :class:`~loopty.kernel.Kernel`,
-        or :class:`~loopty.term.Term`.
-    isa:
-        Target ISA (``"auto"``, ``"wasm_simd128"``, ``"wasm_relaxed_simd"``,
-        ``"x86_avx2"``, ``"x86_avx_vnni"``, ``"x86_avx512_vnni"``,
-        ``"arm_neon"``, ``"cuda_dp4a"``).
-    verify:
-        When ``True`` (default), checks every :func:`check_dot_obligations`
-        proof and raises :class:`ValueError` with a concrete witness on any
-        ``REFUTED`` obligation.
-    include_headers:
-        Prepend the ISA header include (``<wasm_simd128.h>``, ``<immintrin.h>``,
-        ``<arm_neon.h>``, etc.) once at the top of ``helper_code``.
-    relaxed_dot_mode:
-        ``"auto"``, ``"i16x8"``, or ``"i32x4"`` (applies to
-        ``isa="wasm_relaxed_simd"``).
-    """
+    """Detect widening dot reductions in ``source``, prove obligations, emit ISA c..."""
     from lanky.ledger import Status
 
     from loopty.tcb_gate import verify_template_domain_contract
@@ -1926,6 +1823,3 @@ def lower_widening_dot(
         helper_names=tuple(helper_names),
         verified=verified,
     )
-
-
-# }}}

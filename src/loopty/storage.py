@@ -1,17 +1,4 @@
-"""Experimental scoped storage plans; lowering support is deliberately explicit.
-
-A Stage is a residence of a logical value, not a new source array. Plans are
-bound to a schedule snapshot and validate handles when constructed. The current
-released backend realizes the single-window subset; richer requests can be
-inspected but cannot silently degrade to contraction.
-
-A value may also be a part of a statement's value, which lives nowhere until
-a stage gives it one (:meth:`loopty.schedule.Schedule.part`). An unscoped
-stage precomputes a table. A stage at a shared prefix of the table and
-consumer loops fuses the fill there and contracts the table to a window.
-For an input read, a global source stage names the existing residence and
-a scoped private or OpenCL local stage copies it into a window.
-"""
+"""Experimental scoped storage plans; lowering support is deliberately explicit."""
 
 from __future__ import annotations
 
@@ -47,12 +34,7 @@ class Stage:
 
 
 class StoragePlan:
-    """A builder scoped to one value and one unchanged schedule snapshot.
-
-    Constructing or inspecting a plan never changes the schedule. Applying a
-    supported plan returns another schedule; an invalid or unsupported plan
-    leaves both the source and the builder available for correction.
-    """
+    """A builder scoped to one value and one unchanged schedule snapshot."""
 
     def __init__(self, schedule: Any, value: Any):
         from loopty.precompute import Part
@@ -128,19 +110,7 @@ class StoragePlan:
         registers: bool | None = None,
         pad: int | tuple[int, ...] = 0,
     ) -> Stage:
-        """Declare a stage; memory and sharing do not imply backend support.
-
-        ``uses`` requests a footprint. :meth:`serve` selects the stage supplying
-        those uses; an intermediate stage may instead supply another stage.
-        ``auto`` retains current contraction's target-dependent memory choice.
-        A single ``private`` stage gives every work item its own storage.
-        For a part, ``at=(i,)`` requests a window filled per iteration of i.
-        Its placement takes one index per axis of the part, including i.
-        For a selected input read, a global stage can serve as the explicit
-        source of that window. Its name labels the existing input.
-        OpenCL `local` storage belongs to a work group. Pass a Space for
-        an external adapter using loopty.transfers.transfers.
-        """
+        """Declare a stage; memory and sharing do not imply backend support."""
         if not isinstance(name, str) or not name.isidentifier():
             raise ValueError("a stage name must be a Python identifier")
         if any(s.name == name for s in self._stages):

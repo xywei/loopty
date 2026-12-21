@@ -1,54 +1,4 @@
-"""Precompute and recompute: a part of a statement's value stored in a table, or not.
-
-The design idea. Whether a value is computed where it is used, or computed
-once into a table and read, is a schedule decision. The kernel's body says
-the math; the schedule says where each part of it is computed::
-
-    fast = Schedule(pairs).precompute(pairs.y, over=(pairs.cls, pairs.q, pairs.s))
-
-reads "precompute, for ``y``, the part that depends only on ``cls``, ``q``
-and ``s``". The part is found in what ``y`` stores, stored by a statement of
-its own in an array of the schedule's own over those axes, before anything
-else runs, and ``y`` reads the array where it computed the part. The
-converse is :meth:`loopty.schedule.Schedule.substitute` of that array: the
-part is computed where it is read again, and the term is the one before.
-
-*Axes.* ``over=`` names loops of the statement, binders of the sums in it,
-and index arrays whose elements are ``Fin[m]``: ``pairs.cls``, read as
-``cls[e, k]``, is an axis of ``m`` cells, which is how a table per
-element-pair class is reached. The part reads such an array at one
-subscript; two different subscripts of it are refused.
-
-*Which part.* The statement's value is walked through the operations that
-are always evaluated where they stand: a sum's body, sums, products,
-quotients, powers and a call's arguments; never into a conditional, ``and``,
-``or`` or a subscript. A subterm is a part when it computes something in a
-floating or complex type, reads at least one axis, reads no loop outside
-``over=`` but through an axis's own subscript, holds no sum, and reads only
-arrays nothing writes, tables, scalar parameters and sizes. It is taken
-whole, or as the leading operands of a real sum or product, which C computes
-first: ``exp(a) * W[s] * u[...]`` offers ``exp(a) * W[s]``, and nothing is
-regrouped. The parts are the largest such subterms; identical ones share a
-table.
-
-*The same values.* The table holds the part computed in its own type, the
-type it is computed in where it stands, so a statement with an ``exact``
-output, whose kernel is compiled without contraction, reads the bits it
-computed before. Where contraction is allowed, a multiply-add the compiler
-fused across the table's edge may round differently, within the ``approx``
-class the output already has.
-
-*What is checked.* One row says that the statement, reading the tables,
-stores what it stored before, over the reals. It is decided by a structural
-check (:func:`structural_check`): each read of a table replaced by the
-table's fill at the read's indices gives back the statement as it was, node
-for node. Lean with Mathlib proves the same row by unfolding the tables
-(:func:`loopy.unfolding.unfolded`), as it proves ``rewrite(..., keep=...)``.
-The tables' own facts say they are filled once, in bounds, before they are
-read. A ``precompute-bits`` row says what the compiled code computes, decided
-on the compiled-artifact check where contraction is off
-(:mod:`loopty.artifact`), and tested on the example inputs where it is not.
-"""
+"""Precompute and recompute: a part of a statement's value stored in a table, or not."""
 
 from __future__ import annotations
 
@@ -97,17 +47,9 @@ class IllegalPrecompute(IllegalRewrite):
     """A precompute or a recompute refused before anything is rewritten."""
 
 
-# {{{ records
-
-
 @dataclass(frozen=True, eq=False)
 class Axis:
-    """One axis of a table: a loop, a sum's binder, or an index array.
-
-    ``kind`` is ``"loop"``, ``"sum"`` or ``"index"``; ``name`` is the term's
-    name of the loop or of the array, ``spelled`` the source's, and
-    ``extent`` the exclusive upper bound of its cells, a term in the sizes.
-    """
+    """One axis of a table: a loop, a sum's binder, or an index array."""
 
     kind: str
     name: str
@@ -117,13 +59,7 @@ class Axis:
 
 @dataclass(frozen=True, eq=False)
 class Table:
-    """One array a precompute stores a part in, and the statement that fills it.
-
-    ``stmt`` is the fill statement's id and ``loops`` its loops, one per
-    axis; ``fill`` what it stores, in its loops; ``part`` the part as the
-    statement had it (the first place, where it is read in several);
-    ``reader`` the statement that reads it, in ``reads`` places.
-    """
+    """One array a precompute stores a part in, and the statement that fills it."""
 
     name: str
     stmt: str
@@ -137,7 +73,6 @@ class Table:
     reads: int
     dtype: Any
     #: Whether the part is the leading operands of a sum or a product, which
-    #: the statement reads as the first operand of what is left of it.
     leading: bool = False
 
 
@@ -154,14 +89,7 @@ class Precomputed:
 
 
 class Part:
-    """A part of a statement's value, stored nowhere yet: :meth:`Schedule.part`.
-
-    A value that lives nowhere is computed where it is used. Given to
-    :meth:`~loopty.schedule.Schedule.storage`, a stage gives it a residence:
-    ``plan.stage(name="G")`` and ``schedule.materialize(plan)`` are
-    :meth:`~loopty.schedule.Schedule.precompute` with ``name="G"``. With an
-    explicit fill context ``at=``, the stage also fuses and contracts the table.
-    """
+    """A part of a statement's value, stored nowhere yet: :meth:`Schedule.part`."""
 
     def __init__(
         self,
@@ -181,12 +109,6 @@ class Part:
         return f"part({self.where!r}, over=({axes}))"
 
 
-# }}}
-
-
-# {{{ helpers
-
-
 def _short(text: str, most: int = _SHOWN) -> str:
     return text if len(text) <= most else text[: most - 3] + "..."
 
@@ -199,10 +121,7 @@ def _shown(expr: Any) -> str:
 
 
 def _computes(node: Any) -> bool:
-    """Whether ``node`` computes something: not a load, a scalar, or a negation of one.
-
-    The same rule as :func:`loopty.hoist._computes`, on the term.
-    """
+    """Whether ``node`` computes something: not a load, a scalar, or a negation of..."""
     from loopty.promotion import _subtrahend
 
     negated = _subtrahend(node) if isinstance(node, prim.Product) else None
@@ -240,11 +159,7 @@ def _key(expr: Any) -> Any:
 
 
 def _sum_class(node: Any) -> type:
-    """The class a leading part of a sum or a product is built as.
-
-    A :class:`~loopty.term.Difference` subtracts its last operand, which a
-    leading part never holds, so its leading part is a plain sum.
-    """
+    """The class a leading part of a sum or a product is built as."""
     from loopty.term import Difference
 
     if isinstance(node, Difference):
@@ -268,30 +183,13 @@ def _over_words(dtypes: Sequence[Any]) -> str:
     return "the complex numbers" if complex_ else "the reals"
 
 
-# }}}
-
-
-# {{{ the axes
-
-
 def axes_of(
     term: Term,
     stmt: Stmt,
     items: Sequence[tuple[str, str, str, str]],
     text: str,
 ) -> tuple[Axis, ...]:
-    """Each ``over=`` item as an axis of ``stmt``, with its extent.
-
-    ``items`` are ``(kind, name, spelled, shown)``: ``kind`` is ``"loop"``
-    for a loop handle (a statement loop or a sum's binder) and ``"array"``
-    for an array handle.
-
-    Raises:
-        IllegalPrecompute: If a loop runs no part of the statement, an array
-            is no index array of a ``Fin`` element sort nothing writes, an
-            item is named twice, or an extent names a loop (the table would
-            not be a box).
-    """
+    """Each ``over=`` item as an axis of ``stmt``, with its extent."""
     from loopty.rewriting import _base, _bound_of, _extent
     from loopty.trace import reductions_in
 
@@ -360,12 +258,6 @@ def axes_of(
     return tuple(out)
 
 
-# }}}
-
-
-# {{{ the parts
-
-
 @dataclass
 class _Reads:
     """What one subterm reads, as the eligibility rules ask it."""
@@ -392,13 +284,7 @@ class _Group:
 
 
 class _Selection:
-    """The walk of one statement's value that finds its parts and reads tables.
-
-    :meth:`run` returns the statement's value with each part replaced by a
-    read of its table; the tables are in :attr:`groups`, in the order the
-    statement first reads them, and the subterms that read a loop outside
-    ``over=`` in :attr:`notes`, for a refusal that finds no part.
-    """
+    """The walk of one statement's value that finds its parts and reads tables."""
 
     def __init__(
         self,
@@ -432,7 +318,6 @@ class _Selection:
         self.notes: list[str] = []
         self.conflicts: list[tuple[Any, Any]] = []
 
-    # {{{ types
 
     def dtype(self, node: Any) -> Any:
         try:
@@ -448,9 +333,6 @@ class _Selection:
         dtype = self.dtype(node)
         return dtype is not None and np.dtype(dtype).kind == "f"
 
-    # }}}
-
-    # {{{ reads
 
     def reads(self, node: Any, sums: Sequence[Reduction]) -> _Reads:
         loops = set(self.stmt.inames) | {
@@ -526,9 +408,6 @@ class _Selection:
             return None
         return found
 
-    # }}}
-
-    # {{{ the walk
 
     def run(self) -> Any:
         return self.visit(self.stmt.expr, (), True)
@@ -553,11 +432,7 @@ class _Selection:
         return self.children(node, sums)
 
     def leading(self, node: Any, sums: tuple[Reduction, ...]) -> Any:
-        """The longest leading operands of ``node`` that are a part, replaced.
-
-        At least two, and not all of them (the whole was asked first), of
-        the node's own type: C computes ``a * b * c`` as ``(a * b) * c``.
-        """
+        """The longest leading operands of ``node`` that are a part, replaced."""
         children = node.children
         kind = _sum_class(node)
         dtype = self.dtype(node)
@@ -622,16 +497,9 @@ class _Selection:
             return type(node)(node.function, parameters)
         return node
 
-    # }}}
-
-    # {{{ a part taken
 
     def take(self, part: Any, found: _Reads, leading: bool) -> Any:
-        """The read of the table ``part`` is stored in, its group made or joined.
-
-        Parts with the same fill, read at the same subscripts of the index
-        arrays, share a table, a whole subterm and leading operands apart.
-        """
+        """The read of the table ``part`` is stored in, its group made or joined."""
         canonical = {axis.name: f"_axis{k}" for k, axis in enumerate(self.axes)}
         fill_key = (leading, _key(_filled(part, self.axes, found, canonical)))
         occurrences = tuple(
@@ -660,8 +528,6 @@ class _Selection:
             else:
                 indices.append(found.loop_nodes.get(axis.name, Var(axis.name)))
         return _cell(name, indices)
-
-    # }}}
 
 
 def _is_difference(node: Any) -> bool:
@@ -708,11 +574,7 @@ def _filled(
 
 
 def _part_dtype(part: Any, term: Term, promotion: Any) -> Any:
-    """The type a table of ``part`` stores: the one ``part`` is computed in.
-
-    As :func:`loopty.rewriting._kept_dtype` reads a kept sum's: the lowering's
-    type, written as the term's ``Real`` or ``Complex`` where those store it.
-    """
+    """The type a table of ``part`` stores: the one ``part`` is computed in."""
     from lanky.prelude import Complex, Real
 
     from loopty.contract import compiled_storage
@@ -727,12 +589,6 @@ def _part_dtype(part: Any, term: Term, promotion: Any) -> Any:
         if typ.dtype in (Real, Complex) and compiled_storage(typ.dtype) == dtype:
             return typ.dtype
     return dtype
-
-
-# }}}
-
-
-# {{{ the step
 
 
 def statement_of(
@@ -787,15 +643,7 @@ def precompute_term(
     selector: Expression | None = None,
     allow_redundant: bool = False,
 ) -> Precomputed:
-    """``term`` with the parts of ``array``'s statement over ``items`` in tables.
-
-    ``items`` are the ``over=`` axes as :func:`axes_of` reads them, and
-    ``names`` the tables' names, one per part in the order the statement
-    reads them, or ``None`` for one part, named after the array.
-
-    Raises:
-        IllegalPrecompute: See :meth:`loopty.schedule.Schedule.precompute`.
-    """
+    """``term`` with the parts of ``array``'s statement over ``items`` in tables."""
     from loopty.flow import domain_set
     from loopty.rewriting import _binders, _fresh_name, _renumbered, _taken
     from loopty.term import Binder, Callsite
@@ -970,42 +818,6 @@ def precompute_term(
     )
 
 
-def count_parts(
-    term: Term, array: str, items: Sequence[tuple[str, str, str, str]]
-) -> int:
-    """How many tables a precompute of ``array``'s statement over ``items`` makes.
-
-    ``0`` where no part reads only those axes, or one reads two cells of an
-    index array; a refusal of the axes themselves is raised, as
-    :func:`precompute_term` raises it.
-    """
-    text = "precompute(...)"
-    stmt = statement_of(term, array, text, array)
-    axes = axes_of(term, stmt, items, text)
-    selection = _Selection(term, stmt, axes, ())
-    selection.run()
-    if selection.conflicts:
-        return 0
-    for group in selection.groups:
-        if any(axis.name not in group.reads.hit for axis in axes):
-            return 0
-    return len(selection.groups)
-
-
-def fresh_names(term: Term, stem: str, count: int) -> tuple[str, ...]:
-    """``count`` names of new arrays, ``stem``, ``stem_0``, ..., ``term`` has not."""
-    from loopty.rewriting import _fresh_name, _taken
-
-    taken = _taken(term)
-    return tuple(_fresh_name(stem, taken) for _ in range(count))
-
-
-# }}}
-
-
-# {{{ the converse, and the structural check
-
-
 def _table_read(expr: Any, tables: Mapping[str, Table]) -> Table | None:
     if (
         isinstance(expr, prim.Subscript)
@@ -1017,13 +829,7 @@ def _table_read(expr: Any, tables: Mapping[str, Table]) -> Table | None:
 
 
 def _inlined(expr: Any, tables: Mapping[str, Table]) -> Any:
-    """``expr`` with each read of a table replaced by its fill at the read's indices.
-
-    A table of leading operands is read as the first operand of what is left
-    of its sum or product, and its operands take that place again, so that
-    ``G[...] * u[...]`` is ``exp(a) * W[s] * u[...]`` and not a product of a
-    product.
-    """
+    """``expr`` with each read of a table replaced by its fill at the read's indices."""
     from loopty.hypotheses import substitute
 
     if isinstance(expr, Reduction):
@@ -1056,12 +862,7 @@ def _inlined(expr: Any, tables: Mapping[str, Table]) -> Any:
 
 
 def inline_term(term: Term, tables: Sequence[Table]) -> Term:
-    """``term`` with ``tables`` computed where they are read, and stored nowhere.
-
-    Every read of each table is replaced by what its fill statement stores,
-    at the read's indices; the fill statements, the arrays, their loops and
-    their call sites are taken out. The converse of :func:`precompute_term`.
-    """
+    """``term`` with ``tables`` computed where they are read, and stored nowhere."""
     from loopty.rewriting import _renumbered
 
     by_name = {table.name: table for table in tables}
@@ -1095,12 +896,7 @@ def inline_term(term: Term, tables: Sequence[Table]) -> Term:
 
 
 def same(a: Any, b: Any) -> str | None:
-    """``None`` where ``a`` and ``b`` are one term node for node, else a difference.
-
-    Node classes are compared as they are (a :class:`~loopty.term.Difference`
-    is no plain sum), numbers by type and value, and a sum by its kind, its
-    binders, its class and its domain.
-    """
+    """``None`` where ``a`` and ``b`` are one term node for node, else a difference."""
     if isinstance(a, Reduction) or isinstance(b, Reduction):
         if type(a) is not type(b):
             return f"{_shown(a)} where it had {_shown(b)}"
@@ -1162,30 +958,8 @@ def same_statements(after: Term, before: Term) -> str | None:
 
 
 def structural_check(done: Precomputed) -> str | None:
-    """Whether reading the tables leaves the statement as it was, node for node.
-
-    Each read of a table is replaced by the table's fill at the read's
-    indices, the fills are taken out, and what is left has to be the term
-    before the step, statement for statement. ``None`` where it is, else
-    the first difference. Syntactic identity after that substitution is
-    complete for the claim, given that each table is stored once, before it
-    is read, at every cell read (the tables' own facts), which is why it is
-    a decision and not a test.
-    """
+    """Whether reading the tables leaves the statement as it was, node for node."""
     return same_statements(inline_term(done.after, done.tables), done.before)
-
-
-# }}}
-
-
-# {{{ the rows
-
-
-def _identifier_of(schedule: Any, steps: Sequence[Any]) -> Any:
-    def identifier(detail: str) -> str:
-        return schedule._fact_id("precompute", steps, detail, target=False)
-
-    return identifier
 
 
 def table_facts(
@@ -1195,17 +969,7 @@ def table_facts(
     identifier: Any,
     where: str,
 ) -> list[Fact]:
-    """The tables' facts: in bounds, filled once, filled before read, nothing written.
-
-    The accesses of the fill statements and the reads of the tables are in
-    bounds, by type and by isl (:func:`loopty.typing.in_bounds_facts`). The
-    other three are decided by loopty by reading the term after the step
-    again (:func:`_fill_problems`): one statement stores each table, an
-    assignment without a guard whose loops are the table's, each once, and
-    whose subscript is those loops in order; its domain holds the table's
-    box (isl); every statement that reads the table is in a block after the
-    fill's; and the fill reads no array any statement writes.
-    """
+    """The tables' facts: in bounds, filled once, filled before read, nothing writ..."""
     from loopty.typing import in_bounds_facts
 
     names = {table.name for table in tables}
@@ -1340,12 +1104,7 @@ def table_facts(
 def _fill_problems(
     after: Term, table: Table
 ) -> tuple[str | None, str | None, str | None]:
-    """What the term after a precompute shows against a table's two facts.
-
-    Three reasons, each ``None`` where there is none: why a cell of the
-    table may be stored twice; why a cell read may not have been stored
-    first; and why the second could not be decided (isl did not answer).
-    """
+    """What the term after a precompute shows against a table's two facts."""
     from loopty.flow import domain_set
 
     stores = [stmt for stmt in after.stmts if stmt.assignee.array == table.name]
@@ -1426,14 +1185,7 @@ def _subscript_nodes(expr: Any) -> list[Any]:
 
 
 def _lean_term(before: Term, after: Term, array: str, owner: str, identifier: Any):
-    """The equality for Lean, by unfolding the tables, and the facts it rests on.
-
-    As :func:`loopty.rewriting.hoisted_facts` states it: the statement as it
-    was is the postcondition of the term after the step, proved from what
-    that term's statements store. Returns the term (``None`` with the
-    reason when nothing unfolds), the single-assignment facts it rests on,
-    and words for the provenance.
-    """
+    """The equality for Lean, by unfolding the tables, and the facts it rests on."""
     from loopty.dataflow import _stored
     from loopty.math import as_stated
     from loopty.rewriting import _conjunction, statement_claims
@@ -1443,8 +1195,6 @@ def _lean_term(before: Term, after: Term, array: str, owner: str, identifier: An
         stored = _stored(after, owner)
         post = _conjunction(statement_claims(before, (array,)))
         # what the statements store, in the theorems' spelling as the goal is
-        # (statement_claims): exp is lanky's exponential, not a call Lean
-        # would bind as a function of the integers of its own
         equations = [
             dataclasses.replace(hypothesis, claim=as_stated(hypothesis.claim))
             for hypothesis in stored.equations
@@ -1499,12 +1249,7 @@ def _equality_words(done: Precomputed) -> str:
 
 
 class PrecomputeRows:
-    """The rows of one precompute, made when they are first asked for.
-
-    ``done`` is the step, ``before`` the schedule it was taken on (whose
-    compiled run the bits are compared with where contraction is allowed),
-    ``identifier`` names its facts, and ``where`` is the line of the step.
-    """
+    """The rows of one precompute, made when they are first asked for."""
 
     def __init__(
         self,
@@ -1575,13 +1320,7 @@ class PrecomputeRows:
         return (row, *support, *assignment)
 
     def bits(self, schedule: Any) -> Fact:
-        """What the compiled code computes: the bits, or within roundoff.
-
-        Within roundoff where the kernel allows contraction.
-
-        One per schedule, since it rests on that schedule's compiled
-        artifact (:mod:`loopty.artifact`).
-        """
+        """What the compiled code computes: the bits, or within roundoff."""
         key = schedule.key
         found = self._bits.get(key)
         if found is None:
@@ -1652,10 +1391,6 @@ def bits_fact(rows: PrecomputeRows, schedule: Any) -> Fact:
     from loopty.tolerance import ROUNDOFF, TOLERANCE_FLOOR
 
     # What is tested is what is said: the reassoc class's room at every
-    # cell, the room another rounding of the same arithmetic needs. Where
-    # contraction is allowed, a multiply-add at an edge of a table may round
-    # once where it rounded twice, and that is how the two builds may differ;
-    # the size of the difference in units in the last place is recorded.
     statement = (
         f"the compiled {done.array} computes what it computed before {done.text} "
         f"to within roundoff on the example inputs: at every cell the two differ "
@@ -1747,13 +1482,7 @@ def _compiled(schedule: Any, arguments: Mapping[str, Any]) -> dict[str, np.ndarr
 
 
 class RecomputeRows:
-    """The row of a recompute, ``substitute(fast.G)``: what was read is computed.
-
-    The same structural check as a precompute's, in the other direction: the
-    term after the step is the term before it with each read of the tables
-    replaced by what their fills store. It rests on the tables' facts, which
-    the precompute that made them states.
-    """
+    """The row of a recompute, ``substitute(fast.G)``: what was read is computed."""
 
     def __init__(
         self,
@@ -1811,9 +1540,6 @@ class RecomputeRows:
             owner=self.before.name,
             rests_on=self.rests_on,
         )
-
-
-# }}}
 
 
 # vim: foldmethod=marker

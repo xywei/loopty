@@ -1,18 +1,4 @@
-"""Lanky ``TacticStrategy`` plugins for cubic mixed-radix indexing and identity sums.
-
-Registered under the ``lanky.tactic_strategies`` entry-point group in
-``pyproject.toml`` so :mod:`lanky` stays free of domain-specific tensor-index
-and identity-matrix proof tactics:
-
-* :class:`RadixTacticStrategy` (``name = "radix"``): integer bounds,
-  coordinate recovery, and sum reindexing for cubic flattened arrays
-  ``a + n * b + n**2 * c``.
-* :class:`IdentitySumStrategy` (``name = "identity-sums"``): finite-sum
-  rearrangement and contraction of factors whose rows form an identity matrix.
-
-Zero heavy top-level imports: importing this module never pulls in ``numpy``,
-``islpy``, ``loopy``, ``pyopencl``, ``pymbolic``, or ``lanky``.
-"""
+"""Lanky ``TacticStrategy`` plugins for cubic mixed-radix indexing and identity sums."""
 
 from __future__ import annotations
 
@@ -33,9 +19,6 @@ __all__ = [
     "power_base",
     "radix_scripts",
 ]
-
-
-# {{{ 1. Cubic mixed-radix bounds, coordinate recovery, and sum reindexing
 
 
 def power_base(expr: Any, exponent: int) -> Any | None:
@@ -474,12 +457,6 @@ class RadixTacticStrategy:
         return bounds_proof(condition_name)
 
 
-# }}}
-
-
-# {{{ 2. Finite-sum identity-matrix contraction
-
-
 @dataclass(frozen=True)
 class _Identity:
     diagonal: str
@@ -682,6 +659,3 @@ class IdentitySumStrategy:
         if refuting or not getattr(statement, "mathlib", False):
             return []
         return identity_sum_scripts(statement)
-
-
-# }}}
