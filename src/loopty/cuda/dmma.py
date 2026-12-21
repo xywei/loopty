@@ -29,7 +29,7 @@ def fp64_dmma_gemm_schedule(
     from loopy.symbolic import pw_aff_to_expr
     from pymbolic import primitives as prim
 
-    from loopty.named import as_isl_set
+    from loopty.named import as_isl_set, to_named
     from loopty.schedule import Schedule
     from loopty.term import Reduction
 
@@ -89,7 +89,7 @@ def fp64_dmma_gemm_schedule(
                 continue
             size_pw = dset.dim_max(pos).sub(dset.dim_min(pos)).add_constant_val(1)
             if size_pw.n_piece() == 1:
-                ext_expr = pw_aff_to_expr(size_pw)
+                ext_expr = pw_aff_to_expr(to_named(size_pw))
                 if isinstance(ext_expr, prim.Variable):
                     key = (ext_expr.name, tile_sz)
                     if key not in seen_assm and hasattr(src, ext_expr.name):

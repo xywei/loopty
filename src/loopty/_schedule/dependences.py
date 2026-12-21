@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -658,8 +659,14 @@ def _work_items(
     starts: dict[str, tuple[str, tuple[str, ...]]] = {}
     expressions: dict[str, Any] = {}
     known: set[str] = set()
+    schedule_mod = sys.modules.get("loopty.schedule")
+    grid_base_fn = (
+        getattr(schedule_mod, "_grid_base", _grid_base)
+        if schedule_mod is not None
+        else _grid_base
+    )
     for name in sorted({n for mine in on.values() for ns in mine.values() for n in ns}):
-        found = _grid_base(kernel, name)
+        found = grid_base_fn(kernel, name)
         if found is None:
             param = fresh(f"start_{name}")
             starts[name] = (param, (param,))
