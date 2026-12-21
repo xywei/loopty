@@ -3518,6 +3518,8 @@ def _privatized_reason(draft: _Draft) -> str | None:
                     promoted_entry = promoted_unit.default_entrypoint
 
             def _vec_cleanly_promoted(vname: str, expr: Any) -> bool:
+                from loopy.symbolic import WalkMapper
+
                 if promoted_entry is None:
                     return False
                 prom_insn = promoted_entry.id_to_insn.get(insn.id)
@@ -3534,37 +3536,40 @@ def _privatized_reason(draft: _Draft) -> str | None:
                 }
                 if not vec_arrs:
                     return False
+
+                class _UnpromotedVecFinder(WalkMapper):
+                    def __init__(self) -> None:
+                        super().__init__()
+                        self.found = False
+
+                    def map_variable(self, node: Any) -> None:
+                        if node.name == vname:
+                            self.found = True
+
+                    def map_subscript(self, node: Any) -> None:
+                        agg = node.aggregate
+                        idx = node.index_tuple
+                        if (
+                            isinstance(agg, prim.Variable)
+                            and agg.name in vec_arrs
+                            and len(idx) >= 1
+                            and isinstance(idx[-1], prim.Variable)
+                            and idx[-1].name == vname
+                        ):
+                            for axis_expr in idx[:-1]:
+                                self.rec(axis_expr)
+                            return
+                        super().map_subscript(node)
+
                 # Every reference to vname in the promoted summand must be the
                 # trailing vector-lane index of a VectorArrayDimTag array.
                 for pnode in walk(prom_insn.expression):
                     if not isinstance(pnode, LoopyReduction):
                         continue
-                    stack = [pnode.expr]
-                    while stack:
-                        cur = stack.pop()
-                        if isinstance(cur, prim.Variable):
-                            if cur.name == vname:
-                                return False
-                        elif isinstance(cur, prim.Subscript):
-                            agg = cur.aggregate
-                            idx = cur.index_tuple
-                            if (
-                                isinstance(agg, prim.Variable)
-                                and agg.name in vec_arrs
-                                and len(idx) >= 1
-                                and isinstance(idx[-1], prim.Variable)
-                                and idx[-1].name == vname
-                            ):
-                                stack.extend(idx[:-1])
-                            else:
-                                stack.append(agg)
-                                stack.extend(idx)
-                        elif hasattr(cur, "children"):
-                            stack.extend(cur.children)
-                        elif hasattr(cur, "parameters"):
-                            stack.extend(cur.parameters)
-                        elif hasattr(cur, "expr"):
-                            stack.append(cur.expr)
+                    finder = _UnpromotedVecFinder()
+                    finder(pnode.expr)
+                    if finder.found:
+                        return False
                 return True
 
             for node in walk(insn.expression):

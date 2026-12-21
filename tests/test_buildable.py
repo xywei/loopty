@@ -522,23 +522,49 @@ def test_buildable_says_what_loopy_does(plain_opencl, case) -> None:
 
 @pytest.mark.filterwarnings("ignore:This function is deprecated:DeprecationWarning")
 def test_opencl_vector_sums_refuse_a_lane_dependent_update(plain_opencl) -> None:
+    from loopty import emit_code
+
     @kernel
     def columns(a: Arr[Fin[8], Fin[8], Real], y: Arr[Fin[8], Real]):
         for i in y.dom:
             y[i] = reduce_sum(a[j, i] for j in a.dom[i])
 
     @kernel
+    def columns_unaligned(
+        a: Arr[Fin[n], Fin[10], Real], y: Arr[Fin[8], Real]  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = reduce_sum(a[j, i] for j in a.dom)
+
+    @kernel
+    def columns_div_lane(a: Arr[Fin[8], Fin[8], Real], y: Arr[Fin[8], Real]):
+        for i in y.dom:
+            y[i] = reduce_sum(a[j, i] / (i + 1.0) for j in a.dom[i])
+
+    @kernel
     def broadcast(a: Arr[Fin[8], Real], y: Arr[Fin[8], Real]):
         for i in y.dom:
             y[i] = reduce_sum(a[j] for j in a.dom)
 
-    for fn in (rowsum8, columns):
+    # Non-unit-stride, unaligned, or bare-lane-index summands cannot be
+    # promoted to native OpenCL vector types and must still be refused.
+    for fn in (rowsum8, columns_unaligned, columns_div_lane):
         schedule = Schedule(fn, target="opencl").tag(fn.i, "vec")
         ok, reason = schedule.buildable
         assert not ok and "undeclared in OpenCL" in reason and "summand" in reason
         code = loopy_says_code(plain_opencl, schedule)
         assert "acc_j = acc_j + a[" in code and "int i" not in code
         assert Schedule(fn, target="opencl").tag(fn.i, "unr").buildable == (True, "")
+
+    # Aligned unit-stride column reductions promote cleanly to double8 vectors
+    # via lower_opencl_vector_axes with no undeclared lane variable.
+    col_sched = Schedule(columns, target="opencl").tag(columns.i, "vec")
+    assert col_sched.buildable == (True, "")
+    col_code = emit_code(col_sched)
+    assert "__global double8 const *__restrict__ a" in col_code
+    assert "acc_j = acc_j + a[j]" in col_code
+    assert "int i" not in col_code
+
     schedule = Schedule(broadcast, target="opencl").tag(broadcast.i, "vec")
     assert schedule.buildable == (True, "")
     assert "acc_j = acc_j + a[j]" in loopy_says_code(plain_opencl, schedule)
