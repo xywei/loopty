@@ -32,35 +32,39 @@ import numpy as np
 import pytest
 
 from loopty import (
+    Arr,
+    Fin,
+    Schedule,
+    Scratch,
+    Where,
+    kernel,
+    reduce_sum,
+)
+from loopty.evolve import (
+    EvolutionEntry,
+    EvolutionLedger,
+    RooflineDelta,
+    WorkloadCase,
+    WorkloadSuite,
+    diff_roofline,
+    legal_moves,
+    verify_parity,
+)
+from loopty.guards import (
     All,
     Any,
-    Arr,
     DispatchBranch,
     DispatchSchedule,
     Divisible,
     Eq,
-    EvolutionEntry,
-    EvolutionLedger,
-    Fin,
     Not,
     RangeBound,
-    RooflineDelta,
-    Schedule,
-    Scratch,
     StrideOne,
-    UnsupportedTemplateLowering,
-    Where,
-    WorkloadCase,
-    WorkloadSuite,
     covers_all,
-    diff_roofline,
     disjoint,
-    kernel,
-    legal_moves,
-    reduce_sum,
-    verify_parity,
 )
 from loopty.math import exp
+from loopty.tcb_gate import UnsupportedTemplateLowering
 
 # {{{ Test kernels
 
@@ -102,13 +106,13 @@ def _recurrence_1d(
 
 
 def test_guards_evolve_and_top_level_lazy_exports() -> None:
-    """Importing guards, evolve, and new top-level exports loads zero heavy deps."""
+    """Importing guards, evolve, and specialized submodules loads zero heavy deps."""
     probe = """import sys
 import loopty
 import loopty.guards
 import loopty.evolve
 
-from loopty import (
+from loopty.guards import (
     Guard,
     Divisible,
     RangeBound,
@@ -123,6 +127,8 @@ from loopty import (
     DispatchSchedule,
     CompiledDispatch,
     specialize_when,
+)
+from loopty.evolve import (
     WorkloadCase,
     WorkloadSuite,
     RooflineDelta,
@@ -133,9 +139,13 @@ from loopty import (
     verify_parity,
     EvolutionEntry,
     EvolutionLedger,
+)
+from loopty.tcb_gate import (
     DomainContractCertificate,
     UnsupportedTemplateLowering,
     verify_template_domain_contract,
+)
+from loopty.out_of_core import (
     ChunkSpec,
     ChunkPartition,
     OutOfCoreStream,
@@ -143,13 +153,14 @@ from loopty import (
     partition_chunks,
     stream_out_of_core,
     verify_partition,
+)
+from loopty.precision import (
     PrecisionSpec,
     PrecisionPlan,
     recommend_precision,
     trace_precision,
 )
 
-# Verify loopty.Any resolves to loopty.guards.Any (not typing.Any).
 assert Any is loopty.guards.Any
 assert issubclass(Any, Guard)
 

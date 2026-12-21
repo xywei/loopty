@@ -12,23 +12,24 @@ from lanky.ledger import Status
 import loopty
 from loopty import (
     Arr,
-    BudgetPlan,
     Dim,
     LoopStage,
     Pipeline,
     SliceReport,
     Stage,
-    attention_block,
     compile_pipeline,
     emit_pipeline_c,
-    encoder_stack,
-    fit_budget,
     kernel,
+    reduce_sum,
+)
+from loopty.blocks import (
+    attention_block,
+    encoder_stack,
     linear_block,
     mlp_block,
-    reduce_sum,
     residual_norm_block,
 )
+from loopty.budget import BudgetPlan, fit_budget
 from loopty.pipeline import BufferSpec, SliceRef
 
 T, D, D_OUT = Dim("T"), Dim("D"), Dim("D_OUT")
@@ -224,22 +225,29 @@ def _make_encoder_weights(
 
 
 def test_lazy_exports_stay_lightweight() -> None:
+    import loopty.blocks as blocks_mod
+    import loopty.budget as budget_mod
+
     assert loopty.SliceReport is SliceReport
-    assert loopty.BudgetPlan is BudgetPlan
-    assert loopty.fit_budget is fit_budget
-    assert loopty.encoder_stack is encoder_stack
-    assert loopty.linear_block is linear_block
-    assert loopty.mlp_block is mlp_block
-    assert loopty.residual_norm_block is residual_norm_block
-    assert loopty.attention_block is attention_block
+    assert budget_mod.BudgetPlan is BudgetPlan
+    assert budget_mod.fit_budget is fit_budget
+    assert blocks_mod.encoder_stack is encoder_stack
+    assert blocks_mod.linear_block is linear_block
+    assert blocks_mod.mlp_block is mlp_block
+    assert blocks_mod.residual_norm_block is residual_norm_block
+    assert blocks_mod.attention_block is attention_block
 
     probe = """import sys
 import loopty
+import loopty.blocks
+import loopty.budget
+for name in ('BudgetPlan', 'fit_budget'):
+    getattr(loopty.budget, name)
 for name in (
-    'BudgetPlan', 'fit_budget', 'encoder_stack', 'linear_block',
-    'mlp_block', 'residual_norm_block', 'attention_block',
+    'encoder_stack', 'linear_block', 'mlp_block',
+    'residual_norm_block', 'attention_block',
 ):
-    getattr(loopty, name)
+    getattr(loopty.blocks, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """

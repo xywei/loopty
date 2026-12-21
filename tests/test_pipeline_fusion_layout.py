@@ -476,6 +476,8 @@ def test_fuse_elementwise_to_reduction_residual_rmsnorm_and_chain() -> None:
     )
     assert chained.isl_proved is True
     assert chained.eliminated_buffers == ("h", "g")
+    assert "Scratch[" not in chained.source
+    assert "scale: Arr[" in chained.source
     param_names = {name for name, _ in chained.kernel.term.params}
     assert "h" not in param_names
     assert "g" not in param_names
@@ -489,10 +491,8 @@ def test_fuse_elementwise_to_reduction_residual_rmsnorm_and_chain() -> None:
     alpha = 0.75
     eps = 1e-5
     out_py = np.zeros(n)
-    sc_py = np.zeros(1)
     out_c = np.zeros(n)
-    sc_c = np.zeros(1)
-    chained.kernel(x, r, alpha, w, 1.0 / n, eps, out_py, sc_py)
+    chained.kernel(x, r, alpha, w, 1.0 / n, eps, out_py)
     LoopyExecutor().run(
         chained.kernel,
         x=x,
@@ -502,7 +502,6 @@ def test_fuse_elementwise_to_reduction_residual_rmsnorm_and_chain() -> None:
         inv_n=1.0 / n,
         eps=eps,
         out=out_c,
-        scale=sc_c,
     )
     gv = alpha * (x + r)
     ref = gv * (1.0 / np.sqrt(np.mean(gv * gv) + eps)) * w
@@ -573,6 +572,41 @@ def test_fuse_rejects_mismatched_domain_and_clobber_with_isl_witness() -> None:
         fuse_kernels(prod_n, cons_clobber_x, buffer="buf")
     assert exc_info3.value.witness is not None
     assert exc_info3.value.witness["array"] == "x"
+
+
+def test_fuse_kernels_emits_body_local_arr_instead_of_scratch() -> None:
+    """Fused kernels with local temporaries emit body-level `Arr[...]` cleanly."""
+    import warnings
+
+    @kernel
+    def prod(
+        x: Arr[Fin[n], Real],  # noqa: F821
+        buf: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in buf.dom:
+            buf[i] = x[i] * 2.0
+
+    @kernel
+    def cons_with_local(
+        buf: Arr[Fin[n], Real],  # noqa: F821
+        out: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        tmp: Arr[Fin[n], Real]  # noqa: F821
+        for i in tmp.dom:  # noqa: F821
+            tmp[i] = buf[i] + 1.0  # noqa: F821
+        for i in out.dom:
+            out[i] = tmp[i] * 3.0  # noqa: F821
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        fused = fuse_kernels(prod, cons_with_local, buffer="buf", name="fused_local")
+
+    assert "Scratch[" not in fused.source
+    assert "tmp: Arr[" in fused.source
+    x = np.linspace(-2.0, 3.0, 12, dtype=np.float64)
+    out = np.zeros_like(x)
+    fused.kernel(x, out)
+    np.testing.assert_allclose(out, (x * 2.0 + 1.0) * 3.0, rtol=1e-12)
 
 
 # ---------------------------------------------------------------------------

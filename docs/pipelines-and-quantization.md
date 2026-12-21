@@ -11,9 +11,11 @@ hardware-budget planning.
 into a single arena-allocated C or WebAssembly translation unit with zero
 per-stage heap allocations:
 
-- **Liveness & graph-colored arena (`ArenaPlan`):** Computes exact stage
-  liveness intervals for every `ScratchBuffer`, assigns non-overlapping byte
-  offsets with configurable alignment, and proves disjointness via
+- **Auto-inferred internal buffers & graph-colored arena (`ArenaPlan`):**
+  Automatically infers intermediate buffers wired between stages (with optional
+  `buffers=` overrides via `BufferSpec` for custom alignment or zero-init),
+  computes exact stage liveness intervals, assigns non-overlapping byte offsets
+  with configurable alignment, and proves disjointness via
   `plan.verify_disjoint()`.
 - **ISL demand slicing (`Pipeline.prune_dead_slices`):** Given a requested
   output slice (for example, the last token of a sequence or a subset of output
@@ -123,7 +125,8 @@ print(wf.facts)  # ISL partition & coverage proofs
   and 128 MB memory limits).
 
 ```python
-from loopty import encoder_stack, fit_budget
+from loopty.blocks import encoder_stack
+from loopty.budget import fit_budget
 
 pipe = encoder_stack("encoder", n_layers=6, d_model=384, d_ff=1536, seq_len=64)
 plan = fit_budget(pipe, max_ms=10.0, max_mem_mb=64.0, device="wasm_relaxed_simd")

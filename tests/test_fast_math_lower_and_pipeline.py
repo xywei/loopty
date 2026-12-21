@@ -334,25 +334,27 @@ def test_compile_pipeline_host_c_fast_math_preserves_inf_and_nan(
 def test_pipeline_modularization_and_facade_identity() -> None:
     import loopty._pipeline.arena as arena_mod
     import loopty._pipeline.protocol as protocol_mod
+    import loopty._pipeline.slicing as slicing_mod
     import loopty._pipeline.wasm_driver as wasm_driver_mod
     import loopty.pipeline as facade
 
     # Clean subsystem split: all facade __all__ symbols come from protocol,
-    # arena, or wasm_driver
-    proto_all = set(protocol_mod.__all__)
-    arena_all = set(arena_mod.__all__)
-    wasm_all = set(wasm_driver_mod.__all__)
-    assert proto_all.isdisjoint(arena_all)
-    assert proto_all.isdisjoint(wasm_all)
-    assert arena_all.isdisjoint(wasm_all)
-    assert set(facade.__all__) == proto_all | arena_all | wasm_all
+    # arena, slicing, or wasm_driver
+    subsystems = (
+        ("protocol", protocol_mod),
+        ("arena", arena_mod),
+        ("slicing", slicing_mod),
+        ("wasm_driver", wasm_driver_mod),
+    )
+    sets = [set(mod.__all__) for _name, mod in subsystems]
+    for i in range(len(sets)):
+        for j in range(i + 1, len(sets)):
+            assert sets[i].isdisjoint(sets[j])
+    assert set(facade.__all__) == set().union(*sets)
 
-    for name in proto_all:
-        assert getattr(facade, name) is getattr(protocol_mod, name)
-    for name in arena_all:
-        assert getattr(facade, name) is getattr(arena_mod, name)
-    for name in wasm_all:
-        assert getattr(facade, name) is getattr(wasm_driver_mod, name)
+    for _name, mod in subsystems:
+        for sym in mod.__all__:
+            assert getattr(facade, sym) is getattr(mod, sym)
 
     # Private helpers imported by budget.py and internal callers remain re-exported
     for private_name in (

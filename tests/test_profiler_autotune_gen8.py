@@ -28,26 +28,18 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    AutotuneSpace,
+from loopty import Arr, Fin, Schedule, Scratch, Where, emit_code, kernel, reduce_sum
+from loopty.autotune import AutotuneSpace, autotune
+from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
+from loopty.math import exp
+from loopty.profiler import (
     CalibratedDevice,
-    Fin,
-    Schedule,
-    Scratch,
-    Where,
-    autotune,
     calibrate_device,
-    emit_code,
     inspect_compiler_feedback,
-    kernel,
     parse_clang_rpass,
     parse_ptxas_output,
     profile_kernel,
-    reduce_sum,
 )
-from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
-from loopty.math import exp
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -647,10 +639,10 @@ def test_gen8_splitk_flashdecoding_cuda_codegen():
 
 
 def test_lazy_top_level_exports_no_eager_loopy():
-    """Importing profiler and autotune exports from loopty loads zero loopy/islpy."""
+    """Importing profiler and autotune submodules loads zero loopy/islpy."""
     probe = """import sys
 import loopty
-from loopty import (
+from loopty.profiler import (
     CalibratedDevice,
     CompilerFeedback,
     ProfileReport,
@@ -659,6 +651,8 @@ from loopty import (
     parse_clang_rpass,
     inspect_compiler_feedback,
     profile_kernel,
+)
+from loopty.autotune import (
     AutotuneSpace,
     AutotuneTrial,
     AutotuneResult,

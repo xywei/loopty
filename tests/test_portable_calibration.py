@@ -16,18 +16,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    CalibratedDevice,
-    Fin,
-    Schedule,
-    analyze_roofline,
-    calibrate_device,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.cli import build_parser, main
-from loopty.roofline import HardwareProfile
+from loopty.profiler import CalibratedDevice, calibrate_device
+from loopty.roofline import HardwareProfile, analyze_roofline
 
 
 def _assert_neutral_json_text(raw: str, *forbidden_paths: Path | str) -> None:

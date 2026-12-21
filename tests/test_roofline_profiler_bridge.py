@@ -32,25 +32,26 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    CalibratedDevice,
-    DType,
-    Fin,
-    RooflineReport,
-    Schedule,
-    analyze_roofline,
+from loopty import Arr, DType, Fin, Schedule, kernel, reduce_sum
+from loopty.contracts import (
     assert_min_roofline_fraction,
-    calibrate_device,
     check_contracts,
     enforce_contracts,
+)
+from loopty.profiler import (
+    CalibratedDevice,
+    calibrate_device,
     inspect_compiler_feedback,
-    kernel,
     profile_kernel,
-    reduce_sum,
+)
+from loopty.roofline import (
+    HARDWARE_PROFILES,
+    HardwareProfile,
+    RooflineReport,
+    analyze_roofline,
+    resolve_hardware_profile,
     suggest_optimizations,
 )
-from loopty.roofline import HARDWARE_PROFILES, HardwareProfile, resolve_hardware_profile
 from loopty.wasm import WasmKernelSig, WasmModule, WasmParam, WasmToolchain
 
 F32 = DType("F32", default=np.float32)
@@ -678,14 +679,13 @@ def test_lazy_import_hygiene_bridge_and_wasm_profiler() -> None:
     """Importing roofline/profiler bridge keeps heavy dependencies unloaded."""
     probe = """import sys
 import loopty
-from loopty import (
+from loopty.profiler import (
     CalibratedDevice,
-    analyze_roofline,
     calibrate_device,
     inspect_compiler_feedback,
     profile_kernel,
 )
-from loopty.roofline import resolve_hardware_profile
+from loopty.roofline import analyze_roofline, resolve_hardware_profile
 
 dev = CalibratedDevice(
     target="wasm",

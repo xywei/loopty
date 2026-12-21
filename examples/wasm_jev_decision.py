@@ -37,23 +37,21 @@ import numpy as np
 
 from loopty import (
     Arr,
-    BlockQuant,
     Fin,
     Schedule,
     Scratch,
     WasmModule,
     compile_wasm_module,
     dims,
-    encoder_stack,
     facts_for,
     kernel,
-    pack_weights,
-    quantize_activations_q8,
     reduce_max,
     reduce_sum,
 )
+from loopty.blocks import encoder_stack
 from loopty.math import abs as l_abs
 from loopty.math import bit_and, exp, fmax, rint, rshift, sqrt, tanh
+from loopty.quantize import BlockQuant, pack_weights, quantize_activations_q8
 
 #: Quantization block size (GGML Q4_0 / Q8_0).
 QBLOCK = 32

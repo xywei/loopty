@@ -36,19 +36,21 @@ from loopty import (
     Const,
     Fin,
     IllegalCast,
-    PerformanceContractError,
     Real,
     Schedule,
-    assert_isa,
-    assert_zero_spills,
     emit_code,
-    enforce_contracts,
-    fp64_dmma_gemm_schedule,
     kernel,
     reduce_sum,
     scratch,
 )
+from loopty.contracts import (
+    PerformanceContractError,
+    assert_isa,
+    assert_zero_spills,
+    enforce_contracts,
+)
 from loopty.cost_model import analyze_schedule
+from loopty.cuda.dmma import fp64_dmma_gemm_schedule
 
 
 @kernel
@@ -345,11 +347,11 @@ def test_dynamic_private_array_index_spill_warning_and_unroll_fix():
 
 
 def test_lazy_export_fp64_dmma_no_eager_loopy():
-    """Importing fp64_dmma_gemm_schedule from loopty loads zero loopy/islpy."""
+    """Importing fp64_dmma_gemm_schedule from loopty.cuda.dmma loads no loopy/islpy."""
     probe = """import sys
 import loopty
-from loopty import fp64_dmma_gemm_schedule
-assert "fp64_dmma_gemm_schedule" in loopty.__all__
+from loopty.cuda.dmma import fp64_dmma_gemm_schedule
+assert callable(fp64_dmma_gemm_schedule)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """

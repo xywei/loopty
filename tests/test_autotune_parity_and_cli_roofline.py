@@ -13,17 +13,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    AutotuneSpace,
-    CalibratedDevice,
-    Fin,
-    Schedule,
-    autotune,
-    calibrate_device,
-    kernel,
-)
+from loopty import Arr, Fin, Schedule, kernel
+from loopty.autotune import AutotuneSpace, autotune
 from loopty.cli import build_parser, main
+from loopty.profiler import CalibratedDevice, calibrate_device
 
 
 @kernel

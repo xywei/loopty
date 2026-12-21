@@ -27,12 +27,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-import numbers
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from loopty._pipeline.expr import (
+    DTYPE_TO_JS_TYPED_ARRAY as _DTYPE_TO_JS_TYPED_ARRAY,
+)
+from loopty._pipeline.expr import (
+    align_up as _align_up_impl,
+)
+from loopty._pipeline.expr import (
+    eval_dim_expr as _eval_extent,
+)
 
 if TYPE_CHECKING:
     from loopty._pipeline.arena import ArenaPlan, LoopStage, Pipeline, Stage
@@ -121,27 +130,8 @@ _DTYPE_ITEMSIZE: dict[str, int] = {
     "bool": 1,
 }
 
-_DTYPE_TO_JS_TYPED_ARRAY: dict[str, str] = {
-    "float32": "Float32Array",
-    "float64": "Float64Array",
-    "int8": "Int8Array",
-    "uint8": "Uint8Array",
-    "int16": "Int16Array",
-    "uint16": "Uint16Array",
-    "int32": "Int32Array",
-    "uint32": "Uint32Array",
-    "int64": "BigInt64Array",
-    "uint64": "BigUint64Array",
-    "bool": "Uint8Array",
-}
-
-
 def _align_up(nbytes: int, alignment: int) -> int:
-    if alignment <= 0 or (alignment & (alignment - 1)) != 0:
-        raise ValueError(
-            f"alignment must be a positive power of two, got {alignment}"
-        )
-    return (nbytes + alignment - 1) & ~(alignment - 1)
+    return _align_up_impl(nbytes, alignment, power_of_two=True)
 
 
 def _dtype_name(dtype: Any) -> str:
@@ -151,34 +141,6 @@ def _dtype_name(dtype: Any) -> str:
     from loopty._pipeline.arena import _resolve_numpy_dtype
 
     return str(_resolve_numpy_dtype(dtype).name)
-
-
-def _eval_extent(expr: Any, sizes: Mapping[str, int]) -> int:
-    """Evaluate a concrete or symbolic extent expression against ``sizes``."""
-    if isinstance(expr, numbers.Integral) and not isinstance(expr, bool):
-        return int(expr)
-    if isinstance(expr, str):
-        stripped = expr.strip()
-        if stripped in sizes:
-            return int(sizes[stripped])
-        try:
-            return int(stripped)
-        except ValueError:
-            pass
-        # Try parsing arithmetic string expressions such as "2 * D".
-        try:
-            from pymbolic import evaluate, parse
-
-            return int(evaluate(parse(stripped), dict(sizes)))
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError(
-                f"cannot evaluate symbolic dimension {expr!r} without "
-                f"shape_hints binding (have: {sorted(sizes)})"
-            ) from exc
-
-    from loopty._pipeline.arena import _eval_dim_expr
-
-    return _eval_dim_expr(expr, sizes)
 
 
 # ---------------------------------------------------------------------------
@@ -522,6 +484,63 @@ class WasmPipelineModule:
         saved["layout"] = layout_path
         return saved
 
+    def _coerce_slot_array(self, slot: WasmBufferSlot, raw: Any) -> Any:
+        import numpy as np
+
+        if hasattr(raw, "numpy"):
+            raw = raw.numpy()
+        return np.ascontiguousarray(np.asarray(raw, dtype=np.dtype(slot.dtype)))
+
+    def _collect_scalars_and_sizes(
+        self, kwargs: Mapping[str, Any]
+    ) -> list[tuple[str, int | float, str]]:
+        import numpy as np
+
+        inferred_sizes: dict[str, int] = dict(self._size_hints)
+        for sname in (*self.size_params, *self.loop_count_params):
+            if sname in kwargs:
+                inferred_sizes[sname] = int(kwargs[sname])
+
+        items: list[tuple[str, int | float, str]] = []
+        for pname, dt_name in self.scalar_params:
+            if pname not in kwargs:
+                raise KeyError(
+                    f"pipeline {self.entry_name!r} missing scalar argument {pname!r}"
+                )
+            val = kwargs[pname]
+            wtype = "i64" if dt_name in ("int64", "uint64") else "num"
+            items.append(
+                (
+                    pname,
+                    float(val) if np.dtype(dt_name).kind == "f" else int(val),
+                    wtype,
+                )
+            )
+        for sname in (*self.size_params, *self.loop_count_params):
+            if sname not in inferred_sizes:
+                raise KeyError(
+                    f"pipeline {self.entry_name!r} missing size argument {sname!r}"
+                )
+            items.append((sname, int(inferred_sizes[sname]), "num"))
+        return items
+
+    def _writeback_outputs(
+        self,
+        outputs: Mapping[str, Any],
+        kwargs: Mapping[str, Any],
+    ) -> None:
+        import numpy as np
+
+        for slot in self.arena_layout.output_slots:
+            if slot.name not in outputs:
+                continue
+            arr = outputs[slot.name]
+            supplied = kwargs.get(slot.name)
+            if isinstance(supplied, np.ndarray) and supplied.shape == arr.shape:
+                supplied[...] = arr
+            elif supplied is not None and hasattr(supplied, "numpy"):
+                supplied.numpy()[...] = arr
+
     def run(
         self,
         *,
@@ -542,77 +561,37 @@ class WasmPipelineModule:
 
         sig = self.exports[self.entry_name]
         layout = self.arena_layout
-
-        # Infer missing size / loop count parameters from hints & supplied arrays.
-        inferred_sizes: dict[str, int] = dict(self._size_hints)
-        for sname in (*self.size_params, *self.loop_count_params):
-            if sname in kwargs:
-                inferred_sizes[sname] = int(kwargs[sname])
+        scalar_and_size_args = self._collect_scalars_and_sizes(kwargs)
 
         if not self.weight_table_arg:
-            bound: dict[str, Any] = {}
-            scratch_bytes = max(layout.scratch_bytes, layout.alignment)
-            bound["arena"] = np.zeros(scratch_bytes, dtype=np.uint8)
+            bound: dict[str, Any] = {
+                "arena": np.zeros(
+                    max(layout.scratch_bytes, layout.alignment), dtype=np.uint8
+                )
+            }
             for slot in (*layout.input_slots, *layout.weight_slots):
                 if slot.name not in kwargs:
                     raise KeyError(
                         f"pipeline {self.entry_name!r} missing buffer argument "
                         f"{slot.name!r}"
                     )
-                raw = kwargs[slot.name]
-                if hasattr(raw, "numpy"):
-                    raw = raw.numpy()
-                bound[slot.name] = np.ascontiguousarray(
-                    np.asarray(raw, dtype=np.dtype(slot.dtype))
-                )
+                bound[slot.name] = self._coerce_slot_array(slot, kwargs[slot.name])
             for slot in layout.output_slots:
-                if slot.name in kwargs:
-                    raw = kwargs[slot.name]
-                    if hasattr(raw, "numpy"):
-                        raw = raw.numpy()
-                    bound[slot.name] = np.ascontiguousarray(
-                        np.asarray(raw, dtype=np.dtype(slot.dtype))
-                    )
-                else:
-                    bound[slot.name] = np.zeros(
-                        slot.shape, dtype=np.dtype(slot.dtype)
-                    )
-            for pname, dt_name in self.scalar_params:
-                if pname not in kwargs:
-                    raise KeyError(
-                        f"pipeline {self.entry_name!r} missing scalar argument "
-                        f"{pname!r}"
-                    )
-                val = kwargs[pname]
-                bound[pname] = (
-                    float(val)
-                    if np.dtype(dt_name).kind == "f"
-                    else int(val)
+                bound[slot.name] = (
+                    self._coerce_slot_array(slot, kwargs[slot.name])
+                    if slot.name in kwargs
+                    else np.zeros(slot.shape, dtype=np.dtype(slot.dtype))
                 )
-            for sname in (*self.size_params, *self.loop_count_params):
-                if sname not in inferred_sizes:
-                    raise KeyError(
-                        f"pipeline {self.entry_name!r} missing size argument "
-                        f"{sname!r}"
-                    )
-                bound[sname] = int(inferred_sizes[sname])
-
+            for name, val, _wt in scalar_and_size_args:
+                bound[name] = val
             results = _run_wasm_invocation(
                 self.module, sig, bound, runtime=runtime
             )
-            for slot in layout.output_slots:
-                supplied = kwargs.get(slot.name)
-                if (
-                    isinstance(supplied, np.ndarray)
-                    and slot.name in results
-                    and supplied.shape == results[slot.name].shape
-                ):
-                    supplied[...] = results[slot.name]
+            self._writeback_outputs(results, kwargs)
             return results
 
-        # Workspace-arena ABI (weight_table_arg=True):
-        # Pack inputs, weights, and any initial output contents into one flat
-        # byte buffer laid out according to ``layout``.
+        # Workspace-arena ABI (weight_table_arg=True): pack inputs, weights, and
+        # any initial outputs into one flat byte buffer laid out by ``layout``.
         arena_buf = np.zeros(
             max(layout.total_bytes, layout.alignment), dtype=np.uint8
         )
@@ -622,57 +601,26 @@ class WasmPipelineModule:
                     f"pipeline {self.entry_name!r} missing buffer argument "
                     f"{slot.name!r}"
                 )
-            raw = kwargs[slot.name]
-            if hasattr(raw, "numpy"):
-                raw = raw.numpy()
-            arr = np.ascontiguousarray(
-                np.asarray(raw, dtype=np.dtype(slot.dtype))
+            raw_bytes = self._coerce_slot_array(slot, kwargs[slot.name]).tobytes(
+                order="C"
             )
-            raw_bytes = arr.tobytes(order="C")
             if len(raw_bytes) > slot.nbytes:
                 raise ValueError(
                     f"argument {slot.name!r} has {len(raw_bytes)} bytes, "
                     f"exceeding static slot size {slot.nbytes} bytes"
                 )
-            arena_buf[slot.offset : slot.offset + len(raw_bytes)] = (
-                np.frombuffer(raw_bytes, dtype=np.uint8)
+            arena_buf[slot.offset : slot.offset + len(raw_bytes)] = np.frombuffer(
+                raw_bytes, dtype=np.uint8
             )
         for slot in layout.output_slots:
             if slot.name in kwargs:
-                raw = kwargs[slot.name]
-                if hasattr(raw, "numpy"):
-                    raw = raw.numpy()
-                arr = np.ascontiguousarray(
-                    np.asarray(raw, dtype=np.dtype(slot.dtype))
+                raw_bytes = self._coerce_slot_array(slot, kwargs[slot.name]).tobytes(
+                    order="C"
                 )
-                raw_bytes = arr.tobytes(order="C")
                 if len(raw_bytes) <= slot.nbytes:
                     arena_buf[slot.offset : slot.offset + len(raw_bytes)] = (
                         np.frombuffer(raw_bytes, dtype=np.uint8)
                     )
-
-        scalar_and_size_args: list[tuple[str, int | float, str]] = []
-        for pname, dt_name in self.scalar_params:
-            if pname not in kwargs:
-                raise KeyError(
-                    f"pipeline {self.entry_name!r} missing scalar argument "
-                    f"{pname!r}"
-                )
-            val = kwargs[pname]
-            wtype = "i64" if dt_name in ("int64", "uint64") else "num"
-            scalar_and_size_args.append(
-                (
-                    pname,
-                    float(val) if np.dtype(dt_name).kind == "f" else int(val),
-                    wtype,
-                )
-            )
-        for sname in (*self.size_params, *self.loop_count_params):
-            if sname not in inferred_sizes:
-                raise KeyError(
-                    f"pipeline {self.entry_name!r} missing size argument {sname!r}"
-                )
-            scalar_and_size_args.append((sname, int(inferred_sizes[sname]), "num"))
 
         out_arena = _run_pipeline_arena_wasm(
             self.module,
@@ -683,21 +631,16 @@ class WasmPipelineModule:
             use_weight_table=use_weight_table,
             runtime=runtime,
         )
-
-        outputs: dict[str, Any] = {}
-        for slot in layout.output_slots:
-            chunk = out_arena[slot.offset : slot.offset + slot.nbytes].tobytes()
-            arr = (
-                np.frombuffer(chunk, dtype=np.dtype(slot.dtype))
-                .reshape(slot.shape)
-                .copy()
+        outputs: dict[str, Any] = {
+            slot.name: np.frombuffer(
+                out_arena[slot.offset : slot.offset + slot.nbytes].tobytes(),
+                dtype=np.dtype(slot.dtype),
             )
-            outputs[slot.name] = arr
-            supplied = kwargs.get(slot.name)
-            if isinstance(supplied, np.ndarray) and supplied.shape == arr.shape:
-                supplied[...] = arr
-            elif supplied is not None and hasattr(supplied, "numpy"):
-                supplied.numpy()[...] = arr
+            .reshape(slot.shape)
+            .copy()
+            for slot in layout.output_slots
+        }
+        self._writeback_outputs(outputs, kwargs)
         return outputs
 
 
@@ -834,67 +777,39 @@ def plan_wasm_arena(
         return concrete_shape, nbytes, dt_name
 
     cursor = 0
-    input_slots: list[WasmBufferSlot] = []
-    weight_slots: list[WasmBufferSlot] = []
-    output_slots: list[WasmBufferSlot] = []
 
-    # 1. Input activation slots (read-only inputs not classified as weights).
-    for name in pipeline.inputs:
-        if name in output_set or name in weight_set:
-            continue
-        if pipeline._buffer_is_scalar.get(name, False):
-            continue
-        shape, nbytes, dt_name = _buffer_shape_nbytes_dtype(name)
-        offset = _align_up(cursor, align)
-        input_slots.append(
-            WasmBufferSlot(
-                name=name,
-                offset=offset,
-                nbytes=nbytes,
-                dtype=dt_name,
-                shape=shape,
-                role="input",
+    def _place_slots(
+        names: Sequence[str],
+        role: str,
+        *,
+        skip: frozenset[str] | set[str] = frozenset(),
+    ) -> list[WasmBufferSlot]:
+        nonlocal cursor
+        placed: list[WasmBufferSlot] = []
+        for name in names:
+            if name in skip or pipeline._buffer_is_scalar.get(name, False):
+                continue
+            shape, nbytes, dt_name = _buffer_shape_nbytes_dtype(name)
+            offset = _align_up(cursor, align)
+            placed.append(
+                WasmBufferSlot(
+                    name=name,
+                    offset=offset,
+                    nbytes=nbytes,
+                    dtype=dt_name,
+                    shape=shape,
+                    role=role,
+                )
             )
-        )
-        cursor = _align_up(offset + max(nbytes, 1), align)
+            cursor = _align_up(offset + max(nbytes, 1), align)
+        return placed
 
-    # 2. Weight slots (ordered deterministically in pipeline input order).
-    for name in pipeline.inputs:
-        if name not in weight_set:
-            continue
-        if pipeline._buffer_is_scalar.get(name, False):
-            continue
-        shape, nbytes, dt_name = _buffer_shape_nbytes_dtype(name)
-        offset = _align_up(cursor, align)
-        weight_slots.append(
-            WasmBufferSlot(
-                name=name,
-                offset=offset,
-                nbytes=nbytes,
-                dtype=dt_name,
-                shape=shape,
-                role="weight",
-            )
-        )
-        cursor = _align_up(offset + max(nbytes, 1), align)
-
-    # 3. Output slots (including in-place input/output buffers once).
-    for name in pipeline.outputs:
-        if pipeline._buffer_is_scalar.get(name, False):
-            continue
-        shape, nbytes, dt_name = _buffer_shape_nbytes_dtype(name)
-        offset = _align_up(cursor, align)
-        output_slots.append(
-            WasmBufferSlot(
-                name=name,
-                offset=offset,
-                nbytes=nbytes,
-                dtype=dt_name,
-                shape=shape,
-                role="output",
-            )
-        )
-        cursor = _align_up(offset + max(nbytes, 1), align)
+    # 1. Inputs, 2. Weights, 3. Outputs (deterministic pipeline order).
+    input_slots = _place_slots(pipeline.inputs, "input", skip=output_set | weight_set)
+    weight_slots = _place_slots(
+        [n for n in pipeline.inputs if n in weight_set], "weight"
+    )
+    output_slots = _place_slots(pipeline.outputs, "output")
 
     # 4. Internal arena buffer slots packed via liveness-colored ArenaPlan.
     max_scratch_align = align
@@ -2016,12 +1931,16 @@ def _run_pipeline_arena_wasm(
 ) -> Any:
     """Run an arena-ABI Wasm pipeline entrypoint via wasmtime, node, or bun."""
     import shutil
-    import subprocess
     import tempfile
 
     import numpy as np
 
-    from loopty.wasm import detect_wasm_runtime
+    from loopty.wasm import (
+        _grow_wasmtime_memory,
+        _instantiate_wasmtime,
+        _run_js_runner_script,
+        detect_wasm_runtime,
+    )
 
     rt = detect_wasm_runtime(runtime)
     if rt is None:
@@ -2035,23 +1954,10 @@ def _run_pipeline_arena_wasm(
     if rt == "wasmtime":
         import ctypes
 
-        import wasmtime
-
-        config = wasmtime.Config()
-        config.wasm_simd = True
-        if wmod.relaxed_simd and hasattr(config, "wasm_relaxed_simd"):
-            config.wasm_relaxed_simd = True
-        engine = wasmtime.Engine(config)
-        store = wasmtime.Store(engine)
-        module = wasmtime.Module(engine, wmod.wasm_bytes)
-        instance = wasmtime.Instance(store, module, [])
-        exports = instance.exports(store)
-        mem = exports["memory"]
+        store, exports, mem, heap_base = _instantiate_wasmtime(
+            wmod.wasm_bytes, relaxed_simd=wmod.relaxed_simd
+        )
         fn = exports[entry_name]
-
-        heap_base = 65536
-        if "__heap_base" in exports:
-            heap_base = int(exports["__heap_base"].value(store))
         arena_ptr = _align_up(heap_base, align)
         arena_nbytes = int(arena_in.nbytes)
         arena_end = _align_up(arena_ptr + max(arena_nbytes, align), align)
@@ -2062,11 +1968,7 @@ def _run_pipeline_arena_wasm(
             wt_ptr = arena_end
             total_end = _align_up(wt_ptr + len(wt_offsets) * 4, align)
 
-        cur_bytes = mem.data_len(store)
-        if total_end > cur_bytes:
-            mem.grow(store, (total_end - cur_bytes + 65535) // 65536)
-
-        base_addr = ctypes.addressof(mem.data_ptr(store).contents)
+        base_addr = _grow_wasmtime_memory(mem, store, total_end)
         if arena_nbytes > 0:
             ctypes.memmove(base_addr + arena_ptr, arena_in.ctypes.data, arena_nbytes)
         if wt_ptr != 0:
@@ -2075,9 +1977,7 @@ def _run_pipeline_arena_wasm(
             )
             ctypes.memmove(base_addr + wt_ptr, wt_arr.ctypes.data, wt_arr.nbytes)
 
-        call_args = [arena_ptr, wt_ptr, *(v for _k, v, _wt in scalar_and_size_args)]
-        fn(store, *call_args)
-
+        fn(store, arena_ptr, wt_ptr, *(v for _k, v, _wt in scalar_and_size_args))
         out_bytes = ctypes.string_at(base_addr + arena_ptr, arena_nbytes)
         return np.frombuffer(out_bytes, dtype=np.uint8).copy()
 
@@ -2088,10 +1988,7 @@ def _run_pipeline_arena_wasm(
         tmp = Path(tmpdir)
         in_path = tmp / "arena_in.bin"
         out_path = tmp / "arena_out.bin"
-        meta_path = tmp / "meta.json"
-        runner_path = tmp / "runner.cjs"
         in_path.write_bytes(arena_in.tobytes())
-        runner_path.write_text(_NODE_ARENA_RUNNER, encoding="utf-8")
         meta = {
             "wasmPath": str(wasm_path),
             "arenaInPath": str(in_path),
@@ -2109,16 +2006,11 @@ def _run_pipeline_arena_wasm(
                 for k, v, wt in scalar_and_size_args
             ],
         }
-        meta_path.write_text(json.dumps(meta), encoding="utf-8")
-        proc = subprocess.run(
-            [rt_bin, str(runner_path), str(meta_path)],
-            capture_output=True,
-            text=True,
-            check=False,
+        _run_js_runner_script(
+            rt_bin,
+            _NODE_ARENA_RUNNER,
+            meta,
+            tmp_dir=tmp,
+            error_label="WebAssembly pipeline execution",
         )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"WebAssembly pipeline execution via {rt_bin!r} failed:\n"
-                f"{proc.stderr}"
-            )
         return np.frombuffer(out_path.read_bytes(), dtype=np.uint8).copy()

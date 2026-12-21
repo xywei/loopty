@@ -6,6 +6,77 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **CUDA Gen-9/10 Tensor Core & Attention lowering** (#650, #670, #671):
+  - Added FP64 DMMA (`mma.sync` 8×8×4) Tensor Core lowering, dynamic private-array
+    spill checking, multi-warp PTX `mma.sync` FlashAttention-2/DMMA emitters,
+    Hopper WGMMA FlashAttention-3, shared-memory swizzling, `half8` GQA decode
+    emitters, checked `Schedule` CUDA APIs, and the SOTA evolution harness.
+- **Whole-pipeline freestanding WebAssembly & zero-glue kernels** (#658, #659, #663):
+  - Added `Pipeline.compile_wasm` / `plan_wasm_arena` / `emit_wasm_pipeline_driver`
+    with static 16-byte-aligned linear-memory workspace planning, automatic layer
+    deduplication, and dynamic dimension hooks (`DynamicDimHook`).
+  - Added zero-glue Wasm Relaxed-SIMD `W7A8` GEMM, fused LayerNorm/GELU/quantize
+    epilogues, and token-pruning kernels in `loopty.blocks`, plus the Step 7
+    WebAssembly transformer walkthrough (`docs/step-7.md`).
+- **Kernel & Pipeline ergonomics** (#660, #661):
+  - Added body-level `name: Arr[...]` local array declarations inside `@kernel`
+    bodies (replacing parameter-level `Scratch[...]`).
+  - Added automatic inference of internal `Pipeline` buffers with unified
+    `BufferSpec` overrides (`buffers=`).
+- **Mixed-precision analysis & out-of-core streaming** (#647, #651, #664):
+  - Added `loopty.precision` (`PrecisionSpec`, `cast_precision`, `trace_precision`,
+    `FP8ScaledBlock`, `NVFP4Block`, `per_box_rescale`/`per_box_unscale`, and
+    RMS error modeling).
+  - Added `loopty.out_of_core` triple-buffered 3-queue out-of-core streaming with
+    ISL partition proofs (`partition_chunks`, `verify_partition`, `stream_out_of_core`).
+- **Checked specialization, evolution, roofline v2, & calibration v2** (#648, #649, #657, #665, #666):
+  - Added `loopty.guards` typed specialization predicates (`Divisible`,
+    `RangeBound`, `Eq`, `StrideOne`, `All`, `Any`, `Not`, `DispatchSchedule`)
+    and `loopty.evolve` (`EvolutionLedger`, `diff_roofline`, `legal_moves`,
+    `verify_parity`).
+  - Added target/dtype-aware roofline pipes, gather/ILP/warp-tail accuracy,
+    whole-solver Amdahl roofline (`analyze_solver_roofline`), `CalibratedDevice`
+    bridging, Wasm profiler support, portable multi-probe hardware calibration
+    (v2), verified autotune parity gating, and `loopty roofline` / `loopty calibrate`
+    CLI verbs.
+- **Safety, ISL performance, OpenCL vectorization, & docs** (#645, #653, #654, #655, #668, #669):
+  - Added default-deny backend template domain-contract gate (`loopty.tcb_gate`),
+    default-on deterministic C-level ISL operation quota (`isl_quota`), and
+    Timsort-tier guarded fast paths in `IslOracle`.
+  - Unlocked OpenCL `float4`/`double2` vectorization, `outer_product_tile`,
+    and Python 3.12 `FOR_ITER_GEN` `f_lasti` normalization.
+  - Added v0.12.0–v0.14.1 guides, experimental status preface, and 2×2 abstraction
+    table.
+
+### Changed
+
+- **Core modularization & API slimming** (#646, #662, #672, #673):
+  - Migrated `loopty.blocks` zero-glue kernels and `loopty.fusion` synthesized
+    kernels from parameter-level `Scratch[...]` to body-level `Arr[...]` locals.
+  - Extracted `loopty._pipeline.{arena,expr,protocol,slicing,wasm_driver}`,
+    `loopty.cuda.hw_layout`, and consolidated exact-`Fraction` Higham bounds
+    into `loopty.precision`.
+  - Deduplicated Wasm runtime/SIMD helpers between `loopty.wasm` and
+    `loopty._pipeline.wasm_driver`, and trimmed top-level `loopty.__all__`
+    from 218 to 92 core symbols (moving specialized subsystem APIs to their
+    dedicated submodules).
+
+### Fixed
+
+- Enforced `fast_math` soundness across lowering and pipelines (#646), enforced
+  ISL mask verification with causal/window masking in fused WMMA attention (#652),
+  fixed `_Keys` stale `id()` CSE miscompilation in `let` and guarded `_find_probes`
+  with `isl_quota` (#656), and updated postponed-annotation CLI and layout
+  collision witness tests (#667).
+
+### Removed
+
+- Removed legacy `ScratchBuffer` and `Pipeline(..., scratch=...)` parameter
+  (internal buffers are auto-inferred; use `buffers=` with `BufferSpec` for
+  explicit overrides).
+
 ## [0.14.1] - 2026-12-19
 
 - **CI, caching, and schedule fixes** (#644):

@@ -93,18 +93,25 @@ assert not forbidden_mods.intersection(sys.modules)
 
 def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
     expected_core = {
+        "Arr",
         "Bool",
+        "BufferSpec",
         "Complex",
         "Int",
         "LaunchPlan",
         "Nat",
+        "Pipeline",
         "Real",
+        "Schedule",
+        "Stage",
         "launch_plan",
     }
     missing = expected_core - set(loopty.__all__)
     assert not missing, missing
     removed = {
         "when",
+        "Scratch",
+        "ScratchBuffer",
         "RaggedFamily",
         "store",
         "last_event",
@@ -128,9 +135,22 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
         "trace_launches",
         "LaunchTracer",
         "LaunchRecord",
+        # Submodule-specific APIs live in their own modules, not top-level __all__.
+        "PrecisionSpec",
+        "cast_precision",
+        "DispatchSchedule",
+        "EvolutionLedger",
+        "PerformanceContract",
+        "from_cuda",
+        "OutOfCoreStream",
+        "DomainContractCertificate",
+        "encoder_stack",
     }
     leaked = removed.intersection(loopty.__all__)
     assert not leaked, leaked
+    # Scratch remains lazily importable until v0.15 removal (omitted from __all__).
+    assert hasattr(loopty, "Scratch")
+    assert len(loopty.__all__) <= 100
 
 
 def test_tools_subpackage_exports_and_lazy_import() -> None:

@@ -12,26 +12,17 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-import loopty
-from loopty import (
-    Arr,
+from loopty import Arr, Dim, Fin, IllegalCast, Int4, Schedule, UInt4, kernel, reduce_sum
+from loopty.dot_isa import (
     DetectedDot,
-    Dim,
     DotSpec,
-    Fin,
-    IllegalCast,
-    Int4,
-    Schedule,
-    UInt4,
     WideningDotLowering,
     check_dot_obligations,
     detect_widening_dots,
     emit_isa_dot_helper,
-    kernel,
     lower_widening_dot,
-    reduce_sum,
+    range_for_type,
 )
-from loopty.dot_isa import range_for_type
 from loopty.math import bit_and, rshift
 
 M = Dim("M")
@@ -133,22 +124,25 @@ def _batched_dot4_q4(
 
 
 def test_lazy_dot_isa_exports() -> None:
-    assert loopty.DotSpec is DotSpec
-    assert loopty.DetectedDot is DetectedDot
-    assert loopty.WideningDotLowering is WideningDotLowering
-    assert loopty.check_dot_obligations is check_dot_obligations
-    assert loopty.detect_widening_dots is detect_widening_dots
-    assert loopty.emit_isa_dot_helper is emit_isa_dot_helper
-    assert loopty.lower_widening_dot is lower_widening_dot
+    import loopty.dot_isa as dot_isa
+
+    assert dot_isa.DotSpec is DotSpec
+    assert dot_isa.DetectedDot is DetectedDot
+    assert dot_isa.WideningDotLowering is WideningDotLowering
+    assert dot_isa.check_dot_obligations is check_dot_obligations
+    assert dot_isa.detect_widening_dots is detect_widening_dots
+    assert dot_isa.emit_isa_dot_helper is emit_isa_dot_helper
+    assert dot_isa.lower_widening_dot is lower_widening_dot
 
     probe = """import sys
 import loopty
+import loopty.dot_isa
 for name in (
     'DotSpec', 'DetectedDot', 'WideningDotLowering',
     'check_dot_obligations', 'detect_widening_dots',
     'emit_isa_dot_helper', 'lower_widening_dot',
 ):
-    getattr(loopty, name)
+    getattr(loopty.dot_isa, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """
