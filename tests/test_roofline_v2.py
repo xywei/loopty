@@ -421,18 +421,31 @@ def test_reuse_tiling_skips_int32_index_arrays_and_small_tables() -> None:
 
 
 def test_unified_hopper_and_h200_bandwidth_constants() -> None:
-    """roofline.py and cost_model.py must agree identically on GPU bandwidth presets."""
+    """roofline, cost_model, budget, and profiler must share one preset table."""
+    from loopty.budget import ROOFLINE_PROFILES
+    from loopty.profiler import _measurement_from_hardware_profile
+
     for preset, expected_bw in (
         ("hopper_gpu", 3350.0),
         ("h200_sxm", 4800.0),
         ("full_fp64_141g_gpu", 3030.0),
         ("generic_gpu", 1500.0),
+        ("cpu", 60.0),
+        ("wasm_simd128", 29.9),
+        ("wasm_relaxed_simd", 29.9),
     ):
         hw = HARDWARE_PROFILES[preset]
         dp = DeviceProfile.preset(preset)
+        br = ROOFLINE_PROFILES[preset]
+        pm = _measurement_from_hardware_profile(preset)
         assert hw.peak_bw_gb_s == pytest.approx(expected_bw)
         assert dp.bandwidth_gb_s == pytest.approx(expected_bw)
-        assert hw.peak_bw_gb_s == pytest.approx(dp.bandwidth_gb_s)
+        assert br.dram_bw_gb_s == pytest.approx(expected_bw)
+        assert pm.dram_bw_gbs == pytest.approx(expected_bw)
+        assert dp.peak_fp64_gflops == pytest.approx(hw.scalar_fp64_gflops)
+        assert dp.peak_fp32_gflops == pytest.approx(hw.simd_fp32_gflops)
+        assert br.peak_gflops == pytest.approx(hw.simd_fp32_gflops)
+        assert br.stage_launch_us == pytest.approx(hw.launch_latency_us)
         assert resolve_hardware_profile(dp).peak_bw_gb_s == pytest.approx(expected_bw)
 
 

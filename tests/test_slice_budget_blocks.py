@@ -720,5 +720,24 @@ def test_fit_budget_discovers_w7a8_on_t30_wasm_relaxed_simd() -> None:
     assert weighted_precs == {"W7A8"}
     assert "W7A8" in plan_auto.summary()
 
+    # Budget module must not define a duplicate colliding PrecisionSpec class
+    import loopty.budget as budget_mod
+    from loopty.precision import PRECISION_SPECS
+    from loopty.quantize import BlockQuant
+
+    assert "PrecisionSpec" not in budget_mod.__all__
+    assert budget_mod._BUDGET_FORMATS["FP32"].bytes_per_elem == pytest.approx(
+        PRECISION_SPECS["fp32"].bytes_per_elem
+    )
+    assert budget_mod._BUDGET_FORMATS["Q8_0"].bytes_per_elem == pytest.approx(
+        BlockQuant.Q8_0.bytes_per_elem
+    )
+    assert budget_mod._BUDGET_FORMATS["W7A8"].bytes_per_elem == pytest.approx(
+        BlockQuant.W7A8.bytes_per_elem
+    )
+    assert budget_mod._BUDGET_FORMATS["Q4_0"].bytes_per_elem == pytest.approx(
+        BlockQuant.Q4_0.bytes_per_elem
+    )
+
 
 # }}}

@@ -21,6 +21,8 @@ import math
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+from loopty.quantize import pack_w7a8_r4k16, unpack_w7a8_r4k16
+
 if TYPE_CHECKING:
     compact_rows_by_mask: Any
     embedding_lookup_i8_layernorm_quant: Any
@@ -867,57 +869,6 @@ _LAZY_ZERO_GLUE_KERNELS: frozenset[str] = frozenset(
         "top_k_compact_rows",
     }
 )
-
-
-def pack_w7a8_r4k16(w_fp32: Any) -> tuple[Any, Any]:
-    """Quantize and pack a 2D FP32 weight matrix ``(M, K)`` for W7A8 Relaxed-SIMD.
-
-    Uses per-row symmetric 7-bit quantization ``w_s7 in [-64, 63]`` stored
-    shifted as unsigned 7-bit ``w_u7 = w_s7 + 64 in [0, 127]`` in cache-line
-    packed layout ``[M // 4, K // 16, 4, 16]`` (64 bytes per K-chunk = 1 cache
-    line), paired with ``w_scale[M // 4, 4]`` (float32).
-
-    Returns ``(w_u7, w_scale)``.
-    """
-    import numpy as np
-
-    arr = np.asarray(w_fp32, dtype=np.float32)
-    if arr.ndim != 2:
-        raise ValueError(f"pack_w7a8_r4k16 expects a 2D array, got shape {arr.shape}")
-    m, k = arr.shape
-    if m <= 0 or m % 4 != 0 or k <= 0 or k % 16 != 0:
-        raise ValueError(
-            f"pack_w7a8_r4k16 requires M > 0 divisible by 4 and K > 0 divisible by 16, "
-            f"got shape {arr.shape}"
-        )
-    m4 = m // 4
-    nk = k // 16
-    max_abs = np.max(np.abs(arr), axis=-1)
-    scales = np.maximum(max_abs / np.float32(63.0), np.float32(1e-30)).astype(
-        np.float32
-    )
-    w_s7 = np.clip(np.rint(arr / scales[:, None]), -64.0, 63.0).astype(np.int16)
-    w_u7_2d = (w_s7 + np.int16(64)).astype(np.uint8)
-    w_u7 = np.ascontiguousarray(
-        w_u7_2d.reshape(m4, 4, nk, 16).transpose(0, 2, 1, 3), dtype=np.uint8
-    )
-    w_scale = np.ascontiguousarray(scales.reshape(m4, 4), dtype=np.float32)
-    return w_u7, w_scale
-
-
-def unpack_w7a8_r4k16(w_u7: Any, w_scale: Any) -> Any:
-    """Dequantize cache-line packed W7A8 ``(w_u7, w_scale)`` back to 2D FP32."""
-    import numpy as np
-
-    q = np.asarray(w_u7, dtype=np.uint8)
-    s = np.asarray(w_scale, dtype=np.float32)
-    if q.ndim != 4 or q.shape[2] != 4 or q.shape[3] != 16:
-        raise ValueError(f"expected w_u7 shape (m4, nk, 4, 16), got {q.shape}")
-    m4, nk, _, _ = q.shape
-    if s.shape != (m4, 4):
-        raise ValueError(f"expected w_scale shape {(m4, 4)}, got {s.shape}")
-    w_s7 = q.transpose(0, 2, 1, 3).reshape(m4 * 4, nk * 16).astype(np.int32) - 64
-    return (w_s7.astype(np.float32) * s.reshape(m4 * 4, 1)).astype(np.float32)
 
 
 @lru_cache(maxsize=1)

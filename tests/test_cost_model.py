@@ -204,7 +204,7 @@ def test_device_profiles_and_exports() -> None:
     assert gpu.max_threads_per_sm == 2048
     assert gpu.warp_size == 32
     assert gpu.bandwidth_gb_s == pytest.approx(1500.0)
-    assert gpu.peak_fp64_gflops == pytest.approx(20000.0)
+    assert gpu.peak_fp64_gflops == pytest.approx(10000.0)
 
     hopper = DeviceProfile.preset("hopper_gpu")
     assert hopper.kind == "gpu"
