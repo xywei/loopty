@@ -15,7 +15,7 @@ with cuBLAS](step-6.md), and [compiling a transformer classifier to WebAssembly]
 [Follow data from a device to another worker](hierarchy.md)
 or [step through an MPI deadlock](progress.md).
 
-[Loopty ❤️ Loopy](loopy.md) shows how Loopty builds on Loopy’s model of loops and transformations. Explore [four optimization studies](studies.md) to see how traversal, arithmetic and memory choices affect real kernels.
+[Loopty ❤️ Loopy](loopy.md) shows how Loopty builds on Loopy’s model of loops and transformations. Read [The Zen of Loopty](zen.md) (or load the [idiomatic-loopty skill](../skills/idiomatic-loopty/SKILL.md)) for the design principles and "Don't / Do" patterns shared by humans and coding agents, or explore [four optimization studies](studies.md) to see how traversal, arithmetic and memory choices affect real kernels.
 
 Use the [illustrated glossary](glossary.md) for terminology or browse the [Elements of computation](elements.html) by task, operation or API layer.
 
@@ -86,6 +86,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 
 | Question | Start here |
 | --- | --- |
+| How do I write idiomatic Loopty? | [The Zen of Loopty](zen.md) & [idiomatic-loopty skill](../skills/idiomatic-loopty/SKILL.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |

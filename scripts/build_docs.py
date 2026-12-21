@@ -26,6 +26,7 @@ REPO = "https://github.com/xywei/loopty"
 GROUPS = {
     "Start": {
         "index": "Pythonic HPC",
+        "zen": "The Zen of Loopty",
         "for-gpu-experts": "For GPU experts",
         "migrate": "Verified migration",
         "idioms": "Canonical recipes",

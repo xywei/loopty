@@ -1,0 +1,145 @@
+---
+name: idiomatic-loopty
+description: Write, verify, schedule, profile, and compile idiomatic Loopty kernels and pipelines. Use when authoring @kernel or @program code, composing Schedule or Pipeline transforms, diagnosing ISL refusals, tuning against calibrated rooflines, enforcing performance contracts, or deciding whether a pattern needs a new Loopty primitive.
+---
+
+# Idiomatic Loopty
+
+Follow [The Zen of Loopty](../../docs/zen.md). Keep mathematical specifications
+minimal and symbolic, push every machine decision into checked `Schedule` /
+`Pipeline` transforms, verify against both `IslOracle` and native NumPy, and
+never paste hand-written C glue around a missing compiler primitive.
+
+## 1. The 2×2 Architecture Map
+
+Know which layer owns each concern before writing a single line:
+
+| Scope | Mathematical specification | Checked execution & memory plan |
+| --- | --- | --- |
+| **Single kernel** | `@kernel` — declarative index-space math over `Arr[Fin[...], T]`; runs natively on NumPy as the reference oracle | `Schedule` — polyhedral loop transforms, storage contraction, quantization, SIMD/GPU/Wasm mapping, guarded dispatch |
+| **Multi-kernel** | `@program` — typed call graph composing multiple `@kernel`s | `Pipeline` — auto-inferred internal buffers, liveness-colored arena, ISL demand slicing, single zero-glue C/Wasm binary |
+
+Rules of thumb:
+- Put **what** to compute in `@kernel` / `@program`.
+- Put **how** and **where** to run it in `Schedule` / `Pipeline`.
+- Keep `@kernel` parameter lists **I/O-only**; declare kernel-local arrays in
+  the body (`tmp: Arr[Fin[...], T]`) or per-iteration temporaries with
+  `scratch(...)`.
+
+## 2. The 5-Step Idiomatic Workflow
+
+Execute these five steps in order. Do not skip directly from writing a kernel
+to hand-tuning or benchmarking.
+
+### Step 1 — Write a minimal, textbook `@kernel`
+- Declare symbolic dimensions with `dims("M K N")`, generic element types with
+  `DType("T", default=Real)`, and compile-time flags with `Const[bool]`.
+- Use typed index spaces (`Fin[n]`, `Ragged("csr")`, `Where[...]`,
+  `Distinct[Fin[m]]`) and generator reductions (`reduce_sum`, `reduce_max`,
+  `reduce_min`, `argmin`, `argmax`).
+- Declare kernel-local temporaries inside the body as `buf: Arr[...]` (never as
+  caller parameters or deprecated `Scratch[...]`).
+- Do **not** tile, pack, unroll, hardcode dimensions (like `DIM = 384`), or
+  compute manual flat strides inside `@kernel`.
+
+### Step 2 — Verify natively on NumPy & discharge `IslOracle()`
+- Call the `@kernel` directly on small rectangular and edge-case NumPy inputs
+  (including `size == 0`, odd tails, negative values, and `NaN`-filled outputs
+  to prove every output cell is written) and check against an independent NumPy
+  expression.
+- Run `facts = facts_for(knl.term, IslOracle())` and assert **0 `Status.REFUTED`**.
+- For kernels with residual non-Presburger claims, run `lanky check <file.py>`.
+- Fix any refuted bound or domain guard *now*, before touching a schedule.
+
+### Step 3 — Calibrate hardware & model the whole solver
+- Never tune blind against datasheet guesses. Calibrate the active host once:
+  ```sh
+  loopty calibrate --target c --suite full --save hw.json
+  ```
+  or in Python: `dev = loopty.profiler.calibrate_device("c")`.
+- Model all solver stages together with `analyze_solver_roofline([SolverStage(...), ...], profile=dev)`
+  to get the Amdahl stage breakdown, DRAM/compute ceilings, ISA pipe gaps, and
+  launch-overhead share.
+- Inspect `sched.roofline(profile=dev, shapes=...)` and
+  `sched.suggest_optimizations(profile=dev, shapes=...)` on the dominant stage
+  first.
+
+### Step 4 — Transform via checked `Schedule` & `Pipeline` passes
+- Apply checked single-kernel transformations on `Schedule`:
+  `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`,
+  `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.parallel_for`,
+  `.parallel_reduce`, `.quantize`, `.tile_waterfall`, `.specialize_when`.
+- Fuse producer–consumer kernels with `fuse_kernels` / `fuse_chain` instead of
+  copy-pasting bodies.
+- Wire multi-stage flows in `Pipeline` (auto-inferred internal buffers,
+  `arena_plan().verify_disjoint()`, `prune_dead_slices(...)`, `fit_budget(...)`,
+  `compile_pipeline(...)` / `compile_wasm(...)`).
+- For systematic search, enumerate legal moves with `loopty.evolve.legal_moves`
+  or run cost-model-pruned `loopty.autotune.autotune`.
+- When ISL raises `IllegalCast`, `FusionError`, or `IllegalStreaming`, **read
+  the counterexample witness** and fix the schedule or algorithm — never catch
+  and ignore it.
+
+### Step 5 — Inspect generated code, check parity & enforce CI contracts
+- Inspect emitted code and compiler diagnostics: `emit_code(sched)`,
+  `loopty.tools.inspect(sched)`, and `inspect_compiler_feedback(sched)`.
+- Verify compiled output matches native Python: `check_against_native(...)` or
+  `loopty.evolve.verify_parity(...)`.
+- Measure real hardware throughput with `sched.profile(inputs, device_profile=dev)`
+  and compare against the calibrated roofline ceiling.
+- Pin structural invariants in offline CI tests using `sched.enforce_contracts([...])`
+  (`assert_tiled`, `assert_vector_width`, `assert_isa`, `assert_zero_spills`,
+  `assert_max_barriers`, `assert_min_roofline_fraction`) and
+  `loopty.tools.assert_perf_budget(...)`.
+- Gate every specialized backend ISA lowering template with
+  `loopty.tcb_gate.verify_template_domain_contract(...)`.
+
+## 3. Hard Anti-Pattern Red-Flag Checklist
+
+Stop immediately if you see yourself (or generated code) doing any of these:
+
+- [ ] **Hand-tiling inside `@kernel` bodies** (e.g., `for mb in Fin[M // 16]: for mi in Fin[16]:`) → Write the untiled domain and call `Schedule.tile` / `.split` / `.tile_waterfall`.
+- [ ] **Copy-pasting a kernel to bolt on an epilogue** (bias, residual, activation, post-scale) → Keep small kernels and call `fuse_kernels` / `fuse_chain`.
+- [ ] **Hardcoding concrete dimensions (`DIM = 384`) or manual flat strides (`i * stride + j`)** → Parameterize with `dims(...)` and typed multi-axis `Arr[Fin[m], Fin[n], T]`; specialize via `Schedule.specialize` or `Schedule.specialize_when`.
+- [ ] **Writing `entry_glue` C strings or custom C wrapper loops** → Wire stages in `Pipeline` and lower via `compile_pipeline`, `emit_pipeline_c`, or `Pipeline.compile_wasm`.
+- [ ] **Bypassing `IslOracle`, swallowing `IllegalCast`, or skipping `tcb_gate`** → Never silence the checker; discharge `0 REFUTED` and enforce `verify_template_domain_contract` on every specialized template.
+- [ ] **Using deprecated `Scratch[...]` parameters or manual `ScratchBuffer` declarations** → Use body-level `x: Arr[...]` inside `@kernel` and auto-inferred internal buffers in `Pipeline`.
+- [ ] **Micro-tuning one loop without calibration or an Amdahl solver breakdown** → Run `loopty calibrate` + `analyze_solver_roofline` first so effort targets the real bottleneck.
+- [ ] **Ad-hoc manual slicing of a multi-stage pipeline** (e.g., forking an encoder for `[CLS]`-only) → Call `Pipeline.prune_dead_slices(...)` and let ISL prove what is dead.
+- [ ] **Guessing precision or out-of-core chunk sizes** → Derive precision bounds with `loopty.precision` and verify chunk partitions / VRAM budgets with `loopty.out_of_core`.
+
+## 4. The Primitive-Invention Rule
+
+> **If an optimization or lowering cannot be expressed cleanly as a checked
+> transform over a simple mathematical `@kernel`, STOP.**
+
+Do **not** work around a compiler gap by hand-rolling tiled/packed/unrolled
+kernel code, pasting raw C glue, or disabling verification checks. Instead:
+
+1. Identify the exact missing capability (a schedule cast, layout bijection,
+   fusion pattern, pipeline pass, guard combinator, or ISA dot/tensor lowering).
+2. Propose or implement it as a reusable, checked Loopty primitive with:
+   - explicit ISL / `lanky` obligations (`0 REFUTED`),
+   - default-deny `tcb_gate` verification if it adds a backend template, and
+   - unit + parity tests.
+3. Express the workload cleanly on top of the new primitive.
+
+Every workaround hacks one script; every checked primitive improves the entire
+compiler.
+
+## 5. Modern Loopty API Quick Reference
+
+| Area | Key APIs | Purpose |
+| --- | --- | --- |
+| **Core kernel & types** | `@kernel`, `@program`, `Arr`, `Fin`, `dims`, `DType`, `Const`, `Ragged("fam")`, `Where`, `Distinct`, `name: Arr[...]` (body local), `scratch(...)`, `reduce_sum`/`max`/`min`, `argmin`/`argmax` | Symbolic I/O-only math specs with native NumPy reference execution |
+| **`Schedule` transforms** | `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.on_groups`, `.on_items`, `.parallel_for`, `.parallel_reduce`, `.quantize`, `.tile_waterfall`, `.specialize_when`, `.facts`, `.launch` | Polyhedral checked schedule construction, quantization, guarded dispatch, cached execution |
+| **`Pipeline` & fusion** | `Pipeline`, `Stage`, `LoopStage`, `pipeline_from_program`, `.arena_plan()`, `.prune_dead_slices(...)`, `.fit_budget(...)`, `.compile_wasm(...)`, `compile_pipeline`, `emit_pipeline_c`, `fuse_kernels`, `fuse_chain` | Auto-inferred intermediate buffers, graph-colored arenas, ISL demand slicing, checked fusion, zero-glue C/Wasm emission |
+| **`loopty.roofline`** | `analyze_roofline`, `analyze_solver_roofline`, `SolverStage`, `suggest_optimizations`, `HardwareProfile`, `sched.roofline(...)` | 3-layer roofline (algorithmic, ISA pipe, scheduled/Little's Law) & whole-solver Amdahl modeling |
+| **`loopty.profiler`** | `calibrate_device`, `profile_kernel`, `inspect_compiler_feedback`, `sched.profile(...)`, CLI `loopty calibrate` | Neutral cached hardware calibration, empirical roofline timing, `nvcc -Xptxas`/`clang -Rpass` parsing |
+| **`loopty.contracts`** | `assert_tiled`, `assert_vector_width`, `assert_isa`, `assert_zero_spills`, `assert_max_barriers`, `assert_min_roofline_fraction`, `enforce_contracts`, `check_contracts` | Deterministic offline CI performance regression gates |
+| **`loopty.evolve`** | `legal_moves`, `diff_roofline`, `verify_parity`, `EvolutionLedger`, `WorkloadSuite` | Checked schedule exploration, roofline diffing, parity tracking |
+| **`loopty.guards`** | `Divisible`, `RangeBound`, `Eq`, `StrideOne`, `All`, `Any`, `Not`, `specialize_when`, `covers_all`, `disjoint` | Guarded fast-path specialization with verified fallback coverage |
+| **`loopty.precision`** | `recommend_precision`, `select_minimal_precision`, `check_precision_budget`, `trace_precision`, `gamma_n`, `dot_error_bound` | Mixed-precision error-bound selection & dynamic-range safety checks |
+| **`loopty.out_of_core`** | `partition_chunks`, `verify_partition`, `stream_out_of_core`, `OutOfCoreStream`, `VRAMBudgetExceeded` | ISL-checked chunk/halo partitioning & multi-stream out-of-core execution |
+| **`loopty.tcb_gate`** | `verify_template_domain_contract`, `DomainContractCertificate`, `UnsupportedTemplateLowering` | Permanent default-deny exact-ISL domain gate for specialized ISA templates |
+| **`loopty.tools`** | `inspect`, `check_against_native`, `analyze_schedule`, `assert_perf_budget`, `bench`, `compare_schedules`, `tune`, `trace_launches` | Offline GPU cost model, parity verification, benchmarking, autotuning, launch tracing |
