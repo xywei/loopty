@@ -131,6 +131,10 @@ identity-sums = "loopty.tactic_strategies:IdentitySumStrategy"
 # Named rather than left to the default, which takes every file git does not
 # ignore, so that a stray file in a checkout never ships. (pyproject.toml, the
 # README and the license file go in regardless.)
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopty"]
+artifacts = ["src/loopty/_skills/**"]
+
 [tool.hatch.build.targets.sdist]
 include = [
     "/src",
@@ -139,6 +143,7 @@ include = [
     "/docs",
     "/scripts",
     "/benchmarks",
+    "/skills",
     "/.agents/skills",
     "/CHANGELOG.md",
 ]
