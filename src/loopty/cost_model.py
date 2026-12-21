@@ -1,23 +1,8 @@
 """Static analytical cost, occupancy, coalescing, and register-pressure model.
 
-This module sits in core :mod:`loopty` (zero imports from :mod:`loopty.tools`
-or :mod:`loopty.stdlib`) and imports ``loopy``, ``islpy``, ``pymbolic``, and
-``pyopencl`` strictly lazily inside functions so importing :mod:`loopty` or
-:mod:`loopty.tools` pays zero startup cost.
-
-Provides:
-- :class:`PerformanceWarning`: compiler warning for severe static GPU cliffs.
-- :class:`DeviceProfile`: portable hardware parameter profile (presets + OpenCL
-  device introspection).
-- :class:`PerfDiagnostic`: structured static performance diagnostic.
-- :class:`CostModelReport`: full static occupancy, memory, coalescing, barrier,
-  roofline, and ranking report.
-- :func:`analyze_schedule`: analyze a :class:`~loopty.schedule.Schedule`,
-  compiled runner, or Loopy ``TranslationUnit`` in < 1 ms without running code.
-- :func:`rank_schedules`: rank candidate schedules by predicted throughput,
-  placing unbuildable/refuted schedules last.
-- :func:`assert_perf_budget`: concise CI assertion helper for performance
-  invariants.
+Sits in core :mod:`loopty` (zero imports from :mod:`loopty.tools` or
+:mod:`loopty.stdlib`) and imports ``loopy``, ``islpy``, ``pymbolic``, and
+``pyopencl`` strictly lazily inside functions.
 """
 
 from __future__ import annotations
@@ -36,6 +21,7 @@ from loopty.roofline import (
     HARDWARE_PROFILES,
     HardwareProfile,
     _count_expr_flops_generic,
+    _dtype_itemsize_and_kind,
     _isl_dim_extents,
     _walk_expr,
 )
@@ -63,31 +49,21 @@ __all__ = [
 #: Environment variable that disables automatic compile-time PerformanceWarnings.
 PERF_WARNINGS_ENV = "LOOPTY_NO_PERF_WARNINGS"
 
-#: OpenCL CL_DEVICE_TYPE bit flags (avoids importing pyopencl).
 _CL_DEVICE_TYPE_CPU = 1 << 1
 _CL_DEVICE_TYPE_GPU = 1 << 2
 
 
 class PerformanceWarning(UserWarning):
-    """Warning for severe static GPU performance cliffs or repeated sync overhead.
-
-    Emitted in two situations:
-
-    1. At compile time (at most once per unique compiled GPU core) when static
-       analysis detects a high-severity hazard such as register spill risk,
-       local-memory occupancy collapse, uncoalesced global memory access, or an
-       underfilled work-group.
-    2. At runtime (at most once per live OpenCL buffer) when a buffer triggers
-       repeated uncached device-contract checks (fix with ``checking_once=...``).
-
-    Suppress globally via ``LOOPTY_NO_PERF_WARNINGS=1`` or standard
-    ``warnings.filterwarnings("ignore", category=PerformanceWarning)``.
-    """
+    """Warning for severe static GPU performance cliffs or repeated sync overhead."""
 
 
 def _perf_warnings_disabled() -> bool:
-    raw = os.environ.get(PERF_WARNINGS_ENV, "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return os.environ.get(PERF_WARNINGS_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 # {{{ Device profiles
@@ -98,7 +74,7 @@ class DeviceProfile:
     """Portable hardware parameters used by the static cost and occupancy model."""
 
     name: str
-    kind: str = "gpu"  # "gpu" or "cpu"
+    kind: str = "gpu"
     local_mem_bytes: int = 48 * 1024
     registers_per_sm: int = 65536
     max_registers_per_item: int = 255
@@ -123,9 +99,7 @@ class DeviceProfile:
     def from_hardware_profile(
         cls, hw: HardwareProfile, *, name: str | None = None
     ) -> DeviceProfile:
-        """Derive a :class:`DeviceProfile` from a canonical :class:`HardwareProfile`."""
-        is_gpu = hw.kind == "gpu"
-        is_wasm = hw.kind == "wasm"
+        is_gpu, is_wasm = hw.kind == "gpu", hw.kind == "wasm"
         return cls(
             name=name or hw.cost_model_device or hw.name,
             kind=hw.kind,
@@ -152,10 +126,8 @@ class DeviceProfile:
 
     @classmethod
     def preset(cls, name: str) -> DeviceProfile:
-        """Return a built-in device profile derived from ``HARDWARE_PROFILES``."""
         key = name.strip().lower()
-        canonical = _PROFILE_ALIASES.get(key, key)
-        hw = HARDWARE_PROFILES.get(canonical)
+        hw = HARDWARE_PROFILES.get(_PROFILE_ALIASES.get(key, key))
         if hw is None:
             known = ", ".join(sorted({*HARDWARE_PROFILES, "generic_cpu"}))
             raise ValueError(
@@ -165,7 +137,6 @@ class DeviceProfile:
 
     @classmethod
     def from_opencl_device(cls, dev: Any) -> DeviceProfile:
-        """Construct a :class:`DeviceProfile` from an OpenCL Device/Queue/Context."""
         if hasattr(dev, "device") and dev.device is not None:
             dev = dev.device
         elif hasattr(dev, "devices") and dev.devices:
@@ -173,7 +144,6 @@ class DeviceProfile:
 
         raw_name = str(getattr(dev, "name", "") or "").strip() or "opencl_device"
         raw_type = getattr(dev, "type", 0)
-        is_cpu = False
         if isinstance(raw_type, str):
             upper = raw_type.upper()
             is_cpu = "CPU" in upper and "GPU" not in upper
@@ -181,56 +151,52 @@ class DeviceProfile:
             is_cpu = bool(raw_type & _CL_DEVICE_TYPE_CPU) and not bool(
                 raw_type & _CL_DEVICE_TYPE_GPU
             )
+        else:
+            is_cpu = False
 
-        kind = "cpu" if is_cpu else "gpu"
         base = cls.preset("generic_cpu" if is_cpu else "generic_gpu")
 
         def _pos_int(attr: str, default: int) -> int:
             val = getattr(dev, attr, None)
-            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-                return int(val)
-            return default
+            return (
+                int(val)
+                if (isinstance(val, int) and not isinstance(val, bool) and val > 0)
+                else default
+            )
 
-        local_mem = _pos_int("local_mem_size", base.local_mem_bytes)
         max_wg = _pos_int("max_work_group_size", base.max_wg_size)
-        cus = _pos_int("max_compute_units", base.compute_units)
+        warp = next(
+            (
+                int(v)
+                for a in (
+                    "preferred_work_group_size_multiple",
+                    "warp_size",
+                    "wavefront_width",
+                )
+                if isinstance(v := getattr(dev, a, None), int)
+                and not isinstance(v, bool)
+                and v > 0
+            ),
+            base.warp_size,
+        )
+        from dataclasses import replace
 
-        warp = base.warp_size
-        for attr in (
-            "preferred_work_group_size_multiple",
-            "warp_size",
-            "wavefront_width",
-        ):
-            val = getattr(dev, attr, None)
-            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-                warp = int(val)
-                break
-
-        max_threads = 1 if is_cpu else max(base.max_threads_per_sm, max_wg)
-
-        return cls(
+        return replace(
+            base,
             name=raw_name,
-            kind=kind,
-            local_mem_bytes=local_mem,
+            kind="cpu" if is_cpu else "gpu",
+            local_mem_bytes=_pos_int("local_mem_size", base.local_mem_bytes),
             registers_per_sm=0 if is_cpu else base.registers_per_sm,
-            max_registers_per_item=base.max_registers_per_item,
-            max_threads_per_sm=max_threads,
+            max_threads_per_sm=1 if is_cpu else max(base.max_threads_per_sm, max_wg),
             max_wgs_per_sm=1 if is_cpu else base.max_wgs_per_sm,
             max_wg_size=max_wg,
             warp_size=warp,
-            compute_units=cus,
-            bandwidth_gb_s=base.bandwidth_gb_s,
-            peak_fp64_gflops=base.peak_fp64_gflops,
-            peak_fp32_gflops=base.peak_fp32_gflops,
-            private_spill_threshold_bytes=base.private_spill_threshold_bytes,
-            register_spill_threshold=base.register_spill_threshold,
+            compute_units=_pos_int("max_compute_units", base.compute_units),
         )
 
 
 def resolve_device_profile(
-    device: DeviceProfile | str | Any | None,
-    *,
-    target: str = "opencl",
+    device: DeviceProfile | str | Any | None, *, target: str = "opencl"
 ) -> DeviceProfile:
     """Resolve ``device`` (None, preset str, DeviceProfile, or OpenCL object)."""
     if isinstance(device, DeviceProfile):
@@ -240,11 +206,11 @@ def resolve_device_profile(
     if isinstance(device, str):
         return DeviceProfile.preset(device)
     if device is None:
-        if target == "wasm":
-            return DeviceProfile.preset("wasm_simd128")
-        if target == "c":
-            return DeviceProfile.preset("generic_cpu")
-        return DeviceProfile.preset("generic_gpu")
+        return DeviceProfile.preset(
+            "wasm_simd128"
+            if target == "wasm"
+            else ("generic_cpu" if target == "c" else "generic_gpu")
+        )
     return DeviceProfile.from_opencl_device(device)
 
 
@@ -259,14 +225,13 @@ class PerfDiagnostic:
     """Structured static performance diagnostic emitted by the cost model."""
 
     code: str
-    severity: str  # "high", "medium", "low", "info"
+    severity: str
     summary: str
     detail: str
     suggestion: str
 
     @property
     def kind(self) -> str:
-        """Lowercase diagnostic kind (e.g. ``'dynamic_private_array_index'``)."""
         return self.code.lower()
 
     def __str__(self) -> str:
@@ -309,23 +274,19 @@ class CostModelReport:
 
     @property
     def high_warnings(self) -> tuple[PerfDiagnostic, ...]:
-        """Diagnostics with ``severity == 'high'``."""
         return tuple(w for w in self.warnings if w.severity == "high")
 
     def warning_codes(self) -> tuple[str, ...]:
-        """Tuple of diagnostic codes present in :attr:`warnings`."""
         return tuple(w.code for w in self.warnings)
 
     def summary(self) -> str:
-        """Compact one-line summary (Wasm-native when targeting Wasm)."""
         return self.summary_line()
 
     def summary_line(self) -> str:
-        """Compact one-line summary suitable for logs and inspect reports."""
         if not self.buildable:
             return (
-                f"{self.kernel_name} ({self.device.name}): UNBUILDABLE "
-                f"({self.error or 'refuted'})"
+                f"{self.kernel_name} ({self.device.name}): "
+                f"UNBUILDABLE ({self.error or 'refuted'})"
             )
         warn_s = (
             f", warnings=[{', '.join(w.code for w in self.warnings)}]"
@@ -333,11 +294,11 @@ class CostModelReport:
             else ""
         )
         if self.device.kind == "wasm":
-            v128_cap = self.device.v128_regs or 16
+            cap = self.device.v128_regs or 16
             v128_s = (
-                f"{self.estimated_v128_regs}/{v128_cap}"
+                f"{self.estimated_v128_regs}/{cap}"
                 if self.estimated_v128_regs is not None
-                else f"n/a/{v128_cap}"
+                else f"n/a/{cap}"
             )
             mem_s = (
                 f"{self.estimated_memory_mb:.2f} MB"
@@ -345,9 +306,9 @@ class CostModelReport:
                 else "n/a MB"
             )
             return (
-                f"{self.kernel_name} ({self.device.name}): "
-                f"v128_regs={v128_s}, est_mem={mem_s}, "
-                f"vec_loops={self.vectorized_loops}, score={self.score:.1f}{warn_s}"
+                f"{self.kernel_name} ({self.device.name}): v128_regs={v128_s}, "
+                f"est_mem={mem_s}, vec_loops={self.vectorized_loops}, "
+                f"score={self.score:.1f}{warn_s}"
             )
         occ_s = (
             f"{self.estimated_occupancy_pct:.1f}%"
@@ -363,22 +324,24 @@ class CostModelReport:
         )
 
     def __str__(self) -> str:
+        header = (
+            f"CostModelReport({self.kernel_name}, "
+            f"target={self.target}, device={self.device.name})"
+        )
         if not self.buildable:
-            lines = [
-                f"CostModelReport({self.kernel_name}, target={self.target}, "
-                f"device={self.device.name}): UNBUILDABLE",
-                f"  Error: {self.error}",
-            ]
-            for w in self.warnings:
-                lines.append(f"  - {w}")
-            return "\n".join(lines)
-
+            return "\n".join(
+                [
+                    f"{header}: UNBUILDABLE",
+                    f"  Error: {self.error}",
+                    *(f"  - {w}" for w in self.warnings),
+                ]
+            )
         if self.device.kind == "wasm":
-            v128_cap = self.device.v128_regs or 16
+            cap = self.device.v128_regs or 16
             v128_s = (
-                f"{self.estimated_v128_regs}/{v128_cap}"
+                f"{self.estimated_v128_regs}/{cap}"
                 if self.estimated_v128_regs is not None
-                else f"n/a/{v128_cap}"
+                else f"n/a/{cap}"
             )
             mem_s = (
                 f"{self.estimated_memory_mb:.2f} MB"
@@ -396,8 +359,7 @@ class CostModelReport:
                 else "portable-simd128"
             )
             lines = [
-                f"CostModelReport({self.kernel_name}, target={self.target}, "
-                f"device={self.device.name})",
+                header,
                 f"  Wasm SIMD: {self.device.simd_width_bits}-bit ({relaxed_s}) | "
                 f"v128_regs={v128_s} | vec_loops={self.vectorized_loops} | "
                 f"Score: {self.score:.1f}",
@@ -405,68 +367,65 @@ class CostModelReport:
                 f"private_scratch={self.private_mem_bytes} B, "
                 f"unvec_reductions={self.unvectorized_reductions}",
             ]
-            if self.warnings:
-                lines.append(f"  Diagnostics ({len(self.warnings)}):")
-                for w in self.warnings:
-                    lines.append(f"    - {w}")
-            return "\n".join(lines)
-
-        occ_s = (
-            f"{self.estimated_occupancy_pct:.1f}% "
-            f"({self.estimated_wgs_per_sm} WGs/SM)"
-            if self.estimated_occupancy_pct is not None
-            else "n/a"
-        )
-        wg_s = str(self.wg_size) if self.wg_size is not None else "symbolic"
-        waste_s = (
-            f" | Warp tail waste: {self.warp_tail_waste_pct:.1f}%"
-            if (self.warp_tail_waste_pct is not None and self.warp_tail_waste_pct > 0.0)
-            else ""
-        )
-        lines = [
-            f"CostModelReport({self.kernel_name}, target={self.target}, "
-            f"device={self.device.name})",
-            f"  Work-group size: {wg_s} | Occupancy: {occ_s}{waste_s} | "
-            f"Score: {self.score:.1f}",
-            f"  Memory: __local={self.local_mem_bytes} B, "
-            f"__private={self.private_mem_bytes} B, "
-            f"est_regs={self.estimated_registers_per_item}/item, "
-            f"barriers={self.barrier_count}",
-            f"  Global coalescing: reads={self.coalesced_global_reads} coalesced / "
-            f"{self.strided_global_reads} strided, "
-            f"writes={self.coalesced_global_writes} coalesced / "
-            f"{self.strided_global_writes} strided",
-        ]
-        if (
-            self.estimated_flops_per_wg is not None
-            and self.estimated_global_bytes_per_wg is not None
-        ):
-            ai_s = (
-                f"{self.arithmetic_intensity:.3f} FLOP/B"
-                if self.arithmetic_intensity is not None
+        else:
+            occ_s = (
+                f"{self.estimated_occupancy_pct:.1f}% "
+                f"({self.estimated_wgs_per_sm} WGs/SM)"
+                if self.estimated_occupancy_pct is not None
                 else "n/a"
             )
-            lines.append(
-                f"  Roofline/WG: {self.estimated_flops_per_wg:.0f} FLOPs, "
-                f"{self.estimated_global_bytes_per_wg:.0f} B, AI={ai_s}"
+            wg_s = str(self.wg_size) if self.wg_size is not None else "symbolic"
+            waste_s = (
+                f" | Warp tail waste: {self.warp_tail_waste_pct:.1f}%"
+                if (
+                    self.warp_tail_waste_pct is not None
+                    and self.warp_tail_waste_pct > 0.0
+                )
+                else ""
             )
+            lines = [
+                header,
+                f"  Work-group size: {wg_s} | Occupancy: {occ_s}{waste_s} | "
+                f"Score: {self.score:.1f}",
+                f"  Memory: __local={self.local_mem_bytes} B, "
+                f"__private={self.private_mem_bytes} B, "
+                f"est_regs={self.estimated_registers_per_item}/item, "
+                f"barriers={self.barrier_count}",
+                f"  Global coalescing: reads={self.coalesced_global_reads} "
+                f"coalesced / {self.strided_global_reads} strided, "
+                f"writes={self.coalesced_global_writes} coalesced / "
+                f"{self.strided_global_writes} strided",
+            ]
+            if (
+                self.estimated_flops_per_wg is not None
+                and self.estimated_global_bytes_per_wg is not None
+            ):
+                ai_s = (
+                    f"{self.arithmetic_intensity:.3f} FLOP/B"
+                    if self.arithmetic_intensity is not None
+                    else "n/a"
+                )
+                lines.append(
+                    f"  Roofline/WG: {self.estimated_flops_per_wg:.0f} FLOPs, "
+                    f"{self.estimated_global_bytes_per_wg:.0f} B, AI={ai_s}"
+                )
         if self.warnings:
-            lines.append(f"  Diagnostics ({len(self.warnings)}):")
-            for w in self.warnings:
-                lines.append(f"    - {w}")
+            lines.extend(
+                [
+                    f"  Diagnostics ({len(self.warnings)}):",
+                    *(f"    - {w}" for w in self.warnings),
+                ]
+            )
         return "\n".join(lines)
 
 
 # }}}
 
 
-# {{{ Symbolic expression & domain bound helpers (lazy loopy/islpy/pymbolic)
+# {{{ Symbolic expression, dtype & coalescing helpers
 
 
-def _extract_iname_extents(
-    sub: Any, hints: Mapping[str, int]
-) -> dict[str, int]:
-    """Extract constant or hinted upper-bound integer extents for each iname."""
+def _extract_iname_extents(sub: Any, hints: Mapping[str, int]) -> dict[str, int]:
     from loopty.named import as_isl_set
 
     extents: dict[str, int] = {}
@@ -482,49 +441,41 @@ def _extract_iname_extents(
 def _dtype_itemsize(dtype_obj: Any) -> int | None:
     if dtype_obj is None:
         return None
-    np_dt = getattr(dtype_obj, "numpy_dtype", dtype_obj)
     try:
-        return int(np.dtype(np_dt).itemsize)
+        return int(np.dtype(getattr(dtype_obj, "numpy_dtype", dtype_obj)).itemsize)
     except Exception:  # noqa: BLE001
         return None
 
 
 def _dtype_is_inexact(dtype_obj: Any) -> bool:
-    if dtype_obj is None:
-        return True
-    np_dt = getattr(dtype_obj, "numpy_dtype", dtype_obj)
-    try:
-        return np.dtype(np_dt).kind in "fc"
-    except Exception:  # noqa: BLE001
-        return True
+    return True if dtype_obj is None else _dtype_itemsize_and_kind(dtype_obj)[1] in "fc"
 
 
-# }}}
-
-
-# {{{ Coalescing analysis
+def _eval_shape_elems(shape: Any, hints: Mapping[str, int], lp_auto: Any) -> int | None:
+    if shape is None or shape == () or shape is lp_auto:
+        return 1
+    if not isinstance(shape, tuple):
+        return None
+    dims = [_eval_int_expr(d, hints) for d in shape]
+    if not all(d is not None and d >= 0 for d in dims):
+        return None
+    return math.prod(d for d in dims if d is not None) if dims else 1
 
 
 def _contains_subscript_with_vars(expr: Any, target_vars: set[str]) -> bool:
-    """True if ``expr`` contains a Subscript whose index uses ``target_vars``."""
     for node in _walk_expr(expr, include_aggregate=False):
         if type(node).__name__ == "Subscript":
             idx = node.index
-            idx_items = idx if isinstance(idx, tuple) else (idx,)
-            if any(_expr_vars(it) & target_vars for it in idx_items):
+            if any(
+                _expr_vars(it) & target_vars
+                for it in (idx if isinstance(idx, tuple) else (idx,))
+            ):
                 return True
     return False
 
 
 def _affine_stride(expr: Any, var_name: str) -> tuple[bool, int | None]:
-    """Compute linear coefficient of ``var_name`` in ``expr``.
-
-    Returns ``(is_affine, coeff)``:
-    - ``(True, 0)`` if ``expr`` does not depend on ``var_name``.
-    - ``(True, k)`` if ``expr`` is linear in ``var_name`` with constant stride ``k``.
-    - ``(False, None)`` if ``var_name`` appears nonlinearly or multiplied by a
-      non-constant expression (e.g. ``l0 * m``).
-    """
+    """Compute linear coefficient of ``var_name`` in ``expr``."""
     import pymbolic.primitives as prim
 
     if isinstance(expr, int | float | np.number | bool):
@@ -542,7 +493,7 @@ def _affine_stride(expr: Any, var_name: str) -> tuple[bool, int | None]:
     if isinstance(expr, prim.Product):
         dep_coeff: int | None = None
         const_scale = 1
-        has_symbolic_other = False
+        has_sym = False
         for child in expr.children:
             if var_name in _expr_vars(child):
                 if dep_coeff is not None:
@@ -551,140 +502,130 @@ def _affine_stride(expr: Any, var_name: str) -> tuple[bool, int | None]:
                 if not ok or c is None:
                     return False, None
                 dep_coeff = c
+            elif isinstance(child, int | np.integer) and not isinstance(child, bool):
+                const_scale *= int(child)
             else:
-                if isinstance(child, int | np.integer) and not isinstance(child, bool):
-                    const_scale *= int(child)
-                else:
-                    has_symbolic_other = True
+                has_sym = True
         if dep_coeff is None:
             return True, 0
-        if has_symbolic_other:
-            return False, None
-        return True, dep_coeff * const_scale
+        return (False, None) if has_sym else (True, dep_coeff * const_scale)
     if isinstance(expr, prim.Remainder):
-        # e.g., (l0 + 1) % 64 still accesses consecutive elements
-        if var_name in _expr_vars(expr.denominator):
-            return False, None
-        return _affine_stride(expr.numerator, var_name)
-    if var_name not in _expr_vars(expr):
-        return True, 0
-    return False, None
+        return (
+            (False, None)
+            if var_name in _expr_vars(expr.denominator)
+            else _affine_stride(expr.numerator, var_name)
+        )
+    return (True, 0) if var_name not in _expr_vars(expr) else (False, None)
 
 
 def _unit_stride_axis(arg: Any, ndim: int) -> int:
-    """Return which axis index of ``arg`` has unit stride (innermost in memory)."""
     if ndim <= 1:
         return 0
     dim_tags = getattr(arg, "dim_tags", None)
     if dim_tags is not None and len(dim_tags) == ndim:
-        # When the trailing axis is a VectorArrayDimTag (e.g. float4/double2),
-        # the preceding axis steps by consecutive vector words in memory.
         if type(dim_tags[-1]).__name__ == "VectorArrayDimTag" and ndim >= 2:
             return ndim - 2
-        # First prefer explicit FixedStrideArrayDimTag with stride == 1
         for axis, tag in enumerate(dim_tags):
             stride = getattr(tag, "stride", None)
             if isinstance(stride, int | np.integer) and int(stride) == 1:
                 return axis
-        # Next check layout_nesting_level == 0
         for axis, tag in enumerate(dim_tags):
             if getattr(tag, "layout_nesting_level", None) == 0:
                 return axis
-    # Default C row-major convention: last axis is innermost
     return ndim - 1
 
 
 def _collect_subscripts(expr: Any) -> list[Any]:
-    """Collect all ``pymbolic.primitives.Subscript`` nodes in ``expr``."""
     return [
-        node
-        for node in _walk_expr(expr, include_aggregate=False)
-        if type(node).__name__ == "Subscript"
+        n
+        for n in _walk_expr(expr, include_aggregate=False)
+        if type(n).__name__ == "Subscript"
     ]
 
 
-def _classify_global_subscript(
+def _check_subscript_stride(
     sub_node: Any,
-    global_arrays: Mapping[str, Any],
-    l0_inames: set[str],
-) -> tuple[str | None, str | None]:
-    """Classify a Subscript into ``('coalesced' | 'strided' | None, detail)``.
-
-    Returns ``(None, None)`` for non-global arrays, warp-uniform broadcasts
-    (independent of ``l.0``), and indirect table gathers (``arr[idx[l0]]``).
-    """
+    arrays: Mapping[str, Any],
+    target_vars: set[str],
+    label: str,
+) -> tuple[bool, bool, str | None]:
+    """Check whether ``sub_node`` has contiguous access along ``target_vars``."""
     import pymbolic.primitives as prim
 
-    if not isinstance(sub_node.aggregate, prim.Variable):
-        return None, None
+    if not target_vars or not isinstance(sub_node.aggregate, prim.Variable):
+        return False, True, None
     arr_name = sub_node.aggregate.name
-    arg = global_arrays.get(arr_name)
-    if arg is None or not l0_inames:
-        return None, None
+    arg = arrays.get(arr_name)
+    if arg is None:
+        return False, True, None
 
     raw_idx = sub_node.index
     idx_tuple = raw_idx if isinstance(raw_idx, tuple) else (raw_idx,)
-    ndim = len(idx_tuple)
-    unit_axis = _unit_stride_axis(arg, ndim)
+    unit_axis = _unit_stride_axis(arg, len(idx_tuple))
+    used_axes = [ax for ax, e in enumerate(idx_tuple) if _expr_vars(e) & target_vars]
+    if not used_axes:
+        return False, True, None
+    if any(
+        _contains_subscript_with_vars(idx_tuple[ax], target_vars) for ax in used_axes
+    ):
+        return (label != "l.0"), True, None
 
-    used_l0_axes: list[int] = []
-    for axis, axis_expr in enumerate(idx_tuple):
-        if _expr_vars(axis_expr) & l0_inames:
-            used_l0_axes.append(axis)
-
-    if not used_l0_axes:
-        # Warp-uniform broadcast access (same address across all l.0 lanes)
-        return None, None
-
-    # Ignore unavoidable indirect gathers (e.g. x[col[r, l0]]): the index itself
-    # comes from a Subscript depending on l.0 rather than an affine transpose.
-    for axis in used_l0_axes:
-        if _contains_subscript_with_vars(idx_tuple[axis], l0_inames):
-            return None, None
-
-    # Check if l.0 indexes any non-unit-stride axis
-    non_unit_axes = [ax for ax in used_l0_axes if ax != unit_axis]
-    if non_unit_axes:
+    non_unit = [ax for ax in used_axes if ax != unit_axis]
+    if non_unit:
         return (
-            "strided",
-            f"{arr_name}[...] has l.0 on non-innermost axis {non_unit_axes[0]} "
+            True,
+            False,
+            f"{arr_name}[...] has {label} on non-innermost axis {non_unit[0]} "
             f"(unit-stride axis is {unit_axis})",
         )
 
-    # l.0 appears solely in the unit-stride axis: verify unit linear stride (±1)
     unit_expr = idx_tuple[unit_axis]
-    active_l0 = [v for v in sorted(l0_inames) if v in _expr_vars(unit_expr)]
-    if len(active_l0) == 1:
-        ok, coeff = _affine_stride(unit_expr, active_l0[0])
-        if ok and coeff is not None and abs(coeff) == 1:
-            return "coalesced", None
-        if ok and coeff is not None and abs(coeff) > 1:
-            return (
-                "strided",
-                f"{arr_name}[...] has l.0 stride {abs(coeff)} > 1 on axis {unit_axis}",
-            )
+    active = [v for v in sorted(target_vars) if v in _expr_vars(unit_expr)]
+    if len(active) != 1:
         return (
-            "strided",
-            f"{arr_name}[...] has non-unit symbolic stride in l.0 on axis {unit_axis}",
+            True,
+            False,
+            f"{arr_name}[...] combines multiple {label} inames on axis {unit_axis}",
         )
-
-    return (
-        "strided",
-        f"{arr_name}[...] combines multiple l.0 inames on axis {unit_axis}",
+    ok, coeff = _affine_stride(unit_expr, active[0])
+    if ok and coeff is not None and abs(coeff) == 1:
+        return True, True, None
+    stride_desc = (
+        f"stride {abs(coeff)} > 1"
+        if (ok and coeff is not None and abs(coeff) > 1)
+        else (
+            f"stride {abs(coeff)}"
+            if (ok and coeff is not None)
+            else "non-unit symbolic stride"
+        )
     )
+    return True, False, f"{arr_name}[...] has {label} {stride_desc} on axis {unit_axis}"
+
+
+def _classify_global_subscript(
+    sub_node: Any, global_arrays: Mapping[str, Any], l0_inames: set[str]
+) -> tuple[str | None, str | None]:
+    dep, unit_ok, detail = _check_subscript_stride(
+        sub_node, global_arrays, l0_inames, "l.0"
+    )
+    if not dep:
+        return None, None
+    return ("coalesced", None) if unit_ok else ("strided", detail)
+
+
+def _check_unit_stride_along(
+    sub_node: Any, arrays: Mapping[str, Any], var_name: str
+) -> tuple[bool, bool, str | None]:
+    return _check_subscript_stride(sub_node, arrays, {var_name}, var_name)
 
 
 # }}}
 
 
-# {{{ FLOPs, bytes, barriers & register heuristics
+# {{{ FLOPs, bytes, barriers & Wasm analysis
 
 
-def _count_expr_flops(
-    expr: Any, iname_extents: Mapping[str, int]
-) -> float | None:
-    """Estimate floating-point operations in ``expr`` (``None`` if unknown extent)."""
-
+def _count_expr_flops(expr: Any, iname_extents: Mapping[str, int]) -> float | None:
     def _trip(red: Any) -> int | None:
         trip = 1
         for iname in red.inames:
@@ -699,133 +640,65 @@ def _count_expr_flops(
     )
 
 
-def _count_reduction_nodes(expr: Any) -> int:
-    """Count Loopy Reduction nodes inside ``expr``."""
-    return len(_collect_reduction_nodes(expr))
-
-
 def _collect_reduction_nodes(expr: Any) -> list[Any]:
-    """Collect all Loopy Reduction nodes inside ``expr``."""
-    return [
-        node
-        for node in _walk_expr(expr)
-        if hasattr(node, "inames") and hasattr(node, "expr")
-    ]
+    return [n for n in _walk_expr(expr) if hasattr(n, "inames") and hasattr(n, "expr")]
 
 
 def _collect_transcendental_calls(expr: Any) -> list[str]:
-    """Collect transcendental math function names called inside ``expr``."""
     found: list[str] = []
     for node in _walk_expr(expr):
         if type(node).__name__ == "Call":
-            raw_name = getattr(node.function, "name", "")
-            base_name = (
-                raw_name[:-1]
-                if raw_name.endswith("f") and raw_name[:-1] in _TRANSCENDENTAL_FUNCS
-                else raw_name
+            raw = getattr(node.function, "name", "")
+            base = (
+                raw[:-1]
+                if raw.endswith("f") and raw[:-1] in _TRANSCENDENTAL_FUNCS
+                else raw
             )
-            if base_name in _TRANSCENDENTAL_FUNCS and base_name not in found:
-                found.append(base_name)
+            if base in _TRANSCENDENTAL_FUNCS and base not in found:
+                found.append(base)
     return found
 
 
 def _expr_is_dot_or_mac(expr: Any) -> bool:
-    """True when ``expr`` contains a multiply-accumulate / dot-product pattern."""
     sub_arrays: set[str] = set()
     for node in _walk_expr(expr, descend_subscripts=False):
         cls = type(node).__name__
-        if cls == "Product":
+        if cls == "Product" or (
+            cls == "Call" and getattr(node.function, "name", "") in ("fma", "mad")
+        ):
             return True
-        if cls == "Call" and getattr(node.function, "name", "") in ("fma", "mad"):
-            return True
-        if cls == "Subscript":
-            agg = getattr(node.aggregate, "name", None)
-            if isinstance(agg, str):
-                sub_arrays.add(agg)
+        if cls == "Subscript" and isinstance(
+            agg := getattr(node.aggregate, "name", None), str
+        ):
+            sub_arrays.add(agg)
     return len(sub_arrays) >= 2
 
 
-def _check_unit_stride_along(
-    sub_node: Any,
-    arrays: Mapping[str, Any],
-    var_name: str,
-) -> tuple[bool, bool, str | None]:
-    """Check if ``sub_node`` accesses contiguous unit-stride memory along ``var_name``.
-
-    Returns ``(depends_on_var, is_unit_stride, detail)``.
-    """
-    import pymbolic.primitives as prim
-
-    if not isinstance(sub_node.aggregate, prim.Variable):
-        return False, True, None
-    arr_name = sub_node.aggregate.name
-    arg = arrays.get(arr_name)
-    if arg is None:
-        return False, True, None
-
-    raw_idx = sub_node.index
-    idx_tuple = raw_idx if isinstance(raw_idx, tuple) else (raw_idx,)
-    ndim = len(idx_tuple)
-    unit_axis = _unit_stride_axis(arg, ndim)
-
-    used_axes = [
-        ax
-        for ax, axis_expr in enumerate(idx_tuple)
-        if var_name in _expr_vars(axis_expr)
-    ]
-    if not used_axes:
-        return False, True, None
-
-    # Ignore unavoidable indirect gathers (e.g. x[col[k]])
-    for ax in used_axes:
-        if _contains_subscript_with_vars(idx_tuple[ax], {var_name}):
-            return True, True, None
-
-    non_unit_axes = [ax for ax in used_axes if ax != unit_axis]
-    if non_unit_axes:
-        return (
-            True,
-            False,
-            f"{arr_name}[...] indexes non-innermost axis {non_unit_axes[0]} with "
-            f"{var_name} (unit-stride axis is {unit_axis})",
-        )
-
-    ok, coeff = _affine_stride(idx_tuple[unit_axis], var_name)
-    if ok and coeff is not None and abs(coeff) == 1:
-        return True, True, None
-    stride_desc = (
-        f"stride {abs(coeff)}" if (ok and coeff is not None) else "non-unit stride"
-    )
-    return (
-        True,
-        False,
-        f"{arr_name}[...] has {stride_desc} along {var_name} on axis {unit_axis}",
-    )
-
-
 def _infer_tunit_exactness(t_unit: Any, explicit: str | None) -> str:
-    """Resolve kernel exactness for Wasm transcendental diagnostics."""
     if explicit is not None:
         return explicit
     entry = getattr(t_unit, "default_entrypoint", None)
     if entry is None:
         return "approx"
     opts = tuple(getattr(getattr(entry, "options", None), "build_options", ()) or ())
-    preambles = tuple(getattr(entry, "preambles", ()) or ())
-    preamble_text = "\n".join(
-        str(p[1]) for p in preambles if isinstance(p, tuple) and len(p) >= 2
+    pre_text = "\n".join(
+        str(p[1])
+        for p in (getattr(entry, "preambles", ()) or ())
+        if isinstance(p, tuple) and len(p) >= 2
     )
     if (
         "-ffp-contract=off" in opts
         or "-fno-fast-math" in opts
-        or "FP_CONTRACT OFF" in preamble_text
+        or "FP_CONTRACT OFF" in pre_text
     ):
         return "exact"
     if "-ffast-math" in opts:
         return "approx"
-    if "-ffp-contract=fast" in opts or "FP_CONTRACT ON" in preamble_text:
-        return "reassoc"
-    return "approx"
+    return (
+        "reassoc"
+        if ("-ffp-contract=fast" in opts or "FP_CONTRACT ON" in pre_text)
+        else "approx"
+    )
 
 
 def _analyze_wasm_subkernels(
@@ -837,12 +710,7 @@ def _analyze_wasm_subkernels(
     exactness: str | None,
     max_memory_mb: float | None,
 ) -> tuple[int, float | None, int, int, int, list[PerfDiagnostic]]:
-    """Run Wasm SIMD128 / Relaxed-SIMD static analysis across ``subs``.
-
-    Returns:
-        ``(est_v128_regs, est_memory_mb, vec_loops, unvec_reductions,
-        scalar_transcendentals, diagnostics)``
-    """
+    """Run Wasm SIMD128 / Relaxed-SIMD static analysis across ``subs``."""
     import loopy as lp
     import pymbolic.primitives as prim
     from loopy.kernel.data import IlpBaseTag, UnrollTag, VectorizeTag
@@ -850,34 +718,27 @@ def _analyze_wasm_subkernels(
     from loopty.lower import HostLanes
 
     eff_exactness = _infer_tunit_exactness(t_unit, exactness)
-    mem_budget_mb = (
-        float(max_memory_mb)
+    mem_budget_mb = float(
+        max_memory_mb
         if max_memory_mb is not None
         else (
-            float(profile.default_memory_budget_mb)
+            profile.default_memory_budget_mb
             if profile.default_memory_budget_mb is not None
             else 128.0
         )
     )
 
-    est_v128 = 0
-    v128_private_peak = 0
-    v128_body_peak = 0
-    vec_loops = 0
-    unvec_red_count = 0
-    unvec_red_high = False
+    est_v128 = v128_private_peak = v128_body_peak = vec_loops = unvec_red_count = (
+        scalar_trans_count
+    ) = 0
+    unvec_red_high = resolved_any_array = False
     unvec_red_details: list[str] = []
     scalar_trans_ops: list[str] = []
-    scalar_trans_count = 0
-
     seen_arg_footprints: dict[str, int] = {}
     temp_footprints: list[tuple[str, int]] = []
-    resolved_any_array = False
 
     for sub in subs:
         iname_extents = _extract_iname_extents(sub, hints)
-
-        # Build array dictionary & compute static/hinted linear-memory footprint
         arrays: dict[str, Any] = {}
         for arg in sub.args:
             if isinstance(arg, lp.ArrayArg):
@@ -885,443 +746,319 @@ def _analyze_wasm_subkernels(
                 if arg.name not in seen_arg_footprints:
                     shape = getattr(arg, "shape", None)
                     itemsize = _dtype_itemsize(getattr(arg, "dtype", None))
-                    if isinstance(shape, tuple) and itemsize is not None:
-                        dims = [_eval_int_expr(d, hints) for d in shape]
-                        if dims and all(d is not None and d >= 0 for d in dims):
-                            elem_cnt = math.prod(d for d in dims if d is not None)
-                            seen_arg_footprints[arg.name] = elem_cnt * itemsize
+                    if isinstance(shape, tuple) and shape and itemsize is not None:
+                        n_el = _eval_shape_elems(shape, hints, lp.auto)
+                        if n_el is not None:
+                            seen_arg_footprints[arg.name] = n_el * itemsize
                             resolved_any_array = True
 
         sub_private_v128 = 0
         for tv_name, tv in sub.temporary_variables.items():
             arrays[tv_name] = tv
-            shape = getattr(tv, "shape", ())
+            n_elems = _eval_shape_elems(getattr(tv, "shape", ()), hints, lp.auto)
             itemsize = _dtype_itemsize(getattr(tv, "dtype", None))
-            if shape is None or shape == () or shape is lp.auto:
-                n_elems: int | None = 1
-            elif isinstance(shape, tuple):
-                dims = [_eval_int_expr(d, hints) for d in shape]
-                if all(d is not None and d >= 0 for d in dims):
-                    n_elems = math.prod(d for d in dims if d is not None) if dims else 1
-                else:
-                    n_elems = None
-            else:
-                n_elems = None
-
             if n_elems is not None and itemsize is not None:
                 nbytes = n_elems * itemsize
                 temp_footprints.append((tv_name, nbytes))
                 if n_elems > 1:
                     resolved_any_array = True
-                addr = getattr(tv, "address_space", None)
-                if addr in (lp.AddressSpace.PRIVATE, lp.auto):
-                    if n_elems == 1:
-                        sub_private_v128 += 1
-                    else:
-                        sub_private_v128 += max(1, math.ceil(nbytes / 16))
+                if getattr(tv, "address_space", None) in (
+                    lp.AddressSpace.PRIVATE,
+                    lp.auto,
+                ):
+                    sub_private_v128 += (
+                        1 if n_elems == 1 else max(1, math.ceil(nbytes / 16))
+                    )
 
-        # Classify inames: vectorized, unrolled/ILP
         vec_inames: set[str] = set()
         unr_extents: dict[str, int] = {}
         explicit_vec_widths: dict[str, int] = {}
         for name, iname in sub.inames.items():
             tags = iname.tags
-            is_vec = any(isinstance(t, VectorizeTag | HostLanes) for t in tags)
-            if is_vec:
+            if any(isinstance(t, VectorizeTag | HostLanes) for t in tags):
                 vec_inames.add(name)
             if any(isinstance(t, VectorizeTag) for t in tags):
-                ext = iname_extents.get(name)
-                if ext is not None and ext > 0:
+                if (ext := iname_extents.get(name)) is not None and ext > 0:
                     explicit_vec_widths[name] = ext
             if any(isinstance(t, UnrollTag | IlpBaseTag) for t in tags):
-                ext = iname_extents.get(name, 2)
-                unr_extents[name] = max(1, ext)
-
+                unr_extents[name] = max(1, iname_extents.get(name, 2))
         vec_loops += len(vec_inames)
 
         sub_max_body_v128 = 0
         for insn in sub.instructions:
             if not isinstance(insn, lp.Assignment):
                 continue
-
             red_nodes = _collect_reduction_nodes(insn.expression)
-            all_red_inames: set[str] = set()
-            for rnode in red_nodes:
-                all_red_inames.update(rnode.inames)
-
-            # Detect loop-carried accumulation when no explicit Reduction node exists
+            all_red_inames = {n for rn in red_nodes for n in rn.inames}
             assignee_subs = _collect_subscripts(insn.assignee)
             expr_subs = _collect_subscripts(insn.expression)
-            loop_carried_red_inames: tuple[str, ...] = ()
+
+            loop_carried: tuple[str, ...] = ()
             if not red_nodes and assignee_subs:
                 target_arr = getattr(insn, "assignee_name", None)
-                assignee_idx_vars: set[str] = set()
-                for asub in assignee_subs:
-                    assignee_idx_vars.update(_expr_vars(asub.index))
-                reads_same_target = any(
-                    isinstance(esub.aggregate, prim.Variable)
-                    and esub.aggregate.name == target_arr
-                    for esub in expr_subs
-                )
-                if reads_same_target:
+                a_vars = set().union(*(_expr_vars(s.index) for s in assignee_subs))
+                if any(
+                    isinstance(s.aggregate, prim.Variable)
+                    and s.aggregate.name == target_arr
+                    for s in expr_subs
+                ):
                     extra = [
                         ln
                         for ln in sorted(insn.within_inames)
-                        if ln not in assignee_idx_vars
-                        and iname_extents.get(ln, 8) >= 4
+                        if ln not in a_vars and iname_extents.get(ln, 8) >= 4
                     ]
                     if extra:
-                        loop_carried_red_inames = tuple(extra)
+                        loop_carried = tuple(extra)
 
             active_inames = set(insn.within_inames) | all_red_inames
             has_vec = bool(active_inames & vec_inames)
-
-            # v128 live register estimate for this assignment
             unr_prod = 1
             for ln in active_inames:
                 if ln in unr_extents:
                     unr_prod *= unr_extents[ln]
                 if ln in explicit_vec_widths:
-                    # Explicit Loopy VectorizeTag packs full extent into SIMD regs
-                    vwidth = explicit_vec_widths[ln]
                     arr_obj = arrays.get(getattr(insn, "assignee_name", ""))
-                    elem_sz = _dtype_itemsize(getattr(arr_obj, "dtype", None)) or 4
-                    lanes = max(1, 16 // elem_sz)
-                    if vwidth > lanes:
-                        unr_prod *= math.ceil(vwidth / lanes)
+                    lanes = max(
+                        1, 16 // (_dtype_itemsize(getattr(arr_obj, "dtype", None)) or 4)
+                    )
+                    if explicit_vec_widths[ln] > lanes:
+                        unr_prod *= math.ceil(explicit_vec_widths[ln] / lanes)
 
-            distinct_read_arrays = {
-                snode.aggregate.name
-                for snode in expr_subs
-                if isinstance(snode.aggregate, prim.Variable)
-                and snode.aggregate.name in arrays
-            }
-            n_red = len(red_nodes) + (1 if loop_carried_red_inames else 0)
-            vec_extra = 1 if has_vec else 0
-            if n_red > 0:
-                body_v128 = (n_red * unr_prod) + len(distinct_read_arrays) + vec_extra
-            elif unr_prod > 1:
-                body_v128 = unr_prod + len(distinct_read_arrays) + vec_extra
-            else:
-                body_v128 = max(2, len(distinct_read_arrays) + vec_extra)
-            if body_v128 > sub_max_body_v128:
-                sub_max_body_v128 = body_v128
+            n_reads = len(
+                {
+                    s.aggregate.name
+                    for s in expr_subs
+                    if isinstance(s.aggregate, prim.Variable)
+                    and s.aggregate.name in arrays
+                }
+            )
+            n_red = len(red_nodes) + (1 if loop_carried else 0)
+            v_extra = 1 if has_vec else 0
+            body_v128 = (
+                (n_red * unr_prod) + n_reads + v_extra
+                if n_red > 0
+                else (
+                    unr_prod + n_reads + v_extra
+                    if unr_prod > 1
+                    else max(2, n_reads + v_extra)
+                )
+            )
+            sub_max_body_v128 = max(sub_max_body_v128, body_v128)
 
-            # Check reduction vectorization & contiguous unit-stride access
-            reduction_checks: list[tuple[tuple[str, ...], Any]] = [
-                (tuple(rn.inames), rn.expr) for rn in red_nodes
-            ]
-            if loop_carried_red_inames:
-                reduction_checks.append((loop_carried_red_inames, insn.expression))
-
-            for r_inames, r_expr in reduction_checks:
-                # Skip tiny reductions with known trip count < 4 (< 1 f32x4 lane)
+            red_checks = [(tuple(rn.inames), rn.expr) for rn in red_nodes]
+            if loop_carried:
+                red_checks.append((loop_carried, insn.expression))
+            for r_inames, r_expr in red_checks:
                 known_trips = [
                     iname_extents[ln] for ln in r_inames if ln in iname_extents
                 ]
                 if len(known_trips) == len(r_inames) and math.prod(known_trips) < 4:
                     continue
-
                 r_subs = _collect_subscripts(r_expr)
-                vec_r_inames = [ln for ln in r_inames if ln in vec_inames]
+                vec_r = [ln for ln in r_inames if ln in vec_inames]
                 is_dot = _expr_is_dot_or_mac(r_expr)
-
-                if vec_r_inames:
-                    # Verify contiguous unit-stride access on vectorized reduction axis
-                    strided_msgs: list[str] = []
-                    for vname in vec_r_inames:
-                        for snode in r_subs:
-                            dep, unit_ok, detail = _check_unit_stride_along(
-                                snode, arrays, vname
-                            )
-                            if dep and not unit_ok and detail:
-                                strided_msgs.append(detail)
-                    if strided_msgs:
+                if vec_r:
+                    strided = [
+                        d
+                        for vname in vec_r
+                        for snode in r_subs
+                        if (res := _check_unit_stride_along(snode, arrays, vname))[0]
+                        and not res[1]
+                        and (d := res[2])
+                    ]
+                    if strided:
                         unvec_red_count += 1
                         unvec_red_high = True
                         if len(unvec_red_details) < 4:
-                            r_names = ", ".join(r_inames)
                             unvec_red_details.append(
-                                f"reduction over {r_names} has non-contiguous access: "
-                                f"{strided_msgs[0]}"
+                                f"reduction over {', '.join(r_inames)} has "
+                                f"non-contiguous access: {strided[0]}"
                             )
                 else:
-                    # No reduction iname is vectorized; check if an enclosing vectorized
-                    # loop gives contiguous unit-stride access across the reduction body
-                    # (e.g. outer-product GEMM vectorized along output column p).
                     outer_vec = [ln for ln in insn.within_inames if ln in vec_inames]
-                    outer_clean = False
-                    for ov in outer_vec:
-                        any_dep = False
-                        all_unit = True
-                        for snode in (*r_subs, *assignee_subs):
-                            dep, unit_ok, _detail = _check_unit_stride_along(
-                                snode, arrays, ov
-                            )
-                            if dep:
-                                any_dep = True
-                                if not unit_ok:
-                                    all_unit = False
-                                    break
-                        if any_dep and all_unit:
-                            outer_clean = True
-                            break
+                    outer_clean = any(
+                        any(
+                            _check_unit_stride_along(s, arrays, ov)[0]
+                            for s in (*r_subs, *assignee_subs)
+                        )
+                        and all(
+                            _check_unit_stride_along(s, arrays, ov)[1]
+                            for s in (*r_subs, *assignee_subs)
+                        )
+                        for ov in outer_vec
+                    )
                     if not outer_clean:
                         unvec_red_count += 1
                         if is_dot or bool(outer_vec):
                             unvec_red_high = True
                         if len(unvec_red_details) < 4:
-                            kind_str = "dot/MAC" if is_dot else "scalar"
+                            kind_r = "dot/MAC" if is_dot else "scalar"
                             unvec_red_details.append(
-                                f"{kind_str} reduction over ({', '.join(r_inames)}) "
+                                f"{kind_r} reduction over ({', '.join(r_inames)}) "
                                 f"in {insn.id} lacks .vectorize()/.simd()"
                             )
 
-            # Check scalar transcendentals under "exact" mode in vectorized hot loops
             if has_vec and eff_exactness == "exact":
-                t_calls = _collect_transcendental_calls(insn.expression)
-                if t_calls:
-                    scalar_trans_count += len(t_calls)
-                    for fn_name in t_calls:
-                        if fn_name not in scalar_trans_ops:
-                            scalar_trans_ops.append(fn_name)
+                for fn_name in _collect_transcendental_calls(insn.expression):
+                    scalar_trans_count += 1
+                    if fn_name not in scalar_trans_ops:
+                        scalar_trans_ops.append(fn_name)
 
         sub_v128 = sub_private_v128 + sub_max_body_v128
         if sub_v128 > est_v128:
-            est_v128 = sub_v128
-            v128_private_peak = sub_private_v128
-            v128_body_peak = sub_max_body_v128
+            est_v128, v128_private_peak, v128_body_peak = (
+                sub_v128,
+                sub_private_v128,
+                sub_max_body_v128,
+            )
 
-    # Compute total estimated linear-memory footprint in MB
-    total_footprint_bytes = sum(seen_arg_footprints.values()) + sum(
+    total_bytes = sum(seen_arg_footprints.values()) + sum(
         nb for _, nb in temp_footprints
     )
-    est_mem_mb: float | None = (
-        total_footprint_bytes / (1024.0 * 1024.0) if resolved_any_array else None
-    )
-
+    est_mem_mb = total_bytes / (1024.0 * 1024.0) if resolved_any_array else None
     diags: list[PerfDiagnostic] = []
 
     if unvec_red_count > 0:
-        sev = "high" if unvec_red_high else "medium"
-        detail_str = "; ".join(unvec_red_details[:3])
         diags.append(
             PerfDiagnostic(
-                code="UNVECTORIZED_INNER_REDUCTION",
-                severity=sev,
-                summary=(
-                    f"{unvec_red_count} inner reduction/dot loop(s) not vectorized "
-                    f"with contiguous SIMD128 access"
-                ),
-                detail=(
-                    f"{detail_str}. Unvectorized inner reductions fail to lower to "
-                    f"Wasm v128 dot/FMA lanes and can run 3x+ slower."
-                ),
-                suggestion=(
-                    "Vectorize the contiguous innermost reduction axis with "
-                    ".vectorize(loop, 4) or .simd(loop) (or pack/transpose weights so "
-                    "the reduction axis is unit-stride)."
-                ),
+                "UNVECTORIZED_INNER_REDUCTION",
+                "high" if unvec_red_high else "medium",
+                f"{unvec_red_count} inner reduction/dot loop(s) not vectorized "
+                "with contiguous SIMD128 access",
+                f"{'; '.join(unvec_red_details[:3])}. Unvectorized inner reductions "
+                "fail to lower to Wasm v128 dot/FMA lanes and can run 3x+ slower.",
+                "Vectorize the contiguous innermost reduction axis with "
+                ".vectorize(loop, 4) or .simd(loop) (or pack/transpose weights so "
+                "the reduction axis is unit-stride).",
             )
         )
-
     v128_limit = profile.v128_regs or 16
     if est_v128 > v128_limit:
         diags.append(
             PerfDiagnostic(
-                code="V128_REGISTER_SPILL",
-                severity="high",
-                summary=(
-                    f"Estimated {est_v128} live v128 registers exceeds "
-                    f"{v128_limit}-register Wasm/V8 xmm file"
-                ),
-                detail=(
-                    f"Estimated {est_v128} live v128 vectors "
-                    f"(private_scratch={v128_private_peak}, "
-                    f"unroll/tile_body={v128_body_peak}) exceeds the "
-                    f"{v128_limit} architectural xmm/v128 registers on V8 x86-64, "
-                    f"causing stack spills in hot loops."
-                ),
-                suggestion=(
-                    "Reduce unroll factor (e.g. <= 4 rows), shrink private accumulator "
-                    "scratch arrays, or narrow inner tile widths so live v128 vectors "
-                    f"stay <= {v128_limit}."
-                ),
+                "V128_REGISTER_SPILL",
+                "high",
+                f"Estimated {est_v128} live v128 registers exceeds "
+                f"{v128_limit}-register Wasm/V8 xmm file",
+                f"Estimated {est_v128} live v128 vectors "
+                f"(private_scratch={v128_private_peak}, "
+                f"unroll/tile_body={v128_body_peak}) exceeds the {v128_limit} "
+                "architectural xmm/v128 registers on V8 x86-64, causing stack spills.",
+                f"Reduce unroll factor (e.g. <= 4 rows), shrink private accumulator "
+                f"scratch arrays, or narrow inner tile widths so live v128 <= "
+                f"{v128_limit}.",
             )
         )
-
     if est_mem_mb is not None and est_mem_mb > mem_budget_mb:
-        top_items = sorted(
+        top = sorted(
             [*seen_arg_footprints.items(), *temp_footprints],
             key=lambda kv: kv[1],
             reverse=True,
         )[:4]
         breakdown = ", ".join(
-            f"{name}={nb / (1024.0 * 1024.0):.1f} MB" for name, nb in top_items
+            f"{name}={nb / (1024.0 * 1024.0):.1f} MB" for name, nb in top
         )
         diags.append(
             PerfDiagnostic(
-                code="WASM_LINEAR_MEM_EXCEEDED",
-                severity="high",
-                summary=(
-                    f"Estimated Wasm linear memory ({est_mem_mb:.1f} MB) exceeds "
-                    f"{mem_budget_mb:.1f} MB budget"
-                ),
-                detail=(
-                    f"Static argument + scratch working set is {est_mem_mb:.2f} MB "
-                    f"({breakdown}), exceeding the {mem_budget_mb:.1f} MB isolate "
-                    f"limit on {profile.name}."
-                ),
-                suggestion=(
-                    "Tile or stream large tensors in smaller slabs, quantize weights "
-                    "(e.g. int8/fp16), or shrink scratch buffers to fit within "
-                    f"{mem_budget_mb:.0f} MB."
-                ),
+                "WASM_LINEAR_MEM_EXCEEDED",
+                "high",
+                f"Estimated Wasm linear memory ({est_mem_mb:.1f} MB) exceeds "
+                f"{mem_budget_mb:.1f} MB budget",
+                f"Static argument + scratch working set is {est_mem_mb:.2f} MB "
+                f"({breakdown}), exceeding the {mem_budget_mb:.1f} MB isolate "
+                f"limit on {profile.name}.",
+                "Tile or stream large tensors in smaller slabs, quantize weights "
+                f"(e.g. int8/fp16), or shrink scratch buffers to fit within "
+                f"{mem_budget_mb:.0f} MB.",
             )
         )
-
     if scalar_trans_count > 0:
         ops_s = ", ".join(scalar_trans_ops)
         diags.append(
             PerfDiagnostic(
-                code="SCALAR_TRANSCENDENTAL_IN_HOT_LOOP",
-                severity="medium",
-                summary=(
-                    f"Scalar transcendental ({ops_s}) under exactness='exact' "
-                    f"inside a vectorized inner loop"
-                ),
-                detail=(
-                    f"Found {ops_s} in a vectorized loop under strict IEEE 'exact' "
-                    f"mode, preventing branchless f32x4 minimax SIMD lowering."
-                ),
-                suggestion=(
-                    "Use exactness='approx' (e.g. Real/float32 or fast-math lowering) "
-                    "to enable vectorizable branchless minimax f32x4 transcendentals."
-                ),
+                "SCALAR_TRANSCENDENTAL_IN_HOT_LOOP",
+                "medium",
+                f"Scalar transcendental ({ops_s}) under exactness='exact' inside "
+                "a vectorized inner loop",
+                f"Found {ops_s} in a vectorized loop under strict IEEE 'exact' mode, "
+                "preventing branchless f32x4 minimax SIMD lowering.",
+                "Use exactness='approx' (e.g. Real/float32 or fast-math lowering) "
+                "to enable vectorizable branchless minimax f32x4 transcendentals.",
             )
         )
 
-    return (
-        est_v128,
-        est_mem_mb,
-        vec_loops,
-        unvec_red_count,
-        scalar_trans_count,
-        diags,
-    )
+    return est_v128, est_mem_mb, vec_loops, unvec_red_count, scalar_trans_count, diags
 
 
 def _analyze_barriers(
-    sub: Any,
-    *,
-    wg_size: int | None,
-    iname_extents: Mapping[str, int],
+    sub: Any, *, wg_size: int | None, iname_extents: Mapping[str, int]
 ) -> tuple[int, int, int | None]:
     """Return ``(barrier_count, barriers_in_loop, max_enclosing_loop_trip)``."""
     import loopy as lp
     from loopy.kernel.data import GroupInameTag, LocalInameTag, UnrollTag
 
-    def _is_seq_iname(name: str) -> bool:
+    def _is_seq(name: str) -> bool:
         iname = sub.inames.get(name)
-        if iname is None:
-            return True
-        return not any(
-            isinstance(t, GroupInameTag | LocalInameTag | UnrollTag)
-            for t in iname.tags
+        return iname is None or not any(
+            isinstance(t, GroupInameTag | LocalInameTag | UnrollTag) for t in iname.tags
         )
 
-    barrier_count = 0
-    barriers_in_loop = 0
+    barrier_count = barriers_in_loop = 0
     max_loop_trip: int | None = None
+
+    def _record_barrier(enclosing: Iterable[str]) -> None:
+        nonlocal barrier_count, barriers_in_loop, max_loop_trip
+        barrier_count += 1
+        seq_loops = [ln for ln in enclosing if _is_seq(ln)]
+        if seq_loops:
+            barriers_in_loop += 1
+            trips = [iname_extents[ln] for ln in seq_loops if ln in iname_extents]
+            if trips:
+                p = math.prod(trips)
+                max_loop_trip = p if max_loop_trip is None else max(max_loop_trip, p)
 
     linearization = getattr(sub, "linearization", None)
     if linearization is not None:
         loop_stack: list[str] = []
         for item in linearization:
-            cls_name = type(item).__name__
-            if cls_name == "EnterLoop":
+            cls = type(item).__name__
+            if cls == "EnterLoop":
                 loop_stack.append(item.iname)
-            elif cls_name == "LeaveLoop":
-                if loop_stack:
-                    loop_stack.pop()
-            elif cls_name == "Barrier":
-                barrier_count += 1
-                seq_loops = [ln for ln in loop_stack if _is_seq_iname(ln)]
-                if seq_loops:
-                    barriers_in_loop += 1
-                    trips = [
-                        iname_extents[ln]
-                        for ln in seq_loops
-                        if ln in iname_extents
-                    ]
-                    if trips:
-                        prod_trip = math.prod(trips)
-                        if max_loop_trip is None or prod_trip > max_loop_trip:
-                            max_loop_trip = prod_trip
+            elif cls == "LeaveLoop" and loop_stack:
+                loop_stack.pop()
+            elif cls == "Barrier":
+                _record_barrier(loop_stack)
         return barrier_count, barriers_in_loop, max_loop_trip
 
-    # Unlinearized kernel: count explicit BarrierInstructions + inferred local
-    # memory synchronization transitions when work-group has >1 work-item.
     for insn in sub.instructions:
         if isinstance(insn, lp.BarrierInstruction):
-            barrier_count += 1
-            seq_loops = [ln for ln in insn.within_inames if _is_seq_iname(ln)]
-            if seq_loops:
-                barriers_in_loop += 1
-                trips = [
-                    iname_extents[ln] for ln in seq_loops if ln in iname_extents
-                ]
-                if trips:
-                    prod_trip = math.prod(trips)
-                    if max_loop_trip is None or prod_trip > max_loop_trip:
-                        max_loop_trip = prod_trip
+            _record_barrier(insn.within_inames)
 
     local_vars = {
-        name
-        for name, tv in sub.temporary_variables.items()
+        n
+        for n, tv in sub.temporary_variables.items()
         if getattr(tv, "address_space", None) == lp.AddressSpace.LOCAL
     }
     if local_vars and (wg_size is None or wg_size > 1):
-        # Infer barriers from inter-instruction dependencies touching LOCAL temps.
         insn_by_id = {insn.id: insn for insn in sub.instructions}
-        synced_consumers: set[str] = set()
+        synced: set[str] = set()
         for insn in sub.instructions:
             if isinstance(insn, lp.BarrierInstruction):
                 continue
-            r_local = set(insn.read_dependency_names()) & local_vars
-            w_local = set(insn.write_dependency_names()) & local_vars
-            if not (r_local or w_local):
+            r_loc = set(insn.read_dependency_names()) & local_vars
+            w_loc = set(insn.write_dependency_names()) & local_vars
+            if not (r_loc or w_loc):
                 continue
-            deps = getattr(insn, "depends_on", frozenset()) or frozenset()
-            for dep_id in deps:
+            for dep_id in getattr(insn, "depends_on", frozenset()) or frozenset():
                 src = insn_by_id.get(dep_id)
                 if src is None or src.id == insn.id:
                     continue
                 src_w = set(src.write_dependency_names()) & local_vars
                 src_r = set(src.read_dependency_names()) & local_vars
-                if (src_w & (r_local | w_local)) or (src_r & w_local):
-                    if insn.id not in synced_consumers:
-                        synced_consumers.add(insn.id)
-                        barrier_count += 1
-                        common_seq = [
-                            ln
-                            for ln in (insn.within_inames & src.within_inames)
-                            if _is_seq_iname(ln)
-                        ]
-                        if common_seq:
-                            barriers_in_loop += 1
-                            trips = [
-                                iname_extents[ln]
-                                for ln in common_seq
-                                if ln in iname_extents
-                            ]
-                            if trips:
-                                prod_trip = math.prod(trips)
-                                if (
-                                    max_loop_trip is None
-                                    or prod_trip > max_loop_trip
-                                ):
-                                    max_loop_trip = prod_trip
+                if (src_w & (r_loc | w_loc)) or (src_r & w_loc):
+                    if insn.id not in synced:
+                        synced.add(insn.id)
+                        _record_barrier(insn.within_inames & src.within_inames)
                     break
 
     return barrier_count, barriers_in_loop, max_loop_trip
@@ -1337,10 +1074,11 @@ def _iter_subkernels(t_unit: Any) -> list[Any]:
     seen: set[int] = set()
     out: list[Any] = []
     callables = list(getattr(t_unit, "callables_table", {}).values())
-    if not callables:
-        entry = getattr(t_unit, "default_entrypoint", None)
-        if entry is not None:
-            callables = [entry]
+    if (
+        not callables
+        and (entry := getattr(t_unit, "default_entrypoint", None)) is not None
+    ):
+        callables = [entry]
     for item in callables:
         sub = getattr(item, "subkernel", item)
         if hasattr(sub, "instructions") and id(sub) not in seen:
@@ -1358,48 +1096,31 @@ def _resolve_wg_size(
     hints: Mapping[str, int],
     iname_extents: Mapping[str, int],
 ) -> int | None:
-    """Resolve static or hinted work-group size ``l.0 * l.1 * l.2``."""
     from loopy.kernel.data import LocalInameTag
 
-    local_inames_by_axis: dict[int, list[str]] = {}
+    local_by_axis: dict[int, list[str]] = {}
     for name, iname in sub.inames.items():
         for tag in iname.tags:
             if isinstance(tag, LocalInameTag):
-                local_inames_by_axis.setdefault(tag.axis, []).append(name)
-
-    if not local_inames_by_axis:
-        if device.kind == "gpu" and target in ("opencl", "cuda"):
-            return 1
-        return None
+                local_by_axis.setdefault(tag.axis, []).append(name)
+    if not local_by_axis:
+        return 1 if (device.kind == "gpu" and target in ("opencl", "cuda")) else None
 
     try:
-        _g, local_dims = sub.get_grid_size_upper_bounds_as_exprs(
-            t_unit.callables_table
-        )
+        _g, local_dims = sub.get_grid_size_upper_bounds_as_exprs(t_unit.callables_table)
     except Exception:  # noqa: BLE001
         local_dims = ()
-
     if local_dims:
-        total = 1
-        resolved_all = True
-        for dim in local_dims:
-            val = _eval_int_expr(dim, hints)
-            if val is None or val <= 0:
-                resolved_all = False
-                break
-            total *= val
-        if resolved_all:
-            return total
+        vals = [_eval_int_expr(d, hints) for d in local_dims]
+        if all(v is not None and v > 0 for v in vals):
+            return math.prod(v for v in vals if v is not None)
 
-    # Fallback: use extracted isl domain extents for local inames
     total = 1
-    for _axis, names in sorted(local_inames_by_axis.items()):
-        axis_ext = 0
-        for name in names:
-            ext = iname_extents.get(name)
-            if ext is None:
-                return None
-            axis_ext = max(axis_ext, ext)
+    for _axis, names in sorted(local_by_axis.items()):
+        exts = [iname_extents.get(n) for n in names]
+        if any(e is None for e in exts):
+            return None
+        axis_ext = max(e for e in exts if e is not None)
         if axis_ext <= 0:
             return None
         total *= axis_ext
@@ -1456,20 +1177,14 @@ def analyze_tunit(
             warnings=(),
         )
 
-    local_mem_bytes = 0
-    private_mem_bytes = 0
-    est_regs = 0
-    wg_sizes: list[int] = []
+    local_mem_bytes = private_mem_bytes = est_regs = barrier_count = (
+        barriers_in_loop
+    ) = 0
+    coal_reads = strided_reads = coal_writes = strided_writes = 0
     any_sym_wg = False
-    barrier_count = 0
-    barriers_in_loop = 0
+    wg_sizes: list[int] = []
     max_barrier_trip: int | None = None
-    coal_reads = 0
-    strided_reads = 0
-    coal_writes = 0
-    strided_writes = 0
     strided_details: list[str] = []
-
     flops_total: float | None = 0.0
     bytes_total: float | None = 0.0
 
@@ -1488,55 +1203,40 @@ def analyze_tunit(
         elif profile.kind == "gpu" and target in ("opencl", "cuda"):
             any_sym_wg = True
 
-        # 1. Temporary variable memory & register pressure
-        sub_regs = 8  # base frame / gid / lid
+        sub_regs = 8
         global_arrays: dict[str, Any] = {}
         arg_dtypes: dict[str, Any] = {}
         for arg in sub.args:
             arg_dtypes[arg.name] = getattr(arg, "dtype", None)
             if isinstance(arg, lp.ArrayArg):
-                sub_regs += 2  # 64-bit base pointer
+                sub_regs += 2
                 if arg.address_space == lp.AddressSpace.GLOBAL:
                     global_arrays[arg.name] = arg
             else:
-                itemsize = _dtype_itemsize(getattr(arg, "dtype", None)) or 4
-                sub_regs += max(1, math.ceil(itemsize / 4))
+                sub_regs += max(
+                    1,
+                    math.ceil((_dtype_itemsize(getattr(arg, "dtype", None)) or 4) / 4),
+                )
 
         for tv_name, tv in sub.temporary_variables.items():
             arg_dtypes[tv_name] = getattr(tv, "dtype", None)
             addr = getattr(tv, "address_space", None)
             if addr == lp.AddressSpace.GLOBAL:
                 global_arrays[tv_name] = tv
-
-            shape = getattr(tv, "shape", ())
-            if shape is None or shape == () or shape is lp.auto:
-                n_elems: int | None = 1
-            elif isinstance(shape, tuple):
-                dims = [_eval_int_expr(d, hints) for d in shape]
-                if all(d is not None and d >= 0 for d in dims):
-                    n_elems = math.prod(d for d in dims if d is not None) if dims else 1
-                else:
-                    n_elems = None
-            else:
-                n_elems = None
-
+            n_elems = _eval_shape_elems(getattr(tv, "shape", ()), hints, lp.auto)
             itemsize = _dtype_itemsize(getattr(tv, "dtype", None))
             if n_elems is None or itemsize is None:
                 continue
-
             nbytes = n_elems * itemsize
+            regs_per_elem = max(1, math.ceil(itemsize / 4))
             if addr == lp.AddressSpace.LOCAL:
                 local_mem_bytes += nbytes
             elif addr == lp.AddressSpace.PRIVATE:
                 private_mem_bytes += nbytes
-                regs_per_elem = max(1, math.ceil(itemsize / 4))
                 sub_regs += n_elems * regs_per_elem
             elif addr is lp.auto:
-                # Loopy auto-placed scalar/small temp defaults to private register
-                regs_per_elem = max(1, math.ceil(itemsize / 4))
                 sub_regs += min(n_elems, 32) * regs_per_elem
 
-        # Sequential loop counters + unrolled / ILP register pressure
         unr_ilp_inames: dict[str, int] = {}
         seq_inames: set[str] = set()
         l0_inames: set[str] = set()
@@ -1547,17 +1247,12 @@ def analyze_tunit(
                 l0_inames.add(name)
             if any(isinstance(t, GroupInameTag) for t in tags):
                 g_inames.add(name)
-            if any(
-                isinstance(t, UnrollTag | IlpBaseTag | VectorizeTag) for t in tags
-            ):
-                ext = iname_extents.get(name, 2)
-                unr_ilp_inames[name] = max(1, min(ext, 32))
+            if any(isinstance(t, UnrollTag | IlpBaseTag | VectorizeTag) for t in tags):
+                unr_ilp_inames[name] = max(1, min(iname_extents.get(name, 2), 32))
             elif not any(isinstance(t, GroupInameTag | LocalInameTag) for t in tags):
                 seq_inames.add(name)
-
         sub_regs += len(seq_inames)
 
-        # 2. Barriers
         b_cnt, b_in_loop, b_trip = _analyze_barriers(
             sub, wg_size=sub_wg, iname_extents=iname_extents
         )
@@ -1565,131 +1260,92 @@ def analyze_tunit(
         barriers_in_loop += b_in_loop
         if b_trip is not None:
             max_barrier_trip = (
-                b_trip
-                if max_barrier_trip is None
-                else max(max_barrier_trip, b_trip)
+                b_trip if max_barrier_trip is None else max(max_barrier_trip, b_trip)
             )
 
-        # 3. Coalescing, reduction/unroll regs, and FLOPs/bytes per WG
         n_assign = 0
         for insn in sub.instructions:
             if not isinstance(insn, lp.Assignment):
                 continue
             n_assign += 1
-
-            # Register demand from unrolled/ILP reductions & live values
             unr_factor = 1
-            for iname_name in insn.within_inames:
-                if iname_name in unr_ilp_inames:
-                    unr_factor = min(32, unr_factor * unr_ilp_inames[iname_name])
-            n_red = _count_reduction_nodes(insn.expression)
+            for ln in insn.within_inames:
+                if ln in unr_ilp_inames:
+                    unr_factor = min(32, unr_factor * unr_ilp_inames[ln])
+            n_red = len(_collect_reduction_nodes(insn.expression))
             if n_red:
                 sub_regs += 2 * n_red * unr_factor
             elif unr_factor > 1:
                 sub_regs += min(16, unr_factor)
 
-            # Global read coalescing
             read_subs = _collect_subscripts(insn.expression)
             for pred in getattr(insn, "predicates", ()):
                 read_subs.extend(_collect_subscripts(pred))
-            for snode in read_subs:
-                cls_res, detail = _classify_global_subscript(
-                    snode, global_arrays, l0_inames
-                )
-                if cls_res == "coalesced":
-                    coal_reads += 1
-                elif cls_res == "strided":
-                    strided_reads += 1
-                    if detail and len(strided_details) < 6:
-                        strided_details.append(f"read {detail}")
-
-            # Global write coalescing
             write_subs = _collect_subscripts(insn.assignee)
-            for snode in write_subs:
-                cls_res, detail = _classify_global_subscript(
-                    snode, global_arrays, l0_inames
-                )
-                if cls_res == "coalesced":
-                    coal_writes += 1
-                elif cls_res == "strided":
-                    strided_writes += 1
-                    if detail and len(strided_details) < 6:
-                        strided_details.append(f"write {detail}")
 
-            # FLOPs & global bytes per WG
-            wg_inames = [
-                ln for ln in insn.within_inames if ln not in g_inames
-            ]
-            if flops_total is not None:
-                trip = 1
-                for ln in wg_inames:
-                    ext = iname_extents.get(ln)
-                    if ext is None:
-                        trip = -1
-                        break
-                    trip *= ext
-                if trip < 0:
-                    flops_total = None
-                else:
-                    target_dt = arg_dtypes.get(getattr(insn, "assignee_name", ""))
-                    if _dtype_is_inexact(target_dt):
-                        expr_flops = _count_expr_flops(
-                            insn.expression, iname_extents
-                        )
-                        if expr_flops is None:
-                            flops_total = None
+            for subs_list, is_read in ((read_subs, True), (write_subs, False)):
+                for snode in subs_list:
+                    cls_res, detail = _classify_global_subscript(
+                        snode, global_arrays, l0_inames
+                    )
+                    if cls_res == "coalesced":
+                        if is_read:
+                            coal_reads += 1
                         else:
-                            flops_total += float(trip) * expr_flops
+                            coal_writes += 1
+                    elif cls_res == "strided":
+                        if is_read:
+                            strided_reads += 1
+                        else:
+                            strided_writes += 1
+                        if detail and len(strided_details) < 6:
+                            strided_details.append(
+                                f"{'read' if is_read else 'write'} {detail}"
+                            )
+
+            wg_inames = [ln for ln in insn.within_inames if ln not in g_inames]
+            if flops_total is not None:
+                exts = [iname_extents.get(ln) for ln in wg_inames]
+                if any(e is None for e in exts):
+                    flops_total = None
+                elif _dtype_is_inexact(
+                    arg_dtypes.get(getattr(insn, "assignee_name", ""))
+                ):
+                    expr_f = _count_expr_flops(insn.expression, iname_extents)
+                    flops_total = (
+                        None
+                        if expr_f is None
+                        else flops_total
+                        + float(math.prod(e for e in exts if e is not None)) * expr_f
+                    )
 
             if bytes_total is not None:
-                # Account for both reads and writes to global arrays
-                all_global_accesses = list(read_subs) + list(write_subs)
-                for snode in all_global_accesses:
+                for snode in (*read_subs, *write_subs):
                     agg = getattr(snode.aggregate, "name", None)
                     if agg not in global_arrays:
                         continue
                     itemsize = _dtype_itemsize(arg_dtypes.get(agg)) or 8
                     idx_vars = _expr_vars(snode.index)
-                    # Determine unique iname volume per WG touched by this access
-                    # (including any reduction inames inside the subscript).
-                    active_inames = [
-                        ln
-                        for ln in wg_inames
-                        if ln in idx_vars
-                    ]
-                    # Also include any reduction inames from expr appearing in idx_vars
-                    red_inames = [
+                    active_in = [ln for ln in wg_inames if ln in idx_vars]
+                    red_in = [
                         v
                         for v in idx_vars
-                        if v in sub.inames
-                        and v not in g_inames
-                        and v not in active_inames
+                        if v in sub.inames and v not in g_inames and v not in active_in
                     ]
-                    acc_trip = 1
-                    for ln in (*active_inames, *red_inames):
-                        ext = iname_extents.get(ln)
-                        if ext is None:
-                            acc_trip = -1
-                            break
-                        acc_trip *= ext
-                    if acc_trip < 0:
+                    a_exts = [iname_extents.get(ln) for ln in (*active_in, *red_in)]
+                    if any(e is None for e in a_exts):
                         bytes_total = None
                         break
-                    bytes_total += float(acc_trip * itemsize)
+                    bytes_total += float(
+                        math.prod(e for e in a_exts if e is not None) * itemsize
+                    )
 
-        sub_regs += min(16, max(0, n_assign - 4))
-        est_regs = max(est_regs, sub_regs)
+        est_regs = max(est_regs, sub_regs + min(16, max(0, n_assign - 4)))
 
     if barrier_count_override is not None and barrier_count_override > barrier_count:
         barrier_count = int(barrier_count_override)
+    wg_size = None if (any_sym_wg or not wg_sizes) else max(wg_sizes)
 
-    wg_size: int | None
-    if any_sym_wg or not wg_sizes:
-        wg_size = None
-    else:
-        wg_size = max(wg_sizes)
-
-    # 4. Occupancy model & warp-tail lane waste (GPU only)
     est_wgs_per_sm: int | None = None
     est_occ_pct: float | None = None
     warp_tail_waste_pct: float | None = None
@@ -1697,78 +1353,65 @@ def analyze_tunit(
     limit_non_local: int | None = None
 
     if profile.kind == "gpu":
-        if local_mem_bytes > profile.local_mem_bytes:
-            limit_local = 0
-        elif local_mem_bytes > 0:
-            limit_local = profile.local_mem_bytes // local_mem_bytes
-        else:
-            limit_local = profile.max_wgs_per_sm
-
+        limit_local = (
+            0
+            if local_mem_bytes > profile.local_mem_bytes
+            else (
+                profile.local_mem_bytes // local_mem_bytes
+                if local_mem_bytes > 0
+                else profile.max_wgs_per_sm
+            )
+        )
         if wg_size is not None and wg_size > 0:
-            warps_per_wg = math.ceil(wg_size / profile.warp_size)
-            eff_threads = warps_per_wg * profile.warp_size
+            eff_threads = math.ceil(wg_size / profile.warp_size) * profile.warp_size
             warp_tail_waste_pct = 100.0 * (1.0 - wg_size / eff_threads)
             if wg_size > profile.max_wg_size:
-                est_wgs_per_sm = 0
-                est_occ_pct = 0.0
-                limit_non_local = 0
+                est_wgs_per_sm, est_occ_pct, limit_non_local = 0, 0.0, 0
             else:
-                limit_threads = profile.max_threads_per_sm // eff_threads
-                limit_slots = profile.max_wgs_per_sm
-                if profile.registers_per_sm > 0 and est_regs > 0:
-                    eff_regs = min(est_regs, profile.max_registers_per_item)
-                    regs_per_wg = eff_threads * eff_regs
-                    limit_regs = (
-                        profile.registers_per_sm // regs_per_wg
-                        if regs_per_wg > 0
-                        else profile.max_wgs_per_sm
-                    )
-                else:
-                    limit_regs = profile.max_wgs_per_sm
-                limit_non_local = min(limit_threads, limit_slots, limit_regs)
+                regs_per_wg = eff_threads * min(
+                    est_regs, profile.max_registers_per_item
+                )
+                limit_regs = (
+                    profile.registers_per_sm // regs_per_wg
+                    if (profile.registers_per_sm > 0 and regs_per_wg > 0)
+                    else profile.max_wgs_per_sm
+                )
+                limit_non_local = min(
+                    profile.max_threads_per_sm // eff_threads,
+                    profile.max_wgs_per_sm,
+                    limit_regs,
+                )
                 est_wgs_per_sm = min(limit_non_local, limit_local)
-                active_threads = est_wgs_per_sm * wg_size
                 est_occ_pct = min(
-                    100.0,
-                    100.0 * active_threads / profile.max_threads_per_sm,
+                    100.0, 100.0 * est_wgs_per_sm * wg_size / profile.max_threads_per_sm
                 )
 
-    # 5. Roofline AI
-    ai: float | None = None
-    if (
-        flops_total is not None
-        and bytes_total is not None
-        and bytes_total > 0.0
-    ):
-        ai = flops_total / bytes_total
-
-    # 6. Structured diagnostics
+    ai = (
+        flops_total / bytes_total
+        if (flops_total is not None and bytes_total is not None and bytes_total > 0.0)
+        else None
+    )
     diags: list[PerfDiagnostic] = []
 
     if profile.kind == "gpu":
-        # LOW_OCCUPANCY_LOCAL_MEM
         if local_mem_bytes > 0 and limit_local is not None:
-            exceeds_local = local_mem_bytes > profile.local_mem_bytes
-            local_caps_residency = (
+            exceeds = local_mem_bytes > profile.local_mem_bytes
+            caps_res = (
                 limit_local <= 2
                 and (limit_non_local is None or limit_local < limit_non_local)
-                and (
-                    est_occ_pct is None
-                    or est_occ_pct < 25.0
-                    or limit_local <= 1
-                )
+                and (est_occ_pct is None or est_occ_pct < 25.0 or limit_local <= 1)
             )
-            local_caps_occ = (
+            caps_occ = (
                 est_occ_pct is not None
                 and est_occ_pct < 25.0
                 and limit_non_local is not None
                 and limit_local < limit_non_local
             )
-            if exceeds_local or local_caps_residency or local_caps_occ:
+            if exceeds or caps_res or caps_occ:
                 sev = (
                     "high"
                     if (
-                        exceeds_local
+                        exceeds
                         or limit_local <= 1
                         or (est_occ_pct is not None and est_occ_pct < 25.0)
                     )
@@ -1781,49 +1424,33 @@ def analyze_tunit(
                 )
                 diags.append(
                     PerfDiagnostic(
-                        code="LOW_OCCUPANCY_LOCAL_MEM",
-                        severity=sev,
-                        summary=(
-                            f"__local memory ({local_mem_bytes} B) limits residency "
-                            f"to {limit_local} WG/SM ({occ_desc})"
-                        ),
-                        detail=(
-                            f"Device {profile.name} provides "
-                            f"{profile.local_mem_bytes} B local memory per SM; "
-                            f"allocating {local_mem_bytes} B per work-group allows "
-                            f"at most {limit_local} resident work-group(s)/SM."
-                        ),
-                        suggestion=(
-                            "Shrink per-work-group __local tiles, reuse scratch "
-                            "buffers across stages, or split the contraction into "
-                            "smaller tiled passes."
-                        ),
+                        "LOW_OCCUPANCY_LOCAL_MEM",
+                        sev,
+                        f"__local memory ({local_mem_bytes} B) limits residency "
+                        f"to {limit_local} WG/SM ({occ_desc})",
+                        f"Device {profile.name} provides {profile.local_mem_bytes} B "
+                        f"local memory/SM; {local_mem_bytes} B/WG allows at most "
+                        f"{limit_local} resident work-group(s)/SM.",
+                        "Shrink per-work-group __local tiles, reuse scratch buffers "
+                        "across stages, or split the contraction into smaller passes.",
                     )
                 )
 
-        # SMALL_WORK_GROUP
         if wg_size is not None and wg_size < profile.warp_size:
-            wasted_pct = 100.0 * (1.0 - wg_size / profile.warp_size)
+            idle_pct = 100.0 * (1.0 - wg_size / profile.warp_size)
             diags.append(
                 PerfDiagnostic(
-                    code="SMALL_WORK_GROUP",
-                    severity="high",
-                    summary=(
-                        f"Work-group size {wg_size} underfills a "
-                        f"{profile.warp_size}-lane warp/wavefront"
-                    ),
-                    detail=(
-                        f"Only {wg_size}/{profile.warp_size} SIMD lanes are active "
-                        f"({wasted_pct:.1f}% lanes idle per issued warp)."
-                    ),
-                    suggestion=(
-                        f"Map a loop of extent >= {profile.warp_size} onto l.0 "
-                        f"(e.g. split(..., {max(64, profile.warp_size)}) + "
-                        f"on_items(...)) or pack a second dimension onto l.1."
-                    ),
+                    "SMALL_WORK_GROUP",
+                    "high",
+                    f"Work-group size {wg_size} underfills a "
+                    f"{profile.warp_size}-lane warp/wavefront",
+                    f"Only {wg_size}/{profile.warp_size} SIMD lanes are active "
+                    f"({idle_pct:.1f}% lanes idle per issued warp).",
+                    f"Map a loop of extent >= {profile.warp_size} onto l.0 "
+                    f"(e.g. split(..., {max(64, profile.warp_size)}) + on_items(...)) "
+                    "or pack a second dimension onto l.1.",
                 )
             )
-        # WARP_TAIL_WASTE
         elif (
             wg_size is not None
             and wg_size > profile.warp_size
@@ -1833,90 +1460,59 @@ def analyze_tunit(
             warps_issued = math.ceil(wg_size / profile.warp_size)
             issued_lanes = warps_issued * profile.warp_size
             wasted_lanes = issued_lanes - wg_size
-            sev = "high" if warp_tail_waste_pct >= 25.0 else "medium"
             lower_mult = max(
                 profile.warp_size, (wg_size // profile.warp_size) * profile.warp_size
             )
             diags.append(
                 PerfDiagnostic(
-                    code="WARP_TAIL_WASTE",
-                    severity=sev,
-                    summary=(
-                        f"Work-group size {wg_size} wastes "
-                        f"{warp_tail_waste_pct:.1f}% warp lanes "
-                        f"({wasted_lanes}/{issued_lanes} idle across "
-                        f"{warps_issued} warps)"
-                    ),
-                    detail=(
-                        f"On {profile.name} (warp_size={profile.warp_size}), "
-                        f"WG={wg_size} occupies {warps_issued} warp(s) "
-                        f"({issued_lanes} lanes) leaving {wasted_lanes} lanes "
-                        f"({warp_tail_waste_pct:.1f}%) permanently masked off "
-                        f"in the tail warp."
-                    ),
-                    suggestion=(
-                        f"Choose a work-group size that is a multiple of "
-                        f"{profile.warp_size} (e.g. {lower_mult} or {issued_lanes}) "
-                        f"via split/coarsening or multi-box work-group packing."
-                    ),
+                    "WARP_TAIL_WASTE",
+                    "high" if warp_tail_waste_pct >= 25.0 else "medium",
+                    f"Work-group size {wg_size} wastes {warp_tail_waste_pct:.1f}% "
+                    f"warp lanes ({wasted_lanes}/{issued_lanes} idle across "
+                    f"{warps_issued} warps)",
+                    f"On {profile.name} (warp_size={profile.warp_size}), WG={wg_size} "
+                    f"occupies {warps_issued} warp(s) ({issued_lanes} lanes) leaving "
+                    f"{wasted_lanes} lanes ({warp_tail_waste_pct:.1f}%) masked off.",
+                    f"Choose a work-group size that is a multiple of "
+                    f"{profile.warp_size} (e.g. {lower_mult} or {issued_lanes}) via "
+                    "split/coarsening or multi-box work-group packing.",
                 )
             )
 
-        # UNCOALESCED_GLOBAL_ACCESS
         if strided_reads > 0 or strided_writes > 0:
             examples = "; ".join(strided_details[:3])
-            detail_msg = (
-                f"Detected {strided_reads} strided global read(s) and "
-                f"{strided_writes} strided global write(s)"
-                + (f": {examples}." if examples else ".")
-            )
+            ex_s = f": {examples}." if examples else "."
             diags.append(
                 PerfDiagnostic(
-                    code="UNCOALESCED_GLOBAL_ACCESS",
-                    severity="high",
-                    summary=(
-                        f"Uncoalesced global access ({strided_reads} strided reads, "
-                        f"{strided_writes} strided writes on l.0)"
-                    ),
-                    detail=detail_msg,
-                    suggestion=(
-                        "Map l.0 to the innermost (unit-stride) array dimension, "
-                        "transpose the array layout, or stage a coalesced tile "
-                        "through __local memory."
-                    ),
+                    "UNCOALESCED_GLOBAL_ACCESS",
+                    "high",
+                    f"Uncoalesced global access ({strided_reads} strided reads, "
+                    f"{strided_writes} strided writes on l.0)",
+                    f"Detected {strided_reads} strided global read(s) and "
+                    f"{strided_writes} strided global write(s){ex_s}",
+                    "Map l.0 to the innermost (unit-stride) array dimension, "
+                    "transpose layout, or stage a coalesced tile through __local.",
                 )
             )
 
-    # REGISTER_SPILL_RISK (high on GPU, medium on CPU; Wasm uses V128_REGISTER_SPILL)
     if profile.kind != "wasm" and (
         private_mem_bytes > profile.private_spill_threshold_bytes
         or est_regs > profile.register_spill_threshold
     ):
         diags.append(
             PerfDiagnostic(
-                code="REGISTER_SPILL_RISK",
-                severity="high" if profile.kind == "gpu" else "medium",
-                summary=(
-                    f"High per-item private/register footprint "
-                    f"(__private={private_mem_bytes} B, est_regs={est_regs})"
-                ),
-                detail=(
-                    f"Thresholds are __private <= "
-                    f"{profile.private_spill_threshold_bytes} B and "
-                    f"est_regs <= {profile.register_spill_threshold}; exceeding "
-                    f"them risks register spills to local/global memory."
-                ),
-                suggestion=(
-                    "Flatten per-item scratch arrays into work-group/global "
-                    "parallelism (e.g. CSR/flat work-items per output) or move "
-                    "shared scratch into a tiled __local buffer."
-                ),
+                "REGISTER_SPILL_RISK",
+                "high" if profile.kind == "gpu" else "medium",
+                f"High per-item private/register footprint "
+                f"(__private={private_mem_bytes} B, est_regs={est_regs})",
+                f"Thresholds are __private <= "
+                f"{profile.private_spill_threshold_bytes} B and est_regs <= "
+                f"{profile.register_spill_threshold}; exceeding them risks spills.",
+                "Flatten per-item scratch arrays into work-group/global parallelism "
+                "or move shared scratch into a tiled __local buffer.",
             )
         )
 
-    # DYNAMIC_PRIVATE_ARRAY_INDEX: a __private / register array (size > 1)
-    # indexed by a non-unrolled loop variable forces local-stack spills on every
-    # access (e.g. `double acc[16]` indexed by un-unrolled `r_c`/`c_c` loops).
     dyn_priv_hits = (
         _find_dynamic_private_array_indices(subs, hints=hints)
         if profile.kind != "wasm"
@@ -1926,31 +1522,21 @@ def analyze_tunit(
         loops_str = ", ".join(dyn_loops)
         diags.append(
             PerfDiagnostic(
-                code="DYNAMIC_PRIVATE_ARRAY_INDEX",
-                severity="high",
-                summary=(
-                    f"Private/register array '{arr_name}' ({elem_count} elems, "
-                    f"{arr_bytes} B) indexed dynamically by non-unrolled loop(s): "
-                    f"{loops_str}"
-                ),
-                detail=(
-                    f"Subscripting __private array '{arr_name}' with runtime loop "
-                    f"variable(s) ({loops_str}) prevents scalar register promotion "
-                    "and forces local-stack spills on every access."
-                ),
-                suggestion=(
-                    f"Unroll the indexing loop(s) ({loops_str}) via .unroll(...) "
-                    "or .tag({loop: 'unr'}) so every subscript is a compile-time "
-                    "constant register."
-                ),
+                "DYNAMIC_PRIVATE_ARRAY_INDEX",
+                "high",
+                f"Private/register array '{arr_name}' ({elem_count} elems, "
+                f"{arr_bytes} B) indexed dynamically by non-unrolled: {loops_str}",
+                f"Subscripting __private array '{arr_name}' with runtime loop "
+                f"variable(s) ({loops_str}) prevents register promotion and forces "
+                "local-stack spills on every access.",
+                f"Unroll the indexing loop(s) ({loops_str}) via .unroll(...) or "
+                ".tag({loop: 'unr'}) so every subscript is a compile-time constant.",
             )
         )
 
     est_v128_regs: int | None = None
     est_memory_mb: float | None = None
-    vec_loops = 0
-    unvec_reductions = 0
-    scalar_transcendentals = 0
+    vec_loops = unvec_reductions = scalar_transcendentals = 0
     if profile.kind == "wasm":
         (
             est_v128_regs,
@@ -1969,44 +1555,33 @@ def analyze_tunit(
         )
         diags.extend(wasm_diags)
 
-    # EXCESSIVE_BARRIERS
-    excessive_loop_barriers = barriers_in_loop >= 2 or (
-        barriers_in_loop >= 1
-        and max_barrier_trip is not None
-        and max_barrier_trip >= 8
-    )
-    if excessive_loop_barriers or barrier_count >= 12:
-        sev = (
-            "high"
-            if (barriers_in_loop >= 4 or barrier_count >= 24)
-            else "medium"
+    if (
+        barriers_in_loop >= 2
+        or (
+            barriers_in_loop >= 1
+            and max_barrier_trip is not None
+            and max_barrier_trip >= 8
+        )
+        or barrier_count >= 12
+    ):
+        trip_s = (
+            f" (enclosing trip count ~{max_barrier_trip})."
+            if max_barrier_trip is not None
+            else "."
         )
         diags.append(
             PerfDiagnostic(
-                code="EXCESSIVE_BARRIERS",
-                severity=sev,
-                summary=(
-                    f"High barrier overhead ({barrier_count} total, "
-                    f"{barriers_in_loop} inside sequential loops)"
-                ),
-                detail=(
-                    f"Found {barrier_count} work-group barrier(s) with "
-                    f"{barriers_in_loop} inside sequential loop nest(s)"
-                    + (
-                        f" (enclosing trip count ~{max_barrier_trip})."
-                        if max_barrier_trip is not None
-                        else "."
-                    )
-                ),
-                suggestion=(
-                    "Fuse consecutive local-memory stages, increase work per "
-                    "barrier via tiling/coarsening, or avoid unnecessary "
-                    "loop-carried __local synchronization."
-                ),
+                "EXCESSIVE_BARRIERS",
+                "high" if (barriers_in_loop >= 4 or barrier_count >= 24) else "medium",
+                f"High barrier overhead ({barrier_count} total, "
+                f"{barriers_in_loop} inside sequential loops)",
+                f"Found {barrier_count} work-group barrier(s) with "
+                f"{barriers_in_loop} inside sequential loop nest(s){trip_s}",
+                "Fuse consecutive local-memory stages, increase work per barrier via "
+                "tiling/coarsening, or avoid unnecessary __local synchronization.",
             )
         )
 
-    # 7. Composite score (higher = better predicted throughput)
     score = _compute_score(
         profile=profile,
         wg_size=wg_size,
@@ -2062,19 +1637,9 @@ def analyze_tunit(
 
 
 def _find_dynamic_private_array_indices(
-    subs: Iterable[Any],
-    *,
-    hints: Mapping[str, int] | None = None,
+    subs: Iterable[Any], *, hints: Mapping[str, int] | None = None
 ) -> tuple[tuple[str, int, int, tuple[str, ...]], ...]:
-    """Detect ``__private`` arrays (size > 2) indexed by non-unrolled loop inames.
-
-    Returns a tuple of ``(array_name, elem_count, bytes, sorted_dynamic_inames)``
-    entries. A 2-element ping-pong state pair (e.g. ``m[t % 2]``) lowers cleanly
-    to two scalar registers plus a single predicated select (``selp``), whereas
-    larger ``__private`` arrays (e.g. ``double acc[16]``) indexed by a
-    non-unrolled loop variable cannot be scalar-promoted and spill to local
-    stack memory on every access.
-    """
+    """Detect ``__private`` arrays (size > 2) indexed by non-unrolled loop inames."""
     import loopy as lp
     import pymbolic.primitives as prim
     from loopy.kernel.data import UnrollTag
@@ -2085,30 +1650,21 @@ def _find_dynamic_private_array_indices(
     for sub in subs:
         priv_arrays: dict[str, tuple[int, int]] = {}
         for name, tv in sub.temporary_variables.items():
-            if tv.address_space != lp.AddressSpace.PRIVATE:
-                continue
-            shape = getattr(tv, "shape", ())
-            if not shape:
+            if tv.address_space != lp.AddressSpace.PRIVATE or not getattr(
+                tv, "shape", ()
+            ):
                 continue
             elem_count = 1
-            for ax in shape:
-                if isinstance(ax, int):
-                    elem_count *= ax
-                else:
-                    try:
-                        from pymbolic import evaluate
-
-                        elem_count *= int(evaluate(ax, hmap))
-                    except Exception:  # noqa: BLE001
-                        elem_count = max(elem_count, 2)
-            if elem_count <= 2:
-                continue
-            try:
-                itemsize = int(np.dtype(tv.dtype.numpy_dtype).itemsize)
-            except Exception:  # noqa: BLE001
-                itemsize = 4
-            priv_arrays[name] = (elem_count, elem_count * itemsize)
-
+            for ax in tv.shape:
+                val = _eval_int_expr(ax, hmap)
+                elem_count = (
+                    elem_count * val
+                    if (val is not None and val > 0)
+                    else max(elem_count, 2)
+                )
+            if elem_count > 2:
+                itemsize = _dtype_itemsize(getattr(tv, "dtype", None)) or 4
+                priv_arrays[name] = (elem_count, elem_count * itemsize)
         if not priv_arrays:
             continue
 
@@ -2125,34 +1681,28 @@ def _find_dynamic_private_array_indices(
                 pass
 
         for insn in sub.instructions:
-            subs_found: list[Any] = []
             for root in (
                 *getattr(insn, "assignees", ()),
                 getattr(insn, "expression", None),
             ):
-                subs_found.extend(_collect_subscripts(root))
-            for node in subs_found:
-                if not isinstance(node.aggregate, prim.Variable):
-                    continue
-                aname = node.aggregate.name
-                if aname not in priv_arrays:
-                    continue
-                idx_deps = {
-                    dep
-                    for dep in get_dependencies(node.index)
-                    if dep in all_inames and dep not in const_inames
-                }
-                if not idx_deps:
-                    continue
-                ec, nbytes = priv_arrays[aname]
-                if aname not in hits:
-                    hits[aname] = (ec, nbytes, set(idx_deps))
-                else:
-                    hits[aname][2].update(idx_deps)
+                for node in _collect_subscripts(root):
+                    if (
+                        not isinstance(node.aggregate, prim.Variable)
+                        or node.aggregate.name not in priv_arrays
+                    ):
+                        continue
+                    idx_deps = {
+                        d
+                        for d in get_dependencies(node.index)
+                        if d in all_inames and d not in const_inames
+                    }
+                    if idx_deps:
+                        aname = node.aggregate.name
+                        ec, nb = priv_arrays[aname]
+                        hits.setdefault(aname, (ec, nb, set()))[2].update(idx_deps)
 
     return tuple(
-        (name, ec, nbytes, tuple(sorted(loops)))
-        for name, (ec, nbytes, loops) in sorted(hits.items())
+        (n, ec, nb, tuple(sorted(ls))) for n, (ec, nb, ls) in sorted(hits.items())
     )
 
 
@@ -2178,89 +1728,67 @@ def _compute_score(
     unvec_reductions: int = 0,
     scalar_transcendentals: int = 0,
 ) -> float:
-    """Combine occupancy, coalescing, register pressure, barriers, and roofline."""
+    roof_bonus = (
+        1.0 + 0.5 * math.log1p(arithmetic_intensity)
+        if (arithmetic_intensity is not None and arithmetic_intensity > 0.0)
+        else 1.0
+    )
     if profile.kind == "wasm":
-        vec_bonus = (
-            1.45 if profile.relaxed_simd else 1.25
-        ) if vec_loops > 0 else 1.0
-        red_factor = 1.0 / (1.0 + 2.0 * unvec_reductions)
+        vec_bonus = (1.45 if profile.relaxed_simd else 1.25) if vec_loops > 0 else 1.0
         v128_limit = profile.v128_regs or 16
-        if est_v128_regs is not None and est_v128_regs > v128_limit:
-            v128_factor = 1.0 / (1.0 + 0.5 * (est_v128_regs - v128_limit))
-        else:
-            v128_factor = 1.0
+        v128_f = (
+            1.0 / (1.0 + 0.5 * (est_v128_regs - v128_limit))
+            if (est_v128_regs is not None and est_v128_regs > v128_limit)
+            else 1.0
+        )
         budget_mb = (
             max_memory_mb
             if max_memory_mb is not None
             else (profile.default_memory_budget_mb or 128.0)
         )
-        mem_factor = (
-            0.1
-            if (est_memory_mb is not None and est_memory_mb > budget_mb)
-            else 1.0
-        )
-        trans_factor = 1.0 / (1.0 + 0.4 * scalar_transcendentals)
-        roof_bonus = (
-            1.0 + 0.5 * math.log1p(arithmetic_intensity)
-            if (arithmetic_intensity is not None and arithmetic_intensity > 0.0)
-            else 1.0
+        mem_f = (
+            0.1 if (est_memory_mb is not None and est_memory_mb > budget_mb) else 1.0
         )
         return float(
             100.0
             * vec_bonus
-            * red_factor
-            * v128_factor
-            * mem_factor
-            * trans_factor
+            / (1.0 + 2.0 * unvec_reductions)
+            * v128_f
+            * mem_f
+            / (1.0 + 0.4 * scalar_transcendentals)
             * roof_bonus
         )
-    total_global = coal_reads + strided_reads + coal_writes + strided_writes
+
     total_strided = strided_reads + strided_writes
-    if total_global > 0:
-        strided_frac = total_strided / total_global
-        coal_factor = 1.0 / (1.0 + 4.0 * strided_frac)
-    else:
-        coal_factor = 1.0
+    total_global = coal_reads + coal_writes + total_strided
+    coal_f = (
+        1.0 / (1.0 + 4.0 * total_strided / total_global) if total_global > 0 else 1.0
+    )
 
-    reg_factor = 1.0
+    reg_f = 1.0
     if private_mem_bytes > profile.private_spill_threshold_bytes:
-        excess = private_mem_bytes / max(1, profile.private_spill_threshold_bytes)
-        reg_factor *= 1.0 / (1.0 + 1.5 * excess)
+        reg_f /= 1.0 + 1.5 * private_mem_bytes / max(
+            1, profile.private_spill_threshold_bytes
+        )
     if est_regs > profile.register_spill_threshold:
-        reg_excess = (est_regs - profile.register_spill_threshold) / 64.0
-        reg_factor *= 1.0 / (1.0 + reg_excess)
+        reg_f /= 1.0 + (est_regs - profile.register_spill_threshold) / 64.0
+    barrier_f = 1.0 / (1.0 + 0.02 * barrier_count + 0.12 * barriers_in_loop)
 
-    barrier_factor = 1.0 / (1.0 + 0.02 * barrier_count + 0.12 * barriers_in_loop)
-
-    if arithmetic_intensity is not None and arithmetic_intensity > 0.0:
-        roof_bonus = 1.0 + 0.5 * math.log1p(arithmetic_intensity)
-    else:
-        roof_bonus = 1.0
-
+    occ_f = 1.0
     if profile.kind == "gpu":
         if est_occ_pct is not None:
-            if est_occ_pct <= 0.0:
-                occ_factor = 0.01
-            else:
-                occ = est_occ_pct / 100.0
-                occ_factor = 0.05 + 0.95 * (occ**0.6)
+            occ_f = (
+                0.01
+                if est_occ_pct <= 0.0
+                else (0.05 + 0.95 * ((est_occ_pct / 100.0) ** 0.6))
+            )
             if wg_size is not None and wg_size < profile.warp_size:
-                occ_factor *= max(1, wg_size) / profile.warp_size
+                occ_f *= max(1, wg_size) / profile.warp_size
         else:
-            occ_factor = 0.5
+            occ_f = 0.5
         if local_mem_bytes > profile.local_mem_bytes:
-            occ_factor *= 0.05
-        return float(
-            100.0
-            * occ_factor
-            * coal_factor
-            * reg_factor
-            * barrier_factor
-            * roof_bonus
-        )
-
-    # CPU scoring
-    return float(100.0 * coal_factor * reg_factor * barrier_factor * roof_bonus)
+            occ_f *= 0.05
+    return float(100.0 * occ_f * coal_f * reg_f * barrier_f * roof_bonus)
 
 
 # }}}
@@ -2270,50 +1798,43 @@ def _compute_score(
 
 
 def _unbuildable_report(
-    *,
-    kernel_name: str,
-    target: str,
-    device: DeviceProfile,
-    reason: str,
+    *, kernel_name: str, target: str, device: DeviceProfile, reason: str
 ) -> CostModelReport:
+    warn = PerfDiagnostic(
+        "UNBUILDABLE_SCHEDULE",
+        "high",
+        f"Schedule is not buildable: {reason}",
+        reason,
+        "Adjust the schedule or target constraints so it builds.",
+    )
+    is_gpu = device.kind == "gpu"
     return CostModelReport(
-        kernel_name=kernel_name,
-        target=target,
-        device=device,
-        wg_size=None,
-        local_mem_bytes=0,
-        private_mem_bytes=0,
-        estimated_registers_per_item=0,
-        estimated_wgs_per_sm=0 if device.kind == "gpu" else None,
-        estimated_occupancy_pct=0.0 if device.kind == "gpu" else None,
-        barrier_count=0,
-        coalesced_global_reads=0,
-        strided_global_reads=0,
-        coalesced_global_writes=0,
-        strided_global_writes=0,
-        estimated_flops_per_wg=None,
-        estimated_global_bytes_per_wg=None,
-        arithmetic_intensity=None,
-        score=float("-inf"),
-        warnings=(
-            PerfDiagnostic(
-                code="UNBUILDABLE_SCHEDULE",
-                severity="high",
-                summary=f"Schedule is not buildable: {reason}",
-                detail=reason,
-                suggestion="Adjust the schedule or target constraints so it builds.",
-            ),
-        ),
+        kernel_name,
+        target,
+        device,
+        None,
+        0,
+        0,
+        0,
+        0 if is_gpu else None,
+        0.0 if is_gpu else None,
+        0,
+        0,
+        0,
+        0,
+        0,
+        None,
+        None,
+        None,
+        float("-inf"),
+        (warn,),
         buildable=False,
         error=reason,
     )
 
 
 def _aggregate_phase_reports(
-    kernel_name: str,
-    target: str,
-    device: DeviceProfile,
-    reports: list[CostModelReport],
+    kernel_name: str, target: str, device: DeviceProfile, reports: list[CostModelReport]
 ) -> CostModelReport:
     if not reports:
         return _unbuildable_report(
@@ -2324,25 +1845,18 @@ def _aggregate_phase_reports(
         )
     if len(reports) == 1:
         return reports[0]
-
-    unbuildable = [r for r in reports if not r.buildable]
-    if unbuildable:
+    if unb := [r for r in reports if not r.buildable]:
         return _unbuildable_report(
             kernel_name=kernel_name,
             target=target,
             device=device,
-            reason="; ".join(r.error or "unbuildable phase" for r in unbuildable),
+            reason="; ".join(r.error or "unbuildable phase" for r in unb),
         )
 
-    wg_vals = [r.wg_size for r in reports if r.wg_size is not None]
-    wgs_sm = [
-        r.estimated_wgs_per_sm for r in reports if r.estimated_wgs_per_sm is not None
-    ]
-    occs = [
-        r.estimated_occupancy_pct
-        for r in reports
-        if r.estimated_occupancy_pct is not None
-    ]
+    def _opt(attr: str, fn: Any) -> Any:
+        vals = [v for r in reports if (v := getattr(r, attr)) is not None]
+        return fn(vals) if vals else None
+
     all_flops = [
         r.estimated_flops_per_wg
         for r in reports
@@ -2355,49 +1869,27 @@ def _aggregate_phase_reports(
     ]
     tot_flops = sum(all_flops) if len(all_flops) == len(reports) else None
     tot_bytes = sum(all_bytes) if len(all_bytes) == len(reports) else None
-    ai = (
-        tot_flops / tot_bytes
-        if (tot_flops is not None and tot_bytes is not None and tot_bytes > 0)
-        else None
-    )
 
-    seen_codes: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()
     merged_warnings: list[PerfDiagnostic] = []
     for r in reports:
         for w in r.warnings:
-            key = (w.code, w.summary)
-            if key not in seen_codes:
-                seen_codes.add(key)
+            if (key := (w.code, w.summary)) not in seen:
+                seen.add(key)
                 merged_warnings.append(w)
-
-    v128_vals = [
-        r.estimated_v128_regs
-        for r in reports
-        if r.estimated_v128_regs is not None
-    ]
-    mem_vals = [
-        r.estimated_memory_mb
-        for r in reports
-        if r.estimated_memory_mb is not None
-    ]
-    waste_vals = [
-        r.warp_tail_waste_pct
-        for r in reports
-        if r.warp_tail_waste_pct is not None
-    ]
 
     return CostModelReport(
         kernel_name=kernel_name,
         target=target,
         device=device,
-        wg_size=min(wg_vals) if wg_vals else None,
+        wg_size=_opt("wg_size", min),
         local_mem_bytes=max(r.local_mem_bytes for r in reports),
         private_mem_bytes=max(r.private_mem_bytes for r in reports),
         estimated_registers_per_item=max(
             r.estimated_registers_per_item for r in reports
         ),
-        estimated_wgs_per_sm=min(wgs_sm) if wgs_sm else None,
-        estimated_occupancy_pct=min(occs) if occs else None,
+        estimated_wgs_per_sm=_opt("estimated_wgs_per_sm", min),
+        estimated_occupancy_pct=_opt("estimated_occupancy_pct", min),
         barrier_count=sum(r.barrier_count for r in reports),
         coalesced_global_reads=sum(r.coalesced_global_reads for r in reports),
         strided_global_reads=sum(r.strided_global_reads for r in reports),
@@ -2405,16 +1897,18 @@ def _aggregate_phase_reports(
         strided_global_writes=sum(r.strided_global_writes for r in reports),
         estimated_flops_per_wg=tot_flops,
         estimated_global_bytes_per_wg=tot_bytes,
-        arithmetic_intensity=ai,
+        arithmetic_intensity=(tot_flops / tot_bytes)
+        if (tot_flops is not None and tot_bytes is not None and tot_bytes > 0)
+        else None,
         score=min(r.score for r in reports),
         warnings=tuple(merged_warnings),
         buildable=True,
         error=None,
-        estimated_v128_regs=max(v128_vals) if v128_vals else None,
-        estimated_memory_mb=max(mem_vals) if mem_vals else None,
+        estimated_v128_regs=_opt("estimated_v128_regs", max),
+        estimated_memory_mb=_opt("estimated_memory_mb", max),
         vectorized_loops=sum(r.vectorized_loops for r in reports),
         unvectorized_reductions=sum(r.unvectorized_reductions for r in reports),
-        warp_tail_waste_pct=max(waste_vals) if waste_vals else None,
+        warp_tail_waste_pct=_opt("warp_tail_waste_pct", max),
     )
 
 
@@ -2425,30 +1919,7 @@ def analyze_schedule(
     shape_hints: Mapping[str, int] | None = None,
     max_memory_mb: float | None = None,
 ) -> CostModelReport:
-    """Statically analyze a Loopty schedule or compiled kernel in < 1 ms.
-
-    Parameters
-    ----------
-    schedule_or_compiled:
-        A :class:`~loopty.schedule.Schedule`, :class:`~loopty.compiled.Compiled`,
-        :class:`~loopty.compiled.AdaptiveCompiled`, multi-phase compiled runner,
-        :class:`~loopty.launches.LaunchPlan`, or Loopy ``TranslationUnit``.
-    device:
-        Optional :class:`DeviceProfile`, preset name (``"generic_gpu"``,
-        ``"hopper_gpu"``, ``"generic_cpu"``, ``"wasm_simd128"``,
-        ``"wasm_relaxed_simd"``), or OpenCL Device/Queue/Context.
-        Defaults to the compiled object's device when available, or
-        ``"generic_gpu"`` for GPU targets / ``"generic_cpu"`` for C targets /
-        ``"wasm_simd128"`` for Wasm targets.
-    shape_hints:
-        Optional mapping of symbolic dimension/parameter names to concrete
-        integer sizes (e.g. ``{"n": 4096, "m": 64}``) used to resolve symbolic
-        bounds, work-group sizes, Wasm memory footprints, and per-WG roofline
-        estimates.
-    max_memory_mb:
-        Optional override for the Wasm linear-memory budget in MB (defaults to
-        ``device.default_memory_budget_mb``, i.e. 128 MB for Cloudflare Workers).
-    """
+    """Statically analyze a Loopty schedule or compiled kernel in < 1 ms."""
     from loopty.compiled import (
         AdaptiveCompiled,
         Compiled,
@@ -2461,30 +1932,24 @@ def analyze_schedule(
 
     if isinstance(schedule_or_compiled, CostModelReport):
         return schedule_or_compiled
-
     if isinstance(schedule_or_compiled, PolymorphicCompiled):
         raise TypeError(
             "Cannot analyze an unspecialized PolymorphicCompiled directly; "
             "call compiled.specialize(...) first."
         )
-
     if isinstance(schedule_or_compiled, Compiled):
-        dev = device if device is not None else schedule_or_compiled._device
-        exactness = math_policy_for(
-            schedule_or_compiled._term, target=schedule_or_compiled._target
-        ).exactness
         return analyze_tunit(
             schedule_or_compiled._kernel,
             kernel_name=schedule_or_compiled._term.name,
             target=schedule_or_compiled._target,
-            device=dev,
+            device=device if device is not None else schedule_or_compiled._device,
             shape_hints=shape_hints,
-            exactness=exactness,
+            exactness=math_policy_for(
+                schedule_or_compiled._term, target=schedule_or_compiled._target
+            ).exactness,
             max_memory_mb=max_memory_mb,
         )
-
     if isinstance(schedule_or_compiled, AdaptiveCompiled):
-        dev = device if device is not None else schedule_or_compiled._device
         tile = _choose_wg_tile(
             schedule_or_compiled._device,
             None,
@@ -2492,49 +1957,44 @@ def analyze_schedule(
             prefer_inner=schedule_or_compiled._prefer_inner,
             target_wg=schedule_or_compiled._target_wg,
         )
-        variant = schedule_or_compiled._get_variant(tile)
         return analyze_schedule(
-            variant,
-            device=dev,
+            schedule_or_compiled._get_variant(tile),
+            device=device if device is not None else schedule_or_compiled._device,
             shape_hints=shape_hints,
             max_memory_mb=max_memory_mb,
         )
-
     if isinstance(schedule_or_compiled, _MultiPhaseCompiled):
-        dev_in = device if device is not None else getattr(
-            schedule_or_compiled._phases[0], "_device", None
+        dev_in = (
+            device
+            if device is not None
+            else getattr(schedule_or_compiled._phases[0], "_device", None)
         )
         profile = resolve_device_profile(dev_in, target=schedule_or_compiled._target)
-        phase_reports = [
-            analyze_schedule(
-                p,
-                device=profile,
-                shape_hints=shape_hints,
-                max_memory_mb=max_memory_mb,
-            )
-            for p in schedule_or_compiled._phases
-        ]
         return _aggregate_phase_reports(
             schedule_or_compiled._term.name,
             schedule_or_compiled._target,
             profile,
-            phase_reports,
+            [
+                analyze_schedule(
+                    p,
+                    device=profile,
+                    shape_hints=shape_hints,
+                    max_memory_mb=max_memory_mb,
+                )
+                for p in schedule_or_compiled._phases
+            ],
         )
-
     if isinstance(schedule_or_compiled, LaunchPlan):
         sched = schedule_or_compiled._checked_schedule()
-        profile = resolve_device_profile(device, target=sched.target)
-        exactness = math_policy_for(sched).exactness
         return analyze_tunit(
             schedule_or_compiled._unit,
             kernel_name=sched.term.name,
             target=sched.target,
-            device=profile,
+            device=resolve_device_profile(device, target=sched.target),
             shape_hints=shape_hints,
-            exactness=exactness,
+            exactness=math_policy_for(sched).exactness,
             max_memory_mb=max_memory_mb,
         )
-
     if isinstance(schedule_or_compiled, Schedule):
         if getattr(schedule_or_compiled.source, "is_generic", False):
             raise TypeError(
@@ -2551,7 +2011,6 @@ def analyze_schedule(
                 device=profile,
                 reason=reason or "unbuildable schedule",
             )
-        exactness = math_policy_for(schedule_or_compiled).exactness
         tunit = schedule_or_compiled.kernel
         if target == "opencl":
             from loopty.lower import lower_opencl_vector_axes
@@ -2563,11 +2022,9 @@ def analyze_schedule(
             target=target,
             device=profile,
             shape_hints=shape_hints,
-            exactness=exactness,
+            exactness=math_policy_for(schedule_or_compiled).exactness,
             max_memory_mb=max_memory_mb,
         )
-
-    # Duck-type a raw Loopy TranslationUnit
     if hasattr(schedule_or_compiled, "callables_table") or hasattr(
         schedule_or_compiled, "default_entrypoint"
     ):
@@ -2578,7 +2035,6 @@ def analyze_schedule(
             shape_hints=shape_hints,
             max_memory_mb=max_memory_mb,
         )
-
     raise TypeError(
         "analyze_schedule expects a Schedule, Compiled, LaunchPlan, or "
         f"TranslationUnit, got {type(schedule_or_compiled).__name__}"
@@ -2592,25 +2048,16 @@ def rank_schedules(
     shape_hints: Mapping[str, int] | None = None,
     max_memory_mb: float | None = None,
 ) -> list[tuple[str, CostModelReport]]:
-    """Rank candidate schedules by predicted throughput (highest score first).
-
-    Unbuildable or failing schedules are never dropped and never raise; they
-    are assigned ``buildable=False`` and ``score=-inf`` and placed last.
-    """
-    pairs: list[tuple[str, Any]] = []
+    """Rank candidate schedules by predicted throughput (highest score first)."""
     if isinstance(candidates, Mapping):
-        for label, cand in candidates.items():
-            pairs.append((str(label), cand))
+        pairs = [(str(k), v) for k, v in candidates.items()]
     else:
-        for idx, item in enumerate(candidates):
-            if (
-                isinstance(item, tuple)
-                and len(item) == 2
-                and isinstance(item[0], str)
-            ):
-                pairs.append((item[0], item[1]))
-            else:
-                pairs.append((f"candidate_{idx}", item))
+        pairs = [
+            (item[0], item[1])
+            if (isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str))
+            else (f"candidate_{idx}", item)
+            for idx, item in enumerate(candidates)
+        ]
 
     evaluated: list[tuple[str, CostModelReport]] = []
     for label, cand in pairs:
@@ -2623,20 +2070,15 @@ def rank_schedules(
             )
         except Exception as exc:  # noqa: BLE001
             target = getattr(cand, "target", "opencl")
-            profile = resolve_device_profile(device, target=target)
-            kname = getattr(getattr(cand, "term", None), "name", label)
             report = _unbuildable_report(
-                kernel_name=kname,
+                kernel_name=getattr(getattr(cand, "term", None), "name", label),
                 target=target,
-                device=profile,
+                device=resolve_device_profile(device, target=target),
                 reason=f"{type(exc).__name__}: {exc}",
             )
         evaluated.append((label, report))
 
-    evaluated.sort(
-        key=lambda item: (item[1].buildable, item[1].score),
-        reverse=True,
-    )
+    evaluated.sort(key=lambda item: (item[1].buildable, item[1].score), reverse=True)
     return evaluated
 
 
@@ -2655,11 +2097,7 @@ def assert_perf_budget(
     device: DeviceProfile | str | Any | None = None,
     shape_hints: Mapping[str, int] | None = None,
 ) -> CostModelReport:
-    """Assert that a schedule or :class:`CostModelReport` stays within perf budgets.
-
-    Raises :class:`AssertionError` with a detailed diagnostic summary on any
-    violation, and returns the :class:`CostModelReport` on success.
-    """
+    """Assert that a schedule or :class:`CostModelReport` stays within perf budgets."""
     report = (
         report_or_sched
         if isinstance(report_or_sched, CostModelReport)
@@ -2670,54 +2108,31 @@ def assert_perf_budget(
             max_memory_mb=max_memory_mb,
         )
     )
-
     failures: list[str] = []
     if not report.buildable:
         failures.append(f"schedule is not buildable ({report.error})")
-    if max_local_bytes is not None and report.local_mem_bytes > max_local_bytes:
-        failures.append(
-            f"__local memory {report.local_mem_bytes} B exceeds budget "
-            f"{max_local_bytes} B"
-        )
-    if max_private_bytes is not None and report.private_mem_bytes > max_private_bytes:
-        failures.append(
-            f"__private memory {report.private_mem_bytes} B exceeds budget "
-            f"{max_private_bytes} B"
-        )
+    for val, limit, label, unit in (
+        (report.local_mem_bytes, max_local_bytes, "__local memory", " B"),
+        (report.private_mem_bytes, max_private_bytes, "__private memory", " B"),
+        (report.strided_global_reads, max_strided_reads, "strided global reads", ""),
+        (report.strided_global_writes, max_strided_writes, "strided global writes", ""),
+        (report.barrier_count, max_barriers, "barrier count", ""),
+    ):
+        if limit is not None and val > limit:
+            failures.append(f"{label} {val}{unit} exceeds budget {limit}{unit}")
     if min_occupancy_pct is not None:
         if report.estimated_occupancy_pct is None:
             failures.append(
-                f"estimated occupancy is unknown (required >= "
-                f"{min_occupancy_pct:.1f}%); "
-                "pass shape_hints or a GPU DeviceProfile"
+                f"estimated occupancy is unknown (required >= {min_occupancy_pct:.1f}%)"
+                "; pass shape_hints or a GPU DeviceProfile"
             )
         elif report.estimated_occupancy_pct < min_occupancy_pct:
             failures.append(
                 f"estimated occupancy {report.estimated_occupancy_pct:.1f}% is below "
-                f"budget {min_occupancy_pct:.1f}% "
-                f"(wg_size={report.wg_size}, __local={report.local_mem_bytes} B, "
+                f"budget {min_occupancy_pct:.1f}% (wg_size={report.wg_size}, "
+                f"__local={report.local_mem_bytes} B, "
                 f"est_regs={report.estimated_registers_per_item})"
             )
-    if (
-        max_strided_reads is not None
-        and report.strided_global_reads > max_strided_reads
-    ):
-        failures.append(
-            f"strided global reads {report.strided_global_reads} exceeds budget "
-            f"{max_strided_reads}"
-        )
-    if (
-        max_strided_writes is not None
-        and report.strided_global_writes > max_strided_writes
-    ):
-        failures.append(
-            f"strided global writes {report.strided_global_writes} exceeds budget "
-            f"{max_strided_writes}"
-        )
-    if max_barriers is not None and report.barrier_count > max_barriers:
-        failures.append(
-            f"barrier count {report.barrier_count} exceeds budget {max_barriers}"
-        )
     if max_v128_regs is not None:
         if report.estimated_v128_regs is None:
             failures.append(
@@ -2726,15 +2141,14 @@ def assert_perf_budget(
             )
         elif report.estimated_v128_regs > max_v128_regs:
             failures.append(
-                f"estimated v128 registers {report.estimated_v128_regs} exceeds "
-                f"budget {max_v128_regs}"
+                f"estimated v128 registers {report.estimated_v128_regs} "
+                f"exceeds budget {max_v128_regs}"
             )
     if max_memory_mb is not None:
         if report.estimated_memory_mb is None:
             failures.append(
-                "estimated linear memory is unknown "
-                f"(budget <= {max_memory_mb:.2f} MB); "
-                "pass shape_hints to resolve symbolic array shapes"
+                f"estimated linear memory is unknown (budget <= {max_memory_mb:.2f} "
+                "MB); pass shape_hints to resolve symbolic array shapes"
             )
         elif report.estimated_memory_mb > max_memory_mb:
             failures.append(
@@ -2754,10 +2168,10 @@ def assert_perf_budget(
             *(f"  * {f}" for f in failures),
         ]
         if report.warnings:
-            lines.append("Static diagnostics:")
-            lines.extend(f"  - {w}" for w in report.warnings)
+            lines.extend(
+                ["Static diagnostics:", *(f"  - {w}" for w in report.warnings)]
+            )
         raise AssertionError("\n".join(lines))
-
     return report
 
 
@@ -2775,42 +2189,33 @@ def emit_perf_warnings_for_kernel(
     kernel_name: str | None = None,
     stacklevel: int = 3,
 ) -> CostModelReport | None:
-    """Run fast static analysis once per compiled GPU core and warn on high cliffs.
-
-    Called exclusively from compile-time core construction (never on hot launch
-    paths). Respects ``LOOPTY_NO_PERF_WARNINGS=1`` and standard Python warning
-    filters on :class:`PerformanceWarning`.
-    """
-    if _perf_warnings_disabled():
-        return None
-    if target not in ("opencl", "cuda"):
+    """Run fast static analysis once per compiled GPU core and warn on high cliffs."""
+    if _perf_warnings_disabled() or target not in ("opencl", "cuda"):
         return None
     try:
         profile = resolve_device_profile(device, target=target)
         if profile.kind != "gpu":
             return None
         report = analyze_tunit(
-            t_unit,
-            kernel_name=kernel_name,
-            target=target,
-            device=profile,
+            t_unit, kernel_name=kernel_name, target=target, device=profile
         )
     except Exception:  # noqa: BLE001
         return None
-
-    high = report.high_warnings
-    if not high:
-        return report
-
-    lines = [
-        f"loopty static cost model detected {len(high)} high-severity "
-        f"performance cliff(s) in {report.kernel_name!r} on {profile.name} "
-        f"({report.summary_line()}):",
-        *(f"  - {w}" for w in high),
-        f"Suppress with {PERF_WARNINGS_ENV}=1 or "
-        'warnings.filterwarnings("ignore", category=PerformanceWarning).',
-    ]
-    warnings.warn("\n".join(lines), PerformanceWarning, stacklevel=stacklevel)
+    if high := report.high_warnings:
+        warnings.warn(
+            "\n".join(
+                [
+                    f"loopty static cost model detected {len(high)} high-severity "
+                    f"performance cliff(s) in {report.kernel_name!r} on "
+                    f"{profile.name} ({report.summary_line()}):",
+                    *(f"  - {w}" for w in high),
+                    f"Suppress with {PERF_WARNINGS_ENV}=1 or "
+                    'warnings.filterwarnings("ignore", category=PerformanceWarning).',
+                ]
+            ),
+            PerformanceWarning,
+            stacklevel=stacklevel,
+        )
     return report
 
 

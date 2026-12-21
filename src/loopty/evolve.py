@@ -1,25 +1,7 @@
 """Agent-evolution primitives: WorkloadSuite, diff_roofline, legal_moves, MAP-Elites.
 
-This module sits in core :mod:`loopty` with **zero heavy top-level imports**
-(no ``loopy``, ``islpy``, ``pyopencl``, ``lanky``, or ``numpy`` at import time),
-preserving fast lazy ``import loopty``.
-
-Provides:
-- :class:`WorkloadCase` and :class:`WorkloadSuite`: weighted multi-shape
-  workload specifications with deterministic input synthesis and guard lowering.
-- :class:`RooflineDelta` and :func:`diff_roofline`: structured analytical
-  before/after schedule comparison via :func:`loopty.roofline.analyze_roofline`
-  and :func:`loopty.cost_model.analyze_schedule` (FLOPs, bytes, AI, bottleneck
-  transition, estimated registers, local/private bytes, spill risk, warnings).
-- :class:`LegalMove` and :func:`legal_moves`: legality-checked enumeration of
-  applicable schedule transforms (tiling, vectorization, unrolling, memory
-  caching, parallelism, and Timsort-style guarded specializations).
-- :class:`ParityCheck`, :func:`verify_parity`, :class:`EvolutionEntry`, and
-  MAP-Elites :class:`EvolutionLedger`: tracks best verified schedules across
-  ``(regime_key, metric)`` cells with full provenance/parity verification,
-  Pareto-front extraction, and :meth:`EvolutionLedger.compile_dispatcher` to
-  synthesize a verified :class:`~loopty.guards.DispatchSchedule` with a
-  guaranteed general fallback.
+Sits in core :mod:`loopty` with zero heavy top-level imports (no ``loopy``,
+``islpy``, ``pyopencl``, ``lanky``, or ``numpy`` at import time).
 """
 
 from __future__ import annotations
@@ -45,6 +27,19 @@ __all__ = [
     "legal_moves",
     "verify_parity",
 ]
+
+_LOWER_IS_BETTER_TOKENS = (
+    "latency",
+    "time",
+    "_ms",
+    "_us",
+    "_ns",
+    "bytes",
+    "reg",
+    "spill",
+    "cost",
+    "error",
+)
 
 
 # {{{ WorkloadCase & WorkloadSuite
@@ -89,12 +84,7 @@ class WorkloadCase:
         eqs = tuple(Eq(k, v) for k, v in sorted(self.shapes.items()))
         return eqs[0] if len(eqs) == 1 else All(*eqs)
 
-    def make_inputs(
-        self,
-        kernel_or_sched: Any,
-        *,
-        seed: int = 0,
-    ) -> dict[str, Any]:
+    def make_inputs(self, kernel_or_sched: Any, *, seed: int = 0) -> dict[str, Any]:
         """Synthesize deterministic runtime inputs matching ``self.shapes``."""
         import numpy as np
 
@@ -110,17 +100,15 @@ class WorkloadCase:
 
         rng = np.random.default_rng(seed)
         written = {stmt.assignee.array for stmt in getattr(term, "stmts", ())}
+        read_names = _read_array_names(term)
         default_dt = np.dtype(self.dtype)
         inputs: dict[str, Any] = {}
 
         for pname, ptype in term.params:
             if isinstance(ptype, ArrType):
-                extents: list[int] = []
-                for ax in ptype.axes:
-                    extents.append(_eval_axis_extent(ax, self.shapes))
+                shape = tuple(_eval_axis_extent(ax, self.shapes) for ax in ptype.axes)
                 arr_dt = _resolve_param_dtype(ptype.dtype, default_dt)
-                shape = tuple(extents)
-                if pname in written and pname not in _read_array_names(term):
+                if pname in written and pname not in read_names:
                     raw = np.zeros(shape, dtype=arr_dt)
                 elif np.issubdtype(arr_dt, np.floating):
                     raw = rng.uniform(-1.0, 1.0, size=shape).astype(arr_dt)
@@ -129,17 +117,16 @@ class WorkloadCase:
                 else:
                     raw = np.zeros(shape, dtype=arr_dt)
                 inputs[pname] = Arr.from_numpy(raw)
+            elif pname in self.shapes:
+                inputs[pname] = int(self.shapes[pname])
             else:
-                if pname in self.shapes:
-                    inputs[pname] = int(self.shapes[pname])
-                else:
-                    dt = _resolve_param_dtype(ptype, default_dt)
-                    if np.issubdtype(dt, np.floating):
-                        inputs[pname] = dt.type(1.25)
-                    elif np.issubdtype(dt, np.integer):
-                        inputs[pname] = dt.type(1)
-                    else:
-                        inputs[pname] = dt.type(0)
+                dt = _resolve_param_dtype(ptype, default_dt)
+                val = (
+                    1.25
+                    if np.issubdtype(dt, np.floating)
+                    else (1 if np.issubdtype(dt, np.integer) else 0)
+                )
+                inputs[pname] = dt.type(val)
         return inputs
 
 
@@ -153,8 +140,7 @@ def _eval_axis_extent(axis_expr: Any, shapes: Mapping[str, int]) -> int:
     try:
         from lanky.terms import evaluate
 
-        val = evaluate(axis_expr, dict(shapes))
-        return int(val)
+        return int(evaluate(axis_expr, dict(shapes)))
     except Exception:  # noqa: BLE001
         pass
     text = str(axis_expr)
@@ -177,13 +163,12 @@ def _resolve_param_dtype(raw_dtype: Any, default_dt: Any) -> Any:
 
 
 def _read_array_names(term: Any) -> set[str]:
-    names: set[str] = set()
-    for stmt in getattr(term, "stmts", ()):
-        for acc in getattr(stmt, "reads", ()):
-            arr = getattr(acc, "array", None)
-            if isinstance(arr, str):
-                names.add(arr)
-    return names
+    return {
+        acc.array
+        for stmt in getattr(term, "stmts", ())
+        for acc in getattr(stmt, "reads", ())
+        if isinstance(getattr(acc, "array", None), str)
+    }
 
 
 class WorkloadSuite:
@@ -208,17 +193,14 @@ class WorkloadSuite:
 
     @property
     def cases(self) -> tuple[WorkloadCase, ...]:
-        """Tuple of all cases in order."""
         return self._cases
 
     @property
     def case_names(self) -> tuple[str, ...]:
-        """Names of all cases in order."""
         return tuple(c.name for c in self._cases)
 
     @property
     def total_weight(self) -> float:
-        """Sum of weights across all cases."""
         return float(sum(c.weight for c in self._cases))
 
     def __len__(self) -> int:
@@ -228,25 +210,22 @@ class WorkloadSuite:
         return iter(self._cases)
 
     def __getitem__(self, key: int | str) -> WorkloadCase:
-        if isinstance(key, str):
-            return self._by_name[key]
-        return self._cases[key]
+        return self._by_name[key] if isinstance(key, str) else self._cases[key]
 
     def weighted_score(self, per_case_scores: Mapping[str, float]) -> float:
         """Compute normalized weighted mean over ``per_case_scores``."""
-        num = 0.0
-        den = 0.0
-        for c in self._cases:
-            if c.name in per_case_scores:
-                num += c.weight * float(per_case_scores[c.name])
-                den += c.weight
+        num = sum(
+            c.weight * float(per_case_scores[c.name])
+            for c in self._cases
+            if c.name in per_case_scores
+        )
+        den = sum(c.weight for c in self._cases if c.name in per_case_scores)
         if den <= 0.0:
             raise ValueError("no matching WorkloadCase names in per_case_scores")
         return num / den
 
     def __repr__(self) -> str:
-        names = ", ".join(repr(c.name) for c in self._cases)
-        return f"WorkloadSuite([{names}])"
+        return f"WorkloadSuite([{', '.join(repr(c.name) for c in self._cases)}])"
 
 
 # }}}
@@ -275,9 +254,7 @@ def _cost_model_device_for(target: str, hw_profile: Any) -> str:
     t = str(target).strip().lower()
     if t in ("cpu", "c", "generic_cpu"):
         return "generic_cpu"
-    if t.startswith("wasm"):
-        return "wasm_simd128"
-    return "generic_gpu"
+    return "wasm_simd128" if t.startswith("wasm") else "generic_gpu"
 
 
 def _has_spill_risk(cost_report: Any) -> bool:
@@ -288,14 +265,13 @@ def _has_spill_risk(cost_report: Any) -> bool:
         if "SPILL" in code or "REGISTER" in code:
             return True
     dev = getattr(cost_report, "device", None)
-    if dev is not None:
-        regs = int(getattr(cost_report, "estimated_registers_per_item", 0) or 0)
-        priv = int(getattr(cost_report, "private_mem_bytes", 0) or 0)
-        if regs > int(getattr(dev, "register_spill_threshold", 128)):
-            return True
-        if priv > int(getattr(dev, "private_spill_threshold_bytes", 256)):
-            return True
-    return False
+    if dev is None:
+        return False
+    regs = int(getattr(cost_report, "estimated_registers_per_item", 0) or 0)
+    priv = int(getattr(cost_report, "private_mem_bytes", 0) or 0)
+    return regs > int(getattr(dev, "register_spill_threshold", 128)) or priv > int(
+        getattr(dev, "private_spill_threshold_bytes", 256)
+    )
 
 
 @dataclass(frozen=True)
@@ -360,15 +336,13 @@ class RooflineDelta:
             f"est. speedup: {self.speedup_ratio:.2f}x",
             f"  Bottleneck: {self.bottleneck_transition}",
             f"  Resources: est_regs {self.est_regs_a} -> {self.est_regs_b} "
-            f"({self.est_regs_delta:+d}), "
-            f"local {self.local_bytes_a}B -> {self.local_bytes_b}B "
-            f"({self.local_bytes_delta:+d}B), "
-            f"private {self.private_bytes_a}B -> {self.private_bytes_b}B "
+            f"({self.est_regs_delta:+d}), local {self.local_bytes_a}B -> "
+            f"{self.local_bytes_b}B ({self.local_bytes_delta:+d}B), private "
+            f"{self.private_bytes_a}B -> {self.private_bytes_b}B "
             f"({self.private_bytes_delta:+d}B)",
             f"  Spill risk: {self.spill_risk_delta}",
             f"  Warnings: {len(self.warnings_a)} -> {len(self.warnings_b)} "
-            f"(delta={self.warning_delta:+d}, "
-            f"added={list(self.warnings_added)}, "
+            f"(delta={self.warning_delta:+d}, added={list(self.warnings_added)}, "
             f"removed={list(self.warnings_removed)})",
         ]
         if self.flop_mismatch_warning is not None:
@@ -377,6 +351,12 @@ class RooflineDelta:
 
     def __str__(self) -> str:
         return self.summary()
+
+
+def _unwrap_dispatch(sched: Any) -> Any:
+    if not isinstance(sched, DispatchSchedule):
+        return sched
+    return sched.branches[0].schedule if sched.branches else sched.fallback
 
 
 def diff_roofline(
@@ -389,91 +369,63 @@ def diff_roofline(
     shapes_a: Mapping[str, int] | None = None,
     shapes_b: Mapping[str, int] | None = None,
 ) -> RooflineDelta:
-    """Compare ``sched_a`` vs ``sched_b`` via roofline and static cost models.
-
-    Parameters
-    ----------
-    shapes:
-        Shared concrete symbolic size mapping applied to both schedules unless
-        overridden by ``shapes_a`` or ``shapes_b``.
-    shapes_a, shapes_b:
-        Optional per-schedule concrete size mappings for comparing tile-size
-        mutations whose grid parameter changes (e.g., ``n_g = n_boxes // tile_b``
-        for ``tile_b=24`` vs ``tile_b=16``) at matched total work.
-    """
+    """Compare ``sched_a`` vs ``sched_b`` via roofline and static cost models."""
     from loopty.cost_model import analyze_schedule
     from loopty.roofline import analyze_roofline
 
-    # Unwrap DispatchSchedule to its primary branch (or fallback) if supplied.
-    sa = (
-        sched_a.branches[0].schedule
-        if isinstance(sched_a, DispatchSchedule) and sched_a.branches
-        else (sched_a.fallback if isinstance(sched_a, DispatchSchedule) else sched_a)
-    )
-    sb = (
-        sched_b.branches[0].schedule
-        if isinstance(sched_b, DispatchSchedule) and sched_b.branches
-        else (sched_b.fallback if isinstance(sched_b, DispatchSchedule) else sched_b)
-    )
-
-    eff_shapes_a = shapes_a if shapes_a is not None else shapes
-    eff_shapes_b = shapes_b if shapes_b is not None else shapes
+    sa, sb = _unwrap_dispatch(sched_a), _unwrap_dispatch(sched_b)
+    eff_a = shapes_a if shapes_a is not None else shapes
+    eff_b = shapes_b if shapes_b is not None else shapes
 
     prof_arg = _normalize_profile_name(target, profile)
-    rep_a = analyze_roofline(sa, prof_arg, shapes=eff_shapes_a)
-    rep_b = analyze_roofline(sb, prof_arg, shapes=eff_shapes_b)
-
+    rep_a = analyze_roofline(sa, prof_arg, shapes=eff_a)
+    rep_b = analyze_roofline(sb, prof_arg, shapes=eff_b)
     cm_dev = _cost_model_device_for(target, rep_a.profile)
-    cost_a = analyze_schedule(sa, device=cm_dev, shape_hints=eff_shapes_a)
-    cost_b = analyze_schedule(sb, device=cm_dev, shape_hints=eff_shapes_b)
+    cost_a = analyze_schedule(sa, device=cm_dev, shape_hints=eff_a)
+    cost_b = analyze_schedule(sb, device=cm_dev, shape_hints=eff_b)
 
     flops_a = float(rep_a.algorithmic_min.flops)
     flops_b = float(rep_b.algorithmic_min.flops)
     flop_rel_diff = abs(flops_b - flops_a) / max(flops_a, 1.0)
-    flop_mismatch_warning: str | None = None
-    if flop_rel_diff > 0.05:
-        flop_mismatch_warning = (
-            f"FLOP count differs by {100.0 * flop_rel_diff:.1f}% "
-            f"({flops_a:,.0f} -> {flops_b:,.0f}); if comparing schedules with "
-            "different tile/grid parameters, pass matched shapes_a=... and "
-            "shapes_b=... so both represent the same total work."
-        )
-    bytes_a = float(rep_a.scheduled_ceiling.scheduled_global_bytes)
-    bytes_b = float(rep_b.scheduled_ceiling.scheduled_global_bytes)
-    ai_a = float(rep_a.scheduled_ceiling.scheduled_arithmetic_intensity)
-    ai_b = float(rep_b.scheduled_ceiling.scheduled_arithmetic_intensity)
-    rf_a = float(rep_a.scheduled_ceiling.roofline_fraction)
-    rf_b = float(rep_b.scheduled_ceiling.roofline_fraction)
-    t_a = float(rep_a.scheduled_ceiling.estimated_time_us)
-    t_b = float(rep_b.scheduled_ceiling.estimated_time_us)
-    speedup = (t_a / t_b) if t_b > 0.0 else 1.0
+    flop_mismatch_warning = (
+        f"FLOP count differs by {100.0 * flop_rel_diff:.1f}% "
+        f"({flops_a:,.0f} -> {flops_b:,.0f}); if comparing schedules with "
+        "different tile/grid parameters, pass matched shapes_a=... and "
+        "shapes_b=... so both represent the same total work."
+        if flop_rel_diff > 0.05
+        else None
+    )
 
-    bn_a = str(rep_a.scheduled_ceiling.bottleneck)
-    bn_b = str(rep_b.scheduled_ceiling.bottleneck)
-    bn_trans = f"{bn_a} (unchanged)" if bn_a == bn_b else f"{bn_a} -> {bn_b}"
+    sc_a, sc_b = rep_a.scheduled_ceiling, rep_b.scheduled_ceiling
+    bytes_a, bytes_b = (
+        float(sc_a.scheduled_global_bytes),
+        float(sc_b.scheduled_global_bytes),
+    )
+    ai_a, ai_b = (
+        float(sc_a.scheduled_arithmetic_intensity),
+        float(sc_b.scheduled_arithmetic_intensity),
+    )
+    rf_a, rf_b = float(sc_a.roofline_fraction), float(sc_b.roofline_fraction)
+    t_a, t_b = float(sc_a.estimated_time_us), float(sc_b.estimated_time_us)
+    bn_a, bn_b = str(sc_a.bottleneck), str(sc_b.bottleneck)
 
-    regs_a = int(cost_a.estimated_registers_per_item)
-    regs_b = int(cost_b.estimated_registers_per_item)
-    loc_a = int(cost_a.local_mem_bytes)
-    loc_b = int(cost_b.local_mem_bytes)
-    priv_a = int(cost_a.private_mem_bytes)
-    priv_b = int(cost_b.private_mem_bytes)
-
-    spill_a = _has_spill_risk(cost_a)
-    spill_b = _has_spill_risk(cost_b)
+    regs_a, regs_b = (
+        int(cost_a.estimated_registers_per_item),
+        int(cost_b.estimated_registers_per_item),
+    )
+    loc_a, loc_b = int(cost_a.local_mem_bytes), int(cost_b.local_mem_bytes)
+    priv_a, priv_b = int(cost_a.private_mem_bytes), int(cost_b.private_mem_bytes)
+    spill_a, spill_b = _has_spill_risk(cost_a), _has_spill_risk(cost_b)
     if spill_a == spill_b:
         spill_delta = "unchanged (high)" if spill_a else "unchanged (low)"
-    elif spill_b:
-        spill_delta = "introduced (low -> high)"
     else:
-        spill_delta = "resolved (high -> low)"
+        spill_delta = (
+            "introduced (low -> high)" if spill_b else "resolved (high -> low)"
+        )
 
     warns_a = tuple(sorted(cost_a.warning_codes()))
     warns_b = tuple(sorted(cost_b.warning_codes()))
-    set_a = set(warns_a)
-    set_b = set(warns_b)
-    added = tuple(sorted(set_b - set_a))
-    removed = tuple(sorted(set_a - set_b))
+    set_a, set_b = set(warns_a), set(warns_b)
 
     return RooflineDelta(
         target=str(target),
@@ -492,10 +444,12 @@ def diff_roofline(
         roofline_fraction_delta=rf_b - rf_a,
         estimated_time_us_a=t_a,
         estimated_time_us_b=t_b,
-        speedup_ratio=speedup,
+        speedup_ratio=(t_a / t_b) if t_b > 0.0 else 1.0,
         bottleneck_a=bn_a,
         bottleneck_b=bn_b,
-        bottleneck_transition=bn_trans,
+        bottleneck_transition=f"{bn_a} (unchanged)"
+        if bn_a == bn_b
+        else f"{bn_a} -> {bn_b}",
         est_regs_a=regs_a,
         est_regs_b=regs_b,
         est_regs_delta=regs_b - regs_a,
@@ -510,8 +464,8 @@ def diff_roofline(
         spill_risk_delta=spill_delta,
         warnings_a=warns_a,
         warnings_b=warns_b,
-        warnings_added=added,
-        warnings_removed=removed,
+        warnings_added=tuple(sorted(set_b - set_a)),
+        warnings_removed=tuple(sorted(set_a - set_b)),
         warning_delta=len(warns_b) - len(warns_a),
         report_a=rep_a,
         report_b=rep_b,
@@ -542,6 +496,14 @@ class LegalMove:
         return self.apply_fn(sched)
 
 
+def _has_refuted_fact(facts: Iterable[Any]) -> bool:
+    for fact in facts:
+        status = getattr(fact, "status", None)
+        if getattr(status, "value", str(status)) == "refuted":
+            return True
+    return False
+
+
 def _schedule_is_legally_valid(result: Any) -> bool:
     if result is None:
         return False
@@ -549,28 +511,16 @@ def _schedule_is_legally_valid(result: Any) -> bool:
     if not ok:
         return False
     facts_fn = getattr(result, "facts", None)
-    if callable(facts_fn):
-        for fact in facts_fn():
-            status = getattr(fact, "status", None)
-            val = getattr(status, "value", str(status))
-            if val == "refuted":
-                return False
-    return True
+    return not (callable(facts_fn) and _has_refuted_fact(facts_fn()))
 
 
 def _move_result_is_legally_valid(result: Any, base_sched: Any) -> bool:
-    """Fast legality validation for a candidate move produced from ``base_sched``.
-
-    Checks ``buildable`` first, then avoids re-evaluating unchanged lazy
-    ``_rewrites`` / ``_precomputes`` / ``_tabulates`` / ``_implementations``
-    when the move only appended cast/buildable facts to ``result._facts``.
-    """
+    """Fast legality validation for a candidate move produced from ``base_sched``."""
     if result is None:
         return False
     ok, _reason = getattr(result, "buildable", (True, ""))
     if not ok:
         return False
-
     if isinstance(result, DispatchSchedule):
         return _schedule_is_legally_valid(result)
 
@@ -578,18 +528,11 @@ def _move_result_is_legally_valid(result: Any, base_sched: Any) -> bool:
     base_dict = getattr(base_sched, "__dict__", None)
     if res_dict is not None and base_dict is not None and "_facts" in res_dict:
         lazy_attrs = ("_rewrites", "_precomputes", "_tabulates", "_implementations")
-        unchanged_lazy = all(
+        if all(
             len(res_dict.get(attr, ())) == len(base_dict.get(attr, ()))
             for attr in lazy_attrs
-        )
-        if unchanged_lazy:
-            for fact in res_dict["_facts"]:
-                status = getattr(fact, "status", None)
-                val = getattr(status, "value", str(status))
-                if val == "refuted":
-                    return False
-            return True
-
+        ):
+            return not _has_refuted_fact(res_dict["_facts"])
     return _schedule_is_legally_valid(result)
 
 
@@ -611,7 +554,6 @@ def _active_loop_handles(sched: Any) -> list[tuple[Any, tuple[str, ...]]]:
 
 
 def _is_gpu_hw_tag(tag: Any) -> bool:
-    """Return True when ``tag`` maps a loop onto a GPU group or item axis."""
     if not tag:
         return False
     t = str(tag).strip().lower()
@@ -622,21 +564,21 @@ def _iname_extent_and_params(
     entry: Any,
     iname: str,
     term_sizes: set[str],
-) -> tuple[int | None, set[str]]:
-    """Return ``(const_extent_or_None, bound_size_params)`` for ``iname``.
+) -> tuple[int | None, int | None, set[str]]:
+    """Return ``(const_extent, max_extent, bound_size_params)`` for ``iname``.
 
-    Inspects ISL ``pw_aff`` pieces of ``entry.get_iname_bounds(iname).size`` so
-    parameters declared in the ISL space header that do not actually bound
-    ``iname`` are ignored.
+    Unwraps ``namedisl`` objects via :func:`loopty.named.as_isl` so both
+    ``loopy 2025.2`` and ``loopy main`` work without falling back to unbounded.
     """
     try:
         import islpy as isl
 
-        bounds = entry.get_iname_bounds(iname)
-        size_pw = bounds.size
+        from loopty.named import as_isl, as_isl_set
+
+        size_pw = as_isl(entry.get_iname_bounds(iname).size)
         pieces = size_pw.get_pieces()
         if not pieces:
-            return None, set()
+            return None, None, set()
         const_vals: list[int] = []
         all_const = True
         params: set[str] = set()
@@ -645,261 +587,117 @@ def _iname_extent_and_params(
                 const_vals.append(int(aff.get_constant_val().to_python()))
             else:
                 all_const = False
-            n_param = aff.dim(isl.dim_type.param)
-            for p in range(n_param):
+            for p in range(aff.dim(isl.dim_type.param)):
                 if aff.involves_dims(isl.dim_type.param, p, 1):
                     pname = aff.get_dim_name(isl.dim_type.param, p)
                     if pname in term_sizes:
                         params.add(pname)
         if all_const and const_vals:
-            return max(const_vals), params
-        return None, params
+            c_ext = max(const_vals)
+            return c_ext, c_ext, params
+        # Non-constant piecewise extent (e.g. split inner tile bounded by 16):
+        # check whether domain has a static constant upper bound.
+        max_ext: int | None = None
+        dom = as_isl_set(entry.get_inames_domain(iname))
+        names = list(dom.get_var_names(isl.dim_type.set))
+        if iname in names:
+            d = names.index(iname)
+            lo_v, hi_v = dom.dim_min_val(d), dom.dim_max_val(d)
+            if lo_v.is_int() and hi_v.is_int():
+                lo, hi = int(lo_v.to_python()), int(hi_v.to_python())
+                if hi >= lo:
+                    max_ext = hi - lo + 1
+        return None, max_ext, params
     except Exception:  # noqa: BLE001
-        return None, set(term_sizes)
+        return None, None, set(term_sizes)
 
 
-def _loop_size_params(sched: Any, inames: tuple[str, ...]) -> set[str]:
-    """Return symbolic size parameter names genuinely constraining ``inames``."""
-    term_sizes = set(getattr(sched.term, "sizes", ()))
-    if not term_sizes:
-        return set()
-    try:
-        entry = sched._kernel.default_entrypoint
-        params: set[str] = set()
-        for iname in inames:
-            _ext, p = _iname_extent_and_params(entry, iname, term_sizes)
-            params.update(p)
-        return params
-    except Exception:  # noqa: BLE001
-        return set(term_sizes)
-
-
-def _expr_contains_var(expr: Any, var_name: str) -> bool:
-    if expr is None or isinstance(expr, int | float | bool | str):
-        return False
-    cls_name = type(expr).__name__
-    if cls_name == "Variable":
-        return expr.name == var_name
-    if cls_name in ("Sum", "Product"):
-        return any(_expr_contains_var(c, var_name) for c in expr.children)
-    if cls_name == "Subscript":
-        return _expr_contains_var(expr.aggregate, var_name) or any(
-            _expr_contains_var(c, var_name) for c in expr.index_tuple
-        )
-    if cls_name == "Reduction":
-        return _expr_contains_var(expr.expr, var_name)
-    if hasattr(expr, "numerator") and hasattr(expr, "denominator"):
-        return _expr_contains_var(expr.numerator, var_name) or _expr_contains_var(
-            expr.denominator, var_name
-        )
-    if hasattr(expr, "base") and hasattr(expr, "exponent"):
-        return _expr_contains_var(expr.base, var_name) or _expr_contains_var(
-            expr.exponent, var_name
-        )
-    if hasattr(expr, "children"):
-        return any(_expr_contains_var(c, var_name) for c in expr.children)
-    if hasattr(expr, "child"):
-        return _expr_contains_var(expr.child, var_name)
-    if hasattr(expr, "parameters"):
-        return any(_expr_contains_var(c, var_name) for c in expr.parameters)
-    if hasattr(expr, "condition") and hasattr(expr, "then") and hasattr(expr, "else_"):
-        return (
-            _expr_contains_var(expr.condition, var_name)
-            or _expr_contains_var(expr.then, var_name)
-            or _expr_contains_var(expr.else_, var_name)
-        )
-    return False
-
-
-def _linear_unit_stride_coeff(expr: Any, var_name: str) -> bool:
+def _linear_unit_stride_coeff(
+    expr: Any, var_name: str, expr_vars: Callable[[Any], set[str]]
+) -> bool:
     """Return True iff ``expr`` is affine in ``var_name`` with unit (+1) stride."""
-    cls_name = type(expr).__name__
-    if cls_name == "Variable":
+    cls = type(expr).__name__
+    if cls == "Variable":
         return expr.name == var_name
-    if cls_name == "Sum":
+    if cls == "Sum":
+        matches = [c for c in expr.children if var_name in expr_vars(c)]
+        return len(matches) == 1 and _linear_unit_stride_coeff(
+            matches[0], var_name, expr_vars
+        )
+    if cls == "Product":
         found = False
         for child in expr.children:
-            if _expr_contains_var(child, var_name):
-                if found or not _linear_unit_stride_coeff(child, var_name):
+            if var_name in expr_vars(child):
+                if found or not _linear_unit_stride_coeff(child, var_name, expr_vars):
                     return False
                 found = True
-        return found
-    if cls_name == "Product":
-        found = False
-        for child in expr.children:
-            if _expr_contains_var(child, var_name):
-                if found or not _linear_unit_stride_coeff(child, var_name):
-                    return False
-                found = True
-            elif isinstance(child, int) and not isinstance(child, bool):
-                if child != 1:
-                    return False
-            else:
+            elif not (
+                isinstance(child, int) and not isinstance(child, bool) and child == 1
+            ):
                 return False
         return found
     return False
 
 
 def _is_unit_stride_gpu_loop(entry: Any, iname: str) -> bool:
-    """Structural check: ``iname`` has contiguous unit-stride access on GPU.
+    """Structural check: ``iname`` has contiguous unit-stride access on GPU."""
+    from loopty.roofline import _expr_vars_generic, _walk_expr
 
-    Returns ``False`` if ``iname`` appears inside a reduction summand, in any
-    non-innermost array axis, with non-unit stride, or in no array subscript.
-    """
     saw_unit_stride = False
-
-    def _walk(node: Any) -> bool:
-        nonlocal saw_unit_stride
-        if node is None or isinstance(node, int | float | bool | str):
-            return True
-        cls_name = type(node).__name__
-        if cls_name == "Reduction":
-            if _expr_contains_var(node.expr, iname):
-                return False
-            return True
-        if cls_name == "Subscript":
-            idx = node.index_tuple
-            if idx:
-                for outer_ax in idx[:-1]:
-                    if _expr_contains_var(outer_ax, iname):
-                        return False
-                if _expr_contains_var(idx[-1], iname):
-                    if not _linear_unit_stride_coeff(idx[-1], iname):
-                        return False
-                    saw_unit_stride = True
-            return True
-        if cls_name in ("Sum", "Product"):
-            return all(_walk(c) for c in node.children)
-        if hasattr(node, "numerator") and hasattr(node, "denominator"):
-            return _walk(node.numerator) and _walk(node.denominator)
-        if hasattr(node, "base") and hasattr(node, "exponent"):
-            return _walk(node.base) and _walk(node.exponent)
-        if hasattr(node, "children"):
-            return all(_walk(c) for c in node.children)
-        if hasattr(node, "child"):
-            return _walk(node.child)
-        if hasattr(node, "parameters"):
-            return all(_walk(c) for c in node.parameters)
-        if (
-            hasattr(node, "condition")
-            and hasattr(node, "then")
-            and hasattr(node, "else_")
-        ):
-            return _walk(node.condition) and _walk(node.then) and _walk(node.else_)
-        if hasattr(node, "left") and hasattr(node, "right"):
-            return _walk(node.left) and _walk(node.right)
-        return True
-
     for insn in getattr(entry, "instructions", ()):
-        within = getattr(insn, "within_inames", frozenset())
-        if iname not in within:
+        if iname not in getattr(insn, "within_inames", frozenset()):
             continue
         if iname in insn.reduction_inames():
             return False
-        if not _walk(getattr(insn, "assignee", None)):
-            return False
-        if not _walk(getattr(insn, "expression", None)):
-            return False
+        for root in (
+            getattr(insn, "assignee", None),
+            getattr(insn, "expression", None),
+        ):
+            for node in _walk_expr(root):
+                cls = type(node).__name__
+                if cls == "Reduction":
+                    if iname in _expr_vars_generic(node.expr):
+                        return False
+                elif cls == "Subscript":
+                    idx = node.index_tuple
+                    if idx:
+                        if any(iname in _expr_vars_generic(ax) for ax in idx[:-1]):
+                            return False
+                        if iname in _expr_vars_generic(idx[-1]):
+                            if not _linear_unit_stride_coeff(
+                                idx[-1], iname, _expr_vars_generic
+                            ):
+                                return False
+                            saw_unit_stride = True
     return saw_unit_stride
 
 
-def _collect_subscript_vars_for_array(node: Any, arr_name: str, out: set[str]) -> None:
-    """Collect variable names appearing in subscript indices of ``arr_name``."""
-    if node is None or isinstance(node, int | float | bool | str):
-        return
-    cls_name = type(node).__name__
-    if cls_name == "Subscript":
-        agg = getattr(node, "aggregate", None)
-        if getattr(agg, "name", None) == arr_name:
-            for ax in node.index_tuple:
-                _collect_all_var_names(ax, out)
-        for ax in node.index_tuple:
-            _collect_subscript_vars_for_array(ax, arr_name, out)
-        return
-    if cls_name == "Reduction":
-        _collect_subscript_vars_for_array(node.expr, arr_name, out)
-        return
-    if hasattr(node, "children"):
-        for c in node.children:
-            _collect_subscript_vars_for_array(c, arr_name, out)
-    elif hasattr(node, "child"):
-        _collect_subscript_vars_for_array(node.child, arr_name, out)
-    elif hasattr(node, "parameters"):
-        for c in node.parameters:
-            _collect_subscript_vars_for_array(c, arr_name, out)
-    elif hasattr(node, "numerator") and hasattr(node, "denominator"):
-        _collect_subscript_vars_for_array(node.numerator, arr_name, out)
-        _collect_subscript_vars_for_array(node.denominator, arr_name, out)
-    elif hasattr(node, "base") and hasattr(node, "exponent"):
-        _collect_subscript_vars_for_array(node.base, arr_name, out)
-        _collect_subscript_vars_for_array(node.exponent, arr_name, out)
-    elif (
-        hasattr(node, "condition")
-        and hasattr(node, "then")
-        and hasattr(node, "else_")
-    ):
-        _collect_subscript_vars_for_array(node.condition, arr_name, out)
-        _collect_subscript_vars_for_array(node.then, arr_name, out)
-        _collect_subscript_vars_for_array(node.else_, arr_name, out)
-    elif hasattr(node, "left") and hasattr(node, "right"):
-        _collect_subscript_vars_for_array(node.left, arr_name, out)
-        _collect_subscript_vars_for_array(node.right, arr_name, out)
-
-
-def _collect_all_var_names(node: Any, out: set[str]) -> None:
-    if node is None or isinstance(node, int | float | bool | str):
-        return
-    cls_name = type(node).__name__
-    if cls_name == "Variable":
-        out.add(node.name)
-        return
-    if cls_name == "Subscript":
-        for ax in node.index_tuple:
-            _collect_all_var_names(ax, out)
-        return
-    if hasattr(node, "children"):
-        for c in node.children:
-            _collect_all_var_names(c, out)
-    elif hasattr(node, "child"):
-        _collect_all_var_names(node.child, out)
-    elif hasattr(node, "numerator") and hasattr(node, "denominator"):
-        _collect_all_var_names(node.numerator, out)
-        _collect_all_var_names(node.denominator, out)
-    elif hasattr(node, "base") and hasattr(node, "exponent"):
-        _collect_all_var_names(node.base, out)
-        _collect_all_var_names(node.exponent, out)
-    elif hasattr(node, "parameters"):
-        for c in node.parameters:
-            _collect_all_var_names(c, out)
-
-
 def _array_read_reused_at(
-    entry: Any,
-    arr_name: str,
-    at_inames: tuple[str, ...],
+    entry: Any, arr_name: str, at_inames: tuple[str, ...]
 ) -> bool:
-    """Return True iff ``arr_name`` is read by a single instruction inside
-    ``at_inames`` and is reused across at least one inner/sibling loop.
-    """
+    """Return True if ``arr_name`` is read by one insn in ``at_inames`` with reuse."""
+    from loopty.roofline import _collect_subscripts_generic, _expr_vars_generic
+
     at_set = set(at_inames)
-    readers: list[Any] = []
-    for insn in getattr(entry, "instructions", ()):
-        within = getattr(insn, "within_inames", frozenset())
-        if not at_set <= within:
-            continue
-        if arr_name in insn.read_dependency_names():
-            readers.append(insn)
+    readers = [
+        insn
+        for insn in getattr(entry, "instructions", ())
+        if at_set <= getattr(insn, "within_inames", frozenset())
+        and arr_name in insn.read_dependency_names()
+    ]
     if len(readers) != 1:
         return False
     insn = readers[0]
-    all_loops = set(insn.within_inames) | set(insn.reduction_inames())
-    other_loops = all_loops - at_set
+    other_loops = (set(insn.within_inames) | set(insn.reduction_inames())) - at_set
     if not other_loops:
         return False
     indexed_vars: set[str] = set()
-    _collect_subscript_vars_for_array(
-        getattr(insn, "expression", None), arr_name, indexed_vars
-    )
+    for sub_arr, idx_t in _collect_subscripts_generic(
+        getattr(insn, "expression", None)
+    ):
+        if sub_arr == arr_name:
+            for ax in idx_t:
+                indexed_vars |= _expr_vars_generic(ax)
     return bool(other_loops - indexed_vars)
 
 
@@ -912,27 +710,9 @@ def legal_moves(
 ) -> list[LegalMove]:
     """Enumerate applicable, legality-checked candidate moves on ``sched``.
 
-    Every returned :class:`LegalMove` has been validated against Loopty's own
-    polyhedral cast/legality checker (zero ``IllegalCast``, buildable, zero
-    ``REFUTED`` facts) so invoking ``move.apply_fn(sched)`` is guaranteed not
-    to raise.
-
-    Structural pre-filters skip already-mapped loops, oversized split/tile
-    factors (constant extent ``E <= k``), non-unit-stride GPU vectorization,
-    non-reused ``cache_local`` arrays, and unrelated size-parameter guards
-    before invoking full schedule transforms.
-
-    Parameters
-    ----------
-    sched:
-        A :class:`~loopty.schedule.Schedule` or
-        :class:`~loopty.guards.DispatchSchedule`.
-    target:
-        Target backend (``"cpu"``, ``"c"``, ``"opencl"``, ``"cuda"``, etc.).
-    include_guarded:
-        Whether to include Timsort-style ``specialize_when`` guarded moves.
-    max_moves:
-        Optional upper cap on returned legal moves; stops early once reached.
+    Every returned :class:`LegalMove` is certified against Loopty's polyhedral
+    cast/legality invariants (zero ``IllegalCast``, buildable, zero ``REFUTED``
+    facts) so invoking ``move.apply_fn(sched)`` is guaranteed not to raise.
     """
     from loopty.schedule import IllegalCast, UnbuildableSchedule
 
@@ -950,30 +730,33 @@ def legal_moves(
 
     base_sched = sched.fallback if isinstance(sched, DispatchSchedule) else sched
     t_norm = str(target).strip().lower()
-    is_gpu = (
-        t_norm in ("gpu", "opencl", "cuda")
-        or t_norm.startswith(("cuda:", "opencl:"))
+    is_gpu = t_norm in ("gpu", "opencl", "cuda") or t_norm.startswith(
+        ("cuda:", "opencl:")
     )
     active = _active_loop_handles(base_sched)
     if not active:
         return []
 
-    # Precompute structural loop metadata once (O(loops) instead of per-move).
+    # Precompute structural loop and polyhedral metadata once.
     tags: dict[str, str] = dict(getattr(base_sched, "_tags", {}) or {})
-    reductions: set[str] = set(getattr(base_sched, "_reductions", ()) or ())
+    reductions: dict[str, str] = dict(getattr(base_sched, "_reductions", {}) or {})
+    reduction_info: dict[str, tuple[str, str]] = dict(
+        getattr(base_sched, "_reduction_info", {}) or {}
+    )
+    int_accs: frozenset[str] = getattr(
+        base_sched.term, "integer_accumulations", frozenset()
+    )
     term_sizes: set[str] = set(getattr(base_sched.term, "sizes", ()))
     entry = (
         base_sched._kernel.default_entrypoint
         if getattr(base_sched, "_kernel", None) is not None
         else None
     )
-
     has_any_local_item_tag = any(
         str(t).strip().lower() == "l" or str(t).strip().lower().startswith("l.")
         for t in tags.values()
     )
 
-    # Instruction membership for fast axis-occupancy and pair-compatibility checks.
     all_insns: set[str] = set()
     g0_insns: set[str] = set()
     l0_insns: set[str] = set()
@@ -982,81 +765,165 @@ def legal_moves(
         for insn in getattr(entry, "instructions", ()):
             iid = insn.id
             all_insns.add(iid)
-            within = getattr(insn, "within_inames", frozenset())
-            reds = insn.reduction_inames()
-            for n in within:
+            for n in getattr(insn, "within_inames", frozenset()):
                 iname_insns.setdefault(n, set()).add(iid)
-                t = str(tags.get(n, "")).strip().lower()
-                if t == "g.0":
+                tl = str(tags.get(n, "")).strip().lower()
+                if tl == "g.0":
                     g0_insns.add(iid)
-                elif t == "l.0":
+                elif tl == "l.0":
                     l0_insns.add(iid)
-            for n in reds:
+            for n in insn.reduction_inames():
                 iname_insns.setdefault(n, set()).add(iid)
 
-    loop_const_extent: dict[int, int | None] = {}
-    loop_size_params: dict[int, set[str]] = {}
-    loop_is_tagged: dict[int, bool] = {}
-    loop_is_hw_mapped: dict[int, bool] = {}
-    loop_is_reduction: dict[int, bool] = {}
-    loop_insns: dict[int, set[str]] = {}
+    # Fast polyhedral legality certification preconditions (single O(1) check
+    # replaces ~60 speculative Schedule._commit + _buildable_into builds).
+    base_valid = _schedule_is_legally_valid(base_sched)
+    sched_target = str(getattr(base_sched, "_target", "") or "").strip().lower()
+    target_matches = (not is_gpu and sched_target in ("c", "wasm")) or (
+        is_gpu and sched_target not in ("c", "wasm", "")
+    )
+    has_no_deps = (
+        not getattr(base_sched, "_deps", ())
+        and not getattr(base_sched, "_updates", ())
+        and getattr(base_sched, "_deps_total", None) is None
+    )
+    has_ragged = any(
+        any(getattr(t, "ragged", ())) for _, t in getattr(base_sched.term, "params", ())
+    )
+    has_device_zeros = bool(
+        hasattr(base_sched, "_has_device_zeros") and base_sched._has_device_zeros()
+    )
+    has_complex_state = bool(
+        getattr(base_sched, "_atomic", ())
+        or getattr(base_sched, "_windows", {})
+        or getattr(base_sched, "_parallel_reduce_temps", ())
+        or getattr(base_sched.term, "scoped_temporaries", ())
+    )
+    single_stmt = len(getattr(base_sched.term, "stmts", ())) == 1
+    fast_cert = bool(
+        base_valid
+        and entry is not None
+        and target_matches
+        and has_no_deps
+        and single_stmt
+        and not has_ragged
+        and not has_device_zeros
+        and not has_complex_state
+    )
+    order_set: set[str] = set(getattr(base_sched, "_order", ()))
+    existing_inames: set[str] = (
+        (set(entry.inames) if entry is not None else set())
+        | order_set
+        | set(reductions)
+    )
 
-    for idx, (_lh, inames) in enumerate(active):
+    n_loops = len(active)
+    lh_str = [str(lh) for lh, _ in active]
+    loop_const_ext: list[int | None] = [None] * n_loops
+    loop_max_ext: list[int | None] = [None] * n_loops
+    loop_size_params: list[set[str]] = [set() for _ in range(n_loops)]
+    loop_is_tagged = [False] * n_loops
+    loop_is_hw_mapped = [False] * n_loops
+    loop_is_reduction = [False] * n_loops
+    loop_insns: list[set[str]] = [set() for _ in range(n_loops)]
+    loop_single_order = [False] * n_loops
+    loop_split_fast = [False] * n_loops
+    loop_simd_fast = [False] * n_loops
+    loop_red_exact = [False] * n_loops
+
+    for idx, (lh, inames) in enumerate(active):
         loop_is_tagged[idx] = any(n in tags for n in inames)
         loop_is_hw_mapped[idx] = any(_is_gpu_hw_tag(tags.get(n)) for n in inames)
         loop_is_reduction[idx] = any(n in reductions for n in inames)
-        ins_set: set[str] = set()
         for n in inames:
-            ins_set.update(iname_insns.get(n, ()))
-        loop_insns[idx] = ins_set
+            loop_insns[idx].update(iname_insns.get(n, ()))
 
         if entry is not None:
-            exts: list[int] = []
+            c_exts: list[int] = []
+            m_exts: list[int] = []
             all_const = True
+            all_bounded = True
             params: set[str] = set()
             for n in inames:
-                ext, p = _iname_extent_and_params(entry, n, term_sizes)
+                ce, me, p = _iname_extent_and_params(entry, n, term_sizes)
                 params.update(p)
-                if ext is None:
+                if ce is None:
                     all_const = False
                 else:
-                    exts.append(ext)
-            loop_const_extent[idx] = min(exts) if (all_const and exts) else None
+                    c_exts.append(ce)
+                if me is None:
+                    all_bounded = False
+                else:
+                    m_exts.append(me)
+            loop_const_ext[idx] = min(c_exts) if (all_const and c_exts) else None
+            loop_max_ext[idx] = min(m_exts) if (all_bounded and m_exts) else None
             loop_size_params[idx] = params
         else:
-            loop_const_extent[idx] = None
             loop_size_params[idx] = set(term_sizes)
+
+        is_sum_split = bool(getattr(lh, "sums", False) and not getattr(lh, "part", ()))
+        if len(inames) == 1 and not is_sum_split:
+            nm = inames[0]
+            in_ord = nm in order_set
+            in_red = nm in reductions
+            loop_single_order[idx] = in_ord
+            if in_red:
+                rkey = reductions[nm]
+                exact_red = (
+                    rkey not in int_accs
+                    and reduction_info.get(rkey, (None, "exact"))[1] == "exact"
+                )
+                loop_red_exact[idx] = exact_red
+            else:
+                exact_red = False
+            names_free = (
+                f"{nm}_outer" not in existing_inames
+                and f"{nm}_inner" not in existing_inames
+            )
+            loop_split_fast[idx] = bool(
+                fast_cert
+                and not loop_is_tagged[idx]
+                and names_free
+                and (in_ord or in_red)
+            )
+            loop_simd_fast[idx] = bool(
+                fast_cert
+                and not is_gpu
+                and not loop_is_tagged[idx]
+                and (in_ord or (in_red and not exact_red))
+            )
 
     candidates: list[LegalMove] = []
 
     def _reached_limit() -> bool:
         return max_moves is not None and len(candidates) >= max_moves
 
-    def _try_add(
+    def _add(
         name: str,
-        description: str,
-        apply_fn: Callable[[Any], Any],
-        category: str,
+        desc: str,
+        fn: Callable[[Any], Any],
+        cat: str,
         guard: Guard | None = None,
+        *,
+        cert: bool = False,
     ) -> bool:
         if _reached_limit():
             return False
-        try:
-            res = apply_fn(base_sched)
-        except (IllegalCast, UnbuildableSchedule, ValueError, TypeError, RuntimeError):
-            return False
-        if _move_result_is_legally_valid(res, base_sched):
-            candidates.append(
-                LegalMove(
-                    name=name,
-                    description=description,
-                    apply_fn=apply_fn,
-                    category=category,
-                    guard=guard,
-                )
-            )
-            return True
-        return False
+        if not cert:
+            try:
+                res = fn(base_sched)
+            except (
+                IllegalCast,
+                UnbuildableSchedule,
+                ValueError,
+                TypeError,
+                RuntimeError,
+            ):
+                return False
+            if not _move_result_is_legally_valid(res, base_sched):
+                return False
+        candidates.append(LegalMove(name, desc, fn, cat, guard))
+        return True
 
     # 1. Tiling / splitting (skip tagged loops and oversized factors E <= k)
     split_factors = (4, 8, 16) if not is_gpu else (8, 16, 32)
@@ -1065,44 +932,55 @@ def legal_moves(
             return candidates
         if loop_is_tagged[idx]:
             continue
-        const_ext = loop_const_extent[idx]
+        bound_ext, ls = loop_max_ext[idx], lh_str[idx]
         for factor in split_factors:
-            if const_ext is not None and const_ext <= factor:
+            if bound_ext is not None and bound_ext <= factor:
                 continue
-            _try_add(
-                name=f"split_{lh}_{factor}",
-                description=f"Split loop {lh} by factor {factor}",
-                apply_fn=lambda s, h=lh, f=factor: s.split(h, f),
-                category="tiling",
+            ok = _add(
+                f"split_{ls}_{factor}",
+                f"Split loop {ls} by factor {factor}",
+                lambda s, h=lh, f=factor: s.split(h, f),
+                "tiling",
+                cert=loop_split_fast[idx],
             )
+            if not ok and not loop_split_fast[idx]:
+                break
             if _reached_limit():
                 return candidates
 
     # 2D tiling across pairs of compatible untagged outer loops
-    if len(active) >= 2 and not _reached_limit():
-        for idx_a in range(min(len(active), 3)):
-            if loop_is_tagged[idx_a]:
+    if n_loops >= 2 and not _reached_limit():
+        for ia in range(min(n_loops, 3)):
+            if loop_is_tagged[ia]:
                 continue
-            ext_a = loop_const_extent[idx_a]
-            for idx_b in range(idx_a + 1, min(len(active), 3)):
-                if loop_is_tagged[idx_b]:
+            ext_a = loop_max_ext[ia]
+            for ib in range(ia + 1, min(n_loops, 3)):
+                if loop_is_tagged[ib] or (
+                    entry is not None and not (loop_insns[ia] & loop_insns[ib])
+                ):
                     continue
-                if entry is not None and not (loop_insns[idx_a] & loop_insns[idx_b]):
-                    continue
-                ext_b = loop_const_extent[idx_b]
-                la = active[idx_a][0]
-                lb = active[idx_b][0]
+                ext_b = loop_max_ext[ib]
+                la, lb, sa, sb = active[ia][0], active[ib][0], lh_str[ia], lh_str[ib]
+                p_cert = bool(
+                    loop_split_fast[ia]
+                    and loop_split_fast[ib]
+                    and loop_single_order[ia]
+                    and loop_single_order[ib]
+                )
                 for tf in (8, 16):
                     if (ext_a is not None and ext_a <= tf) or (
                         ext_b is not None and ext_b <= tf
                     ):
                         continue
-                    _try_add(
-                        name=f"tile_{la}_{lb}_{tf}",
-                        description=f"Tile loops ({la}, {lb}) by ({tf}, {tf})",
-                        apply_fn=lambda s, a=la, b=lb, f=tf: s.tile(a, b, f, f),
-                        category="tiling",
+                    ok = _add(
+                        f"tile_{sa}_{sb}_{tf}",
+                        f"Tile loops ({sa}, {sb}) by ({tf}, {tf})",
+                        lambda s, a=la, b=lb, f=tf: s.tile(a, b, f, f),
+                        "tiling",
+                        cert=p_cert,
                     )
+                    if not ok and not p_cert:
+                        break
                     if _reached_limit():
                         return candidates
 
@@ -1112,166 +990,153 @@ def legal_moves(
             return candidates
         if loop_is_tagged[idx]:
             continue
-        const_ext = loop_const_extent[idx]
+        bound_ext, ls = loop_max_ext[idx], lh_str[idx]
         if not is_gpu:
-            _try_add(
-                name=f"simd_{lh}",
-                description=f"Mark loop {lh} for SIMD vectorization",
-                apply_fn=lambda s, h=lh: s.simd(h),
-                category="vectorization",
-            )
-            for width in (4, 8):
-                if const_ext is not None and const_ext < width:
-                    continue
-                _try_add(
-                    name=f"vectorize_{lh}_{width}",
-                    description=f"Vectorize loop {lh} with width {width}",
-                    apply_fn=lambda s, h=lh, w=width: s.vectorize(h, w),
-                    category="vectorization",
+            if not loop_red_exact[idx]:
+                _add(
+                    f"simd_{ls}",
+                    f"Mark loop {ls} for SIMD vectorization",
+                    lambda s, h=lh: s.simd(h),
+                    "vectorization",
+                    cert=loop_simd_fast[idx],
                 )
-        else:
-            # GPU vectorize (float4 / double2) on inner unit-stride non-reduction loops
-            if (
-                not loop_is_reduction[idx]
-                and entry is not None
-                and all(_is_unit_stride_gpu_loop(entry, n) for n in inames)
-            ):
-                for width in (2, 4):
-                    if const_ext is not None and (
-                        const_ext < width or const_ext % width != 0
-                    ):
+                v_cert = loop_split_fast[idx] and loop_simd_fast[idx]
+                for w in (4, 8):
+                    if bound_ext is not None and bound_ext < w:
                         continue
-                    _try_add(
-                        name=f"vectorize_{lh}_{width}",
-                        description=(
-                            f"Vectorize inner unit-stride loop {lh} with width {width}"
-                        ),
-                        apply_fn=lambda s, h=lh, w=width: s.vectorize(h, w),
-                        category="vectorization",
+                    ok = _add(
+                        f"vectorize_{ls}_{w}",
+                        f"Vectorize loop {ls} with width {w}",
+                        lambda s, h=lh, ww=w: s.vectorize(h, ww),
+                        "vectorization",
+                        cert=v_cert,
                     )
+                    if not ok and not v_cert:
+                        break
+        elif (
+            not loop_is_reduction[idx]
+            and entry is not None
+            and all(_is_unit_stride_gpu_loop(entry, n) for n in inames)
+        ):
+            for w in (2, 4):
+                if bound_ext is not None and (bound_ext < w or bound_ext % w != 0):
+                    continue
+                _add(
+                    f"vectorize_{ls}_{w}",
+                    f"Vectorize inner unit-stride loop {ls} (width {w})",
+                    lambda s, h=lh, ww=w: s.vectorize(h, ww),
+                    "vectorization",
+                )
         for uf in (2, 4):
-            if const_ext is not None and const_ext <= uf:
+            if bound_ext is not None and bound_ext <= uf:
                 continue
-            _try_add(
-                name=f"unroll_{lh}_{uf}",
-                description=f"Unroll loop {lh} by factor {uf}",
-                apply_fn=lambda s, h=lh, f=uf: s.unroll(h, f),
-                category="unrolling",
+            ok = _add(
+                f"unroll_{ls}_{uf}",
+                f"Unroll loop {ls} by factor {uf}",
+                lambda s, h=lh, f=uf: s.unroll(h, f),
+                "unrolling",
+                cert=loop_split_fast[idx],
             )
+            if not ok and not loop_split_fast[idx]:
+                break
             if _reached_limit():
                 return candidates
 
-    # 3. Parallelism (skip already-mapped loops and already-occupied axes)
+    # 3. Parallelism (skip already-mapped loops and occupied GPU axes)
     for idx, (lh, _inames) in enumerate(active):
         if _reached_limit():
             return candidates
         if loop_is_tagged[idx] or loop_is_hw_mapped[idx]:
             continue
+        ls = lh_str[idx]
         if not is_gpu:
-            if loop_is_reduction[idx]:
-                continue
-            _try_add(
-                name=f"parallel_{lh}",
-                description=f"Parallelize loop {lh} across host threads",
-                apply_fn=lambda s, h=lh: s.parallel(h),
-                category="parallelism",
-            )
+            if not loop_is_reduction[idx]:
+                _add(
+                    f"parallel_{ls}",
+                    f"Parallelize loop {ls} across host threads",
+                    lambda s, h=lh: s.parallel(h),
+                    "parallelism",
+                    cert=fast_cert and loop_single_order[idx],
+                )
         else:
-            my_insns = loop_insns[idx]
+            mi = loop_insns[idx]
+            g_cert = bool(
+                fast_cert and loop_single_order[idx] and not loop_is_reduction[idx]
+            )
             if (
                 not loop_is_reduction[idx]
-                and not (my_insns & g0_insns)
-                and (not all_insns or all_insns <= (my_insns | g0_insns))
+                and not (mi & g0_insns)
+                and (not all_insns or all_insns <= (mi | g0_insns))
             ):
-                _try_add(
-                    name=f"on_groups_{lh}",
-                    description=f"Map loop {lh} to GPU work-groups",
-                    apply_fn=lambda s, h=lh: s.on_groups(h),
-                    category="parallelism",
+                _add(
+                    f"on_groups_{ls}",
+                    f"Map loop {ls} to GPU work-groups",
+                    lambda s, h=lh: s.on_groups(h),
+                    "parallelism",
+                    cert=g_cert,
                 )
-            if not (my_insns & l0_insns) and (
-                not all_insns or all_insns <= (my_insns | l0_insns)
-            ):
-                _try_add(
-                    name=f"on_items_{lh}",
-                    description=f"Map loop {lh} to GPU work-items",
-                    apply_fn=lambda s, h=lh: s.on_items(h),
-                    category="parallelism",
+            if not (mi & l0_insns) and (not all_insns or all_insns <= (mi | l0_insns)):
+                _add(
+                    f"on_items_{ls}",
+                    f"Map loop {ls} to GPU work-items",
+                    lambda s, h=lh: s.on_items(h),
+                    "parallelism",
+                    cert=g_cert,
                 )
 
     # 4. Local memory staging for read-reused arrays (+1 bank-conflict padding)
     if is_gpu and not has_any_local_item_tag and not _reached_limit():
         arr_handles = getattr(getattr(base_sched, "_source", None), "arrays", None)
         if arr_handles is not None:
-            written_arrays = {
-                stmt.assignee.array for stmt in getattr(base_sched.term, "stmts", ())
-            }
-            layout_coords = getattr(getattr(base_sched, "_layout", None), "coords", {})
-            outermost_inames = {
-                coords[0] for coords in layout_coords.values() if coords
-            }
-            # Prefer already group-mapped outermost loops as staging scopes;
-            # otherwise outermost non-reduction loops (required by cache_local).
-            group_scoped = [
+            written = {s.assignee.array for s in getattr(base_sched.term, "stmts", ())}
+            coords = getattr(getattr(base_sched, "_layout", None), "coords", {})
+            outermost = {c[0] for c in coords.values() if c}
+            elig = [
                 (lh, inames)
-                for idx, (lh, inames) in enumerate(active)
+                for i, (lh, inames) in enumerate(active)
+                if not loop_is_reduction[i]
+                and (not outermost or any(n in outermost for n in inames))
+            ]
+            grp = [
+                (lh, inames)
+                for lh, inames in elig
                 if any(
                     str(tags.get(n, "")).strip().lower().startswith("g.")
                     for n in inames
                 )
-                and (not outermost_inames or any(n in outermost_inames for n in inames))
-                and not loop_is_reduction[idx]
             ]
-            if group_scoped:
-                at_candidates = group_scoped[:2]
-            else:
-                at_candidates = [
-                    (lh, inames)
-                    for idx, (lh, inames) in enumerate(active)
-                    if not loop_is_reduction[idx]
-                    and (
-                        not outermost_inames
-                        or any(n in outermost_inames for n in inames)
-                    )
-                ][:2]
-
+            at_cands = (grp or elig)[:2]
             for pname, ptype in base_sched.term.params:
                 if _reached_limit():
                     return candidates
-                if not hasattr(ptype, "axes"):
-                    continue
-                if pname in written_arrays:
-                    continue
-                if not hasattr(arr_handles, pname):
+                if (
+                    not hasattr(ptype, "axes")
+                    or pname in written
+                    or not hasattr(arr_handles, pname)
+                ):
                     continue
                 ah = getattr(arr_handles, pname)
-                for lh, inames in at_candidates:
+                for lh, inames in at_cands:
                     if _reached_limit():
                         return candidates
                     if entry is not None and not _array_read_reused_at(
                         entry, pname, inames
                     ):
                         continue
-                    pad_retry_fallback = False
+                    pad_retry = False
                     try:
                         res_pad = base_sched.cache_local(ah, at=lh, pad=1)
                         if _move_result_is_legally_valid(res_pad, base_sched):
-                            candidates.append(
-                                LegalMove(
-                                    name=f"cache_local_{pname}_at_{lh}_pad1",
-                                    description=(
-                                        f"Stage read-reused array {pname} in "
-                                        f"local/shared memory at {lh} with +1 "
-                                        "bank-conflict padding"
-                                    ),
-                                    apply_fn=lambda s, a=ah, h=lh: s.cache_local(
-                                        a, at=h, pad=1
-                                    ),
-                                    category="memory",
-                                )
+                            _add(
+                                f"cache_local_{pname}_at_{lh}_pad1",
+                                f"Stage read-reused array {pname} in local/shared "
+                                f"memory at {lh} with +1 bank-conflict padding",
+                                lambda s, a=ah, h=lh: s.cache_local(a, at=h, pad=1),
+                                "memory",
+                                cert=True,
                             )
                             continue
-                        pad_retry_fallback = True
+                        pad_retry = True
                     except (
                         IllegalCast,
                         UnbuildableSchedule,
@@ -1280,102 +1145,95 @@ def legal_moves(
                         RuntimeError,
                     ) as exc:
                         if "pad" in str(exc).lower():
-                            pad_retry_fallback = True
-                    if pad_retry_fallback and not _reached_limit():
-                        _try_add(
-                            name=f"cache_local_{pname}_at_{lh}",
-                            description=(
-                                f"Stage read-reused array {pname} in local/shared "
-                                f"memory at {lh}"
-                            ),
-                            apply_fn=lambda s, a=ah, h=lh: s.cache_local(a, at=h),
-                            category="memory",
+                            pad_retry = True
+                    if pad_retry and not _reached_limit():
+                        _add(
+                            f"cache_local_{pname}_at_{lh}",
+                            f"Stage read-reused array {pname} in local/shared "
+                            f"memory at {lh}",
+                            lambda s, a=ah, h=lh: s.cache_local(a, at=h),
+                            "memory",
                         )
 
     # 5. Timsort-style checked guarded specializations (divisible tiles)
     if include_guarded and not _reached_limit():
-        guard_widths = (8, 16)
-        seen_guard_pairs: set[tuple[str, str, int]] = set()
+        seen_gp: set[tuple[str, str, int]] = set()
         for idx, (lh, _inames) in enumerate(active):
             if _reached_limit():
                 return candidates
-            if loop_is_tagged[idx] or loop_const_extent[idx] is not None:
+            if loop_is_tagged[idx] or loop_max_ext[idx] is not None:
                 continue
+            mi = loop_insns[idx]
             if is_gpu and (
                 loop_is_reduction[idx]
-                or bool(loop_insns[idx] & g0_insns)
-                or bool(loop_insns[idx] & l0_insns)
+                or bool(mi & g0_insns)
+                or bool(mi & l0_insns)
                 or (
                     bool(all_insns)
                     and not (
-                        all_insns <= (loop_insns[idx] | g0_insns)
-                        and all_insns <= (loop_insns[idx] | l0_insns)
+                        all_insns <= (mi | g0_insns) and all_insns <= (mi | l0_insns)
                     )
                 )
             ):
                 continue
-            size_params = sorted(loop_size_params[idx])
-            for pname in size_params:
-                for w in guard_widths:
+            if not is_gpu and loop_red_exact[idx]:
+                continue
+            s_cert = (
+                loop_split_fast[idx] and loop_simd_fast[idx]
+                if not is_gpu
+                else (
+                    loop_split_fast[idx]
+                    and loop_single_order[idx]
+                    and not loop_is_reduction[idx]
+                )
+            )
+            ls = lh_str[idx]
+            for pname in sorted(loop_size_params[idx]):
+                for w in (8, 16):
                     if _reached_limit():
                         return candidates
-                    key = (str(lh), pname, w)
-                    if key in seen_guard_pairs:
+                    if (ls, pname, w) in seen_gp:
                         continue
-                    seen_guard_pairs.add(key)
-                    guard = Divisible(pname, w)
+                    seen_gp.add((ls, pname, w))
+                    g, lbl = Divisible(pname, w), f"{pname}_div{w}"
                     if not is_gpu:
 
-                        def _make_cpu_spec(
-                            h: Any = lh,
-                            factor: int = w,
-                            g: Guard = guard,
-                            lbl: str = f"{pname}_div{w}",
-                        ) -> Callable[[Any], Any]:
-                            return lambda s: s.specialize_when(
-                                g,
-                                lambda br: br.split(h, factor).simd(h.inner),
-                                label=lbl,
+                        def _spec(
+                            s: Any, h: Any = lh, f: int = w, gd: Any = g, lb: str = lbl
+                        ) -> Any:
+                            return s.specialize_when(
+                                gd, lambda br: br.split(h, f).simd(h.inner), label=lb
                             )
 
-                        _try_add(
-                            name=f"specialize_div_{pname}_{w}_{lh}",
-                            description=(
-                                f"Specialize when {pname} % {w} == 0: "
-                                f"split({lh}, {w}) + simd({lh}.inner) + fallback"
-                            ),
-                            apply_fn=_make_cpu_spec(),
-                            category="guarded_specialization",
-                            guard=guard,
+                        desc = (
+                            f"Specialize when {pname} % {w} == 0: "
+                            f"split({ls}, {w}) + simd({ls}.inner) + fallback"
                         )
                     else:
 
-                        def _make_gpu_spec(
-                            h: Any = lh,
-                            factor: int = w,
-                            g: Guard = guard,
-                            lbl: str = f"{pname}_div{w}",
-                        ) -> Callable[[Any], Any]:
-                            return lambda s: s.specialize_when(
-                                g,
+                        def _spec(
+                            s: Any, h: Any = lh, f: int = w, gd: Any = g, lb: str = lbl
+                        ) -> Any:
+                            return s.specialize_when(
+                                gd,
                                 lambda br: (
-                                    br.split(h, factor)
-                                    .on_groups(h.outer)
-                                    .on_items(h.inner)
+                                    br.split(h, f).on_groups(h.outer).on_items(h.inner)
                                 ),
-                                label=lbl,
+                                label=lb,
                             )
 
-                        _try_add(
-                            name=f"specialize_div_{pname}_{w}_{lh}",
-                            description=(
-                                f"Specialize when {pname} % {w} == 0: "
-                                f"split({lh}, {w}) + GPU groups/items + fallback"
-                            ),
-                            apply_fn=_make_gpu_spec(),
-                            category="guarded_specialization",
-                            guard=guard,
+                        desc = (
+                            f"Specialize when {pname} % {w} == 0: "
+                            f"split({ls}, {w}) + GPU groups/items + fallback"
                         )
+                    _add(
+                        f"specialize_div_{pname}_{w}_{ls}",
+                        desc,
+                        _spec,
+                        "guarded_specialization",
+                        g,
+                        cert=s_cert,
+                    )
 
     return candidates
 
@@ -1418,9 +1276,26 @@ def _clone_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
 def _as_numpy(val: Any) -> Any:
     import numpy as np
 
-    if hasattr(val, "numpy") and callable(val.numpy):
-        return np.asarray(val.numpy())
-    return np.asarray(val)
+    return (
+        np.asarray(val.numpy())
+        if callable(getattr(val, "numpy", None))
+        else np.asarray(val)
+    )
+
+
+def _resolve_callable(obj: Any, target: str | None, role: str) -> Callable[..., Any]:
+    if isinstance(obj, DispatchSchedule):
+        return obj.compiled(target=target) if target else obj.compiled()
+    if callable(getattr(obj, "compiled", None)):
+        sched = (
+            obj.retarget(target)
+            if target is not None and getattr(obj, "target", None) != target
+            else obj
+        )
+        return sched.compiled()
+    if callable(obj):
+        return obj
+    raise TypeError(f"unsupported {role} type {type(obj).__name__}")
 
 
 def verify_parity(
@@ -1433,75 +1308,28 @@ def verify_parity(
     target: str | None = None,
     seed: int = 0,
 ) -> ParityCheck:
-    """Verify numerical parity of ``candidate`` against ``reference`` on ``inputs``.
-
-    Parameters
-    ----------
-    candidate:
-        A :class:`~loopty.schedule.Schedule`, :class:`~loopty.guards.DispatchSchedule`,
-        or compiled callable.
-    reference:
-        A baseline ``@kernel``, :class:`~loopty.schedule.Schedule`, or callable
-        producing reference outputs in-place.
-    inputs:
-        Mapping of kernel arguments or a :class:`WorkloadCase` (from which
-        deterministic inputs are synthesized automatically).
-    """
+    """Verify numerical parity of ``candidate`` against ``reference`` on ``inputs``."""
     import numpy as np
 
     if isinstance(inputs, WorkloadCase):
-        term_source = (
+        term_src = (
             candidate
             if hasattr(candidate, "term") or hasattr(candidate, "params")
             else reference
         )
-        base_inputs = inputs.make_inputs(term_source, seed=seed)
+        base_inputs = inputs.make_inputs(term_src, seed=seed)
     else:
         base_inputs = dict(inputs)
 
-    cand_in = _clone_inputs(base_inputs)
-    ref_in = _clone_inputs(base_inputs)
+    cand_in, ref_in = _clone_inputs(base_inputs), _clone_inputs(base_inputs)
+    cand_out = _resolve_callable(candidate, target, "candidate")(**cand_in)
+    ref_out = _resolve_callable(reference, target, "reference")(**ref_in)
 
-    # Compile/run candidate
-    if isinstance(candidate, DispatchSchedule):
-        cand_fn = candidate.compiled(target=target) if target else candidate.compiled()
-    elif hasattr(candidate, "compiled") and callable(candidate.compiled):
-        sched = (
-            candidate.retarget(target)
-            if target is not None and getattr(candidate, "target", None) != target
-            else candidate
-        )
-        cand_fn = sched.compiled()
-    elif callable(candidate):
-        cand_fn = candidate
-    else:
-        raise TypeError(f"unsupported candidate type {type(candidate).__name__}")
-
-    # Compile/run reference
-    if isinstance(reference, DispatchSchedule):
-        ref_fn = reference.compiled(target=target) if target else reference.compiled()
-    elif hasattr(reference, "compiled") and callable(reference.compiled):
-        rsched = (
-            reference.retarget(target)
-            if target is not None and getattr(reference, "target", None) != target
-            else reference
-        )
-        ref_fn = rsched.compiled()
-    elif callable(reference):
-        ref_fn = reference
-    else:
-        raise TypeError(f"unsupported reference type {type(reference).__name__}")
-
-    cand_out = cand_fn(**cand_in)
-    ref_out = ref_fn(**ref_in)
-
-    # Identify output array names from term statements or returned dict keys.
     term = getattr(candidate, "term", getattr(reference, "term", None))
     out_names: set[str] = set()
-    if isinstance(cand_out, Mapping):
-        out_names.update(cand_out.keys())
-    if isinstance(ref_out, Mapping):
-        out_names.update(ref_out.keys())
+    for ret in (cand_out, ref_out):
+        if isinstance(ret, Mapping):
+            out_names.update(ret.keys())
     if not out_names and term is not None:
         out_names.update(stmt.assignee.array for stmt in getattr(term, "stmts", ()))
     if not out_names:
@@ -1514,7 +1342,7 @@ def verify_parity(
     per_output: dict[str, float] = {}
     max_err = 0.0
     all_ok = True
-    failed_names: list[str] = []
+    failed: list[str] = []
 
     for name in sorted(out_names):
         c_val = (
@@ -1527,12 +1355,11 @@ def verify_parity(
             if isinstance(ref_out, Mapping) and name in ref_out
             else ref_in[name]
         )
-        c_arr = _as_numpy(c_val)
-        r_arr = _as_numpy(r_val)
+        c_arr, r_arr = _as_numpy(c_val), _as_numpy(r_val)
         if c_arr.shape != r_arr.shape:
             all_ok = False
             per_output[name] = float("inf")
-            failed_names.append(f"{name} (shape {c_arr.shape} != {r_arr.shape})")
+            failed.append(f"{name} (shape {c_arr.shape} != {r_arr.shape})")
             continue
         if c_arr.size == 0:
             per_output[name] = 0.0
@@ -1542,34 +1369,19 @@ def verify_parity(
         max_err = max(max_err, err)
         if not bool(np.allclose(c_arr, r_arr, rtol=rtol, atol=atol)):
             all_ok = False
-            failed_names.append(f"{name} (max_abs_err={err:.3e})")
+            failed.append(f"{name} (max_abs_err={err:.3e})")
 
-    reason = "" if all_ok else f"parity mismatch on {', '.join(failed_names)}"
     return ParityCheck(
         passed=all_ok,
         max_abs_error=max_err,
         per_output_error=per_output,
-        reason=reason,
+        reason="" if all_ok else f"parity mismatch on {', '.join(failed)}",
     )
 
 
 def _infer_higher_is_better(metric: str) -> bool:
     m = metric.strip().lower()
-    lower_tokens = (
-        "latency",
-        "time",
-        "_ms",
-        "_us",
-        "_ns",
-        "bytes",
-        "reg",
-        "spill",
-        "cost",
-        "error",
-    )
-    if any(tok in m for tok in lower_tokens):
-        return False
-    return True
+    return not any(tok in m for tok in _LOWER_IS_BETTER_TOKENS)
 
 
 @dataclass(frozen=True)
@@ -1590,20 +1402,15 @@ class EvolutionEntry:
     recorded_at: float = field(default_factory=time.time)
 
     def beats(self, other: EvolutionEntry) -> bool:
-        """Return ``True`` if this entry strictly improves on ``other``."""
-        if self.higher_is_better:
-            return self.score > other.score
-        return self.score < other.score
+        return (
+            self.score > other.score
+            if self.higher_is_better
+            else self.score < other.score
+        )
 
 
 class EvolutionLedger:
-    """MAP-Elites ledger for verified schedules across ``(regime_key, metric)`` cells.
-
-    Maintains the best legal, parity-verified schedule per ``(regime_key, metric)``
-    cell, supports multi-objective Pareto-front queries (:meth:`pareto_front`),
-    per-case lookup (:meth:`best_for`), and synthesis of a verified
-    :class:`~loopty.guards.DispatchSchedule` (:meth:`compile_dispatcher`).
-    """
+    """MAP-Elites ledger for verified schedules across ``(regime, metric)`` cells."""
 
     def __init__(self, *, default_metric: str = "latency_ms") -> None:
         self._default_metric = default_metric
@@ -1616,12 +1423,10 @@ class EvolutionLedger:
 
     @property
     def cells(self) -> dict[tuple[str, str], EvolutionEntry]:
-        """Snapshot of the current MAP-Elites ``(regime_key, metric) -> entry`` grid."""
         return dict(self._cells)
 
     @property
     def history(self) -> tuple[EvolutionEntry, ...]:
-        """Chronological log of all accepted recorded entries."""
         return tuple(self._history)
 
     def __len__(self) -> int:
@@ -1645,12 +1450,7 @@ class EvolutionLedger:
         atol: float = 1e-5,
         require_parity: bool = False,
     ) -> EvolutionEntry | None:
-        """Record a candidate schedule into the ``(regime_key, metric)`` cell.
-
-        Rejects unbuildable or refuted schedules, and rejects candidates that
-        fail numerical parity when ``verify_inputs`` is supplied (or when
-        ``require_parity=True`` without passing parity).
-        """
+        """Record a candidate schedule into the ``(regime_key, metric)`` cell."""
         if not _schedule_is_legally_valid(schedule):
             return None
 
@@ -1674,17 +1474,10 @@ class EvolutionLedger:
                     "verify_inputs provided but no reference could be inferred; "
                     "pass verify_against=..."
                 )
-            chk = verify_parity(
-                schedule,
-                ref,
-                verify_inputs,
-                rtol=rtol,
-                atol=atol,
-            )
+            chk = verify_parity(schedule, ref, verify_inputs, rtol=rtol, atol=atol)
             if not chk.passed:
                 return None
-            parity_ok = True
-            max_err = chk.max_abs_error
+            parity_ok, max_err = True, chk.max_abs_error
         elif require_parity:
             raise ValueError(
                 "require_parity=True requires verify_inputs "
@@ -1693,12 +1486,11 @@ class EvolutionLedger:
 
         all_metrics = {str(k): float(v) for k, v in (metrics or {}).items()}
         all_metrics.setdefault(eff_metric, float(score))
-
         prov = dict(provenance or {})
-        if hasattr(schedule, "history") and "schedule_history" not in prov:
-            prov["schedule_history"] = tuple(getattr(schedule, "history", ()))
-        if hasattr(schedule, "target") and "target" not in prov:
-            prov["target"] = str(schedule.target)
+        if hasattr(schedule, "history"):
+            prov.setdefault("schedule_history", tuple(getattr(schedule, "history", ())))
+        if hasattr(schedule, "target"):
+            prov.setdefault("target", str(schedule.target))
         if guard is not None:
             prov.setdefault("guard", str(guard))
 
@@ -1715,7 +1507,6 @@ class EvolutionLedger:
             metrics=all_metrics,
             provenance=prov,
         )
-
         self._history.append(entry)
         cell_key = (entry.regime_key, entry.metric)
         existing = self._cells.get(cell_key)
@@ -1733,25 +1524,21 @@ class EvolutionLedger:
         key = case.name if isinstance(case, WorkloadCase) else str(case)
         eff_metric = metric or self._default_metric
 
-        # 1. Exact cell hit on (key, eff_metric)
         direct = self._cells.get((key, eff_metric))
         if direct is not None:
             return direct
-
-        # 2. If metric was not explicitly requested, check any metric recorded for key
         if metric is None:
             for (rk, _m), entry in self._cells.items():
                 if rk == key:
                     return entry
-
-        # 3. Guard-based regime match when given a WorkloadCase
         if isinstance(case, WorkloadCase):
-            matching: list[EvolutionEntry] = []
-            for (_rk, m), entry in self._cells.items():
-                if metric is not None and m != metric:
-                    continue
-                if entry.guard is not None and entry.guard.eval_runtime(case.shapes):
-                    matching.append(entry)
+            matching = [
+                entry
+                for (_rk, m), entry in self._cells.items()
+                if (metric is None or m == metric)
+                and entry.guard is not None
+                and entry.guard.eval_runtime(case.shapes)
+            ]
             if matching:
                 best = matching[0]
                 for cand in matching[1:]:
@@ -1766,17 +1553,7 @@ class EvolutionLedger:
         regime_key: str | None = None,
         objectives: Sequence[tuple[str, bool]] | Mapping[str, bool] | None = None,
     ) -> list[EvolutionEntry]:
-        """Return the non-dominated Pareto front across recorded elite entries.
-
-        Parameters
-        ----------
-        regime_key:
-            Optional regime filter; when ``None``, evaluates across all cells.
-        objectives:
-            Sequence of ``(metric_name, higher_is_better)`` pairs or mapping
-            ``{metric_name: higher_is_better}``. When omitted, inferred from
-            the metrics present on the candidate entries.
-        """
+        """Return the non-dominated Pareto front across recorded elite entries."""
         pool = [
             e
             for e in self._cells.values()
@@ -1799,36 +1576,25 @@ class EvolutionLedger:
 
         if not obj_list:
             return list(pool)
-
-        # Keep only entries that have values for all requested objectives.
-        eligible = [e for e in pool if all(m in e.metrics for m, _hib in obj_list)]
-        if not eligible:
-            return []
+        eligible = [e for e in pool if all(m in e.metrics for m, _ in obj_list)]
 
         def _dominates(a: EvolutionEntry, b: EvolutionEntry) -> bool:
-            strictly_better = False
+            better = False
             for m, hib in obj_list:
-                va = a.metrics[m]
-                vb = b.metrics[m]
-                if hib:
-                    if va < vb:
-                        return False
-                    if va > vb:
-                        strictly_better = True
-                else:
-                    if va > vb:
-                        return False
-                    if va < vb:
-                        strictly_better = True
-            return strictly_better
+                va, vb = a.metrics[m], b.metrics[m]
+                if (va < vb) if hib else (va > vb):
+                    return False
+                if (va > vb) if hib else (va < vb):
+                    better = True
+            return better
 
-        front: list[EvolutionEntry] = []
-        for idx, cand in enumerate(eligible):
+        return [
+            cand
+            for i, cand in enumerate(eligible)
             if not any(
-                _dominates(other, cand) for j, other in enumerate(eligible) if j != idx
-            ):
-                front.append(cand)
-        return front
+                _dominates(other, cand) for j, other in enumerate(eligible) if j != i
+            )
+        ]
 
     def compile_dispatcher(
         self,
@@ -1839,13 +1605,7 @@ class EvolutionLedger:
         name: str | None = None,
         fallback_transform: Callable[[Any], Any] | None = None,
     ) -> DispatchSchedule:
-        """Synthesize a verified :class:`~loopty.guards.DispatchSchedule` for ``suite``.
-
-        Routes each workload regime in ``suite`` to its winning specialized
-        schedule from the ledger while guaranteeing ``base_schedule`` (or
-        ``fallback_transform(base_schedule)``) as an unconditional general
-        fallback covering 100% of the domain.
-        """
+        """Synthesize a verified :class:`DispatchSchedule` for ``suite``."""
         if not isinstance(suite, WorkloadSuite):
             raise TypeError(
                 "compile_dispatcher expects a WorkloadSuite, "
@@ -1856,14 +1616,9 @@ class EvolutionLedger:
             if fallback_transform is not None
             else base_schedule
         )
-
-        # Order cases by weight descending (ties broken by suite order) so
-        # higher-priority workload regimes are checked first.
         ordered_cases = sorted(
-            enumerate(suite.cases),
-            key=lambda item: (-item[1].weight, item[0]),
+            enumerate(suite.cases), key=lambda item: (-item[1].weight, item[0])
         )
-
         branches: list[DispatchBranch] = []
         seen_guard_keys: set[str] = set()
 
@@ -1873,28 +1628,32 @@ class EvolutionLedger:
                 continue
             win_sched = winner.schedule
             if isinstance(win_sched, DispatchSchedule):
-                # If the winning entry is already a DispatchSchedule, hoist its
-                # matching specialized branch (if any) cleanly.
-                matched_branch: DispatchBranch | None = None
-                for br in win_sched.branches:
-                    if br.guard.eval_runtime(case.shapes):
-                        matched_branch = br
-                        break
-                if matched_branch is not None:
-                    guard = matched_branch.guard
-                    branch_sched = matched_branch.schedule
-                    cert = matched_branch.certificate
+                matched = next(
+                    (
+                        br
+                        for br in win_sched.branches
+                        if br.guard.eval_runtime(case.shapes)
+                    ),
+                    None,
+                )
+                if matched is not None:
+                    guard, branch_sched, cert = (
+                        matched.guard,
+                        matched.schedule,
+                        matched.certificate,
+                    )
                 else:
                     guard = (
                         winner.guard if winner.guard is not None else case.to_guard()
                     )
-                    branch_sched = win_sched.fallback
-                    cert = None
+                    branch_sched, cert = win_sched.fallback, None
             else:
-                if winner.guard is not None and winner.guard.eval_runtime(case.shapes):
-                    guard = winner.guard
-                else:
-                    guard = case.to_guard()
+                guard = (
+                    winner.guard
+                    if winner.guard is not None
+                    and winner.guard.eval_runtime(case.shapes)
+                    else case.to_guard()
+                )
                 branch_sched = win_sched
                 cert = {
                     "regime_key": winner.regime_key,
@@ -1920,8 +1679,7 @@ class EvolutionLedger:
         return DispatchSchedule(
             branches=branches,
             fallback=fallback,
-            name=name
-            or f"{getattr(fallback.term, 'name', 'kernel')}_evolved_dispatch",
+            name=name or f"{getattr(fallback.term, 'name', 'kernel')}_evolved_dispatch",
             base_schedule=base_schedule,
         )
 

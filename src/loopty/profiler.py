@@ -1,24 +1,17 @@
 """Self-calibrating empirical roofline profiler and compiler feedback ingestion.
 
 Provides:
-- :class:`CalibratedDevice` and :func:`calibrate_device`: runs fast (< 1 s)
-  self-contained microbenchmarks on the active target (``"c"``, ``"opencl"``,
-  ``"cuda"``, or ``"wasm"``) to measure real sustained DRAM/L2 STREAM bandwidth
-  (GB/s), L1 bandwidth, FP32 SIMD/FMA compute ceiling (GFLOP/s), and launch/sync
-  overhead (us), caching results in ``~/.cache/loopty/profiles/``.
-- :class:`CompilerFeedback`, :func:`parse_ptxas_output`,
-  :func:`parse_clang_rpass`, and :func:`inspect_compiler_feedback`: parses real
-  backend diagnostics (``nvcc --ptxas-options=-v`` register/spill/smem counts,
-  ``clang -Rpass=loop-vectorize`` host C vectorization reports, and
-  ``clang --target=wasm32 -msimd128 -Rpass=loop-vectorize`` WebAssembly SIMD128
-  vectorization reports).
-- :class:`ProfileReport` and :func:`profile_kernel`: measures median/p10/p90
-  wall time, achieved GB/s & GFLOP/s against the calibrated hardware ceilings,
-  and optional dtype-width differential ablation to diagnose latency/barrier/
-  issue-bound kernels vs bandwidth-bound and compute-bound kernels.
+- :class:`CalibratedDevice` and :func:`calibrate_device`: portable microbenchmarks
+  for ``"c"``, ``"opencl"``, ``"cuda"``, and ``"wasm"`` cached in
+  ``~/.cache/loopty/profiles/``.
+- :class:`CompilerFeedback`, :func:`parse_ptxas_output`, :func:`parse_clang_rpass`,
+  and :func:`inspect_compiler_feedback`: backend diagnostics from ``nvcc``/``ptxas``
+  and ``clang`` (host C and ``wasm32``).
+- :class:`ProfileReport` and :func:`profile_kernel`: empirical timing, calibrated
+  roofline utilization, and optional dtype-width differential ablation.
 
-This module sits in core :mod:`loopty` with zero top-level imports of
-``loopy``, ``islpy``, ``pyopencl``, or ``loopty.tools``.
+Core :mod:`loopty` module with zero top-level imports of ``loopy``, ``islpy``,
+``pyopencl``, ``wasmtime``, ``torch``, or ``loopty.tools``.
 """
 
 from __future__ import annotations
@@ -63,9 +56,7 @@ def _clean_float(val: float | None, *, digits: int = 3) -> float | None:
     if val is None:
         return None
     f = float(val)
-    if not math.isfinite(f):
-        return None
-    return round(f, digits)
+    return round(f, digits) if math.isfinite(f) else None
 
 
 def _clean_int(val: int | float | None) -> int | None:
@@ -76,34 +67,20 @@ def _clean_int(val: int | float | None) -> int | None:
 
 
 def _fmt_bytes(n: int) -> str:
-    if n >= 1024 * 1024 and n % (1024 * 1024) == 0:
-        return f"{n // (1024 * 1024)} MiB"
-    if n >= 1024 and n % 1024 == 0:
-        return f"{n // 1024} KiB"
-    if n >= 1024 * 1024:
-        return f"{n / (1024 * 1024):.1f} MiB"
-    if n >= 1024:
-        return f"{n / 1024:.1f} KiB"
+    for unit, div in (("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= div:
+            return f"{n // div} {unit}" if n % div == 0 else f"{n / div:.1f} {unit}"
     return f"{n} B"
 
 
 def _sanitize_neutral_label(label: str) -> str:
-    """Ensure a device label stays neutral (zero paths or whitespace control chars)."""
-    cleaned = re.sub(r"[\r\n\t]+", " ", str(label)).strip()
-    if not cleaned:
-        return "unknown-device"
-    return cleaned
+    """Ensure a device label stays neutral (zero paths or control whitespace)."""
+    return re.sub(r"[\r\n\t]+", " ", str(label)).strip() or "unknown-device"
 
 
 @dataclass(frozen=True)
 class CalibratedDevice:
-    """Empirically measured hardware ceilings and topology for a target device.
-
-    The core 8 fields are preserved for full backwards compatibility with cached
-    profiles; extended optional fields carry multi-precision compute peaks,
-    working-set cache hierarchy sweeps, pointer-chasing DRAM latency, H2D/D2H
-    transfer bandwidths, hardware topology, and live-probe provenance.
-    """
+    """Empirically measured hardware ceilings and topology for a target device."""
 
     target: str
     fingerprint: str
@@ -113,60 +90,24 @@ class CalibratedDevice:
     compute_gflops: float
     launch_overhead_us: float
     calibrated_at: float
-    # Multi-precision compute peaks (GFLOP/s or GIOP/s)
     fp64_gflops: float | None = None
     fp32_gflops: float | None = None
     fp16_gflops: float | None = None
     int8_giops: float | None = None
-    # Memory hierarchy & cache knees
     l2_bw_gbs: float | None = None
     local_mem_bw_gbs: float | None = None
     l1_size_bytes: int | None = None
     l2_size_bytes: int | None = None
     cache_sweep: list[dict[str, float]] = field(default_factory=list)
-    # Latency & Host<->Device transfer
     dram_latency_ns: float | None = None
     h2d_bw_gbs: float | None = None
     d2h_bw_gbs: float | None = None
-    # Hardware topology
     warp_size: int | None = None
     simd_width_bits: int | None = None
     max_work_group_size: int | None = None
     local_mem_bytes: int | None = None
     compute_units: int | None = None
-    # Provenance of measured/queried/estimated probes
     probes_measured: list[str] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        if self.fp32_gflops is None and self.compute_gflops > 0.0:
-            object.__setattr__(self, "fp32_gflops", float(self.compute_gflops))
-        elif self.fp32_gflops is not None and self.compute_gflops <= 0.0:
-            object.__setattr__(self, "compute_gflops", float(self.fp32_gflops))
-        if not isinstance(self.cache_sweep, list):
-            object.__setattr__(
-                self,
-                "cache_sweep",
-                [
-                    {
-                        "bytes": float(p["bytes"]),
-                        "bw_gbs": float(p["bw_gbs"]),
-                    }
-                    for p in self.cache_sweep
-                ],
-            )
-        if not isinstance(self.probes_measured, list):
-            object.__setattr__(
-                self,
-                "probes_measured",
-                [str(p) for p in self.probes_measured],
-            )
-
-    @property
-    def ridge_point(self) -> float:
-        """Arithmetic intensity ridge point (FLOP/byte) = compute / DRAM BW."""
-        if self.dram_bw_gbs <= 0:
-            return 0.0
-        return self.compute_gflops / self.dram_bw_gbs
 
     _OPT_FLOAT_FIELDS = (
         "fp64_gflops",
@@ -189,6 +130,27 @@ class CalibratedDevice:
         "compute_units",
     )
 
+    def __post_init__(self) -> None:
+        if self.fp32_gflops is None and self.compute_gflops > 0.0:
+            object.__setattr__(self, "fp32_gflops", float(self.compute_gflops))
+        elif self.fp32_gflops is not None and self.compute_gflops <= 0.0:
+            object.__setattr__(self, "compute_gflops", float(self.fp32_gflops))
+        if not isinstance(self.cache_sweep, list):
+            pts = [
+                {"bytes": float(p["bytes"]), "bw_gbs": float(p["bw_gbs"])}
+                for p in self.cache_sweep
+            ]
+            object.__setattr__(self, "cache_sweep", pts)
+        if not isinstance(self.probes_measured, list):
+            object.__setattr__(
+                self, "probes_measured", [str(p) for p in self.probes_measured]
+            )
+
+    @property
+    def ridge_point(self) -> float:
+        """Arithmetic intensity ridge point (FLOP/byte) = compute / DRAM BW."""
+        return self.compute_gflops / self.dram_bw_gbs if self.dram_bw_gbs > 0 else 0.0
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a neutral RFC-8259 JSON-compatible dictionary."""
         fp32_val = (
@@ -196,29 +158,24 @@ class CalibratedDevice:
             if self.fp32_gflops is not None
             else (self.compute_gflops if self.compute_gflops > 0.0 else None)
         )
-        sweep_clean = [
-            {
-                "bytes": float(pt["bytes"]),
-                "bw_gbs": round(float(pt["bw_gbs"]), 3),
-            }
-            for pt in self.cache_sweep
-            if math.isfinite(float(pt.get("bytes", 0.0)))
-            and math.isfinite(float(pt.get("bw_gbs", 0.0)))
-        ]
+        cal_at = float(self.calibrated_at)
         out: dict[str, Any] = {
             "target": str(self.target),
             "fingerprint": str(self.fingerprint),
-            "device_label": _sanitize_neutral_label(self.device_label)
-            if self.device_label
-            else "",
+            "device_label": (
+                _sanitize_neutral_label(self.device_label) if self.device_label else ""
+            ),
             "dram_bw_gbs": _clean_float(self.dram_bw_gbs) or 0.0,
             "l1_bw_gbs": _clean_float(self.l1_bw_gbs) or 0.0,
             "compute_gflops": _clean_float(self.compute_gflops) or 0.0,
             "launch_overhead_us": _clean_float(self.launch_overhead_us) or 0.0,
-            "calibrated_at": float(self.calibrated_at)
-            if math.isfinite(float(self.calibrated_at))
-            else 0.0,
-            "cache_sweep": sweep_clean,
+            "calibrated_at": cal_at if math.isfinite(cal_at) else 0.0,
+            "cache_sweep": [
+                {"bytes": float(p["bytes"]), "bw_gbs": round(float(p["bw_gbs"]), 3)}
+                for p in self.cache_sweep
+                if math.isfinite(float(p.get("bytes", 0.0)))
+                and math.isfinite(float(p.get("bw_gbs", 0.0)))
+            ],
             "probes_measured": [str(p) for p in self.probes_measured],
         }
         for key in self._OPT_FLOAT_FIELDS:
@@ -231,29 +188,19 @@ class CalibratedDevice:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CalibratedDevice:
         """Deserialize from a dictionary (backwards-compatible with 8-field JSON)."""
-
-        def _opt_float(key: str) -> float | None:
-            raw = data.get(key)
-            if raw is None:
-                return None
-            f = float(raw)
-            return f if math.isfinite(f) else None
-
-        sweep = [
-            {"bytes": float(item["bytes"]), "bw_gbs": float(item["bw_gbs"])}
-            for item in (data.get("cache_sweep") or [])
-            if isinstance(item, Mapping) and "bytes" in item and "bw_gbs" in item
-        ]
         compute_gf = float(data["compute_gflops"])
-        opt_kwargs: dict[str, Any] = {
-            key: _opt_float(key) for key in cls._OPT_FLOAT_FIELDS
+        opt_kw: dict[str, Any] = {
+            k: (
+                (float(v) if math.isfinite(float(v)) else None)
+                if (v := data.get(k)) is not None
+                else None
+            )
+            for k in cls._OPT_FLOAT_FIELDS
         }
-        if opt_kwargs["fp32_gflops"] is None and compute_gf > 0.0:
-            opt_kwargs["fp32_gflops"] = compute_gf
-        for key in cls._OPT_INT_FIELDS:
-            raw = data.get(key)
-            opt_kwargs[key] = None if raw is None else int(raw)
-
+        if opt_kw["fp32_gflops"] is None and compute_gf > 0.0:
+            opt_kw["fp32_gflops"] = compute_gf
+        for k in cls._OPT_INT_FIELDS:
+            opt_kw[k] = None if (v := data.get(k)) is None else int(v)
         return cls(
             target=str(data["target"]),
             fingerprint=str(data["fingerprint"]),
@@ -263,17 +210,21 @@ class CalibratedDevice:
             compute_gflops=compute_gf,
             launch_overhead_us=float(data["launch_overhead_us"]),
             calibrated_at=float(data.get("calibrated_at", 0.0)),
-            cache_sweep=sweep,
+            cache_sweep=[
+                {"bytes": float(i["bytes"]), "bw_gbs": float(i["bw_gbs"])}
+                for i in (data.get("cache_sweep") or [])
+                if isinstance(i, Mapping) and "bytes" in i and "bw_gbs" in i
+            ],
             probes_measured=[str(p) for p in (data.get("probes_measured") or [])],
-            **opt_kwargs,
+            **opt_kw,
         )
 
     def save(self, path: Path | str) -> Path:
         """Persist this profile as neutral RFC-8259 JSON to ``path``."""
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self.to_dict(), indent=2, allow_nan=False) + "\n"
-        out.write_text(payload, encoding="utf-8")
+        text = json.dumps(self.to_dict(), indent=2, allow_nan=False) + "\n"
+        out.write_text(text, encoding="utf-8")
         return out
 
     @classmethod
@@ -286,24 +237,15 @@ class CalibratedDevice:
         return cls.from_dict(data)
 
     def to_hardware_profile(self, *, target: str | None = None) -> Any:
-        """Build a :class:`~loopty.roofline.HardwareProfile` directly from measured
-        multi-precision peaks, memory hierarchy bandwidths, DRAM latency, warp/SIMD
-        topology, and launch overhead without clobbering measured ceilings with
-        vendor presets.
-        """
+        """Build a :class:`~loopty.roofline.HardwareProfile` from measured ceilings."""
         from loopty.roofline import _hardware_profile_from_calibrated
 
-        return _hardware_profile_from_calibrated(
-            self, target=str(target or self.target or "c")
-        )
+        tgt = str(target or self.target or "c")
+        return _hardware_profile_from_calibrated(self, target=tgt)
 
     def summary(self) -> str:
         """Render a crisp Markdown hardware roofline card of calibrated ceilings."""
-        fp32_val = (
-            self.fp32_gflops
-            if self.fp32_gflops is not None
-            else self.compute_gflops
-        )
+        fp32 = self.fp32_gflops if self.fp32_gflops is not None else self.compute_gflops
         lines = [
             f"### Calibrated Device (`{self.device_label}` / `{self.target}`)",
             "",
@@ -312,81 +254,63 @@ class CalibratedDevice:
             f"| DRAM/L2 STREAM Bandwidth | {self.dram_bw_gbs:.2f} GB/s |",
         ]
         if self.l2_bw_gbs is not None:
-            l2_sz = (
-                f" ({_fmt_bytes(self.l2_size_bytes)})"
-                if self.l2_size_bytes
-                else ""
-            )
-            lines.append(
-                f"| L2 Cache Bandwidth{l2_sz} | {self.l2_bw_gbs:.2f} GB/s |"
-            )
-        l1_sz = (
-            f" ({_fmt_bytes(self.l1_size_bytes)})"
-            if self.l1_size_bytes
-            else ""
-        )
+            l2_sz = f" ({_fmt_bytes(self.l2_size_bytes)})" if self.l2_size_bytes else ""
+            lines.append(f"| L2 Cache Bandwidth{l2_sz} | {self.l2_bw_gbs:.2f} GB/s |")
+        l1_sz = f" ({_fmt_bytes(self.l1_size_bytes)})" if self.l1_size_bytes else ""
         lines.append(f"| L1 Cache Bandwidth{l1_sz} | {self.l1_bw_gbs:.2f} GB/s |")
         if self.local_mem_bw_gbs is not None:
             lines.append(
                 f"| Local/Shared Mem Bandwidth | {self.local_mem_bw_gbs:.2f} GB/s |"
             )
         if self.h2d_bw_gbs is not None or self.d2h_bw_gbs is not None:
-            h2d_s = (
-                f"{self.h2d_bw_gbs:.2f}" if self.h2d_bw_gbs is not None else "n/a"
-            )
-            d2h_s = (
-                f"{self.d2h_bw_gbs:.2f}" if self.d2h_bw_gbs is not None else "n/a"
-            )
-            lines.append(f"| Host <-> Device (H2D / D2H) | {h2d_s} / {d2h_s} GB/s |")
+            h2d = f"{self.h2d_bw_gbs:.2f}" if self.h2d_bw_gbs is not None else "n/a"
+            d2h = f"{self.d2h_bw_gbs:.2f}" if self.d2h_bw_gbs is not None else "n/a"
+            lines.append(f"| Host <-> Device (H2D / D2H) | {h2d} / {d2h} GB/s |")
         if self.fp64_gflops is not None:
             ratio = ""
-            if fp32_val > 0.0 and self.fp64_gflops > 0.0:
-                inv = fp32_val / self.fp64_gflops
-                if inv >= 1.2:
-                    ratio = f" (1/{inv:.1f}x FP32)"
-                else:
-                    ratio = f" ({self.fp64_gflops / fp32_val:.2f}x FP32)"
+            if fp32 > 0.0 and self.fp64_gflops > 0.0:
+                inv = fp32 / self.fp64_gflops
+                ratio = (
+                    f" (1/{inv:.1f}x FP32)"
+                    if inv >= 1.2
+                    else f" ({self.fp64_gflops / fp32:.2f}x FP32)"
+                )
             lines.append(
                 f"| FP64 Compute Ceiling | {self.fp64_gflops:.2f} GFLOP/s{ratio} |"
             )
-        lines.append(f"| FP32 Compute Ceiling | {fp32_val:.2f} GFLOP/s |")
+        lines.append(f"| FP32 Compute Ceiling | {fp32:.2f} GFLOP/s |")
         if self.fp16_gflops is not None:
-            lines.append(
-                f"| FP16 Compute Ceiling | {self.fp16_gflops:.2f} GFLOP/s |"
-            )
+            lines.append(f"| FP16 Compute Ceiling | {self.fp16_gflops:.2f} GFLOP/s |")
         if self.int8_giops is not None:
-            lines.append(
-                f"| INT8 Dot-Product Ceiling | {self.int8_giops:.2f} GIOP/s |"
-            )
+            lines.append(f"| INT8 Dot-Product Ceiling | {self.int8_giops:.2f} GIOP/s |")
         lines.append(f"| Ridge Point | {self.ridge_point:.2f} FLOP/B |")
         if self.dram_latency_ns is not None:
-            bdp_kib = (self.dram_bw_gbs * self.dram_latency_ns) / 1024.0
+            bdp = (self.dram_bw_gbs * self.dram_latency_ns) / 1024.0
             lines.append(
                 f"| DRAM Latency (Pointer-Chase) | "
-                f"{self.dram_latency_ns:.1f} ns (BDP {bdp_kib:.1f} KiB) |"
+                f"{self.dram_latency_ns:.1f} ns (BDP {bdp:.1f} KiB) |"
             )
         lines.append(f"| Launch/Sync Overhead | {self.launch_overhead_us:.2f} us |")
-
-        topo_parts: list[str] = []
-        if self.compute_units is not None:
-            topo_parts.append(f"{self.compute_units} CU/threads")
-        if self.warp_size is not None:
-            topo_parts.append(f"warp/lanes={self.warp_size}")
-        if self.simd_width_bits is not None:
-            topo_parts.append(f"SIMD={self.simd_width_bits}-bit")
-        if self.max_work_group_size is not None:
-            topo_parts.append(f"max_wg={self.max_work_group_size}")
-        if self.local_mem_bytes is not None:
-            topo_parts.append(f"local_mem={_fmt_bytes(self.local_mem_bytes)}")
-        if topo_parts:
-            lines.append(f"| Hardware Topology | {', '.join(topo_parts)} |")
-
+        topo_specs = (
+            (self.compute_units, f"{self.compute_units} CU/threads"),
+            (self.warp_size, f"warp/lanes={self.warp_size}"),
+            (self.simd_width_bits, f"SIMD={self.simd_width_bits}-bit"),
+            (self.max_work_group_size, f"max_wg={self.max_work_group_size}"),
+            (
+                self.local_mem_bytes,
+                f"local_mem={_fmt_bytes(self.local_mem_bytes)}"
+                if self.local_mem_bytes is not None
+                else "",
+            ),
+        )
+        topo = [txt for val, txt in topo_specs if val is not None]
+        if topo:
+            lines.append(f"| Hardware Topology | {', '.join(topo)} |")
         if self.cache_sweep:
-            ws_min = _fmt_bytes(int(self.cache_sweep[0]["bytes"]))
-            ws_max = _fmt_bytes(int(self.cache_sweep[-1]["bytes"]))
+            ws0 = _fmt_bytes(int(self.cache_sweep[0]["bytes"]))
+            ws1 = _fmt_bytes(int(self.cache_sweep[-1]["bytes"]))
             lines.append(
-                f"| Working-Set Sweep | {len(self.cache_sweep)} pts "
-                f"({ws_min} .. {ws_max}) |"
+                f"| Working-Set Sweep | {len(self.cache_sweep)} pts ({ws0} .. {ws1}) |"
             )
         if self.probes_measured:
             lines.append(f"| Probes Measured | `{', '.join(self.probes_measured)}` |")
@@ -430,43 +354,38 @@ def _detect_cache_hierarchy(
     pts = sorted(sweep, key=lambda p: float(p["bytes"]))
     l1_zone = [p for p in pts if p["bytes"] <= 32_768] or pts[:2]
     l1_bw = max(float(p["bw_gbs"]) for p in l1_zone)
-    peak_idx = 0
-    for idx, p in enumerate(pts):
-        if p["bytes"] <= 32_768 and float(p["bw_gbs"]) >= l1_bw * 0.999:
-            peak_idx = idx
-            break
-
-    # Detect L1 knee: first substantial drop (< 72% of L1 peak) up to 256 KiB.
+    peak_idx = next(
+        (
+            i
+            for i, p in enumerate(pts)
+            if p["bytes"] <= 32_768 and float(p["bw_gbs"]) >= l1_bw * 0.999
+        ),
+        0,
+    )
     l1_size: int | None = None
     for idx in range(peak_idx + 1, len(pts)):
-        ws = int(pts[idx]["bytes"])
-        if ws > 262_144:
+        if int(pts[idx]["bytes"]) > 262_144:
             break
         if float(pts[idx]["bw_gbs"]) < 0.72 * l1_bw:
             l1_size = int(pts[idx - 1]["bytes"])
             break
     if l1_size is None:
-        # Fall back to steepest drop within [16 KiB, 256 KiB], else 32 KiB.
-        best_ratio = 1.0
-        best_ws = 32_768
+        best_ratio, best_ws = 1.0, 32_768
         for idx in range(1, len(pts)):
             prev_ws = int(pts[idx - 1]["bytes"])
             if 16_384 <= prev_ws <= 262_144:
                 cur_bw = max(float(pts[idx]["bw_gbs"]), 1e-6)
                 ratio = float(pts[idx - 1]["bw_gbs"]) / cur_bw
                 if ratio > best_ratio:
-                    best_ratio = ratio
-                    best_ws = prev_ws
+                    best_ratio, best_ws = ratio, prev_ws
         l1_size = best_ws
 
-    # Detect L2 plateau and knee above L1 size up to 16 MiB.
     after_l1 = [p for p in pts if l1_size < p["bytes"] <= 16_777_216]
     l2_bw: float | None = None
     l2_size: int | None = None
     if after_l1:
-        l2_head = [
-            p for p in after_l1 if p["bytes"] <= max(524_288, l1_size * 8)
-        ] or after_l1[:3]
+        cap = max(524_288, l1_size * 8)
+        l2_head = [p for p in after_l1 if p["bytes"] <= cap] or after_l1[:3]
         l2_peak = max(float(p["bw_gbs"]) for p in l2_head)
         l2_size = int(l2_head[-1]["bytes"])
         for idx, p in enumerate(after_l1):
@@ -480,1158 +399,7 @@ def _detect_cache_hierarchy(
     tail = [float(p["bw_gbs"]) for p in pts if p["bytes"] >= 16_777_216]
     if not tail:
         tail = [float(p["bw_gbs"]) for p in pts[-2:]]
-    dram_bw = float(min(tail))
-    return l1_bw, l2_bw, dram_bw, l1_size, l2_size
-
-
-def _build_ptr_chase_cycle(
-    n_lines: int, *, stride_u32: int = 16, seed: int = 0x5A17C0DE
-) -> np.ndarray:
-    """Build a single random Hamiltonian cycle over ``n_lines`` cache lines.
-
-    Defeats hardware stride/spatial/next-line prefetchers for true DRAM latency
-    measurement across C, OpenCL, CUDA, and WebAssembly targets.
-    """
-    rng = np.random.default_rng(seed)
-    order = rng.permutation(n_lines).astype(np.uint32)
-    buf = np.zeros(n_lines * stride_u32, dtype=np.uint32)
-    src_idx = order * np.uint32(stride_u32)
-    dst_idx = np.roll(order, -1) * np.uint32(stride_u32)
-    buf[src_idx] = dst_idx
-    return buf
-
-
-def _cpu_topology() -> tuple[int, int, int]:
-    """Query neutral host CPU ``(compute_units, simd_width_bits, warp_size)``."""
-    cores = os.cpu_count() or 1
-    simd_bits = 128
-    arch = (platform.machine() or "").lower()
-    cpuinfo = Path("/proc/cpuinfo")
-    flags: set[str] = set()
-    if cpuinfo.is_file():
-        try:
-            for line in cpuinfo.read_text(errors="ignore").splitlines():
-                if line.startswith("flags") or line.startswith("Features"):
-                    flags = set(line.split(":", 1)[1].split())
-                    break
-        except OSError:
-            pass
-    if "avx512f" in flags:
-        simd_bits = 512
-    elif "avx2" in flags or "avx" in flags:
-        simd_bits = 256
-    elif "sve" in flags or "sve2" in flags:
-        sve_vl = Path("/proc/sys/abi/sve_default_vector_length")
-        try:
-            vl_bytes = int(sve_vl.read_text().strip())
-            simd_bits = max(128, vl_bytes * 8)
-        except (OSError, ValueError):
-            simd_bits = 128
-    elif "neon" in flags or "asimd" in flags or "sse2" in flags:
-        simd_bits = 128
-    elif arch in ("arm64", "aarch64", "x86_64", "amd64", "riscv64"):
-        simd_bits = 128
-    warp_size = max(1, simd_bits // 32)
-    return cores, simd_bits, warp_size
-
-
-def _is_wasm_target(target: str) -> bool:
-    t = target.strip().lower()
-    return (
-        t in ("wasm", "wasm32", "wasm_simd128", "wasm_relaxed", "wasm_relaxed_simd")
-        or t.startswith("wasm:")
-    )
-
-
-def _is_wasm_relaxed(target: str) -> bool:
-    return "relaxed" in target.strip().lower()
-
-
-def _normalize_target(target: str) -> str:
-    t = target.strip().lower()
-    if t == "cuda" or t.startswith("cuda:"):
-        return "cuda"
-    if _is_wasm_target(t):
-        return "wasm"
-    return target
-
-
-def _cpu_fingerprint() -> tuple[str, str]:
-    arch = platform.machine() or "unknown"
-    cores = os.cpu_count() or 1
-    flags_sig = ""
-    cpuinfo = Path("/proc/cpuinfo")
-    if cpuinfo.is_file():
-        try:
-            for line in cpuinfo.read_text(errors="ignore").splitlines():
-                if line.startswith("flags") or line.startswith("Features"):
-                    parts = sorted(set(line.split(":", 1)[1].split()))
-                    wanted = [
-                        f
-                        for f in parts
-                        if f in ("avx2", "fma", "avx512f", "avx512dq", "neon", "sve")
-                    ]
-                    flags_sig = ",".join(wanted)
-                    break
-        except OSError:
-            pass
-    raw = f"c|{arch}|{cores}|{flags_sig}"
-    digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
-    isa = f"-{flags_sig}" if flags_sig else ""
-    label = f"host-c-{arch}-{cores}t{isa}"
-    return digest, label
-
-
-def _opencl_fingerprint(device: Any) -> tuple[str, str, Any]:
-    try:
-        import pyopencl as cl
-    except ImportError:
-        fp, label = _cpu_fingerprint()
-        return fp, f"opencl-fallback-{label}", None
-
-    queue = None
-    dev = None
-    if device is not None:
-        if hasattr(device, "device"):
-            queue = device
-            dev = device.device
-        elif hasattr(device, "devices") and device.devices:
-            dev = device.devices[0]
-            queue = cl.CommandQueue(device)
-        elif hasattr(device, "max_compute_units"):
-            dev = device
-            queue = cl.CommandQueue(cl.Context([dev]))
-    if dev is None:
-        try:
-            plats = cl.get_platforms()
-            devs = [d for p in plats for d in p.get_devices()]
-            if devs:
-                gpus = [d for d in devs if d.type & cl.device_type.GPU]
-                dev = gpus[0] if gpus else devs[0]
-                queue = cl.CommandQueue(cl.Context([dev]))
-        except Exception:  # noqa: BLE001
-            dev = None
-            queue = None
-
-    if dev is None:
-        fp, label = _cpu_fingerprint()
-        return fp, f"opencl-fallback-{label}", None
-
-    kind = "gpu" if (dev.type & cl.device_type.GPU) else "cpu"
-    cus = int(getattr(dev, "max_compute_units", 1))
-    clk = int(getattr(dev, "max_clock_frequency", 0))
-    gmem = int(getattr(dev, "global_mem_size", 0))
-    raw = f"opencl|{kind}|{cus}|{clk}|{gmem}"
-    digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
-    return digest, f"opencl-{kind}-{cus}cu", queue
-
-
-def _cuda_fingerprint(target: str) -> tuple[str, str]:
-    from loopty.lower import cuda_arch_of
-
-    arch = cuda_arch_of(target)
-    raw = f"cuda|{arch}"
-    digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
-    return digest, f"cuda-{arch}"
-
-
-def _wasm_fingerprint(target: str) -> tuple[str, str, Any, str | None]:
-    from loopty.wasm import detect_wasm_runtime, detect_wasm_toolchain
-
-    relaxed = _is_wasm_relaxed(target)
-    mode = "relaxed-simd" if relaxed else "simd128"
-    tc = detect_wasm_toolchain()
-    rt = detect_wasm_runtime()
-    arch = platform.machine() or "unknown"
-    if tc is not None and rt is not None:
-        raw = f"wasm|{mode}|{tc.kind}|{rt}|{arch}"
-        label = f"wasm-{mode}-{rt}"
-    else:
-        raw = f"wasm|{mode}|preset"
-        label = f"wasm-{mode}-preset"
-    digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
-    return digest, label, tc, rt
-
-
-_WASM_MICROBENCH_SRC = r"""
-typedef signed char int8_t;
-typedef int int32_t;
-typedef unsigned int uint32_t;
-
-__attribute__((visibility("default")))
-void bench_stream_triad(float *__restrict__ c, const float *__restrict__ a,
-                        const float *__restrict__ b, float s, int32_t n,
-                        int32_t reps) {
-    for (int32_t r = 0; r < reps; ++r) {
-        const float sr = s + (float)(r & 3) * 1e-6f;
-        for (int32_t i = 0; i < n; ++i) {
-            c[i] = a[i] + sr * b[i];
-        }
-    }
-}
-
-__attribute__((visibility("default")))
-void bench_l1_copy(float *__restrict__ dst, const float *__restrict__ src,
-                   int32_t n, int32_t reps) {
-    for (int32_t r = 0; r < reps; ++r) {
-        const float bias = 1.0f + (float)(r & 3) * 1e-6f;
-        for (int32_t i = 0; i < n; ++i) {
-            dst[i] = src[i] + bias;
-        }
-    }
-}
-
-__attribute__((visibility("default")))
-float bench_fma(int32_t iters) {
-    float a[16];
-    float b[16];
-    for (int32_t j = 0; j < 16; ++j) {
-        a[j] = 1.0001f + (float)j * 0.0001f;
-        b[j] = 0.9999f - (float)j * 0.0001f;
-    }
-    const float k = 0.999999f;
-    for (int32_t i = 0; i < iters; ++i) {
-        for (int32_t j = 0; j < 16; ++j) {
-            a[j] = a[j] * k + b[j];
-        }
-    }
-    float acc = 0.0f;
-    for (int32_t j = 0; j < 16; ++j) {
-        acc += a[j];
-    }
-    return acc;
-}
-
-__attribute__((visibility("default")))
-double bench_fma_fp64(int32_t iters) {
-    double a[8];
-    double b[8];
-    for (int32_t j = 0; j < 8; ++j) {
-        a[j] = 1.0001 + (double)j * 0.0001;
-        b[j] = 0.9999 - (double)j * 0.0001;
-    }
-    const double k = 0.999999;
-    for (int32_t i = 0; i < iters; ++i) {
-        for (int32_t j = 0; j < 8; ++j) {
-            a[j] = a[j] * k + b[j];
-        }
-    }
-    double acc = 0.0;
-    for (int32_t j = 0; j < 8; ++j) {
-        acc += a[j];
-    }
-    return acc;
-}
-
-__attribute__((visibility("default")))
-int32_t bench_int8_dot(const int8_t *__restrict__ a,
-                       const int8_t *__restrict__ b,
-                       int32_t n, int32_t reps) {
-    int32_t total = 0;
-    for (int32_t r = 0; r < reps; ++r) {
-        const int8_t *ar = a + ((r & 7) << 4);
-        int32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-        for (int32_t i = 0; i + 3 < n; i += 4) {
-            s0 += (int32_t)ar[i] * (int32_t)b[i];
-            s1 += (int32_t)ar[i + 1] * (int32_t)b[i + 1];
-            s2 += (int32_t)ar[i + 2] * (int32_t)b[i + 2];
-            s3 += (int32_t)ar[i + 3] * (int32_t)b[i + 3];
-        }
-        total += s0 + s1 + s2 + s3;
-    }
-    return total;
-}
-
-__attribute__((visibility("default")))
-uint32_t bench_ptr_chase(const uint32_t *__restrict__ next, int32_t steps) {
-    uint32_t idx = 0;
-    for (int32_t i = 0; i < steps; ++i) {
-        idx = next[idx];
-    }
-    return idx;
-}
-
-__attribute__((visibility("default")))
-void bench_noop(void) {}
-"""
-
-_WASM_CAL_JS_SCRIPT = r"""
-const fs = require("fs");
-const wasmBytes = fs.readFileSync(process.argv[2]);
-const suite = process.argv[3] || "standard";
-
-(async () => {
-  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
-  const ex = instance.exports;
-  const mem = ex.memory;
-  const heapBase = ex.__heap_base ? Number(ex.__heap_base.value) : 65536;
-  const align16 = (x) => (x + 15) & ~15;
-
-  const isFull = suite === "full";
-  const nStream = isFull ? 2097152 : 524288;
-  const bytesStream = nStream * 4;
-  const ptrA = align16(heapBase);
-  const ptrB = align16(ptrA + bytesStream);
-  const ptrC = align16(ptrB + bytesStream);
-  const ptrI8A = align16(ptrC + bytesStream);
-  const ptrI8B = align16(ptrI8A + 8192);
-  const chaseLines = 65536;
-  const chaseStride = 16;
-  const chaseBytes = isFull ? chaseLines * chaseStride * 4 : 0;
-  const ptrChase = align16(ptrI8B + 8192);
-  const endPtr = align16(ptrChase + chaseBytes + 64);
-
-  const curBytes = mem.buffer.byteLength;
-  if (endPtr > curBytes) {
-    mem.grow(Math.ceil((endPtr - curBytes) / 65536));
-  }
-  const f32 = new Float32Array(mem.buffer);
-  const offA = ptrA >> 2;
-  const offB = ptrB >> 2;
-  f32.fill(1.0, offA, offA + nStream);
-  f32.fill(2.0, offB, offB + nStream);
-
-  const probes = ["dram_bw_gbs", "l1_bw_gbs", "fp32_gflops", "launch_overhead_us"];
-
-  // 1. STREAM Triad
-  const triadN = 524288;
-  ex.bench_stream_triad(ptrC, ptrA, ptrB, 1.5, triadN, 1);
-  const repsS = 6;
-  let t0 = process.hrtime.bigint();
-  ex.bench_stream_triad(ptrC, ptrA, ptrB, 1.5, triadN, repsS);
-  const dtS = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-  const dramBw = (repsS * triadN * 3 * 4) / (dtS * 1e9);
-
-  // 2. L1 copy (4096 floats = 16 KB each = 32 KB total)
-  const nL1 = 4096;
-  ex.bench_l1_copy(ptrC, ptrA, nL1, 10);
-  const repsL1 = 3000;
-  t0 = process.hrtime.bigint();
-  ex.bench_l1_copy(ptrC, ptrA, nL1, repsL1);
-  const dtL1 = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-  const l1Bw = (repsL1 * nL1 * 2 * 4) / (dtL1 * 1e9);
-
-  // 3. FP32 SIMD FMA compute ceiling (16 FMAs = 32 FLOPs per iter)
-  ex.bench_fma(10000);
-  const itersFma = 1000000;
-  t0 = process.hrtime.bigint();
-  const sink = ex.bench_fma(itersFma);
-  const dtFma = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-  const computeGf = (itersFma * 32.0) / (dtFma * 1e9);
-
-  // 4. Wasm call / trampoline overhead
-  const nCalls = 5000;
-  for (let i = 0; i < 100; i++) ex.bench_noop();
-  t0 = process.hrtime.bigint();
-  for (let i = 0; i < nCalls; i++) ex.bench_noop();
-  const launchUs = Number(process.hrtime.bigint() - t0) / 1e3 / nCalls;
-
-  let fp64Gf = null;
-  let int8Giops = null;
-  let dramLatNs = null;
-  const cacheSweep = [];
-
-  if (isFull) {
-    // Working-set sweep (4 KiB .. 16 MiB powers of 2)
-    for (let ws = 4096; ws <= 16777216; ws *= 2) {
-      const n = ws >> 3; // 2 float arrays = 8 bytes/elem
-      if (n > nStream) break;
-      const reps = Math.max(2, Math.min(4000, Math.floor(16777216 / ws)));
-      ex.bench_l1_copy(ptrC, ptrA, n, 1);
-      t0 = process.hrtime.bigint();
-      ex.bench_l1_copy(ptrC, ptrA, n, reps);
-      const dt = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-      const bw = (reps * n * 8.0) / (dt * 1e9);
-      cacheSweep.push({ bytes: ws, bw_gbs: bw });
-    }
-    if (cacheSweep.length > 0) probes.push("cache_sweep");
-
-    if (typeof ex.bench_fma_fp64 === "function") {
-      ex.bench_fma_fp64(10000);
-      const iters64 = 1000000;
-      t0 = process.hrtime.bigint();
-      ex.bench_fma_fp64(iters64);
-      const dt64 = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-      fp64Gf = (iters64 * 16.0) / (dt64 * 1e9);
-      probes.push("fp64_gflops");
-    }
-
-    if (typeof ex.bench_int8_dot === "function") {
-      const i8 = new Int8Array(mem.buffer);
-      i8.fill(1, ptrI8A, ptrI8A + 4224);
-      i8.fill(2, ptrI8B, ptrI8B + 4096);
-      ex.bench_int8_dot(ptrI8A, ptrI8B, 4096, 10);
-      const repsI8 = 4000;
-      t0 = process.hrtime.bigint();
-      ex.bench_int8_dot(ptrI8A, ptrI8B, 4096, repsI8);
-      const dtI8 = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-      int8Giops = (repsI8 * 4096 * 2.0) / (dtI8 * 1e9);
-      probes.push("int8_giops");
-    }
-
-    if (typeof ex.bench_ptr_chase === "function") {
-      const u32 = new Uint32Array(mem.buffer, ptrChase, chaseLines * chaseStride);
-      const order = new Uint32Array(chaseLines);
-      for (let i = 0; i < chaseLines; i++) order[i] = i;
-      let s = 0x5a17c0de >>> 0;
-      for (let i = chaseLines - 1; i > 0; i--) {
-        s ^= s << 13; s >>>= 0;
-        s ^= s >>> 17; s >>>= 0;
-        s ^= s << 5; s >>>= 0;
-        const j = s % (i + 1);
-        const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
-      }
-      for (let i = 0; i < chaseLines - 1; i++) {
-        u32[order[i] * chaseStride] = order[i + 1] * chaseStride;
-      }
-      u32[order[chaseLines - 1] * chaseStride] = order[0] * chaseStride;
-      ex.bench_ptr_chase(ptrChase, 1000);
-      const steps = 400000;
-      t0 = process.hrtime.bigint();
-      ex.bench_ptr_chase(ptrChase, steps);
-      const dtChase = Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9);
-      dramLatNs = (dtChase * 1e9) / steps;
-      probes.push("dram_latency_ns");
-    }
-  }
-
-  process.stdout.write(
-    JSON.stringify({
-      dram_bw_gbs: dramBw,
-      l1_bw_gbs: l1Bw,
-      compute_gflops: computeGf,
-      launch_overhead_us: launchUs,
-      fp64_gflops: fp64Gf,
-      int8_giops: int8Giops,
-      dram_latency_ns: dramLatNs,
-      cache_sweep: cacheSweep,
-      probes_measured: probes,
-      sink: Number(sink),
-    })
-  );
-})().catch((err) => {
-  process.stderr.write(String((err && err.stack) || err) + "\n");
-  process.exit(1);
-});
-"""
-
-
-def _measurement_from_hardware_profile(preset_name: str) -> _CalibrationMeasurement:
-    """Derive an offline calibration preset directly from ``HARDWARE_PROFILES``."""
-    from loopty.roofline import HARDWARE_PROFILES
-
-    hw = HARDWARE_PROFILES[preset_name]
-    return _CalibrationMeasurement(
-        dram_bw_gbs=hw.peak_bw_gb_s,
-        l1_bw_gbs=hw.l1_bw_gb_s if hw.l1_bw_gb_s is not None else hw.peak_bw_gb_s * 3.0,
-        compute_gflops=hw.simd_fp32_gflops,
-        launch_overhead_us=hw.launch_latency_us,
-        fp64_gflops=hw.scalar_fp64_gflops,
-        fp32_gflops=hw.simd_fp32_gflops,
-        fp16_gflops=hw.tensor_fp16_gflops if hw.tensor_fp16_gflops > 0.0 else None,
-        int8_giops=hw.int8_dot_gops if hw.int8_dot_gops > 0.0 else None,
-        l2_bw_gbs=hw.l2_bw_gb_s,
-        local_mem_bw_gbs=hw.local_mem_bw_gb_s,
-        dram_latency_ns=hw.dram_latency_ns,
-        h2d_bw_gbs=hw.h2d_bw_gb_s,
-        d2h_bw_gbs=hw.d2h_bw_gb_s,
-        warp_size=hw.warp_size,
-        simd_width_bits=hw.native_simd_bits,
-        max_work_group_size=hw.max_work_group_size if hw.kind == "gpu" else None,
-        local_mem_bytes=hw.local_mem_bytes,
-        compute_units=hw.num_sms,
-        probes_measured=["preset"],
-    )
-
-
-def _wasm_preset(relaxed_simd: bool) -> _CalibrationMeasurement:
-    """Conservative offline Wasm SIMD128 / Relaxed SIMD roofline presets."""
-    return _measurement_from_hardware_profile(
-        "wasm_relaxed_simd" if relaxed_simd else "wasm_simd128"
-    )
-
-
-def _run_wasm_calibration_wasmtime(
-    wasm_bytes: bytes, *, relaxed_simd: bool, suite: str = "standard"
-) -> _CalibrationMeasurement:
-    import wasmtime
-
-    config = wasmtime.Config()
-    config.wasm_simd = True
-    if relaxed_simd and hasattr(config, "wasm_relaxed_simd"):
-        config.wasm_relaxed_simd = True
-    engine = wasmtime.Engine(config)
-    store = wasmtime.Store(engine)
-    module = wasmtime.Module(engine, wasm_bytes)
-    instance = wasmtime.Instance(store, module, [])
-    exports = instance.exports(store)
-    mem = exports["memory"]
-
-    heap_base = (
-        int(exports["__heap_base"].value(store))
-        if "__heap_base" in exports
-        else 65536
-    )
-
-    def _align16(x: int) -> int:
-        return (x + 15) & ~15
-
-    is_full = suite == "full"
-    n_stream = 2_097_152 if is_full else 524_288
-    bytes_stream = n_stream * 4
-    ptr_a = _align16(heap_base)
-    ptr_b = _align16(ptr_a + bytes_stream)
-    ptr_c = _align16(ptr_b + bytes_stream)
-    ptr_i8a = _align16(ptr_c + bytes_stream)
-    ptr_i8b = _align16(ptr_i8a + 8192)
-    chase_lines = 65_536
-    chase_stride = 16
-    chase_bytes = chase_lines * chase_stride * 4 if is_full else 0
-    ptr_chase = _align16(ptr_i8b + 8192)
-    end_ptr = _align16(ptr_chase + chase_bytes + 64)
-
-    cur_bytes = mem.data_len(store)
-    if end_ptr > cur_bytes:
-        mem.grow(store, (end_ptr - cur_bytes + 65535) // 65536)
-
-    base_addr = ctypes.addressof(mem.data_ptr(store).contents)
-    a = np.ones(n_stream, dtype=np.float32)
-    b = np.full(n_stream, 2.0, dtype=np.float32)
-    ctypes.memmove(base_addr + ptr_a, a.ctypes.data, bytes_stream)
-    ctypes.memmove(base_addr + ptr_b, b.ctypes.data, bytes_stream)
-
-    fn_triad = exports["bench_stream_triad"]
-    fn_l1 = exports["bench_l1_copy"]
-    fn_fma = exports["bench_fma"]
-    fn_noop = exports["bench_noop"]
-
-    probes = ["dram_bw_gbs", "l1_bw_gbs", "fp32_gflops", "launch_overhead_us"]
-
-    triad_n = 524_288
-    reps_s = 6
-    dt_s = _bench_dt(
-        lambda: fn_triad(store, ptr_c, ptr_a, ptr_b, 1.5, triad_n, reps_s),
-        warmup=lambda: fn_triad(store, ptr_c, ptr_a, ptr_b, 1.5, triad_n, 1),
-    )
-    dram_bw = (reps_s * triad_n * 3 * 4) / (dt_s * 1e9)
-
-    n_l1 = 4096
-    reps_l1 = 3000
-    dt_l1 = _bench_dt(
-        lambda: fn_l1(store, ptr_c, ptr_a, n_l1, reps_l1),
-        warmup=lambda: fn_l1(store, ptr_c, ptr_a, n_l1, 10),
-    )
-    l1_bw = (reps_l1 * n_l1 * 2 * 4) / (dt_l1 * 1e9)
-
-    iters_fma = 1_000_000
-    dt_fma = _bench_dt(
-        lambda: fn_fma(store, iters_fma),
-        warmup=lambda: fn_fma(store, 10_000),
-    )
-    compute_gf = (iters_fma * 32.0) / (dt_fma * 1e9)
-
-    n_calls = 2000
-    dt_noop = _bench_dt(lambda: fn_noop(store), reps=n_calls)
-    launch_us = (dt_noop / n_calls) * 1e6
-
-    fp64_gf: float | None = None
-    int8_giops: float | None = None
-    dram_lat_ns: float | None = None
-    cache_sweep: list[dict[str, float]] = []
-    l2_bw: float | None = None
-    l1_sz: int | None = None
-    l2_sz: int | None = None
-
-    if is_full:
-        ws = 4096
-        while ws <= 16_777_216:
-            n_pt = ws // 8
-            if n_pt > n_stream:
-                break
-            reps = max(2, min(4000, 16_777_216 // ws))
-            dt = _bench_dt(
-                lambda n_p=n_pt, r=reps: fn_l1(store, ptr_c, ptr_a, n_p, r),
-                warmup=lambda n_p=n_pt: fn_l1(store, ptr_c, ptr_a, n_p, 1),
-            )
-            bw = (reps * n_pt * 8.0) / (dt * 1e9)
-            cache_sweep.append({"bytes": float(ws), "bw_gbs": round(bw, 3)})
-            ws *= 2
-        if cache_sweep:
-            l1_s, l2_bw, dram_s, l1_sz, l2_sz = _detect_cache_hierarchy(cache_sweep)
-            l1_bw = max(l1_bw, l1_s)
-            dram_bw = max(dram_bw, dram_s)
-            probes.extend(["cache_sweep", "l2_bw_gbs"])
-
-        if "bench_fma_fp64" in exports:
-            fn_fma64 = exports["bench_fma_fp64"]
-            iters64 = 1_000_000
-            dt64 = _bench_dt(
-                lambda: fn_fma64(store, iters64),
-                warmup=lambda: fn_fma64(store, 10_000),
-            )
-            fp64_gf = (iters64 * 16.0) / (dt64 * 1e9)
-            probes.append("fp64_gflops")
-
-        if "bench_int8_dot" in exports:
-            fn_i8 = exports["bench_int8_dot"]
-            i8_a = np.ones(4224, dtype=np.int8)
-            i8_b = np.full(4096, 2, dtype=np.int8)
-            ctypes.memmove(base_addr + ptr_i8a, i8_a.ctypes.data, i8_a.nbytes)
-            ctypes.memmove(base_addr + ptr_i8b, i8_b.ctypes.data, i8_b.nbytes)
-            reps_i8 = 4000
-            dt_i8 = _bench_dt(
-                lambda: fn_i8(store, ptr_i8a, ptr_i8b, 4096, reps_i8),
-                warmup=lambda: fn_i8(store, ptr_i8a, ptr_i8b, 4096, 10),
-            )
-            int8_giops = (reps_i8 * 4096 * 2.0) / (dt_i8 * 1e9)
-            probes.append("int8_giops")
-
-        if "bench_ptr_chase" in exports:
-            fn_chase = exports["bench_ptr_chase"]
-            cycle = _build_ptr_chase_cycle(chase_lines, stride_u32=chase_stride)
-            ctypes.memmove(base_addr + ptr_chase, cycle.ctypes.data, cycle.nbytes)
-            steps = 400_000
-            dt_c = _bench_dt(
-                lambda: fn_chase(store, ptr_chase, steps),
-                warmup=lambda: fn_chase(store, ptr_chase, 1000),
-            )
-            dram_lat_ns = (dt_c * 1e9) / steps
-            probes.append("dram_latency_ns")
-
-    return _CalibrationMeasurement(
-        dram_bw_gbs=dram_bw,
-        l1_bw_gbs=l1_bw,
-        compute_gflops=compute_gf,
-        launch_overhead_us=launch_us,
-        fp64_gflops=fp64_gf,
-        fp32_gflops=compute_gf,
-        int8_giops=int8_giops,
-        l2_bw_gbs=l2_bw,
-        l1_size_bytes=l1_sz,
-        l2_size_bytes=l2_sz,
-        cache_sweep=cache_sweep,
-        dram_latency_ns=dram_lat_ns,
-        warp_size=4,
-        simd_width_bits=128,
-        local_mem_bytes=32 * 1024,
-        compute_units=1,
-        probes_measured=probes,
-    )
-
-
-def _run_wasm_calibration_js(
-    runtime_bin: str, wasm_bytes: bytes, *, suite: str = "standard"
-) -> _CalibrationMeasurement:
-    with tempfile.TemporaryDirectory(prefix="loopty_wasm_cal_") as td:
-        tmp = Path(td)
-        wasm_path = tmp / "cal.wasm"
-        script_path = tmp / "cal.cjs"
-        wasm_path.write_bytes(wasm_bytes)
-        script_path.write_text(_WASM_CAL_JS_SCRIPT)
-        done = subprocess.run(
-            [runtime_bin, str(script_path), str(wasm_path), suite],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if done.returncode != 0:
-            raise RuntimeError(
-                f"wasm calibration via {runtime_bin!r} failed: {done.stderr}"
-            )
-        data = json.loads(done.stdout.strip())
-        dram_bw = float(data["dram_bw_gbs"])
-        l1_bw = float(data["l1_bw_gbs"])
-        compute_gf = float(data["compute_gflops"])
-        launch_us = float(data["launch_overhead_us"])
-        cache_sweep = [
-            {"bytes": float(p["bytes"]), "bw_gbs": round(float(p["bw_gbs"]), 3)}
-            for p in (data.get("cache_sweep") or [])
-        ]
-        probes = [str(p) for p in (data.get("probes_measured") or [])]
-        l2_bw: float | None = None
-        l1_sz: int | None = None
-        l2_sz: int | None = None
-        if cache_sweep:
-            l1_s, l2_bw, dram_s, l1_sz, l2_sz = _detect_cache_hierarchy(cache_sweep)
-            l1_bw = max(l1_bw, l1_s)
-            dram_bw = max(dram_bw, dram_s)
-            if l2_bw is not None and "l2_bw_gbs" not in probes:
-                probes.append("l2_bw_gbs")
-        return _CalibrationMeasurement(
-            dram_bw_gbs=dram_bw,
-            l1_bw_gbs=l1_bw,
-            compute_gflops=compute_gf,
-            launch_overhead_us=launch_us,
-            fp64_gflops=(
-                float(data["fp64_gflops"])
-                if data.get("fp64_gflops") is not None
-                else None
-            ),
-            fp32_gflops=compute_gf,
-            int8_giops=(
-                float(data["int8_giops"])
-                if data.get("int8_giops") is not None
-                else None
-            ),
-            l2_bw_gbs=l2_bw,
-            l1_size_bytes=l1_sz,
-            l2_size_bytes=l2_sz,
-            cache_sweep=cache_sweep,
-            dram_latency_ns=(
-                float(data["dram_latency_ns"])
-                if data.get("dram_latency_ns") is not None
-                else None
-            ),
-            warp_size=4,
-            simd_width_bits=128,
-            local_mem_bytes=32 * 1024,
-            compute_units=1,
-            probes_measured=probes,
-        )
-
-
-def _calibrate_wasm_or_preset(
-    target: str, tc: Any, rt: str | None, *, suite: str = "standard"
-) -> tuple[_CalibrationMeasurement, bool]:
-    """Run live Wasm microbench if toolchain + runtime exist, else Wasm preset."""
-    relaxed = _is_wasm_relaxed(target)
-    if tc is not None and rt is not None:
-        try:
-            from loopty.wasm import _compile_c_to_wasm
-
-            wasm_bytes, _kind = _compile_c_to_wasm(
-                _WASM_MICROBENCH_SRC,
-                simd128=True,
-                relaxed_simd=relaxed,
-                opt_level=3,
-                fast_math=True,
-                toolchain=tc,
-            )
-            if rt == "wasmtime":
-                return (
-                    _run_wasm_calibration_wasmtime(
-                        wasm_bytes, relaxed_simd=relaxed, suite=suite
-                    ),
-                    True,
-                )
-            rt_bin = shutil.which(rt)
-            if rt_bin is not None:
-                return _run_wasm_calibration_js(rt_bin, wasm_bytes, suite=suite), True
-        except Exception:  # noqa: BLE001 - fall back cleanly to preset
-            pass
-    return _wasm_preset(relaxed), False
-
-
-_C_MICROBENCH_SRC = r"""
-#include <stdint.h>
-#include <stdlib.h>
-
-void bench_stream_triad(float *__restrict__ c, const float *__restrict__ a,
-                        const float *__restrict__ b, float s, int64_t n,
-                        int reps) {
-    #ifdef _OPENMP
-    #pragma omp parallel
-    #endif
-    {
-        for (int r = 0; r < reps; ++r) {
-            const float sr = s + (float)(r & 3) * 1e-6f;
-            #ifdef _OPENMP
-            #pragma omp for schedule(static)
-            #endif
-            for (int64_t i = 0; i < n; ++i) {
-                c[i] = a[i] + sr * b[i];
-            }
-        }
-    }
-}
-
-void bench_l1_copy(float *__restrict__ dst, const float *__restrict__ src,
-                   int64_t n, int reps) {
-    for (int r = 0; r < reps; ++r) {
-        const float bias = 1.0f + (float)(r & 3) * 1e-6f;
-        #pragma omp simd
-        for (int64_t i = 0; i < n; ++i) {
-            dst[i] = src[i] + bias;
-        }
-    }
-}
-
-void bench_private_copy_mt(int64_t n_per_thread, int reps) {
-    #ifdef _OPENMP
-    #pragma omp parallel
-    #endif
-    {
-        float *src = (float *)malloc((size_t)n_per_thread * sizeof(float));
-        float *dst = (float *)malloc((size_t)n_per_thread * sizeof(float));
-        if (src && dst) {
-            for (int64_t i = 0; i < n_per_thread; ++i) src[i] = 1.0f;
-            for (int r = 0; r < reps; ++r) {
-                const float bias = 1.0f + (float)(r & 3) * 1e-6f;
-                #pragma omp simd
-                for (int64_t i = 0; i < n_per_thread; ++i) {
-                    dst[i] = src[i] + bias;
-                }
-            }
-            volatile float sink = dst[n_per_thread - 1];
-            (void)sink;
-        }
-        free(src);
-        free(dst);
-    }
-}
-
-float bench_fma(int64_t iters, float ks, float cs) {
-    float acc = 0.0f;
-    #ifdef _OPENMP
-    #pragma omp parallel reduction(+:acc)
-    #endif
-    {
-        #if defined(__GNUC__) || defined(__clang__)
-        typedef float v8f __attribute__((vector_size(32)));
-        v8f k = {ks, ks, ks, ks, ks, ks, ks, ks};
-        v8f c = {cs, cs, cs, cs, cs, cs, cs, cs};
-        v8f a0 = {1, 2, 3, 4, 5, 6, 7, 8};
-        v8f a1 = {2, 3, 4, 5, 6, 7, 8, 9};
-        v8f a2 = {3, 4, 5, 6, 7, 8, 9, 10};
-        v8f a3 = {4, 5, 6, 7, 8, 9, 10, 11};
-        v8f a4 = {5, 6, 7, 8, 9, 10, 11, 12};
-        v8f a5 = {6, 7, 8, 9, 10, 11, 12, 13};
-        v8f a6 = {7, 8, 9, 10, 11, 12, 13, 14};
-        v8f a7 = {8, 9, 10, 11, 12, 13, 14, 15};
-        for (int64_t i = 0; i < iters; ++i) {
-            a0 = a0 * k + c; a1 = a1 * k + c;
-            a2 = a2 * k + c; a3 = a3 * k + c;
-            a4 = a4 * k + c; a5 = a5 * k + c;
-            a6 = a6 * k + c; a7 = a7 * k + c;
-        }
-        v8f s = (a0 + a1) + (a2 + a3) + (a4 + a5) + (a6 + a7);
-        acc += s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7];
-        #else
-        float a[64];
-        for (int j = 0; j < 64; ++j) a[j] = 1.0f + (float)j * 1e-3f;
-        for (int64_t i = 0; i < iters; ++i) {
-            for (int j = 0; j < 64; ++j) a[j] = a[j] * ks + cs;
-        }
-        float local = 0.0f;
-        for (int j = 0; j < 64; ++j) local += a[j];
-        acc += local;
-        #endif
-    }
-    return acc;
-}
-
-double bench_fma_fp64(int64_t iters, double ks, double cs) {
-    double acc = 0.0;
-    #ifdef _OPENMP
-    #pragma omp parallel reduction(+:acc)
-    #endif
-    {
-        #if defined(__GNUC__) || defined(__clang__)
-        typedef double v4d __attribute__((vector_size(32)));
-        v4d k = {ks, ks, ks, ks};
-        v4d c = {cs, cs, cs, cs};
-        v4d a0 = {1, 2, 3, 4};
-        v4d a1 = {2, 3, 4, 5};
-        v4d a2 = {3, 4, 5, 6};
-        v4d a3 = {4, 5, 6, 7};
-        v4d a4 = {5, 6, 7, 8};
-        v4d a5 = {6, 7, 8, 9};
-        v4d a6 = {7, 8, 9, 10};
-        v4d a7 = {8, 9, 10, 11};
-        for (int64_t i = 0; i < iters; ++i) {
-            a0 = a0 * k + c; a1 = a1 * k + c;
-            a2 = a2 * k + c; a3 = a3 * k + c;
-            a4 = a4 * k + c; a5 = a5 * k + c;
-            a6 = a6 * k + c; a7 = a7 * k + c;
-        }
-        v4d s = (a0 + a1) + (a2 + a3) + (a4 + a5) + (a6 + a7);
-        acc += s[0] + s[1] + s[2] + s[3];
-        #else
-        double a[32];
-        for (int j = 0; j < 32; ++j) a[j] = 1.0 + (double)j * 1e-3;
-        for (int64_t i = 0; i < iters; ++i) {
-            for (int j = 0; j < 32; ++j) a[j] = a[j] * ks + cs;
-        }
-        double local = 0.0;
-        for (int j = 0; j < 32; ++j) local += a[j];
-        acc += local;
-        #endif
-    }
-    return acc;
-}
-
-int64_t bench_int8_dot(const int8_t *__restrict__ a,
-                       const int8_t *__restrict__ b,
-                       int64_t n, int reps) {
-    int64_t total = 0;
-    #ifdef _OPENMP
-    #pragma omp parallel reduction(+:total)
-    #endif
-    {
-        int32_t acc = 0;
-        for (int r = 0; r < reps; ++r) {
-            const int8_t *ar = a + ((r & 7) << 4);
-            int32_t s = 0;
-            #pragma omp simd reduction(+:s)
-            for (int64_t i = 0; i < n; ++i) {
-                s += (int32_t)ar[i] * (int32_t)b[i];
-            }
-            acc += s;
-        }
-        total += (int64_t)acc;
-    }
-    return total;
-}
-
-uint32_t bench_ptr_chase(const uint32_t *__restrict__ next, int64_t steps) {
-    uint32_t idx = 0;
-    for (int64_t i = 0; i < steps; ++i) {
-        idx = next[idx];
-    }
-    return idx;
-}
-
-void bench_noop(void) {}
-"""
-
-
-def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement | None:
-    """Compile and run portable native C microbenches (< 0.5 s standard, ~2 s full)."""
-    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if cc is None:
-        return None
-    cores, simd_bits, warp_size = _cpu_topology()
-    with tempfile.TemporaryDirectory(prefix="loopty_cal_") as td:
-        src = Path(td) / "cal.c"
-        so = Path(td) / "cal.so"
-        src.write_text(_C_MICROBENCH_SRC)
-        cmd = [
-            cc,
-            "-O3",
-            "-march=native",
-            "-ffp-contract=fast",
-            "-shared",
-            "-fPIC",
-            str(src),
-            "-o",
-            str(so),
-        ]
-        # Try with OpenMP first; fall back cleanly if libgomp is unavailable.
-        done = subprocess.run(
-            [*cmd, "-fopenmp"], capture_output=True, text=True, check=False
-        )
-        has_omp = done.returncode == 0
-        if not has_omp:
-            done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            if done.returncode != 0:
-                return None
-
-        lib = ctypes.CDLL(str(so))
-        c_vp, c_i64, c_i = ctypes.c_void_p, ctypes.c_int64, ctypes.c_int
-        c_f, c_d = ctypes.c_float, ctypes.c_double
-        for sym, args, res in (
-            ("bench_stream_triad", [c_vp, c_vp, c_vp, c_f, c_i64, c_i], None),
-            ("bench_l1_copy", [c_vp, c_vp, c_i64, c_i], None),
-            ("bench_private_copy_mt", [c_i64, c_i], None),
-            ("bench_fma", [c_i64, c_f, c_f], c_f),
-            ("bench_fma_fp64", [c_i64, c_d, c_d], c_d),
-            ("bench_int8_dot", [c_vp, c_vp, c_i64, c_i], c_i64),
-            ("bench_ptr_chase", [c_vp, c_i64], ctypes.c_uint32),
-            ("bench_noop", [], None),
-        ):
-            fn_c = getattr(lib, sym)
-            fn_c.argtypes = args
-            if res is not None:
-                fn_c.restype = res
-
-        n_threads = cores if has_omp else 1
-        probes = [
-            "dram_bw_gbs",
-            "l1_bw_gbs",
-            "fp32_gflops",
-            "launch_overhead_us",
-            "topology_query",
-        ]
-
-        # 1. Multi-threaded STREAM Triad on 4M floats (~48 MB across 3 arrays)
-        n_stream = 4_000_000
-        a = np.ones(n_stream, dtype=np.float32)
-        b = np.full(n_stream, 2.0, dtype=np.float32)
-        c = np.empty(n_stream, dtype=np.float32)
-        reps_s = 3
-        dt_s = _bench_dt(
-            lambda: lib.bench_stream_triad(
-                c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_stream, reps_s
-            ),
-            warmup=lambda: lib.bench_stream_triad(
-                c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_stream, 1
-            ),
-        )
-        dram_bw_gbs = (reps_s * n_stream * 3 * 4) / (dt_s * 1e9)
-
-        # 2. L1 copy on 4K floats (16 KiB each = 32 KiB total)
-        n_l1 = 4096
-        la = np.ones(n_l1, dtype=np.float32)
-        lc = np.empty(n_l1, dtype=np.float32)
-        reps_l1 = 4000
-        dt_l1 = _bench_dt(
-            lambda: lib.bench_l1_copy(lc.ctypes.data, la.ctypes.data, n_l1, reps_l1),
-            warmup=lambda: lib.bench_l1_copy(lc.ctypes.data, la.ctypes.data, n_l1, 10),
-        )
-        l1_bw_gbs = (reps_l1 * n_l1 * 2 * 4) / (dt_l1 * 1e9)
-
-        # 3. FP32 SIMD FMA compute ceiling (64 FMAs = 128 FLOPs/iter/thread)
-        iters_f32 = 800_000
-        lib.bench_fma(50_000, 0.999999, 0.001)
-        c_fp32_gf = max(
-            (n_threads * iters_f32 * 128.0)
-            / (
-                _bench_dt(
-                    lambda: lib.bench_fma(iters_f32, 0.999999, 0.001),
-                    warmup=lambda: None,
-                )
-                * 1e9
-            )
-            for _ in range(2)
-        )
-        fp32_gflops = max(c_fp32_gf, _bench_np_matmul_gflops(256, np.float32))
-
-        # 4. Launch/call overhead
-        n_calls = 2000
-        launch_us = (_bench_dt(lib.bench_noop, reps=n_calls) / n_calls) * 1e6
-
-        fp64_gflops: float | None = None
-        int8_giops: float | None = None
-        l2_bw_gbs: float | None = None
-        l1_size_bytes: int | None = None
-        l2_size_bytes: int | None = None
-        cache_sweep: list[dict[str, float]] = []
-        dram_latency_ns: float | None = None
-
-        if suite == "full":
-            # 5. Working-set streaming sweep (4 KiB .. 64 MiB powers of 2).
-            max_ws = 64 * 1024 * 1024
-            max_n = max_ws // 8
-            sw_src = np.ones(max_n, dtype=np.float32)
-            sw_dst = np.empty(max_n + 272, dtype=np.float32)[272:]
-            ws = 4096
-            while ws <= max_ws:
-                n_pt = ws // 8
-                target_bytes = 16 * 1024 * 1024 if ws <= 4 * 1024 * 1024 else ws * 2
-                reps = max(2, min(4000, target_bytes // ws))
-                lib.bench_l1_copy(sw_dst.ctypes.data, sw_src.ctypes.data, n_pt, 1)
-                n_trials = 3 if ws <= 4 * 1024 * 1024 else 2
-                best_bw = max(
-                    (reps * n_pt * 8.0)
-                    / (
-                        _bench_dt(
-                            lambda n_p=n_pt, r=reps: lib.bench_l1_copy(
-                                sw_dst.ctypes.data, sw_src.ctypes.data, n_p, r
-                            ),
-                            warmup=lambda: None,
-                        )
-                        * 1e9
-                    )
-                    for _ in range(n_trials)
-                )
-                cache_sweep.append({"bytes": float(ws), "bw_gbs": round(best_bw, 3)})
-                ws *= 2
-            l1_sw, l2_bw_gbs, dram_sw, l1_size_bytes, l2_size_bytes = (
-                _detect_cache_hierarchy(cache_sweep)
-            )
-            dram_bw_gbs = max(dram_bw_gbs, dram_sw)
-            l1_bw_gbs = max(l1_bw_gbs, l1_sw)
-
-            # Aggregate multi-thread per-core L1 & L2 bandwidths when OpenMP is active
-            if has_omp and n_threads > 1:
-                l1_n_pt = max(512, (l1_size_bytes or 32_768) // 16)
-                reps_l1_mt = max(50, min(4000, (16 * 1024 * 1024) // (l1_n_pt * 8)))
-                dt_l1m = _bench_dt(
-                    lambda: lib.bench_private_copy_mt(l1_n_pt, reps_l1_mt),
-                    warmup=lambda: lib.bench_private_copy_mt(l1_n_pt, 10),
-                )
-                l1_bw_gbs = max(
-                    l1_bw_gbs, (n_threads * reps_l1_mt * l1_n_pt * 8.0) / (dt_l1m * 1e9)
-                )
-
-                if l2_size_bytes is not None:
-                    l2_n_pt = max(4096, min(l2_size_bytes // 16, 131_072))
-                    reps_l2_mt = max(
-                        10, min(1000, (16 * 1024 * 1024) // (l2_n_pt * 8))
-                    )
-                    dt_l2m = _bench_dt(
-                        lambda: lib.bench_private_copy_mt(l2_n_pt, reps_l2_mt),
-                        warmup=lambda: lib.bench_private_copy_mt(l2_n_pt, 4),
-                    )
-                    l2_bw_gbs = max(
-                        l2_bw_gbs or 0.0,
-                        (n_threads * reps_l2_mt * l2_n_pt * 8.0) / (dt_l2m * 1e9),
-                    )
-
-            probes.extend(["cache_sweep", "l2_bw_gbs"])
-
-            # 6. FP64 SIMD FMA compute ceiling (32 FMAs = 64 FLOPs/iter/thread)
-            iters_f64 = 800_000
-            lib.bench_fma_fp64(50_000, 0.999999, 0.001)
-            c_fp64_gf = max(
-                (n_threads * iters_f64 * 64.0)
-                / (
-                    _bench_dt(
-                        lambda: lib.bench_fma_fp64(iters_f64, 0.999999, 0.001),
-                        warmup=lambda: None,
-                    )
-                    * 1e9
-                )
-                for _ in range(2)
-            )
-            fp64_gflops = max(c_fp64_gf, _bench_np_matmul_gflops(256, np.float64))
-            probes.append("fp64_gflops")
-
-            # 7. INT8 dot-product compute ceiling (L1-resident, 2 ops/elem)
-            n_i8 = 4096
-            ia = np.ones(n_i8 + 128, dtype=np.int8)
-            ib = np.full(n_i8, 2, dtype=np.int8)
-            reps_i8 = 20_000
-            dt_i8 = _bench_dt(
-                lambda: lib.bench_int8_dot(
-                    ia.ctypes.data, ib.ctypes.data, n_i8, reps_i8
-                ),
-                warmup=lambda: lib.bench_int8_dot(
-                    ia.ctypes.data, ib.ctypes.data, n_i8, 10
-                ),
-            )
-            int8_giops = (n_threads * reps_i8 * n_i8 * 2.0) / (dt_i8 * 1e9)
-            probes.append("int8_giops")
-
-            # 8. Pointer-chasing cyclic permutation DRAM latency probe (32 MiB)
-            cycle = _build_ptr_chase_cycle(524_288, stride_u32=16)
-            chase_steps = 1_500_000
-            dt_chase = _bench_dt(
-                lambda: lib.bench_ptr_chase(cycle.ctypes.data, chase_steps),
-                warmup=lambda: lib.bench_ptr_chase(cycle.ctypes.data, 2_000),
-            )
-            dram_latency_ns = (dt_chase * 1e9) / chase_steps
-            probes.append("dram_latency_ns")
-
-        return _CalibrationMeasurement(
-            dram_bw_gbs=dram_bw_gbs,
-            l1_bw_gbs=l1_bw_gbs,
-            compute_gflops=fp32_gflops,
-            launch_overhead_us=launch_us,
-            fp64_gflops=fp64_gflops,
-            fp32_gflops=fp32_gflops,
-            int8_giops=int8_giops,
-            l2_bw_gbs=l2_bw_gbs,
-            l1_size_bytes=l1_size_bytes,
-            l2_size_bytes=l2_size_bytes,
-            cache_sweep=cache_sweep,
-            dram_latency_ns=dram_latency_ns,
-            warp_size=warp_size,
-            simd_width_bits=simd_bits,
-            local_mem_bytes=l1_size_bytes or 32 * 1024,
-            compute_units=cores,
-            probes_measured=probes,
-        )
+    return l1_bw, l2_bw, float(min(tail)), l1_size, l2_size
 
 
 def _bench_dt(
@@ -1653,17 +421,888 @@ def _bench_dt(
     return max(time.perf_counter() - t0, 1e-9)
 
 
+def _bench_rate(
+    work: float,
+    fn: Callable[[], Any],
+    *,
+    reps: int = 1,
+    warmup: Callable[[], Any] | None = None,
+    sync: Callable[[], Any] | None = None,
+) -> float:
+    """Time ``fn`` and convert ``work`` (bytes or FLOPs) into GB/s or GFLOP/s."""
+    return work / (_bench_dt(fn, reps=reps, warmup=warmup, sync=sync) * 1e9)
+
+
 def _bench_np_matmul_gflops(n: int, dtype: Any, *, reps: int = 5) -> float:
-    """Measure sustained NumPy dense matmul GFLOP/s (or GIOP/s) for ``(n, n)``."""
-    a = np.ones((n, n), dtype=dtype)
-    b = np.ones((n, n), dtype=dtype)
-    dt = _bench_dt(lambda: a @ b, reps=reps)
-    return (reps * 2.0 * (n**3)) / (dt * 1e9)
+    a, b = np.ones((n, n), dtype=dtype), np.ones((n, n), dtype=dtype)
+    return _bench_rate(reps * 2.0 * (n**3), lambda: a @ b, reps=reps)
 
 
-def _calibrate_numpy_fallback(
-    *, suite: str = "standard"
+def _run_cache_sweep(
+    ws_start: int, ws_end: int, measure_bw: Callable[[int, int], float]
+) -> list[dict[str, float]]:
+    """Run a power-of-2 working-set streaming sweep ``ws_start .. ws_end``."""
+    sweep: list[dict[str, float]] = []
+    ws = ws_start
+    while ws <= ws_end:
+        sweep.append({"bytes": float(ws), "bw_gbs": round(measure_bw(ws // 8, ws), 3)})
+        ws *= 2
+    return sweep
+
+
+def _apply_cache_sweep(
+    sweep: list[dict[str, float]],
+    l1_bw: float,
+    dram_bw: float,
+    probes: list[str],
+) -> tuple[float, float | None, float, int | None, int | None]:
+    """Extract L1/L2/DRAM ceilings from ``sweep`` and fold them into metrics."""
+    if not sweep:
+        return l1_bw, None, dram_bw, None, None
+    l1_s, l2_bw, dram_s, l1_sz, l2_sz = _detect_cache_hierarchy(sweep)
+    for p in ("cache_sweep", "l2_bw_gbs"):
+        if p not in probes and (p != "l2_bw_gbs" or l2_bw is not None):
+            probes.append(p)
+    return max(l1_bw, l1_s), l2_bw, max(dram_bw, dram_s), l1_sz, l2_sz
+
+
+def _build_ptr_chase_cycle(
+    n_lines: int, *, stride_u32: int = 16, seed: int = 0x5A17C0DE
+) -> np.ndarray:
+    """Build a single random Hamiltonian cycle over ``n_lines`` cache lines."""
+    order = np.random.default_rng(seed).permutation(n_lines).astype(np.uint32)
+    buf = np.zeros(n_lines * stride_u32, dtype=np.uint32)
+    buf[order * np.uint32(stride_u32)] = np.roll(order, -1) * np.uint32(stride_u32)
+    return buf
+
+
+def _cpuinfo_flags() -> set[str]:
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        try:
+            for line in cpuinfo.read_text(errors="ignore").splitlines():
+                if line.startswith(("flags", "Features")):
+                    return set(line.split(":", 1)[1].split())
+        except OSError:
+            pass
+    return set()
+
+
+def _cpu_topology() -> tuple[int, int, int]:
+    """Query neutral host CPU ``(compute_units, simd_width_bits, warp_size)``."""
+    cores = os.cpu_count() or 1
+    flags = _cpuinfo_flags()
+    if "avx512f" in flags:
+        simd_bits = 512
+    elif "avx2" in flags or "avx" in flags:
+        simd_bits = 256
+    elif "sve" in flags or "sve2" in flags:
+        try:
+            sve = Path("/proc/sys/abi/sve_default_vector_length")
+            simd_bits = max(128, int(sve.read_text().strip()) * 8)
+        except (OSError, ValueError):
+            simd_bits = 128
+    else:
+        simd_bits = 128
+    return cores, simd_bits, max(1, simd_bits // 32)
+
+
+def _is_wasm_target(target: str) -> bool:
+    t = target.strip().lower()
+    wasm_names = ("wasm", "wasm32", "wasm_simd128", "wasm_relaxed", "wasm_relaxed_simd")
+    return t in wasm_names or t.startswith("wasm:")
+
+
+def _is_wasm_relaxed(target: str) -> bool:
+    return "relaxed" in target.strip().lower()
+
+
+def _wasm_raw_target(obj: Any) -> str:
+    return "wasm_relaxed_simd" if getattr(obj, "relaxed_simd", False) else "wasm"
+
+
+def _normalize_target(target: str) -> str:
+    t = target.strip().lower()
+    if t == "cuda" or t.startswith("cuda:"):
+        return "cuda"
+    return "wasm" if _is_wasm_target(t) else target
+
+
+def _short_digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def _cpu_fingerprint() -> tuple[str, str]:
+    arch, cores = platform.machine() or "unknown", os.cpu_count() or 1
+    wanted = sorted(
+        _cpuinfo_flags() & {"avx2", "fma", "avx512f", "avx512dq", "neon", "sve"}
+    )
+    sig = ",".join(wanted)
+    return _short_digest(f"c|{arch}|{cores}|{sig}"), (
+        f"host-c-{arch}-{cores}t{f'-{sig}' if sig else ''}"
+    )
+
+
+def _opencl_fingerprint(device: Any) -> tuple[str, str, Any]:
+    try:
+        import pyopencl as cl
+    except ImportError:
+        fp, label = _cpu_fingerprint()
+        return fp, f"opencl-fallback-{label}", None
+
+    queue = dev = None
+    if device is not None:
+        if hasattr(device, "device"):
+            queue, dev = device, device.device
+        elif hasattr(device, "devices") and device.devices:
+            dev, queue = device.devices[0], cl.CommandQueue(device)
+        elif hasattr(device, "max_compute_units"):
+            dev, queue = device, cl.CommandQueue(cl.Context([device]))
+    if dev is None:
+        try:
+            devs = [d for p in cl.get_platforms() for d in p.get_devices()]
+            if devs:
+                gpus = [d for d in devs if d.type & cl.device_type.GPU]
+                dev = gpus[0] if gpus else devs[0]
+                queue = cl.CommandQueue(cl.Context([dev]))
+        except Exception:  # noqa: BLE001
+            dev = queue = None
+    if dev is None:
+        fp, label = _cpu_fingerprint()
+        return fp, f"opencl-fallback-{label}", None
+
+    kind = "gpu" if (dev.type & cl.device_type.GPU) else "cpu"
+    cus = int(getattr(dev, "max_compute_units", 1))
+    clk = int(getattr(dev, "max_clock_frequency", 0))
+    gmem = int(getattr(dev, "global_mem_size", 0))
+    return (
+        _short_digest(f"opencl|{kind}|{cus}|{clk}|{gmem}"),
+        (f"opencl-{kind}-{cus}cu"),
+        queue,
+    )
+
+
+def _cuda_fingerprint(target: str) -> tuple[str, str]:
+    from loopty.lower import cuda_arch_of
+
+    arch = cuda_arch_of(target)
+    return _short_digest(f"cuda|{arch}"), f"cuda-{arch}"
+
+
+def _wasm_fingerprint(target: str) -> tuple[str, str, Any, str | None]:
+    from loopty.wasm import detect_wasm_runtime, detect_wasm_toolchain
+
+    mode = "relaxed-simd" if _is_wasm_relaxed(target) else "simd128"
+    tc, rt = detect_wasm_toolchain(), detect_wasm_runtime()
+    arch = platform.machine() or "unknown"
+    if tc is not None and rt is not None:
+        raw, label = f"wasm|{mode}|{tc.kind}|{rt}|{arch}", f"wasm-{mode}-{rt}"
+    else:
+        raw, label = f"wasm|{mode}|preset", f"wasm-{mode}-preset"
+    return _short_digest(raw), label, tc, rt
+
+
+_WASM_MICROBENCH_SRC = r"""
+typedef signed char int8_t; typedef int int32_t; typedef unsigned int uint32_t;
+#define EXP __attribute__((visibility("default")))
+EXP void bench_stream_triad(float *__restrict__ c, const float *__restrict__ a,
+    const float *__restrict__ b, float s, int32_t n, int32_t reps) {
+  for (int32_t r = 0; r < reps; ++r) {
+    const float sr = s + (float)(r & 3) * 1e-6f;
+    for (int32_t i = 0; i < n; ++i) c[i] = a[i] + sr * b[i];
+  }
+}
+EXP void bench_l1_copy(float *__restrict__ dst, const float *__restrict__ src,
+    int32_t n, int32_t reps) {
+  for (int32_t r = 0; r < reps; ++r) {
+    const float bias = 1.0f + (float)(r & 3) * 1e-6f;
+    for (int32_t i = 0; i < n; ++i) dst[i] = src[i] + bias;
+  }
+}
+EXP float bench_fma(int32_t iters) {
+  float a[16], b[16], acc = 0.0f;
+  for (int32_t j = 0; j < 16; ++j) {
+    a[j] = 1.0001f + (float)j * 1e-4f; b[j] = 0.9999f - (float)j * 1e-4f;
+  }
+  for (int32_t i = 0; i < iters; ++i)
+    for (int32_t j = 0; j < 16; ++j) a[j] = a[j] * 0.999999f + b[j];
+  for (int32_t j = 0; j < 16; ++j) acc += a[j];
+  return acc;
+}
+EXP double bench_fma_fp64(int32_t iters) {
+  double a[8], b[8], acc = 0.0;
+  for (int32_t j = 0; j < 8; ++j) {
+    a[j] = 1.0001 + (double)j * 1e-4; b[j] = 0.9999 - (double)j * 1e-4;
+  }
+  for (int32_t i = 0; i < iters; ++i)
+    for (int32_t j = 0; j < 8; ++j) a[j] = a[j] * 0.999999 + b[j];
+  for (int32_t j = 0; j < 8; ++j) acc += a[j];
+  return acc;
+}
+EXP int32_t bench_int8_dot(const int8_t *__restrict__ a,
+    const int8_t *__restrict__ b, int32_t n, int32_t reps) {
+  int32_t total = 0;
+  for (int32_t r = 0; r < reps; ++r) {
+    const int8_t *ar = a + ((r & 7) << 4);
+    int32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    for (int32_t i = 0; i + 3 < n; i += 4) {
+      s0 += (int32_t)ar[i] * (int32_t)b[i];
+      s1 += (int32_t)ar[i + 1] * (int32_t)b[i + 1];
+      s2 += (int32_t)ar[i + 2] * (int32_t)b[i + 2];
+      s3 += (int32_t)ar[i + 3] * (int32_t)b[i + 3];
+    }
+    total += s0 + s1 + s2 + s3;
+  }
+  return total;
+}
+EXP uint32_t bench_ptr_chase(const uint32_t *__restrict__ next, int32_t steps) {
+  uint32_t idx = 0;
+  for (int32_t i = 0; i < steps; ++i) idx = next[idx];
+  return idx;
+}
+EXP void bench_noop(void) {}
+"""
+
+_WASM_CAL_JS_SCRIPT = r"""
+const fs = require("fs");
+const wasmBytes = fs.readFileSync(process.argv[2]);
+const isFull = (process.argv[3] || "standard") === "full";
+const dtSec = (fn) => {
+  const t0 = process.hrtime.bigint(), v = fn();
+  return [Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 1e-9), v];
+};
+(async () => {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports, mem = ex.memory, a16 = (x) => (x + 15) & ~15;
+  const nS = isFull ? 2097152 : 524288, bS = nS * 4;
+  const pA = a16(ex.__heap_base ? Number(ex.__heap_base.value) : 65536);
+  const pB = a16(pA + bS), pC = a16(pB + bS);
+  const pI8A = a16(pC + bS), pI8B = a16(pI8A + 8192);
+  const cLines = 65536, cStride = 16, cBytes = isFull ? cLines * cStride * 4 : 0;
+  const pCh = a16(pI8B + 8192), endP = a16(pCh + cBytes + 64);
+  if (endP > mem.buffer.byteLength)
+    mem.grow(Math.ceil((endP - mem.buffer.byteLength) / 65536));
+  const f32 = new Float32Array(mem.buffer);
+  f32.fill(1.0, pA >> 2, (pA >> 2) + nS);
+  f32.fill(2.0, pB >> 2, (pB >> 2) + nS);
+  const probes = ["dram_bw_gbs", "l1_bw_gbs", "fp32_gflops", "launch_overhead_us"];
+  const tN = 524288, rS = 6;
+  ex.bench_stream_triad(pC, pA, pB, 1.5, tN, 1);
+  const dramBw = (rS * tN * 12) /
+    (dtSec(() => ex.bench_stream_triad(pC, pA, pB, 1.5, tN, rS))[0] * 1e9);
+  ex.bench_l1_copy(pC, pA, 4096, 10);
+  const l1Bw = (3000 * 4096 * 8) /
+    (dtSec(() => ex.bench_l1_copy(pC, pA, 4096, 3000))[0] * 1e9);
+  ex.bench_fma(10000);
+  const [dtFma, sink] = dtSec(() => ex.bench_fma(1000000));
+  const computeGf = (1000000 * 32.0) / (dtFma * 1e9);
+  for (let i = 0; i < 100; i++) ex.bench_noop();
+  const launchUs = (dtSec(() => {
+    for (let i = 0; i < 5000; i++) ex.bench_noop();
+  })[0] * 1e6) / 5000;
+  let fp64Gf = null, int8Giops = null, dramLatNs = null;
+  const cacheSweep = [];
+  if (isFull) {
+    for (let ws = 4096; ws <= 16777216; ws *= 2) {
+      const n = ws >> 3; if (n > nS) break;
+      const reps = Math.max(2, Math.min(4000, Math.floor(16777216 / ws)));
+      ex.bench_l1_copy(pC, pA, n, 1);
+      const dt = dtSec(() => ex.bench_l1_copy(pC, pA, n, reps))[0];
+      cacheSweep.push({ bytes: ws, bw_gbs: (reps * n * 8.0) / (dt * 1e9) });
+    }
+    if (cacheSweep.length > 0) probes.push("cache_sweep");
+    if (typeof ex.bench_fma_fp64 === "function") {
+      ex.bench_fma_fp64(10000);
+      fp64Gf = (1000000 * 16.0) /
+        (dtSec(() => ex.bench_fma_fp64(1000000))[0] * 1e9);
+      probes.push("fp64_gflops");
+    }
+    if (typeof ex.bench_int8_dot === "function") {
+      const i8 = new Int8Array(mem.buffer);
+      i8.fill(1, pI8A, pI8A + 4224); i8.fill(2, pI8B, pI8B + 4096);
+      ex.bench_int8_dot(pI8A, pI8B, 4096, 10);
+      int8Giops = (4000 * 4096 * 2.0) /
+        (dtSec(() => ex.bench_int8_dot(pI8A, pI8B, 4096, 4000))[0] * 1e9);
+      probes.push("int8_giops");
+    }
+    if (typeof ex.bench_ptr_chase === "function") {
+      const u32 = new Uint32Array(mem.buffer, pCh, cLines * cStride);
+      const ord = new Uint32Array(cLines);
+      for (let i = 0; i < cLines; i++) ord[i] = i;
+      let s = 0x5a17c0de >>> 0;
+      for (let i = cLines - 1; i > 0; i--) {
+        s ^= s << 13; s >>>= 0; s ^= s >>> 17; s >>>= 0; s ^= s << 5; s >>>= 0;
+        const j = s % (i + 1), t = ord[i]; ord[i] = ord[j]; ord[j] = t;
+      }
+      for (let i = 0; i < cLines - 1; i++)
+        u32[ord[i] * cStride] = ord[i + 1] * cStride;
+      u32[ord[cLines - 1] * cStride] = ord[0] * cStride;
+      ex.bench_ptr_chase(pCh, 1000);
+      dramLatNs = (dtSec(() => ex.bench_ptr_chase(pCh, 400000))[0] * 1e9) / 400000;
+      probes.push("dram_latency_ns");
+    }
+  }
+  process.stdout.write(JSON.stringify({
+    dram_bw_gbs: dramBw, l1_bw_gbs: l1Bw, compute_gflops: computeGf,
+    launch_overhead_us: launchUs, fp64_gflops: fp64Gf, int8_giops: int8Giops,
+    dram_latency_ns: dramLatNs, cache_sweep: cacheSweep,
+    probes_measured: probes, sink: Number(sink),
+  }));
+})().catch((e) => {
+  process.stderr.write(String((e && e.stack) || e) + "\n"); process.exit(1);
+});
+"""
+
+
+def _measurement_from_hardware_profile(preset_name: str) -> _CalibrationMeasurement:
+    """Derive an offline calibration preset directly from ``HARDWARE_PROFILES``."""
+    from loopty.roofline import HARDWARE_PROFILES
+
+    hw = HARDWARE_PROFILES[preset_name]
+    l1 = hw.l1_bw_gb_s if hw.l1_bw_gb_s is not None else hw.peak_bw_gb_s * 3.0
+    return _CalibrationMeasurement(
+        dram_bw_gbs=hw.peak_bw_gb_s,
+        l1_bw_gbs=l1,
+        compute_gflops=hw.simd_fp32_gflops,
+        launch_overhead_us=hw.launch_latency_us,
+        fp64_gflops=hw.scalar_fp64_gflops,
+        fp32_gflops=hw.simd_fp32_gflops,
+        fp16_gflops=hw.tensor_fp16_gflops if hw.tensor_fp16_gflops > 0.0 else None,
+        int8_giops=hw.int8_dot_gops if hw.int8_dot_gops > 0.0 else None,
+        l2_bw_gbs=hw.l2_bw_gb_s,
+        local_mem_bw_gbs=hw.local_mem_bw_gb_s,
+        dram_latency_ns=hw.dram_latency_ns,
+        h2d_bw_gbs=hw.h2d_bw_gb_s,
+        d2h_bw_gbs=hw.d2h_bw_gb_s,
+        warp_size=hw.warp_size,
+        simd_width_bits=hw.native_simd_bits,
+        max_work_group_size=hw.max_work_group_size if hw.kind == "gpu" else None,
+        local_mem_bytes=hw.local_mem_bytes,
+        compute_units=hw.num_sms,
+        probes_measured=["preset"],
+    )
+
+
+def _wasm_preset(relaxed_simd: bool) -> _CalibrationMeasurement:
+    name = "wasm_relaxed_simd" if relaxed_simd else "wasm_simd128"
+    return _measurement_from_hardware_profile(name)
+
+
+def _wasmtime_instantiate(
+    wasm_bytes: bytes, *, relaxed_simd: bool
+) -> tuple[Any, Any, Any, int]:
+    """Instantiate Wasm in Wasmtime; return ``(store, exports, mem, heap_base)``."""
+    import wasmtime
+
+    cfg = wasmtime.Config()
+    cfg.wasm_simd = True
+    if relaxed_simd and hasattr(cfg, "wasm_relaxed_simd"):
+        cfg.wasm_relaxed_simd = True
+    engine = wasmtime.Engine(cfg)
+    store = wasmtime.Store(engine)
+    inst = wasmtime.Instance(store, wasmtime.Module(engine, wasm_bytes), [])
+    exports = inst.exports(store)
+    hb = int(exports["__heap_base"].value(store)) if "__heap_base" in exports else 65536
+    return store, exports, exports["memory"], hb
+
+
+def _wasmtime_ensure_mem(mem: Any, store: Any, end_ptr: int) -> int:
+    cur = mem.data_len(store)
+    if end_ptr > cur:
+        mem.grow(store, (end_ptr - cur + 65535) // 65536)
+    return ctypes.addressof(mem.data_ptr(store).contents)
+
+
+def _run_wasm_calibration_wasmtime(
+    wasm_bytes: bytes, *, relaxed_simd: bool, suite: str = "standard"
 ) -> _CalibrationMeasurement:
+    store, ex, mem, hb = _wasmtime_instantiate(wasm_bytes, relaxed_simd=relaxed_simd)
+    is_full = suite == "full"
+    n_s = 2_097_152 if is_full else 524_288
+    b_s = n_s * 4
+    p_a = (hb + 15) & ~15
+    p_b, p_c = (p_a + b_s + 15) & ~15, (p_a + 2 * b_s + 30) & ~15
+    p_i8a = (p_c + b_s + 15) & ~15
+    p_i8b = (p_i8a + 8192 + 15) & ~15
+    p_ch = (p_i8b + 8192 + 15) & ~15
+    ch_lines, ch_stride = 65_536, 16
+    end_p = (p_ch + (ch_lines * ch_stride * 4 if is_full else 0) + 79) & ~15
+    base = _wasmtime_ensure_mem(mem, store, end_p)
+    a, b = np.ones(n_s, dtype=np.float32), np.full(n_s, 2.0, dtype=np.float32)
+    ctypes.memmove(base + p_a, a.ctypes.data, b_s)
+    ctypes.memmove(base + p_b, b.ctypes.data, b_s)
+
+    fn_t, fn_l1, fn_fma, fn_noop = (
+        ex["bench_stream_triad"],
+        ex["bench_l1_copy"],
+        ex["bench_fma"],
+        ex["bench_noop"],
+    )
+    probes = ["dram_bw_gbs", "l1_bw_gbs", "fp32_gflops", "launch_overhead_us"]
+    dram_bw = _bench_rate(
+        6 * 524_288 * 12,
+        lambda: fn_t(store, p_c, p_a, p_b, 1.5, 524_288, 6),
+        warmup=lambda: fn_t(store, p_c, p_a, p_b, 1.5, 524_288, 1),
+    )
+    l1_bw = _bench_rate(
+        3000 * 4096 * 8,
+        lambda: fn_l1(store, p_c, p_a, 4096, 3000),
+        warmup=lambda: fn_l1(store, p_c, p_a, 4096, 10),
+    )
+    fp32_gf = _bench_rate(
+        1_000_000 * 32.0,
+        lambda: fn_fma(store, 1_000_000),
+        warmup=lambda: fn_fma(store, 10_000),
+    )
+    launch_us = (_bench_dt(lambda: fn_noop(store), reps=2000) / 2000) * 1e6
+
+    extra: dict[str, Any] = {}
+    if is_full:
+
+        def _sw(n_pt: int, ws: int) -> float:
+            reps = max(2, min(4000, 16_777_216 // ws))
+            return _bench_rate(
+                reps * n_pt * 8.0,
+                lambda: fn_l1(store, p_c, p_a, n_pt, reps),
+                warmup=lambda: fn_l1(store, p_c, p_a, n_pt, 1),
+            )
+
+        sweep = _run_cache_sweep(4096, min(16_777_216, n_s * 8), _sw)
+        l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
+            sweep, l1_bw, dram_bw, probes
+        )
+        extra.update(
+            cache_sweep=sweep, l2_bw_gbs=l2_bw, l1_size_bytes=l1_sz, l2_size_bytes=l2_sz
+        )
+        if "bench_fma_fp64" in ex:
+            f64 = ex["bench_fma_fp64"]
+            extra["fp64_gflops"] = _bench_rate(
+                1_000_000 * 16.0,
+                lambda: f64(store, 1_000_000),
+                warmup=lambda: f64(store, 10_000),
+            )
+            probes.append("fp64_gflops")
+        if "bench_int8_dot" in ex:
+            fi8 = ex["bench_int8_dot"]
+            i8a, i8b = np.ones(4224, dtype=np.int8), np.full(4096, 2, dtype=np.int8)
+            ctypes.memmove(base + p_i8a, i8a.ctypes.data, i8a.nbytes)
+            ctypes.memmove(base + p_i8b, i8b.ctypes.data, i8b.nbytes)
+            extra["int8_giops"] = _bench_rate(
+                4000 * 4096 * 2.0,
+                lambda: fi8(store, p_i8a, p_i8b, 4096, 4000),
+                warmup=lambda: fi8(store, p_i8a, p_i8b, 4096, 10),
+            )
+            probes.append("int8_giops")
+        if "bench_ptr_chase" in ex:
+            fch = ex["bench_ptr_chase"]
+            cyc = _build_ptr_chase_cycle(ch_lines, stride_u32=ch_stride)
+            ctypes.memmove(base + p_ch, cyc.ctypes.data, cyc.nbytes)
+            dt_c = _bench_dt(
+                lambda: fch(store, p_ch, 400_000), warmup=lambda: fch(store, p_ch, 1000)
+            )
+            extra["dram_latency_ns"] = (dt_c * 1e9) / 400_000
+            probes.append("dram_latency_ns")
+
+    return _CalibrationMeasurement(
+        dram_bw_gbs=dram_bw,
+        l1_bw_gbs=l1_bw,
+        compute_gflops=fp32_gf,
+        fp32_gflops=fp32_gf,
+        launch_overhead_us=launch_us,
+        warp_size=4,
+        simd_width_bits=128,
+        local_mem_bytes=32 * 1024,
+        compute_units=1,
+        probes_measured=probes,
+        **extra,
+    )
+
+
+def _run_wasm_calibration_js(
+    runtime_bin: str, wasm_bytes: bytes, *, suite: str = "standard"
+) -> _CalibrationMeasurement:
+    with tempfile.TemporaryDirectory(prefix="loopty_wasm_cal_") as td:
+        tmp = Path(td)
+        wp, sp = tmp / "cal.wasm", tmp / "cal.cjs"
+        wp.write_bytes(wasm_bytes)
+        sp.write_text(_WASM_CAL_JS_SCRIPT)
+        done = subprocess.run(
+            [runtime_bin, str(sp), str(wp), suite],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"wasm calibration via {runtime_bin!r} failed: {done.stderr}"
+            )
+        data = json.loads(done.stdout.strip())
+        sweep = [
+            {"bytes": float(p["bytes"]), "bw_gbs": round(float(p["bw_gbs"]), 3)}
+            for p in (data.get("cache_sweep") or [])
+        ]
+        probes = [str(p) for p in (data.get("probes_measured") or [])]
+        l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
+            sweep, float(data["l1_bw_gbs"]), float(data["dram_bw_gbs"]), probes
+        )
+        fp32 = float(data["compute_gflops"])
+        opt = lambda k: float(data[k]) if data.get(k) is not None else None  # noqa: E731
+        return _CalibrationMeasurement(
+            dram_bw_gbs=dram_bw,
+            l1_bw_gbs=l1_bw,
+            compute_gflops=fp32,
+            fp32_gflops=fp32,
+            launch_overhead_us=float(data["launch_overhead_us"]),
+            fp64_gflops=opt("fp64_gflops"),
+            int8_giops=opt("int8_giops"),
+            dram_latency_ns=opt("dram_latency_ns"),
+            l2_bw_gbs=l2_bw,
+            l1_size_bytes=l1_sz,
+            l2_size_bytes=l2_sz,
+            cache_sweep=sweep,
+            warp_size=4,
+            simd_width_bits=128,
+            local_mem_bytes=32 * 1024,
+            compute_units=1,
+            probes_measured=probes,
+        )
+
+
+def _calibrate_wasm_or_preset(
+    target: str, tc: Any, rt: str | None, *, suite: str = "standard"
+) -> tuple[_CalibrationMeasurement, bool]:
+    """Run live Wasm microbench if toolchain + runtime exist, else Wasm preset."""
+    relaxed = _is_wasm_relaxed(target)
+    if tc is not None and rt is not None:
+        try:
+            from loopty.wasm import _compile_c_to_wasm
+
+            wasm_bytes, _ = _compile_c_to_wasm(
+                _WASM_MICROBENCH_SRC,
+                simd128=True,
+                relaxed_simd=relaxed,
+                opt_level=3,
+                fast_math=True,
+                toolchain=tc,
+            )
+            if rt == "wasmtime":
+                res = _run_wasm_calibration_wasmtime(
+                    wasm_bytes, relaxed_simd=relaxed, suite=suite
+                )
+                return res, True
+            if (rt_bin := shutil.which(rt)) is not None:
+                return _run_wasm_calibration_js(rt_bin, wasm_bytes, suite=suite), True
+        except Exception:  # noqa: BLE001 - fall back cleanly to preset
+            pass
+    return _wasm_preset(relaxed), False
+
+
+_C_MICROBENCH_SRC = r"""
+#include <stdint.h>
+#include <stdlib.h>
+#ifdef _OPENMP
+#define OMP_PAR _Pragma("omp parallel")
+#define OMP_FOR _Pragma("omp for schedule(static)")
+#define OMP_RED_ACC _Pragma("omp parallel reduction(+:acc)")
+#define OMP_RED_TOT _Pragma("omp parallel reduction(+:total)")
+#else
+#define OMP_PAR
+#define OMP_FOR
+#define OMP_RED_ACC
+#define OMP_RED_TOT
+#endif
+void bench_stream_triad(float *__restrict__ c, const float *__restrict__ a,
+    const float *__restrict__ b, float s, int64_t n, int reps) {
+  OMP_PAR {
+    for (int r = 0; r < reps; ++r) {
+      const float sr = s + (float)(r & 3) * 1e-6f;
+      OMP_FOR for (int64_t i = 0; i < n; ++i) c[i] = a[i] + sr * b[i];
+    }
+  }
+}
+void bench_l1_copy(float *__restrict__ dst, const float *__restrict__ src,
+    int64_t n, int reps) {
+  for (int r = 0; r < reps; ++r) {
+    const float bias = 1.0f + (float)(r & 3) * 1e-6f;
+    #pragma omp simd
+    for (int64_t i = 0; i < n; ++i) dst[i] = src[i] + bias;
+  }
+}
+void bench_private_copy_mt(int64_t n_pt, int reps) {
+  OMP_PAR {
+    float *src = (float *)malloc((size_t)n_pt * sizeof(float));
+    float *dst = (float *)malloc((size_t)n_pt * sizeof(float));
+    if (src && dst) {
+      for (int64_t i = 0; i < n_pt; ++i) src[i] = 1.0f;
+      for (int r = 0; r < reps; ++r) {
+        const float bias = 1.0f + (float)(r & 3) * 1e-6f;
+        #pragma omp simd
+        for (int64_t i = 0; i < n_pt; ++i) dst[i] = src[i] + bias;
+      }
+      volatile float sink = dst[n_pt - 1]; (void)sink;
+    }
+    free(src); free(dst);
+  }
+}
+float bench_fma(int64_t iters, float ks, float cs) {
+  float acc = 0.0f;
+  OMP_RED_ACC {
+    #if defined(__GNUC__) || defined(__clang__)
+    typedef float v8f __attribute__((vector_size(32)));
+    v8f k = {ks,ks,ks,ks,ks,ks,ks,ks}, c = {cs,cs,cs,cs,cs,cs,cs,cs};
+    v8f a0={1,2,3,4,5,6,7,8}, a1={2,3,4,5,6,7,8,9};
+    v8f a2={3,4,5,6,7,8,9,10}, a3={4,5,6,7,8,9,10,11};
+    v8f a4={5,6,7,8,9,10,11,12}, a5={6,7,8,9,10,11,12,13};
+    v8f a6={7,8,9,10,11,12,13,14}, a7={8,9,10,11,12,13,14,15};
+    for (int64_t i = 0; i < iters; ++i) {
+      a0=a0*k+c; a1=a1*k+c; a2=a2*k+c; a3=a3*k+c;
+      a4=a4*k+c; a5=a5*k+c; a6=a6*k+c; a7=a7*k+c;
+    }
+    v8f s = (a0+a1)+(a2+a3)+(a4+a5)+(a6+a7);
+    acc += s[0]+s[1]+s[2]+s[3]+s[4]+s[5]+s[6]+s[7];
+    #else
+    float a[64], loc = 0.0f;
+    for (int j = 0; j < 64; ++j) a[j] = 1.0f + (float)j * 1e-3f;
+    for (int64_t i = 0; i < iters; ++i)
+      for (int j = 0; j < 64; ++j) a[j] = a[j] * ks + cs;
+    for (int j = 0; j < 64; ++j) loc += a[j];
+    acc += loc;
+    #endif
+  }
+  return acc;
+}
+double bench_fma_fp64(int64_t iters, double ks, double cs) {
+  double acc = 0.0;
+  OMP_RED_ACC {
+    #if defined(__GNUC__) || defined(__clang__)
+    typedef double v4d __attribute__((vector_size(32)));
+    v4d k = {ks,ks,ks,ks}, c = {cs,cs,cs,cs};
+    v4d a0={1,2,3,4}, a1={2,3,4,5}, a2={3,4,5,6}, a3={4,5,6,7};
+    v4d a4={5,6,7,8}, a5={6,7,8,9}, a6={7,8,9,10}, a7={8,9,10,11};
+    for (int64_t i = 0; i < iters; ++i) {
+      a0=a0*k+c; a1=a1*k+c; a2=a2*k+c; a3=a3*k+c;
+      a4=a4*k+c; a5=a5*k+c; a6=a6*k+c; a7=a7*k+c;
+    }
+    v4d s = (a0+a1)+(a2+a3)+(a4+a5)+(a6+a7);
+    acc += s[0]+s[1]+s[2]+s[3];
+    #else
+    double a[32], loc = 0.0;
+    for (int j = 0; j < 32; ++j) a[j] = 1.0 + (double)j * 1e-3;
+    for (int64_t i = 0; i < iters; ++i)
+      for (int j = 0; j < 32; ++j) a[j] = a[j] * ks + cs;
+    for (int j = 0; j < 32; ++j) loc += a[j];
+    acc += loc;
+    #endif
+  }
+  return acc;
+}
+int64_t bench_int8_dot(const int8_t *__restrict__ a,
+    const int8_t *__restrict__ b, int64_t n, int reps) {
+  int64_t total = 0;
+  OMP_RED_TOT {
+    int32_t acc = 0;
+    for (int r = 0; r < reps; ++r) {
+      const int8_t *ar = a + ((r & 7) << 4); int32_t s = 0;
+      #pragma omp simd reduction(+:s)
+      for (int64_t i = 0; i < n; ++i) s += (int32_t)ar[i] * (int32_t)b[i];
+      acc += s;
+    }
+    total += (int64_t)acc;
+  }
+  return total;
+}
+uint32_t bench_ptr_chase(const uint32_t *__restrict__ next, int64_t steps) {
+  uint32_t idx = 0; for (int64_t i = 0; i < steps; ++i) idx = next[idx]; return idx;
+}
+void bench_noop(void) {}
+"""
+
+
+def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement | None:
+    """Compile and run portable native C microbenches (< 0.5 s standard, ~2 s full)."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        return None
+    cores, simd_bits, warp_size = _cpu_topology()
+    with tempfile.TemporaryDirectory(prefix="loopty_cal_") as td:
+        src, so = Path(td) / "cal.c", Path(td) / "cal.so"
+        src.write_text(_C_MICROBENCH_SRC)
+        cmd = [
+            cc,
+            "-O3",
+            "-march=native",
+            "-ffp-contract=fast",
+            "-shared",
+            "-fPIC",
+            str(src),
+            "-o",
+            str(so),
+        ]
+        done = subprocess.run([*cmd, "-fopenmp"], capture_output=True, check=False)
+        has_omp = done.returncode == 0
+        if (
+            not has_omp
+            and subprocess.run(cmd, capture_output=True, check=False).returncode != 0
+        ):
+            return None
+
+        lib = ctypes.CDLL(str(so))
+        vp, i64, ci, cf, cd = (
+            ctypes.c_void_p,
+            ctypes.c_int64,
+            ctypes.c_int,
+            ctypes.c_float,
+            ctypes.c_double,
+        )
+        for sym, args, res in (
+            ("bench_stream_triad", [vp, vp, vp, cf, i64, ci], None),
+            ("bench_l1_copy", [vp, vp, i64, ci], None),
+            ("bench_private_copy_mt", [i64, ci], None),
+            ("bench_fma", [i64, cf, cf], cf),
+            ("bench_fma_fp64", [i64, cd, cd], cd),
+            ("bench_int8_dot", [vp, vp, i64, ci], i64),
+            ("bench_ptr_chase", [vp, i64], ctypes.c_uint32),
+            ("bench_noop", [], None),
+        ):
+            fn_c = getattr(lib, sym)
+            fn_c.argtypes = args
+            if res is not None:
+                fn_c.restype = res
+
+        nt = cores if has_omp else 1
+        probes = [
+            "dram_bw_gbs",
+            "l1_bw_gbs",
+            "fp32_gflops",
+            "launch_overhead_us",
+            "topology_query",
+        ]
+        n_s = 4_000_000
+        a = np.ones(n_s, dtype=np.float32)
+        b = np.full(n_s, 2.0, dtype=np.float32)
+        c = np.empty(n_s, dtype=np.float32)
+        dram_bw = _bench_rate(
+            3 * n_s * 12,
+            lambda: lib.bench_stream_triad(
+                c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_s, 3
+            ),
+            warmup=lambda: lib.bench_stream_triad(
+                c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_s, 1
+            ),
+        )
+        la, lc = np.ones(4096, dtype=np.float32), np.empty(4096, dtype=np.float32)
+        l1_bw = _bench_rate(
+            4000 * 4096 * 8,
+            lambda: lib.bench_l1_copy(lc.ctypes.data, la.ctypes.data, 4096, 4000),
+            warmup=lambda: lib.bench_l1_copy(lc.ctypes.data, la.ctypes.data, 4096, 10),
+        )
+
+        def _fma_peak(fn: Any, fpi: float, dt: Any) -> float:
+            fn(50_000, 0.999999, 0.001)
+            gf = max(
+                _bench_rate(
+                    nt * 800_000 * fpi,
+                    lambda: fn(800_000, 0.999999, 0.001),
+                    warmup=lambda: None,
+                )
+                for _ in range(2)
+            )
+            return max(gf, _bench_np_matmul_gflops(256, dt))
+
+        fp32_gf = _fma_peak(lib.bench_fma, 128.0, np.float32)
+        launch_us = (_bench_dt(lib.bench_noop, reps=2000) / 2000) * 1e6
+
+        extra: dict[str, Any] = {}
+        l1_sz: int | None = None
+        if suite == "full":
+            max_ws = 64 * 1024 * 1024
+            sw_s = np.ones(max_ws // 8, dtype=np.float32)
+            sw_d = np.empty(max_ws // 8 + 272, dtype=np.float32)[272:]
+
+            def _c_sw(n_pt: int, ws: int) -> float:
+                tb = 16 * 1024 * 1024 if ws <= 4 * 1024 * 1024 else ws * 2
+                reps = max(2, min(4000, tb // ws))
+                lib.bench_l1_copy(sw_d.ctypes.data, sw_s.ctypes.data, n_pt, 1)
+                ntrials = 3 if ws <= 4 * 1024 * 1024 else 2
+                return max(
+                    _bench_rate(
+                        reps * n_pt * 8.0,
+                        lambda: lib.bench_l1_copy(
+                            sw_d.ctypes.data, sw_s.ctypes.data, n_pt, reps
+                        ),
+                        warmup=lambda: None,
+                    )
+                    for _ in range(ntrials)
+                )
+
+            sweep = _run_cache_sweep(4096, max_ws, _c_sw)
+            l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
+                sweep, l1_bw, dram_bw, probes
+            )
+            if has_omp and nt > 1:
+                for sz, lo, hi, cap, warm, is_l1 in (
+                    (l1_sz or 32_768, 512, 1 << 30, 4000, 10, True),
+                    (l2_sz, 4096, 131_072, 1000, 4, False),
+                ):
+                    if sz is None:
+                        continue
+                    n_pt = max(lo, min(sz // 16, hi))
+                    rm = max(50 if is_l1 else 10, min(cap, (16 << 20) // (n_pt * 8)))
+                    bw_m = _bench_rate(
+                        nt * rm * n_pt * 8.0,
+                        lambda np_=n_pt, r=rm: lib.bench_private_copy_mt(np_, r),
+                        warmup=lambda np_=n_pt, w=warm: lib.bench_private_copy_mt(
+                            np_, w
+                        ),
+                    )
+                    if is_l1:
+                        l1_bw = max(l1_bw, bw_m)
+                    else:
+                        l2_bw = max(l2_bw or 0.0, bw_m)
+
+            ia = np.ones(4096 + 128, dtype=np.int8)
+            ib = np.full(4096, 2, dtype=np.int8)
+            i8_giops = _bench_rate(
+                nt * 20_000 * 4096 * 2.0,
+                lambda: lib.bench_int8_dot(
+                    ia.ctypes.data, ib.ctypes.data, 4096, 20_000
+                ),
+                warmup=lambda: lib.bench_int8_dot(
+                    ia.ctypes.data, ib.ctypes.data, 4096, 10
+                ),
+            )
+            cyc = _build_ptr_chase_cycle(524_288, stride_u32=16)
+            dt_ch = _bench_dt(
+                lambda: lib.bench_ptr_chase(cyc.ctypes.data, 1_500_000),
+                warmup=lambda: lib.bench_ptr_chase(cyc.ctypes.data, 2_000),
+            )
+            extra.update(
+                cache_sweep=sweep,
+                l2_bw_gbs=l2_bw,
+                l1_size_bytes=l1_sz,
+                l2_size_bytes=l2_sz,
+                fp64_gflops=_fma_peak(lib.bench_fma_fp64, 64.0, np.float64),
+                int8_giops=i8_giops,
+                dram_latency_ns=(dt_ch * 1e9) / 1_500_000,
+            )
+            probes.extend(["fp64_gflops", "int8_giops", "dram_latency_ns"])
+
+        return _CalibrationMeasurement(
+            dram_bw_gbs=dram_bw,
+            l1_bw_gbs=l1_bw,
+            compute_gflops=fp32_gf,
+            fp32_gflops=fp32_gf,
+            launch_overhead_us=launch_us,
+            warp_size=warp_size,
+            simd_width_bits=simd_bits,
+            local_mem_bytes=l1_sz or 32 * 1024,
+            compute_units=cores,
+            probes_measured=probes,
+            **extra,
+        )
+
+
+def _calibrate_numpy_fallback(*, suite: str = "standard") -> _CalibrationMeasurement:
     """Pure-NumPy fast host calibration fallback when no C compiler is present."""
     cores, simd_bits, warp_size = _cpu_topology()
     probes = [
@@ -1673,81 +1312,149 @@ def _calibrate_numpy_fallback(
         "launch_overhead_us",
         "topology_query",
     ]
-    n_stream = 2_000_000
-    a = np.ones(n_stream, dtype=np.float32)
-    b = np.full(n_stream, 2.0, dtype=np.float32)
-    c = np.empty(n_stream, dtype=np.float32)
+    n_s = 2_000_000
+    a = np.ones(n_s, dtype=np.float32)
+    b = np.full(n_s, 2.0, dtype=np.float32)
+    c = np.empty(n_s, dtype=np.float32)
 
     def _triad() -> None:
         np.multiply(b, np.float32(1.5), out=c)
         np.add(a, c, out=c)
 
-    dram_bw = (3 * n_stream * 3 * 4) / (_bench_dt(_triad, reps=3) * 1e9)
-
-    n_l1 = 4096
-    la = np.ones(n_l1, dtype=np.float32)
-    lc = np.empty(n_l1, dtype=np.float32)
-    dt_l1 = _bench_dt(lambda: np.add(la, np.float32(1.0), out=lc), reps=500)
-    l1_bw = (500 * n_l1 * 2 * 4) / (dt_l1 * 1e9)
-
-    compute_gf = _bench_np_matmul_gflops(256, np.float32)
-    dt_launch = _bench_dt(
-        lambda: np.add(la[:1], np.float32(1.0), out=lc[:1]), reps=200
+    dram_bw = _bench_rate(3 * n_s * 12, _triad, reps=3)
+    la, lc = np.ones(4096, dtype=np.float32), np.empty(4096, dtype=np.float32)
+    l1_bw = _bench_rate(
+        500 * 4096 * 8, lambda: np.add(la, np.float32(1.0), out=lc), reps=500
     )
-    launch_us = (dt_launch / 200) * 1e6
+    fp32_gf = _bench_np_matmul_gflops(256, np.float32)
+    dt_l = _bench_dt(lambda: np.add(la[:1], np.float32(1.0), out=lc[:1]), reps=200)
+    launch_us = (dt_l / 200) * 1e6
 
-    fp64_gf: float | None = None
-    int8_giops: float | None = None
-    l2_bw: float | None = None
+    extra: dict[str, Any] = {}
     l1_sz: int | None = None
-    l2_sz: int | None = None
-    cache_sweep: list[dict[str, float]] = []
-
     if suite == "full":
         max_ws = 32 * 1024 * 1024
-        sw_src = np.ones(max_ws // 8, dtype=np.float32)
-        sw_dst = np.empty(max_ws // 8, dtype=np.float32)
-        ws = 4096
-        while ws <= max_ws:
-            n_pt = ws // 8
+        sw_s = np.ones(max_ws // 8, dtype=np.float32)
+        sw_d = np.empty(max_ws // 8, dtype=np.float32)
+
+        def _np_sw(n_pt: int, ws: int) -> float:
             reps = max(2, min(400, (8 * 1024 * 1024) // ws))
-            s_in, s_out = sw_src[:n_pt], sw_dst[:n_pt]
-            dt = _bench_dt(
-                lambda si=s_in, so=s_out: np.add(si, np.float32(1.0), out=so),
+            si, so = sw_s[:n_pt], sw_d[:n_pt]
+            return _bench_rate(
+                reps * n_pt * 8.0,
+                lambda: np.add(si, np.float32(1.0), out=so),
                 reps=reps,
             )
-            bw = (reps * n_pt * 8.0) / (dt * 1e9)
-            cache_sweep.append({"bytes": float(ws), "bw_gbs": round(bw, 3)})
-            ws *= 2
-        l1_sw, l2_bw, dram_sw, l1_sz, l2_sz = _detect_cache_hierarchy(cache_sweep)
-        l1_bw = max(l1_bw, l1_sw)
-        dram_bw = max(dram_bw, dram_sw)
-        probes.extend(["cache_sweep", "l2_bw_gbs"])
 
-        fp64_gf = _bench_np_matmul_gflops(256, np.float64)
-        probes.append("fp64_gflops")
-
-        int8_giops = _bench_np_matmul_gflops(128, np.int32)
-        probes.append("int8_giops")
+        sweep = _run_cache_sweep(4096, max_ws, _np_sw)
+        l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
+            sweep, l1_bw, dram_bw, probes
+        )
+        extra.update(
+            cache_sweep=sweep,
+            l2_bw_gbs=l2_bw,
+            l1_size_bytes=l1_sz,
+            l2_size_bytes=l2_sz,
+            fp64_gflops=_bench_np_matmul_gflops(256, np.float64),
+            int8_giops=_bench_np_matmul_gflops(128, np.int32),
+        )
+        probes.extend(["fp64_gflops", "int8_giops"])
 
     return _CalibrationMeasurement(
         dram_bw_gbs=dram_bw,
         l1_bw_gbs=l1_bw,
-        compute_gflops=compute_gf,
+        compute_gflops=fp32_gf,
+        fp32_gflops=fp32_gf,
         launch_overhead_us=launch_us,
-        fp64_gflops=fp64_gf,
-        fp32_gflops=compute_gf,
-        int8_giops=int8_giops,
-        l2_bw_gbs=l2_bw,
-        l1_size_bytes=l1_sz,
-        l2_size_bytes=l2_sz,
-        cache_sweep=cache_sweep,
         warp_size=warp_size,
         simd_width_bits=simd_bits,
         local_mem_bytes=l1_sz or 32 * 1024,
         compute_units=cores,
         probes_measured=probes,
+        **extra,
     )
+
+
+_OCL_MICROBENCH_SRC = """
+__kernel void triad(__global float *c, __global const float *a,
+    __global const float *b, float s, int n) {
+  int i = get_global_id(0); if (i < n) c[i] = a[i] + s * b[i];
+}
+__kernel void sweep_copy(__global float *dst, __global const float *src,
+    int n, int reps) {
+  int gid = get_global_id(0), stride = get_global_size(0);
+  for (int r = 0; r < reps; ++r) {
+    float bias = 1.0f + (float)(r & 3) * 1e-6f;
+    for (int i = gid; i < n; i += stride) dst[i] = src[i] + bias;
+  }
+}
+__kernel void local_bw(__global float *out, int iters) {
+  __local float smem[256]; int lid = get_local_id(0), lsz = get_local_size(0);
+  if (lid < 256) smem[lid] = 1.0f + (float)lid * 1e-3f;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float acc = 0.0f; int i0 = lid & 255, i1 = (lid + 1) & 255;
+  for (int r = 0; r < iters; ++r) {
+    float v = smem[i0] + smem[i1]; smem[i0] = v * 0.5f + 0.5f; acc += v;
+  }
+  if (lid == 0 && lsz > 0) out[get_group_id(0)] = acc;
+}
+__kernel void fma_fp32(__global float *out, int iters) {
+  int gid = get_global_id(0);
+  float a0 = 1.001f + (float)(gid & 7) * 1e-4f, a1 = 1.002f, a2 = 1.003f;
+  float a3 = 1.004f, a4 = 1.005f, a5 = 1.006f, a6 = 1.007f, a7 = 1.008f;
+  const float k = 0.99999f;
+  for (int i = 0; i < iters; ++i) {
+    a0=fma(a0,k,0.001f); a1=fma(a1,k,0.002f); a2=fma(a2,k,0.003f);
+    a3=fma(a3,k,0.004f); a4=fma(a4,k,0.005f); a5=fma(a5,k,0.006f);
+    a6=fma(a6,k,0.007f); a7=fma(a7,k,0.008f);
+  }
+  out[gid] = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
+}
+__kernel void int8_dot(__global int *out, int iters) {
+  int gid = get_global_id(0);
+  char4 a = (char4)((char)(gid & 7), (char)2, (char)3, (char)4);
+  char4 b = (char4)((char)1, (char)2, (char)1, (char)2);
+  int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  for (int i = 0; i < iters; ++i) {
+    s0 += (int)a.s0*(int)b.s0 + (int)a.s1*(int)b.s1
+        + (int)a.s2*(int)b.s2 + (int)a.s3*(int)b.s3;
+    s1 += (int)a.s1*(int)b.s0 + (int)a.s2*(int)b.s1
+        + (int)a.s3*(int)b.s2 + (int)a.s0*(int)b.s3;
+    s2 += (int)a.s2*(int)b.s0 + (int)a.s3*(int)b.s1
+        + (int)a.s0*(int)b.s2 + (int)a.s1*(int)b.s3;
+    s3 += (int)a.s3*(int)b.s0 + (int)a.s0*(int)b.s1
+        + (int)a.s1*(int)b.s2 + (int)a.s2*(int)b.s3;
+    a.s0 ^= (char)(i & 1);
+  }
+  out[gid] = s0 + s1 + s2 + s3;
+}
+__kernel void ptr_chase(__global const uint *next, __global uint *out, int steps) {
+  uint idx = 0u; for (int i = 0; i < steps; ++i) idx = next[idx]; out[0] = idx;
+}
+__kernel void noop(void) {}
+"""
+
+_OCL_FP64_SRC = (
+    "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n"
+    "__kernel void fma_fp64(__global double *out, int iters) {\n"
+    "  int gid = get_global_id(0);\n"
+    "  double a0=1.001+(double)(gid&7)*1e-4, a1=1.002, a2=1.003, a3=1.004, k=0.99999;\n"
+    "  for (int i=0; i<iters; ++i) {\n"
+    "    a0=fma(a0,k,0.001); a1=fma(a1,k,0.002);\n"
+    "    a2=fma(a2,k,0.003); a3=fma(a3,k,0.004);\n"
+    "  }\n  out[gid] = a0+a1+a2+a3;\n}\n"
+)
+
+_OCL_FP16_SRC = (
+    "#pragma OPENCL EXTENSION cl_khr_fp16 : enable\n"
+    "__kernel void fma_fp16(__global half *out, int iters) {\n"
+    "  int gid = get_global_id(0);\n"
+    "  half a0=(half)1.001f, a1=(half)1.002f, a2=(half)1.003f, a3=(half)1.004f;\n"
+    "  const half k=(half)0.999f, c=(half)0.001f;\n"
+    "  for (int i=0; i<iters; ++i) {\n"
+    "    a0=fma(a0,k,c); a1=fma(a1,k,c); a2=fma(a2,k,c); a3=fma(a3,k,c);\n"
+    "  }\n  out[gid] = a0+a1+a2+a3;\n}\n"
+)
 
 
 def _calibrate_opencl(
@@ -1760,92 +1467,16 @@ def _calibrate_opencl(
     max_wg = int(getattr(dev, "max_work_group_size", 0) or 0) or None
     local_mem = int(getattr(dev, "local_mem_size", 0) or 0) or None
     cus = int(getattr(dev, "max_compute_units", 0) or 0) or None
-    pref_vec_f32 = int(getattr(dev, "preferred_vector_width_float", 0) or 0)
-    simd_bits = pref_vec_f32 * 32 if pref_vec_f32 > 0 else None
-    gmem_bytes = int(getattr(dev, "global_mem_size", 0) or 0)
+    pref_vec = int(getattr(dev, "preferred_vector_width_float", 0) or 0)
+    simd_bits = pref_vec * 32 if pref_vec > 0 else None
+    gmem = int(getattr(dev, "global_mem_size", 0) or 0)
     exts = str(getattr(dev, "extensions", "") or "")
     has_fp64 = (
-        "cl_khr_fp64" in exts
-        or int(getattr(dev, "double_fp_config", 0) or 0) != 0
+        "cl_khr_fp64" in exts or int(getattr(dev, "double_fp_config", 0) or 0) != 0
     )
     has_fp16 = "cl_khr_fp16" in exts
 
-    src = """
-    __kernel void triad(__global float *c, __global const float *a,
-                        __global const float *b, float s, int n) {
-        int i = get_global_id(0);
-        if (i < n) c[i] = a[i] + s * b[i];
-    }
-    __kernel void sweep_copy(__global float *dst, __global const float *src,
-                             int n, int reps) {
-        int gid = get_global_id(0);
-        int stride = get_global_size(0);
-        for (int r = 0; r < reps; ++r) {
-            float bias = 1.0f + (float)(r & 3) * 1e-6f;
-            for (int i = gid; i < n; i += stride) {
-                dst[i] = src[i] + bias;
-            }
-        }
-    }
-    __kernel void local_bw(__global float *out, int iters) {
-        __local float smem[256];
-        int lid = get_local_id(0);
-        int lsz = get_local_size(0);
-        if (lid < 256) smem[lid] = 1.0f + (float)lid * 1e-3f;
-        barrier(CLK_LOCAL_MEM_FENCE);
-        float acc = 0.0f;
-        int idx0 = lid & 255;
-        int idx1 = (lid + 1) & 255;
-        for (int r = 0; r < iters; ++r) {
-            float v = smem[idx0] + smem[idx1];
-            smem[idx0] = v * 0.5f + 0.5f;
-            acc += v;
-        }
-        if (lid == 0 && lsz > 0) out[get_group_id(0)] = acc;
-    }
-    __kernel void fma_fp32(__global float *out, int iters) {
-        int gid = get_global_id(0);
-        float a0 = 1.001f + (float)(gid & 7) * 1e-4f;
-        float a1 = 1.002f, a2 = 1.003f, a3 = 1.004f;
-        float a4 = 1.005f, a5 = 1.006f, a6 = 1.007f, a7 = 1.008f;
-        const float k = 0.99999f;
-        for (int i = 0; i < iters; ++i) {
-            a0 = fma(a0, k, 0.001f); a1 = fma(a1, k, 0.002f);
-            a2 = fma(a2, k, 0.003f); a3 = fma(a3, k, 0.004f);
-            a4 = fma(a4, k, 0.005f); a5 = fma(a5, k, 0.006f);
-            a6 = fma(a6, k, 0.007f); a7 = fma(a7, k, 0.008f);
-        }
-        out[gid] = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
-    }
-    __kernel void int8_dot(__global int *out, int iters) {
-        int gid = get_global_id(0);
-        char4 a = (char4)((char)(gid & 7), (char)2, (char)3, (char)4);
-        char4 b = (char4)((char)1, (char)2, (char)1, (char)2);
-        int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-        for (int i = 0; i < iters; ++i) {
-            s0 += (int)a.s0 * (int)b.s0 + (int)a.s1 * (int)b.s1
-                + (int)a.s2 * (int)b.s2 + (int)a.s3 * (int)b.s3;
-            s1 += (int)a.s1 * (int)b.s0 + (int)a.s2 * (int)b.s1
-                + (int)a.s3 * (int)b.s2 + (int)a.s0 * (int)b.s3;
-            s2 += (int)a.s2 * (int)b.s0 + (int)a.s3 * (int)b.s1
-                + (int)a.s0 * (int)b.s2 + (int)a.s1 * (int)b.s3;
-            s3 += (int)a.s3 * (int)b.s0 + (int)a.s0 * (int)b.s1
-                + (int)a.s1 * (int)b.s2 + (int)a.s2 * (int)b.s3;
-            a.s0 ^= (char)(i & 1);
-        }
-        out[gid] = s0 + s1 + s2 + s3;
-    }
-    __kernel void ptr_chase(__global const uint *next, __global uint *out,
-                            int steps) {
-        uint idx = 0u;
-        for (int i = 0; i < steps; ++i) {
-            idx = next[idx];
-        }
-        out[0] = idx;
-    }
-    __kernel void noop(void) {}
-    """
-    prg = cl.Program(queue.context, src).build()
+    prg = cl.Program(queue.context, _OCL_MICROBENCH_SRC).build()
     probes = [
         "dram_bw_gbs",
         "l1_bw_gbs",
@@ -1853,65 +1484,54 @@ def _calibrate_opencl(
         "launch_overhead_us",
         "topology_query",
     ]
-
-    # Query portable subgroup / warp width via PREFERRED_WORK_GROUP_SIZE_MULTIPLE.
     warp_size: int | None = None
     try:
-        k_probe = prg.fma_fp32
-        warp_size = int(
-            k_probe.get_work_group_info(
-                cl.kernel_work_group_info.PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
-                dev,
-            )
-        )
-        if warp_size <= 0:
-            warp_size = None
+        info_k = cl.kernel_work_group_info.PREFERRED_WORK_GROUP_SIZE_MULTIPLE
+        ws_v = int(prg.fma_fp32.get_work_group_info(info_k, dev))
+        warp_size = ws_v if ws_v > 0 else None
     except Exception:  # noqa: BLE001
-        warp_size = None
+        pass
 
     n = 1_048_576
     a = cl_array.to_device(queue, np.ones(n, dtype=np.float32))
     b = cl_array.to_device(queue, np.full(n, 2.0, dtype=np.float32))
     c = cl_array.empty(queue, n, dtype=np.float32)
-    k_triad = prg.triad
-    dt_s = _bench_dt(
-        lambda: k_triad(
+    k_tr = prg.triad
+    dram_bw = _bench_rate(
+        5 * n * 12,
+        lambda: k_tr(
             queue, (n,), None, c.data, a.data, b.data, np.float32(1.5), np.int32(n)
         ),
         reps=5,
         sync=queue.finish,
     )
-    dram_bw = (5 * n * 3 * 4) / (dt_s * 1e9)
-
-    n_small = 4096
-    dt_l1 = _bench_dt(
-        lambda: k_triad(
-            queue,
-            (n_small,),
-            None,
-            c.data,
-            a.data,
-            b.data,
-            np.float32(1.5),
-            np.int32(n_small),
+    l1_bw = max(
+        dram_bw,
+        _bench_rate(
+            20 * 4096 * 12,
+            lambda: k_tr(
+                queue,
+                (4096,),
+                None,
+                c.data,
+                a.data,
+                b.data,
+                np.float32(1.5),
+                np.int32(4096),
+            ),
+            reps=20,
+            sync=queue.finish,
         ),
-        reps=20,
-        sync=queue.finish,
     )
-    l1_bw = max(dram_bw, (20 * n_small * 3 * 4) / (dt_l1 * 1e9))
-
-    n_wi = 65_536
-    iters = 256
+    n_wi, iters = 65_536, 256
     out = cl_array.empty(queue, n_wi, dtype=np.float32)
-    k_fma = prg.fma_fp32
-    dt_fma = _bench_dt(
+    k_fma, k_noop = prg.fma_fp32, prg.noop
+    fp32_gf = _bench_rate(
+        n_wi * iters * 16.0,
         lambda: k_fma(queue, (n_wi,), None, out.data, np.int32(iters)),
         warmup=lambda: k_fma(queue, (n_wi,), None, out.data, np.int32(16)),
         sync=queue.finish,
     )
-    fp32_gf = (n_wi * iters * 16.0) / (dt_fma * 1e9)
-
-    k_noop = prg.noop
     dt_noop = _bench_dt(
         lambda: (k_noop(queue, (1,), None), queue.finish()),
         reps=50,
@@ -1920,194 +1540,129 @@ def _calibrate_opencl(
     )
     launch_us = (dt_noop / 50) * 1e6
 
-    fp64_gf: float | None = None
-    fp16_gf: float | None = None
-    int8_giops: float | None = None
-    l2_bw: float | None = None
-    local_mem_bw: float | None = None
-    l1_sz: int | None = None
-    l2_sz: int | None = None
-    cache_sweep: list[dict[str, float]] = []
-    dram_lat_ns: float | None = None
-    h2d_bw: float | None = None
-    d2h_bw: float | None = None
-
+    extra: dict[str, Any] = {}
     if suite == "full":
-        # Working-set sweep (16 KiB .. up to 64 MiB capped by 1/4 global mem)
-        cap_ws = 64 * 1024 * 1024
-        if gmem_bytes > 0:
-            cap_ws = min(cap_ws, max(1_048_576, gmem_bytes // 8))
-        max_n_sw = cap_ws // 8
-        sw_a = cl_array.to_device(queue, np.ones(max_n_sw, dtype=np.float32))
-        sw_c = cl_array.empty(queue, max_n_sw, dtype=np.float32)
+        cap_ws = min(64 << 20, max(1_048_576, gmem // 8)) if gmem > 0 else 64 << 20
+        sw_a = cl_array.to_device(queue, np.ones(cap_ws // 8, dtype=np.float32))
+        sw_c = cl_array.empty(queue, cap_ws // 8, dtype=np.float32)
         k_sw = prg.sweep_copy
-        ws = 16_384
-        while ws <= cap_ws:
-            n_pt = ws // 8
-            gsize = min(n_pt, 65_536)
-            reps = max(2, min(2000, (32 * 1024 * 1024) // ws))
-            dt_sw = _bench_dt(
+
+        def _ocl_sw(n_pt: int, ws: int) -> float:
+            gs, reps = min(n_pt, 65_536), max(2, min(2000, (32 << 20) // ws))
+            return _bench_rate(
+                reps * n_pt * 8.0,
                 lambda: k_sw(
-                    queue, (gsize,), None, sw_c.data, sw_a.data,
-                    np.int32(n_pt), np.int32(reps),
+                    queue,
+                    (gs,),
+                    None,
+                    sw_c.data,
+                    sw_a.data,
+                    np.int32(n_pt),
+                    np.int32(reps),
                 ),
                 warmup=lambda: k_sw(
-                    queue, (gsize,), None, sw_c.data, sw_a.data,
-                    np.int32(n_pt), np.int32(1),
+                    queue,
+                    (gs,),
+                    None,
+                    sw_c.data,
+                    sw_a.data,
+                    np.int32(n_pt),
+                    np.int32(1),
                 ),
                 sync=queue.finish,
             )
-            bw = (reps * n_pt * 8.0) / (dt_sw * 1e9)
-            cache_sweep.append({"bytes": float(ws), "bw_gbs": round(bw, 3)})
-            ws *= 2
-        if cache_sweep:
-            l1_s, l2_bw, dram_s, l1_sz, l2_sz = _detect_cache_hierarchy(cache_sweep)
-            l1_bw = max(l1_bw, l1_s)
-            dram_bw = max(dram_bw, dram_s)
-            probes.extend(["cache_sweep", "l2_bw_gbs"])
 
-        # __local shared memory streaming bandwidth
+        sweep = _run_cache_sweep(16_384, cap_ws, _ocl_sw)
+        l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
+            sweep, l1_bw, dram_bw, probes
+        )
+        extra.update(
+            cache_sweep=sweep, l2_bw_gbs=l2_bw, l1_size_bytes=l1_sz, l2_size_bytes=l2_sz
+        )
         try:
-            wg = min(256, max_wg or 256)
-            n_groups = max(16, (cus or 4) * 8)
-            g_tot = n_groups * wg
-            l_out = cl_array.empty(queue, n_groups, dtype=np.float32)
-            k_loc = prg.local_bw
-            l_iters = 512
-            dt_loc = _bench_dt(
-                lambda: k_loc(queue, (g_tot,), (wg,), l_out.data, np.int32(l_iters)),
+            wg, n_grp, l_it = min(256, max_wg or 256), max(16, (cus or 4) * 8), 512
+            g_tot = n_grp * wg
+            l_out, k_loc = cl_array.empty(queue, n_grp, dtype=np.float32), prg.local_bw
+            extra["local_mem_bw_gbs"] = _bench_rate(
+                g_tot * l_it * 12.0,
+                lambda: k_loc(queue, (g_tot,), (wg,), l_out.data, np.int32(l_it)),
                 warmup=lambda: k_loc(queue, (g_tot,), (wg,), l_out.data, np.int32(16)),
                 sync=queue.finish,
             )
-            # 2 loads + 1 store = 12 bytes per work-item per iter
-            local_mem_bw = (g_tot * l_iters * 12.0) / (dt_loc * 1e9)
             probes.append("local_mem_bw_gbs")
         except Exception:  # noqa: BLE001
             pass
 
-        # FP64 / FP16 compute (optional OpenCL extensions)
-        for has_ext, probe_name, np_dt, src_ext, kname in (
-            (
-                has_fp64,
-                "fp64_gflops",
-                np.float64,
-                """
-                #pragma OPENCL EXTENSION cl_khr_fp64 : enable
-                __kernel void fma_fp64(__global double *out, int iters) {
-                    int gid = get_global_id(0);
-                    double a0 = 1.001 + (double)(gid & 7) * 1e-4;
-                    double a1 = 1.002, a2 = 1.003, a3 = 1.004;
-                    const double k = 0.99999;
-                    for (int i = 0; i < iters; ++i) {
-                        a0 = fma(a0, k, 0.001); a1 = fma(a1, k, 0.002);
-                        a2 = fma(a2, k, 0.003); a3 = fma(a3, k, 0.004);
-                    }
-                    out[gid] = a0 + a1 + a2 + a3;
-                }
-                """,
-                "fma_fp64",
-            ),
-            (
-                has_fp16,
-                "fp16_gflops",
-                np.float16,
-                """
-                #pragma OPENCL EXTENSION cl_khr_fp16 : enable
-                __kernel void fma_fp16(__global half *out, int iters) {
-                    int gid = get_global_id(0);
-                    half a0 = (half)1.001f, a1 = (half)1.002f;
-                    half a2 = (half)1.003f, a3 = (half)1.004f;
-                    const half k = (half)0.999f, c = (half)0.001f;
-                    for (int i = 0; i < iters; ++i) {
-                        a0 = fma(a0, k, c); a1 = fma(a1, k, c);
-                        a2 = fma(a2, k, c); a3 = fma(a3, k, c);
-                    }
-                    out[gid] = a0 + a1 + a2 + a3;
-                }
-                """,
-                "fma_fp16",
-            ),
+        for ok, pname, dt, src_e, kn in (
+            (has_fp64, "fp64_gflops", np.float64, _OCL_FP64_SRC, "fma_fp64"),
+            (has_fp16, "fp16_gflops", np.float16, _OCL_FP16_SRC, "fma_fp16"),
         ):
-            if not has_ext:
+            if not ok:
                 continue
             try:
-                prg_ext = cl.Program(queue.context, src_ext).build()
-                out_ext = cl_array.empty(queue, n_wi, dtype=np_dt)
-                k_ext = getattr(prg_ext, kname)
-                dt_ext = _bench_dt(
-                    lambda ke=k_ext, oe=out_ext: ke(
-                        queue, (n_wi,), None, oe.data, np.int32(iters)
-                    ),
-                    warmup=lambda ke=k_ext, oe=out_ext: ke(
-                        queue, (n_wi,), None, oe.data, np.int32(16)
+                ke = getattr(cl.Program(queue.context, src_e).build(), kn)
+                oe = cl_array.empty(queue, n_wi, dtype=dt)
+                extra[pname] = _bench_rate(
+                    n_wi * iters * 8.0,
+                    lambda k=ke, o=oe: k(queue, (n_wi,), None, o.data, np.int32(iters)),
+                    warmup=lambda k=ke, o=oe: k(
+                        queue, (n_wi,), None, o.data, np.int32(16)
                     ),
                     sync=queue.finish,
                 )
-                gf_val = (n_wi * iters * 8.0) / (dt_ext * 1e9)
-                if probe_name == "fp64_gflops":
-                    fp64_gf = gf_val
-                else:
-                    fp16_gf = gf_val
-                probes.append(probe_name)
+                probes.append(pname)
             except Exception:  # noqa: BLE001
                 pass
 
-        # INT8 dot compute
         try:
-            out_i8 = cl_array.empty(queue, n_wi, dtype=np.int32)
-            k_i8 = prg.int8_dot
-            dt_i8 = _bench_dt(
-                lambda: k_i8(queue, (n_wi,), None, out_i8.data, np.int32(iters)),
-                warmup=lambda: k_i8(queue, (n_wi,), None, out_i8.data, np.int32(16)),
+            o8, k8 = cl_array.empty(queue, n_wi, dtype=np.int32), prg.int8_dot
+            extra["int8_giops"] = _bench_rate(
+                n_wi * iters * 32.0,
+                lambda: k8(queue, (n_wi,), None, o8.data, np.int32(iters)),
+                warmup=lambda: k8(queue, (n_wi,), None, o8.data, np.int32(16)),
                 sync=queue.finish,
             )
-            int8_giops = (n_wi * iters * 32.0) / (dt_i8 * 1e9)
             probes.append("int8_giops")
         except Exception:  # noqa: BLE001
             pass
 
-        # Pointer-chasing DRAM latency (16 MiB random Hamiltonian cycle)
         try:
-            cycle = _build_ptr_chase_cycle(262_144, stride_u32=16)
-            d_cycle = cl_array.to_device(queue, cycle)
-            d_sink = cl_array.empty(queue, 1, dtype=np.uint32)
-            k_chase = prg.ptr_chase
-            steps = 200_000
-            dt_raw = _bench_dt(
-                lambda: k_chase(
-                    queue, (1,), (1,), d_cycle.data, d_sink.data, np.int32(steps)
-                ),
-                warmup=lambda: k_chase(
-                    queue, (1,), (1,), d_cycle.data, d_sink.data, np.int32(1000)
+            d_c = cl_array.to_device(queue, _build_ptr_chase_cycle(262_144))
+            d_s, k_ch, steps = (
+                cl_array.empty(queue, 1, dtype=np.uint32),
+                prg.ptr_chase,
+                200_000,
+            )
+            dt_r = _bench_dt(
+                lambda: k_ch(queue, (1,), (1,), d_c.data, d_s.data, np.int32(steps)),
+                warmup=lambda: k_ch(
+                    queue, (1,), (1,), d_c.data, d_s.data, np.int32(1000)
                 ),
                 sync=queue.finish,
             )
-            dram_lat_ns = (max(dt_raw - launch_us * 1e-6, 1e-9) * 1e9) / steps
+            extra["dram_latency_ns"] = (
+                max(dt_r - launch_us * 1e-6, 1e-9) * 1e9
+            ) / steps
             probes.append("dram_latency_ns")
         except Exception:  # noqa: BLE001
             pass
 
-        # Real enqueue_copy H2D and D2H transfer bandwidths (16 MiB)
         try:
-            n_xfer = 4_194_304
-            h_src = np.ones(n_xfer, dtype=np.float32)
-            h_dst = np.empty(n_xfer, dtype=np.float32)
-            d_buf = cl.Buffer(
-                queue.context, cl.mem_flags.READ_WRITE, size=h_src.nbytes
-            )
-            reps_x = 5
-            dt_h2d = _bench_dt(
-                lambda: cl.enqueue_copy(queue, d_buf, h_src),
-                reps=reps_x,
+            hs = np.ones(4_194_304, dtype=np.float32)
+            hd = np.empty(4_194_304, dtype=np.float32)
+            db = cl.Buffer(queue.context, cl.mem_flags.READ_WRITE, size=hs.nbytes)
+            extra["h2d_bw_gbs"] = _bench_rate(
+                5 * hs.nbytes,
+                lambda: cl.enqueue_copy(queue, db, hs),
+                reps=5,
                 sync=queue.finish,
             )
-            h2d_bw = (reps_x * h_src.nbytes) / (dt_h2d * 1e9)
-            dt_d2h = _bench_dt(
-                lambda: cl.enqueue_copy(queue, h_dst, d_buf),
-                reps=reps_x,
+            extra["d2h_bw_gbs"] = _bench_rate(
+                5 * hd.nbytes,
+                lambda: cl.enqueue_copy(queue, hd, db),
+                reps=5,
                 sync=queue.finish,
             )
-            d2h_bw = (reps_x * h_dst.nbytes) / (dt_d2h * 1e9)
             probes.extend(["h2d_bw_gbs", "d2h_bw_gbs"])
         except Exception:  # noqa: BLE001
             pass
@@ -2116,26 +1671,59 @@ def _calibrate_opencl(
         dram_bw_gbs=dram_bw,
         l1_bw_gbs=l1_bw,
         compute_gflops=fp32_gf,
-        launch_overhead_us=launch_us,
-        fp64_gflops=fp64_gf,
         fp32_gflops=fp32_gf,
-        fp16_gflops=fp16_gf,
-        int8_giops=int8_giops,
-        l2_bw_gbs=l2_bw,
-        local_mem_bw_gbs=local_mem_bw,
-        l1_size_bytes=l1_sz,
-        l2_size_bytes=l2_sz,
-        cache_sweep=cache_sweep,
-        dram_latency_ns=dram_lat_ns,
-        h2d_bw_gbs=h2d_bw,
-        d2h_bw_gbs=d2h_bw,
+        launch_overhead_us=launch_us,
         warp_size=warp_size,
         simd_width_bits=simd_bits,
         max_work_group_size=max_wg,
         local_mem_bytes=local_mem,
         compute_units=cus,
         probes_measured=probes,
+        **extra,
     )
+
+
+_CUDA_MICROBENCH_SRC = """
+extern "C" __global__ void _cal_triad(float *__restrict__ c,
+    const float *__restrict__ a, const float *__restrict__ b, float s, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) c[i] = a[i] + s * b[i];
+}
+extern "C" __global__ void _cal_sweep(float *__restrict__ dst,
+    const float *__restrict__ src, int n, int reps) {
+  int gid = blockIdx.x * blockDim.x + threadIdx.x, stride = gridDim.x * blockDim.x;
+  for (int r = 0; r < reps; ++r) {
+    float bias = 1.0f + (float)(r & 3) * 1e-6f;
+    for (int i = gid; i < n; i += stride) dst[i] = src[i] + bias;
+  }
+}
+extern "C" __global__ void _cal_smem_bw(float *__restrict__ out, int iters) {
+  __shared__ float smem[256]; int tid = threadIdx.x;
+  smem[tid] = 1.0f + (float)tid * 1e-3f; __syncthreads();
+  float acc = 0.0f; int idx1 = (tid + 1) & 255;
+  for (int r = 0; r < iters; ++r) {
+    float v = smem[tid] + smem[idx1]; smem[tid] = v * 0.5f + 0.5f; acc += v;
+  }
+  if (tid == 0) out[blockIdx.x] = acc;
+}
+extern "C" __global__ void _cal_dp4a(int *__restrict__ out, int iters) {
+  int gid = blockIdx.x * blockDim.x + threadIdx.x;
+  int a = 0x01020304 ^ (gid & 7), b = 0x01010101, s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  for (int i = 0; i < iters; ++i) {
+    #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 610)
+    s0=__dp4a(a,b,s0); s1=__dp4a(a^1,b,s1); s2=__dp4a(a^2,b,s2); s3=__dp4a(a^3,b,s3);
+    #else
+    s0 += (a & 0xff) + ((a >> 8) & 0xff) + ((a >> 16) & 0xff) + ((a >> 24) & 0xff);
+    s1 += s0 & 3; s2 += s1 & 3; s3 += s2 & 3;
+    #endif
+  }
+  out[gid] = s0 + s1 + s2 + s3;
+}
+extern "C" __global__ void _cal_ptr_chase(
+    const unsigned int *__restrict__ next, unsigned int *__restrict__ out, int steps) {
+  unsigned int idx = 0u; for (int i = 0; i < steps; ++i) idx = next[idx]; out[0] = idx;
+}
+extern "C" __global__ void _cal_noop() {}
+"""
 
 
 def _calibrate_cuda_or_preset(
@@ -2154,84 +1742,14 @@ def _calibrate_cuda_or_preset(
 
             props = torch.cuda.get_device_properties(0)
             cus = int(getattr(props, "multi_processor_count", 0) or 0) or None
-            local_mem = (
-                int(getattr(props, "shared_memory_per_block", 0) or 0) or 48 * 1024
-            )
+            lmem = int(getattr(props, "shared_memory_per_block", 0) or 0) or 48 * 1024
             max_wg = int(getattr(props, "max_threads_per_block", 1024) or 1024)
 
-            src = """
-            extern "C" __global__ void _cal_triad(
-                float *__restrict__ c, const float *__restrict__ a,
-                const float *__restrict__ b, float s, int n) {
-                int i = blockIdx.x * blockDim.x + threadIdx.x;
-                if (i < n) c[i] = a[i] + s * b[i];
-            }
-            extern "C" __global__ void _cal_sweep(
-                float *__restrict__ dst, const float *__restrict__ src,
-                int n, int reps) {
-                int gid = blockIdx.x * blockDim.x + threadIdx.x;
-                int stride = gridDim.x * blockDim.x;
-                for (int r = 0; r < reps; ++r) {
-                    float bias = 1.0f + (float)(r & 3) * 1e-6f;
-                    for (int i = gid; i < n; i += stride) {
-                        dst[i] = src[i] + bias;
-                    }
-                }
-            }
-            extern "C" __global__ void _cal_smem_bw(float *__restrict__ out,
-                                                    int iters) {
-                __shared__ float smem[256];
-                int tid = threadIdx.x;
-                smem[tid] = 1.0f + (float)tid * 1e-3f;
-                __syncthreads();
-                float acc = 0.0f;
-                int idx1 = (tid + 1) & 255;
-                for (int r = 0; r < iters; ++r) {
-                    float v = smem[tid] + smem[idx1];
-                    smem[tid] = v * 0.5f + 0.5f;
-                    acc += v;
-                }
-                if (tid == 0) out[blockIdx.x] = acc;
-            }
-            extern "C" __global__ void _cal_dp4a(int *__restrict__ out, int iters) {
-                int gid = blockIdx.x * blockDim.x + threadIdx.x;
-                int a = 0x01020304 ^ (gid & 7);
-                int b = 0x01010101;
-                int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-                for (int i = 0; i < iters; ++i) {
-                    #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 610)
-                    s0 = __dp4a(a, b, s0);
-                    s1 = __dp4a(a ^ 1, b, s1);
-                    s2 = __dp4a(a ^ 2, b, s2);
-                    s3 = __dp4a(a ^ 3, b, s3);
-                    #else
-                    s0 += (a & 0xff) + ((a >> 8) & 0xff)
-                        + ((a >> 16) & 0xff) + ((a >> 24) & 0xff);
-                    s1 += s0 & 3;
-                    s2 += s1 & 3;
-                    s3 += s2 & 3;
-                    #endif
-                }
-                out[gid] = s0 + s1 + s2 + s3;
-            }
-            extern "C" __global__ void _cal_ptr_chase(
-                const unsigned int *__restrict__ next,
-                unsigned int *__restrict__ out, int steps) {
-                unsigned int idx = 0u;
-                for (int i = 0; i < steps; ++i) {
-                    idx = next[idx];
-                }
-                out[0] = idx;
-            }
-            extern "C" __global__ void _cal_noop() {}
-            """
-            built = build_cubin(src, arch=arch)
-            dev = core.Device(0)
-            dev.set_current()
+            built = build_cubin(_CUDA_MICROBENCH_SRC, arch=arch)
+            core.Device(0).set_current()
             code = core.ObjectCode.from_cubin(built.cubin, name="_cal_triad")
-            k_triad = code.get_kernel("_cal_triad")
-            k_noop = code.get_kernel("_cal_noop")
-
+            stream = core.LEGACY_DEFAULT_STREAM
+            sync = torch.cuda.synchronize
             probes = [
                 "dram_bw_gbs",
                 "l1_bw_gbs",
@@ -2240,214 +1758,159 @@ def _calibrate_cuda_or_preset(
                 "topology_query",
             ]
 
+            def _cu_mm(dim: int, dt_t: Any, reps: int = 5) -> float:
+                x = torch.ones((dim, dim), dtype=dt_t, device="cuda")
+                y = torch.ones((dim, dim), dtype=dt_t, device="cuda")
+                return _bench_rate(
+                    reps * 2.0 * (dim**3), lambda: x @ y, reps=reps, sync=sync
+                )
+
+            def _launch(cfg: Any, kern: Any, *kargs: Any) -> Any:
+                return lambda: core.launch(stream, cfg, kern, *kargs)
+
             n = 16_777_216
             a = torch.ones(n, dtype=torch.float32, device="cuda")
             b = torch.full((n,), 2.0, dtype=torch.float32, device="cuda")
             c = torch.empty(n, dtype=torch.float32, device="cuda")
             cfg = core.LaunchConfig(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1))
-            stream = core.LEGACY_DEFAULT_STREAM
-            args = (
-                np.uint64(c.data_ptr()),
+            cfg1 = core.LaunchConfig(grid=(1, 1, 1), block=(1, 1, 1))
+            pa, pb, pc = (
                 np.uint64(a.data_ptr()),
                 np.uint64(b.data_ptr()),
-                np.float32(1.5),
-                np.int32(n),
+                np.uint64(c.data_ptr()),
             )
-            def _cu_matmul(dim: int, dt_t: Any, reps: int = 5) -> float:
-                x = torch.ones((dim, dim), dtype=dt_t, device="cuda")
-                y = torch.ones((dim, dim), dtype=dt_t, device="cuda")
-                dt_m = _bench_dt(
-                    lambda: x @ y, reps=reps, sync=torch.cuda.synchronize
-                )
-                return (reps * 2.0 * (dim**3)) / (dt_m * 1e9)
-
-            dt = _bench_dt(
-                lambda: core.launch(stream, cfg, k_triad, *args),
+            dram_bw = _bench_rate(
+                10 * n * 12,
+                _launch(
+                    cfg,
+                    code.get_kernel("_cal_triad"),
+                    pc,
+                    pa,
+                    pb,
+                    np.float32(1.5),
+                    np.int32(n),
+                ),
                 reps=10,
-                sync=torch.cuda.synchronize,
+                sync=sync,
             )
-            dram_bw = (10 * n * 3 * 4) / (dt * 1e9)
-            fp32_gf = _cu_matmul(2048, torch.float32)
-
-            cfg1 = core.LaunchConfig(grid=(1, 1, 1), block=(1, 1, 1))
+            fp32_gf = _cu_mm(2048, torch.float32)
             dt_noop = _bench_dt(
-                lambda: core.launch(stream, cfg1, k_noop),
-                reps=100,
-                sync=torch.cuda.synchronize,
+                _launch(cfg1, code.get_kernel("_cal_noop")), reps=100, sync=sync
             )
             launch_us = (dt_noop / 100) * 1e6
-
             l1_bw = dram_bw * 3.0
-            fp64_gf: float | None = None
-            fp16_gf: float | None = None
-            int8_giops: float | None = None
-            l2_bw: float | None = None
-            local_mem_bw: float | None = None
-            l1_sz: int | None = None
-            l2_sz: int | None = None
-            cache_sweep: list[dict[str, float]] = []
-            dram_lat_ns: float | None = None
-            h2d_bw: float | None = None
-            d2h_bw: float | None = None
+            extra: dict[str, Any] = {}
 
             if suite == "full":
-                # Working-set sweep (32 KiB .. 64 MiB)
                 k_sw = code.get_kernel("_cal_sweep")
-                ws = 32_768
-                while ws <= 64 * 1024 * 1024:
-                    n_pt = ws // 8
-                    reps = max(4, min(2000, (128 * 1024 * 1024) // ws))
-                    grid_x = min((n_pt + 255) // 256, max(1, (cus or 32) * 8))
-                    cfg_sw = core.LaunchConfig(grid=(grid_x, 1, 1), block=(256, 1, 1))
-                    sw_args = (
-                        np.uint64(c.data_ptr()),
-                        np.uint64(a.data_ptr()),
-                        np.int32(n_pt),
-                        np.int32(reps),
-                    )
-                    dt_sw = _bench_dt(
-                        lambda: core.launch(stream, cfg_sw, k_sw, *sw_args),
-                        warmup=lambda: core.launch(
-                            stream, cfg_sw, k_sw,
-                            np.uint64(c.data_ptr()), np.uint64(a.data_ptr()),
-                            np.int32(n_pt), np.int32(1),
-                        ),
-                        sync=torch.cuda.synchronize,
-                    )
-                    bw = (reps * n_pt * 8.0) / (dt_sw * 1e9)
-                    cache_sweep.append({"bytes": float(ws), "bw_gbs": round(bw, 3)})
-                    ws *= 2
-                if cache_sweep:
-                    l1_s, l2_bw, dram_s, l1_sz, l2_sz = _detect_cache_hierarchy(
-                        cache_sweep
-                    )
-                    l1_bw = max(l1_s, dram_bw)
-                    dram_bw = max(dram_bw, dram_s)
-                    probes.extend(["cache_sweep", "l2_bw_gbs"])
 
-                # Shared memory bandwidth
-                k_smem = code.get_kernel("_cal_smem_bw")
-                n_blk = max(64, (cus or 32) * 4)
-                smem_out = torch.empty(n_blk, dtype=torch.float32, device="cuda")
-                cfg_sm = core.LaunchConfig(grid=(n_blk, 1, 1), block=(256, 1, 1))
-                sm_iters = 2048
-                dt_sm = _bench_dt(
-                    lambda: core.launch(
-                        stream, cfg_sm, k_smem,
-                        np.uint64(smem_out.data_ptr()), np.int32(sm_iters),
-                    ),
-                    warmup=lambda: core.launch(
-                        stream, cfg_sm, k_smem,
-                        np.uint64(smem_out.data_ptr()), np.int32(32),
-                    ),
-                    sync=torch.cuda.synchronize,
+                def _cu_sw(n_pt: int, ws: int) -> float:
+                    reps = max(4, min(2000, (128 << 20) // ws))
+                    gx = min((n_pt + 255) // 256, max(1, (cus or 32) * 8))
+                    cs = core.LaunchConfig(grid=(gx, 1, 1), block=(256, 1, 1))
+                    return _bench_rate(
+                        reps * n_pt * 8.0,
+                        _launch(cs, k_sw, pc, pa, np.int32(n_pt), np.int32(reps)),
+                        warmup=_launch(cs, k_sw, pc, pa, np.int32(n_pt), np.int32(1)),
+                        sync=sync,
+                    )
+
+                sweep = _run_cache_sweep(32_768, 64 << 20, _cu_sw)
+                l1_s, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
+                    sweep, dram_bw, dram_bw, probes
                 )
-                local_mem_bw = (n_blk * 256 * sm_iters * 12.0) / (dt_sm * 1e9)
-                probes.append("local_mem_bw_gbs")
+                l1_bw = max(l1_s, dram_bw)
 
-                fp64_gf = _cu_matmul(1024, torch.float64)
-                probes.append("fp64_gflops")
-
+                n_blk, sm_it = max(64, (cus or 32) * 4), 2048
+                sm_out = torch.empty(n_blk, dtype=torch.float32, device="cuda")
+                psm = np.uint64(sm_out.data_ptr())
+                c_sm = core.LaunchConfig(grid=(n_blk, 1, 1), block=(256, 1, 1))
+                k_sm = code.get_kernel("_cal_smem_bw")
+                smem_bw = _bench_rate(
+                    n_blk * 256 * sm_it * 12.0,
+                    _launch(c_sm, k_sm, psm, np.int32(sm_it)),
+                    warmup=_launch(c_sm, k_sm, psm, np.int32(32)),
+                    sync=sync,
+                )
+                fp64_gf = _cu_mm(1024, torch.float64)
+                probes.extend(["local_mem_bw_gbs", "fp64_gflops"])
                 try:
-                    fp16_gf = _cu_matmul(2048, torch.float16)
+                    fp16_gf: float | None = _cu_mm(2048, torch.float16)
                     probes.append("fp16_gflops")
                 except Exception:  # noqa: BLE001
                     fp16_gf = None
 
-                # INT8 dp4a compute
-                k_dp4a = code.get_kernel("_cal_dp4a")
-                n_th = max(65_536, (cus or 32) * 2048)
+                n_th, dp_it = max(65_536, (cus or 32) * 2048), 2048
                 dp_out = torch.empty(n_th, dtype=torch.int32, device="cuda")
-                cfg_dp = core.LaunchConfig(
-                    grid=(n_th // 256, 1, 1), block=(256, 1, 1)
+                pdp = np.uint64(dp_out.data_ptr())
+                c_dp = core.LaunchConfig(grid=(n_th // 256, 1, 1), block=(256, 1, 1))
+                k_dp = code.get_kernel("_cal_dp4a")
+                i8_g = _bench_rate(
+                    n_th * dp_it * 32.0,
+                    _launch(c_dp, k_dp, pdp, np.int32(dp_it)),
+                    warmup=_launch(c_dp, k_dp, pdp, np.int32(32)),
+                    sync=sync,
                 )
-                dp_iters = 2048
-                dt_dp = _bench_dt(
-                    lambda: core.launch(
-                        stream, cfg_dp, k_dp4a,
-                        np.uint64(dp_out.data_ptr()), np.int32(dp_iters),
-                    ),
-                    warmup=lambda: core.launch(
-                        stream, cfg_dp, k_dp4a,
-                        np.uint64(dp_out.data_ptr()), np.int32(32),
-                    ),
-                    sync=torch.cuda.synchronize,
+                d_cyc = torch.from_numpy(
+                    _build_ptr_chase_cycle(524_288).view(np.int32)
+                ).to("cuda")
+                d_snk = torch.empty(1, dtype=torch.int32, device="cuda")
+                pcy, psn = np.uint64(d_cyc.data_ptr()), np.uint64(d_snk.data_ptr())
+                k_ch = code.get_kernel("_cal_ptr_chase")
+                dt_ch = _bench_dt(
+                    _launch(cfg1, k_ch, pcy, psn, np.int32(200_000)),
+                    warmup=_launch(cfg1, k_ch, pcy, psn, np.int32(1000)),
+                    sync=sync,
                 )
-                int8_giops = (n_th * dp_iters * 32.0) / (dt_dp * 1e9)
-                probes.append("int8_giops")
-
-                # Pointer-chasing DRAM latency (32 MiB)
-                k_chase = code.get_kernel("_cal_ptr_chase")
-                cycle_np = _build_ptr_chase_cycle(524_288, stride_u32=16)
-                d_cycle = torch.from_numpy(cycle_np.view(np.int32)).to("cuda")
-                d_sink = torch.empty(1, dtype=torch.int32, device="cuda")
-                ch_steps = 200_000
-                dt_ch_raw = _bench_dt(
-                    lambda: core.launch(
-                        stream, cfg1, k_chase,
-                        np.uint64(d_cycle.data_ptr()), np.uint64(d_sink.data_ptr()),
-                        np.int32(ch_steps),
-                    ),
-                    warmup=lambda: core.launch(
-                        stream, cfg1, k_chase,
-                        np.uint64(d_cycle.data_ptr()), np.uint64(d_sink.data_ptr()),
-                        np.int32(1000),
-                    ),
-                    sync=torch.cuda.synchronize,
-                )
-                dram_lat_ns = (
-                    max(dt_ch_raw - launch_us * 1e-6, 1e-9) * 1e9
-                ) / ch_steps
-                probes.append("dram_latency_ns")
-
-                # H2D & D2H transfer bandwidths (32 MiB)
                 n_x = 8_388_608
-                h_t = torch.ones(n_x, dtype=torch.float32)
-                d_t = torch.empty(n_x, dtype=torch.float32, device="cuda")
-                h_out = torch.empty(n_x, dtype=torch.float32)
-                dt_h2d = _bench_dt(
-                    lambda: d_t.copy_(h_t), reps=5, sync=torch.cuda.synchronize
+                ht = torch.ones(n_x, dtype=torch.float32)
+                dt_buf = torch.empty(n_x, dtype=torch.float32, device="cuda")
+                ho = torch.empty(n_x, dtype=torch.float32)
+                extra.update(
+                    cache_sweep=sweep,
+                    l2_bw_gbs=l2_bw,
+                    l1_size_bytes=l1_sz,
+                    l2_size_bytes=l2_sz,
+                    local_mem_bw_gbs=smem_bw,
+                    fp64_gflops=fp64_gf,
+                    fp16_gflops=fp16_gf,
+                    int8_giops=i8_g,
+                    dram_latency_ns=(max(dt_ch - launch_us * 1e-6, 1e-9) * 1e9)
+                    / 200_000,
+                    h2d_bw_gbs=_bench_rate(
+                        5 * n_x * 4.0, lambda: dt_buf.copy_(ht), reps=5, sync=sync
+                    ),
+                    d2h_bw_gbs=_bench_rate(
+                        5 * n_x * 4.0, lambda: ho.copy_(dt_buf), reps=5, sync=sync
+                    ),
                 )
-                h2d_bw = (5 * n_x * 4.0) / (dt_h2d * 1e9)
-                dt_d2h = _bench_dt(
-                    lambda: h_out.copy_(d_t), reps=5, sync=torch.cuda.synchronize
+                probes.extend(
+                    ["int8_giops", "dram_latency_ns", "h2d_bw_gbs", "d2h_bw_gbs"]
                 )
-                d2h_bw = (5 * n_x * 4.0) / (dt_d2h * 1e9)
-                probes.extend(["h2d_bw_gbs", "d2h_bw_gbs"])
 
             return _CalibrationMeasurement(
                 dram_bw_gbs=dram_bw,
                 l1_bw_gbs=l1_bw,
                 compute_gflops=fp32_gf,
-                launch_overhead_us=launch_us,
-                fp64_gflops=fp64_gf,
                 fp32_gflops=fp32_gf,
-                fp16_gflops=fp16_gf,
-                int8_giops=int8_giops,
-                l2_bw_gbs=l2_bw,
-                local_mem_bw_gbs=local_mem_bw,
-                l1_size_bytes=l1_sz,
-                l2_size_bytes=l2_sz,
-                cache_sweep=cache_sweep,
-                dram_latency_ns=dram_lat_ns,
-                h2d_bw_gbs=h2d_bw,
-                d2h_bw_gbs=d2h_bw,
+                launch_overhead_us=launch_us,
                 warp_size=32,
                 simd_width_bits=128,
                 max_work_group_size=max_wg,
-                local_mem_bytes=local_mem,
+                local_mem_bytes=lmem,
                 compute_units=cus,
                 probes_measured=probes,
+                **extra,
             )
     except Exception:  # noqa: BLE001
         pass
 
-    # Offline conservative SM roofline defaults derived from HARDWARE_PROFILES.
-    if arch.startswith("sm_90"):
-        return _measurement_from_hardware_profile("hopper_gpu")
-    if arch.startswith("sm_100"):
-        return _measurement_from_hardware_profile("blackwell_gpu")
-    return _measurement_from_hardware_profile("generic_gpu")
+    preset = (
+        "hopper_gpu"
+        if arch.startswith("sm_90")
+        else ("blackwell_gpu" if arch.startswith("sm_100") else "generic_gpu")
+    )
+    return _measurement_from_hardware_profile(preset)
 
 
 def calibrate_device(
@@ -2459,27 +1922,7 @@ def calibrate_device(
     force: bool = False,
     cache_dir: Path | str | None = None,
 ) -> CalibratedDevice:
-    """Measure (or load cached) sustained hardware ceilings for ``target``.
-
-    Parameters
-    ----------
-    target:
-        ``"c"``, ``"opencl"``, ``"cuda"`` (including ``"cuda:sm_90a"``), or
-        ``"wasm"`` (including ``"wasm_simd128"`` / ``"wasm_relaxed_simd"``).
-    device:
-        Optional OpenCL queue/context/device when ``target == "opencl"``.
-    suite:
-        ``"standard"`` (default, fast < 1 s core roofline probes) or ``"full"``
-        (~2-3 s portable multi-probe suite measuring FP64/FP32/FP16/INT8 peaks,
-        working-set cache sweep & knees, pointer-chasing DRAM latency, shared
-        memory & H2D/D2H bandwidths, and hardware topology).
-    cache:
-        Persist and reuse JSON profiles under ``~/.cache/loopty/profiles/``.
-    force:
-        Ignore cached JSON and re-measure live.
-    cache_dir:
-        Optional override directory for cached profiles (useful in tests).
-    """
+    """Measure (or load cached) sustained hardware ceilings for ``target``."""
     suite_norm = str(suite).strip().lower()
     if suite_norm not in ("standard", "full"):
         raise ValueError(
@@ -2487,12 +1930,8 @@ def calibrate_device(
         )
 
     norm = _normalize_target(target)
-    ocl_queue = None
-    wasm_tc = None
-    wasm_rt = None
-    if norm == "c":
-        fingerprint, label = _cpu_fingerprint()
-    elif norm == "opencl":
+    ocl_queue = wasm_tc = wasm_rt = None
+    if norm == "opencl":
         fingerprint, label, ocl_queue = _opencl_fingerprint(device)
     elif norm == "cuda":
         fingerprint, label = _cuda_fingerprint(target)
@@ -2506,16 +1945,13 @@ def calibrate_device(
     cache_file = root / f"{norm}_{fingerprint}{suffix}.json"
     if cache and not force and cache_file.is_file():
         try:
-            loaded = json.loads(cache_file.read_text(encoding="utf-8"))
-            return CalibratedDevice.from_dict(loaded)
+            return CalibratedDevice.from_dict(
+                json.loads(cache_file.read_text(encoding="utf-8"))
+            )
         except Exception:  # noqa: BLE001 - corrupt cache -> recalibrate
             pass
 
-    if norm == "c":
-        measured = _calibrate_c_compiled(
-            suite=suite_norm
-        ) or _calibrate_numpy_fallback(suite=suite_norm)
-    elif norm == "opencl" and ocl_queue is not None:
+    if norm == "opencl" and ocl_queue is not None:
         measured = _calibrate_opencl(ocl_queue, suite=suite_norm)
     elif norm == "cuda":
         measured = _calibrate_cuda_or_preset(target, suite=suite_norm)
@@ -2527,10 +1963,17 @@ def calibrate_device(
             mode = "relaxed-simd" if _is_wasm_relaxed(target) else "simd128"
             label = f"wasm-{mode}-preset"
     else:
-        measured = _calibrate_c_compiled(
+        measured = _calibrate_c_compiled(suite=suite_norm) or _calibrate_numpy_fallback(
             suite=suite_norm
-        ) or _calibrate_numpy_fallback(suite=suite_norm)
+        )
 
+    opt_kw: dict[str, Any] = {
+        k: _clean_float(getattr(measured, k))
+        for k in CalibratedDevice._OPT_FLOAT_FIELDS
+    }
+    opt_kw.update(
+        {k: _clean_int(getattr(measured, k)) for k in CalibratedDevice._OPT_INT_FIELDS}
+    )
     profile = CalibratedDevice(
         target=norm,
         fingerprint=fingerprint,
@@ -2540,33 +1983,16 @@ def calibrate_device(
         compute_gflops=_clean_float(measured.compute_gflops) or 0.0,
         launch_overhead_us=_clean_float(measured.launch_overhead_us) or 0.0,
         calibrated_at=time.time(),
-        fp64_gflops=_clean_float(measured.fp64_gflops),
-        fp32_gflops=_clean_float(measured.fp32_gflops),
-        fp16_gflops=_clean_float(measured.fp16_gflops),
-        int8_giops=_clean_float(measured.int8_giops),
-        l2_bw_gbs=_clean_float(measured.l2_bw_gbs),
-        local_mem_bw_gbs=_clean_float(measured.local_mem_bw_gbs),
-        l1_size_bytes=_clean_int(measured.l1_size_bytes),
-        l2_size_bytes=_clean_int(measured.l2_size_bytes),
         cache_sweep=measured.cache_sweep,
-        dram_latency_ns=_clean_float(measured.dram_latency_ns),
-        h2d_bw_gbs=_clean_float(measured.h2d_bw_gbs),
-        d2h_bw_gbs=_clean_float(measured.d2h_bw_gbs),
-        warp_size=_clean_int(measured.warp_size),
-        simd_width_bits=_clean_int(measured.simd_width_bits),
-        max_work_group_size=_clean_int(measured.max_work_group_size),
-        local_mem_bytes=_clean_int(measured.local_mem_bytes),
-        compute_units=_clean_int(measured.compute_units),
         probes_measured=list(measured.probes_measured),
+        **opt_kw,
     )
     if cache:
         try:
             root.mkdir(parents=True, exist_ok=True)
             tmp = cache_file.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(profile.to_dict(), indent=2, allow_nan=False) + "\n",
-                encoding="utf-8",
-            )
+            payload = json.dumps(profile.to_dict(), indent=2, allow_nan=False) + "\n"
+            tmp.write_text(payload, encoding="utf-8")
             tmp.replace(cache_file)
         except OSError:
             pass
@@ -2600,34 +2026,34 @@ class CompilerFeedback:
         if self.kernel_name:
             lines.append(f"- Kernel: `{self.kernel_name}`")
         if self.registers is not None:
-            lines.append(
-                f"- Registers: **{self.registers}**, shared mem: "
-                f"**{self.shared_mem_bytes} B**, const mem: "
-                f"**{self.const_mem_bytes} B**"
-            )
-            lines.append(
-                f"- Spills: **{self.spill_stores_bytes} B** stores / "
-                f"**{self.spill_loads_bytes} B** loads "
-                f"(stack frame: {self.stack_frame_bytes} B)"
+            lines.extend(
+                [
+                    f"- Registers: **{self.registers}**, shared mem: "
+                    f"**{self.shared_mem_bytes} B**, const mem: "
+                    f"**{self.const_mem_bytes} B**",
+                    f"- Spills: **{self.spill_stores_bytes} B** stores / "
+                    f"**{self.spill_loads_bytes} B** loads "
+                    f"(stack frame: {self.stack_frame_bytes} B)",
+                ]
             )
         if self.vectorized_loops or self.missed_vectorizations:
             lines.append(
                 f"- Vectorized loops: **{len(self.vectorized_loops)}**, "
                 f"missed: **{len(self.missed_vectorizations)}**"
             )
-            for item in self.vectorized_loops[:5]:
-                lines.append(
-                    f"  - L{item['line']}: width={item.get('width')}, "
-                    f"interleave={item.get('interleave')}"
-                )
-            for item in self.missed_vectorizations[:5]:
-                lines.append(f"  - L{item['line']} missed: {item['reason']}")
+            lines.extend(
+                f"  - L{it['line']}: width={it.get('width')}, "
+                f"interleave={it.get('interleave')}"
+                for it in self.vectorized_loops[:5]
+            )
+            lines.extend(
+                f"  - L{it['line']} missed: {it['reason']}"
+                for it in self.missed_vectorizations[:5]
+            )
         return "\n".join(lines)
 
 
-_PTXAS_ENTRY_RE = re.compile(
-    r"Compiling entry function\s+'([^']+)'"
-)
+_PTXAS_ENTRY_RE = re.compile(r"Compiling entry function\s+'([^']+)'")
 _PTXAS_SPILL_RE = re.compile(
     r"(?P<stack>\d+)\s+bytes\s+stack\s+frame,\s*"
     r"(?P<stores>\d+)\s+bytes\s+spill\s+stores,\s*"
@@ -2641,42 +2067,27 @@ _PTXAS_CMEM_RE = re.compile(r"(\d+)\s+bytes\s+cmem\[\d+\]", re.IGNORECASE)
 
 def parse_ptxas_output(text: str) -> CompilerFeedback:
     """Parse ``nvcc --ptxas-options=-v`` / ``-Xptxas -v`` diagnostic output."""
-    kernel_name: str | None = None
-    registers: int | None = None
-    spill_stores = 0
-    spill_loads = 0
-    stack_frame = 0
-    smem = 0
-    cmem = 0
-
     m_entry = _PTXAS_ENTRY_RE.search(text)
-    if m_entry:
-        kernel_name = m_entry.group(1)
-
-    for m_spill in _PTXAS_SPILL_RE.finditer(text):
-        stack_frame = max(stack_frame, int(m_spill.group("stack")))
-        spill_stores += int(m_spill.group("stores"))
-        spill_loads += int(m_spill.group("loads"))
-
     m_regs = _PTXAS_REGS_RE.search(text)
-    if m_regs:
-        registers = int(m_regs.group(1))
-
     m_smem = _PTXAS_SMEM_RE.search(text)
-    if m_smem:
-        smem = int(m_smem.group(1)) + (int(m_smem.group(2)) if m_smem.group(2) else 0)
-
-    for m_cmem in _PTXAS_CMEM_RE.finditer(text):
-        cmem += int(m_cmem.group(1))
-
+    stack_frame = spill_stores = spill_loads = 0
+    for m in _PTXAS_SPILL_RE.finditer(text):
+        stack_frame = max(stack_frame, int(m.group("stack")))
+        spill_stores += int(m.group("stores"))
+        spill_loads += int(m.group("loads"))
+    smem = (
+        int(m_smem.group(1)) + (int(m_smem.group(2)) if m_smem.group(2) else 0)
+        if m_smem
+        else 0
+    )
     return CompilerFeedback(
         compiler="ptxas",
-        kernel_name=kernel_name,
-        registers=registers,
+        kernel_name=m_entry.group(1) if m_entry else None,
+        registers=int(m_regs.group(1)) if m_regs else None,
         spill_stores_bytes=spill_stores,
         spill_loads_bytes=spill_loads,
         shared_mem_bytes=smem,
-        const_mem_bytes=cmem,
+        const_mem_bytes=sum(int(m.group(1)) for m in _PTXAS_CMEM_RE.finditer(text)),
         stack_frame_bytes=stack_frame,
         raw_diagnostics=text,
     )
@@ -2700,32 +2111,20 @@ def parse_clang_rpass(text: str) -> CompilerFeedback:
     vectorized: list[dict[str, Any]] = []
     missed: list[dict[str, Any]] = []
     for line in text.splitlines():
-        m_vec = _CLANG_VEC_RE.search(line)
-        if m_vec:
+        if m := _CLANG_VEC_RE.search(line):
             vectorized.append(
                 {
-                    "line": int(m_vec.group("line")),
-                    "width": (
-                        int(m_vec.group("width")) if m_vec.group("width") else None
-                    ),
+                    "line": int(m.group("line")),
+                    "width": int(m.group("width")) if m.group("width") else None,
                     "interleave": (
-                        int(m_vec.group("interleave"))
-                        if m_vec.group("interleave")
-                        else None
+                        int(m.group("interleave")) if m.group("interleave") else None
                     ),
                     "message": line.strip(),
                 }
             )
-            continue
-        m_miss = _CLANG_MISSED_RE.search(line)
-        if m_miss:
-            reason = (m_miss.group("reason") or "unspecified").strip()
-            missed.append(
-                {
-                    "line": int(m_miss.group("line")),
-                    "reason": reason,
-                }
-            )
+        elif m := _CLANG_MISSED_RE.search(line):
+            reason = (m.group("reason") or "unspecified").strip()
+            missed.append({"line": int(m.group("line")), "reason": reason})
     return CompilerFeedback(
         compiler="clang",
         vectorized_loops=tuple(vectorized),
@@ -2747,16 +2146,31 @@ def _is_wasm_compiled(obj: Any) -> bool:
 
 
 def _find_clang_binary() -> str | None:
-    search_dirs: list[str] = []
-    for env_var in ("LLVM_PATH", "LLVM_BIN"):
-        val = os.environ.get(env_var)
-        if val:
-            search_dirs.append(val)
-            bin_sub = os.path.join(val, "bin")
-            if os.path.isdir(bin_sub):
-                search_dirs.append(bin_sub)
-    path_str = os.pathsep.join([*search_dirs, os.environ.get("PATH", "")])
-    return shutil.which("clang", path=path_str)
+    search_dirs = [
+        d
+        for env in ("LLVM_PATH", "LLVM_BIN")
+        if (val := os.environ.get(env))
+        for d in (val, os.path.join(val, "bin"))
+        if d == val or os.path.isdir(d)
+    ]
+    path = os.pathsep.join([*search_dirs, os.environ.get("PATH", "")])
+    return shutil.which("clang", path=path)
+
+
+def _compile_and_diag(
+    prefix: str, src_name: str, obj_name: str, source: str, cmd_prefix: list[str]
+) -> str:
+    """Compile ``source`` in a temp directory and return combined diagnostics."""
+    with tempfile.TemporaryDirectory(prefix=prefix) as td:
+        src_p, obj_p = Path(td) / src_name, Path(td) / obj_name
+        src_p.write_text(source)
+        done = subprocess.run(
+            [*cmd_prefix, str(src_p), "-o", str(obj_p)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.stdout + "\n" + done.stderr
 
 
 def _inspect_wasm_compiler_feedback(
@@ -2774,34 +2188,29 @@ def _inspect_wasm_compiler_feedback(
             from loopty.wasm import inspect_wasm_binary
 
             info = inspect_wasm_binary(wasm_bytes)
-            top_ops = ", ".join(
-                f"{k}={v}"
-                for k, v in list(info["simd_opcode_breakdown"].items())[:6]
+            top = ", ".join(
+                f"{k}={v}" for k, v in list(info["simd_opcode_breakdown"].items())[:6]
             )
             binary_note = (
                 f"\n[wasm binary] {info['size_bytes']} B total, "
                 f"{info['code_bytes']} B code, "
                 f"{info['simd_opcode_count']} SIMD128 opcodes"
-                + (f" ({top_ops})" if top_ops else "")
+                + (f" ({top})" if top else "")
             )
         except Exception:  # noqa: BLE001
             binary_note = ""
 
-    clang = _find_clang_binary()
     cmd_builder: list[str] | None = None
-    if clang is not None:
-        feat_flags = [
+    if (clang := _find_clang_binary()) is not None:
+        cmd_builder = [
+            clang,
+            "--target=wasm32",
+            "-O3",
             "-msimd128",
             *(["-mrelaxed-simd"] if relaxed else []),
             "-mnontrapping-fptoint",
             "-mbulk-memory",
             "-msign-ext",
-        ]
-        cmd_builder = [
-            clang,
-            "--target=wasm32",
-            "-O3",
-            *feat_flags,
             "-ffreestanding",
             "-Rpass=loop-vectorize",
             "-Rpass-missed=loop-vectorize",
@@ -2812,11 +2221,8 @@ def _inspect_wasm_compiler_feedback(
 
         tc = detect_wasm_toolchain()
         if tc is not None and tc.kind == "zig":
-            relaxed_ext = "+relaxed_simd" if relaxed else ""
-            mcpu = (
-                f"generic+simd128{relaxed_ext}"
-                "+nontrapping_fptoint+bulk_memory+sign_ext"
-            )
+            ext = "+relaxed_simd" if relaxed else ""
+            mcpu = f"generic+simd128{ext}+nontrapping_fptoint+bulk_memory+sign_ext"
             cmd_builder = [
                 tc.compiler,
                 "cc",
@@ -2835,88 +2241,62 @@ def _inspect_wasm_compiler_feedback(
             kernel_name=kernel_name,
             raw_diagnostics=(
                 "wasm32 compiler (clang/zig) not found on PATH; "
-                "skipping wasm32 -Rpass inspection"
-                + binary_note
+                "skipping wasm32 -Rpass inspection" + binary_note
             ),
         )
 
-    with tempfile.TemporaryDirectory(prefix="loopty_wasm_rpass_") as td:
-        c_path = Path(td) / "kernel.c"
-        obj_path = Path(td) / "kernel.o"
-        c_path.write_text(source)
-        done = subprocess.run(
-            [*cmd_builder, str(c_path), "-o", str(obj_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        diag = (done.stdout + "\n" + done.stderr).strip() + binary_note
-        parsed = parse_clang_rpass(diag)
-        return CompilerFeedback(
-            compiler="clang-wasm32",
-            kernel_name=kernel_name,
-            vectorized_loops=parsed.vectorized_loops,
-            missed_vectorizations=parsed.missed_vectorizations,
-            raw_diagnostics=diag,
-        )
+    diag = (
+        _compile_and_diag(
+            "loopty_wasm_rpass_", "kernel.c", "kernel.o", source, cmd_builder
+        ).strip()
+        + binary_note
+    )
+    parsed = parse_clang_rpass(diag)
+    return CompilerFeedback(
+        compiler="clang-wasm32",
+        kernel_name=kernel_name,
+        vectorized_loops=parsed.vectorized_loops,
+        missed_vectorizations=parsed.missed_vectorizations,
+        raw_diagnostics=diag,
+    )
 
 
 def inspect_compiler_feedback(
-    sched_or_code: Any,
-    *,
-    target: str | None = None,
-    arch: str | None = None,
+    sched_or_code: Any, *, target: str | None = None, arch: str | None = None
 ) -> CompilerFeedback:
-    """Invoke ``clang`` (host or ``wasm32``) or ``nvcc`` for real diagnostics.
-
-    Degrades gracefully when the requested compiler is not installed on ``PATH``.
-    """
+    """Invoke ``clang`` (host or ``wasm32``) or ``nvcc`` for real diagnostics."""
     kernel_name: str | None = None
     wasm_bytes: bytes | None = None
     if _is_wasm_compiled(sched_or_code):
         mod = sched_or_code.module
-        source = str(mod.c_source)
-        wasm_bytes = bytes(mod.wasm_bytes)
+        source, wasm_bytes = str(mod.c_source), bytes(mod.wasm_bytes)
         kernel_name = str(getattr(sched_or_code, "kernel_name", "") or "") or None
-        raw_target = target or (
-            "wasm_relaxed_simd" if getattr(mod, "relaxed_simd", False) else "wasm"
-        )
-        eff_target = _normalize_target(raw_target)
+        raw_target = target or _wasm_raw_target(mod)
     elif _is_wasm_module(sched_or_code):
         source = str(sched_or_code.c_source)
         wasm_bytes = bytes(sched_or_code.wasm_bytes)
-        exports = getattr(sched_or_code, "exports", {}) or {}
-        kernel_name = next(iter(exports), None)
-        raw_target = target or (
-            "wasm_relaxed_simd"
-            if getattr(sched_or_code, "relaxed_simd", False)
-            else "wasm"
-        )
-        eff_target = _normalize_target(raw_target)
+        kernel_name = next(iter(getattr(sched_or_code, "exports", {}) or {}), None)
+        raw_target = target or _wasm_raw_target(sched_or_code)
     elif isinstance(sched_or_code, str):
-        source = sched_or_code
-        raw_target = target or "c"
-        eff_target = _normalize_target(raw_target)
+        source, raw_target = sched_or_code, target or "c"
     else:
         raw_target = target or getattr(sched_or_code, "target", "c")
-        eff_target = _normalize_target(raw_target)
         term = getattr(sched_or_code, "term", None)
         kernel_name = getattr(term, "name", None) or getattr(
             sched_or_code, "name", None
         )
-        if eff_target == "wasm":
+        if _normalize_target(raw_target) == "wasm":
             from loopty.wasm import emit_wasm_c
 
             source = emit_wasm_c(
-                sched_or_code,
-                simd128=True,
-                relaxed_simd=_is_wasm_relaxed(raw_target),
+                sched_or_code, simd128=True, relaxed_simd=_is_wasm_relaxed(raw_target)
             )
         else:
             from loopty.executor import emit_code
 
             source = emit_code(sched_or_code)
 
+    eff_target = _normalize_target(raw_target)
     if eff_target == "wasm":
         return _inspect_wasm_compiler_feedback(
             source,
@@ -2924,10 +2304,8 @@ def inspect_compiler_feedback(
             kernel_name=kernel_name,
             wasm_bytes=wasm_bytes,
         )
-
     if eff_target == "cuda":
-        nvcc = shutil.which("nvcc")
-        if nvcc is None:
+        if (nvcc := shutil.which("nvcc")) is None:
             return CompilerFeedback(
                 compiler="ptxas",
                 raw_diagnostics="nvcc not found on PATH; skipping ptxas inspection",
@@ -2935,50 +2313,23 @@ def inspect_compiler_feedback(
         from loopty.lower import cuda_arch_of
 
         sm = arch or cuda_arch_of(target or "cuda")
-        with tempfile.TemporaryDirectory(prefix="loopty_ptxas_") as td:
-            cu_path = Path(td) / "kernel.cu"
-            cubin_path = Path(td) / "kernel.cubin"
-            cu_path.write_text(source)
-            done = subprocess.run(
-                [
-                    nvcc,
-                    "-cubin",
-                    "-O3",
-                    f"-arch={sm}",
-                    "--ptxas-options=-v",
-                    str(cu_path),
-                    "-o",
-                    str(cubin_path),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            return parse_ptxas_output(done.stdout + "\n" + done.stderr)
-
-    # Host C target: prefer clang -Rpass=loop-vectorize
-    clang = _find_clang_binary()
-    if clang is not None:
-        with tempfile.TemporaryDirectory(prefix="loopty_rpass_") as td:
-            c_path = Path(td) / "kernel.c"
-            obj_path = Path(td) / "kernel.o"
-            c_path.write_text(source)
-            cmd = [
-                clang,
-                "-O3",
-                "-march=native",
-                "-Rpass=loop-vectorize",
-                "-Rpass-missed=loop-vectorize",
-                "-c",
-                str(c_path),
-                "-o",
-                str(obj_path),
-            ]
-            if "#pragma omp" in source:
-                cmd.insert(3, "-fopenmp-simd")
-            done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            return parse_clang_rpass(done.stdout + "\n" + done.stderr)
-
+        cmd = [nvcc, "-cubin", "-O3", f"-arch={sm}", "--ptxas-options=-v"]
+        return parse_ptxas_output(
+            _compile_and_diag("loopty_ptxas_", "kernel.cu", "kernel.cubin", source, cmd)
+        )
+    if (clang := _find_clang_binary()) is not None:
+        cmd = [
+            clang,
+            "-O3",
+            "-march=native",
+            *(["-fopenmp-simd"] if "#pragma omp" in source else []),
+            "-Rpass=loop-vectorize",
+            "-Rpass-missed=loop-vectorize",
+            "-c",
+        ]
+        return parse_clang_rpass(
+            _compile_and_diag("loopty_rpass_", "kernel.c", "kernel.o", source, cmd)
+        )
     return CompilerFeedback(
         compiler="clang",
         raw_diagnostics="clang not found on PATH; skipping -Rpass inspection",
@@ -3012,22 +2363,20 @@ class ProfileReport:
 
     def summary(self) -> str:
         """Render a concise Markdown summary of profiling and roofline results."""
-        gbs_s = (
-            f"{self.achieved_gbs:.2f} GB/s"
-            if self.achieved_gbs is not None
-            else "n/a"
+        gbs = (
+            f"{self.achieved_gbs:.2f} GB/s" if self.achieved_gbs is not None else "n/a"
         )
-        gf_s = (
+        gf = (
             f"{self.achieved_gflops:.2f} GFLOP/s"
             if self.achieved_gflops is not None
             else "n/a"
         )
-        bw_pct = (
+        bw_p = (
             f"{self.bw_roofline_pct:.1f}%"
             if self.bw_roofline_pct is not None
             else "n/a"
         )
-        cm_pct = (
+        cm_p = (
             f"{self.compute_roofline_pct:.1f}%"
             if self.compute_roofline_pct is not None
             else "n/a"
@@ -3040,9 +2389,9 @@ class ProfileReport:
             "| --- | ---: |",
             f"| Median / p10 / p90 | {self.median_ms:.3f} / "
             f"{self.p10_ms:.3f} / {self.p90_ms:.3f} ms |",
-            f"| Achieved Bandwidth | {gbs_s} ({bw_pct} of "
+            f"| Achieved Bandwidth | {gbs} ({bw_p} of "
             f"{self.device.dram_bw_gbs:.1f} GB/s STREAM) |",
-            f"| Achieved Compute | {gf_s} ({cm_pct} of "
+            f"| Achieved Compute | {gf} ({cm_p} of "
             f"{self.device.compute_gflops:.1f} GFLOP/s) |",
         ]
         if self.ablation_ratio is not None:
@@ -3054,57 +2403,24 @@ class ProfileReport:
 
 
 def _infer_bytes_moved(inputs: Mapping[str, Any]) -> int:
-    total = 0
-    for val in inputs.values():
-        if hasattr(val, "nbytes"):
-            total += int(val.nbytes)
-        elif hasattr(val, "numpy"):
-            total += int(val.numpy().nbytes)
-    return total
+    return sum(
+        int(v.nbytes) if hasattr(v, "nbytes") else int(v.numpy().nbytes)
+        for v in inputs.values()
+        if hasattr(v, "nbytes") or hasattr(v, "numpy")
+    )
 
 
 def _copy_inputs(inputs: Mapping[str, Any]) -> dict[str, Any]:
     from loopty.arr import Arr
 
-    out: dict[str, Any] = {}
-    for k, v in inputs.items():
-        if isinstance(v, Arr):
-            out[k] = Arr.from_numpy(v.numpy().copy())
-        elif isinstance(v, np.ndarray):
-            out[k] = v.copy()
-        else:
-            out[k] = v
-    return out
-
-
-def _resolve_runner_and_sync(
-    sched_or_compiled: Any, *, target: str, queue: Any
-) -> tuple[Callable[..., Any], Callable[[], None] | None, str]:
-    name = getattr(sched_or_compiled, "name", None)
-    if name is None and hasattr(sched_or_compiled, "term"):
-        name = getattr(sched_or_compiled.term, "name", None)
-    if name is None:
-        name = getattr(sched_or_compiled, "__name__", type(sched_or_compiled).__name__)
-
-    if hasattr(sched_or_compiled, "compiled") and not callable(sched_or_compiled):
-        norm = _normalize_target(getattr(sched_or_compiled, "target", target))
-        if norm == "opencl":
-            runner = sched_or_compiled.compiled(queue)
-            sync = queue.finish if queue is not None else None
-        elif norm == "cuda":
-            runner = sched_or_compiled.compiled()
-            sync = _cuda_sync_fn()
-        else:
-            runner = sched_or_compiled.compiled()
-            sync = None
-        return runner, sync, str(name)
-
-    norm = _normalize_target(target)
-    if norm == "opencl" and queue is not None:
-        return sched_or_compiled, queue.finish, str(name)
-    if norm == "cuda":
-        return sched_or_compiled, _cuda_sync_fn(), str(name)
-    return sched_or_compiled, None, str(name)
+    return {
+        k: (
+            Arr.from_numpy(v.numpy().copy())
+            if isinstance(v, Arr)
+            else (v.copy() if isinstance(v, np.ndarray) else v)
+        )
+        for k, v in inputs.items()
+    }
 
 
 def _cuda_sync_fn() -> Callable[[], None] | None:
@@ -3118,78 +2434,69 @@ def _cuda_sync_fn() -> Callable[[], None] | None:
     return None
 
 
+def _resolve_runner_and_sync(
+    sched_or_compiled: Any, *, target: str, queue: Any
+) -> tuple[Callable[..., Any], Callable[[], None] | None, str]:
+    name = _object_display_name(sched_or_compiled)
+    if hasattr(sched_or_compiled, "compiled") and not callable(sched_or_compiled):
+        norm = _normalize_target(getattr(sched_or_compiled, "target", target))
+        if norm == "opencl":
+            sync = queue.finish if queue is not None else None
+            return sched_or_compiled.compiled(queue), sync, name
+        sync = _cuda_sync_fn() if norm == "cuda" else None
+        return sched_or_compiled.compiled(), sync, name
+    norm = _normalize_target(target)
+    sync = (
+        queue.finish
+        if (norm == "opencl" and queue is not None)
+        else (_cuda_sync_fn() if norm == "cuda" else None)
+    )
+    return sched_or_compiled, sync, name
+
+
 _WASM_PROFILE_JS_SCRIPT = r"""
 const fs = require("fs");
 const meta = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const wasmBytes = fs.readFileSync(meta.wasmPath);
-const inBuf = fs.readFileSync(meta.inPath);
-
+const wasmBytes = fs.readFileSync(meta.wasmPath), inBuf = fs.readFileSync(meta.inPath);
 (async () => {
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
-  const exports = instance.exports;
-  const memory = exports.memory;
-  const fn = exports[meta.kernel];
-  if (typeof fn !== "function") {
-    throw new Error("Missing Wasm export: " + meta.kernel);
-  }
-  const heapBase = exports.__heap_base ? Number(exports.__heap_base.value) : 65536;
-  const align16 = (x) => (x + 15) & ~15;
-  let cursor = align16(heapBase);
-
-  const ptrMap = {};
-  const callArgs = [];
+  const ex = instance.exports, mem = ex.memory, fn = ex[meta.kernel];
+  if (typeof fn !== "function") throw new Error("Missing Wasm export: " + meta.kernel);
+  const a16 = (x) => (x + 15) & ~15;
+  let cur = a16(ex.__heap_base ? Number(ex.__heap_base.value) : 65536);
+  const ptrMap = {}, callArgs = [];
   for (const p of meta.params) {
     if (p.isPointer) {
-      const ptr = cursor;
-      cursor = align16(cursor + Math.max(p.nbytes, 16));
-      ptrMap[p.name] = { ptr, nbytes: p.nbytes };
-      callArgs.push(ptr);
-    } else if (p.wasmType === "i64") {
-      callArgs.push(BigInt(p.value));
-    } else {
-      callArgs.push(Number(p.value));
-    }
+      ptrMap[p.name] = { ptr: cur, nbytes: p.nbytes };
+      callArgs.push(cur);
+      cur = a16(cur + Math.max(p.nbytes, 16));
+    } else callArgs.push(p.wasmType === "i64" ? BigInt(p.value) : Number(p.value));
   }
-
-  const curBytes = memory.buffer.byteLength;
-  if (cursor > curBytes) {
-    const pages = Math.ceil((cursor - curBytes) / 65536);
-    memory.grow(pages);
-  }
-  const memU8 = new Uint8Array(memory.buffer);
-  for (const p of meta.params) {
-    if (p.isPointer && p.nbytes > 0) {
-      memU8.set(
-        inBuf.subarray(p.inOffset, p.inOffset + p.nbytes),
-        ptrMap[p.name].ptr
-      );
-    }
-  }
-
-  const warmup = meta.warmup || 0;
-  const repeats = Math.max(1, meta.repeats || 1);
-  for (let w = 0; w < warmup; w++) fn(...callArgs);
-
-  const samplesMs = [];
-  for (let r = 0; r < repeats; r++) {
-    const t0 = process.hrtime.bigint();
-    fn(...callArgs);
+  if (cur > mem.buffer.byteLength)
+    mem.grow(Math.ceil((cur - mem.buffer.byteLength) / 65536));
+  const memU8 = new Uint8Array(mem.buffer);
+  for (const p of meta.params)
+    if (p.isPointer && p.nbytes > 0)
+      memU8.set(inBuf.subarray(p.inOffset, p.inOffset + p.nbytes), ptrMap[p.name].ptr);
+  for (let w = 0; w < (meta.warmup || 0); w++) fn(...callArgs);
+  const samplesMs = [], reps = Math.max(1, meta.repeats || 1);
+  for (let r = 0; r < reps; r++) {
+    const t0 = process.hrtime.bigint(); fn(...callArgs);
     samplesMs.push(Number(process.hrtime.bigint() - t0) / 1e6);
   }
   process.stdout.write(JSON.stringify({ samplesMs }));
-})().catch((err) => {
-  process.stderr.write(String((err && err.stack) || err) + "\n");
-  process.exit(1);
+})().catch((e) => {
+  process.stderr.write(String((e && e.stack) || e) + "\n"); process.exit(1);
 });
 """
 
 
 def _summarize_samples_ms(samples_ms: list[float]) -> tuple[float, float, float]:
     ordered = sorted(float(s) for s in samples_ms)
-    median_ms = float(statistics.median(ordered))
-    p10_idx = max(0, int(0.1 * (len(ordered) - 1)))
-    p90_idx = min(len(ordered) - 1, int(0.9 * (len(ordered) - 1)))
-    return median_ms, float(ordered[p10_idx]), float(ordered[p90_idx])
+    n = len(ordered) - 1
+    p10 = ordered[max(0, int(0.1 * n))]
+    p90 = ordered[min(n, int(0.9 * n))]
+    return float(statistics.median(ordered)), float(p10), float(p90)
 
 
 def _time_wasm_module(
@@ -3210,59 +2517,36 @@ def _time_wasm_module(
             "no WebAssembly runtime found; install 'wasmtime', 'node', or 'bun'"
         )
     sig = mod.exports[kernel_name]
-    term = getattr(mod, "_terms", {}).get(kernel_name)
-    lowering = getattr(mod, "_lowerings", {}).get(kernel_name)
-    bound = _bind_wasm_arguments(sig, term, lowering, inputs)
-    n_warmup = max(0, warmup)
-    n_repeats = max(1, repeats)
+    bound = _bind_wasm_arguments(
+        sig,
+        getattr(mod, "_terms", {}).get(kernel_name),
+        getattr(mod, "_lowerings", {}).get(kernel_name),
+        inputs,
+    )
+    n_warmup, n_repeats = max(0, warmup), max(1, repeats)
 
     if rt == "wasmtime":
-        import wasmtime
-
-        config = wasmtime.Config()
-        config.wasm_simd = True
-        if getattr(mod, "relaxed_simd", False) and hasattr(config, "wasm_relaxed_simd"):
-            config.wasm_relaxed_simd = True
-        engine = wasmtime.Engine(config)
-        store = wasmtime.Store(engine)
-        module = wasmtime.Module(engine, mod.wasm_bytes)
-        instance = wasmtime.Instance(store, module, [])
-        exports = instance.exports(store)
-        mem = exports["memory"]
-        fn = exports[sig.name]
-
-        heap_base = (
-            int(exports["__heap_base"].value(store))
-            if "__heap_base" in exports
-            else 65536
+        store, exports, mem, hb = _wasmtime_instantiate(
+            mod.wasm_bytes, relaxed_simd=bool(getattr(mod, "relaxed_simd", False))
         )
-        cursor = _align_up(heap_base, 16)
+        fn = exports[sig.name]
+        cursor = _align_up(hb, 16)
         offsets: dict[str, tuple[int, int]] = {}
         call_args: list[Any] = []
         for p in sig.params:
             if p.is_pointer:
                 arr: np.ndarray = bound[p.name]
-                ptr = cursor
+                offsets[p.name] = (cursor, arr.nbytes)
+                call_args.append(cursor)
                 cursor = _align_up(cursor + max(arr.nbytes, 16), 16)
-                offsets[p.name] = (ptr, arr.nbytes)
-                call_args.append(ptr)
             else:
                 call_args.append(bound[p.name])
-
-        cur_bytes = mem.data_len(store)
-        if cursor > cur_bytes:
-            mem.grow(store, (cursor - cur_bytes + 65535) // 65536)
-
-        base_addr = ctypes.addressof(mem.data_ptr(store).contents)
-        for p in sig.params:
-            if p.is_pointer:
-                ptr, nbytes = offsets[p.name]
-                if nbytes > 0:
-                    ctypes.memmove(base_addr + ptr, bound[p.name].ctypes.data, nbytes)
-
+        base_addr = _wasmtime_ensure_mem(mem, store, cursor)
+        for name, (ptr, nbytes) in offsets.items():
+            if nbytes > 0:
+                ctypes.memmove(base_addr + ptr, bound[name].ctypes.data, nbytes)
         for _ in range(n_warmup):
             fn(store, *call_args)
-
         samples_ms: list[float] = []
         for _ in range(n_repeats):
             t0 = time.perf_counter()
@@ -3275,32 +2559,28 @@ def _time_wasm_module(
     wasm_path = mod._ensure_wasm_file()
     with tempfile.TemporaryDirectory(prefix="loopty_wasm_prof_") as td:
         tmp = Path(td)
-        in_path = tmp / "in.bin"
-        meta_path = tmp / "meta.json"
-        runner_path = tmp / "prof.cjs"
-        runner_path.write_text(_WASM_PROFILE_JS_SCRIPT)
-
-        in_chunks: list[bytes] = []
-        in_offset = 0
-        param_meta: list[dict[str, Any]] = []
+        in_p, meta_p, run_p = tmp / "in.bin", tmp / "meta.json", tmp / "prof.cjs"
+        run_p.write_text(_WASM_PROFILE_JS_SCRIPT)
+        chunks: list[bytes] = []
+        in_off = 0
+        pmeta: list[dict[str, Any]] = []
         for p in sig.params:
             if p.is_pointer:
-                arr = bound[p.name]
-                raw = arr.tobytes(order="C")
-                param_meta.append(
+                raw = bound[p.name].tobytes(order="C")
+                pmeta.append(
                     {
                         "name": p.name,
                         "isPointer": True,
                         "wasmType": "i32",
                         "nbytes": len(raw),
-                        "inOffset": in_offset,
+                        "inOffset": in_off,
                     }
                 )
-                in_chunks.append(raw)
-                in_offset += len(raw)
+                chunks.append(raw)
+                in_off += len(raw)
             else:
                 val = bound[p.name]
-                param_meta.append(
+                pmeta.append(
                     {
                         "name": p.name,
                         "isPointer": False,
@@ -3308,22 +2588,21 @@ def _time_wasm_module(
                         "value": str(val) if p.wasm_type == "i64" else val,
                     }
                 )
-
-        in_path.write_bytes(b"".join(in_chunks))
-        meta_path.write_text(
+        in_p.write_bytes(b"".join(chunks))
+        meta_p.write_text(
             json.dumps(
                 {
                     "wasmPath": str(wasm_path),
-                    "inPath": str(in_path),
+                    "inPath": str(in_p),
                     "kernel": sig.name,
-                    "params": param_meta,
+                    "params": pmeta,
                     "warmup": n_warmup,
                     "repeats": n_repeats,
                 }
             )
         )
         done = subprocess.run(
-            [rt_bin, str(runner_path), str(meta_path)],
+            [rt_bin, str(run_p), str(meta_p)],
             capture_output=True,
             text=True,
             check=False,
@@ -3332,23 +2611,20 @@ def _time_wasm_module(
             raise RuntimeError(
                 f"WebAssembly profiling via {rt_bin!r} failed:\n{done.stderr}"
             )
-        payload = json.loads(done.stdout.strip())
-        return _summarize_samples_ms(payload["samplesMs"])
+        return _summarize_samples_ms(json.loads(done.stdout.strip())["samplesMs"])
 
 
 def _object_display_name(obj: Any) -> str:
     if _is_wasm_compiled(obj):
         return str(obj.kernel_name)
-    if _is_wasm_module(obj):
-        exports = getattr(obj, "exports", {}) or {}
-        if exports:
-            return str(next(iter(exports)))
+    if _is_wasm_module(obj) and (exports := getattr(obj, "exports", {}) or {}):
+        return str(next(iter(exports)))
     name = getattr(obj, "name", None)
     if name is None and hasattr(obj, "term"):
         name = getattr(obj.term, "name", None)
-    if name is None:
-        name = getattr(obj, "__name__", type(obj).__name__)
-    return str(name)
+    return str(
+        name if name is not None else getattr(obj, "__name__", type(obj).__name__)
+    )
 
 
 def _measure_target_object(
@@ -3364,46 +2640,23 @@ def _measure_target_object(
     """Measure ``obj`` on ``eff_target``, degrading gracefully on absent Wasm tools."""
     name = _object_display_name(obj)
     if eff_target == "wasm":
-        if _is_wasm_compiled(obj):
+        if _is_wasm_compiled(obj) or _is_wasm_module(obj):
             from loopty.wasm import detect_wasm_runtime
 
-            rt = detect_wasm_runtime(getattr(obj, "runtime", None))
+            req_rt = getattr(obj, "runtime", None) if _is_wasm_compiled(obj) else None
+            rt = detect_wasm_runtime(req_rt)
             if rt is None:
                 return name, None, "no wasm runtime (wasmtime/node/bun) found on PATH"
-            return (
-                name,
-                _time_wasm_module(
-                    obj.module,
-                    obj.kernel_name,
-                    inputs,
-                    warmup=warmup,
-                    repeats=repeats,
-                    runtime=rt,
-                ),
-                None,
+            mod = obj.module if _is_wasm_compiled(obj) else obj
+            kn = obj.kernel_name if _is_wasm_compiled(obj) else next(iter(obj.exports))
+            t = _time_wasm_module(
+                mod, kn, inputs, warmup=warmup, repeats=repeats, runtime=rt
             )
-        if _is_wasm_module(obj):
-            from loopty.wasm import detect_wasm_runtime
-
-            rt = detect_wasm_runtime()
-            if rt is None:
-                return name, None, "no wasm runtime (wasmtime/node/bun) found on PATH"
-            kname = next(iter(obj.exports))
-            return (
-                kname,
-                _time_wasm_module(
-                    obj,
-                    kname,
-                    inputs,
-                    warmup=warmup,
-                    repeats=repeats,
-                    runtime=rt,
-                ),
-                None,
-            )
-        # Schedule or Kernel targeted for Wasm execution
-        if hasattr(obj, "lowering") or hasattr(obj, "term") or (
-            hasattr(obj, "compiled") and not callable(obj)
+            return kn, t, None
+        if (
+            hasattr(obj, "lowering")
+            or hasattr(obj, "term")
+            or (hasattr(obj, "compiled") and not callable(obj))
         ):
             from loopty.wasm import (
                 compile_wasm,
@@ -3411,41 +2664,35 @@ def _measure_target_object(
                 detect_wasm_toolchain,
             )
 
-            tc = detect_wasm_toolchain()
-            rt = detect_wasm_runtime()
-            missing: list[str] = []
-            if tc is None:
-                missing.append("wasm32 compiler toolchain (clang+wasm-ld/zig/emcc)")
-            if rt is None:
-                missing.append("wasm runtime (wasmtime/node/bun)")
+            tc, rt = detect_wasm_toolchain(), detect_wasm_runtime()
+            missing = [
+                msg
+                for present, msg in (
+                    (
+                        tc is not None,
+                        "wasm32 compiler toolchain (clang+wasm-ld/zig/emcc)",
+                    ),
+                    (rt is not None, "wasm runtime (wasmtime/node/bun)"),
+                )
+                if not present
+            ]
             if missing:
                 return name, None, "missing " + " and ".join(missing)
             mod = compile_wasm(
-                obj,
-                simd128=True,
-                relaxed_simd=_is_wasm_relaxed(raw_target),
+                obj, simd128=True, relaxed_simd=_is_wasm_relaxed(raw_target)
             )
-            kname = next(iter(mod.exports))
-            return (
-                kname,
-                _time_wasm_module(
-                    mod,
-                    kname,
-                    inputs,
-                    warmup=warmup,
-                    repeats=repeats,
-                    runtime=rt,
-                ),
-                None,
+            kn = next(iter(mod.exports))
+            t = _time_wasm_module(
+                mod, kn, inputs, warmup=warmup, repeats=repeats, runtime=rt
             )
+            return kn, t, None
 
-    runner, sync, resolved_name = _resolve_runner_and_sync(
-        obj, target=eff_target, queue=queue
+    runner, sync, rname = _resolve_runner_and_sync(obj, target=eff_target, queue=queue)
+    return (
+        rname,
+        _time_runner(runner, inputs, sync=sync, warmup=warmup, repeats=repeats),
+        None,
     )
-    timings = _time_runner(
-        runner, inputs, sync=sync, warmup=warmup, repeats=repeats
-    )
-    return resolved_name, timings, None
 
 
 def _time_runner(
@@ -3483,11 +2730,7 @@ def _classify_bottleneck(
         return "near hardware bandwidth floor"
     if compute_pct is not None and compute_pct >= 45.0:
         return "near hardware compute ceiling"
-    if (
-        bw_pct is not None
-        and compute_pct is not None
-        and compute_pct > bw_pct
-    ):
+    if bw_pct is not None and compute_pct is not None and compute_pct > bw_pct:
         return "compute-bound (below ceiling; check SIMD/FMA/occupancy)"
     return "memory-latency/cache-bound (below STREAM ceiling)"
 
@@ -3506,33 +2749,13 @@ def profile_kernel(
     repeats: int = 7,
     collect_compiler_feedback: bool = False,
 ) -> ProfileReport:
-    """Profile a Schedule/Compiled/WasmModule kernel against calibrated ceilings.
-
-    When ``target="wasm"`` (or ``sched_or_compiled`` targets Wasm) and the
-    ``wasm32`` compiler toolchain or runtime is absent, degrades gracefully by
-    returning a :class:`ProfileReport` backed by the Wasm preset profile and
-    any available compiler feedback instead of raising.
-
-    When ``dtype_ablation_fn`` is supplied (returning either
-    ``(halved_sched_or_compiled, halved_inputs)`` or a measured ``alt_median_ms``
-    float), performs differential dtype-width ablation: if halving data width
-    changes wall time by less than ``1.15x``, diagnoses the kernel as
-    ``"latency/barrier/issue-bound (dtype-width invariant)"``.
-    """
+    """Profile a Schedule/Compiled/WasmModule kernel against calibrated ceilings."""
     if target is not None:
         raw_target = target
     elif _is_wasm_compiled(sched_or_compiled):
-        raw_target = (
-            "wasm_relaxed_simd"
-            if getattr(sched_or_compiled.module, "relaxed_simd", False)
-            else "wasm"
-        )
+        raw_target = _wasm_raw_target(sched_or_compiled.module)
     elif _is_wasm_module(sched_or_compiled):
-        raw_target = (
-            "wasm_relaxed_simd"
-            if getattr(sched_or_compiled, "relaxed_simd", False)
-            else "wasm"
-        )
+        raw_target = _wasm_raw_target(sched_or_compiled)
     else:
         raw_target = str(getattr(sched_or_compiled, "target", "c"))
 
@@ -3542,17 +2765,19 @@ def profile_kernel(
         if device_profile is not None
         else calibrate_device(raw_target, device=queue)
     )
-
-    feedback: CompilerFeedback | None = None
-    if collect_compiler_feedback and (
+    can_fb = (
         hasattr(sched_or_compiled, "lowering")
         or hasattr(sched_or_compiled, "term")
         or _is_wasm_module(sched_or_compiled)
         or _is_wasm_compiled(sched_or_compiled)
-    ):
-        feedback = inspect_compiler_feedback(sched_or_compiled, target=raw_target)
+    )
+    feedback = (
+        inspect_compiler_feedback(sched_or_compiled, target=raw_target)
+        if (collect_compiler_feedback and can_fb)
+        else None
+    )
 
-    name, timings, degraded_reason = _measure_target_object(
+    name, timings, degraded = _measure_target_object(
         sched_or_compiled,
         inputs,
         raw_target=raw_target,
@@ -3574,35 +2799,31 @@ def profile_kernel(
             compute_roofline_pct=None,
             roofline_fraction=None,
             ablation_ratio=None,
-            diagnosis=f"wasm profiling unavailable ({degraded_reason})",
+            diagnosis=f"wasm profiling unavailable ({degraded})",
             device=dev,
             compiler_feedback=feedback,
         )
 
     median_ms, p10_ms, p90_ms = timings
     sec = max(median_ms / 1e3, 1e-12)
-
-    nbytes = (
+    nb = (
         float(bytes_moved)
         if bytes_moved is not None
         else float(_infer_bytes_moved(inputs))
     )
-    achieved_gbs = (nbytes / (sec * 1e9)) if nbytes > 0 else None
-    achieved_gflops = (
-        (float(flops) / (sec * 1e9)) if flops is not None and flops > 0 else None
-    )
-    bw_pct = (
-        (100.0 * achieved_gbs / dev.dram_bw_gbs)
-        if achieved_gbs is not None and dev.dram_bw_gbs > 0
+    gbs = (nb / (sec * 1e9)) if nb > 0 else None
+    gflops = (float(flops) / (sec * 1e9)) if flops is not None and flops > 0 else None
+    bw_p = (
+        (100.0 * gbs / dev.dram_bw_gbs)
+        if gbs is not None and dev.dram_bw_gbs > 0
         else None
     )
-    compute_pct = (
-        (100.0 * achieved_gflops / dev.compute_gflops)
-        if achieved_gflops is not None and dev.compute_gflops > 0
+    cm_p = (
+        (100.0 * gflops / dev.compute_gflops)
+        if gflops is not None and dev.compute_gflops > 0
         else None
     )
-    fracs = [p / 100.0 for p in (bw_pct, compute_pct) if p is not None]
-    roofline_frac = max(fracs) if fracs else None
+    fracs = [p / 100.0 for p in (bw_p, cm_p) if p is not None]
 
     ablation_ratio: float | None = None
     if dtype_ablation_fn is not None:
@@ -3610,17 +2831,16 @@ def profile_kernel(
         if isinstance(alt, int | float):
             alt_ms = float(alt)
         elif isinstance(alt, tuple) and len(alt) == 2:
-            alt_obj, alt_inputs = alt
-            _alt_name, alt_timings, _alt_deg = _measure_target_object(
-                alt_obj,
-                alt_inputs,
+            _, alt_t, _ = _measure_target_object(
+                alt[0],
+                alt[1],
                 raw_target=raw_target,
                 eff_target=eff_target,
                 queue=queue,
                 warmup=warmup,
                 repeats=repeats,
             )
-            alt_ms = alt_timings[0] if alt_timings is not None else 0.0
+            alt_ms = alt_t[0] if alt_t is not None else 0.0
         else:
             raise TypeError(
                 "dtype_ablation_fn must return (sched_or_compiled, inputs) or float ms"
@@ -3628,25 +2848,22 @@ def profile_kernel(
         if alt_ms > 0:
             ablation_ratio = median_ms / alt_ms
 
-    diagnosis = _classify_bottleneck(
-        bw_pct=bw_pct,
-        compute_pct=compute_pct,
-        ablation_ratio=ablation_ratio,
+    diag = _classify_bottleneck(
+        bw_pct=bw_p, compute_pct=cm_p, ablation_ratio=ablation_ratio
     )
-
     return ProfileReport(
         name=name,
         target=eff_target,
         median_ms=median_ms,
         p10_ms=p10_ms,
         p90_ms=p90_ms,
-        achieved_gbs=achieved_gbs,
-        achieved_gflops=achieved_gflops,
-        bw_roofline_pct=bw_pct,
-        compute_roofline_pct=compute_pct,
-        roofline_fraction=roofline_frac,
+        achieved_gbs=gbs,
+        achieved_gflops=gflops,
+        bw_roofline_pct=bw_p,
+        compute_roofline_pct=cm_p,
+        roofline_fraction=max(fracs) if fracs else None,
         ablation_ratio=ablation_ratio,
-        diagnosis=diagnosis,
+        diagnosis=diag,
         device=dev,
         compiler_feedback=feedback,
     )
