@@ -23,10 +23,10 @@ Zero heavy top-level imports: importing this module never pulls in ``numpy``,
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from loopty.cuda.build import parse_cuda_sm as _parse_sm
 from loopty.cuda.swizzle import SwizzleLayout, cp_async_swizzle_preamble
 from loopty.tcb_gate import (
     DomainContractCertificate,
@@ -60,14 +60,7 @@ class EmittedCudaKernel:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-def _parse_sm(arch: str) -> int:
-    match = re.fullmatch(r"sm_([0-9]+)[a-z]?", arch)
-    if match is None:
-        raise ValueError(f"invalid CUDA architecture {arch!r}")
-    return int(match.group(1))
-
-
-# {{{ Exact PTX fragment coordinate maps (verified against PTX ISA 8.x)
+# {{{ Exact PTX fragment coordinate maps (delegated to loopty.cuda.hw_layout)
 
 
 def mma_m16n8k16_a_coords(
@@ -78,19 +71,17 @@ def mma_m16n8k16_a_coords(
     tuple[tuple[int, int], tuple[int, int]],
     tuple[tuple[int, int], tuple[int, int]],
 ]:
-    """Exact ``(row, col)`` pairs for ``a0..a3`` of ``mma.sync.m16n8k16``.
+    """Exact ``(row, col)`` pairs for ``a0..a3`` of ``mma.sync.m16n8k16``."""
+    from loopty.cuda import hw_layout
 
-    Each register packs two 16-bit elements ``(low16, high16)``.
-    """
     if not 0 <= lane < 32:
         raise ValueError(f"lane must be in [0, 32), got {lane}")
-    g = lane >> 2
-    t = lane & 3
+    flat = hw_layout.lane_coords(hw_layout.MMA_M16N8K16_F16, lane, operand="A")
     return (
-        ((g, t * 2), (g, t * 2 + 1)),
-        ((g + 8, t * 2), (g + 8, t * 2 + 1)),
-        ((g, t * 2 + 8), (g, t * 2 + 9)),
-        ((g + 8, t * 2 + 8), (g + 8, t * 2 + 9)),
+        (flat[0], flat[1]),
+        (flat[2], flat[3]),
+        (flat[4], flat[5]),
+        (flat[6], flat[7]),
     )
 
 
@@ -100,54 +91,38 @@ def mma_m16n8k16_b_coords(
     tuple[tuple[int, int], tuple[int, int]],
     tuple[tuple[int, int], tuple[int, int]],
 ]:
-    """Exact ``(k, n)`` pairs for the 2 registers ``b0..b1`` of ``mma.sync.m16n8k16``.
+    """Exact ``(k, n)`` pairs for ``b0..b1`` of ``mma.sync.m16n8k16``."""
+    from loopty.cuda import hw_layout
 
-    For col-major ``B[k, n]`` (equivalently row-major ``K[n, k]``), each
-    register packs two consecutive ``k`` elements ``(low16, high16)``.
-    """
     if not 0 <= lane < 32:
         raise ValueError(f"lane must be in [0, 32), got {lane}")
-    g = lane >> 2
-    t = lane & 3
-    return (
-        ((t * 2, g), (t * 2 + 1, g)),
-        ((t * 2 + 8, g), (t * 2 + 9, g)),
-    )
+    flat = hw_layout.lane_coords(hw_layout.MMA_M16N8K16_F16, lane, operand="B")
+    return ((flat[0], flat[1]), (flat[2], flat[3]))
 
 
 def mma_m16n8k16_c_coords(
     lane: int,
 ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]]:
     """Exact ``(row, col)`` coordinates for ``c0..c3`` of ``mma.sync.m16n8k16``."""
+    from loopty.cuda import hw_layout
+
     if not 0 <= lane < 32:
         raise ValueError(f"lane must be in [0, 32), got {lane}")
-    g = lane >> 2
-    t = lane & 3
-    return (
-        (g, t * 2),
-        (g, t * 2 + 1),
-        (g + 8, t * 2),
-        (g + 8, t * 2 + 1),
+    c0, c1, c2, c3 = hw_layout.lane_coords(
+        hw_layout.MMA_M16N8K16_F16, lane, operand="D"
     )
+    return (c0, c1, c2, c3)
 
 
 def ldmatrix_x4_a_addr_coords(lane: int) -> tuple[int, int]:
-    """Row-pointer ``(row, col)`` for ``ldmatrix.m8n8.x4`` on a ``16x16`` tile.
-
-    Used both for row-major ``Q[16, 16]`` (non-transposed) and row-major
-    ``V[16, 16]`` (with ``.trans`` producing two ``16x8`` col-major B fragments).
-    """
+    """Row-pointer ``(row, col)`` for ``ldmatrix.m8n8.x4`` on a ``16x16`` tile."""
     if not 0 <= lane < 32:
         raise ValueError(f"lane must be in [0, 32), got {lane}")
     return (lane & 15, (lane >> 4) * 8)
 
 
 def ldmatrix_x4_k_addr_coords(lane: int) -> tuple[int, int]:
-    """Row-pointer ``(row, col)`` for ``ldmatrix.m8n8.x4`` on ``K[16, 16]``.
-
-    Produces ``{b0_0, b0_1, b1_0, b1_1}`` for two adjacent ``N=8`` tiles of
-    ``K[0..7, 0..15]`` and ``K[8..15, 0..15]``.
-    """
+    """Row-pointer ``(row, col)`` for ``ldmatrix.m8n8.x4`` on ``K[16, 16]``."""
     if not 0 <= lane < 32:
         raise ValueError(f"lane must be in [0, 32), got {lane}")
     return (((lane >> 4) * 8) + (lane & 7), ((lane >> 3) & 1) * 8)
@@ -160,21 +135,15 @@ def dmma_m8n8k4_coords(
     tuple[int, int],
     tuple[tuple[int, int], tuple[int, int]],
 ]:
-    """Exact ``(a_coord, b_coord, (c0_coord, c1_coord))`` for ``mma.sync.m8n8k4.f64``.
+    """Exact ``(a, b, (c0, c1))`` lane coordinates for ``mma.sync.m8n8k4.f64``."""
+    from loopty.cuda import hw_layout
 
-    * ``a_coord``: ``(row, k)`` in ``A[8, 4]`` (row-major).
-    * ``b_coord``: ``(k, col)`` in ``B[4, 8]`` (col-major, i.e., ``B_T[col, k]``).
-    * ``c0_coord, c1_coord``: ``(row, col)`` in ``C[8, 8]``.
-    """
     if not 0 <= lane < 32:
         raise ValueError(f"lane must be in [0, 32), got {lane}")
-    g = lane >> 2
-    t = lane & 3
-    return (
-        (g, t),
-        (t, g),
-        ((g, t * 2), (g, t * 2 + 1)),
-    )
+    (a_coord,) = hw_layout.lane_coords(hw_layout.DMMA_M8N8K4_F64, lane, operand="A")
+    (b_coord,) = hw_layout.lane_coords(hw_layout.DMMA_M8N8K4_F64, lane, operand="B")
+    c0, c1 = hw_layout.lane_coords(hw_layout.DMMA_M8N8K4_F64, lane, operand="D")
+    return (a_coord, b_coord, (c0, c1))
 
 
 # }}}

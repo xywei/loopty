@@ -39,7 +39,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-__all__ = ["Build", "build_cubin", "build_kernel", "include_digest", "key"]
+__all__ = [
+    "Build",
+    "build_cubin",
+    "build_kernel",
+    "include_digest",
+    "key",
+    "parse_cuda_sm",
+    "supports_wgmma_arch",
+]
+
+
+def parse_cuda_sm(arch: str) -> int:
+    """Return the numeric SM architecture version (e.g. ``'sm_90a' -> 90``)."""
+    match = re.fullmatch(r"sm_([0-9]+)[a-z]?", arch)
+    if match is None:
+        raise ValueError(f"invalid CUDA architecture {arch!r}")
+    return int(match.group(1))
+
+
+def supports_wgmma_arch(arch: str) -> bool:
+    """Return ``True`` iff ``arch`` supports Hopper ``sm_90a`` WGMMA PTX."""
+    match = re.fullmatch(r"sm_([0-9]+)([a-z]?)", arch)
+    if match is None:
+        raise ValueError(f"invalid CUDA architecture {arch!r}")
+    return int(match.group(1)) == 90 and match.group(2) == "a"
 
 #: The flags of every build, before the architecture and the include paths.
 FLAGS = (

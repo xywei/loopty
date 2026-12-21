@@ -11,7 +11,6 @@ Zero heavy top-level imports: importing this module never pulls in ``numpy``,
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -145,63 +144,29 @@ class SwizzleLayout:
         """Return the swizzled byte offset for logical ``(row, col)``."""
         return self.offset(row, col) * self.elem_bytes
 
+    def to_spec(self) -> Any:
+        """Convert to a byte-indexed :class:`~loopty.cuda.hw_layout.SwizzleSpec`."""
+        from loopty.cuda import hw_layout
+
+        if self.bits == 0:
+            return hw_layout.SwizzleSpec(bits=0, base=0, shift=0)
+        log2_eb = self.elem_bytes.bit_length() - 1
+        byte_base = self.base + log2_eb
+        byte_shift = byte_base + self.shift
+        return hw_layout.SwizzleSpec(
+            bits=self.bits, base=byte_base, shift=byte_shift
+        )
+
     def check_bijection(self, rows: int) -> bool:
-        """Return ``True`` iff this is a bijection/involution on ``rows x cols``."""
+        """Return ``True`` iff this is an involution/bijection via :mod:`hw_layout`."""
+        from loopty.cuda import hw_layout
+
         if rows <= 0:
             raise ValueError(f"rows must be positive, got {rows}")
-        total = rows * self.cols
-        seen: set[int] = set()
-        for r in range(rows):
-            for c in range(self.cols):
-                lin = r * self.cols + c
-                sw = self.apply_linear(lin)
-                if sw < 0 or sw >= total or sw in seen:
-                    return False
-                if self.apply_linear(sw) != lin:
-                    return False
-                seen.add(sw)
-        return len(seen) == total
-
-    def bank_of(
-        self,
-        row: int,
-        col: int,
-        *,
-        num_banks: int = 32,
-        bank_bytes: int = 4,
-    ) -> int:
-        """Return the shared-memory bank index ``[0, num_banks)`` for ``(row, col)``."""
-        return (self.byte_offset(row, col) // bank_bytes) % num_banks
-
-    def max_bank_conflict_ways(
-        self,
-        coords: Sequence[tuple[int, int]],
-        *,
-        access_bytes: int | None = None,
-        num_banks: int = 32,
-        bank_bytes: int = 4,
-    ) -> int:
-        """Compute exact NVIDIA shared-memory bank-conflict degree for ``coords``.
-
-        Models 32-bit bank broadcasts: multiple accesses to the *same* 32-bit
-        word address count once (broadcast), while distinct word addresses
-        landing in the same bank increment that bank's conflict way count.
-        Returns ``1`` when completely conflict-free.
-        """
-        width = self.elem_bytes if access_bytes is None else access_bytes
-        if width <= 0:
-            raise ValueError(f"access_bytes must be positive, got {width}")
-        n_words = max(1, (width + bank_bytes - 1) // bank_bytes)
-        bank_to_words: dict[int, set[int]] = {}
-        for r, c in coords:
-            base_word = self.byte_offset(r, c) // bank_bytes
-            for w in range(n_words):
-                word_addr = base_word + w
-                bank = word_addr % num_banks
-                bank_to_words.setdefault(bank, set()).add(word_addr)
-        if not bank_to_words:
-            return 0
-        return max(len(words) for words in bank_to_words.values())
+        proof = hw_layout.check_swizzle_bijection(
+            self.to_spec(), domain_size=rows * self.cols * self.elem_bytes
+        )
+        return bool(proof.is_bijection and proof.is_involution)
 
     def check_bank_conflicts(
         self,
@@ -211,13 +176,9 @@ class SwizzleLayout:
         num_banks: int = 32,
         bank_bytes: int = 4,
     ) -> dict[str, Any]:
-        """Verify 32-bank conflict freedom for row ``cp.async`` and col ``ldmatrix``.
+        """Verify 32-bank conflict freedom via :mod:`loopty.cuda.hw_layout`."""
+        from loopty.cuda import hw_layout
 
-        Checks:
-        - Row-wise 128-byte (8 x 16B) transactions across each row.
-        - Column-wise 8-row x 16B ``ldmatrix.m8n8`` transactions across every
-          16-byte column group.
-        """
         if rows < 8:
             raise ValueError(f"rows must be >= 8 for ldmatrix check, got {rows}")
         chunk_e = max(1, access_bytes // self.elem_bytes)
@@ -225,77 +186,34 @@ class SwizzleLayout:
             raise ValueError(
                 f"cols={self.cols} must be a multiple of access chunk {chunk_e}"
             )
-        n_chunks = self.cols // chunk_e
-        chunks_per_phase = min(n_chunks, (num_banks * bank_bytes) // access_bytes)
-
-        max_row_ways = 1
-        for r in range(min(rows, 16)):
-            for c0 in range(0, n_chunks, chunks_per_phase):
-                coords = [
-                    (r, (c0 + k) * chunk_e)
-                    for k in range(min(chunks_per_phase, n_chunks - c0))
-                ]
-                ways = self.max_bank_conflict_ways(
-                    coords,
-                    access_bytes=access_bytes,
-                    num_banks=num_banks,
-                    bank_bytes=bank_bytes,
-                )
-                if ways > max_row_ways:
-                    max_row_ways = ways
-
-        max_col_ways = 1
-        for c_idx in range(n_chunks):
-            for r0 in range(0, rows - 7, 8):
-                coords = [(r0 + dr, c_idx * chunk_e) for dr in range(8)]
-                ways = self.max_bank_conflict_ways(
-                    coords,
-                    access_bytes=access_bytes,
-                    num_banks=num_banks,
-                    bank_bytes=bank_bytes,
-                )
-                if ways > max_col_ways:
-                    max_col_ways = ways
-
-        return {
-            "row_ways": max_row_ways,
-            "col_ways": max_col_ways,
-            "conflict_free": (max_row_ways == 1 and max_col_ways == 1),
-        }
-
-    def verify_with_hw_layout(self, rows: int = 8) -> dict[str, Any]:
-        """Verify bijection & 32-bank conflict freedom via :mod:`loopty.cuda.hw_layout`.
-
-        Converts this element-indexed ``Swizzle<B, M, S>`` layout into a
-        byte-indexed :class:`~loopty.cuda.hw_layout.SwizzleSpec` and runs
-        :func:`~loopty.cuda.hw_layout.check_swizzle_bijection` and
-        :func:`~loopty.cuda.hw_layout.analyze_bank_conflicts`.
-        """
-        from loopty.cuda import hw_layout
-
-        log2_eb = self.elem_bytes.bit_length() - 1
-        byte_base = self.base + log2_eb
-        byte_shift = byte_base + self.shift
-        spec = hw_layout.SwizzleSpec(bits=self.bits, base=byte_base, shift=byte_shift)
-        bij = hw_layout.check_swizzle_bijection(
-            spec, domain_size=rows * self.cols * self.elem_bytes
-        )
-        pattern = "ldmatrix_x4" if self.chunk_bytes == 16 else "row"
-        banks = hw_layout.analyze_bank_conflicts(
+        spec = self.to_spec()
+        row_rep = hw_layout.analyze_bank_conflicts(
             spec,
             rows=rows,
             cols=self.cols,
             elem_bytes=self.elem_bytes,
-            access_pattern=pattern,
+            access_pattern="row",
+            n_banks=num_banks,
+            bank_bytes=bank_bytes,
         )
+        col_pattern = "ldmatrix_x4" if access_bytes == 16 else "col"
+        col_rep = hw_layout.analyze_bank_conflicts(
+            spec,
+            rows=rows,
+            cols=self.cols,
+            elem_bytes=self.elem_bytes,
+            access_pattern=col_pattern,
+            n_banks=num_banks,
+            bank_bytes=bank_bytes,
+        )
+        max_ways = max(row_rep.max_ways, col_rep.max_ways)
         return {
             "spec": spec,
-            "is_bijection": bool(bij.is_bijection),
-            "is_involution": bool(bij.is_involution),
-            "max_ways": int(banks.max_ways),
-            "conflict_free": int(banks.max_ways) == 1,
-            "bijection_fact": bij.fact,
-            "bank_fact": banks.fact,
+            "row_ways": int(row_rep.max_ways),
+            "col_ways": int(col_rep.max_ways),
+            "max_ways": int(max_ways),
+            "conflict_free": (row_rep.max_ways == 1 and col_rep.max_ways == 1),
+            "bank_fact": col_rep.fact,
         }
 
     def emit_cuda_helper(self) -> str:
