@@ -651,8 +651,8 @@ def _slice_single_stage(
     from loopty.term import ArrType
 
     term = _stage_term(stage)
-    # Maps param_name -> (pipeline_buf_name, has_offset, is_reshape)
-    param_to_buf: dict[str, tuple[str, bool, bool]] = {}
+    # Maps param_name -> (pipeline_buf_name, has_offset, is_reshape, index_const)
+    param_to_buf: dict[str, tuple[str, bool, bool, int | None]] = {}
     for pname, ptype in term.params:
         if not isinstance(ptype, ArrType):
             continue
@@ -663,7 +663,15 @@ def _slice_single_stage(
                 isinstance(binding, SubView) and binding.shape is not None
             )
             is_rsh = isinstance(binding, ReshapeView)
-            param_to_buf[pname] = (target, has_off, is_rsh)
+            idx_const: int | None = None
+            if isinstance(binding, IndexView):
+                if isinstance(binding.index, int) and not isinstance(
+                    binding.index, bool
+                ):
+                    idx_const = int(binding.index)
+                elif isinstance(binding.index, str):
+                    idx_const = _try_eval_const_int(binding.index)
+            param_to_buf[pname] = (target, has_off, is_rsh, idx_const)
 
     orig_work = _estimate_term_work(term, hints, stage_size_map)
     new_demands = dict(demands)
@@ -675,8 +683,6 @@ def _slice_single_stage(
     new_stmts_rev: list[Any] = []
     any_narrowed = False
     all_equiv = True
-    stage_read_demands: dict[str, isl.Set] = {}
-    stage_overwritten: dict[str, isl.Set] = {}
 
     for stmt in reversed(term.stmts):
         assignee_arr = stmt.assignee.array
@@ -693,7 +699,7 @@ def _slice_single_stage(
             pipe_buf = None
             has_offset = False
         elif assignee_arr in param_to_buf:
-            pipe_buf, has_offset, is_reshape = param_to_buf[assignee_arr]
+            pipe_buf, has_offset, is_reshape, _w_idx_const = param_to_buf[assignee_arr]
             if has_offset:
                 dem = _full_buffer_isl_set(arr_shape, global_params, stage_size_map)
             else:
@@ -762,10 +768,15 @@ def _slice_single_stage(
 
         new_stmts_rev.append(new_stmt)
 
-        # Track cells cleanly overwritten (kind == "assign") vs accumulated ("acc")
+        # Update live demands after this statement: (D \ overwritten) U reads
+        # Done statement-by-statement in reverse order so intra-stage parameter
+        # reads (e.g. a later statement reading an earlier output parameter in
+        # quant_row_i8 or a keep_intermediates=True fused kernel) propagate back
+        # to earlier statements inside the same stage.
         if pipe_buf is not None and not has_offset and stmt.kind == "assign":
             w_range = w_narrow.range().coalesce()
             buf_shape_w = buffer_shapes.get(pipe_buf, arr_shape)
+            written_buf_cells: isl.Set | None = None
             if is_reshape or w_range.dim(isl.dim_type.set) != len(buf_shape_w):
                 k_lead = _matching_leading_dims(
                     arr_shape, buf_shape_w, stage_size_map, {}
@@ -784,7 +795,7 @@ def _slice_single_stage(
                     )
                     fs_a, wr_a = _align_sets(full_slice, w_range)
                     if fs_a.is_subset(wr_a):
-                        w_buf = _transport_demand_across_reshape(
+                        written_buf_cells = _transport_demand_across_reshape(
                             w_range,
                             arr_shape,
                             buf_shape_w,
@@ -793,13 +804,17 @@ def _slice_single_stage(
                             dst_size_map={},
                             force_prefix_k=k_lead,
                         )
-                        stage_overwritten[pipe_buf] = _union_demands(
-                            stage_overwritten.get(pipe_buf), w_buf
-                        )
             else:
-                stage_overwritten[pipe_buf] = _union_demands(
-                    stage_overwritten.get(pipe_buf), w_range
-                )
+                written_buf_cells = w_range
+            if written_buf_cells is not None:
+                prev = new_demands.get(pipe_buf)
+                if prev is not None:
+                    a_p, a_w = _align_sets(prev, written_buf_cells)
+                    rem = a_p.subtract(a_w).coalesce()
+                    if rem.is_empty():
+                        new_demands.pop(pipe_buf, None)
+                    else:
+                        new_demands[pipe_buf] = rem
         elif is_local and stmt.kind == "assign":
             cur_ld = local_temp_demands.get(assignee_arr)
             if cur_ld is not None:
@@ -848,13 +863,33 @@ def _slice_single_stage(
                     local_temp_demands.get(acc_arr), r_cells
                 )
             elif acc_arr in param_to_buf:
-                r_buf, r_off, r_reshape = param_to_buf[acc_arr]
+                r_buf, r_off, r_reshape, r_idx_const = param_to_buf[acc_arr]
                 r_buf_shape = buffer_shapes.get(r_buf, r_shape)
-                if r_off:
-                    full_r = _full_buffer_isl_set(r_buf_shape, global_params)
-                    stage_read_demands[r_buf] = _union_demands(
-                        stage_read_demands.get(r_buf), full_r
-                    )
+                if (
+                    r_idx_const is not None
+                    and r_cells.dim(isl.dim_type.set) + 1 == len(r_buf_shape)
+                ):
+                    if r_cells.is_empty():
+                        r_buf_cells = _empty_buffer_isl_set(
+                            len(r_buf_shape), global_params
+                        )
+                    else:
+                        lifted = r_cells.insert_dims(isl.dim_type.set, 0, 1)
+                        ctx = lifted.get_ctx()
+                        lifted = lifted.fix_val(
+                            isl.dim_type.set,
+                            0,
+                            isl.Val.read_from_str(ctx, str(r_idx_const)),
+                        )
+                        for d_i in range(len(r_buf_shape)):
+                            lifted = lifted.set_dim_name(
+                                isl.dim_type.set, d_i, f"_c{d_i}"
+                            )
+                        full_r = _full_buffer_isl_set(r_buf_shape, global_params)
+                        l_a, f_a = _align_sets(lifted, full_r)
+                        r_buf_cells = f_a.intersect(l_a).coalesce()
+                elif r_off:
+                    r_buf_cells = _full_buffer_isl_set(r_buf_shape, global_params)
                 elif r_reshape or r_cells.dim(isl.dim_type.set) != len(r_buf_shape):
                     r_buf_cells = _transport_demand_across_reshape(
                         r_cells,
@@ -864,30 +899,12 @@ def _slice_single_stage(
                         src_size_map=stage_size_map,
                         dst_size_map={},
                     )
-                    stage_read_demands[r_buf] = _union_demands(
-                        stage_read_demands.get(r_buf), r_buf_cells
-                    )
                 else:
-                    stage_read_demands[r_buf] = _union_demands(
-                        stage_read_demands.get(r_buf), r_cells
+                    r_buf_cells = r_cells
+                if not r_buf_cells.is_empty():
+                    new_demands[r_buf] = _union_demands(
+                        new_demands.get(r_buf), r_buf_cells
                     )
-
-    # Update live demands before this stage: (D \ overwritten) U reads
-    for buf_name, written_cells in stage_overwritten.items():
-        prev = new_demands.get(buf_name)
-        if prev is not None:
-            a_p, a_w = _align_sets(prev, written_cells)
-            rem = a_p.subtract(a_w).coalesce()
-            if rem.is_empty():
-                new_demands.pop(buf_name, None)
-            else:
-                new_demands[buf_name] = rem
-
-    for buf_name, read_cells in stage_read_demands.items():
-        if not read_cells.is_empty():
-            new_demands[buf_name] = _union_demands(
-                new_demands.get(buf_name), read_cells
-            )
 
     if not any_narrowed:
         return stage, new_demands, False, all_equiv, orig_work, orig_work

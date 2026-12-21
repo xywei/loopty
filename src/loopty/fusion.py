@@ -226,6 +226,9 @@ class _ExprSubstitutor(IdentityMapper):
             self.rec(expr.condition), self.rec(expr.then), self.rec(expr.else_)
         )
 
+    def __call__(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+        return self.rec(expr)
+
     def rec(self, expr: Any) -> Any:
         from loopty.term import Access, Reduction
 
@@ -237,13 +240,22 @@ class _ExprSubstitutor(IdentityMapper):
                 k: v for k, v in self._mapping.items() if k not in expr.inames
             }
             sub = _ExprSubstitutor(inner_map)
+            size_map = {
+                k: v.name
+                for k, v in inner_map.items()
+                if isinstance(v, prim.Variable)
+            }
             return Reduction(
                 op=expr.op,
                 inames=expr.inames,
-                domain=expr.domain,
+                domain=_rename_isl_set_params(expr.domain, size_map)
+                if size_map
+                else expr.domain,
                 body=sub.rec(expr.body),
                 exactness=expr.exactness,
-                loop_domain=expr.loop_domain,
+                loop_domain=_rename_isl_set_params(expr.loop_domain, size_map)
+                if (size_map and expr.loop_domain is not None)
+                else expr.loop_domain,
                 unnarrowed=expr.unnarrowed,
                 clause=sub.rec(expr.clause) if expr.clause is not None else None,
                 outer=expr.outer,
@@ -257,6 +269,8 @@ class _ExprSubstitutor(IdentityMapper):
         if cls_name == "Abs":
             operand = getattr(expr, "operand", getattr(expr, "child", None))
             return type(expr)(self.rec(operand))
+        if cls_name == "Cast":
+            return type(expr)(self.rec(expr.child), expr.dtype)
         if cls_name == "Extremum":
             return type(expr)(
                 expr.function, tuple(self.rec(c) for c in expr.children)
@@ -1315,6 +1329,7 @@ def fuse_kernels(
     producer_param_map: Mapping[str, str] | None = None,
     consumer_param_map: Mapping[str, str] | None = None,
     contract_intermediate: bool = True,
+    keep_intermediate: bool = False,
 ) -> FusedKernelResult:
     """Formally check and fuse ``producer`` into ``consumer``, eliminating ``buffer``.
 
@@ -1494,7 +1509,7 @@ def fuse_kernels(
         owner=fused_name,
     )
 
-    # --- Build fused parameter signature (buffer eliminated!) ---
+    # --- Build fused parameter signature (keep buffer if keep_intermediate) ---
     fused_params: list[tuple[str, Any]] = []
     seen_p: dict[str, Any] = {}
     p_arr_rename: dict[str, str] = {}
@@ -1503,6 +1518,9 @@ def fuse_kernels(
     for pname, ptype in p_term.params:
         if pname == p_buf:
             p_arr_rename[pname] = buffer
+            if keep_intermediate and buffer not in seen_p:
+                fused_params.append((buffer, ptype))
+                seen_p[buffer] = ptype
             continue
         new_pname = p_pmap.get(pname, pname)
         if new_pname != pname:
@@ -1573,7 +1591,7 @@ def fuse_kernels(
             seen_sc.add(final_tname)
             used_names.add(final_tname)
 
-    if not contract_intermediate:
+    if not contract_intermediate and not keep_intermediate:
         local_buf = buffer
         if local_buf in seen_sc or local_buf in used_names:
             local_buf = f"_mid_{buffer}"
@@ -1658,7 +1676,7 @@ def fuse_kernels(
             p_pre, size_ren={}, arr_ren=p_arr_rename, term_name=p_term.name
         )
 
-    if not contract_intermediate:
+    if keep_intermediate or not contract_intermediate:
         _emit_plain_stmt(
             p_stmt, size_ren={}, arr_ren=p_arr_rename, term_name=p_term.name
         )
