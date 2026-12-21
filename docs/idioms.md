@@ -114,6 +114,9 @@ where it bounds a loop the sum runs in, as in `for j in val.dom[r] if j + 1 <
 val.dom[r].size`; any other test on it goes on the statement. A row's length
 cannot yet appear in an index:
 `val[r, val.dom[r].size - 1]` is refused, with the loop to write instead.
+Nor can a length pick a row: `b.dom[a.dom[r].size]`, under any name and at
+any depth of the index, is refused; write the lengths to an array in a kernel
+of their own, before this one, and pick the row by that array.
 
 ## 4. Loop-scoped `scratch()` and `.cache_local()`
 

@@ -1586,6 +1586,34 @@ class Tracer:
             "'if j + 1 == val.dom[r].size:'"
         )
 
+    def refuse_length_row(
+        self, spelled: Callable[[], str], index: Any, where: str
+    ) -> None:
+        """Refuse a row picked by a ragged row's length, at any depth of its index.
+
+        ``b.dom[a.dom[r + 1].size]``, or the row view ``b[k]`` with ``k`` that
+        length: the length of the row of ``b`` would be a parameter whose row
+        is the parameter of ``a``'s length, behind which row ``r + 1`` of
+        ``a`` is hidden. That row's counts or offsets reads and its in-bounds
+        fact would go unstated, and the interpreter would have no value for
+        it. So it is refused, as a cell picked by a length is
+        (:meth:`refuse_length_index`), whatever name the body gave the
+        length.
+        """
+        if not self.lengths:
+            return
+        named = sorted(_variable_names(index) & self.lengths)
+        if not named:
+            return
+        lengths = " and ".join(_shown(self.reflections.get(name)) for name in named)
+        raise TraceError(
+            f"{spelled()} at {where} picks its row by the length of a ragged row "
+            f"({lengths}), which loopty reads as a value and as a bound, and not "
+            "yet as the index of a row. Write the lengths to an array in a "
+            "kernel of its own, before this one, and pick the row by that "
+            "array: 'size[r] = a.dom[r].size' there, 'b.dom[size[r]]' here"
+        )
+
     def read_cell(self, cell: Subscript, where: str) -> Subscript:
         """Keep the identity of this evaluation, distinct from a fresh reread."""
         self._reads[id(cell)] = _HeldRead(cell, where, len(self.stmts), self.inames)
@@ -4942,12 +4970,16 @@ class SymDom:
         of the tuple.
         """
         tracer = self.array.tracer
-        tracer._check_scoped_live(self.array.name, _location(sys._getframe(1)))
+        where = _location(sys._getframe(1))
+        tracer._check_scoped_live(self.array.name, where)
         index = _exact_key(index, tracer)
+        tracer.refuse_length_row(
+            lambda: f"{_domain_text(self)}[{_key_text(index)}]", index, where
+        )
         if _whole_key(index):
             raise TraceError(
                 f"{_domain_text(self)}[{_key_text(index)}] at "
-                f"{_location(sys._getframe(1))} takes a fiber over more than "
+                f"{where} takes a fiber over more than "
                 "one point. A fiber is taken at one index, "
                 f"{_domain_text(self)}[i]; to leave points of a domain out, "
                 "iterate all of it and put the statements under "
@@ -5742,6 +5774,8 @@ class _RowView(SymArr):
             prefix = (*base.prefix, *prefix)
             base = base.base
         name = f"{base.name}[{_key_text(_key_of(prefix))}]"
+        if base.tracer is not None:
+            base.tracer.refuse_length_row(lambda: name, prefix, where)
         domain = base.type.domain
         if domain is None:
             rest = base.ndim - len(prefix)
