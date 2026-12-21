@@ -1,9 +1,12 @@
 # ruff: noqa: F821
-"""Textbook, shape-polymorphic elemental ML/tensor computation primitives.
+"""Textbook, shape- and dtype-polymorphic elemental ML/tensor primitives.
 
-Every kernel uses symbolic ``Dim`` axes, body-local ``Arr[...]`` temporaries
-only (zero ``Scratch`` params), ``0 REFUTED`` obligations under ``IslOracle()``,
-and lazy construction with zero heavy top-level imports.
+Every kernel uses symbolic ``Dim`` axes, dtype polymorphism over
+``T = DType("T", default=Real, kind="floating")`` (pure mathematical ``Real``
+by default, lowerable via ``Schedule.precision(...)`` or ``knl[np.float32]``),
+body-local ``Arr[...]`` temporaries only (zero ``Scratch`` params),
+``0 REFUTED`` obligations under ``IslOracle()``, and lazy construction with
+zero heavy top-level imports.
 """
 
 from __future__ import annotations
@@ -49,22 +52,23 @@ def _ml_kernels() -> dict[str, Any]:
     """Lazily define and cache the elemental ML/tensor ``@kernel`` specs."""
     import numpy as np
 
-    from loopty import Arr, Fin, dims, kernel, reduce_max, reduce_sum
-    from loopty.blocks import quant_row_i8
-    from loopty.math import exp, sqrt, tanh, where
+    from loopty import Arr, DType, Fin, Real, dims, kernel, reduce_max, reduce_sum
+    from loopty.math import abs as l_abs
+    from loopty.math import exp, fmax, fmin, rint, sqrt, tanh, where
 
+    T = DType("T", default=Real, kind="floating")
     nt, m, k, d, vocab, seq, nh, hd, keep_k, nc = dims(
         "nt m k d vocab seq nh hd keep_k nc"
     )
 
     @kernel
     def linear(
-        x: Arr[Fin[nt], Fin[k], np.float32],
-        w: Arr[Fin[m], Fin[k], np.float32],
-        b: Arr[Fin[m], np.float32],
-        out: Arr[Fin[nt], Fin[m], np.float32],
+        x: Arr[Fin[nt], Fin[k], T],
+        w: Arr[Fin[m], Fin[k], T],
+        b: Arr[Fin[m], T],
+        out: Arr[Fin[nt], Fin[m], T],
     ):
-        """FP32 linear projection ``out[p, o] = b[o] + sum_j x[p, j] * w[o, j]``."""
+        """Linear projection ``out[p, o] = b[o] + sum_j x[p, j] * w[o, j]``."""
         for p, o in out.dom:
             out[p, o] = b[o] + reduce_sum(x[p, j] * w[o, j] for j in w.dom[o])
 
@@ -72,34 +76,34 @@ def _ml_kernels() -> dict[str, Any]:
     def embedding_lookup_i8(
         token_ids: Arr[Fin[nt], Fin[vocab]],
         we_q: Arr[Fin[vocab], Fin[d], np.int8],
-        we_scale: Arr[Fin[vocab], np.float32],
-        pos_emb: Arr[Fin[nt], Fin[d], np.float32],
-        tok_type_emb: Arr[Fin[d], np.float32],
-        out: Arr[Fin[nt], Fin[d], np.float32],
+        we_scale: Arr[Fin[vocab], T],
+        pos_emb: Arr[Fin[nt], Fin[d], T],
+        tok_type_emb: Arr[Fin[d], T],
+        out: Arr[Fin[nt], Fin[d], T],
     ):
         """Dequantized int8 embedding gather + positional and token-type sum."""
         for p, i in out.dom:
             out[p, i] = (
-                (np.float32(0.0) + we_q[token_ids[p], i]) * we_scale[token_ids[p]]
+                we_q[token_ids[p], i] * we_scale[token_ids[p]]
                 + pos_emb[p, i]
                 + tok_type_emb[i]
             )
 
     @kernel
     def layernorm(
-        x: Arr[Fin[nt], Fin[d], np.float32],
-        weight: Arr[Fin[d], np.float32],
-        bias: Arr[Fin[d], np.float32],
-        inv_d: np.float32,
-        eps: np.float32,
-        out: Arr[Fin[nt], Fin[d], np.float32],
+        x: Arr[Fin[nt], Fin[d], T],
+        weight: Arr[Fin[d], T],
+        bias: Arr[Fin[d], T],
+        inv_d: T,
+        eps: T,
+        out: Arr[Fin[nt], Fin[d], T],
     ):
         """Row-wise LayerNorm with affine ``weight`` and ``bias``."""
-        mu: Arr[Fin[nt], np.float32]
-        inv_std: Arr[Fin[nt], np.float32]
+        mu: Arr[Fin[nt], T]
+        inv_std: Arr[Fin[nt], T]
         for p in out.dom:
             mu[p] = reduce_sum(x[p, i1] for i1 in x.dom[p]) * inv_d
-            inv_std[p] = np.float32(1.0) / sqrt(
+            inv_std[p] = 1.0 / sqrt(
                 reduce_sum((x[p, i2] - mu[p]) * (x[p, i2] - mu[p]) for i2 in x.dom[p])
                 * inv_d
                 + eps
@@ -109,23 +113,23 @@ def _ml_kernels() -> dict[str, Any]:
 
     @kernel
     def residual_layernorm(
-        x: Arr[Fin[nt], Fin[d], np.float32],
-        residual: Arr[Fin[nt], Fin[d], np.float32],
-        weight: Arr[Fin[d], np.float32],
-        bias: Arr[Fin[d], np.float32],
-        inv_d: np.float32,
-        eps: np.float32,
-        out: Arr[Fin[nt], Fin[d], np.float32],
+        x: Arr[Fin[nt], Fin[d], T],
+        residual: Arr[Fin[nt], Fin[d], T],
+        weight: Arr[Fin[d], T],
+        bias: Arr[Fin[d], T],
+        inv_d: T,
+        eps: T,
+        out: Arr[Fin[nt], Fin[d], T],
     ):
         """Post-LN residual addition ``x + residual`` followed by row-wise LayerNorm."""
-        buf: Arr[Fin[nt], Fin[d], np.float32]
-        mu: Arr[Fin[nt], np.float32]
-        inv_std: Arr[Fin[nt], np.float32]
+        buf: Arr[Fin[nt], Fin[d], T]
+        mu: Arr[Fin[nt], T]
+        inv_std: Arr[Fin[nt], T]
         for p in out.dom:
             for i0 in buf.dom[p]:
                 buf[p, i0] = x[p, i0] + residual[p, i0]
             mu[p] = reduce_sum(buf[p, i1] for i1 in buf.dom[p]) * inv_d
-            inv_std[p] = np.float32(1.0) / sqrt(
+            inv_std[p] = 1.0 / sqrt(
                 reduce_sum(
                     (buf[p, i2] - mu[p]) * (buf[p, i2] - mu[p]) for i2 in buf.dom[p]
                 )
@@ -137,33 +141,58 @@ def _ml_kernels() -> dict[str, Any]:
 
     @kernel
     def gelu(
-        x: Arr[Fin[nt], Fin[k], np.float32],
-        out: Arr[Fin[nt], Fin[k], np.float32],
+        x: Arr[Fin[nt], Fin[k], T],
+        out: Arr[Fin[nt], Fin[k], T],
     ):
         """Elementwise tanh-approximation GELU activation."""
         for p, j in out.dom:
-            out[p, j] = np.float32(0.5) * x[p, j] * (
-                np.float32(1.0)
+            out[p, j] = 0.5 * x[p, j] * (
+                1.0
                 + tanh(
-                    np.float32(0.7978845608)
-                    * (x[p, j] + np.float32(0.044715) * x[p, j] * x[p, j] * x[p, j])
+                    0.7978845608
+                    * (x[p, j] + 0.044715 * x[p, j] * x[p, j] * x[p, j])
                 )
             )
 
     @kernel
-    def multi_head_attention(
-        q: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        k: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        v: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        inv_sqrt_d: np.float32,
-        out: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
+    def quant_row_i8(
+        x: Arr[Fin[nt], Fin[k], T],
+        x_q: Arr[Fin[nt], Fin[k], np.int8],
+        x_scale: Arr[Fin[nt], T],
+        x_sum: Arr[Fin[nt], np.int32],
     ):
-        """Shape-polymorphic 3D ``[seq, nh, hd]`` multi-head self-attention."""
-        scores: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
-        m_buf: Arr[Fin[nh], Fin[seq], np.float32]
-        exps: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
-        inv_l: Arr[Fin[nh], Fin[seq], np.float32]
-        probs: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
+        """Per-row dynamic symmetric int8 quantization + int32 row sum."""
+        amax: Arr[Fin[nt], T]
+        inv_s: Arr[Fin[nt], T]
+        for p in x_scale.dom:
+            amax[p] = 0.0
+            for j1 in x.dom[p]:
+                amax[p] = fmax(amax[p], l_abs(x[p, j1]))
+            x_scale[p] = fmax(amax[p] / 127.0, 1e-30)
+            inv_s[p] = 1.0 / x_scale[p]
+            for j2 in x_q.dom[p]:
+                x_q[p, j2] = np.int8(0) + rint(
+                    fmin(
+                        fmax(x[p, j2] * inv_s[p], -127.0),
+                        127.0,
+                    )
+                )
+            x_sum[p] = reduce_sum(np.int32(0) + x_q[p, j3] for j3 in x_q.dom[p])
+
+    @kernel
+    def multi_head_attention(
+        q: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        k: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        v: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        inv_sqrt_d: T,
+        out: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+    ):
+        """Shape- and dtype-polymorphic 3D ``[seq, nh, hd]`` multi-head attention."""
+        scores: Arr[Fin[nh], Fin[seq], Fin[seq], T]
+        m_buf: Arr[Fin[nh], Fin[seq], T]
+        exps: Arr[Fin[nh], Fin[seq], Fin[seq], T]
+        inv_l: Arr[Fin[nh], Fin[seq], T]
+        probs: Arr[Fin[nh], Fin[seq], Fin[seq], T]
         for h1, i1, j1 in scores.dom:
             scores[h1, i1, j1] = inv_sqrt_d * reduce_sum(
                 q[i1, h1, e1] * k[j1, h1, e1] for e1 in q.dom[i1, h1]
@@ -175,7 +204,7 @@ def _ml_kernels() -> dict[str, Any]:
                 )
                 for j3 in exps.dom[h2, i2]:
                     exps[h2, i2, j3] = exp(scores[h2, i2, j3] - m_buf[h2, i2])
-                inv_l[h2, i2] = np.float32(1.0) / reduce_sum(
+                inv_l[h2, i2] = 1.0 / reduce_sum(
                     exps[h2, i2, j4] for j4 in exps.dom[h2, i2]
                 )
                 for j5 in probs.dom[h2, i2]:
@@ -189,19 +218,19 @@ def _ml_kernels() -> dict[str, Any]:
 
     @kernel
     def multi_head_attention_with_importance(
-        q: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        k: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        v: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        inv_sqrt_d: np.float32,
-        out: Arr[Fin[seq], Fin[nh], Fin[hd], np.float32],
-        tok_imp: Arr[Fin[seq], np.float32],
+        q: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        k: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        v: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        inv_sqrt_d: T,
+        out: Arr[Fin[seq], Fin[nh], Fin[hd], T],
+        tok_imp: Arr[Fin[seq], T],
     ):
         """3D ``[seq, nh, hd]`` multi-head attention with per-key ``tok_imp``."""
-        scores: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
-        m_buf: Arr[Fin[nh], Fin[seq], np.float32]
-        exps: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
-        inv_l: Arr[Fin[nh], Fin[seq], np.float32]
-        probs: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
+        scores: Arr[Fin[nh], Fin[seq], Fin[seq], T]
+        m_buf: Arr[Fin[nh], Fin[seq], T]
+        exps: Arr[Fin[nh], Fin[seq], Fin[seq], T]
+        inv_l: Arr[Fin[nh], Fin[seq], T]
+        probs: Arr[Fin[nh], Fin[seq], Fin[seq], T]
         for h1, i1, j1 in scores.dom:
             scores[h1, i1, j1] = inv_sqrt_d * reduce_sum(
                 q[i1, h1, e1] * k[j1, h1, e1] for e1 in q.dom[i1, h1]
@@ -213,7 +242,7 @@ def _ml_kernels() -> dict[str, Any]:
                 )
                 for j3 in exps.dom[h2, i2]:
                     exps[h2, i2, j3] = exp(scores[h2, i2, j3] - m_buf[h2, i2])
-                inv_l[h2, i2] = np.float32(1.0) / reduce_sum(
+                inv_l[h2, i2] = 1.0 / reduce_sum(
                     exps[h2, i2, j4] for j4 in exps.dom[h2, i2]
                 )
                 for j5 in probs.dom[h2, i2]:
@@ -231,7 +260,7 @@ def _ml_kernels() -> dict[str, Any]:
 
     @kernel
     def top_k_mask(
-        scores: Arr[Fin[seq], np.float32],
+        scores: Arr[Fin[seq], T],
         keep_k: np.int32,
         keep_mask: Arr[Fin[seq], np.int32],
     ):
@@ -261,9 +290,9 @@ def _ml_kernels() -> dict[str, Any]:
 
     @kernel
     def compact_rows(
-        x_in: Arr[Fin[seq], Fin[d], np.float32],
+        x_in: Arr[Fin[seq], Fin[d], T],
         keep_mask: Arr[Fin[seq], np.int32],
-        x_out: Arr[Fin[keep_k], Fin[d], np.float32],
+        x_out: Arr[Fin[keep_k], Fin[d], T],
     ):
         """Compact masked rows of ``x_in`` into ``x_out`` preserving ascending order."""
         dst_pos: Arr[Fin[seq], np.int32]
@@ -275,17 +304,17 @@ def _ml_kernels() -> dict[str, Any]:
             x_out[dst, c] = reduce_sum(
                 where(
                     keep_mask[i] != np.int32(0),
-                    where(dst_pos[i] == dst, x_in[i, c], np.float32(0.0)),
-                    np.float32(0.0),
+                    where(dst_pos[i] == dst, x_in[i, c], 0),
+                    0,
                 )
                 for i in x_in.dom
             )
 
     @kernel
     def top_k_compact_rows(
-        x_in: Arr[Fin[seq], Fin[d], np.float32],
-        scores: Arr[Fin[seq], np.float32],
-        x_out: Arr[Fin[keep_k], Fin[d], np.float32],
+        x_in: Arr[Fin[seq], Fin[d], T],
+        scores: Arr[Fin[seq], T],
+        x_out: Arr[Fin[keep_k], Fin[d], T],
     ):
         """Keep row ``0`` + top ``keep_k - 1`` scored rows in ascending row order."""
         keep_mask: Arr[Fin[seq], np.int32]
@@ -320,23 +349,23 @@ def _ml_kernels() -> dict[str, Any]:
             x_out[dst, c] = reduce_sum(
                 where(
                     keep_mask[i] != np.int32(0),
-                    where(dst_pos[i] == dst, x_in[i, c], np.float32(0.0)),
-                    np.float32(0.0),
+                    where(dst_pos[i] == dst, x_in[i, c], 0),
+                    0,
                 )
                 for i in x_in.dom
             )
 
     @kernel
     def pooler_tanh_classifier(
-        pool_pre: Arr[Fin[d], np.float32],
-        cls_w: Arr[Fin[nc], Fin[d], np.float32],
-        cls_b: Arr[Fin[nc], np.float32],
-        logits: Arr[Fin[nc], np.float32],
-        probs: Arr[Fin[nc], np.float32],
+        pool_pre: Arr[Fin[d], T],
+        cls_w: Arr[Fin[nc], Fin[d], T],
+        cls_b: Arr[Fin[nc], T],
+        logits: Arr[Fin[nc], T],
+        probs: Arr[Fin[nc], T],
     ):
         """Tanh pooler + linear classification head + numerically stable softmax."""
-        pooled: Arr[Fin[d], np.float32]
-        exps: Arr[Fin[nc], np.float32]
+        pooled: Arr[Fin[d], T]
+        exps: Arr[Fin[nc], T]
         for j in pooled.dom:
             pooled[j] = tanh(pool_pre[j])
         for c in logits.dom:
@@ -346,7 +375,7 @@ def _ml_kernels() -> dict[str, Any]:
         m_val = reduce_max(logits[c1] for c1 in logits.dom)
         for c2 in exps.dom:
             exps[c2] = exp(logits[c2] - m_val)
-        inv_l = np.float32(1.0) / reduce_sum(exps[c3] for c3 in exps.dom)
+        inv_l = 1.0 / reduce_sum(exps[c3] for c3 in exps.dom)
         for c4 in probs.dom:
             probs[c4] = exps[c4] * inv_l
 

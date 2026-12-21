@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from fractions import Fraction
 from typing import Any, Literal
 
@@ -25,9 +25,11 @@ __all__ = [
     "NVFP4Block",
     "PrecisionBudgetError",
     "PrecisionPlan",
+    "PrecisionReport",
     "PrecisionSpec",
     "PrecisionTraceReport",
     "PrecisionTracer",
+    "StagePrecisionReport",
     "StagePrecisionStats",
     "cast_precision",
     "check_precision_budget",
@@ -41,10 +43,14 @@ __all__ = [
     "get_precision_spec",
     "per_box_rescale",
     "per_box_unscale",
+    "pipeline_precision_report",
     "quantize_tensor",
     "recommend_precision",
+    "schedule_precision_report",
     "select_minimal_precision",
     "trace_precision",
+    "transform_pipeline_precision",
+    "transform_schedule_precision",
 ]
 
 
@@ -1428,14 +1434,16 @@ class MixedPrecisionCompiled:
 
     def __init__(
         self,
-        mp_schedule: MixedPrecisionSchedule,
+        mp_schedule: Any,
         compiled_fn: Any,
         *,
         queue: Any = None,
+        per_array_specs: Mapping[str, PrecisionSpec] | None = None,
     ) -> None:
         self.mp_schedule = mp_schedule
         self._compiled = compiled_fn
         self._queue = queue
+        self._per_array_specs: dict[str, PrecisionSpec] = dict(per_array_specs or {})
         self._term = mp_schedule.schedule.source.term
         self._reads, self._writes, self._param_types = _extract_param_rw(self._term)
         self._param_order = tuple(name for name, _ in self._term.params)
@@ -1495,9 +1503,10 @@ class MixedPrecisionCompiled:
                 continue
             is_written = name in self._writes
             is_read = name in self._reads or not is_written
+            arr_spec = self._per_array_specs.get(name, spec)
             if isinstance(val, np.ndarray):
                 if is_read:
-                    q = quantize_tensor(val, spec, per_box_scale=mp.per_block_scale)
+                    q = quantize_tensor(val, arr_spec, per_box_scale=mp.per_block_scale)
                     overflow_total += int(np.sum(np.isinf(q)))
                     underflow_total += int(np.sum((val != 0) & (q == 0)))
                     work = np.ascontiguousarray(q, dtype=want_dt)
@@ -1507,12 +1516,17 @@ class MixedPrecisionCompiled:
                 if is_written:
                     writebacks.append((name, val, work))
             else:
-                q_scalar = quantize_tensor(np.asarray(val), spec, per_box_scale=False)
+                q_scalar = quantize_tensor(
+                    np.asarray(val), arr_spec, per_box_scale=False
+                )
                 call_kwargs[name] = want_dt.type(q_scalar.item())
 
         result = self._compiled(**call_kwargs)
-        for _name, caller_arr, work_arr in writebacks:
-            q_out = quantize_tensor(work_arr, spec, per_box_scale=mp.per_block_scale)
+        for name, caller_arr, work_arr in writebacks:
+            arr_spec = self._per_array_specs.get(name, spec)
+            q_out = quantize_tensor(
+                work_arr, arr_spec, per_box_scale=mp.per_block_scale
+            )
             overflow_total += int(np.sum(np.isinf(q_out)))
             underflow_total += int(np.sum((work_arr != 0) & (q_out == 0)))
             with np.errstate(over="ignore", under="ignore", invalid="ignore"):
@@ -2531,6 +2545,13 @@ def trace_precision(
         return _trace_loopty_pipeline(
             stages_or_fn, inputs, tracer=tracer, unscaled_fp8=unscaled_fp8
         )
+    if (
+        type(stages_or_fn).__name__ in ("Schedule", "Kernel")
+        and type(stages_or_fn).__module__.startswith("loopty")
+    ):
+        return _trace_loopty_kernel_or_schedule(
+            stages_or_fn, inputs, tracer=tracer, unscaled_fp8=unscaled_fp8
+        )
 
     stage_list: list[tuple[str, Callable[..., Any]]]
     if callable(stages_or_fn):
@@ -2599,6 +2620,1786 @@ def trace_precision(
         incoming_err = max(stage_errs) if stage_errs else incoming_err
 
     return tracer.report()
+
+
+# }}}
+
+
+# {{{ checked Schedule.precision(...) & Pipeline.precision(...) transforms
+
+
+@dataclass(frozen=True)
+class StagePrecisionReport:
+    """Certified precision, dynamic-range, and error-budget report for one stage."""
+
+    stage_name: str
+    storage_fmt: str
+    accum_fmt: str
+    array_formats: dict[str, str]
+    reduction_length: int
+    has_reduction: bool
+    peak_dynamic_range: float | None
+    min_nonzero_abs: float | None
+    certified_error_bound: float
+    tol: float | None
+    cond_est: float
+    error_model: Literal["worst_case", "rms"]
+    passed: bool
+    per_block_scale: bool
+    memory_savings_vs_fp64: float
+    bandwidth_compression_ratio: float
+    facts: tuple[Any, ...] = ()
+    warnings: tuple[str, ...] = ()
+    recommendations: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage_name": self.stage_name,
+            "storage_fmt": self.storage_fmt,
+            "accum_fmt": self.accum_fmt,
+            "array_formats": dict(self.array_formats),
+            "reduction_length": self.reduction_length,
+            "has_reduction": self.has_reduction,
+            "peak_dynamic_range": (
+                _json_float(self.peak_dynamic_range)
+                if self.peak_dynamic_range is not None
+                else None
+            ),
+            "min_nonzero_abs": (
+                _json_float(self.min_nonzero_abs)
+                if self.min_nonzero_abs is not None
+                else None
+            ),
+            "certified_error_bound": _json_float(self.certified_error_bound),
+            "tol": _json_float(self.tol) if self.tol is not None else None,
+            "cond_est": _json_float(self.cond_est),
+            "error_model": self.error_model,
+            "passed": self.passed,
+            "per_block_scale": self.per_block_scale,
+            "memory_savings_vs_fp64": _json_float(self.memory_savings_vs_fp64),
+            "bandwidth_compression_ratio": _json_float(
+                self.bandwidth_compression_ratio
+            ),
+            "facts": [_fact_meta(f) for f in self.facts],
+            "warnings": list(self.warnings),
+            "recommendations": list(self.recommendations),
+        }
+
+
+@dataclass(frozen=True)
+class PrecisionReport:
+    """Structured precision & error-budget report for a Schedule or Pipeline."""
+
+    name: str
+    target: str
+    stages: tuple[StagePrecisionReport, ...]
+    tol: float | None
+    passed: bool
+    worst_error_bound: float
+    peak_dynamic_range: float | None
+    memory_savings_vs_fp64: float
+    bandwidth_compression_ratio: float
+    facts: tuple[Any, ...] = ()
+    warnings: tuple[str, ...] = ()
+    recommendations: tuple[str, ...] = ()
+
+    @property
+    def storage_fmt(self) -> str:
+        if not self.stages:
+            return "fp64"
+        fmts = {st.storage_fmt for st in self.stages}
+        return next(iter(fmts)) if len(fmts) == 1 else "mixed"
+
+    @property
+    def accum_fmt(self) -> str:
+        if not self.stages:
+            return "fp64"
+        fmts = {st.accum_fmt for st in self.stages}
+        return next(iter(fmts)) if len(fmts) == 1 else "mixed"
+
+    def stage_map(self) -> dict[str, StagePrecisionReport]:
+        return {st.stage_name: st for st in self.stages}
+
+    def summary(self) -> str:
+        """Render a Markdown precision attribution table and formal verdict."""
+        verdict = "VERIFIED" if self.passed else "REFUTED"
+        tol_str = f"`{self.tol:.2e}`" if self.tol is not None else "`unconstrained`"
+        lines = [
+            f"## Precision Report: `{self.name}` (target=`{self.target}`, "
+            f"tol={tol_str}) — **{verdict}**",
+            "",
+            "| Stage | Storage | Accum | Red Len | Peak |x| | Certified Err | "
+            "Tol | Mem Savings vs FP64 | Status |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+        for st in self.stages:
+            peak = (
+                _fmt_num(st.peak_dynamic_range)
+                if st.peak_dynamic_range is not None
+                else "-"
+            )
+            st_tol = _fmt_num(st.tol) if st.tol is not None else "-"
+            status_str = "PASS" if st.passed else "FAIL"
+            lines.append(
+                f"| {st.stage_name} | `{st.storage_fmt}` | `{st.accum_fmt}` | "
+                f"{st.reduction_length} | {peak} | "
+                f"{_fmt_num(st.certified_error_bound)} | {st_tol} | "
+                f"{st.memory_savings_vs_fp64 * 100.0:.1f}% "
+                f"({st.bandwidth_compression_ratio:.2f}x) | {status_str} |"
+            )
+        lines.append("")
+        lines.append(
+            f"**Summary:** worst certified error = "
+            f"`{_fmt_num(self.worst_error_bound)}`, "
+            f"avg memory/bandwidth savings vs FP64 = "
+            f"`{self.memory_savings_vs_fp64 * 100.0:.1f}%` "
+            f"(`{self.bandwidth_compression_ratio:.2f}x`), "
+            f"discharged facts = `{len(self.facts)}`."
+        )
+        if self.warnings:
+            lines.append("**Warnings:** " + "; ".join(self.warnings))
+        if self.recommendations:
+            lines.append(
+                "**Recommendations:** "
+                + ", ".join(f"`{r}`" for r in self.recommendations)
+            )
+        return "\n".join(lines)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "target": self.target,
+            "storage_fmt": self.storage_fmt,
+            "accum_fmt": self.accum_fmt,
+            "tol": _json_float(self.tol) if self.tol is not None else None,
+            "passed": self.passed,
+            "worst_error_bound": _json_float(self.worst_error_bound),
+            "peak_dynamic_range": (
+                _json_float(self.peak_dynamic_range)
+                if self.peak_dynamic_range is not None
+                else None
+            ),
+            "memory_savings_vs_fp64": _json_float(self.memory_savings_vs_fp64),
+            "bandwidth_compression_ratio": _json_float(
+                self.bandwidth_compression_ratio
+            ),
+            "stages": [st.to_dict() for st in self.stages],
+            "facts": [_fact_meta(f) for f in self.facts],
+            "warnings": list(self.warnings),
+            "recommendations": list(self.recommendations),
+        }
+
+
+def _trace_loopty_kernel_or_schedule(
+    obj: Any,
+    inputs: Any,
+    *,
+    tracer: PrecisionTracer,
+    unscaled_fp8: bool = False,
+) -> PrecisionTraceReport:
+    """Trace a Loopty ``@kernel`` or ``Schedule`` in ref and candidate precision."""
+    if not isinstance(inputs, Mapping):
+        raise TypeError(
+            "tracing a Loopty Kernel or Schedule requires a dict/Mapping of inputs"
+        )
+    base_kern = getattr(obj, "source", obj)
+    term = base_kern.term
+    reads, writes, param_types = _extract_param_rw(term)
+    cand_spec, ref_spec = tracer.cand_spec, tracer.ref_spec
+    ref_dtype = _numpy_dtype_for_format(ref_spec.accum_fmt)
+    cand_accum_dtype = _numpy_dtype_for_format(cand_spec.accum_fmt)
+
+    if hasattr(base_kern, "refine_precision"):
+        ref_kern = base_kern.refine_precision(ref_dtype)
+        cand_kern = base_kern.refine_precision(cand_accum_dtype)
+    elif getattr(base_kern, "unbound_type_params", ()):
+        unbound = base_kern.unbound_type_params
+        ref_kern = base_kern.specialize({dt: ref_dtype for dt in unbound})
+        cand_kern = base_kern.specialize({dt: cand_accum_dtype for dt in unbound})
+    else:
+        ref_kern = cand_kern = base_kern
+
+    ref_call: dict[str, Any] = {}
+    cand_call: dict[str, Any] = {}
+    in_errs: list[float] = []
+    for name, val in inputs.items():
+        ptype = param_types.get(name)
+        is_fp = ptype is not None and _is_floating_or_complex_param(ptype)
+        if isinstance(val, np.ndarray):
+            if is_fp or val.dtype.kind in ("f", "c"):
+                r_arr = _cast_state_to_dtype(val, ref_dtype)
+                c_arr = _quantize_state(
+                    val,
+                    cand_spec,
+                    per_box_scale=tracer.per_box_scale,
+                    accum_dtype=cand_accum_dtype,
+                    unscaled_fp8=unscaled_fp8,
+                )
+                ref_call[name], cand_call[name] = r_arr, c_arr
+                if name in reads:
+                    in_errs.append(_rel_l2_error(c_arr, r_arr))
+            else:
+                ref_call[name], cand_call[name] = val.copy(), val.copy()
+        elif isinstance(val, float | np.floating):
+            ref_call[name] = ref_dtype(val)
+            q_s = quantize_tensor(
+                np.asarray(val, dtype=np.float64), cand_spec, unscaled_fp8=unscaled_fp8
+            )
+            cand_call[name] = cand_accum_dtype(q_s.item())
+        else:
+            ref_call[name] = cand_call[name] = val
+
+    ref_kern(**ref_call)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
+        cand_kern(**cand_call)
+
+    stage_name = getattr(base_kern, "__name__", term.name)
+    incoming_err = max(in_errs) if in_errs else cand_spec.unit_roundoff
+    for name in sorted(writes):
+        if name not in ref_call or not isinstance(ref_call[name], np.ndarray):
+            continue
+        r_out, c_pre = ref_call[name], cand_call[name]
+        if r_out.dtype.kind not in ("f", "c"):
+            continue
+        c_quant = quantize_tensor(
+            c_pre,
+            cand_spec,
+            per_box_scale=tracer.per_box_scale,
+            unscaled_fp8=unscaled_fp8,
+        )
+        tracer.record(
+            stage_name,
+            c_quant,
+            r_out,
+            tensor_name=name,
+            incoming_rel_l2_err=incoming_err,
+            pre_quant_candidate=c_pre,
+        )
+    return tracer.report()
+
+
+# {{{ term reduction analysis & interval dynamic-range propagation
+
+
+def _parse_bound_entry(
+    val: Any, *, label: str = "bounds"
+) -> tuple[float, float, float | None]:
+    """Normalize a bound spec into ``(lo, hi, min_nonzero_abs)``."""
+    if isinstance(val, bool):
+        raise TypeError(f"{label} cannot be bool")
+    if isinstance(val, int | float | Fraction | np.number):
+        m = float(val)
+        if not math.isfinite(m) or m < 0.0:
+            raise ValueError(f"{label} scalar magnitude must be finite >= 0, got {val}")
+        return -m, m, None
+    if isinstance(val, tuple | list) and len(val) == 2:
+        lo, hi = float(val[0]), float(val[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi:
+            raise ValueError(
+                f"{label} interval (lo, hi) must satisfy lo <= hi, got {val}"
+            )
+        min_nz: float | None = None
+        if lo > 0.0:
+            min_nz = lo
+        elif hi < 0.0:
+            min_nz = abs(hi)
+        return lo, hi, min_nz
+    if isinstance(val, Mapping):
+        if "lo" in val and "hi" in val:
+            lo, hi = float(val["lo"]), float(val["hi"])
+            if lo > hi:
+                raise ValueError(f"{label}: lo ({lo}) > hi ({hi})")
+            min_nz = (
+                float(val["min_nonzero_abs"])
+                if val.get("min_nonzero_abs") is not None
+                else (lo if lo > 0 else (abs(hi) if hi < 0 else None))
+            )
+            return lo, hi, min_nz
+        if "max_abs" in val:
+            m = float(val["max_abs"])
+            if not math.isfinite(m) or m < 0.0:
+                raise ValueError(f"{label}.max_abs must be finite >= 0, got {m}")
+            min_nz = (
+                float(val["min_nonzero_abs"])
+                if val.get("min_nonzero_abs") is not None
+                else None
+            )
+            return -m, m, min_nz
+    raise TypeError(
+        f"unsupported {label} specification {val!r}; expected float max_abs, "
+        "(lo, hi) interval, or dict with max_abs/lo/hi"
+    )
+
+
+def _normalize_term_bounds(
+    bounds: Any,
+    floating_names: Sequence[str],
+) -> dict[str, tuple[float, float, float | None]]:
+    """Map floating parameter names to normalized ``(lo, hi, min_nonzero_abs)``."""
+    if bounds is None:
+        return {}
+    if isinstance(bounds, Mapping) and not (
+        {"max_abs", "lo", "hi", "min_nonzero_abs"} & set(bounds)
+    ):
+        out: dict[str, tuple[float, float, float | None]] = {}
+        default_entry = (
+            _parse_bound_entry(bounds["*"], label="bounds['*']")
+            if "*" in bounds
+            else (
+                _parse_bound_entry(bounds["default"], label="bounds['default']")
+                if "default" in bounds
+                else None
+            )
+        )
+        for name in floating_names:
+            if name in bounds:
+                out[name] = _parse_bound_entry(bounds[name], label=f"bounds[{name!r}]")
+            elif default_entry is not None:
+                out[name] = default_entry
+        for k, v in bounds.items():
+            if k not in ("*", "default") and k not in out:
+                out[k] = _parse_bound_entry(v, label=f"bounds[{k!r}]")
+        return out
+    entry = _parse_bound_entry(bounds)
+    return {name: entry for name in floating_names}
+
+
+def _isl_reduction_trip_count(
+    red: Any, sizes: Mapping[str, int]
+) -> int | None:
+    """Compute concrete reduction trip count from ``red.domain`` + ``sizes``."""
+    try:
+        import islpy as isl
+    except ImportError:
+        return None
+    dom = red.domain
+    if dom is None:
+        return None
+    try:
+        n_params = dom.dim(isl.dim_type.param)
+        for i in range(n_params):
+            pname = dom.get_dim_name(isl.dim_type.param, i)
+            if pname in sizes:
+                val = isl.Val.int_from_si(dom.get_ctx(), int(sizes[pname]))
+                dom = dom.fix_val(isl.dim_type.param, i, val)
+        red_inames = set(getattr(red, "inames", ()))
+        n_set = dom.dim(isl.dim_type.set)
+        total = 1
+        found_any = False
+        for d in range(n_set):
+            dname = dom.get_dim_name(isl.dim_type.set, d)
+            if red_inames and dname not in red_inames:
+                continue
+            found_any = True
+            # Project to dim d to get constant bounds
+            proj = dom
+            if d + 1 < n_set:
+                proj = proj.project_out(isl.dim_type.set, d + 1, n_set - (d + 1))
+            if d > 0:
+                proj = proj.project_out(isl.dim_type.set, 0, d)
+            lo_pw = proj.dim_min(0)
+            hi_pw = proj.dim_max(0)
+            pieces_lo: list[int] = []
+            pieces_hi: list[int] = []
+            lo_pw.foreach_piece(
+                lambda _s, aff: pieces_lo.append(
+                    int(aff.get_constant_val().to_python())
+                )
+                if aff.is_cst()
+                else None
+            )
+            hi_pw.foreach_piece(
+                lambda _s, aff: pieces_hi.append(
+                    int(aff.get_constant_val().to_python())
+                )
+                if aff.is_cst()
+                else None
+            )
+            if not pieces_lo or not pieces_hi:
+                return None
+            span = max(0, max(pieces_hi) - min(pieces_lo) + 1)
+            total *= span
+        if not found_any:
+            return None
+        return max(1, total) if total > 0 else 1
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _analyze_term_reductions(
+    term: Any,
+    *,
+    sizes: Mapping[str, int] | None = None,
+    reduction_len: int | None = None,
+) -> tuple[bool, int]:
+    """Return ``(has_floating_sum_reduction, max_reduction_length)`` for ``term``."""
+    import pymbolic.primitives as prim
+
+    from loopty.term import Access, ArrType, Reduction
+
+    arr_types = {
+        n: t for n, t in (*term.params, *term.temporaries) if isinstance(t, ArrType)
+    }
+    size_map = dict(sizes or {})
+    has_red = False
+    max_k = 1
+
+    def _is_float_arr(name: str) -> bool:
+        typ = arr_types.get(name)
+        if typ is None:
+            return False
+        return _is_floating_or_complex_param(typ)
+
+    for stmt in term.stmts:
+        assignee_fp = _is_float_arr(stmt.assignee.array)
+        stack: list[Any] = [stmt.expr]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, Reduction):
+                if node.op == "sum" and assignee_fp:
+                    has_red = True
+                    if reduction_len is not None:
+                        k_val = int(reduction_len)
+                    else:
+                        inferred = _isl_reduction_trip_count(node, size_map)
+                        k_val = inferred if inferred is not None else 64
+                    max_k = max(max_k, k_val)
+                stack.append(node.body)
+            elif isinstance(node, Access):
+                continue
+            elif isinstance(node, tuple | list):
+                stack.extend(node)
+            elif isinstance(node, prim.ExpressionNode):
+                from loopty.description import fast_init_args
+
+                stack.extend(fast_init_args(node))
+        if stmt.kind == "accumulate" and assignee_fp:
+            has_red = True
+            if reduction_len is not None:
+                max_k = max(max_k, int(reduction_len))
+            else:
+                max_k = max(max_k, 64)
+
+    return has_red, (max_k if has_red else 1)
+
+
+def _interval_hull(
+    a: tuple[float, float, float | None] | None,
+    b: tuple[float, float, float | None] | None,
+) -> tuple[float, float, float | None] | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    lo = min(a[0], b[0])
+    hi = max(a[1], b[1])
+    if a[2] is not None and b[2] is not None:
+        mnz: float | None = min(a[2], b[2])
+    else:
+        mnz = lo if lo > 0.0 else (abs(hi) if hi < 0.0 else None)
+    return lo, hi, mnz
+
+
+def _expr_array_name(expr: Any) -> str | None:
+    import pymbolic.primitives as prim
+
+    from loopty.term import Access
+
+    if isinstance(expr, Access):
+        return expr.array
+    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+        return expr.aggregate.name
+    return None
+
+
+def _is_negated_array(expr: Any) -> str | None:
+    import pymbolic.primitives as prim
+
+    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+        c0, c1 = expr.children
+        if isinstance(c0, int | float | np.number) and float(c0) == -1.0:
+            return _expr_array_name(c1)
+        if isinstance(c1, int | float | np.number) and float(c1) == -1.0:
+            return _expr_array_name(c0)
+    return None
+
+
+def _eval_interval(
+    expr: Any,
+    env: Mapping[str, tuple[float, float, float | None]],
+    *,
+    sizes: Mapping[str, int],
+    reduction_len: int | None,
+    max_of: Mapping[str, str] | None = None,
+    unit_peak_arrays: frozenset[str] = frozenset(),
+) -> tuple[float, float, float | None] | None:
+    """Conservative interval arithmetic evaluator over Loopty ``Term`` expressions."""
+    import pymbolic.primitives as prim
+
+    from loopty.term import Access, Reduction
+
+    if isinstance(expr, bool | np.bool_):
+        return None
+    if isinstance(expr, int | float | np.number):
+        v = float(expr)
+        return (v, v, abs(v) if v != 0.0 else None)
+    if isinstance(expr, Access):
+        return env.get(expr.array)
+    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+        return env.get(expr.aggregate.name)
+    if isinstance(expr, prim.Variable):
+        return env.get(expr.name)
+    if isinstance(expr, Reduction):
+        inner = _eval_interval(
+            expr.body,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        if inner is None:
+            return None
+        lo, hi, _mnz = inner
+        if expr.op in ("max", "min"):
+            return inner
+        if expr.op == "sum":
+            k_val = (
+                int(reduction_len)
+                if reduction_len is not None
+                else (_isl_reduction_trip_count(expr, sizes) or 64)
+            )
+            body_arr = _expr_array_name(expr.body)
+            lo_sum = lo * k_val
+            if body_arr is not None and body_arr in unit_peak_arrays:
+                # Shifted softmax exp(x - max(x)) achieves 1.0 at the argmax
+                lo_sum = max(lo_sum, 1.0)
+            mnz = lo_sum if lo_sum > 0.0 else None
+            return (lo_sum, hi * k_val, mnz)
+        return None
+    if isinstance(expr, prim.Sum):
+        lo_s = hi_s = 0.0
+        for child in expr.children:
+            iv = _eval_interval(
+                child,
+                env,
+                sizes=sizes,
+                reduction_len=reduction_len,
+                max_of=max_of,
+                unit_peak_arrays=unit_peak_arrays,
+            )
+            if iv is None:
+                return None
+            lo_s += iv[0]
+            hi_s += iv[1]
+        # Exact identity: x - reduce_max(x) <= 0 (shifted softmax / log-sum-exp)
+        if max_of and len(expr.children) == 2:
+            a0 = _expr_array_name(expr.children[0])
+            b1 = _is_negated_array(expr.children[1])
+            a1 = _expr_array_name(expr.children[1])
+            b0 = _is_negated_array(expr.children[0])
+            if (a0 and b1 and max_of.get(b1) == a0) or (
+                a1 and b0 and max_of.get(b0) == a1
+            ):
+                hi_s = min(hi_s, 0.0)
+        mnz = lo_s if lo_s > 0.0 else (abs(hi_s) if hi_s < 0.0 else None)
+        return (lo_s, hi_s, mnz)
+    if isinstance(expr, prim.Product):
+        lo_p = hi_p = 1.0
+        for child in expr.children:
+            iv = _eval_interval(
+                child,
+                env,
+                sizes=sizes,
+                reduction_len=reduction_len,
+                max_of=max_of,
+                unit_peak_arrays=unit_peak_arrays,
+            )
+            if iv is None:
+                return None
+            cands = (lo_p * iv[0], lo_p * iv[1], hi_p * iv[0], hi_p * iv[1])
+            lo_p, hi_p = min(cands), max(cands)
+        mnz = lo_p if lo_p > 0.0 else (abs(hi_p) if hi_p < 0.0 else None)
+        return (lo_p, hi_p, mnz)
+    if isinstance(expr, prim.Quotient):
+        num = _eval_interval(
+            expr.numerator,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        den = _eval_interval(
+            expr.denominator,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        if num is None or den is None:
+            return None
+        if den[0] <= 0.0 <= den[1]:
+            return None
+        cands = (
+            num[0] / den[0], num[0] / den[1], num[1] / den[0], num[1] / den[1]
+        )
+        lo_q, hi_q = min(cands), max(cands)
+        mnz = lo_q if lo_q > 0.0 else (abs(hi_q) if hi_q < 0.0 else None)
+        return (lo_q, hi_q, mnz)
+    if isinstance(expr, prim.If):
+        t_iv = _eval_interval(
+            expr.then,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        e_iv = _eval_interval(
+            expr.else_,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        return _interval_hull(t_iv, e_iv)
+    if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
+        fname = expr.function.name
+        if not expr.parameters:
+            return None
+        a0 = _eval_interval(
+            expr.parameters[0],
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        if a0 is None:
+            return None
+        if fname == "exp":
+            lo_e = math.exp(max(a0[0], -700.0))
+            hi_e = math.inf if a0[1] > 709.0 else math.exp(a0[1])
+            return (lo_e, hi_e, None)
+        if fname == "tanh":
+            return (math.tanh(a0[0]), math.tanh(a0[1]), None)
+        if fname == "sqrt":
+            lo_r = math.sqrt(max(0.0, a0[0]))
+            hi_r = math.sqrt(max(0.0, a0[1]))
+            return (lo_r, hi_r, lo_r if lo_r > 0.0 else None)
+        if fname in ("abs", "fabs"):
+            lo_a = 0.0 if (a0[0] <= 0.0 <= a0[1]) else min(abs(a0[0]), abs(a0[1]))
+            hi_a = max(abs(a0[0]), abs(a0[1]))
+            return (lo_a, hi_a, lo_a if lo_a > 0.0 else None)
+        if fname in ("fmax", "fmin") and len(expr.parameters) == 2:
+            a1 = _eval_interval(
+                expr.parameters[1],
+                env,
+                sizes=sizes,
+                reduction_len=reduction_len,
+                max_of=max_of,
+                unit_peak_arrays=unit_peak_arrays,
+            )
+            if a1 is None:
+                return None
+            if fname == "fmax":
+                lo_m, hi_m = max(a0[0], a1[0]), max(a0[1], a1[1])
+            else:
+                lo_m, hi_m = min(a0[0], a1[0]), min(a0[1], a1[1])
+            mnz = lo_m if lo_m > 0.0 else (abs(hi_m) if hi_m < 0.0 else None)
+            return (lo_m, hi_m, mnz)
+    if type(expr).__name__ == "Abs":
+        op = getattr(expr, "operand", getattr(expr, "child", None))
+        a0 = _eval_interval(
+            op,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=unit_peak_arrays,
+        )
+        if a0 is None:
+            return None
+        lo_a = 0.0 if (a0[0] <= 0.0 <= a0[1]) else min(abs(a0[0]), abs(a0[1]))
+        hi_a = max(abs(a0[0]), abs(a0[1]))
+        return (lo_a, hi_a, lo_a if lo_a > 0.0 else None)
+    return None
+
+
+def _propagate_term_bounds(
+    term: Any,
+    init_bounds: Mapping[str, tuple[float, float, float | None]],
+    *,
+    sizes: Mapping[str, int],
+    reduction_len: int | None,
+) -> dict[str, tuple[float, float, float | None]]:
+    """Propagate conservative value intervals through statements of ``term``."""
+    import pymbolic.primitives as prim
+
+    from loopty.term import Reduction
+
+    env = dict(init_bounds)
+    if not env:
+        return env
+    max_of: dict[str, str] = {}
+    unit_peak: set[str] = set()
+    for stmt in term.stmts:
+        arr = stmt.assignee.array
+        if isinstance(stmt.expr, Reduction) and stmt.expr.op == "max":
+            src = _expr_array_name(stmt.expr.body)
+            if src is not None:
+                max_of[arr] = src
+        iv = _eval_interval(
+            stmt.expr,
+            env,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            max_of=max_of,
+            unit_peak_arrays=frozenset(unit_peak),
+        )
+        if (
+            isinstance(stmt.expr, prim.Call)
+            and isinstance(stmt.expr.function, prim.Variable)
+            and stmt.expr.function.name == "exp"
+            and iv is not None
+            and iv[1] == 1.0
+        ):
+            unit_peak.add(arr)
+        if iv is not None:
+            if arr in init_bounds:
+                env[arr] = _interval_hull(env[arr], iv) or iv
+            else:
+                env[arr] = _interval_hull(env.get(arr), iv) or iv
+    return env
+
+
+# }}}
+
+
+def _resolve_array_specs(
+    term: Any,
+    spec: Any,
+    accum: Any,
+) -> tuple[dict[str, PrecisionSpec], PrecisionSpec, PrecisionSpec]:
+    """Resolve uniform or per-array ``spec`` and ``accum`` into ``PrecisionSpec``s."""
+    floating_names = [
+        name
+        for name, typ in (*term.params, *term.temporaries)
+        if _is_floating_or_complex_param(typ)
+    ]
+    all_names = {name for name, _ in (*term.params, *term.temporaries)}
+
+    if isinstance(spec, Mapping):
+        default_raw = spec.get("*", spec.get("default"))
+        explicit_specs: dict[str, PrecisionSpec] = {}
+        for k, v in spec.items():
+            if k in ("*", "default"):
+                continue
+            if k not in all_names:
+                raise KeyError(
+                    f"kernel {term.name!r} has no parameter or local array {k!r}; "
+                    f"known names: {', '.join(sorted(all_names))}"
+                )
+            if k not in floating_names:
+                raise TypeError(
+                    f"cannot set floating precision for non-floating array/param "
+                    f"{k!r} in {term.name!r}"
+                )
+            explicit_specs[k] = get_precision_spec(v)
+        if default_raw is not None:
+            fallback = get_precision_spec(default_raw)
+        elif explicit_specs:
+            # Default unmentioned floating arrays/locals to widest declared format
+            fallback = max(
+                explicit_specs.values(), key=lambda s: (s.storage_bits, s.mantissa_bits)
+            )
+        else:
+            fallback = PRECISION_SPECS["fp32"]
+        arr_specs = {
+            name: explicit_specs.get(name, fallback) for name in floating_names
+        }
+        # Representative primary storage spec: narrowest input/storage format
+        primary_spec = (
+            min(arr_specs.values(), key=lambda s: (s.mantissa_bits, s.storage_bits))
+            if arr_specs
+            else fallback
+        )
+    else:
+        primary_spec = get_precision_spec(spec)
+        arr_specs = {name: primary_spec for name in floating_names}
+
+    accum_spec = _resolve_accum_spec(primary_spec, accum)
+    return arr_specs, primary_spec, accum_spec
+
+
+def _verify_stage_precision(
+    *,
+    owner: str,
+    term: Any,
+    arr_specs: Mapping[str, PrecisionSpec],
+    primary_spec: PrecisionSpec,
+    accum_spec: PrecisionSpec,
+    target: str,
+    bounds: Any,
+    tol: float | None,
+    sizes: Mapping[str, int],
+    reduction_len: int | None,
+    cond_est: float,
+    per_block_scale: bool,
+    error_model: Literal["worst_case", "rms"],
+) -> tuple[
+    StagePrecisionReport,
+    list[str],
+    dict[str, tuple[float, float, float | None]],
+]:
+    """Discharge dynamic-range, accumulator-width, and Higham error-bound facts."""
+    from lanky.ledger import Status
+
+    _check_pos_finite(cond_est, "cond_est")
+    if tol is not None:
+        _check_pos_finite(tol, "tol")
+    if error_model not in ("worst_case", "rms"):
+        raise ValueError(
+            f"unknown error_model {error_model!r}; expected 'worst_case' or 'rms'"
+        )
+
+    reads, _writes, _ptypes = _extract_param_rw(term)
+    floating_names = list(arr_specs.keys())
+    has_red, red_k = _analyze_term_reductions(
+        term, sizes=sizes, reduction_len=reduction_len
+    )
+    init_bounds = _normalize_term_bounds(bounds, floating_names)
+    prop_bounds = _propagate_term_bounds(
+        term, init_bounds, sizes=sizes, reduction_len=reduction_len
+    )
+
+    facts: list[Any] = []
+    violations: list[str] = []
+    warnings_list: list[str] = []
+    recs: list[str] = []
+
+    # 1. Dynamic-range overflow / underflow verification per bounded floating array
+    peak_dyn: float | None = None
+    min_nz_overall: float | None = None
+    for name in floating_names:
+        iv = prop_bounds.get(name)
+        if iv is None:
+            continue
+        lo, hi, min_nz = iv
+        max_abs = max(abs(lo), abs(hi))
+        peak_dyn = max_abs if peak_dyn is None else max(peak_dyn, max_abs)
+        if min_nz is not None:
+            min_nz_overall = (
+                min_nz if min_nz_overall is None else min(min_nz_overall, min_nz)
+            )
+        fspec = arr_specs[name]
+        if not math.isfinite(max_abs):
+            fact = _make_exact_fact(
+                kind="dynamic-range",
+                owner=f"{owner}.{name}",
+                detail=f"{fspec.name}:overflow-inf",
+                statement=(
+                    f"max|{name}| <= {_fmt_frac(fspec.exact_max_finite)} "
+                    f"({fspec.name}.max_finite, computed max|{name}| = inf)"
+                ),
+                passed=False,
+                provenance={
+                    "trust_class": "decision-procedure",
+                    "format": fspec.name,
+                    "overflow": True,
+                    "underflow": False,
+                    "reason": f"interval overflow to infinity in {owner}.{name}",
+                },
+            )
+            facts.append(fact)
+            if not per_block_scale:
+                violations.append(
+                    f"dynamic-range overflow in {owner}.{name} for "
+                    f"{fspec.storage_fmt}: computed bound is non-finite "
+                    f"(max_finite={fspec.max_val:.1f})"
+                )
+                recs.append("promote_to_fp32")
+            continue
+
+        dr_fact = dynamic_range_safe(
+            max_abs, min_nz, fspec, name=f"{owner}.{name}"
+        )
+        facts.append(dr_fact)
+        if dr_fact.status is Status.REFUTED and not per_block_scale:
+            reason = dr_fact.provenance.get("reason", dr_fact.statement)
+            violations.append(
+                f"dynamic-range check failed for {owner}.{name}: {reason}"
+            )
+            if fspec.exponent_bits <= 5:
+                recs.append("per_block_scale=True")
+            if fspec.storage_bits < 32:
+                recs.append("promote_to_fp32")
+            elif fspec.storage_fmt == "fp32":
+                recs.append("promote_to_fp64")
+
+    # 2. Reduction accumulator width verification
+    u_acc_frac = accum_spec.exact_unit_roundoff
+    eps_acc_frac = accum_spec.exact_machine_epsilon
+    acc_diverged = has_red and (red_k * u_acc_frac >= 1)
+    if has_red:
+        k_eps_float = float(red_k * eps_acc_frac)
+        acc_ok = not acc_diverged
+        acc_reason = ""
+        if acc_diverged:
+            acc_reason = (
+                f"reduction accumulator {accum_spec.storage_fmt} diverges over "
+                f"K={red_k}: K * u_acc = {float(red_k * u_acc_frac):.3g} >= 1; "
+                f"use accum='fp32'"
+            )
+            recs.append("accum='fp32'")
+        elif tol is not None:
+            acc_gamma = float(gamma_n(red_k, u_acc_frac))
+            acc_err = cond_est * (
+                _gamma_rms(red_k, accum_spec.unit_roundoff)
+                if error_model == "rms"
+                else acc_gamma
+            )
+            if acc_err > tol or (
+                accum_spec.storage_bits < 32
+                and error_model == "worst_case"
+                and cond_est * k_eps_float > tol
+            ):
+                acc_ok = False
+                suggest_acc = "fp32" if accum_spec.storage_bits < 32 else "fp64"
+                acc_reason = (
+                    f"reduction accumulator {accum_spec.storage_fmt} is too narrow "
+                    f"for K={red_k} (K * eps_acc = {k_eps_float:.3e}, "
+                    f"cond_est * gamma_K(u_acc) = {acc_err:.3e} > tol={tol:.3e}); "
+                    f"use accum={suggest_acc!r}"
+                )
+                recs.append(f"accum='{suggest_acc}'")
+        elif accum_spec.storage_bits < 32 and k_eps_float > 0.05:
+            warnings_list.append(
+                f"narrow {accum_spec.storage_fmt} accumulator over K={red_k} "
+                f"(K * eps_acc = {k_eps_float:.3e}); recommend accum='fp32'"
+            )
+            recs.append("accum='fp32'")
+
+        acc_fact = _make_exact_fact(
+            kind="reduction-accum-width",
+            owner=owner,
+            detail=f"{accum_spec.storage_fmt}:K={red_k}:tol={tol}",
+            statement=(
+                f"reduction accumulator {accum_spec.storage_fmt} over K={red_k} "
+                f"(K * eps_acc = {k_eps_float:.3e})"
+                + (f" <= tol={tol:.3e}" if tol is not None else " is non-divergent")
+            ),
+            passed=acc_ok,
+            provenance={
+                "trust_class": "decision-procedure",
+                "accum_fmt": accum_spec.storage_fmt,
+                "reduction_len": red_k,
+                "k_eps_acc": k_eps_float,
+                "diverged": acc_diverged,
+                "tol": tol,
+                **({"reason": acc_reason} if acc_reason else {}),
+            },
+        )
+        facts.append(acc_fact)
+        if not acc_ok:
+            violations.append(acc_reason)
+
+    # 3. Certified Higham mixed-precision forward error bound vs tol
+    input_specs = [arr_specs[n] for n in floating_names if n in reads] or list(
+        arr_specs.values()
+    )
+    worst_in = (
+        max(input_specs, key=lambda s: s.unit_roundoff)
+        if input_specs
+        else primary_spec
+    )
+    effective_spec = (
+        replace(
+            worst_in,
+            name=(
+                worst_in.name
+                if worst_in.accum_fmt == accum_spec.storage_fmt
+                else f"{worst_in.storage_fmt}_{accum_spec.storage_fmt}acc"
+            ),
+            accum_fmt=accum_spec.storage_fmt,
+            accum_unit_roundoff=accum_spec.unit_roundoff,
+            is_ieee=worst_in.is_ieee and accum_spec.is_ieee,
+        )
+    )
+    if has_red:
+        if acc_diverged:
+            cert_err = math.inf
+        elif error_model == "worst_case":
+            cert_err = float(
+                _as_fraction(cond_est, name="cond_est")
+                * dot_error_bound(red_k, worst_in, accum_spec)
+            )
+        else:
+            cert_err = effective_spec.error_bound(
+                n=red_k, cond_est=cond_est, error_model="rms"
+            )
+    else:
+        cert_err = float(cond_est * worst_in.unit_roundoff)
+
+    if tol is not None and error_model == "worst_case" and has_red:
+        budget_fact = check_precision_budget(
+            tol,
+            n=red_k,
+            cond_est=cond_est,
+            fmt_in=worst_in,
+            fmt_acc=accum_spec,
+            name=owner,
+        )
+        facts.append(budget_fact)
+        if budget_fact.status is Status.REFUTED:
+            rec = recommend_precision(
+                tol, n=red_k, cond_est=cond_est, target=target, error_model=error_model
+            )
+            reason = budget_fact.provenance.get("reason", budget_fact.statement)
+            violations.append(f"{reason}; recommended: {rec.name}")
+            recs.append(f"use {rec.name}")
+    else:
+        budget_ok = (
+            True
+            if tol is None
+            else (math.isfinite(cert_err) and cert_err <= tol)
+        )
+        budget_fact = _make_precision_budget_fact(
+            owner=owner,
+            spec=effective_spec,
+            eps=tol,
+            n=red_k,
+            cond_est=cond_est,
+            estimated_error=cert_err,
+            per_box_scale=per_block_scale,
+            target=target,
+            passed=budget_ok,
+            error_model=error_model,
+            detail=f"precision:{effective_spec.name}:{target}:{error_model}",
+        )
+        facts.append(budget_fact)
+        if not budget_ok:
+            rec = recommend_precision(
+                tol,  # type: ignore[arg-type]
+                n=red_k,
+                cond_est=cond_est,
+                target=target,
+                error_model=error_model,
+            )
+            violations.append(
+                f"certified error bound {cert_err:.3e} exceeds tol={tol:.3e} "
+                f"for {owner} ({effective_spec.name}, K={red_k}); "
+                f"recommended: {rec.name}"
+            )
+            recs.append(f"use {rec.name}")
+
+    # 4. Memory / bandwidth savings vs FP64 across floating arrays
+    if arr_specs:
+        avg_bpe = sum(s.bytes_per_elem for s in arr_specs.values()) / len(arr_specs)
+    else:
+        avg_bpe = primary_spec.bytes_per_elem
+    mem_savings = 1.0 - (avg_bpe / 8.0)
+    bw_ratio = 8.0 / avg_bpe if avg_bpe > 0 else 1.0
+
+    unique_fmts = {s.storage_fmt for s in arr_specs.values()}
+    storage_label = (
+        next(iter(unique_fmts))
+        if len(unique_fmts) == 1
+        else ("mixed" if unique_fmts else primary_spec.storage_fmt)
+    )
+    passed = not violations
+    stage_report = StagePrecisionReport(
+        stage_name=owner,
+        storage_fmt=storage_label,
+        accum_fmt=accum_spec.storage_fmt,
+        array_formats={k: v.storage_fmt for k, v in arr_specs.items()},
+        reduction_length=red_k,
+        has_reduction=has_red,
+        peak_dynamic_range=peak_dyn,
+        min_nonzero_abs=min_nz_overall,
+        certified_error_bound=cert_err,
+        tol=tol,
+        cond_est=float(cond_est),
+        error_model=error_model,
+        passed=passed,
+        per_block_scale=per_block_scale,
+        memory_savings_vs_fp64=mem_savings,
+        bandwidth_compression_ratio=bw_ratio,
+        facts=tuple(facts),
+        warnings=tuple(dict.fromkeys(warnings_list)),
+        recommendations=tuple(dict.fromkeys(recs)),
+    )
+    return stage_report, violations, prop_bounds
+
+
+def _select_auto_precision(
+    *,
+    owner: str,
+    term: Any,
+    target: str,
+    bounds: Any,
+    tol: float | None,
+    accum: Any,
+    sizes: Mapping[str, int],
+    reduction_len: int | None,
+    cond_est: float,
+    per_block_scale: bool,
+    error_model: Literal["worst_case", "rms"],
+    allow_non_ieee: bool,
+) -> tuple[PrecisionSpec, PrecisionSpec]:
+    """Select the narrowest/fastest ``(storage, accum)`` passing all checks."""
+    if tol is None:
+        raise ValueError("precision='auto' requires an explicit tolerance tol=...")
+    _check_pos_finite(tol, "tol")
+
+    candidates: list[tuple[str, str]] = []
+    if allow_non_ieee:
+        candidates.extend([
+            ("nvfp4_scaled", "fp32"),
+            ("fp8_e4m3_scaled", "fp32"),
+            ("bf16_fp32acc", "fp32"),
+            ("tf32", "fp32"),
+        ])
+    candidates.extend([
+        ("fp16_fp32acc", "fp32"),
+        ("fp32", "fp32"),
+        ("fp32", "fp64"),
+        ("fp64", "fp64"),
+    ])
+
+    pinned_accum = get_precision_spec(accum) if accum is not None else None
+    floating_names = [
+        name
+        for name, typ in (*term.params, *term.temporaries)
+        if _is_floating_or_complex_param(typ)
+    ]
+
+    passing: list[tuple[PrecisionSpec, PrecisionSpec, float]] = []
+    for s_name, a_name in candidates:
+        s_spec = PRECISION_SPECS[s_name]
+        a_spec = pinned_accum if pinned_accum is not None else PRECISION_SPECS[a_name]
+        if a_spec.storage_bits < s_spec.storage_bits:
+            continue
+        arr_map = {n: s_spec for n in floating_names}
+        st_rep, violations, _ = _verify_stage_precision(
+            owner=owner,
+            term=term,
+            arr_specs=arr_map,
+            primary_spec=s_spec,
+            accum_spec=a_spec,
+            target=target,
+            bounds=bounds,
+            tol=tol,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            cond_est=cond_est,
+            per_block_scale=per_block_scale,
+            error_model=error_model,
+        )
+        if not violations and st_rep.passed:
+            passing.append((s_spec, a_spec, st_rep.certified_error_bound))
+
+    if passing:
+        # Prefer narrowest storage, then fastest target peak, then narrowest accum
+        best_s, best_a, _ = min(
+            passing,
+            key=lambda item: (
+                item[0].bytes_per_elem,
+                -item[0].peak_multiplier(target),
+                item[1].storage_bits,
+            ),
+        )
+        return best_s, best_a
+
+    # Fallback to fp64 so caller can raise PrecisionBudgetError or inspect report
+    return PRECISION_SPECS["fp64"], (pinned_accum or PRECISION_SPECS["fp64"])
+
+
+def _target_supports_native_fp16(target: str) -> bool:
+    norm = target.strip().lower()
+    return (
+        norm == "opencl"
+        or norm.startswith("opencl:")
+        or norm == "cuda"
+        or norm.startswith("cuda:")
+    )
+
+
+def transform_schedule_precision(
+    schedule: Any,
+    spec: Any = "fp32",
+    *,
+    accum: Any = None,
+    bounds: Any = None,
+    tol: float | None = None,
+    reduction_len: int | None = None,
+    cond_est: float = 1.0,
+    per_block_scale: bool = False,
+    strict: bool = True,
+    error_model: Literal["worst_case", "rms"] = "worst_case",
+    allow_non_ieee: bool = False,
+) -> Any:
+    """Checked ``Schedule.precision(...)`` transform with formal verification.
+
+    Refines a ``Real`` / ``DType``-polymorphic or concrete ``Schedule`` into a
+    checked precision-refined ``Schedule``, discharging dynamic-range,
+    reduction-accumulator-width, and Higham error-bound obligations.
+    """
+    from loopty._schedule.helpers import _replaying
+    from loopty.schedule import Schedule
+
+    if not isinstance(schedule, Schedule):
+        schedule = Schedule(schedule)
+
+    source = schedule.source
+    term = schedule.term
+    target = schedule.target
+    sizes = schedule.sizes
+    owner = getattr(source, "__name__", getattr(source, "qualname", term.name))
+
+    if isinstance(spec, str) and spec.strip().lower() == "auto":
+        primary_spec, accum_spec = _select_auto_precision(
+            owner=owner,
+            term=term,
+            target=target,
+            bounds=bounds,
+            tol=tol,
+            accum=accum,
+            sizes=sizes,
+            reduction_len=reduction_len,
+            cond_est=cond_est,
+            per_block_scale=per_block_scale,
+            error_model=error_model,
+            allow_non_ieee=allow_non_ieee,
+        )
+        floating_names = [
+            name
+            for name, typ in (*term.params, *term.temporaries)
+            if _is_floating_or_complex_param(typ)
+        ]
+        arr_specs = {name: primary_spec for name in floating_names}
+    else:
+        arr_specs, primary_spec, accum_spec = _resolve_array_specs(term, spec, accum)
+
+    resolved_scale = bool(
+        per_block_scale
+        or primary_spec.is_block_scaled
+        or (isinstance(spec, PrecisionPlan) and spec.per_box_scale)
+    )
+    stage_report, violations, _prop_bounds = _verify_stage_precision(
+        owner=owner,
+        term=term,
+        arr_specs=arr_specs,
+        primary_spec=primary_spec,
+        accum_spec=accum_spec,
+        target=target,
+        bounds=bounds,
+        tol=tol,
+        sizes=sizes,
+        reduction_len=reduction_len,
+        cond_est=cond_est,
+        per_block_scale=resolved_scale,
+        error_model=error_model,
+    )
+
+    report = PrecisionReport(
+        name=owner,
+        target=target,
+        stages=(stage_report,),
+        tol=tol,
+        passed=stage_report.passed,
+        worst_error_bound=stage_report.certified_error_bound,
+        peak_dynamic_range=stage_report.peak_dynamic_range,
+        memory_savings_vs_fp64=stage_report.memory_savings_vs_fp64,
+        bandwidth_compression_ratio=stage_report.bandwidth_compression_ratio,
+        facts=stage_report.facts,
+        warnings=stage_report.warnings,
+        recommendations=stage_report.recommendations,
+    )
+
+    if violations and strict:
+        primary_fact = stage_report.facts[-1] if stage_report.facts else None
+        raise PrecisionBudgetError(
+            "; ".join(violations),
+            spec=primary_spec,
+            estimated_error=stage_report.certified_error_bound,
+            eps=tol,
+            fact=primary_fact,
+        )
+
+    # Determine concrete compilation dtypes vs host-side quantization wrapper
+    native_fp16 = _target_supports_native_fp16(target)
+    compile_map: dict[str, type[np.generic]] = {}
+    needs_runtime_quant = resolved_scale
+    for name, fspec in arr_specs.items():
+        sfmt = fspec.storage_fmt
+        if sfmt == "fp64":
+            compile_map[name] = np.float64
+        elif sfmt == "fp32":
+            compile_map[name] = np.float32
+        elif sfmt == "fp16" and native_fp16:
+            compile_map[name] = np.float16
+        else:
+            # Emulated narrow format on host C/Wasm (fp16/bf16/tf32/fp8/nvfp4):
+            # compile compute/accum in accum_fmt and quantize storage at boundary.
+            needs_runtime_quant = True
+            compile_map[name] = _numpy_dtype_for_format(accum_spec.storage_fmt)
+
+    compile_accum_dt: type[np.generic] | None = None
+    if stage_report.has_reduction:
+        acc_fmt = accum_spec.storage_fmt
+        if acc_fmt == "fp64":
+            compile_accum_dt = np.float64
+        elif acc_fmt == "fp32":
+            compile_accum_dt = np.float32
+        elif acc_fmt == "fp16" and native_fp16:
+            compile_accum_dt = np.float16
+        else:
+            compile_accum_dt = np.float32
+
+    if hasattr(source, "refine_precision"):
+        unique_compile = set(compile_map.values())
+        if len(unique_compile) == 1:
+            refined_source = source.refine_precision(
+                next(iter(unique_compile)), accum=compile_accum_dt
+            )
+        else:
+            refined_source = source.refine_precision(
+                compile_map, accum=compile_accum_dt
+            )
+    else:
+        refined_source = source
+
+    if refined_source is source:
+        out = schedule._clone()
+    else:
+        out = Schedule(
+            refined_source,
+            target=schedule._raw_target,
+            sizes=dict(schedule._sizes),
+            _layouts=dict(schedule._layouts) if schedule._layouts else None,
+        )
+        out._made_at = schedule._made_at
+        if schedule._steps:
+            out = _replaying(out, schedule._steps, schedule._steps_at)
+        if schedule._examples is not None:
+            out = out.example(**schedule._examples)
+
+    out._precision_report = report
+    out._precision_facts = stage_report.facts
+    if needs_runtime_quant:
+        mp_meta = MixedPrecisionSchedule(
+            schedule=out,
+            spec=replace(
+                primary_spec,
+                accum_fmt=accum_spec.storage_fmt,
+                accum_unit_roundoff=accum_spec.unit_roundoff,
+            ),
+            storage_fmt=stage_report.storage_fmt,
+            accum_fmt=accum_spec.storage_fmt,
+            per_block_scale=resolved_scale,
+            eps=tol,
+            cond_est=float(cond_est),
+            n=stage_report.reduction_length,
+            estimated_error=stage_report.certified_error_bound,
+            budget_ok=stage_report.passed,
+            is_specialized=True,
+            is_direct_compiled=False,
+            complex_mode=False,
+            fact=stage_report.facts[-1] if stage_report.facts else None,
+            target=target,
+            warnings=stage_report.warnings,
+        )
+        out._precision_runtime = (mp_meta, dict(arr_specs))
+    else:
+        out._precision_runtime = None
+    return out
+
+
+def schedule_precision_report(schedule: Any) -> PrecisionReport:
+    """Return the :class:`PrecisionReport` for ``schedule`` (existing or inferred)."""
+    existing = getattr(schedule, "_precision_report", None)
+    if isinstance(existing, PrecisionReport):
+        return existing
+
+    from loopty.term import Reduction
+
+    term = schedule.term
+    source = schedule.source
+    owner = getattr(source, "__name__", getattr(source, "qualname", term.name))
+    arr_specs: dict[str, PrecisionSpec] = {}
+    for name, typ in (*term.params, *term.temporaries):
+        if _is_floating_or_complex_param(typ):
+            dt = _compiled_param_dtype(typ)
+            arr_specs[name] = get_precision_spec(dt if dt is not None else np.float64)
+
+    primary_spec = (
+        min(arr_specs.values(), key=lambda s: (s.mantissa_bits, s.storage_bits))
+        if arr_specs
+        else PRECISION_SPECS["fp64"]
+    )
+    # Inspect explicit Reduction.dtype if set on term
+    explicit_acc: PrecisionSpec | None = None
+    for stmt in term.stmts:
+        stack: list[Any] = [stmt.expr]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, Reduction):
+                if node.op == "sum" and node.dtype is not None:
+                    explicit_acc = get_precision_spec(node.dtype)
+                stack.append(node.body)
+            elif isinstance(node, tuple | list):
+                stack.extend(node)
+            elif is_dataclass(node) or hasattr(node, "init_arg_names"):
+                from loopty.description import fast_init_args
+
+                stack.extend(fast_init_args(node))
+    accum_spec = explicit_acc or _resolve_accum_spec(primary_spec, None)
+    stage_report, _violations, _ = _verify_stage_precision(
+        owner=owner,
+        term=term,
+        arr_specs=arr_specs,
+        primary_spec=primary_spec,
+        accum_spec=accum_spec,
+        target=schedule.target,
+        bounds=None,
+        tol=None,
+        sizes=schedule.sizes,
+        reduction_len=None,
+        cond_est=1.0,
+        per_block_scale=False,
+        error_model="worst_case",
+    )
+    return PrecisionReport(
+        name=owner,
+        target=schedule.target,
+        stages=(stage_report,),
+        tol=None,
+        passed=stage_report.passed,
+        worst_error_bound=stage_report.certified_error_bound,
+        peak_dynamic_range=stage_report.peak_dynamic_range,
+        memory_savings_vs_fp64=stage_report.memory_savings_vs_fp64,
+        bandwidth_compression_ratio=stage_report.bandwidth_compression_ratio,
+        facts=stage_report.facts,
+        warnings=stage_report.warnings,
+        recommendations=stage_report.recommendations,
+    )
+
+
+def _match_stage_precision_spec(
+    stage_name: str, spec: Any
+) -> Any:
+    if not isinstance(spec, Mapping):
+        return spec
+    if stage_name in spec:
+        return spec[stage_name]
+    import fnmatch
+
+    for pat, val in spec.items():
+        if pat in ("*", "default"):
+            continue
+        if any(ch in pat for ch in "*?[") and fnmatch.fnmatchcase(stage_name, pat):
+            return val
+    if "*" in spec:
+        return spec["*"]
+    if "default" in spec:
+        return spec["default"]
+    return "fp32"
+
+
+def transform_pipeline_precision(
+    pipeline: Any,
+    spec: Any = "fp32",
+    *,
+    accum: Any = None,
+    bounds: Any = None,
+    tol: float | None = None,
+    reduction_len: int | None = None,
+    cond_est: float = 1.0,
+    sizes: Mapping[str, int] | None = None,
+    per_block_scale: bool = False,
+    strict: bool = True,
+    error_model: Literal["worst_case", "rms"] = "worst_case",
+    allow_non_ieee: bool = False,
+) -> Any:
+    """Checked ``Pipeline.precision(...)`` transform with stagewise bounds."""
+    from loopty._pipeline.arena import (
+        BufferSpec,
+        LoopStage,
+        Pipeline,
+        Stage,
+        _binding_target,
+    )
+    from loopty.schedule import Schedule
+
+    merged_sizes = {**getattr(pipeline, "size_hints", {}), **dict(sizes or {})}
+    # Normalize pipeline-level buffer bounds
+    all_bufs = (
+        set(pipeline._buffer_dtypes)
+        | set(pipeline._input_specs)
+        | set(pipeline._output_specs)
+        | set(pipeline._scratch_specs)
+    )
+    buf_bounds = _normalize_term_bounds(bounds, sorted(all_bufs))
+
+    stage_reports: list[StagePrecisionReport] = []
+    all_violations: list[str] = []
+    stage_transforms: dict[int, Stage] = {}
+    new_buf_dtypes: dict[str, Any] = {}
+
+    for flat in pipeline._flat_stages:
+        stage = flat.stage
+        stage_name = stage.name or flat.term.name
+        sched = (
+            stage.schedule
+            if isinstance(stage.schedule, Schedule)
+            else Schedule(stage.schedule)
+        )
+        # Map pipeline buffer bounds -> stage parameter bounds
+        stage_bounds: dict[str, tuple[float, float]] = {}
+        stage_smap = pipeline._stage_size_maps.get(flat.index, {})
+        stage_sizes = dict(merged_sizes)
+        for k_dim, mapped in stage_smap.items():
+            if mapped.isdigit():
+                stage_sizes[k_dim] = int(mapped)
+            elif mapped in merged_sizes:
+                stage_sizes[k_dim] = int(merged_sizes[mapped])
+
+        for pname, _ptype in flat.term.params:
+            target_buf, _off, lit = _binding_target(flat.resolved_args[pname])
+            if (
+                target_buf is None
+                and lit is not None
+                and isinstance(lit, int | float | np.number)
+            ):
+                v = float(lit)
+                stage_bounds[pname] = (v, v)
+            elif target_buf in buf_bounds:
+                lo, hi, min_nz = buf_bounds[target_buf]
+                if min_nz is not None:
+                    stage_bounds[pname] = {  # type: ignore[assignment]
+                        "lo": lo,
+                        "hi": hi,
+                        "min_nonzero_abs": min_nz,
+                    }
+                else:
+                    stage_bounds[pname] = (lo, hi)
+
+        stage_spec = _match_stage_precision_spec(stage_name, spec)
+        sched_with_sizes = (
+            Schedule(sched, sizes=stage_sizes)
+            if stage_sizes and stage_sizes != sched.sizes
+            else sched
+        )
+        try:
+            new_sched = transform_schedule_precision(
+                sched_with_sizes,
+                stage_spec,
+                accum=accum,
+                bounds=stage_bounds or None,
+                tol=tol,
+                reduction_len=reduction_len,
+                cond_est=cond_est,
+                per_block_scale=per_block_scale,
+                strict=False,
+                error_model=error_model,
+                allow_non_ieee=allow_non_ieee,
+            )
+        except Exception:
+            raise
+
+        st_rep = new_sched.precision_report().stages[0]
+        st_rep = replace(st_rep, stage_name=stage_name)
+        stage_reports.append(st_rep)
+        if not st_rep.passed:
+            for f in st_rep.facts:
+                if getattr(getattr(f, "status", None), "name", None) == "REFUTED":
+                    reason = f.provenance.get("reason", f.statement)
+                    all_violations.append(f"stage {stage_name!r}: {reason}")
+
+        # Propagate conservative output bounds back to pipeline buffer map
+        prop = _propagate_term_bounds(
+            flat.term,
+            _normalize_term_bounds(stage_bounds, list(st_rep.array_formats)),
+            sizes=stage_sizes,
+            reduction_len=reduction_len,
+        )
+        for pname, ptype in flat.term.params:
+            target_buf, _off, lit = _binding_target(flat.resolved_args[pname])
+            if target_buf is None or lit is not None:
+                continue
+            if pname in prop:
+                buf_bounds[target_buf] = _interval_hull(
+                    buf_bounds.get(target_buf), prop[pname]
+                ) or prop[pname]
+
+        # Record compiled dtypes of the transformed stage's parameters
+        for pname, ptype in new_sched.term.params:
+            target_buf, _off, lit = _binding_target(flat.resolved_args[pname])
+            if target_buf is None or lit is not None:
+                continue
+            dt = _compiled_param_dtype(ptype)
+            if dt is not None:
+                new_buf_dtypes[target_buf] = dt
+
+        stage_transforms[id(stage)] = Stage(
+            new_sched, args=dict(stage.args), name=stage.name
+        )
+
+    all_facts = tuple(f for st in stage_reports for f in st.facts)
+    all_warnings = tuple(dict.fromkeys(w for st in stage_reports for w in st.warnings))
+    all_recs = tuple(
+        dict.fromkeys(r for st in stage_reports for r in st.recommendations)
+    )
+    passed = all(st.passed for st in stage_reports)
+    worst_err = max((st.certified_error_bound for st in stage_reports), default=0.0)
+    peaks = [
+        st.peak_dynamic_range
+        for st in stage_reports
+        if st.peak_dynamic_range is not None
+    ]
+    peak_dyn = max(peaks) if peaks else None
+    avg_mem = (
+        sum(st.memory_savings_vs_fp64 for st in stage_reports) / len(stage_reports)
+        if stage_reports
+        else 0.0
+    )
+    avg_bw = 1.0 / (1.0 - avg_mem) if avg_mem < 1.0 else math.inf
+    target = (
+        getattr(pipeline._flat_stages[0].stage.schedule, "target", "c")
+        if pipeline._flat_stages
+        else "c"
+    )
+    report = PrecisionReport(
+        name=pipeline.name,
+        target=target,
+        stages=tuple(stage_reports),
+        tol=tol,
+        passed=passed,
+        worst_error_bound=worst_err,
+        peak_dynamic_range=peak_dyn,
+        memory_savings_vs_fp64=avg_mem,
+        bandwidth_compression_ratio=avg_bw,
+        facts=all_facts,
+        warnings=all_warnings,
+        recommendations=all_recs,
+    )
+
+    if not passed and strict:
+        first_refuted = next(
+            (
+                f
+                for f in all_facts
+                if getattr(getattr(f, "status", None), "name", None) == "REFUTED"
+            ),
+            None,
+        )
+        raise PrecisionBudgetError(
+            "; ".join(all_violations)
+            or f"pipeline {pipeline.name!r} failed precision check",
+            estimated_error=worst_err,
+            eps=tol,
+            fact=first_refuted,
+        )
+
+    def _rebuild_nodes(
+        nodes: Sequence[Stage | LoopStage],
+    ) -> list[Stage | LoopStage]:
+        out_nodes: list[Stage | LoopStage] = []
+        for node in nodes:
+            if isinstance(node, LoopStage):
+                out_nodes.append(
+                    LoopStage(
+                        node.var,
+                        node.count,
+                        _rebuild_nodes(node.stages),
+                        name=node.name,
+                    )
+                )
+            else:
+                out_nodes.append(stage_transforms.get(id(node), node))
+        return out_nodes
+
+    def _retype_specs(spec_map: Mapping[str, BufferSpec]) -> dict[str, BufferSpec]:
+        rebuilt: dict[str, BufferSpec] = {}
+        for name, bspec in spec_map.items():
+            new_dt = new_buf_dtypes.get(name, bspec.dtype)
+            rebuilt[name] = replace(bspec, dtype=new_dt)
+        return rebuilt
+
+    new_pipe = Pipeline(
+        pipeline.name,
+        _rebuild_nodes(pipeline.stages),
+        inputs=_retype_specs(pipeline._input_specs),
+        outputs=_retype_specs(pipeline._output_specs),
+        buffers=_retype_specs(pipeline._scratch_specs),
+        alignment=pipeline.alignment,
+        size_hints=merged_sizes or None,
+    )
+    new_pipe._precision_report = report
+    return new_pipe
+
+
+def pipeline_precision_report(pipeline: Any) -> PrecisionReport:
+    """Return the :class:`PrecisionReport` for ``pipeline`` (existing or inferred)."""
+    existing = getattr(pipeline, "_precision_report", None)
+    if isinstance(existing, PrecisionReport):
+        return existing
+
+    from loopty.schedule import Schedule
+
+    stage_reports: list[StagePrecisionReport] = []
+    for flat in pipeline._flat_stages:
+        stage = flat.stage
+        stage_name = stage.name or flat.term.name
+        sched = (
+            stage.schedule
+            if isinstance(stage.schedule, Schedule)
+            else Schedule(stage.schedule)
+        )
+        st_rep = schedule_precision_report(sched).stages[0]
+        stage_reports.append(replace(st_rep, stage_name=stage_name))
+
+    all_facts = tuple(f for st in stage_reports for f in st.facts)
+    all_warnings = tuple(dict.fromkeys(w for st in stage_reports for w in st.warnings))
+    all_recs = tuple(
+        dict.fromkeys(r for st in stage_reports for r in st.recommendations)
+    )
+    worst_err = max((st.certified_error_bound for st in stage_reports), default=0.0)
+    peaks = [
+        st.peak_dynamic_range
+        for st in stage_reports
+        if st.peak_dynamic_range is not None
+    ]
+    peak_dyn = max(peaks) if peaks else None
+    avg_mem = (
+        sum(st.memory_savings_vs_fp64 for st in stage_reports) / len(stage_reports)
+        if stage_reports
+        else 0.0
+    )
+    avg_bw = 1.0 / (1.0 - avg_mem) if avg_mem < 1.0 else math.inf
+    target = (
+        getattr(pipeline._flat_stages[0].stage.schedule, "target", "c")
+        if pipeline._flat_stages
+        else "c"
+    )
+    return PrecisionReport(
+        name=pipeline.name,
+        target=target,
+        stages=tuple(stage_reports),
+        tol=None,
+        passed=all(st.passed for st in stage_reports),
+        worst_error_bound=worst_err,
+        peak_dynamic_range=peak_dyn,
+        memory_savings_vs_fp64=avg_mem,
+        bandwidth_compression_ratio=avg_bw,
+        facts=all_facts,
+        warnings=all_warnings,
+        recommendations=all_recs,
+    )
 
 
 # }}}

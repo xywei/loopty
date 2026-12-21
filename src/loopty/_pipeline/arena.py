@@ -787,6 +787,7 @@ class Pipeline:
         self._arena_plan_cache: dict[
             tuple[tuple[tuple[str, int], ...], int], ArenaPlan
         ] = {}
+        self._precision_report: Any = None
         self._analyze()
 
     def _analyze(self) -> None:
@@ -862,6 +863,100 @@ class Pipeline:
                     self._buffer_is_scalar[name] = False
                 elif spec.is_scalar:
                     self._buffer_is_scalar[name] = True
+
+        # Pass 0.5: unify polymorphic (unbound DType) stages against concrete
+        # pipeline BufferSpec / non-polymorphic stage dtypes (e.g. float32 W7A8).
+        known_dtypes: dict[str, Any] = dict(self._buffer_dtypes)
+        for flat in self._flat_stages:
+            src_k = getattr(flat.stage.schedule, "source", flat.stage.schedule)
+            unbound = tuple(getattr(src_k, "unbound_type_params", ()))
+            p_dts = getattr(src_k, "_param_dtypes", {}) if unbound else {}
+            loop_vars = {lp.var for lp in flat.loop_stack}
+            for pname, ptype in flat.term.params:
+                if pname in p_dts:
+                    continue
+                target, _off, lit = _binding_target(flat.resolved_args[pname])
+                if (target is None and lit is not None) or target in loop_vars:
+                    continue
+                assert target is not None
+                if isinstance(ptype, ArrType):
+                    known_dtypes.setdefault(target, _resolve_numpy_dtype(ptype.dtype))
+
+        stage_replacements: dict[int, Stage] = {}
+        for _ in range(max(2, len(self._flat_stages) + 1)):
+            progressed = False
+            for flat in self._flat_stages:
+                sched_obj = flat.stage.schedule
+                src_k = getattr(sched_obj, "source", sched_obj)
+                unbound = tuple(getattr(src_k, "unbound_type_params", ()))
+                if not unbound or not hasattr(sched_obj, "specialize"):
+                    continue
+                p_dts = getattr(src_k, "_param_dtypes", {})
+                loop_vars = {lp.var for lp in flat.loop_stack}
+                bindings: dict[Any, Any] = {}
+                for dt in unbound:
+                    seen: set[Any] = set()
+                    for pname, param_dt in p_dts.items():
+                        if param_dt != dt or pname not in flat.resolved_args:
+                            continue
+                        target, _off, lit = _binding_target(flat.resolved_args[pname])
+                        if target is None and lit is not None:
+                            if hasattr(lit, "dtype"):
+                                seen.add(_resolve_numpy_dtype(lit.dtype))
+                            continue
+                        if target in loop_vars or target is None:
+                            continue
+                        if target in known_dtypes:
+                            seen.add(known_dtypes[target])
+                    if len(seen) == 1:
+                        chosen = next(iter(seen))
+                        try:
+                            bindings[dt] = dt.check(chosen)
+                        except TypeError:
+                            pass
+                if not bindings:
+                    continue
+                spec_sched = sched_obj.specialize(bindings)
+                if spec_sched is sched_obj:
+                    continue
+                new_stage = replace(flat.stage, schedule=spec_sched)
+                new_term = _stage_term(new_stage)
+                stage_replacements[id(flat.stage)] = new_stage
+                flat.stage = new_stage
+                flat.term = new_term
+                for pname, ptype in new_term.params:
+                    target, _off, lit = _binding_target(flat.resolved_args[pname])
+                    if (target is None and lit is not None) or target in loop_vars:
+                        continue
+                    assert target is not None
+                    if isinstance(ptype, ArrType):
+                        known_dtypes.setdefault(
+                            target, _resolve_numpy_dtype(ptype.dtype)
+                        )
+                progressed = True
+            if not progressed:
+                break
+
+        if stage_replacements:
+            def _rewrite_nodes(
+                nodes: tuple[Stage | LoopStage, ...],
+            ) -> tuple[Stage | LoopStage, ...]:
+                rebuilt: list[Stage | LoopStage] = []
+                for node in nodes:
+                    if isinstance(node, LoopStage):
+                        rebuilt.append(
+                            LoopStage(
+                                node.var,
+                                node.count,
+                                _rewrite_nodes(node.stages),
+                                name=node.name,
+                            )
+                        )
+                    else:
+                        rebuilt.append(stage_replacements.get(id(node), node))
+                return tuple(rebuilt)
+
+            self.stages = _rewrite_nodes(self.stages)
 
         # Pass 1: discover internal buffers, infer & validate dtypes, classify scalars
         for flat in self._flat_stages:
@@ -1591,6 +1686,52 @@ class Pipeline:
             shape_hints=shape_hints, precision_candidates=precision_candidates,
             output_demand=output_demand,
         )
+
+    def precision(
+        self,
+        spec: Any = "fp32",
+        *,
+        accum: Any = None,
+        bounds: Any = None,
+        tol: float | None = None,
+        reduction_len: int | None = None,
+        cond_est: float = 1.0,
+        sizes: Mapping[str, int] | None = None,
+        per_block_scale: bool = False,
+        strict: bool = True,
+        error_model: str = "worst_case",
+        allow_non_ieee: bool = False,
+    ) -> Pipeline:
+        """Transform every stage of this pipeline with checked precision refinement.
+
+        Accepts uniform precision (``"fp64"``, ``"fp32"``, ``"fp16"``, ``"bf16"``),
+        tolerance-driven auto-selection (``"auto"`` with ``tol=...``), or a
+        per-stage mapping (e.g. ``{"mha": "fp32", "*": "fp16"}``). Propagates
+        value-range intervals across stages and refuses unsafe lowerings with
+        :class:`~loopty.precision.PrecisionBudgetError` when ``strict=True``.
+        """
+        from loopty.precision import transform_pipeline_precision
+
+        return transform_pipeline_precision(
+            self,
+            spec,
+            accum=accum,
+            bounds=bounds,
+            tol=tol,
+            reduction_len=reduction_len,
+            cond_est=cond_est,
+            sizes=sizes,
+            per_block_scale=per_block_scale,
+            strict=strict,
+            error_model=error_model,  # type: ignore[arg-type]
+            allow_non_ieee=allow_non_ieee,
+        )
+
+    def precision_report(self) -> Any:
+        """Return the :class:`~loopty.precision.PrecisionReport` for this pipeline."""
+        from loopty.precision import pipeline_precision_report
+
+        return pipeline_precision_report(self)
 
     def _symbolic_arena_bytes(
         self, sizes: Mapping[str, int], alignment: int | None = None

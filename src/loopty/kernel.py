@@ -696,7 +696,11 @@ class _Decorated:
         raw = self._raw_annotations
         type_bindings = getattr(self, "_type_bindings", {})
         const_values = self._effective_const_values_for_annotations()
-        return _specialize.substitute_annotations(raw, type_bindings, const_values)
+        out = _specialize.substitute_annotations(raw, type_bindings, const_values)
+        precision_overrides = getattr(self, "_precision_overrides", None)
+        if precision_overrides:
+            out = _apply_precision_overrides(out, precision_overrides, self.qualname)
+        return out
 
     def _effective_const_values_for_annotations(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -813,10 +817,21 @@ class _Decorated:
         ordered_consts = {
             name: merged_consts[name] for name in consts if name in merged_consts
         }
-        cache_key = (tuple(ordered_types.items()), tuple(ordered_consts.items()))
+        prec_overrides = getattr(self, "_precision_overrides", None) or {}
+        accum_dtype = getattr(self, "_accum_dtype", None)
+        cache_key = (
+            tuple(ordered_types.items()),
+            tuple(ordered_consts.items()),
+            tuple(sorted(prec_overrides.items())),
+            accum_dtype,
+        )
         cached = origin._specializations.get(cache_key)
         if cached is not None:
             return cached
+        extra_kw: dict[str, Any] = {}
+        if isinstance(self, Kernel):
+            extra_kw["_precision_overrides"] = prec_overrides or None
+            extra_kw["_accum_dtype"] = accum_dtype
         specialized = type(self)(
             origin.fn,
             uses=origin.uses,
@@ -824,6 +839,7 @@ class _Decorated:
             _type_bindings=ordered_types,
             _const_values=ordered_consts,
             _warn=False,
+            **extra_kw,
         )
         origin._specializations[cache_key] = specialized
         return specialized
@@ -847,6 +863,250 @@ class _Decorated:
         )
 
 
+def _is_real_sort(sort: Any) -> bool:
+    """Whether ``sort`` is the exact mathematical ``Real`` sort (not ``Real.exact``)."""
+    return getattr(sort, "name", None) == "Real"
+
+
+def _is_refinable_real_sort(sort: Any) -> bool:
+    """Whether ``sort`` can be refined by precision lowering (Real or float dtype)."""
+    if isinstance(sort, _specialize.DType):
+        return sort.kind in (None, "floating", "inexact", "signed")
+    name = getattr(sort, "name", None)
+    if name in ("Real", "Real.exact"):
+        return True
+    if sort is float:
+        return True
+    if isinstance(sort, np.dtype):
+        return sort.kind == "f"
+    if isinstance(sort, type) and issubclass(sort, np.floating):
+        return True
+    return False
+
+
+def _apply_precision_overrides(
+    annotations: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+    qualname: str,
+) -> dict[str, Any]:
+    """Apply per-name or wildcard (``'*'``) precision overrides to annotations."""
+    wildcard = overrides.get("*")
+    out: dict[str, Any] = {}
+    for name, ann in annotations.items():
+        if name == "return":
+            out[name] = ann
+            continue
+        explicit = overrides.get(name)
+        if isinstance(ann, _arr.ArrSpec):
+            if explicit is not None:
+                if not _is_refinable_real_sort(ann.dtype):
+                    raise TypeError(
+                        f"{qualname}: cannot override non-floating array "
+                        f"{name!r} (dtype={ann.dtype!r}) to {explicit!r}"
+                    )
+                out[name] = dataclasses.replace(ann, dtype=explicit)
+            elif wildcard is not None and _is_refinable_real_sort(ann.dtype):
+                out[name] = dataclasses.replace(ann, dtype=wildcard)
+            else:
+                out[name] = ann
+        else:
+            if explicit is not None:
+                if not _is_refinable_real_sort(ann):
+                    raise TypeError(
+                        f"{qualname}: cannot override non-floating scalar "
+                        f"{name!r} (sort={ann!r}) to {explicit!r}"
+                    )
+                out[name] = explicit
+            elif wildcard is not None and _is_refinable_real_sort(ann):
+                out[name] = wildcard
+            else:
+                out[name] = ann
+    return out
+
+
+def _normalize_precision_dtype(spec: Any) -> Any:
+    """Resolve a precision name, PrecisionSpec, or NumPy dtype to a scalar type."""
+    if isinstance(spec, str):
+        norm = spec.strip().lower()
+        alias_map: dict[str, Any] = {
+            "fp64": np.float64,
+            "float64": np.float64,
+            "f64": np.float64,
+            "double": np.float64,
+            "fp32": np.float32,
+            "float32": np.float32,
+            "f32": np.float32,
+            "float": np.float32,
+            "single": np.float32,
+            "fp16": np.float16,
+            "float16": np.float16,
+            "f16": np.float16,
+            "half": np.float16,
+            "fp16_fp32acc": np.float16,
+            "bf16": np.float32,
+            "bfloat16": np.float32,
+            "bf16_fp32acc": np.float32,
+            "tf32": np.float32,
+            "complex64": np.complex64,
+            "c64": np.complex64,
+            "complex128": np.complex128,
+            "c128": np.complex128,
+        }
+        if norm in alias_map:
+            return alias_map[norm]
+    if hasattr(spec, "storage_fmt") and hasattr(spec, "accum_fmt"):
+        return _normalize_precision_dtype(spec.storage_fmt)
+    return _specialize.normalize_dtype(spec)
+
+
+def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
+    """Attach explicit ``accum_dtype`` to floating-point sum reductions in ``term``."""
+    from pymbolic.mapper import IdentityMapper
+
+    arr_sorts = {
+        name: typ.dtype
+        for name, typ in (*term.params, *term.temporaries)
+        if isinstance(typ, _term.ArrType)
+    }
+    scalar_sorts = {
+        name: typ
+        for name, typ in term.params
+        if not isinstance(typ, _term.ArrType)
+    }
+
+    def _is_float_sort(sort: Any) -> bool:
+        st = _contract.compiled_storage(sort)
+        return st is not None and st.kind == "f"
+
+    def _body_is_floating(expr: Any, assignee_name: str) -> bool:
+        has_float = False
+        has_any = False
+        stack = [expr]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, _term.Access):
+                has_any = True
+                if _is_float_sort(arr_sorts.get(node.array)):
+                    has_float = True
+            elif isinstance(node, prim.Subscript) and isinstance(
+                node.aggregate, prim.Variable
+            ):
+                has_any = True
+                if _is_float_sort(arr_sorts.get(node.aggregate.name)):
+                    has_float = True
+            elif isinstance(node, _term.Reduction):
+                stack.append(node.body)
+            elif isinstance(node, prim.Variable):
+                if node.name in scalar_sorts:
+                    has_any = True
+                    if _is_float_sort(scalar_sorts[node.name]):
+                        has_float = True
+            elif isinstance(node, float | np.floating):
+                has_any = True
+                has_float = True
+            elif isinstance(node, tuple | list):
+                stack.extend(node)
+            elif isinstance(node, prim.ExpressionNode):
+                from loopty.description import fast_init_args
+
+                stack.extend(fast_init_args(node))
+        if has_float:
+            return True
+        if not has_any:
+            return _is_float_sort(arr_sorts.get(assignee_name))
+        return False
+
+    class _AccumRewriter(IdentityMapper):
+        def __init__(self, assignee_name: str) -> None:
+            super().__init__()
+            self._assignee = assignee_name
+
+        def rec_arith(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+            return self.rec(expr, *args, **kwargs)
+
+        def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(expr, _term.Access):
+                return expr
+            if isinstance(expr, _term.Reduction):
+                new_body = self.rec(expr.body)
+                if expr.op == "sum" and expr.dtype is None and _body_is_floating(
+                    expr.body, self._assignee
+                ):
+                    return dataclasses.replace(
+                        expr, body=new_body, dtype=accum_dtype
+                    )
+                if new_body is not expr.body:
+                    return dataclasses.replace(expr, body=new_body)
+                return expr
+            if isinstance(expr, tuple):
+                return tuple(self.rec(c) for c in expr)
+            cls_name = type(expr).__name__
+            if cls_name == "Abs":
+                operand = getattr(expr, "operand", getattr(expr, "child", None))
+                new_op = self.rec(operand)
+                return expr if new_op is operand else type(expr)(new_op)
+            if cls_name == "Extremum":
+                new_ch = tuple(self.rec(c) for c in expr.children)
+                return (
+                    expr
+                    if all(a is b for a, b in zip(new_ch, expr.children, strict=True))
+                    else type(expr)(expr.function, new_ch)
+                )
+            if isinstance(expr, prim.Sum):
+                new_ch = tuple(self.rec(c) for c in expr.children)
+                return (
+                    expr
+                    if all(a is b for a, b in zip(new_ch, expr.children, strict=True))
+                    else type(expr)(new_ch)
+                )
+            if isinstance(expr, prim.Product):
+                new_ch = tuple(self.rec(c) for c in expr.children)
+                return (
+                    expr
+                    if all(a is b for a, b in zip(new_ch, expr.children, strict=True))
+                    else type(expr)(new_ch)
+                )
+            if isinstance(expr, prim.Quotient):
+                num = self.rec(expr.numerator)
+                den = self.rec(expr.denominator)
+                return (
+                    expr
+                    if (num is expr.numerator and den is expr.denominator)
+                    else type(expr)(num, den)
+                )
+            if isinstance(expr, prim.If):
+                c = self.rec(expr.condition)
+                t = self.rec(expr.then)
+                e = self.rec(expr.else_)
+                return (
+                    expr
+                    if (c is expr.condition and t is expr.then and e is expr.else_)
+                    else type(expr)(c, t, e)
+                )
+            if isinstance(expr, prim.Call):
+                params = tuple(self.rec(p) for p in expr.parameters)
+                return (
+                    expr
+                    if all(a is b for a, b in zip(params, expr.parameters, strict=True))
+                    else type(expr)(expr.function, params)
+                )
+            return super().rec(expr, *args, **kwargs)
+
+    changed = False
+    new_stmts = []
+    for stmt in term.stmts:
+        mapper = _AccumRewriter(stmt.assignee.array)
+        new_expr = mapper.rec(stmt.expr)
+        if new_expr is not stmt.expr:
+            changed = True
+            new_stmts.append(dataclasses.replace(stmt, expr=new_expr))
+        else:
+            new_stmts.append(stmt)
+    if not changed:
+        return term
+    return dataclasses.replace(term, stmts=tuple(new_stmts))
+
+
 class Kernel(_Decorated):
     """A decorated kernel: callable natively, traceable, registered."""
 
@@ -858,6 +1118,8 @@ class Kernel(_Decorated):
         _origin: Kernel | None = None,
         _type_bindings: dict[DType, Any] | None = None,
         _const_values: dict[str, Any] | None = None,
+        _precision_overrides: Mapping[str, Any] | None = None,
+        _accum_dtype: Any = None,
         _warn: bool = True,
         _annotation_locals: dict[str, Any] | None = None,
     ) -> None:
@@ -870,6 +1132,8 @@ class Kernel(_Decorated):
         self._origin: Kernel | None = _origin
         self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
         self._const_values: dict[str, Any] = dict(_const_values or {})
+        self._precision_overrides: dict[str, Any] = dict(_precision_overrides or {})
+        self._accum_dtype: Any = _accum_dtype
         self._specializations: dict[tuple[Any, ...], Kernel] = {}
         self._type_params_cache: tuple[DType, ...] | None = None
         self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
@@ -881,13 +1145,38 @@ class Kernel(_Decorated):
         self._exec_fn_cache: Any = None
         self._local_types_cache: dict[str, ArrType] | None = None
         self._scratch_warned: bool = False
-        if self._type_bindings or self._const_values:
+        if (
+            self._type_bindings
+            or self._const_values
+            or self._precision_overrides
+            or self._accum_dtype is not None
+        ):
             base = _origin if _origin is not None else self
-            label, suffix = _specialize.format_specialization(
-                self._type_bindings, self._const_values
-            )
-            self.__name__ = f"{base._base_name}__{suffix}"
-            self.qualname = f"{base.qualname}[{label}]"
+            label_parts: list[str] = []
+            suffix_parts: list[str] = []
+            if self._type_bindings or self._const_values:
+                lbl, sfx = _specialize.format_specialization(
+                    self._type_bindings, self._const_values
+                )
+                if lbl:
+                    label_parts.append(lbl)
+                if sfx:
+                    suffix_parts.append(sfx)
+            if self._precision_overrides:
+                for k, v in sorted(self._precision_overrides.items()):
+                    vname = _specialize._dtype_label(v)
+                    if k == "*":
+                        label_parts.append(f"precision={vname}")
+                        suffix_parts.append(vname)
+                    else:
+                        label_parts.append(f"{k}={vname}")
+                        suffix_parts.append(f"{k}_{vname}")
+            if self._accum_dtype is not None:
+                aname = _specialize._dtype_label(self._accum_dtype)
+                label_parts.append(f"accum={aname}")
+                suffix_parts.append(f"{aname}acc")
+            self.__name__ = f"{base._base_name}__{'__'.join(suffix_parts)}"
+            self.qualname = f"{base.qualname}[{', '.join(label_parts)}]"
         #: The theorems the kernel cites (``@kernel(uses=[...])``), offered as
         #: hypotheses where its postcondition is decided, and applied to it
         #: (:mod:`loopty.dataflow`).
@@ -924,9 +1213,130 @@ class Kernel(_Decorated):
         if not raw:
             return {}
         const_values = self._effective_const_values_for_annotations()
-        return _specialize.substitute_annotations(
+        out = _specialize.substitute_annotations(
             raw, self._type_bindings, const_values
         )
+        if self._precision_overrides:
+            out = _apply_precision_overrides(
+                out, self._precision_overrides, self.qualname
+            )
+        return out
+
+    def refine_precision(
+        self,
+        precision: Any = None,
+        *,
+        accum: Any = None,
+    ) -> Kernel:
+        """Return a cached kernel with ``Real`` / floating types refined.
+
+        Supports both ``DType(..., default=Real)`` kernels and plain ``Real``
+        kernels, uniform precision (e.g. ``"fp32"``, ``"fp16"``, ``np.float32``),
+        per-array mixed-precision mappings (e.g. ``{"x": "fp16", "out": "fp32"}``),
+        and explicit reduction accumulator dtypes (e.g. ``accum="fp32"``).
+        """
+        origin = self._origin if self._origin is not None else self
+        all_names = (
+            set(origin._raw_annotations) - {"return"}
+        ) | set(origin._raw_body_annotations)
+
+        overrides: dict[str, Any] = dict(self._precision_overrides)
+        merged_types = dict(self._type_bindings)
+        accum_dt = (
+            _normalize_precision_dtype(accum)
+            if accum is not None
+            else self._accum_dtype
+        )
+
+        if precision is not None:
+            if isinstance(precision, Mapping):
+                for key, val in precision.items():
+                    if key in ("*", "default"):
+                        overrides["*"] = _normalize_precision_dtype(val)
+                    else:
+                        if key not in all_names:
+                            known = ", ".join(sorted(all_names)) or "none"
+                            raise KeyError(
+                                f"{origin.qualname} has no parameter or local array "
+                                f"{key!r}; known names: {known}"
+                            )
+                        overrides[key] = _normalize_precision_dtype(val)
+                if "*" in overrides:
+                    for dt in origin.type_params:
+                        if dt.kind in (None, "floating", "inexact", "signed"):
+                            merged_types[dt] = dt.check(overrides["*"])
+            else:
+                norm_dt = _normalize_precision_dtype(precision)
+                # Bind floating DType params when present AND set wildcard for Real
+                bound_any_dt = False
+                for dt in origin.type_params:
+                    if dt.kind in (None, "floating", "inexact", "signed"):
+                        merged_types[dt] = dt.check(norm_dt)
+                        bound_any_dt = True
+                if not bound_any_dt or any(
+                    _is_real_sort(
+                        ann.dtype if isinstance(ann, _arr.ArrSpec) else ann
+                    )
+                    for k, ann in (
+                        *origin._raw_annotations.items(),
+                        *origin._raw_body_annotations.items(),
+                    )
+                    if k != "return"
+                ):
+                    overrides["*"] = norm_dt
+
+        # Validate overrides eagerly so non-floating params fail immediately
+        if overrides:
+            probe_params = _specialize.substitute_annotations(
+                origin._raw_annotations,
+                merged_types,
+                self._effective_const_values_for_annotations(),
+            )
+            _apply_precision_overrides(probe_params, overrides, origin.qualname)
+            if origin._raw_body_annotations:
+                probe_body = _specialize.substitute_annotations(
+                    origin._raw_body_annotations,
+                    merged_types,
+                    self._effective_const_values_for_annotations(),
+                )
+                _apply_precision_overrides(probe_body, overrides, origin.qualname)
+
+        if (
+            merged_types == self._type_bindings
+            and overrides == self._precision_overrides
+            and accum_dt == self._accum_dtype
+        ):
+            return self
+
+        ordered_types = {
+            dt: merged_types[dt] for dt in origin.type_params if dt in merged_types
+        }
+        ordered_consts = {
+            name: self._const_values[name]
+            for name in origin.const_params
+            if name in self._const_values
+        }
+        cache_key = (
+            tuple(ordered_types.items()),
+            tuple(ordered_consts.items()),
+            tuple(sorted(overrides.items())),
+            accum_dt,
+        )
+        cached = origin._specializations.get(cache_key)
+        if cached is not None:
+            return cached
+        refined = Kernel(
+            origin.fn,
+            uses=origin.uses,
+            _origin=origin,
+            _type_bindings=ordered_types,
+            _const_values=ordered_consts,
+            _precision_overrides=overrides or None,
+            _accum_dtype=accum_dt,
+            _warn=False,
+        )
+        origin._specializations[cache_key] = refined
+        return refined
 
     @property
     def local_types(self) -> dict[str, ArrType]:
@@ -1162,6 +1572,42 @@ class Kernel(_Decorated):
             )
             specialized = self.specialize(type_bindings, **const_bindings)
             return specialized(**runtime)
+        if (
+            not self._precision_overrides
+            and self.returns is None
+            and any(
+                isinstance(ann, _arr.ArrSpec) and _is_real_sort(ann.dtype)
+                for k, ann in self.annotations.items()
+                if k != "return"
+            )
+        ):
+            # Polymorphic native dispatch for bare-Real kernels on float32/float16:
+            # trigger only when every Real array shares one narrower IEEE float dtype.
+            bound_probe = self._bound(args, kwargs)
+            real_arr_dtypes: set[np.dtype] = set()
+            all_floating = True
+            for pname, ann in self.annotations.items():
+                if pname == "return" or not (
+                    isinstance(ann, _arr.ArrSpec) and _is_real_sort(ann.dtype)
+                ):
+                    continue
+                if pname not in bound_probe:
+                    continue
+                val = bound_probe[pname]
+                buf = val.numpy() if isinstance(val, _arr.Arr) else val
+                if not isinstance(buf, np.ndarray):
+                    continue
+                if buf.dtype.kind != "f":
+                    all_floating = False
+                    break
+                real_arr_dtypes.add(buf.dtype)
+            if (
+                all_floating
+                and len(real_arr_dtypes) == 1
+                and next(iter(real_arr_dtypes)).type in (np.float16, np.float32)
+            ):
+                chosen_dt = next(iter(real_arr_dtypes)).type
+                return self.refine_precision(chosen_dt)(*args, **kwargs)
         filled = None
         if self.returns is not None:
             name = _trace.result_name(self.arg_types)
@@ -1341,13 +1787,15 @@ class Kernel(_Decorated):
             ):
                 return exec_fn(*positional, **keywords)
         finally:
-            for name, copy in declared.items():
+            for name, arr_copy in declared.items():
                 # A storage copy is of an array the body only reads.
                 if (
                     name not in stored and (written is None or name in written)
-                    and copy.numpy() is not bound[name].numpy()
+                    and arr_copy.numpy() is not bound[name].numpy()
                 ):
-                    bound[name].load(copy.storage, copy.numpy(), copy.domain)
+                    bound[name].load(
+                        arr_copy.storage, arr_copy.numpy(), arr_copy.domain
+                    )
 
     def _written_parameters(self) -> set[str] | None:
         """The parameters the body writes, from its term, or ``None``."""
@@ -1461,9 +1909,12 @@ class Kernel(_Decorated):
         self._tracing = True
         try:
             with _specialize.push_specialization(effective_types, effective_consts):
-                self._term = _trace.trace(
+                traced = _trace.trace(
                     self, self.annotations, const_values=effective_consts
                 )
+                if self._accum_dtype is not None:
+                    traced = _rewrite_term_accum_dtype(traced, self._accum_dtype)
+                self._term = traced
         finally:
             self._tracing = False
         self._facts = None

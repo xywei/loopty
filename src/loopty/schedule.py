@@ -473,6 +473,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._kept: dict[str, tuple[str, str]] = {}
         self._scoped_memory: dict[str, str] = {}
         self._iname_origin: dict[str, str] = {}
+        self._precision_report: Any = None
+        self._precision_facts: tuple[Any, ...] = ()
+        self._precision_runtime: Any = None
         self._drop_unseen_zeros()
         if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             self._kernel = _materialize_scoped_temps(
@@ -671,12 +674,22 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             self.require_buildable()
             device_ord = queue if isinstance(queue, int) else 0
             _, unit, _, _ = _resolve(self, running=False)
-            return cuda_compiled(unit, device=device_ord)
-        if getattr(self._source, "is_generic", False):
-            return PolymorphicCompiled(self, queue)
-        if self._workgroup_plan is not None and self._target == "opencl":
-            return AdaptiveCompiled(self, queue)
-        return Compiled(self, queue)
+            inner: Any = cuda_compiled(unit, device=device_ord)
+        elif getattr(self._source, "is_generic", False):
+            inner = PolymorphicCompiled(self, queue)
+        elif self._workgroup_plan is not None and self._target == "opencl":
+            inner = AdaptiveCompiled(self, queue)
+        else:
+            inner = Compiled(self, queue)
+        prec_rt = self.__dict__.get("_precision_runtime")
+        if prec_rt is not None:
+            from loopty.precision import MixedPrecisionCompiled
+
+            mp_meta, per_array_specs = prec_rt
+            return MixedPrecisionCompiled(
+                mp_meta, inner, queue=queue, per_array_specs=per_array_specs
+            )
+        return inner
 
     def launch(
         self,
@@ -5457,7 +5470,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         )
 
     def facts(self) -> tuple:
-        """Facts of the steps taken so far: term steps' rows, then casts'."""
+        """Facts of the steps taken so far: term steps' rows, casts', and precision."""
         self._ensure_buildable()
         steps = (
             *self.__dict__.get("_rewrites", ()),
@@ -5466,7 +5479,51 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             *self.__dict__.get("_implementations", ()),
         )
         rows = tuple(fact for step in steps for fact in step.facts(self))
-        return (*rows, *self._facts)
+        prec_facts = self.__dict__.get("_precision_facts", ())
+        return (*rows, *self._facts, *prec_facts)
+
+    def precision(
+        self,
+        spec: Any = "fp32",
+        *,
+        accum: Any = None,
+        bounds: Any = None,
+        tol: float | None = None,
+        reduction_len: int | None = None,
+        cond_est: float = 1.0,
+        per_block_scale: bool = False,
+        strict: bool = True,
+        error_model: str = "worst_case",
+        allow_non_ieee: bool = False,
+    ) -> Schedule:
+        """Transform a ``Real``/polymorphic schedule into a checked target precision.
+
+        Verifies dynamic-range safety, reduction accumulator width, and Higham
+        mixed-precision error bounds before lowering. Refuses unsafe precision
+        drops with :class:`~loopty.precision.PrecisionBudgetError` when
+        ``strict=True``.
+        """
+        from loopty.precision import transform_schedule_precision
+
+        return transform_schedule_precision(
+            self,
+            spec,
+            accum=accum,
+            bounds=bounds,
+            tol=tol,
+            reduction_len=reduction_len,
+            cond_est=cond_est,
+            per_block_scale=per_block_scale,
+            strict=strict,
+            error_model=error_model,  # type: ignore[arg-type]
+            allow_non_ieee=allow_non_ieee,
+        )
+
+    def precision_report(self) -> Any:
+        """Return the :class:`~loopty.precision.PrecisionReport` for this schedule."""
+        from loopty.precision import schedule_precision_report
+
+        return schedule_precision_report(self)
 
     def artifact_facts(self, arguments: Mapping[str, Any] | None = None) -> tuple:
         """What the compiled library of this schedule does, read off the build."""

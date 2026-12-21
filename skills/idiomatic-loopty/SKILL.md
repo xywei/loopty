@@ -33,7 +33,9 @@ to hand-tuning or benchmarking.
 
 ### Step 1 — Write a minimal, textbook `@kernel`
 - Declare symbolic dimensions with `dims("M K N")`, generic element types with
-  `DType("T", default=Real)`, and compile-time flags with `Const[bool]`.
+  `DType("T", default=Real, kind="floating")` (or `Real` directly), and
+  compile-time flags with `Const[bool]`. Keep mathematical literals plain
+  (`0.5`, `1.0`) rather than hardcoding `np.float32(...)` casts.
 - Use typed index spaces (`Fin[n]`, `Ragged("csr")`, `Where[...]`,
   `Distinct[Fin[m]]`) and generator reductions (`reduce_sum`, `reduce_max`,
   `reduce_min`, `argmin`, `argmax`).
@@ -68,7 +70,12 @@ to hand-tuning or benchmarking.
 - Apply checked single-kernel transformations on `Schedule`:
   `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`,
   `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.parallel_for`,
-  `.parallel_reduce`, `.quantize`, `.tile_waterfall`, `.specialize_when`.
+  `.parallel_reduce`, `.precision`, `.quantize`, `.tile_waterfall`,
+  `.specialize_when`.
+- Refine `Real`-polymorphic kernels and pipelines via checked
+  `sched.precision("fp16", accum="fp32", bounds=..., tol=...)` or
+  `pipe.precision("auto", tol=1e-5, bounds=...)` and inspect
+  `sched.precision_report()` / `pipe.precision_report()` / `trace_precision(...)`.
 - Fuse producer–consumer kernels with `fuse_kernels` / `fuse_chain` instead of
   copy-pasting bodies.
 - Wire multi-stage flows in `Pipeline` (auto-inferred internal buffers,
@@ -106,7 +113,7 @@ Stop immediately if you see yourself (or generated code) doing any of these:
 - [ ] **Using deprecated `Scratch[...]` parameters or manual `ScratchBuffer` declarations** → Use body-level `x: Arr[...]` inside `@kernel` and auto-inferred internal buffers in `Pipeline`.
 - [ ] **Micro-tuning one loop without calibration or an Amdahl solver breakdown** → Run `loopty calibrate` + `analyze_solver_roofline` first so effort targets the real bottleneck.
 - [ ] **Ad-hoc manual slicing of a multi-stage pipeline** (e.g., forking an encoder for `[CLS]`-only) → Call `Pipeline.prune_dead_slices(...)` and let ISL prove what is dead.
-- [ ] **Guessing precision or out-of-core chunk sizes** → Derive precision bounds with `loopty.precision` and verify chunk partitions / VRAM budgets with `loopty.out_of_core`.
+- [ ] **Guessing precision, hardcoding `np.float32(...)` in math specs, or guessing out-of-core chunk sizes** → Write `@kernel` specs over `Real` / `DType("T", default=Real, kind="floating")`, lower with checked `Schedule.precision(...)` / `Pipeline.precision(...)` (refusing overflow and narrow-accumulator drift), and verify chunk partitions / VRAM budgets with `loopty.out_of_core`.
 
 ## 4. The Primitive-Invention Rule
 
@@ -132,14 +139,14 @@ compiler.
 | Area | Key APIs | Purpose |
 | --- | --- | --- |
 | **Core kernel & types** | `@kernel`, `@program`, `Arr`, `Fin`, `dims`, `DType`, `Const`, `Ragged("fam")`, `Where`, `Distinct`, `name: Arr[...]` (body local), `scratch(...)`, `reduce_sum`/`max`/`min`, `argmin`/`argmax` | Symbolic I/O-only math specs with native NumPy reference execution |
-| **`Schedule` transforms** | `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.on_groups`, `.on_items`, `.parallel_for`, `.parallel_reduce`, `.quantize`, `.tile_waterfall`, `.specialize_when`, `.facts`, `.launch` | Polyhedral checked schedule construction, quantization, guarded dispatch, cached execution |
-| **`Pipeline` & fusion** | `Pipeline`, `Stage`, `LoopStage`, `pipeline_from_program`, `.arena_plan()`, `.prune_dead_slices(...)`, `.fit_budget(...)`, `.compile_wasm(...)`, `compile_pipeline`, `emit_pipeline_c`, `fuse_kernels`, `fuse_chain` | Auto-inferred intermediate buffers, graph-colored arenas, ISL demand slicing, checked fusion, zero-glue C/Wasm emission |
+| **`Schedule` transforms** | `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.on_groups`, `.on_items`, `.parallel_for`, `.parallel_reduce`, `.precision`, `.precision_report`, `.quantize`, `.tile_waterfall`, `.specialize_when`, `.facts`, `.launch` | Polyhedral checked schedule construction, checked precision refinement, quantization, guarded dispatch, cached execution |
+| **`Pipeline` & fusion** | `Pipeline`, `Stage`, `LoopStage`, `pipeline_from_program`, `.precision(...)`, `.precision_report()`, `.arena_plan()`, `.prune_dead_slices(...)`, `.fit_budget(...)`, `.compile_wasm(...)`, `compile_pipeline`, `emit_pipeline_c`, `fuse_kernels`, `fuse_chain` | Auto-inferred intermediate buffers, checked multi-stage precision lowering, graph-colored arenas, ISL demand slicing, checked fusion, zero-glue C/Wasm emission |
 | **`loopty.roofline`** | `analyze_roofline`, `analyze_solver_roofline`, `SolverStage`, `suggest_optimizations`, `HardwareProfile`, `sched.roofline(...)` | 3-layer roofline (algorithmic, ISA pipe, scheduled/Little's Law) & whole-solver Amdahl modeling |
 | **`loopty.profiler`** | `calibrate_device`, `profile_kernel`, `inspect_compiler_feedback`, `sched.profile(...)`, CLI `loopty calibrate` | Neutral cached hardware calibration, empirical roofline timing, `nvcc -Xptxas`/`clang -Rpass` parsing |
 | **`loopty.contracts`** | `assert_tiled`, `assert_vector_width`, `assert_isa`, `assert_zero_spills`, `assert_max_barriers`, `assert_min_roofline_fraction`, `enforce_contracts`, `check_contracts` | Deterministic offline CI performance regression gates |
 | **`loopty.evolve`** | `legal_moves`, `diff_roofline`, `verify_parity`, `EvolutionLedger`, `WorkloadSuite` | Checked schedule exploration, roofline diffing, parity tracking |
 | **`loopty.guards`** | `Divisible`, `RangeBound`, `Eq`, `StrideOne`, `All`, `Any`, `Not`, `specialize_when`, `covers_all`, `disjoint` | Guarded fast-path specialization with verified fallback coverage |
-| **`loopty.precision`** | `recommend_precision`, `select_minimal_precision`, `check_precision_budget`, `trace_precision`, `gamma_n`, `dot_error_bound` | Mixed-precision error-bound selection & dynamic-range safety checks |
+| **`loopty.precision`** | `Schedule.precision`, `Pipeline.precision`, `PrecisionReport`, `StagePrecisionReport`, `PrecisionBudgetError`, `recommend_precision`, `select_minimal_precision`, `check_precision_budget`, `dynamic_range_safe`, `trace_precision`, `gamma_n`, `dot_error_bound` | Checked `Real` → target precision refinement, dynamic-range/accumulator-width verification, & stage-by-stage error-budget attribution |
 | **`loopty.out_of_core`** | `partition_chunks`, `verify_partition`, `stream_out_of_core`, `OutOfCoreStream`, `VRAMBudgetExceeded` | ISL-checked chunk/halo partitioning & multi-stream out-of-core execution |
 | **`loopty.tcb_gate`** | `verify_template_domain_contract`, `DomainContractCertificate`, `UnsupportedTemplateLowering` | Permanent default-deny exact-ISL domain gate for specialized ISA templates |
 | **`loopty.tools`** | `inspect`, `check_against_native`, `analyze_schedule`, `assert_perf_budget`, `bench`, `compare_schedules`, `tune`, `trace_launches` | Offline GPU cost model, parity verification, benchmarking, autotuning, launch tracing |

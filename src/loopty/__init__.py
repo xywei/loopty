@@ -51,6 +51,8 @@ _EXPORTS = {
     "Nat": "lanky.prelude",
     "PerformanceWarning": "loopty.cost_model",
     "Pipeline": "loopty.pipeline",
+    "PrecisionBudgetError": "loopty.precision",
+    "PrecisionReport": "loopty.precision",
     "Program": "loopty.kernel",
     "QuantBlockLayout": "loopty.layout",
     "Ragged": "loopty.arr",
@@ -66,6 +68,7 @@ _EXPORTS = {
     "Sigma": "loopty.domain",
     "SliceReport": "loopty.pipeline",
     "Stage": "loopty.pipeline",
+    "StagePrecisionReport": "loopty.precision",
     "Stmt": "loopty.term",
     "Table": "loopty.table",
     "Term": "loopty.term",
@@ -116,6 +119,7 @@ _EXPORTS = {
     "table": "loopty.table",
     "tested": "loopty.tested",
     "trace": "loopty.trace",
+    "trace_precision": "loopty.precision",
     "upstream": "loopty.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when), but omitted from __all__.
@@ -159,6 +163,8 @@ __all__ = [
     "Nat",
     "PerformanceWarning",
     "Pipeline",
+    "PrecisionBudgetError",
+    "PrecisionReport",
     "Program",
     "QuantBlockLayout",
     "Ragged",
@@ -171,6 +177,7 @@ __all__ = [
     "Sigma",
     "SliceReport",
     "Stage",
+    "StagePrecisionReport",
     "Stmt",
     "Table",
     "Term",
@@ -222,6 +229,7 @@ __all__ = [
     "table",
     "tested",
     "trace",
+    "trace_precision",
     "upstream",
 ]
 
