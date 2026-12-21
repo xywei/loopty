@@ -406,8 +406,10 @@ def test_outer_product_tile_zero_spill_and_roofline_gain(
         pat in code
         for pat in (
             f"acc_r[{acc_slots}]",
+            f"acc_r[{tile_m} * {tile_n}]",
             f"acc_r[{tile_n} * {tile_m}]",
             f"acc_t[{acc_slots}]",
+            f"acc_t[{tile_m} * {tile_n}]",
             f"acc_t[{tile_n} * {tile_m}]",
         )
     )
