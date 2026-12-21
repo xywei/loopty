@@ -1346,7 +1346,7 @@ def _theorem_standing(theorem: Any) -> str | None:
         from lanky.oracles.test import TestOracle
 
         fact = theorem.fact()
-        if fact.is_axiom:
+        if fact.is_cited:
             why: str | None = f"the cited claim {name} is assumed on its source"
         elif fact.rests_on:
             why = (
