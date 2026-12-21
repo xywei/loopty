@@ -101,6 +101,7 @@ from loopty.domain import STORAGES, Union
 from loopty.flow import (
     DirectBound,
     NonAffine,
+    _bound_rows,
     access_relation,
     bounds_dimension,
     counts_families,
@@ -2653,7 +2654,12 @@ class ExpressionLowerer(Mapper):
         cast (:meth:`_convert`). ``abs`` of a real is written without a call
         (:meth:`_absolute`, #154).
         """
-        reads = any(isinstance(node, Access | prim.Subscript) for node in walk(guard))
+        lengths = getattr(self.lowering, "row_lengths", {})
+        reads = any(
+            isinstance(node, Access | prim.Subscript)
+            or (isinstance(node, prim.Variable) and node.name in lengths)
+            for node in walk(guard)
+        )
         self._in_guard = True
         try:
             if reads:
@@ -2894,7 +2900,12 @@ class ExpressionLowerer(Mapper):
             return np.complex128(expr)
         return expr
 
-    def map_variable(self, expr: Any) -> prim.Variable:
+    def map_variable(self, expr: Any) -> Any:
+        length = getattr(self.lowering, "row_lengths", {}).get(expr.name)
+        if length is not None:
+            # val.dom[r].size, read from the layout where the body reads it
+            counts, row = length
+            return self.lowering.row_length(counts, self._index(row))
         return prim.Variable(self.lowering.rename(expr.name))
 
     def map_subscript(self, expr: Any) -> prim.Expression:
@@ -4463,6 +4474,12 @@ class _Builder:
             name: typ for name, typ in term.params if not isinstance(typ, ArrType)
         }
         self.written = _written_arrays(term)
+        #: The row lengths the body reads as values, ``val.dom[r].size``, each
+        #: with its counts family and row; see :meth:`row_length`.
+        rows = _bound_rows(term) if term.lengths_read else {}
+        self.row_lengths: dict[str, tuple[str, Any]] = {
+            name: rows[name] for name in term.lengths_read
+        }
         self.ragged: dict[str, str] = {}
         #: The layout of every array over a domain, and the argument holding
         #: the table of row starts of each packed one; see Lowering.
@@ -4573,6 +4590,30 @@ class _Builder:
             f"the ragged axis of {name} is bounded by {size!r}; a ragged bound "
             "must name the counts array so that its offsets can be found"
         )
+
+    def row_length(self, counts: str, row: Any) -> Any:
+        """The length of row ``row`` of the ragged family ``counts``, computed.
+
+        As :func:`_count_inits` computes a loop's bound: the counts array's
+        cell when the counts are a parameter, and the difference of two
+        offsets when they are not, both read where the body reads
+        ``val.dom[r].size``, which is a value of a statement here and not a
+        loop's bound. In 32 bits, as the bound is.
+        """
+        if counts in dict(self.term.params):
+            value: Any = prim.Subscript(prim.Variable(counts), (row,))
+        else:
+            array = next(
+                name
+                for name in self.arr_types
+                if self.ragged_axis(name) is not None
+                and self.counts_name(name) == counts
+            )
+            offsets = prim.Variable(self.offsets_for(array))
+            value = prim.Subscript(offsets, (row + 1,)) - prim.Subscript(
+                offsets, (row,)
+            )
+        return _converted(value, np.dtype(np.int32))
 
     def offsets_for(self, name: str) -> str:
         """The offsets argument that flattens array ``name``.
@@ -6455,7 +6496,11 @@ def lower_generic(
         # INT64_MAX. Keep the traced loop limits and apply the original
         # guard as an instruction predicate, including on shared sums.
         loop_stmt = stmt
-        if guarded_on_its_loops(stmt, builder.scalar_types):
+        # So is a guard on a row's length (val.dom[r].size > 0), which the
+        # predicate computes where the statement runs (_Builder.row_length):
+        # the length is assigned inside the row's loop, which no domain of the
+        # row's loop may name.
+        if guarded_on_its_loops(stmt, {*builder.scalar_types, *builder.row_lengths}):
             loop_stmt = dataclasses.replace(stmt, domain=stmt.loop_domain)
         mine = _statement_domains(loop_stmt, ragged_bounds, cuts[stmt.id])
         target_name = stmt.assignee.array

@@ -1223,6 +1223,8 @@ def _layout_clause(how: str, part: str, row: str, users: Sequence[str]) -> str:
     )
     if part == "extent":
         return f"a value read to bound {loops}"
+    if part == "size":
+        return f"a read for the length of row {row}, which the body reads as a size"
     if part == "length":
         return f"the length of row {row} that bounds {loops}"
     if part == "row":

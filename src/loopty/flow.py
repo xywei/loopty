@@ -133,6 +133,7 @@ from loopty.term import (
     Access,
     ArrType,
     FiberSelector,
+    Reduction,
     Stmt,
     Term,
     commutes,
@@ -892,6 +893,7 @@ def layout_reads(stmt: Stmt, term: Term) -> tuple[LayoutRead, ...]:
         for read in _index_reads(term, access):
             out.append(LayoutRead(read, "start", read[1][0], access=access))
     out.extend(_bound_reads(stmt, term))
+    out.extend(_length_reads(stmt, term))
     return tuple(out)
 
 
@@ -1307,8 +1309,76 @@ def _with_layout_reads(stmt: Stmt, term: Term) -> list[_Access]:
         out.append(access)
         for read in _index_reads(term, access):
             add(read)
-    for layout in _bound_reads(stmt, term):
+    for layout in (*_bound_reads(stmt, term), *_length_reads(stmt, term)):
         add(layout.read)
+    return out
+
+
+def _length_reads(stmt: Stmt, term: Term) -> list[LayoutRead]:
+    """The reads a row's length makes where the body reads it as a value.
+
+    ``val.dom[r].size`` (:attr:`loopty.term.Term.lengths_read`) is computed
+    where the statement reads it, as the loop's bound is computed where the
+    loop starts: ``cnt[r]`` when the counts are a parameter, or ``off[r]``
+    and ``off[r + 1]`` when only the offsets are (:func:`_row_length_reads`).
+    It is read over the domain of the expression it is in: the statement's
+    for its value and subscripts, the points each condition of its path is
+    asked at for its guard, and a sum's domain for a sum's term.
+    """
+    lengths = term.lengths_read
+    if not lengths:
+        return []
+    from loopty.trace import reductions_in
+
+    rows = _bound_rows(term)
+    params = dict(term.params)
+    guard_domain = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
+    guards = tuple(stmt.path) if stmt.path else ((stmt.guard, guard_domain),)
+    out: list[LayoutRead] = []
+    for source, domain in (
+        (stmt.expr, stmt.domain),
+        (tuple(stmt.assignee.indices), stmt.domain),
+        *guards,
+    ):
+        if source is None:
+            continue
+        sites = [(tuple(stmt.inames), domain, _lengths_in(source, lengths))]
+        for reduction in reductions_in(source):
+            sites.append((
+                (*stmt.inames, *reduction.inames),
+                reduction.domain,
+                _lengths_in(reduction.body, lengths),
+            ))
+        for inames, at, named in sites:
+            for name in named:
+                counts, row = rows[name]
+                for layout in _row_length_reads(
+                    term, params, counts, row, (inames, at), ()
+                ):
+                    part = "row" if layout.part == "row" else "size"
+                    out.append(replace(layout, part=part))
+    return out
+
+
+def _lengths_in(expr: Any, lengths: Collection[str]) -> list[str]:
+    """The row lengths ``expr`` reads as values, outside any sum in it."""
+    out: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, Reduction):
+            return
+        if isinstance(node, prim.Variable):
+            if node.name in lengths and node.name not in out:
+                out.append(node.name)
+            return
+        if isinstance(node, prim.ExpressionNode):
+            for arg in init_args(node):
+                walk(arg)
+        elif isinstance(node, tuple | list):
+            for item in node:
+                walk(item)
+
+    walk(expr)
     return out
 
 
@@ -1323,9 +1393,18 @@ def _lift(n_inames: int, n_prefix: int) -> isl.Map:
 
 
 def fiber_parameters(term: Term, domain: isl.Set) -> tuple[str, ...]:
-    """Parameters whose selected row may differ at a different instance."""
+    """Parameters whose selected row may differ at a different instance.
+
+    A row's length the body reads as a value, ``val.dom[r].size``
+    (:attr:`loopty.term.Term.lengths_read`), is one too: a guard on it, ``if
+    val.dom[r].size == 0:``, is a constraint on that one row's length, and
+    one parameter for every row would leave out the pairs of instances
+    whose rows have different lengths.
+    """
+    lengths = term.lengths_read
     return tuple(
-        name for name, value in term.reflected if isinstance(value, FiberSelector)
+        name for name, value in term.reflected
+        if (isinstance(value, FiberSelector) or name in lengths)
         and domain.find_dim_by_name(isl.dim_type.param, name) >= 0
     )
 

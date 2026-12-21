@@ -1083,6 +1083,34 @@ class Term:
         }
 
     @cached_property
+    def lengths_read(self) -> frozenset[str]:
+        """The ragged row lengths the body reads as values, by their parameters.
+
+        ``val.dom[r].size`` is the parameter a loop over the row runs to
+        (:meth:`loopty.trace.Tracer.row_length`), and here it is also a
+        variable of a statement's value, subscripts or guard, which the
+        lowering and the interpreter compute from the counts or the offsets
+        where it is read. A parameter that only bounds loops is not listed.
+        """
+        from loopty.flow import _bound_rows
+        from loopty.trace import _nodes
+
+        if not self.reflected:
+            return frozenset()
+        rows = _bound_rows(self)
+        if not rows:
+            return frozenset()
+        named: set[str] = set()
+        for stmt in (*self.stmts, *self.evaluations):
+            for source in (stmt.expr, stmt.guard, tuple(stmt.assignee.indices)):
+                named.update(
+                    node.name
+                    for node in _nodes(source)
+                    if isinstance(node, prim.Variable)
+                )
+        return frozenset(name for name in rows if name in named)
+
+    @cached_property
     def integer_accumulations(self) -> frozenset[str]:
         """Updates and sums for which reordering addition preserves every bit.
 

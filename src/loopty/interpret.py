@@ -76,7 +76,7 @@ from loopty.contract import (
     resolve_sizes,
     stored_row_counts,
 )
-from loopty.flow import bounds_dimension, ragged_bound_params
+from loopty.flow import _bound_rows, bounds_dimension, ragged_bound_params
 from loopty.library import native_function
 from loopty.math import (
     bit_and_native,
@@ -390,8 +390,21 @@ class _Run:
             if isinstance(typ, ArrType) and any(typ.ragged)
         }
         bounds = ragged_bound_params(term) if families else {}
-        for symbol, (counts, iname) in bounds.items():
-            row = prim.Variable(iname)
+        rows = {
+            symbol: (counts, prim.Variable(iname))
+            for symbol, (counts, iname) in bounds.items()
+        }
+        #: The row lengths the body reads as values, ``val.dom[r].size``,
+        #: which are read from the same layout at any row (:meth:`variable`).
+        self.lengths = term.lengths_read
+        if families and self.lengths:
+            found = _bound_rows(term)
+            rows.update(
+                (symbol, found[symbol])
+                for symbol in sorted(self.lengths)
+                if symbol not in rows
+            )
+        for symbol, (counts, row) in rows.items():
             entry = prim.Variable(counts)[row]
             if symbol in self.reflected and (
                 counts in self.arrays or self.reflected[symbol] != entry
@@ -1279,13 +1292,21 @@ class _Run:
         return total
 
     def variable(self, name: str, env: Mapping[str, Any]) -> Any:
-        """A loop or binder variable, a scalar argument, or a size."""
+        """A loop or binder variable, a scalar argument, or a size.
+
+        Or the length of a ragged row the body read as ``val.dom[r].size``,
+        a Python ``int`` as it is natively, read from the layout where the
+        statement reads it unless its domain read it already.
+        """
         if name in env:
-            return env[name]
+            value = env[name]
+            return int(value) if name in self.lengths else value
         if name in self.scalars:
             return self.scalars[name]
         if name in self.sizes:
             return self.sizes[name]
+        if name in self.lengths:
+            return int(self.value(self.reflected[name], env))
         raise _Unknown(name)
 
     def call(self, node: prim.Call, env: Mapping[str, Any]) -> Any:

@@ -84,6 +84,32 @@ def spmv(
         y[r] = reduce_sum(val[r, j] * x[col[r, j]] for j in val.dom[r])
 ```
 
+A row may be empty, and `val.dom[r].size` is that row's length, so the guard of
+Sec. 2 works on a ragged row as written. isl reads the guard: the minimum below
+is proved to have a term at every row it is taken at, and the compiled code
+computes the length from the offsets, as the loop over the row does. Natively
+the length is a Python `int`.
+
+```python
+from loopty import reduce_min
+
+@kernel
+def row_min(val: Arr[n, Ragged("csr"), Real], low: Arr[n, Real]):
+    for r in low.dom:
+        if val.dom[r].size > 0:
+            low[r] = reduce_min(val[r, j] for j in val.dom[r])
+        else:
+            low[r] = 0.0
+```
+
+`== 0`, `j + 1 < val.dom[r].size` and arithmetic such as
+`reduce_sum(...) / val.dom[r].size` work the same way, for a named family and
+for the counts-array form `Arr[n, Fin[cnt], Real]`. isl states such a guard
+only when the row is a loop variable: at `val.dom[r + 1]` the guard is
+tested at run time only, and does not prove that a minimum under it has a
+term. A row's length cannot yet appear in an index:
+`val[r, val.dom[r].size - 1]` is refused, with the loop to write instead.
+
 ## 4. Loop-scoped `scratch()` and `.cache_local()`
 
 Declare per-iteration temporary storage directly inside a loop with

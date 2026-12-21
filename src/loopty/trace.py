@@ -778,6 +778,9 @@ class Tracer:
         #: every name of a constraint as an integer, so a comparison naming
         #: anything else is not stated as one; see :func:`constraints_of`.
         self.integers: set[str] = set()
+        #: The parameters the body read a ragged row's length as, by
+        #: ``val.dom[r].size`` (:meth:`row_length`).
+        self.lengths: set[str] = set()
         #: The kernel's own code, which is watched and followed wherever it is
         #: installed; see :class:`_Own`. :func:`trace` sets it.
         self.own: _Own | None = None
@@ -1085,7 +1088,7 @@ class Tracer:
                     )
                 normalized_axes.append(axis)
                 continue
-            if accesses_in(axis):
+            if accesses_in(axis) or _variable_names(axis) & self.lengths:
                 raise TraceError(
                     f"scratch() dimension {_shown(axis)} is ragged or data-dependent; "
                     "scratch extents must be constants or dense size expressions"
@@ -1518,6 +1521,70 @@ class Tracer:
         self.binder_records = []
         self._reached = {}
         self._run = _Run()
+
+    def row_length(self, bound: Any) -> Any:
+        """``val.dom[r].size`` of a ragged row: the parameter its loop runs to.
+
+        The bound of a ragged axis is ``cnt[r]``, a row of its counts family,
+        which is no array of the body's when the family is count-free
+        (``Ragged("fam")``), and which pymbolic gives no order to: ``if
+        val.dom[r].size > 0:`` raised a ``TypeError``, and ``== 0`` was
+        Python's ``False``. So it is the parameter a loop over the row is
+        bounded by (:class:`loopty.idx.Reflections`), one name for one row,
+        which compares and computes as a size does. Where the row is a loop
+        variable the parameter is an integer a guard states to isl, as the
+        loop's bound is: ``if val.dom[r].size > 0:`` narrows the statement to
+        the rows with an entry, which is what a ``reduce_max`` over the row
+        needs. The lowering computes it as it computes the loop's bound, from
+        the counts or the offsets (:meth:`loopty.lower._Builder.row_length`),
+        and natively it is the row's ``int``. Any other bound is returned as
+        it is.
+        """
+        if not (
+            isinstance(bound, prim.Subscript)
+            and isinstance(bound.aggregate, prim.Variable)
+        ):
+            return bound
+        families = {
+            axis.name
+            for typ in self.array_types.values()
+            if typ.domain is None
+            for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
+            if ragged and isinstance(axis, prim.Variable)
+        }
+        if bound.aggregate.name not in families:
+            return bound
+        name = self.reflections.symbol(bound)
+        self.lengths.add(name)
+        row = bound.index[0] if isinstance(bound.index, tuple) else bound.index
+        if isinstance(row, prim.Variable) and row.name in self.inames:
+            self.integers.add(name)
+        return Var(name)
+
+    def refuse_length_index(
+        self, array: str, indices: Sequence[Any], where: str
+    ) -> None:
+        """Refuse a cell of ``array`` chosen by a ragged row's length.
+
+        A row's length is one parameter for every row to the rules that
+        compare two instances (:func:`loopty.flow.fiber_parameters`), which
+        they let differ between instances in a domain, and not in a cell an
+        index computes from it; so ``val[r, val.dom[r].size - 1]`` is refused
+        rather than ordered wrongly against another row's write.
+        """
+        if not self.lengths:
+            return
+        named = sorted(_variable_names(tuple(indices)) & self.lengths)
+        if not named:
+            return
+        spelled = " and ".join(_shown(self.reflections.get(name)) for name in named)
+        raise TraceError(
+            f"{array}[{_key_text(_key_of(indices))}] at {where} picks its cell by "
+            f"the length of a ragged row ({spelled}), which loopty reads as a "
+            "value and as a bound, and not yet as an index. Loop over the row "
+            "and test the position instead: 'for j in val.dom[r]:' and "
+            "'if j + 1 == val.dom[r].size:'"
+        )
 
     def read_cell(self, cell: Subscript, where: str) -> Subscript:
         """Keep the identity of this evaluation, distinct from a fresh reread."""
@@ -4625,15 +4692,24 @@ def _conjuncts(
         # bound loopy fails to type ("integer constant too large"). The
         # predicate compares it as numpy does (loopty.promotion._compared).
         return [(condition, None, _PAST_64_BITS)]
+    lengths: list[str] = []
     if tracer is not None:
+        named = free_names(left) | free_names(right)
         known = tracer.integers.union(bound)
-        others = sorted((free_names(left) | free_names(right)) - known)
+        others = sorted(named - known)
         if others:
             return [(condition, None, _not_integers_text(others, tracer))]
+        # A row's length is no negative number, which a loop over the row
+        # says of its bound and a guard on it alone does not: the else of
+        # ``if val.dom[r].size > 0:`` is the empty row.
+        lengths = sorted(named & tracer.lengths)
     # isl spells equality with one '='; its parser refuses Python's '=='.
     if operator == "==":
         operator = "="
-    return [(condition, f"{left} {operator} {right}", "")]
+    return [
+        (condition, f"{left} {operator} {right}", ""),
+        *((condition, f"{name} >= 0", "") for name in lengths),
+    ]
 
 
 def _past_64_bits(expr: Any) -> bool:
@@ -4850,9 +4926,12 @@ class SymDom:
 
         Sizes come from the data, so a body that needs one (the interior guard
         of a stencil, say) asks the domain rather than naming a type parameter,
-        and the same source works in both modes.
+        and the same source works in both modes. The size of a ragged row is
+        the parameter its loop runs to (:meth:`Tracer.row_length`).
         """
-        return self.array.axis_bound(self.axis, self.prefix)
+        bound = self.array.axis_bound(self.axis, self.prefix)
+        tracer = self.array.tracer
+        return bound if tracer is None else tracer.row_length(bound)
 
     def __getitem__(self, index: Any) -> SymDom:
         """The fiber over ``index``: the domain of the next axis.
@@ -5308,6 +5387,7 @@ class SymArr:
 
     def _read(self, indices: tuple[Any, ...], where: str) -> Any:
         """The read of the cell at ``indices``, every axis given."""
+        self.tracer.refuse_length_index(self.name, indices, where)
         if self.type.domain is not None:
             self._check_domain_key(_key_of(indices), where, write=False)
             if isinstance(self.type.domain, Union):
@@ -5384,6 +5464,7 @@ class SymArr:
         ``text`` is the statement as the source writes it, for the messages
         that name it (:attr:`loopty.term.Stmt.text`).
         """
+        self.tracer.refuse_length_index(self.name, indices, where)
         key = _key_of(indices)
         if self.type.domain is not None:
             self._check_domain_key(key, where, write=True)
@@ -9093,8 +9174,36 @@ def trace(
             "whose values or row layout it writes. Pass a read-only index array "
             "or make the calls separately so the contract checks each input"
         )
+    _refuse_written_lengths(term)
     return term
 
+
+def _refuse_written_lengths(term: Term) -> None:
+    """Refuse a kernel that writes the layout of a row whose length it reads.
+
+    ``val.dom[r].size`` is one parameter with the bound of the loop over the
+    row, which the lowering reads once per row; a write of the counts or of
+    the offsets in between would make the two differ, and the guard would no
+    longer say what the loop runs to.
+    """
+    lengths = term.lengths_read
+    if not lengths:
+        return
+    from loopty.flow import _bound_rows
+
+    rows = _bound_rows(term)
+    written = {stmt.assignee.array for stmt in term.stmts}
+    for name in sorted(lengths):
+        counts, row = rows[name]
+        layout = {counts, term.offsets_of(counts)} & written
+        if layout:
+            raise TraceError(
+                f"{term.name} reads the length of row {_shown(row)} of the ragged "
+                f"family {counts} as a size, and writes "
+                f"{' and '.join(sorted(layout))}, which lay that row out: the "
+                "length would no longer be the one its loops run to. Write the "
+                "layout in a kernel of its own, before this one"
+            )
 
 
 def _run_every_path(
