@@ -1106,8 +1106,17 @@ def _compile_kernel_from_source(
     return k
 
 
+_OBLIGATIONS_CACHE: dict[int, tuple[Any, tuple[Fact, ...]]] = {}
+_FUSE_CACHE: dict[tuple[Any, ...], tuple[Any, Any, FusedKernelResult]] = {}
+_MAX_FUSE_CACHE = 128
+
+
 def _discharge_obligations(term: Any) -> tuple[Fact, ...]:
     """Generate and discharge all Loopty obligations for ``term`` via ``IslOracle``."""
+    tid = id(term)
+    cached = _OBLIGATIONS_CACHE.get(tid)
+    if cached is not None and cached[0] is term:
+        return cached[1]
     from loopty.oracle import IslOracle
     from loopty.typing import facts_for
 
@@ -1117,7 +1126,11 @@ def _discharge_obligations(term: Any) -> tuple[Fact, ...]:
         if fact.status == Status.ASSUMED and oracle.can_establish(fact):
             fact = oracle.establish(fact)
         decided.append(fact)
-    return tuple(decided)
+    res = tuple(decided)
+    if len(_OBLIGATIONS_CACHE) >= _MAX_FUSE_CACHE:
+        _OBLIGATIONS_CACHE.clear()
+    _OBLIGATIONS_CACHE[tid] = (term, res)
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1384,6 +1397,22 @@ def fuse_kernels(
     c_buf = consumer_buffer or buffer
     p_pmap = dict(producer_param_map or {})
     c_pmap = dict(consumer_param_map or {})
+
+    cache_key = (
+        id(p_term),
+        id(c_term),
+        buffer,
+        name,
+        p_buf,
+        c_buf,
+        tuple(sorted(p_pmap.items())),
+        tuple(sorted(c_pmap.items())),
+        contract_intermediate,
+        keep_intermediate,
+    )
+    cached = _FUSE_CACHE.get(cache_key)
+    if cached is not None and cached[0] is p_term and cached[1] is c_term:
+        return cached[2]
 
     if p_buf not in p_params or not isinstance(p_params[p_buf], ArrType):
         raise FusionError(
@@ -1819,7 +1848,7 @@ def fuse_kernels(
             buffer=buffer,
         )
 
-    return FusedKernelResult(
+    result = FusedKernelResult(
         kernel=fused_kernel,
         source=source,
         obligations=obligations,
@@ -1830,6 +1859,10 @@ def fuse_kernels(
         consumer_read_domain=r_aligned,
         fusion_fact=fusion_fact,
     )
+    if len(_FUSE_CACHE) >= _MAX_FUSE_CACHE:
+        _FUSE_CACHE.clear()
+    _FUSE_CACHE[cache_key] = (p_term, c_term, result)
+    return result
 
 
 def fuse_chain(
