@@ -127,12 +127,14 @@ def test_site_key_invariant_under_simulated_for_iter_cache_shift(monkeypatch):
     real_norm = bc.normalize_offset
 
     def _simulating_py312_norm(c, offset):
-        if c is code and offset in for_offs:
+        base = real_norm(c, offset)
+        if c is code and base in for_offs:
             seen_for_calls["n"] += 1
             if seen_for_calls["n"] >= 2:
-                # Inject a +2 CPython 3.12 FOR_ITER_GEN CACHE shift on Run 1+
+                # Ensure Run 1+ exercises the +2 FOR_ITER_GEN inline CACHE slot
+                # (on CPython 3.12 f_lasti may already be base + 2 after quickening).
                 seen_for_calls["shifted"] += 1
-                offset = offset + 2
+                offset = base + 2
         return real_norm(c, offset)
 
     monkeypatch.setattr(trace_mod, "normalize_offset", _simulating_py312_norm)
