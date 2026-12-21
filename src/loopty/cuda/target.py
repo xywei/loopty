@@ -98,37 +98,9 @@ def vector_load_preamble() -> tuple[str, str]:
 
 def cp_async_preamble() -> tuple[str, str]:
     """CUDA ``sm_80+`` ``cp.async.cg.shared.global`` double-buffer prefetch helpers."""
-    return (
-        "04_loopty_cuda_cp_async",
-        "#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)\n"
-        "__device__ __forceinline__ void _loopty_cp_async_cg_16(\n"
-        "    void *smem_ptr, const void *gmem_ptr)\n"
-        "{\n"
-        "    unsigned smem_addr = static_cast<unsigned>(\n"
-        "        __cvta_generic_to_shared(smem_ptr));\n"
-        '    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\\n"\n'
-        '                 :: "r"(smem_addr), "l"(gmem_ptr));\n'
-        "}\n"
-        "__device__ __forceinline__ void _loopty_cp_async_commit_group()\n"
-        '{ asm volatile("cp.async.commit_group;\\n" ::: "memory"); }\n'
-        "template <int N>\n"
-        "__device__ __forceinline__ void _loopty_cp_async_wait_group()\n"
-        '{ asm volatile("cp.async.wait_group %0;\\n" :: "n"(N) : "memory"); }\n'
-        "__device__ __forceinline__ void _loopty_cp_async_wait_all()\n"
-        '{ asm volatile("cp.async.wait_all;\\n" ::: "memory"); }\n'
-        "#else\n"
-        "__device__ __forceinline__ void _loopty_cp_async_cg_16(\n"
-        "    void *smem_ptr, const void *gmem_ptr)\n"
-        "{\n"
-        "    *reinterpret_cast<uint4 *>(smem_ptr) =\n"
-        "        *reinterpret_cast<const uint4 *>(gmem_ptr);\n"
-        "}\n"
-        "__device__ __forceinline__ void _loopty_cp_async_commit_group() {}\n"
-        "template <int N>\n"
-        "__device__ __forceinline__ void _loopty_cp_async_wait_group() {}\n"
-        "__device__ __forceinline__ void _loopty_cp_async_wait_all() {}\n"
-        "#endif",
-    )
+    from loopty.cuda._ptx_common import cp_async_ptx_helpers
+
+    return ("04_loopty_cuda_cp_async", cp_async_ptx_helpers("_loopty_"))
 
 
 def _vector_load_preamble_gen(preamble_info: Any) -> Any:

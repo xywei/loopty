@@ -42,21 +42,18 @@ def narrow(edge: Sync, *, resources=None, participants=None):
 def coalesce(first: Sync, *others: Sync):
     """Unite memory guarantees between identical endpoints and participants."""
     edges = (first, *others)
-    for edge in others:
-        if replace(edge, resources=first.resources) != first:
-            raise ValueError("coalescing requires matching endpoints and participants")
-    resources = None
-    if all(e.resources is not None for e in edges):
-        resources = tuple(dict.fromkeys(r for e in edges for r in e.resources))
+    if any(replace(e, resources=first.resources) != first for e in others):
+        raise ValueError("coalescing requires matching endpoints and participants")
+    resources = (
+        tuple(dict.fromkeys(r for e in edges for r in e.resources))
+        if all(e.resources is not None for e in edges)
+        else None
+    )
     return substitute(edges, (replace(first, resources=resources),))
 
 
 def delay(wait: str, *, until: str):
-    """Move a pure completion after a later local event, e.g. independent work.
-
-    Pass to ExecutionPlan.transform for the effect check or to
-    Rendezvous.transform to check fixed matching and progress as well.
-    """
+    """Move a pure completion after a later local event, e.g. independent work."""
 
     def apply(plan: ExecutionPlan) -> ExecutionPlan:
         events = list(plan.events)

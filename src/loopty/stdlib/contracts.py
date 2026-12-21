@@ -99,9 +99,7 @@ class Trial[T]:
 
     @property
     def failed_step(self) -> int | None:
-        if self.first is None:
-            return 1
-        return 2 if self.result is None else None
+        return 1 if self.first is None else (2 if self.result is None else None)
 
 
 def _trial[T](
@@ -136,20 +134,12 @@ def compare_orders(
     *,
     observe: Callable[[ExecutionPlan], object] = lambda p: p,
 ) -> Comparison:
-    """Try two pure edits in both orders on one valid source.
-
-    Record ValueError refusals. Propagate programming errors. Equality of
-    observations requires two successful routes, including intermediate checks.
-    """
-
-    def run(a: Edit, b: Edit) -> Trial[ExecutionPlan]:
-        return _trial(
-            plan, lambda p: p.transform(a), lambda p: p.transform(b), (ValueError,)
-        )
-
+    """Try two pure edits in both orders on one valid source."""
     plan.check().require()
-    forward = run(first, second)
-    reverse = run(second, first)
+    run = lambda a, b: _trial(  # noqa: E731
+        plan, lambda p: p.transform(a), lambda p: p.transform(b), (ValueError,)
+    )
+    forward, reverse = run(first, second), run(second, first)
     return Comparison(
         forward,
         reverse,

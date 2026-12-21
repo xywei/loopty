@@ -25,8 +25,7 @@ class Dependencies:
 
     def path_to(self, prerequisite: str) -> tuple[str, ...]:
         """One shortest citation path, including both endpoints."""
-        path = []
-        key: str | None = prerequisite
+        path, key = [], prerequisite
         while key is not None:
             path.append(key)
             key = self._parent[key]
@@ -38,8 +37,7 @@ def dependencies(facts: Iterable[Fact], target_id: str) -> Dependencies:
     ledger = Ledger(facts)
     target = ledger[target_id]
     parent: dict[str, str | None] = {target_id: None}
-    pending = deque([target_id])
-    missing = []
+    pending, missing = deque([target_id]), []
     while pending:
         key = pending.popleft()
         if key not in ledger:
@@ -131,8 +129,7 @@ def compare_rational(
     for point in points:
         seen = True
         args = tuple(map(_rational, point))
-        a = _rational(left(*args))
-        b = _rational(right(*args))
+        a, b = _rational(left(*args)), _rational(right(*args))
         if a != b:
             return ValueComparison(Difference(args, a, b))
     if not seen:
@@ -141,12 +138,7 @@ def compare_rational(
 
 
 class SupportIndex:
-    """Incremental Lanky support verdicts for successive collections of facts.
-
-    A replacement fact, even with the same id, invalidates all its dependents.
-    Snapshot the mutable provenance fields used by Ledger.support as well.
-    This caches only strength/assumption reports, never an oracle decision.
-    """
+    """Incremental Lanky support verdicts for successive collections of facts."""
 
     def __init__(self, facts: Iterable[Fact], *, previous: SupportIndex | None = None):
         ledger = Ledger(facts)
@@ -161,10 +153,9 @@ class SupportIndex:
         }
         changed = set(self._facts)
         if previous is not None:
-            changed.update(previous._facts)
             changed = {
                 k
-                for k in changed
+                for k in (changed | previous._facts.keys())
                 if self._facts.get(k) is not previous._facts.get(k)
                 or self._scope.get(k) != previous._scope.get(k)
             }
@@ -206,14 +197,7 @@ def _finite_fraction(value) -> Fraction:
 
 @dataclass(frozen=True, kw_only=True)
 class ErrorBudget:
-    """A numerical check on a finite sample against a fixed reference.
-
-    Compare each value to an exact rational or a machine number, with
-    abs(error) <= atol + rtol * abs(reference). Use exact arithmetic in
-    the comparison itself, even if subtracting two floats would overflow.
-    This is for small verification samples, outside a timed loop. It does
-    not change a schedule's own arithmetic permissions or certify a domain.
-    """
+    """Exact-arithmetic numerical check against a fixed reference sample."""
 
     atol: float | Fraction = 0
     rtol: float | Fraction = 0
@@ -229,8 +213,7 @@ class ErrorBudget:
             return ValueComparison(Difference("shape", a.shape, b.shape))
         if not a.size:
             raise ValueError("provide a nonempty verification sample")
-        absolute = _finite_fraction(self.atol)
-        relative = _finite_fraction(self.rtol)
+        absolute, relative = _finite_fraction(self.atol), _finite_fraction(self.rtol)
         for i in np.ndindex(a.shape):
             try:
                 x, y = _finite_fraction(a[i]), _finite_fraction(b[i])
@@ -241,14 +224,6 @@ class ErrorBudget:
         return ValueComparison()
 
     def against(self, reference, *, observe: Callable):
-        """For preserving(), check each new schedule against the same reference.
-
-        Compare to the specified result even if an earlier edit already used
-        part of the budget. Observe must return the result for that same sample.
-        """
+        """For preserving(), check each new schedule against the same reference."""
         expected = np.array(reference, dtype=object, copy=True)
-
-        def check(_before, after):
-            return self(observe(after), expected)
-
-        return check
+        return lambda _before, after: self(observe(after), expected)

@@ -1,22 +1,9 @@
 # ruff: noqa: F821
 """Textbook, shape-polymorphic elemental ML/tensor computation primitives.
 
-Every kernel in this module is a short (5–20 line), immediately auditable math
-specification with:
-
-- Zero hardcoded model dimensions (no fixed hidden sizes, head counts, or
-  sequence lengths — every shape axis is a symbolic ``Dim``).
-- Body-local ``name: Arr[...]`` temporaries only (zero deprecated
-  ``Scratch[...]`` parameters and zero ``DeprecationWarning``s).
-- ``0 REFUTED`` obligations under :class:`~loopty.oracle.IslOracle`.
-- Dual execution: runs natively in Python on NumPy arrays AND compiles cleanly
-  through :class:`~loopty.schedule.Schedule` to C, WebAssembly, and OpenCL.
-- Composable with Loopty transforms: ``Schedule(linear).quantize("w", "W7A8")``,
-  :func:`~loopty.fusion.fuse_kernels`, :meth:`~loopty.pipeline.Pipeline.fuse_stages`,
-  and :func:`schedule_mha` (``.fuse(...) + .contract(...) + .vectorize(...)``).
-
-Zero top-level imports of ``numpy``, ``loopy``, ``islpy``, ``pyopencl``, or
-``lanky`` — kernels are constructed lazily on first attribute access.
+Every kernel uses symbolic ``Dim`` axes, body-local ``Arr[...]`` temporaries
+only (zero ``Scratch`` params), ``0 REFUTED`` obligations under ``IslOracle()``,
+and lazy construction with zero heavy top-level imports.
 """
 
 from __future__ import annotations
@@ -38,23 +25,6 @@ if TYPE_CHECKING:
     top_k_compact_rows: Any
     top_k_mask: Any
 
-_LAZY_ML_KERNELS: frozenset[str] = frozenset(
-    {
-        "compact_rows",
-        "embedding_lookup_i8",
-        "gelu",
-        "layernorm",
-        "linear",
-        "multi_head_attention",
-        "multi_head_attention_with_importance",
-        "pooler_tanh_classifier",
-        "quant_row_i8",
-        "residual_layernorm",
-        "top_k_compact_rows",
-        "top_k_mask",
-    }
-)
-
 __all__ = [
     "compact_rows",
     "embedding_lookup_i8",
@@ -71,6 +41,8 @@ __all__ = [
     "top_k_mask",
 ]
 
+_LAZY_ML_KERNELS: frozenset[str] = frozenset(__all__) - {"schedule_mha"}
+
 
 @lru_cache(maxsize=1)
 def _ml_kernels() -> dict[str, Any]:
@@ -78,8 +50,8 @@ def _ml_kernels() -> dict[str, Any]:
     import numpy as np
 
     from loopty import Arr, Fin, dims, kernel, reduce_max, reduce_sum
-    from loopty.math import abs as l_abs
-    from loopty.math import exp, fmax, fmin, rint, sqrt, tanh, where
+    from loopty.blocks import quant_row_i8
+    from loopty.math import exp, sqrt, tanh, where
 
     nt, m, k, d, vocab, seq, nh, hd, keep_k, nc = dims(
         "nt m k d vocab seq nh hd keep_k nc"
@@ -161,9 +133,7 @@ def _ml_kernels() -> dict[str, Any]:
                 + eps
             )
             for i3 in out.dom[p]:
-                out[p, i3] = (
-                    (buf[p, i3] - mu[p]) * inv_std[p] * weight[i3] + bias[i3]
-                )
+                out[p, i3] = (buf[p, i3] - mu[p]) * inv_std[p] * weight[i3] + bias[i3]
 
     @kernel
     def gelu(
@@ -172,42 +142,13 @@ def _ml_kernels() -> dict[str, Any]:
     ):
         """Elementwise tanh-approximation GELU activation."""
         for p, j in out.dom:
-            out[p, j] = (
-                np.float32(0.5)
-                * x[p, j]
-                * (
-                    np.float32(1.0)
-                    + tanh(
-                        np.float32(0.7978845608)
-                        * (x[p, j] + np.float32(0.044715) * x[p, j] * x[p, j] * x[p, j])
-                    )
+            out[p, j] = np.float32(0.5) * x[p, j] * (
+                np.float32(1.0)
+                + tanh(
+                    np.float32(0.7978845608)
+                    * (x[p, j] + np.float32(0.044715) * x[p, j] * x[p, j] * x[p, j])
                 )
             )
-
-    @kernel
-    def quant_row_i8(
-        x: Arr[Fin[nt], Fin[k], np.float32],
-        x_q: Arr[Fin[nt], Fin[k], np.int8],
-        x_scale: Arr[Fin[nt], np.float32],
-        x_sum: Arr[Fin[nt], np.int32],
-    ):
-        """Per-row dynamic symmetric int8 quantization + exact int32 row sum."""
-        amax: Arr[Fin[nt], np.float32]
-        inv_s: Arr[Fin[nt], np.float32]
-        for p in x_scale.dom:
-            amax[p] = np.float32(0.0)
-            for j1 in x.dom[p]:
-                amax[p] = fmax(amax[p], l_abs(x[p, j1]))
-            x_scale[p] = fmax(amax[p] / np.float32(127.0), np.float32(1e-30))
-            inv_s[p] = np.float32(1.0) / x_scale[p]
-            for j2 in x_q.dom[p]:
-                x_q[p, j2] = np.int8(0) + rint(
-                    fmin(
-                        fmax(x[p, j2] * inv_s[p], np.float32(-127.0)),
-                        np.float32(127.0),
-                    )
-                )
-            x_sum[p] = reduce_sum(np.int32(0) + x_q[p, j3] for j3 in x_q.dom[p])
 
     @kernel
     def multi_head_attention(
@@ -243,8 +184,7 @@ def _ml_kernels() -> dict[str, Any]:
             for i3 in m_buf.dom[h3]:
                 for e3 in out.dom[i3, h3]:
                     out[i3, h3, e3] = reduce_sum(
-                        probs[h3, i3, j6] * v[j6, h3, e3]
-                        for j6 in probs.dom[h3, i3]
+                        probs[h3, i3, j6] * v[j6, h3, e3] for j6 in probs.dom[h3, i3]
                     )
 
     @kernel
@@ -282,8 +222,7 @@ def _ml_kernels() -> dict[str, Any]:
             for i3 in m_buf.dom[h3]:
                 for e3 in out.dom[i3, h3]:
                     out[i3, h3, e3] = reduce_sum(
-                        probs[h3, i3, j6] * v[j6, h3, e3]
-                        for j6 in probs.dom[h3, i3]
+                        probs[h3, i3, j6] * v[j6, h3, e3] for j6 in probs.dom[h3, i3]
                     )
         for j7 in tok_imp.dom:
             tok_imp[j7] = reduce_sum(
@@ -371,11 +310,7 @@ def _ml_kernels() -> dict[str, Any]:
             keep_mask[i] = where(
                 i == np.int32(0),
                 np.int32(1),
-                where(
-                    better < x_out.dom.size - np.int32(1),
-                    np.int32(1),
-                    np.int32(0),
-                ),
+                where(better < x_out.dom.size - np.int32(1), np.int32(1), np.int32(0)),
             )
         for i in dst_pos.dom:
             dst_pos[i] = reduce_sum(
@@ -437,16 +372,7 @@ def schedule_mha(
     *,
     vector_width: int | None = None,
 ) -> Any:
-    """Build a checked fused + storage-contracted + vectorized MHA ``Schedule``.
-
-    Fuses the ``Q·K^T`` score dot-product, row-wise softmax, and ``P·V``
-    accumulation along ``(head, query_row)`` so ``scores``, ``m_buf``,
-    ``exps``, ``inv_l`` (and ``probs`` when ``tok_imp`` is absent) contract
-    from ``O(nh * seq^2)`` to ``O(seq)`` / scalar windows via ISL-verified
-    :meth:`~loopty.schedule.Schedule.contract`, then vectorizes an inner loop
-    (``e3`` on CPU/Wasm targets; ``j5`` on OpenCL so no reduction encloses a
-    ``vec`` loop).
-    """
+    """Build a checked fused + storage-contracted + vectorized MHA ``Schedule``."""
     from loopty import Schedule
 
     knl = _ml_kernels()["multi_head_attention"] if kernel is None else kernel
@@ -458,8 +384,7 @@ def schedule_mha(
         .contract(knl.exps)
         .contract(knl.inv_l)
     )
-    param_names = {name for name, _ in knl.term.params}
-    if "tok_imp" not in param_names:
+    if "tok_imp" not in {name for name, _ in knl.term.params}:
         sched = sched.contract(knl.probs)
     if target == "opencl":
         return sched.vectorize(knl.j5, 4 if vector_width is None else vector_width)

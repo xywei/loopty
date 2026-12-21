@@ -6,10 +6,10 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import combinations
-from math import isfinite
 from statistics import median
 from time import perf_counter
 
+from loopty.stdlib._common import check_int, check_name, check_real
 from loopty.stdlib.batches import Link, Profile
 
 
@@ -23,23 +23,16 @@ class Sample:
     download: float | None = None
 
     def __post_init__(self):
-        if type(self.rows) is not int or self.rows <= 0:
-            raise ValueError("expected a positive integer size")
+        check_int(self.rows, "expected a positive integer size", lo=1)
         if (self.upload is None) != (self.download is None):
             raise ValueError("measure both directions or neither")
         for t in (self.compute, self.upload, self.download):
-            if t is not None and (not isfinite(t) or t < 0):
-                raise ValueError("expected finite nonnegative seconds")
+            if t is not None:
+                check_real(t, "expected finite nonnegative seconds", strict=False)
 
 
 def measure(worker, operation: str, data, *, clock=perf_counter):
-    """Return (sample, result) for one put/apply/get/release cycle.
-
-    Each elapsed time covers the command and its reply. Download includes
-    release. Keep the session open, warm it up first and check the result
-    independently. This measures service costs including serialization and
-    control messages, not one-way network latency or isolated CPU time.
-    """
+    """Return ``(sample, result)`` for one put/apply/get/release cycle."""
     start = clock()
     handle = worker.put(data)
     try:
@@ -61,7 +54,6 @@ def measure(worker, operation: str, data, *, clock=perf_counter):
 
 
 def _fit(samples, field):
-    # Give every size equal influence, even when repeat counts differ.
     groups = defaultdict(list)
     for s in samples:
         groups[s.rows].append(getattr(s, field))
@@ -71,19 +63,13 @@ def _fit(samples, field):
     slope = median((b - a) / (j - i) for (i, a), (j, b) in combinations(points, 2))
     if slope <= 0:
         raise ValueError(f"no positive {field} slope, try wider sizes or more repeats")
-    overhead = median(t - n * slope for n, t in points)
-    return max(overhead, 0.0), slope
+    return max(median(t - n * slope for n, t in points), 0.0), slope
 
 
 def fit(
     samples: Iterable[Sample], *, limit: int, sent: int = 8, received: int = 8
 ) -> Profile:
-    """Fit one workload on one worker. Rates are valid near the sampled sizes.
-
-    Supply the capacity in records and the bytes per record in each direction.
-    Fit each stage independently using the median pairwise slope across
-    distinct batch sizes and clamp its fixed cost to zero if negative.
-    """
+    """Fit one workload on one worker using median pairwise slopes."""
     series = tuple(samples)
     if len({s.upload is None for s in series}) > 1:
         raise ValueError("cannot mix local and transferred samples")
@@ -92,8 +78,7 @@ def fit(
         return Profile(1 / seconds, limit, fixed)
 
     def link(field, size):
-        if type(size) is not int or size <= 0:
-            raise ValueError("expected positive bytes per record")
+        check_int(size, "expected positive bytes per record", lo=1)
         latency, slope = _fit(series, field)
         return Link(latency, size / slope)
 
@@ -104,24 +89,18 @@ def fit(
 
 @dataclass(frozen=True)
 class Timings:
-    """Complete elapsed times for one fixed plan, one value per trial.
-
-    Preserve within-trial correlation by recording each whole run or
-    modeling its full critical path before summarizing across trials.
-    These descriptive statistics are not probabilistic guarantees.
-    """
+    """Complete elapsed times for one fixed plan, one value per trial."""
 
     plan: str
     seconds: tuple[float, ...]
 
     def __post_init__(self):
         values = tuple(self.seconds)
-        if not isinstance(self.plan, str) or not self.plan.strip():
-            raise ValueError("supply a plan identifier")
-        if not values or any(
-            type(t) not in (int, float) or not isfinite(t) or t < 0 for t in values
-        ):
+        check_name(self.plan, "supply a plan identifier")
+        if not values:
             raise ValueError("expected nonnegative finite elapsed times")
+        for t in values:
+            check_real(t, "expected nonnegative finite elapsed times")
         object.__setattr__(self, "seconds", values)
 
     def quantile(self, probability: float) -> float:
@@ -137,6 +116,5 @@ class Timings:
 
     def miss_rate(self, deadline: float) -> float:
         """Fraction strictly later than the supplied deadline in seconds."""
-        if type(deadline) not in (int, float) or not isfinite(deadline) or deadline < 0:
-            raise ValueError("expected a nonnegative finite deadline")
+        check_real(deadline, "expected a nonnegative finite deadline")
         return sum(t > deadline for t in self.seconds) / len(self.seconds)

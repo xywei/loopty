@@ -16,8 +16,7 @@ class Topology:
     links: frozenset[tuple[str, str]]
 
     def __post_init__(self):
-        members = set(self.group.members)
-        links = frozenset(self.links)
+        members, links = set(self.group.members), frozenset(self.links)
         for pair in links:
             if not isinstance(pair, tuple) or len(pair) != 2:
                 raise ValueError("supply (source, destination) pairs")
@@ -26,11 +25,7 @@ class Topology:
         object.__setattr__(self, "links", links)
 
     def require_direct(self, plan: ExecutionPlan) -> None:
-        """Require a physical link for each cross-agent Sync in a checked plan.
-
-        For adapters implementing one signal per edge. A target that realizes
-        barriers collectively or relays signals must check its own routing.
-        """
+        """Require a physical link for each cross-agent Sync in a checked plan."""
         members = set(self.group.members)
         agents = {event.name: event.agent for event in plan.events}
         if not members.issuperset(agents.values()):

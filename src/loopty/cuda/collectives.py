@@ -1,29 +1,7 @@
-"""A step a group of threads takes together, on tiles, written as one call.
+"""Checked CUDA thread-group collective calls (:func:`collective`, :class:`Collective`).
 
-Each thread passes the address of its sub-array to a function in a
-caller-provided header. The collective declaration specifies argument
-types, memory spaces, shapes, strides, alignment, architecture and group
-size. The decorated Python body is a reference for the whole group.
-The C++ implementation is trusted and must be verified by its author.
-
-Who reaches the call is checked when loopy writes it, because a call that
-only some threads of a group reach compiles, and hangs on the device. The
-block must be a whole number of groups within any declared group count.
-The default uses one thread axis (``l.0``). A collective opting into linear
-thread order can use up to three thread axes, with x varying fastest.
-The call must be inside the loop over threads, under no condition, and in
-loops every thread of the block runs alike. The group index must be passed
-as ``tid // threads``.
-The caller is responsible for the barriers and fences around the call, which the
-kernel writes and loopy places (the block's threads must finish writing a
-tile before the call reads it, and the call must finish before the tile is
-written again).
-
-The class behind it, :class:`CollectiveCallable`, derives from loopy's
-``ScalarCallable`` although it takes arrays: loopy 2025.2's passes know two
-kinds of callable, a kernel and a scalar function, and refuse any other.
-Every method a scalar callable has that would read its arguments as scalars
-is overridden here. It is a pretence loopy does not promise to keep working.
+Declares group-level device functions with operand memory-space, shape, stride,
+alignment, architecture, and uniform-reachability checks at Loopy codegen time.
 """
 
 from __future__ import annotations
@@ -71,27 +49,7 @@ VALUES = ("value", "group index")
 
 @dataclass(frozen=True)
 class Operand:
-    """One argument of a collective: its name, element type, space and layout.
-
-    ``space`` is ``"registers"``, ``"shared"``, ``"global"``, ``"value"`` (a
-    scalar passed by value) or ``"group index"`` (the index of the calling
-    thread's group in the block, which must be passed as ``tid // threads``);
-    ``shape`` is the sub-array's shape as loopy sees it, ``()`` for a value.
-    ``written`` marks an operand the call writes in place (an accumulator).
-
-    The function behind a collective receives only the address of the
-    sub-array's first element and reads the rest with a layout of its own,
-    so the sub-array must be laid out as that layout says:
-
-    * ``strides``: the sub-array's strides, in elements, one per axis of
-      ``shape``; row-major (C order) over ``shape`` when not given;
-    * ``align``: the byte alignment its first element must have.
-
-    A ``"group index"`` may say ``count``, how many groups the function has
-    tiles for: the call reads the tile of group ``wg`` at an offset of its
-    own and checks nothing, so a block with more groups than that would read
-    outside the tiles.
-    """
+    """One collective operand: name, dtype, memory space, shape, strides, and align."""
 
     name: str
     dtype: str

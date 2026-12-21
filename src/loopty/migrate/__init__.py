@@ -1,19 +1,15 @@
 """Automated, proof-backed migration to Loopty.
 
-Provides deterministic lifters for:
-
-- **Loopy** (:func:`from_loopy`)
-- **OpenCL C & CUDA C** (:func:`from_opencl`, :func:`from_cuda`)
-- **NumPy, SciPy, JAX, Numba, & Cython** (:func:`from_numpy`, :func:`from_scipy`,
-  :func:`from_jax`, :func:`from_numba`, :func:`from_cython`)
-- **Julia** (:func:`from_julia`)
-
-and a zero-trust verification oracle (:func:`verify_migration`) producing
-PR-ready :class:`MigrationCertificate` reports.
+Provides deterministic lifters for Loopy (:func:`from_loopy`), OpenCL C & CUDA C
+(:func:`from_opencl`, :func:`from_cuda`), NumPy/SciPy/JAX/Numba/Cython
+(:func:`from_numpy`, :func:`from_scipy`, :func:`from_jax`, :func:`from_numba`,
+:func:`from_cython`), and Julia (:func:`from_julia`), plus a zero-trust
+verification oracle (:func:`verify_migration`) producing PR-ready
+:class:`MigrationCertificate` reports.
 
 All heavy dependencies (``loopy``, ``islpy``, ``pymbolic``, ``pyopencl``) are
-imported strictly lazily when invoked so importing :mod:`loopty` or
-:mod:`loopty.migrate` stays lightweight.
+imported strictly lazily so importing :mod:`loopty` or :mod:`loopty.migrate`
+stays lightweight.
 """
 
 from __future__ import annotations
@@ -61,8 +57,7 @@ def __getattr__(name: str) -> Any:
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module_name, attr_name = target
-    mod = importlib.import_module(module_name)
-    value = getattr(mod, attr_name)
+    value = getattr(importlib.import_module(module_name), attr_name)
     globals()[name] = value
     return value
 

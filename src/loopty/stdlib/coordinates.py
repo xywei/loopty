@@ -17,11 +17,7 @@ from loopty.schedule import Schedule
 
 @dataclass(frozen=True)
 class Correspondence:
-    """Related points of two declared sets, including partial and branching maps.
-
-    Coordinates are positional. The caller supplies the meaning of an arbitrary
-    relation. Only correspondence() matches actual scheduled statement instances.
-    """
+    """Related points of two declared sets, including partial and branching maps."""
 
     source: isl.Set
     target: isl.Set
@@ -73,25 +69,21 @@ class Correspondence:
 
 
 def _uses(before: Schedule, after: Schedule, producer: str, reader: str) -> isl.Map:
-    """Join direct writes and reads through the original logical cell."""
     term = before.term
     name = term.stmt(producer).assignee.array
     if producer not in after._gone or name not in after.substituted:
         raise ValueError("at= requires a producer removed by substitution")
     if term.evaluations or term.reflected:
         raise ValueError("correspondence needs exact affine accesses")
-    # Leave this producer visible. Expand other substituted arrays so the
-    # surviving statement includes uses through an intermediate as well.
-    through = tuple(a for a in after.substituted if a != name)
-    if through:
+    if through := tuple(a for a in after.substituted if a != name):
         from loopty.storage_input import composed_source
 
         term = composed_source(term, through)
-    pair = [term.stmt(producer), term.stmt(reader)]
     writes = reads = None
-    for access in window.accesses(term, name, pair):
-        cells = exact_access(access, before._origin_layout, name)
-        cells = cells.intersect_domain(before._origin)
+    for access in window.accesses(term, name, [term.stmt(producer), term.stmt(reader)]):
+        cells = exact_access(access, before._origin_layout, name).intersect_domain(
+            before._origin
+        )
         if access.kind == "write":
             writes = cells
         elif access.stmt.id == reader:
@@ -114,17 +106,13 @@ def correspondence(
     of: Array | Call | Statement | None = None,
     at: Array | Call | Statement | None = None,
 ) -> Correspondence:
-    """Match statement instances or follow a substitution into a reader.
-
-    Coordinates follow loop order, including parallel axes. This describes
-    the schedule's represented domain, without inferring a serial execution
-    order, reduction terms, values, or which data-dependent guards succeed.
-    """
+    """Match statement instances or follow a substitution into a reader."""
     common_domain(before, after, allow_removed=True)
-    if of is None:
-        ids = [sid for sid in before._layout.stmt_ids if sid not in before._gone]
-    else:
-        ids = statements(before, of, "correspondence")
+    ids = (
+        [sid for sid in before._layout.stmt_ids if sid not in before._gone]
+        if of is None
+        else statements(before, of, "correspondence")
+    )
     if len(ids) != 1:
         raise ValueError("select one scheduled statement with of=")
     (sid,) = ids

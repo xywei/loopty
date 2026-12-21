@@ -1,53 +1,50 @@
 """Audited Lean 4 + Mathlib tactic proofs for :mod:`loopty.stdlib.attention`.
 
 Kept isolated with zero heavy imports so :class:`loopty.plugin.AttentionLemmaLibrary`
-can serve proofs to ``lanky``'s ``LemmaLibrary`` hook without pulling in ``loopty``
-core, ``loopy``, or ``lanky`` at module import time.
-
-Every script is written against the integer reading of ``lanky.lean`` (a ``Nat`` is
-an ``Int`` with ``0 ≤ n``, a sum over ``Fin[n]`` is over ``Finset.Ico (0 : ℤ) n``)
-and passes ``lanky.audit.screen(proof, library=True)`` with zero violations.
+can serve proofs without importing ``loopty`` core, ``loopy``, or ``lanky``.
 """
 
 from __future__ import annotations
 
 __all__ = ["MODULE", "PROOFS"]
 
-#: The module whose claims this table proves.
 MODULE = "loopty.stdlib.attention"
 
-#: Audited Lean 4 + Mathlib tactic scripts keyed by claim name.
+_MERGE_PREAMBLE = (
+    "have parts : ∀ f : ℤ → ℝ, "
+    "(∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < «end», f j)\n"
+    "    = (∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < middle, f j)\n"
+    "      + ∑ j ∈ Finset.Ico (0 : ℤ) n with middle ≤ j ∧ j < «end», f j := by\n"
+    "  intro f\n"
+    "  rw [← Finset.sum_union]\n"
+    "  · apply Finset.sum_congr _ (fun _ _ => rfl)\n"
+    "    ext j\n"
+    "    simp only [Finset.mem_union, Finset.mem_filter, Finset.mem_Ico]\n"
+    "    omega\n"
+    "  · rw [Finset.disjoint_filter]\n"
+    "    intro j _ a b\n"
+    "    omega\n"
+    "have moved : ∀ (p q : ℝ) (f : ℤ → ℝ) (A : Finset ℤ),\n"
+    "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p) * f j)\n"
+    "      = ∑ j ∈ A, Real.exp (s j - q) * f j := by\n"
+    "  intro p q f A\n"
+    "  rw [Finset.mul_sum]\n"
+    "  refine Finset.sum_congr rfl (fun j _ => ?_)\n"
+    "  rw [← mul_assoc, ← Real.exp_add]\n"
+    "  congr 2\n"
+    "  ring\n"
+    "have moved_one : ∀ (p q : ℝ) (A : Finset ℤ),\n"
+    "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p)) = "
+    "∑ j ∈ A, Real.exp (s j - q) := by\n"
+    "  intro p q A\n"
+    "  have := moved p q (fun _ => 1) A\n"
+    "  simpa only [mul_one] using this\n"
+)
+
 PROOFS: dict[str, str] = {
     "merged_state": (
-        "have parts : ∀ f : ℤ → ℝ, "
-        "(∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < «end», f j)\n"
-        "    = (∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < middle, f j)\n"
-        "      + ∑ j ∈ Finset.Ico (0 : ℤ) n with middle ≤ j ∧ j < «end», f j := by\n"
-        "  intro f\n"
-        "  rw [← Finset.sum_union]\n"
-        "  · apply Finset.sum_congr _ (fun _ _ => rfl)\n"
-        "    ext j\n"
-        "    simp only [Finset.mem_union, Finset.mem_filter, Finset.mem_Ico]\n"
-        "    omega\n"
-        "  · rw [Finset.disjoint_filter]\n"
-        "    intro j _ a b\n"
-        "    omega\n"
-        "have moved : ∀ (p q : ℝ) (f : ℤ → ℝ) (A : Finset ℤ),\n"
-        "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p) * f j)\n"
-        "      = ∑ j ∈ A, Real.exp (s j - q) * f j := by\n"
-        "  intro p q f A\n"
-        "  rw [Finset.mul_sum]\n"
-        "  refine Finset.sum_congr rfl (fun j _ => ?_)\n"
-        "  rw [← mul_assoc, ← Real.exp_add]\n"
-        "  congr 2\n"
-        "  ring\n"
-        "have moved_one : ∀ (p q : ℝ) (A : Finset ℤ),\n"
-        "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p)) = "
-        "∑ j ∈ A, Real.exp (s j - q) := by\n"
-        "  intro p q A\n"
-        "  have := moved p q (fun _ => 1) A\n"
-        "  simpa only [mul_one] using this\n"
-        "constructor\n"
+        _MERGE_PREAMBLE
+        + "constructor\n"
         "· rw [‹l1 = _›, ‹l2 = _›, moved_one, moved_one, parts]\n"
         "· rw [‹O1 = _›, ‹O2 = _›, moved, moved, parts]"
     ),
@@ -74,35 +71,8 @@ PROOFS: dict[str, str] = {
         "ring"
     ),
     "sink_merge": (
-        "have parts : ∀ f : ℤ → ℝ, "
-        "(∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < «end», f j)\n"
-        "    = (∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < middle, f j)\n"
-        "      + ∑ j ∈ Finset.Ico (0 : ℤ) n with middle ≤ j ∧ j < «end», f j := by\n"
-        "  intro f\n"
-        "  rw [← Finset.sum_union]\n"
-        "  · apply Finset.sum_congr _ (fun _ _ => rfl)\n"
-        "    ext j\n"
-        "    simp only [Finset.mem_union, Finset.mem_filter, Finset.mem_Ico]\n"
-        "    omega\n"
-        "  · rw [Finset.disjoint_filter]\n"
-        "    intro j _ a b\n"
-        "    omega\n"
-        "have moved : ∀ (p q : ℝ) (f : ℤ → ℝ) (A : Finset ℤ),\n"
-        "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p) * f j)\n"
-        "      = ∑ j ∈ A, Real.exp (s j - q) * f j := by\n"
-        "  intro p q f A\n"
-        "  rw [Finset.mul_sum]\n"
-        "  refine Finset.sum_congr rfl (fun j _ => ?_)\n"
-        "  rw [← mul_assoc, ← Real.exp_add]\n"
-        "  congr 2\n"
-        "  ring\n"
-        "have moved_one : ∀ (p q : ℝ) (A : Finset ℤ),\n"
-        "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p)) = "
-        "∑ j ∈ A, Real.exp (s j - q) := by\n"
-        "  intro p q A\n"
-        "  have := moved p q (fun _ => 1) A\n"
-        "  simpa only [mul_one] using this\n"
-        "have moved_sink : "
+        _MERGE_PREAMBLE
+        + "have moved_sink : "
         "Real.exp (m1 - m) * Real.exp (z - m1) = Real.exp (z - m) := by\n"
         "  rw [← Real.exp_add]\n"
         "  congr 1\n"

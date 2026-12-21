@@ -1,9 +1,4 @@
-"""Explicit device selection for a trusted worker script, local or remote.
-
-The script supplies a builder from Device to a synchronous array function.
-Only a selector and array data cross the wire. The same script owns the
-schedules and host/device transfers at both ends.
-"""
+"""Explicit device selection for a trusted worker script, local or remote."""
 
 from __future__ import annotations
 
@@ -46,19 +41,19 @@ def _opencl():
     import pyopencl as cl
 
     for i, vendor in enumerate(cl.get_platforms()):
-        for j, device in enumerate(vendor.get_devices()):
+        for j, dev in enumerate(vendor.get_devices()):
             yield (
                 Device(
                     f"opencl:{i}:{j}",
-                    cl.device_type.to_string(device.type),
-                    device.name.strip(),
+                    cl.device_type.to_string(dev.type),
+                    dev.name.strip(),
                     vendor.name.strip(),
-                    device.driver_version,
-                    bool(device.double_fp_config),
-                    int(device.max_work_group_size),
-                    int(device.global_mem_size),
+                    dev.driver_version,
+                    bool(dev.double_fp_config),
+                    int(dev.max_work_group_size),
+                    int(dev.global_mem_size),
                 ),
-                device,
+                dev,
             )
 
 
@@ -87,11 +82,7 @@ def bind(device: Device, build: Builder, *, peer: Session | None = None) -> Call
     if peer is None:
         return build(device)
     selector = _encode(asdict(device))
-
-    def run(*arrays):
-        return peer.invoke("device_run", selector, *arrays)
-
-    return run
+    return lambda *arrays: peer.invoke("device_run", selector, *arrays)
 
 
 def operations(build: Builder) -> dict[str, Callable]:

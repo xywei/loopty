@@ -9,6 +9,7 @@ from typing import Any
 from loopty.effects import Event, validate_name
 from loopty.execution import ExecutionPlan
 from loopty.instructions import Group
+from loopty.stdlib._common import check_bool
 from loopty.stdlib.observations import ErrorBudget
 from loopty.stdlib.progress import Protocol, handoff
 
@@ -16,9 +17,6 @@ __all__ = ["broadcast", "reduce"]
 
 
 def _pairs(members, tree):
-    # An active owner holds one contiguous interval of the original order.
-    # Append the right interval to the left. Carry an unpaired last owner
-    # unchanged, so that no identity or commutativity law is needed.
     if not tree:
         for right in members[1:]:
             yield right, members[0]
@@ -42,8 +40,8 @@ class _Collective:
         validate_name(self.name)
         if self.root not in self.group.members:
             raise ValueError(f"{self.root} is outside {self.group.name}")
-        if type(self.tree) is not bool or type(self.reassociate) is not bool:
-            raise TypeError("tree and reassociate must be booleans")
+        check_bool(self.tree, "tree and reassociate must be booleans")
+        check_bool(self.reassociate, "tree and reassociate must be booleans")
         if self.combine is not None:
             if self.root != self.group.members[0]:
                 raise ValueError("the first member owns the reduction")
@@ -80,22 +78,18 @@ class _Collective:
     @property
     def protocol(self) -> Protocol:
         """Borrow a source until send completion. Merge only after receipt."""
-        start = tuple(
+        events = [
             Event(f"{self.name}/input/{a}", a, reads=(self.slot(a),))
             for a in self.inputs
-        )
-        events, matches = list(start), []
+        ]
+        matches = []
         for i, (sender, receiver) in enumerate(self.transfers):
-            name = f"{self.name}/{i}"
-            slot = self.slot(receiver)
+            name, slot = f"{self.name}/{i}", self.slot(receiver)
             merge = self.combine is not None and i < len(self.inputs) - 1
             dest = f"{name}/incoming" if merge else slot
             move = Event(
-                name,
-                sender,
-                reads=(self.slot(sender),),
-                writes=(dest,),
-                asynchronous=True,
+                name, sender, reads=(self.slot(sender),),
+                writes=(dest,), asynchronous=True,
             )
             pair = handoff(move, receiver=receiver)
             events.extend(pair.plan.events)
@@ -126,17 +120,7 @@ class _Collective:
         reference: Any,
         budget: ErrorBudget,
     ) -> Any:
-        """Check a finite numerical reduction at the coordinator.
-
-        Tag each contribution with a logical group member. These names
-        and their order stay fixed even if the workers or arrival order
-        change. Reject missing or duplicate contributions. Return the root
-        value only after checking it against the caller's reference.
-
-        The reduction protocol describes logical operations. No worker
-        connections are required here. Identical operands and deterministic
-        combine are prerequisites for identical bits across runs.
-        """
+        """Check a finite numerical reduction at the coordinator against reference."""
         if self.combine is None:
             raise ValueError("gather requires a reduction")
         values = {}
@@ -159,14 +143,7 @@ def reduce(
     tree: bool = False,
     reassociate: bool = False,
 ) -> _Collective:
-    """Fold pure binary combine in group order, returning to the first worker.
-
-    The default is a left fold. A tree changes parentheses while retaining
-    operand order. Set reassociate=True only if the caller permits that change,
-    for instance by an associative law or an explicit tolerance for rounding.
-    This permission is a premise, never a proof about an arbitrary callable.
-    Give distinct collectives distinct names when composing their protocols.
-    """
+    """Fold pure binary combine in group order, returning to the first worker."""
     if not callable(combine):
         raise TypeError("supply a binary operation")
     return _Collective(group, name, group.members[0], combine, tree, reassociate, False)

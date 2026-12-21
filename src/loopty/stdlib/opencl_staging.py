@@ -1,10 +1,4 @@
-"""Reusable OpenCL storage for independent, dense row batches.
-
-Every chunk must be a complete problem for the schedule, with no global
-row offset, inter-chunk dependency or unassigned output cells. The caller
-establishes this property. Compiled still checks every launch. Use a
-pipeline from one host thread at a time.
-"""
+"""Reusable OpenCL storage for independent, dense row batches."""
 
 from __future__ import annotations
 
@@ -14,6 +8,7 @@ from contextlib import ExitStack
 import numpy as np
 
 from loopty import Schedule
+from loopty.stdlib._common import check_ints
 
 
 def _layout(array):
@@ -35,8 +30,7 @@ class _Slot:
     def __init__(self, schedule, queue):
         self.call = schedule.compiled(queue)
         self.queue = queue
-        self.buffers = {}
-        self.events = []
+        self.buffers, self.events = {}, []
 
     def allocate(self, rows, layout):
         import pyopencl.array as ca
@@ -50,15 +44,15 @@ class _Slot:
         import pyopencl as cl
 
         for name, x in host.items():
-            device = self.buffers[name].data
-            dst, src = (device, x) if upload else (x, device)
-            # The host slice determines the exact byte count, even on a tail.
-            event = cl.enqueue_copy(self.queue, dst, src, is_blocking=False)
-            self.events.append(event)
+            dst, src = (
+                (self.buffers[name].data, x) if upload else (x, self.buffers[name].data)
+            )
+            self.events.append(
+                cl.enqueue_copy(self.queue, dst, src, is_blocking=False)
+            )
 
     def launch(self, n, fixed):
-        views = {name: a[:n] for name, a in self.buffers.items()}
-        self.call(**fixed, **views)
+        self.call(**fixed, **{name: a[:n] for name, a in self.buffers.items()})
         return self.call.last_event
 
     def wait(self):
@@ -72,17 +66,7 @@ class _Slot:
 
 
 class Pipeline:
-    """Reuse one set of buffers per slot, sharing a read-only table across slots.
-
-    Pass outputs as a mapping from written argument to (row shape, dtype).
-    For a scalar per row use ((), np.float64). Input row shapes are learned
-    on first use. Supply an in-order OpenCL queue. A second slot allows the
-    next upload to overlap the first kernel or download when hardware permits.
-
-    Calling the pipeline streams a batch and returns host arrays by name.
-    Alternatively, upload up to rows records, launch one or more times,
-    then download. Any batch call or new upload replaces the resident batch.
-    """
+    """Reuse one set of OpenCL buffers per slot, sharing fixed read-only tables."""
 
     def __init__(
         self,
@@ -94,8 +78,7 @@ class Pipeline:
         fixed: Mapping[str, np.ndarray] | None = None,
         slots: int = 1,
     ):
-        if any(type(n) is not int or n < 1 for n in (rows, slots)):
-            raise ValueError("expected positive rows and slots")
+        check_ints((rows, slots), "expected positive rows and slots")
         if schedule.target != "opencl":
             raise ValueError("expected an OpenCL schedule")
         if not outputs or set(outputs) != set(schedule.lowering.results):
@@ -109,10 +92,11 @@ class Pipeline:
             _layout(array)
         self._outputs = {}
         for name, (shape, dtype) in outputs.items():
-            if not isinstance(shape, tuple) or any(
-                type(x) is not int or x < 1 for x in shape
-            ):
+            if not isinstance(shape, tuple):
                 raise ValueError("expected a tuple of positive output dimensions")
+            check_ints(
+                shape, "expected a tuple of positive output dimensions", nonempty=False
+            )
             self._outputs[name] = (shape, np.dtype(dtype))
 
         import pyopencl as cl
@@ -133,11 +117,9 @@ class Pipeline:
             _Slot(schedule, cl.CommandQueue(queue.context, device=queue.device))
             for _ in range(slots - 1)
         )
-        # A blocking upload here makes each shared array ready on every queue.
         self._fixed = {k: ca.to_device(queue, a) for k, a in tables.items()}
         self._rows = rows
-        self._layout = None
-        self._resident = None
+        self._layout = self._resident = None
         self._ready = False
 
     def _prepare(self, inputs, *, resident=False):
@@ -159,8 +141,7 @@ class Pipeline:
             self._layout = layout
         elif self._layout != layout:
             raise ValueError("input row shape or dtype changed")
-        self._resident = None
-        self._ready = False
+        self._resident, self._ready = None, False
         return n
 
     def _host(self, n):
@@ -173,7 +154,6 @@ class Pipeline:
         """Stage successive row slices and gather into disjoint host slices."""
         n = self._prepare(inputs)
         out = self._host(n)
-        # Drain every queue even when a later check or wait fails.
         with ExitStack() as pending:
             for slot in self._slots:
                 pending.callback(slot.wait)
@@ -210,8 +190,7 @@ class Pipeline:
         """Return a completed host snapshot of the latest resident output."""
         if not self._ready:
             raise ValueError("launch a resident computation before downloading")
-        slot = self._slots[0]
-        out = self._host(self._resident)
+        slot, out = self._slots[0], self._host(self._resident)
         try:
             slot.copy(out, upload=False)
         finally:
