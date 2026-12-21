@@ -283,15 +283,23 @@ class BufferSpec:
 class Stage:
     """One kernel/schedule stage in a :class:`Pipeline`.
 
-    ``schedule`` may be a Loopty ``@kernel`` or ``Schedule``. ``args`` maps
-    kernel parameter names to pipeline buffer/scalar names, literal numbers, or
-    :class:`SliceRef` pointer offsets. Any kernel parameter omitted from
-    ``args`` binds to the same-named pipeline buffer/scalar.
+    ``schedule`` may be a Loopty ``@kernel``, ``Schedule``, or
+    ``QuantizedSchedule``. ``args`` maps kernel parameter names to pipeline
+    buffer/scalar names, literal numbers, or structured :data:`TensorView`
+    bindings. Any kernel parameter omitted from ``args`` binds to the
+    same-named pipeline buffer/scalar.
     """
 
     schedule: Any
     args: Mapping[str, Any] = field(default_factory=dict)
     name: str | None = None
+
+    def __post_init__(self) -> None:
+        # Transparently unwrap QuantizedSchedule -> Schedule so callers can
+        # write Stage(Schedule(linear, target="wasm").quantize(...), ...).
+        inner = getattr(self.schedule, "schedule", None)
+        if inner is not None and not hasattr(self.schedule, "term"):
+            object.__setattr__(self, "schedule", inner)
 
 
 @dataclass(frozen=True)
@@ -1637,6 +1645,7 @@ class Pipeline:
         stage_b: str | int | None = None,
         *,
         contract_intermediates: bool = True,
+        keep_intermediates: bool = False,
         name: str | None = None,
     ) -> Pipeline:
         """Fuse two (or a chain of) adjacent stages connected by an internal buffer.
@@ -1672,6 +1681,7 @@ class Pipeline:
                     cur_first,
                     nxt,
                     contract_intermediates=contract_intermediates,
+                    keep_intermediates=keep_intermediates,
                     name=step_name,
                 )
                 # After fusing (cur_first, nxt) into one stage, track its name
@@ -1725,9 +1735,14 @@ class Pipeline:
         fa = flat_by_stage_id[id(sa)]
         fb = flat_by_stage_id[id(sb)]
 
-        # Identify the pipeline-internal buffer connecting sa -> sb
+        # Identify the buffer connecting sa -> sb
         io_set = set(self._input_specs) | set(self._output_specs)
-        candidates = sorted((fa.written_buffers & fb.read_buffers) - io_set)
+        shared_pool = (
+            (fa.written_buffers & fb.read_buffers) - set(self._input_specs)
+            if keep_intermediates
+            else (fa.written_buffers & fb.read_buffers) - io_set
+        )
+        candidates = sorted(shared_pool)
         if not candidates:
             raise FusionError(
                 f"stages {_stage_label(sa)!r} and {_stage_label(sb)!r} share no "
@@ -1744,14 +1759,17 @@ class Pipeline:
             )
         mid = candidates[0]
 
-        # Ensure no other stage in the pipeline reads or writes `mid`
+        # Ensure no other stage reads or writes `mid` when eliminating it
         other_users = [
             _stage_label(f.stage)
             for f in self._flat_stages
             if f.index not in (fa.index, fb.index)
             and (mid in f.read_buffers or mid in f.written_buffers)
         ]
-        if other_users:
+        keep_mid = bool(
+            keep_intermediates and (other_users or mid in self._output_specs)
+        )
+        if other_users and not keep_intermediates:
             raise FusionError(
                 f"cannot fuse stages over internal buffer {mid!r}: also used by "
                 f"stage(s) {other_users}",
@@ -1832,17 +1850,11 @@ class Pipeline:
                 continue
             c_pmap[pn] = _alloc_param(pn, fb.resolved_args[pn], "c")
 
-        prod_obj = (
-            sa.schedule.kernel
-            if isinstance(sa.schedule, Schedule)
-            else sa.schedule
-        )
-        cons_obj = (
-            sb.schedule.kernel
-            if isinstance(sb.schedule, Schedule)
-            else sb.schedule
-        )
+        prod_obj = sa.schedule
+        cons_obj = sb.schedule
         fused_stage_name = name or f"{_stage_label(sa)}_{_stage_label(sb)}_fused"
+        if keep_mid:
+            fused_args[mid] = mid
         fused_res = fuse_kernels(
             prod_obj,
             cons_obj,
@@ -1852,7 +1864,8 @@ class Pipeline:
             consumer_buffer=c_buf_param,
             producer_param_map=p_pmap,
             consumer_param_map=c_pmap,
-            contract_intermediate=contract_intermediates,
+            contract_intermediate=contract_intermediates and not keep_mid,
+            keep_intermediate=keep_mid,
         )
 
         # Preserve explicit Schedule target when either stage used one
@@ -1894,9 +1907,11 @@ class Pipeline:
             return out
 
         new_stages = _replace_in(self.stages)
-        remaining_buffers = {
-            k: v for k, v in self._scratch_specs.items() if k != mid
-        }
+        remaining_buffers = (
+            dict(self._scratch_specs)
+            if keep_mid
+            else {k: v for k, v in self._scratch_specs.items() if k != mid}
+        )
         new_pipe = Pipeline(
             self.name,
             new_stages,

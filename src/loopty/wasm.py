@@ -2421,6 +2421,39 @@ _W7A8_R4K16_RE = re.compile(
     r"[ \t]*\}"
 )
 
+_W7A8_R4K16_SLICED_CLS_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
+    r"(?P<t>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=t)\s*<=\s*-1\s*\+\s*(?P<m4>[A-Za-z_]\w*);\s*\+\+(?P=t)\s*\)\n"
+    r"[ \t]*if\s*\(\s*-1\s*\+\s*(?P<nt>[A-Za-z_]\w*)\s*>=\s*0\s*\)\n"
+    r"[ \t]*\{\n"
+    r"[ \t]*int(?:32|64)_t\s+const\s+(?P<p>[A-Za-z_]\w*)\s*=\s*0;\n\n?"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<r>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=r)\s*<=\s*3;\s*\+\+(?P=r)\s*\)\n"
+    r"[ \t]*\{\n"
+    r"[ \t]*(?P<acc>[A-Za-z_]\w*)\s*=\s*0;\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<k1>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=k1)\s*<=\s*(?P<k1_hi>15|-1\s*\+\s*[A-Za-z_]\w*);\s*\+\+(?P=k1)\s*\)\n"
+    r"(?:[ \t]*if\s*\(\s*-1\s*\+\s*[A-Za-z_]\w*\s*>=\s*0\s*\)\n)?"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<k2>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=k2)\s*<=\s*(?P<k2_hi>15|-1\s*\+\s*[A-Za-z_]\w*);\s*\+\+(?P=k2)\s*\)\n"
+    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
+    r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
+    r"(?:\(float\)\s*\(\s*)?"
+    r"(?:(?P<bias>[A-Za-z_]\w*)\[(?P<bidx>[^\]]+)\]\s*\+\s*)?"
+    r"(?:\(double\)\s*)?\(\s*(?P<s1>[A-Za-z_]\w*)\[(?P<s1idx>[^\]]+)\]\s*\*\s*"
+    r"(?P<s2>[A-Za-z_]\w*)\[(?P<s2idx>[^\]]+)\]\s*\)\s*\*\s*"
+    r"\(\s*(?P=acc)\s*(?:\+\s*-1\s*\*\s*\(\s*64\s*\*\s*"
+    r"(?P<xsum1>[A-Za-z_]\w*)\[\s*0\s*\]\s*\)"
+    r"|-\s*64\s*\*\s*(?P<xsum2>[A-Za-z_]\w*)\[\s*0\s*\])\s*\)\s*\)?;\n"
+    r"[ \t]*\}\n"
+    r"[ \t]*\}"
+)
+
 _W7A8_R4K16_GEMV_RE = re.compile(
     r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
     r"(?P<t>[A-Za-z_]\w*)\s*=\s*0;\s*"
@@ -2712,7 +2745,66 @@ def _lower_simd128_w7a8_gemm(c_body: str) -> str:
             f"{m.group('out')}); }}"
         )
 
+    def _repl_r4k16_sliced_cls(m: re.Match[str]) -> str:
+        t_var, m4_sym, nt_sym = m.group("t"), m.group("m4"), m.group("nt")
+        r = m.group("r")
+        k1, k1_hi = m.group("k1"), m.group("k1_hi").strip()
+        k2, k2_hi = m.group("k2"), m.group("k2_hi").strip()
+        if k1_hi == "15" and k2_hi.startswith("-1"):
+            j_var, kb_var = k1, k2
+            nk_m = re.match(r"^-1\s*\+\s*([A-Za-z_]\w*)$", k2_hi)
+            if not nk_m:
+                return m.group(0)
+            nk_sym = nk_m.group(1)
+        elif k2_hi == "15" and k1_hi.startswith("-1"):
+            kb_var, j_var = k1, k2
+            nk_m = re.match(r"^-1\s*\+\s*([A-Za-z_]\w*)$", k1_hi)
+            if not nk_m:
+                return m.group(0)
+            nk_sym = nk_m.group(1)
+        else:
+            return m.group(0)
+
+        xsum = m.group("xsum1") or m.group("xsum2")
+        w_exp = f"64 * {nk_sym} * {t_var} + 64 * {kb_var} + 16 * {r} + {j_var}"
+        x_exp = f"16 * {kb_var} + {j_var}"
+        if _idx_eq(m.group("a1idx"), w_exp) and _idx_eq(m.group("a2idx"), x_exp):
+            w_arr, x_arr = m.group("a1"), m.group("a2")
+        elif _idx_eq(m.group("a2idx"), w_exp) and _idx_eq(m.group("a1idx"), x_exp):
+            w_arr, x_arr = m.group("a2"), m.group("a1")
+        else:
+            return m.group(0)
+
+        ws_exp = f"4 * {t_var} + {r}"
+        if _idx_eq(m.group("s1idx"), ws_exp) and m.group("s2idx").strip() == "0":
+            ws_arr, xs_arr = m.group("s1"), m.group("s2")
+        elif _idx_eq(m.group("s2idx"), ws_exp) and m.group("s1idx").strip() == "0":
+            ws_arr, xs_arr = m.group("s2"), m.group("s1")
+        else:
+            return m.group(0)
+
+        if not _idx_eq(m.group("oidx"), ws_exp):
+            return m.group(0)
+
+        bias_arr = m.group("bias")
+        if bias_arr is not None:
+            if not _idx_eq(m.group("bidx"), ws_exp):
+                return m.group(0)
+            bias_arg = bias_arr
+        else:
+            bias_arg = "(float const *)0"
+
+        indent = m.group("indent")
+        return (
+            f"{indent}if (-1 + {nt_sym} >= 0)\n"
+            f"{indent}  loopty_wasm_w7a8_gemm_4x2_r4k16("
+            f"(int32_t)({m4_sym}), (int32_t)({nk_sym}), 1, "
+            f"{w_arr}, {ws_arr}, {bias_arg}, {x_arr}, {xs_arr}, {xsum}, "
+            f"{m.group('out')});"
+        )
+
     c_body = _W7A8_R4K16_RE.sub(_repl_r4k16, c_body)
+    c_body = _W7A8_R4K16_SLICED_CLS_RE.sub(_repl_r4k16_sliced_cls, c_body)
     c_body = _W7A8_R4K16_GEMV_RE.sub(_repl_r4k16_gemv, c_body)
     c_body = _W7A8_R4K_GEMM_RE.sub(_repl_r4k_gemm, c_body)
     return _W7A8_R4K_GEMV_RE.sub(_repl_r4k_gemv, c_body)
@@ -2988,11 +3080,20 @@ def _check_quant_tail_indices(
 
 def _expr_contains_tanh(expr: Any) -> bool:
     """Return True if ``expr`` calls ``tanh`` (walking AST safely without ``str``)."""
+    import numpy as _np
+
     stack: list[Any] = [expr]
+    seen: set[int] = set()
     while stack:
         cur = stack.pop()
-        if cur is None or isinstance(cur, int | float | bool | str | bytes):
+        if cur is None or isinstance(
+            cur, int | float | bool | str | bytes | type | _np.generic | _np.dtype
+        ):
             continue
+        cid = id(cur)
+        if cid in seen:
+            continue
+        seen.add(cid)
         fn = getattr(cur, "function", None)
         if fn is not None and getattr(fn, "name", None) == "tanh":
             return True

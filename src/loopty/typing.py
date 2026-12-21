@@ -2817,7 +2817,9 @@ def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
     out: dict[str, tuple[str, ...]] = {}
     for footprint in flow.footprints(term):
         stmt = by_statement[footprint.stmt]
-        if footprint.kind != "acc" or stmt.exactness is None:
+        if footprint.kind != "acc" or (
+            stmt.exactness is None and stmt.kind != "accumulate"
+        ):
             continue
         indices = tuple(stmt.assignee.indices)
         relation = footprint.equality_coordinates
