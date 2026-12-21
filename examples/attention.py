@@ -1290,7 +1290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print()
 
     queue = _select_opencl_queue(args.device)
-    fa2_gpu = flash_attention_2_gpu(dense, B_r=6, B_c=6, d=6, cache_k=True)
+    fa2_gpu = flash_attention_2_gpu(dense, B_r=8, B_c=4, d=4, cache_k=True)
     sr_dec, splitk_plan = flash_decoding_splitk(decode, B_c=4, parts=4, d=4)
     print(
         f"Derived 2D GPU FlashAttention-2: {len(fa2_gpu.history)} schedule steps, "
@@ -1303,7 +1303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if queue is not None:
         dev_kind = "GPU" if args.device == "gpu" else "OpenCL"
         print(f"Executing derived GPU kernels on {dev_kind} device...")
-        fa2_data = make_inputs("dense", nb=1, nkv=2, n=12, d=6, seed=3)
+        fa2_data = make_inputs("dense", nb=1, nkv=2, n=16, d=4, seed=3)
         fa2_dev = _to_device(queue, fa2_data)
         fa2_gpu.compiled(queue)(**fa2_dev)
         fa2_err = float(

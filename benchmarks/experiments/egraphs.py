@@ -6,9 +6,58 @@ syntax serves solely as a target for independent directed reconstruction.
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any
+
+
+@dataclass(frozen=True)
+class Derivation[State, Rule]:
+    result: State
+    steps: tuple[Rule, ...]
+
+
+def derive[State, Rule, Key: Hashable](
+    source: State,
+    target: Key,
+    rules: Sequence[Rule],
+    *,
+    key: Callable[[State], Key],
+    apply: Callable[[State, Rule], State | None],
+    depth: int = 3,
+    attempts: int = 64,
+) -> Derivation[State, Rule] | None:
+    """Find a shortest directed path to a structural key in caller rule order."""
+    if depth < 0 or attempts < 0:
+        raise ValueError("depth and attempts must be nonnegative")
+    first = key(source)
+    start = Derivation(source, ())
+    if first == target:
+        return start
+    seen = {first}
+    queue = deque([start])
+    while queue:
+        path = queue.popleft()
+        if len(path.steps) >= depth:
+            continue
+        for rule in rules:
+            if not attempts:
+                return None
+            attempts -= 1
+            result = apply(path.result, rule)
+            if result is None:
+                continue
+            identity = key(result)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            child = Derivation(result, (*path.steps, rule))
+            if identity == target:
+                return child
+            queue.append(child)
+    return None
 
 # A soft limit checked between saturation rounds. Even a few rounds of
 # distributivity in both directions can give a small kernel a large graph.
@@ -88,11 +137,8 @@ def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=
 
     try:
         from egglog import EGraph, Expr, String, expr_parts, rewrite, var
-        from lanky.derivation import derive
     except ImportError as exc:
-        raise ImportError(
-            "rewrite search needs egglog 14 and Lanky with lanky.derivation"
-        ) from exc
+        raise ImportError("rewrite search needs egglog 14") from exc
 
     from lanky.prelude import FinType, Real
     from lanky.terms import (

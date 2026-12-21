@@ -12,7 +12,6 @@ from loopty import Schedule
 
 def test_weighted_rows_replay():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     path = Path(__file__).resolve().parents[1] / "benchmarks/egraph_search.py"
     bench = import_path(str(path))
     fn = bench.weighted_rows

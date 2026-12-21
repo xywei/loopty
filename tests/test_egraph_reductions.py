@@ -13,7 +13,6 @@ from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 
 pytest.importorskip("egglog")
-pytest.importorskip("lanky.derivation")
 
 
 @claim

@@ -54,7 +54,6 @@ def test_small_budget_reserves_source_and_then_rewrite(monkeypatch):
     from lanky.check import import_path
 
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     path = Path(__file__).resolve().parents[1] / "benchmarks/egraph_search.py"
     bench = import_path(str(path))
 

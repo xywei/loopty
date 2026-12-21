@@ -34,7 +34,6 @@ def test_absent_or_unsupported():
 @pytest.mark.parametrize("extractor", ["tree", "greedy-dag"])
 def test_variants_include_preferred_and_cache_paths_separately(extractor, monkeypatch):
     egglog = pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     cache = {}
     base = Schedule(probe.pair)
     single = RewriteSearch(probe.pair.y, rules, extractor=extractor)
@@ -59,7 +58,6 @@ def test_variants_include_preferred_and_cache_paths_separately(extractor, monkey
 
 def test_attempts_shared_across_all_extracted_targets(monkeypatch):
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     calls = []
     original = Schedule.rewrite
 
@@ -79,14 +77,12 @@ def test_attempts_shared_across_all_extracted_targets(monkeypatch):
 
 def test_no_change_is_not_a_variant():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     request = RewriteSearch(probe.pair.y, (probe.factor,), variants=2)
     assert proposals(Schedule(probe.pair), request) == ()
 
 
 def test_storage_search_keeps_both_replayed_recipes():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     from benchmarks.experiments.search import candidates
 
     base = Schedule(probe.pair)

@@ -11,7 +11,6 @@ from lanky.check import import_path
 from loopty import Schedule
 
 pytest.importorskip("egglog")
-pytest.importorskip("lanky.derivation")
 
 ROOT = Path(__file__).resolve().parents[1]
 probe = import_path(str(ROOT / "scripts/egraph_probe.py"))

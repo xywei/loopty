@@ -11,7 +11,6 @@ from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
 
 pytest.importorskip("egglog")
-pytest.importorskip("lanky.derivation")
 
 
 @claim

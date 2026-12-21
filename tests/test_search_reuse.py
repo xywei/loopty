@@ -41,7 +41,6 @@ def test_executor_reuse_rebinds_inputs_and_separates_sizes():
 @pytest.mark.parametrize("extractor", ["tree", "greedy-dag"])
 def test_path_hit_replays_without_saturation(extractor, monkeypatch):
     egglog = pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     cache = {}
     fn = bench.outer
     request = RewriteSearch(fn.y, (bench.collect,), extractor=extractor)
@@ -65,7 +64,6 @@ def test_bad_extractor():
 
 def test_cached_alias_does_not_escape_its_guard():
     pytest.importorskip("egglog")
-    pytest.importorskip("lanky.derivation")
     guards = import_path(str(ROOT / "tests/test_scoped_replay.py"))
     cache = {}
     for kernel in (guards.diagonal, guards.triangular):
