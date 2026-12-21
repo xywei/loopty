@@ -1,28 +1,4 @@
-"""What a body's bytecode says about the statement running it.
-
-A kernel body is run, not parsed, and two questions about the statement that
-is running are answered by the instructions around the one a frame is at.
-
-* **The names a ``for`` binds.** ``for box, a, b in R.dom:`` asks its domain
-  for an iterator and unpacks each point into three names, and the iterator
-  is the one to hand it points of three loops; ``for box in R.dom:`` is the
-  one loop (:func:`for_targets`). The names are those of the source, which
-  keeps the term's loop variables the source's.
-* **The function a call makes.** A builtin or a numpy function the body
-  calls has no frame of its own, and a truth value it asks for is asked in
-  the body's frame, at the call (:func:`called_function`): ``numpy.maximum``
-  of two terms compares them and takes one, which the trace has to tell from
-  Python's ``max``.
-* **Whether a truth value closes a loop.** ``while a < 2:`` asks ``a < 2``
-  for its truth again at each pass, and the pass ends with a jump back
-  (:func:`loops_back`), which is how a ``while`` on a traced condition is
-  told from an ``if``.
-
-The instruction set is CPython's, of 3.12, 3.13 and 3.14; an instruction
-layout none has is no answer, ``None`` or ``False``, and the caller falls back
-on what it did before. A call it cannot read is :data:`UNKNOWN_CALL`, which
-the trace refuses rather than guess the function.
-"""
+"""What a body's bytecode says about the statement running it."""
 
 from __future__ import annotations
 
@@ -72,15 +48,7 @@ def _instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
 
 @functools.lru_cache(maxsize=4096)
 def normalize_offset(code: Any, offset: int) -> int:
-    """Normalize a bytecode offset back to its owning instruction's start.
-
-    CPython 3.12+ PEP 659 adaptive specialization (notably ``FOR_ITER_GEN``)
-    can advance ``frame.f_lasti`` onto an inline ``CACHE`` word (e.g. ``+2``
-    bytes past ``FOR_ITER``) after an instruction quickens between trace runs.
-    Any offset that falls inside an inline ``CACHE`` slot is mapped back to the
-    immediately preceding instruction's start offset so every trace run keys
-    the same source site identically.
-    """
+    """Normalize a bytecode offset back to its owning instruction's start."""
     if offset < 0:
         return offset
     listing, index_of = _instructions(code)
@@ -107,20 +75,7 @@ def _next(listing: tuple[Any, ...], position: int) -> int:
 
 @functools.lru_cache(maxsize=1024)
 def for_targets(code: Any, offset: int) -> tuple[str, ...] | None:
-    """The names the ``for`` at ``offset`` of ``code`` binds, or ``None``.
-
-    ``offset`` is the instruction a frame is at when it asks a domain for an
-    iterator (``GET_ITER``) or for a point (``FOR_ITER``). The answer is one
-    name for ``for i in x.dom``, and the names in order for ``for box, a, b
-    in R.dom``; an entry is ``""`` where the target is not a plain name
-    (``for box, (a, b) in ...``, ``for self.i in ...``), which no loop nest
-    is. ``None`` means the frame is not starting a ``for`` this can read,
-    such as a call ``list(x.dom)`` or ``zip(x.dom, y.dom)``.
-
-    A generator expression asks for its outermost iterator in the frame
-    that makes it, ``GET_ITER`` and then the call of the generator's code,
-    and unpacks inside that code: its first ``for`` is read there.
-    """
+    """The names the ``for`` at ``offset`` of ``code`` binds, or ``None``."""
     listing, index_of = _instructions(code)
     position = index_of.get(normalize_offset(code, offset))
     if position is None:
@@ -183,12 +138,7 @@ def _targets_from(listing: tuple[Any, ...], position: int) -> tuple[str, ...] | 
 
 
 def _generator_code(listing: tuple[Any, ...], position: int) -> Any:
-    """The code of the generator expression made just before ``position``.
-
-    ``(f(a, b) for a, b in R.dom)`` loads the generator's code, makes a
-    function of it, evaluates ``R.dom`` and asks it for an iterator, and
-    calls the function with that iterator.
-    """
+    """The code of the generator expression made just before ``position``."""
     for index in range(position - 1, 0, -1):
         if listing[index].opname != "MAKE_FUNCTION":
             continue
@@ -212,17 +162,6 @@ def _first_targets(code: Any) -> tuple[str, ...] | None:
 
 def loops_back(code: Any, offset: int) -> bool:
     """Whether the truth value asked for at ``offset`` decides whether a loop goes on.
-
-    3.12 and 3.13 test a ``while``'s condition at its start and again at the
-    end of each pass, and the second test is a conditional jump out of the
-    loop followed by the jump back to its start: when the condition holds,
-    control falls through to ``JUMP_BACKWARD``. 3.14 tests it once per pass,
-    at the loop's start, and each pass ends with the jump back to that test
-    (:func:`_tested_at_the_top`). An ``if`` is followed by its own block, or,
-    last in a ``for`` loop's body, by the jump back to the ``FOR_ITER`` that
-    takes the next point, which is no ``while``. The truth value is asked for
-    by the jump itself (3.12), or by the ``TO_BOOL`` or the comparison just
-    before it (3.13 and 3.14).
     """
     listing, index_of = _instructions(code)
     position = index_of.get(normalize_offset(code, offset))
@@ -250,22 +189,7 @@ def loops_back(code: Any, offset: int) -> bool:
 def _tested_at_the_top(
     listing: tuple[Any, ...], index_of: dict[int, int], asked: int, jump: int
 ) -> bool:
-    """Whether a pass of a loop ends with a jump back to the condition at ``asked``.
-
-    3.14's ``while`` inside a ``for``: the test at the top, whose jump leads
-    into the body when the condition holds, and the body's last instruction
-    jumps back to the test's first::
-
-        L4: LOAD_FAST_BORROW_LOAD_FAST_BORROW (u, i); BINARY_OP ([])
-            LOAD_CONST (1.0); COMPARE_OP (bool(<))   # asked here
-            POP_JUMP_IF_TRUE L5; NOT_TAKEN; JUMP_BACKWARD (to the FOR_ITER)
-        L5: ...; JUMP_BACKWARD L4
-
-    The jump back lands on the condition's own line, with nothing between it
-    and the test that ends a statement, and not on a ``FOR_ITER``: an ``if``
-    in a ``for`` is jumped back to from its ``FOR_ITER``, and an ``if`` in a
-    ``while`` whose test is plain Python from that test, on its own line.
-    """
+    """Whether a pass of a loop ends with a jump back to the condition at ``asked``."""
     line = _line(listing[asked])
     if line is None:
         return False
@@ -317,18 +241,6 @@ _NULL_BELOW = sys.version_info < (3, 13)
 
 def called_function(frame: Any) -> Any:
     """The function the call ``frame`` is at makes, ``None``, or :data:`UNKNOWN_CALL`.
-
-    ``None`` where the frame is not at a call. The function is found by
-    walking back over the call's arguments, by each instruction's effect on
-    the stack, to the instructions that loaded it, and loading it again: a
-    name of the frame, a global or a builtin, and attributes of a module or a
-    class (``np.maximum``). Any other spelling, such as an attribute of
-    another object, a call that returns the function, or a branch among the
-    arguments, is :data:`UNKNOWN_CALL`, and so is an instruction set none of
-    3.12 to 3.14 has. The loads are replayed with the ``NULL`` of the call's
-    ``self`` slot where this interpreter puts it (:data:`_NULL_BELOW`), and
-    what they leave has to be the function and that ``NULL`` in the order
-    the interpreter calls with; any other result is :data:`UNKNOWN_CALL`.
     """
     import builtins
     import types
@@ -414,11 +326,7 @@ def called_function(frame: Any) -> Any:
 
 
 def _push(stack: list[Any], value: Any, null: Any) -> None:
-    """Push ``value`` as a load does, with ``null`` where it pushes one.
-
-    ``null`` is ``None`` for a load that pushes the value alone, and goes
-    below the value or above it as :data:`_NULL_BELOW` says.
-    """
+    """Push ``value`` as a load does, with ``null`` where it pushes one."""
     if null is not None and _NULL_BELOW:
         stack.append(null)
     stack.append(value)
@@ -472,12 +380,7 @@ _PAIR_READS = frozenset({
 
 
 def _nested_code_safe(code: Any, name: str) -> bool:
-    """Whether nested code objects in ``code`` cannot mutate cell ``name``.
-
-    Only generator expressions (``<genexpr>``) that never write or delete
-    ``name`` are permitted when ``name`` is a cell variable; any nested ``def``
-    or ``lambda`` could rebind ``name`` via ``nonlocal`` or read it later.
-    """
+    """Whether nested code objects in ``code`` cannot mutate cell ``name``."""
     stack = [
         const for const in code.co_consts if isinstance(const, types.CodeType)
     ]
@@ -497,16 +400,7 @@ def _nested_code_safe(code: Any, name: str) -> bool:
 
 @functools.lru_cache(maxsize=1024)
 def overwritten_before_read(code: Any, offset: int, name: str) -> bool:
-    """Whether ``name`` is dead at both entry and exit of the ``for`` at ``offset``.
-
-    Returns ``True`` only when every control-flow path from the loop body's
-    entry writes ``name`` before reading it (or exits without reading it), and
-    every path after the loop exits also never reads ``name`` before writing it.
-    A pre-loop binding like ``val = 0.0`` followed by ``for i in dom: val = ...;
-    out[i] = val`` is then provably per-iteration scratch rather than
-    loop-carried state. Conservatively returns ``False`` whenever exception
-    handlers, closures, free variables, or unknown control flow are present.
-    """
+    """Whether ``name`` is dead at both entry and exit of the ``for`` at ``offset``."""
     if getattr(code, "co_exceptiontable", b""):
         return False
     if name in code.co_freevars:

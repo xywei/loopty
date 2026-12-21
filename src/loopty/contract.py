@@ -1,88 +1,4 @@
-"""What an argument list owes a term, checked before anything runs.
-
-Several of loopty's claims are claims about the *call* and not about the term, so
-nothing inside the type system can establish them and nothing downstream can
-notice when they fail. They are checked here, in one place, by every entry point
-that turns Python values into a run: :class:`loopty.executor.LoopyExecutor` for a
-compiled run and a differential comparison, and
-:meth:`loopty.kernel.Kernel.__call__` for the native one.
-
-*Distinct parameters are distinct storage.* The dependence relation
-(:mod:`loopty.flow`) compares footprints array by array and reports nothing
-between two differently named parameters, so a kernel reading ``x[i - 1]`` and
-writing ``y[i]`` carries no dependence and may legally tag ``i`` parallel. Called
-with ``x is y`` it is a race, and the differential test cannot see it: it copies
-each argument on its own, which destroys the alias and makes the two runs agree.
-:func:`disjoint_arguments` asks numpy whether two arguments share storage and
-refuses the call if they do and the kernel writes either. Two parameters it
-only reads may share storage, ``dot(x, x)``: reads do not race, and both runs
-read the same values.
-
-*A ragged argument agrees with its counts family.* ``val: Arr[Fin[n], Fin[cnt],
-Real]`` says row ``r`` of ``val`` has ``cnt[r]`` entries. The generated loop is
-bounded by ``cnt[r]`` while the flattened access is ``off[r] + j``, so a ``val``
-whose own offsets disagree with ``cnt`` makes compiled C read past a row. Two
-ragged arguments over one counts family are flattened through *one* offsets
-argument, so they have to agree with each other as well, and with an offsets
-array the caller supplies by hand. :func:`ragged_arguments` checks all three.
-Both runs then index through the counts and offsets the kernel declares, as the
-kernel leaves them (:meth:`loopty.arr.Arr.through`), and this is the check
-that the declared layout is the argument's own when the run starts.
-
-*An element of a refined sort really is one.* ``col: Arr[..., Fin[m]]`` is what
-discharges ``x[col[r, j]]`` in bounds **by type**, with no isl call and no
-runtime test in the generated code (see :mod:`loopty.typing`). That fact is
-sound exactly to the extent that the entries of ``col`` are points of ``Fin[m]``,
-which is a property of the data and of nothing else. :func:`element_types`
-enforces it on the way in, so the ledger's ``decided by type`` row is backed by
-a check rather than by a hope. Being a point is two questions and not one: a
-range test is a pair of comparisons, and ``nan`` fails both of them, so
-integrality (:func:`_not_an_integer`) is asked first and separately. Being a
-point of an integral sort is also being inside the range of the integers the
-compiled run stores one in (:func:`integral_range`): the 64-bit integers for
-``Nat`` and ``Int`` (:data:`INTEGRAL_RANGE`), and the 32-bit ones for
-``Fin[m]`` (:data:`INDEX_RANGE`), since the native run holds every integral
-value in 64 bits and would compute with a value the compiled run narrows.
-
-*An array over a domain is over that domain.* ``L: Arr[Where[i: Fin[n], j:
-Fin[n], j < i], Real]`` has its in-bounds obligations decided over the exact
-triangle, and both runs index ``L`` at its points through a layout computed
-from the domain (:mod:`loopty.domain`). An argument over another set of points
-would make the compiled run read and write through a table or a box that is
-not its own, so :func:`domain_arguments` asks that the argument's points be
-the declared domain's at the sizes the call determines.
-
-*A scalar parameter of a refined sort really is one.* The same rule reaches the
-other half of the signature. ``i: Fin[n]`` in a kernel writing ``x[i]`` makes
-that access in bounds by type just as an indirection is, so ``run(..., i=-1)``
-used to reach generated C as an address in front of ``x``.
-:func:`scalar_parameters` asks the declared sort of every non-array argument
-the same two questions, against the sizes the arrays of the call determine,
-and asks one more: an integral scalar has to be stored as an integer, because
-neither run can use ``1.0`` as an index.
-
-*An array is stored as its sort is, or it is only read.* The compiled run
-converts every array argument into the dtype the lowering stores its element
-sort in, and the native run computes in the dtype it is given, so an integer
-array passed for ``x: Arr[Fin[n], Real]`` is two arrays: the native run
-truncates every real written into it, and the compiled run keeps it. An array
-the term writes has to be stored as :func:`native_storage` says
-(:func:`written_storage`). One it only reads is read natively through a copy
-in that dtype (:func:`read_storage`), which is what the compiled run reads
-too. :func:`element_types` asks the values the questions the conversion would
-otherwise answer without a word: a complex entry of a sort that is not complex
-has no imaginary part, and an entry of ``Bool`` stored as a number is ``0`` or
-``1``. A scalar is passed by value, so both runs convert it into that dtype
-(:func:`native_scalar`), and :func:`scalar_parameters` asks it the same two
-questions.
-
-Non-affine dense extents are checked when the other axes determine their
-factors. For the other limits on checking array shapes against each other see
-``docs/loopy-notes.md`` for why lowering has to declare some arrays without
-one, and the README's status list for the consequence. One thing about a shape
-is checked, because the facts rest on it: an axis written ``Fin[n + 1]`` is
-never shorter than a non-negative ``n`` allows (:func:`sizes_not_negative`).
-"""
+"""What an argument list owes a term, checked before anything runs."""
 
 from __future__ import annotations
 
@@ -148,11 +64,7 @@ __all__ = [
 
 
 def _buffer(value: Any) -> np.ndarray | None:
-    """The numpy storage an argument owns, or ``None`` if it owns none.
-
-    A ragged :class:`~loopty.arr.Arr` owns its flat values buffer; its offsets
-    are layout, are not a parameter of the term, and are compared separately.
-    """
+    """The numpy storage an argument owns, or ``None`` if it owns none."""
     if isinstance(value, Arr):
         return value.numpy()
     if isinstance(value, np.ndarray):
@@ -161,12 +73,7 @@ def _buffer(value: Any) -> np.ndarray | None:
 
 
 def _values(value: Any) -> np.ndarray | None:
-    """An argument's elements as one flat array, or ``None``.
-
-    An array over a domain has its elements at the domain's points, in their
-    order (:meth:`loopty.arr.Arr.cells`); a cell its box keeps outside the
-    domain is not one of them.
-    """
+    """An argument's elements as one flat array, or ``None``."""
     if isinstance(value, Arr) and value.domain is not None:
         return value.cells()
     buffer = _buffer(value)
@@ -199,20 +106,7 @@ def disjoint_arguments(
     supplied: Mapping[str, Any],
     written: Iterable[str] | Callable[[], Iterable[str] | None] | None = None,
 ) -> None:
-    """Refuse a call in which two distinct array parameters share storage.
-
-    ``numpy.shares_memory`` is asked for the exact answer rather than
-    ``may_share_memory``'s conservative one, because a false positive here
-    refuses a legal call. The arrays a kernel is run on are the arrays of a
-    differential test and of a demo, which are small; a size at which the exact
-    decision is expensive is a size at which the run dwarfs it.
-
-    ``written`` names the parameters the term writes, or is a function that
-    names them, asked only once two arguments share storage (a native call
-    learns them by tracing the body); two that it does not name may share
-    storage, as in ``dot(x, x)``, since reads do not race. ``None``, or a
-    function that answers ``None``, refuses every pair.
-    """
+    """Refuse a call in which two distinct array parameters share storage."""
     buffers = [
         (name, buffer)
         for name, buffer in ((n, _buffer(v)) for n, v in supplied.items())
@@ -234,11 +128,7 @@ def disjoint_arguments(
 
 
 def shared_storage_message(first: str, second: str) -> str:
-    """The refusal of two array arguments that share storage, one of them written.
-
-    :func:`disjoint_arguments` says it of numpy arrays, and
-    :mod:`loopty.device_contract` of device buffers, in the same words.
-    """
+    """The refusal of two array arguments that share storage, one of them written."""
     return (
         f"the arguments {first} and {second} share storage. loopty "
         "assumes two distinct array parameters are two distinct "
@@ -280,26 +170,7 @@ def ragged_arguments(
     offsets_args: Mapping[str, str] | None = None,
     deferred_counts: Iterable[str] = (),
 ) -> None:
-    """Check every ragged argument against the counts family its type names.
-
-    Three ways the same fact can be contradicted, all three refused:
-
-    * a ragged argument whose per-row counts differ from the concrete counts
-      array its type names;
-    * two ragged arguments over one counts family whose offsets differ, since
-      lowering flattens them through a single offsets argument;
-    * an offsets array the caller passes explicitly that differs from the one
-      the ragged arguments carry.
-
-    ``offsets_args`` maps an array to the offsets argument its flat storage is
-    indexed through: :attr:`loopty.lower.Lowering.ragged` for a compiled run,
-    and the offsets the kernel declares (:func:`loopty.term.declared_layout`)
-    for a native one, which indexes through them too. Offsets the caller does
-    not pass are the array's own, and the third check has nothing to compare.
-    A family in ``deferred_counts`` has its row lengths checked immediately
-    before its first consumer, after the program has written the counts.
-    The physical offsets of members of the same family still agree on entry.
-    """
+    """Check every ragged argument against the counts family its type names."""
     offsets_args = offsets_args or {}
     deferred = set(deferred_counts)
     families: dict[str, list[tuple[str, np.ndarray]]] = {}
@@ -390,24 +261,7 @@ def explicit_offsets_message(
 def resolve_sizes(
     types: Mapping[str, Any], supplied: Mapping[str, Any]
 ) -> dict[str, int]:
-    """The concrete value of every size name the arguments determine.
-
-    Sizes are not parameters: they come from the data, so ``m`` in
-    ``x: Arr[Fin[m], Real]`` is ``len(x)``. A ragged axis determines nothing (its
-    extent is per row). An axis written as an affine expression in one name,
-    ``Fin[n + 1]``, is solved for that name when no bare axis determines it: a
-    kernel whose only arrays have extents ``n + 1`` still has an ``n``, and a
-    scalar ``i: Fin[n + 1]`` has to be measured against it. An expression in
-    several names is left alone.
-
-    So is an expression that is not *linear* in its name (:func:`_linear`).
-    The solution is read off two evaluations, at ``0`` and at ``1``, which is
-    the slope and the offset of a line and nothing else: ``n * n`` evaluates to
-    ``0`` and ``1`` there, so an extent of 9 used to give ``n = 9`` rather than
-    3, and ``(n + 1) // 2`` an ``n`` of 3 whose axis has 2 cells. A size left
-    unresolved is not a size assumed: every check that needs it keeps what it
-    can without it.
-    """
+    """The concrete value of every size name the arguments determine."""
     from lanky.terms import evaluate, free_variables
 
     sizes: dict[str, int] = {}
@@ -459,20 +313,7 @@ def resolve_sizes(
 
 
 def _sizes_from_binders(declared: Any, value: Any, sizes: dict[str, int]) -> None:
-    """Solve a declared domain's sizes from the bounds of an argument's binders.
-
-    An array built over a domain of other names, ``Where[a: Fin[m], ...]`` at
-    ``m = 4``, passed for ``Where[i: Fin[n], ...]``, fixes ``n`` where the
-    bound of a binder of the declared domain is a size alone, or a size and a
-    number, and the argument's bound there names no binder: the extent the
-    argument's bound has at its sizes. Whether the two then have the same
-    points is :func:`domain_arguments`' question.
-
-    A union is solved piece by piece, the first piece declared from the
-    argument's first and so on, as a program unifies the two (#249): an
-    array built over ``Fin[n] + Fin[n]`` at ``n = 3`` fixes the ``m`` of
-    ``Fin[m] + Fin[m]``.
-    """
+    """Solve a declared domain's sizes from the bounds of an argument's binders."""
     from loopty.domain import Polyhedron, Union
 
     given = value.domain.domain
@@ -541,15 +382,7 @@ def _axis_extents_of(value: Any, typ: ArrType) -> list[tuple[Any, int]]:
 def axis_extents(
     types: Mapping[str, Any], supplied: Mapping[str, Any]
 ) -> tuple[tuple[Any, int], ...]:
-    """Every axis written as an expression, with the extent the call gives it.
-
-    ``y: Arr[Fin[n * n], Real]`` of nine cells says that ``n * n`` is 9 in this
-    call, whether or not ``n`` itself can be recovered from it (it cannot be,
-    by :func:`resolve_sizes`, because the expression is not linear). A value of
-    ``Fin[n * n]`` is then measured against 9 directly; see :func:`sort_bound`.
-    The terms are kept as terms, in a tuple rather than as dictionary keys,
-    because a lanky term answers ``==`` with a proposition.
-    """
+    """Every axis written as an expression, with the extent the call gives it."""
     return tuple(
         (size, extent)
         for name, typ in types.items()
@@ -562,18 +395,7 @@ def axis_extents(
 def sizes_not_negative(
     types: Mapping[str, Any], supplied: Mapping[str, Any]
 ) -> None:
-    """Refuse an array shorter than its type allows for any value of its sizes.
-
-    A size counts cells, so it is never negative, and every fact about a
-    kernel is decided with its sizes non-negative; the lowering tells loopy so
-    too (:func:`loopty.lower._scalar_assumptions`). An axis written as an
-    expression in one size, ``Fin[n + 1]``, then has a least extent, and an
-    argument with fewer cells there stands for a negative ``n``:
-    :func:`resolve_sizes` leaves such an ``n`` unresolved, and loopy reads
-    ``n = -1`` off an empty ``off``, where ``off[n]`` is the cell in front of
-    it. So that argument is refused here, naming the size it would make
-    negative.
-    """
+    """Refuse an array shorter than its type allows for any value of its sizes."""
     from lanky.terms import evaluate, free_variables, render
 
     for name, typ in types.items():
@@ -611,12 +433,7 @@ def sizes_not_negative(
 def product_extents(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
-    """Refuse an axis written as a product whose extent the other axes contradict.
-
-    A compiled array with a product extent can be declared by its reflected
-    bound, or without a shape. Tie that bound to the caller's other axes
-    whenever they determine it, before the body can touch the buffer.
-    """
+    """Refuse an axis written as a product whose extent the other axes contradict."""
     for name, typ in types.items():
         if isinstance(typ, ArrType) and typ.domain is None and name in supplied:
             for expr, extent in _axis_extents_of(supplied[name], typ):
@@ -632,16 +449,7 @@ def product_extents(
 def made_extents(
     temporaries: Iterable[tuple[str, Any]], sizes: Mapping[str, int]
 ) -> None:
-    """Refuse sizes that give an array a program makes a negative length.
-
-    A program's ``Arr.zeros((x.dom.size - 10,))`` has the length its sizes
-    give, and natively numpy refuses a negative one when the program makes
-    it (``negative dimensions are not allowed``), as the domain of an array
-    over a domain refuses a negative bound. The compiled program would
-    declare the array with that length, so the run is refused alike, with a
-    :class:`ValueError` naming the array, its axis and the sizes. A length
-    the sizes do not fix is left alone.
-    """
+    """Refuse sizes that give an array a program makes a negative length."""
     from lanky.terms import evaluate, free_variables, render
 
     from loopty.domain import Union
@@ -680,16 +488,7 @@ def made_extents(
 
 
 def made_fibers(fibers: Iterable[Any], sizes: Mapping[str, int]) -> None:
-    """Refuse sizes at which a fiber a program reads a size off does not exist.
-
-    A program's ``Arr.zeros((x.dom[0].size,))`` makes an array as long as
-    ``x``'s rows, and natively ``x.dom[0]`` raises ``IndexError`` when the
-    program makes it where ``x`` has no row 0 (#250). The compiled program
-    would make it all the same, as long as the second axis, so the run is
-    refused alike, with an :class:`IndexError` naming the array, the fiber
-    and the sizes. ``fibers`` are the term's (:attr:`loopty.term.Term.fibers`);
-    an extent the sizes do not fix is left alone.
-    """
+    """Refuse sizes at which a fiber a program reads a size off does not exist."""
     from lanky.terms import evaluate, free_variables, render
 
     for fiber in fibers:
@@ -765,27 +564,12 @@ def _index_sort(sort: Any) -> bool:
 
 
 def integral_range(sort: Any) -> tuple[int, int]:
-    """The half-open range of the values an integral sort holds compiled.
-
-    :data:`INDEX_RANGE` for ``Fin[m]``, which is stored in 32 bits, and
-    :data:`INTEGRAL_RANGE` for ``Nat`` and ``Int``, which are stored in 64.
-    """
+    """The half-open range of the values an integral sort holds compiled."""
     return INDEX_RANGE if _index_sort(sort) else INTEGRAL_RANGE
 
 
 def compiled_storage(sort: Any) -> np.dtype | None:
-    """The dtype the compiled run stores ``sort`` in, or ``None`` for no sort.
-
-    ``Real`` is double precision, and ``Complex`` a pair of them,
-    ``complex128``; ``Nat`` and ``Int`` are
-    :data:`INTEGRAL_STORAGE`, 64 bits, an index type such as ``Fin[m]`` is
-    :data:`INDEX_STORAGE`, 32 bits, ``Bool`` is a byte (OpenCL takes no
-    ``bool`` argument), and a numpy dtype or scalar type is itself. Python's
-    ``float`` and ``complex`` are double precision and its ``int`` is
-    integral, as ``Int`` is. :func:`loopty.lower.numpy_dtype` is this,
-    refusing a sort with none; it lives here because the contract and
-    :mod:`loopty.promotion` ask it without importing loopy.
-    """
+    """The dtype the compiled run stores ``sort`` in, or ``None`` for no sort."""
     if isinstance(sort, np.dtype):
         return sort
     if isinstance(sort, type) and issubclass(sort, np.generic):
@@ -826,39 +610,14 @@ CHECKED_STORAGE = np.dtype(np.int64)
 
 
 def array_storage(term: Any, name: str, sort: Any) -> np.dtype | None:
-    """The dtype the compiled run stores the array ``name`` of ``term`` in.
-
-    :func:`compiled_storage` of its element sort, except for an array of an
-    integral sort that a checked point of the term reads, which is
-    :data:`CHECKED_STORAGE` (:attr:`loopty.term.Term.checked_arrays`): the
-    same as :func:`compiled_storage` for ``Nat`` and ``Int``, and wider for
-    ``Fin[m]``. The lowering declares the array so, and
-    :mod:`loopty.promotion` types its elements so.
-    """
+    """The dtype the compiled run stores the array ``name`` of ``term`` in."""
     if integral_sort(sort) and name in getattr(term, "checked_arrays", ()):
         return CHECKED_STORAGE
     return compiled_storage(sort)
 
 
 def checked_storage(term: Any, supplied: Mapping[str, Any]) -> None:
-    """Refuse an integral array a checked point reads, passed narrower than 64 bits.
-
-    The compiled program stores such an array in 64 bits
-    (:func:`array_storage`), so that the checked point reads what an earlier
-    call wrote and not what a narrower store left of it (#128). The native
-    run computes in the array it is given, which for ``Fin[m]`` may be any
-    signed integer of 32 bits or more (:func:`holds_natively`), and a 32-bit
-    one narrows what is written into it where the compiled program does not:
-    ``2**32 + i`` into a ``Fin[n]`` array is not what the later call's
-    contract reads natively, and the check reads it as written. So the
-    array, or the parameter a program's temporary of it is made like
-    (:attr:`loopty.term.Term.temporaries_like`), has to be passed in 64 bits.
-    This is asked of every integral sort, whatever :func:`holds_natively`
-    accepts for it (``int64`` alone for ``Nat`` and ``Int`` since #101): that
-    rule is the sort's, and this one the check's, which reads the array as
-    :data:`CHECKED_STORAGE` holds it. A temporary given a ``dtype`` is
-    checked where the program is composed.
-    """
+    """Refuse an integral array a checked point reads, passed narrower than 64 bits."""
     checked = getattr(term, "checked_arrays", frozenset())
     if not checked:
         return
@@ -897,31 +656,7 @@ def checked_storage(term: Any, supplied: Mapping[str, Any]) -> None:
 
 
 def native_storage(sort: Any) -> np.dtype | None:
-    """The dtype a native array of ``sort`` holds values in as the compiled one does.
-
-    A program's temporary is stored compiled as the lowering stores its
-    element sort (:func:`compiled_storage`), and natively in whatever
-    dtype ``Arr.zeros_like`` gave it. The two runs compute one thing only when
-    the native array holds every value written into it as the compiled one
-    does, which is this dtype:
-
-    * a numpy dtype or scalar type names a storage and is itself:
-      ``np.float32`` rounds, and ``np.complex128`` keeps an imaginary part;
-    * ``Real``, exact or not, and ``float`` are ``float64``, and
-      ``Complex`` and ``complex`` are ``complex128``;
-    * ``Bool`` and ``bool`` are ``bool``. The compiled temporary is a byte,
-      which holds a truth value as a bool does; natively ``~``, ``&`` and
-      ``|`` are logical only on a bool (bitwise on an integer, refused on a
-      float), and storing an integer into a bool array is refused;
-    * an integral sort, ``Fin[m]``, ``Nat``, ``Int`` or ``int``, is ``int64``.
-      The compiled one is 64 bits wide for ``Nat`` and ``Int``, and only
-      ``int64`` holds what is written into it (:func:`holds_natively`). It
-      is 32 bits wide for ``Fin[m]``, whose values ``m`` bounds, and any
-      signed integer of 32 bits or more holds those
-      (:func:`integral_range`).
-
-    Anything else is ``None``, and is not asked.
-    """
+    """The dtype a native array of ``sort`` holds values in as the compiled one does."""
     base = _base_sort(sort)
     if isinstance(base, np.dtype):
         return base
@@ -939,17 +674,7 @@ def native_storage(sort: Any) -> np.dtype | None:
 
 
 def holds_natively(sort: Any, dtype: Any) -> bool:
-    """Whether a native array of ``dtype`` holds ``sort`` as the compiled one does.
-
-    The dtype :func:`native_storage` says, or for an index type ``Fin[m]`` any
-    signed integer of 32 bits or more, which holds every point of it as the
-    compiled 32-bit one does. ``Nat`` and ``Int`` are compiled in 64 bits, so
-    an ``int32`` array of them wraps round where the compiled one does not:
-    ``c[i] * c[i]`` written into it at ``c[i] = 2**20`` (#101). An ``int32``
-    array of ``Fin[m]`` the body writes is accepted, and the native run reads
-    its elements as ``int64`` (:func:`read_storage`, #121). A sort with no
-    storage is not asked.
-    """
+    """Whether a native array of ``dtype`` holds ``sort`` as the compiled one does."""
     want = native_storage(sort)
     if want is None:
         return True
@@ -974,25 +699,7 @@ def inherited_storage(
     like: Iterable[tuple[str, str]],
     supplied: Mapping[str, Any],
 ) -> None:
-    """Refuse a parameter whose dtype a program's temporary inherits, if it is wrong.
-
-    ``Arr.zeros_like(u)`` in a program's body is natively an array of ``u``'s
-    dtype, whatever ``u`` is called with, and in the compiled program it is a
-    temporary of the element sort its kernels declare, stored as that sort is
-    (:attr:`loopty.term.Term.temporaries_like` lists them). An integer ``u``
-    makes the native one truncate every real written into it, a ``float32``
-    one rounds it, and a real one drops the imaginary part of a complex
-    value, where the compiled one does none of these, so the two runs would
-    compute two things; the call is refused, naming the dtype to give that
-    ``Arr.zeros_like``. What each sort has to be stored as natively is
-    :func:`native_storage`.
-
-    ``types`` is the type of every array of the term, parameters and
-    temporaries alike (:attr:`loopty.term.Term.array_types`). Passing ``u``
-    in that dtype is named as a fix too, but only when the dtype also holds
-    every value of ``u``'s own element sort: a real ``u`` passed as a bool to
-    make a ``Bool`` temporary of it would be a different ``u``.
-    """
+    """Refuse a parameter whose dtype a program's temporary inherits, if it is wrong."""
     for temporary, name in like:
         sort = getattr(types.get(temporary), "dtype", None)
         want = native_storage(sort)
@@ -1022,15 +729,7 @@ def writeable_outputs(
     supplied: Mapping[str, Any],
     written: Iterable[str],
 ) -> None:
-    """Refuse a read-only array for a parameter the compiled run writes in place.
-
-    numpy refuses the native run's first write into an array whose writeable
-    flag is off ("assignment destination is read-only"); the compiled kernel
-    is handed the buffer and writes into it regardless, and the run then
-    failed after the writes. A constant table's values (``W.values``) are
-    such an array, so a table's numbers changed under the kernels that hold
-    them. ``written`` names the arrays the compiled run writes back.
-    """
+    """Refuse a read-only array for a parameter the compiled run writes in place."""
     written = set(written)
     for name, typ in types.items():
         if name not in written or not isinstance(typ, ArrType):
@@ -1051,26 +750,7 @@ def written_storage(
     supplied: Mapping[str, Any],
     written: Iterable[str],
 ) -> None:
-    """Refuse an array argument that is written and not stored as its sort is.
-
-    The compiled run converts every array argument into the dtype the
-    lowering stores its element sort in (:func:`compiled_storage`),
-    computes in that, and writes the results back; the native run computes in
-    the array it was given. An array that is written holds what each run
-    writes into it, and the two hold one thing only when the native array is
-    stored as :func:`native_storage` says. An integer ``x`` for ``x:
-    Arr[Fin[n], Real]`` truncates every write the compiled one keeps, so
-    halving ``[3, 5]`` and doubling it again leaves ``[2, 4]`` natively and
-    ``[3, 5]`` compiled; a ``float32`` one rounds what the compiled one keeps;
-    a complex one keeps an imaginary part the compiled one never had; a real
-    one for ``Bool`` refuses ``~``. A copy in the right dtype would make the
-    runs agree and break the native run's promise that its writes land in the
-    caller's array, so the call is refused, naming the dtype to pass. An array
-    that is only read is read through such a copy instead (:func:`read_storage`).
-
-    ``written`` names the arrays the term writes: the lowering's outputs for a
-    compiled run, and the term's assignees for a native one.
-    """
+    """Refuse an array argument that is written and not stored as its sort is."""
     written = set(written)
     for name, typ in types.items():
         if name not in written or not isinstance(typ, ArrType):
@@ -1092,28 +772,7 @@ def written_storage(
 
 
 def read_storage(sort: Any, dtype: Any) -> np.dtype | None:
-    """The dtype the native run reads an array of ``sort`` stored as ``dtype`` in.
-
-    ``None`` when the array is stored in :func:`native_storage`'s dtype
-    already, and that dtype otherwise: an integer array of ``Real`` elements
-    is read as ``float64``, a float one of ``Fin[m]`` as ``int64``, one of
-    ``0`` and ``1`` for ``Bool`` as ``bool``. That is what the compiled run
-    reads as well, since it converts the array into its own dtype on the way
-    in, and computes integer arithmetic in 64 bits (:mod:`loopty.promotion`),
-    an index type's included. The native run used to compute in the dtype it
-    was given, so an integer ``x`` of a ``Real`` parameter overflowed at
-    ``x[i] * x[i]`` where the compiled run squares a double, a ``bool`` one
-    added ``True + True`` to ``True``, and an ``int32`` one of ``Fin[m]``
-    wrapped round at ``col[i] * col[i]``, which the compiled run computes in
-    64 bits. A dtype that is not a number's is ``None`` too: nothing converts
-    it.
-
-    Only an array the term does not write is read through a copy; one it
-    writes is refused instead (:func:`written_storage`), but for one that
-    :func:`holds_natively` accepts, an ``int32`` array of ``Fin[m]``, whose
-    elements the native run reads in this dtype through its masking view
-    (:func:`loopty.trace.read_elements_as`, #121).
-    """
+    """The dtype the native run reads an array of ``sort`` stored as ``dtype`` in."""
     want = native_storage(sort)
     if want is None:
         return None
@@ -1127,13 +786,7 @@ def read_storage(sort: Any, dtype: Any) -> np.dtype | None:
 
 
 def native_copy(value: Any, dtype: np.dtype) -> Any:
-    """A copy of an array argument in ``dtype``: what :func:`read_storage` asks for.
-
-    An :class:`~loopty.arr.Arr` stays one, ragged or over a domain, with its
-    own layout. A complex array loses its imaginary part only for a dtype that
-    is not complex, for whose sort :func:`element_types` has required it to be
-    zero; it is dropped here and not by the cast, which would warn.
-    """
+    """A copy of an array argument in ``dtype``: what :func:`read_storage` asks for."""
     buffer = value.numpy() if isinstance(value, Arr) else np.asarray(value)
     if buffer.dtype.kind == "c" and dtype.kind != "c":
         buffer = buffer.real
@@ -1163,14 +816,7 @@ def conversion_name(dtype: np.dtype) -> str:
 
 
 def convert_scalar(dtype: np.dtype, value: Any) -> Any:
-    """``value`` as a numpy scalar of ``dtype``, as a kernel's contract converts it.
-
-    The number itself when it is one of ``dtype`` already; ``np.bool_`` of its
-    real part for a truth value, and ``dtype`` of its real part for a complex
-    number converted into a type that is not complex, whose imaginary part
-    the contract has required to be zero (:func:`scalar_parameters`). A
-    Python int ``dtype`` does not hold raises, as numpy does.
-    """
+    """``value`` as a numpy scalar of ``dtype``, as a kernel's contract converts it."""
     if isinstance(value, np.generic) and value.dtype == dtype:
         return value
     if dtype.kind == "b":
@@ -1181,36 +827,7 @@ def convert_scalar(dtype: np.dtype, value: Any) -> Any:
 
 
 def native_scalar(sort: Any, value: Any) -> Any:
-    """A scalar argument as the native run computes with it, for ``sort``.
-
-    The compiled run passes a scalar as the C type the lowering declares for
-    its sort (:func:`compiled_storage`), and the native run used to
-    compute with whatever it was given: ``np.int64(2**32)`` for ``a: Real``
-    overflowed at ``a * a`` where the compiled run squares a double,
-    ``np.int8(100)`` for ``a: Nat`` wrapped at ``a + a``, and a ``np.float32``
-    added in single precision. A scalar is passed by value, so converting it
-    breaks no promise about where writes land, and the native run and the
-    interpreter compute with it in :func:`native_storage`'s dtype, as the
-    compiled run does. A truth value is a numpy bool, Python's ``True``
-    included: ``~`` on a Python bool is the integer ``-2``, which Python's
-    ``if`` takes as true and a bool array stores as ``True``, where the
-    compiled run computes ``!flag``.
-
-    Every number is converted, a Python one included, into a numpy scalar of
-    exactly that dtype, so a scalar has one native meaning however the caller
-    passes it (#102). A Python number is weak under numpy's promotion rules
-    (NEP 50) and takes the dtype of what stands beside it, and a numpy scalar
-    is strong: ``x[i] * a`` of a ``float32`` ``x`` was single precision
-    natively for ``a=0.7`` and double for ``a=np.float64(0.7)``, and ``x[i] *
-    s`` of an integral ``s`` was single for ``s=2`` and double for
-    ``s=np.int64(2)``, while the compiled run computes one of the two. As a
-    numpy scalar it is strong, and :mod:`loopty.promotion` makes the compiled
-    run compute what numpy computes with it. Anything that is not a number is
-    returned as it is. :func:`scalar_parameters` has required the value to be
-    one of the sort: a whole number inside :func:`integral_range` for an
-    integral one, ``0`` or ``1`` for ``Bool``, and no imaginary part for a
-    sort that is not complex, which is dropped here.
-    """
+    """A scalar argument as the native run computes with it, for ``sort``."""
     want = native_storage(sort)
     if want is None:
         return value
@@ -1236,14 +853,7 @@ def _shown_sort(sort: Any) -> str:
 
 
 def _linear(expr: Any) -> bool:
-    """Whether ``expr`` is an integer combination of names plus a constant.
-
-    :func:`loopty.idx.is_affine` without the quasi: floor division and
-    remainder are affine to isl, but they are not invertible, and a size is
-    solved for by inverting its axis. A product with more than one factor that
-    is not an integer literal is not linear either, which is what rules out
-    ``n * n``.
-    """
+    """Whether ``expr`` is an integer combination of names plus a constant."""
     if isinstance(expr, prim.FloorDiv | prim.Remainder):
         return False
     if isinstance(expr, prim.Sum | prim.Product):
@@ -1252,14 +862,7 @@ def _linear(expr: Any) -> bool:
 
 
 def _index_shape(value: Any, typ: ArrType) -> tuple[int, ...] | None:
-    """The extents of an argument in its *index* axes, not in flat storage.
-
-    Read off shapes alone, so that a compiled call's arguments, a
-    :class:`loopty.compiled.Rows` and a device array, give their sizes
-    without a value leaving the device: a ragged argument has as many rows
-    as its offsets have entries less one, and an array the extents of its
-    shape.
-    """
+    """The extents of an argument in its *index* axes, not in flat storage."""
     if isinstance(value, Arr):
         if value.is_ragged:
             return (int(np.asarray(value.offsets).size - 1),)
@@ -1278,27 +881,14 @@ def _index_shape(value: Any, typ: ArrType) -> tuple[int, ...] | None:
 
 
 def _base_sort(sort: Any) -> Any:
-    """A refinement's base sort; anything else unchanged.
-
-    ``Fin[m] & p`` contributes its ``Fin`` here and leaves ``p`` to an oracle:
-    a refinement can only narrow the sort, so checking the base is sound and
-    checking the proposition is somebody else's job.
-    """
+    """A refinement's base sort; anything else unchanged."""
     from lanky.prelude import Refined
 
     return sort.base if isinstance(sort, Refined) else sort
 
 
 def integral_sort(sort: Any) -> bool:
-    """Whether the points of ``sort`` are integers, so a value of it has to be one.
-
-    ``Fin[m]``, ``Nat`` and ``Int`` are the refined integer sorts loopty knows.
-    A value of one of them is used as an index or as a count, and both the
-    compiled run and the native run read it as a whole number; a fractional or
-    non-finite entry is not a point of the sort, whatever numpy stored it in.
-    Every other sort (``Real``, a bare numpy dtype in a hand-written term) says
-    nothing of the kind and is left alone.
-    """
+    """Whether the points of ``sort`` are integers, so a value of it has to be one."""
     from lanky.prelude import FinType
 
     sort = _base_sort(sort)
@@ -1308,16 +898,7 @@ def integral_sort(sort: Any) -> bool:
 
 
 def truth_sort(sort: Any) -> bool:
-    """Whether the points of ``sort`` are truth values compiled code keeps in a byte.
-
-    ``Bool``, and Python's ``bool``, which the lowering stores as a byte
-    (:func:`compiled_storage`) because OpenCL takes no ``bool``
-    argument, and the native run as a numpy bool (:func:`native_storage`).
-    The two hold one value only while the byte is ``0`` or ``1``: C converts
-    ``0.5`` into a byte as ``0`` and keeps ``2`` as ``2``, where a bool holds
-    ``True`` for both. A numpy bool given as the sort is C's ``bool`` compiled,
-    whose conversion is numpy's, and is not one of these.
-    """
+    """Whether the points of ``sort`` are truth values compiled code keeps in a byte."""
     base = _base_sort(sort)
     return base is bool or getattr(base, "name", None) == "Bool"
 
@@ -1327,19 +908,7 @@ def sort_bound(
     sizes: Mapping[str, int],
     extents: tuple[tuple[Any, int], ...] = (),
 ) -> tuple[int, int | None] | None:
-    """The half-open range a value of ``sort`` has to lie in, if the sort says.
-
-    ``Fin[m]`` says ``0 <= v < m``, with ``m`` resolved from the sizes the other
-    arguments determine; ``Fin[m] & p`` contributes its ``Fin`` and the
-    propositions are left to an oracle. ``Nat`` says ``0 <= v`` and nothing
-    above, which is ``None`` for the upper end. Every other sort says nothing
-    about the value at all, and the whole pair is ``None``.
-
-    A bound written as an expression is evaluated under the sizes and, when a
-    name in it is not resolved, looked up among ``extents``
-    (:func:`axis_extents`): ``Fin[n * n]`` is bounded by the extent of an axis
-    written ``Fin[n * n]`` even though ``n`` is not known.
-    """
+    """The half-open range a value of ``sort`` has to lie in, if the sort says."""
     from lanky.prelude import FinType
 
     sort = _base_sort(sort)
@@ -1362,12 +931,7 @@ def sort_bound(
 
 
 def _matching_extent(bound: Any, extents: tuple[tuple[Any, int], ...]) -> int | None:
-    """The extent of an axis written exactly as ``bound``, or ``None``.
-
-    Two axes written the same way but given different extents by a call are a
-    shape mismatch, which is not this module's to diagnose; the smaller one is
-    the one every value of the sort has to fit, so it is the one returned.
-    """
+    """The extent of an axis written exactly as ``bound``, or ``None``."""
     from lanky.terms import structurally_equal
 
     matches = [
@@ -1413,24 +977,7 @@ INT64_RANGE = (-(2.0**63), 2.0**63)
 
 
 def _not_an_integer(flat: np.ndarray) -> int | None:
-    """The flat position of the first entry that is not a finite integer.
-
-    An integer dtype passes without a test. A float array is checked value by
-    value and *accepted* when every entry is finite and equal to its own
-    rounding: ``0.0`` is the point ``0`` of ``Fin[m]`` however it is stored, and
-    the cast :func:`loopty.executor._as_numpy` makes on the way into compiled
-    code is exact on such a value, so both runs see the same index. ``1.5`` and
-    ``inf`` are refused because that cast would silently truncate them, and
-    ``nan`` because it compares false against every bound, which is how it used
-    to pass a range test that both of its comparisons failed.
-
-    A whole float is also refused outside :data:`INT64_RANGE`. The native run
-    reads a float-stored index array as ``int64``, and ``1e20`` is a whole
-    float that no ``int64`` holds: the conversion used to give an unrelated
-    integer, and the reference run computed with it. For ``Fin[m]`` the range
-    test would refuse such a value anyway; ``Nat`` and ``Int`` have no upper
-    end, so this is the check that does.
-    """
+    """The flat position of the first entry that is not a finite integer."""
     if flat.dtype.kind in "biu":
         return None
     low, high = INT64_RANGE
@@ -1447,39 +994,7 @@ def element_types(
     *,
     wide_indices: Iterable[str] = (),
 ) -> None:
-    """Refuse an argument holding a value its declared element type excludes.
-
-    This is the check the ``in bounds by type`` rule stands on. ``col`` declared
-    ``Arr[..., Fin[m]]`` makes ``x[col[r, j]]`` in bounds with no proof and no
-    generated test, so a ``col`` entry of ``-1`` or of ``m`` reaches the
-    compiled code as an address outside ``x``. The first offending cell is named
-    with its index and its value, because "some entry is out of range" is not
-    something a caller can act on.
-
-    Being an integer comes before being in range, and is a separate question. A
-    range test compares, and a comparison is no test at all for ``nan``, which
-    is neither ``< 0`` nor ``>= m`` and used to pass; ``1.5`` passes it honestly
-    and is still not a point of ``Fin[m]``, and the cast into the compiled
-    kernel's integer dtype would make it the point ``1`` while the native run
-    kept the float. So a refined integer sort (``Fin``, ``Nat``, ``Int``) asks
-    :func:`_not_an_integer` first. See its docstring for why an integer-valued
-    float array is accepted.
-
-    Two more sorts say something about a value that the compiled run's
-    conversion would otherwise change. A complex entry is a value of a sort
-    that is not complex, ``Real`` say, only when its imaginary part is zero:
-    the cast into ``float64`` drops it, and the native run computes with it.
-    And a ``Bool`` entry stored as a number has to be ``0`` or ``1``
-    (:func:`truth_sort`), because the compiled run converts it into a byte as
-    it is, and the native run reads it as a truth value.
-
-    An entry of an integral sort is also inside :func:`integral_range`, the
-    range of the integers the compiled run stores it in: 64 bits for ``Nat``
-    and ``Int``, 32 for ``Fin[m]``. The native run holds it in 64 bits, so a
-    ``uint64`` entry from ``2**63`` on was read natively through an ``int64``
-    copy as a negative number, and ``2**32 + 5`` of a ``Fin[m]`` would run
-    natively as it is and be ``5`` compiled.
-    """
+    """Refuse an argument holding a value its declared element type excludes."""
     from loopty.idx import Distinct
 
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
@@ -1595,12 +1110,7 @@ def element_types(
 def outside_message(
     where: str, value: Any, sort: Any, name: str, low: int, high: int | None
 ) -> str:
-    """The refusal of an element outside the range its sort allows.
-
-    ``where`` names the cell (:func:`_cell_label`); :func:`element_types`
-    says it of a numpy array, and :mod:`loopty.device_contract` of a device
-    one, in the same words.
-    """
+    """The refusal of an element outside the range its sort allows."""
     allowed = f"{low} <= v" if high is None else f"{low} <= v < {high}"
     return (
         f"{where} is {value}, which is not a value of "
@@ -1625,21 +1135,12 @@ def truth_message(where: str, value: Any, sort: Any, name: str) -> str:
 
 
 def distinct_message(name: str, sort: Any, repeated: Any) -> str:
-    """The refusal of a ``Distinct`` index array with an index in two cells.
-
-    ``repeated`` is the least index that occurs more than once.
-    """
+    """The refusal of a ``Distinct`` index array with an index in two cells."""
     return f"{name} declares {sort}, but index {repeated} occurs in more than one cell"
 
 
 def _integral_range_message(where: str, value: Any, sort: Any, held: str) -> str:
-    """The refusal of a value of an integral sort outside :func:`integral_range`.
-
-    ``held`` names what is declared of the sort: an argument, or the elements
-    of an array. The fix named besides a value inside the range is a numpy
-    integer sort that holds the value, which both runs store as it is, when
-    there is one.
-    """
+    """The refusal of a value of an integral sort outside :func:`integral_range`."""
     low, high = integral_range(sort)
     bits = 8 * (INDEX_STORAGE if _index_sort(sort) else INTEGRAL_STORAGE).itemsize
     if bits < 64:
@@ -1674,11 +1175,7 @@ def _integral_range_message(where: str, value: Any, sort: Any, held: str) -> str
 
 
 def _cell_label(name: str, value: Any, position: int) -> str:
-    """``col[1, 0]``: where in an argument the flat offset ``position`` is.
-
-    For an array over a domain the position is among its cells, in the order
-    of :meth:`loopty.arr.Arr.cells`.
-    """
+    """``col[1, 0]``: where in an argument the flat offset ``position`` is."""
     if isinstance(value, Arr) and value.domain is not None:
         point = value.domain.points()[position]
         return f"{name}[{', '.join(str(k) for k in point)}]"
@@ -1694,12 +1191,7 @@ def _cell_label(name: str, value: Any, position: int) -> str:
 
 
 def _scalar(value: Any) -> float | None:
-    """An argument read as one number, or ``None`` when it is not one.
-
-    A ``bool`` is not read as a number: ``True`` is not what anybody means by
-    an index, and the rest of loopty already refuses to treat it as one (see
-    :func:`resolve_sizes`).
-    """
+    """An argument read as one number, or ``None`` when it is not one."""
     if isinstance(value, bool | np.bool_):
         return None
     if isinstance(value, int | float | np.integer | np.floating):
@@ -1715,39 +1207,7 @@ def scalar_parameters(
     sizes: Mapping[str, int] | None = None,
     extents: tuple[tuple[Any, int], ...] | None = None,
 ) -> None:
-    """Refuse a scalar argument that its declared sort excludes.
-
-    The same claim as :func:`element_types`, about the other half of the
-    signature. A kernel taking ``i: Fin[n]`` and writing ``x[i]`` has that
-    access discharged *by type*, exactly as an indirection through a column
-    array is: the declaration says ``i`` is a point of ``Fin[n]``, so the
-    generated code contains no test, and ``run(..., i=-1)`` used to reach C as
-    an address in front of ``x``. Nothing inside the type system can establish
-    it, because it is a property of the call.
-
-    ``Nat`` says non-negative and ``Int`` says nothing but whole, and both are
-    asked the same way. The sizes come from the arrays the call supplies, so
-    ``Fin[n]`` is only range-checked when some argument determines ``n``;
-    without that the value is still required to be an integer.
-
-    An integral scalar has to be *stored* as an integer: a Python ``int``, a
-    numpy integer or a zero-dimensional integer array. ``1.0`` is refused
-    although it is a whole number, unlike the float-stored arrays
-    :func:`element_types` accepts, because neither run can use it: the
-    compiled run passes it to a C integer argument, which a float cannot be
-    converted to, and the native run indexes with it, which numpy refuses.
-    Converting it would be the caller's choice to make, so the message says
-    ``int(...)``. It is inside :func:`integral_range` too, which is what the
-    compiled run's C integer argument holds, 64 bits for ``Nat`` and ``Int``
-    and 32 for ``Fin[m]``: a value outside would be narrowed by one run, or
-    by both differently.
-
-    A scalar of any other sort is asked what :func:`element_types` asks an
-    entry, because both runs convert it into its sort's dtype
-    (:func:`native_scalar`): a complex one of a sort that is not complex has
-    no imaginary part, and one of ``Bool`` given as a number is ``0`` or ``1``
-    (see :func:`_scalar_value`).
-    """
+    """Refuse a scalar argument that its declared sort excludes."""
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
     extents = axis_extents(types, supplied) if extents is None else extents
     for name, sort in types.items():
@@ -1807,18 +1267,7 @@ def scalar_parameters(
 
 
 def _scalar_value(name: str, sort: Any, value: Any) -> None:
-    """Refuse a scalar of a sort that is not integral, if its conversion changes it.
-
-    Both runs convert the scalar into the dtype of its sort: the compiled one
-    into the C type the lowering declares, the native one and the interpreter
-    into :func:`native_storage`'s dtype (:func:`native_scalar`). A complex
-    value is converted into a sort that is not complex by dropping its
-    imaginary part, so it is a value of the sort only when that part is zero.
-    A number given for ``Bool`` reaches compiled code as a byte, and the native
-    run as a bool, and the two hold one value only for ``0`` and ``1``: ``2``
-    is stored as ``2`` compiled and as ``True`` natively. Anything that is not
-    a number is left to the runs.
-    """
+    """Refuse a scalar of a sort that is not integral, if its conversion changes it."""
     want = native_storage(sort)
     if want is None or isinstance(value, bool | np.bool_):
         return
@@ -1853,24 +1302,7 @@ def domain_arguments(
     supplied: Mapping[str, Any],
     sizes: Mapping[str, int] | None = None,
 ) -> None:
-    """Refuse an argument that is not an array over its declared domain.
-
-    ``L: Arr[Where[i: Fin[n], j: Fin[n], j < i], Real]`` needs an array whose
-    points are the triangle's at the ``n`` of the call: built with
-    :meth:`loopty.arr.Arr.zeros` or :meth:`~loopty.arr.Arr.from_cells` from the
-    kernel's own domain (``kernel.arg_types["L"].domain``) or from any domain
-    with the same points. The points are compared, not the spelling. A plain
-    ``ndarray`` is refused, because nothing in it says which of its cells are
-    the domain's, and so is an array over other points: the compiled run would
-    read it through a box or a table of rows that is not its own, and the
-    in-bounds facts are about the declared domain. The sizes the domain names
-    have to be determined by the call, by its arrays or its scalars, and a size
-    a binder's bound runs up to has to be non-negative, as the facts and the
-    layouts assume it is (a scalar can be negative where an array's extent
-    cannot). The other way round is refused too: an array over a domain passed
-    for a parameter
-    whose type is a box, or ragged rows, has cells that type does not have.
-    """
+    """Refuse an argument that is not an array over its declared domain."""
     from loopty.domain import compatible_ranks, fixed_set, same_points
 
     sizes = resolve_sizes(types, supplied) if sizes is None else sizes
@@ -1963,14 +1395,7 @@ def domain_arguments(
 
 
 def no_tables(supplied: Mapping[str, Any]) -> None:
-    """Refuse a constant table (:mod:`loopty.table`) passed as an argument.
-
-    A table is part of the kernel's code and read by its name. Passed, it ran
-    natively, where it reads as an array does, and failed compiled, where it
-    is no buffer (``'Table' object has no attribute 'strides'``); and a kernel
-    that writes the parameter would write the table. Raises
-    :class:`ValueError` naming the argument and the array to pass instead.
-    """
+    """Refuse a constant table (:mod:`loopty.table`) passed as an argument."""
     from loopty.table import Table, passed_message
 
     for name, value in supplied.items():
@@ -1981,18 +1406,7 @@ def no_tables(supplied: Mapping[str, Any]) -> None:
 def shared_sizes(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
-    """Every axis written as a size name has the extent the call gives that name.
-
-    Sizes come from the data (:func:`resolve_sizes`), each from the first
-    argument that has it, a scalar parameter or an array's axis. Two arrays that
-    share a size, ``w: Arr[Fin[nv], Real]`` and ``x: Arr[Fin[np], Fin[nv],
-    Real]``, must agree on it: the compiled kernel indexes both with the one
-    ``nv``, so an argument with another extent was read past its end or at the
-    wrong stride, and loopy's own shape check does not catch every such case.
-    Refused here, naming both arguments. A check of shapes alone
-    (:func:`shape_checks`), so a compiled call makes it on device arrays and
-    :class:`~loopty.compiled.Rows` too.
-    """
+    """Every axis written as a size name has the extent the call gives that name."""
     import pymbolic.primitives as prim
 
     first: dict[str, str] = {}
@@ -2024,15 +1438,7 @@ def shared_sizes(
 def shape_checks(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
-    """The checks of an argument list that read shapes alone, never a value.
-
-    Every call makes them, in this order: :func:`check_arguments` on numpy
-    arrays, and a compiled call (:mod:`loopty.device_contract`) on numpy
-    arrays, device arrays and :class:`~loopty.compiled.Rows`, whose extents
-    :func:`_index_shape` reads without a value leaving the device. A new check
-    that reads shapes alone goes here, so that both kinds of call make it.
-    ``sizes`` are :func:`resolve_sizes`' of the same arguments.
-    """
+    """The checks of an argument list that read shapes alone, never a value."""
     sizes_not_negative(types, supplied)
     product_extents(types, supplied, sizes)
     shared_sizes(types, supplied, sizes)
@@ -2049,33 +1455,7 @@ def check_arguments(
     *,
     checks: Any = None,
 ) -> None:
-    """Everything an argument list owes a term, in one call.
-
-    ``types`` maps a parameter to its :class:`~loopty.term.ArrType` or scalar
-    sort, ``supplied`` maps a parameter to the value the caller passed, and
-    ``offsets_args`` is the lowering's flattening map when there is a lowering.
-    ``written`` names the arrays the term writes, when the caller knows them,
-    and their storage is checked too (:func:`written_storage`); a native call
-    knows them only once the body is traced, which it does only when some
-    array is not stored as its sort is (see
-    :meth:`loopty.kernel.Kernel._storage_copies`). ``writes`` names them
-    when asked, for a caller that would have to trace the body to know, and
-    is asked only when two arguments share storage, which is legal where the
-    term writes neither (:func:`disjoint_arguments`). Raises
-    :class:`ValueError` naming the argument at fault.
-
-    The sizes are resolved once and handed to both element checks, so that an
-    array and a scalar declared over the same ``Fin[n]`` are measured against
-    the same ``n``.
-
-    ``checks`` is a compiled call's contract
-    (:class:`loopty.device_contract.CallContract`), and the call's arguments
-    are checked where they are: on their device, for device arrays and
-    :class:`~loopty.compiled.Rows` of them, with the same checks and the same
-    messages (:mod:`loopty.device_contract`). Without it, a device array is
-    refused: the native run and :meth:`loopty.executor.LoopyExecutor.run`
-    take numpy arrays.
-    """
+    """Everything an argument list owes a term, in one call."""
     from loopty.compiled import compiled_only
 
     if checks is not None:

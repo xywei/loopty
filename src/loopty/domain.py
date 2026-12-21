@@ -1,63 +1,4 @@
-"""Polyhedral domains: array arguments over a set of index tuples that is not a box.
-
-loopty's index types are isl sets, and inside a kernel much of that universe is
-already used: an ``if`` restricts a statement's domain, a ragged loop iterates a
-dependent sum, and dependences are exact per instance. This module brings the
-same sets to the *interface*, as the domain of an array argument:
-
-.. code-block:: python
-
-    L: Arr[Where[i: Fin[n], j: Fin[n], j < i], Real]  # a box cut by constraints
-    T: Arr[Sigma[i: Fin[n], Fin[i + 1]], Real]  # a sum with affine fibers
-    B: Arr[Where[i: Fin[n], j: Fin[n], (i - j <= 1) & (j - i <= 1)], Real]
-    U: Arr[Fin[n] + Fin[m], Real]  # a union of pieces
-
-(``B`` is a band.)
-Python's grammar reads ``i: Fin[n]`` inside a subscript as a slice, and lanky's
-annotation scope turns the unknown names ``i`` and ``j`` into symbols, so a
-binder is written where it is used and nothing is parsed. ``Where[...]`` takes
-binders and then constraints, ``Sigma[...]`` binders and an unnamed last fiber,
-and ``Fin[n] + Fin[m]`` is lanky's :class:`~lanky.prelude.SumType`, whose pieces
-are read here. All three become one of two objects: a :class:`Polyhedron`, the
-set of tuples whose ``k``-th entry lies below the ``k``-th binder's bound (which
-may name the binders before it) and which satisfies every constraint, or a
-:class:`Union`, whose points are ``(p, x)`` with ``x`` a point of piece ``p``.
-
-*The type is the exact set.* :meth:`Polyhedron.isl_set` is what an in-bounds
-obligation compares an access with, so ``L[i, i]`` is refused although it is a
-cell of the ``n x n`` box around the triangle. A constraint is therefore
-restricted to what isl states exactly: comparisons of quasi-affine terms,
-joined by ``&``. ``!=`` and ``|`` are refused rather than widened, since a
-domain wider than it was written would let a read outside it be decided in
-bounds; a union of pieces is how a non-convex domain is written.
-
-*Iteration is binder by binder.* ``L.dom`` runs over the points of the first
-binder's domain that the constraints on it alone allow, and ``L.dom[i]`` over
-the points of the second at ``i`` that every constraint on the first two
-allows, and so on: a loop over ``L.dom[i]`` inside a loop over ``L.dom`` is
-the domain, and a statement inside only the first runs over every ``i`` below
-``n``. :meth:`Polyhedron.prefix_constraints` is that reading for the tracer and
-:meth:`Fixed.fiber` for a native run, and the two agree by construction. A
-fiber taken over a point outside the domain is empty, in both. The pieces of a
-union are iterated by number, ``for p in U.dom``, which is a Python loop over
-``range`` in a trace as well: a piece is chosen by a Python integer, and each
-piece traces as a statement of its own.
-
-*Storage is a layout, not a type.* Two layouts store the same array
-(:class:`Fixed` computes both, and :mod:`loopty.lower` generates both):
-
-* ``"box"``, the bounding-box embedding: the box of the binders' own bounds,
-  row-major, with the cells outside the domain wasted. Its map is affine.
-* ``"packed"``, row by row through a table: the cells of the domain in
-  lexicographic order, and a table giving, for every row (every value of the
-  axes but the last), where the row starts less its first column, so that the
-  cell ``(r, j)`` lives at ``table[r] + j``. A packed triangle's address,
-  ``i(i - 1)/2 + j``, is not quasi-affine, and the table is what makes it one
-  read. It needs every row to be an interval, which a domain whose constraints
-  involve no remainder always has, and which is checked.
-
-A union stores its pieces one after another, each in the array's layout.
-"""
+"""Polyhedral domains: array arguments over a set of index tuples that is not a box."""
 
 from __future__ import annotations
 
@@ -70,19 +11,26 @@ from functools import cached_property
 from types import FunctionType
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import numpy as np
-import pymbolic.primitives as prim
-from lanky.prelude import FinType, SumType
-from lanky.terms import Comparison, Var, init_args, render, structurally_equal
-from lanky.terms import Scope as AnnotationScope
-
-from loopty._isl_quota import isl_quota
-from loopty.description import Description, Disjunct, describe
-from loopty.names import check_names
+from loopty import _lazy_module
 
 if TYPE_CHECKING:
+    import islpy as isl
+    import numpy as np
+    import pymbolic.primitives as prim
+    from lanky.prelude import SumType
+    from lanky.terms import Var
+
     from loopty.layout import Layout
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    np: Any = _lazy_module("numpy", globals(), "np")
+    prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+
+_lanky_prelude: Any = _lazy_module("lanky.prelude", globals(), "_lanky_prelude")
+_lanky_terms: Any = _lazy_module("lanky.terms", globals(), "_lanky_terms")
+_isl_quota: Any = _lazy_module("loopty._isl_quota", globals(), "_isl_quota")
+_desc: Any = _lazy_module("loopty.description", globals(), "_desc")
+_names_mod: Any = _lazy_module("loopty.names", globals(), "_names_mod")
 
 __all__ = [
     "STORAGES",
@@ -115,31 +63,16 @@ _OPERATORS = {"<": "<", "<=": "<=", ">": ">", ">=": ">=", "==": "="}
 
 def _names(expr: Any) -> set[str]:
     """Every variable name a term mentions."""
-    if isinstance(expr, prim.Variable):
-        return {expr.name}
-    if isinstance(expr, prim.ExpressionNode):
-        out: set[str] = set()
-        for arg in init_args(expr):
-            out |= _names(arg)
-        return out
-    if isinstance(expr, tuple | list):
-        out = set()
-        for item in expr:
-            out |= _names(item)
-        return out
-    return set()
+    return _desc.variables_in(expr)
 
 
 def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
-    """``expr`` with every variable ``mapping`` names replaced, node types kept.
-
-    lanky's nodes are rebuilt as lanky's nodes, so a constraint with a binder
-    replaced by a loop variable is still a proposition the tracer can render.
-    """
+    """``expr`` with every variable ``mapping`` names replaced, node types kept."""
     if isinstance(expr, prim.Variable):
         return mapping.get(expr.name, expr)
     if isinstance(expr, prim.ExpressionNode):
-        return type(expr)(*(substitute(arg, mapping) for arg in init_args(expr)))
+        args = _desc.fast_init_args(expr)
+        return type(expr)(*(substitute(arg, mapping) for arg in args))
     if isinstance(expr, tuple):
         return tuple(substitute(item, mapping) for item in expr)
     return expr
@@ -198,7 +131,7 @@ def _shown(value: Any) -> str:
     """A term the way a message prints it."""
     if isinstance(value, prim.ExpressionNode):
         try:
-            return render(value)
+            return _lanky_terms.render(value)
         except Exception:  # pragma: no cover - a node lanky cannot print
             return str(value)
     return repr(value)
@@ -224,7 +157,7 @@ def _binder(part: slice, family: str) -> tuple[str, Any]:
             f"fresh name, and {name!r} is not a name. A name the module defines "
             "shadows the binder of the same spelling; rename one of them"
         )
-    if not isinstance(domain, FinType):
+    if not isinstance(domain, _lanky_prelude.FinType):
         raise TypeError(
             f"the binder {name.name} of {family}[...] ranges over {_shown(domain)}, "
             f"and a binder ranges over Fin[bound]: write {name.name}: Fin[...]"
@@ -270,10 +203,10 @@ class _SigmaFamily:
             if isinstance(part, slice):
                 binders.append(_binder(part, "Sigma"))
                 shown.append(True)
-            elif last and isinstance(part, FinType):
+            elif last and isinstance(part, _lanky_prelude.FinType):
                 binders.append(("", part.bound))
                 shown.append(False)
-            elif isinstance(part, FinType):
+            elif isinstance(part, _lanky_prelude.FinType):
                 raise TypeError(
                     "only the last part of Sigma[...] may be an unnamed fiber, "
                     f"and {part} comes before another part: name it, as in "
@@ -306,7 +239,7 @@ def _native_product_factor(dom: Any) -> Iterable[int]:
 
     if isinstance(dom, Dom):
         return dom.array._fiber(dom.prefix)
-    if isinstance(dom, FinType):
+    if isinstance(dom, _lanky_prelude.FinType):
         bound = dom.bound
         if isinstance(bound, int | np.integer) and not isinstance(bound, bool):
             if int(bound) < 0:
@@ -412,7 +345,7 @@ class _ProductIterator:
                 )
                 self.levels += 1
                 variables.append(var)
-            elif isinstance(dom, FinType):
+            elif isinstance(dom, _lanky_prelude.FinType):
                 bound = _normalize_dim(dom.bound)
                 if isinstance(bound, int | np.integer) and not isinstance(bound, bool):
                     bound = int(bound)
@@ -438,16 +371,7 @@ class _ProductIterator:
 
 
 class DomainProduct:
-    """Independent Cartesian product of two or more iteration domains.
-
-    Built by :func:`domain_product`: ``for i, j in domain_product(a.dom, b.dom):``
-    or ``for b, i, j in domain_product(Fin[nb], Fin[m], Fin[n]):``.
-
-    Natively it yields index tuples in lexicographic (outermost-first) order.
-    Inside a ``@kernel`` trace it opens one enclosing loop per factor in order,
-    supporting ``Schedule`` transforms (``split``, ``tile``, ``reorder``,
-    ``parallel``, ``parallel_for``) on C and OpenCL identically to nested loops.
-    """
+    """Independent Cartesian product of two or more iteration domains."""
 
     __slots__ = ("domains",)
 
@@ -485,12 +409,7 @@ class DomainProduct:
 
 
 def domain_product(*domains: Any) -> DomainProduct:
-    """Cartesian product of two or more independent iteration domains.
-
-    Allows writing ``for i, j in domain_product(a.dom, b.dom):`` or
-    ``for b, i, j in domain_product(Fin[nb], Fin[m], Fin[n]):`` without nested
-    loops or ``Sigma`` lambdas.
-    """
+    """Cartesian product of two or more independent iteration domains."""
     from loopty.arr import Arr, Dom
 
     if len(domains) < 2:
@@ -504,7 +423,8 @@ def domain_product(*domains: Any) -> DomainProduct:
                 f"Fin[n]), got {type(dom).__name__}; pass arr.dom instead"
             )
         if not (
-            isinstance(dom, Dom | FinType) or type(dom).__name__ == "SymDom"
+            isinstance(dom, Dom | _lanky_prelude.FinType)
+            or type(dom).__name__ == "SymDom"
         ):
             raise TypeError(
                 "domain_product expects iteration domains (arr.dom or Fin[n]), "
@@ -521,22 +441,7 @@ def domain_product(*domains: Any) -> DomainProduct:
 
 @dataclass(frozen=True, eq=False)
 class Polyhedron:
-    """A set of index tuples: binders with affine bounds, cut by constraints.
-
-    ``binders`` holds one ``(name, bound)`` per axis: the ``k``-th entry of a
-    point lies in ``0 <= x_k < bound_k``, and ``bound_k`` may name the binders
-    before it (``Fin[i + 1]``) and the sizes. ``constraints`` are the
-    comparisons that cut the box, over the binders and the sizes. ``spelling``
-    is how it was written, ``"Where"``, ``"Sigma"`` or ``"Fin"`` (a piece of a
-    union written ``Fin[n]``), and ``shown`` says which binder names were
-    written, since a ``Sigma``'s last fiber is not named and gets a name of
-    its own here.
-
-    A bound has to be linear: an integer combination of names plus a constant,
-    so that its largest value over the binders before it, which is the box
-    the ``"box"`` layout stores, is a term again. A constraint may be
-    quasi-affine (``i % 2 == 0``), which only the ``"packed"`` layout refuses.
-    """
+    """A set of index tuples: binders with affine bounds, cut by constraints."""
 
     binders: tuple[tuple[str, Any], ...]
     constraints: tuple[Any, ...]
@@ -621,14 +526,7 @@ class Polyhedron:
         return frozenset(mentioned - set(self.names))
 
     def extent_names(self) -> frozenset[str]:
-        """The sizes a binder's bound mentions: extents, never negative.
-
-        The isl set assumes them non-negative, as a loop nest's does (see
-        :func:`_assembled`), and :class:`Fixed` and the contract refuse a
-        negative one, so the assumption is a checked one. It is also what lets
-        :meth:`extents_never_negative` tell the box extents a lowering can use
-        as they are from the ones it cannot.
-        """
+        """The sizes a binder's bound mentions: extents, never negative."""
         return frozenset(
             _names([bound for _name, bound in self.binders]) - set(self.names)
         )
@@ -640,16 +538,7 @@ class Polyhedron:
         return max(axes, default=-1)
 
     def box(self) -> tuple[Any, ...]:
-        """The extents of the box the binders span, outermost first, as terms.
-
-        The ``k``-th extent is the largest value of the ``k``-th bound over
-        the box of the axes before it, a corner of that box since the bound is
-        linear: an earlier binder with a positive coefficient is taken at the
-        top of its range and one with a negative coefficient at ``0``. So
-        ``Sigma[i: Fin[n], Fin[i + 1]]`` spans ``n x n``. The constraints are
-        not consulted: the box is the binders', which is what the ``"box"``
-        layout stores and what makes its map affine.
-        """
+        """The extents of the box the binders span, outermost first, as terms."""
         from lanky.terms import evaluate
 
         extents: list[Any] = []
@@ -667,16 +556,7 @@ class Polyhedron:
         return tuple(extents)
 
     def extents_never_negative(self) -> tuple[bool, ...]:
-        """Whether each extent of :meth:`box` is non-negative at every size.
-
-        Asked of isl, with the sizes a bound mentions non-negative
-        (:meth:`extent_names`). ``Sigma[i: Fin[n], Fin[i]]`` spans ``n x (n -
-        1)``, and at ``n = 0`` its second extent is ``-1``: the domain is
-        empty there, and :class:`Fixed` keeps a box of no cells, but a term
-        read as it is would make a shape of ``-1`` and put the piece after it
-        one cell early. :mod:`loopty.lower` uses an extent as a term only
-        where this says it may.
-        """
+        """Whether each extent of :meth:`box` is non-negative at every size."""
         extents = self.extent_names()
         out: list[bool] = []
         for extent in self.box():
@@ -688,7 +568,7 @@ class Polyhedron:
             assumed = [f"{name} >= 0" for name in names if name in extents]
             negative = " and ".join([f"{text} < 0", *assumed])
             head = f"[{', '.join(names)}] -> " if names else ""
-            with isl_quota(label="domain.extents_never_negative"):
+            with _isl_quota.isl_quota(label="domain.extents_never_negative"):
                 below = isl.Set(f"{head}{{ : {negative} }}")
                 out.append(bool(below.is_empty()))
         return tuple(out)
@@ -700,15 +580,7 @@ class Polyhedron:
     def constraint_texts(
         self, names: Sequence[str], upto: int | None = None
     ) -> tuple[list[str], set[str], set[str]]:
-        """The isl text of the domain over dimensions ``names``.
-
-        ``(constraints, params, sizes)``: the constraints of axes ``0`` to
-        ``upto`` (every axis by default), the binder bounds and every
-        constraint whose last axis is among them, with the binders renamed to
-        ``names``; the parameters they mention; and those of the parameters
-        that a bound mentions, which are extents and may be assumed
-        non-negative (see :func:`loopty.flow.domain_set`).
-        """
+        """The isl text of the domain over dimensions ``names``."""
         last = self.ndim - 1 if upto is None else upto
         rename = dict(zip(self.names, names, strict=False))
         pieces: list[str] = []
@@ -735,48 +607,36 @@ class Polyhedron:
     def isl_set(
         self, names: Sequence[str] | None = None, upto: int | None = None
     ) -> isl.Set:
-        """The exact set of points, over dimensions ``names`` (``a0``, ...).
-
-        ``upto`` keeps the first ``upto + 1`` axes and the constraints on them
-        alone, which is the set a loop over ``L.dom[...]`` at that depth runs
-        over (see the module docstring).
-        """
+        """The exact set of points, over dimensions ``names`` (``a0``, ...)."""
         count = self.ndim if upto is None else upto + 1
         if names is None:
             names = dimension_names(count, self.size_names())
         names = tuple(names)
         pieces, params, sizes = self.constraint_texts(names, upto)
-        with isl_quota(label="domain.polyhedron_isl_set"):
+        with _isl_quota.isl_quota(label="domain.polyhedron_isl_set"):
             built = isl.Set(_assembled(names[:count], [(pieces, sizes)], params))
-        return describe(
-            check_names(
+        return _desc.describe(
+            _names_mod.check_names(
                 built,
                 f"the points of {self}",
                 meant=sizes,
             ),
-            Description(
+            _desc.Description(
                 dims=names[:count],
-                disjuncts=(Disjunct(tuple(pieces), tuple(sorted(sizes))),),
+                disjuncts=(_desc.Disjunct(tuple(pieces), tuple(sorted(sizes))),),
             ),
         )
 
     def prefix_constraints(self, prefix: Sequence[Any], var: Any) -> tuple[Any, ...]:
-        """What a loop over the fiber at ``prefix`` is constrained by, as terms.
-
-        The fiber of axis ``len(prefix)``, with ``var`` its loop variable: the
-        bounds of the axes before it at ``prefix`` and every constraint on the
-        axes up to it, with the binders replaced by the prefix's entries and
-        by ``var``. The loop's own bound, :meth:`axis_bound`, is the tracer's.
-        A fiber at a prefix outside the domain is therefore empty.
-        """
+        """What a loop over the fiber at ``prefix`` is constrained by, as terms."""
         axis = len(prefix)
         mapping: dict[str, Any] = dict(zip(self.names, prefix, strict=False))
         mapping[self.names[axis]] = var
         out: list[Any] = []
         for k in range(axis):
             bound = substitute(self.binders[k][1], mapping)
-            out.append(Comparison(prefix[k], ">=", 0))
-            out.append(Comparison(prefix[k], "<", bound))
+            out.append(_lanky_terms.Comparison(prefix[k], ">=", 0))
+            out.append(_lanky_terms.Comparison(prefix[k], "<", bound))
         for prop in self.constraints:
             if self._axis_of(prop) <= axis:
                 out.append(substitute(prop, mapping))
@@ -801,7 +661,7 @@ class Polyhedron:
             while fresh in occupied or (fresh != name and fresh in self.names):
                 fresh += "_fiber"
             if fresh != name:
-                mapping[name] = Var(fresh)
+                mapping[name] = _lanky_terms.Var(fresh)
             occupied.add(fresh)
             names.append(fresh)
         return Polyhedron(
@@ -827,14 +687,7 @@ class Polyhedron:
         )
 
     def rows_are_intervals(self) -> bool:
-        """Whether every row, for every value of the sizes, is an interval.
-
-        A row is the points with given values of every axis but the last; the
-        ``"packed"`` layout stores it as a run from its first column, so a
-        column the domain skips inside a row (``j % 2 == 0``) cannot be
-        stored that way. Asked of isl for every size at once: the points
-        between two points of a row have to be points too.
-        """
+        """Whether every row, for every value of the sizes, is an interval."""
         # One more name than the axes, for the other point of the row, and
         # none of them a size's.
         *names, other = dimension_names(self.ndim + 1, self.size_names())
@@ -850,7 +703,7 @@ class Polyhedron:
         down = isl.Map(
             f"{space}{{ [{head}{last}] -> [{head}{other}] : {other} <= {last} }}"
         )
-        with isl_quota(
+        with _isl_quota.isl_quota(
             domain.get_ctx(), label="domain.rows_are_intervals", objects=(domain,)
         ):
             up = up.align_params(domain.get_space())
@@ -870,25 +723,25 @@ class Polyhedron:
         """``Where[...] + Fin[m]``: a sum of pieces; see :class:`Union`."""
         if not is_domain(other):
             return NotImplemented
-        return SumType.of(self, other)
+        return _lanky_prelude.SumType.of(self, other)
 
     def __radd__(self, other: Any) -> SumType:
         """``Fin[m] + Where[...]``: a sum of pieces; see :class:`Union`."""
         if not is_domain(other):
             return NotImplemented
-        return SumType.of(other, self)
+        return _lanky_prelude.SumType.of(other, self)
 
     def __str__(self) -> str:
         """Print as it was written: ``Where[i: Fin(n), j: Fin(n), j < i]``."""
         if self.spelling == "Fin":
-            return f"Fin({render(self.binders[0][1])})"
+            return f"Fin({_lanky_terms.render(self.binders[0][1])})"
         parts = []
         for (name, bound), shown in zip(
             self.binders, self.shown or (True,) * self.ndim, strict=True
         ):
-            fin = f"Fin({render(bound)})"
+            fin = f"Fin({_lanky_terms.render(bound)})"
             parts.append(f"{name}: {fin}" if shown else fin)
-        parts.extend(render(prop) for prop in self.constraints)
+        parts.extend(_lanky_terms.render(prop) for prop in self.constraints)
         return f"{self.spelling}[{', '.join(parts)}]"
 
     def __repr__(self) -> str:
@@ -899,11 +752,11 @@ class Polyhedron:
         return (
             isinstance(other, Polyhedron)
             and self.names == other.names
-            and structurally_equal(
+            and _lanky_terms.structurally_equal(
                 tuple(bound for _name, bound in self.binders),
                 tuple(bound for _name, bound in other.binders),
             )
-            and structurally_equal(self.constraints, other.constraints)
+            and _lanky_terms.structurally_equal(self.constraints, other.constraints)
         )
 
     def __hash__(self) -> int:
@@ -912,14 +765,7 @@ class Polyhedron:
 
 @dataclass(frozen=True, eq=False)
 class Union:
-    """A disjoint union of pieces, ``Fin[n] + Fin[m]``: points ``(p, x)``.
-
-    The first axis is the piece, a number below ``len(pieces)``, and the
-    others are a point of the selected piece. Pieces can have different ranks.
-    A body chooses a piece with a Python integer, ``U[0, i]``, and iterates
-    the pieces with ``for p in U.dom``, which a trace runs as the
-    Python loop it is (see the module docstring).
-    """
+    """A disjoint union of pieces, ``Fin[n] + Fin[m]``: points ``(p, x)``."""
 
     pieces: tuple[Polyhedron, ...]
 
@@ -974,18 +820,18 @@ class Union:
             disjuncts.append(([f"{names[0]} = {position}", *pieces, *padding], extents))
             params |= mentioned
             sizes |= extents
-        with isl_quota(label="domain.union_isl_set"):
+        with _isl_quota.isl_quota(label="domain.union_isl_set"):
             built = isl.Set(_assembled(names, disjuncts, params))
-        return describe(
-            check_names(
+        return _desc.describe(
+            _names_mod.check_names(
                 built,
                 f"the points of {self}",
                 meant=sizes,
             ),
-            Description(
+            _desc.Description(
                 dims=names,
                 disjuncts=tuple(
-                    Disjunct(tuple(pieces), tuple(sorted(extents)))
+                    _desc.Disjunct(tuple(pieces), tuple(sorted(extents)))
                     for pieces, extents in disjuncts
                 ),
             ),
@@ -1019,12 +865,7 @@ class Union:
 
 
 def compatible_ranks(left: Polyhedron | Union, right: Polyhedron | Union) -> bool:
-    """Whether an isl point has the same logical arity on both sides.
-
-    A shorter union piece is embedded with zeros in isl. A real zero index in
-    a longer piece may give the same embedding but a different source point.
-    Homogeneous domains remain comparable solely by their ordinary point sets.
-    """
+    """Whether an isl point has the same logical arity on both sides."""
     variable = any(
         isinstance(domain, Union) and len(set(domain.piece_ranks)) > 1
         for domain in (left, right)
@@ -1038,13 +879,7 @@ def compatible_ranks(left: Polyhedron | Union, right: Polyhedron | Union) -> boo
 
 
 def dimension_names(count: int, avoid: Collection[str] = ()) -> tuple[str, ...]:
-    """``a0``, ``a1``, ...: the dimension names a cell set uses, none in ``avoid``.
-
-    A size may be called ``a1`` too, and isl takes a dimension and a size of
-    one name for one variable: ``Where[i: Fin[a1], j: Fin[a1], j < i]`` over
-    dimensions ``a0, a1`` would be cut by ``a1 < a1`` and have no points. So
-    the names move to ``a_0``, ``a__0``, ... until none is a size's.
-    """
+    """``a0``, ``a1``, ...: the dimension names a cell set uses, none in ``avoid``."""
     prefix = "a"
     while any(f"{prefix}{k}" in avoid for k in range(count)):
         prefix = f"{prefix}_"
@@ -1056,12 +891,7 @@ def _assembled(
     disjuncts: Sequence[tuple[Sequence[str], set[str]]],
     params: set[str],
 ) -> str:
-    """The isl text of a union of conjunctions over ``names``.
-
-    Each disjunct comes with the sizes its bounds mention, which are extents
-    and are assumed non-negative in it, as :func:`loopty.flow.domain_set`
-    assumes them for a loop nest; nothing else is assumed about a parameter.
-    """
+    """The isl text of a union of conjunctions over ``names``."""
     head = f"[{', '.join(sorted(params))}] -> " if params else ""
     dims = ", ".join(names)
     parts = []
@@ -1073,13 +903,7 @@ def _assembled(
 
 
 def declare_domain(expression: Callable[[], Any]) -> Polyhedron | Union:
-    """Read a zero-argument Python function in Lanky's symbolic name scope.
-
-    For example, ``declare_domain(lambda: Where[i: Fin[n], j: Fin[n], j < i])``
-    defines the strict lower triangle. Free names such as ``i`` and ``n``
-    become symbols. Module globals and enclosing local values are available
-    as in the original function, and the symbolic names stay in this call.
-    """
+    """Read a zero-argument Python function in Lanky's symbolic name scope."""
     if (
         not isinstance(expression, FunctionType)
         or inspect.signature(expression).parameters
@@ -1087,7 +911,7 @@ def declare_domain(expression: Callable[[], Any]) -> Polyhedron | Union:
         raise TypeError("declare_domain takes a zero-argument Python function")
     symbolic = FunctionType(
         expression.__code__,
-        AnnotationScope(expression.__globals__),
+        _lanky_terms.Scope(expression.__globals__),
         name=expression.__name__,
         closure=expression.__closure__,
     )
@@ -1102,23 +926,21 @@ def declare_domain(expression: Callable[[], Any]) -> Polyhedron | Union:
 
 def is_domain(obj: Any) -> bool:
     """Whether ``obj`` can be read as a domain: see :func:`index_domain`."""
-    return isinstance(obj, Polyhedron | Union | FinType | SumType)
+    return isinstance(
+        obj, Polyhedron | Union | _lanky_prelude.FinType | _lanky_prelude.SumType
+    )
 
 
 def index_domain(obj: Any) -> Polyhedron | Union | None:
-    """``obj`` as a domain, or ``None`` when it is not one of the written forms.
-
-    ``Where[...]`` and ``Sigma[...]`` are already :class:`Polyhedron`s; a
-    lanky :class:`~lanky.prelude.SumType` becomes a :class:`Union` of its
-    pieces, each a ``Where``, a ``Sigma`` or a ``Fin[n]`` (a one-axis piece).
-    A bare ``Fin[n]`` is an ordinary axis, not a domain, and gives ``None``.
-    """
+    """``obj`` as a domain, or ``None`` when it is not one of the written forms."""
     if isinstance(obj, tuple) and any(
-        isinstance(axis, Polyhedron | Union | SumType) for axis in obj
+        isinstance(axis, Polyhedron | Union | _lanky_prelude.SumType) for axis in obj
     ):
         if len(obj) == 1:
             return index_domain(obj[0])
-        if not all(isinstance(axis, FinType | Polyhedron) for axis in obj):
+        if not all(
+            isinstance(axis, _lanky_prelude.FinType | Polyhedron) for axis in obj
+        ):
             raise TypeError("a Cartesian product takes Fin, Where or Sigma factors")
         # Each factor has its own binder scope. A free size in one factor
         # must remain free even when another factor binds that spelling.
@@ -1129,7 +951,7 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
         binders = []
         constraints = []
         for axis in obj:
-            if isinstance(axis, FinType):
+            if isinstance(axis, _lanky_prelude.FinType):
                 binders.append(("", axis.bound))
                 continue
             renames = {}
@@ -1146,11 +968,11 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
         return obj
     if isinstance(obj, Union):
         return obj
-    if not isinstance(obj, SumType):
+    if not isinstance(obj, _lanky_prelude.SumType):
         return None
     pieces: list[Polyhedron] = []
     for piece in obj.pieces:
-        if isinstance(piece, FinType):
+        if isinstance(piece, _lanky_prelude.FinType):
             pieces.append(Polyhedron.build([("", piece.bound)], (), "Fin", (False,)))
         elif isinstance(piece, Polyhedron):
             pieces.append(piece)
@@ -1169,23 +991,7 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
 
 
 class Fixed:
-    """A domain at concrete sizes: its points, its fibers, and both layouts.
-
-    What a runtime :class:`~loopty.arr.Arr` over a domain holds. The points of
-    a piece are checked against its bounds and constraints. An iteration
-    computes just its chosen fiber; a full list of points is produced when a
-    caller asks to visit them in lexicographic order. The two layouts are:
-
-    * ``box``: per piece, the binders' box at these sizes
-      (:meth:`Polyhedron.box`), and where the piece starts in a flat buffer of
-      the pieces one after another.
-    * ``packed``: the cells in lexicographic order, piece after piece, and the
-      table of row starts, indexed by the piece's position in a table of all
-      the pieces' rows, then by the row in the box of the axes but the last.
-      An entry is where its row starts less the row's first column, so the
-      cell ``(r, j)`` is at ``table[r] + j``; an empty row's entry is where it
-      would start.
-    """
+    """A domain at concrete sizes: its points, its fibers, and both layouts."""
 
     def __init__(self, domain: Polyhedron | Union, sizes: Mapping[str, int]) -> None:
         missing = sorted(domain.size_names() - set(sizes))
@@ -1250,7 +1056,9 @@ class Fixed:
         out: list[int] = []
         for piece in self.pieces:
             pts = fixed_set(piece, self.sizes)
-            with isl_quota(pts.get_ctx(), label="domain.fixed_counts", objects=(pts,)):
+            with _isl_quota.isl_quota(
+                pts.get_ctx(), label="domain.fixed_counts", objects=(pts,)
+            ):
                 out.append(pts.count_val().to_python())
         return out
 
@@ -1317,12 +1125,7 @@ class Fixed:
         return all(evaluate(test, env) for test in piece.constraints)
 
     def fiber(self, prefix: Sequence[int]) -> Sequence[int]:
-        """The values axis ``len(prefix)`` runs over at ``prefix``.
-
-        The pieces' numbers for the first axis of a union; otherwise the
-        binder-by-binder fiber (see the module docstring), which is empty at a
-        prefix outside the domain.
-        """
+        """The values axis ``len(prefix)`` runs over at ``prefix``."""
         if self.union:
             if not prefix:
                 return range(len(self.pieces))
@@ -1341,7 +1144,9 @@ class Fixed:
             prefix_set = piece.isl_set(upto=depth)
             self._prefix_sets[cache_key] = _at_sizes(prefix_set, self.sizes)
         cells = self._prefix_sets[cache_key]
-        with isl_quota(cells.get_ctx(), label="domain.fixed_fiber", objects=(cells,)):
+        with _isl_quota.isl_quota(
+            cells.get_ctx(), label="domain.fixed_fiber", objects=(cells,)
+        ):
             for axis, index in enumerate(rest):
                 if (
                     not isinstance(index, int | np.integer)
@@ -1407,12 +1212,7 @@ class Fixed:
     def address(
         self, key: Sequence[int], storage: str | Layout
     ) -> int | tuple[int, ...]:
-        """Where a point is stored: an index of the box, or a flat position.
-
-        A point of a single ``box`` domain is its own index into the array of
-        the box's shape; every other address is a position in a flat buffer.
-        The point has to be one: :meth:`contains` first.
-        """
+        """Where a point is stored: an index of the box, or a flat position."""
         if not isinstance(storage, str):
             return self.declared_addresses(storage)[tuple(key)]
         position, point = self.split(key)
@@ -1431,11 +1231,7 @@ class Fixed:
         return self.table_bases[position] + offset
 
     def table(self) -> np.ndarray:
-        """The table of row starts of the ``packed`` layout; see :class:`Fixed`.
-
-        Raises :class:`ValueError` when a row is not an interval, which only a
-        constraint with a remainder or a floor division can make it.
-        """
+        """The table of row starts of the ``packed`` layout; see :class:`Fixed`."""
         if self._table is not None:
             return self._table
         total = self.table_bases[-1] + (
@@ -1498,12 +1294,7 @@ class Fixed:
     def scatter(
         self, values: np.ndarray, storage: str | Layout, into: np.ndarray | None = None
     ) -> np.ndarray:
-        """A buffer of a layout holding ``values`` at the points, in order.
-
-        ``into`` is written in place when it is given, and a new buffer of
-        zeros is made when it is not; the cells a layout keeps outside the
-        domain are left as they were.
-        """
+        """A buffer of a layout holding ``values`` at the points, in order."""
         values = np.asarray(values).reshape(-1)
         if into is None:
             into = np.zeros(self.storage_shape(storage), dtype=values.dtype)
@@ -1521,11 +1312,7 @@ class Fixed:
         return fixed_set(self.domain, self.sizes)
 
     def same_layout(self, other: Fixed, storage: str | Layout | None = None) -> bool:
-        """Whether both physical layouts, or the requested layout, match.
-
-        Equal tagged point sets have the same lexicographic packed order.
-        Matching boxes also give every piece the same base and strides.
-        """
+        """Whether both physical layouts, or the requested layout, match."""
         if self.domain == other.domain and self.sizes == other.sizes:
             return True
         if storage is not None and not isinstance(storage, str):
@@ -1541,7 +1328,7 @@ class Fixed:
             return False
         left = self.isl_points()
         right = other.isl_points()
-        with isl_quota(
+        with _isl_quota.isl_quota(
             left.get_ctx(), label="domain.same_layout", objects=(left, right)
         ):
             return bool(left.is_equal(right))
@@ -1551,17 +1338,15 @@ class Fixed:
 
 
 def fixed_set(domain: Polyhedron | Union, sizes: Mapping[str, int]) -> isl.Set:
-    """The points of ``domain`` at ``sizes``, as an isl set with no parameters.
-
-    Two domains written with different names for their sizes or their binders
-    are compared this way, point for point.
-    """
+    """The points of ``domain`` at ``sizes``, as an isl set with no parameters."""
     return _at_sizes(domain.isl_set(), sizes)
 
 
 def _at_sizes(points: isl.Set, sizes: Mapping[str, int]) -> isl.Set:
     """Fix the size parameters of a set and remove them from its space."""
-    with isl_quota(points.get_ctx(), label="domain.at_sizes", objects=(points,)):
+    with _isl_quota.isl_quota(
+        points.get_ctx(), label="domain.at_sizes", objects=(points,)
+    ):
         count = points.dim(isl.dim_type.param)
         for position, name in enumerate(points.get_var_names(isl.dim_type.param)):
             points = points.fix_val(isl.dim_type.param, position, int(sizes[name]))
@@ -1574,7 +1359,7 @@ def same_points(
     """Whether two sets of :func:`fixed_set` are equal, and a point of one only."""
     if left.dim(isl.dim_type.set) != right.dim(isl.dim_type.set):
         return False, None
-    with isl_quota(
+    with _isl_quota.isl_quota(
         left.get_ctx(), label="domain.same_points", objects=(left, right)
     ):
         if left.is_equal(right):
@@ -1611,7 +1396,7 @@ def _starts(lengths: Sequence[int]) -> list[int]:
 
 def _points(domain: isl.Set, sizes: Mapping[str, int]) -> list[tuple[int, ...]]:
     """The points of a set with its parameters fixed, in lexicographic order."""
-    with isl_quota(
+    with _isl_quota.isl_quota(
         domain.get_ctx(), label="domain.enumerate_points", objects=(domain,)
     ):
         for position, name in enumerate(domain.get_var_names(isl.dim_type.param)):

@@ -1,11 +1,4 @@
-"""Zero-overhead execution observation hooks for compiled Loopty launches.
-
-Core execution modules (:mod:`loopty.compiled`, :mod:`loopty.launches`,
-:mod:`loopty.device_contract`) check these ``ContextVar`` slots without
-importing :mod:`loopty.tools`. Observers such as
-:class:`loopty.tools.LaunchTracer` register themselves for the duration of a
-context block.
-"""
+"""Zero-overhead execution observation hooks for compiled Loopty launches."""
 
 from __future__ import annotations
 

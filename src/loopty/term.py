@@ -1,30 +1,22 @@
-"""The Term IR: what tracing produces and what lowering consumes.
-
-A term is a kernel in one form: its parameters with their array types, its free
-size parameters, and a tuple of statements. Every statement carries its iteration
-domain as an isl set, so a statement's type is an isl object and nothing has to
-be re-derived from source. Index expressions are pymbolic, in the array's own
-index-type axes rather than flattened, so a layout change is a change of map and
-not a rewrite of the indices. The ``where`` string is ``file:line`` taken from
-the frame that executed the assignment, which is how diagnostics point back at
-Python source without an AST pass.
-
-The dataclasses are frozen: a term is a value, and a transformation produces a
-new one rather than mutating the old, which is what lets a cast be checked by
-comparing the two.
-"""
+"""The Term IR: what tracing produces and what lowering consumes."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import islpy as isl
-import numpy as np
 import pymbolic.primitives as prim
 from lanky.terms import Add, Product
+
+from loopty import _lazy_module
+
+if TYPE_CHECKING:
+    import numpy as np
+else:
+    np: Any = _lazy_module("numpy", globals(), "np")
 
 __all__ = [
     "COUNT_PARAM",
@@ -101,12 +93,7 @@ def count_param_names(counts: str, iname: str) -> tuple[str, ...]:
 
 
 def declared_offsets(params: Iterable[tuple[str, Any]], counts: str) -> str | None:
-    """The parameter holding the offsets of a ragged axis over ``counts``.
-
-    The first of :data:`OFFSETS_CANDIDATES` that names a parameter, or ``None``
-    when the kernel declares none of them, in which case the offsets are an
-    argument lowering adds and nothing in the body can name, let alone write.
-    """
+    """The parameter holding the offsets of a ragged axis over ``counts``."""
     names = {name for name, _ in params}
     for pattern in OFFSETS_CANDIDATES:
         candidate = pattern.format(counts=counts)
@@ -119,25 +106,7 @@ def declared_layout(
     params: Iterable[tuple[str, Any]],
     stated: Iterable[tuple[str, str | None]] = (),
 ) -> dict[str, tuple[str | None, str | None]]:
-    """The arguments each ragged parameter is indexed through, as lowering does.
-
-    ``{"val": ("cnt", "off")}`` for ``val: Arr[Fin[n], Fin[cnt], Real]`` beside
-    ``cnt`` and ``off`` parameters: the first is the counts parameter, which
-    bounds a row (``val.dom[r]`` is ``cnt[r]`` long), and the second the offsets
-    parameter (:func:`declared_offsets`), where a row starts (``val[r, j]`` is
-    ``val[off[r] + j]``). Either is ``None`` when the kernel does not declare
-    it, and a ragged parameter that declares neither is left out: it has only
-    its own layout.
-
-    ``stated`` is a term's :attr:`Term.offsets`: the offsets of a counts family
-    the term states rather than leaves to the parameter names, which it wins
-    over. A program's term states them, see :mod:`loopty.compose`.
-
-    This is the layout the lowered kernel reads, because those are the
-    arguments it is handed, and the one the native run and the interpreter read
-    too, so that a kernel that writes its counts or its offsets means one thing
-    however it is run. See :meth:`loopty.arr.Arr.through`.
-    """
+    """The arguments each ragged parameter is indexed through, as lowering does."""
     listed = tuple(params)
     types = dict(listed)
     overrides = dict(stated)
@@ -165,35 +134,11 @@ class ExplicitProduct(Product):
 
 
 class Difference(Add):
-    """``a - b`` as a kernel's body wrote it: a sum whose last term is subtracted.
-
-    pymbolic builds ``a - b`` as ``a + -1 * b`` and ``u - 1`` as ``u + -1``,
-    which are the nodes ``a + -b`` and ``u + -1`` build too, and numpy
-    computes the two spellings otherwise (#151): it subtracts ``b`` in the
-    type of the two, where ``-b`` negates ``b`` in its own type first, so
-    ``c[i] + -a[i]`` of an ``int8`` ``a`` adds ``-128`` at ``a[i] = -128`` and
-    ``c[i] - a[i]`` subtracts it; and it refuses ``u[i] + -1`` of an unsigned
-    ``u`` at every point (``Python integer -1 out of bounds``), where it
-    computes ``u[i] - 1``. So the trace builds every ``-`` the body writes as
-    this node (:func:`loopty.trace.trace`), and its last term is what the
-    body subtracted: the ``b`` of ``-1 * b``, or the negation of a literal.
-    Any other sum is read as written, a negation it adds being numpy's
-    negation of its operand in the operand's type, and a literal added as it
-    is (:func:`subtracted`).
-
-    The children are pymbolic's, so anything that reads a sum as the number
-    it stands for (isl, lanky's oracles and its printer, loopy) reads this one
-    as it reads any other, and a rebuild by ``type(node)(children)`` keeps it.
-    """
+    """``a - b`` as a kernel's body wrote it: a sum whose last term is subtracted."""
 
 
 def subtracted(expr: Any, position: int) -> bool:
-    """Whether the operand at ``position`` of the sum ``expr`` is subtracted.
-
-    Only the last operand of a :class:`Difference` is. Every other operand of
-    a sum, a negation ``-1 * b`` or a negative literal included, is added as
-    the body wrote it.
-    """
+    """Whether the operand at ``position`` of the sum ``expr`` is subtracted."""
     return (
         isinstance(expr, Difference)
         and position > 0
@@ -202,11 +147,7 @@ def subtracted(expr: Any, position: int) -> bool:
 
 
 class FiberSelector(prim.If):
-    """A source coordinate if it selects an existing row, or the empty row -1.
-
-    A selected fiber visits exactly the same points after this normalization.
-    The sentinel bounds generated loops even for an out-of-range uint64 row.
-    """
+    """A source coordinate if it selects an existing row, or the empty row -1."""
 
     @classmethod
     def at(cls, index: Any, extent: Any) -> FiberSelector:
@@ -217,11 +158,7 @@ class FiberSelector(prim.If):
 
 @dataclass(frozen=True)
 class Access:
-    """One array reference.
-
-    ``indices`` are in the array's index-type axes, not in flat storage: a
-    ragged array is indexed ``(r, j)``, and the offsets enter only at lowering.
-    """
+    """One array reference."""
 
     array: str
     indices: tuple[Expression, ...]
@@ -229,48 +166,7 @@ class Access:
 
 @dataclass(frozen=True)
 class Reduction:
-    """A reduction over ``inames``, the term ``lanky.sum`` and friends lower to.
-
-    ``domain`` is the reduced iteration space, with the enclosing inames present
-    as parameters or dimensions so that a ragged reduction bound can depend on
-    the row. ``exactness`` is the floating-point contract of the accumulation:
-    ``exact`` forbids reassociation (no trees, no atomics), ``reassoc`` permits
-    it and marks the result, ``approx`` carries a tolerance.
-
-    ``loop_domain`` is ``domain`` before the statement's guard and the
-    generator's own ``if`` clause narrowed it, as :attr:`Stmt.loop_domain` is
-    a statement's: the points at which the sum's loops are bounded, a
-    superset of where the statement's ``if`` lets the sum start, so an
-    obligation over it is harder and never falsely discharged; and ``for k
-    in val.dom[r] if k == j`` reads the row's length before it tests ``k``.
-    isl simplifies the narrowed set, and ``k == j`` leaves no constraint of
-    the sum's own bound in it, so what reads a bound reads it here (#111).
-    ``None`` means "the same as ``domain``", which is right for a sum with
-    no guard around it and no clause, and for a term written by hand.
-
-    ``unnarrowed`` lists the conjuncts of the generator's ``if`` clause that
-    ``domain`` does not state, each as ``(conjunct, why)``, as
-    :attr:`Stmt.unnarrowed` lists a statement's: a read of an array, ``!=``,
-    a comparison with a ``Real`` scalar. The sum keeps them in its term,
-    which is then ``t if c else 0`` (:class:`loopty.trace.Masked`), so
-    ``domain`` holds points that add nothing, and a fact about a read of the
-    term over it says so (:func:`loopty.typing.in_bounds_facts`). Empty for
-    a sum whose clause isl states whole, and for a term written by hand.
-
-    ``op`` is ``"sum"``, or ``"max"`` and ``"min"`` for ``reduce_max`` and
-    ``reduce_min``, whose ``outer`` is the set of instances of the enclosing
-    loops it is taken at, over the dimensions of ``domain`` before the
-    reduction's own: the tracer found ``domain`` to have a point at every one
-    of them, since a maximum of nothing has no value, and the ``nonempty``
-    fact asks isl again (:func:`loopty.typing.reduction_facts`). ``None`` for
-    a sum, and for a term written by hand.
-
-    ``clause`` is the generator's ``if`` clause as the body computes it, or
-    ``None`` for a sum with none. isl counts its arithmetic exactly, and
-    numpy computes it in the operands' types: ``j + k < m`` of an ``Int``
-    ``k`` wraps natively where ``j + k`` passes the int64 limit, which the
-    call checks at its sizes (:func:`loopty.refusal.condition_spans`).
-    """
+    """A reduction over ``inames``, the term ``lanky.sum`` and friends lower to."""
 
     op: str
     inames: tuple[str, ...]
@@ -290,97 +186,7 @@ class Reduction:
 
 @dataclass(frozen=True)
 class Stmt:
-    """One statement instance family: a domain plus what it computes.
-
-    ``inames`` are the enclosing loop variables, outer to inner, and ``domain``
-    is the isl set of their values. ``guard`` is the statement's path
-    condition, the conjunction of the conditions of the ``if`` statements,
-    ``and``, ``or`` and conditional expressions around it, each as the branch
-    it is on took it (:mod:`loopty.trace`); the statement writes where it holds.
-
-    ``kind`` is ``"assign"`` or ``"accumulate"``, and the difference is a claim
-    about ``expr``, not a licence to guess:
-
-    * ``"assign"`` means ``expr`` does not read the cell ``assignee`` names.
-    * ``"accumulate"`` means it does. ``expr`` is always the **complete**
-      right-hand side, so ``y[r] += t`` is recorded as
-      ``assignee=y[r], expr=y[r] + t``, never as the increment ``t`` alone.
-
-    That convention is fixed here because it cannot be recovered afterwards:
-    ``y[r] = y[r] + t`` and ``y[r] += t`` are the same Python, an increment and
-    a full right-hand side are both well-formed expressions, and a lowering that
-    guessed wrong would silently double the term. :mod:`loopty.lower` therefore
-    checks the invariant and refuses a term that breaks it, rather than
-    repairing it; :mod:`loopty.flow` reads the same convention when it decides
-    that the accumulated cell's read is already covered by the ``acc``
-    footprint.
-
-    ``order`` is the statement's position in the loop tree, one integer per
-    level from the outermost block down to the statement itself, so that
-    ``order`` interleaved with ``inames`` is the 2d+1 time vector of the source
-    schedule. It is what tells two statements in the same loop nest apart from
-    two statements in sequence; see :mod:`loopty.flow`. Defaulted, because a
-    term written by hand in a test does not have to care.
-
-    ``loop_domain`` is the enclosing loop nest *before* any guard narrowed it:
-    where the loops read their bounds, which isl may no longer show in the
-    narrowed ``domain`` (``k == j`` leaves no constraint of the bound of
-    ``k``, #111), and where the guard's own reads happen unless ``path`` says
-    otherwise. ``None`` means "the same as ``domain``", which is right for a
-    statement without a guard and for a term written by hand.
-
-    ``path`` is the guard condition by condition, in the order the body asked
-    them, each with the points at which it is asked: the loop nest narrowed
-    by the conditions before it, where isl states them, since Python asks a
-    condition of ``if i > 0 and x[i - 1] > 0:`` only where those before it
-    held. A condition's reads happen there (:func:`loopty.flow.source_accesses`),
-    and nowhere else. Empty for a statement without a guard, and for a term
-    written by hand, whose guard is read over ``loop_domain``.
-
-    ``unnarrowed`` lists the conjuncts of ``guard`` that ``domain`` does not
-    state, each as ``(conjunct, why)`` with the conjunct as the body spells it.
-    isl states an affine comparison of integers (loop variables, sizes, scalars
-    of an integral sort) and nothing else, so a guard that reads an array,
-    compares with ``!=``, or compares with a ``Real`` scalar is evaluated at
-    run time only, and ``domain`` is wider than the instances that write. That
-    is sound, since an obligation over a wider set is harder, but a fact stated
-    over the domain is then about instances that write nothing, and says so
-    (see :func:`loopty.typing.in_bounds_facts`). Empty for a statement whose
-    guard is stated whole, and for a term written by hand.
-
-    ``exactness`` is set on an accumulation that is an update, a
-    scatter-add such as ``y[cell[c, j]] += v``: its right-hand side adds to
-    the cell it writes (or takes from it, ``-=``) values that read nothing
-    of the array, and its guard and its subscripts read nothing of it
-    either. Two updates of one cell then commute, applied in either order,
-    to the class named here, which is read off what the update adds as a
-    reduction's is (:func:`loopty.trace.update_exactness`): ``approx`` for
-    a ``Real`` array, ``exact`` for an integral one. The kernel owes no
-    disjoint writes for such a statement, and a schedule may reorder its
-    updates of one cell, or run two of them at the same time once they are
-    atomic (:meth:`loopty.schedule.Schedule.atomic`). ``None`` for an
-    assignment, for any other read-modify-write (``y[i] = 2 * y[i]``), and
-    for an update that does not commute: an integral array updated by a
-    value that is not, whose every partial sum is truncated when stored.
-
-    ``text`` is the statement as the source writes it, on one line and
-    shortened where it is long (:func:`loopty.trace.statement_text`), and
-    ``spelled`` the names the source gives the loops of ``inames``, in the
-    same order: ``q`` where a program calling the kernel renamed its loop
-    ``q_0``. A message that names an instance names it by both, ``R[i, a,
-    b] = -R[i, a - 2, b + 2] (l2p.py:269) at i=0, a=3, b=7``, rather than
-    by ``id``. Both are empty for a term written by hand, which is then
-    named by ``id``. ``role`` says in words where a statement a schedule's
-    step made runs, ``the cell before the row's first block``, which names
-    it where its text and line are another statement's too.
-
-    ``unrolled`` lists the sums over a ``Fin`` of a number whose terms the
-    statement adds one by one, each as ``(binder, count)``:
-    ``reduce_sum(... for d in Fin[3])`` is traced as its three terms, since
-    lanky walks a ``Fin`` of a number as ``range``. The ledger states the
-    facts of the terms' accesses once, over the binder
-    (:func:`loopty.typing.in_bounds_facts`), as the source writes them.
-    """
+    """One statement instance family: a domain plus what it computes."""
 
     id: str
     inames: tuple[str, ...]
@@ -406,17 +212,7 @@ class Stmt:
 
 
 def commutes(stmt: Stmt, term: Term | None = None) -> bool:
-    """Whether two of ``stmt``'s updates of one cell may be reordered.
-
-    An update (:attr:`Stmt.exactness`) whose class allows a reassociation:
-    ``reassoc`` or ``approx``. Two such updates of one cell are no
-    dependence of each other (:func:`loopty.flow.dependences`), since either
-    order gives the sum to that class. Integral additions and bitwise OR give
-    the same bits in every order, including at overflow. ``min`` and ``max``
-    updates round nothing and commute even at ``exact``. When the term
-    provides the types, its integral updates therefore commute even at
-    ``exact``.
-    """
+    """Whether two of ``stmt``'s updates of one cell may be reordered."""
     from lanky.terms import Extremum
 
     if (
@@ -433,12 +229,7 @@ def commutes(stmt: Stmt, term: Term | None = None) -> bool:
 
 
 def _check_domains(domain: Any, loop_domain: Any, what: str) -> None:
-    """Refuse a domain whose dimensions break :func:`loopty.names.check_names`.
-
-    Every domain a term holds is checked when the statement or the sum
-    holding it is made: its loop variables and binders, and its parameters,
-    each have a name of their own.
-    """
+    """Refuse a domain whose dimensions break :func:`loopty.names.check_names`."""
     from loopty.names import check_names
 
     check_names(domain, f"the domain of {what}")
@@ -448,18 +239,7 @@ def _check_domains(domain: Any, loop_domain: Any, what: str) -> None:
 
 @dataclass(frozen=True, eq=False)
 class ArrType:
-    """The type of an array parameter: axis sizes, element sort, raggedness.
-
-    An axis whose size names another array parameter is ragged: for
-    ``val: Arr[Fin[n], Fin[cnt], Real]`` the axes are ``(n, cnt)`` and
-    ``ragged == (False, True)``, meaning the bound of the second axis at row
-    ``r`` is ``cnt[r]``.
-
-    An array over a polyhedral domain (``Arr[Where[...], Real]``, a
-    ``Sigma[...]`` or a union of pieces; see :mod:`loopty.domain`) has its
-    index set in ``domain`` instead, and no axes of its own: its shape is the
-    domain, and a rule that reads ``axes`` as a box finds none to read.
-    """
+    """The type of an array parameter: axis sizes, element sort, raggedness."""
 
     axes: tuple[Expression, ...]
     dtype: object
@@ -504,13 +284,7 @@ class ArrType:
 
     @property
     def shape_terms(self) -> tuple[Expression, ...]:
-        """The terms the array's shape mentions sizes in.
-
-        Its non-ragged axes, or for an array over a domain one variable for
-        each size the domain names, so that a rule collecting the sizes of a
-        signature finds the domain's too without mistaking a ragged family name
-        for a scalar size.
-        """
+        """The terms the array's shape mentions sizes in."""
         if self.domain is None:
             return tuple(
                 axis
@@ -533,22 +307,7 @@ class _Names(frozenset):
 
 @dataclass(frozen=True, eq=False)
 class Hypothesis:
-    """A proposition a fact about a program may assume, and what it rests on.
-
-    ``claim`` is a proposition about the program's arrays and sizes, in the
-    program's names: a callee's postcondition after the call, a theorem the
-    program cites instantiated at its arrays, the type the program's
-    contract checks of an argument nothing has written yet, or the zeros an
-    ``Arr.zeros_like`` starts an array with. ``source`` says which, in words,
-    for a fact's provenance; ``rests_on`` names the facts the claim is
-    established by, which a fact that uses it rests on in turn (lanky's
-    ``rests_on``), and is empty for what the program's contract or its own
-    statements establish. ``mentions`` names the arrays the claim is about,
-    so that a call writing one of them can retire it.
-
-    Compared by identity, as :class:`Requirement` and :class:`Scope` are: a
-    claim is a lanky term, whose ``==`` builds a proposition.
-    """
+    """A proposition a fact about a program may assume, and what it rests on."""
 
     claim: Any
     source: str
@@ -566,39 +325,7 @@ class Hypothesis:
 
 @dataclass(frozen=True, eq=False)
 class Requirement:
-    """What a call's contract checks of an array an earlier call wrote.
-
-    A kernel's requirements on its inputs are its argument types, and three
-    of them are about what an array's cells hold: an element of a ``Fin[m]``
-    sort is a point of it (``kind="element"``), one of the ``Nat`` sort is
-    not negative (``kind="nat"``), and the offsets a ragged family is read
-    through are the offsets its counts give (``kind="layout"``), which makes
-    them naturals too. Natively the call's contract checks them; a program
-    is one call, so where an earlier call wrote the array, the requirement
-    is an obligation of the program (see :mod:`loopty.compose`).
-
-    ``call`` is the label of the call (``gather``, ``scan@2``) and
-    ``definition`` the callee's (``spmv.scan@69``); ``param`` is the
-    callee's parameter and ``array`` the program's array passed for it, and
-    ``writer`` says what wrote the array first. ``statement`` is the
-    requirement in words, and ``claim`` as a proposition in the program's
-    names.
-
-    ``offered`` lists the hypotheses that held at the call. When isl
-    decides the requirement under them, ``question`` is the set of cells
-    that break it where the hypotheses ``used`` hold, an empty one, and the
-    fact rests on what those rest on. Otherwise ``question`` is ``None``,
-    ``reason`` says why, and the requirement is a checked point: the
-    lowered program checks the cells between the calls and sets the cell
-    of the one-cell array ``flag`` when one fails, every later statement is
-    guarded by that cell, and the compiled run raises ``message``.
-
-    A decided requirement is a checked point too when a fact it rests on is
-    not at least ``tested``: a postcondition its kernel's native runs
-    refuted, or a theorem the property tester does not pass. It keeps its
-    ``question``, and ``reason`` says why it is checked all the same; the
-    compiled program trusts no more than a run has borne out (#115).
-    """
+    """What a call's contract checks of an array an earlier call wrote."""
 
     call: str
     kernel: str
@@ -625,17 +352,7 @@ class Requirement:
 
 @dataclass(frozen=True, eq=False)
 class Scope:
-    """What holds where one call of a program runs.
-
-    ``statements`` are the ids of the call's statements in the program's
-    term, and ``hypotheses`` what may be assumed there: the postconditions
-    of earlier calls that nothing has written over, the theorems the
-    program cites, instantiated at them, and the callee's own argument
-    types, which the program's contract checks when it starts, or a
-    requirement decides or checks at the call. A callee's fact that its own
-    term leaves ``assumed`` can be decided here; see
-    :func:`loopty.typing.scoped_in_bounds_facts`.
-    """
+    """What holds where one call of a program runs."""
 
     call: str
     kernel: str
@@ -646,22 +363,7 @@ class Scope:
 
 @dataclass(frozen=True)
 class Binder:
-    """A loop of the source: the target of a ``for``, or the binder of a sum.
-
-    ``name`` is what the term calls it, an iname of its statements or a
-    binder of a sum in them, and ``binder`` what the source calls it: the
-    second ``for r`` of a body is ``r_0`` in the term and ``r`` here.
-    ``where`` is the line of the ``for``, or of the sum's ``for`` clause.
-    ``scope`` is the labels of the calls the loop is inside, outermost
-    first: empty for a kernel's own loops, ``("dot",)`` for a loop of a
-    kernel its body calls and inlines (:mod:`loopty.calls`), and
-    ``("unpack",)`` in a program for a loop of its call of ``unpack``
-    (:mod:`loopty.compose`). ``sum`` says that it binds a sum.
-
-    A schedule names a loop by a handle (:mod:`loopty.handles`), which is
-    this record seen from the kernel or the program: ``l2p.reconstruct.box``
-    is the binder ``box`` in the scope ``("reconstruct",)`` of ``l2p``.
-    """
+    """A loop of the source: the target of a ``for``, or the binder of a sum."""
 
     name: str
     binder: str
@@ -672,18 +374,7 @@ class Binder:
 
 @dataclass(frozen=True, eq=False)
 class Fiber:
-    """A fiber a program's body reads a size off, ``x.dom[0].size``.
-
-    The array the program makes with that size is ``made``, at ``where``,
-    and the fiber is of the program's array ``array`` at the indices
-    ``index``, each of an axis of the length ``extents`` gives, in the
-    program's sizes: ``Arr.zeros((x.dom[0].size,))`` of an ``x`` of
-    ``n`` rows is the fiber at ``(0,)`` of an axis of length ``n``.
-    Natively ``x.dom[0]`` raises ``IndexError`` where the axis has no
-    index 0, ``n = 0``, so the compiled run is refused at such sizes
-    (:func:`loopty.contract.made_fibers`); an index out of range at every
-    size is refused when the term is built.
-    """
+    """A fiber a program's body reads a size off, ``x.dom[0].size``."""
 
     made: str
     where: str
@@ -699,16 +390,7 @@ class Fiber:
 
 @dataclass(frozen=True)
 class Callsite:
-    """A call a term holds: a kernel's inlined call, or a program's call.
-
-    ``labels`` are the labels of the calls it is inside and its own, last,
-    outermost first: ``("evaluate",)`` for a program's call, and
-    ``("assemble", "dot@2")`` for the second call of ``dot`` that the
-    program's call of ``assemble`` makes. ``kernel`` is the callee's name,
-    ``where`` the line of the call, and ``arrays`` the term's array passed
-    for each of the callee's array parameters, ``(param, array)``. A handle
-    reaches a call's loops and arrays through it (:mod:`loopty.handles`).
-    """
+    """A call a term holds: a kernel's inlined call, or a program's call."""
 
     labels: tuple[str, ...]
     kernel: str
@@ -718,27 +400,7 @@ class Callsite:
 
 @dataclass(frozen=True, eq=False)
 class Argument:
-    """What one argument of a call inside a kernel's body is, in the caller's names.
-
-    ``param`` is the callee's parameter and ``kind`` what the caller passed
-    for it:
-
-    * ``"array"``, a whole array of the caller's term, ``array``;
-    * ``"row"``, a part of one, ``A[i]``: ``array`` with its leading axes
-      fixed at ``prefix``, the indices as the caller wrote them;
-    * ``"gather"``, the cells of ``array`` an index array's row picks,
-      ``u[cell[c]]``: ``index`` is the argument the indices are read from
-      (a row or a whole array), and the gathered array is read only;
-    * ``"scalar"``, a value, ``value``, of the callee's ``sort``, with the
-      callee's sizes replaced by what they are in the caller;
-    * ``"function"``, a Python function or a rule, which the callee's body
-      called where it uses it.
-
-    ``spelled`` is how a message writes it, ``A[i]``, and ``written`` says
-    whether the callee writes it. ``unfixed`` names the callee's sizes a
-    scalar's sort mentions that nothing the call passed fixes, so that the
-    sort has no meaning in the caller's names.
-    """
+    """What one argument of a call inside a kernel's body is, in the caller's names."""
 
     param: str
     kind: str
@@ -754,41 +416,7 @@ class Argument:
 
 @dataclass(frozen=True, eq=False)
 class Call:
-    """One call of a kernel inside another kernel's body, inlined.
-
-    A kernel called where its caller computes, ``y[i] = dot(A[i], x)`` inside
-    ``for i in y.dom``, is traced in place: its body runs once more against
-    views of the caller's arrays, so its loops and its sums are the caller's,
-    under names of their own, nested inside the loops around the call, and
-    instantiated at each of their points. That is the term every fact of the
-    caller is about, and what the lowering compiles; this record is what the
-    call owes on top of it.
-
-    ``callee`` and ``definition`` name the kernel called (``calls.dot@40``),
-    ``label`` the call (``dot``, ``dot@2`` for its second call in the body),
-    and ``where`` the line of the call. ``inames`` are the caller's loops
-    around the call and ``domain`` the points at which it is made, narrowed
-    by the guards around it where isl can state them (``unnarrowed`` lists
-    the others, as a statement's do); ``loop_domain`` is the nest before the
-    guards, ``None`` when there are none.
-
-    ``arguments`` say what was passed (:class:`Argument`), ``statements`` are
-    the ids of the statements the call wrote into the caller's term, and
-    ``post`` is the callee's postcondition, its parameters replaced by what
-    the call passed, a claim about the caller's arrays at each point of
-    ``domain``; ``postcondition`` is the id of the callee's own fact for it.
-    ``returns`` says whether the callee is a rule, whose call is a value.
-    ``unknown`` says why the points of the call cannot be stated, where they
-    cannot (inside a sum over a binder the trace does not bind itself), and
-    is empty otherwise; the facts of such a call are left ``assumed``.
-    ``within`` are the labels of the calls this one is made inside,
-    outermost first, empty for a call the body makes itself. ``paths`` are
-    the points of each path the call is made on, where its paths do not
-    join into one (the ``else`` of ``if a and b:``) and isl states each:
-    ``domain`` then holds their union, with a source description of each
-    disjunct. If a guard cannot be stated, the shared constraints still
-    bound the call and ``unnarrowed`` names the missing conditions.
-    """
+    """One call of a kernel inside another kernel's body, inlined."""
 
     callee: str
     definition: str
@@ -810,16 +438,7 @@ class Call:
 
 @dataclass(frozen=True)
 class ScopedTemp:
-    """A scratch array declared with ``scratch(...)``, scoped to enclosing loops.
-
-    Logically fresh on every iteration of ``scope`` (enclosing loop inames,
-    outermost first; ``()`` for a top-level ``scratch(...)``). Two accesses to
-    ``name`` touch the same logical cell only when their ``scope`` iteration
-    vectors match, so distinct iterations of any loop in ``scope`` carry zero
-    dependence through ``name``.
-
-    ``memory`` is ``"auto"``, ``"private"``, or ``"local"``.
-    """
+    """A scratch array declared with ``scratch(...)``, scoped to enclosing loops."""
 
     name: str
     typ: ArrType
@@ -836,102 +455,7 @@ class ScopedTemp:
 
 @dataclass(frozen=True)
 class Term:
-    """A traced kernel.
-
-    ``params`` are in signature order, each with its :class:`ArrType` (arrays) or
-    a scalar sort. ``sizes`` are the free size parameters, which are the isl
-    parameters of every statement domain. ``post`` is the return annotation, a
-    proposition about the parameters, which becomes a fact to establish rather
-    than an assertion to trust.
-
-    ``reflected`` names the isl parameters that stand for the term's non-affine
-    subexpressions, each with the subexpression it stands for: ``nl_cnt_r`` and
-    ``cnt[r]``. It travels with the term because the allocation is a table
-    rather than a rule (see :class:`loopty.idx.Reflections`), so anything that
-    builds another isl set about this term, or that has to read ``cnt[r]`` back
-    out of a domain parameter, has to be told what was allocated instead of
-    guessing from the spelling. A term written by hand leaves it empty and is
-    read by spelling, which is what :data:`COUNT_PARAM_REFLECTED` is for.
-
-    Five fields are empty for a kernel's term and filled in for a program's
-    (:mod:`loopty.compose`), which is one term made of several kernels':
-
-    * ``temporaries`` are the arrays the term writes and reads that are not
-      parameters, each with its type: an array a program makes for itself,
-      which the lowering declares as a loopy temporary rather than an
-      argument, so nobody passes it.
-    * ``offsets`` states the offsets array each counts family is indexed
-      through, as ``(counts, offsets)``, with ``None`` for the array's own
-      offsets, which lowering adds as an argument. A kernel leaves this to the
-      names of its parameters (:func:`declared_offsets`); a program cannot,
-      because its parameters are named by the program and not by the kernels
-      whose layout they carry, and a program parameter called ``off`` is not
-      the offsets of a kernel that declares none. See :meth:`offsets_of`.
-    * ``where`` is ``file:line`` of the definition when the term is not one
-      kernel's statements, for the facts about the whole term; a kernel's term
-      leaves it empty, and those facts point at its first statement.
-    * ``temporaries_like`` pairs a temporary with the parameter whose dtype it
-      has natively, ``(f, u)`` for ``f = Arr.zeros_like(u)`` given no dtype.
-      Natively that dtype is whatever ``u`` is called with, so it is checked
-      when the compiled term is run
-      (:func:`loopty.contract.inherited_storage`).
-    * ``fibers`` are the fibers the body reads sizes off for the arrays it
-      makes (:class:`Fiber`), ``x.dom[0].size``, which natively exist only
-      at some sizes; the compiled program is refused at the others.
-
-    Two more are a program's alone, and are how its callees' facts travel
-    from one call to the next:
-
-    * ``requirements`` lists what a call's contract checks of an array an
-      earlier call wrote (:class:`Requirement`), each decided under the
-      hypotheses that held at the call or checked by the lowered program
-      between the calls, through a one-cell temporary each
-      (:attr:`checks`).
-    * ``scopes`` gives, call by call, the hypotheses that held where it ran
-      (:class:`Scope`).
-    * ``deferred_offsets`` names the offsets arrays an earlier call writes
-      before any call reads rows through them. The contract of the compiled
-      program does not compare them with the rows' own offsets when it
-      starts, as a native call that does not read through them does not: a
-      layout requirement does, where they are first read.
-
-    And three more are any term's:
-
-    * ``tables`` are the constant tables the body reads
-      (:class:`loopty.table.Table`), each under the name the body reads it
-      by, with its values. Nothing writes one; the lowering declares each as
-      a read-only temporary with its values as the initializer, and the
-      interpreter reads them.
-    * ``calls`` are the kernels the body calls, each inlined where it is
-      called (:class:`Call`): its statements and its sums are in ``stmts``,
-      and the record is what the call owes besides, its arguments' facts and
-      its postcondition restated at every point it is made.
-    * ``result`` names the parameter a rule's value is written into: a
-      kernel whose body returns a value, ``-> Real``, is called as a value
-      inside other kernels, and on its own its term is the kernel that
-      writes that value into a one-cell array, ``result[0] = ...``, which
-      the lowering compiles and the native run fills in. ``None`` for a
-      kernel that writes its parameters.
-
-    Two more say what the source calls what the term holds, for the handles
-    a schedule names its loops and arrays by (:mod:`loopty.handles`):
-
-    * ``binders`` are the loops of the source, each with the name the term
-      gives it, its line and the calls it is inside (:class:`Binder`);
-    * ``callsites`` are the calls, inlined or composed, each with the
-      arrays it was passed (:class:`Callsite`).
-
-    Both are empty for a term written by hand, whose statements' loops are
-    then its binders, each named as the term names it.
-
-    And one is a schedule's alone:
-
-    * ``set_aside`` names the array parameters a math step left unread
-      (:meth:`loopty.schedule.Schedule.rewrite`): ``M`` once the inverse
-      mass has cancelled it. The schedule still takes them, as the kernel
-      does, so that both are called alike; the lowering declares no
-      argument for them, and the compiled run passes none.
-    """
+    """A traced kernel."""
 
     name: str
     params: tuple[tuple[str, ArrType | object], ...]
@@ -988,14 +512,7 @@ class Term:
 
     @property
     def checks(self) -> tuple[tuple[str, str], ...]:
-        """The checked points: each flag temporary, with what a failure raises.
-
-        In the order the program reaches them. A flag is a one-cell
-        temporary of the term that a check statement sets when a cell fails
-        its requirement; the lowering passes it as an argument, so that the
-        executor can read it after the run and raise the message, and the
-        interpreter raises it too (:class:`Requirement`).
-        """
+        """The checked points: each flag temporary, with what a failure raises."""
         return tuple(
             (requirement.flag, requirement.message)
             for requirement in self.requirements
@@ -1004,22 +521,7 @@ class Term:
 
     @property
     def checked_arrays(self) -> frozenset[str]:
-        """The arrays a checked point reads, each stored in 64 bits compiled.
-
-        A checked point reads, between two calls, the cells an earlier call
-        wrote, so that the compiled program stops where the later call's
-        native contract refuses them. The native run holds an integer in 64
-        bits as a rule, and the compiled one stores an index in fewer
-        (``Fin[m]`` in 32, where ``Nat`` and ``Int`` are 64 bits wide, #101):
-        ``perm[i] = 2**32`` was narrowed to ``0`` by the store, and the
-        checked point read a point of ``Fin[n]`` where the native contract
-        refuses ``2**32`` (#128). So the lowering stores an integral array a
-        checked point reads in 64 bits (:func:`loopty.contract.array_storage`),
-        and the compiled run refuses one passed in fewer, which the native run
-        would narrow (:func:`loopty.contract.checked_storage`): the checked
-        point reads what the native contract reads. A store proof replacing a
-        check, or establishing a theorem's family type, needs the same width.
-        """
+        """The arrays a checked point reads, each stored in 64 bits compiled."""
         checked = {req.array for req in self.requirements if req.flag is not None}
         for group in (
             *(req.used for req in self.requirements),
@@ -1050,20 +552,14 @@ class Term:
 
     @cached_property
     def subscript_spans(self) -> tuple[Any, ...]:
-        """Index arithmetic computed in a numpy integer, bounded at each size.
-
-        See :func:`loopty.refusal.subscript_spans`.
-        """
+        """Index arithmetic computed in a numpy integer, bounded at each size."""
         from loopty.refusal import subscript_spans
 
         return subscript_spans(self)
 
     @cached_property
     def condition_spans(self) -> tuple[Any, ...]:
-        """Arithmetic of a condition isl states, computed in a numpy integer.
-
-        See :func:`loopty.refusal.condition_spans`.
-        """
+        """Arithmetic of a condition isl states, computed in a numpy integer."""
         from loopty.refusal import condition_spans
 
         return condition_spans(self)
@@ -1084,14 +580,7 @@ class Term:
 
     @cached_property
     def lengths_read(self) -> frozenset[str]:
-        """The ragged row lengths the body reads as values, by their parameters.
-
-        ``val.dom[r].size`` is the parameter a loop over the row runs to
-        (:meth:`loopty.trace.Tracer.row_length`), and here it is also a
-        variable of a statement's value, subscripts or guard, which the
-        lowering and the interpreter compute from the counts or the offsets
-        where it is read. A parameter that only bounds loops is not listed.
-        """
+        """The ragged row lengths the body reads as values, by their parameters."""
         from loopty.flow import _bound_rows
         from loopty.trace import _nodes
 
@@ -1112,12 +601,7 @@ class Term:
 
     @cached_property
     def integer_accumulations(self) -> frozenset[str]:
-        """Updates and sums for which reordering addition preserves every bit.
-
-        An update must both compute and store an integer. A reduction has its
-        own accumulator type even when the surrounding expression is floating
-        point. Its key pairs the statement id with its outermost-first position.
-        """
+        """Updates and sums for which reordering addition preserves every bit."""
         from loopty.contract import native_storage
         from loopty.promotion import Promotion
         from loopty.trace import reductions_in
@@ -1143,13 +627,7 @@ class Term:
         return frozenset(integral)
 
     def offsets_of(self, counts: str) -> str | None:
-        """The offsets array the rows over ``counts`` are indexed through.
-
-        What :attr:`offsets` states for the family, when it states anything,
-        and otherwise the parameter :func:`declared_offsets` finds by name.
-        ``None`` means the array's own offsets, an argument the lowering adds
-        and nothing in the term can name.
-        """
+        """The offsets array the rows over ``counts`` are indexed through."""
         stated = dict(self.offsets)
         if counts in stated:
             return stated[counts]
@@ -1176,13 +654,7 @@ class Term:
 
     @property
     def reflections(self) -> Any:
-        """This term's :class:`loopty.idx.Reflections`, rebuilt from the record.
-
-        Every parameter it already allocated is adopted, and every name the term
-        uses is reserved, so a set built later (the cell set of an in-bounds
-        obligation, say) reuses the parameter for a term it has already seen and
-        cannot collide with one it has not.
-        """
+        """This term's :class:`loopty.idx.Reflections`, rebuilt from the record."""
         from loopty.idx import Reflections
 
         table = Reflections()
@@ -1231,20 +703,7 @@ _SORT_HINTS = {
 
 
 def free_name_sorts(params: Iterable[tuple[str, Any]]) -> tuple[tuple[str, str], ...]:
-    """Every parameter whose sort is a bare free name, with that name.
-
-    A kernel's annotations are evaluated by lanky in a scope that invents the
-    names it does not define, which is how a size such as ``n`` in
-    ``Arr[Fin[n], Real]`` comes to exist. Under ``from __future__ import
-    annotations`` the builtins are among those names, so ``a: float`` and
-    ``Arr[Fin[n], float]`` give the sort ``Var("float")``: a free variable,
-    not a type. It has no numpy dtype, it is not an integral sort, and lanky
-    reads anything that is not one of its sorts as an exact index type, so an
-    accumulation of it would be called ``exact``. A misspelled or unimported
-    sort (``Reel``) arrives the same way. The sort of a scalar parameter and the
-    element sort of an array are the places a sort is written; a free name in
-    an axis is a size, and is not asked about here.
-    """
+    """Every parameter whose sort is a bare free name, with that name."""
     out: list[tuple[str, str]] = []
     for name, typ in params:
         sort = typ.dtype if isinstance(typ, ArrType) else typ
@@ -1486,27 +945,7 @@ def expand_reduction_term(
     inner_loops: tuple[str, ...] | None = None,
     binders: tuple[str, ...] | None = None,
 ) -> ExpandedReduction:
-    """Expand a top-level ``reduce_sum`` in ``stmt_id`` into explicit loops.
-
-    Rewrites::
-
-        for ti, h:
-            out[ti, h] = reduce_sum(body for p in ... for m in ...)
-
-    into::
-
-        for ti:
-            for h_zero:
-                out[ti, h_zero] = 0
-            for p:
-                for m:
-                    for h:
-                        out[ti, h] += body
-
-    When the original statement was already ``+=``, no zeroing statement is
-    emitted. Supports both dense and ragged reduction binders and multi-binder
-    reductions.
-    """
+    """Expand a top-level ``reduce_sum`` in ``stmt_id`` into explicit loops."""
     from dataclasses import replace
 
     from loopty.compose import rename_expr

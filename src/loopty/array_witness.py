@@ -41,12 +41,7 @@ def _predicate(prop: Any, names: dict[str, str]) -> str | None:
 def sample_tables(
     part: Any, conditions: Sequence[Any] = ()
 ) -> tuple[dict[str, int], dict[str, dict[tuple[int, ...], int]]] | None:
-    """A scalar point and tables satisfying the part's hypotheses and conditions.
-
-    Each distinct array application introduces an integer dimension. For two
-    reads of the same array, equal index tuples require the same value.
-    This includes nested reads, whose inner cells have dimensions of their own.
-    """
+    """A scalar point and tables satisfying the part's hypotheses and conditions."""
     binders = part.term.binders
     scalars = [var.name for var, sort in binders if sort is Int]
     arrays = {var.name for var, sort in binders if isinstance(sort, FnType)}

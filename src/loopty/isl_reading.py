@@ -1,103 +1,4 @@
-"""What loopy reads into isl, and what it has to decline.
-
-loopy reads an expression into isl in several places: a subscript for its
-bounds check (``loopy.symbolic.get_access_map``) and for code generation
-(``simplify_using_aff``), and a guard that names only loop variables, sizes
-and scalars for its bounds check (``condition_to_set``, over the domain
-``loopy.kernel.instruction.get_insn_domain`` builds). Its reader,
-``loopy.symbolic.PwAffEvaluationMapper``, builds an affine expression, and an
-expression it declines is one loopy treats as not affine: a subscript is then
-generated as it is written, and a guard is not used to narrow what the bounds
-check covers. loopy 2025.2 declines an expression its reader raises a
-``TypeError`` on (``with_aff_conversion_guard`` catches it); loopy's main
-branch, which reads over namedisl objects (:mod:`loopty.named`), catches only
-isl's errors and ``ExpressionToAffineConversionError``, the one it declines a
-call with. So a reading declines with a ``TypeError`` on loopy 2025.2 and with
-``ExpressionToAffineConversionError`` on loopy main (:func:`_declined`).
-Several of its readings were wrong for what loopty writes (note 23 in
-``docs/loopy-notes.md``):
-
-* a conversion (loopy's ``TypeCast``) is no case of the reader's, so it
-  raises ``UnsupportedExpressionError``, which nothing catches. A subscript
-  computed in 64 bits, ``x[(i * i) % n]``, with ``i`` cast as everywhere else
-  (:mod:`loopty.promotion`), failed in loopy's bounds check, and so did a
-  substitution that carried a store's conversion into a subscript, ``x[p[i]]``
-  (#129, #145);
-* a constant is read by ``int()``, so the ``0.5`` of ``if i * 0.5 < 2:``
-  read as ``0``: the guard read as true everywhere, and the bounds check
-  refused an access that was in bounds, and ``if i * 0.5 >= 1:`` read as
-  false everywhere, so the check passed an access past the end of the array
-  that it never looked at (#137). A float that is an integer was read as the
-  integer, though the guard is computed in floating point, which rounds:
-  ``if i * 2.0**52 + 1.0 <= i * 2.0**52:`` read as false everywhere, and
-  holds from ``i = 2`` in double, and ``np.float32(1.0) * i <= 2**24`` holds
-  at ``i = 2**24 + 1`` in single precision;
-* a value argument is a parameter of the domain the guards are read over,
-  an integer, whatever its dtype: a ``Real`` scalar ``a`` in ``if (i < a) &
-  (i > a - 1):`` was an integer, for which the guard holds nowhere, and the
-  guard holds at ``i = 1`` for ``a = 1.5``;
-* the inherited evaluator chooses a branch of a conditional in Python. In
-  particular, ``piece == 0`` compares two symbolic isl expressions for
-  equality, choosing the second branch at every point of a union (#208).
-
-loopty's readings decline a conversion, a nonintegral constant, and a
-conditional as affine expressions. A guard that names a value argument
-whose dtype is not integral cannot narrow its bounds check. An expression
-loopy does not read into isl is generated as written, and its bounds check
-covers the full domain of any guard it does not read.
-An operator isl cannot represent, such as ``i ^ 1``, raises a
-``TypeError`` in the reader, which loopy 2025.2's guard declines; on loopy
-main a reading of the guard declines it as well. On loopy 2025.2 a shape that
-is piecewise affine, ``min(n, m)``, is checked piece by piece, which loopy
-main's bounds check does itself.
-
-**Where they apply.** Inside :func:`declining`, and only in the thread that
-entered it. Nothing is installed when loopty, or any module of it, is
-imported, and nothing stays installed once the last :func:`declining` in the
-process exits: loopy's own ``PwAffEvaluationMapper.map_constant``, its
-``map_type_cast`` (it has none), ``loopy.kernel.instruction.get_insn_domain``,
-and on loopy 2025.2 its bounds check's ``map_subscript`` or on loopy main
-``loopy.symbolic.with_aff_conversion_guard``, are put back. Another user
-of loopy in the process (sumpy, pytential, a Volumential kernel) reads its
-kernels with loopy's own readings before, after, and in another thread while
-loopty is inside one, so loopy checks and generates them as it does without
-loopty. loopty enters it at these chokepoints, which every path of its into
-loopy goes through:
-
-* :func:`loopty.lower.lower_generic`, which builds every kernel loopty makes
-  (``lp.make_kernel``, ``lp.assume``, ``lp.prioritize_loops``) and asks
-  :func:`affine_form` of each subscript, for :func:`loopty.lower.lower`, for
-  a schedule, and for the executor given a kernel or a term;
-* :class:`loopty.schedule.Schedule`: building one, and every public method
-  (:func:`declining_methods`), each step and ``retarget`` among them, which
-  transform the kernel with loopy and read some of its expressions with
-  loopy's reader; :attr:`~loopty.schedule.Schedule.kernel` and
-  :attr:`~loopty.schedule.Schedule.buildable` are made there;
-* :meth:`loopty.executor.LoopyExecutor.run`, in which loopy preprocesses the
-  kernel, checks its bounds, generates and compiles its code and runs it, and
-  through which :meth:`~loopty.executor.LoopyExecutor.differential` and
-  ``loopty run`` run it; and :func:`loopty.executor.emit_code`, which
-  ``LoopyExecutor.emit_code`` and ``loopty run --emit-code`` call;
-* :func:`affine_form` and :func:`read_as_affine`, which enter it themselves.
-
-The native run and the trace-faithful one (:mod:`loopty.interpret`,
-:mod:`loopty.faithful`) do not call loopy.
-
-A kernel loopty builds is written for these readings: its subscripts may hold
-a cast, which loopy's own reader raises on, and its guards are checked with
-them. And loopy's code cache, whose key does not say which readings made an
-entry, would serve code loopy made outside to a run inside, without the
-bounds check that refuses it. So loopty's targets refuse to be preprocessed or
-to have code generated outside :func:`declining`
-(:class:`ReadingsInactive`, :func:`require_active`). A caller who hands
-loopty's kernel to loopy directly, ``lp.generate_code_v2(schedule.kernel)``
-or ``schedule.kernel.executor()``, does it inside ``with declining():``.
-
-:func:`affine_form` asks the reader for the affine expression loopy would
-read an expression as, which the lowering asks of a subscript
-(:class:`loopty.lower.ExpressionLowerer`), and :func:`read_as_affine` whether
-there is one.
-"""
+"""What loopy reads into isl, and what it has to decline."""
 
 from __future__ import annotations
 
@@ -148,18 +49,11 @@ _DEPTH = threading.local()
 
 
 class ReadingsInactive(RuntimeError):
-    """loopy was asked to check or generate loopty's kernel outside the readings.
-
-    Raised by :func:`require_active`, which loopty's targets call.
-    """
+    """loopy was asked to check or generate loopty's kernel outside the readings."""
 
 
 def _integral(value: Any) -> bool:
-    """Whether a constant is an integer, the only constant an affine form has.
-
-    A float is not, even one whose value is an integer: an expression with
-    one is computed in floating point, which rounds where integers do not.
-    """
+    """Whether a constant is an integer, the only constant an affine form has."""
     return isinstance(value, bool | np.bool_ | int | np.integer)
 
 
@@ -170,21 +64,12 @@ def _integral_dtype(dtype: Any) -> bool:
 
 
 def active() -> bool:
-    """Whether loopy reads with loopty's readings in this thread.
-
-    That is, whether the thread is inside :func:`declining`.
-    """
+    """Whether loopy reads with loopty's readings in this thread."""
     return getattr(_DEPTH, "value", 0) > 0
 
 
 def require_active(what: str) -> None:
-    """Refuse, unless this thread is inside :func:`declining`.
-
-    loopty's targets call it where loopy preprocesses a kernel and before it
-    generates code, so that a kernel loopty built is never checked or
-    generated with loopy's own readings (see the module). ``what`` names the
-    kernel.
-    """
+    """Refuse, unless this thread is inside :func:`declining`."""
     if active():
         return
     raise ReadingsInactive(
@@ -201,11 +86,7 @@ def require_active(what: str) -> None:
 
 
 def _declined(message: str) -> Exception:
-    """What a reading raises to decline an expression, which loopy's guard catches.
-
-    A ``TypeError`` on loopy 2025.2; on loopy main, whose guard lets one out,
-    loopy's own for a call, ``ExpressionToAffineConversionError``.
-    """
+    """What a reading raises to decline an expression, which loopy's guard catches."""
     if not NAMEDISL:
         return TypeError(message)
     from loopy.diagnostic import ExpressionToAffineConversionError
@@ -224,11 +105,7 @@ def _map_constant(self: Any, expr: Any) -> Any:
 
 
 def _map_type_cast(self: Any, expr: Any, *args: Any, **kwargs: Any) -> Any:
-    """A conversion is no affine expression inside: declined, as a call is.
-
-    Outside, loopy's own: the mapper has no case for a conversion, so the
-    one its dispatch falls back to.
-    """
+    """A conversion is no affine expression inside: declined, as a call is."""
     if active():
         from loopty.operations import ScalarLiteral
 
@@ -259,20 +136,7 @@ def _get_insn_domain(insn: Any, kernel: Any) -> Any:
 
 
 def _insn_domain(insn: Any, kernel: Any) -> Any:
-    """loopy's ``get_insn_domain``, with only an integer value argument a parameter.
-
-    The domain of the loops around ``insn``, with every value argument it
-    reads that the kernel does not write as a parameter, narrowed by the
-    guards loopy can read over it, which is the domain loopy's bounds check
-    checks the accesses of ``insn`` over. loopy adds every such argument, an
-    integer to isl whatever its dtype; here one whose dtype is not an
-    integer's is left out, so a guard that names it names a variable the
-    space does not have, which ``condition_to_set`` declines as it declines
-    a guard that reads an array, and which narrows nothing. A set of loopy's
-    own kind (:mod:`loopty.named`); the arguments are added in the kernel's
-    order, where loopy main's own adds them in the order of a set of their
-    names.
-    """
+    """loopy's ``get_insn_domain``, with only an integer value argument a parameter."""
     from loopy.kernel.data import ValueArg
 
     from loopty.named import condition_to_set, param_names, universe_like, with_params
@@ -303,12 +167,7 @@ def _insn_domain(insn: Any, kernel: Any) -> Any:
 
 
 def _check_piecewise_shape(self: Any, expr: Any, domain: isl.Set, insn_id: str) -> None:
-    """Check the same access range against every affine region of a shape.
-
-    loopy 2025.2's bounds check reads a shape's axis as one affine
-    expression, and gives up on ``min(n, m)``; loopy main reads it piecewise
-    itself, so this reading is installed on loopy 2025.2 only.
-    """
+    """Check the same access range against every affine region of a shape."""
     from loopy.diagnostic import ExpressionNotAffineError, LoopyIndexError
     from loopy.symbolic import guarded_pwaff_from_expr
 
@@ -352,17 +211,7 @@ def _check_piecewise_shape(self: Any, expr: Any, domain: isl.Set, insn_id: str) 
 def _with_aff_conversion_guard(
     f: Callable[..., Any], variables: Any, expr: Any, *args: Any, **kwargs: Any
 ) -> Any:
-    """loopy main's guard around its reader; inside, it declines what isl cannot do.
-
-    The reader evaluates an expression with isl's operators, and one isl has
-    no operator for raises a ``TypeError``: ``i ^ 1``, a bitwise operator,
-    which pymbolic's evaluation applies to two of isl's affine expressions.
-    loopy 2025.2's guard catches it and declines the expression, as it
-    declines a call. loopy main's catches only isl's errors and its own, so
-    the ``TypeError`` escaped from its bounds check, and a kernel with
-    ``if i < i ^ 1:`` failed to build there. Inside, it is declined again;
-    outside, loopy's own guard. Installed on loopy main only.
-    """
+    """loopy main's guard around its reader; inside, it declines what isl cannot do."""
     own = _OWN["with_aff_conversion_guard"]
     if not active():
         return own(f, variables, expr, *args, **kwargs)
@@ -391,14 +240,7 @@ def _call_with_empty_buffers(self: Any, *args: Any) -> Any:
 
 
 def _readings() -> tuple[tuple[Any, str, Any], ...]:
-    """Each place a reading goes, as ``(owner, name, reading)``.
-
-    loopy's bounds check imports ``get_insn_domain`` where it runs, so the
-    module's attribute is the one it calls; and on loopy main, loopy's
-    guarded readers find ``with_aff_conversion_guard`` among their module's
-    names when they run. The piecewise shape check goes in on loopy 2025.2,
-    and the guard on loopy main (:mod:`loopty.named`).
-    """
+    """Each place a reading goes, as ``(owner, name, reading)``."""
     import loopy.kernel.instruction as instruction
     import loopy.symbolic as symbolic
     from loopy.check import _AccessCheckMapper
@@ -431,11 +273,7 @@ def _install() -> None:
 
 
 def _restore() -> None:
-    """Put loopy's own readings back. Under :data:`_LOCK`.
-
-    A name something else replaced while the readings were in is left as it
-    replaced it.
-    """
+    """Put loopy's own readings back. Under :data:`_LOCK`."""
     for owner, name, reading in _readings():
         saved = _SAVED.pop((owner, name), _ABSENT)
         if vars(owner).get(name) is not reading:
@@ -448,17 +286,7 @@ def _restore() -> None:
 
 @contextmanager
 def declining() -> Iterator[None]:
-    """Have loopy read with loopty's readings in this thread, until it exits.
-
-    A conversion, a constant whose type is not an integer's and a guard on a
-    value argument whose dtype is not an integer's are declined (see the
-    module). Re-entrant: an inner one leaves the readings to the outer. The
-    readings are installed in loopy when the first one in the process opens
-    and restored when the last one exits, an exception included, under a
-    lock; while they are installed, a thread outside every one reads with
-    loopy's own. Also a decorator, ``@declining()``, which runs the function
-    inside one.
-    """
+    """Have loopy read with loopty's readings in this thread, until it exits."""
     global _OPEN
     with _LOCK:
         if _OPEN == 0:
@@ -476,12 +304,7 @@ def declining() -> Iterator[None]:
 
 
 def declining_methods[T: type](cls: T) -> T:
-    """``cls``, its constructor and every public method run inside :func:`declining`.
-
-    What :class:`loopty.schedule.Schedule` is built and transformed under:
-    one chokepoint for every step, where the step's own calls into loopy are
-    many.
-    """
+    """``cls``, its constructor and every public method run inside :func:`declining`."""
     for name, member in list(vars(cls).items()):
         if inspect.isfunction(member) and (
             name == "__init__" or not name.startswith("_")
@@ -499,15 +322,7 @@ def _inside(function: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def affine_form(expr: Any) -> isl.Aff | None:
-    """The affine expression loopy reads ``expr`` as, or ``None`` if it reads none.
-
-    Over a space of the names ``expr`` uses, as ``simplify_via_aff`` reads
-    one, with loopty's readings (:func:`declining`), and given back as islpy
-    (:func:`loopty.named.as_isl`). A subscript loopy reads so is simplified to
-    the affine expression isl gives back, in loopy's 32-bit index type,
-    whatever it was written as; one it does not is generated as it is
-    written.
-    """
+    """The affine expression loopy reads ``expr`` as, or ``None`` if it reads none."""
     from loopy.diagnostic import ExpressionToAffineConversionError
     from loopy.symbolic import get_dependencies
 

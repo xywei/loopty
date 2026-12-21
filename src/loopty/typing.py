@@ -1,123 +1,4 @@
-"""Typing rules: from a term to a list of facts.
-
-Nothing here decides anything. The rules read a :class:`~loopty.term.Term` and
-*state* the obligations it generates, as lanky facts, which the oracles then try
-from the strongest trust class down. That separation is the point of the design:
-a rule is a short, readable statement of what has to hold, and the only thing
-trusted to answer it is an oracle that says how much it should be trusted.
-
-The rules are these.
-
-*In bounds, one per access.* When the index expression is quasi-affine the
-obligation is an isl subset: the cells the access reaches, over the domain it
-runs on, are cells the array has. When the index is an array read whose element
-*type* is the index type of the axis it indexes, there is nothing to decide:
-``col: Arr[Fin[n], Fin[cnt], Fin[m]]`` says every entry of ``col`` is a point of
-``Fin[m]``, so ``x[col[r, j]]`` with ``x: Arr[Fin[m], Real]`` is in bounds by
-type, recorded ``DECIDED`` with ``decided_by="type"`` and no oracle call. An
-access that is neither is left ``ASSUMED`` with its reason, because widening a
-non-affine index into a parameter would let isl *refute* an obligation that is
-merely unknown.
-
-*Element sorts, one per write.* The by-type rule rests on every cell of
-``col`` being a point of ``Fin[m]``, which the contract checks when the kernel
-is called. A kernel that writes into such an array has to keep it so, or
-``perm[i] = i + 1`` followed by ``x[perm[j]]`` reads past the end of ``x``
-under an in-bounds fact decided by type. So every write into an array whose
-element sort is ``Fin[m]`` owes the fact that the value written is a point of
-``Fin[m]`` (kind ``element-sort``): isl decides it where the value is
-quasi-affine, refuting it with the instance that writes outside; the type
-decides it where the value is itself read from an array of that element sort;
-and it is ``assumed`` otherwise. An in-bounds fact decided by type through an
-array the kernel writes rests on the element-sort facts of every write into
-that array (lanky's ``rests_on``), so the ledger counts them in what it is
-worth.
-
-*A layout the kernel rewrites.* The in-bounds fact of a ragged access
-``val[r, j]`` is decided against the length of row ``r``, and the disjoint
-writes and the dependences of ``val`` are computed over ``[r, j]``. Both hold
-of the flat buffer only while the offsets lay every row out inside it and
-apart from the others, which the contract checks when the call starts. A
-kernel that writes the counts or the offsets its ragged arrays are read
-through can break that during the run: a row moved past the end of the buffer,
-or two rows moved onto the same cells. Such a kernel gets one ``layout`` fact
-per counts family it rewrites (:func:`layout_facts`). isl decides it where the
-kernel writes only the offsets, each as the counts lay it out
-(``off[r + 1] = off[r] + cnt[r]``) or as a value of its loop variables and the
-sizes alone, of which only ``off[0] = 0`` is right whatever the counts, and
-refutes it with an instance that writes another. Any other write, a count, a
-start read from another array, one under a guard isl cannot state, is asked
-by induction over the run: the rows in order (each starting no earlier than
-the row before it ends, inside the buffer), which the contract checks when
-the call starts, kept by every write wherever they held before it. A write
-isl cannot show keeps them leaves the fact ``assumed`` with the reason, and
-the kernel's native runs may refute it (:func:`loopty.faithful.layout_fact`):
-one that reads a row off its buffer, or leaves two rows on one cell. The
-order is not asked where what rests on the layout needs more than it: in a
-kernel that writes the offsets and an array of the family, whose cells
-``[r, j]`` are one cell of the buffer each only while no row moves, and in
-one that writes a row's length inside a loop the length bounds, whose
-entries' in-bounds facts are against the length the loop read. The
-in-bounds and disjoint-writes facts of the family's ragged arrays rest on it,
-as does a fact decided by type through an index read from one of them
-(``x[col[r, j]]``), and the ``monotone`` casts of a schedule of the kernel
-(:mod:`loopty.schedule`). The ledger then shows them decided under the
-layout, and worth no more than it.
-
-*Write disjointness.* Distinct instances of a statement must write distinct
-cells, or the loop cannot be run in parallel and the order of the writes is
-part of the result. The obligation is the emptiness of the set of pairs of
-distinct instances whose writes collide, which isl decides and, when it fails,
-witnesses with the two instances. A write through a cell read from an array,
-``y[perm[i]] = x[i]``, is a write of any cell to isl, which would refute the
-claim with two instances that write no common cell, so the kernel's native
-runs decide it instead (:func:`loopty.faithful.collision_fact`). An update,
-``y[cell[c, k]] += v``, whose instances can add to one cell owes no distinct
-writes: either order of two of its updates gives the sum, and what it owes
-is the class of the sum, as a reduction does (:func:`accumulating`).
-
-*Ordering.* The dependence relation is defined from the footprints
-(:mod:`loopty.flow`), and the source order has to run every dependence forward
-in time. That is the same monotonicity question a schedule has to answer, asked
-of the order the body was written in, so the ledger records the baseline that
-every later cast is compared against.
-
-*Reduction exactness.* Every reduction, and every update whose instances
-can add to one cell, states the exactness class of its accumulation.
-``reassoc`` says the sum may be reassociated, which is what licenses a
-reduction tree or atomics, and which fixes the tolerance a differential
-test is allowed to use. The class is read off the term, so the fact
-is ``DECIDED`` by the type rather than by an oracle.
-
-*The postcondition.* The return annotation of a kernel is a claim about its
-parameters once the kernel has run. It is emitted as a fact whose term is an
-:class:`AfterCall`, and stays ``ASSUMED`` here; a kernel tests it against its
-native runs (:func:`loopty.faithful.postcondition_fact`), where it is
-``tested``, and that is the status a program's facts that rest on it count.
-
-*What travels into a program.* A program's term records what each call's
-contract checks of an array an earlier call wrote, decided under what held at
-the call or checked when the program runs (:class:`loopty.term.Requirement`),
-and :func:`requirement_facts` states each; a decided one rests on the facts
-of the hypotheses it used. :func:`scoped_in_bounds_facts` decides, under
-those hypotheses, an in-bounds fact a callee's own term leaves ``assumed``:
-a flat ``val[off[r] + j]`` after the call that wrote ``off``.
-
-The in-bounds, disjointness and ordering facts are stated over statement
-domains, and a guard narrows a domain only where isl can state it. A conjunct
-it cannot (one that reads an array, compares with ``!=``, or compares with a
-``Real`` scalar, which isl would read as an integer) leaves the domain wider
-than the instances that write, and each such fact lists those conjuncts, with
-the reason, under ``unnarrowed`` in its provenance: proved, it holds for the
-instances that write too; refuted, its witness may be an instance the guard
-masks.
-
-Every id is built by :func:`lanky.ledger.fact_id`: the rule's kind, the
-kernel's definition (``module`` and ``line`` as well as ``owner``, which
-:class:`loopty.kernel.Kernel` passes), and what the fact is about, as in
-``in-bounds:spmv.spmv@102:S0:read:x[col[r, j]]``. A term checked with no
-kernel behind it leaves the module and the line out.
-"""
+"""Typing rules: from a term to a list of facts."""
 
 from __future__ import annotations
 
@@ -189,18 +70,7 @@ def instance_labels(term: Term) -> tuple[str, ...]:
 
 
 def render_instance(term: Term, coordinates: Sequence[int]) -> str:
-    """Render one padded instance tuple as a message names an instance.
-
-    ``y[r] += val[r, j] * x[col[r, j]] (spmv.py:114) at r=2, j=0``: the
-    statement by its text and line, and the instance by the source's loops
-    (:func:`loopty.source.instances_text`); a statement of a term written by
-    hand, which has no text, by its id, ``S1[r=2, j=0]``.
-
-    A witness comes back from isl as a tuple of integers in the padded instance
-    space, whose first coordinate is the statement's index. Turning it back into
-    the statement's own inames is what makes a rejected schedule's explanation
-    about the source rather than about the encoding.
-    """
+    """Render one padded instance tuple as a message names an instance."""
     from loopty.source import instances_text
 
     if not coordinates:
@@ -222,12 +92,7 @@ def render_instance(term: Term, coordinates: Sequence[int]) -> str:
 
 
 def _index_type(expr: Any, types: dict[str, Any]) -> Any:
-    """The index type of a value used as a subscript, when its type says one.
-
-    ``col[r, j]`` has the element type of ``col``; a scalar parameter has its
-    own annotation. Anything else has no type-level bound, and the obligation
-    goes to isl instead.
-    """
+    """The index type of a value used as a subscript, when its type says one."""
     if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
         declared = types.get(expr.aggregate.name)
         if isinstance(declared, ArrType):
@@ -240,11 +105,7 @@ def _index_type(expr: Any, types: dict[str, Any]) -> Any:
 
 
 def _typed_by(indices: Sequence[Any], types: dict[str, Any]) -> list[str]:
-    """The arrays whose element sorts the by-type rule reads for ``indices``.
-
-    ``col`` for ``x[col[r, j]]``; a scalar parameter of a ``Fin`` sort is a
-    value of the call, which no statement writes, and is not listed.
-    """
+    """The arrays whose element sorts the by-type rule reads for ``indices``."""
     out: list[str] = []
     for index in indices:
         if isinstance(index, prim.Subscript) and isinstance(
@@ -262,15 +123,7 @@ def _by_type_rests_on(
     sorts: Mapping[str, tuple[str, ...]],
     layouts: Mapping[str, tuple[str, ...]],
 ) -> tuple[str, ...]:
-    """What a fact decided by type through the indices of ``places`` rests on.
-
-    For every array an index is read from (:func:`_typed_by`), the
-    element-sort facts of the writes into it, since the type says what the
-    contract checked when the call started and those facts say the term keeps
-    it so, and then the layout fact of a ragged one whose layout the term
-    rewrites, since the element is read from a cell of a row that the layout
-    is to keep inside its buffer (:func:`layout_facts`).
-    """
+    """What a fact decided by type through the indices of ``places`` rests on."""
     names = list(
         dict.fromkeys(name for indices in places for name in _typed_by(indices, types))
     )
@@ -285,13 +138,7 @@ def _by_type_rests_on(
 
 
 def _within(bound: Any, size: Any) -> bool:
-    """Whether every point of ``Fin[bound]`` is a point of ``Fin[size]``.
-
-    The same bound, or two whose difference ``size - bound`` is never
-    negative: two numbers, ``Fin[120]`` inside ``Fin[240]``, or two affine
-    bounds over the sizes, ``Fin[n]`` inside ``Fin[n + 1]``, which isl decides
-    for every size that is not negative. Anything else is not decided here.
-    """
+    """Whether every point of ``Fin[bound]`` is a point of ``Fin[size]``."""
     if structurally_equal(bound, size):
         return True
     if isinstance(bound, int) and isinstance(size, int):
@@ -318,16 +165,7 @@ def _sort_reason(index: Any, declared: FinType, size: Any) -> str:
 def _justified_by_type(
     indices: Sequence[Any], arrtype: ArrType, types: dict[str, Any]
 ) -> str | None:
-    """Explain why every index is in bounds by type, or return ``None``.
-
-    The rule is the index-type homomorphism doing its job: a value of type
-    ``Fin[m]`` is a point of ``Fin[m]``, so indexing an axis of size ``m`` with
-    it needs no proof, and nor does indexing a longer axis, whose points
-    include every point of ``Fin[m]`` (:func:`_within`: ``Fin[120]`` into an
-    axis of 240). Every axis has to be justified this way for the access to
-    skip the oracle, and a ragged axis never is, because its bound depends on
-    the row and no element type can state that.
-    """
+    """Explain why every index is in bounds by type, or return ``None``."""
     reasons = []
     for axis, index in enumerate(indices):
         if axis >= len(arrtype.axes) or arrtype.ragged[axis]:
@@ -345,12 +183,7 @@ def _fiber_access(
     inames: tuple[str, ...], domain: isl.Set, indices: tuple[Any, ...],
     cells: isl.Set, selectors: dict[str, Any],
 ) -> isl.Map | None:
-    """Read one instance's immutable selector at the same point as its fiber.
-
-    Only a successful subset proof uses this identification. A different
-    selector or an unproved access remains eligible for a concrete check.
-    Dependence maps between different iterations keep their usual widening.
-    """
+    """Read one instance's immutable selector at the same point as its fiber."""
     here = [
         (name, selectors[name]) for name in domain.get_var_names(isl.dim_type.param)
         if name in selectors
@@ -371,51 +204,7 @@ def in_bounds_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None,
     include_temporaries: bool = False,
 ) -> list[Fact]:
-    """One fact per array access: the cells it reaches are cells the array has.
-
-    The fact's id names the access, ``S1:read:x[r - 1]``, and not the domain it
-    runs over, while the collector can list one access over several: the body's
-    and the guard's, a reduction's, and the reads a ragged layout makes (the
-    offsets a ragged access reads through, the bound of a ragged loop). The
-    ledger keeps one fact per id, so two facts for one access would leave the
-    later in place of the earlier, whatever the earlier said: ``x[r - 1]``
-    read directly and again in a sum over ``q < r`` would be reported in
-    bounds from the sum, where ``r >= 1``, with the direct read of ``x[-1]``
-    gone from the ledger. The domains of one access are therefore gathered
-    into one obligation, about the union of the cells they reach.
-
-    A read a ragged layout makes is an access the source never writes, so its
-    fact says what it serves: ``off[r], the start of row r that val[r, j] is
-    flattened through, is in bounds ...``, or ``cnt[r], the length of row r
-    that bounds the loop over j, is in bounds ...``, and ``layout`` in its
-    provenance says the same. Without that a refuted one names a read nobody
-    can find in the kernel.
-
-    A fact decided by type through an array the term writes rests on the
-    element-sort facts of the writes into it (:func:`element_sort_facts`):
-    the type says what the contract checked when the call started, and those
-    facts say the term keeps it so. The fact of an access to a ragged array
-    whose layout the term rewrites rests on that layout's fact
-    (:func:`layout_facts`), since it is decided against the row, and so does
-    a fact decided by type through an index read from such an array
-    (``x[col[r, j]]``), since the element is read from a cell of the row.
-
-    A read of a constant table (:mod:`loopty.table`) is an access like any
-    other, decided over the table's shape.
-
-    The terms of a sum over a ``Fin`` of a number, which the trace adds up
-    one by one (:attr:`loopty.term.Stmt.unrolled`), make one access each:
-    ``reduce_sum(Ft[3 * x + d, k, c] * ... for d in Fin[3])`` reads
-    ``Ft[3*x + 0, k, c]``, ``Ft[3*x + 1, k, c]`` and ``Ft[3*x + 2, k, c]``.
-    Those are gathered into the access the source writes, with one fact,
-    ``Ft[3*x + d, k, c] is in bounds for every d in Fin(3) and every instance
-    of Fe[x, ...] = reduce_sum(...) (hexahedra.py:207)``, about the cells all
-    three reach (:func:`_gathered_over_unrolled`).
-
-    A fact names the statement as a message does, by its text and line
-    (:class:`loopty.source.Named`); its id names it by the term's id, which
-    stays the same when a line moves.
-    """
+    """One fact per array access: the cells it reaches are cells the array has."""
     from loopty.table import table_type
 
     types = dict(term.params)
@@ -696,25 +485,7 @@ def _gathered_over_unrolled(
     roles: Mapping[tuple[str, str, str], str],
     sizes: Any,
 ) -> tuple[dict[tuple[str, str, str], list[Any]], dict[tuple[str, str, str], Any]]:
-    """``listed`` with the accesses of an unrolled sum's terms gathered into one.
-
-    ``listed`` is :func:`in_bounds_facts`'s, each access of ``stmt`` by
-    ``(array, kind, text)`` with the places it is made at. Where the
-    statement adds up the terms of a sum over a ``Fin`` of a number
-    (:attr:`loopty.term.Stmt.unrolled`), say ``(d, 3)``, the accesses of one
-    array that differ only in integers, which run as ``a * d + b`` over ``d =
-    0, 1, 2`` in the order the terms were added (``Ft[3*x + 0, k, c]``,
-    ``Ft[3*x + 1, k, c]``, ``Ft[3*x + 2, k, c]``; ``G[0 + d, ...]``, ``G[3 +
-    d, ...]``, ``G[6 + d, ...]`` over ``x``), are one access, ``Ft[3*x + d,
-    k, c]`` or ``G[3*x + d, ...]``, as the source writes it, made at all
-    their places. Returned with ``(binder, count)`` for each access so
-    gathered, by its key.
-
-    Only accesses to a dense array whose indices isl reads are gathered.
-    One decided by type, through a ragged row or through an element of an
-    index array keeps its fact, whose reason is its own, and so does a group
-    whose binder names something the access already reads.
-    """
+    """``listed`` with the accesses of an unrolled sum's terms gathered into one."""
     if not stmt.unrolled:
         return listed, {}
     groups: dict[tuple[str, str, str], list[tuple[Any, Any, list[int]]]] = {}
@@ -781,11 +552,7 @@ def _holed(expr: Any, leaves: list[int]) -> Any:
 
 
 def _progression(lists: Sequence[Sequence[int]]) -> list[tuple[int, int]] | None:
-    """Each position's ``(a, b)``: its integers are ``a * v + b``, ``v = 0, 1, ...``.
-
-    ``None`` where a position's do not, or where none moves. Tried in the
-    order given, the order the terms were added, and then sorted.
-    """
+    """Each position's ``(a, b)``: its integers are ``a * v + b``, ``v = 0, 1, ...``."""
     for order in (list(lists), sorted(lists)):
         forms = []
         for position in range(len(order[0])):
@@ -819,16 +586,7 @@ def _filled(holed: Any, forms: Sequence[tuple[int, int]], binder: str) -> Any:
 def _mixed_axes(
     indices: Sequence[Any], arrtype: ArrType, types: dict[str, Any]
 ) -> tuple[list[tuple[int, Any, str]], list[int]] | None:
-    """The axes of an access in bounds by type, and the affine others; ``None`` else.
-
-    ``X[cell[c, i], d]``: the first axis is indexed by an element of ``cell``,
-    whose sort ``Fin[nv]`` is the axis's (or lies inside it, :func:`_within`),
-    and the second by an affine
-    expression isl reads. Each typed axis comes as
-    ``(axis, the index's sort bound, the reason)``. An array with a ragged
-    axis, whose bound is the row's, is left to the rules that read rows, and
-    an access with no typed axis, or one typed on every axis, to the others.
-    """
+    """The axes of an access in bounds by type, and the affine others; ``None`` else."""
     if any(arrtype.ragged) or arrtype.domain is not None:
         return None
     if len(indices) != len(arrtype.axes):
@@ -868,19 +626,7 @@ def _mixed_fact(
     layout: dict[str, Any],
     rests_on: tuple[str, ...],
 ) -> Fact | None:
-    """The in-bounds fact of an access with mixed subscripts, or ``None``.
-
-    The axes indexed by a value of their own sort are in bounds by type, and
-    isl decides the affine others, over the cells the access reaches there
-    (see :func:`_mixed_axes`). The fact rests on what a fact decided by type
-    rests on, the element-sort facts of the arrays its indices are read
-    from. Lean states the whole access, with what the type says of each
-    typed index as a hypothesis (:func:`loopty.obligations.mixed_in_bounds_obligation`).
-
-    An access a statement makes twice over one domain, ``x[0, 0]`` read for
-    two entries of a Jacobian once a called kernel is inlined, is one place;
-    an access over several domains is left to the rules after this one.
-    """
+    """The in-bounds fact of an access with mixed subscripts, or ``None``."""
     places = _distinct_places(places)
     if len(places) != 1:
         return None
@@ -947,14 +693,7 @@ def _mixed_fact(
 def _cell_bounds(
     cell: Any, types: dict[str, Any]
 ) -> tuple[Any, Any, str, str | None] | None:
-    """What a cell of an index array holds by its sort: ``(low, high, said, name)``.
-
-    ``high`` is excluded. ``Fin[m]`` holds ``0 .. m - 1``, which the contract
-    checks when the call starts and the element-sort facts of the writes keep
-    (``name`` is the array, whose facts the fact rests on). A numpy integer
-    sort holds its dtype's range, which a native array of that dtype cannot
-    leave, written or not (``name`` is ``None``). Anything else, ``None``.
-    """
+    """What a cell of an index array holds by its sort: ``(low, high, said, name)``."""
     import numpy as np
 
     from loopty.contract import _base_sort
@@ -997,18 +736,6 @@ def _offset_fact(
     layouts: Mapping[str, tuple[str, ...]],
 ) -> Fact | None:
     """The in-bounds fact of an access that does arithmetic on index cells, or ``None``.
-
-    ``x[idx[i] + 1]`` with ``idx`` of ``Fin[m]`` elements reaches the cells
-    ``1 .. m``: each cell an index reads becomes a dimension of the points,
-    over the range its sort gives it (:func:`_cell_bounds`), and isl decides
-    the access over those points, as it does an affine one. That holds
-    natively only where the index arithmetic does not wrap in the numpy
-    integer it is computed in, which a call checks at its sizes
-    (:func:`loopty.refusal.subscript_spans`). The fact rests on the
-    element-sort facts of the ``Fin`` arrays read, as a fact decided by type
-    does. An array with a ragged axis or a domain, an access over several
-    domains, and an index with arithmetic isl does not read even then, are
-    left to the rules after this one.
     """
     from loopty.idx import Reflections
 
@@ -1143,12 +870,7 @@ def _offset_fact(
 def _distinct_places(
     places: Sequence[tuple[tuple[Any, ...], tuple[str, ...], Any]],
 ) -> list[tuple[tuple[Any, ...], tuple[str, ...], Any]]:
-    """``places`` without repeats: one access text over the same loops and domain.
-
-    The places of one access are gathered by its text, so their indices print
-    alike; two of them are one place when their loops are the same and isl
-    finds their domains equal.
-    """
+    """``places`` without repeats: one access text over the same loops and domain."""
     distinct: list[tuple[tuple[Any, ...], tuple[str, ...], Any]] = []
     for place in places:
         _indices, inames, domain = place
@@ -1173,17 +895,7 @@ def _access_text(array: str, indices: Sequence[Any]) -> str:
 
 
 def _layout_roles(stmt: Any, term: Term) -> dict[tuple[str, str, str], str]:
-    """What each read a ragged layout makes is to the accesses and loops it serves.
-
-    Keyed as :func:`in_bounds_facts` keys an access, ``(array, kind, text)``.
-    The value reads ``the start of row r that val[r, j] is flattened through``
-    for a read the flat index makes, ``the length of row r that bounds the loop
-    over j`` for a ragged loop's bound read from the counts, and ``the end of
-    row r whose length bounds the loop over j`` for one computed from the
-    offsets (:func:`loopty.flow.layout_reads`). A read that is several of those
-    gets one clause each, joined, and opens with ``read directly and as`` when
-    the statement also spells the read itself.
-    """
+    """What each read a ragged layout makes is to the accesses and loops it serves."""
     spelled = {
         (array, kind, _access_text(array, indices))
         for array, indices, kind, _inames, _domain in flow.source_accesses(
@@ -1255,11 +967,7 @@ def _listed(items: Sequence[str]) -> str:
 
 
 def _names(term: Term) -> Named:
-    """``term``'s statements as a message names them: ``y[r] = ... (f.py:3)``.
-
-    By the source's text and line, and a statement loopty adds by what it
-    is (:class:`loopty.source.Named`); a call and an array by their paths.
-    """
+    """``term``'s statements as a message names them: ``y[r] = ... (f.py:3)``."""
     from loopty.handles import statement_names
 
     return statement_names(term)
@@ -1268,22 +976,7 @@ def _names(term: Term) -> Named:
 def _unnarrowed(
     stmt: Any, wide: bool = True, masks: Sequence[tuple[str, str]] = ()
 ) -> dict[str, Any]:
-    """The provenance of a fact stated over a domain its guard left wide.
-
-    A guard conjunct isl cannot state (:attr:`loopty.term.Stmt.unnarrowed`)
-    does not narrow the statement's domain, so the domain over-approximates
-    the instances that write, and a fact about it is about instances the guard
-    masks as well. Proved, it holds for the instances that write all the same;
-    refuted, its witness may be one of the masked ones. The fact records which
-    conjuncts were left out, and why, under ``unnarrowed``.
-
-    A read in a sum's term that the generator's clause masks is the same
-    case, one level down: the sum's domain holds the points the clause's
-    unstated part excludes (:attr:`loopty.term.Reduction.unnarrowed`), where
-    the term reads nothing. ``masks`` are those conjuncts, of every sum around
-    the read (:func:`_masked_reads`), and are listed after the statement's,
-    which ``wide`` says apply.
-    """
+    """The provenance of a fact stated over a domain its guard left wide."""
     entries = list(stmt.unnarrowed) if wide else []
     entries += [mask for mask in masks if mask not in entries]
     if not entries:
@@ -1295,15 +988,6 @@ def _unnarrowed(
 
 def _masked_reads(stmt: Any) -> dict[tuple[str, str], list[tuple[str, str]]]:
     """The reads a sum's masked term makes in ``stmt``, with the conjuncts masking each.
-
-    By ``(array, text)``, as :func:`in_bounds_facts` names an access. A sum
-    whose generator's clause has a part its domain cannot state keeps the
-    part in its term, ``t if c else 0`` (:class:`loopty.trace.Masked`), and
-    ``t`` reads only where ``c`` holds; a sum nested in such a term is under
-    the outer mask too. The condition's own reads are made at every point of
-    the sum's domain, which is where the fact is stated, and are not masked
-    by it: a read the condition makes is left out, as a guard's own read is
-    (:func:`_exact_guard_places`).
     """
     from loopty.term import Reduction
     from loopty.trace import Masked, _index_tuple
@@ -1348,17 +1032,7 @@ def _masked_reads(stmt: Any) -> dict[tuple[str, str], list[tuple[str, str]]]:
 
 
 def _exact_guard_places(stmt: Any) -> set[int]:
-    """The domains a guard of ``stmt`` is read over that hold no masked point, by id.
-
-    A condition of the statement's path is asked where the ones before it
-    held, and read over the loop nest narrowed by those isl states
-    (:attr:`loopty.term.Stmt.path`): that is where it is asked, unless a
-    condition before it has a conjunct the statement lists as unnarrowed.
-    ``if flag[i] > 0.0:`` reads ``flag[i]`` at every point of the loops,
-    which is its domain, whatever the statement's own domain leaves wide.
-    A guard with no path, of a term written by hand, is read over the loop
-    nest, which is where it is asked.
-    """
+    """The domains a guard of ``stmt`` is read over that hold no masked point, by id."""
     from loopty.trace import _shown
 
     exact = {id(stmt.loop_domain)} if stmt.loop_domain is not None else set()
@@ -1381,13 +1055,7 @@ def _conjuncts_of(condition: Any) -> list[Any]:
 
 
 def _is_widened(relation: isl.Map, indices: Sequence[Any]) -> bool:
-    """Whether the access map was widened to every cell rather than computed.
-
-    :func:`loopty.flow.access_relation` widens a non-affine index, which is the
-    right answer for a dependence and the wrong one for an obligation: isl would
-    happily refute a claim about a cell the access never reaches. The widened map
-    is recognizable because its range is unbounded.
-    """
+    """Whether the access map was widened to every cell rather than computed."""
     try:
         return not relation.range().is_bounded()
     except Exception:  # pragma: no cover - isl always answers this
@@ -1444,19 +1112,7 @@ def element_sort_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None,
     naturals: bool = False,
 ) -> list[Fact]:
-    """One fact per finite-index store, also natural-number stores when requested.
-
-    The value written is a point of the sort, which is what keeps the by-type
-    rule for an index read from the array sound once the kernel has written
-    it (see the module docstring). isl decides it when the value is
-    quasi-affine: the instances that write a value outside the sort are none,
-    and a refutation names one, at the sizes it was read off at. A value read
-    from an array of the same element sort, or a scalar of that sort, is a
-    point of it by type, and the fact rests on the element-sort facts of the
-    writes into that array, and on its layout fact when the term rewrites the
-    layout of its rows (:func:`layout_facts`). Anything else is ``assumed``,
-    with the reason.
-    """
+    """One fact per finite-index store, also natural-number stores when requested."""
     types = dict(term.params)
     types.update(term.temporaries)
     sizes = flow.size_names(term)
@@ -1655,14 +1311,7 @@ def _published_stores(term: Term, owner: str, **key: Any) -> list[Fact]:
 
 
 def _rewritten_layouts(term: Term) -> dict[str, dict[str, Any]]:
-    """Every counts family whose layout the term writes, with what writes it.
-
-    For each, by counts name: ``arrays``, the ragged arrays laid out over the
-    family; ``layout``, the arrays their rows are read through, the counts
-    when they are an array of the term and the offsets it declares
-    (:meth:`loopty.term.Term.offsets_of`); ``written``, those of them the
-    term writes; and ``statements``, the statements that write them.
-    """
+    """Every counts family whose layout the term writes, with what writes it."""
     types = term.array_types
     families: dict[str, list[str]] = {}
     for name, typ in types.items():
@@ -1695,11 +1344,7 @@ def layout_fact_ids(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None,
     need: str | None = None
 ) -> dict[str, tuple[str, ...]]:
-    """Dependencies of logical accesses on ragged or declared physical layouts.
-
-    By array, for every ragged array laid out over a family the term
-    rewrites (see :func:`layout_facts`); an array not listed rests on none.
-    """
+    """Dependencies of logical accesses on ragged or declared physical layouts."""
     kinds = (need,) if need else ("layout-in-bounds", "layout-one-for-one")
     out = {
         name: tuple(
@@ -1718,45 +1363,7 @@ def layout_fact_ids(
 def layout_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """One fact per counts family whose layout the term rewrites.
-
-    It states what the facts about the family's ragged arrays take for
-    granted once the term has written the counts or the offsets they are read
-    through: that every row stays inside the buffer and apart from the
-    others, as the contract checked when the call started. A term that only
-    reads its layout has none.
-
-    Where the family's rows are as long as a counts array of one axis that the
-    term reads and does not write, and the term writes only the offsets, the
-    fact is decided (#86). The contract checks on entry that the offsets start
-    at 0 and have the counts as their differences, so
-    ``off[q] = off[q - 1] + cnt[q - 1]`` stores the value the cell already
-    holds, and so does ``off[0] = 0``: if every write is one of those, every
-    write leaves the offsets as they were, by induction over the run, and the
-    rows stay where the contract found them. A start written without reading
-    anything, a value of the loop variables and the sizes, is the start the
-    counts give its row only at row 0, where it is 0: the counts are data, and
-    the start of row ``q`` is the sum of the counts before it, which some
-    counts make another value. So the fact is the isl question whether any
-    instance writes such a start elsewhere, and a witness is an instance that
-    moves a row: a negative start is a row before the buffer; a positive one,
-    with a count of 1 in that row alone, a row past the end of a buffer of one
-    cell; and 0 at another row, with a count of 1 in it and in row 0, two rows
-    on cell 0. The last offset, ``off[n]``, starts no row: a row is as long as
-    its count says, natively and compiled, so a write there moves nothing.
-
-    Any other write (the counts themselves, a start read from another array,
-    a value under a guard isl cannot state), and a family with no counts
-    array, whose rows are as long as the differences of its offsets, is asked
-    by induction over the run (:func:`_layout_by_induction`, #103): the rows
-    in order hold when the call starts, and the fact is decided when isl
-    shows that every write keeps them so where they held before it. Where it
-    cannot, or where the facts resting on the layout need more than the
-    order (rows that move under writes of the family's arrays, a length
-    written inside a loop it bounds), the fact stays ``assumed``, with both
-    reasons, and the facts that rest on it say so in the ledger; a kernel's
-    native runs may still refute it (:func:`loopty.faithful.layout_fact`).
-    """
+    """One fact per counts family whose layout the term rewrites."""
     facts: list[Fact] = []
     stmt_name = _names(term)
     for counts, family in _rewritten_layouts(term).items():
@@ -1887,17 +1494,7 @@ def _row_starts_rule(
 def _row_starts_question(
     term: Term, counts: str, family: Mapping[str, Any]
 ) -> tuple[Empty, list[str], list[str]] | str:
-    """The question that decides a family's layout fact, or why there is none.
-
-    See :func:`layout_facts`. The question is an :class:`Empty` of the
-    instances that write a start of a row without reading anything, other
-    than 0 at row 0, over the loop variables of the one statement that
-    writes such starts, or the padded instance space for several. A write
-    that restates the start from the counts adds nothing to it. With the
-    restated and the fixed statements, by id. The counts and the offsets
-    have to be arguments, which the contract checks on entry, and the counts
-    an array of one axis, whose length is the number of rows.
-    """
+    """The question that decides a family's layout fact, or why there is none."""
     types = term.array_types
     counts_type = types.get(counts)
     if not isinstance(counts_type, ArrType):
@@ -2006,12 +1603,7 @@ def _row_starts_question(
 def _restates_start(
     stmt: Any, offsets: str | None, counts: str, rows: str, sizes: Any
 ) -> bool:
-    """Whether ``stmt`` writes ``off[q] = off[q - 1] + cnt[q - 1]``, ``1 <= q <= n``.
-
-    The two reads are told by their arrays and their indices are compared
-    with ``q - 1`` by isl, over the statement's domain, so ``off[r + 1] =
-    cnt[r] + off[r]`` is one. ``rows`` is the number of rows, as isl text.
-    """
+    """Whether ``stmt`` writes ``off[q] = off[q - 1] + cnt[q - 1]``, ``1 <= q <= n``."""
     if offsets is None or stmt.kind != "assign" or len(stmt.assignee.indices) != 1:
         return False
     (cell,) = stmt.assignee.indices
@@ -2056,14 +1648,7 @@ def _restates_start(
 
 
 def _fixed_starts(stmt: Any, rows: str, allowed: set[str]) -> isl.Set | None:
-    """The instances of ``stmt`` that write a start of a row other than 0 at 0.
-
-    Over the statement's own iteration space, or ``None`` when ``stmt`` is
-    not a write of a value that reads nothing: its domain, its cell and its
-    value have to be affine in its loop variables and the sizes, with no
-    reflected bound and no scalar, and its guard has to be stated whole, so
-    that every instance in the set does write.
-    """
+    """The instances of ``stmt`` that write a start of a row other than 0 at 0."""
     from loopty.trace import accesses_in
 
     if stmt.kind != "assign" or stmt.unnarrowed or len(stmt.assignee.indices) != 1:
@@ -2103,33 +1688,7 @@ _INDUCTION_RULE = (
 def _beyond_the_order(
     term: Term, lengths: str, offsets: str | None, family: Mapping[str, Any]
 ) -> str | None:
-    """Why the rows in order would not carry what rests on the layout, if so.
-
-    The order keeps every row inside the buffer and apart from the others at
-    every point of the run, which is what the layout fact states and what an
-    access needs to be inside the buffer. Two kinds of fact rest on the
-    layout for more than that:
-
-    * The disjoint writes and the dependences of a ragged array tell its
-      cells apart as ``[r, j]``, which is one cell of the buffer each only
-      while every row keeps its start. A kernel that writes the offsets and
-      an array of the family can write ``val[r + 1, 0]`` on the cell it
-      wrote as ``val[r, 0]``: row ``r`` emptied, ``cnt[r] = 0``, and row
-      ``r + 1`` moved onto its start, ``off[r + 1] = off[r] + cnt[r]``, with
-      the rows in order all the while, and the disjoint writes of the
-      statement were decided.
-    * A loop over a row reads the row's length once, when it starts, natively
-      and compiled, and the in-bounds facts of the row's entries are stated
-      against that reading. A write of the length inside such a loop can
-      shorten the row under it, and the loop then reads entries past the
-      row's end, which the native run refuses (``cnt[r] = 0`` inside ``for j
-      in val.dom[r]``), with the rows in order all the while.
-
-    So the layout is not asked by induction for such a kernel, and its fact
-    stays ``assumed``. ``lengths`` is the array the rows' lengths are read
-    from: the counts, or the offsets of a family with none. Returns the
-    reason, or ``None``.
-    """
+    """Why the rows in order would not carry what rests on the layout, if so."""
     from loopty.trace import accesses_in
 
     def verb(ids: Sequence[str]) -> str:
@@ -2194,28 +1753,7 @@ def _read_behind(
     domain: isl.Set,
     families: Mapping[str, Mapping[str, Any]],
 ) -> str | None:
-    """Why an access is stated against a row length a write left behind, if it is.
-
-    A loop over a row reads the row's length once, when it starts, natively
-    and compiled, and the term names that reading by one parameter
-    (``nl_cnt_r``), which the in-bounds facts of the row's entries are
-    stated against. A statement inside the loop that writes the cell the
-    length was read from changes the length under the loop: from the next
-    read on, the native run checks an entry against the length the write
-    left, and refuses ``val[r, 1]`` once ``cnt[r] = 0`` emptied the row,
-    while isl, asked against the reading, decided it (#144). The length at
-    the read is no parameter isl can read, so such an access's fact is left
-    ``assumed``, with the reason this returns.
-
-    The reading that counts is the innermost loop of the access's own
-    (``inames`` over ``domain``, the statement's loops and the binders of a
-    sum it is in) that the length bounds. A sum or an inner loop over the
-    row reads the length again where it starts, after any write in the loops
-    around it, so a write is counted only where it shares that loop with
-    the access. And only where isl shows it can reach the cell the length is
-    read from, or cannot say: ``cnt[r + 1] = 0`` inside the loop over row
-    ``r`` changes a length that row ``r + 1``'s loop reads when it starts.
-    """
+    """Why an access is stated against a row length a write left behind, if it is."""
     from loopty.trace import accesses_in
 
     reflected = dict(term.reflected)
@@ -2259,14 +1797,7 @@ def _read_behind(
 
 
 def _may_write_a_read(writer: Any, reads: Sequence[Any]) -> bool:
-    """Can ``writer`` write a cell one of ``reads`` reads, at its own instance?
-
-    Each read's indices name the loops around the write (the row's), so
-    both are maps from the writer's instances, and the write reaches the
-    read's cell where the two meet. An index isl cannot state reaches every
-    cell (:func:`loopty.flow.access_relation`), so the answer errs towards
-    a write.
-    """
+    """Can ``writer`` write a cell one of ``reads`` reads, at its own instance?"""
     for read in reads:
         if read.array != writer.assignee.array:
             continue
@@ -2288,45 +1819,7 @@ def _may_write_a_read(writer: Any, reads: Sequence[Any]) -> bool:
 def _layout_by_induction(
     term: Term, counts: str, family: Mapping[str, Any], *, apart: bool = False,
 ) -> tuple[Empty, str, list[str]] | str:
-    """The question that decides a layout by induction over the run, or why not.
-
-    A write of a start that reads another array (``off[r] = s[r]``), or of
-    a count, has no value the contract checked, and no isl question about
-    the write alone says where it leaves the rows. The rows stay inside the
-    buffer and apart while they stay *in order*: each row's start no less
-    than the end of the row before it, every row inside the buffer, and no
-    count negative. That holds when the call starts, where the contract
-    checks that the offsets are the counts' prefix sums and the buffer is
-    as long as the last of them; so it holds throughout the run if every
-    write leaves it true where it held before the write. That is one isl
-    question per statement that writes the offsets or the counts
-    (:func:`loopty.hypotheses.discharge`): the order before the write, as
-    hypotheses over the cells the claim reads, ``off[r]`` and ``cnt[r - 1]``
-    each an isl parameter of its own, together with the element sorts of
-    the arrays nothing writes and the statement's guard, and the order
-    after it, at the cell written, as the claim. The buffer's length is a
-    parameter too, since nothing in the term names it.
-
-    A family with no counts array has rows as long as the differences of
-    its offsets, and the order is their monotonicity, inside the buffer.
-
-    The facts that rest on the layout take two more things for granted than
-    the order gives, and a kernel that can break them is not asked
-    (:func:`_beyond_the_order`): the cells of a ragged array the kernel
-    writes are told apart as ``[r, j]``, which stays one cell of the buffer
-    each only while no row moves; and a loop over a row runs to the length
-    it read when it started, which the in-bounds facts of the row's entries
-    are stated against, and which a row shortened inside the loop leaves
-    behind.
-
-    Returns the question, an :class:`Empty` of the instances whose write
-    breaks the order where it held, empty when every write keeps it; the
-    rule in words; and the statements, by id. A statement whose question
-    isl does not decide makes the fact ``assumed``: the reason names it,
-    with the room the hypotheses leave, which is no refutation, since the
-    order is more than the rows' staying apart, and the state before the
-    write is one the order allows and not one the run is known to reach.
-    """
+    """The question that decides a layout by induction over the run, or why not."""
     from lanky.prelude import Refined
     from lanky.terms import (
         Comparison,
@@ -2667,29 +2160,7 @@ def _layout_by_induction(
 def write_disjointness_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """One fact per writing statement: distinct instances write distinct cells.
-
-    The cells of a ragged array are ``[r, j]``, which are distinct cells of
-    its buffer while its layout keeps the rows apart; the fact of a ragged
-    array whose layout the term rewrites rests on that layout's fact.
-
-    An update, ``y[cell[c, j]] += v`` (:attr:`loopty.term.Stmt.exactness`),
-    whose instances may add to one cell owes none: that is what an
-    accumulation is for, and what it owes instead is the class of the sum
-    (:func:`reduction_facts`). Whether two of them may run at the same time
-    is a schedule's question (:meth:`loopty.schedule.Schedule.atomic`). An
-    update isl shows writes a cell of its own at every instance, ``y[i] +=
-    a * x[i]``, accumulates nothing across instances, and owes its distinct
-    writes as an assignment does (:func:`accumulating`).
-
-    A write through a subscript isl cannot read, ``y[perm[i]] = x[i]``, is
-    widened to every cell of the array (:func:`loopty.flow.access_relation`),
-    over which isl would refute the claim with two instances that write no
-    common cell. Its fact is not isl's: it is left ``assumed`` here, with
-    ``native`` in its provenance, and the kernel's native runs decide it
-    (:func:`loopty.faithful.collision_fact`), refuting it with two instances
-    that write one cell on an input, the example inputs first.
-    """
+    """One fact per writing statement: distinct instances write distinct cells."""
     labels = instance_labels(term)
     sizes = flow.size_names(term)
     layouts = layout_fact_ids(
@@ -2818,17 +2289,7 @@ def write_disjointness_facts(
 
 
 def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
-    """The updates whose instances may add to one cell, and the loops they sum over.
-
-    An update (:attr:`loopty.term.Stmt.exactness`) is an accumulation when
-    two of its instances can update one cell: always, as isl reads it, when
-    the cell is read from an array, ``y[cell[c, k]]``, which isl cannot
-    follow; and where isl finds two that do, ``y[r]`` over ``r`` and ``j``.
-    The loops the sum runs over are those the cell does not name, ``j`` for
-    ``y[r]``, or all of the statement's when it names every one or is read
-    from an array. An update that writes a cell of its own at every
-    instance, ``y[i] += a * x[i]``, is not one, and is not listed.
-    """
+    """The updates whose instances may add to one cell, and the loops they sum over."""
     sizes = flow.size_names(term)
     by_statement = {stmt.id: stmt for stmt in term.stmts}
     out: dict[str, tuple[str, ...]] = {}
@@ -2861,29 +2322,7 @@ def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
 def kernel_definedness_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """One fact per array a kernel reads only where it wrote it before.
-
-    A kernel may read what an array held when it was called, as ``jacobi``
-    reads its first time level, and nothing is owed about it. One that reads
-    an array only at cells an earlier instance of its own wrote (``scan``
-    reads ``off[r]`` after ``off[0] = 0`` or the row before it stored it) has
-    a property the ledger records when isl shows it: every cell read was
-    written by the kernel before the read, in the source order. That is the
-    ∀∃ fact a later step builds on, a postcondition read off the term or a
-    buffer computed where it is read, and the one whose witness, the instance
-    that wrote the cell, isl gives as ``lexmax`` and Lean checks piece by
-    piece (:func:`loopty.obligations.defined_obligation`).
-
-    So the fact appears only where isl shows it: a kernel that reads what the
-    array held before is no failure, and gets none. A read or a write isl
-    cannot list (an index that is not affine, the length of a ragged row)
-    leaves the array without one too. A program's arrays are its
-    :func:`definedness_facts`'.
-
-    A kernel's scratch (``Scratch[...]``, :attr:`loopty.term.Term.scratch`)
-    holds nothing when it is called, so its fact is owed: a read that no
-    earlier write precedes is refuted, with the read.
-    """
+    """One fact per array a kernel reads only where it wrote it before."""
     if term.scopes or set(dict(term.temporaries)) - set(term.scratch):
         return []
     if term.temporaries:
@@ -2969,14 +2408,9 @@ def kernel_definedness_facts(
 def _unwritten_read(
     named: Named, array: str, places: Sequence[tuple], question: Any, verdict: Any
 ) -> str:
-    """``t[0] is read by y[i] = t[i] + x[i] (f.py:3) at i=0 before any statement
-    writes it (at n=1)``: the cell, the read and its instance, in words.
-
-    ``question`` is :func:`loopty.obligations.written_before`'s union of the
-    reads no write precedes, one set ``read{k}`` per place; the witness is a
-    point of the first of them that is not empty, as the oracle samples it.
-    The empty string, and the oracle's own words, where the witness cannot be
-    put so.
+    """
+    ``t[0] is read by y[i] = t[i] + x[i] (f.py:3) at i=0 before any statement writes it
+    (at n=1)``: the cell, the read and its instance, in words.
     """
     import islpy as isl
     from lanky.terms import evaluate
@@ -3024,9 +2458,6 @@ def _defined_text(
     named: Named, array: str, readers: Sequence[str], writers: Sequence[str]
 ) -> str:
     """``every cell of off that b reads was written before the read, by a or itself``.
-
-    A definedness fact's statement: the readers, and the writers each named
-    once, a reader that writes the cells it reads as ``itself``.
     """
     verb = "reads" if len(readers) == 1 else "read"
     alone = readers[0] if len(readers) == 1 else None
@@ -3049,13 +2480,7 @@ def ordering_facts(
     module: str | None = None,
     line: int | None = None,
 ) -> list[Fact]:
-    """One fact: the order the body was written in respects its own dependences.
-
-    The dependence relation is *defined* from the footprints, so this is not a
-    tautology about a cached analysis: it is the statement that the schedule the
-    source implies is legal for the relation the source generates, which is the
-    baseline a transformation is later checked against.
-    """
+    """One fact: the order the body was written in respects its own dependences."""
     if not term.stmts:
         return []
     identifier = fact_id("ordering", owner, module=module, line=line)
@@ -3110,20 +2535,7 @@ def ordering_facts(
 def reduction_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """One fact per reduction: the exactness class its accumulation is allowed.
-
-    And one per update whose instances may add to one cell, ``y[cell[c, j]]
-    += v`` (:func:`accumulating`): those instances are the terms of a sum,
-    in the order the source runs them, over the loops the cell does not
-    name, and the class is the one :func:`loopty.trace.update_exactness`
-    reads off what they add.
-
-    The sums in the terms of a sum over a ``Fin`` of a number, which the
-    trace adds up one by one (:attr:`loopty.term.Stmt.unrolled`), are one
-    fact where their facts say the same: ``the accumulation into grad[x, e,
-    k, j, i] over c is approx for every d in Fin(3)``, where the trace has
-    three sums over ``c``, one for each ``d``.
-    """
+    """One fact per reduction: the exactness class its accumulation is allowed."""
     facts: list[Fact] = []
     sums = accumulating(term)
     for stmt in term.stmts:
@@ -3226,18 +2638,7 @@ def nonempty_fact(
     module: str | None = None,
     line: int | None = None,
 ) -> Fact:
-    """``the maximum stored in m[i] over j has a term at every instance``, by isl.
-
-    A maximum of nothing has no value, and the compiled one would be the
-    ``-inf`` loopy starts it from, so the domain of ``reduce_max`` must have
-    a point at every instance of the loops around it
-    (:attr:`loopty.term.Reduction.outer`). The tracer refused the kernel
-    where it has not; this row asks isl again, over the sets the term holds:
-    the instances, less the projection of the reduction's domain onto them,
-    where the kernel's ``sizes`` are not negative. ``decided`` when that is
-    empty, ``refuted`` with an instance otherwise, and ``assumed`` for a
-    term written by hand with no instances recorded.
-    """
+    """``the maximum stored in m[i] over j has a term at every instance``, by isl."""
     word = _EXTREME_WORDS[reduction.op]
     over = ", ".join(reduction.inames)
     statement = (
@@ -3306,13 +2707,7 @@ def nonempty_fact(
 
 
 def _once_over_unrolled(stmt: Any, facts: list[Fact]) -> list[Fact]:
-    """A statement's exactness facts, those of an unrolled sum's terms as one.
-
-    Where the statement adds up the terms of a sum over a ``Fin`` of
-    ``count`` (:attr:`loopty.term.Stmt.unrolled`), ``count`` facts that say
-    the same are the one claim the source writes, made for each point: the
-    first stands for them, ``for every d in Fin(3)``.
-    """
+    """A statement's exactness facts, those of an unrolled sum's terms as one."""
     if not stmt.unrolled:
         return facts
     alike: dict[str, list[int]] = {}
@@ -3342,29 +2737,13 @@ def _once_over_unrolled(stmt: Any, facts: list[Fact]) -> list[Fact]:
 def postcondition_id(
     owner: str, *, module: str | None = None, line: int | None = None
 ) -> str:
-    """The id of the fact a kernel's return annotation becomes.
-
-    One builder for it, because a program names the fact of each kernel it
-    calls by this id (see :meth:`loopty.kernel.Program.facts`), and an id that
-    drifted from the kernel's own would name a fact the ledger does not hold.
-    It is keyed by the kernel's definition, ``owner`` with ``module`` and
-    ``line`` (see :func:`lanky.ledger.fact_id`), so two kernels of one name
-    in two modules have two ids: ``postcondition:spmv.scan@69``.
-    """
+    """The id of the fact a kernel's return annotation becomes."""
     return fact_id("postcondition", owner, module=module, line=line)
 
 
 @dataclass(frozen=True)
 class AfterCall:
-    """A kernel's postcondition as the term of a fact: a claim about a call.
-
-    ``claim`` names the kernel's parameters, which have values only once a
-    call has passed them and the body has run, so it is no closed
-    proposition, and an oracle that samples or proves closed propositions
-    has nothing to bind its names to. Wrapped, it is offered to no oracle,
-    and the fact's status is what running the kernel established
-    (:func:`loopty.faithful.postcondition_fact`). It prints as the claim.
-    """
+    """A kernel's postcondition as the term of a fact: a claim about a call."""
 
     kernel: str
     claim: Any
@@ -3389,8 +2768,6 @@ class RestatedPostcondition(AfterCall):
 
 def postcondition_statement(term: Term, claim: Any) -> str:
     """A postcondition as the ledger says it, and the tolerance its reals are taken to.
-
-    See :mod:`loopty.reals`.
     """
     from loopty.reals import statement
 
@@ -3429,14 +2806,7 @@ def restatement_id(
     module: str | None = None,
     line: int | None = None,
 ) -> str:
-    """The id of a program's restatement of a callee's postcondition.
-
-    ``owner``, ``module`` and ``line`` are the program's definition and
-    ``callee`` the callee's (``spmv.scan@69``), so two callees of one name
-    get a restatement each. One builder, because a requirement the
-    postcondition decides rests on the restatement by this id
-    (:mod:`loopty.compose`).
-    """
+    """The id of a program's restatement of a callee's postcondition."""
     return fact_id(
         "postcondition-in-scope", owner, module=module, line=line, detail=callee
     )
@@ -3451,12 +2821,7 @@ def requirement_id(
     module: str | None = None,
     line: int | None = None,
 ) -> str:
-    """The id of a program's requirement on the array a call passes for ``param``.
-
-    ``requirement:spmv.solve@115:gather:element:perm``: the program's
-    definition, the call's label, what is required (``element``, ``nat`` or
-    ``layout``) and the callee's parameter.
-    """
+    """The id of a program's requirement on the array a call passes for ``param``."""
     return fact_id(
         "requirement",
         owner,
@@ -3476,17 +2841,7 @@ def _rests_on(hypotheses: Sequence[Any]) -> tuple[str, ...]:
 def requirement_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """One fact per requirement of a program's term.
-
-    A requirement isl decided under the hypotheses that held at its call has
-    the question it decided as its term, an :class:`~loopty.oracle.Empty`
-    over the points at which a cell would break it where the hypotheses it
-    used hold, for the isl oracle to answer again, and rests on the facts
-    those hypotheses rest on: a callee's postcondition restated in the
-    program, a theorem the program cites. One isl did not decide is a
-    checked point of the compiled program, and stays ``assumed``, with the
-    reason and the check in its provenance.
-    """
+    """One fact per requirement of a program's term."""
     facts: list[Fact] = []
     for requirement in term.requirements:
         identifier = requirement_id(
@@ -3567,11 +2922,7 @@ def definedness_id(
     module: str | None = None,
     line: int | None = None,
 ) -> str:
-    """The id of the fact that a call reads only cells of ``array`` stored before it.
-
-    ``definedness:composition.burgers_rhs@76:f:divergence``: the program's
-    definition, the array it made and the label of the call that reads it.
-    """
+    """The id of the fact that a call reads only cells of ``array`` stored before it."""
     return fact_id(
         "definedness", owner, module=module, line=line, detail=f"{array}:{call}"
     )
@@ -3580,44 +2931,7 @@ def definedness_id(
 def definedness_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """Whether each edge through an array a program makes carries what is read.
-
-    An array the program makes (``f = Arr.zeros_like(u)``) and that one call
-    writes and a later call reads is an internal edge of the program: the
-    writer produces it, the reader consumes it, and nobody outside sees it.
-    For each call that reads such an array after some call wrote it, one
-    fact asks the question :func:`loopty.flow.definedness` answers: is each
-    cell it reads one the calls before it stored, or one of the zeros the
-    program made the array with? The zeroing stores every cell when the
-    program makes the array, so the zeros are stored as much as anything a
-    call stores, and a program may mean them: zero padding at a boundary
-    is read as the program wrote it, natively and compiled.
-
-    When isl shows it, the fact is the subset question, for the isl oracle
-    to decide. Where a call reads zeros no call before it stored, the fact
-    says so in its statement (``... or one of the zeros f was made with``),
-    and its reason lists the cells (``rhs[i] = ... (composition.py:74) reads
-    the zeros at f[0] and f[n - 1]``), so the ledger shows where the zeros
-    are read and a reader of it can tell padding that is meant from a
-    producer that stores too little. Where no call does, the statement is
-    the stricter one, every cell read was stored by a call before it, which
-    is what lets a schedule compute the array where it is read instead
-    (:meth:`loopty.schedule.Schedule.substitute`, whose own ``definedness``
-    fact keeps that claim, since the zeros would not be there). It is
-    ``refuted`` by isl only for a cell the call reads that neither a call
-    before it nor the zeroing stored, and that the call does not store
-    itself, which for an array ``Arr.zeros_like`` made isl never shows.
-    When a read is not affine, or is made under a guard isl cannot state,
-    and may reach a cell no call stored, the fact stays ``assumed``, with
-    the reason: such a read is listed where it may not be made, so the
-    cells it is listed at are not cells it is shown to read the zeros at.
-    A cell a write isl cannot list, or the reading call itself, may have
-    stored before the read is a zero or what that write stored, and the
-    reason says it is one or the other. The flags of the checked points,
-    which the program's own statements set, are no edge, and the guard they
-    put on every later statement is no such guard, since no statement runs
-    where one is set.
-    """
+    """Whether each edge through an array a program makes carries what is read."""
     flags = dict(term.checks)
     facts: list[Fact] = []
     for array, _typ in term.temporaries:
@@ -3665,14 +2979,7 @@ def _definedness_fact(
     module: str | None,
     line: int | None,
 ) -> Fact:
-    """One fact of :func:`definedness_facts`: one call reading one array.
-
-    ``own`` are the call's statements that store into the array, whose
-    cells may have been stored before the call reads them (see
-    :func:`loopty.flow.definedness`). The statement that zeroes the array
-    where the program made it, ``f.zeros``, stores every cell before any
-    call runs.
-    """
+    """One fact of :func:`definedness_facts`: one call reading one array."""
     zeros = [stmt for stmt in term.stmts if stmt.id == f"{array}.zeros"]
     verdict = flow.definedness(term, array, writers, reading, own, zeros)
     stored_by = " or ".join(calls)
@@ -3761,14 +3068,7 @@ def _program_definedness_statement(
     reading: Sequence[Any],
     zeros: Sequence[Any],
 ) -> Any:
-    """How Lean states a program's definedness fact, or ``None`` where it cannot.
-
-    As a kernel's (:func:`kernel_definedness_facts`): every read of the call
-    is of a cell some statement that stores it wrote before, the writers'
-    calls and, where the claim says so, the zeros the program made the array
-    with. isl's last writer is the witness; a read or a write it cannot list
-    leaves the fact to isl.
-    """
+    """How Lean states a program's definedness fact, or ``None`` where it cannot."""
     from loopty.obligations import defined_obligation, stated_writers, written_before
 
     places = [
@@ -3800,24 +3100,7 @@ def _program_definedness_statement(
 def scoped_in_bounds_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """In-bounds facts of a program's calls that hold where the calls are made.
-
-    A callee's in-bounds fact of an access whose index is not quasi-affine,
-    and which no type bounds, is ``assumed`` in the callee's own ledger: a
-    flat ``val[off[r] + j]`` is in bounds only for some ``off``. In a
-    program, the call is made where the hypotheses of its
-    :class:`~loopty.term.Scope` hold, the postcondition of the call that
-    wrote ``off`` and the callee's own argument types among them, and those
-    may decide it: ``off[r] + j < off[r] + cnt[r] == off[r + 1] <= nnz``,
-    through the cells ``off[r]``, ``off[r + 1]`` and ``cnt[r]``
-    (:func:`loopty.hypotheses.discharge`). Such an access gets a fact of the
-    program's, keyed by the program's statement, resting on the facts the
-    hypotheses it used rest on. One the hypotheses do not decide gets none;
-    the callee's own fact says what is known of it.
-
-    An access to a ragged array, or one read at several domains, is left to
-    the callee's facts.
-    """
+    """In-bounds facts of a program's calls that hold where the calls are made."""
     from loopty.hypotheses import discharge
 
     types = dict(term.params)
@@ -3934,36 +3217,7 @@ def scoped_in_bounds_facts(
 def call_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
-    """What each call of another kernel in the body owes, at every point it is made.
-
-    A call inside the body is inlined (:mod:`loopty.calls`), so the callee's
-    reads and writes are the caller's statements, with facts of their own.
-    What is left is what the callee's contract checks of a call natively,
-    which the inlined term relies on, and what the call leaves behind:
-
-    * a row passed, ``A[i]``, is in bounds: its indices are a point of the
-      leading axes of ``A``, wherever the call is made (kind ``in-bounds``);
-    * every cell read to compute an argument when the call is made, of a
-      scalar's value or of a row's indices (``p[i]`` of ``A[p[i]]``), is in
-      bounds, whether the callee uses the parameter or not;
-    * the cells a gather picks, ``u[cell[c]]``, are in bounds, by the type of
-      the indices where they are of the sort of ``u``'s axis;
-    * a scalar of an integral sort is a point of it, ``j`` of ``Fin(3)``
-      (kind ``argument``);
-    * two rows of one array passed share no cell where the callee writes
-      either, since its contract refuses two such parameters that share
-      storage (kind ``distinct-arguments``); two it only reads may be one;
-    * the callee's postcondition holds of what the call passed, after each
-      call: a restatement in the caller's names, decided by the call and
-      resting on the callee's own postcondition fact (kind
-      ``postcondition-in-scope``), as a program restates its callees'.
-
-    isl decides the first four where the indices and values are quasi-affine,
-    over the points of the call (:attr:`loopty.term.Call.domain`); each is
-    stated for Lean from loopty's own description of the call
-    (:mod:`loopty.obligations`). A call made where those points cannot be
-    stated leaves them ``assumed``, with the reason.
-    """
+    """What each call of another kernel in the body owes, at every point it is made."""
     facts: list[Fact] = []
     for call in term.calls:
         facts.extend(_call_facts(term, call, owner, module=module, line=line))
@@ -4087,15 +3341,7 @@ def _call_facts(
             text = _access_text(index.array, index.prefix)
             indices.setdefault(text, (index, []))[1].append(argument.param)
     def read_facts(param: str, expr: Any, what: str) -> None:
-        """Every cell read to compute ``expr`` when the call is made, in bounds.
-
-        Natively an argument is computed when the call is made, every read
-        of it, whether the callee uses the parameter or not; inlined, a read
-        the callee never reaches is not in the term. So each is a fact of
-        the call: of a scalar's value, and of the indices of a row, ``p[i]``
-        of ``A[p[i]]``, whose row is in bounds by ``p``'s type wherever
-        ``p[i]`` is.
-        """
+        """Every cell read to compute ``expr`` when the call is made, in bounds."""
         for array, indices, summed in _reads_of(expr):
             read = Argument(param, "row", "", array, indices)
             if summed:
@@ -4194,10 +3440,7 @@ def _call_facts(
 
 
 def _reads_of(expr: Any, summed: bool = False) -> list[tuple[str, tuple, bool]]:
-    """Every array read in ``expr``: the array, the indices, and whether in a sum.
-
-    ``x[col[r, 0]]`` reads ``x`` at ``col[r, 0]`` and ``col`` at ``(r, 0)``.
-    """
+    """Every array read in ``expr``: the array, the indices, and whether in a sum."""
     out: list[tuple[str, tuple, bool]] = []
     aggregate = getattr(expr, "aggregate", None)
     if isinstance(expr, prim.Subscript) and isinstance(aggregate, prim.Variable):
@@ -4245,14 +3488,7 @@ def _gather_fact(
     common: dict[str, Any],
     key: dict[str, Any],
 ) -> Fact:
-    """The cells a gather picks are cells of its array: by the indices' type.
-
-    Natively ``u[cell[c]]`` reads every cell the row ``cell[c]`` names when
-    the call is made, so each of them is owed, whether the callee reads it
-    or not. An index of the sort of ``u``'s first axis is a point of it,
-    which the contract and the element-sort facts of the writes into the
-    index array keep; another is left ``assumed``.
-    """
+    """The cells a gather picks are cells of its array: by the indices' type."""
     index = argument.index
     source = types.get(argument.array)
     shown = argument.spelled
@@ -4313,13 +3549,7 @@ def _argument_fact(
     common: dict[str, Any],
     key: dict[str, Any],
 ) -> Fact | None:
-    """A scalar of an integral sort is a point of it, wherever the call is made.
-
-    ``Fin[m]`` asks ``0 <= v < m`` and ``Nat`` asks ``0 <= v``, in the
-    caller's names; ``Int``, and a sort that is not integral, ask nothing the
-    trace has not checked. A value read from an array of the sort, or a
-    scalar of it, is one by type.
-    """
+    """A scalar of an integral sort is a point of it, wherever the call is made."""
     from lanky.prelude import Refined
 
     sort = argument.sort
@@ -4426,14 +3656,7 @@ def _distinct_fact(
     common: dict[str, Any],
     key: dict[str, Any],
 ) -> Fact:
-    """Two rows of one array passed to one call, one of them written, share no cell.
-
-    Natively the callee's contract refuses two array parameters that share
-    storage where it writes either, so the rows' indices differ at every
-    point the call is made at,
-    on the axes both fix: isl decides the emptiness of the points where they
-    agree, and refutes it with one.
-    """
+    """Two rows of one array passed to one call, one of them written, share no cell."""
     shared = min(len(first.prefix), len(second.prefix))
     identifier = fact_id(
         "distinct-arguments",
@@ -4552,16 +3775,7 @@ def facts_for(
     module: str | None = None,
     line: int | None = None,
 ) -> list[Fact]:
-    """Every obligation ``term`` owes, in the order the rules generate them.
-
-    ``owner`` is the decorated object's qualified name, which the ledger prints;
-    ``where`` is the kernel's own ``file:line``, used by the facts that belong
-    to the kernel as a whole rather than to one statement. ``module`` and
-    ``line`` complete the kernel's definition, the module its file's path
-    gives it and the line it is defined at, and every id is keyed by all
-    three (:func:`lanky.ledger.fact_id`), so the ids are stable across runs
-    and two kernels of one name in two modules do not share them.
-    """
+    """Every obligation ``term`` owes, in the order the rules generate them."""
     owner = owner or term.name
     key = {"module": module, "line": line}
     if term.scratch and not term.scopes and not (

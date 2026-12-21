@@ -1,79 +1,4 @@
-"""A kernel called inside another kernel's loops: inlined, with fresh binders.
-
-A kernel is a function, and a kernel body calls one as it calls any function:
-
-.. code-block:: python
-
-    @kernel
-    def dot(a: Arr[Fin[n], Real], b: Arr[Fin[n], Real]) -> Real:
-        return reduce_sum(a[k] * b[k] for k in a.dom)
-
-    @kernel
-    def matvec(A: Arr[Fin[m], Fin[n], Real], x: Arr[Fin[n], Real],
-               y: Arr[Fin[m], Real]):
-        for i in y.dom:
-            y[i] = dot(A[i], x)
-
-``dot`` is a *rule*: its return annotation is the sort of the value it
-returns, and it writes none of its parameters, so a call of it is a value. A
-kernel that writes its parameters is called as a statement,
-``element(X[cell[c]], Y[cell[c]], M[c])``, and writes through what it was
-given. Natively both are what they say: ``A[i]`` is numpy's row of ``A``,
-``u[cell[c]]`` the cells ``cell[c]`` picks, and the callee runs on them,
-returning its value or writing into the row.
-
-*Traced, a call is inlined, with binders of its own.* The callee's body runs
-once more, inside the caller's trace, against views of the caller's arrays
-(:class:`loopty.trace._RowView`, :class:`loopty.trace._GatherView`): ``a[k]``
-reads ``A[i, k]``, ``a.dom`` runs over the row, and a write lands in the
-caller's array. Its loops are loops of the caller nested inside the loops
-around the call, and its sums sums of the caller's statement, so the callee's
-domain is instantiated at every point the call is made at, and a name the
-callee's loops or sums share with the caller's is renamed, ``k_0`` (see
-:meth:`loopty.trace.Tracer.bind`). That is loopy's substitution rule with a
-domain of its own (loopy #1044), expanded where it is used: the caller's term
-holds the expansion, and every fact of the caller, its in-bounds and disjoint
-writes and dependences, is about it, decided over the points it runs at, as
-for code the caller wrote itself. Lowering and the interpreter see a term
-like any other.
-
-*What is in scope in the callee is its parameters and its domain* (loopy
-#1045's question). A rule reads only what it is passed, and the tables of
-its module, which are part of its code.
-
-*A rule may take a rule* (loopy #1043). A parameter of a function sort,
-``f: Fn[Fin[3], Real]``, is passed a function, a ``lambda`` or another rule,
-and the callee's body calls it where it uses it: the function runs in the
-caller's trace too, so a quadrature rule applied to an integrand is
-``integrate(lambda q: u[q] * PHI[q, j])``.
-
-*The call owes what the callee's contract checks.* Natively each call runs
-the callee's contract: the arguments have the shapes the callee declares, a
-row is a row of its array, a scalar of a ``Fin[m]`` sort a point of it, and
-two arguments do not share storage where the callee writes either. Traced,
-the shapes are unified when the call is made, size by size, and a
-disagreement is refused, naming the axis. The rest are facts of the caller,
-about every point the call is made at (:func:`loopty.typing.call_facts`):
-each row in bounds, each integral scalar in its sort, the cells a gather
-picks in bounds, two rows of one array apart where the callee writes one.
-isl decides them, and Lean states each from loopty's own description of the
-call (:mod:`loopty.obligations`).
-
-*An argument is evaluated once, when the call is made*, as Python does: the
-value a scalar has then, the row its indices name then, the cells a gather
-copies then. Inlined, it is read where the callee uses it, so a call whose
-callee writes an array one of its arguments reads is refused, naming both
-(:meth:`_Inlining.refuse_by_name`).
-
-*The callee's postcondition travels into the caller.* After every call the
-callee's claim holds of what the call passed it: ``all(Me[j, k] == Me[k, j]
-...)`` of ``element`` is ``all(M[c, j, k] == M[c, k, j] ...)`` at every ``c``
-the caller calls it at, a fact of the caller decided by the call and resting
-on the callee's own postcondition fact, as a program restates its callees'.
-
-The call is recorded in the caller's term as a :class:`~loopty.term.Call`,
-with what was passed for each parameter (:class:`~loopty.term.Argument`).
-"""
+"""A kernel called inside another kernel's loops: inlined, with fresh binders."""
 
 from __future__ import annotations
 
@@ -83,9 +8,10 @@ from typing import Any, NoReturn
 import numpy as np
 import pymbolic.primitives as prim
 from lanky.prelude import FinType, FnType, Refined
-from lanky.terms import Var, current_trace, init_args, render
+from lanky.terms import Var, current_trace, render
 
 from loopty.compose import _names_in, _plus, _same, _shifted, rename_expr
+from loopty.description import fast_init_args as init_args
 from loopty.flow import domain_set
 from loopty.term import Argument, ArrType, Call
 from loopty.trace import (
@@ -113,11 +39,7 @@ _NESTING = 64
 
 
 def takes_a_function(kernel: Any) -> str | None:
-    """The first parameter of ``kernel`` of a function sort, or ``None``.
-
-    Such a kernel is compiled where it is called, with the function it is
-    passed there; on its own it has nothing to call.
-    """
+    """The first parameter of ``kernel`` of a function sort, or ``None``."""
     for name, sort in kernel.arg_types.items():
         if _function_sort(sort):
             return name
@@ -140,11 +62,7 @@ class _Refused(Exception):
 
 
 def inline(kernel: Any, tracer: Tracer, args: tuple, kwargs: dict, frame: Any) -> Any:
-    """Trace a call of ``kernel`` inside the body ``tracer`` traces, in place.
-
-    Returns what the call is in the caller's body: the value of a rule, an
-    expression in the caller's names, or ``None``. See the module docstring.
-    """
+    """Trace a call of ``kernel`` inside the body ``tracer`` traces, in place."""
     return _Inlining(kernel, tracer, frame).run(args, kwargs)
 
 
@@ -283,11 +201,7 @@ class _Inlining:
         return code.co_varnames[: code.co_argcount]
 
     def bind(self, args: tuple, kwargs: dict) -> dict[str, Any]:
-        """The call's arguments by the callee's parameter names.
-
-        A parameter before the ``/`` of the signature is positional-only, and
-        Python refuses it by name natively, so the call is refused so too.
-        """
+        """The call's arguments by the callee's parameter names."""
         names = self.parameters()
         positional = names[: self.kernel.fn.__code__.co_posonlyargcount]
         if len(args) > len(names):
@@ -312,17 +226,7 @@ class _Inlining:
         return bound
 
     def reentry_key(self, bound: Mapping[str, Any]) -> tuple[Any, tuple[int, ...]]:
-        """The callee and the code of each function it is passed, by identity.
-
-        A call made while the same kernel is being inlined is a nested use,
-        not a recursion, when it is passed other functions: the quadrature
-        rule applied to an integrand that applies it again,
-        ``integrate(lambda q: integrate(lambda p: g(p, q)))``, inlines the
-        rule twice, once per lambda. A chain of calls that never ends repeats
-        a kernel with the same code for its functions, since a program has
-        finitely many functions; that is what :meth:`refuse_recursion` looks
-        for.
-        """
+        """The callee and the code of each function it is passed, by identity."""
         codes = []
         for name, sort in self.kernel.arg_types.items():
             if _function_sort(sort):
@@ -369,17 +273,7 @@ class _Inlining:
     # {{{ where the call is made
 
     def points(self) -> tuple[tuple[str, ...], Callable[[Any], _Points]]:
-        """The caller's loops and binders around the call, and the points of them.
-
-        The loops of the caller's trace and the binders of the sums the call is
-        made inside (:attr:`loopty.trace.Tracer.open_binders`), and a function
-        of a guard, the call's path condition, which is known once the runs
-        of the caller's body are joined (:meth:`loopty.trace.Tracer.joined`).
-        It gives the points with the guard and the ``if`` clauses of the sums'
-        generators where isl can state them, the conjuncts it cannot with the
-        reason, as a statement lists them, and the points before the guard and
-        the clauses narrowed them, ``None`` when nothing did.
-        """
+        """The caller's loops and binders around the call, and the points of them."""
         tracer = self.tracer
         names = list(tracer.inames)
         bounds = list(tracer.bounds)
@@ -440,12 +334,7 @@ class _Inlining:
         return names_now, under
 
     def unseen_binders(self) -> str:
-        """Why the points of the call cannot be stated, or ``""`` when they can.
-
-        Loopty's finite domains and array domains register with the tracer.
-        A custom domain may bind a variable directly with Lanky, in which
-        case the caller cannot establish facts over its points.
-        """
+        """Why the points of the call cannot be stated, or ``""`` when they can."""
         innermost = current_trace()
         if innermost is None:
             return ""
@@ -504,33 +393,7 @@ class _Inlining:
         return self.converted(param, sort, value)
 
     def converted(self, param: str, sort: Any, value: Any) -> Any:
-        """``value`` as the callee's body computes with it: in its sort's storage.
-
-        Natively the callee's contract converts every scalar it is given into
-        the numpy type its sort is stored in (:func:`loopty.contract.native_scalar`):
-        a double given for ``np.float32`` is rounded to single precision, an
-        integer given for ``Real`` is a double, and a loop variable given for
-        ``Int`` is an ``np.int64``, which numpy computes with as a numpy type
-        and not as a Python int beside a ``float32`` (NEP 50). Inlined, the
-        value is put where the callee uses the parameter, so it is put there
-        converted, ``np.float32(x[i])``: a call the interpreter computes as the
-        contract converts (:data:`loopty.contract.CONVERSIONS`) and the
-        lowering writes as C's cast (#232). A value the caller computes in
-        that type already is put there as it is, and where an index or a
-        comparison of integers reads a conversion into ``int64`` it is left out
-        (:func:`exact`), so that ``A[i, j]`` reads as the caller's own access.
-
-        What the contract refuses natively is refused, with the fix: a value
-        that is not an integer, or is a truth value, for an integral sort; a
-        number for ``Bool``, which the contract takes only as ``0`` or ``1``; a
-        complex value for a sort that is not complex, which it takes only with
-        no imaginary part; and a literal it refuses or numpy does not convert,
-        ``300`` for ``np.int8``. The compiled kernel cannot ask those of a value
-        it computes, so a value of the caller's is refused where its type
-        allows one at all. A Python int a narrow integer does not hold where
-        the call is made is refused when the compiled run is asked for, at the
-        call's sizes (:func:`loopty.refusal.refuse_where_native_does`).
-        """
+        """``value`` as the callee's body computes with it: in its sort's storage."""
         from lanky.terms import Call
 
         from loopty.contract import CONVERSIONS, conversion_name, native_storage
@@ -560,10 +423,7 @@ class _Inlining:
         return Call(Var(name), (value,))
 
     def kinds(self, value: Any) -> set[tuple[np.dtype, bool]] | None:
-        """The types the native run may give ``value``, each with whether it is weak.
-
-        ``None`` when one is not known (:mod:`loopty.promotion`).
-        """
+        """The types the native run may give ``value``, each with whether it is weak."""
         from loopty.promotion import Promotion, _kind
 
         tracer = self.tracer
@@ -575,15 +435,7 @@ class _Inlining:
         return None if None in kinds else kinds  # type: ignore[return-value]
 
     def literal(self, param: str, sort: Any, value: Any, want: np.dtype) -> None:
-        """Refuse a literal the callee's contract refuses natively, or numpy does.
-
-        An integral one outside the integers the sort is stored in, a complex
-        one with an imaginary part for a sort that is not complex, a number
-        other than ``0`` and ``1`` for ``Bool``
-        (:func:`loopty.contract.scalar_parameters`), and one numpy does not
-        convert: ``300`` for ``np.int8``. Whether an integral one is a point
-        of its sort is a fact of the call (:func:`loopty.typing.call_facts`).
-        """
+        """Refuse a literal the callee's contract refuses natively, or numpy does."""
         import warnings
 
         from loopty.contract import (
@@ -628,11 +480,7 @@ class _Inlining:
         want: np.dtype,
         kinds: set[tuple[np.dtype, bool]],
     ) -> None:
-        """Refuse a value of the caller's that the callee's contract may refuse.
-
-        See :meth:`converted`. ``kinds`` are the types the native run may give
-        ``value``.
-        """
+        """Refuse a value of the caller's that the callee's contract may refuse."""
         from loopty.contract import integral_sort, truth_sort
 
         letters = {dtype.kind for dtype, _weak in kinds}
@@ -755,13 +603,7 @@ class _Inlining:
         value: SymArr,
         pending: list[tuple[str, Any, Any, str]],
     ) -> SymArr:
-        """An array over a domain, passed whole: its sizes unified, its points one.
-
-        The callee's binders are read as the caller's, axis by axis, so that
-        each bound settles a size of the callee; whether the two domains are
-        one set of points is asked once every size is settled
-        (:meth:`settle_all`).
-        """
+        """An array over a domain, passed whole: its sizes unified, its points one."""
         from loopty.domain import Union
 
         mine, theirs = typ.domain, value.type.domain
@@ -868,14 +710,7 @@ class _Inlining:
     def settle_all(
         self, pending: list[tuple[str, Any, Any, str]], values: dict[str, Any]
     ) -> None:
-        """Solve the callee's sizes from the axes of what it was given.
-
-        Each item is an equation between an axis of the callee's declared type,
-        in its sizes, and the length of that axis of the argument, in the
-        caller's names. A bare size is solved by it, ``n + 1`` too (``n`` is
-        the length less one), and an axis whose sizes are all known has to be
-        equal to it, as isl sees it, or the call is refused naming both.
-        """
+        """Solve the callee's sizes from the axes of what it was given."""
         sizes = self.sizes()
         while pending:
             waiting = []
@@ -1006,15 +841,7 @@ class _Inlining:
     def refuse_shared(
         self, arguments: Mapping[str, Argument], written: set[str]
     ) -> None:
-        """Refuse two arguments that share storage the way no fact can tell apart.
-
-        Natively the callee's contract refuses two array parameters that share
-        storage where it writes either; two it only reads may, ``dot(x, x)``.
-        Two rows of one array share none where their indices differ, which is
-        a fact of the call where one is written
-        (:func:`loopty.typing.call_facts`); a whole array and any part of it
-        always do, and are refused here when the callee writes either.
-        """
+        """Refuse two arguments that share storage the way no fact can tell apart."""
         rows: dict[str, list[Argument]] = {}
         for argument in arguments.values():
             if argument.kind in ("array", "row"):
@@ -1037,16 +864,7 @@ class _Inlining:
     def refuse_by_name(
         self, arguments: Mapping[str, Argument], written: set[str]
     ) -> None:
-        """Refuse an argument whose value reads an array the callee writes.
-
-        Natively an argument is evaluated once, when the call is made: a
-        scalar is the value ``A[i, 0]`` has then, a row ``A[p[i]]`` is the
-        row ``p[i]`` names then, and the cells a gather picks are copied
-        then. Inlined, the expression is put where the callee uses the
-        parameter and read again there, after whatever the callee wrote
-        before it. Where the callee writes an array the expression reads,
-        the two runs part, so the call is refused, naming both.
-        """
+        """Refuse an argument whose value reads an array the callee writes."""
         writes = {
             argument.array: argument
             for argument in arguments.values()
@@ -1107,14 +925,7 @@ class _Inlining:
         self, term: Any, proxies: Mapping[str, Any], values: Mapping[str, Any],
         returned: Any,
     ) -> Any:
-        """The callee's postcondition in the caller's names, or ``None``.
-
-        Its parameters are what the call passed (a row's cells are read
-        through the row, ``Me[j, k]`` as ``M[c, j, k]``), and its sizes what
-        they are where the call is made. A claim that names an array whole,
-        or a function the call passed, says nothing the caller's names can,
-        and is not restated.
-        """
+        """The callee's postcondition in the caller's names, or ``None``."""
         if term.post is None:
             return None
         arrays = {
@@ -1199,19 +1010,7 @@ def _has_conversion(expr: Any) -> bool:
 
 
 def exact(expr: Any, tracer: Any, *, truth: bool = False) -> Any:
-    """``expr`` without the conversions an index or a comparison of it does not need.
-
-    A scalar a called kernel is given is converted into its sort's storage
-    (:meth:`_Inlining.converted`), so a loop variable ``j`` given for
-    ``Fin[m]`` is ``np.int64(j)`` in the callee's body. Where an index reads
-    it, or a comparison, and every other value there is an integer numpy
-    computes in 64 bits or a Python int, the two hold the same number, and
-    the conversion is left out: ``A[i, j]`` and ``j < n`` are read by isl as
-    the caller's own index and guard are. So is a truth value's conversion
-    where a guard reads it (``truth``), ``np.bool(i < 2)``. Beside a value of
-    another type, ``x8[k]`` of an ``int8`` array, a Python int is computed in
-    eight bits, and the conversion stays; so it does in a value.
-    """
+    """``expr`` without the conversions an index or a comparison of it does not need."""
     if tracer is None or not _has_conversion(expr):
         return expr
     from loopty.promotion import Promotion
@@ -1285,12 +1084,7 @@ def _exact(node: Any, promotion: Any, truth: bool) -> Any:
 
 
 def _exact_unit(node: Any, promotion: Any) -> Any:
-    """``node``, an index or a comparison, without its conversions into int64.
-
-    Only where every value left in it is an integer the native run computes in
-    64 bits, or a Python int: then both hold one number, and the conversion
-    changes nothing an index or a comparison reads.
-    """
+    """``node``, an index or a comparison, without its conversions into int64."""
     if not _has_conversion(node):
         return node
     stripped = _without_int64(node)
@@ -1369,11 +1163,7 @@ def _restated(
     avoid: set[str],
     where: str,
 ) -> Any:
-    """``expr`` with the callee's names replaced by the caller's.
-
-    A binder of the claim that is named like a name of the caller's is
-    renamed, so that a value put in for a parameter is not captured by it.
-    """
+    """``expr`` with the callee's names replaced by the caller's."""
     if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
         name = expr.aggregate.name
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
@@ -1456,14 +1246,7 @@ def _restated_domain(
 
 
 def _read_when_passed(argument: Argument) -> set[str]:
-    """The arrays a native call reads to evaluate ``argument`` as it is made.
-
-    A scalar's value, the indices of a row, for a gather the cells it
-    copies and the indices that pick them, and the values a function
-    captured when it was made (:func:`_captured`); a whole array, and what a
-    function's body reads, are read only where the callee reads them, as they
-    are inlined.
-    """
+    """The arrays a native call reads to evaluate ``argument`` as it is made."""
     if argument.kind == "scalar":
         return _arrays_read(argument.value)
     if argument.kind == "row":
@@ -1482,15 +1265,7 @@ def _read_when_passed(argument: Argument) -> set[str]:
 
 
 def _captured(function: Any, seen: set[int] | None = None) -> tuple[Any, ...]:
-    """The values ``function`` captured when it was made, which a call holds.
-
-    A default, ``lambda q, saved=x[0]: ...``, a name of the caller's it
-    closes over, ``v = x[0]`` before ``lambda q: v``, and what a
-    ``functools.partial`` binds: natively each is the value it had when the
-    function was made, and inlined it is the expression that read it, read
-    again wherever the callee calls the function. A function captured in
-    turn is looked into; a kernel passed as a function captures nothing.
-    """
+    """The values ``function`` captured when it was made, which a call holds."""
     import functools
     import types
 
@@ -1526,13 +1301,7 @@ def _captured(function: Any, seen: set[int] | None = None) -> tuple[Any, ...]:
 
 
 def _held_reads(value: Any) -> set[str]:
-    """The arrays a value a function captured was read from when it was made.
-
-    An expression reads the arrays it reads a cell of; a row, ``A[p[i]]``,
-    what its indices read, its cells being read through it later; the cells
-    a gather picks, ``u[cell[c]]``, which natively are a copy, the array they
-    are copied from and the indices that pick them.
-    """
+    """The arrays a value a function captured was read from when it was made."""
     if isinstance(value, _RowView):
         return _arrays_read(value.prefix) | _held_reads(value.base)
     if isinstance(value, _GatherView):
@@ -1604,13 +1373,7 @@ def _tidy(expr: Any) -> Any:
 
 
 def _same_sort(mine: Any, theirs: Any) -> bool:
-    """Whether an array of ``theirs`` may stand for a parameter of ``mine``.
-
-    The same sort, or two sorts that are not integral and that both runs
-    store alike, ``Real`` and ``np.float64`` say. An integral sort says more
-    than its storage (``Nat`` that no cell is negative), which the callee's
-    facts rest on, so it has to be the same.
-    """
+    """Whether an array of ``theirs`` may stand for a parameter of ``mine``."""
     from loopty.contract import integral_sort, native_storage
 
     if str(mine) == str(theirs):

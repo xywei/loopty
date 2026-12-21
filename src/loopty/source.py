@@ -1,18 +1,4 @@
-"""A statement's source text, as a message names the statement.
-
-A refusal that names a pair of instances names each by the statement it is an
-instance of: ``R[i, a, b] = -R[i, a - 2, b + 2] (l2p.py:269) at i=0, a=3,
-b=7``, where the term alone could only say ``S1[i=0, a=3, b=7]``
-(:func:`instances_text`). The text is read once, when the statement is
-traced, from the file the body was written in (:func:`statement_text`), and
-kept on the statement (:attr:`loopty.term.Stmt.text`).
-
-The text is the statement as written, on one line. One longer than
-:data:`LIMIT` characters keeps what it writes into and shortens the calls on
-its right, ``y[cell[c, a]] += reduce_sum(...)``; one that is still too long,
-its whole right side, ``u[t + 1, i] = ...``. The line of the message beside it
-leads to the rest.
-"""
+"""A statement's source text, as a message names the statement."""
 
 from __future__ import annotations
 
@@ -47,12 +33,7 @@ _PARSED: dict[str, tuple[list[str], list[ast.stmt]]] = {}
 
 
 def frame_statement_text(frame: Any) -> str:
-    """The text of the statement ``frame`` is executing; see :func:`statement_text`.
-
-    The statement is found by the position of the instruction the frame is
-    at, so that of two statements on one line (``a[i] = 0; b[i] = 1``) it is
-    the one that is running.
-    """
+    """The text of the statement ``frame`` is executing; see :func:`statement_text`."""
     from loopty.bytecode import normalize_offset
 
     code = frame.f_code
@@ -67,14 +48,7 @@ def frame_statement_text(frame: Any) -> str:
 
 
 def statement_text(filename: str, line: int, column: int | None = None) -> str:
-    """The innermost statement at ``line`` of ``filename``, on one line.
-
-    At ``column`` of the line when it is given; otherwise the innermost
-    statement that starts on the line. Shortened as the module says.
-    Empty where the source cannot be read: a body made by ``exec``, or a
-    file that has changed since it was imported so that it no longer
-    parses.
-    """
+    """The innermost statement at ``line`` of ``filename``, on one line."""
     statements = _statements(filename)
     if not statements:
         return ""
@@ -160,11 +134,7 @@ class _ElidedCalls(ast.NodeTransformer):
 
 
 class _LoneGenerator(ast.NodeTransformer):
-    """A call of one generator spelled as Python spells it, ``f(x for x in y)``.
-
-    :func:`ast.unparse` writes ``f((x for x in y))``; the generator's own
-    text, without its parentheses, stands in for it as a name would.
-    """
+    """A call of one generator spelled as Python spells it, ``f(x for x in y)``."""
 
     def visit_Call(self, node: ast.Call) -> ast.Call:  # noqa: N802 - ast's name
         self.generic_visit(node)
@@ -225,11 +195,7 @@ def _nodes(expr: Any) -> Iterator[Any]:
 
 
 def checked_array(stmt: Stmt) -> str:
-    """The array a checked point loopty puts before a call reads, or ``""``.
-
-    The first array its guard reads: the cell it checks, ``perm[i] < 0 or
-    perm[i] >= n``, or the offsets, ``off[r + 1] != off[r] + cnt[r]``.
-    """
+    """The array a checked point loopty puts before a call reads, or ``""``."""
     from pymbolic.primitives import Subscript, Variable
 
     for node in _nodes(stmt.guard):
@@ -241,16 +207,7 @@ def checked_array(stmt: Stmt) -> str:
 def as_spelled(
     stmt: Stmt, *exprs: Any, binders: Iterable[Binder] = ()
 ) -> tuple[Any, ...]:
-    """``exprs`` with ``stmt``'s loops named as the source names them.
-
-    ``val[off[r] + j]``, where a program named the loop of its call over
-    ``r`` ``r_0`` (:attr:`loopty.term.Stmt.spelled`). ``binders`` are the
-    term's (:attr:`loopty.term.Term.binders`), which spell the binder of a
-    sum in ``exprs`` too: ``R[box, a, b]``, where the program named the
-    sum's ``a`` ``a_1``. As they are where two of the loops ``exprs`` use
-    are spelled alike, or where a spelling is a name the expressions use
-    for something else, which the renaming would make one.
-    """
+    """``exprs`` with ``stmt``'s loops named as the source names them."""
     from pymbolic.primitives import Variable
 
     spellings = {
@@ -291,26 +248,7 @@ def is_zeros(stmt_id: str) -> bool:
 
 
 class Named:
-    """A term's statements, each named as a message names it.
-
-    Calling it with a statement's id gives the statement as the source
-    writes it, shortened as :mod:`loopty.source` shortens it, and the line it
-    is on: ``y[r] += val[r, j] * x[col[r, j]] (spmv.py:114)``. Two statements
-    of one text and one line, the same kernel's statement in two of a
-    program's calls, are told apart by the call: ``(hexahedra.py:211,
-    hexahedra.along_r[1])``. A statement loopty adds is named by what it is:
-    the zeros a program makes an array with, ``the zeros of l2p.R
-    (l2p.py:316)``, and a point a program checks before a call, ``the check
-    of perm before travel.gather (travel.py:106)``. A statement of a term
-    written by hand, which has no text, is named by its id, ``S0``.
-
-    ``called`` names the call a statement of a program's term is in, by
-    the statement's id, ``calls`` a program's call by its label, and
-    ``arrays`` an array of the term, each by its path (``l2p.reconstruct``
-    and ``l2p.R``, :mod:`loopty.handles`); by the label and the name
-    otherwise. ``binders`` are the term's loops, which :meth:`spelled`
-    names a sum's binder by.
-    """
+    """A term's statements, each named as a message names it."""
 
     def __init__(
         self,
@@ -366,11 +304,7 @@ class Named:
         return stmt.where
 
     def spelled(self, stmt: Stmt, *exprs: Any) -> tuple[Any, ...]:
-        """``exprs`` of ``stmt``, each loop and sum as the source names it.
-
-        ``R[box, a, b]``, where a program named them ``box_0``, ``a_1`` and
-        ``b_1`` (:func:`as_spelled`).
-        """
+        """``exprs`` of ``stmt``, each loop and sum as the source names it."""
         return as_spelled(stmt, *exprs, binders=self.binders)
 
     def listed(self, stmt_ids: Iterable[str], word: str = "and") -> str:
@@ -399,23 +333,7 @@ def instances_text(
     called: Any = None,
     arrays: Any = None,
 ) -> list[str]:
-    """Instances as one message names them, in the order it names them.
-
-    Each is the statement as :class:`Named` names it and the instance's
-    coordinates by the names the source gives its loops: ``R[i, a, b] =
-    C[i, a, b] (l2p.py:267) at i=0, a=1, b=9``. An instance of the statement
-    named just before it is ``the same statement at i=0, a=3, b=7``. A
-    statement loopty adds has the cell it is at for its coordinates, which
-    no loop of the source runs over: the zeros a program makes an array
-    with, ``the zeros of l2p.R (l2p.py:316) at R[0, 1, 2]``, and a point
-    it checks, ``the check of perm before gather (travel.py:106) at
-    perm[3]``. A statement with no source text, of a term written by hand,
-    is named by its id, ``S1[i=0, a=3, b=7]``, as the witness in a fact's
-    provenance names it.
-
-    ``stmts`` are the term's statements, by id or as :class:`Named` names
-    them; ``called`` and ``arrays`` are :class:`Named`'s, for the first.
-    """
+    """Instances as one message names them, in the order it names them."""
     named = (
         stmts
         if isinstance(stmts, Named)
@@ -442,12 +360,7 @@ def instances_text(
 
 
 def _at_cell(stmt: Stmt, coords: Mapping[str, int]) -> str:
-    """`` at R[0, 1, 2]``: an instance of a statement loopty adds, by its cell.
-
-    The zeros' cell is the one they store, and an element's check the cell
-    it reads; the rows' check of a row's offsets is at the row, and the
-    check of the first offset is at no instance but its one.
-    """
+    """`` at R[0, 1, 2]``: an instance of a statement loopty adds, by its cell."""
     values = [str(coords.get(name, name)) for name in stmt.inames]
     if not values:
         return ""
@@ -458,10 +371,7 @@ def _at_cell(stmt: Stmt, coords: Mapping[str, int]) -> str:
 
 
 def _at_coords(stmt: Stmt, coords: Mapping[str, int]) -> str:
-    """`` at i=0, a=3, b=7``: an instance's coordinates, by the source's names.
-
-    Empty for a statement in no loop, whose one instance needs none.
-    """
+    """`` at i=0, a=3, b=7``: an instance's coordinates, by the source's names."""
     spelled = dict(zip(stmt.inames, stmt.spelled, strict=False))
     inner = ", ".join(
         f"{spelled.get(name, name)}={value}" for name, value in coords.items()

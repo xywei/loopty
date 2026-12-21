@@ -1,11 +1,4 @@
-"""Forward error bounds for bounded, straight-line binary64 postconditions.
-
-For round-to-nearest with gradual underflow, the absolute rounding error of
-a finite result of magnitude at most M is at most 2**-53 M + 2**-1075.
-Each operation introduces an independent error in this interval. Using
-separate errors weakens the theorem and covers either tie. All bounds and
-the coefficients of the resulting affine form are exact rationals.
-"""
+"""Forward error bounds for bounded, straight-line binary64 postconditions."""
 
 from __future__ import annotations
 

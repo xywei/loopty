@@ -349,13 +349,7 @@ def explain(
     sizes: Mapping[str, int] | None = None,
     of: Array | Call | Statement | None = None,
 ) -> Explanation:
-    """Follow one source iteration through a checked schedule.
-
-    The point gives original loop indices, not destination array indices.
-    Pass concrete integer sizes for the domain parameters. Only a surviving
-    statement with stable identity can be selected. A contracted array also
-    needs a serial schedule with a single exact affine writer.
-    """
+    """Follow one source iteration through a checked schedule."""
     stmt = _select(schedule, of)
     point = dict(point)
     sizes = {} if sizes is None else dict(sizes)

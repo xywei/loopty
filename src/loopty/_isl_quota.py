@@ -1,29 +1,4 @@
-"""Deterministic C-level operation quota for ``islpy`` queries.
-
-Presburger arithmetic decision procedures (and multi-disjunct set/map
-operations such as subtraction, coalescing, and transitive projection) are
-doubly-exponential in the worst case. Without an operation bound, a single
-pathological schedule or dependence check can hang for hours.
-
-This module exposes a default-on, deterministic C-level quota built directly on
-isl's native ``isl_ctx_set_max_operations`` / ``isl_ctx_reset_operations``
-mechanism:
-
-* :func:`default_isl_max_ops` reads ``LOOPTY_ISL_MAX_OPS`` (defaults to
-  :data:`DEFAULT_ISL_MAX_OPS`, calibrated so zero real Loopty schedules trip it
-  while doubly-exponential blowups abort in ~1–3 s; ``0`` disables the quota).
-* :func:`isl_quota` is a context manager that activates the quota on an
-  ``isl.Context``, resets the operation counter, converts isl's quota
-  ``isl.Error`` into an actionable :class:`IslQuotaExceeded`, cleanly resets
-  the context so subsequent calls on the same ``ctx`` continue to succeed, and
-  restores the prior quota in ``finally:``.
-* :class:`IslQuotaExceeded` carries the limit, operation label, offending
-  set/map dimensions and disjunct counts when available, and a concrete
-  remediation hint.
-
-``islpy`` is imported lazily inside the runtime helpers so importing this
-module (or top-level ``loopty``) incurs zero ``islpy``/``loopy`` startup cost.
-"""
+"""Deterministic C-level operation quota for ``islpy`` queries."""
 
 from __future__ import annotations
 
@@ -71,11 +46,7 @@ def _validate_max_ops(value: Any, *, source: str = "max_ops") -> int:
 
 
 def default_isl_max_ops() -> int:
-    """Return the active default ISL operation quota from ``LOOPTY_ISL_MAX_OPS``.
-
-    Returns :data:`DEFAULT_ISL_MAX_OPS` when ``LOOPTY_ISL_MAX_OPS`` is unset or
-    blank, or ``0`` when explicitly disabled via ``LOOPTY_ISL_MAX_OPS=0``.
-    """
+    """Return the active default ISL operation quota from ``LOOPTY_ISL_MAX_OPS``."""
     raw = os.environ.get(ENV_ISL_MAX_OPS)
     if raw is None or not raw.strip():
         return DEFAULT_ISL_MAX_OPS
@@ -220,26 +191,7 @@ def isl_quota(
     label: str = "isl operation",
     objects: Sequence[Any] = (),
 ) -> Iterator[int]:
-    """Bound ISL C-level operations on ``ctx`` for the duration of the block.
-
-    Parameters
-    ----------
-    ctx:
-        Target ``isl.Context``. When ``None``, inferred from ``objects`` or
-        ``isl.DEFAULT_CONTEXT``.
-    max_ops:
-        Maximum ISL operations allowed. ``None`` uses
-        :func:`default_isl_max_ops` (or inherits an already-active outer quota
-        without resetting its counter). ``0`` disables the quota inside the
-        block.
-    label:
-        Human-readable description of the operation (e.g. ``"oracle.is_monotone"``)
-        included in :class:`IslQuotaExceeded`.
-    objects:
-        Optional ISL sets/maps involved in the query; their dimensions and
-        disjunct counts are included in :class:`IslQuotaExceeded` when the quota
-        trips.
-    """
+    """Bound ISL C-level operations on ``ctx`` for the duration of the block."""
     resolved_ctx = _resolve_ctx(ctx, objects)
     prev = int(resolved_ctx.get_max_operations())
 

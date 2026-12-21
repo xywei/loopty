@@ -35,11 +35,7 @@ class SlotComparison:
 def compare_slots(
     left: Schedule, right: Schedule, *, array: Array | Kept
 ) -> SlotComparison:
-    """Do the placements of this array agree on every accessed cell?
-
-    Compare logical coordinates in a window. Allocation, ownership, strides,
-    physical addresses and iteration order are independent questions.
-    """
+    """Do the placements of this array agree on every accessed cell?"""
     _common_domain(left, right)
     name = left._array(array, "compare_slots")
     if name not in left.windows or name not in right.windows:

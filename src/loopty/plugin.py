@@ -1,19 +1,4 @@
-"""loopty's plugin surface: the objects lanky discovers by entry point.
-
-lanky never imports loopty. It reads the entry-point groups ``lanky.theories``,
-``lanky.oracles``, ``lanky.executors``, ``lanky.verbs``, and
-``lanky.lemma_libraries``, and every one of loopty's entries points into this
-module. Keeping them here, rather than at the class definitions, means the
-import path in ``pyproject.toml`` does not move when a class does.
-
-* :class:`KernelTheory` turns decorated kernels into facts.
-* :class:`IslOracle` decides the Presburger ones, with witnesses.
-* :class:`StorageOracle` rechecks retained storage-phase evidence.
-* :class:`LoopyExecutor` runs kernels and schedules through loopy.
-* :class:`RunVerb` is the ``run`` subcommand of both commands.
-* :class:`AttentionLemmaLibrary` supplies audited Lean proofs for
-  :mod:`loopty.stdlib.attention`.
-"""
+"""loopty's plugin surface: the objects lanky discovers by entry point."""
 
 from __future__ import annotations
 
@@ -38,17 +23,7 @@ __all__ = [
 
 
 class AttentionLemmaLibrary:
-    """Pre-proved Lean 4 + Mathlib lemma library for :mod:`loopty.stdlib.attention`.
-
-    Implements ``lanky``'s ``LemmaLibrary`` protocol structurally (``name``,
-    ``module``, and ``proof_of``) so it works cleanly with both ``lanky 0.9.0``
-    and newer ``lanky`` versions providing ``TableLemmaLibrary`` and the
-    ``lanky.lemma_libraries`` entry-point group.
-
-    Proofs are loaded lazily from ``loopty.stdlib.attention_proofs`` only when
-    a claim from ``loopty.stdlib.attention`` is queried, keeping core imports
-    one-way and avoiding eager imports of ``loopty.stdlib``.
-    """
+    """Pre-proved Lean 4 + Mathlib lemma library for :mod:`loopty.stdlib.attention`."""
 
     name: str = "loopty-attention"
     module: str = "loopty.stdlib.attention"

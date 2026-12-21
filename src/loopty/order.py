@@ -67,11 +67,7 @@ _common_domain = common_domain
 
 
 def compare_order(left: Schedule, right: Schedule) -> OrderComparison:
-    """Compare strict logical order, irrespective of names and schedule depth.
-
-    Apply two recipes to one base. This compares statement instances only,
-    without a claim about reduction terms, addresses, code or runtime.
-    """
+    """Compare strict logical order, irrespective of names and schedule depth."""
     _common_domain(left, right)
     lhs, rhs = _before(left), _before(right)
     for side, difference in (("left", lhs.subtract(rhs)), ("right", rhs.subtract(lhs))):

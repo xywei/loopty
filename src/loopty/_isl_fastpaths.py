@@ -1,42 +1,4 @@
-"""Timsort-style guarded fast-path tiers for :mod:`loopty.oracle`.
-
-Loopty's own :class:`~loopty.oracle.IslOracle` decides Presburger arithmetic
-questions (emptiness, subset, bijectivity, monotonicity) that arise during
-type checking and schedule verification. General Presburger elimination in
-``isl`` handles arbitrary polyhedra, unions, and quasi-affine divs, but most
-real verification queries have far simpler structure: identical operands,
-axis-aligned boxes, 2-variable difference/triangular/sliding-window bounds, or
-separable multi-dimensional products.
-
-This module implements five strictly-ordered tiers mirroring Timsort's
-guarded specialization philosophy:
-
-* **Tier 0 (Canonical Structural / Trivial Cache)**: O(1) identity, ``isl``
-  ``plain_*`` sound under-approximations (``plain_is_empty``,
-  ``plain_is_universe``, ``plain_is_equal``, ``plain_is_injective``,
-  ``plain_is_single_valued``), and a bounded thread-safe structural LRU cache.
-* **Tier 1 (Axis-Aligned Hyper-Rectangle / Box Interval Solver)**: O(d)
-  interval arithmetic for single-basic-set constant and symbolic-parameter
-  boxes, plus affine/Euclidean-split bijectivity and monotone schedule checks
-  (including statement-tagged multi-statement schedules).
-* **Tier 2 (Difference-Bound / Triangular & Banded-Window Solver)**: Exact
-  integer Difference-Bound Matrix (DBM) closure over ``{0} U params U dims``
-  for 2-variable difference constraints (``0 <= j <= i``, ``i - W < j <= i``,
-  diagonal shifts, inequality dependences) leveraging total unimodularity.
-* **Tier 3 (Separable Product-Domain Decomposition)**: Union-find detection of
-  independent coordinate blocks in multi-dimensional sets and maps, factoring
-  5D–6D joint polyhedra into tiny independent 1D–2D sub-queries.
-* **Tier 4 (Exact ISL Fallback)**: Handled by :mod:`loopty.oracle` under
-  :func:`~loopty._isl_quota.isl_quota` whenever Tiers 0–3 return ``None`` or
-  ``LOOPTY_ISL_FASTPATHS=0``.
-
-**Soundness invariant**: Every fast path returns a decision ONLY when provably
-equivalent to the exact ``isl`` decision, and returns ``None`` whenever any
-structure falls outside its exact precondition.
-
-**Lazy-import invariant**: This module has zero top-level imports of ``islpy``,
-``loopy``, ``lanky``, or ``numpy``.
-"""
+"""Timsort-style guarded fast-path tiers for :mod:`loopty.oracle`."""
 
 from __future__ import annotations
 
@@ -99,13 +61,7 @@ _IR_CACHE_CAPACITY = 512
 
 @dataclass(frozen=True)
 class FastDecision:
-    """Result of a guarded fast-path check.
-
-    ``value`` is the provably exact boolean answer.
-    ``tier`` names the tier that decided it (``"tier0"`` .. ``"tier3"``).
-    ``witness`` optionally carries an exact concrete counterexample tuple for
-    non-parametric refutations so callers can skip ``isl`` sampling as well.
-    """
+    """Result of a guarded fast-path check."""
 
     value: bool
     tier: str
@@ -230,6 +186,20 @@ def _make_cache_key(op: str, *objs: Any) -> tuple[Any, ...] | None:
     return (op, *(_StructKey(o) for o in objs))
 
 
+def _tier0_cache_hit(
+    op: str, *objs: Any, only_true: bool = True
+) -> FastDecision | None:
+    if not _STRUCT_CACHE:
+        return None
+    key = _make_cache_key(op, *objs)
+    if key is None:
+        return None
+    cached = _cache_get(key)
+    if cached is None or (only_true and cached is not True):
+        return None
+    return FastDecision(bool(cached), "tier0")
+
+
 def _tier0_is_empty(obj: Any) -> FastDecision | None:
     plain_empty = getattr(obj, "plain_is_empty", None)
     if callable(plain_empty) and plain_empty():
@@ -238,13 +208,7 @@ def _tier0_is_empty(obj: Any) -> FastDecision | None:
         plain_univ = getattr(obj, "plain_is_universe", None)
         if callable(plain_univ) and plain_univ():
             return FastDecision(False, "tier0")
-    if _STRUCT_CACHE:
-        key = _make_cache_key("empty", obj)
-        if key is not None:
-            cached = _cache_get(key)
-            if cached is not None:
-                return FastDecision(bool(cached), "tier0")
-    return None
+    return _tier0_cache_hit("empty", obj, only_true=False)
 
 
 def _tier0_is_subset(small: Any, large: Any) -> FastDecision | None:
@@ -252,37 +216,24 @@ def _tier0_is_subset(small: Any, large: Any) -> FastDecision | None:
         return None
     if small.get_ctx() != large.get_ctx() or not small.has_equal_space(large):
         return None
-    if small is large:
+    if (
+        small is large
+        or small.plain_is_empty()
+        or large.plain_is_universe()
+        or small.plain_is_equal(large)
+    ):
         return FastDecision(True, "tier0")
-    if small.plain_is_empty():
-        return FastDecision(True, "tier0")
-    if large.plain_is_universe():
-        return FastDecision(True, "tier0")
-    if small.plain_is_equal(large):
-        return FastDecision(True, "tier0")
-    if _STRUCT_CACHE:
-        key = _make_cache_key("subset", small, large)
-        if key is not None:
-            cached = _cache_get(key)
-            if cached is True:
-                return FastDecision(True, "tier0")
-    return None
+    return _tier0_cache_hit("subset", small, large)
 
 
 def _tier0_is_bijective(a_map: Any) -> FastDecision | None:
     if not _is_basic_isl_map(a_map):
         return None
-    if a_map.plain_is_empty():
+    if a_map.plain_is_empty() or (
+        a_map.plain_is_injective() and a_map.plain_is_single_valued()
+    ):
         return FastDecision(True, "tier0")
-    if a_map.plain_is_injective() and a_map.plain_is_single_valued():
-        return FastDecision(True, "tier0")
-    if _STRUCT_CACHE:
-        key = _make_cache_key("bijective", a_map)
-        if key is not None:
-            cached = _cache_get(key)
-            if cached is True:
-                return FastDecision(True, "tier0")
-    return None
+    return _tier0_cache_hit("bijective", a_map)
 
 
 def _tier0_is_bijection_on(a_map: Any, domain: Any) -> FastDecision | None:
@@ -292,13 +243,7 @@ def _tier0_is_bijection_on(a_map: Any, domain: Any) -> FastDecision | None:
         return None
     if domain.plain_is_empty():
         return FastDecision(True, "tier0")
-    if _STRUCT_CACHE:
-        key = _make_cache_key("bijection_on", a_map, domain)
-        if key is not None:
-            cached = _cache_get(key)
-            if cached is True:
-                return FastDecision(True, "tier0")
-    return None
+    return _tier0_cache_hit("bijection_on", a_map, domain)
 
 
 def _tier0_is_monotone(schedule: Any, deps: Any) -> FastDecision | None:
@@ -308,13 +253,7 @@ def _tier0_is_monotone(schedule: Any, deps: Any) -> FastDecision | None:
         return None
     if deps.plain_is_empty():
         return FastDecision(True, "tier0")
-    if _STRUCT_CACHE:
-        key = _make_cache_key("monotone", schedule, deps)
-        if key is not None:
-            cached = _cache_get(key)
-            if cached is True:
-                return FastDecision(True, "tier0")
-    return None
+    return _tier0_cache_hit("monotone", schedule, deps)
 
 
 # }}}
@@ -550,11 +489,7 @@ def _parse_tuple_header(
     known_vars: set[str],
     synth_prefix: str,
 ) -> tuple[str, list[str], list[tuple[str, str]]] | None:
-    """Parse ``TupleName[slot0, slot1, ...]``.
-
-    Returns ``(tuple_name, dim_names, deferred_equalities)`` where each deferred
-    equality is ``(dim_name, rhs_expr_text)``.
-    """
+    """Parse ``TupleName[slot0, slot1, ...]``."""
     s = tuple_text.strip()
     lb = s.find("[")
     rb = s.rfind("]")
@@ -974,12 +909,7 @@ def _derive_param_bounds(
 ) -> tuple[
     dict[str, int], dict[str, int], dict[tuple[tuple[str, int], ...], int], bool
 ]:
-    """Derive constant param bounds ``p_lo``, ``p_hi``, and linear lower constants.
-
-    Returns ``(p_lo, p_hi, lin_min_const, contradiction)`` where
-    ``lin_min_const[coeffs]`` records the sharpest known ``const`` such that
-    ``const + sum(c*P) >= 0`` holds (smaller ``const`` is stronger).
-    """
+    """Derive constant param bounds ``p_lo``, ``p_hi``, and linear lower constants."""
     p_lo: dict[str, int] = {}
     p_hi: dict[str, int] = {}
     lin_best: dict[tuple[tuple[str, int], ...], int] = {}
@@ -1263,7 +1193,9 @@ def _tier1_is_empty(a_set: Any) -> FastDecision | None:
     return FastDecision(res, "tier1")
 
 
-def _tier1_is_subset(small: Any, large: Any) -> FastDecision | None:
+def _parse_subset_pair(
+    small: Any, large: Any
+) -> tuple[_ParsedSet, _ParsedSet | None] | None:
     if not (_is_basic_isl_set(small) and _is_basic_isl_set(large)):
         return None
     if small.get_ctx() != large.get_ctx() or not small.has_equal_space(large):
@@ -1272,24 +1204,26 @@ def _tier1_is_subset(small: Any, large: Any) -> FastDecision | None:
     if p_small is None:
         return None
     if p_small.is_false:
+        return p_small, None
+    p_large = _parse_single_set(large)
+    return None if p_large is None else (p_small, p_large)
+
+
+def _tier1_is_subset(small: Any, large: Any) -> FastDecision | None:
+    pair = _parse_subset_pair(small, large)
+    if pair is None:
+        return None
+    p_small, p_large = pair
+    if p_large is None:
         return FastDecision(True, "tier1")
     b_small = _extract_box(p_small)
-    if b_small is None:
-        return None
-    p_large = _parse_single_set(large)
-    if p_large is None:
-        return None
-    b_large = _extract_box(p_large)
-    if b_large is None:
+    b_large = _extract_box(p_large) if b_small is not None else None
+    if b_small is None or b_large is None:
         return None
     if not p_large.is_false and p_small.dims != p_large.dims:
-        # Canonicalize dimension names by position before box comparison.
         b_large = _rename_box_dims(b_large, p_small.dims)
     res = _box_is_subset(b_small, b_large)
-    if res is None:
-        return None
-    ok, witness = res
-    return FastDecision(ok, "tier1", witness=witness)
+    return None if res is None else FastDecision(res[0], "tier1", witness=res[1])
 
 
 def _rename_box_dims(box: _Box, target_dims: tuple[str, ...]) -> _Box:
@@ -1492,14 +1426,7 @@ def _extract_map_func_form(piece: _ParsedMapPiece) -> _MapFuncForm | None:
 
 
 def _func_form_is_bijective(form: _MapFuncForm) -> bool:
-    """Check if a single functional map piece is provably bijective.
-
-    Because every output is functionally determined by inputs (direct affine
-    formula or exact Euclidean split), the piece is automatically single-valued!
-    To prove injectivity, we verify that every input variable ``x_i`` (not
-    already fixed to a constant by input constraints) can be uniquely recovered
-    from the output expressions via triangular substitution.
-    """
+    """Check if a single functional map piece is provably bijective."""
     in_dims = form.piece.in_dims
     in_set = set(in_dims)
 
@@ -1561,46 +1488,7 @@ def _func_form_is_bijective(form: _MapFuncForm) -> bool:
 
 def _tier1_is_bijective(a_map: Any) -> FastDecision | None:
     pieces = _parse_map_pieces(a_map, max_pieces=16)
-    if pieces is None:
-        return None
-    if not pieces:
-        return FastDecision(True, "tier1")
-
-    forms: list[_MapFuncForm] = []
-    for piece in pieces:
-        form = _extract_map_func_form(piece)
-        if form is None:
-            # Check obvious non-injectivity / non-single-valuedness on single piece
-            if len(pieces) == 1:
-                neg = _tier1_detect_non_bijective(piece)
-                if neg is False:
-                    return FastDecision(False, "tier1")
-            return None
-        forms.append(form)
-
-    if len(forms) == 1:
-        if _func_form_is_bijective(forms[0]):
-            return FastDecision(True, "tier1")
-        neg = _tier1_detect_non_bijective(pieces[0])
-        if neg is False:
-            return FastDecision(False, "tier1")
-        return None
-
-    # Multi-piece map: sound disjoint-tag theorem!
-    # Every piece must fix in_dims[0] to a distinct constant AND out_dims[0] to a
-    # distinct constant (or handle expanded small tag ranges like 0 <= s <= 1).
-    in_tags: set[int] = set()
-    out_tags: set[int] = set()
-    for form in forms:
-        if form.fixed_in0 is None or form.fixed_out0 is None:
-            return None
-        if form.fixed_in0 in in_tags or form.fixed_out0 in out_tags:
-            return None
-        in_tags.add(form.fixed_in0)
-        out_tags.add(form.fixed_out0)
-        if not _func_form_is_bijective(form):
-            return None
-    return FastDecision(True, "tier1")
+    return None if pieces is None else _tier1_is_bijective_pieces(pieces)
 
 
 def _tier1_detect_non_bijective(piece: _ParsedMapPiece) -> bool | None:
@@ -1824,10 +1712,7 @@ def _tier1_is_bijection_on(a_map: Any, domain: Any) -> FastDecision | None:
 
 @dataclass(frozen=True)
 class _DBM:
-    """Integer Difference-Bound system over vertices ``V = [0] + params + dims``.
-
-    Edge ``dist[a][b] = w`` represents ``v[b] - v[a] <= w``.
-    """
+    """Integer Difference-Bound system over vertices ``V = [0] + params + dims``."""
 
     nodes: tuple[str, ...]  # ("__zero__", *params, *dims)
     n_params: int
@@ -1970,59 +1855,55 @@ def _dbm_is_empty(dbm: _DBM) -> bool:
     return neg_cycle
 
 
-def _dbm_is_subset(small: _DBM, large: _DBM) -> tuple[bool, tuple[int, ...] | None]:
-    """Exact DBM subset decision: ``small <= large``."""
-    if small.trivially_empty:
-        return True, None
+def _dbm_subset_closed(
+    small: _DBM, dist_s: list[list[int | None]], large: _DBM
+) -> tuple[bool, tuple[int, ...] | None]:
+    """Exact DBM subset decision given pre-closed ``dist_s`` for ``small``."""
     n_nodes = len(small.nodes)
-    dist_s, neg_cycle = _dbm_close(n_nodes, small.edges)
-    if neg_cycle:
-        return True, None
     if large.trivially_empty:
         if small.n_params == 0:
             sol = _dbm_sample_solution(n_nodes, list(small.edges))
             if sol is not None:
                 return False, tuple(sol[1 + small.n_params :])
         return False, None
-
     for a, b, w_b in large.edges:
         w_s = dist_s[a][b]
         if w_s is None or w_s > w_b:
-            # Provably NOT a subset! If non-parametric, build exact witness point.
             if small.n_params == 0:
-                aug = [*small.edges, (b, a, -(w_b + 1))]
-                sol = _dbm_sample_solution(n_nodes, aug)
+                sol = _dbm_sample_solution(
+                    n_nodes, [*small.edges, (b, a, -(w_b + 1))]
+                )
                 if sol is not None:
                     return False, tuple(sol[1 + small.n_params :])
             return False, None
     return True, None
 
 
+def _dbm_is_subset(small: _DBM, large: _DBM) -> tuple[bool, tuple[int, ...] | None]:
+    """Exact DBM subset decision: ``small <= large``."""
+    if small.trivially_empty:
+        return True, None
+    dist_s, neg_cycle = _dbm_close(len(small.nodes), small.edges)
+    if neg_cycle:
+        return True, None
+    return _dbm_subset_closed(small, dist_s, large)
+
+
 def _tier2_is_empty(a_set: Any) -> FastDecision | None:
     parsed = _parse_single_set(a_set)
-    if parsed is None:
-        return None
-    dbm = _extract_dbm(parsed)
-    if dbm is None:
-        return None
-    return FastDecision(_dbm_is_empty(dbm), "tier2")
+    dbm = _extract_dbm(parsed) if parsed is not None else None
+    return None if dbm is None else FastDecision(_dbm_is_empty(dbm), "tier2")
 
 
 def _tier2_is_subset(small: Any, large: Any) -> FastDecision | None:
-    if not (_is_basic_isl_set(small) and _is_basic_isl_set(large)):
+    pair = _parse_subset_pair(small, large)
+    if pair is None:
         return None
-    if small.get_ctx() != large.get_ctx() or not small.has_equal_space(large):
-        return None
-    p_small = _parse_single_set(small)
-    if p_small is None:
-        return None
-    if p_small.is_false:
+    p_small, p_large = pair
+    if p_large is None:
         return FastDecision(True, "tier2")
     dbm_s = _extract_dbm(p_small)
     if dbm_s is None:
-        return None
-    p_large = _parse_single_set(large)
-    if p_large is None:
         return None
     if not p_large.is_false and p_large.dims != p_small.dims:
         p_large = _rename_parsed_set_dims(p_large, p_small.dims)
@@ -2059,10 +1940,7 @@ def _rename_parsed_set_dims(
 def _build_schedule_time_fns(
     schedule: Any,
 ) -> tuple[bool, dict[int | None, _MapFuncForm]] | None:
-    """Parse ``schedule`` into single-piece (key ``None``) or tag-keyed forms.
-
-    Returns ``(is_tagged, table)`` or ``None``.
-    """
+    """Parse ``schedule`` into single-piece (key ``None``) or tag-keyed forms."""
     pieces = _get_map_pieces_cached(schedule, max_pieces=16)
     if pieces is None or not pieces:
         return None
@@ -2119,10 +1997,7 @@ def _diff_sign_from_subst(
     diff_coeffs: dict[str, int],
     dep_in_eqs: dict[str, int],
 ) -> tuple[int | None, int | None]:
-    """Evaluate ``diff`` after substituting any fixed input constants.
-
-    Returns ``(min_bound, max_bound)`` where ``None`` means unbounded/unknown.
-    """
+    """Evaluate ``diff`` after substituting any fixed input constants."""
     c = diff_const
     rem: dict[str, int] = {}
     for k, v in diff_coeffs.items():
@@ -2184,10 +2059,7 @@ def _check_piece_monotone(
     dst_form: _MapFuncForm,
     dep: _ParsedMapPiece,
 ) -> tuple[bool | None, str]:
-    """Check if ``T_src(x) <_{lex} T_dst(x')`` holds on dependence piece ``dep``.
-
-    Returns ``(True, tier)`` when provably monotone, ``(None, "")`` otherwise.
-    """
+    """Check if ``T_src(x) <_{lex} T_dst(x')`` holds on dependence piece ``dep``."""
     src_out_dims = src_form.piece.out_dims
     dst_out_dims = dst_form.piece.out_dims
     if len(src_out_dims) != len(dst_out_dims):
@@ -2460,32 +2332,31 @@ def _format_lin_constraint(c: _LinConstraint) -> str:
     return f"{lhs} = 0" if c.is_eq else f"{lhs} >= 0"
 
 
+def _isl_body(is_false: bool, constraints: tuple[_LinConstraint, ...]) -> str:
+    if is_false:
+        return "false"
+    if constraints:
+        return " and ".join(_format_lin_constraint(c) for c in constraints)
+    return "true"
+
+
 def _parsed_set_to_isl(parsed: _ParsedSet, ctx: Any) -> Any:
     import islpy as isl
 
     p_prefix = f"[{', '.join(parsed.params)}] -> " if parsed.params else ""
-    d_list = ", ".join(parsed.dims)
-    if parsed.is_false:
-        body = "false"
-    elif parsed.constraints:
-        body = " and ".join(_format_lin_constraint(c) for c in parsed.constraints)
-    else:
-        body = "true"
-    return isl.Set.read_from_str(ctx, f"{p_prefix}{{ [{d_list}] : {body} }}")
+    body = _isl_body(parsed.is_false, parsed.constraints)
+    return isl.Set.read_from_str(
+        ctx, f"{p_prefix}{{ [{', '.join(parsed.dims)}] : {body} }}"
+    )
 
 
 def _parsed_map_to_isl(piece: _ParsedMapPiece, ctx: Any) -> Any:
     import islpy as isl
 
     p_prefix = f"[{', '.join(piece.params)}] -> " if piece.params else ""
+    body = _isl_body(piece.is_false, piece.constraints)
     in_list = ", ".join(piece.in_dims)
     out_list = ", ".join(piece.out_dims)
-    if piece.is_false:
-        body = "false"
-    elif piece.constraints:
-        body = " and ".join(_format_lin_constraint(c) for c in piece.constraints)
-    else:
-        body = "true"
     return isl.Map.read_from_str(
         ctx, f"{p_prefix}{{ [{in_list}] -> [{out_list}] : {body} }}"
     )
@@ -2727,62 +2598,60 @@ def _sample_block_point(block: _ParsedSet, ctx: Any) -> tuple[int, ...] | None:
         )
 
 
+def _partition_constraints_by_blocks(
+    constraints: tuple[_LinConstraint, ...],
+    blocks: list[tuple[str, ...]],
+) -> tuple[list[list[_LinConstraint]], list[set[str]], bool]:
+    """Split linear constraints across coordinate blocks; report param disjointness."""
+    dim_to_block = {d: bi for bi, b_dims in enumerate(blocks) for d in b_dims}
+    block_cs: list[list[_LinConstraint]] = [[] for _ in blocks]
+    block_params: list[set[str]] = [set() for _ in blocks]
+    pure_param_cs: list[_LinConstraint] = []
+    for c in constraints:
+        touched_b = {dim_to_block[k] for k, _ in c.coeffs if k in dim_to_block}
+        touched_p = {k for k, _ in c.coeffs if k not in dim_to_block}
+        if not touched_b:
+            pure_param_cs.append(c)
+        elif len(touched_b) == 1:
+            bi = next(iter(touched_b))
+            block_cs[bi].append(c)
+            block_params[bi].update(touched_p)
+        else:  # pragma: no cover - union-find guarantees <= 1 block per constraint
+            raise AssertionError("constraint crosses blocks")
+
+    def _are_disjoint() -> bool:
+        seen: set[str] = set()
+        for bp in block_params:
+            if seen & bp:
+                return False
+            seen.update(bp)
+        return True
+
+    disjoint = _are_disjoint()
+    for pc in pure_param_cs:
+        pc_p = {k for k, _ in pc.coeffs}
+        owners = [bi for bi, bp in enumerate(block_params) if bp & pc_p]
+        if len(owners) == 1:
+            block_cs[owners[0]].append(pc)
+            block_params[owners[0]].update(pc_p)
+        else:
+            disjoint = False
+            for bi in range(len(blocks)):
+                block_cs[bi].append(pc)
+                block_params[bi].update(pc_p)
+    if disjoint:
+        disjoint = _are_disjoint()
+    return block_cs, block_params, disjoint
+
+
 def _partition_set_constraints(
     parsed: _ParsedSet,
     blocks: list[tuple[str, ...]],
 ) -> tuple[list[_ParsedSet], bool]:
     """Split ``parsed`` into per-block sets and report ``disjoint_params``."""
-    dim_to_block: dict[str, int] = {}
-    for bi, b_dims in enumerate(blocks):
-        for d in b_dims:
-            dim_to_block[d] = bi
-
-    block_cs: list[list[_LinConstraint]] = [[] for _ in blocks]
-    block_params: list[set[str]] = [set() for _ in blocks]
-    pure_param_cs: list[_LinConstraint] = []
-
-    for c in parsed.constraints:
-        touched_blocks = {dim_to_block[k] for k, _ in c.coeffs if k in dim_to_block}
-        touched_params = {k for k, _ in c.coeffs if k not in dim_to_block}
-        if not touched_blocks:
-            pure_param_cs.append(c)
-        elif len(touched_blocks) == 1:
-            bi = next(iter(touched_blocks))
-            block_cs[bi].append(c)
-            block_params[bi].update(touched_params)
-        else:  # pragma: no cover - union-find guarantees <= 1 block per constraint
-            raise AssertionError("constraint crosses blocks")
-
-    # Determine whether parameters are strictly disjoint across blocks.
-    seen_params: set[str] = set()
-    disjoint_params = True
-    for bp in block_params:
-        if seen_params & bp:
-            disjoint_params = False
-            break
-        seen_params.update(bp)
-
-    # Pure param constraints touching params of multiple blocks also break disjointness.
-    for pc in pure_param_cs:
-        pc_params = {k for k, _ in pc.coeffs}
-        owner_blocks = [bi for bi, bp in enumerate(block_params) if bp & pc_params]
-        if len(owner_blocks) == 1:
-            block_cs[owner_blocks[0]].append(pc)
-            block_params[owner_blocks[0]].update(pc_params)
-        else:
-            disjoint_params = False
-            for bi in range(len(blocks)):
-                block_cs[bi].append(pc)
-                block_params[bi].update(pc_params)
-
-    # Re-check disjointness after assigning pure param constraints.
-    if disjoint_params:
-        seen2: set[str] = set()
-        for bp in block_params:
-            if seen2 & bp:
-                disjoint_params = False
-                break
-            seen2.update(bp)
+    block_cs, block_params, disjoint_params = _partition_constraints_by_blocks(
+        parsed.constraints, blocks
+    )
 
     sub_sets: list[_ParsedSet] = []
     for bi, b_dims in enumerate(blocks):
@@ -2901,16 +2770,12 @@ def _tier3_is_subset_parsed(
 
 def _tier3_is_subset(small: Any, large: Any) -> FastDecision | None:
     """Factor ``small <= large`` across independent coordinate blocks."""
-    if not (_is_basic_isl_set(small) and _is_basic_isl_set(large)):
+    pair = _parse_subset_pair(small, large)
+    if pair is None:
         return None
-    if small.get_ctx() != large.get_ctx() or not small.has_equal_space(large):
-        return None
-    p_small = _parse_single_set(small)
-    if p_small is None:
-        return None
-    p_large = _parse_single_set(large)
+    p_small, p_large = pair
     if p_large is None:
-        return None
+        return FastDecision(True, "tier3")
     return _tier3_is_subset_parsed(p_small, p_large, small.get_ctx())
 
 
@@ -2927,42 +2792,9 @@ def _tier3_is_bijective_piece(piece: _ParsedMapPiece, ctx: Any) -> FastDecision 
 
     in_set = set(piece.in_dims)
     out_set = set(piece.out_dims)
-    dim_to_block: dict[str, int] = {}
-    for bi, b_dims in enumerate(blocks):
-        for d in b_dims:
-            dim_to_block[d] = bi
-
-    block_cs: list[list[_LinConstraint]] = [[] for _ in blocks]
-    block_params: list[set[str]] = [set() for _ in blocks]
-    pure_param_cs: list[_LinConstraint] = []
-    for c in piece.constraints:
-        touched_b = {dim_to_block[k] for k, _ in c.coeffs if k in dim_to_block}
-        touched_p = {k for k, _ in c.coeffs if k not in dim_to_block}
-        if not touched_b:
-            pure_param_cs.append(c)
-        else:
-            bi = next(iter(touched_b))
-            block_cs[bi].append(c)
-            block_params[bi].update(touched_p)
-
-    disjoint_params = True
-    seen: set[str] = set()
-    for bp in block_params:
-        if seen & bp:
-            disjoint_params = False
-            break
-        seen.update(bp)
-    for pc in pure_param_cs:
-        pc_p = {k for k, _ in pc.coeffs}
-        owners = [bi for bi, bp in enumerate(block_params) if bp & pc_p]
-        if len(owners) == 1:
-            block_cs[owners[0]].append(pc)
-            block_params[owners[0]].update(pc_p)
-        else:
-            disjoint_params = False
-            for bi in range(len(blocks)):
-                block_cs[bi].append(pc)
-                block_params[bi].update(pc_p)
+    block_cs, block_params, disjoint_params = _partition_constraints_by_blocks(
+        piece.constraints, blocks
+    )
 
     from loopty._isl_quota import isl_quota
 
@@ -3086,14 +2918,14 @@ def fast_is_subset(small: Any, large: Any) -> FastDecision | None:
                 res = _box_is_subset(b_small, b_large)
                 if res is not None:
                     dec = FastDecision(res[0], "tier1", witness=res[1])
-        # Tier 2: DBM (reuse cached closed DBM of `small`!)
         if dec is None:
             dbm_s = ir_s.get_dbm()
             if dbm_s is not None:
-                if same_dims:
-                    dbm_l = ir_l.get_dbm()
-                else:
-                    dbm_l = _extract_dbm(_rename_parsed_set_dims(p_large, p_small.dims))
+                dbm_l = (
+                    ir_l.get_dbm()
+                    if same_dims
+                    else _extract_dbm(_rename_parsed_set_dims(p_large, p_small.dims))
+                )
                 if dbm_l is not None:
                     if dbm_s.trivially_empty:
                         dec = FastDecision(True, "tier2")
@@ -3103,33 +2935,9 @@ def fast_is_subset(small: Any, large: Any) -> FastDecision | None:
                         dist_s, neg_cycle = closed
                         if neg_cycle:
                             dec = FastDecision(True, "tier2")
-                        elif dbm_l.trivially_empty:
-                            w = None
-                            if dbm_s.n_params == 0:
-                                sol = _dbm_sample_solution(
-                                    len(dbm_s.nodes), list(dbm_s.edges)
-                                )
-                                if sol is not None:
-                                    w = tuple(sol[1 + dbm_s.n_params :])
-                            dec = FastDecision(False, "tier2", witness=w)
                         else:
-                            violated = None
-                            for a, b, w_b in dbm_l.edges:
-                                w_s = dist_s[a][b]
-                                if w_s is None or w_s > w_b:
-                                    violated = (a, b, w_b)
-                                    break
-                            if violated is None:
-                                dec = FastDecision(True, "tier2")
-                            else:
-                                w = None
-                                if dbm_s.n_params == 0:
-                                    a, b, w_b = violated
-                                    aug = [*dbm_s.edges, (b, a, -(w_b + 1))]
-                                    sol = _dbm_sample_solution(len(dbm_s.nodes), aug)
-                                    if sol is not None:
-                                        w = tuple(sol[1 + dbm_s.n_params :])
-                                dec = FastDecision(False, "tier2", witness=w)
+                            ok, w = _dbm_subset_closed(dbm_s, dist_s, dbm_l)
+                            dec = FastDecision(ok, "tier2", witness=w)
         # Tier 3: Separable product decomposition
         if dec is None:
             p_large_canon = (

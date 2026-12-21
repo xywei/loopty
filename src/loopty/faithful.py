@@ -1,62 +1,4 @@
-"""The faithfulness fact: the traced term computes what the body computes.
-
-A kernel has two meanings. The native run is the body on real arrays, the
-reference implementation. The traced term is what the body did once, at a
-generic point, and it is what every other fact is about and what lowering
-compiles. Tracing refuses the ways a body can hide state from it that it knows
-how to see (loop-carried names, containers, globals, whole-array operations,
-side effects; see :mod:`loopty.trace`), and each of those checks has an edge.
-The fact here is the check that has none, because it looks at results rather
-than at spellings: whatever the body keeps where the tracer does not look shows
-up as the two meanings disagreeing.
-
-For each kernel, :func:`faithfulness_fact` runs the native body and the
-interpreted term (:func:`loopty.interpret.interpret`) on the same inputs, each
-on copies of its own, and compares every array argument afterwards. The inputs
-are the module's example inputs, when it has any (the ``example_inputs()`` that
-``loopty run`` reads, see :mod:`loopty.cli`), and :data:`SAMPLES` inputs drawn
-from the declared types with every size at least 2, from a fixed seed. A
-program gets the same fact (:meth:`loopty.kernel.Program.facts`): its term is
-composed from what its body does with placeholders (:mod:`loopty.compose`),
-which a body can tell from its arguments, and its inputs are drawn from the
-types the term gives its parameters, which are its callees'. An
-output is compared at its exactness class (:func:`loopty.tolerance.output_class`):
-bit for bit when it is ``exact``, within the class's tolerance otherwise.
-
-The fact, of kind ``trace-faithful``, is
-
-* ``tested`` when every input either agreed or could not be run natively and
-  at least one agreed,
-* ``refuted`` at the first input that disagrees, with the input and the first
-  differing cell, or with the error the term raised where the body ran, or
-  with the :class:`~loopty.trace.TraceError` a native run of the body raised
-  (an integer stored into an array of truth values, say), which refuses the
-  body's spelling on every input, whether or not the term ran,
-* ``assumed``, with the reason, when no input ran natively or when the term
-  holds something the interpreter has no meaning for.
-
-An input the body itself cannot run (a sampled input can break an assumption
-the types do not state, such as offsets consistent with counts) says nothing
-either way, and is listed in the provenance as skipped.
-
-A kernel's postcondition is tested on the same runs (:func:`postcondition_fact`):
-its return annotation is a claim about its parameters once the body has run,
-so it is evaluated at what every native run left in them, and the fact of kind
-``postcondition`` is ``tested`` by ``native`` when it held after every run that
-ran and after one at least, ``refuted`` at the first run after which it is
-false, and ``assumed``, with the reason, when nothing ran or it could not be
-evaluated after some run. Deciding it from the term instead, by which
-statement writes each cell last, is a question for isl that is not asked yet.
-
-A ``layout`` fact the typing rules leave ``assumed`` is tried on the same runs
-(:func:`layout_fact`): the claim that the rows of a ragged family stay inside
-their buffer and apart while the kernel writes its counts or its offsets is
-``refuted`` by ``native`` at the first run that reads a row the layout puts off
-the buffer (a :class:`~loopty.arr.LayoutError`), or after which two rows share
-a cell or one lies off the buffer. Native ledger samples also check the row
-intervals immediately after changes to the buffers holding their counts or
-offsets, including inside a program's nested calls.
-"""
+"""The faithfulness fact: the traced term computes what the body computes."""
 
 from __future__ import annotations
 
@@ -140,26 +82,7 @@ def faithfulness_fact(
     touched: list[Logged] | None = None,
     layouts: LayoutRuns | None = None,
 ) -> Fact:
-    """The ``trace-faithful`` fact of one kernel, established by running it.
-
-    ``kernel`` is the decorated kernel, or program, which is called as the
-    native run, and ``term`` its traced term. The id is keyed by the kernel's
-    definition, ``owner``, ``module`` and ``line``, as the typing rules key
-    theirs (see :func:`loopty.typing.facts_for`). Nothing here raises: an
-    input that cannot be run is skipped, and anything unexpected leaves the
-    fact ``assumed`` with the error as its reason.
-
-    ``observed``, when given, collects every native run that ran, as
-    ``(label, record, arguments)``, the arguments as the run left them, for
-    :func:`postcondition_fact` to evaluate the postcondition at: on every
-    input, those after a disagreement too, which settles this fact and not
-    the postcondition. A run the body raised in is collected too, with a
-    :class:`Raised` in place of the arguments, for :func:`layout_fact`.
-
-    ``touched``, when given, collects the cells the interpreted term touched
-    on every input on which it agreed with the body, as :class:`Logged`
-    entries, for :func:`collision_fact`.
-    """
+    """The ``trace-faithful`` fact of one kernel, established by running it."""
     identifier = fact_id(KIND, owner, module=module, line=line)
     inputs: list[dict[str, Any]] = []
 
@@ -264,12 +187,7 @@ def no_term_fact(
     module: str | None = None,
     line: int | None = None,
 ) -> Fact:
-    """The ``trace-faithful`` fact of something with no term to compare.
-
-    ``assumed``, with ``reason``, under the id :func:`faithfulness_fact` would
-    give it: a program whose term cannot be built (:mod:`loopty.compose`),
-    which still runs natively, has nothing for the interpreter to run.
-    """
+    """The ``trace-faithful`` fact of something with no term to compare."""
     return Fact(
         id=fact_id(KIND, owner, module=module, line=line),
         kind=KIND,
@@ -284,26 +202,14 @@ def no_term_fact(
 
 @dataclass(frozen=True)
 class Raised:
-    """In place of a run's arguments: the body raised ``error`` on the input.
-
-    :func:`faithfulness_fact` collects one for an input the body cannot run,
-    which says nothing of the term or of the postcondition, and
-    :func:`layout_fact` reads, since a body that reads a row off its buffer
-    is one whose layout the run broke.
-    """
+    """In place of a run's arguments: the body raised ``error`` on the input."""
 
     error: Exception
 
 
 @dataclass(frozen=True)
 class Stopped:
-    """In place of a run's arguments: the runs stopped here, and why.
-
-    :func:`faithfulness_fact` ends what it collects with one when an input
-    raised past what it catches, so that :func:`postcondition_fact` counts
-    the inputs never run as runs it could not evaluate the postcondition
-    after, and leaves it ``assumed``.
-    """
+    """In place of a run's arguments: the runs stopped here, and why."""
 
     reason: str
 
@@ -319,34 +225,7 @@ def postcondition_fact(
     line: int | None = None,
     at_class: bool = False,
 ) -> Fact:
-    """A kernel's postcondition, tested against what its native runs left.
-
-    ``observed`` is what :func:`faithfulness_fact` collected: for every input
-    the body ran, its label, what the provenance keeps of it, and the
-    arguments as the run left them. The postcondition is evaluated there,
-    each array by its cells and each size as the arguments determine it
-    (:func:`loopty.contract.resolve_sizes`). The fact keeps the id, the
-    statement and the kind of the one :func:`loopty.typing.postcondition_facts`
-    states, and its term is an :class:`~loopty.typing.AfterCall`, which no
-    oracle mistakes for a closed proposition.
-
-    A call of a function of :mod:`loopty.math` in it is numpy's, as in the
-    body: ``-> all(y[i] == sqrt(x[i]) for i in Fin[n])``. An equation of
-    reals that rounds is compared within its class's tolerance, as the
-    compiled run is compared with the native one (:mod:`loopty.reals`), and
-    the statement says so.
-
-    It is ``tested`` only when it held after every run: one after which it
-    cannot be evaluated (it reads a cell the run's arrays do not have, or a
-    name nothing gives a value) leaves it ``assumed``, however many others
-    it held after, since a program that calls the kernel skips a check on the
-    strength of a ``tested`` postcondition (see :mod:`loopty.compose`).
-
-    A program and a kernel use the class of each individual equality,
-    including its input arrays and scalar parameters. Finite rectangular
-    domains can evaluate a rounded equality over all their cells at once.
-    The earlier ``at_class`` keyword remains accepted for existing callers.
-    """
+    """A kernel's postcondition, tested against what its native runs left."""
     from lanky.terms import render
 
     from loopty.contract import resolve_sizes
@@ -505,17 +384,6 @@ def _pointwise_claim(term: Term, prop: Any, context: Mapping[str, Any]) -> bool:
 
 def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
     """Where ``post`` is false, each equation compared at its class; ``None`` where not.
-
-    An equality that rounds (:func:`loopty.reals.comparison_class`) is evaluated
-    over all its points at once. Each binder is a column of indices.
-    The two sides are compared cell by cell
-    as :func:`loopty.tolerance.disagreement` compares two runs: the dense
-    operator ``weak_grad`` claims is a sum over ``4 n**3`` terms at every
-    one of ``3 ne n**3`` points, which point by point takes seconds. A
-    conjunct whose binders do not make a box (a bound that names another
-    binder, a sort that is not a ``Fin``) is evaluated point by point, the
-    equation a comparison at its class. Every other conjunct is evaluated
-    exactly, as a kernel's postcondition is.
     """
     from lanky.terms import Forall, conjuncts, render
 
@@ -580,11 +448,6 @@ def _in_a_box(
     exactness: str,
 ) -> str | None:
     """An equation at every point of its binders' box at once (see :func:`_at_class`).
-
-    Raises:
-        _NotABox: If a binder's sort is not a ``Fin`` whose bound names no
-            other binder, or a side or the guard cannot be evaluated on
-            columns of indices.
     """
     from lanky.terms import render
 
@@ -713,23 +576,7 @@ def layout_fact(
     observed: Sequence[tuple[str, Any, Any]],
     layouts: LayoutRuns | None = None,
 ) -> Fact:
-    """A ``layout`` fact the typing rules left ``assumed``, tried on native runs.
-
-    ``fact`` is one :func:`loopty.typing.layout_facts` states, and
-    ``observed`` what :func:`faithfulness_fact` collected. A fact with an isl
-    question is the isl oracle's, and is returned as it is, as is one with
-    another status. Otherwise the runs are read in order: one in which the
-    body read a row of the family's arrays off its buffer, through the
-    counts and the offsets the kernel declares as the run had left them,
-    refutes the fact with that input, as does one that leaves two rows of
-    the family on one cell, or one off the buffer. The rows are where the
-    native run reads them: row ``q`` starts at ``off[q]``, or at the array's
-    own offset when the kernel declares none, and is ``cnt[q]`` long, or
-    ``off[q + 1] - off[q]`` without counts, and an empty row is nowhere.
-    LayoutRuns also checks intermediate states after each observed write.
-    A completed run supplies positive evidence when the row intervals cover
-    the requirements on this layout.
-    """
+    """A ``layout`` fact the typing rules left ``assumed``, tried on native runs."""
     if fact.status is not Status.ASSUMED or fact.term is not None:
         return fact
     provenance = fact.provenance
@@ -792,11 +639,7 @@ def layout_fact(
 
 @dataclass(frozen=True)
 class Logged:
-    """The cells an interpreted run touched on one input (:func:`faithfulness_fact`).
-
-    ``label`` names the input, ``sizes`` are its sizes, and ``log`` the
-    cells, in the order the run touched them.
-    """
+    """The cells an interpreted run touched on one input (:func:`faithfulness_fact`)."""
 
     label: str
     sizes: dict[str, int]
@@ -805,15 +648,7 @@ class Logged:
 
 @dataclass(frozen=True)
 class Collision:
-    """Two instances that touched one cell of an array on one input.
-
-    ``first`` and ``second`` are ``(statement id, coordinates)``, the
-    coordinates by loop name, ``first`` the one the run reached first;
-    ``reads`` are the cells the subscript of each read on the way to the
-    cell, with what they held, ``cell[0, 1] = 1``. ``relation`` is for a
-    caller that asked about several relations, which of them the pair is in
-    (:meth:`loopty.schedule.Schedule._real_pair`).
-    """
+    """Two instances that touched one cell of an array on one input."""
 
     label: str
     sizes: dict[str, int]
@@ -831,11 +666,7 @@ class Collision:
         return f"{_instance(*self.first)} and {_instance(*self.second)}"
 
     def named(self, term: Term) -> str:
-        """The two instances as a message names them, by the statements' text.
-
-        ``y[cell[c, j]] = yl[c, j] (f.py:12) at c=0, j=1 and at c=1, j=2``
-        (:func:`loopty.source.instances_text`).
-        """
+        """The two instances as a message names them, by the statements' text."""
         from loopty.handles import statement_names
         from loopty.source import instances_text
 
@@ -895,19 +726,7 @@ def collisions(
     limit: int | None = 10_000,
     only: Any = None,
 ) -> Iterator[Collision]:
-    """Pairs of instances that touched one cell of ``array`` on one input.
-
-    ``pairs(first, second)`` says which pairs are wanted, each a
-    :class:`loopty.interpret.Touch`, ``first`` the earlier: the writes of
-    one statement for a disjoint-writes fact, the two ends of a dependence
-    a schedule reverses for a cast. The cells are those the run computed,
-    which isl cannot when a subscript is read from an array, ``y[cell[c,
-    j]]``. The pairs come in the order the run reached the second of the
-    two, and at most ``limit`` touches of the array are looked at, every
-    one with ``None``. ``only(touch)``, when given, keeps the touches the
-    pairs are among, and the others are not counted: the writes of one
-    statement, of which a run has as many as the statement has instances.
-    """
+    """Pairs of instances that touched one cell of ``array`` on one input."""
     by_stmt = {stmt.id: stmt for stmt in term.stmts}
     seen: dict[tuple[Any, ...], list[Touch]] = {}
     reads: dict[tuple[str, tuple[int, ...]], dict[tuple[str, tuple], Any]] | None
@@ -940,12 +759,7 @@ def collisions(
 
 
 def carried_collisions(term: Term, logged: Logged, dep: Any) -> Iterator[Collision]:
-    """Follow a consumed temporary cell back to the instance that supplied it.
-
-    Collision order is the producer read's original order relative to the
-    conflicting write. The scheduled dependence names the consumer in its
-    place, even when that consumer executes after the write in the source.
-    """
+    """Follow a consumed temporary cell back to the instance that supplied it."""
     from lanky.terms import structurally_equal
 
     from loopty.handles import statement_names
@@ -1040,14 +854,7 @@ def _subscript_reads(
     touches: Sequence[Touch],
     reads: Mapping[tuple[str, tuple[int, ...]], Mapping[tuple[str, tuple], Any]],
 ) -> tuple[str, ...]:
-    """What each instance's cell was reached through, ``cell[0, 1] = 1``.
-
-    The reads inside the subscript of the access that touched the cell, at
-    the instance's loop variables, with the value the run read there: the
-    cell the statement writes, for a write, and the reads of the array in
-    its right-hand side and its guard, for a read. ``reads`` is
-    :func:`_reads_by_instance` of ``logged``.
-    """
+    """What each instance's cell was reached through, ``cell[0, 1] = 1``."""
     from lanky.terms import evaluate as value_of
 
     from loopty.trace import accesses_in
@@ -1087,17 +894,7 @@ def _subscript_reads(
 
 
 def collision_fact(term: Term, fact: Fact, touched: Sequence[Logged]) -> Fact:
-    """A disjoint-writes fact isl cannot decide, decided on the kernel's runs.
-
-    ``fact`` is one :func:`loopty.typing.write_disjointness_facts` leaves to
-    the native runs: a write through a subscript read from an array,
-    ``y[perm[i]] = x[i]``, which isl widens to every cell. ``touched`` is what
-    :func:`faithfulness_fact` logged of the term's runs, the example inputs
-    first. Two instances of the statement that wrote one cell on an input
-    refute it, with that input, and the cells their subscripts read: the
-    collision is real, not one of the widened relation. With none on every
-    input that ran it is ``tested``, and ``assumed`` when no input ran.
-    """
+    """A disjoint-writes fact isl cannot decide, decided on the kernel's runs."""
     if fact.status is not Status.ASSUMED or not fact.provenance.get("native"):
         return fact
     stmt_id = fact.provenance["statement"]
@@ -1167,11 +964,7 @@ def _statement_named(term: Term, stmt_id: str) -> str:
 def _broken_layout(
     term: Term, counts: str, arrays: Sequence[str], arguments: Mapping[str, Any]
 ) -> str | None:
-    """How the rows of a family lie off their buffer or on one another, or ``None``.
-
-    Read off what a native run left in ``arguments``, as :func:`layout_fact`
-    says.
-    """
+    """How the rows of a family lie off their buffer or on one another, or ``None``."""
     first = arguments.get(arrays[0])
     if not isinstance(first, Arr) or not first.is_ragged:
         return None
@@ -1217,12 +1010,7 @@ def _broken_layout(
 def _inputs(
     kernel: Any, term: Term
 ) -> Iterator[tuple[str, dict[str, Any] | str, dict[str, Any] | None]]:
-    """``(label, arguments, record)`` for every input, examples first.
-
-    ``arguments`` is a string instead when the input could not be made, saying
-    why; ``record`` is what the provenance keeps of a sampled input, which is
-    small enough to write down, and ``None`` for an example.
-    """
+    """``(label, arguments, record)`` for every input, examples first."""
     from loopty.cli import EXAMPLE_FUNCTION, select_inputs
 
     factory = getattr(kernel.fn, "__globals__", {}).get(EXAMPLE_FUNCTION)
@@ -1271,28 +1059,7 @@ def _record(arguments: Mapping[str, Any]) -> dict[str, Any]:
 def sample_arguments(
     term: Term, seed: Any = SEED, given: Mapping[str, Any] | None = None
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Arguments for ``term`` drawn from its declared types, with their sizes.
-
-    Every size a shape or a sort names is drawn from :data:`SIZES`, and every
-    array has the extents its axes then evaluate to, with a ragged axis taking
-    its row lengths from the counts array it names, and an array over a
-    polyhedral domain a draw at each of the domain's points, stored in its box.
-    Elements are drawn by sort:
-    a point of ``Fin[m]`` below ``m``, a ``Nat`` below 4 (which keeps ragged
-    rows short, and allows empty ones), an ``Int`` between -3 and 3, a ``Real``
-    from a standard normal. Arrays the kernel writes are drawn too, because a
-    kernel may read what it writes before writing it, and both runs have to
-    start from the same values. An integral scalar named like a size is that
-    size. Offsets the kernel declares beside a ragged array
-    (:func:`loopty.term.declared_layout`) are that array's offsets rather than
-    a draw, since a call has to pass them so (:mod:`loopty.contract`).
-
-    ``given`` holds arrays to take as they are rather than draw, the tables a
-    math step's conditions are about (:mod:`loopty.rewriting`): each size an
-    axis of one determines is what it has there, solved from ``Fin[n + 1]``
-    as a call solves it (:func:`loopty.contract.resolve_sizes`), and the
-    rest are drawn.
-    """
+    """Arguments for ``term`` drawn from its declared types, with their sizes."""
     rng = np.random.default_rng(seed)
     types = dict(term.params)
     names = sorted((_size_names(term) - set(types)) | _integral_scalars(term))
@@ -1377,12 +1144,7 @@ def sample_arguments(
 
 
 class DrawnFunction:
-    """A function drawn for a parameter of a function sort: a table of values.
-
-    ``Fn[Fin[m], B]`` is drawn as ``m`` values of ``B``, and the function
-    returns the one at its argument, as lanky's property tester draws a
-    family (:class:`lanky.prelude.FnType`). It is printed as its values.
-    """
+    """A function drawn for a parameter of a function sort: a table of values."""
 
     def __init__(self, values: np.ndarray) -> None:
         self.values = values
@@ -1405,12 +1167,7 @@ def _drawn_function(sort: Any, sizes: Mapping[str, int], rng: Any) -> DrawnFunct
 
 
 def with_result(term: Term, arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """``arguments`` with a one-cell array for a rule's value, when it has none.
-
-    A rule's term writes the value it returns into its result array
-    (:attr:`loopty.term.Term.result`), which no caller of the rule passes:
-    it is the term's, and a run of the term is given one of zeros.
-    """
+    """``arguments`` with a one-cell array for a rule's value, when it has none."""
     out = dict(arguments)
     if term.result is not None and term.result not in out:
         from loopty.contract import native_storage
@@ -1525,11 +1282,7 @@ def _copy(value: Any) -> Any:
 
 
 def _buffer(value: Any) -> np.ndarray | None:
-    """The numpy buffer of an array argument, or ``None`` for a scalar.
-
-    An array over a domain gives its cells in their order, which is what the
-    positions a message names count (:func:`loopty.contract._cell_label`).
-    """
+    """The numpy buffer of an array argument, or ``None`` for a scalar."""
     if isinstance(value, Arr) and value.domain is not None:
         return value.cells()
     if isinstance(value, Arr):
@@ -1561,30 +1314,7 @@ def _compare(
     log: list[Touch] | None = None,
     *, layouts: LayoutRuns | None = None, recorded: Any = None,
 ) -> tuple[str, Any] | None:
-    """Run both meanings on one input; ``None`` when they agree.
-
-    Otherwise ``("skipped", why)`` when the body cannot run the input or the
-    input is too large to interpret, ``("unknown", why)`` when the term cannot
-    be interpreted at all, and ``("differ", (counterexample, reason))`` when
-    the two disagree. A :class:`~loopty.trace.TraceError` from the native run
-    is a disagreement and not a skipped input: it refuses the body's spelling,
-    not the values it was given. So is a checked point of a program's term
-    that stops the interpreted run where the body ran
-    (:class:`~loopty.interpret.CheckFailed`), since the compiled program
-    would refuse an input the native one takes.
-
-    The interpreter runs first, because it is the one with a bound on its work
-    (:data:`MAX_INSTANCES`): an example input written for a benchmark is
-    skipped without running the body on it either. What it raised is judged
-    only once the body has run, since an input the body refuses says nothing
-    about the term.
-
-    ``after``, when given, is called with the native run's arguments once the
-    body has run them without an error, as the run left them, and
-    ``failed`` with what the body raised on an input it cannot run. ``log``,
-    when given, collects the cells the interpreted term touches
-    (:func:`loopty.interpret.interpret`).
-    """
+    """Run both meanings on one input; ``None`` when they agree."""
     native = {name: _copy(value) for name, value in arguments.items()}
     interpreted = {name: _copy(value) for name, value in arguments.items()}
     with np.errstate(all="ignore"), warnings.catch_warnings():

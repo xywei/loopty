@@ -1,106 +1,4 @@
-"""Handles: what a schedule names a loop, an array or a call by.
-
-A schedule step acts on loops and arrays, and a loop's name is a poor way to
-say which. The binders of two kernels collide once a program composes them
-(``unpack``'s ``box`` and ``reconstruct``'s ``box`` are ``box`` and ``box_0``
-in the program's term), a fusion makes two loops one, a split makes one loop
-two, and the loops a program zeroes its arrays in are named by loopty and not
-by the source. So a schedule names what it acts on by where it is in the source,
-a path from the kernel or the program it schedules::
-
-    l2p.reconstruct.box     # the loop box of the call of reconstruct in l2p
-    l2p.R                   # the array R that l2p makes
-    reconstruct.b           # the loop b of the kernel reconstruct
-    mass_action.mass_ffc.j  # the loop j of the kernel mass_action calls
-
-That path is a *handle*. It is made from the traced kernel or program, it
-carries the path and the source line of what it names (:attr:`Handle.path`,
-:attr:`Handle.where`), and it is resolved against a schedule only when a step
-is taken, through what each step before it did to the loops.
-
-What a path can name
---------------------
-
-A kernel's names are its loops, the binders of its ``for`` loops and of its
-sums (:class:`loopty.term.Binder`), its array parameters, its sizes, and the
-kernels its body calls, each inlined where it is called
-(:mod:`loopty.calls`). A program's are its calls, its arrays, the parameters
-and the arrays it makes with ``Arr.zeros_like`` or ``Arr.zeros``, and its
-sizes; it has no loops of its own. A call is a scope too: it has the callee's
-loops and arrays, each scoped to that call, and the calls the callee makes.
-``l2p.reconstruct.R`` is the array the program passed to ``reconstruct`` for
-its parameter ``R``, which is ``l2p.R``, and ``l2p.reconstruct.box`` is the
-loop ``box`` of that call, which no other call has. Where a program checks
-what a call requires of an array before the call, since nothing decided it
-(:mod:`loopty.compose`), the check runs in a loop no line of the file
-writes, which is the call's, by the callee's parameter:
-``p.gather.checks.idx`` is the loop over the cells of what ``gather`` takes
-as ``idx`` (``p.gather.checks.idx[1]`` its second, for an array of two
-axes).
-
-Every name is reached two ways. The short form is an attribute of the
-kernel, the program or the call, ``reconstruct.i``. The long form says what
-kind of name it is, and never meets an attribute of the API:
-``reconstruct.loops.i``, ``reconstruct.arrays.R``, ``l2p.calls.unpack``,
-``l2p.arrays.R`` and ``l2p.sizes.nb``. A name that is also an attribute of
-:class:`~loopty.kernel.Kernel` or :class:`~loopty.kernel.Program` (a loop
-called ``term``, say) keeps the attribute: its short form is refused when the
-kernel is defined, with a :class:`ShadowedName` warning that names the long
-form, and a short form that names two kinds of thing, a loop and an array
-of one name, is refused where it is asked for, naming both long forms.
-
-One name can name several things of one kind. A kernel called twice in a
-program is two calls, ``l2p.unpack[0]`` and ``l2p.unpack[1]`` in call
-order, and ``l2p.unpack`` alone is refused with a message that lists both;
-a second ``for i`` in one body is ``k.i[1]``. Indexing a name that names one
-thing with ``[0]`` is the thing itself. Handles complete in an interactive
-session (``dir`` lists the names), and a name that is not there is refused
-with the scope and what it has: ``reconstruct has no loop, array, call or
-size named t; its loops are i, a and b; its arrays C and R; its sizes nb``.
-
-Resolution
-----------
-
-A schedule keeps, for every loop of the source, the loops of its kernel
-that loop is now (:meth:`loopty.schedule.Schedule._loop_names`): at first
-the loop the lowering made of it, and after each step what the step made of
-that. A fusion makes the consumer's loops the producer's, so after
-``fuse(l2p.unpack.box, l2p.reconstruct.box, l2p.evaluate.box)`` the three handles
-are one loop. A split replaces a loop by two, which are the handle's
-children, ``h.outer`` and ``h.inner`` (``tile`` makes the same children of
-both its loops), and a split of a child makes grandchildren,
-``h.inner.outer``. A map of :meth:`~loopty.schedule.Schedule.affine` keeps
-the loops it does not rename and replaces the others by the loops it names,
-which the long form reaches, ``acoustic.loops.a`` (or the schedule's own,
-``diamond.loops.a``). A handle
-to a loop no step left, one a split replaced or one only statements a
-substitution took out ran in, is refused with the step that did it.
-
-Arrays are not moved by steps, so an array handle resolves to the array of
-the term it names; a call's array resolves to the array the call was passed.
-
-What is printed
----------------
-
-Everything a schedule prints names loops and arrays by these paths: its
-steps (:attr:`~loopty.schedule.Schedule.history` and its repr), the
-statements of its facts, its refusals and the fixes they name, and ``loopty
-run``. A loop is printed by the first handle that reaches it, the producer's
-after a fusion, and a loop the program made to zero an array it makes,
-which the source never wrote, by the array: ``l2p.R.zeros``. No name loopy
-made (``i_2``) is printed. The steps' arguments are printed as the handles
-were written, so ``contract(l2p.R)`` and ``contract(l2p.reconstruct.R)``
-read as they were written, and keep the facts of the two apart, as two
-spellings of a step always have.
-
-A size is a handle too, with arithmetic: ``mass_action.nc % 4 == 0`` is a
-:class:`Condition` of the sizes, which is what
-:meth:`~loopty.schedule.Schedule.assume` takes. ``==`` on a size builds a
-condition rather than comparing, as lanky's terms do, so a size is hashed by
-identity, and a condition refuses to be a ``bool``: Python reads ``1 <= n <=
-4`` as ``(1 <= n) and (n <= 4)``, which would drop half of it; write ``(1 <=
-n) & (n <= 4)``.
-"""
+"""Handles: what a schedule names a loop, an array or a call by."""
 
 from __future__ import annotations
 
@@ -113,12 +11,18 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-import pymbolic.primitives as prim
-
-from loopty.term import ArrType, Binder, Callsite, Term
+from loopty import _lazy_module
 
 if TYPE_CHECKING:
+    import pymbolic.primitives as prim
+
     from loopty.source import Named
+    from loopty.term import Binder, Callsite, Term
+else:
+    prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+
+_term: Any = _lazy_module("loopty.term", globals(), "_term")
+_kernel: Any = _lazy_module("loopty.kernel", globals(), "_kernel")
 
 __all__ = [
     "Array",
@@ -143,25 +47,14 @@ __all__ = [
 
 
 class ShadowedName(UserWarning):
-    """A loop, an array or a size named like an attribute of the API.
-
-    Issued when the kernel or the program is defined: its short form,
-    ``k.term``, is the attribute, and the message names the long form that
-    reaches the loop, ``k.loops.term``.
-    """
+    """A loop, an array or a size named like an attribute of the API."""
 
 
 # {{{ what a term holds
 
 
 def binders_of(term: Term) -> tuple[Binder, ...]:
-    """The loops of ``term``'s source: its records, or its statements' loops.
-
-    A traced term records its binders (:attr:`loopty.term.Term.binders`).
-    A term written by hand records none, and its loops are then the loops
-    of its statements and of their sums, each named as the term names it,
-    at the line of the first statement that runs in it.
-    """
+    """The loops of ``term``'s source: its records, or its statements' loops."""
     if term.binders:
         return term.binders
     from loopty.trace import reductions_in
@@ -169,58 +62,43 @@ def binders_of(term: Term) -> tuple[Binder, ...]:
     out: dict[str, Binder] = {}
     for stmt in term.stmts:
         for name in stmt.inames:
-            out.setdefault(name, Binder(name, name, stmt.where))
+            out.setdefault(name, _term.Binder(name, name, stmt.where))
         for reduction in reductions_in(stmt.expr):
             for name in reduction.inames:
-                out.setdefault(name, Binder(name, name, stmt.where, sum=True))
+                out.setdefault(name, _term.Binder(name, name, stmt.where, sum=True))
     return tuple(out.values())
 
 
 def callsites_of(term: Term) -> tuple[Callsite, ...]:
-    """The calls ``term`` holds: its records, or its program scopes and calls.
-
-    A term written by hand that has a program's scopes or a kernel's calls
-    has its calls read off them, with no arrays.
-    """
+    """The calls ``term`` holds: its records, or its program scopes and calls."""
     if term.callsites:
         return term.callsites
     return (
-        *(Callsite((scope.call,), scope.kernel, scope.where) for scope in term.scopes),
         *(
-            Callsite((*call.within, call.label), call.callee, call.where)
+            _term.Callsite((scope.call,), scope.kernel, scope.where)
+            for scope in term.scopes
+        ),
+        *(
+            _term.Callsite((*call.within, call.label), call.callee, call.where)
             for call in term.calls
         ),
     )
 
 
 def checks_of(term: Term) -> tuple[Binder, ...]:
-    """The loops of a program's checked points, each as a binder of its call.
-
-    Where nothing decided a call's requirement on an array an earlier call
-    wrote, the program checks it in statements of its own before the call
-    (:mod:`loopty.compose`): ``gather.check.idx`` checks every cell of what
-    ``gather`` takes as ``idx``. No line of the file binds their loops, so
-    each is recorded here in the call's scope under the callee's parameter,
-    ``binder == "idx"``, which the handle ``p.gather.checks.idx`` names.
-    """
+    """The loops of a program's checked points, each as a binder of its call."""
     out: list[Binder] = []
     for stmt_id, (labels, param) in checked_points(term).items():
         stmt = term.stmt(stmt_id)
         for iname in stmt.inames:
-            binder = Binder(iname, param, stmt.where, scope=labels)
+            binder = _term.Binder(iname, param, stmt.where, scope=labels)
             if binder not in out:
                 out.append(binder)
     return tuple(out)
 
 
 def checked_points(term: Term) -> dict[str, tuple[tuple[str, ...], str]]:
-    """Each statement of a program's checked point, with its call and parameter.
-
-    ``{"gather.check.idx": (("gather",), "idx")}``: the statement checks
-    what the call ``gather`` requires of its parameter ``idx``. A layout's
-    check is two statements, ``....check.off.start`` and ``.rows``, of one
-    parameter.
-    """
+    """Each statement of a program's checked point, with its call and parameter."""
     flags = {flag for flag, _message in term.checks}
     out: dict[str, tuple[tuple[str, ...], str]] = {}
     for stmt in term.stmts:
@@ -238,23 +116,15 @@ def _count(label: str) -> int:
 
 
 def _arrays_of(term: Term) -> dict[str, str]:
-    """The arrays of a term a schedule names, by name: parameters and its own.
-
-    The flags of a program's checked points are no array of the source, and
-    a table is read and never stored, so neither is among them.
-    """
+    """The arrays of a term a schedule names, by name: parameters and its own."""
     flags = {flag for flag, _message in term.checks}
-    out = {name: name for name, typ in term.params if isinstance(typ, ArrType)}
+    out = {name: name for name, typ in term.params if isinstance(typ, _term.ArrType)}
     out.update((name, name) for name, _typ in term.temporaries if name not in flags)
     return out
 
 
 class _Index:
-    """What a term holds, scope by scope, and how each thing is printed.
-
-    ``root`` is the kernel, the program or the term the paths start from,
-    and ``name`` the first segment of every path.
-    """
+    """What a term holds, scope by scope, and how each thing is printed."""
 
     def __init__(self, term: Term, root: Any) -> None:
         self.term = term
@@ -366,11 +236,7 @@ class _Index:
         return ".".join([self.name, *self.segments(labels)])
 
     def binder_path(self, binder: Binder) -> str:
-        """``l2p.reconstruct.box``, or ``k.i[1]`` for a second loop of one name.
-
-        A loop of a checked point is ``p.gather.checks.idx``, and
-        ``p.gather.checks.idx[1]`` its second axis.
-        """
+        """``l2p.reconstruct.box``, or ``k.i[1]`` for a second loop of one name."""
         if binder in self._checking:
             same = self.checks[binder.scope][binder.binder]
             name = binder.binder
@@ -409,22 +275,41 @@ def _shadowed(index: _Index, labels: tuple[str, ...], name: str) -> bool:
     return name in _api_names(index.root)
 
 
+_CLASS_API_NAMES: dict[type, frozenset[str]] = {}
+_TERM_INDEX: dict[int, tuple[Term, _Index]] = {}
+
+
 def _api_names(root: Any) -> frozenset[str]:
     """The attributes of a kernel's or a program's API, which short forms yield to."""
-    from loopty.kernel import Kernel, Program
-
-    if isinstance(root, Kernel | Program):
-        return frozenset(
-            name for name in {*dir(type(root)), *vars(root)} if not name.startswith("_")
-        )
+    if isinstance(root, _kernel.Kernel | _kernel.Program):
+        d = root.__dict__
+        cached = d.get("_api_names_cache")
+        if cached is not None and cached[0] == len(d):
+            return cached[1]
+        cls = type(root)
+        cls_names = _CLASS_API_NAMES.get(cls)
+        if cls_names is None:
+            cls_names = frozenset(n for n in dir(cls) if not n.startswith("_"))
+            _CLASS_API_NAMES[cls] = cls_names
+        extra = [n for n in d if not n.startswith("_") and n not in cls_names]
+        result = cls_names | frozenset(extra) if extra else cls_names
+        d["_api_names_cache"] = (len(d) + ("_api_names_cache" not in d), result)
+        return result
     return frozenset()
 
 
 def _index(root: Any) -> _Index:
     """The index of a kernel's, a program's or a term's names, kept with it."""
-    term = root if isinstance(root, Term) else root.term
-    if isinstance(root, Term):
-        return _Index(term, root)
+    if isinstance(root, _term.Term):
+        cached = _TERM_INDEX.get(id(root))
+        if cached is not None and cached[0] is root:
+            return cached[1]
+        index = _Index(root, root)
+        if len(_TERM_INDEX) >= 64:
+            _TERM_INDEX.pop(next(iter(_TERM_INDEX)))
+        _TERM_INDEX[id(root)] = (root, index)
+        return index
+    term = root.term
     cached = root.__dict__.get("_handles_index")
     if cached is not None and cached.term is term:
         return cached
@@ -438,13 +323,7 @@ _NAMED: dict[int, tuple[Term, Named]] = {}
 
 
 def statement_names(term: Term, index: _Index | None = None) -> Named:
-    """``term``'s statements as a message names them (:class:`~loopty.source.Named`).
-
-    A call and an array by their paths, ``l2p.reconstruct`` and ``l2p.R``,
-    from ``index`` (a schedule's), or from the term's own: its name is the
-    first segment, which is the kernel's or the program's. A term's own are
-    kept for the next message about it, since every fact names a statement.
-    """
+    """``term``'s statements as a message names them (:class:`~loopty.source.Named`)."""
     from loopty.source import Named
 
     if index is None:
@@ -504,14 +383,7 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
 
 
 class Handle:
-    """A path from a kernel, a program or a term to something in it.
-
-    ``path`` is the path as it is printed, ``l2p.reconstruct.box``, and
-    ``where`` the line of the source that wrote what it names: the ``for``
-    of a loop, the call of a call, the definition of an array or a size.
-    A handle is resolved against a schedule of its root when a step is
-    taken (see the module docstring).
-    """
+    """A path from a kernel, a program or a term to something in it."""
 
 
     def __init__(self, index: _Index) -> None:
@@ -583,14 +455,7 @@ class _IndexArithmetic:
 
 @dataclass(frozen=True)
 class SumsKey:
-    """The sums over one binder in what an array's statements store: ``f.o.j``.
-
-    It stands where a loop handle has its :class:`~loopty.term.Binder`, so
-    that a schedule keeps the loops a step made of those sums by it, as it
-    keeps a loop's: ``f.o.j.outer`` after ``split(f.o.j, 4)``. ``labels`` is
-    the scope of the array, ``array`` the array's name there and ``binder``
-    the sums' binder as the source spells it.
-    """
+    """The sums over one binder in what an array's statements store: ``f.o.j``."""
 
     labels: tuple[str, ...]
     array: str
@@ -613,14 +478,7 @@ class SumsKey:
 
 
 class Loop(Handle, _IndexArithmetic):
-    """A loop of the source, or a loop a step made of one.
-
-    ``binder`` is the loop's record in the term (:class:`loopty.term.Binder`),
-    and ``part`` the steps' children from there, outermost first:
-    ``("outer",)`` for ``h.outer`` after a split of ``h``. A loop a map of
-    :meth:`~loopty.schedule.Schedule.affine` named has no binder, and is
-    ``made`` there instead.
-    """
+    """A loop of the source, or a loop a step made of one."""
 
 
     def __init__(
@@ -706,11 +564,7 @@ class Loop(Handle, _IndexArithmetic):
 
 
 class Array(Handle):
-    """An array: a parameter, an array a program makes, or a call's argument.
-
-    ``name`` is the term's array the handle is, which a call's array is
-    through what the call was passed: ``l2p.reconstruct.R`` is ``R``.
-    """
+    """An array: a parameter, an array a program makes, or a call's argument."""
 
 
     def __init__(
@@ -826,13 +680,7 @@ def _array_statements(array: Array) -> list[Any]:
 
 
 def _sum_binders_by_statement(index: _Index) -> dict[str, list[Binder]]:
-    """Each statement's sum binders, outermost first, as the source wrote them.
-
-    Two sums of one binder name are told apart in the order of the source,
-    as :func:`loopty.schedule._first_loops` tells them apart: the term's
-    reductions over a name, statement by statement, are its sum binders of
-    that name, in order.
-    """
+    """Each statement's sum binders, outermost first, as the source wrote them."""
     from loopty.lower import reductions_of
 
     pending: dict[tuple[tuple[str, ...], str], list[Binder]] = {}
@@ -942,11 +790,7 @@ def _call_statements(term: Term, labels: tuple[str, ...]) -> set[str]:
 
 
 class Expression(Handle):
-    """A selector resolved on the current term by part or precompute.
-
-    Compose selectors from the same writer with arithmetic. Operand order
-    and grouping follow the traced expression.
-    """
+    """A selector resolved on the current term by part or precompute."""
 
     def __init__(self, array: Array, function: str | None, reading: Array | None):
         super().__init__(array._index)
@@ -1067,11 +911,7 @@ class Statement(Handle):
 
 
 class _Scoped(Handle):
-    """A scope a path goes through: a kernel's, a program's, or a call's.
-
-    Its short names are attributes, ``scope.i``; its long forms are
-    :attr:`loops`, :attr:`arrays`, :attr:`calls` and :attr:`sizes`.
-    """
+    """A scope a path goes through: a kernel's, a program's, or a call's."""
 
 
     def __init__(self, index: _Index, labels: tuple[str, ...]) -> None:
@@ -1115,12 +955,7 @@ class _Scoped(Handle):
 
 
 class Root(_Scoped):
-    """The scope of a term written by hand, or of a kernel seen as a scope.
-
-    What :func:`scope` gives: a kernel and a program have their names as
-    attributes of their own, and a term, whose attributes are its fields,
-    has them here.
-    """
+    """The scope of a term written by hand, or of a kernel seen as a scope."""
 
 
     @property
@@ -1129,11 +964,7 @@ class Root(_Scoped):
 
 
 class Call(_Scoped):
-    """A call: a program's call of a kernel, or a kernel's inlined call.
-
-    Its loops and arrays are the callee's, scoped to the call:
-    ``l2p.reconstruct.box`` is the loop ``box`` of this call of ``reconstruct``.
-    """
+    """A call: a program's call of a kernel, or a kernel's inlined call."""
 
 
     @property
@@ -1148,26 +979,12 @@ class Call(_Scoped):
 
     @property
     def checks(self) -> Names:
-        """The loops of the program's checks before this call, by parameter.
-
-        Where nothing decided what the call requires of an array an earlier
-        call wrote (``idx``, whose cells ``gather`` reads as points of
-        ``Fin[n]``), the program checks it before the call, in a loop over
-        the array's cells that no line of the file writes:
-        ``p.gather.checks.idx``, which a fusion can run in the loop that
-        writes the array, ``fuse(p.reverse_quiet.i, p.gather.checks.idx)``.
-        """
+        """The loops of the program's checks before this call, by parameter."""
         return Names(self._index, self._labels, "check")
 
 
 class Kept(Call):
-    """An array a math step keeps, and the nest that stores it (``keep=``).
-
-    ``factored.r_pass`` is both: a step that takes an array takes it,
-    ``contract(factored.r_pass)``, and its loops are the nest's, by the names
-    the source gives them, ``factored.r_pass.c``
-    (:meth:`loopty.schedule.Schedule.rewrite`).
-    """
+    """An array a math step keeps, and the nest that stores it (``keep=``)."""
 
     def __init__(
         self, index: _Index, labels: tuple[str, ...], name: str, shown: str = ""
@@ -1182,11 +999,7 @@ class Kept(Call):
         return self._name
 
     def __repr__(self) -> str:
-        """``streamed.m``: by the name the file gives the schedule that keeps it.
-
-        The kernel's name would read as an array of the kernel's, which this
-        is not; with no name for the schedule, the array's own.
-        """
+        """``streamed.m``: by the name the file gives the schedule that keeps it."""
         if self._shown:
             return f"{self._shown}.{self._name}"
         return super().__repr__()
@@ -1199,12 +1012,7 @@ _CALL_ATTRIBUTES = frozenset(
 
 
 class _Several:
-    """One name that names several things of a kind, until it is indexed.
-
-    ``l2p.unpack`` where the program calls ``unpack`` twice, or ``k.i``
-    where the body has two loops ``i``: ``[0]`` and ``[1]`` are each one,
-    in the order of the source, and anything else is refused with both.
-    """
+    """One name that names several things of a kind, until it is indexed."""
 
 
     def __init__(self, index: _Index, path: str, kind: str, items: Sequence[Any]):
@@ -1377,27 +1185,18 @@ def _missing(
 
 
 def scope(obj: Any) -> Root:
-    """The names of a kernel, a program or a term, as a scope of handles.
-
-    A kernel and a program have them as attributes of their own,
-    ``reconstruct.i`` and ``l2p.R``; a term, whose attributes are its
-    fields, has them here: ``scope(term).i``.
-    """
+    """The names of a kernel, a program or a term, as a scope of handles."""
     from loopty.schedule import Schedule
 
     if isinstance(obj, Schedule):
         obj = obj.source
-    if not isinstance(obj, Term) and not hasattr(obj, "term"):
+    if not isinstance(obj, _term.Term) and not hasattr(obj, "term"):
         raise TypeError(f"{obj!r} is not a kernel, a program or a term")
     return Root(_index(obj), ())
 
 
 def short_name(root: Any, name: str) -> Any:
     """``root.name`` for a kernel or a program: what :meth:`Kernel.__getattr__` gives.
-
-    Only a name that is no attribute comes here. The kernel is traced, once,
-    to know what it names; a body that cannot be traced has no names, and
-    the ``AttributeError`` says why.
     """
     try:
         index = _index(root)
@@ -1416,12 +1215,7 @@ def short_name(root: Any, name: str) -> Any:
 
 
 class SizeExpression(_IndexArithmetic):
-    """An expression of sizes: ``2 * n + 1``, written with size handles.
-
-    Arithmetic builds a larger one, a comparison a :class:`Condition`.
-    ``expression`` is it in the term's names, which loopty reads as it reads
-    an assumption written out (:meth:`loopty.schedule.Schedule.assume`).
-    """
+    """An expression of sizes: ``2 * n + 1``, written with size handles."""
 
 
     def __init__(self, index: _Index, expression: Any) -> None:
@@ -1577,11 +1371,7 @@ class Size(SizeExpression, Handle):
 
 
 class Condition:
-    """A condition of sizes: comparisons joined by ``&``, ``nc % 4 == 0``.
-
-    What :meth:`loopty.schedule.Schedule.assume` takes. ``text`` is it in
-    the term's names, as Python, and its repr in the handles' paths.
-    """
+    """A condition of sizes: comparisons joined by ``&``, ``nc % 4 == 0``."""
 
 
     def __init__(self, index: _Index, parts: tuple[Any, ...]) -> None:
@@ -1664,12 +1454,7 @@ def _variables(expression: Any) -> list[Any]:
 
 
 def definition_names(root: Any) -> list[tuple[str, str]]:
-    """The binders and parameters of a definition, each with its kind.
-
-    What :func:`warn_shadowed` checks when a kernel or a program is
-    defined: the names that are certainly the source's, not the sizes its
-    annotations might name.
-    """
+    """The binders and parameters of a definition, each with its kind."""
     from loopty.kernel import Program
 
     fn = root.fn
@@ -1690,12 +1475,7 @@ def definition_names(root: Any) -> list[tuple[str, str]]:
 
 
 def warn_shadowed(root: Any) -> None:
-    """Warn of a binder or a parameter named like an attribute of the API.
-
-    Its short form is the attribute (see :class:`ShadowedName`), and the
-    warning, issued where the kernel or the program is defined, names the
-    long form that reaches it.
-    """
+    """Warn of a binder or a parameter named like an attribute of the API."""
     api = _api_names(root)
     owner = getattr(root, "__name__", "kernel")
     kind = type(root).__name__

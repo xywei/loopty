@@ -1,65 +1,4 @@
-"""A program's postcondition, proved by unfolding what its calls store.
-
-The design idea. A program's postcondition is a claim about what it leaves
-in its parameters once its calls have run. ``weak_grad`` in
-``examples/hexahedra.py`` claims that ``grad`` is grudge's weak gradient of
-``u``: for each component, the dense Kronecker operator of each reference
-direction applied to the field times that direction's metric term, summed::
-
-    grad[x, e, k, j, i] == sum(Ft[3*x + d, k, c] * Fs[3*x + d, j, b]
-                               * Fr[3*x + d, i, a] * G[3*x + d, e, c, b, a]
-                               * u[e, c, b, a] for d, c, b, a ...)
-
-Its calls compute that in three passes, which sum in another order. isl
-decides a claim whose equations of reals are atoms
-(:func:`loopty.dataflow.decide_postcondition`), and this one is not such a
-claim: it holds because three passes are the dense operator, which is a
-theorem the program cites (``@program(uses=[sum_factorization])``), and
-because addition and multiplication of reals are what they are, which
-Lean's ``ring`` knows.
-
-So the claim is stated for Lean, a part of Mathlib's for each conjunct, from
-what each call stores (:func:`loopty.dataflow.program_stores`), a universal
-equation about the program's arrays per statement, and from the theorems the
-program cites. Python finds the steps, and Lean checks them, as it checks
-every fact loopty states (:mod:`lanky.obligations`):
-
-1. The arrays the claim reads are unfolded into what the calls stored in
-   them, a pass at a time: ``grad`` into the sum over ``c`` of ``Ft`` times
-   ``vs``, ``vs`` into its sum, ``v`` into its, until one side of a cited
-   theorem is there. Lean's ``simp only`` unfolds them, each premise (the
-   cell is one the call stored) shown by ``omega``, inside a sum from the
-   range of the sum.
-2. Each instance of that side is rewritten into the other, ``rw [← h ...]``,
-   with the theorem's variables given: its families at the sections of the
-   arrays they stand for, ``Fr (3 * x + 0)`` for ``Fr`` and ``w (3 * x + 0)
-   e`` for ``u``, found by matching the theorem's side against the unfolded
-   claim (:class:`_Sections`).
-3. What is left is unfolded too, each sum over a literal range is written
-   out term by term, and ``ring_nf`` compares the two sides.
-
-A step Python got wrong leaves a goal Lean does not close, and the fact
-stays as the native runs left it, with Lean's reason. Each equation and
-each theorem is a hypothesis of the part, so Lean proves the claim of any
-arrays that hold what the calls store, and the claim rests on the
-``single-assignment`` facts that make those equations true of the program,
-and on the theorems.
-
-The claim Lean proves is about the reals: each cell a call stores is the
-real its expression computes, where the float a run stores is that real
-rounded, step by step, in the order the call sums. That is what an array of
-``Real`` cells promises (:mod:`loopty.tolerance`), and so the native runs
-compare a program's postcondition at the class of the outputs it reads,
-``approx`` for reals, as the compiled run is compared with the native one
-(:func:`loopty.faithful.postcondition_fact`).
-
-What is not done: a claim that needs an equation whose stored cell is read
-back by the same statement (a recurrence, ``off[r + 1] == off[r] +
-cnt[r]``) is not unfolded, since rewriting with it would not end; a sum
-whose domain is not a ``Fin`` bound loopty wrote is not stated; and a
-theorem is used only where all its variables are given by the instance
-found, and none of them is a variable a sum around the instance binds.
-"""
+"""A program's postcondition, proved by unfolding what its calls store."""
 
 from __future__ import annotations
 
@@ -105,21 +44,7 @@ _STEPS = 64
 
 
 def as_sums(expr: Any, outer: frozenset[str] = frozenset()) -> Any:
-    """``expr`` with each of loopty's sums a lanky sum, which Mathlib states.
-
-    A :class:`~loopty.term.Reduction` over ``a`` is ``sum(... for a in
-    Fin[n])``: its domain, as loopty wrote it (:mod:`loopty.description`),
-    bounds ``a`` below by ``0`` and above by ``n``, and what else it says of
-    ``a`` is the sum's guard. What it says of the loops around it is where
-    the statement runs, which an equation is claimed under already: the
-    conjuncts in ``outer``, rendered, are left out, and any other is a guard
-    of the sum too.
-
-    Raises:
-        Unstatable: For a reduction that is not a sum, a domain isl computed,
-            or a binder with no lower bound ``0`` and no upper bound loopty
-            wrote.
-    """
+    """``expr`` with each of loopty's sums a lanky sum, which Mathlib states."""
     if isinstance(expr, Reduction):
         return _as_sum(expr, outer)
     if isinstance(expr, prim.ExpressionNode):
@@ -182,9 +107,6 @@ def _as_sum(reduction: Reduction, outer: frozenset[str]) -> Any:
 
 def _bound(part: Any, iname: str) -> tuple[str, Any] | None:
     """``("lower", 0)`` for ``0 <= a``, ``("upper", n)`` for ``a < n``, else ``None``.
-
-    ``a <= m`` is the upper bound ``m + 1``, and either may be written the
-    other way round. A bound that names ``a`` itself is no bound.
     """
     if not isinstance(part, prim.Comparison):
         return None
@@ -214,13 +136,7 @@ def _is_zero(expr: Any) -> bool:
 
 
 def statable_equation(equation: Any) -> Any:
-    """A value equation (:func:`loopty.dataflow._equation`) with its sums lanky's.
-
-    The sums are read in the statement's own domain, the equation's guard.
-
-    Raises:
-        Unstatable: As :func:`as_sums` does.
-    """
+    """A value equation (:func:`loopty.dataflow._equation`) with its sums lanky's."""
     if not isinstance(equation, Forall) or not isinstance(equation.body, Comparison):
         return as_sums(equation)
     outer = frozenset(render(part) for part in conjuncts(equation.guard))
@@ -243,14 +159,7 @@ def statable_equation(equation: Any) -> Any:
 
 @dataclass(frozen=True, eq=False)
 class Step:
-    """One step of a plan: a hypothesis the goal is rewritten with.
-
-    ``hypothesis`` is the proposition: an equation a call stores, which
-    unfolds its array wherever the goal reads it, or a cited theorem's
-    statement, taken at ``arguments``, one per variable of the theorem in
-    the order it binds them, and rewritten from its right side into its
-    left with ``backwards``.
-    """
+    """One step of a plan: a hypothesis the goal is rewritten with."""
 
     hypothesis: Any
     arguments: tuple[Any, ...] = ()
@@ -262,12 +171,7 @@ class Step:
 
 @dataclass(frozen=True, eq=False)
 class Plan:
-    """The steps that take one conjunct of a postcondition to ``ring``.
-
-    ``conjunct`` is the claim, with its sums lanky's; ``steps`` are in
-    order. The hypotheses of the part are the theorems and the equations the
-    steps take, each once.
-    """
+    """The steps that take one conjunct of a postcondition to ``ring``."""
 
     conjunct: Any
     steps: tuple[Step, ...]
@@ -298,13 +202,7 @@ class Plan:
 
 
 def _unfoldable(equation: Any) -> tuple[str, tuple[str, ...], Any] | None:
-    """The array, the binders and the value of an equation ``simp`` unfolds.
-
-    ``all(v[q, e, k, j, i] == ... for ...)``: the cell is the array at its
-    binders, in order, so that every cell of the array the goal reads is an
-    instance, and the value does not read the array, so that unfolding ends.
-    ``None`` for any other.
-    """
+    """The array, the binders and the value of an equation ``simp`` unfolds."""
     if not isinstance(equation, Forall) or not isinstance(equation.body, Comparison):
         return None
     body = equation.body
@@ -371,16 +269,7 @@ def _read(expr: Any) -> set[str]:
 
 
 class _Sections(_Matcher):
-    """A theorem's side matched against a goal, a family at a section of an array.
-
-    As :class:`loopty.hypotheses._Matcher` matches, but a family the theorem
-    applies, ``Fr[i, a]``, matches an array read at more indices,
-    ``Fr[3*x + 0, i, a]``: the family is the array with its first indices
-    fixed, its section ``Fr[3*x + 0]``, and the indices left are its
-    arguments. A section's fixed indices name nothing a sum binds, in the
-    theorem's side or around it in the goal (``outside``), since the family
-    is one function for the whole side.
-    """
+    """A theorem's side matched against a goal, a family at a section of an array."""
 
     def __init__(self, functions: Any, scalars: Any, outside: frozenset[str]) -> None:
         super().__init__(functions, scalars)
@@ -427,11 +316,7 @@ class _Sections(_Matcher):
 
 
 def _section(target: Any, arguments: int) -> Any:
-    """``target``, an array read, with its last ``arguments`` indices taken off.
-
-    ``Fr`` for ``Fr`` at no index, ``Fr[3*x + 0]`` for ``Fr[3*x + 0, i, a]``
-    and two arguments; ``None`` for anything else.
-    """
+    """``target``, an array read, with its last ``arguments`` indices taken off."""
     if isinstance(target, prim.Variable):
         return target if arguments == 0 else None
     if not (
@@ -454,11 +339,7 @@ def _bind(name: str, section: Any, sigma: dict[str, Any]) -> bool:
 
 
 def _applied(section: Any, arguments: tuple[Any, ...]) -> Any:
-    """A section applied: ``Fr[3*x + 0]`` at ``(i, a)`` is ``Fr[3*x + 0, i, a]``.
-
-    A section is an array, or an array read at its first indices
-    (:func:`_section`), and the arguments follow those.
-    """
+    """A section applied: ``Fr[3*x + 0]`` at ``(i, a)`` is ``Fr[3*x + 0, i, a]``."""
     if isinstance(section, prim.Subscript):
         fixed = _indices(section)
         aggregate = section.aggregate
@@ -472,9 +353,6 @@ def _applied(section: Any, arguments: tuple[Any, ...]) -> Any:
 
 def _instantiate(expr: Any, sigma: dict[str, Any], functions: set[str]) -> Any:
     """A theorem's side at ``sigma``: its families the sections, its scalars the terms.
-
-    The side's own binders are named apart from every name the values
-    mention first, so that none of them is captured.
     """
     taken: set[str] = set()
     for value in sigma.values():
@@ -548,14 +426,7 @@ def _replace(expr: Any, old: Any, new: Any) -> Any:
 def _instances(
     goal: Any, theorem: Any, backwards: bool
 ) -> list[tuple[Any, tuple, Any]]:
-    """Each instance of one side of ``theorem`` in ``goal``, once.
-
-    Returns the subterm, the theorem's arguments (one per variable, in the
-    order its statement binds them) and the other side there. An instance
-    some variable of the theorem is not given at, or whose arguments name a
-    variable a sum around it binds, is left out: ``rw`` takes a closed
-    instance, and one inside a binder is no term of the goal.
-    """
+    """Each instance of one side of ``theorem`` in ``goal``, once."""
     variables = dict(getattr(theorem, "variables", ()))
     statement = getattr(theorem, "term", None)
     goal_of = getattr(theorem, "goal", None)
@@ -608,16 +479,7 @@ def _instances(
 def plan(
     conjunct: Any, equations: Sequence[Any], theorems: Sequence[Any]
 ) -> Plan | None:
-    """The steps that take ``conjunct`` to a goal ``ring`` closes, or ``None``.
-
-    ``equations`` are what the calls store, their sums lanky's; ``theorems``
-    the cited ones. Each round, an instance of a theorem's right side in the
-    goal is rewritten into its left (or of its left into its right, a
-    theorem taken one way only), and when there is none, every array the
-    goal reads that an equation unfolds is unfolded. The rounds end when
-    nothing is left to unfold. ``None`` when nothing was unfolded: the calls
-    store nothing the claim reads.
-    """
+    """The steps that take ``conjunct`` to a goal ``ring`` closes, or ``None``."""
     body = conjunct.body if isinstance(conjunct, Forall) else conjunct
     if not (isinstance(body, prim.Comparison) and body.operator == "=="):
         return None
@@ -677,16 +539,7 @@ def _real_sort(typ: Any) -> bool:
 
 @dataclass(frozen=True, eq=False)
 class Unfolded:
-    """A program's postcondition as the term of its fact, stated for Lean.
-
-    One part per conjunct (:class:`Plan`): the theorems and the equations its
-    steps take imply the conjunct, a part of Mathlib's since the arrays hold
-    reals, with the steps as :class:`lanky.obligations.Rewrite` hints. It
-    prints as the postcondition, and is offered to Lean alone: no other
-    oracle takes it, so without Lean the fact keeps what the native runs
-    found. Each theorem is a citation (:func:`loopty.obligations.cited`),
-    which lanky restates from the text the theorem's own command proved.
-    """
+    """A program's postcondition as the term of its fact, stated for Lean."""
 
     term: Term
     plans: tuple[Plan, ...]
@@ -766,13 +619,7 @@ def unfolded(
     theorems: Sequence[Any],
     retained: Sequence[Hypothesis] = (),
 ) -> tuple[Unfolded, tuple[Hypothesis, ...], str] | str:
-    """The postcondition of a program's ``term`` stated for Lean, or why it is not.
-
-    ``equations`` are what its calls store (:func:`loopty.dataflow.program_stores`)
-    and ``theorems`` those it cites. Every conjunct has to have a
-    :func:`plan`. Returns the term of the fact, the equations the plans take,
-    and the plans' words for the provenance.
-    """
+    """The postcondition of a program's ``term`` stated for Lean, or why it is not."""
     if term.post is None:
         return "the program claims nothing"
     statable: list[tuple[Hypothesis, Any]] = []
