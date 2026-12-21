@@ -37,12 +37,14 @@ from loopty._schedule.helpers import (
     _called_at,
     _cell_text,
     _clamp_2d_tile,
+    _computed_in,  # noqa: F401
     _dim_names,
     _element_exactness,
     _is_cpu_device,
     _joined,
     _key,
     _no_update_text,
+    _not_pointwise,  # noqa: F401
     _prev_pow2,
     _replaying,
     _resolve_device_object,
