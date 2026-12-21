@@ -47,6 +47,7 @@ pytest.importorskip("loopy")
 
 (n,) = dims("n")
 grp = Ragged("grp")
+seg = Ragged("seg")
 
 
 # {{{ kernels
@@ -240,6 +241,73 @@ def all_but_last(val: Arr[Fin[n], grp, Real], out: Arr[Fin[n], Real]):
         out[r] = reduce_sum(val[r, j] for j in val.dom[r] if j + 1 < val.dom[r].size)
 
 
+@kernel
+def row_by_a_length(
+    a: Arr[Fin[n], grp, Real], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Int]
+):
+    """The length of the row of ``b`` a length of ``a`` names."""
+    for r in out.dom:
+        out[r] = b.dom[a.dom[r + 1].size].size
+
+
+@kernel
+def row_by_a_length_guarded(
+    a: Arr[Fin[n], grp, Real], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Int]
+):
+    """:func:`row_by_a_length` as a guard."""
+    for r in out.dom:
+        if b.dom[a.dom[r + 1].size].size > 0:
+            out[r] = 1
+        else:
+            out[r] = 0
+
+
+@kernel
+def row_by_a_named_length(
+    a: Arr[Fin[n], grp, Real], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Int]
+):
+    """:func:`row_by_a_length` through a local name."""
+    for r in out.dom:
+        k = a.dom[r + 1].size
+        out[r] = b.dom[k].size
+
+
+@kernel
+def row_by_a_length_less_one(
+    a: Arr[Fin[n], grp, Real], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Int]
+):
+    """The length deeper in the row's index."""
+    for r in out.dom:
+        out[r] = b.dom[a.dom[r].size - 1].size
+
+
+@kernel
+def loop_over_a_row_by_a_length(
+    a: Arr[Fin[n], grp, Real], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Real]
+):
+    """A loop over the row a length names."""
+    for r in out.dom:
+        out[r] = reduce_sum(b[0, j] for j in b.dom[a.dom[r].size])
+
+
+@kernel
+def row_view_by_a_length(
+    a: Arr[Fin[n], grp, Real], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Int]
+):
+    """:func:`row_by_a_length` through the row view ``b[k]``."""
+    for r in out.dom:
+        out[r] = b[a.dom[r + 1].size].dom.size
+
+
+@kernel
+def row_by_an_index(
+    p: Arr[Fin[n], Fin[n]], b: Arr[Fin[n], seg, Real], out: Arr[Fin[n], Int]
+):
+    """The length of the row an index array names, which no length chooses."""
+    for r in out.dom:
+        out[r] = b.dom[p[r]].size
+
+
 NAMED = (
     smallest_in_row,
     largest_in_row,
@@ -251,6 +319,15 @@ NAMED = (
 COUNTED = (counted_smallest, counted_mean)
 #: Each reads the length of row ``r + 1`` at the last row ``r``, which has none.
 PAST_THE_LAST = (next_row_length, next_row_guarded, next_row_counted, next_row_started)
+#: Each picks a row by the length of another row.
+ROWS_BY_A_LENGTH = (
+    row_by_a_length,
+    row_by_a_length_guarded,
+    row_by_a_named_length,
+    row_by_a_length_less_one,
+    loop_over_a_row_by_a_length,
+    row_view_by_a_length,
+)
 
 #: Row offsets with an empty row first, in the middle, last, and everywhere.
 LAYOUTS = {
@@ -476,6 +553,30 @@ def test_a_length_whose_row_index_the_kernel_writes_is_refused() -> None:
     """The length is computed where it is used: after ``p[i] = 0``, of another row."""
     with pytest.raises(TraceError, match="which chooses that row"):
         length_then_index_written.trace()
+
+
+@pytest.mark.parametrize("kern", ROWS_BY_A_LENGTH, ids=lambda k: k.__name__)
+def test_a_row_picked_by_a_length_is_refused(kern) -> None:
+    """``b.dom[a.dom[r + 1].size]``: the length of the row it picks would hide
+    the row of ``a`` behind its own parameter, so neither that row's layout
+    reads nor its in-bounds fact would be stated, and the interpreter would have
+    no value for it."""
+    with pytest.raises(TraceError, match="picks its row by the length of a ragged"):
+        kern.trace()
+
+
+def test_a_row_picked_by_an_index_array_still_traces_and_runs() -> None:
+    row_by_an_index.trace()
+    offsets = LAYOUTS["middle"]
+    counts = np.diff(offsets)
+    p = np.array([2, 0, 1], dtype=np.int32)
+    out = np.full(counts.size, 99, np.int64)
+    row_by_an_index(
+        p=Arr.from_numpy(p),
+        b=Arr.ragged(offsets=offsets, values=distinct_values(int(offsets[-1]))),
+        out=out,
+    )
+    np.testing.assert_array_equal(out, counts[p])
 
 
 def test_a_clause_on_a_length_is_kept_to_the_bound_of_its_loop() -> None:
