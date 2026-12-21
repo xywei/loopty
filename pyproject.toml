@@ -120,6 +120,10 @@ run = "loopty.plugin:RunVerb"
 [project.entry-points."lanky.lemma_libraries"]
 attention = "loopty.plugin:AttentionLemmaLibrary"
 
+[project.entry-points."lanky.tactic_strategies"]
+radix = "loopty.tactic_strategies:RadixTacticStrategy"
+identity-sums = "loopty.tactic_strategies:IdentitySumStrategy"
+
 # The sdist is the source a downstream packager builds and tests from: the
 # package, its tests, the examples, the documentation whose transcripts the
 # tests and the refresh script compare with a real run, that script, and the
