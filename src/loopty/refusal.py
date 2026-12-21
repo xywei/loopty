@@ -2197,7 +2197,20 @@ def _overflows(
     stmt: Stmt,
     sizes: Mapping[str, int],
 ) -> None:
-    """Refuse loop arithmetic ``prefix`` where its value leaves a signed ``bits``."""
+    """Refuse loop arithmetic ``prefix`` where its value leaves a signed ``bits``.
+
+    A ragged row's length the body reads as a value, ``2 * val.dom[r].size``
+    (:attr:`loopty.term.Term.lengths_read`), is a parameter of the loops here
+    as it is of the loop over the row, which no domain outside that loop
+    names: so it ranges over the index type, as the loop's bound does
+    (:func:`_integer_overflow`), rather than over values nothing bounds.
+    """
+    named = {node.name for node in walk(prefix) if isinstance(node, prim.Variable)}
+    for name in sorted(named & term.lengths_read):
+        if loops.find_dim_by_name(isl.dim_type.param, name) < 0:
+            last = loops.dim(isl.dim_type.param)
+            loops = loops.add_dims(isl.dim_type.param, 1)
+            loops = loops.set_dim_name(isl.dim_type.param, last, name)
     witness = _integer_overflow(prefix, loops, sizes, bits=bits)
     if witness is None:
         return
