@@ -213,6 +213,33 @@ def next_row_started(
         out[r] = val.dom[r + 1].size
 
 
+@kernel
+def length_then_index_written(
+    p: Arr[Fin[n], Fin[n]], val: Arr[Fin[n], grp, Real], out: Arr[Fin[n], Int]
+):
+    """The length of the row ``p[i]`` chose, then ``p[i]`` written."""
+    for i in out.dom:
+        size = val.dom[p[i]].size
+        p[i] = 0
+        out[i] = size
+
+
+@kernel
+def clause_on_a_length(
+    val: Arr[Fin[n], grp, Real], x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]
+):
+    """A sum's clause on a length no loop of the sum runs to."""
+    for r in out.dom:
+        out[r] = reduce_sum(x[j] for j in x.dom if val.dom[r].size > 0)
+
+
+@kernel
+def all_but_last(val: Arr[Fin[n], grp, Real], out: Arr[Fin[n], Real]):
+    """A sum's clause on the length its own loop runs to."""
+    for r in out.dom:
+        out[r] = reduce_sum(val[r, j] for j in val.dom[r] if j + 1 < val.dom[r].size)
+
+
 NAMED = (
     smallest_in_row,
     largest_in_row,
@@ -443,6 +470,28 @@ def test_a_row_past_the_last_is_refused_natively_and_by_the_interpreter() -> Non
         out = np.zeros(offsets.size - 1, np.int64)
         with pytest.raises((IndexError, InterpretError)):
             interpret(kern.term, {**arrays, "out": out})
+
+
+def test_a_length_whose_row_index_the_kernel_writes_is_refused() -> None:
+    """The length is computed where it is used: after ``p[i] = 0``, of another row."""
+    with pytest.raises(TraceError, match="which chooses that row"):
+        length_then_index_written.trace()
+
+
+def test_a_clause_on_a_length_is_kept_to_the_bound_of_its_loop() -> None:
+    with pytest.raises(TraceError, match="bounds none of the sum's loops"):
+        clause_on_a_length.trace()
+    for layout, offsets in LAYOUTS.items():
+        values = distinct_values(int(offsets[-1]))
+        want = np.array([row[:-1].sum() for row in rows_of(offsets, values)])
+        native = np.full(offsets.size - 1, 99.0)
+        all_but_last(Arr.ragged(offsets=offsets, values=values.copy()), native)
+        np.testing.assert_allclose(native, want, rtol=1e-14, err_msg=layout)
+        compiled = np.full(offsets.size - 1, 99.0)
+        Schedule(all_but_last, target="c").compiled()(
+            val=Rows(values.copy(), offsets=offsets), out=compiled
+        )
+        np.testing.assert_allclose(compiled, want, rtol=1e-14, err_msg=layout)
 
 
 def test_a_minimum_under_the_guard_is_never_of_nothing() -> None:

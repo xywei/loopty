@@ -109,7 +109,10 @@ only when the row is a loop variable: at `val.dom[r + 1]` the guard is
 tested at run time only, and does not prove that a minimum under it has a
 term. The row must be one of the array's: `val.dom[r + 1].size` at the last
 `r` is an in-bounds finding, whatever form the offsets take, and the native
-run raises `IndexError` there. A row's length cannot yet appear in an index:
+run raises `IndexError` there. In a sum's `if` clause a length is read only
+where it bounds a loop the sum runs in, as in `for j in val.dom[r] if j + 1 <
+val.dom[r].size`; any other test on it goes on the statement. A row's length
+cannot yet appear in an index:
 `val[r, val.dom[r].size - 1]` is refused, with the loop to write instead.
 
 ## 4. Loop-scoped `scratch()` and `.cache_local()`

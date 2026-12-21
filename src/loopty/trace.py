@@ -7444,6 +7444,9 @@ def lower_reductions(
                 ),
                 reflections=tracer.reflections,
             )
+        _refuse_clause_lengths(
+            expr.guard, domain if loop_domain is None else loop_domain, tracer, where
+        )
         op = _reduction_op(expr)
         if op != "sum":
             outer = _extreme_checked(
@@ -9204,6 +9207,55 @@ def _refuse_written_lengths(term: Term) -> None:
                 "length would no longer be the one its loops run to. Write the "
                 "layout in a kernel of its own, before this one"
             )
+        # The length is computed again where it is read, from the row as the
+        # arrays then hold it: `size = val.dom[p[i]].size; p[i] = 0` would
+        # read the row p[i] chooses after the write, where Python read it
+        # before.
+        selectors = {access.array for access in accesses_in(row)} & written
+        if selectors:
+            raise TraceError(
+                f"{term.name} reads the length of row {_shown(row)} of the ragged "
+                f"family {counts} as a size, and writes "
+                f"{' and '.join(sorted(selectors))}, which chooses that row: the "
+                "length is computed where it is used, from what the row's index "
+                "reads then. Write the index in a kernel of its own, before this "
+                "one, or take the length of a row a loop variable names"
+            )
+
+
+def _refuse_clause_lengths(
+    clause: Any, loops: isl.Set, tracer: Tracer, where: str
+) -> None:
+    """Refuse a sum's ``if`` clause on a row's length that bounds none of its loops.
+
+    The length a clause compares is the parameter the row's loop runs to
+    (:meth:`Tracer.row_length`), which the lowering assigns where that loop
+    starts: ``for j in val.dom[r] if j + 1 < val.dom[r].size`` names the
+    bound of its own loop. A length no loop of the sum or of its statement
+    runs to, ``for j in x.dom if val.dom[r].size > 0``, would be a parameter
+    of the sum's domain that nothing assigns, and that no fact reads the
+    row of. ``loops`` is the sum's domain before its clause.
+    """
+    if clause is None or not tracer.lengths:
+        return
+    from loopty.flow import bounds_dimension
+
+    for name in sorted(_variable_names(clause) & tracer.lengths):
+        position = loops.find_dim_by_name(isl.dim_type.param, name)
+        if position >= 0 and any(
+            bounds_dimension(loops, k, position)
+            for k in range(loops.dim(isl.dim_type.set))
+        ):
+            continue
+        row = tracer.reflections.get(name)
+        at = f" at {where}" if where else ""
+        raise TraceError(
+            f"the if clause {_shown(clause)} of a sum{at} reads the length of "
+            f"a ragged row ({_shown(row)}) that bounds none of the sum's loops, "
+            "which loopty reads in a clause only as a loop's bound. Test it on "
+            "the statement instead: 'if val.dom[r].size > 0: out[r] = "
+            "reduce_sum(...)'"
+        )
 
 
 def _run_every_path(
