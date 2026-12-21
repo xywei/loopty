@@ -874,17 +874,77 @@ def _synthesize_quantized_source(
     pattern: _LinearPattern,
     scheme: BlockQuant,
     fn_name: str,
+    *,
+    k_tile: int | None = None,
 ) -> str:
     """Emit a verified 4-row-packed quantized Loopty ``@kernel`` source."""
     rt = scheme.row_tile
     out = pattern.out_name
     batched = pattern.is_batched
     has_bias = pattern.bias_name is not None
+    bias_dim = "m4" if (scheme.is_w7a8 and k_tile is not None) else "m_t"
     bias_param = (
-        f"    {pattern.bias_name}: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
+        f"    {pattern.bias_name}: Arr[Fin[{bias_dim}], Fin[{rt}], np.float32],\n"
         if has_bias
         else ""
     )
+
+    if scheme.is_w7a8 and k_tile is not None:
+        shift = scheme.zero_point_shift
+        bias_prefix = f"{pattern.bias_name}[t, r] + " if has_bias else ""
+        if batched:
+            return (
+                f"@kernel\n"
+                f"def {fn_name}(\n"
+                f"    w_u7: Arr[Fin[m4], Fin[nk], Fin[{rt}], "
+                f"Fin[{k_tile}], np.uint8],\n"
+                f"    w_scale: Arr[Fin[m4], Fin[{rt}], np.float32],\n"
+                f"{bias_param}"
+                f"    x_q: Arr[Fin[nt], Fin[nk], Fin[{k_tile}], np.int8],\n"
+                f"    x_scale: Arr[Fin[nt], np.float32],\n"
+                f"    x_sum: Arr[Fin[nt], np.int32],\n"
+                f"    {out}: Arr[Fin[nt], Fin[m4], Fin[{rt}], np.float32],\n"
+                f"):\n"
+                f"    for t in w_scale.dom:\n"
+                f"        for p in x_scale.dom:\n"
+                f"            for r in w_scale.dom[t]:\n"
+                f"                {out}[p, t, r] = {bias_prefix}(\n"
+                f"                    w_scale[t, r] * x_scale[p] * (\n"
+                f"                        reduce_sum(\n"
+                f"                            cast(w_u7[t, kb, r, j], np.int32)\n"
+                f"                            * cast(x_q[p, kb, j], np.int32)\n"
+                f"                            for kb in w_u7.dom[t]\n"
+                f"                            for j in w_u7.dom[t, kb, r]\n"
+                f"                        )\n"
+                f"                        - np.int32({shift}) * x_sum[p]\n"
+                f"                    )\n"
+                f"                )"
+            )
+        return (
+            f"@kernel\n"
+            f"def {fn_name}(\n"
+            f"    w_u7: Arr[Fin[m4], Fin[nk], Fin[{rt}], Fin[{k_tile}], np.uint8],\n"
+            f"    w_scale: Arr[Fin[m4], Fin[{rt}], np.float32],\n"
+            f"{bias_param}"
+            f"    x_q: Arr[Fin[nk], Fin[{k_tile}], np.int8],\n"
+            f"    x_scale: np.float32,\n"
+            f"    x_sum: np.int32,\n"
+            f"    {out}: Arr[Fin[m4], Fin[{rt}], np.float32],\n"
+            f"):\n"
+            f"    for t in w_scale.dom:\n"
+            f"        for r in w_scale.dom[t]:\n"
+            f"            {out}[t, r] = {bias_prefix}(\n"
+            f"                w_scale[t, r] * x_scale * (\n"
+            f"                    reduce_sum(\n"
+            f"                        cast(w_u7[t, kb, r, j], np.int32)\n"
+            f"                        * cast(x_q[kb, j], np.int32)\n"
+            f"                        for kb in w_u7.dom[t]\n"
+            f"                        for j in w_u7.dom[t, kb, r]\n"
+            f"                    )\n"
+            f"                    - np.int32({shift}) * x_sum\n"
+            f"                )\n"
+            f"            )"
+        )
 
     if scheme.is_w7a8:
         shift = scheme.zero_point_shift
@@ -927,8 +987,8 @@ def _synthesize_quantized_source(
             f"{ind}{out}[{out_idx}] = {bias_prefix}(\n"
             f"{ind}    w_scale[{mt}, r] * {xs_ref} * (\n"
             f"{ind}        reduce_sum(\n"
-            f"{ind}            (np.int32(0) + w_u7[{mt}, r, j])\n"
-            f"{ind}            * (np.int32(0) + x_q[{xq_idx}])\n"
+            f"{ind}            cast(w_u7[{mt}, r, j], np.int32)\n"
+            f"{ind}            * cast(x_q[{xq_idx}], np.int32)\n"
             f"{ind}            for j in w_u7.dom[{mt}, r]\n"
             f"{ind}        )\n"
             f"{ind}        - np.int32({shift}) * {sx_ref}\n"
@@ -1023,7 +1083,7 @@ def _synthesize_quantized_source(
 def _compile_quantized_kernel(source: str, fn_name: str) -> Any:
     """Compile synthesized quantized ``@kernel`` source into a ``Kernel``."""
     from loopty import Arr, Fin, Scratch, kernel, reduce_sum
-    from loopty.math import bit_and, rshift
+    from loopty.math import bit_and, cast, rshift
 
     ns: dict[str, Any] = {
         "__builtins__": __builtins__,
@@ -1034,6 +1094,7 @@ def _compile_quantized_kernel(source: str, fn_name: str) -> Any:
         "kernel": kernel,
         "reduce_sum": reduce_sum,
         "bit_and": bit_and,
+        "cast": cast,
         "rshift": rshift,
     }
     full_src = f"from __future__ import annotations\n\n{source}\n"
@@ -1071,19 +1132,23 @@ class QuantizedSchedule:
     act_name: str
     out_name: str
     target: str = "c"
+    k_tile: int | None = None
+    equivalence_fact: Any = None
 
     def facts(self) -> tuple[Any, ...]:
         """All formal facts: ISL obligations, dot_isa proofs, error bound, layout."""
+        extra = (self.equivalence_fact,) if self.equivalence_fact is not None else ()
         return (
             *self.obligations,
             *self.dot_facts,
             self.error_bound_fact,
+            *extra,
             *self.layout.facts,
         )
 
     def pack_weights(self, w_fp32: Any) -> PackedWeights:
         """Offline-quantize and pack FP32 weights ``(M, K)`` for this schedule."""
-        return pack_weights(w_fp32, self.scheme)
+        return pack_weights(w_fp32, self.scheme, k_tile=self.k_tile)
 
     def quantize_activations(
         self,
@@ -1093,7 +1158,33 @@ class QuantizedSchedule:
     ) -> QuantizedActivations:
         """Dynamically quantize activations ``(K,)`` or ``(T, K)`` to ``Q8``."""
         if self.scheme.is_w7a8:
-            return quantize_activations_q8(x_fp32, group_size=None)
+            qact = quantize_activations_q8(x_fp32, group_size=None)
+            if self.k_tile is not None:
+                k = qact.orig_shape[-1]
+                if k % self.k_tile != 0:
+                    raise ValueError(
+                        f"activation K={k} must be divisible by k_tile={self.k_tile}"
+                    )
+                nk = k // self.k_tile
+                if len(qact.orig_shape) == 2:
+                    nt = qact.orig_shape[0]
+                    x_q_tiled = np.ascontiguousarray(
+                        qact.x_q.reshape(nt, nk, self.k_tile)
+                    )
+                else:
+                    x_q_tiled = np.ascontiguousarray(
+                        qact.x_q.reshape(nk, self.k_tile)
+                    )
+                return QuantizedActivations(
+                    x_q=x_q_tiled,
+                    x_scale=qact.x_scale,
+                    x_sum=qact.x_sum,
+                    group_size=self.k_tile,
+                    orig_shape=qact.orig_shape,
+                    batched_layout=qact.batched_layout,
+                    sum_x_i32=qact.sum_x_i32,
+                )
+            return qact
         assert self.scheme.group_size is not None
         return quantize_activations_q8(
             x_fp32,
@@ -1118,21 +1209,44 @@ class QuantizedSchedule:
         m_t = m // rt
         if self.scheme.is_w7a8:
             sum_x = qact.sum_x_i32 if qact.sum_x_i32 is not None else qact.x_sum
+            sum_key = "x_sum" if self.k_tile is not None else "sum_x_i32"
+            x_q_arg = qact.x_q
+            if self.k_tile is not None:
+                if self.is_batched and x_q_arg.ndim == 2:
+                    nt_x, k_x = x_q_arg.shape
+                    if k_x % self.k_tile != 0:
+                        raise ValueError(
+                            f"activation K={k_x} must be divisible by "
+                            f"k_tile={self.k_tile}"
+                        )
+                    x_q_arg = np.ascontiguousarray(
+                        x_q_arg.reshape(nt_x, k_x // self.k_tile, self.k_tile)
+                    )
+                elif not self.is_batched and x_q_arg.ndim == 1:
+                    k_x = x_q_arg.shape[0]
+                    if k_x % self.k_tile != 0:
+                        raise ValueError(
+                            f"activation K={k_x} must be divisible by "
+                            f"k_tile={self.k_tile}"
+                        )
+                    x_q_arg = np.ascontiguousarray(
+                        x_q_arg.reshape(k_x // self.k_tile, self.k_tile)
+                    )
             if self.is_batched:
                 kwargs: dict[str, Any] = {
                     "w_u7": packed.w_q,
                     "w_scale": packed.w_scale,
-                    "x_q": qact.x_q,
+                    "x_q": x_q_arg,
                     "x_scale": qact.x_scale,
-                    "sum_x_i32": sum_x,
+                    sum_key: sum_x,
                 }
             else:
                 kwargs = {
                     "w_u7": packed.w_q,
                     "w_scale": packed.w_scale,
-                    "x_q": qact.x_q,
+                    "x_q": x_q_arg,
                     "x_scale": np.float32(qact.x_scale.reshape(-1)[0]),
-                    "sum_x_i32": np.int32(sum_x.reshape(-1)[0]),
+                    sum_key: np.int32(sum_x.reshape(-1)[0]),
                 }
         else:
             wq_key = "w_q4" if self.scheme.is_q4 else "w_q"
@@ -1206,13 +1320,22 @@ class QuantizedSchedule:
             executor.run(self.schedule, **kwargs)
         return np.ascontiguousarray(kwargs[self.out_name].reshape(out_shape))
 
-    def emit_code(self, *, simd128: bool = True, relaxed_simd: bool = False) -> str:
+    def emit_code(
+        self,
+        *,
+        simd128: bool = True,
+        relaxed_simd: bool = False,
+        fast_math: bool = False,
+    ) -> str:
         """Emit C99 or freestanding Wasm C99 code for the quantized schedule."""
         if self.target == "wasm":
             from loopty.wasm import emit_wasm_c
 
             return emit_wasm_c(
-                self.schedule, simd128=simd128, relaxed_simd=relaxed_simd
+                self.schedule,
+                simd128=simd128,
+                relaxed_simd=relaxed_simd,
+                fast_math=fast_math,
             )
         from loopty.executor import emit_code
 
@@ -1261,25 +1384,36 @@ def quantize_kernel(
     scheme: BlockQuant | str = "Q8_0",
     *,
     target: str | None = None,
+    k_tile: int | None = None,
     name: str | None = None,
 ) -> QuantizedSchedule:
     """Lower a pure FP32 Loopty ``@kernel``/``Schedule`` to a quantized schedule.
 
     Verifies:
-    1. ISL bijectivity of the 4-row block-packed weight layout (:mod:`loopty.layout`).
-    2. Hardware dot-product range and ``int16``/``int32`` non-overflow proofs
+    1. TCB domain-contract gate (refuses masked ``Where`` or guarded linear kernels).
+    2. ISL bijectivity of the 4-row block-packed weight layout (:mod:`loopty.layout`).
+    3. Hardware dot-product range and ``int16``/``int32`` non-overflow proofs
        (:func:`loopty.dot_isa.check_dot_obligations`).
-    3. All Loopty ISL obligations on the synthesized quantized ``@kernel``
+    4. All Loopty ISL obligations on the synthesized quantized ``@kernel``
        (``0 REFUTED``).
-    4. Emits a ``DECIDED`` quantization error-bound :class:`lanky.ledger.Fact`.
+    5. Emits ``DECIDED`` quantization error-bound and algebraic-equivalence
+       :class:`lanky.ledger.Fact` records.
     """
     from lanky.ledger import Fact, Status, fact_id
 
     from loopty.dot_isa import DotSpec, check_dot_obligations
     from loopty.fusion import _discharge_obligations
     from loopty.schedule import IllegalCast, Schedule
+    from loopty.tcb_gate import verify_template_domain_contract
 
     bq = BlockQuant.from_spec(scheme)
+    if k_tile is not None:
+        if not bq.is_w7a8:
+            raise ValueError(
+                f"k_tile is only supported for W7A8 quantization, not {bq.scheme!r}"
+            )
+        if not isinstance(k_tile, int) or isinstance(k_tile, bool) or k_tile <= 0:
+            raise ValueError(f"k_tile must be a positive integer, got {k_tile!r}")
 
     if isinstance(kernel_or_sched, Schedule):
         orig_kernel = getattr(kernel_or_sched, "_source", kernel_or_sched)
@@ -1290,6 +1424,14 @@ def quantize_kernel(
         term = orig_kernel.term
         resolved_target = target or "c"
 
+    # 0. Permanent TCB domain-contract gate: refuse masked/guarded linear kernels
+    verify_template_domain_contract(
+        term,
+        template_name=f"quantize:{bq.scheme}:{term.name}",
+        supported_masks=("dense",),
+        allow_guards=False,
+    )
+
     pattern = _analyze_linear_kernel(term, arg)
     if pattern.weight_transposed:
         raise ValueError(
@@ -1298,7 +1440,7 @@ def quantize_kernel(
         )
 
     # 1. ISL-proved block-packed weight layout
-    layout = _layout_for_scheme(bq)
+    layout = _layout_for_scheme(bq, k_tile=k_tile)
 
     # 2. Formal dot_isa range & non-overflow proof gate
     if bq.is_q4:
@@ -1355,7 +1497,7 @@ def quantize_kernel(
 
     # 3. Synthesize quantized @kernel and discharge ALL Loopty ISL obligations
     q_name = name or f"{term.name}_{bq.scheme.lower()}"
-    source = _synthesize_quantized_source(pattern, bq, q_name)
+    source = _synthesize_quantized_source(pattern, bq, q_name, k_tile=k_tile)
     q_kernel = _compile_quantized_kernel(source, q_name)
     obligations = _discharge_obligations(q_kernel.term)
     refuted_isl = [f for f in obligations if f.status == Status.REFUTED]
@@ -1389,6 +1531,7 @@ def quantize_kernel(
             "scheme": bq.scheme,
             "group_size": bq.group_size,
             "row_tile": bq.row_tile,
+            "k_tile": k_tile,
             "symmetric": bq.symmetric,
             "bits_per_weight": bq.bits_per_weight,
             "qmin": bq.qmin,
@@ -1396,6 +1539,48 @@ def quantize_kernel(
             "zero_point_shift": bq.zero_point_shift,
             "max_step_error": "scale / 2",
             "max_rel_step": bq.max_rel_step,
+        },
+    )
+
+    # 5. Algebraic equivalence Fact linking packed/shifted integer arithmetic to dot
+    layout_fact_ids = tuple(f.id for f in getattr(layout, "facts", ()))
+    if bq.is_w7a8:
+        tile_desc = (
+            f" under ISL-bijective 4D packing (m4, nk, {bq.row_tile}, {k_tile})"
+            if k_tile is not None
+            else f" under ISL-bijective 3D packing (m_t, {bq.row_tile}, k)"
+        )
+        equiv_stmt = (
+            f"sum_j (w_u7[r, j] - {bq.zero_point_shift}) * x_q[p, j] == "
+            f"sum_j w_u7[r, j] * x_q[p, j] - {bq.zero_point_shift} * sum_j x_q[p, j]"
+            f"{tile_desc}"
+        )
+    elif bq.is_q4:
+        equiv_stmt = (
+            f"sum_j (u4[r, b, j] - 8) * x_q[b, p, j] == "
+            f"sum_j u4[r, b, j] * x_q[b, p, j] - 8 * x_sum[b, p] "
+            f"(group_size={bq.group_size}, row_tile={bq.row_tile})"
+        )
+    else:
+        equiv_stmt = (
+            f"block-tiled Q8_0 dot product over (nb, {bq.group_size}) equals "
+            f"dequantized row dot product (row_tile={bq.row_tile})"
+        )
+    equivalence_fact = Fact(
+        id=fact_id("quant-equivalence", q_name, detail=f"{arg}:{bq.scheme}"),
+        kind="quant-equivalence",
+        statement=equiv_stmt,
+        status=Status.DECIDED,
+        decided_by="algebraic-identity",
+        owner=q_name,
+        rests_on=layout_fact_ids,
+        provenance={
+            "arg": arg,
+            "scheme": bq.scheme,
+            "row_tile": bq.row_tile,
+            "k_tile": k_tile,
+            "zero_point_shift": bq.zero_point_shift,
+            "layout": getattr(layout, "name", type(layout).__name__),
         },
     )
 
@@ -1418,6 +1603,8 @@ def quantize_kernel(
         act_name=pattern.act_name,
         out_name=pattern.out_name,
         target=resolved_target,
+        k_tile=k_tile,
+        equivalence_fact=equivalence_fact,
     )
 
 

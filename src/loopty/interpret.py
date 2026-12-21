@@ -183,6 +183,8 @@ _FUNCTIONS = {
     "conj": np.conj,
     # loopty.math's integer power, multiplied out as loopy multiplies it.
     "ipow": integer_power,
+    # Explicit scalar cast: loopty.math.cast(value, dtype_prototype)
+    "cast": lambda value, proto: convert_scalar(proto.dtype, value),
     # A scalar a called kernel converts into its sort's storage, as its
     # contract does natively (loopty.calls): np.float32 and the rest.
     **{
