@@ -16582,6 +16582,7 @@ class Schedule:
         arg: Any,
         scheme: Any = "Q8_0",
         *,
+        k_tile: int | None = None,
         name: str | None = None,
     ) -> Any:
         """Lower a floating-point weight matrix ``arg`` into a block-quantized schedule.
@@ -16595,7 +16596,14 @@ class Schedule:
         from loopty.quantize import quantize_kernel
 
         arg_name = arg if isinstance(arg, str) else getattr(arg, "name", str(arg))
-        return quantize_kernel(self, arg_name, scheme, target=self.target, name=name)
+        return quantize_kernel(
+            self,
+            arg_name,
+            scheme,
+            target=self.target,
+            k_tile=k_tile,
+            name=name,
+        )
 
     def tile_waterfall(
         self,

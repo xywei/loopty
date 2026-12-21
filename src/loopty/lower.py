@@ -3145,6 +3145,13 @@ class ExpressionLowerer(Mapper):
             return self._conversion(CONVERSIONS[function.name], expr.parameters[0])
         if (
             isinstance(function, prim.Variable)
+            and function.name == "cast"
+            and len(expr.parameters) == 2
+            and isinstance(expr.parameters[1], np.generic)
+        ):
+            return self._conversion(expr.parameters[1].dtype, expr.parameters[0])
+        if (
+            isinstance(function, prim.Variable)
             and function.name == "ipow"
             and len(expr.parameters) == 2
         ):
@@ -3173,7 +3180,13 @@ class ExpressionLowerer(Mapper):
         if dtype.kind == "b" and _is_literal(operand):
             # pymbolic takes no truth value for a number; C's is 0 or 1.
             return int(bool(np.real(operand)))
-        if compiled == dtype:
+        is_index_var = (
+            isinstance(operand, prim.Variable)
+            and promotion is not None
+            and operand.name not in promotion.scalars
+            and operand.name not in promotion.arrays
+        )
+        if compiled == dtype and not (is_index_var and dtype == np.int32):
             return lowered
         if dtype.kind == "b":
             if compiled is not None and compiled.kind == "b":

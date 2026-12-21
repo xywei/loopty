@@ -6163,6 +6163,7 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
             _refuse_division_by_zero(node, promotion, where)
         elif isinstance(node, prim.Call):
             _refuse_math_domain(node, promotion, where)
+            _refuse_cast_sorts(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
             refuse_library_operands(node, promotion, where)
         _refuse_unheld_literal(node, promotion, where)
@@ -6281,6 +6282,23 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
         f"in for {types}, and the compiled kernel has no {result}; "
         f"write {name}({', '.join(scaled)}) for a double"
     )
+
+
+def _refuse_cast_sorts(node: prim.Call, promotion: Any, where: str) -> None:
+    """Refuse casting complex operands to non-complex dtypes in :func:`cast`."""
+    from loopty.promotion import _one_dtype
+
+    target = _conversion_dtype(node)
+    if target is None or target.kind == "c":
+        return
+    operand = node.parameters[0]
+    operand_dtype = _one_dtype(promotion.types(operand)[0])
+    if operand_dtype is not None and operand_dtype.kind == "c":
+        written = _written(operand)
+        raise TraceError(
+            f"cast({written}, {target}) at {where}: cannot cast complex operand "
+            f"to {target}; write cast(real({written}), np.{target.name})"
+        )
 
 
 def _refuse_integer_power_sorts(node: prim.Call, promotion: Any, where: str) -> None:
@@ -7162,13 +7180,15 @@ def _conversion_dtype(node: Any) -> np.dtype | None:
     from loopty.contract import CONVERSIONS
 
     function = getattr(node, "function", None)
-    if (
-        isinstance(node, prim.Call)
-        and isinstance(function, prim.Variable)
-        and function.name in CONVERSIONS
-        and len(node.parameters) == 1
-    ):
-        return CONVERSIONS[function.name]
+    if isinstance(node, prim.Call) and isinstance(function, prim.Variable):
+        if function.name in CONVERSIONS and len(node.parameters) == 1:
+            return CONVERSIONS[function.name]
+        if (
+            function.name == "cast"
+            and len(node.parameters) == 2
+            and isinstance(node.parameters[1], np.generic)
+        ):
+            return node.parameters[1].dtype
     return None
 
 

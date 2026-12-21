@@ -1287,6 +1287,14 @@ class Promotion:
             self.types(expr.parameters[0])
             dtype = CONVERSIONS[name]
             return (_sample(dtype, False),), dtype
+        if (
+            name == "cast"
+            and len(expr.parameters) == 2
+            and isinstance(expr.parameters[1], np.generic)
+        ):
+            self.types(expr.parameters[0])
+            dtype = expr.parameters[1].dtype
+            return (_sample(dtype, False),), dtype
         if name in _BITWISE_CALLS and len(expr.parameters) == 2:
             function, kind, helper = _BITWISE_CALLS[name]
             left_expr, right_expr = expr.parameters

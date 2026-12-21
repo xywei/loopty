@@ -117,11 +117,11 @@ from loopty.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
 
 __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
-    "bessel_j", "bessel_y", "bit_and", "bit_or", "bit_xor", "ceil", "clz", "conj",
-    "cos", "cosh", "erf", "erfc", "exp", "exp1", "exp2", "expm1", "floor", "fmax",
-    "fmin", "hypot", "imag", "integer_power", "ipow", "isfinite", "let", "log",
-    "log1p", "log2", "log10", "lshift", "popcount", "pow", "real", "rint", "rshift",
-    "sin", "sinh", "sqrt", "tan", "tanh", "where",
+    "bessel_j", "bessel_y", "bit_and", "bit_or", "bit_xor", "cast", "ceil", "clz",
+    "conj", "cos", "cosh", "erf", "erfc", "exp", "exp1", "exp2", "expm1", "floor",
+    "fmax", "fmin", "hypot", "imag", "integer_power", "ipow", "isfinite", "let",
+    "log", "log1p", "log2", "log10", "lshift", "popcount", "pow", "real", "rint",
+    "rshift", "sin", "sinh", "sqrt", "tan", "tanh", "where",
 ]
 
 def integer_power(x: Any, n: Any) -> Any:
@@ -862,6 +862,73 @@ def rint(x: Any) -> Any:
 def exp1(x: Any) -> Any:
     """Exponential integral ``E_1(x)`` for ``x > 0`` (< 1e-14 in float64)."""
     return _applied("exp1", x)
+
+
+def _normalize_cast_dtype(dtype: Any) -> np.dtype:
+    """Resolve ``dtype`` for :func:`cast` into a compiled :class:`numpy.dtype`."""
+    from loopty.contract import CONVERSIONS, conversion_name
+
+    if isinstance(dtype, np.generic):
+        resolved = dtype.dtype
+    elif dtype is bool:
+        resolved = np.dtype(np.bool_)
+    elif dtype is int:
+        resolved = np.dtype(np.int64)
+    elif dtype is float:
+        resolved = np.dtype(np.float64)
+    elif dtype is complex:
+        resolved = np.dtype(np.complex128)
+    else:
+        try:
+            resolved = np.dtype(dtype)
+        except Exception as exc:
+            raise TypeError(
+                f"loopty.math.cast expects a numpy or builtin scalar dtype, "
+                f"got {dtype!r}"
+            ) from exc
+    if conversion_name(resolved) not in CONVERSIONS:
+        supported = ", ".join(sorted(dt.name for dt in CONVERSIONS.values()))
+        raise TypeError(
+            f"loopty.math.cast does not support target dtype {resolved!r}; "
+            f"supported dtypes: {supported}"
+        )
+    return resolved
+
+
+def cast(x: Any, dtype: Any) -> Any:
+    """Explicitly cast one scalar value or traced expression to ``dtype``.
+
+    Natively converts a Python or NumPy scalar to ``dtype`` (truncating floats
+    toward zero and wrapping fixed-width integers in two's complement, matching
+    C/OpenCL/CUDA/Wasm cast semantics). During kernel tracing, produces a typed
+    conversion node lowering directly to ``(int8_t)(...)``, ``(uint8_t)(...)``,
+    ``(int32_t)(...)``, ``(float)(...)``, ``(double)(...)``, etc.
+    """
+    from loopty.contract import convert_scalar
+
+    if _holds_cells(x):
+        raise TypeError(
+            "loopty.math.cast takes one value, such as cast(x[i], np.int32), "
+            "and not an array: a kernel computes cell by cell"
+        )
+    target = _normalize_cast_dtype(dtype)
+    if isinstance(x, prim.ExpressionNode):
+        return Call(Var("cast"), (x, target.type(0)))
+    if np.iscomplexobj(x) and target.kind != "c":
+        raise TypeError(
+            f"loopty.math.cast cannot cast a complex value to {target}; "
+            f"write cast(real(x), np.{target.name})"
+        )
+    if isinstance(x, np.ndarray) and x.ndim == 0:
+        x = x[()]
+    if target.kind == "b":
+        return np.bool_(x)
+    if isinstance(x, int) and not isinstance(x, bool) and target.kind in "iu":
+        if -(2**63) <= x < 2**63:
+            x = np.int64(x)
+        elif 0 <= x < 2**64:
+            x = np.uint64(x)
+    return convert_scalar(target, x)
 
 
 def let(x: Any) -> Any:

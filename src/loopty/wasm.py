@@ -1571,6 +1571,26 @@ static inline float loopty_wasm_pade_tanh_f32(float x) {
       loopty_wasm_pade_tanh_f32x4(wasm_f32x4_splat(x)), 0);
 }"""
 
+_WASM_SIMD_PADE_TANH_SCALAR = """\
+static inline float loopty_wasm_pade_tanh_scalar(float x) {
+  float xc = x < -9.0f ? -9.0f : (x > 9.0f ? 9.0f : x);
+  float x2 = xc * xc;
+  float p = -2.76076847742355e-16f;
+  p = x2 * p + 2.00018790482477e-13f;
+  p = x2 * p + -8.60467152213735e-11f;
+  p = x2 * p + 5.12229709037114e-08f;
+  p = x2 * p + 1.48572235717979e-05f;
+  p = x2 * p + 6.37261928875436e-04f;
+  p = x2 * p + 4.89352455891786e-03f;
+  p = xc * p;
+  float q = 1.19825839466702e-06f;
+  q = x2 * q + 1.18534705686654e-04f;
+  q = x2 * q + 2.26843463243900e-03f;
+  q = x2 * q + 4.89352518554385e-03f;
+  float th = p / q;
+  return th < -1.0f ? -1.0f : (th > 1.0f ? 1.0f : th);
+}"""
+
 _WASM_SIMD_PADE_GELU_F32X4 = """\
 static inline float loopty_wasm_pade_gelu_f32(float v) {
   float inner = 0.7978845608f * (v + 0.044715f * v * v * v);
@@ -1790,7 +1810,7 @@ static inline void loopty_wasm_gelu_quant_row_fast(
   int32_t i = 0;
   for (; i + 3 < hidden; i += 4) {
     v128_t g = loopty_wasm_pade_gelu_f32x4(wasm_v128_load(x + i));
-    wasm_v128_store(tmp_f + i, g);
+    if (tmp_f != (float *)0) wasm_v128_store(tmp_f + i, g);
     vmax = LOOPTY_F32X4_MAX(vmax, wasm_f32x4_abs(g));
   }
   float amax = wasm_f32x4_extract_lane(vmax, 0);
@@ -1805,12 +1825,56 @@ static inline void loopty_wasm_gelu_quant_row_fast(
 #endif
   for (; i < hidden; ++i) {
     float g = loopty_wasm_pade_gelu_f32(x[i]);
-    tmp_f[i] = g;
+    if (tmp_f != (float *)0) tmp_f[i] = g;
     float a = fabsf(g);
     if (a > amax) amax = a;
   }
-  loopty_wasm_quant_row_i8_from_amax(
-      hidden, tmp_f, amax, xq, x_scale_out, x_sum_out);
+  if (tmp_f != (float *)0) {
+    loopty_wasm_quant_row_i8_from_amax(
+        hidden, tmp_f, amax, xq, x_scale_out, x_sum_out);
+    return;
+  }
+  float sc = amax / 127.0f;
+  if (sc < 1e-30f) sc = 1e-30f;
+  float inv = 1.0f / sc;
+  v128_t vinv = wasm_f32x4_splat(inv);
+  v128_t vlo = wasm_f32x4_splat(-127.0f), vhi = wasm_f32x4_splat(127.0f);
+  v128_t vsum = wasm_i32x4_splat(0);
+  int32_t j = 0;
+  for (; j + 15 < hidden; j += 16) {
+    v128_t g0 = loopty_wasm_pade_gelu_f32x4(wasm_v128_load(x + j));
+    v128_t g1 = loopty_wasm_pade_gelu_f32x4(wasm_v128_load(x + j + 4));
+    v128_t g2 = loopty_wasm_pade_gelu_f32x4(wasm_v128_load(x + j + 8));
+    v128_t g3 = loopty_wasm_pade_gelu_f32x4(wasm_v128_load(x + j + 12));
+    v128_t q0 = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(
+        LOOPTY_F32X4_MIN(LOOPTY_F32X4_MAX(wasm_f32x4_mul(g0, vinv), vlo), vhi)));
+    v128_t q1 = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(
+        LOOPTY_F32X4_MIN(LOOPTY_F32X4_MAX(wasm_f32x4_mul(g1, vinv), vlo), vhi)));
+    v128_t q2 = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(
+        LOOPTY_F32X4_MIN(LOOPTY_F32X4_MAX(wasm_f32x4_mul(g2, vinv), vlo), vhi)));
+    v128_t q3 = wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(
+        LOOPTY_F32X4_MIN(LOOPTY_F32X4_MAX(wasm_f32x4_mul(g3, vinv), vlo), vhi)));
+    vsum = wasm_i32x4_add(
+        vsum, wasm_i32x4_add(wasm_i32x4_add(q0, q1), wasm_i32x4_add(q2, q3)));
+    v128_t p01 = wasm_i16x8_narrow_i32x4(q0, q1);
+    v128_t p23 = wasm_i16x8_narrow_i32x4(q2, q3);
+    wasm_v128_store(xq + j, wasm_i8x16_narrow_i16x8(p01, p23));
+  }
+  int32_t sum = wasm_i32x4_extract_lane(vsum, 0) + wasm_i32x4_extract_lane(vsum, 1)
+              + wasm_i32x4_extract_lane(vsum, 2) + wasm_i32x4_extract_lane(vsum, 3);
+#if defined(__clang__)
+#pragma clang loop vectorize(disable)
+#endif
+  for (; j < hidden; ++j) {
+    float v = loopty_wasm_pade_gelu_f32(x[j]) * inv;
+    if (v < -127.0f) v = -127.0f;
+    if (v > 127.0f) v = 127.0f;
+    int32_t qi = (int32_t)rintf(v);
+    xq[j] = (int8_t)qi;
+    sum += qi;
+  }
+  *x_scale_out = sc;
+  *x_sum_out = sum;
 }"""
 
 _WASM_SIMD_GELU_QUANT_ROW_EXACT = """\
@@ -1825,12 +1889,31 @@ static inline void loopty_wasm_gelu_quant_row_exact(
   for (int32_t i = 0; i < hidden; ++i) {
     float v = x[i];
     float g = 0.5f * v * (1.0f + tanhf(0.7978845608f * (v + 0.044715f * v * v * v)));
-    tmp_f[i] = g;
+    if (tmp_f != (float *)0) tmp_f[i] = g;
     float a = fabsf(g);
     if (a > amax) amax = a;
   }
-  loopty_wasm_quant_row_i8_from_amax(
-      hidden, tmp_f, amax, xq, x_scale_out, x_sum_out);
+  if (tmp_f != (float *)0) {
+    loopty_wasm_quant_row_i8_from_amax(
+        hidden, tmp_f, amax, xq, x_scale_out, x_sum_out);
+    return;
+  }
+  float sc = amax / 127.0f;
+  if (sc < 1e-30f) sc = 1e-30f;
+  float inv = 1.0f / sc;
+  int32_t sum = 0;
+  for (int32_t i = 0; i < hidden; ++i) {
+    float v = x[i];
+    float g = 0.5f * v * (1.0f + tanhf(0.7978845608f * (v + 0.044715f * v * v * v)));
+    float qf = g * inv;
+    if (qf < -127.0f) qf = -127.0f;
+    if (qf > 127.0f) qf = 127.0f;
+    int32_t qi = (int32_t)rintf(qf);
+    xq[i] = (int8_t)qi;
+    sum += qi;
+  }
+  *x_scale_out = sc;
+  *x_sum_out = sum;
 }"""
 
 _WASM_SIMD_EMBEDDING_I8_LAYERNORM_QUANT_ROW = """\
@@ -1878,9 +1961,11 @@ _DOT_I8_32_RE = re.compile(
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
     r"(?P=j)\s*<=\s*31;\s*\+\+(?P=j)\s*\)\n"
     r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
-    r"\(\s*0\s*\+\s*(?P<a>[A-Za-z_]\w*)\[(?P<abase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)"
+    r"(?:\(\s*0\s*\+\s*|\(int32_t\)\s*\(\s*)"
+    r"(?P<a>[A-Za-z_]\w*)\[(?P<abase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)"
     r"\s*\*\s*"
-    r"\(\s*0\s*\+\s*(?P<b>[A-Za-z_]\w*)\[(?P<bbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\);"
+    r"(?:\(\s*0\s*\+\s*|\(int32_t\)\s*\(\s*)"
+    r"(?P<b>[A-Za-z_]\w*)\[(?P<bbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\);"
 )
 
 def _compile_nibble_dot_regex(half: int, bias: int) -> re.Pattern[str]:
@@ -2302,6 +2387,8 @@ def _idx_eq(expr: str, expected: str) -> bool:
     return a is not None and b is not None and a == b
 
 
+_I32_CELL_PREFIX = r"(?:\(\s*0\s*\+\s*|\(int32_t\)\s*\(\s*)"
+
 _W7A8_R4K16_RE = re.compile(
     r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
     r"(?P<o1>[A-Za-z_]\w*)\s*=\s*0;\s*"
@@ -2319,8 +2406,10 @@ _W7A8_R4K16_RE = re.compile(
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<k2>[A-Za-z_]\w*)\s*=\s*0;\s*"
     r"(?P=k2)\s*<=\s*(?P<k2_hi>15|-1\s*\+\s*[A-Za-z_]\w*);\s*\+\+(?P=k2)\s*\)\n"
     r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
-    r"\(\s*0\s*\+\s*(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
-    r"\(\s*0\s*\+\s*(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
+    + _I32_CELL_PREFIX
+    + r"(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
     r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
     r"(?:\(float\)\s*\(\s*)?"
     r"(?:(?P<bias>[A-Za-z_]\w*)\[(?P<bidx>[^\]]+)\]\s*\+\s*)?"
@@ -2329,6 +2418,34 @@ _W7A8_R4K16_RE = re.compile(
     r"\(\s*(?P=acc)\s*(?:\+\s*-1\s*\*\s*\(\s*64\s*\*\s*"
     r"(?P<xsum1>[A-Za-z_]\w*)\[(?P<xsum1i>[^\]]+)\]\s*\)"
     r"|-\s*64\s*\*\s*(?P<xsum2>[A-Za-z_]\w*)\[(?P<xsum2i>[^\]]+)\])\s*\)\s*\)?;\n"
+    r"[ \t]*\}"
+)
+
+_W7A8_R4K16_GEMV_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
+    r"(?P<t>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=t)\s*<=\s*-1\s*\+\s*(?P<m4>[A-Za-z_]\w*);\s*\+\+(?P=t)\s*\)\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<r>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=r)\s*<=\s*3;\s*\+\+(?P=r)\s*\)\n"
+    r"[ \t]*\{\n"
+    r"[ \t]*(?P<acc>[A-Za-z_]\w*)\s*=\s*0;\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<k1>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=k1)\s*<=\s*(?P<k1_hi>15|-1\s*\+\s*[A-Za-z_]\w*);\s*\+\+(?P=k1)\s*\)\n"
+    r"(?:[ \t]*if\s*\(\s*-1\s*\+\s*[A-Za-z_]\w*\s*>=\s*0\s*\)\n)?"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<k2>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=k2)\s*<=\s*(?P<k2_hi>15|-1\s*\+\s*[A-Za-z_]\w*);\s*\+\+(?P=k2)\s*\)\n"
+    r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
+    r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
+    r"(?:\(float\)\s*\(\s*)?"
+    r"(?:(?P<bias>[A-Za-z_]\w*)\[(?P<bidx>[^\]]+)\]\s*\+\s*)?"
+    r"(?:\(double\)\s*)?\(\s*(?P<ws>[A-Za-z_]\w*)\[(?P<wsidx>[^\]]+)\]\s*\*\s*"
+    r"(?P<xs>[A-Za-z_]\w*)\s*\)\s*\*\s*"
+    r"\(\s*(?P=acc)\s*(?:\+\s*-1\s*\*\s*\(\s*64\s*\*\s*(?P<xsum1>[A-Za-z_]\w*)\s*\)"
+    r"|-\s*64\s*\*\s*(?P<xsum2>[A-Za-z_]\w*))\s*\)\s*\)?;\n"
     r"[ \t]*\}"
 )
 
@@ -2346,8 +2463,10 @@ _W7A8_R4K_GEMM_RE = re.compile(
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
     r"(?P=j)\s*<=\s*-1\s*\+\s*(?P<k>[A-Za-z_]\w*);\s*\+\+(?P=j)\s*\)\n"
     r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
-    r"\(\s*0\s*\+\s*(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
-    r"\(\s*0\s*\+\s*(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
+    + _I32_CELL_PREFIX
+    + r"(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
     r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
     r"(?:\(float\)\s*\(\s*)?"
     r"(?:(?P<bias>[A-Za-z_]\w*)\[(?P<bidx>[^\]]+)\]\s*\+\s*)?"
@@ -2370,8 +2489,10 @@ _W7A8_R4K_GEMV_RE = re.compile(
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*"
     r"(?P=j)\s*<=\s*-1\s*\+\s*(?P<k>[A-Za-z_]\w*);\s*\+\+(?P=j)\s*\)\n"
     r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*"
-    r"\(\s*0\s*\+\s*(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
-    r"\(\s*0\s*\+\s*(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
+    + _I32_CELL_PREFIX
+    + r"(?P<a1>[A-Za-z_]\w*)\[(?P<a1idx>[^\]]+)\]\s*\)\s*\*\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P<a2>[A-Za-z_]\w*)\[(?P<a2idx>[^\]]+)\]\s*\);\n"
     r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
     r"(?:\(float\)\s*\(\s*)?"
     r"(?:(?P<bias>[A-Za-z_]\w*)\[(?P<bidx>[^\]]+)\]\s*\+\s*)?"
@@ -2539,9 +2660,76 @@ def _lower_simd128_w7a8_gemm(c_body: str) -> str:
             f"{m.group('out')}); }}"
         )
 
+    def _repl_r4k16_gemv(m: re.Match[str]) -> str:
+        t_var, m4_sym = m.group("t"), m.group("m4")
+        r = m.group("r")
+        k1, k1_hi = m.group("k1"), m.group("k1_hi").strip()
+        k2, k2_hi = m.group("k2"), m.group("k2_hi").strip()
+        if k1_hi == "15" and k2_hi.startswith("-1"):
+            j_var, kb_var = k1, k2
+            nk_m = re.match(r"^-1\s*\+\s*([A-Za-z_]\w*)$", k2_hi)
+            if not nk_m:
+                return m.group(0)
+            nk_sym = nk_m.group(1)
+        elif k2_hi == "15" and k1_hi.startswith("-1"):
+            kb_var, j_var = k1, k2
+            nk_m = re.match(r"^-1\s*\+\s*([A-Za-z_]\w*)$", k1_hi)
+            if not nk_m:
+                return m.group(0)
+            nk_sym = nk_m.group(1)
+        else:
+            return m.group(0)
+
+        xsum = m.group("xsum1") or m.group("xsum2")
+        w_exp = f"64 * {nk_sym} * {t_var} + 64 * {kb_var} + 16 * {r} + {j_var}"
+        x_exp = f"16 * {kb_var} + {j_var}"
+        if _idx_eq(m.group("a1idx"), w_exp) and _idx_eq(m.group("a2idx"), x_exp):
+            w_arr, x_arr = m.group("a1"), m.group("a2")
+        elif _idx_eq(m.group("a2idx"), w_exp) and _idx_eq(m.group("a1idx"), x_exp):
+            w_arr, x_arr = m.group("a2"), m.group("a1")
+        else:
+            return m.group(0)
+
+        ws_exp = f"4 * {t_var} + {r}"
+        if not (_idx_eq(m.group("wsidx"), ws_exp) and _idx_eq(m.group("oidx"), ws_exp)):
+            return m.group(0)
+
+        bias_arr = m.group("bias")
+        if bias_arr is not None:
+            if not _idx_eq(m.group("bidx"), ws_exp):
+                return m.group(0)
+            bias_arg = bias_arr
+        else:
+            bias_arg = "(float const *)0"
+
+        indent = m.group("indent")
+        return (
+            f"{indent}{{ float _l_xs = {m.group('xs')}; "
+            f"int32_t _l_xsum = {xsum}; "
+            f"loopty_wasm_w7a8_gemm_4x2_r4k16("
+            f"(int32_t)({m4_sym}), (int32_t)({nk_sym}), 1, "
+            f"{w_arr}, {m.group('ws')}, {bias_arg}, {x_arr}, &_l_xs, &_l_xsum, "
+            f"{m.group('out')}); }}"
+        )
+
     c_body = _W7A8_R4K16_RE.sub(_repl_r4k16, c_body)
+    c_body = _W7A8_R4K16_GEMV_RE.sub(_repl_r4k16_gemv, c_body)
     c_body = _W7A8_R4K_GEMM_RE.sub(_repl_r4k_gemm, c_body)
     return _W7A8_R4K_GEMV_RE.sub(_repl_r4k_gemv, c_body)
+
+
+_DIM_HI_PAT = r"(?:-1\s*\+\s*(?P<dim>[A-Za-z_]\w*)|(?P<dim_c>\d+))"
+
+
+def _dim_expr_from_hi(hi: str) -> str | None:
+    """Resolve loop upper bound ``-1 + sym`` or constant ``N`` to trip count."""
+    s = hi.strip()
+    m = re.fullmatch(r"-1\s*\+\s*([A-Za-z_]\w*)", s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"\d+", s):
+        return str(int(s) + 1)
+    return None
 
 
 _QUANT_TAIL_PAT = (
@@ -2550,16 +2738,18 @@ _QUANT_TAIL_PAT = (
     r"[ \t]*(?P<invs>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*"
     r"1\.0f\s*/\s*(?P=xscale)\[(?P=p)\];\n"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<jq>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=jq)\s*<=\s*-1\s*\+\s*(?P=dim);\s*\+\+(?P=jq)\s*\)\n"
+    r"(?P=jq)\s*<=\s*(?P<jq_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=jq)\s*\)\n"
     r"[ \t]*(?P<xq>[A-Za-z_]\w*)\[(?P<xqidx>[^\]]+)\]\s*=\s*"
-    r"\(int8_t\)\s*\(\s*0\s*\+\s*rintf\("
+    r"\(int8_t\)\s*\(\s*(?:0\s*\+\s*)?rintf\("
     r"[^\n]*?(?P<qsrc>[A-Za-z_]\w*)\[(?P<qsrcidx>[^\]]+)\]\s*\*\s*"
-    r"(?P=invs)\[(?P=p)\][^\n]*?-127\.0f[^\n]*?127\.0f[^\n]*?\)\);\n"
+    r"(?P=invs)\[(?P=p)\][^\n]*?(?:-127\.0f[^\n]*?127\.0f|127\.0f[^\n]*?-127\.0f)[^\n]*?\)\);\n"
+    r"(?:[ \t]*(?P<accsum2>[A-Za-z_]\w*)\s*=\s*0;\n)?"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<js>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=js)\s*<=\s*-1\s*\+\s*(?P=dim);\s*\+\+(?P=js)\s*\)\n"
-    r"[ \t]*(?P=accsum)\s*=\s*(?P=accsum)\s*\+\s*"
-    r"\(\s*0\s*\+\s*(?P=xq)\[(?P<xsidx>[^\]]+)\]\s*\);\n"
-    r"[ \t]*(?P<xsum>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*(?P=accsum);\n"
+    r"(?P=js)\s*<=\s*(?P<js_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=js)\s*\)\n"
+    r"[ \t]*(?P<accsum_use>[A-Za-z_]\w*)\s*=\s*(?P=accsum_use)\s*\+\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P=xq)\[(?P<xsidx>[^\]]+)\]\s*\);\n"
+    r"[ \t]*(?P<xsum>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*(?P=accsum_use);\n"
     r"[ \t]*\}"
 )
 
@@ -2569,11 +2759,14 @@ _QUANT_ROW_I8_RE = re.compile(
     r"(?P=p)\s*<=\s*-1\s*\+\s*(?P<nt>[A-Za-z_]\w*);\s*\+\+(?P=p)\s*\)\n"
     r"[ \t]*\{\n"
     r"[ \t]*(?P<amax>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*0\.0f;\n"
-    r"[ \t]*(?P<accsum>[A-Za-z_]\w*)\s*=\s*0;\n"
+    r"(?:[ \t]*(?P<accsum>[A-Za-z_]\w*)\s*=\s*0;\n)?"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<ja>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=ja)\s*<=\s*-1\s*\+\s*(?P<dim>[A-Za-z_]\w*);\s*\+\+(?P=ja)\s*\)\n"
+    r"(?P=ja)\s*<=\s*(?P<ja_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=ja)\s*\)\n"
     r"[ \t]*(?P=amax)\[(?P=p)\]\s*=\s*\(\((?P=amax)\[(?P=p)\]\s*>=\s*"
-    r"fabsf\((?P<x>[A-Za-z_]\w*)\[(?P<xidx>[^\]]+)\]\)\s*\|\|[^\n]+\n"
+    r"(?:fabsf\((?P<x>[A-Za-z_]\w*)\[(?P<xidx>[^\]]+)\]\)"
+    r"|\(\((?P<x2>[A-Za-z_]\w*)\[(?P<xidx2>[^\]]+)\]\s*>=\s*-1\.0f\s*\*\s*(?P=x2)\[(?P=xidx2)\]"
+    r"|\(\((?P<x3>[A-Za-z_]\w*)\[(?P<xidx3>[^\]]+)\]\s*>=\s*0\.0f\)\s*\?\s*(?P=x3)\[(?P=xidx3)\])"
+    r"[^\n]+\n"
     + _QUANT_TAIL_PAT
 )
 
@@ -2585,7 +2778,7 @@ _GELU_QUANT_ROW_RE = re.compile(
     r"[ \t]*(?P<amax>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*0\.0f;\n"
     r"[ \t]*(?P<accsum>[A-Za-z_]\w*)\s*=\s*0;\n"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<jg>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=jg)\s*<=\s*-1\s*\+\s*(?P<dim>[A-Za-z_]\w*);\s*\+\+(?P=jg)\s*\)\n"
+    r"(?P=jg)\s*<=\s*(?P<jg_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=jg)\s*\)\n"
     r"[ \t]*\{\n"
     r"[ \t]*(?P<tmp>[A-Za-z_]\w*)\[(?P<tmpidx>[^\]]+)\]\s*=\s*0\.5f\s*\*\s*"
     r"(?P<x>[A-Za-z_]\w*)\[(?P<xidx>[^\]]+)\]\s*\*\s*\(\s*1\.0f\s*\+\s*tanhf\(\s*"
@@ -2593,36 +2786,108 @@ _GELU_QUANT_ROW_RE = re.compile(
     r"(?P=x)\[(?P=xidx)\]\s*\*\s*(?P=x)\[(?P=xidx)\]\s*\*\s*"
     r"(?P=x)\[(?P=xidx)\]\s*\)\s*\)\s*\);\n"
     r"[ \t]*(?P=amax)\[(?P=p)\]\s*=\s*\(\((?P=amax)\[(?P=p)\]\s*>=\s*"
-    r"fabsf\((?P=tmp)\[(?P=tmpidx)\]\)\s*\|\|[^\n]+\n"
+    r"(?:fabsf\((?P=tmp)\[(?P=tmpidx)\]\)"
+    r"|\(\((?P=tmp)\[(?P=tmpidx)\]\s*>=\s*-1\.0f\s*\*\s*(?P=tmp)\[(?P=tmpidx)\]"
+    r"|\(\((?P=tmp)\[(?P=tmpidx)\]\s*>=\s*0\.0f\)\s*\?\s*(?P=tmp)\[(?P=tmpidx)\])"
+    r"[^\n]+\n"
     r"[ \t]*\}\n"
     + _QUANT_TAIL_PAT
 )
 
+# Multi-loop fused GELU + row-quantize emitted by fuse_kernels(gelu, quant_row_i8)
+_FUSED_MULTILOOP_GELU_QUANT_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
+    r"(?P<p1>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=p1)\s*<=\s*-1\s*\+\s*(?P<nt>[A-Za-z_]\w*);\s*\+\+(?P=p1)\s*\)\n"
+    r"[ \t]*\{\n"
+    r"[ \t]*(?P<acc1>[A-Za-z_]\w*)\s*=\s*-1\s*\*\s*INFINITY;\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j1>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=j1)\s*<=\s*(?P<d1_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=j1)\s*\)\n"
+    r"[ \t]*(?P=acc1)\s*=\s*fmaxf\(\s*(?P=acc1)\s*,\s*[^\n]*?"
+    r"0\.5f\s*\*\s*(?P<x>[A-Za-z_]\w*)\[(?P<x1idx>[^\]]+)\]\s*\*\s*\(\s*1\.0f\s*\+\s*tanhf\(\s*"
+    r"0\.797884\d*f\s*\*\s*\(\s*(?P=x)\[(?P=x1idx)\]\s*\+\s*0\.04471\d*f\s*\*\s*"
+    r"(?P=x)\[(?P=x1idx)\]\s*\*\s*(?P=x)\[(?P=x1idx)\]\s*\*\s*(?P=x)\[(?P=x1idx)\]\s*\)\s*\)\s*\)"
+    r"[^\n]*\);\n"
+    r"(?:[ \t]*(?P<sumv>[A-Za-z_]\w*)\s*=\s*(?P=acc1);\n)?"
+    r"[ \t]*(?P<xscale>[A-Za-z_]\w*)\[(?P=p1)\]\s*=\s*"
+    r"\(\((?:(?P=sumv)|(?P=acc1))\s*/\s*127\.0f\s*>=\s*1\.0\d*e-30f[^\n]+\n"
+    r"[ \t]*\}\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<p2>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=p2)\s*<=\s*-1\s*\+\s*(?P=nt);\s*\+\+(?P=p2)\s*\)\n"
+    r"[ \t]*(?P<invs>[A-Za-z_]\w*)\[(?P=p2)\]\s*=\s*"
+    r"1\.0f\s*/\s*(?P=xscale)\[(?P=p2)\];\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<p3>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=p3)\s*<=\s*-1\s*\+\s*(?P=nt);\s*\+\+(?P=p3)\s*\)\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j2>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=j2)\s*<=\s*(?P<d2_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=j2)\s*\)\n"
+    r"[ \t]*\{\n"
+    r"[ \t]*(?P<letv>[A-Za-z_]\w*)\s*=\s*0\.5f\s*\*\s*"
+    r"(?P=x)\[(?P<x2idx>[^\]]+)\]\s*\*\s*\(\s*1\.0f\s*\+\s*tanhf\(\s*"
+    r"0\.797884\d*f\s*\*\s*\(\s*(?P=x)\[(?P=x2idx)\]\s*\+\s*0\.04471\d*f\s*\*\s*"
+    r"(?P=x)\[(?P=x2idx)\]\s*\*\s*(?P=x)\[(?P=x2idx)\]\s*\*\s*(?P=x)\[(?P=x2idx)\]\s*\)\s*\)\s*\);\n"
+    r"[ \t]*(?P<xq>[A-Za-z_]\w*)\[(?P<xqidx>[^\]]+)\]\s*=\s*"
+    r"\(int8_t\)\s*\(\s*(?:0\s*\+\s*)?rintf\("
+    r"[^\n]*?(?P=letv)\s*\*\s*(?P=invs)\[(?P=p3)\][^\n]*?"
+    r"(?:-127\.0f[^\n]*?127\.0f|127\.0f[^\n]*?-127\.0f)[^\n]*?\)\);\n"
+    r"[ \t]*\}\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<p4>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=p4)\s*<=\s*-1\s*\+\s*(?P=nt);\s*\+\+(?P=p4)\s*\)\n"
+    r"[ \t]*\{\n"
+    r"[ \t]*(?P<acc3>[A-Za-z_]\w*)\s*=\s*0;\n"
+    r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j3>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=j3)\s*<=\s*(?P<d3_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=j3)\s*\)\n"
+    r"[ \t]*(?P=acc3)\s*=\s*(?P=acc3)\s*\+\s*"
+    + _I32_CELL_PREFIX
+    + r"(?P=xq)\[(?P<xsidx>[^\]]+)\]\s*\);\n"
+    r"[ \t]*(?P<xsum>[A-Za-z_]\w*)\[(?P=p4)\]\s*=\s*(?P=acc3);\n"
+    r"[ \t]*\}"
+)
+
+# Sequential two-loop fusion: pade_gelu_vec followed by quant_row_i8
+_SEQ_GELU_THEN_QUANT_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
+    r"(?P<p1>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=p1)\s*<=\s*-1\s*\+\s*(?P<nt>[A-Za-z_]\w*);\s*\+\+(?P=p1)\s*\)\n"
+    r"(?:[ \t]*if\s*\(\s*-1\s*\+\s*(?P<dim_if>[A-Za-z_]\w*)\s*>=\s*0\s*\)\n)?"
+    r"[ \t]*loopty_wasm_pade_gelu_vec\(\(int32_t\)\((?P<dim>[A-Za-z0-9_]+)\),\s*"
+    r"&\((?P<x>[A-Za-z_]\w*)\[(?P<xbase>[^\]]+)\]\),\s*"
+    r"&\((?P<h>[A-Za-z_]\w*)\[(?P<hbase>[^\]]+)\]\)\);\n"
+    r"[ \t]*for\s*\(\s*int32_t\s+(?P<p2>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=p2)\s*<\s*\(int32_t\)\((?P=nt)\);\s*\+\+(?P=p2)\)\n"
+    r"[ \t]*loopty_wasm_quant_row_i8\(\(int32_t\)\((?P=dim)\),\s*"
+    r"(?P=h)\s*\+\s*\(size_t\)(?P=p2)\s*\*\s*\(size_t\)\((?P=dim)\),\s*"
+    r"(?P<xq>[A-Za-z_]\w*)\s*\+\s*\(size_t\)(?P=p2)\s*\*\s*\(size_t\)\((?P=dim)\),\s*"
+    r"&\((?P<xscale>[A-Za-z_]\w*)\[(?P=p2)\]\),\s*"
+    r"&\((?P<xsum>[A-Za-z_]\w*)\[(?P=p2)\]\)\);"
+)
+
 _LN_QUANT_COMMON_BODY = (
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<i1>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=i1)\s*<=\s*-1\s*\+\s*(?P<dim>[A-Za-z_]\w*);\s*\+\+(?P=i1)\s*\)\n"
+    r"(?P=i1)\s*<=\s*(?P<d1_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=i1)\s*\)\n"
     r"[ \t]*(?P=acc1)\s*=\s*(?P=acc1)\s*\+\s*"
     r"(?P<lnsrc>[A-Za-z_]\w*)\[(?P<lnsrc1>[^\]]+)\];\n"
     r"[ \t]*(?P<mu>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*"
     r"(?P=acc1)\s*\*\s*(?P<inv_d>[A-Za-z_]\w*);\n"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<i2>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=i2)\s*<=\s*-1\s*\+\s*(?P=dim);\s*\+\+(?P=i2)\s*\)\n"
+    r"(?P=i2)\s*<=\s*(?P<d2_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=i2)\s*\)\n"
     r"[ \t]*(?P=acc2)\s*=\s*(?P=acc2)\s*\+\s*"
     r"\((?P=lnsrc)\[(?P<lnsrc2>[^\]]+)\]\s*\+\s*-1\.0f\s*\*\s*(?P=mu)\[(?P=p)\]\)\s*\*\s*"
     r"\((?P=lnsrc)\[(?P=lnsrc2)\]\s*\+\s*-1\.0f\s*\*\s*(?P=mu)\[(?P=p)\]\);\n"
     r"[ \t]*(?P<invstd>[A-Za-z_]\w*)\[(?P=p)\]\s*=\s*1\.0f\s*/\s*"
     r"sqrtf\((?P=acc2)\s*\*\s*(?P=inv_d)\s*\+\s*(?P<eps>[A-Za-z_]\w*)\);\n"
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<i3>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=i3)\s*<=\s*-1\s*\+\s*(?P=dim);\s*\+\+(?P=i3)\s*\)\n"
+    r"(?P=i3)\s*<=\s*(?P<d3_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=i3)\s*\)\n"
     r"[ \t]*\{\n"
     r"[ \t]*(?P<yout>[A-Za-z_]\w*)\[(?P<youtidx>[^\]]+)\]\s*=\s*"
     r"\((?P=lnsrc)\[(?P<lnsrc3>[^\]]+)\]\s*\+\s*-1\.0f\s*\*\s*(?P=mu)\[(?P=p)\]\)\s*\*\s*"
     r"(?P=invstd)\[(?P=p)\]\s*\*\s*(?P<w>[A-Za-z_]\w*)\[(?P=i3)\]\s*\+\s*"
     r"(?P<b>[A-Za-z_]\w*)\[(?P=i3)\];\n"
     r"[ \t]*(?P=amax)\[(?P=p)\]\s*=\s*\(\((?P=amax)\[(?P=p)\]\s*>=\s*"
-    r"fabsf\((?P=yout)\[(?P=youtidx)\]\)\s*\|\|[^\n]+\n"
-    r"[ \t]*\}\n"
-    + _QUANT_TAIL_PAT
+    r"(?:fabsf\((?P=yout)\[(?P=youtidx)\]\)"
+    r"|\(\((?P=yout)\[(?P=youtidx)\]\s*>=\s*-1\.0f\s*\*\s*(?P=yout)\[(?P=youtidx)\]"
+    r"|\(\((?P=yout)\[(?P=youtidx)\]\s*>=\s*0\.0f\)\s*\?\s*(?P=yout)\[(?P=youtidx)\])"
+    r"[^\n]+\n"
+    r"[ \t]*\}\n" + _QUANT_TAIL_PAT
 )
 
 _LAYERNORM_QUANT_ROW_RE = re.compile(
@@ -2677,7 +2942,7 @@ _EMBED_LAYERNORM_QUANT_ROW_RE = re.compile(
 _PADE_GELU_LOOP_RE = re.compile(
     r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
     r"(?P<i0>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=i0)\s*<=\s*-1\s*\+\s*(?P<n>[A-Za-z_]\w*);\s*\+\+(?P=i0)\s*\)\n"
+    r"(?P=i0)\s*<=\s*(?P<n_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=i0)\s*\)\n"
     r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*0\.5f\s*\*\s*"
     r"(?P<x>[A-Za-z_]\w*)\[(?P<xidx>[^\]]+)\]\s*\*\s*\(\s*1\.0f\s*\+\s*tanhf\(\s*"
     r"0\.797884\d*f\s*\*\s*\(\s*(?P=x)\[(?P=xidx)\]\s*\+\s*0\.04471\d*f\s*\*\s*"
@@ -2688,9 +2953,17 @@ _PADE_GELU_LOOP_RE = re.compile(
 _PADE_TANH_LOOP_RE = re.compile(
     r"(?m)^(?P<indent>[ \t]*)for\s*\(\s*int(?:32|64)_t\s+"
     r"(?P<i0>[A-Za-z_]\w*)\s*=\s*0;\s*"
-    r"(?P=i0)\s*<=\s*-1\s*\+\s*(?P<n>[A-Za-z_]\w*);\s*\+\+(?P=i0)\s*\)\n"
+    r"(?P=i0)\s*<=\s*(?P<n_hi>-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=i0)\s*\)\n"
     r"[ \t]*(?P<out>[A-Za-z_]\w*)\[(?P<oidx>[^\]]+)\]\s*=\s*"
     r"tanhf\((?P<x>[A-Za-z_]\w*)\[(?P<xidx>[^\]]+)\]\);"
+)
+
+_GENERAL_TANH_LOOP_RE = re.compile(
+    r"(?m)^(?P<indent>[ \t]*)(?P<hdr>for\s*\(\s*int(?:32|64)_t\s+"
+    r"(?P<iv>[A-Za-z_]\w*)\s*=\s*0;\s*"
+    r"(?P=iv)\s*<=\s*(?:-1\s*\+\s*[A-Za-z_]\w*|\d+);\s*\+\+(?P=iv)\s*\))\n"
+    r"(?P<body>(?:[ \t]*\{(?:\n(?![ \t]*for\b|[ \t]*if\b)[^\n]*)*\n[ \t]*\}|"
+    r"[ \t]*(?!for\b|if\b)[^\n]*tanhf\([^\n]*))"
 )
 
 
@@ -2698,8 +2971,15 @@ def _check_quant_tail_indices(
     m: re.Match[str], src_arr: str, dim: str, p: str
 ) -> bool:
     jq, js = m.group("jq"), m.group("js")
+    jq_dim = _dim_expr_from_hi(m.group("jq_hi"))
+    js_dim = _dim_expr_from_hi(m.group("js_hi"))
+    acc_init = m.group("accsum") or m.group("accsum2")
+    if acc_init is None or acc_init != m.group("accsum_use"):
+        return False
     return (
-        m.group("qsrc") == src_arr
+        jq_dim == dim
+        and js_dim == dim
+        and m.group("qsrc") == src_arr
         and _idx_eq(m.group("xqidx"), f"{dim} * {p} + {jq}")
         and _idx_eq(m.group("qsrcidx"), f"{dim} * {p} + {jq}")
         and _idx_eq(m.group("xsidx"), f"{dim} * {p} + {js}")
@@ -2787,10 +3067,17 @@ def _lower_simd128_epilogues(
     """Lower dense fused row-quantizing epilogues and fast-math Pade GELU/tanh loops."""
 
     def _repl_quant(m: re.Match[str]) -> str:
-        p, nt, dim = m.group("p"), m.group("nt"), m.group("dim")
-        x_arr, ja = m.group("x"), m.group("ja")
+        p, nt = m.group("p"), m.group("nt")
+        dim = _dim_expr_from_hi(m.group("ja_hi"))
+        if dim is None:
+            return m.group(0)
+        x_arr = m.group("x") or m.group("x2") or m.group("x3")
+        xidx = m.group("xidx") or m.group("xidx2") or m.group("xidx3")
+        ja = m.group("ja")
+        if x_arr is None or xidx is None:
+            return m.group(0)
         if not (
-            _idx_eq(m.group("xidx"), f"{dim} * {p} + {ja}")
+            _idx_eq(xidx, f"{dim} * {p} + {ja}")
             and _check_quant_tail_indices(m, x_arr, dim, p)
         ):
             return m.group(0)
@@ -2804,7 +3091,10 @@ def _lower_simd128_epilogues(
         )
 
     def _repl_gelu_quant(m: re.Match[str]) -> str:
-        p, nt, dim = m.group("p"), m.group("nt"), m.group("dim")
+        p, nt = m.group("p"), m.group("nt")
+        dim = _dim_expr_from_hi(m.group("jg_hi"))
+        if dim is None:
+            return m.group(0)
         x_arr, tmp_arr, jg = m.group("x"), m.group("tmp"), m.group("jg")
         if not (
             _idx_eq(m.group("xidx"), f"{dim} * {p} + {jg}")
@@ -2827,9 +3117,65 @@ def _lower_simd128_epilogues(
             f"&({m.group('xscale')}[{p}]), &({m.group('xsum')}[{p}]));"
         )
 
-    def _check_ln_indices(m: re.Match[str], src_arr: str, dim: str, p: str) -> bool:
-        i1, i2, i3 = m.group("i1"), m.group("i2"), m.group("i3")
+    def _repl_fused_multiloop_gelu_quant(m: re.Match[str]) -> str:
+        p1, p3, p4, nt = m.group("p1"), m.group("p3"), m.group("p4"), m.group("nt")
+        d1 = _dim_expr_from_hi(m.group("d1_hi"))
+        d2 = _dim_expr_from_hi(m.group("d2_hi"))
+        d3 = _dim_expr_from_hi(m.group("d3_hi"))
+        if d1 is None or d1 != d2 or d1 != d3:
+            return m.group(0)
+        dim = d1
+        j1, j2, j3 = m.group("j1"), m.group("j2"), m.group("j3")
+        if not (
+            _idx_eq(m.group("x1idx"), f"{dim} * {p1} + {j1}")
+            and _idx_eq(m.group("x2idx"), f"{dim} * {p3} + {j2}")
+            and _idx_eq(m.group("xqidx"), f"{dim} * {p3} + {j2}")
+            and _idx_eq(m.group("xsidx"), f"{dim} * {p4} + {j3}")
+        ):
+            return m.group(0)
+        indent = m.group("indent")
+        helper = (
+            "loopty_wasm_gelu_quant_row_fast"
+            if fast_math
+            else "loopty_wasm_gelu_quant_row_exact"
+        )
         return (
+            f"{indent}for (int32_t {p1} = 0; {p1} < (int32_t)({nt}); ++{p1})\n"
+            f"{indent}  {helper}("
+            f"(int32_t)({dim}), {m.group('x')} + (size_t){p1} * (size_t)({dim}), "
+            f"(float *)0, "
+            f"{m.group('xq')} + (size_t){p1} * (size_t)({dim}), "
+            f"&({m.group('xscale')}[{p1}]), &({m.group('xsum')}[{p1}]));"
+        )
+
+    def _repl_seq_gelu_then_quant(m: re.Match[str]) -> str:
+        p1, nt, dim = m.group("p1"), m.group("nt"), m.group("dim")
+        if m.group("dim_if") and m.group("dim_if") != dim:
+            return m.group(0)
+        if not (
+            _idx_eq(m.group("xbase"), f"{dim} * {p1}")
+            and _idx_eq(m.group("hbase"), f"{dim} * {p1}")
+        ):
+            return m.group(0)
+        indent = m.group("indent")
+        return (
+            f"{indent}for (int32_t {p1} = 0; {p1} < (int32_t)({nt}); ++{p1})\n"
+            f"{indent}  loopty_wasm_gelu_quant_row_fast("
+            f"(int32_t)({dim}), {m.group('x')} + (size_t){p1} * (size_t)({dim}), "
+            f"{m.group('h')} + (size_t){p1} * (size_t)({dim}), "
+            f"{m.group('xq')} + (size_t){p1} * (size_t)({dim}), "
+            f"&({m.group('xscale')}[{p1}]), &({m.group('xsum')}[{p1}]));"
+        )
+
+    def _check_ln_indices(m: re.Match[str], src_arr: str, p: str) -> str | None:
+        d1 = _dim_expr_from_hi(m.group("d1_hi"))
+        d2 = _dim_expr_from_hi(m.group("d2_hi"))
+        d3 = _dim_expr_from_hi(m.group("d3_hi"))
+        if d1 is None or d1 != d2 or d1 != d3:
+            return None
+        dim = d1
+        i1, i2, i3 = m.group("i1"), m.group("i2"), m.group("i3")
+        ok = (
             m.group("lnsrc") == src_arr
             and _idx_eq(m.group("lnsrc1"), f"{dim} * {p} + {i1}")
             and _idx_eq(m.group("lnsrc2"), f"{dim} * {p} + {i2}")
@@ -2837,17 +3183,18 @@ def _lower_simd128_epilogues(
             and _idx_eq(m.group("youtidx"), f"{dim} * {p} + {i3}")
             and _check_quant_tail_indices(m, m.group("yout"), dim, p)
         )
+        return dim if ok else None
 
     def _repl_embed_ln_quant(m: re.Match[str]) -> str:
-        p, nt, dim = m.group("p"), m.group("nt"), m.group("dim")
-        if m.group("dim0") != dim:
-            return m.group(0)
+        p, nt = m.group("p"), m.group("nt")
         i0, embtmp, tids = m.group("i0"), m.group("embtmp"), m.group("tids")
+        dim = _check_ln_indices(m, embtmp, p)
+        if dim is None or m.group("dim0") != dim:
+            return m.group(0)
         if not (
             _idx_eq(m.group("embidx"), f"{dim} * {p} + {i0}")
             and _idx_eq(m.group("posidx"), f"{dim} * {p} + {i0}")
             and _idx_eq(m.group("weqidx"), f"{dim} * {tids}[{p}] + {i0}")
-            and _check_ln_indices(m, embtmp, dim, p)
         ):
             return m.group(0)
         indent = m.group("indent")
@@ -2867,15 +3214,15 @@ def _lower_simd128_epilogues(
         )
 
     def _repl_res_ln_quant(m: re.Match[str]) -> str:
-        p, nt, dim = m.group("p"), m.group("nt"), m.group("dim")
-        if m.group("dim0") != dim:
-            return m.group(0)
+        p, nt = m.group("p"), m.group("nt")
         i0, resbuf = m.group("i0"), m.group("resbuf")
+        dim = _check_ln_indices(m, resbuf, p)
+        if dim is None or m.group("dim0") != dim:
+            return m.group(0)
         if not (
             _idx_eq(m.group("resbufidx"), f"{dim} * {p} + {i0}")
             and _idx_eq(m.group("rxidx"), f"{dim} * {p} + {i0}")
             and _idx_eq(m.group("residx"), f"{dim} * {p} + {i0}")
-            and _check_ln_indices(m, resbuf, dim, p)
         ):
             return m.group(0)
         indent = m.group("indent")
@@ -2892,9 +3239,10 @@ def _lower_simd128_epilogues(
         )
 
     def _repl_ln_quant(m: re.Match[str]) -> str:
-        p, nt, dim = m.group("p"), m.group("nt"), m.group("dim")
+        p, nt = m.group("p"), m.group("nt")
         src_arr = m.group("lnsrc")
-        if not _check_ln_indices(m, src_arr, dim, p):
+        dim = _check_ln_indices(m, src_arr, p)
+        if dim is None:
             return m.group(0)
         indent = m.group("indent")
         return (
@@ -2913,6 +3261,9 @@ def _lower_simd128_epilogues(
     c_body = _RES_LAYERNORM_QUANT_ROW_RE.sub(_repl_res_ln_quant, c_body)
     c_body = _LAYERNORM_QUANT_ROW_RE.sub(_repl_ln_quant, c_body)
     c_body = _GELU_QUANT_ROW_RE.sub(_repl_gelu_quant, c_body)
+    c_body = _FUSED_MULTILOOP_GELU_QUANT_RE.sub(
+        _repl_fused_multiloop_gelu_quant, c_body
+    )
     c_body = _QUANT_ROW_I8_RE.sub(_repl_quant, c_body)
 
     if fast_math and _allow_standalone_pade_vec(term):
@@ -2920,13 +3271,16 @@ def _lower_simd128_epilogues(
         def _repl_vec_unary(helper: str):
             def _sub(m: re.Match[str]) -> str:
                 i0 = m.group("i0")
+                n_expr = _dim_expr_from_hi(m.group("n_hi"))
+                if n_expr is None:
+                    return m.group(0)
                 obase = _strip_linear_var(m.group("oidx"), i0, 1)
                 xbase = _strip_linear_var(m.group("xidx"), i0, 1)
                 if obase is None or xbase is None:
                     return m.group(0)
                 return (
                     f"{m.group('indent')}{helper}("
-                    f"(int32_t)({m.group('n')}), "
+                    f"(int32_t)({n_expr}), "
                     f"&({m.group('x')}[{xbase}]), &({m.group('out')}[{obase}]));"
                 )
 
@@ -2938,6 +3292,30 @@ def _lower_simd128_epilogues(
         c_body = _PADE_TANH_LOOP_RE.sub(
             _repl_vec_unary("loopty_wasm_pade_tanh_vec"), c_body
         )
+        # Fuse adjacent GELU + row-quant loops sharing an intermediate buffer.
+        c_body = _SEQ_GELU_THEN_QUANT_RE.sub(_repl_seq_gelu_then_quant, c_body)
+
+        # General Padé-tanh vectorization for any remaining dense inner loop
+        # containing tanhf(...) (e.g. arbitrary fused expressions).
+        if "tanhf(" in c_body:
+
+            def _repl_general_tanh_loop(m: re.Match[str]) -> str:
+                body = m.group("body")
+                if "tanhf(" not in body:
+                    return m.group(0)
+                indent = m.group("indent")
+                new_body = body.replace("tanhf(", "loopty_wasm_pade_tanh_scalar(")
+                prefix_before = c_body[: m.start()]
+                prev_line = prefix_before.rstrip("\n").rsplit("\n", 1)[-1].strip()
+                if prev_line.startswith("#pragma clang loop vectorize"):
+                    return f"{indent}{m.group('hdr')}\n{new_body}"
+                return (
+                    f"{indent}#pragma clang loop vectorize(enable) vectorize_width(4)\n"
+                    f"{indent}{m.group('hdr')}\n"
+                    f"{new_body}"
+                )
+
+            c_body = _GENERAL_TANH_LOOP_RE.sub(_repl_general_tanh_loop, c_body)
 
     return c_body
 
@@ -3021,7 +3399,10 @@ def _lower_simd128_dot_idioms(
             tpl_kind = "wasm_simd_quant_row_i8"
         elif "loopty_wasm_pade_gelu_vec(" in rewritten:
             tpl_kind = "wasm_simd_pade_gelu"
-        elif "loopty_wasm_pade_tanh_vec(" in rewritten:
+        elif (
+            "loopty_wasm_pade_tanh_vec(" in rewritten
+            or "loopty_wasm_pade_tanh_scalar(" in rewritten
+        ):
             tpl_kind = "wasm_simd_pade_tanh"
         elif (
             "loopty_wasm_dot4_u4_i8_32_kbatch(" in rewritten
@@ -3086,6 +3467,7 @@ def _build_math_preamble(
     )
     uses_pade_gelu_vec = "loopty_wasm_pade_gelu_vec(" in c_source
     uses_pade_tanh_vec = "loopty_wasm_pade_tanh_vec(" in c_source
+    uses_pade_tanh_scalar = "loopty_wasm_pade_tanh_scalar(" in c_source
     uses_pade_gelu = uses_gelu_quant_fast or uses_pade_gelu_vec
     uses_pade_tanh = uses_pade_gelu or uses_pade_tanh_vec
     uses_f32x4_macros = (
@@ -3340,6 +3722,12 @@ def _build_math_preamble(
                 if relaxed_simd
                 else _WASM_SIMD_W7A8_GEMM_4X2_R4K_PORTABLE
             )
+    if uses_pade_tanh_scalar:
+        parts.append("")
+        parts.append(
+            "/* Freestanding Wasm Padé [13/6] tanh helper (SIMD auto-vectorizable) */"
+        )
+        parts.append(_WASM_SIMD_PADE_TANH_SCALAR)
     if uses_f32x4_macros:
         parts.append("")
         mode_note = "Relaxed SIMD" if relaxed_simd else "portable SIMD128"
@@ -3537,9 +3925,18 @@ def postprocess_wasm_c(
 
 
 def _resolve_for_wasm(obj: Any) -> tuple[Any, Any, Any]:
-    """Resolve a Loopty ``Kernel`` or ``Schedule`` into ``(term, kernel, lowering)``."""
+    """Resolve a Loopty ``Kernel``, ``Schedule``, or quantized/fused wrapper."""
     from loopty.executor import _off_the_stack, _resolve
     from loopty.schedule import Schedule
+
+    if not isinstance(obj, Schedule) and hasattr(obj, "schedule"):
+        obj = obj.schedule
+    elif (
+        not isinstance(obj, Schedule)
+        and hasattr(obj, "kernel")
+        and not hasattr(obj, "term")
+    ):
+        obj = obj.kernel
 
     if isinstance(obj, Schedule):
         sched = obj if obj.target == "wasm" else obj.retarget("wasm")
@@ -3712,6 +4109,14 @@ def _normalize_bundle(
 def _default_export_name(obj: Any) -> str:
     from loopty.schedule import Schedule
 
+    if not isinstance(obj, Schedule) and hasattr(obj, "schedule"):
+        obj = obj.schedule
+    elif (
+        not isinstance(obj, Schedule)
+        and hasattr(obj, "kernel")
+        and not hasattr(obj, "term")
+    ):
+        obj = obj.kernel
     if isinstance(obj, Schedule):
         return str(obj.term.name)
     if hasattr(obj, "term"):
