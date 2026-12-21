@@ -8,6 +8,9 @@ Verbs:
   into verified Loopty.
 - ``loopty roofline FILE``: offline 3-layer hardware-pipe roofline analysis.
 - ``loopty calibrate``: portable hardware microbench calibration probes.
+- ``loopty skill [--zen]``: prints the bundled ``idiomatic-loopty`` agent skill
+  (or The Zen of Loopty).
+- ``loopty install-skill``: installs the bundled skill for coding agents.
 
 ``RunVerb`` is registered under ``lanky.verbs`` so ``lanky run`` and
 ``loopty run`` stay one implementation.
@@ -29,10 +32,12 @@ __all__ = [
     "check",
     "collect",
     "example_inputs",
+    "install_skill",
     "main",
     "migrate",
     "roofline",
     "select_inputs",
+    "skill",
     "version_line",
 ]
 
@@ -511,8 +516,14 @@ def build_parser() -> argparse.ArgumentParser:
     """The argument parser for the ``loopty`` command."""
     parser = argparse.ArgumentParser(
         prog="loopty",
-        description="loopy, with types: a typed polyhedral layer over loopy.",
+        description=(
+            "loopy, with types: a typed polyhedral layer over loopy.\n\n"
+            "Coding agents & developers: run `loopty skill` (or read "
+            "`loopty.skill_path()`) for the idiomatic Loopty playbook, or "
+            "`loopty install-skill --global` to install it for your agent."
+        ),
         epilog=REPO_URL,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--version",
@@ -695,14 +706,150 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not read or write the local profile cache",
     )
+
+    skill_p = verbs.add_parser(
+        "skill",
+        help="print the bundled idiomatic-loopty agent skill (or The Zen of Loopty)",
+    )
+    skill_p.add_argument(
+        "--zen",
+        action="store_true",
+        help="print The Zen of Loopty (zen.md) instead of SKILL.md",
+    )
+
+    inst_p = verbs.add_parser(
+        "install-skill",
+        help="install the bundled idiomatic-loopty skill for coding agents",
+    )
+    scope_group = inst_p.add_mutually_exclusive_group()
+    scope_group.add_argument(
+        "--global",
+        dest="global_install",
+        action="store_true",
+        help=(
+            "install globally into user agent skill directories "
+            "(~/.gemini/config/skills, ~/.agents/skills, ~/.claude/skills)"
+        ),
+    )
+    scope_group.add_argument(
+        "--project",
+        dest="project_install",
+        action="store_true",
+        help=(
+            "install into the current project (default: "
+            "./.agents/skills/idiomatic-loopty/)"
+        ),
+    )
+    inst_p.add_argument(
+        "--agent",
+        default="all",
+        choices=("all", "agy", "claude", "codex", "opencode"),
+        help="target coding agent directory layout (default: all)",
+    )
+    inst_p.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite existing skill files if their contents differ",
+    )
     return parser
+
+
+def _annotation_uses_scratch(node: Any) -> bool:
+    """Return whether an AST parameter annotation references ``Scratch[...]``."""
+    import ast
+
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            node = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return False
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Subscript):
+            val = sub.value
+            if (isinstance(val, ast.Name) and val.id == "Scratch") or (
+                isinstance(val, ast.Attribute) and val.attr == "Scratch"
+            ):
+                return True
+    return False
+
+
+def _is_non_empty_glue(node: Any) -> bool:
+    """Return whether an ``entry_glue=`` keyword value is non-empty."""
+    import ast
+
+    if isinstance(node, ast.Constant):
+        if node.value is None:
+            return False
+        if isinstance(node.value, str):
+            return bool(node.value.strip())
+        return bool(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            not isinstance(part, ast.Constant)
+            or (isinstance(part.value, str) and bool(part.value.strip()))
+            for part in node.values
+        )
+    return True
+
+
+def _idiom_hints(path: Path) -> list[str]:
+    """Scan a Python source file for classic anti-patterns from ``docs/zen.md``."""
+    import ast
+
+    try:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return []
+
+    findings: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            params = [
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            ]
+            if node.args.vararg is not None:
+                params.append(node.args.vararg)
+            if node.args.kwarg is not None:
+                params.append(node.args.kwarg)
+            for arg in params:
+                if _annotation_uses_scratch(arg.annotation):
+                    lineno = getattr(arg, "lineno", node.lineno)
+                    findings.append(
+                        (
+                            lineno,
+                            f"[idiom] {path.name}:{lineno}: parameter {arg.arg!r} "
+                            "uses deprecated Scratch[...]; declare kernel-local "
+                            "arrays in the body (`name: Arr[...]`) or let Pipeline "
+                            "infer buffers (see `loopty skill` / docs/zen.md).",
+                        )
+                    )
+        elif isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg == "entry_glue" and _is_non_empty_glue(kw.value):
+                    lineno = getattr(kw, "lineno", node.lineno)
+                    findings.append(
+                        (
+                            lineno,
+                            f"[idiom] {path.name}:{lineno}: non-empty entry_glue= "
+                            "detected; compose stages in Pipeline and compile via "
+                            "compile_pipeline / compile_wasm instead of hand-written "
+                            "C glue (see `loopty skill` / docs/zen.md).",
+                        )
+                    )
+    findings.sort(key=lambda item: (item[0], item[1]))
+    return [msg for _, msg in findings]
 
 
 def check(args: Any) -> int:
     """Run ``lanky check`` on the file, so that one ledger covers both halves."""
     from lanky.cli import CheckVerb
 
-    return CheckVerb().run(
+    code = CheckVerb().run(
         argparse.Namespace(
             file=args.file,
             json=getattr(args, "json_out", None),
@@ -712,6 +859,9 @@ def check(args: Any) -> int:
             steps=getattr(args, "steps", None),
         )
     )
+    for hint in _idiom_hints(Path(args.file)):
+        print(hint)
+    return code
 
 
 def version_line() -> str:
@@ -1116,6 +1266,41 @@ def calibrate(args: Any) -> int:
     return 0
 
 
+def skill(args: Any) -> int:
+    """Print the bundled ``idiomatic-loopty`` skill (or ``zen.md``) to stdout."""
+    from loopty._skill import skill_path, zen_path
+
+    target = zen_path() if getattr(args, "zen", False) else skill_path()
+    if not target.is_file():
+        print(f"error: bundled skill file not found: {target}")
+        return 1
+    text = target.read_text(encoding="utf-8")
+    print(text, end="" if text.endswith("\n") else "\n")
+    return 0
+
+
+def install_skill(args: Any) -> int:
+    """Install the bundled ``idiomatic-loopty`` skill for coding agents."""
+    from loopty._skill import install_skill as _install_skill
+
+    try:
+        result = _install_skill(
+            global_install=bool(getattr(args, "global_install", False)),
+            agent=getattr(args, "agent", "all"),
+            force=bool(getattr(args, "force", False)),
+        )
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}")
+        return 1
+    for path in result.installed:
+        print(f"installed: {path}")
+    for path in result.up_to_date:
+        print(f"up to date: {path}")
+    for path in result.conflicts:
+        print(f"skipped (exists; pass --force to overwrite): {path}")
+    return 1 if result.conflicts else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``loopty`` console script."""
     parser = build_parser()
@@ -1131,6 +1316,8 @@ def main(argv: list[str] | None = None) -> int:
         "migrate": migrate,
         "roofline": roofline,
         "calibrate": calibrate,
+        "skill": skill,
+        "install-skill": install_skill,
     }
     return dispatch.get(args.verb, check)(args)
 

@@ -1,11 +1,11 @@
 ---
 name: idiomatic-loopty
-description: Write, verify, schedule, profile, and compile idiomatic Loopty kernels and pipelines. Use when authoring @kernel or @program code, composing Schedule or Pipeline transforms, diagnosing ISL refusals, tuning against calibrated rooflines, enforcing performance contracts, or deciding whether a pattern needs a new Loopty primitive.
+description: Write, verify, schedule, profile, and compile idiomatic Loopty kernels and pipelines. Use whenever asked to use Loopty to make code faster, accelerate, optimize, speed up, or port Python, NumPy, C, CUDA, OpenCL, or WebAssembly code, or when authoring @kernel/@program code, composing Schedule/Pipeline transforms, diagnosing ISL refusals, tuning rooflines, enforcing performance contracts, or deciding whether a pattern needs a new Loopty primitive.
 ---
 
 # Idiomatic Loopty
 
-Follow [The Zen of Loopty](../../docs/zen.md). Keep mathematical specifications
+Follow [The Zen of Loopty](./zen.md) ([online](https://xywei.github.io/loopty/zen.html)). Keep mathematical specifications
 minimal and symbolic, push every machine decision into checked `Schedule` /
 `Pipeline` transforms, verify against both `IslOracle` and native NumPy, and
 never paste hand-written C glue around a missing compiler primitive.

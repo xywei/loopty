@@ -1,4 +1,8 @@
-"""loopty: loopy, with types."""
+"""loopty: loopy, with types.
+
+Coding agents & developers: run ``loopty skill`` (or read ``loopty.skill_path()``)
+for the idiomatic Loopty playbook, and ``loopty skill --zen`` for The Zen of Loopty.
+"""
 
 from __future__ import annotations
 
@@ -107,6 +111,7 @@ _EXPORTS = {
     "running_max": "loopty.streaming",
     "scope": "loopty.handles",
     "scratch": "loopty.arr",
+    "skill_path": "loopty._skill",
     "stream_batches": "loopty.launches",
     "table": "loopty.table",
     "tested": "loopty.tested",
@@ -212,6 +217,7 @@ __all__ = [
     "running_max",
     "scope",
     "scratch",
+    "skill_path",
     "stream_batches",
     "table",
     "tested",
@@ -289,6 +295,7 @@ if TYPE_CHECKING:
     from lanky.terms import Dim, dims
 
     from loopty._isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
+    from loopty._skill import skill_path
     from loopty.arr import (
         Ragged,
         atomic_max,

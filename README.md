@@ -4,6 +4,8 @@
 
 **Pythonic HPC**
 
+> **Using Loopty with a coding agent?** Install the bundled [`idiomatic-loopty`](skills/idiomatic-loopty/SKILL.md) skill with `loopty install-skill --global` (or `npx skills add xywei/loopty`), or read it anytime via `loopty skill` / `loopty.skill_path()`.
+
 > [!NOTE]
 > **Experimental & actively evolving (pre-1.0).** Loopty is early research software — APIs, syntax, and internals are unstable and anything may change as we sharpen the compiler on real workloads.
 >
