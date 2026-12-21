@@ -107,7 +107,9 @@ def row_min(val: Arr[n, Ragged("csr"), Real], low: Arr[n, Real]):
 for the counts-array form `Arr[n, Fin[cnt], Real]`. isl states such a guard
 only when the row is a loop variable: at `val.dom[r + 1]` the guard is
 tested at run time only, and does not prove that a minimum under it has a
-term. A row's length cannot yet appear in an index:
+term. The row must be one of the array's: `val.dom[r + 1].size` at the last
+`r` is an in-bounds finding, whatever form the offsets take, and the native
+run raises `IndexError` there. A row's length cannot yet appear in an index:
 `val[r, val.dom[r].size - 1]` is refused, with the loop to write instead.
 
 ## 4. Loop-scoped `scratch()` and `.cache_local()`

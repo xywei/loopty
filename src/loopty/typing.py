@@ -428,6 +428,12 @@ def in_bounds_facts(
     types.update(
         (name, table_type(values, for_indices=True)) for name, values in term.tables
     )
+    # The rows of a family whose offsets nobody declares, which a row's length
+    # read as a size selects from (flow.row_selections).
+    implicit = flow.implicit_rows(term)
+    types.update(
+        (family, typ) for family, typ in implicit.items() if family not in types
+    )
     sizes = flow.size_names(term)
     sorts = _element_sort_ids(term, owner, module=module, line=line)
     layouts = layout_fact_ids(
@@ -451,8 +457,10 @@ def in_bounds_facts(
             tuple[str, str, str],
             list[tuple[tuple[Any, ...], tuple[str, ...], isl.Set]],
         ] = {}
-        for array, indices, kind, inames, domain in flow.statement_accesses(
-            stmt, term
+        selected = flow.row_selections(stmt, term) if implicit else ()
+        for array, indices, kind, inames, domain in (
+            *flow.statement_accesses(stmt, term),
+            *(layout.read for layout in selected),
         ):
             if not isinstance(types.get(array), ArrType) or array == term.result:
                 # A rule's result is the one cell its value is written into,
@@ -1183,7 +1191,7 @@ def _layout_roles(stmt: Any, term: Term) -> dict[tuple[str, str, str], str]:
         )
     }
     served: dict[tuple[str, str, str], dict[tuple[str, str, str], list[str]]] = {}
-    for layout in flow.layout_reads(stmt, term):
+    for layout in (*flow.layout_reads(stmt, term), *flow.row_selections(stmt, term)):
         array, indices, kind, _inames, _domain = layout.read
         key = (array, kind, _access_text(array, indices))
         if layout.access is not None:
@@ -1225,6 +1233,13 @@ def _layout_clause(how: str, part: str, row: str, users: Sequence[str]) -> str:
         return f"a value read to bound {loops}"
     if part == "size":
         return f"a read for the length of row {row}, which the body reads as a size"
+    if part == "size-row":
+        return f"the index of row {row}, whose length the body reads as a size"
+    if part == "rows":
+        return (
+            f"row {row} of the ragged family, whose length the body reads as a "
+            "size from offsets the lowering adds"
+        )
     if part == "length":
         return f"the length of row {row} that bounds {loops}"
     if part == "row":

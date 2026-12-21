@@ -62,7 +62,14 @@ from typing import Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
-from lanky.terms import Abs, Extremum, evaluate, init_args, render
+from lanky.terms import (
+    Abs,
+    Extremum,
+    evaluate,
+    init_args,
+    render,
+    structurally_equal,
+)
 
 from loopty.arr import Arr
 from loopty.contract import (
@@ -207,6 +214,20 @@ _BINARY = (
     (prim.FloorDiv, operator.floordiv),
     (prim.Remainder, operator.mod),
 )
+
+
+def _is_row(expr: Any, counts: str, row: Any) -> bool:
+    """Whether ``expr`` is ``counts[row]``, compared as syntax trees."""
+    if not (
+        isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable)
+    ):
+        return False
+    index = expr.index
+    if isinstance(index, tuple):
+        if len(index) != 1:
+            return False
+        index = index[0]
+    return expr.aggregate.name == counts and structurally_equal(index, row)
 
 
 def interpret(
@@ -405,9 +426,12 @@ class _Run:
                 if symbol not in rows
             )
         for symbol, (counts, row) in rows.items():
-            entry = prim.Variable(counts)[row]
+            # Built and compared as trees: a row the body spells, r + 1, is a
+            # lanky term, whose == is a proposition and not a bool.
+            entry = prim.Subscript(prim.Variable(counts), row)
             if symbol in self.reflected and (
-                counts in self.arrays or self.reflected[symbol] != entry
+                counts in self.arrays
+                or not _is_row(self.reflected[symbol], counts, row)
             ):
                 continue
             array = families[counts]
@@ -416,7 +440,7 @@ class _Run:
                 length = entry
             elif offsets is not None:
                 starts = prim.Variable(offsets)
-                length = starts[row + 1] - starts[row]
+                length = prim.Subscript(starts, row + 1) - prim.Subscript(starts, row)
             elif self.arrays[array].is_ragged:
                 self.arrays[counts] = Arr(self.arrays[array].counts)
                 length = entry

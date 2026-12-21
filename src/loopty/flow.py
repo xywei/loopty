@@ -834,7 +834,9 @@ class LayoutRead:
     what the cell it reads is to row ``row``: ``"start"``, where the row starts
     in flat storage (``off[r]``), ``"end"``, where it ends (``off[r + 1]``),
     ``"length"``, how many entries it has (``cnt[r]``), or ``"row"``, a read
-    the row expression itself makes (``p[i]`` in ``cnt[p[i]]``). A read a
+    the row expression itself makes (``p[i]`` in ``cnt[p[i]]``); ``"size"``
+    and ``"size-row"`` are the same where the body reads the length as a
+    value, ``val.dom[r].size`` (:func:`_length_reads`). A read a
     ragged access is flattened through names that access, as
     :func:`source_accesses` lists it, in ``access``; a read a loop's bound is
     computed from names the loops it bounds in ``loops``, by the names the term
@@ -1252,8 +1254,15 @@ def _row_length_reads(
     row: Any,
     read_over: tuple[tuple[str, ...], isl.Set],
     loops: Sequence[str],
+    *,
+    logical: bool = False,
 ) -> list[LayoutRead]:
-    """The reads computing the length of row ``row``, over ``read_over``."""
+    """The reads computing the length of row ``row``, over ``read_over``.
+
+    No read for a family whose offsets the kernel does not declare, which no
+    array of the term holds; with ``logical``, ``fam[row]``, the row itself
+    over the family's rows (:func:`row_selections`).
+    """
     from loopty.trace import accesses_in
 
     inames, domain = read_over
@@ -1271,7 +1280,10 @@ def _row_length_reads(
         return out
     offsets = term.offsets_of(counts)
     if offsets is None:
-        return []
+        if not logical:
+            return []
+        read = (counts, (row,), "read", inames, domain)
+        return [LayoutRead(read, "length", row, loops=bounded)]
     return [
         LayoutRead(
             (offsets, (index,), "read", inames, domain), part, row, loops=bounded
@@ -1314,21 +1326,27 @@ def _with_layout_reads(stmt: Stmt, term: Term) -> list[_Access]:
     return out
 
 
-def _length_reads(stmt: Stmt, term: Term) -> list[LayoutRead]:
+def _length_reads(
+    stmt: Stmt, term: Term, *, logical: bool = False
+) -> list[LayoutRead]:
     """The reads a row's length makes where the body reads it as a value.
 
     ``val.dom[r].size`` (:attr:`loopty.term.Term.lengths_read`) is computed
     where the statement reads it, as the loop's bound is computed where the
     loop starts: ``cnt[r]`` when the counts are a parameter, or ``off[r]``
-    and ``off[r + 1]`` when only the offsets are (:func:`_row_length_reads`).
-    It is read over the domain of the expression it is in: the statement's
-    for its value and subscripts, the points each condition of its path is
-    asked at for its guard, and a sum's domain for a sum's term.
+    and ``off[r + 1]`` when only the offsets are (:func:`_row_length_reads`),
+    and whatever the row expression reads itself (``p[i]`` in
+    ``val.dom[p[i]]``). It is read over the domain of the expression it is
+    in: the statement's for its value and subscripts, the points each
+    condition of its path is asked at for its guard, and a sum's domain for a
+    sum's term. With ``logical``, a family whose offsets the kernel does not
+    declare reads ``fam[r]`` too, the row it takes the length of
+    (:func:`row_selections`).
     """
     lengths = term.lengths_read
     if not lengths:
         return []
-    from loopty.trace import reductions_in
+    from loopty.trace import accesses_in, reductions_in
 
     rows = _bound_rows(term)
     params = dict(term.params)
@@ -1353,11 +1371,68 @@ def _length_reads(stmt: Stmt, term: Term) -> list[LayoutRead]:
             for name in named:
                 counts, row = rows[name]
                 for layout in _row_length_reads(
-                    term, params, counts, row, (inames, at), ()
+                    term, params, counts, row, (inames, at), (), logical=logical
                 ):
-                    part = "row" if layout.part == "row" else "size"
+                    part = "size-row" if layout.part == "row" else "size"
                     out.append(replace(layout, part=part))
+                if isinstance(params.get(counts), ArrType):
+                    continue  # the counts' reads list the row's own
+                for access in accesses_in(row):
+                    if isinstance(params.get(access.array), ArrType):
+                        read = (access.array, access.indices, "read", inames, at)
+                        out.append(LayoutRead(read, "size-row", row))
     return out
+
+
+def implicit_rows(term: Term) -> dict[str, ArrType]:
+    """The rows of each family whose offsets the kernel does not declare.
+
+    ``{"grp": Arr[Fin[n], Nat]}`` for ``val: Arr[Fin[n], Ragged("grp"),
+    Real]``: one cell for each row. Lowering adds the offsets of such a family
+    as an argument of ``n + 1`` cells that nothing in the body can name
+    (:meth:`loopty.term.Term.offsets_of`), so the length of row ``r`` reads
+    cells ``r`` and ``r + 1`` of an array no fact is about; the row being one
+    of the ``n`` is what keeps both in bounds, and this is the array a fact
+    about the row is stated over (:func:`row_selections`).
+    """
+    from lanky.prelude import Nat
+
+    params = dict(term.params)
+    out: dict[str, ArrType] = {}
+    for _name, typ in term.params:
+        if not isinstance(typ, ArrType) or typ.domain is not None:
+            continue
+        if len(typ.axes) < 2 or not typ.ragged[1]:
+            continue
+        family = typ.axes[1]
+        if not isinstance(family, prim.Variable) or family.name in out:
+            continue
+        if family.name in params or term.offsets_of(family.name) is not None:
+            continue
+        out[family.name] = ArrType(axes=(typ.axes[0],), dtype=Nat, ragged=(False,))
+    return out
+
+
+def row_selections(stmt: Stmt, term: Term) -> tuple[LayoutRead, ...]:
+    """The rows ``stmt`` takes the length of through offsets nobody declares.
+
+    ``val.dom[r + 1].size`` of a family whose offsets the kernel does not
+    declare (:func:`implicit_rows`) is ``off[r + 2] - off[r + 1]`` once
+    lowered, of an argument the term cannot name: so no read of it is listed
+    (:func:`layout_reads`), and nothing else states that row ``r + 1`` is one
+    of the family's, which an access ``val[r + 1, j]`` would. Each is
+    ``fam[r + 1]`` here, a read of the row over the family's rows, for
+    :func:`loopty.typing.in_bounds_facts` to state that obligation, and for
+    no other rule: no array of that name is read or written.
+    """
+    implicit = implicit_rows(term)
+    if not implicit:
+        return ()
+    return tuple(
+        replace(layout, part="rows")
+        for layout in _length_reads(stmt, term, logical=True)
+        if layout.part == "size" and layout.read[0] in implicit
+    )
 
 
 def _lengths_in(expr: Any, lengths: Collection[str]) -> list[str]:
