@@ -5575,6 +5575,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         *,
         label: str | None = None,
         name: str | None = None,
+        verify_equivalence: bool = True,
+        require_disjoint: bool = False,
     ) -> Any:
         """Create a Timsort-style checked :class:`~loopty.guards.DispatchSchedule`."""
         from loopty.guards import specialize_when
@@ -5586,6 +5588,30 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             fallback_transform=fallback_transform,
             label=label,
             name=name,
+            verify_equivalence=verify_equivalence,
+            require_disjoint=require_disjoint,
+        )
+
+    def fast_path(
+        self,
+        guard: Any,
+        transform: Any,
+        fallback_transform: Any = None,
+        *,
+        label: str | None = None,
+        name: str | None = None,
+        verify_equivalence: bool = True,
+        require_disjoint: bool = False,
+    ) -> Any:
+        """Ergonomic alias for :meth:`specialize_when`."""
+        return self.specialize_when(
+            guard,
+            transform,
+            fallback_transform=fallback_transform,
+            label=label,
+            name=name,
+            verify_equivalence=verify_equivalence,
+            require_disjoint=require_disjoint,
         )
 
     def roofline(
