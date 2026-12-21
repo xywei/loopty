@@ -31,6 +31,24 @@ from typing import Any
 
 import numpy as np
 
+from loopty.roofline import (
+    _PROFILE_ALIASES,
+    HARDWARE_PROFILES,
+    HardwareProfile,
+    _count_expr_flops_generic,
+    _isl_dim_extents,
+    _walk_expr,
+)
+from loopty.roofline import (
+    _TRANSCENDENTALS as _TRANSCENDENTAL_FUNCS,
+)
+from loopty.roofline import (
+    _eval_symbolic_int as _eval_int_expr,
+)
+from loopty.roofline import (
+    _expr_vars_generic as _expr_vars,
+)
+
 __all__ = [
     "PERF_WARNINGS_ENV",
     "CostModelReport",
@@ -90,8 +108,8 @@ class DeviceProfile:
     warp_size: int = 32
     compute_units: int = 64
     bandwidth_gb_s: float = 1500.0
-    peak_fp64_gflops: float = 20000.0
-    peak_fp32_gflops: float = 40000.0
+    peak_fp64_gflops: float = 10000.0
+    peak_fp32_gflops: float = 20000.0
     private_spill_threshold_bytes: int = 256
     register_spill_threshold: int = 128
     v128_regs: int = 0
@@ -102,16 +120,48 @@ class DeviceProfile:
     has_i8x16_dot: bool = False
 
     @classmethod
+    def from_hardware_profile(
+        cls, hw: HardwareProfile, *, name: str | None = None
+    ) -> DeviceProfile:
+        """Derive a :class:`DeviceProfile` from a canonical :class:`HardwareProfile`."""
+        is_gpu = hw.kind == "gpu"
+        is_wasm = hw.kind == "wasm"
+        return cls(
+            name=name or hw.cost_model_device or hw.name,
+            kind=hw.kind,
+            local_mem_bytes=0 if is_wasm else hw.local_mem_bytes,
+            registers_per_sm=65536 if is_gpu else 0,
+            max_registers_per_item=16 if is_wasm else 255,
+            max_threads_per_sm=2048 if is_gpu else 1,
+            max_wgs_per_sm=32 if is_gpu else 1,
+            max_wg_size=hw.max_work_group_size,
+            warp_size=hw.warp_size,
+            compute_units=hw.num_sms,
+            bandwidth_gb_s=hw.peak_bw_gb_s,
+            peak_fp64_gflops=hw.scalar_fp64_gflops,
+            peak_fp32_gflops=hw.simd_fp32_gflops,
+            private_spill_threshold_bytes=256,
+            register_spill_threshold=16 if is_wasm else 128,
+            v128_regs=hw.v128_regs,
+            simd_width_bits=hw.native_simd_bits if is_wasm else 0,
+            default_memory_budget_mb=hw.default_mem_budget_mb if is_wasm else None,
+            relaxed_simd=hw.relaxed_simd,
+            has_relaxed_fma=hw.relaxed_simd,
+            has_i8x16_dot=hw.relaxed_simd,
+        )
+
+    @classmethod
     def preset(cls, name: str) -> DeviceProfile:
-        """Return a built-in portable device profile by preset name."""
+        """Return a built-in device profile derived from ``HARDWARE_PROFILES``."""
         key = name.strip().lower()
-        key = _DEVICE_PRESET_ALIASES.get(key, key)
-        if key not in _DEVICE_PRESETS:
-            known = ", ".join(sorted(_DEVICE_PRESETS))
+        canonical = _PROFILE_ALIASES.get(key, key)
+        hw = HARDWARE_PROFILES.get(canonical)
+        if hw is None:
+            known = ", ".join(sorted({*HARDWARE_PROFILES, "generic_cpu"}))
             raise ValueError(
                 f"unknown DeviceProfile preset {name!r}; expected one of: {known}"
             )
-        return _DEVICE_PRESETS[key]
+        return cls.from_hardware_profile(hw)
 
     @classmethod
     def from_opencl_device(cls, dev: Any) -> DeviceProfile:
@@ -133,7 +183,7 @@ class DeviceProfile:
             )
 
         kind = "cpu" if is_cpu else "gpu"
-        base = _DEVICE_PRESETS["generic_cpu" if is_cpu else "generic_gpu"]
+        base = cls.preset("generic_cpu" if is_cpu else "generic_gpu")
 
         def _pos_int(attr: str, default: int) -> int:
             val = getattr(dev, attr, None)
@@ -177,138 +227,6 @@ class DeviceProfile:
         )
 
 
-_DEVICE_PRESETS: dict[str, DeviceProfile] = {
-    "generic_gpu": DeviceProfile(
-        name="generic_gpu",
-        kind="gpu",
-        local_mem_bytes=48 * 1024,
-        registers_per_sm=65536,
-        max_registers_per_item=255,
-        max_threads_per_sm=2048,
-        max_wgs_per_sm=32,
-        max_wg_size=1024,
-        warp_size=32,
-        compute_units=64,
-        bandwidth_gb_s=1500.0,
-        peak_fp64_gflops=20000.0,
-        peak_fp32_gflops=40000.0,
-    ),
-    "hopper_gpu": DeviceProfile(
-        name="hopper_gpu",
-        kind="gpu",
-        local_mem_bytes=228 * 1024,
-        registers_per_sm=65536,
-        max_registers_per_item=255,
-        max_threads_per_sm=2048,
-        max_wgs_per_sm=32,
-        max_wg_size=1024,
-        warp_size=32,
-        compute_units=132,
-        bandwidth_gb_s=3350.0,
-        peak_fp64_gflops=34000.0,
-        peak_fp32_gflops=67000.0,
-    ),
-    "h200_sxm": DeviceProfile(
-        name="h200_sxm",
-        kind="gpu",
-        local_mem_bytes=228 * 1024,
-        registers_per_sm=65536,
-        max_registers_per_item=255,
-        max_threads_per_sm=2048,
-        max_wgs_per_sm=32,
-        max_wg_size=1024,
-        warp_size=32,
-        compute_units=132,
-        bandwidth_gb_s=4800.0,
-        peak_fp64_gflops=34000.0,
-        peak_fp32_gflops=67000.0,
-    ),
-    "full_fp64_141g_gpu": DeviceProfile(
-        name="full_fp64_141g_gpu",
-        kind="gpu",
-        local_mem_bytes=228 * 1024,
-        registers_per_sm=65536,
-        max_registers_per_item=255,
-        max_threads_per_sm=2048,
-        max_wgs_per_sm=32,
-        max_wg_size=1024,
-        warp_size=32,
-        compute_units=132,
-        bandwidth_gb_s=3030.0,
-        peak_fp64_gflops=34000.0,
-        peak_fp32_gflops=67000.0,
-    ),
-    "generic_cpu": DeviceProfile(
-        name="generic_cpu",
-        kind="cpu",
-        local_mem_bytes=32 * 1024,
-        registers_per_sm=0,
-        max_registers_per_item=255,
-        max_threads_per_sm=1,
-        max_wgs_per_sm=1,
-        max_wg_size=1024,
-        warp_size=8,
-        compute_units=16,
-        bandwidth_gb_s=100.0,
-        peak_fp64_gflops=500.0,
-        peak_fp32_gflops=1000.0,
-    ),
-    "wasm_simd128": DeviceProfile(
-        name="wasm_simd128",
-        kind="wasm",
-        local_mem_bytes=0,
-        registers_per_sm=0,
-        max_registers_per_item=16,
-        max_threads_per_sm=1,
-        max_wgs_per_sm=1,
-        max_wg_size=1,
-        warp_size=4,
-        compute_units=1,
-        bandwidth_gb_s=30.0,
-        peak_fp64_gflops=12.0,
-        peak_fp32_gflops=24.0,
-        private_spill_threshold_bytes=256,
-        register_spill_threshold=16,
-        v128_regs=16,
-        simd_width_bits=128,
-        default_memory_budget_mb=128.0,
-        relaxed_simd=False,
-        has_relaxed_fma=False,
-        has_i8x16_dot=False,
-    ),
-    "wasm_relaxed_simd": DeviceProfile(
-        name="wasm_relaxed_simd",
-        kind="wasm",
-        local_mem_bytes=0,
-        registers_per_sm=0,
-        max_registers_per_item=16,
-        max_threads_per_sm=1,
-        max_wgs_per_sm=1,
-        max_wg_size=1,
-        warp_size=4,
-        compute_units=1,
-        bandwidth_gb_s=30.0,
-        peak_fp64_gflops=24.0,
-        peak_fp32_gflops=48.0,
-        private_spill_threshold_bytes=256,
-        register_spill_threshold=16,
-        v128_regs=16,
-        simd_width_bits=128,
-        default_memory_budget_mb=128.0,
-        relaxed_simd=True,
-        has_relaxed_fma=True,
-        has_i8x16_dot=True,
-    ),
-}
-
-_DEVICE_PRESET_ALIASES: dict[str, str] = {
-    "h100": "hopper_gpu",
-    "hopper": "hopper_gpu",
-    "h200": "h200_sxm",
-    "hopper_h200": "h200_sxm",
-}
-
-
 def resolve_device_profile(
     device: DeviceProfile | str | Any | None,
     *,
@@ -317,14 +235,16 @@ def resolve_device_profile(
     """Resolve ``device`` (None, preset str, DeviceProfile, or OpenCL object)."""
     if isinstance(device, DeviceProfile):
         return device
+    if isinstance(device, HardwareProfile):
+        return DeviceProfile.from_hardware_profile(device)
     if isinstance(device, str):
         return DeviceProfile.preset(device)
     if device is None:
         if target == "wasm":
-            return _DEVICE_PRESETS["wasm_simd128"]
+            return DeviceProfile.preset("wasm_simd128")
         if target == "c":
-            return _DEVICE_PRESETS["generic_cpu"]
-        return _DEVICE_PRESETS["generic_gpu"]
+            return DeviceProfile.preset("generic_cpu")
+        return DeviceProfile.preset("generic_gpu")
     return DeviceProfile.from_opencl_device(device)
 
 
@@ -543,112 +463,17 @@ class CostModelReport:
 # {{{ Symbolic expression & domain bound helpers (lazy loopy/islpy/pymbolic)
 
 
-def _eval_int_expr(expr: Any, hints: Mapping[str, int]) -> int | None:
-    """Evaluate a pymbolic integer expression using ``hints``, or return ``None``."""
-    import pymbolic.primitives as prim
-
-    if isinstance(expr, bool):
-        return int(expr)
-    if isinstance(expr, int | np.integer):
-        return int(expr)
-    if isinstance(expr, prim.Variable):
-        val = hints.get(expr.name)
-        return int(val) if val is not None else None
-    if isinstance(expr, prim.Sum):
-        total = 0
-        for child in expr.children:
-            v = _eval_int_expr(child, hints)
-            if v is None:
-                return None
-            total += v
-        return total
-    if isinstance(expr, prim.Product):
-        prod = 1
-        for child in expr.children:
-            v = _eval_int_expr(child, hints)
-            if v is None:
-                return None
-            prod *= v
-        return prod
-    if isinstance(expr, prim.FloorDiv):
-        num = _eval_int_expr(expr.numerator, hints)
-        den = _eval_int_expr(expr.denominator, hints)
-        if num is None or den is None or den == 0:
-            return None
-        return num // den
-    if isinstance(expr, prim.Quotient):
-        num = _eval_int_expr(expr.numerator, hints)
-        den = _eval_int_expr(expr.denominator, hints)
-        if num is None or den is None or den == 0:
-            return None
-        if num % den == 0:
-            return num // den
-        return int(num / den)
-    if isinstance(expr, prim.Remainder):
-        num = _eval_int_expr(expr.numerator, hints)
-        den = _eval_int_expr(expr.denominator, hints)
-        if num is None or den is None or den == 0:
-            return None
-        return num % den
-    if isinstance(expr, prim.Power):
-        base = _eval_int_expr(expr.base, hints)
-        exp = _eval_int_expr(expr.exponent, hints)
-        if base is None or exp is None or exp < 0:
-            return None
-        return int(base**exp)
-    if isinstance(expr, prim.Min):
-        vals = [_eval_int_expr(c, hints) for c in expr.children]
-        if any(v is None for v in vals):
-            return None
-        return min(v for v in vals if v is not None)
-    if isinstance(expr, prim.Max):
-        vals = [_eval_int_expr(c, hints) for c in expr.children]
-        if any(v is None for v in vals):
-            return None
-        return max(v for v in vals if v is not None)
-    if isinstance(expr, prim.LeftShift):
-        a = _eval_int_expr(expr.shiftee, hints)
-        b = _eval_int_expr(expr.shift, hints)
-        return (a << b) if (a is not None and b is not None and b >= 0) else None
-    if isinstance(expr, prim.RightShift):
-        a = _eval_int_expr(expr.shiftee, hints)
-        b = _eval_int_expr(expr.shift, hints)
-        return (a >> b) if (a is not None and b is not None and b >= 0) else None
-    return None
-
-
 def _extract_iname_extents(
     sub: Any, hints: Mapping[str, int]
 ) -> dict[str, int]:
     """Extract constant or hinted upper-bound integer extents for each iname."""
-    import islpy as isl
-
     from loopty.named import as_isl_set
 
     extents: dict[str, int] = {}
     for dom in getattr(sub, "domains", ()):
         try:
-            s = as_isl_set(dom)
-            ctx = s.get_ctx()
-            pnames = list(s.get_var_names(isl.dim_type.param))
-            for idx, pname in enumerate(pnames):
-                if pname in hints:
-                    s = s.fix_val(
-                        isl.dim_type.param,
-                        idx,
-                        isl.Val.read_from_str(ctx, str(int(hints[pname]))),
-                    )
-            snames = list(s.get_var_names(isl.dim_type.set))
-            for d, name in enumerate(snames):
-                if name in extents:
-                    continue
-                lo_v = s.dim_min_val(d)
-                hi_v = s.dim_max_val(d)
-                if lo_v.is_int() and hi_v.is_int():
-                    lo = int(lo_v.to_python())
-                    hi = int(hi_v.to_python())
-                    if hi >= lo:
-                        extents[name] = hi - lo + 1
+            for name, ext in _isl_dim_extents(as_isl_set(dom), hints).items():
+                extents.setdefault(name, ext)
         except Exception:  # noqa: BLE001
             continue
     return extents
@@ -680,91 +505,14 @@ def _dtype_is_inexact(dtype_obj: Any) -> bool:
 # {{{ Coalescing analysis
 
 
-def _expr_vars(expr: Any) -> set[str]:
-    """Return all pymbolic variable names referenced in ``expr``."""
-    import pymbolic.primitives as prim
-
-    found: set[str] = set()
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, tuple | list):
-            stack.extend(cur)
-        elif isinstance(cur, prim.Variable):
-            found.add(cur.name)
-        elif isinstance(cur, prim.Subscript):
-            stack.append(cur.aggregate)
-            idx = cur.index
-            if isinstance(idx, tuple):
-                stack.extend(idx)
-            else:
-                stack.append(idx)
-        elif isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
-            stack.extend(cur.children)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
-            stack.append(cur.numerator)
-            stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
-            stack.append(cur.base)
-            stack.append(cur.exponent)
-        elif isinstance(cur, prim.Call):
-            stack.extend(cur.parameters)
-        elif isinstance(cur, prim.If):
-            stack.append(cur.condition)
-            stack.append(cur.then)
-            stack.append(cur.else_)
-        elif isinstance(cur, prim.Comparison):
-            stack.append(cur.left)
-            stack.append(cur.right)
-        elif isinstance(cur, prim.LeftShift | prim.RightShift):
-            stack.append(cur.shiftee)
-            stack.append(cur.shift)
-        elif isinstance(cur, prim.BitwiseNot | prim.LogicalNot):
-            stack.append(cur.child)
-        elif isinstance(
-            cur,
-            prim.BitwiseAnd
-            | prim.BitwiseOr
-            | prim.BitwiseXor
-            | prim.LogicalAnd
-            | prim.LogicalOr,
-        ):
-            stack.extend(cur.children)
-        elif hasattr(cur, "child"):
-            stack.append(cur.child)
-        elif hasattr(cur, "expr"):
-            stack.append(cur.expr)
-    return found
-
-
 def _contains_subscript_with_vars(expr: Any, target_vars: set[str]) -> bool:
     """True if ``expr`` contains a Subscript whose index uses ``target_vars``."""
-    import pymbolic.primitives as prim
-
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, prim.Subscript):
-            idx = cur.index
+    for node in _walk_expr(expr, include_aggregate=False):
+        if type(node).__name__ == "Subscript":
+            idx = node.index
             idx_items = idx if isinstance(idx, tuple) else (idx,)
             if any(_expr_vars(it) & target_vars for it in idx_items):
                 return True
-            continue
-        if isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
-            stack.extend(cur.children)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
-            stack.append(cur.numerator)
-            stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
-            stack.append(cur.base)
-            stack.append(cur.exponent)
-        elif isinstance(cur, prim.Call):
-            stack.extend(cur.parameters)
-        elif isinstance(cur, prim.If):
-            stack.append(cur.then)
-            stack.append(cur.else_)
-        elif hasattr(cur, "child"):
-            stack.append(cur.child)
     return False
 
 
@@ -848,59 +596,11 @@ def _unit_stride_axis(arg: Any, ndim: int) -> int:
 
 def _collect_subscripts(expr: Any) -> list[Any]:
     """Collect all ``pymbolic.primitives.Subscript`` nodes in ``expr``."""
-    import pymbolic.primitives as prim
-
-    out: list[Any] = []
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None:
-            continue
-        if isinstance(cur, prim.Subscript):
-            out.append(cur)
-            idx = cur.index
-            if isinstance(idx, tuple):
-                stack.extend(idx)
-            else:
-                stack.append(idx)
-            continue
-        if isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
-            stack.extend(cur.children)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
-            stack.append(cur.numerator)
-            stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
-            stack.append(cur.base)
-            stack.append(cur.exponent)
-        elif isinstance(cur, prim.Call):
-            stack.extend(cur.parameters)
-        elif isinstance(cur, prim.If):
-            stack.append(cur.condition)
-            stack.append(cur.then)
-            stack.append(cur.else_)
-        elif isinstance(cur, prim.Comparison):
-            stack.append(cur.left)
-            stack.append(cur.right)
-        elif isinstance(cur, prim.LeftShift | prim.RightShift):
-            stack.append(cur.shiftee)
-            stack.append(cur.shift)
-        elif isinstance(cur, prim.BitwiseNot | prim.LogicalNot):
-            stack.append(cur.child)
-        elif isinstance(
-            cur,
-            prim.BitwiseAnd
-            | prim.BitwiseOr
-            | prim.BitwiseXor
-            | prim.LogicalAnd
-            | prim.LogicalOr,
-        ):
-            stack.extend(cur.children)
-        elif hasattr(cur, "expr"):
-            # Loopy Reduction(operation, inames, expr)
-            stack.append(cur.expr)
-        elif hasattr(cur, "child"):
-            stack.append(cur.child)
-    return out
+    return [
+        node
+        for node in _walk_expr(expr, include_aggregate=False)
+        if type(node).__name__ == "Subscript"
+    ]
 
 
 def _classify_global_subscript(
@@ -980,96 +680,23 @@ def _classify_global_subscript(
 # {{{ FLOPs, bytes, barriers & register heuristics
 
 
-_TRANSCENDENTAL_FUNCS = frozenset(
-    {
-        "exp",
-        "exp2",
-        "expm1",
-        "log",
-        "log2",
-        "log10",
-        "log1p",
-        "sin",
-        "cos",
-        "tan",
-        "asin",
-        "acos",
-        "atan",
-        "atan2",
-        "sinh",
-        "cosh",
-        "tanh",
-        "erf",
-        "erfc",
-        "pow",
-        "hypot",
-    }
-)
-
-
 def _count_expr_flops(
     expr: Any, iname_extents: Mapping[str, int]
 ) -> float | None:
     """Estimate floating-point operations in ``expr`` (``None`` if unknown extent)."""
-    import pymbolic.primitives as prim
 
-    if expr is None or isinstance(expr, int | float | np.number | bool):
-        return 0.0
-    if isinstance(expr, prim.Variable | prim.Subscript):
-        return 0.0
-    if isinstance(expr, prim.Sum | prim.Product):
-        total = float(max(0, len(expr.children) - 1))
-        for c in expr.children:
-            sub = _count_expr_flops(c, iname_extents)
-            if sub is None:
-                return None
-            total += sub
-        return total
-    if isinstance(expr, prim.Quotient):
-        n = _count_expr_flops(expr.numerator, iname_extents)
-        d = _count_expr_flops(expr.denominator, iname_extents)
-        return None if (n is None or d is None) else 1.0 + n + d
-    if isinstance(expr, prim.Power):
-        b = _count_expr_flops(expr.base, iname_extents)
-        e = _count_expr_flops(expr.exponent, iname_extents)
-        if b is None or e is None:
-            return None
-        cost = 1.0 if isinstance(expr.exponent, int | np.integer) else 4.0
-        return cost + b + e
-    if isinstance(expr, prim.If):
-        t = _count_expr_flops(expr.then, iname_extents)
-        e = _count_expr_flops(expr.else_, iname_extents)
-        return None if (t is None or e is None) else max(t, e)
-    if isinstance(expr, prim.Call):
-        fn_name = getattr(expr.function, "name", "")
-        if fn_name in _TRANSCENDENTAL_FUNCS:
-            base = 8.0
-        elif fn_name in {"sqrt", "rsqrt", "fma", "mad"}:
-            base = 2.0
-        else:
-            base = 1.0
-        total = base
-        for p in expr.parameters:
-            sub = _count_expr_flops(p, iname_extents)
-            if sub is None:
-                return None
-            total += sub
-        return total
-    # Loopy Reduction node
-    if hasattr(expr, "inames") and hasattr(expr, "expr"):
+    def _trip(red: Any) -> int | None:
         trip = 1
-        for iname in expr.inames:
+        for iname in red.inames:
             ext = iname_extents.get(iname)
             if ext is None:
                 return None
             trip *= ext
-        inner = _count_expr_flops(expr.expr, iname_extents)
-        if inner is None:
-            return None
-        return float(trip) * (inner + 1.0)
-    if hasattr(expr, "child"):
-        return _count_expr_flops(expr.child, iname_extents)
-    return 0.0
+        return trip
+
+    return _count_expr_flops_generic(
+        expr, outer_card=1, reduction_trip=_trip, count_floor_div=False
+    )
 
 
 def _count_reduction_nodes(expr: Any) -> int:
@@ -1079,48 +706,19 @@ def _count_reduction_nodes(expr: Any) -> int:
 
 def _collect_reduction_nodes(expr: Any) -> list[Any]:
     """Collect all Loopy Reduction nodes inside ``expr``."""
-    import pymbolic.primitives as prim
-
-    found: list[Any] = []
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None:
-            continue
-        if hasattr(cur, "inames") and hasattr(cur, "expr"):
-            found.append(cur)
-            stack.append(cur.expr)
-            continue
-        if isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
-            stack.extend(cur.children)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
-            stack.append(cur.numerator)
-            stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
-            stack.append(cur.base)
-            stack.append(cur.exponent)
-        elif isinstance(cur, prim.Call):
-            stack.extend(cur.parameters)
-        elif isinstance(cur, prim.If):
-            stack.append(cur.then)
-            stack.append(cur.else_)
-        elif hasattr(cur, "child"):
-            stack.append(cur.child)
-    return found
+    return [
+        node
+        for node in _walk_expr(expr)
+        if hasattr(node, "inames") and hasattr(node, "expr")
+    ]
 
 
 def _collect_transcendental_calls(expr: Any) -> list[str]:
     """Collect transcendental math function names called inside ``expr``."""
-    import pymbolic.primitives as prim
-
     found: list[str] = []
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None:
-            continue
-        if isinstance(cur, prim.Call):
-            raw_name = getattr(cur.function, "name", "")
+    for node in _walk_expr(expr):
+        if type(node).__name__ == "Call":
+            raw_name = getattr(node.function, "name", "")
             base_name = (
                 raw_name[:-1]
                 if raw_name.endswith("f") and raw_name[:-1] in _TRANSCENDENTAL_FUNCS
@@ -1128,59 +726,22 @@ def _collect_transcendental_calls(expr: Any) -> list[str]:
             )
             if base_name in _TRANSCENDENTAL_FUNCS and base_name not in found:
                 found.append(base_name)
-            stack.extend(cur.parameters)
-            continue
-        if hasattr(cur, "inames") and hasattr(cur, "expr"):
-            stack.append(cur.expr)
-            continue
-        if isinstance(cur, prim.Sum | prim.Product | prim.Min | prim.Max):
-            stack.extend(cur.children)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
-            stack.append(cur.numerator)
-            stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
-            stack.append(cur.base)
-            stack.append(cur.exponent)
-        elif isinstance(cur, prim.If):
-            stack.append(cur.condition)
-            stack.append(cur.then)
-            stack.append(cur.else_)
-        elif hasattr(cur, "child"):
-            stack.append(cur.child)
     return found
 
 
 def _expr_is_dot_or_mac(expr: Any) -> bool:
     """True when ``expr`` contains a multiply-accumulate / dot-product pattern."""
-    import pymbolic.primitives as prim
-
     sub_arrays: set[str] = set()
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None:
-            continue
-        if isinstance(cur, prim.Product):
+    for node in _walk_expr(expr, descend_subscripts=False):
+        cls = type(node).__name__
+        if cls == "Product":
             return True
-        if isinstance(cur, prim.Subscript):
-            if isinstance(cur.aggregate, prim.Variable):
-                sub_arrays.add(cur.aggregate.name)
-            continue
-        if isinstance(cur, prim.Sum | prim.Min | prim.Max):
-            stack.extend(cur.children)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
-            stack.append(cur.numerator)
-            stack.append(cur.denominator)
-        elif isinstance(cur, prim.Call):
-            fn_name = getattr(cur.function, "name", "")
-            if fn_name in ("fma", "mad"):
-                return True
-            stack.extend(cur.parameters)
-        elif isinstance(cur, prim.If):
-            stack.append(cur.then)
-            stack.append(cur.else_)
-        elif hasattr(cur, "child"):
-            stack.append(cur.child)
+        if cls == "Call" and getattr(node.function, "name", "") in ("fma", "mad"):
+            return True
+        if cls == "Subscript":
+            agg = getattr(node.aggregate, "name", None)
+            if isinstance(agg, str):
+                sub_arrays.add(agg)
     return len(sub_arrays) >= 2
 
 
@@ -2519,23 +2080,6 @@ def _find_dynamic_private_array_indices(
     from loopy.kernel.data import UnrollTag
     from loopy.symbolic import get_dependencies
 
-    def _collect_subscripts(expr: Any, out: list[Any]) -> None:
-        if expr is None or isinstance(expr, int | float | complex | str | bool):
-            return
-        if isinstance(expr, prim.Subscript):
-            out.append(expr)
-            _collect_subscripts(expr.index, out)
-            return
-        if isinstance(expr, tuple | list):
-            for item in expr:
-                _collect_subscripts(item, out)
-            return
-        for attr in ("children", "parameters", "left", "right", "child",
-                     "condition", "then", "else_", "expr"):
-            val = getattr(expr, attr, None)
-            if val is not None:
-                _collect_subscripts(val, out)
-
     hits: dict[str, tuple[int, int, set[str]]] = {}
     hmap = dict(hints or {})
     for sub in subs:
@@ -2586,7 +2130,7 @@ def _find_dynamic_private_array_indices(
                 *getattr(insn, "assignees", ()),
                 getattr(insn, "expression", None),
             ):
-                _collect_subscripts(root, subs_found)
+                subs_found.extend(_collect_subscripts(root))
             for node in subs_found:
                 if not isinstance(node.aggregate, prim.Variable):
                     continue

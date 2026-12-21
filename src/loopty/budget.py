@@ -16,19 +16,28 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from loopty.precision import PRECISION_SPECS as _FLOAT_PRECISION_SPECS
+from loopty.precision import PrecisionSpec
+from loopty.quantize import BlockQuant
+from loopty.roofline import (
+    HARDWARE_PROFILES,
+    HardwareProfile,
+    _isl_dim_extents,
+    _walk_expr,
+    resolve_hardware_profile,
+)
+
 __all__ = [
-    "PRECISION_SPECS",
     "ROOFLINE_PROFILES",
     "BudgetPlan",
     "HardwareRoofline",
-    "PrecisionSpec",
     "fit_budget",
 ]
 
 
 @dataclass(frozen=True)
 class HardwareRoofline:
-    """Calibrated hardware bandwidth and compute throughput parameters."""
+    """Budget roofline view derived from :class:`~loopty.roofline.HardwareProfile`."""
 
     name: str
     cost_model_device: str
@@ -40,131 +49,87 @@ class HardwareRoofline:
     v128_limit: int
     default_mem_budget_mb: float
 
+    @classmethod
+    def from_hardware_profile(
+        cls, hw: HardwareProfile, *, name: str | None = None
+    ) -> HardwareRoofline:
+        """Derive a budget roofline from a canonical :class:`HardwareProfile`."""
+        eff_stream = (
+            hw.effective_stream_gb_s
+            if hw.effective_stream_gb_s is not None
+            else hw.peak_bw_gb_s * 0.7
+        )
+        v128 = (
+            hw.v128_regs
+            if hw.v128_regs > 0
+            else (255 if hw.kind == "gpu" else 16)
+        )
+        return cls(
+            name=name or hw.name,
+            cost_model_device=hw.cost_model_device,
+            dram_bw_gb_s=hw.peak_bw_gb_s,
+            effective_stream_gb_s=eff_stream,
+            peak_gops=hw.dp4a_gops if hw.dp4a_gops > 0.0 else hw.simd_fp32_gflops,
+            peak_gflops=hw.simd_fp32_gflops,
+            stage_launch_us=hw.launch_latency_us,
+            v128_limit=v128,
+            default_mem_budget_mb=(
+                hw.default_mem_budget_mb
+                if hw.default_mem_budget_mb is not None
+                else (128.0 if hw.kind == "wasm" else 4096.0)
+            ),
+        )
 
-@dataclass(frozen=True)
-class PrecisionSpec:
-    """Weight storage density and relative throughput/accuracy for a precision."""
 
-    name: str
-    bytes_per_elem: float
-    accuracy_rank: int
-    compute_scale: float
-    is_quantized: bool = True
-    relaxed_simd_compute_scale: float | None = None
-    stream_scale: float = 1.0
-
-
-#: Calibrated device rooflines (Cloudflare Workers Wasm edge, host CPU, GPU).
+#: Calibrated device rooflines derived from :data:`~loopty.roofline.HARDWARE_PROFILES`.
 ROOFLINE_PROFILES: dict[str, HardwareRoofline] = {
-    "wasm_relaxed_simd": HardwareRoofline(
-        name="wasm_relaxed_simd",
-        cost_model_device="wasm_relaxed_simd",
-        dram_bw_gb_s=29.9,
-        effective_stream_gb_s=14.0,
-        peak_gops=120.0,
-        peak_gflops=48.0,
-        stage_launch_us=1.5,
-        v128_limit=16,
-        default_mem_budget_mb=128.0,
-    ),
-    "wasm_simd128": HardwareRoofline(
-        name="wasm_simd128",
-        cost_model_device="wasm_simd128",
-        dram_bw_gb_s=29.9,
-        effective_stream_gb_s=10.0,
-        peak_gops=55.0,
-        peak_gflops=24.0,
-        stage_launch_us=2.0,
-        v128_limit=16,
-        default_mem_budget_mb=128.0,
-    ),
-    "cpu": HardwareRoofline(
-        name="cpu",
-        cost_model_device="generic_cpu",
-        dram_bw_gb_s=60.0,
-        effective_stream_gb_s=35.0,
-        peak_gops=250.0,
-        peak_gflops=120.0,
-        stage_launch_us=0.5,
-        v128_limit=16,
-        default_mem_budget_mb=4096.0,
-    ),
-    "generic_cpu": HardwareRoofline(
-        name="generic_cpu",
-        cost_model_device="generic_cpu",
-        dram_bw_gb_s=60.0,
-        effective_stream_gb_s=35.0,
-        peak_gops=250.0,
-        peak_gflops=120.0,
-        stage_launch_us=0.5,
-        v128_limit=16,
-        default_mem_budget_mb=4096.0,
-    ),
-    "generic_gpu": HardwareRoofline(
-        name="generic_gpu",
-        cost_model_device="generic_gpu",
-        dram_bw_gb_s=1500.0,
-        effective_stream_gb_s=1000.0,
-        peak_gops=40000.0,
-        peak_gflops=20000.0,
-        stage_launch_us=10.0,
-        v128_limit=255,
-        default_mem_budget_mb=16384.0,
-    ),
-    "hopper_gpu": HardwareRoofline(
-        name="hopper_gpu",
-        cost_model_device="hopper_gpu",
-        dram_bw_gb_s=3350.0,
-        effective_stream_gb_s=2400.0,
-        peak_gops=100000.0,
-        peak_gflops=67000.0,
-        stage_launch_us=6.0,
-        v128_limit=255,
-        default_mem_budget_mb=81920.0,
+    **{
+        name: HardwareRoofline.from_hardware_profile(hw)
+        for name, hw in HARDWARE_PROFILES.items()
+    },
+    "generic_cpu": HardwareRoofline.from_hardware_profile(
+        HARDWARE_PROFILES["cpu"], name="generic_cpu"
     ),
 }
 
-#: Weight storage bytes/elem (including scale overhead) & accuracy rank.
-PRECISION_SPECS: dict[str, PrecisionSpec] = {
-    "FP32": PrecisionSpec(
-        name="FP32",
-        bytes_per_elem=4.0,
-        accuracy_rank=5,
-        compute_scale=0.45,
-        is_quantized=False,
-    ),
-    "FP16": PrecisionSpec(
-        name="FP16",
-        bytes_per_elem=2.0,
-        accuracy_rank=4,
-        compute_scale=0.75,
-        is_quantized=False,
-    ),
-    "Q8_0": PrecisionSpec(
-        name="Q8_0",
-        bytes_per_elem=1.125,  # 32 * 1B + 4B f32 scale / 32
-        accuracy_rank=3,
-        compute_scale=1.0,
-        is_quantized=True,
-    ),
-    "W7A8": PrecisionSpec(
-        name="W7A8",
-        bytes_per_elem=1.0,  # 1B uint8 (w_s7 + 64 in [0, 127]) + 1 f32 scale / row
-        accuracy_rank=2,
-        compute_scale=1.35,
-        is_quantized=True,
-        # Zero per-block hsum4 & zero per-block f32 cvt via
-        # i32x4.relaxed_dot_i8x16_i7x16_add_s / VPDPBUSD -> 2.1x throughput
+
+@dataclass(frozen=True)
+class _BudgetFormat:
+    """Budget view wrapping canonical :class:`PrecisionSpec` or :class:`BlockQuant`."""
+
+    name: str
+    spec: PrecisionSpec | BlockQuant
+    accuracy_rank: int
+    compute_scale: float
+    relaxed_simd_compute_scale: float | None = None
+    stream_scale: float = 1.0
+
+    @property
+    def bytes_per_elem(self) -> float:
+        return self.spec.bytes_per_elem
+
+    @property
+    def is_quantized(self) -> bool:
+        return isinstance(self.spec, BlockQuant)
+
+
+# Throughput/accuracy ranking metadata referencing canonical PrecisionSpec / BlockQuant.
+_BUDGET_FORMATS: dict[str, _BudgetFormat] = {
+    "FP32": _BudgetFormat("FP32", _FLOAT_PRECISION_SPECS["fp32"], 5, 0.45),
+    "FP16": _BudgetFormat("FP16", _FLOAT_PRECISION_SPECS["fp16_fp32acc"], 4, 0.75),
+    "Q8_0": _BudgetFormat("Q8_0", BlockQuant.Q8_0, 3, 1.0),
+    # Zero per-block hsum4 & zero per-block f32 cvt via
+    # i32x4.relaxed_dot_i8x16_i7x16_add_s / VPDPBUSD -> 2.1x throughput
+    "W7A8": _BudgetFormat(
+        "W7A8",
+        BlockQuant.W7A8,
+        2,
+        1.35,
         relaxed_simd_compute_scale=2.1,
         stream_scale=1.5,
     ),
-    "Q4_0": PrecisionSpec(
-        name="Q4_0",
-        bytes_per_elem=0.625,  # 32 * 0.5B + 4B f32 scale / 32
-        accuracy_rank=1,
-        compute_scale=1.15,
-        is_quantized=True,
-    ),
+    "Q4_0": _BudgetFormat("Q4_0", BlockQuant.Q4_0, 1, 1.15),
+    "Q4_0_64": _BudgetFormat("Q4_0_64", BlockQuant.Q4_0_64, 1, 1.15),
 }
 
 _TILE_WATERFALL_CANDIDATES: tuple[tuple[int, ...], ...] = (
@@ -244,15 +209,20 @@ def _resolve_roofline(device: str) -> HardwareRoofline:
     key = device.strip().lower()
     if key in ROOFLINE_PROFILES:
         return ROOFLINE_PROFILES[key]
-    known = ", ".join(sorted(ROOFLINE_PROFILES))
-    raise ValueError(f"unknown budget device {device!r}; expected one of: {known}")
+    try:
+        return HardwareRoofline.from_hardware_profile(resolve_hardware_profile(device))
+    except ValueError:
+        known = ", ".join(sorted(ROOFLINE_PROFILES))
+        raise ValueError(
+            f"unknown budget device {device!r}; expected one of: {known}"
+        ) from None
 
 
-def _resolve_precision(name: str) -> PrecisionSpec:
+def _resolve_precision(name: str) -> _BudgetFormat:
     key = name.strip().upper()
-    if key in PRECISION_SPECS:
-        return PRECISION_SPECS[key]
-    known = ", ".join(sorted(PRECISION_SPECS))
+    if key in _BUDGET_FORMATS:
+        return _BUDGET_FORMATS[key]
+    known = ", ".join(sorted(_BUDGET_FORMATS))
     raise ValueError(f"unknown precision {name!r}; expected one of: {known}")
 
 
@@ -261,20 +231,11 @@ def _classify_stage_role(stage_name: str, term: Any, read_bufs: set[str]) -> str
     from loopty.term import Reduction
 
     lo_name = stage_name.lower()
-    has_reduction = False
-    for stmt in term.stmts:
-        stack = [stmt.expr]
-        while stack:
-            cur = stack.pop()
-            if cur is None or isinstance(cur, int | float | bool | str):
-                continue
-            if isinstance(cur, Reduction):
-                has_reduction = True
-                break
-            if hasattr(cur, "children"):
-                stack.extend(cur.children)
-        if has_reduction:
-            break
+    has_reduction = any(
+        isinstance(node, Reduction)
+        for stmt in term.stmts
+        for node in _walk_expr(stmt.expr)
+    )
 
     attn_tokens = ("attn", "q_proj", "k_proj", "v_proj", "o_proj", "qk", "sv", "score")
     ffn_tokens = ("ffn", "mlp", "up", "down", "gate", "fc", "dense", "linear", "proj")
@@ -498,24 +459,9 @@ def _profile_pipeline_stages(
             pts0 = _estimate_domain_points(s0.domain, eff_hints)
             # If the stage's outer dim is narrowed to 1 (e.g. T=1), detect it
             try:
-                import islpy as isl
-
-                dom0 = s0.domain
-                ctx = dom0.get_ctx()
-                for pi, pn in enumerate(dom0.get_var_names(isl.dim_type.param)):
-                    if pn in eff_hints:
-                        dom0 = dom0.fix_val(
-                            isl.dim_type.param,
-                            pi,
-                            isl.Val.read_from_str(ctx, str(int(eff_hints[pn]))),
-                        )
-                if dom0.dim(isl.dim_type.set) >= 1:
-                    lo = dom0.dim_min_val(0)
-                    hi = dom0.dim_max_val(0)
-                    if lo.is_int() and hi.is_int():
-                        lo_i = int(lo.to_python())
-                        hi_i = int(hi.to_python())
-                        stage_seq = max(1, hi_i - lo_i + 1)
+                exts0 = _isl_dim_extents(s0.domain, eff_hints)
+                if exts0:
+                    stage_seq = max(1, next(iter(exts0.values())))
             except Exception:  # noqa: BLE001
                 stage_seq = max(1, int(min(seq_hint, max(1.0, pts0))))
 
@@ -579,7 +525,7 @@ def _evaluate_candidate(
     roofline: HardwareRoofline,
     arena_bytes: int,
     io_bytes: int,
-    role_precision: Mapping[str, PrecisionSpec],
+    role_precision: Mapping[str, _BudgetFormat],
     tile_widths: tuple[int, ...],
 ) -> tuple[float, float, int, dict[str, str], list[dict[str, Any]]]:
     """Evaluate roofline latency (ms) and memory (MB) for one Pareto candidate."""
@@ -719,7 +665,7 @@ def fit_budget(
 
     # 3. Build precision assignments ordered highest accuracy -> lowest accuracy:
     #    uniform high -> mixed (high attn + low ffn) -> uniform low
-    precision_assignments: list[tuple[float, dict[str, PrecisionSpec]]] = []
+    precision_assignments: list[tuple[float, dict[str, _BudgetFormat]]] = []
     for i, hi_p in enumerate(precs):
         # Uniform hi_p
         precision_assignments.append(

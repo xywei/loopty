@@ -209,6 +209,11 @@ def test_zero_glue_kernel_verifies_zero_refuted(knl) -> None:
 
 
 def test_pack_unpack_w7a8_r4k16_roundtrip_and_shifted_identity() -> None:
+    import loopty.quantize as qmod
+
+    assert pack_w7a8_r4k16 is qmod.pack_w7a8_r4k16
+    assert unpack_w7a8_r4k16 is qmod.unpack_w7a8_r4k16
+
     rng = np.random.default_rng(123)
     w = rng.standard_normal((24, 64)).astype(np.float32)
     w_u7, w_scale = pack_w7a8_r4k16(w)
@@ -222,6 +227,12 @@ def test_pack_unpack_w7a8_r4k16_roundtrip_and_shifted_identity() -> None:
     w_deq = unpack_w7a8_r4k16(w_u7, w_scale)
     assert w_deq.shape == w.shape
     assert float(np.max(np.abs(w - w_deq))) <= float(np.max(w_scale)) * 0.5 + 1e-6
+
+    # Unified quantize.pack_weights(..., "W7A8", k_tile=16) matches bit-for-bit
+    pw_k16 = qmod.pack_weights(w, "W7A8", k_tile=16)
+    np.testing.assert_array_equal(pw_k16.w_q, w_u7)
+    np.testing.assert_array_equal(pw_k16.w_scale, w_scale)
+    np.testing.assert_array_equal(pw_k16.dequantize(), w_deq)
 
     x = rng.standard_normal((5, 64)).astype(np.float32)
     xq, _xs, xsum = _ref_quant_row_i8(x)

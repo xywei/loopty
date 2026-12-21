@@ -41,11 +41,13 @@ from __future__ import annotations
 import inspect
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, Literal
 
 import numpy as np
+
+from loopty.roofline import _PROFILE_ALIASES, HARDWARE_PROFILES, HardwareProfile
 
 __all__ = [
     "PRECISION_SPECS",
@@ -222,23 +224,35 @@ class PrecisionSpec:
         """Decades covered between ``min_normal`` and ``max_val``."""
         return math.log10(self.max_val / self.min_normal)
 
-    def peak_multiplier(self, target: str = "cuda") -> float:
+    def peak_multiplier(self, target: str | HardwareProfile = "cuda") -> float:
         """Estimated compute peak multiplier vs FP64 for ``target``.
 
-        Target-aware:
-        - ``"cuda"`` / ``"cuda:*"``: Hopper/Blackwell-class Tensor Core peaks.
-        - ``"opencl"`` / ``"opencl:*"``: realistic scalar/vector/bandwidth-bound
-          multipliers (no Tensor Core WMMA: ``fp32 ~ 2.0x``, ``fp16 ~ 4.0x``).
-        - ``"c"`` / ``"c-source"`` / ``"cpu"`` / ``"generic_cpu"`` / ``"wasm"`` /
-          ``"wasm_simd128"``: host scalar/SIMD multipliers.
+        Target-aware (derives class from :data:`~loopty.roofline.HARDWARE_PROFILES`):
+        - ``"cuda"`` / ``"cuda:*"`` / Hopper & Blackwell presets: Tensor Core peaks.
+        - ``"opencl"`` / ``"opencl:*"`` / ``"generic_gpu"``: scalar/vector/BW peaks.
+        - ``"c"`` / ``"c-source"`` / ``"cpu"`` / ``"generic_cpu"`` / ``"wasm*"``:
+          host scalar/SIMD multipliers.
         """
+        if isinstance(target, HardwareProfile):
+            if target.kind == "gpu":
+                return (
+                    self.cuda_peak_multiplier
+                    if (target.supports_tensor_core and target.name != "generic_gpu")
+                    else self.opencl_peak_multiplier
+                )
+            return self.cpu_peak_multiplier
         norm = target.strip().lower()
         if norm == "cuda" or norm.startswith("cuda:"):
             return self.cuda_peak_multiplier
         if norm == "opencl" or norm.startswith("opencl:"):
             return self.opencl_peak_multiplier
-        if norm in ("c", "c-source", "cpu", "generic_cpu", "wasm", "wasm_simd128"):
+        if norm in ("c", "c-source", "cpu", "generic_cpu", "host") or norm.startswith(
+            "wasm"
+        ):
             return self.cpu_peak_multiplier
+        canonical = _PROFILE_ALIASES.get(norm, norm)
+        if canonical in HARDWARE_PROFILES:
+            return self.peak_multiplier(HARDWARE_PROFILES[canonical])
         raise ValueError(
             f"unknown target {target!r}; expected one of: cuda, opencl, c, cpu, wasm"
         )
@@ -325,6 +339,14 @@ def _gamma_rms(n: int, u: float) -> float:
     return s / (1.0 - s)
 
 
+#: FP32/FP64 throughput ratio anchored to the canonical GPU/CPU profiles.
+_FP32_VS_FP64_MULT: float = float(
+    round(
+        HARDWARE_PROFILES["hopper_gpu"].scalar_fp32_gflops
+        / HARDWARE_PROFILES["hopper_gpu"].scalar_fp64_gflops
+    )
+)
+
 #: Canonical precision specifications indexed by format name.
 PRECISION_SPECS: dict[str, PrecisionSpec] = {
     "fp64": PrecisionSpec(
@@ -342,11 +364,6 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         min_normal=float(np.finfo(np.float64).tiny),
         min_subnormal=float(np.nextafter(np.float64(0.0), np.float64(1.0))),
         is_ieee=True,
-        is_block_scaled=False,
-        block_size=None,
-        cuda_peak_multiplier=1.0,
-        opencl_peak_multiplier=1.0,
-        cpu_peak_multiplier=1.0,
         max_finite_exact=Fraction(((1 << 53) - 1) << 971, 1),
         min_normal_exact=Fraction(1, 1 << 1022),
     ),
@@ -365,11 +382,9 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         min_normal=float(np.finfo(np.float32).tiny),
         min_subnormal=float(np.nextafter(np.float32(0.0), np.float32(1.0))),
         is_ieee=True,
-        is_block_scaled=False,
-        block_size=None,
-        cuda_peak_multiplier=2.0,
-        opencl_peak_multiplier=2.0,
-        cpu_peak_multiplier=2.0,
+        cuda_peak_multiplier=_FP32_VS_FP64_MULT,
+        opencl_peak_multiplier=_FP32_VS_FP64_MULT,
+        cpu_peak_multiplier=_FP32_VS_FP64_MULT,
         max_finite_exact=Fraction(((1 << 24) - 1) << 104, 1),
         min_normal_exact=Fraction(1, 1 << 126),
     ),
@@ -388,11 +403,9 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         min_normal=2.0**-126,
         min_subnormal=2.0**-136,
         is_ieee=False,
-        is_block_scaled=False,
-        block_size=None,
         cuda_peak_multiplier=8.0,
-        opencl_peak_multiplier=2.0,
-        cpu_peak_multiplier=2.0,
+        opencl_peak_multiplier=_FP32_VS_FP64_MULT,
+        cpu_peak_multiplier=_FP32_VS_FP64_MULT,
         max_finite_exact=Fraction(((1 << 11) - 1) << 117, 1),
         min_normal_exact=Fraction(1, 1 << 126),
     ),
@@ -411,11 +424,9 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         min_normal=2.0**-14,
         min_subnormal=2.0**-24,
         is_ieee=True,
-        is_block_scaled=False,
-        block_size=None,
         cuda_peak_multiplier=16.0,
         opencl_peak_multiplier=4.0,
-        cpu_peak_multiplier=2.0,
+        cpu_peak_multiplier=_FP32_VS_FP64_MULT,
         max_finite_exact=Fraction(65504, 1),
         min_normal_exact=Fraction(1, 1 << 14),
     ),
@@ -434,11 +445,9 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         min_normal=2.0**-126,
         min_subnormal=2.0**-133,
         is_ieee=False,
-        is_block_scaled=False,
-        block_size=None,
         cuda_peak_multiplier=16.0,
-        opencl_peak_multiplier=2.0,
-        cpu_peak_multiplier=2.0,
+        opencl_peak_multiplier=_FP32_VS_FP64_MULT,
+        cpu_peak_multiplier=_FP32_VS_FP64_MULT,
         max_finite_exact=Fraction(((1 << 8) - 1) << 120, 1),
         min_normal_exact=Fraction(1, 1 << 126),
     ),
@@ -461,8 +470,8 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         is_block_scaled=True,
         block_size=32,
         cuda_peak_multiplier=32.0,
-        opencl_peak_multiplier=2.0,
-        cpu_peak_multiplier=2.0,
+        opencl_peak_multiplier=_FP32_VS_FP64_MULT,
+        cpu_peak_multiplier=_FP32_VS_FP64_MULT,
         max_finite_exact=Fraction(448, 1),
         min_normal_exact=Fraction(1, 1 << 6),
     ),
@@ -485,8 +494,8 @@ PRECISION_SPECS: dict[str, PrecisionSpec] = {
         is_block_scaled=True,
         block_size=16,
         cuda_peak_multiplier=64.0,
-        opencl_peak_multiplier=2.0,
-        cpu_peak_multiplier=2.0,
+        opencl_peak_multiplier=_FP32_VS_FP64_MULT,
+        cpu_peak_multiplier=_FP32_VS_FP64_MULT,
         max_finite_exact=Fraction(6 * 448, 1),
         min_normal_exact=Fraction(1, 1 << 6),
     ),
@@ -987,6 +996,29 @@ def dot_error_bound(
     return spec_in.exact_unit_roundoff + gamma_n(n, spec_acc.exact_unit_roundoff)
 
 
+def _make_exact_fact(
+    *,
+    kind: str,
+    owner: str,
+    detail: str,
+    statement: str,
+    passed: bool,
+    provenance: dict[str, Any],
+) -> Any:
+    from lanky.ledger import Fact, Status, fact_id
+
+    return Fact(
+        id=fact_id(kind, owner, detail=detail),
+        kind=kind,
+        statement=statement,
+        term=None,
+        status=Status.DECIDED if passed else Status.REFUTED,
+        decided_by=_EXACT_ORACLE,
+        provenance=provenance,
+        owner=owner,
+    )
+
+
 def dynamic_range_safe(
     max_abs: int | float | Fraction,
     min_nonzero_abs: int | float | Fraction | None,
@@ -1003,8 +1035,6 @@ def dynamic_range_safe(
     ``Status.DECIDED`` or ``Status.REFUTED`` plus an exact witness and
     ``suggested_scale`` in ``provenance``.
     """
-    from lanky.ledger import Fact, Status, fact_id
-
     spec = get_precision_spec(fmt)
     max_frac = _as_fraction(max_abs, name="max_abs", allow_zero=True)
     scale_frac = _as_fraction(scale, name="scale")
@@ -1025,7 +1055,6 @@ def dynamic_range_safe(
 
     owner = name or spec.name
     detail = f"{spec.name}:max={max_frac}:min={min_frac}:scale={scale_frac}"
-    fid = fact_id("dynamic-range", owner, detail=detail)
     scale_str = _fmt_frac(scale_frac)
     max_str = _fmt_frac(max_frac)
     if min_frac is None:
@@ -1060,23 +1089,17 @@ def dynamic_range_safe(
             provenance["overflow_headroom"] = max_fin / scaled_max
         if scaled_min is not None:
             provenance["underflow_headroom"] = scaled_min / min_norm
-        return Fact(
-            id=fid,
+        return _make_exact_fact(
             kind="dynamic-range",
-            statement=statement,
-            term=None,
-            status=Status.DECIDED,
-            decided_by=_EXACT_ORACLE,
-            provenance=provenance,
             owner=owner,
+            detail=detail,
+            statement=statement,
+            passed=True,
+            provenance=provenance,
         )
 
     suggested_scale, feasible = _suggest_range_scale(
-        max_frac,
-        min_frac,
-        spec,
-        overflow=overflow,
-        underflow=underflow,
+        max_frac, min_frac, spec, overflow=overflow, underflow=underflow
     )
     reasons: list[str] = []
     if overflow:
@@ -1126,15 +1149,13 @@ def dynamic_range_safe(
             "reason": "; ".join(reasons),
         }
     )
-    return Fact(
-        id=fid,
+    return _make_exact_fact(
         kind="dynamic-range",
-        statement=statement,
-        term=None,
-        status=Status.REFUTED,
-        decided_by=_EXACT_ORACLE,
-        provenance=provenance,
         owner=owner,
+        detail=detail,
+        statement=statement,
+        passed=False,
+        provenance=provenance,
     )
 
 
@@ -1154,8 +1175,6 @@ def check_precision_budget(
     (loaded lazily). If ``n * u_acc >= 1`` (Higham's ``gamma_n`` diverges),
     emits ``Status.REFUTED`` with a divergence witness rather than raising.
     """
-    from lanky.ledger import Fact, Status, fact_id
-
     _validate_nonneg_n(n)
     eps_frac = _as_fraction(eps, name="eps")
     cond_frac = _as_fraction(cond_est, name="cond_est")
@@ -1167,7 +1186,6 @@ def check_precision_budget(
     )
     owner = name or pair_label
     detail = f"{pair_label}:n={n}:cond={cond_frac}:eps={eps_frac}"
-    fid = fact_id("precision-budget", owner, detail=detail)
     statement = (
         f"{_fmt_frac(cond_frac)} * "
         f"dot_error_bound(n={n}, {spec_in.name}, {spec_acc.name}) "
@@ -1195,34 +1213,31 @@ def check_precision_budget(
             f"Higham gamma_n diverges for n={n} in {spec_acc.name}: "
             f"n * u_acc = {nu} >= 1 (cannot certify eps={_fmt_frac(eps_frac)})"
         )
-        witness = {
-            "n": n,
-            "cond_est": cond_frac,
-            "format_in": spec_in.name,
-            "format_acc": spec_acc.name,
-            "u_acc": u_acc,
-            "n_times_u_acc": nu,
-            "eps": eps_frac,
-            "diverged": True,
-        }
         provenance.update(
             {
                 "diverged": True,
                 "dot_error_bound": None,
                 "total_error_bound": None,
-                "witness": witness,
+                "witness": {
+                    "n": n,
+                    "cond_est": cond_frac,
+                    "format_in": spec_in.name,
+                    "format_acc": spec_acc.name,
+                    "u_acc": u_acc,
+                    "n_times_u_acc": nu,
+                    "eps": eps_frac,
+                    "diverged": True,
+                },
                 "reason": reason,
             }
         )
-        return Fact(
-            id=fid,
+        return _make_exact_fact(
             kind="precision-budget",
-            statement=statement,
-            term=None,
-            status=Status.REFUTED,
-            decided_by=_EXACT_ORACLE,
-            provenance=provenance,
             owner=owner,
+            detail=detail,
+            statement=statement,
+            passed=False,
+            provenance=provenance,
         )
 
     dot_bound = dot_error_bound(n, spec_in, spec_acc)
@@ -1236,36 +1251,33 @@ def check_precision_budget(
     )
     if total_bound <= eps_frac:
         provenance["headroom"] = eps_frac - total_bound
-        return Fact(
-            id=fid,
+        return _make_exact_fact(
             kind="precision-budget",
-            statement=statement,
-            term=None,
-            status=Status.DECIDED,
-            decided_by=_EXACT_ORACLE,
-            provenance=provenance,
             owner=owner,
+            detail=detail,
+            statement=statement,
+            passed=True,
+            provenance=provenance,
         )
 
     excess = total_bound - eps_frac
     violation_ratio = total_bound / eps_frac
-    witness = {
-        "n": n,
-        "cond_est": cond_frac,
-        "format_in": spec_in.name,
-        "format_acc": spec_acc.name,
-        "dot_error_bound": dot_bound,
-        "total_error_bound": total_bound,
-        "eps": eps_frac,
-        "excess": excess,
-        "violation_ratio": violation_ratio,
-        "diverged": False,
-    }
     provenance.update(
         {
             "excess": excess,
             "violation_ratio": violation_ratio,
-            "witness": witness,
+            "witness": {
+                "n": n,
+                "cond_est": cond_frac,
+                "format_in": spec_in.name,
+                "format_acc": spec_acc.name,
+                "dot_error_bound": dot_bound,
+                "total_error_bound": total_bound,
+                "eps": eps_frac,
+                "excess": excess,
+                "violation_ratio": violation_ratio,
+                "diverged": False,
+            },
             "reason": (
                 f"precision budget exceeded for ({spec_in.name}, {spec_acc.name}): "
                 f"cond_est * dot_error_bound(n={n}) = {_fmt_frac(total_bound)} "
@@ -1274,15 +1286,13 @@ def check_precision_budget(
             ),
         }
     )
-    return Fact(
-        id=fid,
+    return _make_exact_fact(
         kind="precision-budget",
-        statement=statement,
-        term=None,
-        status=Status.REFUTED,
-        decided_by=_EXACT_ORACLE,
-        provenance=provenance,
         owner=owner,
+        detail=detail,
+        statement=statement,
+        passed=False,
+        provenance=provenance,
     )
 
 
@@ -2227,26 +2237,12 @@ def cast_precision(
 
     # Effective spec respecting explicit accum override (e.g. fp16 storage + fp16 accum)
     if accum is not None and accum_spec.storage_fmt != base_spec.accum_fmt:
-        effective_spec = PrecisionSpec(
+        effective_spec = replace(
+            base_spec,
             name=f"{base_spec.storage_fmt}_{accum_spec.storage_fmt}acc",
-            storage_fmt=base_spec.storage_fmt,
-            compute_fmt=base_spec.compute_fmt,
             accum_fmt=accum_spec.storage_fmt,
-            storage_bits=base_spec.storage_bits,
-            bytes_per_elem=base_spec.bytes_per_elem,
-            exponent_bits=base_spec.exponent_bits,
-            mantissa_bits=base_spec.mantissa_bits,
-            unit_roundoff=base_spec.unit_roundoff,
             accum_unit_roundoff=accum_spec.unit_roundoff,
-            max_val=base_spec.max_val,
-            min_normal=base_spec.min_normal,
-            min_subnormal=base_spec.min_subnormal,
             is_ieee=base_spec.is_ieee and accum_spec.is_ieee,
-            is_block_scaled=base_spec.is_block_scaled,
-            block_size=base_spec.block_size,
-            cuda_peak_multiplier=base_spec.cuda_peak_multiplier,
-            opencl_peak_multiplier=base_spec.opencl_peak_multiplier,
-            cpu_peak_multiplier=base_spec.cpu_peak_multiplier,
         )
     else:
         effective_spec = base_spec
@@ -2980,23 +2976,28 @@ class PrecisionTracer:
         )
 
 
-def _cast_state_to_dtype(state: Any, dtype: type[np.generic]) -> Any:
-    if isinstance(state, np.ndarray):
-        if state.dtype.kind == "c":
-            cdt = np.complex128 if dtype is np.float64 else np.complex64
-            return state.astype(cdt, copy=True)
-        if state.dtype.kind == "f":
-            return state.astype(dtype, copy=True)
-        return state.copy()
+def _map_state_tree(state: Any, leaf_fn: Callable[[Any], Any]) -> Any:
     if isinstance(state, Mapping):
-        return {k: _cast_state_to_dtype(v, dtype) for k, v in state.items()}
+        return {k: _map_state_tree(v, leaf_fn) for k, v in state.items()}
     if isinstance(state, tuple):
-        return tuple(_cast_state_to_dtype(v, dtype) for v in state)
+        return tuple(_map_state_tree(v, leaf_fn) for v in state)
     if isinstance(state, list):
-        return [_cast_state_to_dtype(v, dtype) for v in state]
-    if isinstance(state, float | np.floating):
-        return dtype(state)
-    return state
+        return [_map_state_tree(v, leaf_fn) for v in state]
+    return leaf_fn(state)
+
+
+def _cast_state_to_dtype(state: Any, dtype: type[np.generic]) -> Any:
+    def _cast_leaf(val: Any) -> Any:
+        if isinstance(val, np.ndarray):
+            if val.dtype.kind == "c":
+                cdt = np.complex128 if dtype is np.float64 else np.complex64
+                return val.astype(cdt, copy=True)
+            return val.astype(dtype, copy=True) if val.dtype.kind == "f" else val.copy()
+        if isinstance(val, float | np.floating):
+            return dtype(val)
+        return val
+
+    return _map_state_tree(state, _cast_leaf)
 
 
 def _quantize_state(
@@ -3007,53 +3008,20 @@ def _quantize_state(
     accum_dtype: type[np.generic],
     unscaled_fp8: bool = False,
 ) -> Any:
-    if isinstance(state, np.ndarray):
-        if state.dtype.kind not in ("f", "c"):
-            return state.copy()
+    def _quant_leaf(val: Any) -> Any:
+        if not isinstance(val, np.ndarray):
+            return val
+        if val.dtype.kind not in ("f", "c"):
+            return val.copy()
         q = quantize_tensor(
-            state,
-            spec,
-            per_box_scale=per_box_scale,
-            unscaled_fp8=unscaled_fp8,
+            val, spec, per_box_scale=per_box_scale, unscaled_fp8=unscaled_fp8
         )
         if q.dtype.kind == "c":
             cdt = np.complex128 if accum_dtype is np.float64 else np.complex64
             return q.astype(cdt, copy=False)
         return q.astype(accum_dtype, copy=False)
-    if isinstance(state, Mapping):
-        return {
-            k: _quantize_state(
-                v,
-                spec,
-                per_box_scale=per_box_scale,
-                accum_dtype=accum_dtype,
-                unscaled_fp8=unscaled_fp8,
-            )
-            for k, v in state.items()
-        }
-    if isinstance(state, tuple):
-        return tuple(
-            _quantize_state(
-                v,
-                spec,
-                per_box_scale=per_box_scale,
-                accum_dtype=accum_dtype,
-                unscaled_fp8=unscaled_fp8,
-            )
-            for v in state
-        )
-    if isinstance(state, list):
-        return [
-            _quantize_state(
-                v,
-                spec,
-                per_box_scale=per_box_scale,
-                accum_dtype=accum_dtype,
-                unscaled_fp8=unscaled_fp8,
-            )
-            for v in state
-        ]
-    return state
+
+    return _map_state_tree(state, _quant_leaf)
 
 
 def _invoke_stage_callable(fn: Callable[..., Any], state: Any) -> Any:

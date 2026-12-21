@@ -42,10 +42,12 @@ __all__ = [
     "PackedWeights",
     "QuantizedActivations",
     "QuantizedSchedule",
+    "pack_w7a8_r4k16",
     "pack_weights",
     "quantize_activations_q8",
     "quantize_kernel",
     "quantize_layer_map",
+    "unpack_w7a8_r4k16",
 ]
 
 QuantSchemeName = Literal["Q8_0", "Q4_0", "Q4_0_64", "W7A8"]
@@ -167,6 +169,11 @@ class BlockQuant:
         return float(self.weight_bits) + 32.0 / float(self.group_size)
 
     @property
+    def bytes_per_elem(self) -> float:
+        """Effective storage bytes per weight including FP32 scale overhead."""
+        return self.bits_per_weight / 8.0
+
+    @property
     def qmin(self) -> int:
         if self.is_q4:
             return -8
@@ -275,6 +282,25 @@ class QuantizedActivations:
         return np.ascontiguousarray(deq.reshape(t_dim, k_dim), dtype=np.float32)
 
 
+def _q8_quantize_blocks(
+    arr: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Symmetric int8 quantization along the last axis -> ``(x_q, x_scale, x_sum)``."""
+    max_abs = (
+        np.max(np.abs(arr), axis=-1)
+        if arr.shape[-1] > 0
+        else np.zeros(arr.shape[:-1], dtype=np.float32)
+    )
+    x_scale = np.maximum(
+        max_abs / np.float32(127.0), np.float32(1e-30)
+    ).astype(np.float32)
+    x_q = np.clip(
+        np.rint(arr / x_scale[..., None]), -127.0, 127.0
+    ).astype(np.int8)
+    x_sum = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+    return x_q, x_scale, x_sum
+
+
 def quantize_activations_q8(
     x_fp32: Any,
     *,
@@ -301,15 +327,9 @@ def quantize_activations_q8(
 
     if group_size is None:
         if arr.ndim == 1:
-            max_abs = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
-            scale_val = max(max_abs / 127.0, 1e-30)
-            x_scale = np.array([scale_val], dtype=np.float32)
-            x_q = np.clip(
-                np.rint(arr / np.float32(scale_val)), -127.0, 127.0
-            ).astype(np.int8)
-            sum_x = np.array(
-                [int(x_q.astype(np.int32).sum(dtype=np.int32))], dtype=np.int32
-            )
+            x_q, s_val, s_sum = _q8_quantize_blocks(arr)
+            x_scale = np.array([float(s_val)], dtype=np.float32)
+            sum_x = np.array([int(s_sum)], dtype=np.int32)
             return QuantizedActivations(
                 x_q=np.ascontiguousarray(x_q),
                 x_scale=x_scale,
@@ -332,14 +352,7 @@ def quantize_activations_q8(
                 batched_layout="per_row",
                 sum_x_i32=empty_sum,
             )
-        max_abs_v = np.max(np.abs(arr), axis=-1) if k_dim > 0 else np.zeros(t_dim)
-        x_scale = np.maximum(
-            max_abs_v / np.float32(127.0), np.float32(1e-30)
-        ).astype(np.float32)
-        x_q = np.clip(
-            np.rint(arr / x_scale[:, None]), -127.0, 127.0
-        ).astype(np.int8)
-        sum_x = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+        x_q, x_scale, sum_x = _q8_quantize_blocks(arr)
         return QuantizedActivations(
             x_q=np.ascontiguousarray(x_q),
             x_scale=np.ascontiguousarray(x_scale),
@@ -361,17 +374,7 @@ def quantize_activations_q8(
     nb = k // group_size
 
     if arr.ndim == 1:
-        blks = arr.reshape(nb, group_size)
-        max_abs = np.max(np.abs(blks), axis=-1)
-        x_scale = np.maximum(max_abs / np.float32(127.0), np.float32(1e-30)).astype(
-            np.float32
-        )
-        inv_s = (np.float32(1.0) / x_scale)[:, None]
-        x_q = np.clip(np.rint(blks * inv_s), -127.0, 127.0).astype(np.int8)
-        x_sum = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
-        sum_x_i32 = np.array(
-            [int(x_sum.sum(dtype=np.int32))], dtype=np.int32
-        )
+        x_q, x_scale, x_sum = _q8_quantize_blocks(arr.reshape(nb, group_size))
         return QuantizedActivations(
             x_q=np.ascontiguousarray(x_q),
             x_scale=np.ascontiguousarray(x_scale),
@@ -379,59 +382,41 @@ def quantize_activations_q8(
             group_size=group_size,
             orig_shape=arr.shape,
             batched_layout="1d",
-            sum_x_i32=sum_x_i32,
+            sum_x_i32=np.array([int(x_sum.sum(dtype=np.int32))], dtype=np.int32),
         )
 
+    if batched_layout not in ("nb_nt", "nt_nb"):
+        raise ValueError(
+            f"batched_layout must be 'nb_nt' or 'nt_nb', got {batched_layout!r}"
+        )
     t_dim = arr.shape[0]
-    blks = arr.reshape(t_dim, nb, group_size)
     if t_dim == 0:
         empty_tok = np.zeros((0,), dtype=np.int32)
-        if batched_layout == "nb_nt":
-            return QuantizedActivations(
-                x_q=np.zeros((nb, 0, group_size), dtype=np.int8),
-                x_scale=np.zeros((nb, 0), dtype=np.float32),
-                x_sum=np.zeros((nb, 0), dtype=np.int32),
-                group_size=group_size,
-                orig_shape=arr.shape,
-                batched_layout=batched_layout,
-                sum_x_i32=empty_tok,
-            )
+        q_shape = (
+            (nb, 0, group_size) if batched_layout == "nb_nt" else (0, nb, group_size)
+        )
+        s_shape = (nb, 0) if batched_layout == "nb_nt" else (0, nb)
         return QuantizedActivations(
-            x_q=np.zeros((0, nb, group_size), dtype=np.int8),
-            x_scale=np.zeros((0, nb), dtype=np.float32),
-            x_sum=np.zeros((0, nb), dtype=np.int32),
+            x_q=np.zeros(q_shape, dtype=np.int8),
+            x_scale=np.zeros(s_shape, dtype=np.float32),
+            x_sum=np.zeros(s_shape, dtype=np.int32),
             group_size=group_size,
             orig_shape=arr.shape,
             batched_layout=batched_layout,
             sum_x_i32=empty_tok,
         )
 
-    max_abs = np.max(np.abs(blks), axis=-1)
-    x_scale = np.maximum(max_abs / np.float32(127.0), np.float32(1e-30)).astype(
-        np.float32
-    )
-    inv_s = (np.float32(1.0) / x_scale)[:, :, None]
-    x_q = np.clip(np.rint(blks * inv_s), -127.0, 127.0).astype(np.int8)
-    x_sum = x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+    x_q, x_scale, x_sum = _q8_quantize_blocks(arr.reshape(t_dim, nb, group_size))
     sum_x_i32 = np.ascontiguousarray(x_sum.sum(axis=-1, dtype=np.int32))
-
     if batched_layout == "nb_nt":
-        x_q = np.ascontiguousarray(x_q.transpose(1, 0, 2))
-        x_scale = np.ascontiguousarray(x_scale.transpose(1, 0))
-        x_sum = np.ascontiguousarray(x_sum.transpose(1, 0))
-    elif batched_layout == "nt_nb":
-        x_q = np.ascontiguousarray(x_q)
-        x_scale = np.ascontiguousarray(x_scale)
-        x_sum = np.ascontiguousarray(x_sum)
-    else:
-        raise ValueError(
-            f"batched_layout must be 'nb_nt' or 'nt_nb', got {batched_layout!r}"
-        )
+        x_q = x_q.transpose(1, 0, 2)
+        x_scale = x_scale.transpose(1, 0)
+        x_sum = x_sum.transpose(1, 0)
 
     return QuantizedActivations(
-        x_q=x_q,
-        x_scale=x_scale,
-        x_sum=x_sum,
+        x_q=np.ascontiguousarray(x_q),
+        x_scale=np.ascontiguousarray(x_scale),
+        x_sum=np.ascontiguousarray(x_sum),
         group_size=group_size,
         orig_shape=arr.shape,
         batched_layout=batched_layout,
@@ -439,27 +424,40 @@ def quantize_activations_q8(
     )
 
 
-def _per_row_tile_layout(tile_r: int) -> Any:
-    """Build an ISL-proved ``(M, K) <-> (M // tile_r, tile_r, K)`` layout."""
+def _per_row_tile_layout(tile_r: int, tile_k: int | None = None) -> Any:
+    """ISL-proved W7A8 layout: ``(M//rt, rt, K)`` or ``(M//rt, K//tk, rt, tk)``."""
     from loopty.layout import LayoutTransform
 
     class _PerRowTileLayout(LayoutTransform):
-        def __init__(self, rt: int) -> None:
+        def __init__(self, rt: int, tk: int | None = None) -> None:
             self.tile_r = int(rt)
-            isl_map = (
-                f"[M_t, K] -> {{ [r, k] -> [rt, ri, k] : "
-                f"0 <= r < {self.tile_r} * M_t and 0 <= k < K and "
-                f"rt = floor(r / {self.tile_r}) and ri = r mod {self.tile_r} }}"
-            )
-            packed_dom = (
-                f"[M_t, K] -> {{ [rt, ri, k] : "
-                f"0 <= rt < M_t and 0 <= ri < {self.tile_r} and 0 <= k < K }}"
-            )
-            super().__init__(
-                name=f"PerRowTileLayout(tile_r={self.tile_r})",
-                isl_map=isl_map,
-                packed_domain=packed_dom,
-            )
+            self.tile_k = None if tk is None else int(tk)
+            if self.tile_k is None:
+                isl_map = (
+                    f"[M_t, K] -> {{ [r, k] -> [rt, ri, k] : "
+                    f"0 <= r < {self.tile_r} * M_t and 0 <= k < K and "
+                    f"rt = floor(r / {self.tile_r}) and ri = r mod {self.tile_r} }}"
+                )
+                packed_dom = (
+                    f"[M_t, K] -> {{ [rt, ri, k] : "
+                    f"0 <= rt < M_t and 0 <= ri < {self.tile_r} and 0 <= k < K }}"
+                )
+                name = f"PerRowTileLayout(tile_r={self.tile_r})"
+            else:
+                isl_map = (
+                    f"[M_t, K_t] -> {{ [r, k] -> [rt, kt, ri, ki] : "
+                    f"0 <= r < {self.tile_r} * M_t and "
+                    f"0 <= k < {self.tile_k} * K_t and "
+                    f"rt = floor(r / {self.tile_r}) and ri = r mod {self.tile_r} and "
+                    f"kt = floor(k / {self.tile_k}) and ki = k mod {self.tile_k} }}"
+                )
+                packed_dom = (
+                    f"[M_t, K_t] -> {{ [rt, kt, ri, ki] : "
+                    f"0 <= rt < M_t and 0 <= kt < K_t and "
+                    f"0 <= ri < {self.tile_r} and 0 <= ki < {self.tile_k} }}"
+                )
+                name = f"PerRowTileLayout(tile_r={self.tile_r}, tile_k={self.tile_k})"
+            super().__init__(name=name, isl_map=isl_map, packed_domain=packed_dom)
 
         def pack(self, host_array: Any) -> np.ndarray:
             arr = np.asarray(host_array)
@@ -470,29 +468,53 @@ def _per_row_tile_layout(tile_r: int) -> Any:
                 raise ValueError(
                     f"row count {m} is not divisible by tile_r={self.tile_r}"
                 )
+            if self.tile_k is None:
+                return np.ascontiguousarray(
+                    arr.reshape(m // self.tile_r, self.tile_r, k)
+                )
+            if k % self.tile_k != 0:
+                raise ValueError(
+                    f"column count {k} is not divisible by tile_k={self.tile_k}"
+                )
             return np.ascontiguousarray(
-                arr.reshape(m // self.tile_r, self.tile_r, k)
+                arr.reshape(
+                    m // self.tile_r, self.tile_r, k // self.tile_k, self.tile_k
+                ).transpose(0, 2, 1, 3)
             )
 
         def unpack(self, packed_array: Any) -> np.ndarray:
             arr = np.asarray(packed_array)
-            if arr.ndim != 3 or arr.shape[1] != self.tile_r:
+            if self.tile_k is None:
+                if arr.ndim != 3 or arr.shape[1] != self.tile_r:
+                    raise ValueError(
+                        f"expected 3D packed array (*, {self.tile_r}, K), "
+                        f"got shape {arr.shape}"
+                    )
+                m_t, rt, k = arr.shape
+                return np.ascontiguousarray(arr.reshape(m_t * rt, k))
+            if (
+                arr.ndim != 4
+                or arr.shape[2] != self.tile_r
+                or arr.shape[3] != self.tile_k
+            ):
                 raise ValueError(
-                    f"expected 3D packed array (*, {self.tile_r}, K), "
+                    f"expected 4D packed array (*, *, {self.tile_r}, {self.tile_k}), "
                     f"got shape {arr.shape}"
                 )
-            m_t, rt, k = arr.shape
-            return np.ascontiguousarray(arr.reshape(m_t * rt, k))
+            m_t, k_t, rt, tk = arr.shape
+            return np.ascontiguousarray(
+                arr.transpose(0, 2, 1, 3).reshape(m_t * rt, k_t * tk)
+            )
 
-    return _PerRowTileLayout(tile_r)
+    return _PerRowTileLayout(tile_r, tile_k)
 
 
-def _layout_for_scheme(scheme: BlockQuant) -> Any:
+def _layout_for_scheme(scheme: BlockQuant, *, k_tile: int | None = None) -> Any:
     """Build the ISL-proved :mod:`loopty.layout` transform for ``scheme``."""
     from loopty.layout import Int4, QuantBlockLayout, RowBlockLayout
 
     if scheme.is_w7a8:
-        return _per_row_tile_layout(scheme.row_tile)
+        return _per_row_tile_layout(scheme.row_tile, tile_k=k_tile)
     assert scheme.group_size is not None
     if scheme.is_q4:
         return QuantBlockLayout(
@@ -508,9 +530,79 @@ def _layout_for_scheme(scheme: BlockQuant) -> Any:
     )
 
 
+def _quantize_w7a8_2d(
+    w_fp32: Any,
+    *,
+    row_tile: int = 4,
+    k_tile: int | None = None,
+    caller: str = "pack_weights",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[int, int]]:
+    """Pure-NumPy per-row shifted-7-bit quantization core for W7A8.
+
+    Returns ``(w_u7_2d, w_s7_2d, w_scale_tiled, (m, k))``.
+    """
+    arr = np.asarray(w_fp32, dtype=np.float32)
+    if arr.ndim != 2:
+        raise ValueError(f"{caller} expects a 2D array, got shape {arr.shape}")
+    m, k = arr.shape
+    if (
+        m <= 0
+        or m % row_tile != 0
+        or k <= 0
+        or (k_tile is not None and k % k_tile != 0)
+    ):
+        k_req = f"divisible by {k_tile}" if k_tile is not None else "> 0"
+        raise ValueError(
+            f"{caller} requires M > 0 divisible by {row_tile} and K {k_req}, "
+            f"got shape {arr.shape}"
+        )
+    max_abs = np.max(np.abs(arr), axis=-1)
+    scales_1d = np.maximum(
+        max_abs / np.float32(63.0), np.float32(1e-30)
+    ).astype(np.float32)
+    w_s7 = np.clip(np.rint(arr / scales_1d[:, None]), -64.0, 63.0).astype(np.int8)
+    w_u7_2d = (w_s7.astype(np.int16) + np.int16(64)).astype(np.uint8)
+    w_scale = np.ascontiguousarray(
+        scales_1d.reshape(m // row_tile, row_tile), dtype=np.float32
+    )
+    return w_u7_2d, w_s7, w_scale, (m, k)
+
+
+def pack_w7a8_r4k16(w_fp32: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize and pack a 2D FP32 weight matrix ``(M, K)`` for W7A8 Relaxed-SIMD.
+
+    Uses per-row symmetric 7-bit quantization ``w_s7 in [-64, 63]`` stored
+    shifted as unsigned 7-bit ``w_u7 = w_s7 + 64 in [0, 127]`` in 64-byte
+    cache-line packed layout ``[M // 4, K // 16, 4, 16]``, paired with
+    ``w_scale[M // 4, 4]`` (float32). Pure NumPy (zero ``islpy``/``loopy``).
+    """
+    w_u7_2d, _w_s7, w_scale, (m, k) = _quantize_w7a8_2d(
+        w_fp32, row_tile=4, k_tile=16, caller="pack_w7a8_r4k16"
+    )
+    w_u7 = np.ascontiguousarray(
+        w_u7_2d.reshape(m // 4, 4, k // 16, 16).transpose(0, 2, 1, 3), dtype=np.uint8
+    )
+    return w_u7, w_scale
+
+
+def unpack_w7a8_r4k16(w_u7: Any, w_scale: Any) -> np.ndarray:
+    """Dequantize cache-line packed W7A8 ``(w_u7, w_scale)`` back to 2D FP32."""
+    q = np.asarray(w_u7, dtype=np.uint8)
+    s = np.asarray(w_scale, dtype=np.float32)
+    if q.ndim != 4 or q.shape[2] != 4 or q.shape[3] != 16:
+        raise ValueError(f"expected w_u7 shape (m4, nk, 4, 16), got {q.shape}")
+    m4, nk, _, _ = q.shape
+    if s.shape != (m4, 4):
+        raise ValueError(f"expected w_scale shape {(m4, 4)}, got {s.shape}")
+    w_s7 = q.transpose(0, 2, 1, 3).reshape(m4 * 4, nk * 16).astype(np.int32) - 64
+    return (w_s7.astype(np.float32) * s.reshape(m4 * 4, 1)).astype(np.float32)
+
+
 def pack_weights(
     w_fp32: Any,
     scheme: BlockQuant | str = "Q8_0",
+    *,
+    k_tile: int | None = None,
 ) -> PackedWeights:
     """Offline-quantize and pack a 2D FP32 weight matrix ``(M, K)``.
 
@@ -520,43 +612,26 @@ def pack_weights(
       :data:`~loopty.layout.Int4` split-half packing
     - ``W7A8``: per-row symmetric 7-bit weights ``w_s7 in [-64, 63]`` stored
       shifted as ``uint8`` ``w_u7 = w_s7 + 64 in [0, 127]`` with 1 FP32 scale
-      per output row (zero per-block ``hsum`` overhead)
+      per output row (both ``(M//rt, rt, K)`` and 64B cache-line
+      ``(M//rt, K//k_tile, rt, k_tile)`` via ``k_tile=16``)
 
     Guarantees every element obeys ``|W - dequant(W)| <= scale / 2``.
     """
     bq = BlockQuant.from_spec(scheme)
-    arr = np.asarray(w_fp32, dtype=np.float32)
-    if arr.ndim != 2:
-        raise ValueError(f"pack_weights expects a 2D array, got shape {arr.shape}")
-    m, k = arr.shape
     rt = bq.row_tile
 
     if bq.is_w7a8:
-        if m % rt != 0 or k <= 0:
-            raise ValueError(
-                f"weight shape {arr.shape} must have M divisible by "
-                f"row_tile={rt} and K > 0"
-            )
+        w_u7_2d, w_s7, w_scale, (m, k) = _quantize_w7a8_2d(
+            w_fp32, row_tile=rt, k_tile=k_tile, caller="pack_weights"
+        )
         if bq.group_size is not None and k % bq.group_size != 0:
             raise ValueError(
                 f"weight K={k} must be divisible by group_size={bq.group_size}"
             )
-        m_tiles = m // rt
-        max_abs = np.max(np.abs(arr), axis=-1)
-        scales_1d = np.maximum(
-            max_abs / np.float32(bq.qmax), np.float32(1e-30)
-        ).astype(np.float32)
-        w_s7 = np.clip(
-            np.rint(arr / scales_1d[:, None]), float(bq.qmin), float(bq.qmax)
-        ).astype(np.int8)
-        w_u7 = (w_s7.astype(np.int16) + bq.zero_point_shift).astype(np.uint8)
-        layout = _layout_for_scheme(bq)
-        w_q = layout.pack(w_u7)
-        w_scale = np.ascontiguousarray(
-            scales_1d.reshape(m_tiles, rt), dtype=np.float32
-        )
+        layout = _layout_for_scheme(bq, k_tile=k_tile)
+        w_q = layout.pack(w_u7_2d)
         row_bias_sum = np.ascontiguousarray(
-            w_s7.astype(np.int32).sum(axis=-1, dtype=np.int32).reshape(m_tiles, rt),
+            w_s7.astype(np.int32).sum(axis=-1, dtype=np.int32).reshape(m // rt, rt),
             dtype=np.int32,
         )
         return PackedWeights(
@@ -568,6 +643,10 @@ def pack_weights(
             row_bias_sum=row_bias_sum,
         )
 
+    arr = np.asarray(w_fp32, dtype=np.float32)
+    if arr.ndim != 2:
+        raise ValueError(f"pack_weights expects a 2D array, got shape {arr.shape}")
+    m, k = arr.shape
     assert bq.group_size is not None
     g = bq.group_size
     if m % rt != 0 or k % g != 0:
@@ -798,6 +877,8 @@ def _synthesize_quantized_source(
 ) -> str:
     """Emit a verified 4-row-packed quantized Loopty ``@kernel`` source."""
     rt = scheme.row_tile
+    out = pattern.out_name
+    batched = pattern.is_batched
     has_bias = pattern.bias_name is not None
     bias_param = (
         f"    {pattern.bias_name}: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
@@ -806,64 +887,53 @@ def _synthesize_quantized_source(
     )
 
     if scheme.is_w7a8:
-        # Zero-hsum per-row W7A8: single full-K int32 dot + exact -64 * sum_x_i32
         shift = scheme.zero_point_shift
-        if not pattern.is_batched:
-            bias_prefix = f"{pattern.bias_name}[t, r] + " if has_bias else ""
-            return (
-                f"@kernel\n"
-                f"def {fn_name}(\n"
-                f"    w_u7: Arr[Fin[m_t], Fin[{rt}], Fin[k], np.uint8],\n"
-                f"    w_scale: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
-                f"{bias_param}"
-                f"    x_q: Arr[Fin[k], np.int8],\n"
-                f"    x_scale: np.float32,\n"
-                f"    sum_x_i32: np.int32,\n"
-                f"    {pattern.out_name}: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
-                f"):\n"
-                f"    for t in {pattern.out_name}.dom:\n"
-                f"        for r in {pattern.out_name}.dom[t]:\n"
-                f"            {pattern.out_name}[t, r] = {bias_prefix}(\n"
-                f"                w_scale[t, r]\n"
-                f"                * x_scale\n"
-                f"                * (\n"
-                f"                    reduce_sum(\n"
-                f"                        (np.int32(0) + w_u7[t, r, j])\n"
-                f"                        * (np.int32(0) + x_q[j])\n"
-                f"                        for j in w_u7.dom[t, r]\n"
-                f"                    )\n"
-                f"                    - np.int32({shift}) * sum_x_i32\n"
-                f"                )\n"
-                f"            )"
+        mt = "mt" if batched else "t"
+        bias_prefix = f"{pattern.bias_name}[{mt}, r] + " if has_bias else ""
+        x_q_t = "Arr[Fin[nt], Fin[k], np.int8]" if batched else "Arr[Fin[k], np.int8]"
+        x_s_t = "Arr[Fin[nt], np.float32]" if batched else "np.float32"
+        sx_t = "Arr[Fin[nt], np.int32]" if batched else "np.int32"
+        out_t = (
+            f"Arr[Fin[nt], Fin[m_t], Fin[{rt}], np.float32]"
+            if batched
+            else f"Arr[Fin[m_t], Fin[{rt}], np.float32]"
+        )
+        out_idx = "t, mt, r" if batched else "t, r"
+        xq_idx = "t, j" if batched else "j"
+        xs_ref = "x_scale[t]" if batched else "x_scale"
+        sx_ref = "sum_x_i32[t]" if batched else "sum_x_i32"
+        if batched:
+            loops = (
+                f"    for t in {out}.dom:\n"
+                f"        for mt in {out}.dom[t]:\n"
+                f"            for r in {out}.dom[t, mt]:\n"
             )
-
-        bias_prefix = f"{pattern.bias_name}[mt, r] + " if has_bias else ""
+            ind = "                "
+        else:
+            loops = f"    for t in {out}.dom:\n        for r in {out}.dom[t]:\n"
+            ind = "            "
         return (
             f"@kernel\n"
             f"def {fn_name}(\n"
             f"    w_u7: Arr[Fin[m_t], Fin[{rt}], Fin[k], np.uint8],\n"
             f"    w_scale: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
             f"{bias_param}"
-            f"    x_q: Arr[Fin[nt], Fin[k], np.int8],\n"
-            f"    x_scale: Arr[Fin[nt], np.float32],\n"
-            f"    sum_x_i32: Arr[Fin[nt], np.int32],\n"
-            f"    {pattern.out_name}: Arr[Fin[nt], Fin[m_t], Fin[{rt}], np.float32],\n"
+            f"    x_q: {x_q_t},\n"
+            f"    x_scale: {x_s_t},\n"
+            f"    sum_x_i32: {sx_t},\n"
+            f"    {out}: {out_t},\n"
             f"):\n"
-            f"    for t in {pattern.out_name}.dom:\n"
-            f"        for mt in {pattern.out_name}.dom[t]:\n"
-            f"            for r in {pattern.out_name}.dom[t, mt]:\n"
-            f"                {pattern.out_name}[t, mt, r] = {bias_prefix}(\n"
-            f"                    w_scale[mt, r]\n"
-            f"                    * x_scale[t]\n"
-            f"                    * (\n"
-            f"                        reduce_sum(\n"
-            f"                            (np.int32(0) + w_u7[mt, r, j])\n"
-            f"                            * (np.int32(0) + x_q[t, j])\n"
-            f"                            for j in w_u7.dom[mt, r]\n"
-            f"                        )\n"
-            f"                        - np.int32({shift}) * sum_x_i32[t]\n"
-            f"                    )\n"
-            f"                )"
+            f"{loops}"
+            f"{ind}{out}[{out_idx}] = {bias_prefix}(\n"
+            f"{ind}    w_scale[{mt}, r] * {xs_ref} * (\n"
+            f"{ind}        reduce_sum(\n"
+            f"{ind}            (np.int32(0) + w_u7[{mt}, r, j])\n"
+            f"{ind}            * (np.int32(0) + x_q[{xq_idx}])\n"
+            f"{ind}            for j in w_u7.dom[{mt}, r]\n"
+            f"{ind}        )\n"
+            f"{ind}        - np.int32({shift}) * {sx_ref}\n"
+            f"{ind}    )\n"
+            f"{ind})"
         )
 
     assert scheme.group_size is not None
@@ -873,108 +943,80 @@ def _synthesize_quantized_source(
     wq_name = "w_q4" if is_q4 else "w_q"
     wq_dtype = "np.uint8" if is_q4 else "np.int8"
     wq_inner = half if is_q4 else g
+    wq_annot = f"Arr[Fin[m_t], Fin[nb], Fin[{rt}], Fin[{wq_inner}], {wq_dtype}]"
 
-    if not pattern.is_batched:
-        # 1D GEMV: matches q4_q8_gemv_r4_bias / q8_q8_gemv_r4_bias
-        x_sum_param = "    x_sum: Arr[Fin[nb], np.int32],\n" if is_q4 else ""
-        init_rhs = f"{pattern.bias_name}[t, r]" if has_bias else "np.float32(0.0)"
-        if is_q4:
-            lo_n = f"bit_and({wq_name}[t, b, r, j], np.uint8(15))"
-            hi_n = f"rshift({wq_name}[t, b, r, j], np.uint8(4))"
-            dot_expr = (
-                "(\n"
-                "                    reduce_sum(\n"
-                f"                        (np.int32(0) + {lo_n})\n"
-                "                        * (np.int32(0) + x_q[b, j])\n"
-                f"                        + (np.int32(0) + {hi_n})\n"
-                f"                        * (np.int32(0) + x_q[b, j + {half}])\n"
-                f"                        for j in {wq_name}.dom[t, b, r]\n"
-                "                    )\n"
-                "                    - np.int32(8) * x_sum[b]\n"
-                "                )"
-            )
-        else:
-            dot_expr = (
-                "reduce_sum(\n"
-                f"                    (np.int32(0) + {wq_name}[t, b, r, j])\n"
-                "                    * (np.int32(0) + x_q[b, j])\n"
-                f"                    for j in {wq_name}.dom[t, b, r]\n"
-                "                )"
-            )
-        wq_annot = f"Arr[Fin[m_t], Fin[nb], Fin[{rt}], Fin[{wq_inner}], {wq_dtype}]"
-        return (
-            f"@kernel\n"
-            f"def {fn_name}(\n"
-            f"    {wq_name}: {wq_annot},\n"
-            f"    w_scale: Arr[Fin[m_t], Fin[nb], Fin[{rt}], np.float32],\n"
-            f"{bias_param}"
-            f"    x_q: Arr[Fin[nb], Fin[{g}], np.int8],\n"
-            f"    x_scale: Arr[Fin[nb], np.float32],\n"
-            f"{x_sum_param}"
-            f"    {pattern.out_name}: Arr[Fin[m_t], Fin[{rt}], np.float32],\n"
-            f"):\n"
-            f"    for t in {pattern.out_name}.dom:\n"
-            f"        for r in {pattern.out_name}.dom[t]:\n"
-            f"            {pattern.out_name}[t, r] = {init_rhs}\n"
-            f"        for b in w_scale.dom[t]:\n"
-            f"            for r in w_scale.dom[t, b]:\n"
-            f"                {pattern.out_name}[t, r] += (\n"
-            f"                    w_scale[t, b, r]\n"
-            f"                    * x_scale[b]\n"
-            f"                    * {dot_expr}\n"
-            f"                )"
-        )
-
-    # 2D Batched GEMM: matches q4_q8_gemm_dyn_bias / q8_q8_gemm_dyn_bias
-    x_sum_param = "    x_sum: Arr[Fin[nb], Fin[nt], np.int32],\n" if is_q4 else ""
-    init_rhs = f"{pattern.bias_name}[mt, r]" if has_bias else "np.float32(0.0)"
+    mt = "mt" if batched else "t"
+    b_t = "b, t" if batched else "b"
+    out_idx = "t, mt, r" if batched else "t, r"
+    init_rhs = f"{pattern.bias_name}[{mt}, r]" if has_bias else "np.float32(0.0)"
+    x_sum_param = (
+        f"    x_sum: Arr[Fin[nb], {'Fin[nt], ' if batched else ''}np.int32],\n"
+        if is_q4
+        else ""
+    )
+    x_q_t = (
+        f"Arr[Fin[nb], Fin[nt], Fin[{g}], np.int8]"
+        if batched
+        else f"Arr[Fin[nb], Fin[{g}], np.int8]"
+    )
+    x_s_t = (
+        "Arr[Fin[nb], Fin[nt], np.float32]" if batched else "Arr[Fin[nb], np.float32]"
+    )
+    out_t = (
+        f"Arr[Fin[nt], Fin[m_t], Fin[{rt}], np.float32]"
+        if batched
+        else f"Arr[Fin[m_t], Fin[{rt}], np.float32]"
+    )
+    ind = "                    " if batched else "                "
     if is_q4:
-        lo_n = f"bit_and({wq_name}[mt, b, r, j], np.uint8(15))"
-        hi_n = f"rshift({wq_name}[mt, b, r, j], np.uint8(4))"
+        lo_n = f"bit_and({wq_name}[{mt}, b, r, j], np.uint8(15))"
+        hi_n = f"rshift({wq_name}[{mt}, b, r, j], np.uint8(4))"
         dot_expr = (
-            "(\n"
-            "                        reduce_sum(\n"
-            f"                            (np.int32(0) + {lo_n})\n"
-            "                            * (np.int32(0) + x_q[b, t, j])\n"
-            f"                            + (np.int32(0) + {hi_n})\n"
-            f"                            * (np.int32(0) + x_q[b, t, j + {half}])\n"
-            f"                            for j in {wq_name}.dom[mt, b, r]\n"
-            "                        )\n"
-            "                        - np.int32(8) * x_sum[b, t]\n"
-            "                    )"
+            f"(\n{ind}    reduce_sum(\n"
+            f"{ind}        (np.int32(0) + {lo_n}) * (np.int32(0) + x_q[{b_t}, j])\n"
+            f"{ind}        + (np.int32(0) + {hi_n})\n"
+            f"{ind}        * (np.int32(0) + x_q[{b_t}, j + {half}])\n"
+            f"{ind}        for j in {wq_name}.dom[{mt}, b, r]\n"
+            f"{ind}    ) - np.int32(8) * x_sum[{b_t}]\n{ind})"
         )
     else:
         dot_expr = (
-            "reduce_sum(\n"
-            f"                        (np.int32(0) + {wq_name}[mt, b, r, j])\n"
-            "                        * (np.int32(0) + x_q[b, t, j])\n"
-            f"                        for j in {wq_name}.dom[mt, b, r]\n"
-            "                    )"
+            f"reduce_sum(\n"
+            f"{ind}    (np.int32(0) + {wq_name}[{mt}, b, r, j])\n"
+            f"{ind}    * (np.int32(0) + x_q[{b_t}, j])\n"
+            f"{ind}    for j in {wq_name}.dom[{mt}, b, r]\n{ind})"
         )
-    wq_annot = f"Arr[Fin[m_t], Fin[nb], Fin[{rt}], Fin[{wq_inner}], {wq_dtype}]"
+    if batched:
+        body = (
+            f"    for mt in w_scale.dom:\n"
+            f"        for t in {out}.dom:\n"
+            f"            for r in {out}.dom[t, mt]:\n"
+            f"                {out}[t, mt, r] = {init_rhs}\n"
+            f"        for b in w_scale.dom[mt]:\n"
+            f"            for t in x_scale.dom[b]:\n"
+            f"                for r in w_scale.dom[mt, b]:\n"
+        )
+    else:
+        body = (
+            f"    for t in {out}.dom:\n"
+            f"        for r in {out}.dom[t]:\n"
+            f"            {out}[t, r] = {init_rhs}\n"
+            f"        for b in w_scale.dom[t]:\n"
+            f"            for r in w_scale.dom[t, b]:\n"
+        )
     return (
         f"@kernel\n"
         f"def {fn_name}(\n"
         f"    {wq_name}: {wq_annot},\n"
         f"    w_scale: Arr[Fin[m_t], Fin[nb], Fin[{rt}], np.float32],\n"
         f"{bias_param}"
-        f"    x_q: Arr[Fin[nb], Fin[nt], Fin[{g}], np.int8],\n"
-        f"    x_scale: Arr[Fin[nb], Fin[nt], np.float32],\n"
+        f"    x_q: {x_q_t},\n"
+        f"    x_scale: {x_s_t},\n"
         f"{x_sum_param}"
-        f"    {pattern.out_name}: Arr[Fin[nt], Fin[m_t], Fin[{rt}], np.float32],\n"
+        f"    {out}: {out_t},\n"
         f"):\n"
-        f"    for mt in w_scale.dom:\n"
-        f"        for t in {pattern.out_name}.dom:\n"
-        f"            for r in {pattern.out_name}.dom[t, mt]:\n"
-        f"                {pattern.out_name}[t, mt, r] = {init_rhs}\n"
-        f"        for b in w_scale.dom[mt]:\n"
-        f"            for t in x_scale.dom[b]:\n"
-        f"                for r in w_scale.dom[mt, b]:\n"
-        f"                    {pattern.out_name}[t, mt, r] += (\n"
-        f"                        w_scale[mt, b, r]\n"
-        f"                        * x_scale[b, t]\n"
-        f"                        * {dot_expr}\n"
-        f"                    )"
+        f"{body}"
+        f"{ind}{out}[{out_idx}] += w_scale[{mt}, b, r] * x_scale[{b_t}] * {dot_expr}"
     )
 
 

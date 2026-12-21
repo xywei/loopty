@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -79,6 +79,17 @@ class HardwareProfile:
     native_simd_bits: int = 128
     l1_bw_gb_s: float | None = None
     tensor_fp64_gflops: float = 0.0
+    effective_stream_gb_s: float | None = None
+    default_mem_budget_mb: float | None = None
+    l2_bw_gb_s: float | None = None
+    local_mem_bw_gb_s: float | None = None
+    l1_size_bytes: int | None = None
+    l2_size_bytes: int | None = None
+    h2d_bw_gb_s: float | None = None
+    d2h_bw_gb_s: float | None = None
+    max_work_group_size: int = 1024
+    v128_regs: int = 0
+    relaxed_simd: bool = False
 
     @property
     def bandwidth_delay_product_bytes(self) -> float:
@@ -89,81 +100,140 @@ class HardwareProfile:
         return float(self.peak_bw_gb_s * self.dram_latency_ns)
 
 
+_HOPPER_GPU = HardwareProfile(
+    name="hopper_gpu",
+    kind="gpu",
+    cost_model_device="hopper_gpu",
+    num_sms=132,
+    warp_size=32,
+    max_warps_per_sm=64,
+    peak_bw_gb_s=3350.0,
+    dram_latency_ns=600.0,  # BDP ≈ 2.01 MB
+    cache_line_bytes=128,
+    vector_load_max_bytes=16,
+    barrier_latency_us=0.05,
+    launch_latency_us=6.0,
+    scalar_fp64_gflops=34000.0,
+    scalar_fp32_gflops=67000.0,
+    simd_fp32_gflops=67000.0,
+    tensor_fp16_gflops=989000.0,  # ~14.8x FP32, ~29x FP64
+    dp4a_gops=268000.0,
+    int8_dot_gops=1979000.0,
+    local_mem_bytes=228 * 1024,
+    supports_tensor_core=True,
+    supports_dp4a=True,
+    native_simd_bits=128,
+    l1_bw_gb_s=18000.0,
+    tensor_fp64_gflops=67000.0,  # Hopper FP64 DMMA (~2.0x scalar FP64)
+    effective_stream_gb_s=2400.0,
+    default_mem_budget_mb=81920.0,
+    l2_bw_gb_s=6500.0,
+    local_mem_bw_gb_s=18000.0,
+    h2d_bw_gb_s=50.0,
+    d2h_bw_gb_s=50.0,
+)
+
+_CPU_BASE = HardwareProfile(
+    name="cpu",
+    kind="cpu",
+    cost_model_device="generic_cpu",
+    num_sms=16,
+    warp_size=8,
+    max_warps_per_sm=2,
+    peak_bw_gb_s=60.0,
+    dram_latency_ns=80.0,
+    cache_line_bytes=64,
+    vector_load_max_bytes=32,
+    barrier_latency_us=0.5,
+    launch_latency_us=0.5,
+    scalar_fp64_gflops=32.0,
+    scalar_fp32_gflops=64.0,
+    simd_fp32_gflops=512.0,  # 8x AVX2 FP32
+    tensor_fp16_gflops=0.0,
+    dp4a_gops=1024.0,
+    int8_dot_gops=1024.0,
+    local_mem_bytes=32 * 1024,
+    supports_tensor_core=False,
+    supports_dp4a=True,
+    native_simd_bits=256,
+    effective_stream_gb_s=35.0,
+    default_mem_budget_mb=4096.0,
+)
+
+_WASM_SIMD128 = HardwareProfile(
+    name="wasm_simd128",
+    kind="wasm",
+    cost_model_device="wasm_simd128",
+    num_sms=1,
+    warp_size=4,
+    max_warps_per_sm=1,
+    peak_bw_gb_s=29.9,
+    dram_latency_ns=60.0,
+    cache_line_bytes=64,
+    vector_load_max_bytes=16,
+    barrier_latency_us=0.1,
+    launch_latency_us=2.0,
+    scalar_fp64_gflops=6.0,
+    scalar_fp32_gflops=12.0,
+    simd_fp32_gflops=24.0,
+    tensor_fp16_gflops=0.0,
+    dp4a_gops=55.0,
+    int8_dot_gops=55.0,
+    local_mem_bytes=32 * 1024,
+    supports_tensor_core=False,
+    supports_dp4a=True,
+    native_simd_bits=128,
+    l1_bw_gb_s=60.0,
+    effective_stream_gb_s=10.0,
+    default_mem_budget_mb=128.0,
+    l2_bw_gb_s=42.0,
+    max_work_group_size=1,
+    v128_regs=16,
+    relaxed_simd=False,
+)
+
+#: Single canonical table of built-in hardware profiles (shared by roofline,
+#: cost_model, budget, and profiler offline defaults).
 HARDWARE_PROFILES: dict[str, HardwareProfile] = {
-    "hopper_gpu": HardwareProfile(
-        name="hopper_gpu",
-        kind="gpu",
-        cost_model_device="hopper_gpu",
-        num_sms=132,
-        warp_size=32,
-        max_warps_per_sm=64,
-        peak_bw_gb_s=3350.0,
-        dram_latency_ns=600.0,  # BDP ≈ 2.01 MB
-        cache_line_bytes=128,
-        vector_load_max_bytes=16,
-        barrier_latency_us=0.05,
-        launch_latency_us=6.0,
-        scalar_fp64_gflops=34000.0,
-        scalar_fp32_gflops=67000.0,
-        simd_fp32_gflops=67000.0,
-        tensor_fp16_gflops=989000.0,  # ~14.8x FP32, ~29x FP64
-        dp4a_gops=268000.0,
-        int8_dot_gops=1979000.0,
-        local_mem_bytes=228 * 1024,
-        supports_tensor_core=True,
-        supports_dp4a=True,
-        native_simd_bits=128,
-        tensor_fp64_gflops=67000.0,  # Hopper FP64 DMMA (~2.0x scalar FP64)
-    ),
-    "h200_sxm": HardwareProfile(
+    "hopper_gpu": _HOPPER_GPU,
+    "h200_sxm": replace(
+        _HOPPER_GPU,
         name="h200_sxm",
-        kind="gpu",
         cost_model_device="h200_sxm",
-        num_sms=132,
-        warp_size=32,
-        max_warps_per_sm=64,
         peak_bw_gb_s=4800.0,
-        dram_latency_ns=600.0,  # BDP ≈ 2.88 MB
-        cache_line_bytes=128,
-        vector_load_max_bytes=16,
-        barrier_latency_us=0.05,
-        launch_latency_us=6.0,
-        scalar_fp64_gflops=34000.0,
-        scalar_fp32_gflops=67000.0,
-        simd_fp32_gflops=67000.0,
-        tensor_fp16_gflops=989000.0,
-        dp4a_gops=268000.0,
-        int8_dot_gops=1979000.0,
-        local_mem_bytes=228 * 1024,
-        supports_tensor_core=True,
-        supports_dp4a=True,
-        native_simd_bits=128,
-        tensor_fp64_gflops=67000.0,
+        effective_stream_gb_s=3400.0,
+        default_mem_budget_mb=144384.0,
     ),
-    "full_fp64_141g_gpu": HardwareProfile(
+    "full_fp64_141g_gpu": replace(
+        _HOPPER_GPU,
         name="full_fp64_141g_gpu",
-        kind="gpu",
         cost_model_device="full_fp64_141g_gpu",
-        num_sms=132,
-        warp_size=32,
-        max_warps_per_sm=64,
         peak_bw_gb_s=3030.0,  # empirically calibrated sustained HBM3e STREAM BW
-        dram_latency_ns=600.0,
-        cache_line_bytes=128,
-        vector_load_max_bytes=16,
-        barrier_latency_us=0.05,
-        launch_latency_us=6.0,
-        scalar_fp64_gflops=34000.0,
-        scalar_fp32_gflops=67000.0,
-        simd_fp32_gflops=67000.0,
-        tensor_fp16_gflops=989000.0,
-        dp4a_gops=268000.0,
-        int8_dot_gops=1979000.0,
-        local_mem_bytes=228 * 1024,
-        supports_tensor_core=True,
-        supports_dp4a=True,
-        native_simd_bits=128,
-        tensor_fp64_gflops=67000.0,
+        effective_stream_gb_s=2400.0,
+        default_mem_budget_mb=144384.0,
+    ),
+    "blackwell_gpu": replace(
+        _HOPPER_GPU,
+        name="blackwell_gpu",
+        cost_model_device="blackwell_gpu",
+        num_sms=160,
+        peak_bw_gb_s=8000.0,
+        dram_latency_ns=550.0,
+        launch_latency_us=5.0,
+        scalar_fp64_gflops=45000.0,
+        scalar_fp32_gflops=90000.0,
+        simd_fp32_gflops=90000.0,
+        tensor_fp16_gflops=2250000.0,
+        dp4a_gops=4500000.0,
+        int8_dot_gops=4500000.0,
+        l1_bw_gb_s=32000.0,
+        tensor_fp64_gflops=90000.0,
+        effective_stream_gb_s=5600.0,
+        default_mem_budget_mb=196608.0,
+        l2_bw_gb_s=14000.0,
+        local_mem_bw_gb_s=32000.0,
+        h2d_bw_gb_s=64.0,
+        d2h_bw_gb_s=64.0,
     ),
     "generic_gpu": HardwareProfile(
         name="generic_gpu",
@@ -188,104 +258,45 @@ HARDWARE_PROFILES: dict[str, HardwareProfile] = {
         supports_tensor_core=True,
         supports_dp4a=True,
         native_simd_bits=128,
+        l1_bw_gb_s=8000.0,
         tensor_fp64_gflops=19500.0,
+        effective_stream_gb_s=1000.0,
+        default_mem_budget_mb=16384.0,
+        l2_bw_gb_s=3500.0,
+        local_mem_bw_gb_s=8000.0,
+        h2d_bw_gb_s=24.0,
+        d2h_bw_gb_s=24.0,
     ),
-    "cpu": HardwareProfile(
-        name="cpu",
-        kind="cpu",
-        cost_model_device="generic_cpu",
-        num_sms=16,
-        warp_size=8,
-        max_warps_per_sm=2,
-        peak_bw_gb_s=60.0,
-        dram_latency_ns=80.0,
-        cache_line_bytes=64,
-        vector_load_max_bytes=32,
-        barrier_latency_us=0.5,
-        launch_latency_us=0.5,
-        scalar_fp64_gflops=32.0,
-        scalar_fp32_gflops=64.0,
-        simd_fp32_gflops=512.0,  # 8x AVX2 FP32
-        tensor_fp16_gflops=0.0,
-        dp4a_gops=1024.0,
-        int8_dot_gops=1024.0,
-        local_mem_bytes=32 * 1024,
-        supports_tensor_core=False,
-        supports_dp4a=True,
-        native_simd_bits=256,
-    ),
-    "avx512_cpu": HardwareProfile(
+    "cpu": _CPU_BASE,
+    "avx512_cpu": replace(
+        _CPU_BASE,
         name="avx512_cpu",
-        kind="cpu",
-        cost_model_device="generic_cpu",
         num_sms=32,
         warp_size=16,
-        max_warps_per_sm=2,
         peak_bw_gb_s=200.0,
         dram_latency_ns=90.0,
-        cache_line_bytes=64,
         vector_load_max_bytes=64,
-        barrier_latency_us=0.5,
-        launch_latency_us=0.5,
         scalar_fp64_gflops=64.0,
         scalar_fp32_gflops=128.0,
         simd_fp32_gflops=2048.0,  # 16x AVX-512 FP32
-        tensor_fp16_gflops=0.0,
         dp4a_gops=4096.0,
         int8_dot_gops=8192.0,
         local_mem_bytes=48 * 1024,
-        supports_tensor_core=False,
-        supports_dp4a=True,
         native_simd_bits=512,
+        effective_stream_gb_s=140.0,
     ),
-    "wasm_relaxed_simd": HardwareProfile(
+    "wasm_relaxed_simd": replace(
+        _WASM_SIMD128,
         name="wasm_relaxed_simd",
-        kind="wasm",
         cost_model_device="wasm_relaxed_simd",
-        num_sms=1,
-        warp_size=4,
-        max_warps_per_sm=1,
-        peak_bw_gb_s=29.9,
-        dram_latency_ns=60.0,
-        cache_line_bytes=64,
-        vector_load_max_bytes=16,
-        barrier_latency_us=0.1,
         launch_latency_us=1.5,
-        scalar_fp64_gflops=6.0,
-        scalar_fp32_gflops=12.0,
         simd_fp32_gflops=48.0,
-        tensor_fp16_gflops=0.0,
         dp4a_gops=120.0,
         int8_dot_gops=120.0,
-        local_mem_bytes=32 * 1024,
-        supports_tensor_core=False,
-        supports_dp4a=True,
-        native_simd_bits=128,
+        effective_stream_gb_s=14.0,
+        relaxed_simd=True,
     ),
-    "wasm_simd128": HardwareProfile(
-        name="wasm_simd128",
-        kind="wasm",
-        cost_model_device="wasm_simd128",
-        num_sms=1,
-        warp_size=4,
-        max_warps_per_sm=1,
-        peak_bw_gb_s=29.9,
-        dram_latency_ns=60.0,
-        cache_line_bytes=64,
-        vector_load_max_bytes=16,
-        barrier_latency_us=0.1,
-        launch_latency_us=2.0,
-        scalar_fp64_gflops=6.0,
-        scalar_fp32_gflops=12.0,
-        simd_fp32_gflops=24.0,
-        tensor_fp16_gflops=0.0,
-        dp4a_gops=55.0,
-        int8_dot_gops=55.0,
-        local_mem_bytes=32 * 1024,
-        supports_tensor_core=False,
-        supports_dp4a=True,
-        native_simd_bits=128,
-    ),
+    "wasm_simd128": _WASM_SIMD128,
 }
 
 _PROFILE_ALIASES: dict[str, str] = {
@@ -296,12 +307,40 @@ _PROFILE_ALIASES: dict[str, str] = {
     "wasm_relaxed": "wasm_relaxed_simd",
     "hopper": "hopper_gpu",
     "h100": "hopper_gpu",
+    "sm_90": "hopper_gpu",
     "h200": "h200_sxm",
     "hopper_h200": "h200_sxm",
+    "blackwell": "blackwell_gpu",
+    "b200": "blackwell_gpu",
+    "sm_100": "blackwell_gpu",
     "gpu": "generic_gpu",
     "cuda": "hopper_gpu",
     "opencl": "generic_gpu",
 }
+
+
+def _select_base_profile(
+    raw_target: str, label_low: str, fallback: str = ""
+) -> HardwareProfile:
+    """Pick the neutral fallback architectural profile for a target + label."""
+    if raw_target.startswith("wasm"):
+        is_rel = "relaxed" in raw_target or "relaxed" in label_low
+        return HARDWARE_PROFILES["wasm_relaxed_simd" if is_rel else "wasm_simd128"]
+    if raw_target == "cuda" or raw_target.startswith("cuda:"):
+        if any(
+            t in raw_target or t in label_low
+            for t in ("sm_100", "blackwell", "b200")
+        ):
+            return HARDWARE_PROFILES["blackwell_gpu"]
+        if any(t in raw_target or t in label_low for t in ("sm_90", "hopper", "h100")):
+            return HARDWARE_PROFILES["hopper_gpu"]
+        return HARDWARE_PROFILES["generic_gpu"]
+    if raw_target in ("c", "cpu", "host") or (
+        raw_target == "opencl" and ("cpu" in label_low or "fallback" in label_low)
+    ):
+        return HARDWARE_PROFILES["avx512_cpu" if "avx512" in label_low else "cpu"]
+    key = _PROFILE_ALIASES.get(raw_target, _PROFILE_ALIASES.get(fallback.lower()))
+    return HARDWARE_PROFILES.get(key or "generic_gpu", HARDWARE_PROFILES["generic_gpu"])
 
 
 def _hardware_profile_from_calibrated(
@@ -309,123 +348,165 @@ def _hardware_profile_from_calibrated(
 ) -> HardwareProfile:
     """Convert a :class:`~loopty.profiler.CalibratedDevice` into a ``HardwareProfile``.
 
-    Preserves measured DRAM bandwidth, L1 cache bandwidth, FP32 SIMD/compute
-    ceiling, and launch latency without losing accuracy, while scaling secondary
-    ISA pipe ceilings proportionally from the closest architectural preset.
+    Preserves every measured multi-precision ceiling (FP64/FP32/FP16/INT8),
+    memory-hierarchy bandwidth (DRAM/L2/L1/local/H2D/D2H), DRAM latency,
+    warp/SIMD topology, and launch overhead without clobbering measured values
+    with vendor presets.
     """
     raw_target = str(getattr(cal, "target", "") or target).strip().lower()
     label = str(getattr(cal, "device_label", "") or "").strip()
     label_low = label.lower()
+    base = _select_base_profile(raw_target, label_low, fallback=target)
+    kind = base.kind
 
-    # Select the closest architectural base preset from target + device_label.
-    if raw_target.startswith("wasm"):
-        if "relaxed" in raw_target or "relaxed" in label_low:
-            base = HARDWARE_PROFILES["wasm_relaxed_simd"]
-        else:
-            base = HARDWARE_PROFILES["wasm_simd128"]
-    elif raw_target == "cuda" or raw_target.startswith("cuda:"):
-        if any(
-            tok in raw_target or tok in label_low
-            for tok in ("sm_90", "sm_100", "hopper", "h100")
-        ):
-            base = HARDWARE_PROFILES["hopper_gpu"]
-        else:
-            base = HARDWARE_PROFILES["generic_gpu"]
-    elif raw_target == "opencl":
-        if "cpu" in label_low or "fallback" in label_low:
-            base = HARDWARE_PROFILES[
-                "avx512_cpu" if "avx512" in label_low else "cpu"
-            ]
-        else:
-            base = HARDWARE_PROFILES["generic_gpu"]
-    elif raw_target in ("c", "cpu", "host"):
-        base = HARDWARE_PROFILES["avx512_cpu" if "avx512" in label_low else "cpu"]
+    # Topology: measured/queried values take strict precedence over label/preset.
+    cal_cus = getattr(cal, "compute_units", None)
+    if cal_cus is not None and cal_cus > 0:
+        num_sms = int(cal_cus)
     else:
-        key = _PROFILE_ALIASES.get(raw_target, _PROFILE_ALIASES.get(target.lower()))
-        base = HARDWARE_PROFILES.get(
-            key or "generic_gpu", HARDWARE_PROFILES["generic_gpu"]
-        )
+        num_sms = base.num_sms
+        m_cu = re.search(r"-(\d+)cu\b", label_low)
+        m_threads = re.search(r"-(\d+)t(?:-|\b)", label_low)
+        if m_cu is not None:
+            num_sms = max(1, int(m_cu.group(1)))
+        elif m_threads is not None and kind == "cpu":
+            num_sms = max(1, int(m_threads.group(1)))
 
-    # Infer core/CU count and native SIMD width from neutral label when present.
-    num_sms = base.num_sms
-    m_cu = re.search(r"-(\d+)cu\b", label_low)
-    m_threads = re.search(r"-(\d+)t(?:-|\b)", label_low)
-    if m_cu is not None:
-        num_sms = max(1, int(m_cu.group(1)))
-    elif m_threads is not None and base.kind == "cpu":
-        num_sms = max(1, int(m_threads.group(1)))
-
-    native_simd_bits = base.native_simd_bits
-    vector_load_max_bytes = base.vector_load_max_bytes
-    if base.kind == "cpu":
+    cal_simd = getattr(cal, "simd_width_bits", None)
+    if cal_simd is not None and cal_simd > 0:
+        native_simd_bits = int(cal_simd)
+    elif kind == "cpu":
         if "avx512" in label_low:
             native_simd_bits = 512
-            vector_load_max_bytes = 64
         elif "avx2" in label_low:
             native_simd_bits = 256
-            vector_load_max_bytes = 32
         elif "neon" in label_low or "sve" in label_low:
             native_simd_bits = 128
-            vector_load_max_bytes = 16
+        else:
+            native_simd_bits = base.native_simd_bits
+    else:
+        native_simd_bits = base.native_simd_bits
 
+    vector_load_max_bytes = (
+        max(16, native_simd_bits // 8) if kind == "cpu" else base.vector_load_max_bytes
+    )
+
+    cal_warp = getattr(cal, "warp_size", None)
+    if cal_warp is not None and cal_warp > 0:
+        warp_size = int(cal_warp)
+    elif kind == "cpu":
+        warp_size = max(1, native_simd_bits // 32)
+    else:
+        warp_size = base.warp_size
+
+    cal_mwg = getattr(cal, "max_work_group_size", None)
+    max_warps_per_sm = (
+        max(1, int(cal_mwg) // warp_size)
+        if (cal_mwg is not None and cal_mwg > 0 and warp_size > 0)
+        else base.max_warps_per_sm
+    )
+
+    cal_lmem = getattr(cal, "local_mem_bytes", None)
+    local_mem_bytes = (
+        int(cal_lmem)
+        if (cal_lmem is not None and cal_lmem > 0)
+        else base.local_mem_bytes
+    )
+
+    # Memory & latency ceilings.
     dram_bw = float(getattr(cal, "dram_bw_gbs", 0.0))
     peak_bw_gb_s = dram_bw if dram_bw > 0.0 else base.peak_bw_gb_s
-
     l1_bw_raw = float(getattr(cal, "l1_bw_gbs", 0.0))
     l1_bw_gb_s: float | None = l1_bw_raw if l1_bw_raw > 0.0 else base.l1_bw_gb_s
-
+    cal_lat = getattr(cal, "dram_latency_ns", None)
+    dram_latency_ns = (
+        float(cal_lat)
+        if (cal_lat is not None and cal_lat > 0.0)
+        else base.dram_latency_ns
+    )
     launch_us = max(
         0.0, float(getattr(cal, "launch_overhead_us", base.launch_latency_us))
     )
 
-    measured_compute = float(getattr(cal, "compute_gflops", 0.0))
-    if measured_compute > 0.0:
-        simd_fp32 = measured_compute
-        scale = (
-            measured_compute / base.simd_fp32_gflops
-            if base.simd_fp32_gflops > 0.0
-            else 1.0
-        )
+    # Multi-precision compute ceilings: never clobber measured ratios with presets.
+    fp32_raw = getattr(cal, "fp32_gflops", None)
+    comp_raw = float(getattr(cal, "compute_gflops", 0.0))
+    fp32_peak = (
+        float(fp32_raw)
+        if (fp32_raw is not None and fp32_raw > 0.0)
+        else (comp_raw if comp_raw > 0.0 else base.simd_fp32_gflops)
+    )
+    scale = fp32_peak / base.simd_fp32_gflops if base.simd_fp32_gflops > 0.0 else 1.0
+    if kind == "gpu":
+        scalar_fp32 = fp32_peak
+    elif kind == "cpu":
+        scalar_fp32 = fp32_peak / max(1, native_simd_bits // 32)
+    else:
         scalar_fp32 = base.scalar_fp32_gflops * scale
-        scalar_fp64 = base.scalar_fp64_gflops * scale
-        tensor_fp16 = base.tensor_fp16_gflops * scale
-        tensor_fp64 = base.tensor_fp64_gflops * scale
+
+    fp64_raw = getattr(cal, "fp64_gflops", None)
+    scalar_fp64 = (
+        max(0.0, float(fp64_raw))
+        if fp64_raw is not None
+        else base.scalar_fp64_gflops * scale
+    )
+
+    fp16_raw = getattr(cal, "fp16_gflops", None)
+    if fp16_raw is not None:
+        tensor_fp16 = max(0.0, float(fp16_raw))
+        supports_tc = bool(kind == "gpu" and tensor_fp16 > fp32_peak * 2.5)
+    else:
+        tensor_fp16 = (
+            base.tensor_fp16_gflops * scale if base.supports_tensor_core else 0.0
+        )
+        supports_tc = bool(base.supports_tensor_core)
+
+    int8_raw = getattr(cal, "int8_giops", None)
+    if int8_raw is not None:
+        dp4a_gops = int8_dot_gops = max(0.0, float(int8_raw))
+        supports_dp4a = dp4a_gops > 0.0
+    else:
         dp4a_gops = base.dp4a_gops * scale
         int8_dot_gops = base.int8_dot_gops * scale
-    else:
-        simd_fp32 = base.simd_fp32_gflops
-        scalar_fp32 = base.scalar_fp32_gflops
-        scalar_fp64 = base.scalar_fp64_gflops
-        tensor_fp16 = base.tensor_fp16_gflops
-        tensor_fp64 = base.tensor_fp64_gflops
-        dp4a_gops = base.dp4a_gops
-        int8_dot_gops = base.int8_dot_gops
+        supports_dp4a = bool(base.supports_dp4a)
 
-    return HardwareProfile(
+    tensor_fp64 = (
+        base.tensor_fp64_gflops * scale if (supports_tc and fp64_raw is None) else 0.0
+    )
+
+    return replace(
+        base,
         name=label or base.name,
-        kind=base.kind,
-        cost_model_device=base.cost_model_device,
         num_sms=num_sms,
-        warp_size=base.warp_size,
-        max_warps_per_sm=base.max_warps_per_sm,
+        warp_size=warp_size,
+        max_warps_per_sm=max_warps_per_sm,
         peak_bw_gb_s=peak_bw_gb_s,
-        dram_latency_ns=base.dram_latency_ns,
-        cache_line_bytes=base.cache_line_bytes,
+        dram_latency_ns=dram_latency_ns,
         vector_load_max_bytes=vector_load_max_bytes,
-        barrier_latency_us=base.barrier_latency_us,
         launch_latency_us=launch_us,
         scalar_fp64_gflops=scalar_fp64,
         scalar_fp32_gflops=scalar_fp32,
-        simd_fp32_gflops=simd_fp32,
+        simd_fp32_gflops=fp32_peak,
         tensor_fp16_gflops=tensor_fp16,
         dp4a_gops=dp4a_gops,
         int8_dot_gops=int8_dot_gops,
-        local_mem_bytes=base.local_mem_bytes,
-        supports_tensor_core=base.supports_tensor_core,
-        supports_dp4a=base.supports_dp4a,
+        local_mem_bytes=local_mem_bytes,
+        supports_tensor_core=supports_tc,
+        supports_dp4a=supports_dp4a,
         native_simd_bits=native_simd_bits,
         l1_bw_gb_s=l1_bw_gb_s,
         tensor_fp64_gflops=tensor_fp64,
+        l2_bw_gb_s=getattr(cal, "l2_bw_gbs", None) or base.l2_bw_gb_s,
+        local_mem_bw_gb_s=(
+            getattr(cal, "local_mem_bw_gbs", None) or base.local_mem_bw_gb_s
+        ),
+        l1_size_bytes=getattr(cal, "l1_size_bytes", None) or base.l1_size_bytes,
+        l2_size_bytes=getattr(cal, "l2_size_bytes", None) or base.l2_size_bytes,
+        h2d_bw_gb_s=getattr(cal, "h2d_bw_gbs", None) or base.h2d_bw_gb_s,
+        d2h_bw_gb_s=getattr(cal, "d2h_bw_gbs", None) or base.d2h_bw_gb_s,
+        max_work_group_size=(
+            int(cal_mwg) if (cal_mwg and cal_mwg > 0) else base.max_work_group_size
+        ),
     )
 
 
@@ -472,19 +553,13 @@ def resolve_hardware_profile(
             _PROFILE_ALIASES.get(pname, pname),
             HARDWARE_PROFILES["cpu" if kind == "cpu" else "generic_gpu"],
         )
-        return HardwareProfile(
+        return replace(
+            base,
             name=str(getattr(profile, "name", base.name)),
             kind=kind,
-            cost_model_device=base.cost_model_device,
             num_sms=max(1, int(getattr(profile, "compute_units", base.num_sms))),
             warp_size=max(1, int(getattr(profile, "warp_size", base.warp_size))),
-            max_warps_per_sm=base.max_warps_per_sm,
             peak_bw_gb_s=float(getattr(profile, "bandwidth_gb_s", base.peak_bw_gb_s)),
-            dram_latency_ns=base.dram_latency_ns,
-            cache_line_bytes=base.cache_line_bytes,
-            vector_load_max_bytes=base.vector_load_max_bytes,
-            barrier_latency_us=base.barrier_latency_us,
-            launch_latency_us=base.launch_latency_us,
             scalar_fp64_gflops=float(
                 getattr(profile, "peak_fp64_gflops", base.scalar_fp64_gflops)
             ),
@@ -494,16 +569,9 @@ def resolve_hardware_profile(
             simd_fp32_gflops=float(
                 getattr(profile, "peak_fp32_gflops", base.simd_fp32_gflops)
             ),
-            tensor_fp16_gflops=base.tensor_fp16_gflops,
-            dp4a_gops=base.dp4a_gops,
-            int8_dot_gops=base.int8_dot_gops,
             local_mem_bytes=int(
                 getattr(profile, "local_mem_bytes", base.local_mem_bytes)
             ),
-            supports_tensor_core=base.supports_tensor_core,
-            supports_dp4a=base.supports_dp4a,
-            native_simd_bits=base.native_simd_bits,
-            tensor_fp64_gflops=base.tensor_fp64_gflops,
         )
     raise TypeError(
         "profile must be a HardwareProfile, CalibratedDevice, DeviceProfile, "
@@ -807,39 +875,40 @@ def _eval_symbolic_int(expr: Any, shape_map: Mapping[str, int]) -> int | None:
                 return None
             prod *= v
         return prod
-    if cls in ("FloorDiv", "Quotient"):
+    if cls == "FloorDiv":
+        n = _eval_symbolic_int(expr.numerator, shape_map)
+        d = _eval_symbolic_int(expr.denominator, shape_map)
+        return None if (n is None or d is None or d == 0) else n // d
+    if cls == "Quotient":
         n = _eval_symbolic_int(expr.numerator, shape_map)
         d = _eval_symbolic_int(expr.denominator, shape_map)
         if n is None or d is None or d == 0:
             return None
-        return n // d
+        return n // d if n % d == 0 else int(n / d)
     if cls == "Remainder":
         n = _eval_symbolic_int(expr.numerator, shape_map)
         d = _eval_symbolic_int(expr.denominator, shape_map)
-        if n is None or d is None or d == 0:
-            return None
-        return n % d
+        return None if (n is None or d is None or d == 0) else n % d
     if cls == "Power":
         b = _eval_symbolic_int(expr.base, shape_map)
         e = _eval_symbolic_int(expr.exponent, shape_map)
-        if b is None or e is None or e < 0:
-            return None
-        return int(b**e)
-    if cls == "Min":
+        return None if (b is None or e is None or e < 0) else int(b**e)
+    if cls in ("Min", "Max", "Difference"):
         vals = [_eval_symbolic_int(c, shape_map) for c in expr.children]
         if any(v is None for v in vals):
             return None
-        return min(v for v in vals if v is not None)
-    if cls == "Max":
-        vals = [_eval_symbolic_int(c, shape_map) for c in expr.children]
-        if any(v is None for v in vals):
+        int_vals = [v for v in vals if v is not None]
+        if cls == "Min":
+            return min(int_vals)
+        if cls == "Max":
+            return max(int_vals)
+        return sum(int_vals)
+    if cls in ("LeftShift", "RightShift"):
+        a = _eval_symbolic_int(expr.shiftee, shape_map)
+        b = _eval_symbolic_int(expr.shift, shape_map)
+        if a is None or b is None or b < 0:
             return None
-        return max(v for v in vals if v is not None)
-    if cls == "Difference":
-        vals = [_eval_symbolic_int(c, shape_map) for c in expr.children]
-        if any(v is None for v in vals):
-            return None
-        return sum(v for v in vals if v is not None)
+        return (a << b) if cls == "LeftShift" else (a >> b)
     return None
 
 
@@ -943,17 +1012,28 @@ def _isl_set_cardinality(concrete_set: Any) -> int:
     return math.prod(hi - lo + 1 for lo, hi in zip(lows, highs, strict=True))
 
 
-def _isl_dim_extents(concrete_set: Any) -> dict[str, int]:
-    """Per-dimension ``hi - lo + 1`` extents of a concrete ``isl.Set``."""
+def _isl_dim_extents(
+    isl_set: Any, hints: Mapping[str, int] | None = None
+) -> dict[str, int]:
+    """Per-dimension ``hi - lo + 1`` extents of an ``isl.Set`` (fixing ``hints``)."""
     import islpy as isl
 
+    s = isl_set
+    if hints:
+        ctx = s.get_ctx()
+        for idx, pname in enumerate(s.get_var_names(isl.dim_type.param)):
+            if pname in hints:
+                s = s.fix_val(
+                    isl.dim_type.param,
+                    idx,
+                    isl.Val.int_from_si(ctx, int(hints[pname])),
+                )
     out: dict[str, int] = {}
-    if concrete_set.is_empty():
+    if s.is_empty():
         return out
-    names = list(concrete_set.get_var_names(isl.dim_type.set))
-    for d, name in enumerate(names):
-        lo_v = concrete_set.dim_min_val(d)
-        hi_v = concrete_set.dim_max_val(d)
+    for d, name in enumerate(s.get_var_names(isl.dim_type.set)):
+        lo_v = s.dim_min_val(d)
+        hi_v = s.dim_max_val(d)
         if lo_v.is_int() and hi_v.is_int():
             lo = int(lo_v.to_python())
             hi = int(hi_v.to_python())
@@ -962,9 +1042,29 @@ def _isl_dim_extents(concrete_set: Any) -> dict[str, int]:
     return out
 
 
-def _expr_vars_generic(expr: Any) -> set[str]:
-    """Collect all variable names in a lanky or pymbolic expression."""
-    out: set[str] = set()
+_EXPR_SEQ_ATTRS = ("children", "parameters", "args")
+_EXPR_CHILD_ATTRS = (
+    "numerator",
+    "denominator",
+    "base",
+    "exponent",
+    "left",
+    "right",
+    "condition",
+    "then",
+    "else_",
+    "child",
+    "expr",
+    "body",
+    "shiftee",
+    "shift",
+)
+
+
+def _walk_expr(
+    expr: Any, *, include_aggregate: bool = True, descend_subscripts: bool = True
+) -> Iterator[Any]:
+    """Iterate over all AST nodes in a lanky or pymbolic expression."""
     stack = [expr]
     while stack:
         cur = stack.pop()
@@ -973,93 +1073,56 @@ def _expr_vars_generic(expr: Any) -> set[str]:
         if isinstance(cur, tuple | list):
             stack.extend(cur)
             continue
+        yield cur
         cls = type(cur).__name__
-        if cls in ("Var", "Variable"):
-            out.add(cur.name)
-            continue
         if cls == "Subscript":
-            stack.append(cur.aggregate)
-            idx = cur.index
-            stack.extend(idx if isinstance(idx, tuple) else (idx,))
+            if descend_subscripts:
+                if include_aggregate:
+                    stack.append(cur.aggregate)
+                idx = cur.index
+                stack.extend(idx if isinstance(idx, tuple) else (idx,))
             continue
-        if cls == "Reduction":
-            stack.append(cur.body)
+        if cls == "Reduction" or (hasattr(cur, "inames") and hasattr(cur, "expr")):
+            inner = getattr(cur, "body", getattr(cur, "expr", None))
+            if inner is not None:
+                stack.append(inner)
             continue
-        for attr in ("children", "parameters", "args"):
+        for attr in _EXPR_SEQ_ATTRS:
             vals = getattr(cur, attr, None)
             if isinstance(vals, tuple | list):
                 stack.extend(vals)
-        for attr in ("numerator", "denominator", "base", "exponent", "left", "right",
-                     "condition", "then", "else_", "child", "expr", "body",
-                     "shiftee", "shift"):
+        for attr in _EXPR_CHILD_ATTRS:
             val = getattr(cur, attr, None)
             if val is not None:
                 stack.append(val)
-    return out
+
+
+def _expr_vars_generic(expr: Any) -> set[str]:
+    """Collect all variable names in a lanky or pymbolic expression."""
+    return {
+        node.name
+        for node in _walk_expr(expr)
+        if type(node).__name__ in ("Var", "Variable")
+    }
 
 
 def _collect_subscripts_generic(expr: Any) -> list[tuple[str, tuple[Any, ...]]]:
     """Return ``[(array_name, index_tuple), ...]`` for all Subscripts in ``expr``."""
     out: list[tuple[str, tuple[Any, ...]]] = []
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None or isinstance(cur, int | float | bool | str | np.number):
-            continue
-        if isinstance(cur, tuple | list):
-            stack.extend(cur)
-            continue
-        cls = type(cur).__name__
-        if cls == "Subscript":
-            agg_name = getattr(cur.aggregate, "name", None)
-            idx = cur.index
-            idx_t = idx if isinstance(idx, tuple) else (idx,)
+    for node in _walk_expr(expr, include_aggregate=False):
+        if type(node).__name__ == "Subscript":
+            agg_name = getattr(node.aggregate, "name", None)
             if isinstance(agg_name, str):
-                out.append((agg_name, idx_t))
-            stack.extend(idx_t)
-            continue
-        if cls == "Reduction":
-            stack.append(cur.body)
-            continue
-        for attr in ("children", "parameters", "args"):
-            vals = getattr(cur, attr, None)
-            if isinstance(vals, tuple | list):
-                stack.extend(vals)
-        for attr in ("numerator", "denominator", "base", "exponent", "left", "right",
-                     "condition", "then", "else_", "child", "expr", "body",
-                     "shiftee", "shift"):
-            val = getattr(cur, attr, None)
-            if val is not None:
-                stack.append(val)
+                idx = node.index
+                out.append((agg_name, idx if isinstance(idx, tuple) else (idx,)))
     return out
 
 
 def _collect_reductions_generic(expr: Any) -> list[Any]:
     """Collect all ``loopty.term.Reduction`` nodes inside ``expr``."""
-    out: list[Any] = []
-    stack = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None or isinstance(cur, int | float | bool | str | np.number):
-            continue
-        if isinstance(cur, tuple | list):
-            stack.extend(cur)
-            continue
-        cls = type(cur).__name__
-        if cls == "Reduction":
-            out.append(cur)
-            stack.append(cur.body)
-            continue
-        for attr in ("children", "parameters", "args"):
-            vals = getattr(cur, attr, None)
-            if isinstance(vals, tuple | list):
-                stack.extend(vals)
-        for attr in ("numerator", "denominator", "base", "exponent", "left", "right",
-                     "condition", "then", "else_", "child", "expr"):
-            val = getattr(cur, attr, None)
-            if val is not None:
-                stack.append(val)
-    return out
+    return [
+        node for node in _walk_expr(expr) if type(node).__name__ == "Reduction"
+    ]
 
 
 _TRANSCENDENTALS = frozenset(
@@ -1074,6 +1137,12 @@ _TRANSCENDENTALS = frozenset(
         "sin",
         "cos",
         "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "sinh",
+        "cosh",
         "tanh",
         "erf",
         "erfc",
@@ -1081,6 +1150,87 @@ _TRANSCENDENTALS = frozenset(
         "hypot",
     }
 )
+
+
+def _count_expr_flops_generic(
+    expr: Any,
+    *,
+    outer_card: int = 1,
+    reduction_trip: Callable[[Any], int | None] | None = None,
+    count_floor_div: bool = True,
+) -> float | None:
+    """Count FLOPs in a lanky or pymbolic expression with pluggable reduction trips."""
+
+    def _rec(node: Any, scale: int) -> float | None:
+        if node is None or isinstance(node, int | float | bool | str | np.number):
+            return 0.0
+        cls = type(node).__name__
+        if cls in ("Var", "Variable", "Subscript"):
+            return 0.0
+        is_red = (
+            cls == "Reduction"
+            or (hasattr(node, "domain") and hasattr(node, "body"))
+            or (hasattr(node, "inames") and hasattr(node, "expr"))
+        )
+        if is_red and reduction_trip is not None:
+            trip = reduction_trip(node)
+            if trip is None:
+                return None
+            inner_node = getattr(node, "body", getattr(node, "expr", None))
+            inner = _rec(inner_node, 1)
+            return None if inner is None else float(trip) * (inner + 1.0)
+        if cls in ("Add", "Sum", "Product", "ExplicitProduct", "Difference"):
+            total = float(max(0, len(node.children) - 1)) * float(scale)
+            for c in node.children:
+                sub = _rec(c, scale)
+                if sub is None:
+                    return None
+                total += sub
+            return total
+        if cls == "Quotient" or (count_floor_div and cls == "FloorDiv"):
+            n_ops = _rec(node.numerator, scale)
+            d_ops = _rec(node.denominator, scale)
+            if n_ops is None or d_ops is None:
+                return None
+            return float(scale) + n_ops + d_ops
+        if cls == "Power":
+            b_ops = _rec(node.base, scale)
+            e_ops = _rec(node.exponent, scale)
+            if b_ops is None or e_ops is None:
+                return None
+            cost = 1.0 if isinstance(node.exponent, int | np.integer) else 4.0
+            return cost * float(scale) + b_ops + e_ops
+        if cls in ("Call", "Elementary", "OpaqueCall"):
+            fn_obj = getattr(node, "function", getattr(node, "name", ""))
+            fn_name = str(getattr(fn_obj, "name", fn_obj) or "").lower()
+            base = (
+                8.0
+                if fn_name in _TRANSCENDENTALS
+                else (2.0 if fn_name in ("sqrt", "rsqrt", "fma", "mad") else 1.0)
+            )
+            total = base * float(scale)
+            for p in getattr(node, "parameters", getattr(node, "args", ())) or ():
+                sub = _rec(p, scale)
+                if sub is None:
+                    return None
+                total += sub
+            return total
+        if cls in ("If", "Select", "Masked", "Chosen", "FiberSelector") or (
+            hasattr(node, "then") and hasattr(node, "else_")
+        ):
+            t_ops = _rec(node.then, scale)
+            e_ops = _rec(node.else_, scale)
+            return None if (t_ops is None or e_ops is None) else max(t_ops, e_ops)
+        if cls == "Abs":
+            sub = _rec(getattr(node, "child", getattr(node, "expr", None)), scale)
+            return None if sub is None else float(scale) + sub
+        if hasattr(node, "child") or hasattr(node, "expr"):
+            inner = getattr(node, "child", getattr(node, "expr", None))
+            if inner is not None and inner is not node:
+                return _rec(inner, scale)
+        return 0.0
+
+    return _rec(expr, outer_card)
 
 
 def _count_term_expr_flops(
@@ -1092,124 +1242,15 @@ def _count_term_expr_flops(
     outer_card: int = 1,
 ) -> float:
     """Count FLOPs contributed by ``expr`` given outer statement iteration count."""
-    if expr is None or isinstance(expr, int | float | bool | str | np.number):
-        return 0.0
-    cls = type(expr).__name__
-    if cls in ("Var", "Variable", "Subscript"):
-        return 0.0
-    if cls == "Reduction" or (hasattr(expr, "domain") and hasattr(expr, "body")):
-        red_set = _fix_isl_set(
-            expr.domain, shape_map, defaulted, assumptions=assumptions
-        )
-        red_card = _isl_set_cardinality(red_set)
-        # Inner body FLOPs per reduction iteration + 1 op for the reduction itself
-        inner_flops = _count_term_expr_flops(
-            expr.body,
-            shape_map,
-            defaulted,
-            assumptions=assumptions,
-            outer_card=1,
-        )
-        # red_card already includes outer stmt dimensions in Loopty Reduction.domain!
-        return float(red_card) * (inner_flops + 1.0)
-    if cls in ("Add", "Sum", "Product", "ExplicitProduct", "Difference"):
-        children = expr.children
-        ops = float(max(0, len(children) - 1)) * float(outer_card)
-        for c in children:
-            ops += _count_term_expr_flops(
-                c, shape_map, defaulted, assumptions=assumptions, outer_card=outer_card
-            )
-        return ops
-    if cls in ("Quotient", "FloorDiv"):
-        return (
-            float(outer_card)
-            + _count_term_expr_flops(
-                expr.numerator,
-                shape_map,
-                defaulted,
-                assumptions=assumptions,
-                outer_card=outer_card,
-            )
-            + _count_term_expr_flops(
-                expr.denominator,
-                shape_map,
-                defaulted,
-                assumptions=assumptions,
-                outer_card=outer_card,
-            )
-        )
-    if cls == "Power":
-        cost = 1.0 if isinstance(expr.exponent, int | np.integer) else 4.0
-        return (
-            cost * float(outer_card)
-            + _count_term_expr_flops(
-                expr.base,
-                shape_map,
-                defaulted,
-                assumptions=assumptions,
-                outer_card=outer_card,
-            )
-            + _count_term_expr_flops(
-                expr.exponent,
-                shape_map,
-                defaulted,
-                assumptions=assumptions,
-                outer_card=outer_card,
-            )
-        )
-    if cls in ("Call", "Elementary", "OpaqueCall"):
-        fn_obj = getattr(expr, "function", getattr(expr, "name", ""))
-        fn_name = str(getattr(fn_obj, "name", fn_obj) or "").lower()
-        if fn_name in _TRANSCENDENTALS:
-            base = 8.0
-        elif fn_name in ("sqrt", "rsqrt", "fma", "mad"):
-            base = 2.0
-        else:
-            base = 1.0
-        params = getattr(expr, "parameters", getattr(expr, "args", ())) or ()
-        total = base * float(outer_card)
-        for p in params:
-            total += _count_term_expr_flops(
-                p, shape_map, defaulted, assumptions=assumptions, outer_card=outer_card
-            )
-        return total
-    if cls in ("If", "Select", "Masked", "Chosen", "FiberSelector") or (
-        hasattr(expr, "then") and hasattr(expr, "else_")
-    ):
-        t = _count_term_expr_flops(
-            expr.then,
-            shape_map,
-            defaulted,
-            assumptions=assumptions,
-            outer_card=outer_card,
-        )
-        e = _count_term_expr_flops(
-            expr.else_,
-            shape_map,
-            defaulted,
-            assumptions=assumptions,
-            outer_card=outer_card,
-        )
-        return max(t, e)
-    if cls == "Abs":
-        return float(outer_card) + _count_term_expr_flops(
-            getattr(expr, "child", getattr(expr, "expr", None)),
-            shape_map,
-            defaulted,
-            assumptions=assumptions,
-            outer_card=outer_card,
-        )
-    if hasattr(expr, "child") or hasattr(expr, "expr"):
-        inner = getattr(expr, "child", getattr(expr, "expr", None))
-        if inner is not None and inner is not expr:
-            return _count_term_expr_flops(
-                inner,
-                shape_map,
-                defaulted,
-                assumptions=assumptions,
-                outer_card=outer_card,
-            )
-    return 0.0
+    res = _count_expr_flops_generic(
+        expr,
+        outer_card=outer_card,
+        reduction_trip=lambda node: _isl_set_cardinality(
+            _fix_isl_set(node.domain, shape_map, defaulted, assumptions=assumptions)
+        ),
+        count_floor_div=True,
+    )
+    return float(res or 0.0)
 
 
 # }}}
