@@ -36,14 +36,13 @@ from loopty import (
     Scratch,
     Sigma,
     Where,
-    detect_widening_dots,
     emit_code,
     emit_wasm_c,
-    fp64_dmma_gemm_schedule,
     kernel,
-    lower_widening_dot,
     reduce_sum,
 )
+from loopty.cuda.dmma import fp64_dmma_gemm_schedule
+from loopty.dot_isa import detect_widening_dots, lower_widening_dot
 from loopty.math import bit_and, exp, rshift
 from loopty.tcb_gate import (
     DomainContractCertificate,

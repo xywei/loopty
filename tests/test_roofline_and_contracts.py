@@ -11,20 +11,22 @@ import pytest
 from loopty import (
     Arr,
     Const,
-    ContractReport,
-    ContractViolation,
     DType,
     Fin,
-    LittlesLawAnalysis,
-    OptimizationOpportunity,
-    PerformanceContract,
-    PerformanceContractError,
     Pipeline,
     Real,
-    RooflineReport,
     Schedule,
     Stage,
-    analyze_roofline,
+    emit_code,
+    kernel,
+    reduce_sum,
+    scratch,
+)
+from loopty.contracts import (
+    ContractReport,
+    ContractViolation,
+    PerformanceContract,
+    PerformanceContractError,
     assert_isa,
     assert_max_barriers,
     assert_min_roofline_fraction,
@@ -32,14 +34,17 @@ from loopty import (
     assert_vector_width,
     assert_zero_spills,
     check_contracts,
-    emit_code,
     enforce_contracts,
-    kernel,
-    reduce_sum,
-    scratch,
+)
+from loopty.roofline import (
+    HARDWARE_PROFILES,
+    LittlesLawAnalysis,
+    OptimizationOpportunity,
+    RooflineReport,
+    analyze_roofline,
+    resolve_hardware_profile,
     suggest_optimizations,
 )
-from loopty.roofline import HARDWARE_PROFILES, resolve_hardware_profile
 
 F32 = DType("F32", default=np.float32)
 I8 = DType("I8", default=np.int8)
@@ -165,20 +170,25 @@ def _heavy_private(
 
 
 def test_lazy_import_hygiene_for_roofline_and_contracts() -> None:
-    """Accessing all new top-level exports imports no loopy/islpy/pyopencl."""
+    """Importing roofline and contracts submodules imports no loopy/islpy/pyopencl."""
     probe = """import sys
 import loopty
-exported = (
+import loopty.contracts
+import loopty.roofline
+for name in (
     'RooflineReport', 'LittlesLawAnalysis', 'OptimizationOpportunity',
     'analyze_roofline', 'suggest_optimizations',
+):
+    assert name in loopty.roofline.__all__, name
+    getattr(loopty.roofline, name)
+for name in (
     'PerformanceContract', 'PerformanceContractError', 'ContractReport',
     'ContractViolation', 'check_contracts', 'enforce_contracts',
     'assert_tiled', 'assert_vector_width', 'assert_isa',
     'assert_zero_spills', 'assert_max_barriers', 'assert_min_roofline_fraction',
-)
-for name in exported:
-    assert name in loopty.__all__, name
-    getattr(loopty, name)
+):
+    assert name in loopty.contracts.__all__, name
+    getattr(loopty.contracts, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """
@@ -637,7 +647,7 @@ def test_custom_performance_contract_predicate() -> None:
 
 def test_schedule_convenience_methods_end_to_end() -> None:
     """Verify all 5 Schedule.* Roofline Navigator convenience forwarders."""
-    from loopty import CalibratedDevice, ProfileReport
+    from loopty.profiler import CalibratedDevice, ProfileReport
 
     spec_gemm = _gemm_f32.specialize(F32=np.float16)
     sched_gemm = (

@@ -29,6 +29,8 @@ obligations.
 
 from __future__ import annotations
 
+import itertools
+import linecache
 import math
 import numbers
 import re
@@ -928,11 +930,19 @@ def _render_expr(
     return rec(expr)
 
 
+_SYNTH_COUNTER = itertools.count(1)
+
+
 def _format_param_sig(
     params: Sequence[tuple[str, Any]],
     scratch: Sequence[tuple[str, Any]] = (),
 ) -> str:
-    """Format fused/remapped ``@kernel`` parameter list with type annotations."""
+    """Format fused/remapped ``@kernel`` parameter list with type annotations.
+
+    ``scratch`` is accepted for caller compatibility; new synthesized kernels
+    should emit body-level ``name: Arr[...]`` declarations via
+    :func:`_format_local_decls` instead of parameter-level ``Scratch[...]``.
+    """
     from loopty.term import ArrType
 
     parts: list[str] = []
@@ -943,11 +953,24 @@ def _format_param_sig(
             parts.append(f"    {pname}: Arr[{axes_s}, {dt_s}],")
         else:
             parts.append(f"    {pname}: {_dtype_to_annotation(ptype)},")
+    if scratch:
+        # Backward compat for external callers (layout.py / waterfall.py) that
+        # still pass temporaries through the parameter list.
+        for sname, stype in scratch:
+            axes_s = ", ".join(f"Fin[{_render_expr(ax)}]" for ax in stype.axes)
+            dt_s = _dtype_to_annotation(stype.dtype)
+            parts.append(f"    {sname}: Scratch[{axes_s}, {dt_s}],")
+    return "\n".join(parts)
+
+
+def _format_local_decls(scratch: Sequence[tuple[str, Any]]) -> list[str]:
+    """Format body-level ``name: Arr[...]`` declarations for fused temporaries."""
+    decls: list[str] = []
     for sname, stype in scratch:
         axes_s = ", ".join(f"Fin[{_render_expr(ax)}]" for ax in stype.axes)
         dt_s = _dtype_to_annotation(stype.dtype)
-        parts.append(f"    {sname}: Scratch[{axes_s}, {dt_s}],")
-    return "\n".join(parts)
+        decls.append(f"    {sname}: Arr[{axes_s}, {dt_s}]")
+    return decls
 
 
 def _compile_kernel_from_source(
@@ -957,7 +980,6 @@ def _compile_kernel_from_source(
     from loopty import (
         Arr,
         Fin,
-        Scratch,
         kernel,
         let,
         reduce_max,
@@ -970,7 +992,6 @@ def _compile_kernel_from_source(
         "__builtins__": __builtins__,
         "np": np,
         "Arr": Arr,
-        "Scratch": Scratch,
         "Fin": Fin,
         "Real": Real,
         "Int": Int,
@@ -997,8 +1018,20 @@ def _compile_kernel_from_source(
         for k, v in extra_globals.items():
             ns.setdefault(k, v)
 
+    if "Scratch[" in source:
+        from loopty.arr import Scratch
+
+        ns["Scratch"] = Scratch
+
     full_src = f"from __future__ import annotations\n\n{source}\n"
-    code = compile(full_src, f"<loopty:{fn_name}>", "exec")
+    filename = f"<loopty:{fn_name}:{next(_SYNTH_COUNTER)}>"
+    linecache.cache[filename] = (
+        len(full_src),
+        None,
+        full_src.splitlines(keepends=True),
+        filename,
+    )
+    code = compile(full_src, filename, "exec")
     exec(code, ns)  # noqa: S102
     k = ns[fn_name]
     k._synthesized_source = source
@@ -1405,7 +1438,7 @@ def fuse_kernels(
     dom_lookup, size_lookup = _build_size_to_dom_expr(fused_params, fused_scratch)
 
     # --- Synthesize fused kernel body statements ---
-    body_lines: list[str] = []
+    body_lines: list[str] = _format_local_decls(fused_scratch)
     for s_idx, c_stmt in enumerate(c_term.stmts):
         c_dom = _rename_isl_set_params(c_stmt.domain, c_size_rename)
         c_expr = _rename_term_sizes_expr(c_stmt.expr, c_size_rename)
@@ -1487,7 +1520,7 @@ def fuse_kernels(
         )
         body_lines.append(f"{indent}{c_stmt.assignee.array}[{lhs_idx}] = {rhs_s}")
 
-    sig_str = _format_param_sig(fused_params, fused_scratch)
+    sig_str = _format_param_sig(fused_params)
     source = (
         f"@kernel\n"
         f"def {fused_name}(\n"

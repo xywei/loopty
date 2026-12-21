@@ -15,7 +15,6 @@ from lanky.ledger import Status
 
 from loopty import (
     Arr,
-    BlockQuant,
     Fin,
     IslOracle,
     Schedule,
@@ -44,6 +43,7 @@ from loopty.blocks import (
 )
 from loopty.math import abs as l_abs
 from loopty.math import fmax, fmin, rint, tanh
+from loopty.quantize import BlockQuant
 from loopty.tcb_gate import UnsupportedTemplateLowering
 from loopty.wasm import (
     compile_wasm,

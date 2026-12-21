@@ -45,22 +45,20 @@ import numpy as np
 
 from loopty import (
     Arr,
-    BlockQuant,
     Fin,
     Schedule,
     Scratch,
     WasmModule,
     compile_wasm_module,
     dims,
-    encoder_stack,
     facts_for,
     kernel,
-    pack_weights,
-    quantize_activations_q8,
     reduce_max,
     reduce_sum,
 )
+from loopty.blocks import encoder_stack
 from loopty.math import bit_and, exp, rshift, tanh
+from loopty.quantize import BlockQuant, pack_weights, quantize_activations_q8
 
 try:
     from examples.wasm_jev_decision import (

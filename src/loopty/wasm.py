@@ -29,6 +29,13 @@ from typing import Any
 
 import numpy as np
 
+from loopty._pipeline.expr import (
+    DTYPE_TO_JS_TYPED_ARRAY as _DTYPE_TO_JS_TYPED_ARRAY,
+)
+from loopty._pipeline.expr import (
+    align_up as _align_up,
+)
+
 __all__ = [
     "WasmCompiled",
     "WasmKernelSig",
@@ -429,20 +436,6 @@ _FAST_MATH_DELEGATED = frozenset({"expf", "exp2f", "tanhf"})
 
 _STRIPPED_HEADERS = frozenset({"stdlib.h", "stdio.h", "math.h", "omp.h"})
 
-_DTYPE_TO_JS_TYPED_ARRAY: dict[str, str] = {
-    "float32": "Float32Array",
-    "float64": "Float64Array",
-    "int8": "Int8Array",
-    "uint8": "Uint8Array",
-    "int16": "Int16Array",
-    "uint16": "Uint16Array",
-    "int32": "Int32Array",
-    "uint32": "Uint32Array",
-    "int64": "BigInt64Array",
-    "uint64": "BigUint64Array",
-    "bool": "Uint8Array",
-}
-
 
 # ---------------------------------------------------------------------------
 # Public dataclasses
@@ -842,632 +835,276 @@ static inline v128_t loopty_wasm_hsum4_i16x8_to_i32x4(
   return wasm_i32x4_extadd_pairwise_i16x8(wasm_i16x8_add(u0, u1));
 }"""
 
-_WASM_SIMD_DOT4_U4_I8_32_PORTABLE = """\
-static inline void loopty_wasm_dot4_u4_i8_32_acc(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    int32_t xsum,
-    float *__restrict__ out) {
-  (void)xsum;
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t eight = wasm_i8x16_splat(8);
-  v128_t xl0 = wasm_i16x8_load8x8(xq);
-  v128_t xl1 = wasm_i16x8_load8x8(xq + 8);
-  v128_t xh0 = wasm_i16x8_load8x8(xq + 16);
-  v128_t xh1 = wasm_i16x8_load8x8(xq + 24);
-  v128_t d0, d1, d2, d3;
-  {
-    v128_t wb = wasm_v128_load(wq);
-    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
-    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-    d0 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
-  }
-  {
-    v128_t wb = wasm_v128_load(wq + 16);
-    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
-    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-    d1 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
-  }
-  {
-    v128_t wb = wasm_v128_load(wq + 32);
-    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
-    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-    d2 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
-  }
-  {
-    v128_t wb = wasm_v128_load(wq + 48);
-    v128_t wl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
-    v128_t wh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-    d3 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wl), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wl), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wh), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wh), xh1)));
-  }
-  v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(out, wasm_f32x4_add(cur, wasm_f32x4_mul(sums, sc)));
-}"""
 
-_WASM_SIMD_DOT4_U4_I8_32_RELAXED = """\
-static inline void loopty_wasm_dot4_u4_i8_32_acc(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    int32_t xsum,
-    float *__restrict__ out) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t xl = wasm_v128_load(xq);
-  v128_t xh = wasm_v128_load(xq + 16);
-  v128_t wb0 = wasm_v128_load(wq);
-  v128_t r0 = wasm_i16x8_add(
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb0, mask)),
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb0, 4)));
-  v128_t wb1 = wasm_v128_load(wq + 16);
-  v128_t r1 = wasm_i16x8_add(
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb1, mask)),
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb1, 4)));
-  v128_t wb2 = wasm_v128_load(wq + 32);
-  v128_t r2 = wasm_i16x8_add(
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb2, mask)),
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb2, 4)));
-  v128_t wb3 = wasm_v128_load(wq + 48);
-  v128_t r3 = wasm_i16x8_add(
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, wasm_v128_and(wb3, mask)),
-      wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, wasm_u8x16_shr(wb3, 4)));
-  v128_t bias = wasm_i32x4_splat(-8 * xsum);
-  v128_t iv = wasm_i32x4_add(
-      loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3), bias);
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(
-      out, wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, cur));
-}"""
+def _c_f32x4_fma(a: str, b: str, c: str, *, relaxed: bool) -> str:
+    if relaxed:
+        return f"wasm_f32x4_relaxed_madd({a}, {b}, {c})"
+    return f"wasm_f32x4_add({c}, wasm_f32x4_mul({a}, {b}))"
 
-_WASM_SIMD_DOT4_U4_I8_32_RELAXED_I32 = """\
-static inline void loopty_wasm_dot4_u4_i8_32_acc(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    int32_t xsum,
-    float *__restrict__ out) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t xl = wasm_v128_load(xq);
-  v128_t xh = wasm_v128_load(xq + 16);
-  v128_t wb0 = wasm_v128_load(wq);
-  v128_t d0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      xh, wasm_u8x16_shr(wb0, 4),
-      wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, wasm_v128_and(wb0, mask), zero));
-  v128_t wb1 = wasm_v128_load(wq + 16);
-  v128_t d1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      xh, wasm_u8x16_shr(wb1, 4),
-      wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, wasm_v128_and(wb1, mask), zero));
-  v128_t wb2 = wasm_v128_load(wq + 32);
-  v128_t d2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      xh, wasm_u8x16_shr(wb2, 4),
-      wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, wasm_v128_and(wb2, mask), zero));
-  v128_t wb3 = wasm_v128_load(wq + 48);
-  v128_t d3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-      xh, wasm_u8x16_shr(wb3, 4),
-      wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, wasm_v128_and(wb3, mask), zero));
-  v128_t bias = wasm_i32x4_splat(-8 * xsum);
-  v128_t iv = wasm_i32x4_add(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3), bias);
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(
-      out, wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, cur));
-}"""
 
-_WASM_SIMD_DOT4_U4_I8_64_PORTABLE = """\
-static inline void loopty_wasm_dot4_u4_i8_64_acc(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    int32_t xsum,
-    float *__restrict__ out) {
-  (void)xsum;
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t eight = wasm_i8x16_splat(8);
-  v128_t x0 = wasm_i16x8_load8x8(xq);
-  v128_t x1 = wasm_i16x8_load8x8(xq + 8);
-  v128_t x2 = wasm_i16x8_load8x8(xq + 16);
-  v128_t x3 = wasm_i16x8_load8x8(xq + 24);
-  v128_t x4 = wasm_i16x8_load8x8(xq + 32);
-  v128_t x5 = wasm_i16x8_load8x8(xq + 40);
-  v128_t x6 = wasm_i16x8_load8x8(xq + 48);
-  v128_t x7 = wasm_i16x8_load8x8(xq + 56);
-  v128_t d[4];
-  for (int32_t r = 0; r < 4; ++r) {
-    v128_t wa = wasm_v128_load(wq + r * 32);
-    v128_t wb = wasm_v128_load(wq + r * 32 + 16);
-    v128_t wal = wasm_i8x16_sub(wasm_v128_and(wa, mask), eight);
-    v128_t wbl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);
-    v128_t wah = wasm_i8x16_sub(wasm_u8x16_shr(wa, 4), eight);
-    v128_t wbh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);
-    v128_t s0 = wasm_i32x4_add(
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wal), x0),
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wal), x1));
-    v128_t s1 = wasm_i32x4_add(
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wbl), x2),
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wbl), x3));
-    v128_t s2 = wasm_i32x4_add(
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wah), x4),
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wah), x5));
-    v128_t s3 = wasm_i32x4_add(
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(wbh), x6),
-        wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(wbh), x7));
-    d[r] = wasm_i32x4_add(wasm_i32x4_add(s0, s1), wasm_i32x4_add(s2, s3));
-  }
-  v128_t sums = wasm_f32x4_convert_i32x4(
-      loopty_wasm_hsum4_i32x4(d[0], d[1], d[2], d[3]));
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(out, wasm_f32x4_add(cur, wasm_f32x4_mul(sums, sc)));
-}"""
+def _c_i8_pair_dot(
+    w0: str, w1: str, x0: str, x1: str, x2: str, x3: str, ind: str = "  "
+) -> str:
+    return (
+        f"wasm_i32x4_add(\n"
+        f"{ind}    wasm_i32x4_add(\n"
+        f"{ind}        wasm_i32x4_dot_i16x8("
+        f"wasm_i16x8_extend_low_i8x16({w0}), {x0}),\n"
+        f"{ind}        wasm_i32x4_dot_i16x8("
+        f"wasm_i16x8_extend_high_i8x16({w0}), {x1})),\n"
+        f"{ind}    wasm_i32x4_add(\n"
+        f"{ind}        wasm_i32x4_dot_i16x8("
+        f"wasm_i16x8_extend_low_i8x16({w1}), {x2}),\n"
+        f"{ind}        wasm_i32x4_dot_i16x8("
+        f"wasm_i16x8_extend_high_i8x16({w1}), {x3})))"
+    )
 
-_WASM_SIMD_DOT4_U4_I8_64_RELAXED = """\
-static inline void loopty_wasm_dot4_u4_i8_64_acc(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    int32_t xsum,
-    float *__restrict__ out) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t x0 = wasm_v128_load(xq);
-  v128_t x1 = wasm_v128_load(xq + 16);
-  v128_t x2 = wasm_v128_load(xq + 32);
-  v128_t x3 = wasm_v128_load(xq + 48);
-  v128_t d0, d1, d2, d3;
-  {
-    v128_t wa = wasm_v128_load(wq);
-    v128_t wb = wasm_v128_load(wq + 16);
-    d0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x0, wasm_v128_and(wa, mask), zero);
-    d0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x1, wasm_v128_and(wb, mask), d0);
-    d0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x2, wasm_u8x16_shr(wa, 4), d0);
-    d0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x3, wasm_u8x16_shr(wb, 4), d0);
-  }
-  {
-    v128_t wa = wasm_v128_load(wq + 32);
-    v128_t wb = wasm_v128_load(wq + 48);
-    d1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x0, wasm_v128_and(wa, mask), zero);
-    d1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x1, wasm_v128_and(wb, mask), d1);
-    d1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x2, wasm_u8x16_shr(wa, 4), d1);
-    d1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x3, wasm_u8x16_shr(wb, 4), d1);
-  }
-  {
-    v128_t wa = wasm_v128_load(wq + 64);
-    v128_t wb = wasm_v128_load(wq + 80);
-    d2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x0, wasm_v128_and(wa, mask), zero);
-    d2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x1, wasm_v128_and(wb, mask), d2);
-    d2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x2, wasm_u8x16_shr(wa, 4), d2);
-    d2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x3, wasm_u8x16_shr(wb, 4), d2);
-  }
-  {
-    v128_t wa = wasm_v128_load(wq + 96);
-    v128_t wb = wasm_v128_load(wq + 112);
-    d3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x0, wasm_v128_and(wa, mask), zero);
-    d3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x1, wasm_v128_and(wb, mask), d3);
-    d3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x2, wasm_u8x16_shr(wa, 4), d3);
-    d3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(x3, wasm_u8x16_shr(wb, 4), d3);
-  }
-  v128_t bias = wasm_i32x4_splat(-8 * xsum);
-  v128_t iv = wasm_i32x4_add(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3), bias);
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(
-      out, wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(iv), sc, cur));
-}"""
 
-_WASM_SIMD_DOT4_I8_32_PORTABLE = """\
-static inline void loopty_wasm_dot4_i8_32_acc(
-    int8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    float *__restrict__ out) {
-  v128_t xl0 = wasm_i16x8_load8x8(xq);
-  v128_t xl1 = wasm_i16x8_load8x8(xq + 8);
-  v128_t xh0 = wasm_i16x8_load8x8(xq + 16);
-  v128_t xh1 = wasm_i16x8_load8x8(xq + 24);
-  v128_t d0 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 8), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 16), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 24), xh1)));
-  v128_t d1 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 32), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 40), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 48), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 56), xh1)));
-  v128_t d2 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 64), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 72), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 80), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 88), xh1)));
-  v128_t d3 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 96), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 104), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 112), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 120), xh1)));
-  v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(out, wasm_f32x4_add(cur, wasm_f32x4_mul(sums, sc)));
-}"""
+def _emit_wasm_dot4_u4_32(*, mode: str, batched: bool) -> str:
+    """Emit 4-row U4xI8 (block=32) dot-product helper (single or batched)."""
+    relaxed = mode != "portable"
+    fn = (
+        "loopty_wasm_dot4_u4_i8_32_batch"
+        if batched
+        else "loopty_wasm_dot4_u4_i8_32_acc"
+    )
+    xs_t = "float const *__restrict__ xs" if batched else "float xs"
+    xsum_t = "int32_t const *__restrict__ xsum" if batched else "int32_t xsum"
+    nt_arg = ",\n    int32_t nt" if batched else ""
+    ind = "    " if batched else "  "
+    xp = "xq + p * 32" if batched else "xq"
+    xs_v = "xs[p]" if batched else "xs"
+    xsum_v = "xsum[p]" if batched else "xsum"
+    op_v = "op" if batched else "out"
 
-_WASM_SIMD_DOT4_I8_32_RELAXED = """\
-static inline void loopty_wasm_dot4_i8_32_acc(
-    int8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float xs,
-    float *__restrict__ out) {
-  v128_t xl0 = wasm_i16x8_load8x8(xq);
-  v128_t xl1 = wasm_i16x8_load8x8(xq + 8);
-  v128_t xh0 = wasm_i16x8_load8x8(xq + 16);
-  v128_t xh1 = wasm_i16x8_load8x8(xq + 24);
-  v128_t d0 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 8), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 16), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 24), xh1)));
-  v128_t d1 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 32), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 40), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 48), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 56), xh1)));
-  v128_t d2 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 64), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 72), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 80), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 88), xh1)));
-  v128_t d3 = wasm_i32x4_add(
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 96), xl0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 104), xl1)),
-      wasm_i32x4_add(
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 112), xh0),
-          wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wq + 120), xh1)));
-  v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
-  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));
-  v128_t cur = wasm_v128_load(out);
-  wasm_v128_store(out, wasm_f32x4_relaxed_madd(sums, sc, cur));
-}"""
+    lines = [
+        f"static inline void {fn}(",
+        "    uint8_t const *__restrict__ wq,",
+        "    float const *__restrict__ ws,",
+        "    int8_t const *__restrict__ xq,",
+        f"    {xs_t},",
+        f"    {xsum_t},",
+        f"    float *__restrict__ out{nt_arg}) {{",
+    ]
+    if not relaxed:
+        lines.append("  (void)xsum;")
+    lines.append("  v128_t mask = wasm_i8x16_splat(0x0f);")
+    if mode == "portable":
+        lines.append("  v128_t eight = wasm_i8x16_splat(8);")
+    elif mode == "relaxed_i32":
+        lines.append("  v128_t zero = wasm_i32x4_splat(0);")
 
-_WASM_SIMD_DOT4_U4_I8_32_BATCH_PORTABLE = """\
-static inline void loopty_wasm_dot4_u4_i8_32_batch(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    int32_t const *__restrict__ xsum,
-    float *__restrict__ out,
-    int32_t nt) {
-  (void)xsum;
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t eight = wasm_i8x16_splat(8);
-  v128_t wb0 = wasm_v128_load(wq);
-  v128_t wb1 = wasm_v128_load(wq + 16);
-  v128_t wb2 = wasm_v128_load(wq + 32);
-  v128_t wb3 = wasm_v128_load(wq + 48);
-  v128_t w0l = wasm_i8x16_sub(wasm_v128_and(wb0, mask), eight);
-  v128_t w0h = wasm_i8x16_sub(wasm_u8x16_shr(wb0, 4), eight);
-  v128_t w1l = wasm_i8x16_sub(wasm_v128_and(wb1, mask), eight);
-  v128_t w1h = wasm_i8x16_sub(wasm_u8x16_shr(wb1, 4), eight);
-  v128_t w2l = wasm_i8x16_sub(wasm_v128_and(wb2, mask), eight);
-  v128_t w2h = wasm_i8x16_sub(wasm_u8x16_shr(wb2, 4), eight);
-  v128_t w3l = wasm_i8x16_sub(wasm_v128_and(wb3, mask), eight);
-  v128_t w3h = wasm_i8x16_sub(wasm_u8x16_shr(wb3, 4), eight);
-  v128_t wsv = wasm_v128_load(ws);
-  for (int32_t p = 0; p < nt; ++p) {
-    int8_t const *xp = xq + p * 32;
-    v128_t xl0 = wasm_i16x8_load8x8(xp);
-    v128_t xl1 = wasm_i16x8_load8x8(xp + 8);
-    v128_t xh0 = wasm_i16x8_load8x8(xp + 16);
-    v128_t xh1 = wasm_i16x8_load8x8(xp + 24);
-    v128_t d0 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0l), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0l), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0h), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0h), xh1)));
-    v128_t d1 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1l), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1l), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1h), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1h), xh1)));
-    v128_t d2 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2l), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2l), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2h), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2h), xh1)));
-    v128_t d3 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3l), xl0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3l), xl1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3h), xh0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3h), xh1)));
-    v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
-    v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xs[p]));
-    float *op = out + p * 4;
-    wasm_v128_store(op, wasm_f32x4_add(wasm_v128_load(op), wasm_f32x4_mul(sums, sc)));
-  }
-}"""
+    for r in range(4):
+        off = f" + {r * 16}" if r else ""
+        lines.append(f"  v128_t wb{r} = wasm_v128_load(wq{off});")
+        if mode == "portable":
+            lines.append(
+                f"  v128_t w{r}l = wasm_i8x16_sub(wasm_v128_and(wb{r}, mask), eight);"
+            )
+            lines.append(
+                f"  v128_t w{r}h = wasm_i8x16_sub(wasm_u8x16_shr(wb{r}, 4), eight);"
+            )
+        else:
+            lines.append(
+                f"  v128_t w{r}l = wasm_v128_and(wb{r}, mask), "
+                f"w{r}h = wasm_u8x16_shr(wb{r}, 4);"
+            )
+    lines.append("  v128_t wsv = wasm_v128_load(ws);")
 
-_WASM_SIMD_DOT4_U4_I8_32_BATCH_RELAXED = """\
-static inline void loopty_wasm_dot4_u4_i8_32_batch(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    int32_t const *__restrict__ xsum,
-    float *__restrict__ out,
-    int32_t nt) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t wb0 = wasm_v128_load(wq);
-  v128_t wb1 = wasm_v128_load(wq + 16);
-  v128_t wb2 = wasm_v128_load(wq + 32);
-  v128_t wb3 = wasm_v128_load(wq + 48);
-  v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);
-  v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);
-  v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);
-  v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);
-  v128_t wsv = wasm_v128_load(ws);
-  for (int32_t p = 0; p < nt; ++p) {
-    v128_t xl = wasm_v128_load(xq + p * 32);
-    v128_t xh = wasm_v128_load(xq + p * 32 + 16);
-    v128_t r0 = wasm_i16x8_add(
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w0l),
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w0h));
-    v128_t r1 = wasm_i16x8_add(
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w1l),
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w1h));
-    v128_t r2 = wasm_i16x8_add(
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w2l),
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w2h));
-    v128_t r3 = wasm_i16x8_add(
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w3l),
-        wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w3h));
-    v128_t iv = wasm_i32x4_add(
-        loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3),
-        wasm_i32x4_splat(-8 * xsum[p]));
-    v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xs[p]));
-    float *op = out + p * 4;
-    wasm_v128_store(
-        op,
-        wasm_f32x4_relaxed_madd(
-            wasm_f32x4_convert_i32x4(iv), sc, wasm_v128_load(op)));
-  }
-}"""
+    if batched:
+        lines.append("  for (int32_t p = 0; p < nt; ++p) {")
+    if mode == "portable":
+        lines.append(f"{ind}int8_t const *xp = {xp};")
+        for k in range(4):
+            off = f" + {k * 8}" if k else ""
+            lines.append(f"{ind}v128_t x{k} = wasm_i16x8_load8x8(xp{off});")
+        for r in range(4):
+            dot_r = _c_i8_pair_dot(f"w{r}l", f"w{r}h", "x0", "x1", "x2", "x3", ind)
+            lines.append(f"{ind}v128_t d{r} = {dot_r};")
+        lines.append(f"{ind}v128_t iv = loopty_wasm_hsum4_i32x4(d0, d1, d2, d3);")
+    else:
+        lines.append(f"{ind}v128_t xl = wasm_v128_load({xp});")
+        lines.append(f"{ind}v128_t xh = wasm_v128_load({xp} + 16);")
+        if mode == "relaxed":
+            for r in range(4):
+                lines.append(
+                    f"{ind}v128_t r{r} = wasm_i16x8_add("
+                    f"wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w{r}l), "
+                    f"wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w{r}h));"
+                )
+            hsum = "loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3)"
+        else:
+            for r in range(4):
+                lines.append(
+                    f"{ind}v128_t d{r} = wasm_i32x4_relaxed_dot_i8x16_i7x16_add("
+                    f"xh, w{r}h, "
+                    f"wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, w{r}l, zero));"
+                )
+            hsum = "loopty_wasm_hsum4_i32x4(d0, d1, d2, d3)"
+        lines.append(
+            f"{ind}v128_t iv = wasm_i32x4_add({hsum}, wasm_i32x4_splat(-8 * {xsum_v}));"
+        )
 
-_WASM_SIMD_DOT4_U4_I8_32_BATCH_RELAXED_I32 = """\
-static inline void loopty_wasm_dot4_u4_i8_32_batch(
-    uint8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    int32_t const *__restrict__ xsum,
-    float *__restrict__ out,
-    int32_t nt) {
-  v128_t mask = wasm_i8x16_splat(0x0f);
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t wb0 = wasm_v128_load(wq);
-  v128_t wb1 = wasm_v128_load(wq + 16);
-  v128_t wb2 = wasm_v128_load(wq + 32);
-  v128_t wb3 = wasm_v128_load(wq + 48);
-  v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);
-  v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);
-  v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);
-  v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);
-  v128_t wsv = wasm_v128_load(ws);
-  for (int32_t p = 0; p < nt; ++p) {
-    v128_t xl = wasm_v128_load(xq + p * 32);
-    v128_t xh = wasm_v128_load(xq + p * 32 + 16);
-    v128_t d0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-        xh, w0h, wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, w0l, zero));
-    v128_t d1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-        xh, w1h, wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, w1l, zero));
-    v128_t d2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-        xh, w2h, wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, w2l, zero));
-    v128_t d3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(
-        xh, w3h, wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xl, w3l, zero));
-    v128_t iv = wasm_i32x4_add(
-        loopty_wasm_hsum4_i32x4(d0, d1, d2, d3),
-        wasm_i32x4_splat(-8 * xsum[p]));
-    v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xs[p]));
-    float *op = out + p * 4;
-    wasm_v128_store(
-        op,
-        wasm_f32x4_relaxed_madd(
-            wasm_f32x4_convert_i32x4(iv), sc, wasm_v128_load(op)));
-  }
-}"""
+    lines.append(f"{ind}v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat({xs_v}));")
+    if batched:
+        lines.append(f"{ind}float *op = out + p * 4;")
+    fma = _c_f32x4_fma(
+        "wasm_f32x4_convert_i32x4(iv)", "sc", f"wasm_v128_load({op_v})", relaxed=relaxed
+    )
+    lines.append(f"{ind}wasm_v128_store({op_v}, {fma});")
+    if batched:
+        lines.append("  }")
+    lines.append("}")
+    return "\n".join(lines)
 
-_WASM_SIMD_DOT4_I8_32_BATCH_PORTABLE = """\
-static inline void loopty_wasm_dot4_i8_32_batch(
-    int8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    float *__restrict__ out,
-    int32_t nt) {
-  v128_t w0a = wasm_v128_load(wq), w0b = wasm_v128_load(wq + 16);
-  v128_t w1a = wasm_v128_load(wq + 32), w1b = wasm_v128_load(wq + 48);
-  v128_t w2a = wasm_v128_load(wq + 64), w2b = wasm_v128_load(wq + 80);
-  v128_t w3a = wasm_v128_load(wq + 96), w3b = wasm_v128_load(wq + 112);
-  v128_t wsv = wasm_v128_load(ws);
-  for (int32_t p = 0; p < nt; ++p) {
-    int8_t const *xp = xq + p * 32;
-    v128_t x0 = wasm_i16x8_load8x8(xp);
-    v128_t x1 = wasm_i16x8_load8x8(xp + 8);
-    v128_t x2 = wasm_i16x8_load8x8(xp + 16);
-    v128_t x3 = wasm_i16x8_load8x8(xp + 24);
-    v128_t d0 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0b), x3)));
-    v128_t d1 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1b), x3)));
-    v128_t d2 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2b), x3)));
-    v128_t d3 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3b), x3)));
-    v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
-    v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xs[p]));
-    float *op = out + p * 4;
-    wasm_v128_store(op, wasm_f32x4_add(wasm_v128_load(op), wasm_f32x4_mul(sums, sc)));
-  }
-}"""
 
-_WASM_SIMD_DOT4_I8_32_BATCH_RELAXED = """\
-static inline void loopty_wasm_dot4_i8_32_batch(
-    int8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    float *__restrict__ out,
-    int32_t nt) {
-  v128_t w0a = wasm_v128_load(wq), w0b = wasm_v128_load(wq + 16);
-  v128_t w1a = wasm_v128_load(wq + 32), w1b = wasm_v128_load(wq + 48);
-  v128_t w2a = wasm_v128_load(wq + 64), w2b = wasm_v128_load(wq + 80);
-  v128_t w3a = wasm_v128_load(wq + 96), w3b = wasm_v128_load(wq + 112);
-  v128_t wsv = wasm_v128_load(ws);
-  for (int32_t p = 0; p < nt; ++p) {
-    int8_t const *xp = xq + p * 32;
-    v128_t x0 = wasm_i16x8_load8x8(xp);
-    v128_t x1 = wasm_i16x8_load8x8(xp + 8);
-    v128_t x2 = wasm_i16x8_load8x8(xp + 16);
-    v128_t x3 = wasm_i16x8_load8x8(xp + 24);
-    v128_t d0 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0b), x3)));
-    v128_t d1 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1b), x3)));
-    v128_t d2 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2b), x3)));
-    v128_t d3 = wasm_i32x4_add(
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3a), x0),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3a), x1)),
-        wasm_i32x4_add(
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3b), x2),
-            wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3b), x3)));
-    v128_t sums = wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));
-    v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xs[p]));
-    float *op = out + p * 4;
-    wasm_v128_store(op, wasm_f32x4_relaxed_madd(sums, sc, wasm_v128_load(op)));
-  }
-}"""
+def _emit_wasm_dot4_u4_64(*, relaxed: bool) -> str:
+    """Emit 4-row U4xI8 (block=64) dot-product helper."""
+    lines = [
+        "static inline void loopty_wasm_dot4_u4_i8_64_acc(",
+        "    uint8_t const *__restrict__ wq,",
+        "    float const *__restrict__ ws,",
+        "    int8_t const *__restrict__ xq,",
+        "    float xs,",
+        "    int32_t xsum,",
+        "    float *__restrict__ out) {",
+    ]
+    if not relaxed:
+        lines.append("  (void)xsum;")
+        lines.append(
+            "  v128_t mask = wasm_i8x16_splat(0x0f), eight = wasm_i8x16_splat(8);"
+        )
+        for k in range(8):
+            off = f" + {k * 8}" if k else ""
+            lines.append(f"  v128_t x{k} = wasm_i16x8_load8x8(xq{off});")
+        lines.extend(
+            [
+                "  v128_t d[4];",
+                "  for (int32_t r = 0; r < 4; ++r) {",
+                "    v128_t wa = wasm_v128_load(wq + r * 32), "
+                "wb = wasm_v128_load(wq + r * 32 + 16);",
+                "    v128_t wal = wasm_i8x16_sub(wasm_v128_and(wa, mask), eight);",
+                "    v128_t wbl = wasm_i8x16_sub(wasm_v128_and(wb, mask), eight);",
+                "    v128_t wah = wasm_i8x16_sub(wasm_u8x16_shr(wa, 4), eight);",
+                "    v128_t wbh = wasm_i8x16_sub(wasm_u8x16_shr(wb, 4), eight);",
+                "    v128_t lo = "
+                f"{_c_i8_pair_dot('wal', 'wbl', 'x0', 'x1', 'x2', 'x3', '    ')};",
+                "    v128_t hi = "
+                f"{_c_i8_pair_dot('wah', 'wbh', 'x4', 'x5', 'x6', 'x7', '    ')};",
+                "    d[r] = wasm_i32x4_add(lo, hi);",
+                "  }",
+                "  v128_t iv = loopty_wasm_hsum4_i32x4(d[0], d[1], d[2], d[3]);",
+            ]
+        )
+    else:
+        lines.append(
+            "  v128_t mask = wasm_i8x16_splat(0x0f), zero = wasm_i32x4_splat(0);"
+        )
+        for k in range(4):
+            off = f" + {k * 16}" if k else ""
+            lines.append(f"  v128_t x{k} = wasm_v128_load(xq{off});")
+        lines.append("  v128_t d0, d1, d2, d3;")
+        for r in range(4):
+            o0, o1 = r * 32, r * 32 + 16
+            dot = "wasm_i32x4_relaxed_dot_i8x16_i7x16_add"
+            lines.extend(
+                [
+                    "  {",
+                    f"    v128_t wa = wasm_v128_load(wq + {o0}), "
+                    f"wb = wasm_v128_load(wq + {o1});",
+                    f"    d{r} = {dot}(x0, wasm_v128_and(wa, mask), zero);",
+                    f"    d{r} = {dot}(x1, wasm_v128_and(wb, mask), d{r});",
+                    f"    d{r} = {dot}(x2, wasm_u8x16_shr(wa, 4), d{r});",
+                    f"    d{r} = {dot}(x3, wasm_u8x16_shr(wb, 4), d{r});",
+                    "  }",
+                ]
+            )
+        lines.append(
+            "  v128_t iv = wasm_i32x4_add(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3), "
+            "wasm_i32x4_splat(-8 * xsum));"
+        )
+    lines.append(
+        "  v128_t sc = wasm_f32x4_mul(wasm_v128_load(ws), wasm_f32x4_splat(xs));"
+    )
+    fma = _c_f32x4_fma(
+        "wasm_f32x4_convert_i32x4(iv)", "sc", "wasm_v128_load(out)", relaxed=relaxed
+    )
+    lines.append(f"  wasm_v128_store(out, {fma});")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def _emit_wasm_dot4_i8_32(*, relaxed: bool, batched: bool) -> str:
+    """Emit 4-row I8xI8 (block=32) dot-product helper (single or batched)."""
+    fn = "loopty_wasm_dot4_i8_32_batch" if batched else "loopty_wasm_dot4_i8_32_acc"
+    xs_t = "float const *__restrict__ xs" if batched else "float xs"
+    nt_arg = ",\n    int32_t nt" if batched else ""
+    ind = "    " if batched else "  "
+    xp = "xq + p * 32" if batched else "xq"
+    xs_v = "xs[p]" if batched else "xs"
+    op_v = "op" if batched else "out"
+
+    lines = [
+        f"static inline void {fn}(",
+        "    int8_t const *__restrict__ wq,",
+        "    float const *__restrict__ ws,",
+        "    int8_t const *__restrict__ xq,",
+        f"    {xs_t},",
+        f"    float *__restrict__ out{nt_arg}) {{",
+    ]
+    for r in range(4):
+        lines.append(
+            f"  v128_t w{r}a = wasm_v128_load(wq + {r * 32}), "
+            f"w{r}b = wasm_v128_load(wq + {r * 32 + 16});"
+        )
+    lines.append("  v128_t wsv = wasm_v128_load(ws);")
+    if batched:
+        lines.append("  for (int32_t p = 0; p < nt; ++p) {")
+    lines.append(f"{ind}int8_t const *xp = {xp};")
+    for k in range(4):
+        off = f" + {k * 8}" if k else ""
+        lines.append(f"{ind}v128_t x{k} = wasm_i16x8_load8x8(xp{off});")
+    for r in range(4):
+        dot_r = _c_i8_pair_dot(f"w{r}a", f"w{r}b", "x0", "x1", "x2", "x3", ind)
+        lines.append(f"{ind}v128_t d{r} = {dot_r};")
+    lines.append(
+        f"{ind}v128_t sums = wasm_f32x4_convert_i32x4("
+        "loopty_wasm_hsum4_i32x4(d0, d1, d2, d3));"
+    )
+    lines.append(f"{ind}v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat({xs_v}));")
+    if batched:
+        lines.append(f"{ind}float *op = out + p * 4;")
+    fma = _c_f32x4_fma("sums", "sc", f"wasm_v128_load({op_v})", relaxed=relaxed)
+    lines.append(f"{ind}wasm_v128_store({op_v}, {fma});")
+    if batched:
+        lines.append("  }")
+    lines.append("}")
+    return "\n".join(lines)
+
 
 def _emit_wasm_dot4_u4_kbatch_relaxed() -> str:
     """Emit the 4-row Relaxed-SIMD U4×I8 kbatch helper with (8, 4, 1) waterfall."""
     load_w4 = (
         "      uint8_t const *wp = wq + b * 64;\n"
-        "      v128_t wb0 = wasm_v128_load(wp), wb1 = wasm_v128_load(wp + 16);\n"
-        "      v128_t wb2 = wasm_v128_load(wp + 32), wb3 = wasm_v128_load(wp + 48);\n"
-        "      v128_t w0l = wasm_v128_and(wb0, mask), w0h = wasm_u8x16_shr(wb0, 4);\n"
-        "      v128_t w1l = wasm_v128_and(wb1, mask), w1h = wasm_u8x16_shr(wb1, 4);\n"
-        "      v128_t w2l = wasm_v128_and(wb2, mask), w2h = wasm_u8x16_shr(wb2, 4);\n"
-        "      v128_t w3l = wasm_v128_and(wb3, mask), w3h = wasm_u8x16_shr(wb3, 4);\n"
-        "      v128_t wsv = wasm_v128_load(ws + b * 4);\n"
+        + "".join(
+            f"      v128_t wb{r} = wasm_v128_load(wp + {r * 16});\n"
+            f"      v128_t w{r}l = wasm_v128_and(wb{r}, mask), "
+            f"w{r}h = wasm_u8x16_shr(wb{r}, 4);\n"
+            for r in range(4)
+        )
+        + "      v128_t wsv = wasm_v128_load(ws + b * 4);\n"
+    )
+    row_dots = "".join(
+        f"        v128_t r{r} = wasm_i16x8_add("
+        f"wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w{r}l), "
+        f"wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w{r}h)); \\\n"
+        for r in range(4)
     )
     dot_step_macro = (
         "#define LOOPTY_KB_STEP(K, ACC) do { \\\n"
         "        v128_t xl = wasm_v128_load(xp + (K) * 32); \\\n"
         "        v128_t xh = wasm_v128_load(xp + (K) * 32 + 16); \\\n"
-        "        v128_t r0 = wasm_i16x8_add( \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w0l), \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w0h)); \\\n"
-        "        v128_t r1 = wasm_i16x8_add( \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w1l), \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w1h)); \\\n"
-        "        v128_t r2 = wasm_i16x8_add( \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w2l), \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w2h)); \\\n"
-        "        v128_t r3 = wasm_i16x8_add( \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xl, w3l), \\\n"
-        "            wasm_i16x8_relaxed_dot_i8x16_i7x16(xh, w3h)); \\\n"
+        f"{row_dots}"
         "        v128_t iv = wasm_i32x4_add( \\\n"
         "            loopty_wasm_hsum4_i16x8_to_i32x4(r0, r1, r2, r3), \\\n"
         "            wasm_i32x4_splat(-8 * xsump[(K)])); \\\n"
@@ -1479,8 +1116,7 @@ def _emit_wasm_dot4_u4_kbatch_relaxed() -> str:
 
     def _strip_loop(w: int) -> str:
         loads = "\n".join(
-            f"    v128_t a{k} = wasm_v128_load(out + (p0 + {k}) * 4);"
-            for k in range(w)
+            f"    v128_t a{k} = wasm_v128_load(out + (p0 + {k}) * 4);" for k in range(w)
         )
         steps = " ".join(f"LOOPTY_KB_STEP({k}, a{k});" for k in range(w))
         stores = "\n".join(
@@ -1538,6 +1174,312 @@ def _emit_wasm_dot4_u4_kbatch_relaxed() -> str:
     )
 
 
+def _emit_wasm_dot4_i8_kbatch_relaxed() -> str:
+    """Emit the 4-row Relaxed-SIMD I8×I8 kbatch helper with (4, 1) tiling."""
+    w_loads = "\n".join(
+        f"      v128_t w{r}a = wasm_v128_load(wp + {r * 32}), "
+        f"w{r}b = wasm_v128_load(wp + {r * 32 + 16});"
+        for r in range(4)
+    )
+    ind8 = "        "
+    row_exprs = "\n".join(
+        f"{ind8}v128_t d{r} = "
+        + _c_i8_pair_dot(f"w{r}a", f"w{r}b", "x0", "x1", "x2", "x3", ind8).replace(
+            "\n", " \\\n"
+        )
+        + "; \\"
+        for r in range(4)
+    )
+    tail_rows = "\n".join(
+        f"      v128_t d{r} = wasm_i32x4_add("
+        f"wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + {r * 32}), x0), "
+        f"wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + {r * 32 + 8}), x1)), "
+        "wasm_i32x4_add("
+        f"wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + {r * 32 + 16}), x2), "
+        f"wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + {r * 32 + 24}), x3)));"
+        for r in range(4)
+    )
+    return (
+        "static inline void loopty_wasm_dot4_i8_32_kbatch(\n"
+        "    int8_t const *__restrict__ wq,\n"
+        "    float const *__restrict__ ws,\n"
+        "    int8_t const *__restrict__ xq,\n"
+        "    float const *__restrict__ xs,\n"
+        "    float *__restrict__ out,\n"
+        "    int32_t nb,\n"
+        "    int32_t nt) {\n"
+        "  int32_t p0 = 0;\n"
+        "  for (; p0 + 3 < nt; p0 += 4) {\n"
+        "    v128_t a0 = wasm_v128_load(out + (p0 + 0) * 4);\n"
+        "    v128_t a1 = wasm_v128_load(out + (p0 + 1) * 4);\n"
+        "    v128_t a2 = wasm_v128_load(out + (p0 + 2) * 4);\n"
+        "    v128_t a3 = wasm_v128_load(out + (p0 + 3) * 4);\n"
+        "    for (int32_t b = 0; b < nb; ++b) {\n"
+        "      int8_t const *wp = wq + b * 128;\n"
+        f"{w_loads}\n"
+        "      v128_t wsv = wasm_v128_load(ws + b * 4);\n"
+        "      int8_t const *xp = xq + (b * nt + p0) * 32;\n"
+        "      float const *xsp = xs + b * nt + p0;\n"
+        "#define LOOPTY_I8KB4(K, ACC) do { \\\n"
+        "        int8_t const *xr = xp + (K) * 32; \\\n"
+        "        v128_t x0 = wasm_i16x8_load8x8(xr), "
+        "x1 = wasm_i16x8_load8x8(xr + 8); \\\n"
+        "        v128_t x2 = wasm_i16x8_load8x8(xr + 16), "
+        "x3 = wasm_i16x8_load8x8(xr + 24); \\\n"
+        f"{row_exprs}\n"
+        "        v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xsp[(K)])); \\\n"
+        "        v128_t hs = loopty_wasm_hsum4_i32x4(d0, d1, d2, d3); \\\n"
+        "        ACC = wasm_f32x4_relaxed_madd("
+        "wasm_f32x4_convert_i32x4(hs), sc, ACC); \\\n"
+        "      } while (0)\n"
+        "      LOOPTY_I8KB4(0, a0); LOOPTY_I8KB4(1, a1);\n"
+        "      LOOPTY_I8KB4(2, a2); LOOPTY_I8KB4(3, a3);\n"
+        "#undef LOOPTY_I8KB4\n"
+        "    }\n"
+        "    wasm_v128_store(out + (p0 + 0) * 4, a0);\n"
+        "    wasm_v128_store(out + (p0 + 1) * 4, a1);\n"
+        "    wasm_v128_store(out + (p0 + 2) * 4, a2);\n"
+        "    wasm_v128_store(out + (p0 + 3) * 4, a3);\n"
+        "  }\n"
+        "  for (; p0 < nt; ++p0) {\n"
+        "    v128_t a0 = wasm_v128_load(out + p0 * 4);\n"
+        "    for (int32_t b = 0; b < nb; ++b) {\n"
+        "      int8_t const *wp = wq + b * 128;\n"
+        "      int8_t const *xr = xq + (b * nt + p0) * 32;\n"
+        "      v128_t x0 = wasm_i16x8_load8x8(xr), x1 = wasm_i16x8_load8x8(xr + 8);\n"
+        "      v128_t x2 = wasm_i16x8_load8x8(xr + 16), "
+        "x3 = wasm_i16x8_load8x8(xr + 24);\n"
+        f"{tail_rows}\n"
+        "      v128_t sc = wasm_f32x4_mul("
+        "wasm_v128_load(ws + b * 4), wasm_f32x4_splat(xs[b * nt + p0]));\n"
+        "      a0 = wasm_f32x4_relaxed_madd("
+        "wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3)), "
+        "sc, a0);\n"
+        "    }\n"
+        "    wasm_v128_store(out + p0 * 4, a0);\n"
+        "  }\n"
+        "}"
+    )
+
+
+def _emit_wasm_w7a8_gemm(*, packed_k16: bool, relaxed: bool) -> str:
+    """Emit 4x2 register-tiled W7A8 GEMM helper (R4K16 or R4K, relaxed or portable)."""
+    fn = (
+        "loopty_wasm_w7a8_gemm_4x2_r4k16"
+        if packed_k16
+        else "loopty_wasm_w7a8_gemm_4x2_r4k"
+    )
+    m_arg = "m4" if packed_k16 else "m_t"
+    k_arg = "nk" if packed_k16 else "K"
+    k_stride = "(size_t)nk * 16" if packed_k16 else "(size_t)K"
+    loop_hdr = (
+        "for (int32_t kb = 0; kb < nk; ++kb)"
+        if packed_k16
+        else "for (int32_t j = 0; j < k16; j += 16)"
+    )
+    x_off = "(size_t)kb * 16" if packed_k16 else "j"
+    w_ptrs = (
+        [f"wp + {r * 16}" if r else "wp" for r in range(4)]
+        if packed_k16
+        else [f"wr{r} + j" for r in range(4)]
+    )
+
+    def _dot_body(two_tok: bool) -> str:
+        out: list[str] = []
+        if packed_k16:
+            out.append("        uint8_t const *wp = wbase + (size_t)kb * 64;")
+        if relaxed:
+            out.append(f"        v128_t xv0 = wasm_v128_load(x0 + {x_off});")
+            if two_tok:
+                out.append(f"        v128_t xv1 = wasm_v128_load(x1 + {x_off});")
+            dot = "wasm_i32x4_relaxed_dot_i8x16_i7x16_add"
+            for r in range(4):
+                if two_tok:
+                    out.append(f"        v128_t w{r} = wasm_v128_load({w_ptrs[r]});")
+                    out.append(f"        a0{r} = {dot}(xv0, w{r}, a0{r});")
+                    out.append(f"        a1{r} = {dot}(xv1, w{r}, a1{r});")
+                else:
+                    out.append(
+                        f"        a{r} = {dot}(xv0, wasm_v128_load({w_ptrs[r]}), a{r});"
+                    )
+        else:
+            out.append(
+                f"        v128_t x0l = wasm_i16x8_load8x8(x0 + {x_off}), "
+                f"x0h = wasm_i16x8_load8x8(x0 + {x_off} + 8);"
+            )
+            if two_tok:
+                out.append(
+                    f"        v128_t x1l = wasm_i16x8_load8x8(x1 + {x_off}), "
+                    f"x1h = wasm_i16x8_load8x8(x1 + {x_off} + 8);"
+                )
+            for r in range(4):
+                out.append(f"        v128_t wb{r} = wasm_v128_load({w_ptrs[r]});")
+                out.append(
+                    f"        v128_t wl{r} = wasm_u16x8_extend_low_u8x16(wb{r}), "
+                    f"wh{r} = wasm_u16x8_extend_high_u8x16(wb{r});"
+                )
+                d0 = (
+                    f"wasm_i32x4_add(wasm_i32x4_dot_i16x8(wl{r}, x0l), "
+                    f"wasm_i32x4_dot_i16x8(wh{r}, x0h))"
+                )
+                if two_tok:
+                    d1 = (
+                        f"wasm_i32x4_add(wasm_i32x4_dot_i16x8(wl{r}, x1l), "
+                        f"wasm_i32x4_dot_i16x8(wh{r}, x1h))"
+                    )
+                    out.append(f"        a0{r} = wasm_i32x4_add(a0{r}, {d0});")
+                    out.append(f"        a1{r} = wasm_i32x4_add(a1{r}, {d1});")
+                else:
+                    out.append(f"        a{r} = wasm_i32x4_add(a{r}, {d0});")
+        return "\n".join(out)
+
+    def _store(iv_expr: str, p_expr: str) -> str:
+        scale = f"wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[{p_expr}]))"
+        val = _c_f32x4_fma(
+            f"wasm_f32x4_convert_i32x4({iv_expr})", scale, "bv", relaxed=relaxed
+        )
+        dst = f"out + (size_t)({p_expr}) * (size_t)stride + (size_t)t * 4"
+        return f"      wasm_v128_store({dst}, {val});"
+
+    lines = [
+        f"static inline void {fn}(",
+        f"    int32_t {m_arg},",
+        f"    int32_t {k_arg},",
+        "    int32_t nt,",
+        "    uint8_t const *__restrict__ w_u7,",
+        "    float const *__restrict__ w_scale,",
+        "    float const *__restrict__ bias,",
+        "    int8_t const *__restrict__ x_q,",
+        "    float const *__restrict__ x_scale,",
+        "    int32_t const *__restrict__ x_sum,",
+        "    float *__restrict__ out) {",
+        f"  int32_t stride = {m_arg} * 4;",
+        f"  size_t k_stride = {k_stride};",
+    ]
+    if not packed_k16:
+        lines.append("  int32_t k16 = K & ~15;")
+    lines.extend(
+        [
+            "  v128_t zero = wasm_i32x4_splat(0), fzero = wasm_f32x4_splat(0.0f);",
+            f"  for (int32_t t = 0; t < {m_arg}; ++t) {{",
+        ]
+    )
+    if packed_k16:
+        lines.append("    uint8_t const *wbase = w_u7 + (size_t)t * (size_t)nk * 64;")
+    else:
+        lines.extend(
+            [
+                "    uint8_t const *wr0 = w_u7 + (size_t)t * 4 * (size_t)K;",
+                "    uint8_t const *wr1 = wr0 + (size_t)K, "
+                "*wr2 = wr1 + (size_t)K, *wr3 = wr2 + (size_t)K;",
+            ]
+        )
+    lines.extend(
+        [
+            "    v128_t wsv = wasm_v128_load(w_scale + (size_t)t * 4);",
+            "    v128_t bv = bias ? wasm_v128_load(bias + (size_t)t * 4) : fzero;",
+            "    int32_t p = 0;",
+            "    for (; p + 1 < nt; p += 2) {",
+            "      v128_t a00 = zero, a01 = zero, a02 = zero, a03 = zero;",
+            "      v128_t a10 = zero, a11 = zero, a12 = zero, a13 = zero;",
+            "      int8_t const *x0 = x_q + (size_t)(p + 0) * k_stride;",
+            "      int8_t const *x1 = x_q + (size_t)(p + 1) * k_stride;",
+            f"      {loop_hdr} {{",
+            _dot_body(two_tok=True),
+            "      }",
+            "      v128_t hs0 = loopty_wasm_hsum4_i32x4(a00, a01, a02, a03);",
+            "      v128_t hs1 = loopty_wasm_hsum4_i32x4(a10, a11, a12, a13);",
+        ]
+    )
+    if not packed_k16:
+        lines.extend(
+            [
+                "      if (k16 < K) {",
+                "        int32_t t00 = 0, t01 = 0, t02 = 0, t03 = 0;",
+                "        int32_t t10 = 0, t11 = 0, t12 = 0, t13 = 0;",
+                "        for (int32_t j = k16; j < K; ++j) {",
+                "          int32_t xv0s = (int32_t)x0[j], xv1s = (int32_t)x1[j];",
+                *(
+                    f"          t0{r} += (int32_t)wr{r}[j] * xv0s; "
+                    f"t1{r} += (int32_t)wr{r}[j] * xv1s;"
+                    for r in range(4)
+                ),
+                "        }",
+                "        hs0 = wasm_i32x4_add("
+                "hs0, wasm_i32x4_make(t00, t01, t02, t03));",
+                "        hs1 = wasm_i32x4_add("
+                "hs1, wasm_i32x4_make(t10, t11, t12, t13));",
+                "      }",
+            ]
+        )
+    lines.extend(
+        [
+            "      v128_t iv0 = wasm_i32x4_sub("
+            "hs0, wasm_i32x4_splat(64 * x_sum[p + 0]));",
+            "      v128_t iv1 = wasm_i32x4_sub("
+            "hs1, wasm_i32x4_splat(64 * x_sum[p + 1]));",
+            _store("iv0", "p + 0"),
+            _store("iv1", "p + 1"),
+            "    }",
+            "    if (p < nt) {",
+            "      v128_t a0 = zero, a1 = zero, a2 = zero, a3 = zero;",
+            "      int8_t const *x0 = x_q + (size_t)p * k_stride;",
+            f"      {loop_hdr} {{",
+            _dot_body(two_tok=False),
+            "      }",
+            "      v128_t hs = loopty_wasm_hsum4_i32x4(a0, a1, a2, a3);",
+        ]
+    )
+    if not packed_k16:
+        lines.extend(
+            [
+                "      if (k16 < K) {",
+                "        int32_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;",
+                "        for (int32_t j = k16; j < K; ++j) {",
+                "          int32_t xv0s = (int32_t)x0[j];",
+                "          t0 += (int32_t)wr0[j] * xv0s; t1 += (int32_t)wr1[j] * xv0s;",
+                "          t2 += (int32_t)wr2[j] * xv0s; t3 += (int32_t)wr3[j] * xv0s;",
+                "        }",
+                "        hs = wasm_i32x4_add(hs, wasm_i32x4_make(t0, t1, t2, t3));",
+                "      }",
+            ]
+        )
+    lines.extend(
+        [
+            "      v128_t iv = wasm_i32x4_sub(hs, wasm_i32x4_splat(64 * x_sum[p]));",
+            _store("iv", "p"),
+            "    }",
+            "  }",
+            "}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+_WASM_SIMD_DOT4_U4_I8_32_PORTABLE = _emit_wasm_dot4_u4_32(
+    mode="portable", batched=False
+)
+_WASM_SIMD_DOT4_U4_I8_32_RELAXED = _emit_wasm_dot4_u4_32(mode="relaxed", batched=False)
+_WASM_SIMD_DOT4_U4_I8_32_RELAXED_I32 = _emit_wasm_dot4_u4_32(
+    mode="relaxed_i32", batched=False
+)
+_WASM_SIMD_DOT4_U4_I8_64_PORTABLE = _emit_wasm_dot4_u4_64(relaxed=False)
+_WASM_SIMD_DOT4_U4_I8_64_RELAXED = _emit_wasm_dot4_u4_64(relaxed=True)
+_WASM_SIMD_DOT4_I8_32_PORTABLE = _emit_wasm_dot4_i8_32(relaxed=False, batched=False)
+_WASM_SIMD_DOT4_I8_32_RELAXED = _emit_wasm_dot4_i8_32(relaxed=True, batched=False)
+_WASM_SIMD_DOT4_U4_I8_32_BATCH_PORTABLE = _emit_wasm_dot4_u4_32(
+    mode="portable", batched=True
+)
+_WASM_SIMD_DOT4_U4_I8_32_BATCH_RELAXED = _emit_wasm_dot4_u4_32(
+    mode="relaxed", batched=True
+)
+_WASM_SIMD_DOT4_U4_I8_32_BATCH_RELAXED_I32 = _emit_wasm_dot4_u4_32(
+    mode="relaxed_i32", batched=True
+)
+_WASM_SIMD_DOT4_I8_32_BATCH_PORTABLE = _emit_wasm_dot4_i8_32(
+    relaxed=False, batched=True
+)
+_WASM_SIMD_DOT4_I8_32_BATCH_RELAXED = _emit_wasm_dot4_i8_32(relaxed=True, batched=True)
 _WASM_SIMD_DOT4_U4_I8_32_KBATCH_RELAXED = _emit_wasm_dot4_u4_kbatch_relaxed()
 
 _WASM_SIMD_DOT4_U4_I8_32_KBATCH_WRAPPER = """\
@@ -1557,110 +1499,7 @@ static inline void loopty_wasm_dot4_u4_i8_32_kbatch(
   }
 }"""
 
-_WASM_SIMD_DOT4_I8_32_KBATCH_RELAXED = """\
-static inline void loopty_wasm_dot4_i8_32_kbatch(
-    int8_t const *__restrict__ wq,
-    float const *__restrict__ ws,
-    int8_t const *__restrict__ xq,
-    float const *__restrict__ xs,
-    float *__restrict__ out,
-    int32_t nb,
-    int32_t nt) {
-  int32_t p0 = 0;
-  for (; p0 + 3 < nt; p0 += 4) {
-    v128_t a0 = wasm_v128_load(out + (p0 + 0) * 4);
-    v128_t a1 = wasm_v128_load(out + (p0 + 1) * 4);
-    v128_t a2 = wasm_v128_load(out + (p0 + 2) * 4);
-    v128_t a3 = wasm_v128_load(out + (p0 + 3) * 4);
-    for (int32_t b = 0; b < nb; ++b) {
-      int8_t const *wp = wq + b * 128;
-      v128_t w0a = wasm_v128_load(wp), w0b = wasm_v128_load(wp + 16);
-      v128_t w1a = wasm_v128_load(wp + 32), w1b = wasm_v128_load(wp + 48);
-      v128_t w2a = wasm_v128_load(wp + 64), w2b = wasm_v128_load(wp + 80);
-      v128_t w3a = wasm_v128_load(wp + 96), w3b = wasm_v128_load(wp + 112);
-      v128_t wsv = wasm_v128_load(ws + b * 4);
-      int8_t const *xp = xq + (b * nt + p0) * 32;
-      float const *xsp = xs + b * nt + p0;
-#define LOOPTY_I8KB4(K, ACC) do { \\
-        int8_t const *xr = xp + (K) * 32; \\
-        v128_t x0 = wasm_i16x8_load8x8(xr), x1 = wasm_i16x8_load8x8(xr + 8); \\
-        v128_t x2 = wasm_i16x8_load8x8(xr + 16), x3 = wasm_i16x8_load8x8(xr + 24); \\
-        v128_t d0 = wasm_i32x4_add( \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0a), x0), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0a), x1)), \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w0b), x2), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w0b), x3))); \\
-        v128_t d1 = wasm_i32x4_add( \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1a), x0), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1a), x1)), \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w1b), x2), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w1b), x3))); \\
-        v128_t d2 = wasm_i32x4_add( \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2a), x0), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2a), x1)), \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w2b), x2), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w2b), x3))); \\
-        v128_t d3 = wasm_i32x4_add( \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3a), x0), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3a), x1)), \\
-            wasm_i32x4_add( \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(w3b), x2), \\
-                wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(w3b), x3))); \\
-        v128_t sc = wasm_f32x4_mul(wsv, wasm_f32x4_splat(xsp[(K)])); \\
-        v128_t hs = loopty_wasm_hsum4_i32x4(d0, d1, d2, d3); \\
-        ACC = wasm_f32x4_relaxed_madd(wasm_f32x4_convert_i32x4(hs), sc, ACC); \\
-      } while (0)
-      LOOPTY_I8KB4(0, a0); LOOPTY_I8KB4(1, a1);
-      LOOPTY_I8KB4(2, a2); LOOPTY_I8KB4(3, a3);
-#undef LOOPTY_I8KB4
-    }
-    wasm_v128_store(out + (p0 + 0) * 4, a0);
-    wasm_v128_store(out + (p0 + 1) * 4, a1);
-    wasm_v128_store(out + (p0 + 2) * 4, a2);
-    wasm_v128_store(out + (p0 + 3) * 4, a3);
-  }
-  for (; p0 < nt; ++p0) {
-    v128_t a0 = wasm_v128_load(out + p0 * 4);
-    for (int32_t b = 0; b < nb; ++b) {
-      int8_t const *wp = wq + b * 128;
-      int8_t const *xr = xq + (b * nt + p0) * 32;
-      v128_t x0 = wasm_i16x8_load8x8(xr), x1 = wasm_i16x8_load8x8(xr + 8);
-      v128_t x2 = wasm_i16x8_load8x8(xr + 16), x3 = wasm_i16x8_load8x8(xr + 24);
-      v128_t d0 = wasm_i32x4_add(
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp), x0),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 8), x1)),
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 16), x2),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 24), x3)));
-      v128_t d1 = wasm_i32x4_add(
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 32), x0),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 40), x1)),
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 48), x2),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 56), x3)));
-      v128_t d2 = wasm_i32x4_add(
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 64), x0),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 72), x1)),
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 80), x2),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 88), x3)));
-      v128_t d3 = wasm_i32x4_add(
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 96), x0),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 104), x1)),
-          wasm_i32x4_add(wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 112), x2),
-                         wasm_i32x4_dot_i16x8(wasm_i16x8_load8x8(wp + 120), x3)));
-      v128_t sc = wasm_f32x4_mul(
-          wasm_v128_load(ws + b * 4), wasm_f32x4_splat(xs[b * nt + p0]));
-      a0 = wasm_f32x4_relaxed_madd(
-          wasm_f32x4_convert_i32x4(loopty_wasm_hsum4_i32x4(d0, d1, d2, d3)), sc, a0);
-    }
-    wasm_v128_store(out + p0 * 4, a0);
-  }
-}"""
+_WASM_SIMD_DOT4_I8_32_KBATCH_RELAXED = _emit_wasm_dot4_i8_kbatch_relaxed()
 
 _WASM_SIMD_DOT4_I8_32_KBATCH_PORTABLE = """\
 static inline void loopty_wasm_dot4_i8_32_kbatch(
@@ -1692,506 +1531,18 @@ _WASM_SIMD_F32X4_PORTABLE_MACROS = """\
 #define LOOPTY_F32X4_MAX(a, b) wasm_f32x4_pmax((a), (b))
 #define LOOPTY_F32X4_MIN(a, b) wasm_f32x4_pmin((a), (b))"""
 
-_WASM_SIMD_W7A8_GEMM_4X2_R4K16_RELAXED = """\
-static inline void loopty_wasm_w7a8_gemm_4x2_r4k16(
-    int32_t m4,
-    int32_t nk,
-    int32_t nt,
-    uint8_t const *__restrict__ w_u7,
-    float const *__restrict__ w_scale,
-    float const *__restrict__ bias,
-    int8_t const *__restrict__ x_q,
-    float const *__restrict__ x_scale,
-    int32_t const *__restrict__ x_sum,
-    float *__restrict__ out) {
-  int32_t stride = m4 * 4;
-  size_t k_stride = (size_t)nk * 16;
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t fzero = wasm_f32x4_splat(0.0f);
-  for (int32_t t = 0; t < m4; ++t) {
-    uint8_t const *wbase = w_u7 + (size_t)t * (size_t)nk * 64;
-    v128_t wsv = wasm_v128_load(w_scale + (size_t)t * 4);
-    v128_t bv = bias ? wasm_v128_load(bias + (size_t)t * 4) : fzero;
-    int32_t p = 0;
-    for (; p + 1 < nt; p += 2) {
-      v128_t a00 = zero, a01 = zero, a02 = zero, a03 = zero;
-      v128_t a10 = zero, a11 = zero, a12 = zero, a13 = zero;
-      int8_t const *x0 = x_q + (size_t)(p + 0) * k_stride;
-      int8_t const *x1 = x_q + (size_t)(p + 1) * k_stride;
-      for (int32_t kb = 0; kb < nk; ++kb) {
-        uint8_t const *wp = wbase + (size_t)kb * 64;
-        v128_t xv0 = wasm_v128_load(x0 + (size_t)kb * 16);
-        v128_t xv1 = wasm_v128_load(x1 + (size_t)kb * 16);
-        v128_t w0 = wasm_v128_load(wp);
-        a00 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w0, a00);
-        a10 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w0, a10);
-        v128_t w1 = wasm_v128_load(wp + 16);
-        a01 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w1, a01);
-        a11 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w1, a11);
-        v128_t w2 = wasm_v128_load(wp + 32);
-        a02 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w2, a02);
-        a12 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w2, a12);
-        v128_t w3 = wasm_v128_load(wp + 48);
-        a03 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w3, a03);
-        a13 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w3, a13);
-      }
-      v128_t iv0 = wasm_i32x4_sub(
-          loopty_wasm_hsum4_i32x4(a00, a01, a02, a03),
-          wasm_i32x4_splat(64 * x_sum[p + 0]));
-      v128_t iv1 = wasm_i32x4_sub(
-          loopty_wasm_hsum4_i32x4(a10, a11, a12, a13),
-          wasm_i32x4_splat(64 * x_sum[p + 1]));
-      wasm_v128_store(
-          out + (size_t)(p + 0) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_relaxed_madd(
-              wasm_f32x4_convert_i32x4(iv0),
-              wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 0])),
-              bv));
-      wasm_v128_store(
-          out + (size_t)(p + 1) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_relaxed_madd(
-              wasm_f32x4_convert_i32x4(iv1),
-              wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 1])),
-              bv));
-    }
-    if (p < nt) {
-      v128_t a0 = zero, a1 = zero, a2 = zero, a3 = zero;
-      int8_t const *x0 = x_q + (size_t)p * k_stride;
-      for (int32_t kb = 0; kb < nk; ++kb) {
-        uint8_t const *wp = wbase + (size_t)kb * 64;
-        v128_t xv0 = wasm_v128_load(x0 + (size_t)kb * 16);
-        a0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wp), a0);
-        a1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wp + 16), a1);
-        a2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wp + 32), a2);
-        a3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wp + 48), a3);
-      }
-      v128_t iv = wasm_i32x4_sub(
-          loopty_wasm_hsum4_i32x4(a0, a1, a2, a3),
-          wasm_i32x4_splat(64 * x_sum[p]));
-      wasm_v128_store(
-          out + (size_t)p * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_relaxed_madd(
-              wasm_f32x4_convert_i32x4(iv),
-              wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p])),
-              bv));
-    }
-  }
-}"""
-
-_WASM_SIMD_W7A8_GEMM_4X2_R4K16_PORTABLE = """\
-static inline void loopty_wasm_w7a8_gemm_4x2_r4k16(
-    int32_t m4,
-    int32_t nk,
-    int32_t nt,
-    uint8_t const *__restrict__ w_u7,
-    float const *__restrict__ w_scale,
-    float const *__restrict__ bias,
-    int8_t const *__restrict__ x_q,
-    float const *__restrict__ x_scale,
-    int32_t const *__restrict__ x_sum,
-    float *__restrict__ out) {
-  int32_t stride = m4 * 4;
-  size_t k_stride = (size_t)nk * 16;
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t fzero = wasm_f32x4_splat(0.0f);
-  for (int32_t t = 0; t < m4; ++t) {
-    uint8_t const *wbase = w_u7 + (size_t)t * (size_t)nk * 64;
-    v128_t wsv = wasm_v128_load(w_scale + (size_t)t * 4);
-    v128_t bv = bias ? wasm_v128_load(bias + (size_t)t * 4) : fzero;
-    int32_t p = 0;
-    for (; p + 1 < nt; p += 2) {
-      v128_t a00 = zero, a01 = zero, a02 = zero, a03 = zero;
-      v128_t a10 = zero, a11 = zero, a12 = zero, a13 = zero;
-      int8_t const *x0 = x_q + (size_t)(p + 0) * k_stride;
-      int8_t const *x1 = x_q + (size_t)(p + 1) * k_stride;
-      for (int32_t kb = 0; kb < nk; ++kb) {
-        uint8_t const *wp = wbase + (size_t)kb * 64;
-        v128_t x0l = wasm_i16x8_load8x8(x0 + (size_t)kb * 16);
-        v128_t x0h = wasm_i16x8_load8x8(x0 + (size_t)kb * 16 + 8);
-        v128_t x1l = wasm_i16x8_load8x8(x1 + (size_t)kb * 16);
-        v128_t x1h = wasm_i16x8_load8x8(x1 + (size_t)kb * 16 + 8);
-        v128_t wb0 = wasm_v128_load(wp);
-        v128_t wl0 = wasm_u16x8_extend_low_u8x16(wb0);
-        v128_t wh0 = wasm_u16x8_extend_high_u8x16(wb0);
-        a00 = wasm_i32x4_add(
-            a00,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl0, x0l), wasm_i32x4_dot_i16x8(wh0, x0h)));
-        a10 = wasm_i32x4_add(
-            a10,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl0, x1l), wasm_i32x4_dot_i16x8(wh0, x1h)));
-        v128_t wb1 = wasm_v128_load(wp + 16);
-        v128_t wl1 = wasm_u16x8_extend_low_u8x16(wb1);
-        v128_t wh1 = wasm_u16x8_extend_high_u8x16(wb1);
-        a01 = wasm_i32x4_add(
-            a01,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl1, x0l), wasm_i32x4_dot_i16x8(wh1, x0h)));
-        a11 = wasm_i32x4_add(
-            a11,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl1, x1l), wasm_i32x4_dot_i16x8(wh1, x1h)));
-        v128_t wb2 = wasm_v128_load(wp + 32);
-        v128_t wl2 = wasm_u16x8_extend_low_u8x16(wb2);
-        v128_t wh2 = wasm_u16x8_extend_high_u8x16(wb2);
-        a02 = wasm_i32x4_add(
-            a02,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl2, x0l), wasm_i32x4_dot_i16x8(wh2, x0h)));
-        a12 = wasm_i32x4_add(
-            a12,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl2, x1l), wasm_i32x4_dot_i16x8(wh2, x1h)));
-        v128_t wb3 = wasm_v128_load(wp + 48);
-        v128_t wl3 = wasm_u16x8_extend_low_u8x16(wb3);
-        v128_t wh3 = wasm_u16x8_extend_high_u8x16(wb3);
-        a03 = wasm_i32x4_add(
-            a03,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl3, x0l), wasm_i32x4_dot_i16x8(wh3, x0h)));
-        a13 = wasm_i32x4_add(
-            a13,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl3, x1l), wasm_i32x4_dot_i16x8(wh3, x1h)));
-      }
-      v128_t iv0 = wasm_i32x4_sub(
-          loopty_wasm_hsum4_i32x4(a00, a01, a02, a03),
-          wasm_i32x4_splat(64 * x_sum[p + 0]));
-      v128_t iv1 = wasm_i32x4_sub(
-          loopty_wasm_hsum4_i32x4(a10, a11, a12, a13),
-          wasm_i32x4_splat(64 * x_sum[p + 1]));
-      wasm_v128_store(
-          out + (size_t)(p + 0) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_add(
-              bv,
-              wasm_f32x4_mul(
-                  wasm_f32x4_convert_i32x4(iv0),
-                  wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 0])))));
-      wasm_v128_store(
-          out + (size_t)(p + 1) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_add(
-              bv,
-              wasm_f32x4_mul(
-                  wasm_f32x4_convert_i32x4(iv1),
-                  wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 1])))));
-    }
-    if (p < nt) {
-      v128_t a0 = zero, a1 = zero, a2 = zero, a3 = zero;
-      int8_t const *x0 = x_q + (size_t)p * k_stride;
-      for (int32_t kb = 0; kb < nk; ++kb) {
-        uint8_t const *wp = wbase + (size_t)kb * 64;
-        v128_t x0l = wasm_i16x8_load8x8(x0 + (size_t)kb * 16);
-        v128_t x0h = wasm_i16x8_load8x8(x0 + (size_t)kb * 16 + 8);
-        v128_t wb0 = wasm_v128_load(wp);
-        a0 = wasm_i32x4_add(
-            a0,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb0), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb0), x0h)));
-        v128_t wb1 = wasm_v128_load(wp + 16);
-        a1 = wasm_i32x4_add(
-            a1,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb1), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb1), x0h)));
-        v128_t wb2 = wasm_v128_load(wp + 32);
-        a2 = wasm_i32x4_add(
-            a2,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb2), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb2), x0h)));
-        v128_t wb3 = wasm_v128_load(wp + 48);
-        a3 = wasm_i32x4_add(
-            a3,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb3), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb3), x0h)));
-      }
-      v128_t iv = wasm_i32x4_sub(
-          loopty_wasm_hsum4_i32x4(a0, a1, a2, a3),
-          wasm_i32x4_splat(64 * x_sum[p]));
-      wasm_v128_store(
-          out + (size_t)p * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_add(
-              bv,
-              wasm_f32x4_mul(
-                  wasm_f32x4_convert_i32x4(iv),
-                  wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p])))));
-    }
-  }
-}"""
-
-_WASM_SIMD_W7A8_GEMM_4X2_R4K_RELAXED = """\
-static inline void loopty_wasm_w7a8_gemm_4x2_r4k(
-    int32_t m_t,
-    int32_t K,
-    int32_t nt,
-    uint8_t const *__restrict__ w_u7,
-    float const *__restrict__ w_scale,
-    float const *__restrict__ bias,
-    int8_t const *__restrict__ x_q,
-    float const *__restrict__ x_scale,
-    int32_t const *__restrict__ x_sum,
-    float *__restrict__ out) {
-  int32_t stride = m_t * 4;
-  int32_t k16 = K & ~15;
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t fzero = wasm_f32x4_splat(0.0f);
-  for (int32_t t = 0; t < m_t; ++t) {
-    uint8_t const *wr0 = w_u7 + (size_t)t * 4 * (size_t)K;
-    uint8_t const *wr1 = wr0 + (size_t)K;
-    uint8_t const *wr2 = wr1 + (size_t)K;
-    uint8_t const *wr3 = wr2 + (size_t)K;
-    v128_t wsv = wasm_v128_load(w_scale + (size_t)t * 4);
-    v128_t bv = bias ? wasm_v128_load(bias + (size_t)t * 4) : fzero;
-    int32_t p = 0;
-    for (; p + 1 < nt; p += 2) {
-      v128_t a00 = zero, a01 = zero, a02 = zero, a03 = zero;
-      v128_t a10 = zero, a11 = zero, a12 = zero, a13 = zero;
-      int8_t const *x0 = x_q + (size_t)(p + 0) * (size_t)K;
-      int8_t const *x1 = x_q + (size_t)(p + 1) * (size_t)K;
-      for (int32_t j = 0; j < k16; j += 16) {
-        v128_t xv0 = wasm_v128_load(x0 + j);
-        v128_t xv1 = wasm_v128_load(x1 + j);
-        v128_t w0 = wasm_v128_load(wr0 + j);
-        a00 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w0, a00);
-        a10 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w0, a10);
-        v128_t w1 = wasm_v128_load(wr1 + j);
-        a01 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w1, a01);
-        a11 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w1, a11);
-        v128_t w2 = wasm_v128_load(wr2 + j);
-        a02 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w2, a02);
-        a12 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w2, a12);
-        v128_t w3 = wasm_v128_load(wr3 + j);
-        a03 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, w3, a03);
-        a13 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv1, w3, a13);
-      }
-      v128_t hs0 = loopty_wasm_hsum4_i32x4(a00, a01, a02, a03);
-      v128_t hs1 = loopty_wasm_hsum4_i32x4(a10, a11, a12, a13);
-      if (k16 < K) {
-        int32_t t00 = 0, t01 = 0, t02 = 0, t03 = 0;
-        int32_t t10 = 0, t11 = 0, t12 = 0, t13 = 0;
-        for (int32_t j = k16; j < K; ++j) {
-          int32_t xv0s = (int32_t)x0[j], xv1s = (int32_t)x1[j];
-          t00 += (int32_t)wr0[j] * xv0s; t10 += (int32_t)wr0[j] * xv1s;
-          t01 += (int32_t)wr1[j] * xv0s; t11 += (int32_t)wr1[j] * xv1s;
-          t02 += (int32_t)wr2[j] * xv0s; t12 += (int32_t)wr2[j] * xv1s;
-          t03 += (int32_t)wr3[j] * xv0s; t13 += (int32_t)wr3[j] * xv1s;
-        }
-        hs0 = wasm_i32x4_add(hs0, wasm_i32x4_make(t00, t01, t02, t03));
-        hs1 = wasm_i32x4_add(hs1, wasm_i32x4_make(t10, t11, t12, t13));
-      }
-      v128_t iv0 = wasm_i32x4_sub(hs0, wasm_i32x4_splat(64 * x_sum[p + 0]));
-      v128_t iv1 = wasm_i32x4_sub(hs1, wasm_i32x4_splat(64 * x_sum[p + 1]));
-      wasm_v128_store(
-          out + (size_t)(p + 0) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_relaxed_madd(
-              wasm_f32x4_convert_i32x4(iv0),
-              wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 0])),
-              bv));
-      wasm_v128_store(
-          out + (size_t)(p + 1) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_relaxed_madd(
-              wasm_f32x4_convert_i32x4(iv1),
-              wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 1])),
-              bv));
-    }
-    if (p < nt) {
-      v128_t a0 = zero, a1 = zero, a2 = zero, a3 = zero;
-      int8_t const *x0 = x_q + (size_t)p * (size_t)K;
-      for (int32_t j = 0; j < k16; j += 16) {
-        v128_t xv0 = wasm_v128_load(x0 + j);
-        a0 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wr0 + j), a0);
-        a1 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wr1 + j), a1);
-        a2 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wr2 + j), a2);
-        a3 = wasm_i32x4_relaxed_dot_i8x16_i7x16_add(xv0, wasm_v128_load(wr3 + j), a3);
-      }
-      v128_t hs = loopty_wasm_hsum4_i32x4(a0, a1, a2, a3);
-      if (k16 < K) {
-        int32_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;
-        for (int32_t j = k16; j < K; ++j) {
-          int32_t xv0s = (int32_t)x0[j];
-          t0 += (int32_t)wr0[j] * xv0s;
-          t1 += (int32_t)wr1[j] * xv0s;
-          t2 += (int32_t)wr2[j] * xv0s;
-          t3 += (int32_t)wr3[j] * xv0s;
-        }
-        hs = wasm_i32x4_add(hs, wasm_i32x4_make(t0, t1, t2, t3));
-      }
-      v128_t iv = wasm_i32x4_sub(hs, wasm_i32x4_splat(64 * x_sum[p]));
-      wasm_v128_store(
-          out + (size_t)p * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_relaxed_madd(
-              wasm_f32x4_convert_i32x4(iv),
-              wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p])),
-              bv));
-    }
-  }
-}"""
-
-_WASM_SIMD_W7A8_GEMM_4X2_R4K_PORTABLE = """\
-static inline void loopty_wasm_w7a8_gemm_4x2_r4k(
-    int32_t m_t,
-    int32_t K,
-    int32_t nt,
-    uint8_t const *__restrict__ w_u7,
-    float const *__restrict__ w_scale,
-    float const *__restrict__ bias,
-    int8_t const *__restrict__ x_q,
-    float const *__restrict__ x_scale,
-    int32_t const *__restrict__ x_sum,
-    float *__restrict__ out) {
-  int32_t stride = m_t * 4;
-  int32_t k16 = K & ~15;
-  v128_t zero = wasm_i32x4_splat(0);
-  v128_t fzero = wasm_f32x4_splat(0.0f);
-  for (int32_t t = 0; t < m_t; ++t) {
-    uint8_t const *wr0 = w_u7 + (size_t)t * 4 * (size_t)K;
-    uint8_t const *wr1 = wr0 + (size_t)K;
-    uint8_t const *wr2 = wr1 + (size_t)K;
-    uint8_t const *wr3 = wr2 + (size_t)K;
-    v128_t wsv = wasm_v128_load(w_scale + (size_t)t * 4);
-    v128_t bv = bias ? wasm_v128_load(bias + (size_t)t * 4) : fzero;
-    int32_t p = 0;
-    for (; p + 1 < nt; p += 2) {
-      v128_t a00 = zero, a01 = zero, a02 = zero, a03 = zero;
-      v128_t a10 = zero, a11 = zero, a12 = zero, a13 = zero;
-      int8_t const *x0 = x_q + (size_t)(p + 0) * (size_t)K;
-      int8_t const *x1 = x_q + (size_t)(p + 1) * (size_t)K;
-      for (int32_t j = 0; j < k16; j += 16) {
-        v128_t x0l = wasm_i16x8_load8x8(x0 + j), x0h = wasm_i16x8_load8x8(x0 + j + 8);
-        v128_t x1l = wasm_i16x8_load8x8(x1 + j), x1h = wasm_i16x8_load8x8(x1 + j + 8);
-        v128_t wb0 = wasm_v128_load(wr0 + j);
-        v128_t wl0 = wasm_u16x8_extend_low_u8x16(wb0);
-        v128_t wh0 = wasm_u16x8_extend_high_u8x16(wb0);
-        a00 = wasm_i32x4_add(
-            a00,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl0, x0l), wasm_i32x4_dot_i16x8(wh0, x0h)));
-        a10 = wasm_i32x4_add(
-            a10,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl0, x1l), wasm_i32x4_dot_i16x8(wh0, x1h)));
-        v128_t wb1 = wasm_v128_load(wr1 + j);
-        v128_t wl1 = wasm_u16x8_extend_low_u8x16(wb1);
-        v128_t wh1 = wasm_u16x8_extend_high_u8x16(wb1);
-        a01 = wasm_i32x4_add(
-            a01,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl1, x0l), wasm_i32x4_dot_i16x8(wh1, x0h)));
-        a11 = wasm_i32x4_add(
-            a11,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl1, x1l), wasm_i32x4_dot_i16x8(wh1, x1h)));
-        v128_t wb2 = wasm_v128_load(wr2 + j);
-        v128_t wl2 = wasm_u16x8_extend_low_u8x16(wb2);
-        v128_t wh2 = wasm_u16x8_extend_high_u8x16(wb2);
-        a02 = wasm_i32x4_add(
-            a02,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl2, x0l), wasm_i32x4_dot_i16x8(wh2, x0h)));
-        a12 = wasm_i32x4_add(
-            a12,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl2, x1l), wasm_i32x4_dot_i16x8(wh2, x1h)));
-        v128_t wb3 = wasm_v128_load(wr3 + j);
-        v128_t wl3 = wasm_u16x8_extend_low_u8x16(wb3);
-        v128_t wh3 = wasm_u16x8_extend_high_u8x16(wb3);
-        a03 = wasm_i32x4_add(
-            a03,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl3, x0l), wasm_i32x4_dot_i16x8(wh3, x0h)));
-        a13 = wasm_i32x4_add(
-            a13,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wl3, x1l), wasm_i32x4_dot_i16x8(wh3, x1h)));
-      }
-      v128_t hs0 = loopty_wasm_hsum4_i32x4(a00, a01, a02, a03);
-      v128_t hs1 = loopty_wasm_hsum4_i32x4(a10, a11, a12, a13);
-      if (k16 < K) {
-        int32_t t00 = 0, t01 = 0, t02 = 0, t03 = 0;
-        int32_t t10 = 0, t11 = 0, t12 = 0, t13 = 0;
-        for (int32_t j = k16; j < K; ++j) {
-          int32_t xv0s = (int32_t)x0[j], xv1s = (int32_t)x1[j];
-          t00 += (int32_t)wr0[j] * xv0s; t10 += (int32_t)wr0[j] * xv1s;
-          t01 += (int32_t)wr1[j] * xv0s; t11 += (int32_t)wr1[j] * xv1s;
-          t02 += (int32_t)wr2[j] * xv0s; t12 += (int32_t)wr2[j] * xv1s;
-          t03 += (int32_t)wr3[j] * xv0s; t13 += (int32_t)wr3[j] * xv1s;
-        }
-        hs0 = wasm_i32x4_add(hs0, wasm_i32x4_make(t00, t01, t02, t03));
-        hs1 = wasm_i32x4_add(hs1, wasm_i32x4_make(t10, t11, t12, t13));
-      }
-      v128_t iv0 = wasm_i32x4_sub(hs0, wasm_i32x4_splat(64 * x_sum[p + 0]));
-      v128_t iv1 = wasm_i32x4_sub(hs1, wasm_i32x4_splat(64 * x_sum[p + 1]));
-      wasm_v128_store(
-          out + (size_t)(p + 0) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_add(
-              bv,
-              wasm_f32x4_mul(
-                  wasm_f32x4_convert_i32x4(iv0),
-                  wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 0])))));
-      wasm_v128_store(
-          out + (size_t)(p + 1) * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_add(
-              bv,
-              wasm_f32x4_mul(
-                  wasm_f32x4_convert_i32x4(iv1),
-                  wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p + 1])))));
-    }
-    if (p < nt) {
-      v128_t a0 = zero, a1 = zero, a2 = zero, a3 = zero;
-      int8_t const *x0 = x_q + (size_t)p * (size_t)K;
-      for (int32_t j = 0; j < k16; j += 16) {
-        v128_t x0l = wasm_i16x8_load8x8(x0 + j), x0h = wasm_i16x8_load8x8(x0 + j + 8);
-        v128_t wb0 = wasm_v128_load(wr0 + j);
-        a0 = wasm_i32x4_add(
-            a0,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb0), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb0), x0h)));
-        v128_t wb1 = wasm_v128_load(wr1 + j);
-        a1 = wasm_i32x4_add(
-            a1,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb1), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb1), x0h)));
-        v128_t wb2 = wasm_v128_load(wr2 + j);
-        a2 = wasm_i32x4_add(
-            a2,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb2), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb2), x0h)));
-        v128_t wb3 = wasm_v128_load(wr3 + j);
-        a3 = wasm_i32x4_add(
-            a3,
-            wasm_i32x4_add(
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(wb3), x0l),
-                wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(wb3), x0h)));
-      }
-      v128_t hs = loopty_wasm_hsum4_i32x4(a0, a1, a2, a3);
-      if (k16 < K) {
-        int32_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;
-        for (int32_t j = k16; j < K; ++j) {
-          int32_t xv0s = (int32_t)x0[j];
-          t0 += (int32_t)wr0[j] * xv0s;
-          t1 += (int32_t)wr1[j] * xv0s;
-          t2 += (int32_t)wr2[j] * xv0s;
-          t3 += (int32_t)wr3[j] * xv0s;
-        }
-        hs = wasm_i32x4_add(hs, wasm_i32x4_make(t0, t1, t2, t3));
-      }
-      v128_t iv = wasm_i32x4_sub(hs, wasm_i32x4_splat(64 * x_sum[p]));
-      wasm_v128_store(
-          out + (size_t)p * (size_t)stride + (size_t)t * 4,
-          wasm_f32x4_add(
-              bv,
-              wasm_f32x4_mul(
-                  wasm_f32x4_convert_i32x4(iv),
-                  wasm_f32x4_mul(wsv, wasm_f32x4_splat(x_scale[p])))));
-    }
-  }
-}"""
+_WASM_SIMD_W7A8_GEMM_4X2_R4K16_RELAXED = _emit_wasm_w7a8_gemm(
+    packed_k16=True, relaxed=True
+)
+_WASM_SIMD_W7A8_GEMM_4X2_R4K16_PORTABLE = _emit_wasm_w7a8_gemm(
+    packed_k16=True, relaxed=False
+)
+_WASM_SIMD_W7A8_GEMM_4X2_R4K_RELAXED = _emit_wasm_w7a8_gemm(
+    packed_k16=False, relaxed=True
+)
+_WASM_SIMD_W7A8_GEMM_4X2_R4K_PORTABLE = _emit_wasm_w7a8_gemm(
+    packed_k16=False, relaxed=False
+)
 
 _WASM_SIMD_PADE_TANH_F32X4 = """\
 static inline v128_t loopty_wasm_pade_tanh_f32x4(v128_t x) {
@@ -5032,8 +4383,63 @@ def _coerce_scalar(value: Any, dtype: np.dtype) -> int | float:
     return int(value)
 
 
-def _align_up(offset: int, align: int = 16) -> int:
-    return (offset + align - 1) & ~(align - 1)
+def _instantiate_wasmtime(
+    wasm_bytes: bytes, *, relaxed_simd: bool = False
+) -> tuple[Any, Any, Any, int]:
+    """Instantiate ``wasm_bytes`` in ``wasmtime`` -> ``(store, exports, mem, base)``."""
+    import wasmtime
+
+    config = wasmtime.Config()
+    config.wasm_simd = True
+    if relaxed_simd and hasattr(config, "wasm_relaxed_simd"):
+        config.wasm_relaxed_simd = True
+    engine = wasmtime.Engine(config)
+    store = wasmtime.Store(engine)
+    module = wasmtime.Module(engine, wasm_bytes)
+    instance = wasmtime.Instance(store, module, [])
+    exports = instance.exports(store)
+    mem = exports["memory"]
+    heap_base = 65536
+    if "__heap_base" in exports:
+        heap_base = int(exports["__heap_base"].value(store))
+    return store, exports, mem, heap_base
+
+
+def _grow_wasmtime_memory(mem: Any, store: Any, required_end: int) -> int:
+    """Grow linear memory to ``required_end`` bytes and return its host address."""
+    import ctypes
+
+    current_bytes = mem.data_len(store)
+    if required_end > current_bytes:
+        extra_pages = (required_end - current_bytes + 65535) // 65536
+        mem.grow(store, extra_pages)
+    return ctypes.addressof(mem.data_ptr(store).contents)
+
+
+def _run_js_runner_script(
+    runtime_bin: str,
+    script: str,
+    meta: Mapping[str, Any],
+    *,
+    tmp_dir: Path,
+    error_label: str = "WebAssembly execution",
+) -> str:
+    """Write ``runner.cjs`` + ``meta.json`` in ``tmp_dir``, run, and return stdout."""
+    runner_path = tmp_dir / "runner.cjs"
+    meta_path = tmp_dir / "meta.json"
+    runner_path.write_text(script, encoding="utf-8")
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    proc = subprocess.run(
+        [runtime_bin, str(runner_path), str(meta_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"{error_label} via {runtime_bin!r} failed:\n{proc.stderr}"
+        )
+    return proc.stdout
 
 
 def _run_with_wasmtime(
@@ -5047,23 +4453,10 @@ def _run_with_wasmtime(
     import ctypes
     import time
 
-    import wasmtime
-
-    config = wasmtime.Config()
-    config.wasm_simd = True
-    if mod.relaxed_simd and hasattr(config, "wasm_relaxed_simd"):
-        config.wasm_relaxed_simd = True
-    engine = wasmtime.Engine(config)
-    store = wasmtime.Store(engine)
-    module = wasmtime.Module(engine, mod.wasm_bytes)
-    instance = wasmtime.Instance(store, module, [])
-    exports = instance.exports(store)
-    mem = exports["memory"]
+    store, exports, mem, heap_base = _instantiate_wasmtime(
+        mod.wasm_bytes, relaxed_simd=mod.relaxed_simd
+    )
     fn = exports[sig.name]
-
-    heap_base = 65536
-    if "__heap_base" in exports:
-        heap_base = int(exports["__heap_base"].value(store))
 
     cursor = _align_up(heap_base, 16)
     offsets: dict[str, tuple[int, int, tuple[int, ...], np.dtype]] = {}
@@ -5079,13 +4472,7 @@ def _run_with_wasmtime(
         else:
             call_args.append(bound[p.name])
 
-    current_bytes = mem.data_len(store)
-    if cursor > current_bytes:
-        extra_pages = (cursor - current_bytes + 65535) // 65536
-        mem.grow(store, extra_pages)
-
-    base_ptr = mem.data_ptr(store)
-    base_addr = ctypes.addressof(base_ptr.contents)
+    base_addr = _grow_wasmtime_memory(mem, store, cursor)
     for p in sig.params:
         if p.is_pointer:
             ptr, nbytes, _shape, _dt = offsets[p.name]
@@ -5191,9 +4578,6 @@ def _run_with_js_runtime(
         tmp = Path(tmpdir)
         in_path = tmp / "in.bin"
         out_path = tmp / "out.bin"
-        meta_path = tmp / "meta.json"
-        runner_path = tmp / "runner.cjs"
-        runner_path.write_text(_NODE_RUNNER_SCRIPT)
 
         in_chunks: list[bytes] = []
         in_offset = 0
@@ -5238,18 +4622,10 @@ def _run_with_js_runtime(
             "warmup": warmup,
             "iters": iters,
         }
-        meta_path.write_text(json.dumps(meta))
-
-        proc = subprocess.run(
-            [runtime_bin, str(runner_path), str(meta_path)],
-            capture_output=True,
-            text=True,
+        stdout = _run_js_runner_script(
+            runtime_bin, _NODE_RUNNER_SCRIPT, meta, tmp_dir=tmp
         )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"WebAssembly execution via {runtime_bin!r} failed:\n{proc.stderr}"
-            )
-        timing = json.loads(proc.stdout.strip())
+        timing = json.loads(stdout.strip())
         out_bytes = out_path.read_bytes()
 
         outputs: dict[str, np.ndarray] = {}

@@ -32,16 +32,8 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-from loopty import (
-    Arr,
-    Fin,
-    RooflineDelta,
-    Schedule,
-    diff_roofline,
-    kernel,
-    legal_moves,
-    reduce_sum,
-)
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.evolve import RooflineDelta, diff_roofline, legal_moves
 from loopty.precision import (
     PRECISION_SPECS,
     PrecisionPlan,

@@ -17,15 +17,14 @@ from loopty import (
     compile_pipeline,
     dims,
     emit_pipeline_c,
-    encoder_stack,
     kernel,
     pipeline_from_program,
     program,
     reduce_sum,
 )
+from loopty.blocks import encoder_stack
 from loopty.pipeline import (
     BufferSpec,
-    ScratchBuffer,
     emit_wasm_pipeline_driver,
     plan_wasm_arena,
 )
@@ -628,61 +627,16 @@ def test_concrete_shape_mismatch_across_stages_raises_clear_error() -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# 5. Deprecation of ScratchBuffer & Pipeline(..., scratch=...) with compat
-# ---------------------------------------------------------------------------
+def test_removed_scratch_buffer_and_pipeline_scratch_arg() -> None:
+    """Dead ScratchBuffer class and Pipeline(..., scratch=...) parameter are gone."""
+    import loopty.pipeline as pipe_mod
 
-
-def test_scratch_buffer_and_pipeline_scratch_emit_deprecation_and_still_work() -> None:
-    """ScratchBuffer and scratch= warn with DeprecationWarning and stay working."""
-    with pytest.warns(
-        DeprecationWarning,
-        match=r"ScratchBuffer.*Pipeline\(\.\.\., scratch=\.\.\.\).*deprecated",
-    ):
-        sb = ScratchBuffer("t1", shape=("N",), dtype=np.float32, alignment=64)
-
-    assert sb.name == "t1"
-    assert sb.shape == ("N",)
-    assert sb.dtype is np.float32
-    assert sb.alignment == 64
-
-    with pytest.warns(
-        DeprecationWarning,
-        match=r"ScratchBuffer.*Pipeline\(\.\.\., scratch=\.\.\.\).*deprecated",
-    ):
-        pipe = Pipeline(
-            "legacy_scratch_pipe",
-            [
-                Stage(_scale_f32, args={"x": "x", "alpha": "alpha", "out": "t1"}),
-                Stage(_relu_f32, args={"x": "t1", "out": "out"}),
-            ],
-            inputs={
-                "x": BufferSpec("x", shape=("N",), dtype=np.float32),
-                "alpha": BufferSpec("alpha", dtype=np.float32, is_scalar=True),
-            },
-            outputs={"out": BufferSpec("out", shape=("N",), dtype=np.float32)},
-            scratch={"t1": sb},
-            size_hints={"N": 16},
-        )
-
-    plan = pipe.plan_arena()
-    assert plan.verify_disjoint() is True
-    assert plan.allocations["t1"].shape == (16,)
-
-    x = np.linspace(-3.0, 3.0, 16, dtype=np.float32)
-    out = np.zeros(16, dtype=np.float32)
-    compile_pipeline(pipe, target="c")(x=x, alpha=1.5, out=out)
-    np.testing.assert_allclose(
-        out, np.maximum(x * np.float32(1.5), np.float32(0.0)), rtol=1e-6
-    )
-
-    # Passing empty scratch=() emits NO DeprecationWarning
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
+    assert not hasattr(pipe_mod, "ScratchBuffer")
+    with pytest.raises(TypeError):
         Pipeline(
-            "empty_scratch_ok",
+            "removed_scratch_kwarg",
             [Stage(_relu_f32, args={"x": "x", "out": "out"})],
             inputs={"x": BufferSpec("x", shape=(8,), dtype=np.float32)},
             outputs={"out": BufferSpec("out", shape=(8,), dtype=np.float32)},
-            scratch=(),
+            scratch=(),  # type: ignore[call-arg]
         )

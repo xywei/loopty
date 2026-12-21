@@ -18,10 +18,10 @@ from loopty import (
     Pipeline,
     Schedule,
     dims,
-    encoder_stack,
     kernel,
     reduce_sum,
 )
+from loopty.blocks import encoder_stack
 from loopty.pipeline import (
     BufferSpec,
     DynamicDimHook,

@@ -11,20 +11,16 @@ import loopy as lp
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    Fin,
+from loopty import Arr, Fin, Real, Schedule, kernel
+from loopty.cli import main as cli_main
+from loopty.migrate import (
     MigrationCertificate,
     MigrationDraft,
-    Real,
-    Schedule,
     from_cuda,
     from_loopy,
     from_opencl,
-    kernel,
     verify_migration,
 )
-from loopty.cli import main as cli_main
 
 
 @pytest.fixture(scope="module")
@@ -50,7 +46,6 @@ for name in (
     "from_loopy", "from_opencl", "from_cuda",
     "verify_migration", "MigrationDraft", "MigrationCertificate",
 ):
-    getattr(loopty, name)
     getattr(loopty.migrate, name)
 bad = [m for m in ("loopy", "islpy", "pyopencl") if m in sys.modules]
 assert not bad, f"eagerly imported: {bad}"
