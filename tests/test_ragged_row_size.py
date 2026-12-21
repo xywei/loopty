@@ -39,6 +39,7 @@ from loopty import (
     reduce_sum,
 )
 from loopty.executor import emit_code
+from loopty.oracle import IslOracle
 
 pytest.importorskip("loopy")
 
@@ -312,12 +313,21 @@ def test_a_cell_picked_by_a_row_length_is_refused_with_the_loop_to_write() -> No
 
 @pytest.mark.parametrize("kern", [*NAMED, *COUNTED], ids=lambda k: k.__name__)
 def test_the_guard_discharges_the_obligations(kern) -> None:
-    facts = kern.facts()
+    """The rules state in-bounds facts ``ASSUMED``; the isl oracle decides them,
+    as ``lanky check`` arranges it."""
+    oracle = IslOracle()
+    facts = [
+        (oracle.establish(fact) or fact) if oracle.can_establish(fact) else fact
+        for fact in kern.facts()
+    ]
     refuted = [f for f in facts if f.status is Status.REFUTED]
     assert not refuted, [(f.statement, f.provenance) for f in refuted]
     for fact in facts:
         if fact.kind in ("nonempty", "in-bounds"):
-            assert fact.status is Status.DECIDED, (fact.statement, fact.provenance)
+            assert fact.status in (Status.DECIDED, Status.PROVED), (
+                fact.statement,
+                fact.provenance,
+            )
     faithful = [f for f in facts if f.kind == "trace-faithful"]
     assert faithful and faithful[0].status is Status.TESTED, faithful[0].provenance
 
