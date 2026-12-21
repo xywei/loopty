@@ -33,12 +33,14 @@ from loopty import (
     argmax,
     argmin,
     dims,
+    facts_for,
     kernel,
     reduce_max,
     reduce_min,
     reduce_sum,
 )
 from loopty.executor import emit_code
+from loopty.interpret import InterpretError, interpret
 from loopty.oracle import IslOracle
 
 pytest.importorskip("loopy")
@@ -161,6 +163,56 @@ def last_by_index(val: Arr[Fin[n], grp, Real], last: Arr[Fin[n], Real]):
             last[r] = 0.0
 
 
+@kernel
+def started_length(
+    starts: Arr[Fin[n + 1], Nat],
+    val: Arr[Fin[n], Ragged[starts], Real],  # noqa: F821
+    length: Arr[Fin[n], Int],
+):
+    """The length of each row, through offsets the kernel declares."""
+    for r in length.dom:
+        length[r] = val.dom[r].size
+
+
+@kernel
+def next_row_length(val: Arr[Fin[n], grp, Real], out: Arr[Fin[n], Int]):
+    """The length of the next row, which the last row has none of."""
+    for r in out.dom:
+        out[r] = val.dom[r + 1].size
+
+
+@kernel
+def next_row_guarded(val: Arr[Fin[n], grp, Real], out: Arr[Fin[n], Int]):
+    """:func:`next_row_length` as a guard."""
+    for r in out.dom:
+        if val.dom[r + 1].size > 0:
+            out[r] = 1
+        else:
+            out[r] = 0
+
+
+@kernel
+def next_row_counted(
+    cnt: Arr[Fin[n], Nat],
+    val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
+    out: Arr[Fin[n], Int],
+):
+    """:func:`next_row_length` over the counts-array form."""
+    for r in out.dom:
+        out[r] = val.dom[r + 1].size
+
+
+@kernel
+def next_row_started(
+    starts: Arr[Fin[n + 1], Nat],
+    val: Arr[Fin[n], Ragged[starts], Real],  # noqa: F821
+    out: Arr[Fin[n], Int],
+):
+    """:func:`next_row_length` through offsets the kernel declares."""
+    for r in out.dom:
+        out[r] = val.dom[r + 1].size
+
+
 NAMED = (
     smallest_in_row,
     largest_in_row,
@@ -170,6 +222,8 @@ NAMED = (
     forward_difference,
 )
 COUNTED = (counted_smallest, counted_mean)
+#: Each reads the length of row ``r + 1`` at the last row ``r``, which has none.
+PAST_THE_LAST = (next_row_length, next_row_guarded, next_row_counted, next_row_started)
 
 #: Row offsets with an empty row first, in the middle, last, and everywhere.
 LAYOUTS = {
@@ -311,7 +365,9 @@ def test_a_cell_picked_by_a_row_length_is_refused_with_the_loop_to_write() -> No
 # {{{ the obligations
 
 
-@pytest.mark.parametrize("kern", [*NAMED, *COUNTED], ids=lambda k: k.__name__)
+@pytest.mark.parametrize(
+    "kern", [*NAMED, *COUNTED, started_length], ids=lambda k: k.__name__
+)
 def test_the_guard_discharges_the_obligations(kern) -> None:
     """The rules state in-bounds facts ``ASSUMED``; the isl oracle decides them,
     as ``lanky check`` arranges it."""
@@ -330,6 +386,63 @@ def test_the_guard_discharges_the_obligations(kern) -> None:
             )
     faithful = [f for f in facts if f.kind == "trace-faithful"]
     assert faithful and faithful[0].status is Status.TESTED, faithful[0].provenance
+
+
+def sized_facts(kern) -> list:
+    """The in-bounds facts of the reads a row's length makes, as isl decides them."""
+    oracle = IslOracle()
+    return [
+        oracle.establish(fact) or fact
+        for fact in facts_for(kern.trace(), owner=kern.__name__)
+        if fact.kind == "in-bounds" and "reads as a size" in fact.statement
+    ]
+
+
+@pytest.mark.parametrize("kern", PAST_THE_LAST, ids=lambda k: k.__name__)
+def test_the_length_of_a_row_past_the_last_is_an_in_bounds_finding(kern) -> None:
+    """``val.dom[r + 1].size`` at the last ``r`` reads the offsets past their end.
+
+    Through the counts, the declared offsets, or offsets the lowering adds,
+    which no array of the kernel holds: there the row is stated over the
+    family's rows, and refuted all the same.
+    """
+    found = sized_facts(kern)
+    refuted = [fact for fact in found if fact.status is Status.REFUTED]
+    assert refuted, [(fact.statement, fact.status) for fact in found]
+    if kern in (next_row_length, next_row_guarded):
+        assert all("of the ragged family" in fact.statement for fact in refuted)
+
+
+@pytest.mark.parametrize(
+    "kern",
+    (smallest_in_row, row_mean, counted_smallest, started_length),
+    ids=lambda k: k.__name__,
+)
+def test_the_length_of_a_row_in_range_is_in_bounds(kern) -> None:
+    found = sized_facts(kern)
+    assert found, kern.__name__
+    assert all(fact.status in (Status.DECIDED, Status.PROVED) for fact in found), [
+        (fact.statement, fact.status) for fact in found
+    ]
+
+
+def test_a_row_past_the_last_is_refused_natively_and_by_the_interpreter() -> None:
+    offsets = LAYOUTS["middle"]
+    counts = np.diff(offsets)
+    values = distinct_values(int(offsets[-1]))
+    named = {"val": Arr.ragged(offsets=offsets, values=values)}
+    cases = (
+        (next_row_length, named),
+        (next_row_guarded, named),
+        (next_row_counted, {"cnt": counts, "val": Arr.ragged(counts, values=values)}),
+        (next_row_started, {"starts": offsets, **named}),
+    )
+    for kern, arrays in cases:
+        with pytest.raises(IndexError):
+            kern(**arrays, out=np.zeros(offsets.size - 1, np.int64))
+        out = np.zeros(offsets.size - 1, np.int64)
+        with pytest.raises((IndexError, InterpretError)):
+            interpret(kern.term, {**arrays, "out": out})
 
 
 def test_a_minimum_under_the_guard_is_never_of_nothing() -> None:
