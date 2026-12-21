@@ -140,6 +140,7 @@ from loopty._trace.proxies import (  # noqa: F401
     _GatherView,
     _key_of,
     _key_text,
+    _loop_targets,
     _negated,
     _PieceIterator,
     _reads_assignee,
