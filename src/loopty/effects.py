@@ -1,10 +1,4 @@
-"""Finite happens-before checks for declared memory effects.
-
-Input order defines the required order of conflicting effects. It supplies
-execution order only *within* each agent. Between agents the caller must
-declare synchronization guarantees. A resource names one alias class,
-including the physical owner when allocations are distinct.
-"""
+"""Finite happens-before checks for declared memory effects."""
 
 from __future__ import annotations
 
@@ -144,13 +138,7 @@ def check(
     *,
     reference: Iterable[Event] | None = None,
 ) -> Check:
-    """Check a proposed execution in topological order.
-
-    Supply the original reference when reordering events. Resource access
-    sets must agree, but agent assignment, asynchronous implementation and
-    effect-free handoffs can change. This checks declared ordering, not
-    equivalence of event implementations, hardware realization or liveness.
-    """
+    """Check a proposed execution in topological order."""
     events = tuple(events)
     by_name = _index(events)
     source = events if reference is None else tuple(reference)

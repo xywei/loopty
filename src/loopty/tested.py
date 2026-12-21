@@ -1,28 +1,4 @@
-"""Claims settled by running them: an accuracy row in the ledger, and no more.
-
-Some of what a file claims is about numbers no decision procedure reads: that
-a quadrature converges at its order, that pytential's Green identity holds on a
-curve to the accuracy its expansions promise. Such a claim is checked by
-running it, and the ledger should show it as that, beside the facts isl
-decided and Lean proved, rather than leave it to a print statement::
-
-    @tested
-    def green_identity():
-        \"\"\"S(du/dn) - D(u) - u/2 falls as the panels shrink, at QBX order 5.\"\"\"
-        orders = ...
-        return min(orders) > 3.4, f"orders {orders}"
-
-The function takes nothing and returns whether the claim held, alone or with
-a line saying what was measured. The docstring's first line is the claim, and
-it is what ``lanky check`` prints. The row is ``tested``, decided by ``run``,
-when the function returns true, and ``refuted`` when it returns false or
-raises, with what it measured or the error as the reason. A run is evidence
-about the inputs it ran on and never a proof, so nothing here is offered to
-an oracle, and no claim made this way reads more than ``tested``.
-
-Calling the decorated function runs it, as ``python file.py`` does, and
-returns what the function returns. ``lanky check`` runs it once, for the row.
-"""
+"""Claims settled by running them: an accuracy row in the ledger, and no more."""
 
 from __future__ import annotations
 
@@ -42,16 +18,7 @@ KIND = "tested"
 
 
 class Tested:
-    """A claim checked by running a function: ``tested``, or ``refuted``.
-
-    Not a test class, whatever its name: pytest, which collects a class
-    called ``Test...`` from a module that imports it, leaves it alone.
-
-    Attributes:
-        fn: The function, which takes no arguments and returns a ``bool``, or
-            a ``bool`` and a string saying what it measured.
-        statement: The claim, the first line of the docstring.
-    """
+    """A claim checked by running a function: ``tested``, or ``refuted``."""
 
     __test__ = False
 
@@ -82,13 +49,7 @@ class Tested:
         return self.fn()
 
     def outcome(self) -> tuple[bool, str]:
-        """Run the claim: whether it held, and what was measured, or the error.
-
-        A ``bool`` alone (numpy's too) is read as the verdict with nothing
-        measured; a pair as the verdict and the measurement. Anything else is
-        refused, since a number or a string returned by mistake would read as
-        true.
-        """
+        """Run the claim: whether it held, and what was measured, or the error."""
         try:
             result = self.fn()
         except Exception as exc:  # noqa: BLE001 - the error is the row's reason

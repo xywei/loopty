@@ -1,46 +1,4 @@
-"""loopty's facts stated for Lean: isl decides, Lean checks.
-
-The design idea. isl decides every fact of :mod:`loopty.typing` and every cast
-of :mod:`loopty.schedule` in milliseconds, at the trust of a decision
-procedure. isl produces no proofs, only verdicts, so a fact it decided reads
-``decided``. Lean can re-decide the same fact on its own, and does: each fact
-is stated as a lanky term, a guarded universal, and lanky's Lean oracle proves
-it with ``omega`` (:mod:`lanky.obligations`). A fact Lean proves reads
-``proved``.
-
-That is worth something only if Lean's statement is independent of isl's
-work. So every statement here is built from loopty's own description of the
-kernel (:mod:`loopty.description`): the loops' names, bounds and guards as
-loopty wrote them for isl, the subscripts as the tracer recorded them, the
-source order as the 2d+1 vectors :mod:`loopty.flow` defines, and a
-schedule's steps as the maps each step wrote (:class:`loopty.schedule.Step`).
-Never from a set isl computed: no dependence relation, no image, no
-coalesced or simplified set. A fact over such a set is not stated, and says
-why, and stays ``decided``.
-
-isl's work is used, but only as hints, which Lean re-checks and which carry
-no trust (see :mod:`lanky.obligations`): the functional form of a step's map
-as the witness that the step is total, the pieces of ``lexmax`` as the
-witness of an existential, and isl's counterexample to a refuted fact, at
-which Lean proves the fact false. A wrong hint leaves a goal ``omega``
-cannot close, and a wrong counterexample one Lean cannot prove false, which
-the ledger names.
-
-A fact is stated as parts, each a closed term proved on its own: one per
-place an access is made over, one per dependence class of a cast. A part
-reads like the claim on a whiteboard::
-
-    ∀ (n : Int) (cnt : Int → Int) (r j : Int),
-      n ≥ 0 → (0 ≤ r ∧ r < n ∧ 0 ≤ j ∧ j < cnt r ∧ cnt r ≥ 0) →
-      0 ≤ r ∧ r < n ∧ 0 ≤ j ∧ j < cnt r
-
-A reflected array cell, ``cnt[r]`` in a ragged bound, is the application
-``cnt r``: an atom for ``omega`` as its parameter is one for isl.
-
-Nothing here runs unless Lean is asked: a fact's question carries a function
-that states it (:attr:`loopty.oracle.Subset.lean`), which lanky's Lean oracle
-calls, and a check without Lean costs nothing more than before.
-"""
+"""loopty's facts stated for Lean: isl decides, Lean checks."""
 
 from __future__ import annotations
 
@@ -110,11 +68,7 @@ __all__ = [
 
 
 def _lanky_obligations() -> Any:
-    """lanky's obligation types, imported when Lean asks, never with loopty.
-
-    A lanky without them has a Lean oracle that never asks, so loopty runs
-    against it as before.
-    """
+    """lanky's obligation types, imported when Lean asks, never with loopty."""
     import lanky.obligations
 
     return lanky.obligations
@@ -125,10 +79,6 @@ def _lanky_obligations() -> Any:
 
 def _names(expr: Any, out: dict[str, int], bound: frozenset[str] = frozenset()) -> None:
     """Collect the free names of ``expr``: a variable's arity is 0, an array's its rank.
-
-    Raises:
-        Unstatable: If a name is read both as a number and as an array, or as
-            arrays of two ranks.
     """
 
     def note(name: str, arity: int) -> None:
@@ -180,11 +130,7 @@ def _names(expr: Any, out: dict[str, int], bound: frozenset[str] = frozenset()) 
 
 
 def _array_sort(rank: int, element: Any = Int) -> Any:
-    """``Int → Int → Int`` for a rank-two array: a cell is an integer atom.
-
-    ``element`` is what a cell is, ``Int`` but for an array of reals in a
-    claim about them, whose cells are ``Real`` (:func:`discharged_obligation`).
-    """
+    """``Int → Int → Int`` for a rank-two array: a cell is an integer atom."""
     sort: Any = element
     for _ in range(rank):
         sort = FnType(Int, sort)
@@ -192,15 +138,7 @@ def _array_sort(rank: int, element: Any = Int) -> Any:
 
 
 class Claim:
-    """One part's term, built up: its coordinates, hypotheses, and goal.
-
-    The variables of the closed term are the coordinates the builder made
-    (:meth:`coordinates`), and every other name the hypotheses and the goal
-    mention: a size or a scalar of the kernel, an ``Int``, and an array whose
-    cells a bound or a subscript reads, a function from its indices. A size
-    of the kernel (:func:`loopty.flow.size_names`) is not negative, as isl is
-    told of every size, and the claim says so.
-    """
+    """One part's term, built up: its coordinates, hypotheses, and goal."""
 
     def __init__(
         self,
@@ -302,11 +240,7 @@ def _equal(left: Sequence[Any], right: Sequence[Any]) -> Any:
 
 
 def _described(domain: Any, what: str) -> Description:
-    """The description loopty kept on ``domain``, or why there is none.
-
-    Raises:
-        Unstatable: For a set isl computed.
-    """
+    """The description loopty kept on ``domain``, or why there is none."""
     found = description_of(domain)
     if found is None:
         raise Unstatable(
@@ -317,12 +251,7 @@ def _described(domain: Any, what: str) -> Description:
 
 
 def _said(term: Term, stmt_id: str) -> str:
-    """A statement of ``term`` as a message names it: ``y[r] = ... (f.py:3)``.
-
-    By its text and line (:class:`loopty.source.Named`), which a part's
-    label and a reason name it by; a part's name keeps its id, which Lean
-    reads.
-    """
+    """A statement of ``term`` as a message names it: ``y[r] = ... (f.py:3)``."""
     from loopty.handles import statement_names
 
     return statement_names(term)(stmt_id)
@@ -335,12 +264,7 @@ def _added(stmt: Stmt) -> bool:
 
 
 def _cell(term: Term, stmt: Stmt, array: str, indices: Sequence[Any]) -> str:
-    """``R[box, a, b]``: a cell ``stmt`` reaches, with the loops the source names.
-
-    Not ``R[box_0, a_1, b_1]``, as a program renames its calls' loops and
-    sums apart (:func:`loopty.source.as_spelled`); a statement loopty adds
-    reaches ``a cell of R``, by loops a program made for it.
-    """
+    """``R[box, a, b]``: a cell ``stmt`` reaches, with the loops the source names."""
     if _added(stmt):
         return f"a cell of {array}"
     spelled = as_spelled(stmt, *indices, binders=term.binders)
@@ -371,10 +295,6 @@ def _affine(expr: Any) -> bool:
 @dataclass(frozen=True)
 class Stated:
     """How a fact is stated for Lean: a function of isl's verdict, kept on its question.
-
-    :attr:`loopty.oracle.Subset.lean` and the other questions hold one, and
-    their ``lean_obligation()`` calls it with what :func:`loopty.oracle.decide`
-    answers, so that a refuted fact is stated with its counterexample.
     """
 
     state: Callable[[Any], Any]
@@ -390,19 +310,7 @@ def _declined(reason: str) -> Any:
 
 
 def cited(guards: Sequence[str], theorems: Sequence[Any]) -> dict[str, Any]:
-    """The citations of a part that states ``theorems`` as hypotheses, as keywords.
-
-    ``guards`` are the rendered conjuncts of the part's guard, and each
-    theorem's statement is the conjunct that renders as its term. Each is
-    lanky's one citation, ``Citation(theorem, hypothesis=position)``
-    (``lanky.citations.Citation``), and lanky's Lean oracle restates it from
-    the text the theorem's own command proved, so a printer that dropped a
-    condition of the theorem cannot hand the part a hypothesis that proves
-    anything; a part whose conjunct is not the theorem's statement is
-    refused before Lean is asked. A theorem with no fact id names nothing to
-    restate from, and a lanky without citations, 0.4.0 and before, gets no
-    keyword: it prints the statement as it always did.
-    """
+    """The citations of a part that states ``theorems`` as hypotheses, as keywords."""
     lanky = _lanky_obligations()
     if "citations" not in getattr(lanky.Part, "__dataclass_fields__", {}):
         return {}
@@ -428,12 +336,7 @@ def cited(guards: Sequence[str], theorems: Sequence[Any]) -> dict[str, Any]:
 
 
 def _citation_maker(lanky: Any) -> Any:
-    """How this lanky names a part's hypothesis that restates a theorem, or ``None``.
-
-    lanky's one citation, ``lanky.citations.Citation(theorem,
-    hypothesis=position)``; a lanky of before it, whose parts named theirs
-    with ``lanky.obligations.Citation(position, fact id, name)``, that one.
-    """
+    """How this lanky names a part's hypothesis that restates a theorem, or ``None``."""
     try:
         from lanky.citations import Citation
     except ImportError:
@@ -461,12 +364,6 @@ ISL_ONLY = (
 @dataclass(frozen=True)
 class IslOnly:
     """The claim of a fact isl decided from sets it computed, which Lean is not asked.
-
-    A fact with no term reads as one isl did not decide, to the coverage
-    report and to ``--verbose``; a fact with this one says it is isl's, and
-    why Lean is not asked about it. The ``definedness`` fact of
-    :meth:`loopty.schedule.Schedule.substitute` has it: it is decided over the
-    dependences of what the substitution leaves, which isl computes.
     """
 
     reason: str = ISL_ONLY
@@ -494,18 +391,7 @@ def _obligation(
     refuted: bool = False,
     decider: str = "isl",
 ) -> Any:
-    """The obligation of ``parts``; a refuted one is checked at its counterexample.
-
-    A fact isl refuted is offered to Lean only as its counterexample, which
-    Lean proves the claim false at. With none that can be stated, Lean is not
-    asked at all: were the parts offered as a claim, a proof of them would
-    read ``proved`` where isl refuted, and the refutation would be lost.
-
-    ``decider`` names who decided the claim and found its hints, which the
-    ledger's LEAN line counts the fact under; ``""`` for a claim nobody but
-    Lean decides, a program's postcondition unfolded from what its calls
-    store (:mod:`loopty.unfolding`).
-    """
+    """The obligation of ``parts``; a refuted one is checked at its counterexample."""
     if refuted and counterexample is None:
         return _declined(REFUTED_UNSTATED)
     lanky = _lanky_obligations()
@@ -550,14 +436,7 @@ def _reflected_cells(
 def _counterexample(
     part: Any, point: Mapping[str, int], text: str, conditions: Sequence[Any] = ()
 ) -> Any:
-    """A counterexample to ``part``, with a value for each of its variables.
-
-    Variables the point does not reach (a size that is not one of isl's
-    parameters, since nothing in the question mentions it) take ``0``,
-    which a size's non-negativity allows. For an array-valued point, isl
-    supplies consistent values for the cells needed by the part, fixing the
-    original scalar witness and any coordinates the solver already observed.
-    """
+    """A counterexample to ``part``, with a value for each of its variables."""
     counter = _lanky_obligations().Counterexample
     if any(isinstance(sort, FnType) for _, sort in part.term.binders):
         if "tables" not in counter.__dataclass_fields__:
@@ -594,18 +473,7 @@ def in_bounds_obligation(
     text: str,
     verdict: Any,
 ) -> Any:
-    """The in-bounds fact of one access, one part per place it is made over.
-
-    ``places`` are what :func:`loopty.typing.in_bounds_facts` gathers for the
-    access: ``(indices, inames, domain)``, the access made over the loops
-    ``inames`` at the points of ``domain``. ``cells`` is the set of cells the
-    array has, which :func:`loopty.flow.cell_set` built and described. Each
-    part says: every point of the domain reaches a cell of the array.
-
-    A refuted fact is stated with its counterexample: isl names a cell
-    outside the array, and the instance that reaches it is read off the
-    access, as a hint.
-    """
+    """The in-bounds fact of one access, one part per place it is made over."""
     try:
         cell_set = _described(cells, f"the cells of {array}")
         parts = []
@@ -684,14 +552,7 @@ def mixed_in_bounds_obligation(
     text: str,
     verdict: Any,
 ) -> Any:
-    """An access with mixed subscripts in bounds, every axis of it.
-
-    One part: at every point of the domain, if each index read from an array
-    of a ``Fin`` sort is a point of that sort, which is what the type says
-    and the contract and the element-sort facts keep, the cell is a cell of
-    the array, on every axis. isl decided the affine axes alone; Lean checks
-    the whole access, the typed axes from their sort.
-    """
+    """An access with mixed subscripts in bounds, every axis of it."""
     indices, inames, domain = place
     try:
         cell_set = _described(cells, f"the cells of {text}")
@@ -734,16 +595,7 @@ def offset_in_bounds_obligation(
     text: str,
     verdict: Any,
 ) -> Any:
-    """An access whose subscripts do arithmetic on cells of index arrays, in bounds.
-
-    One part: at every point of the domain, if each cell an index reads is in
-    the range its sort gives it (``0 <= idx[i] < m`` for ``Fin[m]``), which
-    is what the contract and the element-sort facts keep, the cell the
-    access reaches is a cell of the array, on every axis. ``cells_read`` is
-    ``(cell, low, high)`` per cell, ``high`` excluded. isl decided it with
-    each cell a dimension over that range; Lean checks it with the cells as
-    they are.
-    """
+    """An access whose subscripts do arithmetic on cells of index arrays, in bounds."""
     indices, inames, domain = place
     try:
         cell_set = _described(cells, f"the cells of {text}")
@@ -775,13 +627,7 @@ def offset_in_bounds_obligation(
 def disjoint_writes_obligation(
     term: Term, stmt: Stmt, array: str, indices: Sequence[Any], verdict: Any
 ) -> Any:
-    """Distinct instances of ``stmt`` write distinct cells of ``array``.
-
-    One part: two points of the statement's domain that differ write cells
-    that differ. A write isl widened, through an index that is no affine
-    expression, is about every cell and not the one written, and is not
-    stated. A refuted fact is stated with isl's pair.
-    """
+    """Distinct instances of ``stmt`` write distinct cells of ``array``."""
     if not all(_affine(index) for index in indices):
         return _declined(
             f"the write {array}[...] has an index isl does not read exactly, so isl "
@@ -863,13 +709,7 @@ def element_sort_obligation(
 def argument_obligation(
     term: Term, call: Any, value: Any, sort: Any, verdict: Any
 ) -> Any:
-    """A scalar a call passes is a point of its sort, at every point of the call.
-
-    One part: at every point of the call's domain (the caller's loops and the
-    binders of the sums around the call, as loopty described them), ``0 <=
-    v`` and, for ``Fin[m]``, ``v < m``, the value and the bound in the
-    caller's names (:func:`loopty.typing.call_facts`).
-    """
+    """A scalar a call passes is a point of its sort, at every point of the call."""
     try:
         domain = _described(call.domain, f"the points of the call {call.label}")
         claim = Claim(term, taken=frozenset(call.inames))
@@ -898,11 +738,7 @@ def argument_obligation(
 def distinct_arguments_obligation(
     term: Term, call: Any, pairs: Sequence[tuple[Any, Any]], verdict: Any
 ) -> Any:
-    """Two rows of one array a call passes are two rows, at every point of it.
-
-    One part: at every point of the call's domain, the indices the two rows
-    fix differ on one of the axes both fix.
-    """
+    """Two rows of one array a call passes are two rows, at every point of it."""
     try:
         domain = _described(call.domain, f"the points of the call {call.label}")
         claim = Claim(term, taken=frozenset(call.inames))
@@ -932,12 +768,7 @@ def distinct_arguments_obligation(
 
 
 def lexicographically_before(first: Sequence[Any], second: Sequence[Any]) -> Any:
-    """``first`` before ``second`` in lexicographic order, as a lanky proposition.
-
-    ``a0 < b0 ∨ (a0 = b0 ∧ (a1 < b1 ∨ ...))``, with the positions both sides
-    hold as numbers settled here: a time vector's constants, which say where
-    a statement sits among its siblings, mostly are.
-    """
+    """``first`` before ``second`` in lexicographic order, as a lanky proposition."""
     out: Any = False
     for a, b in reversed(list(zip(first, second, strict=True))):
         if isinstance(a, int) and isinstance(b, int):
@@ -982,14 +813,7 @@ def _footprint_place(
     domain: Any,
     tag: str,
 ) -> list[Any]:
-    """The loops one access of ``stmt`` is made in, at an instance ``coords``.
-
-    An access inside a sum is made at the sum's binders too, which are
-    variables of their own here, in the sum's domain; one made once per row,
-    the length of a ragged row, at the outer loops of the instance. Either way
-    the access's domain is a hypothesis, as the footprint intersects with it
-    (:func:`loopty.flow.footprints`).
-    """
+    """The loops one access of ``stmt`` is made in, at an instance ``coords``."""
     own = len(stmt.inames)
     if len(inames) > own:
         extra = claim.coordinates(inames[own:], tag)
@@ -1020,16 +844,7 @@ def _access_label(
 
 
 def ordering_obligation(term: Term, verdict: Any) -> Any:
-    """The source order runs every dependence forward, one part per pair of accesses.
-
-    A dependence is *defined* as two instances that touch one cell, one of
-    them writing it, which the source runs in that order
-    (:func:`loopty.flow.dependences`), so each part is that definition and
-    its conclusion: the claim holds by it, and Lean checks it holds of the
-    footprints and the time vectors loopty wrote, whatever isl made of them.
-    An access whose index isl does not read exactly touches every cell of
-    its array, as its footprint does.
-    """
+    """The source order runs every dependence forward, one part per pair of accesses."""
     lanky = _lanky_obligations()
     depth = flow.instance_space_depth(term)
     try:
@@ -1097,11 +912,7 @@ def _both(first: Any, second: Any) -> tuple[Any, Any]:
 
 
 def _time_map(stmt: Stmt, inames: Sequence[str], depth: int) -> Any:
-    """``{ [loops] -> [time] }``: the 2d+1 vector of :func:`loopty.flow.schedule_of`.
-
-    Over ``inames``, which may hold a sum's binders after the statement's
-    loops; they do not move the time, since a sum runs inside one instance.
-    """
+    """``{ [loops] -> [time] }``: the 2d+1 vector of :func:`loopty.flow.schedule_of`."""
     order = stmt.order or (0,) * (len(stmt.inames) + 1)
     time: list[str] = []
     for k in range(depth):
@@ -1112,16 +923,7 @@ def _time_map(stmt: Stmt, inames: Sequence[str], depth: int) -> Any:
 
 
 def stated_writers(term: Term, writers: Sequence[Stmt]) -> list[Stmt]:
-    """Writers whose domain is where they store: none under a guard isl cannot state.
-
-    A guard conjunct isl cannot state (:attr:`loopty.term.Stmt.unnarrowed`,
-    ``if x[i] > 0:``) leaves a statement's domain wider than the
-    instances that store, so an instance of it in its domain is no witness
-    that a cell was stored. Such a writer counts for nothing towards a cell
-    being written, as :func:`loopty.flow.definedness` counts it. The flag of
-    a checked point a program puts before a call is no such guard: no
-    statement runs where one is set.
-    """
+    """Writers whose domain is where they store: none under a guard isl cannot state."""
     from lanky.terms import Subscript
 
     flags = {
@@ -1142,21 +944,7 @@ def written_before(
     places: Sequence[tuple],
     owed: bool = False,
 ) -> tuple[Any, list[list[Any]]] | None:
-    """Whether every read of ``array`` sees a cell an earlier instance wrote.
-
-    ``places`` are ``(statement, indices, inames, domain)`` of each read, and
-    ``writers`` the statements that store into the array. For each read,
-    each writer gives the pairs of a reading point and a writing instance of
-    one cell, the write before the read in the source order; the read is
-    defined where some writer gives one. ``None`` when isl shows a read that
-    is not, which a kernel may well mean (it reads what the array held when
-    the call started), or when a read or a write is one isl cannot list,
-    which a write under a guard isl cannot state is (:func:`stated_writers`
-    says which writers to ask about).
-    Otherwise the question, the union of the reads no write precedes, an
-    empty set, and the pairs, read by read and writer by writer, for the
-    witness (:func:`defined_obligation`).
-    """
+    """Whether every read of ``array`` sees a cell an earlier instance wrote."""
     depth = flow.instance_space_depth(term)
     sizes = flow.size_names(term)
     if not writers or len(stated_writers(term, writers)) != len(writers):
@@ -1225,12 +1013,6 @@ def defined_obligation(
     verdict: Any,
 ) -> Any:
     """Every read of ``array`` sees a cell an earlier instance wrote: a ∀∃, witnessed.
-
-    One part per read: at every point of the read's domain, some writer has
-    an instance in its domain that writes the cell read, earlier in the
-    source order. The goal is a disjunction, one existential per writer, and
-    its witness is isl's ``lexmax`` of the writing instances, in pieces: the
-    region each writer is the witness in, a writer after the ones before it.
     """
     lanky = _lanky_obligations()
     depth = flow.instance_space_depth(term)
@@ -1304,11 +1086,7 @@ def _writer_pieces(
     reflected: Mapping[str, Any],
     multiple: bool,
 ) -> list[Any]:
-    """isl's witness of who wrote each cell read: ``lexmax``, writer after writer.
-
-    A hint: a region isl gives that this cannot write as a proposition, or a
-    function it cannot write as terms, leaves the part without one.
-    """
+    """isl's witness of who wrote each cell read: ``lexmax``, writer after writer."""
     lanky = _lanky_obligations()
     pieces = []
     taken = None
@@ -1450,22 +1228,7 @@ def single_assignment_obligation(
     places: Sequence[tuple],
     verdict: Any,
 ) -> Any:
-    """No cell of ``array`` is stored twice, or read before its store.
-
-    The fact :mod:`loopty.dataflow` decides a postcondition under.
-
-    One part per pair of statements that store into the array, a statement
-    with itself among them: two instances, distinct where they are of one
-    statement, store into cells that differ. And one part per read of the
-    array and statement that stores into it: an instance that stores the
-    cell an instance reads runs before it, in the source order, and so is
-    not the instance that reads, which reads before it stores. A
-    read whose index isl does not read exactly is about every cell, as its
-    footprint is, so no instance may store into the array after it. A read
-    made at a statement's outer loops alone, the length of a ragged row, is
-    taken at every instance of the row, its inner loops free, as isl takes
-    it.
-    """
+    """No cell of ``array`` is stored twice, or read before its store."""
     lanky = _lanky_obligations()
     depth = flow.instance_space_depth(term)
     parts = []
@@ -1554,13 +1317,7 @@ def single_assignment_obligation(
 def conjunct_obligations(
     questions: Sequence[Any], labels: Sequence[str], verdict: Any
 ) -> Any:
-    """A conjunction, each conjunct decided on its own: their parts, together.
-
-    A kernel's postcondition decided under what its statements store
-    (:mod:`loopty.dataflow`) is one question per conjunct, each stated as
-    :func:`discharged_obligation` states it; a conjunct not stated for Lean
-    leaves the claim unstated, with its reason.
-    """
+    """A conjunction, each conjunct decided on its own: their parts, together."""
     from dataclasses import replace
 
     parts = []
@@ -1595,15 +1352,7 @@ _UNPRINTABLE = ("Sum", "Abs", "Elementary", "Quotient")
 def _statable(
     expr: Any, arrays: frozenset[str], names: frozenset[str], reals: bool = False
 ) -> bool:
-    """Whether ``expr`` is integer arithmetic over ``names`` and cells of ``arrays``.
-
-    A hypothesis about a real cell, read over the integers, would be another
-    hypothesis, one that may give Lean what the reals do not; it is left
-    out, which can only make the claim harder. With ``reals``, the cells of
-    an array of reals, a real scalar, a float and true division are
-    arithmetic too, which Mathlib's dialect states (:func:`discharged_obligation`);
-    a sum of loopty's is not, whatever the dialect.
-    """
+    """Whether ``expr`` is integer arithmetic over ``names`` and cells of ``arrays``."""
     found: dict[str, int] = {}
     try:
         _names(expr, found)
@@ -1652,28 +1401,7 @@ def discharged_obligation(
     verdict: Any,
     sorts: tuple[tuple[str, Any], ...] = (),
 ) -> Any:
-    """A claim isl decided under hypotheses (:func:`loopty.hypotheses.discharge`).
-
-    One part: at every point of the claim's domain, the hypotheses isl used
-    imply the claim. A hypothesis is a claim about the program's arrays (a
-    callee's postcondition, a theorem it cites, a type its contract checks),
-    and an array is a function of its indices here, so the part holds of
-    every array the hypotheses hold of. A universal hypothesis is what
-    ``omega`` does not instantiate, and the instances isl took of it, at the
-    cells the claim reads, are the part's hints. A hypothesis or a part of
-    one that is not integer arithmetic over integer arrays is left out, as
-    isl leaves it out (:func:`_statable`).
-
-    ``sorts`` names what is real (``Real``): arrays of reals and real
-    scalars, which a claim about what a kernel stores may read
-    (:mod:`loopty.dataflow`). A claim that reads one is a part about reals,
-    printed in Mathlib's dialect and closed by ``linarith``
-    (:attr:`lanky.obligations.Part.mathlib`), its arrays of reals functions
-    into ``ℝ``; isl decided it with each equation of reals an atom, which
-    is what ``linarith`` does with them too. A goal ``¬g ∨ b``, the claim
-    of a universal with a guard, is stated with ``g`` among the hypotheses
-    and ``b`` as the goal, which says the same and ``linarith`` can read.
-    """
+    """A claim isl decided under hypotheses (:func:`loopty.hypotheses.discharge`)."""
     lanky = _lanky_obligations()
     real = dict(sorts)
     reals = bool(real) and "mathlib" in getattr(lanky.Part, "__dataclass_fields__", {})
@@ -1740,10 +1468,7 @@ def discharged_obligation(
 
 
 def _split_guard(goal: Any) -> tuple[list[Any], Any]:
-    """``¬g ∨ b`` as ``([g], b)``: a guarded claim's guard among the hypotheses.
-
-    Any other goal is ``([], goal)``. The two say the same at every point.
-    """
+    """``¬g ∨ b`` as ``([g], b)``: a guarded claim's guard among the hypotheses."""
     if (
         isinstance(goal, LogicalOr)
         and len(goal.children) == 2
@@ -1779,27 +1504,7 @@ _SPLIT_VALUES = 4
 
 
 def shadow_hints(term: Any) -> Any:
-    """isl's case splits for a part ``omega`` did not close: a fallback hint.
-
-    ``omega`` has no dark or grey shadows: it eliminates over the reals and
-    can miss that the integers in between are none (Pugh's example, ``27 <=
-    11x + 13y <= 45`` and ``-10 <= 7x - 9y <= 4``). Two splits give it the
-    cases a person would:
-
-    - *by rational bounds*: the variable whose values the hypotheses confine,
-      over the rationals, to the fewest integers, at most four, split on each
-      of them (``x = 1 ∨ x = 2``). The bounds are isl's, of the set scaled by
-      :data:`_SCALE`, rounded outward, so the split holds of every point of
-      the hypotheses;
-    - *by the carrying level*: a hypothesis that is a disjunction, the source
-      order of a dependence (``t_a < t_b ∨ t_a = t_b ∧ i_a < i_b``), split on
-      the disjuncts isl finds possible beside the other hypotheses, the
-      levels that can carry it.
-
-    Only the linear hypotheses are read, an array cell an atom, and a
-    hypothesis this cannot read is left out, which only widens the set:
-    the splits hold all the same, and Lean proves each before it uses it.
-    """
+    """isl's case splits for a part ``omega`` did not close: a fallback hint."""
     lanky = _lanky_obligations()
     if not isinstance(term, Forall) or term.guard is None:
         return lanky.Hints()
@@ -1844,9 +1549,6 @@ def shadow_hints(term: Any) -> Any:
 
 def _linear_text(prop: Any, names: Sequence[str], atoms: dict[str, Any]) -> str | None:
     """Linear comparisons, conjoined, as isl text over ``v0, v1, ...``; else ``None``.
-
-    An array cell becomes a variable of its own, named in ``atoms`` by its
-    text, the same cell the same variable.
     """
     from loopty.hypotheses import linear
 
@@ -1900,16 +1602,7 @@ def _satisfiable(constraints: Sequence[str], variables: Sequence[str]) -> bool:
 def _bounded_variable(
     constraints: Sequence[str], variables: Sequence[str], names: Sequence[str]
 ) -> tuple[str, list[int]] | None:
-    """The variable the rational relaxation confines to the fewest integers.
-
-    The relaxation is read off the set scaled by :data:`_SCALE`: ``x = w / D``
-    turns a rational point with denominator ``D`` into an integer point ``w``,
-    so the bounds of ``w`` over it, divided by ``D`` and rounded outward,
-    bound ``x`` over the rationals to within ``1 / D``, which can only add
-    values. ``None`` when no variable is confined to :data:`_SPLIT_VALUES`
-    integers or fewer, or the relaxation is empty, which ``omega``'s own
-    elimination shows.
-    """
+    """The variable the rational relaxation confines to the fewest integers."""
     if not constraints:
         return None
     dims = ", ".join(f"v{k}" for k in range(len(variables)))
@@ -1973,12 +1666,7 @@ def _rational(value: Any) -> Any:
 
 
 def _aff_term(aff: Any, inputs: Sequence[Any], params: Mapping[str, Any]) -> Any:
-    """An isl quasi-affine function as a lanky term over ``inputs``.
-
-    Raises:
-        Unstatable: For a function whose value is not an integer combination
-            of its inputs, its parameters and the floors of such.
-    """
+    """An isl quasi-affine function as a lanky term over ``inputs``."""
     parts: list[tuple[Any, Any]] = []
     for k, value in enumerate(inputs):
         parts.append((_rational(aff.get_coefficient_val(isl.dim_type.in_, k)), value))
@@ -1994,11 +1682,7 @@ def _aff_term(aff: Any, inputs: Sequence[Any], params: Mapping[str, Any]) -> Any
 
 
 def _floor_term(argument: Any, inputs: Sequence[Any], params: Mapping[str, Any]) -> Any:
-    """``floor(argument)`` for an isl aff with rational coefficients, as ``e // m``.
-
-    Raises:
-        Unstatable: For an argument that is itself a floor of something.
-    """
+    """``floor(argument)`` for an isl aff with rational coefficients, as ``e // m``."""
     from math import lcm
 
     names = argument.get_var_names(isl.dim_type.param)
@@ -2026,15 +1710,7 @@ def _floor_term(argument: Any, inputs: Sequence[Any], params: Mapping[str, Any])
 
 
 def _set_term(obj: Any, inputs: Sequence[Any], params: Mapping[str, Any]) -> Any:
-    """An isl set over ``inputs`` as a lanky proposition: a piece's condition.
-
-    Each basic set a conjunction of its constraints, the existential ones
-    through the floors isl defines them by. A hint, so a set this cannot
-    read raises and the hint is not given.
-
-    Raises:
-        Unstatable: For a constraint on a variable isl gives no floor for.
-    """
+    """An isl set over ``inputs`` as a lanky proposition: a piece's condition."""
     out = []
     for basic in obj.get_basic_sets():
         local = basic.get_local_space()
@@ -2087,15 +1763,7 @@ def _linear(parts: Sequence[tuple[Any, Any]], constant: Any) -> Any:
 def _functional_form(
     mapping: Any, inputs: Sequence[Any], params: Mapping[str, Any]
 ) -> list[tuple[Any, list[Any]]] | None:
-    """isl's functional form of a step's map, piece by piece: the witness.
-
-    Each piece is ``(condition, values)``: where it applies, as a proposition
-    over ``inputs`` (``None`` for the last, which applies wherever the ones
-    before do not), and one value per output. ``None`` when isl gives none,
-    or one this cannot write as terms, which leaves the part to ``omega``
-    alone (and to fail, since its goal is an existential): the witness is a
-    hint and nothing rests on it.
-    """
+    """isl's functional form of a step's map, piece by piece: the witness."""
     try:
         function = isl.PwMultiAff.from_map(mapping)
         pieces: list[tuple[Any, Any]] = []
@@ -2138,12 +1806,7 @@ def _time(
     values: Mapping[str, Any],
     unordered: frozenset[str] = frozenset(),
 ) -> list[Any]:
-    """A statement's time vector at ``values``, as :func:`loopty.schedule._time_map`.
-
-    The loops interleaved with the constants that place the statement among
-    its siblings, its parallel loops left out, padded with zeros to the
-    length the deepest statement needs.
-    """
+    """A statement's time vector at ``values``, as :func:`loopty.schedule._time_map`."""
     schedule = _schedule_module()
     layout = schedule._Layout(stmt_ids=tuple(coords), coords=dict(coords))
     nests = schedule._nests(layout, order, dict(tags), unordered)
@@ -2165,15 +1828,7 @@ def _relation(
     after: Mapping[str, Any],
     term: Term | None = None,
 ) -> Any:
-    """One step's map of one statement, as a proposition between its coordinates.
-
-    The statement's map as the step wrote it, and every coordinate the map
-    does not take kept as it was, as :func:`loopty.schedule._step_map` keeps it.
-    ``term`` is the statement's, which names it in a reason.
-
-    Raises:
-        Unstatable: For a computed map that has no independent text of loopty's.
-    """
+    """One step's map of one statement, as a proposition between its coordinates."""
     parts: list[Any] = []
     inputs: tuple[str, ...] = ()
     if stmt_id in step.isl_maps:
@@ -2199,14 +1854,7 @@ def _chain(
     steps: Sequence[Any],
     tag: str,
 ) -> list[dict[str, Any]]:
-    """One instance of ``stmt`` through ``steps``: its coordinates at every stage.
-
-    Stage 0 is the instance in the term's loops, in the statement's domain;
-    each step's map relates a stage to the next (:func:`_relation`). The
-    hypotheses go to ``claim``, and the coordinates of each stage come back,
-    by loop name. A loop the step's map equates with a coordinate before it,
-    one the step keeps or permutes, is that coordinate (:func:`_kept`).
-    """
+    """One instance of ``stmt`` through ``steps``: its coordinates at every stage."""
     names = origin._origin_layout.coords[stmt.id]
     coords = claim.coordinates(names, tag)
     domain = _described(stmt.domain, f"the loops of {_said(origin._term, stmt.id)}")
@@ -2230,19 +1878,7 @@ def _chain(
 def _kept(
     claim: Claim, after: dict[str, Any], relation: Any
 ) -> tuple[dict[str, Any], Any]:
-    """A stage's loops its step's map equates with a name before it, as that name.
-
-    ``t_a1 = t_a`` for a loop the step keeps, ``b0 = a1`` for an
-    interchange: the stage's variable is replaced by the one it equals, in
-    the rest of the relation and in the stages after it, and the equation
-    and the variable are left out of ``claim``. Every step gave each loop a
-    fresh variable, so a chain of eight steps stated eight copies of each
-    loop, with an equation for every one a step did not move; Lean
-    elaborated and searched them all, and isl, which composes the steps,
-    never sees them. The theorem says the same, a universal variable fixed
-    by an equation being that value, and the relation left is still the
-    step's map as written, never isl's composition of the chain.
-    """
+    """A stage's loops its step's map equates with a name before it, as that name."""
     fresh = {var.name for var in after.values()}
     table: dict[str, Any] = {}
     rest = []
@@ -2278,17 +1914,7 @@ def _copy(
 
 
 def _classes(origin: Any) -> list[tuple[Stmt, Stmt, tuple, tuple]]:
-    """Every pair of accesses a dependence can join, as the checker lists them.
-
-    ``(a, b, (kind, array, indices, part), (kind, array, indices, part))``: an
-    access of ``a`` and one of ``b`` to the same array, of the same rank, at
-    least one a write (:func:`loopty.schedule._accesses`). A class isl finds
-    empty is listed too: that it is empty is isl's verdict, and Lean proves
-    it again. Two updates of one array that commute, where they can update
-    one cell, are no class: they need no order
-    (:func:`loopty.schedule._updates`), and what they ask of a schedule
-    instead is stated for isl only.
-    """
+    """Every pair of accesses a dependence can join, as the checker lists them."""
     schedule = _schedule_module()
     term = origin._term
     updating = {(dep.source, dep.sink) for dep in origin._updates}
@@ -2319,14 +1945,7 @@ def _same_cell(
     at_b: Mapping[str, Any],
     array: str | None = None,
 ) -> Any:
-    """The two accesses touch one cell, axis by axis, as the checker reads it.
-
-    An axis either side cannot state in isl is left out, as
-    :func:`loopty.schedule._same_cell` leaves it out, and an access with an
-    index that is not affine at all is about every cell, as
-    :func:`loopty.flow.access_relation` widens it; the checker asks about
-    the union of the two, and leaving out is the wider.
-    """
+    """The two accesses touch one cell, axis by axis, as the checker reads it."""
     schedule = _schedule_module()
     plain = schedule._plain
     scope_vars = (
@@ -2366,10 +1985,8 @@ def _same_cell(
 def _concurrent_update_obligation(
     origin: Any, steps: Sequence[Any], array: str, witness: tuple
 ) -> Any:
-    """Distinct updates to the same cell must run at different ordered times
-    on the same work item. Rebuild both instances from the source statements
-    and the recorded step maps, including steps that removed a writer.
-    """
+    """Distinct updates to the same cell must run at different ordered times on the same
+    work item."""
     from loopty.term import commutes
 
     term = origin._term
@@ -2441,11 +2058,7 @@ def _concurrent_update_obligation(
 
 
 def _class_label(term: Term, a: Stmt, b: Stmt, first: tuple, second: tuple) -> str:
-    """``u[t, i - 1] read by ... (f.py:3) after u[t + 1, i] is written by the
-    same statement``: each statement named as a message names it, and each
-    cell with the loops the source names (:func:`_cell`), and the one the
-    zeros of an array write, the cell the other statement reaches, as ``the
-    same cell``."""
+    """``u[t, i - 1] read by ..."""
     second_cell = _cell(term, b, second[1], second[2])
     first_cell = (
         "the same cell" if _added(a) else _cell(term, a, first[1], first[2])
@@ -2473,30 +2086,7 @@ class _RefusalBindings:
 
 
 def cast_obligation(cast: Any) -> Any:
-    """A cast fact of a schedule, stated for Lean (:class:`loopty.schedule.Cast`).
-
-    ``monotone``: one part per dependence class. Two instances, one of each
-    statement, in their domains, that touch one cell and that the source runs
-    in that order, keep that order after every step: the time vectors of the
-    last step's order (its parallel loops left out) compare as the source's
-    do. A cast whose tags put a loop on a hardware axis claims besides that no
-    dependence joins two work items: one more part per dependence class, that
-    the two instances run on one work item of every axis (see
-    :func:`_work_item_goal`), and one per read a statement's sum makes of the
-    array its own instruction writes, on an axis where the two run apart.
-
-    ``bijective``: three parts per statement the last step moves, over the
-    instances as the steps before it left them: every instance has an image
-    (an existential, with isl's functional form of the map as the witness),
-    one only, and no two instances share one.
-
-    The classes are those of the term as the steps leave it
-    (:func:`_cast_classes`): a statement a substitution or a window took out
-    is in none; the reads a substitution computes again read what its
-    producer read, at the instance that stored the cell; and a window's
-    accesses, two that touch one slot, keep the order they ran in when it
-    was taken.
-    """
+    """A cast fact of a schedule, stated for Lean (:class:`loopty.schedule.Cast`)."""
     origin = cast.schedule
     steps = tuple(cast.steps)
     # Logical parameters can have different fresh names in isl and Lean.
@@ -2727,21 +2317,7 @@ def _work_item_goal(
     cells: tuple[tuple, tuple] | None = None,
     body_values: dict[str, int] | None = None,
 ) -> Any:
-    """Two instances run on one work item of every hardware axis, as a proposition.
-
-    ``one`` and ``other`` are each a statement, where in it the access is
-    made (:func:`loopty.schedule._accesses`'s part) and the instance's loops
-    after the last step. An instance's work item along an axis is its loop
-    on the axis less where loopy starts that loop, as
-    :func:`loopty.schedule._work_items` reads it: the start loopy's code
-    generation gives (``0`` mostly), or a variable of its own where loopy
-    gives none. A statement's instruction whose sum is on the axis, and no
-    loop of it, runs on one work item of it, the same for every such
-    statement, which is a variable of the claim's; and an access that runs
-    on every work item of the axis, a statement with no loop on it, or the
-    body of a sum on it, shares a work item with nothing, so the claim is
-    that no two such instances touch one cell: ``False``.
-    """
+    """Two instances run on one work item of every hardware axis, as a proposition."""
     starts: dict[str, Any] = {}
     results: dict[str, Any] = {}
 
@@ -2813,20 +2389,7 @@ def _work_item_goal(
 def _within_parts(
     origin: Any, steps: Sequence[Any], work: Any, bindings: _RefusalBindings
 ) -> list[Any]:
-    """A statement's sum reading a cell its own instruction writes, apart.
-
-    One instance makes both accesses, so the pair is no dependence class, and
-    needs no order; on a device the two can run on two work items, the body
-    of a sum on a local axis on every one of them and the instruction on one
-    (:func:`loopty.schedule._within_instances`). Where the statement has no
-    loop on an axis, the two are apart there, and the claim is that they
-    never touch one cell. After a substitution a reader's sum reads what the
-    producer read, at the cell the producer stored, as
-    :meth:`loopty.schedule.Schedule._carried_over` reads it, and those reads
-    are pairs too. A read's subscripts can name the sum's own loops, which
-    are not stated, so the cell is compared on the other axes alone, the
-    wider claim.
-    """
+    """A statement's sum reading a cell its own instruction writes, apart."""
     lanky = _lanky_obligations()
     schedule = _schedule_module()
     term = origin._term
@@ -2927,17 +2490,7 @@ def _stage_time(
 
 @dataclass(frozen=True)
 class _Class:
-    """One dependence class of a cast, as the steps before it leave the term.
-
-    ``kind`` is ``"source"`` for two accesses of the term, in the source
-    order; ``"window"`` for two accesses of one slot of ``window``, in the
-    order the window was taken in (``accesses`` are the two, as
-    :func:`loopty.window.accesses` lists them); and ``"carried"`` for a read
-    a substitution computes again and a write of what it reads, in the
-    order of the write and the producer's instance that stored the cell
-    (``through``: the producer, the reader's index into the array, and
-    whether the reader is first, the class of a read before the write).
-    """
+    """One dependence class of a cast, as the steps before it leave the term."""
 
     name: str
     label: str
@@ -2952,17 +2505,7 @@ class _Class:
 
 
 def _cast_classes(origin: Any, steps: Sequence[Any]) -> list[_Class]:
-    """Every dependence class a cast after ``steps`` is checked on.
-
-    As :func:`_classes` lists them for the term, without a statement a step
-    took out (:attr:`loopty.schedule.Step.gone`), or the schedule before
-    any step, the zeros no read sees; with the reads a
-    substitution computes again, two classes per write of what its producer
-    read (the read before it, and after it); and with the pairs of accesses
-    of a window, at least one a write, that touch one slot. isl checks a
-    cast against the same dependences (:meth:`loopty.schedule.Schedule.
-    substitute`, :meth:`loopty.schedule.Schedule.contract`).
-    """
+    """Every dependence class a cast after ``steps`` is checked on."""
     from loopty import window as win
 
     schedule = _schedule_module()
@@ -3260,12 +2803,7 @@ def _refusal(
     origin: Any, steps: Sequence[Any], refusal: Any, parts: Sequence[Any],
     bindings: _RefusalBindings,
 ) -> Any:
-    """The refused class and isl's pair, as a counterexample to its part.
-
-    isl's pair is two instances in the term's loops and the sizes; the
-    coordinates after each step are read off the steps' maps by isl, a hint
-    the counterexample's check re-reads.
-    """
+    """The refused class and isl's pair, as a counterexample to its part."""
     from lanky.terms import structurally_equal
 
     crossing = isinstance(refusal, _schedule_module()._WorkItemRefusal)
@@ -3380,12 +2918,7 @@ def _stages(
     tag: str,
     part: Any,
 ) -> dict[str, int]:
-    """Every coordinate of one instance at every stage, by its name in ``part``.
-
-    The names are the part's variables, which :func:`_chain` made as
-    ``loop_tag`` and ``loop_tagk``; each stage's values are the image of the
-    one before by the step's map, which isl computes at the point.
-    """
+    """Every coordinate of one instance at every stage, by its name in ``part``."""
     binders = {var.name for var, _ in part.term.binders}
 
     def named(loop: str, suffix: str) -> str:
@@ -3453,20 +2986,7 @@ def row_starts_obligation(
     stmts: Sequence[Stmt],
     verdict: Any,
 ) -> Any:
-    """A layout fact decided by the row starts, stated for Lean: the induction step.
-
-    The rows of a family read through ``offsets`` stay where the contract
-    found them while every write leaves the offsets as they were (see
-    :func:`loopty.typing.layout_facts`). One part per statement that
-    writes them: where the offsets start at 0 and step by the counts, which
-    the contract checks when the call starts (``off[0] = 0`` and ``off[q] =
-    off[q - 1] + cnt[q - 1]`` for ``1 <= q <= n``), the value each instance
-    stores is the value its cell already holds. That is the induction step
-    over the run; its base case is the contract's check, which every fact on
-    the layout rests on as the run does. The universal hypothesis is taken
-    at the cell written, a hint, with the equations between the cells it
-    reads and the claim's that lanky adds.
-    """
+    """A layout fact decided by the row starts, stated for Lean: the induction step."""
     from lanky.terms import Subscript
 
     lanky = _lanky_obligations()
@@ -3513,13 +3033,7 @@ def row_starts_obligation(
 
 
 def merged_obligation(questions: Sequence[tuple[str, Any]], verdict: Any) -> Any:
-    """One obligation of several questions' parts, each named by its statement.
-
-    A layout fact decided by induction over the run is a question per
-    statement that writes the layout (:func:`loopty.typing._layout_by_induction`),
-    each stated as the claim isl decided under the order before the write
-    (:func:`discharged_obligation`); the fact is all of them.
-    """
+    """One obligation of several questions' parts, each named by its statement."""
     lanky = _lanky_obligations()
     parts = []
     for name, question in questions:
@@ -3561,14 +3075,7 @@ def _piece_place(claim: Claim, piece: Any, tag: str = "") -> list[Any]:
 
 
 def _address(piece: Any, coords: Sequence[Any], written: bool = False) -> Any:
-    """The address ``piece`` stores the cell ``coords`` at.
-
-    ``written``: as the layout's function writes it, where Python folded the
-    module constants it reads, ``3**3 * e`` for ``27*e``, and the strides of
-    loopy's dim_tags as the products of the extents nested inside, ``3 * 3 *
-    3`` (:attr:`loopty.layout.Piece.written`), so that Lean does the
-    arithmetic (#275).
-    """
+    """The address ``piece`` stores the cell ``coords`` at."""
     from loopty.layout import components
 
     address = piece.address
@@ -3579,11 +3086,7 @@ def _address(piece: Any, coords: Sequence[Any], written: bool = False) -> Any:
 
 
 def _in_buffer(layout: Any, address: Any) -> Any:
-    """``0 <= address < k``: an address of the layout's buffer, ``Fin[k]``.
-
-    As isl was given it for a layout isl states, and as the annotation writes
-    it for one at every size, ``Fin[ne * n**3]``, whose bound isl cannot read.
-    """
+    """``0 <= address < k``: an address of the layout's buffer, ``Fin[k]``."""
     if not layout.polynomial:
         buffer = _described(layout.addresses(), "the addresses of the buffer")
         return buffer.predicate(address)
@@ -3622,11 +3125,7 @@ def _is_one(term: Any) -> bool:
 
 
 def _multiplies() -> bool:
-    """Whether lanky takes the hints of arithmetic where unknowns multiply.
-
-    A lanky before them gets none, and Lean, given no steps, leaves a layout
-    at every size where isl did, ``tested``.
-    """
+    """Whether lanky takes the hints of arithmetic where unknowns multiply."""
     lanky = _lanky_obligations()
     fields = getattr(lanky.Hints, "__dataclass_fields__", {})
     return hasattr(lanky, "Product") and "ring" in fields
@@ -3720,17 +3219,7 @@ def _radix_injective_hints(
 
 
 def _radix_onto_hints(layout: Any, address: Any) -> Any:
-    """The steps of a mixed radix's onto part: the digits by division, the witness.
-
-    ``q0 = c``, ``q[d + 1] = q[d] // X[d]``; the digit of level ``d`` is
-    ``q[d] % X[d]``, and the outermost's is its quotient. Lean is told what it
-    knows of each quotient by an extent that is no number, each equation
-    ``q[d] = q[d] % X[d] + q[d] // X[d] * X[d]`` multiplied by the stride of
-    level ``d``, each digit's term not negative, and, in the case of an extent
-    that is zero, the buffer not positive: there is no address to find a cell
-    for. A case split on the outermost digit leaves the address below the
-    buffer only where it is inside its extent.
-    """
+    """The steps of a mixed radix's onto part: the digits by division, the witness."""
     lanky = _lanky_obligations()
     levels = layout.radix()
     if levels is None or not _multiplies():
@@ -3863,12 +3352,7 @@ def layout_bounds_obligation(layout: Any, verdict: Any) -> Any:
 
 
 def layout_injective_obligation(layout: Any, verdict: Any) -> Any:
-    """No two cells of a layout at one address: a part per pair of pieces.
-
-    Two cells, one of each piece (a piece with itself too), stored at one
-    address, are one cell. A refuted one is stated with isl's pair, when
-    the layout has one piece.
-    """
+    """No two cells of a layout at one address: a part per pair of pieces."""
     lanky = _lanky_obligations()
     parts = []
     try:
@@ -3913,17 +3397,7 @@ def layout_injective_obligation(layout: Any, verdict: Any) -> Any:
 
 
 def layout_onto_obligation(layout: Any, verdict: Any) -> Any:
-    """Every address of a layout's buffer stores a cell: a ∀∃, witnessed.
-
-    One part: at every address, some piece has a cell stored there, a
-    disjunction of existentials, one per piece. The witness is isl's
-    inverse of the layout, piece by piece, as ``lexmin`` gives it: the
-    region of addresses each piece stores at, after the ones before it, and
-    the cell there, with ``//`` and ``%`` by numbers. A layout at every size
-    has no inverse isl can compute; where it is a mixed radix, the witness
-    is its digits, ``c % n`` and ``c // n``, the inverse isl gives at a
-    number (see above).
-    """
+    """Every address of a layout's buffer stores a cell: a ∀∃, witnessed."""
     from lanky.terms import Exists
 
     lanky = _lanky_obligations()
@@ -4018,18 +3492,7 @@ def _isl_inverse(layout: Any, x: Any) -> Any:
 
 
 def layout_same_obligation(first: Any, second: Any, verdict: Any) -> Any:
-    """Two layouts store every cell at one address: a part per pair of pieces.
-
-    A cell of a piece of each is stored at one address by both; and every
-    cell of each is a cell of the other, a part per piece, when their pieces
-    are not the same cells. A refuted one is stated with isl's cell when both
-    have one piece. Where a size multiplies an index in either, the first
-    claim is a polynomial identity, which Lean multiplies out. Each address is
-    as the layout writes it, its module constants and dim_tags' strides not
-    folded, so that ``27 * e + a + 3 * b + 9 * c`` on both sides, which
-    Python computed, is ``3 ^ 3 * e + a + 3 * b + 3 ^ 2 * c = 3 * 3 * 3 * e
-    + a + 3 * b + 3 * 3 * c``, which Lean does (#275).
-    """
+    """Two layouts store every cell at one address: a part per pair of pieces."""
     lanky = _lanky_obligations()
     parts = []
     ring = _ring() if first.polynomial or second.polynomial else None
@@ -4125,23 +3588,7 @@ def _last_source_write(
 
 
 def window_obligation(window: Any) -> Any:
-    """The ``no-clobber`` fact of a :class:`loopty.schedule.Window`, for Lean.
-
-    One part per read of the array, and per two of its producers where
-    several store it. Three instances, each in its domain and through every
-    step taken before the window: a read ``r``, a producer's instance ``w``
-    that stored the cell it reads, and an instance ``v`` of a producer that
-    stored a different cell into the same slot, after ``w``. Then ``v`` does
-    not run before ``r``, in the order the steps leave: their time vectors
-    do not compare that way. The slot is the placement, a term with ``%``
-    and ``//`` by numbers, which ``omega`` reads; the time vectors are those
-    the checker's order has (:func:`_time`). A refused window is stated with
-    isl's triple, at which Lean proves the part false.
-
-    For repeated translated writes, select the latest source version from
-    the statements' guards and original time. Check that it still arrives
-    before the reader and no store to its physical slot intervenes.
-    """
+    """The ``no-clobber`` fact of a :class:`loopty.schedule.Window`, for Lean."""
     from loopty import window as win
 
     lanky = _lanky_obligations()
@@ -4248,11 +3695,7 @@ def _window_refusal(
     parts: Sequence[Any],
     sum_binders: Mapping[str, tuple[str, ...]],
 ) -> Any:
-    """isl's triple of a refused window, as a counterexample to its read's part.
-
-    A read in a sum also binds the reduction indices at which the producer's
-    stored cell was read.
-    """
+    """isl's triple of a refused window, as a counterexample to its read's part."""
     k, triple = window.refusal
     if not triple or not 0 <= k < len(found):
         return None
@@ -4324,15 +3767,7 @@ def verdict_summary(facts: Sequence[Any]) -> str:
 
 
 def prove(fact: Any) -> Any:
-    """``fact`` as Lean leaves it, where a Lean oracle is registered and available.
-
-    For a fact loopty's checker settled when it was made, a schedule's casts
-    decided or refuted as each step is taken, which no check offers the
-    oracles, so that a ledger of them (``loopty run``'s) shows what Lean
-    made of them: ``proved`` by ``lean``, or the status it had with Lean's
-    reason (a refuted one with whether Lean proved it false at isl's pair).
-    Without Lean, the fact comes back as it is.
-    """
+    """``fact`` as Lean leaves it, where a Lean oracle is registered and available."""
     from lanky.ledger import Status
     from lanky.plugins import oracle_availability, registry
 

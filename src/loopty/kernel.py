@@ -1,35 +1,4 @@
-"""The ``@kernel`` and ``@program`` decorators, and the theory they belong to.
-
-A decorated kernel stays callable: the decorator is inert in the mypy sense, so
-``python file.py`` runs the body on numpy as the reference implementation. What
-the decorator adds is registration (the object joins ``lanky.registry`` in
-import order, so ``lanky check FILE`` finds it) and a lazily traced
-:class:`~loopty.term.Term`.
-
-Outputs are parameters, loopy style: a kernel takes its output arrays as
-arguments, and the return annotation is not a result type but a proposition
-about the parameters, the postcondition. Sizes are not parameters at all; they
-come from the arrays, which is why the body iterates ``y.dom`` and never a name
-out of the annotations, and why the very same body runs on real data.
-
-Annotations are evaluated rather than parsed, so a kernel file wants
-``from __future__ import annotations``: the sizes in ``Arr[Fin[n], Real]`` have
-no binding anywhere, and lanky's :class:`~lanky.terms.Scope` invents them while
-evaluating the annotation string. (ruff will want ``F821`` ignored for such a
-file, the same as for a file carrying theorem statements.)
-
-``KernelTheory`` is what lanky asks for the facts of such an object; it runs the
-typing rules in :mod:`loopty.typing` over the traced term. Tracing is done once
-and cached, because every fact about a kernel is a fact about the same term.
-
-Every fact a kernel or a program claims is keyed by its definition, through
-:func:`lanky.ledger.fact_id`: the kind, then the module the file's path gives
-it under its source root (:func:`lanky.check.module_name`), the qualified name
-and the line, then what the fact is about. ``scan``'s postcondition in
-``spmv.py`` is ``postcondition:spmv.scan@69`` in that file's ledger and in the
-``rests_on`` of any program that calls it, from that file or from another, and
-a kernel of the same name defined somewhere else has an id of its own.
-"""
+"""The ``@kernel`` and ``@program`` decorators, and the theory they belong to."""
 
 from __future__ import annotations
 
@@ -46,61 +15,33 @@ import textwrap
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import FunctionType, ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-import pymbolic.primitives as prim
-from lanky.check import module_name
-from lanky.ledger import Fact, Status, fact_id
-from lanky.plugins import registry
-from lanky.terms import evaluate_annotations, render
+from loopty import _lazy_module
 
-from loopty import typing as rules
-from loopty.arr import (
-    SCRATCH_DEPRECATION_MESSAGE,
-    Arr,
-    ArrSpec,
-    Scratch,
-    _suppress_scratch_deprecation,
-    _user_warning_stacklevel,
-)
-from loopty.compose import current_recorder, trace_program
-from loopty.contract import (
-    check_arguments,
-    native_copy,
-    native_scalar,
-    read_storage,
-    written_storage,
-)
-from loopty.specialize import (
-    ConstSpec,
-    DType,
-    active_specialization,
-    extract_const_params,
-    extract_type_params,
-    format_specialization,
-    infer_type_bindings,
-    push_specialization,
-    substitute_annotations,
-)
-from loopty.term import (
-    ArrType,
-    Term,
-    declared_layout,
-    free_name_sorts,
-    free_name_sorts_message,
-)
-from loopty.trace import (
-    TraceError,
-    array_type,
-    current_tracer,
-    explicit_ragged_offsets,
-    mask_writes,
-    read_elements_as,
-    result_name,
-    returned_sort,
-    trace,
-)
+if TYPE_CHECKING:
+    import numpy as np
+    import pymbolic.primitives as prim
+    from lanky.ledger import Fact
+
+    from loopty.arr import Arr, ArrSpec
+    from loopty.specialize import ConstSpec, DType
+    from loopty.term import ArrType, Term
+else:
+    np: Any = _lazy_module("numpy", globals(), "np")
+    prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+
+rules: Any = _lazy_module("loopty.typing", globals(), "rules")
+_arr: Any = _lazy_module("loopty.arr", globals(), "_arr")
+_compose: Any = _lazy_module("loopty.compose", globals(), "_compose")
+_contract: Any = _lazy_module("loopty.contract", globals(), "_contract")
+_specialize: Any = _lazy_module("loopty.specialize", globals(), "_specialize")
+_term: Any = _lazy_module("loopty.term", globals(), "_term")
+_trace: Any = _lazy_module("loopty.trace", globals(), "_trace")
+_lanky_check: Any = _lazy_module("lanky.check", globals(), "_lanky_check")
+_lanky_ledger: Any = _lazy_module("lanky.ledger", globals(), "_lanky_ledger")
+_lanky_plugins: Any = _lazy_module("lanky.plugins", globals(), "_lanky_plugins")
+_lanky_terms: Any = _lazy_module("lanky.terms", globals(), "_lanky_terms")
 
 __all__ = [
     "Kernel",
@@ -115,15 +56,15 @@ __all__ = [
 
 def _annotations(fn: Any) -> dict[str, Any]:
     """Retain finite binders in the postcondition when reading annotations."""
-    if "quantified" in inspect.signature(evaluate_annotations).parameters:
-        return evaluate_annotations(fn, quantified=("return",))
+    if "quantified" in inspect.signature(_lanky_terms.evaluate_annotations).parameters:
+        return _lanky_terms.evaluate_annotations(fn, quantified=("return",))
     # The 0.6 reader binds literal domains through a context manager.
     # Give each annotation to that reader once and keep the author's globals.
     from lanky.terms import _binding_literals
 
     annotations = inspect.get_annotations(fn, eval_str=False)
     if "return" not in annotations or not isinstance(annotations["return"], str):
-        return evaluate_annotations(fn)
+        return _lanky_terms.evaluate_annotations(fn)
     view = FunctionType(
         fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
     )
@@ -132,10 +73,10 @@ def _annotations(fn: Any) -> dict[str, Any]:
     view.__annotations__ = {
         name: a for name, a in annotations.items() if name != "return"
     }
-    found = evaluate_annotations(view)
+    found = _lanky_terms.evaluate_annotations(view)
     view.__annotations__ = {"return": annotations["return"]}
     with _binding_literals():
-        found.update(evaluate_annotations(view))
+        found.update(_lanky_terms.evaluate_annotations(view))
     return found
 
 
@@ -150,10 +91,17 @@ def _is_annotation_token(value: Any) -> bool:
     from loopty.layout import Layout
     from loopty.specialize import Const
 
-    if any(
-        value is tok
-        for tok in (Arr, Scratch, Fin, Where, Ragged, Const, Dim, DType)
-    ):
+    tokens = (
+        _arr.Arr,
+        _arr.Scratch,
+        Fin,
+        Where,
+        Ragged,
+        Const,
+        Dim,
+        _specialize.DType,
+    )
+    if any(value is tok for tok in tokens):
         return True
     if isinstance(
         value,
@@ -161,9 +109,9 @@ def _is_annotation_token(value: Any) -> bool:
             ModuleType,
             Var,
             RaggedSpec,
-            DType,
-            ConstSpec,
-            ArrSpec,
+            _specialize.DType,
+            _specialize.ConstSpec,
+            _arr.ArrSpec,
             FinType,
             LankyType,
             SumType,
@@ -177,15 +125,7 @@ def _is_annotation_token(value: Any) -> bool:
 
 
 def _capture_annotation_locals(fn: Any, frame: Any) -> dict[str, Any]:
-    """Capture annotation-level locals from ``frame`` when ``fn`` is defined locally.
-
-    Under ``from __future__ import annotations``, tokens such as local
-    ``Dim("n")``, ``Ragged("pairs")``, or
-    ``DType("T")`` are not in ``fn.__globals__`` or ``fn.__closure__`` because
-    annotations are strings. Capturing only immutable annotation tokens avoids
-    retaining runtime data while letting postponed annotations resolve local
-    declarations identically to eager annotations.
-    """
+    """Capture annotation-level locals from ``frame`` when ``fn`` is defined locally."""
     if frame is None:
         return {}
     fn_globals = getattr(fn, "__globals__", None)
@@ -310,14 +250,14 @@ def _annotation_uses_arr_or_scratch(
     node: ast.expr, namespace: Mapping[str, Any]
 ) -> bool:
     """Whether ``node`` syntactically references ``Arr`` or ``Scratch``."""
-    if isinstance(node, ast.Name) and isinstance(namespace.get(node.id), ArrSpec):
+    if isinstance(node, ast.Name) and isinstance(namespace.get(node.id), _arr.ArrSpec):
         return True
     for child in ast.walk(node):
         if isinstance(child, ast.Subscript) and isinstance(child.value, ast.Name):
             base_name = child.value.id
             if base_name in ("Arr", "Scratch") or namespace.get(base_name) in (
-                Arr,
-                Scratch,
+                _arr.Arr,
+                _arr.Scratch,
             ):
                 return True
     return False
@@ -348,10 +288,10 @@ def _eval_body_arr_specs(
         probe.__kwdefaults__ = eval_fn.__kwdefaults__
         probe.__annotations__ = {name: expr_str}
         try:
-            evaluated = evaluate_annotations(probe)
+            evaluated = _lanky_terms.evaluate_annotations(probe)
         except AttributeError as exc:
             if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
-                raise TraceError(
+                raise _trace.TraceError(
                     f"in {qualname}: failed to evaluate local array annotation "
                     f"`{name}: {expr_str}`: {exc}"
                 ) from exc
@@ -361,14 +301,14 @@ def _eval_body_arr_specs(
                 raise
             continue
         val = evaluated.get(name)
-        if not isinstance(val, ArrSpec):
+        if not isinstance(val, _arr.ArrSpec):
             if (
                 isinstance(val, prim.Subscript)
                 and isinstance(val.aggregate, prim.Variable)
                 and val.aggregate.name in ("Arr", "Scratch")
                 and val.aggregate.name not in merged_ns
             ):
-                raise TraceError(
+                raise _trace.TraceError(
                     f"the annotation of {name} in {qualname} uses "
                     f"{val.aggregate.name}, which is undefined in the module. "
                     f"Import {val.aggregate.name} at module level"
@@ -561,7 +501,7 @@ def _allocate_scratch_array(
                 "every dimension must come from a constant or a kernel parameter"
             )
         needed = {size: sizes[size] for size in needed_names}
-        return Arr.zeros(typ.domain, dtype, storage=typ.layout or "box", **needed)
+        return _arr.Arr.zeros(typ.domain, dtype, storage=typ.layout or "box", **needed)
     if any(typ.ragged):
         missing = sorted(_free_size_names(typ.shape_terms) - set(sizes))
         if missing:
@@ -577,30 +517,32 @@ def _allocate_scratch_array(
         if isinstance(rag_name, str) and rag_name in bound:
             cnt_val = bound[rag_name]
             cnt_arr = (
-                cnt_val.numpy() if isinstance(cnt_val, Arr) else np.asarray(cnt_val)
+                cnt_val.numpy()
+                if isinstance(cnt_val, _arr.Arr)
+                else np.asarray(cnt_val)
             )
-            return Arr.ragged(cnt_arr, dtype=dtype)
+            return _arr.Arr.ragged(cnt_arr, dtype=dtype)
         if isinstance(rag_name, str) and rag_name in offsets_map:
             off_param = offsets_map[rag_name]
             if off_param in bound:
                 off_val = bound[off_param]
                 off_arr = (
                     off_val.numpy()
-                    if isinstance(off_val, Arr)
+                    if isinstance(off_val, _arr.Arr)
                     else np.asarray(off_val)
                 )
-                return Arr.ragged(offsets=off_arr, dtype=dtype)
+                return _arr.Arr.ragged(offsets=off_arr, dtype=dtype)
         for pname, ptyp in param_types.items():
             if (
-                isinstance(ptyp, ArrType)
+                isinstance(ptyp, _term.ArrType)
                 and any(ptyp.ragged)
                 and len(ptyp.axes) == 2
                 and getattr(ptyp.axes[1], "name", None) == rag_name
                 and pname in bound
-                and isinstance(bound[pname], Arr)
+                and isinstance(bound[pname], _arr.Arr)
                 and bound[pname].is_ragged
             ):
-                return Arr.ragged(offsets=bound[pname].offsets, dtype=dtype)
+                return _arr.Arr.ragged(offsets=bound[pname].offsets, dtype=dtype)
         raise TypeError(
             f"local ragged array {name!r} in {qualname} has no counts or offsets "
             "parameter to determine its row lengths"
@@ -614,26 +556,14 @@ def _allocate_scratch_array(
             "every dimension must come from a constant or a kernel parameter"
         )
     shape = tuple(int(evaluate(term, sizes)) for term in typ.shape_terms)
-    return Arr.zeros(shape, dtype)
+    return _arr.Arr.zeros(shape, dtype)
 
 
 # }}}
 
 
 class _Decorated:
-    """What ``@kernel`` and ``@program`` have in common: a wrapped function.
-
-    Both keep the original function callable and remember where it was written,
-    because a fact's value depends on being able to point at the source line
-    that owes it.
-
-    ``module`` is the module name the file's path gives it under its source
-    root (:func:`lanky.check.module_name`), and ``__module__`` only for a
-    function with no file behind it. It is what the facts' ids are keyed by,
-    with ``qualname`` and ``line``, rather than the name the module was
-    imported under, which differs between ``lanky check`` of the file and an
-    import of it from another.
-    """
+    """What ``@kernel`` and ``@program`` have in common: a wrapped function."""
 
     def __init__(
         self, fn: Any, *, _annotation_locals: dict[str, Any] | None = None
@@ -655,7 +585,9 @@ class _Decorated:
         self.where = f"{os.path.basename(code.co_filename)}:{code.co_firstlineno}"
         self.qualname = getattr(fn, "__qualname__", fn.__name__)
         self.module = (
-            module_name(code.co_filename) or getattr(fn, "__module__", "") or ""
+            _lanky_check.module_name(code.co_filename)
+            or getattr(fn, "__module__", "")
+            or ""
         )
         self._annotation_locals: dict[str, Any] = dict(_annotation_locals or {})
         self._raw_annotations_cache: dict[str, Any] | None = None
@@ -663,13 +595,7 @@ class _Decorated:
     # {{{ handles
 
     def __getattr__(self, name: str) -> Any:
-        """A loop, an array, a call or a size of the source, by its short form.
-
-        ``reconstruct.i``, ``l2p.R``, ``l2p.unpack``: a handle a schedule
-        names it by (:mod:`loopty.handles`). Only a name that is no
-        attribute comes here, so the API keeps every name it has, and a
-        loop named like one is reached through :attr:`loops`.
-        """
+        """A loop, an array, a call or a size of the source, by its short form."""
         if name.startswith("_") or "fn" not in self.__dict__:
             raise AttributeError(name)
         from loopty.handles import short_name
@@ -718,11 +644,7 @@ class _Decorated:
 
     @property
     def definition(self) -> str:
-        """``spmv.scan@69``: the module, the qualified name and the line.
-
-        It is the part of every fact id that names this object, as
-        :func:`lanky.ledger.fact_id` writes it.
-        """
+        """``spmv.scan@69``: the module, the qualified name and the line."""
         name = f"{self.module}.{self.qualname}" if self.module else self.qualname
         return f"{name}@{self.line}"
 
@@ -736,14 +658,16 @@ class _Decorated:
 
         eval_fn = _annotation_view(self.fn, self._annotation_locals)
         suppress = (
-            _suppress_scratch_deprecation()
+            _arr._suppress_scratch_deprecation()
             if getattr(self, "_scratch_warned", False)
             else contextlib.nullcontext()
         )
         with suppress, annotation_tables() as tables:
             # The finite proof-by-enumeration path instantiates literal conjuncts.
             evaluated = (
-                evaluate_annotations(eval_fn) if self.uses else _annotations(eval_fn)
+                _lanky_terms.evaluate_annotations(eval_fn)
+                if self.uses
+                else _annotations(eval_fn)
             )
         self._annotation_tables = tables
         for name, annotation in evaluated.items():
@@ -756,7 +680,7 @@ class _Decorated:
                 and constructor.name not in self.fn.__globals__
                 and constructor.name not in self._annotation_locals
             ):
-                raise TraceError(
+                raise _trace.TraceError(
                     f"the annotation of {name} in {self.qualname} uses "
                     f"{constructor.name}, which is undefined in the module. "
                     f"Import {constructor.name} at module level"
@@ -768,16 +692,11 @@ class _Decorated:
 
     @property
     def annotations(self) -> dict[str, Any]:
-        """The annotations, evaluated and specialized for any ``DType`` / ``Const``.
-
-        The return annotation, the postcondition, is in the spelling of the
-        body's trace: a call of :mod:`loopty.math` in it is the call the body
-        makes (:func:`loopty.math.as_traced`).
-        """
+        """The annotations, evaluated and specialized for any ``DType`` / ``Const``."""
         raw = self._raw_annotations
         type_bindings = getattr(self, "_type_bindings", {})
         const_values = self._effective_const_values_for_annotations()
-        return substitute_annotations(raw, type_bindings, const_values)
+        return _specialize.substitute_annotations(raw, type_bindings, const_values)
 
     def _effective_const_values_for_annotations(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -800,152 +719,9 @@ class _Decorated:
                 # An AttributeError escaping a property invokes handle lookup,
                 # which needs this very term. Keep the original body error.
                 message = f"{self.qualname}: {type(exc).__name__}: {exc}"
-                raise TraceError(message) from exc
+                raise _trace.TraceError(message) from exc
         assert self._term is not None
         return self._term
-
-
-class Kernel(_Decorated):
-    """A decorated kernel: callable natively, traceable, registered.
-
-    Attributes:
-        term: The traced :class:`~loopty.term.Term`, built on first use.
-        fn: The original function, which is the reference implementation.
-    """
-
-    def __init__(
-        self,
-        fn: Any,
-        *,
-        uses: Any = (),
-        _origin: Kernel | None = None,
-        _type_bindings: dict[DType, Any] | None = None,
-        _const_values: dict[str, Any] | None = None,
-        _warn: bool = True,
-        _annotation_locals: dict[str, Any] | None = None,
-    ) -> None:
-        if _annotation_locals is None:
-            if _origin is not None:
-                _annotation_locals = _origin._annotation_locals
-            else:
-                _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
-        super().__init__(fn, _annotation_locals=_annotation_locals)
-        self._origin: Kernel | None = _origin
-        self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
-        self._const_values: dict[str, Any] = dict(_const_values or {})
-        self._specializations: dict[tuple[Any, ...], Kernel] = {}
-        self._type_params_cache: tuple[DType, ...] | None = None
-        self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
-        self._term: Term | None = None
-        self._facts: tuple[Fact, ...] | None = None
-        self._arg_types: dict[str, Any] | None = None
-        self._raw_body_annotations_cache: dict[str, ArrSpec] | None = None
-        self._body_parsed_cache: tuple[ast.FunctionDef, int, int] | None = None
-        self._exec_fn_cache: Any = None
-        self._local_types_cache: dict[str, ArrType] | None = None
-        self._scratch_warned: bool = False
-        if self._type_bindings or self._const_values:
-            base = _origin if _origin is not None else self
-            label, suffix = format_specialization(
-                self._type_bindings, self._const_values
-            )
-            self.__name__ = f"{base._base_name}__{suffix}"
-            self.qualname = f"{base.qualname}[{label}]"
-        #: The theorems the kernel cites (``@kernel(uses=[...])``), offered as
-        #: hypotheses where its postcondition is decided, and applied to it
-        #: (:mod:`loopty.dataflow`).
-        self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
-        if _warn:
-            if _origin is None and _has_postponed_scratch(fn):
-                warnings.warn(
-                    SCRATCH_DEPRECATION_MESSAGE,
-                    DeprecationWarning,
-                    stacklevel=_user_warning_stacklevel(),
-                )
-                self._scratch_warned = True
-            _warn_shadowed(self)
-
-    # {{{ body-level local array declarations
-
-    @property
-    def _raw_body_annotations(self) -> dict[str, ArrSpec]:
-        """Raw evaluated top-level body ``name: Arr[...]`` declarations."""
-        if self._origin is not None:
-            return self._origin._raw_body_annotations
-        if self._raw_body_annotations_cache is None:
-            specs, parsed = _eval_body_arr_specs(
-                self.fn, self._annotation_locals, self.qualname
-            )
-            self._raw_body_annotations_cache = specs
-            self._body_parsed_cache = parsed
-        return dict(self._raw_body_annotations_cache)
-
-    @property
-    def body_annotations(self) -> dict[str, ArrSpec]:
-        """Top-level body ``name: Arr[...]`` declarations, specialized."""
-        raw = self._raw_body_annotations
-        if not raw:
-            return {}
-        const_values = self._effective_const_values_for_annotations()
-        return substitute_annotations(raw, self._type_bindings, const_values)
-
-    @property
-    def local_types(self) -> dict[str, ArrType]:
-        """Resolved :class:`~loopty.term.ArrType` for each body ``name: Arr[...]``."""
-        if self._local_types_cache is None:
-            body_ann = self.body_annotations
-            if not body_ann:
-                self._local_types_cache = {}
-            else:
-                param_ann = dict(self.annotations)
-                param_ann.pop("return", None)
-                all_ann = {**param_ann, **body_ann}
-                self._local_types_cache = {
-                    name: array_type(spec, all_ann, name)
-                    for name, spec in body_ann.items()
-                }
-        return self._local_types_cache
-
-    def _exec_function(self) -> Any:
-        """Callable body, injecting top-level ``name: Arr[...]`` bindings if any."""
-        if self._origin is not None:
-            return self._origin._exec_function()
-        if self._exec_fn_cache is None:
-            raw = self._raw_body_annotations
-            if not raw or self._body_parsed_cache is None:
-                self._exec_fn_cache = self.fn
-            else:
-                self._exec_fn_cache = _compile_body_locals_fn(
-                    self.fn, self._body_parsed_cache, frozenset(raw)
-                )
-        return self._exec_fn_cache
-
-    # }}}
-
-    # {{{ specialization: DType & Const
-
-    @property
-    def type_params(self) -> tuple[DType, ...]:
-        """The ``DType`` parameters declared on this kernel, in order of appearance."""
-        if self._type_params_cache is None:
-            if self._origin is not None:
-                self._type_params_cache = self._origin.type_params
-            else:
-                combined = {**self._raw_annotations, **self._raw_body_annotations}
-                self._type_params_cache = extract_type_params(combined)
-        return self._type_params_cache
-
-    @property
-    def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
-        """``{name: (ConstSpec, default)}`` for every ``Const[...]`` parameter."""
-        if self._const_params_cache is None:
-            if self._origin is not None:
-                self._const_params_cache = dict(self._origin.const_params)
-            else:
-                self._const_params_cache = extract_const_params(
-                    self.fn, self._raw_annotations
-                )
-        return dict(self._const_params_cache)
 
     @property
     def unbound_type_params(self) -> tuple[DType, ...]:
@@ -963,7 +739,7 @@ class Kernel(_Decorated):
 
     @property
     def is_generic(self) -> bool:
-        """Whether this kernel still has unbound ``DType`` or ``Const`` parameters."""
+        """Whether unbound ``DType`` or ``Const`` parameters remain."""
         return bool(self.unbound_type_params or self.unbound_const_params)
 
     @property
@@ -971,44 +747,10 @@ class Kernel(_Decorated):
         """Whether any ``DType`` or ``Const`` binding has been applied."""
         return bool(self._type_bindings or self._const_values)
 
-    @property
-    def _param_dtypes(self) -> dict[str, DType]:
-        """Map each parameter whose annotation uses a ``DType`` to that ``DType``."""
-        out: dict[str, DType] = {}
-        for name, ann in self._raw_annotations.items():
-            if name == "return":
-                continue
-            if isinstance(ann, DType):
-                out[name] = ann
-            elif isinstance(ann, ArrSpec) and isinstance(ann.dtype, DType):
-                out[name] = ann.dtype
-        return out
-
-    def _effective_const_values(self) -> dict[str, Any]:
-        """Concrete values for all ``Const`` parameters (bound values + defaults)."""
-        out: dict[str, Any] = {}
-        for name, (_spec, default) in self.const_params.items():
-            if name in self._const_values:
-                out[name] = self._const_values[name]
-            elif default is not inspect.Parameter.empty:
-                out[name] = default
-            else:
-                raise TraceError(
-                    f"{self.qualname}: Const parameter {name} has no default; "
-                    f"bind it with .specialize({name}=...)"
-                )
-        return out
-
     def specialize(
         self, mapping: dict[Any, Any] | None = None, /, **bindings: Any
-    ) -> Kernel:
-        """Return a cached specialized ``Kernel`` with concrete bindings.
-
-        Accepts ``DType`` names or ``DType`` instances (via a mapping) and
-        ``Const`` parameter names as keyword arguments. Specialized kernels are
-        cached on the original kernel and are NOT re-registered in
-        ``lanky.registry``.
-        """
+    ) -> Any:
+        """Return a cached specialized object with ``DType``/``Const`` bindings."""
         combined: list[tuple[Any, Any]] = []
         if mapping is not None:
             if not hasattr(mapping, "items"):
@@ -1028,7 +770,7 @@ class Kernel(_Decorated):
         merged_consts = dict(self._const_values)
 
         for key, value in combined:
-            if isinstance(key, DType):
+            if isinstance(key, _specialize.DType):
                 dt = by_name.get(key.name)
                 if dt is None or dt != key:
                     known = ", ".join(
@@ -1075,7 +817,7 @@ class Kernel(_Decorated):
         cached = origin._specializations.get(cache_key)
         if cached is not None:
             return cached
-        specialized = Kernel(
+        specialized = type(self)(
             origin.fn,
             uses=origin.uses,
             _origin=origin,
@@ -1086,8 +828,8 @@ class Kernel(_Decorated):
         origin._specializations[cache_key] = specialized
         return specialized
 
-    def __getitem__(self, item: Any) -> Kernel:
-        """Positional specialization of unbound ``DType``s: ``kern[np.complex128]``."""
+    def __getitem__(self, item: Any) -> Any:
+        """Positional specialization of unbound ``DType``s: ``obj[np.complex128]``."""
         items = item if isinstance(item, tuple) else (item,)
         unbound = self.unbound_type_params
         if not unbound:
@@ -1104,25 +846,190 @@ class Kernel(_Decorated):
             {dt: val for dt, val in zip(unbound, items, strict=False)}
         )
 
+
+class Kernel(_Decorated):
+    """A decorated kernel: callable natively, traceable, registered."""
+
+    def __init__(
+        self,
+        fn: Any,
+        *,
+        uses: Any = (),
+        _origin: Kernel | None = None,
+        _type_bindings: dict[DType, Any] | None = None,
+        _const_values: dict[str, Any] | None = None,
+        _warn: bool = True,
+        _annotation_locals: dict[str, Any] | None = None,
+    ) -> None:
+        if _annotation_locals is None:
+            if _origin is not None:
+                _annotation_locals = _origin._annotation_locals
+            else:
+                _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
+        super().__init__(fn, _annotation_locals=_annotation_locals)
+        self._origin: Kernel | None = _origin
+        self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
+        self._const_values: dict[str, Any] = dict(_const_values or {})
+        self._specializations: dict[tuple[Any, ...], Kernel] = {}
+        self._type_params_cache: tuple[DType, ...] | None = None
+        self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
+        self._term: Term | None = None
+        self._facts: tuple[Fact, ...] | None = None
+        self._arg_types: dict[str, Any] | None = None
+        self._raw_body_annotations_cache: dict[str, ArrSpec] | None = None
+        self._body_parsed_cache: tuple[ast.FunctionDef, int, int] | None = None
+        self._exec_fn_cache: Any = None
+        self._local_types_cache: dict[str, ArrType] | None = None
+        self._scratch_warned: bool = False
+        if self._type_bindings or self._const_values:
+            base = _origin if _origin is not None else self
+            label, suffix = _specialize.format_specialization(
+                self._type_bindings, self._const_values
+            )
+            self.__name__ = f"{base._base_name}__{suffix}"
+            self.qualname = f"{base.qualname}[{label}]"
+        #: The theorems the kernel cites (``@kernel(uses=[...])``), offered as
+        #: hypotheses where its postcondition is decided, and applied to it
+        #: (:mod:`loopty.dataflow`).
+        self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
+        if _warn:
+            if _origin is None and _has_postponed_scratch(fn):
+                warnings.warn(
+                    _arr.SCRATCH_DEPRECATION_MESSAGE,
+                    DeprecationWarning,
+                    stacklevel=_arr._user_warning_stacklevel(),
+                )
+                self._scratch_warned = True
+            _warn_shadowed(self)
+
+    # {{{ body-level local array declarations
+
+    @property
+    def _raw_body_annotations(self) -> dict[str, ArrSpec]:
+        """Raw evaluated top-level body ``name: Arr[...]`` declarations."""
+        if self._origin is not None:
+            return self._origin._raw_body_annotations
+        if self._raw_body_annotations_cache is None:
+            specs, parsed = _eval_body_arr_specs(
+                self.fn, self._annotation_locals, self.qualname
+            )
+            self._raw_body_annotations_cache = specs
+            self._body_parsed_cache = parsed
+        return dict(self._raw_body_annotations_cache)
+
+    @property
+    def body_annotations(self) -> dict[str, ArrSpec]:
+        """Top-level body ``name: Arr[...]`` declarations, specialized."""
+        raw = self._raw_body_annotations
+        if not raw:
+            return {}
+        const_values = self._effective_const_values_for_annotations()
+        return _specialize.substitute_annotations(
+            raw, self._type_bindings, const_values
+        )
+
+    @property
+    def local_types(self) -> dict[str, ArrType]:
+        """Resolved :class:`~loopty.term.ArrType` for each body ``name: Arr[...]``."""
+        if self._local_types_cache is None:
+            body_ann = self.body_annotations
+            if not body_ann:
+                self._local_types_cache = {}
+            else:
+                param_ann = dict(self.annotations)
+                param_ann.pop("return", None)
+                all_ann = {**param_ann, **body_ann}
+                self._local_types_cache = {
+                    name: _trace.array_type(spec, all_ann, name)
+                    for name, spec in body_ann.items()
+                }
+        return self._local_types_cache
+
+    def _exec_function(self) -> Any:
+        """Callable body, injecting top-level ``name: Arr[...]`` bindings if any."""
+        if self._origin is not None:
+            return self._origin._exec_function()
+        if self._exec_fn_cache is None:
+            raw = self._raw_body_annotations
+            if not raw or self._body_parsed_cache is None:
+                self._exec_fn_cache = self.fn
+            else:
+                self._exec_fn_cache = _compile_body_locals_fn(
+                    self.fn, self._body_parsed_cache, frozenset(raw)
+                )
+        return self._exec_fn_cache
+
+    # }}}
+
+    # {{{ specialization: DType & Const
+
+    @property
+    def type_params(self) -> tuple[DType, ...]:
+        """The ``DType`` parameters declared on this kernel, in order of appearance."""
+        if self._type_params_cache is None:
+            if self._origin is not None:
+                self._type_params_cache = self._origin.type_params
+            else:
+                combined = {**self._raw_annotations, **self._raw_body_annotations}
+                self._type_params_cache = _specialize.extract_type_params(combined)
+        return self._type_params_cache
+
+    @property
+    def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        """``{name: (ConstSpec, default)}`` for every ``Const[...]`` parameter."""
+        if self._const_params_cache is None:
+            if self._origin is not None:
+                self._const_params_cache = dict(self._origin.const_params)
+            else:
+                self._const_params_cache = _specialize.extract_const_params(
+                    self.fn, self._raw_annotations
+                )
+        return dict(self._const_params_cache)
+
+    @property
+    def _param_dtypes(self) -> dict[str, DType]:
+        """Map each parameter whose annotation uses a ``DType`` to that ``DType``."""
+        out: dict[str, DType] = {}
+        for name, ann in self._raw_annotations.items():
+            if name == "return":
+                continue
+            if isinstance(ann, _specialize.DType):
+                out[name] = ann
+            elif isinstance(ann, _arr.ArrSpec) and isinstance(
+                ann.dtype, _specialize.DType
+            ):
+                out[name] = ann.dtype
+        return out
+
+    def _effective_const_values(self) -> dict[str, Any]:
+        """Concrete values for all ``Const`` parameters (bound values + defaults)."""
+        out: dict[str, Any] = {}
+        for name, (_spec, default) in self.const_params.items():
+            if name in self._const_values:
+                out[name] = self._const_values[name]
+            elif default is not inspect.Parameter.empty:
+                out[name] = default
+            else:
+                raise _trace.TraceError(
+                    f"{self.qualname}: Const parameter {name} has no default; "
+                    f"bind it with .specialize({name}=...)"
+                )
+        return out
+
     # }}}
 
     # {{{ running
 
     @property
     def arg_types(self) -> dict[str, Any]:
-        """Each parameter's type, read off the annotations without tracing.
-
-        The same types :func:`loopty.trace.trace` gives the term, built here so
-        that a native call can check its arguments against them without paying
-        for a trace, and without loopty's native path depending on loopy.
-        """
+        """Each parameter's type, read off the annotations without tracing."""
         if self._arg_types is None:
             annotations = dict(self.annotations)
             annotations.pop("return", None)
             out: dict[str, Any] = {}
             for name, annotation in annotations.items():
-                if isinstance(annotation, ArrSpec):
-                    out[name] = array_type(annotation, annotations, name)
+                if isinstance(annotation, _arr.ArrSpec):
+                    out[name] = _trace.array_type(annotation, annotations, name)
                 else:
                     out[name] = annotation
             self._arg_types = out
@@ -1193,104 +1100,18 @@ class Kernel(_Decorated):
         return runtime, const_bound
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        """Run the body on real arrays: the reference implementation.
-
-        The arguments are checked against the kernel's declared types first, by
-        :mod:`loopty.contract`: two array parameters may not share storage
-        where the body writes either (``dot(x, x)`` may), a
-        ragged argument has to agree with the counts array its type names and
-        with the offsets the kernel declares beside it, if it declares them,
-        and an element of a refined sort such as ``Fin[m]`` has to be one.
-        These are the assumptions the typing rules make about a *call*, and the
-        native run is a call, so it makes the same promise the compiled run
-        does rather than a weaker one.
-
-        Every array argument is then wrapped in the native view of
-        :func:`loopty.trace.mask_writes`, which shares the caller's buffer, so
-        the writes still land where the caller is looking. The body's ``if``
-        statements run as Python runs them, so a branch not taken computes
-        nothing, as the compiled kernel computes nothing under a false guard.
-
-        *A bare ``ndarray`` has a ``.dom``.* Sizes come from the arrays, so a
-        body asks its arguments for their domains, and an ndarray has none; the
-        view is an :class:`~loopty.arr.Arr` over the same buffer, so a caller
-        may pass either. A ragged argument still has to be built with
-        :meth:`~loopty.arr.Arr.ragged`, because nothing in an ndarray says where
-        its rows end.
-
-        The cost is one Python-level ``__getitem__`` per element access on the
-        reference run, which is the slow path by construction; the demos are
-        unchanged to the tenth of a second.
-
-        *A ragged array is read through the layout the kernel declares.* The
-        counts array its type names bounds a row, and a declared offsets
-        parameter (:func:`loopty.term.declared_offsets`) says where a row
-        starts, read as the body has left them (:meth:`loopty.arr.Arr.through`,
-        :func:`loopty.term.declared_layout`). Those are the arrays the lowered
-        kernel is handed and indexes through, so a kernel that writes them
-        means the same thing natively as compiled, where following the
-        array's own offsets gave it a second meaning. On entry the two layouts
-        agree, which is what the contract checked above.
-
-        *An array is read as its sort is stored.* The compiled run converts
-        every array into the dtype its element sort is stored in on the way in,
-        so an array the body only reads is read natively through a copy in
-        :func:`loopty.contract.native_storage`'s dtype too. The contract
-        accepts ``col = [1.0, 0.0]`` for ``col: Arr[..., Fin[m]]``, because
-        being a point of ``Fin[m]`` is a property of the value, and numpy
-        refuses a float as an index, so the native run used to raise on the
-        very input the contract had just accepted; an integer ``x`` of a
-        ``Real`` parameter used to overflow at ``x[i] * x[i]``, where the
-        compiled run squares a double. An array the body writes cannot be read
-        through a copy, since its writes have to land in the caller's array,
-        and is refused unless it is stored as its sort is. See
-        :meth:`_storage_copies` for which arrays are copied and why only those.
-        The one written array that may be stored otherwise is an ``int32``
-        array of ``Fin[m]``, which the compiled run stores in 32 bits too: its
-        elements are read as ``int64``, which the compiled run computes
-        integer arithmetic in, through the masking view and not through a
-        copy (#121). ``p[i] * p[i]`` wrapped round at ``p[i] = 46341``
-        natively before, where the compiled run computes it in 64 bits.
-        A scalar is passed by value and is converted whatever the body does
-        (:func:`loopty.contract.native_scalar`): ``np.int64(2**32)`` for a
-        ``Real`` is a double, and Python's ``True`` for a ``Bool`` a numpy
-        bool, on which ``~`` is ``not`` as it is compiled.
-
-        *An array over a domain is run over the declared domain.* The contract
-        asks an argument for the declared points, which another spelling can
-        have, and a spelling is more than its points: ``L.dom`` runs binder by
-        binder, and ``L.dom[i].size`` is the binder's bound. Over
-        ``Sigma[a: Fin[n], Fin[a]]`` that size is ``i``, and over the declared
-        ``Where[i: Fin[n], j: Fin[n], j < i]`` it is ``n``, which is what the
-        trace and the compiled run say. Such an argument is copied into an
-        array over the declared domain for the call and copied back after it
-        (:meth:`_over_declared_domains`).
-
-        *Inside a program whose term is being built, nothing runs.* The call is
-        recorded, with what it was given, and the program's term is composed
-        from the calls afterwards; see :mod:`loopty.compose`.
-
-        *Inside a kernel whose body is being traced, the call is inlined*: the
-        body runs in place, against views of what it was given, and a rule's
-        call is the value it returns, in the caller's names; see
-        :mod:`loopty.calls`.
-
-        *A rule fills a result array when it is given one.* Called natively
-        it returns its value; given its term's result array by name too
-        (:attr:`loopty.term.Term.result`), as a run that compares the compiled
-        rule with it gives it, it also writes the value into its one cell.
-        """
-        recorder = current_recorder()
+        """Run the body on real arrays: the reference implementation."""
+        recorder = _compose.current_recorder()
         if recorder is not None:
             return recorder.call(self, args, kwargs, sys._getframe(1))
-        tracer = current_tracer()
+        tracer = _trace.current_tracer()
         if tracer is not None:
             from loopty.calls import inline
 
             target = self
             call_args, call_kwargs = args, kwargs
             if self.is_generic:
-                active_types, active_consts = active_specialization()
+                active_types, active_consts = _specialize.active_specialization()
                 spec_types: dict[DType, Any] = {}
                 spec_consts: dict[str, Any] = {}
                 if self.const_params:
@@ -1319,7 +1140,7 @@ class Kernel(_Decorated):
                 call_kwargs = runtime
             return inline(target, tracer, call_args, call_kwargs, sys._getframe(1))
         if self.is_generic:
-            active_types, active_consts = active_specialization()
+            active_types, active_consts = _specialize.active_specialization()
             runtime, passed_consts = self._split_call_args(args, kwargs)
             const_bindings: dict[str, Any] = {}
             for cname, (_spec, default) in self.unbound_const_params.items():
@@ -1333,7 +1154,7 @@ class Kernel(_Decorated):
                     raise TypeError(
                         f"{self.qualname} requires Const argument {cname}"
                     )
-            type_bindings = infer_type_bindings(
+            type_bindings = _specialize.infer_type_bindings(
                 self.unbound_type_params,
                 self._param_dtypes,
                 runtime,
@@ -1343,27 +1164,23 @@ class Kernel(_Decorated):
             return specialized(**runtime)
         filled = None
         if self.returns is not None:
-            name = result_name(self.arg_types)
+            name = _trace.result_name(self.arg_types)
             if name in kwargs:
                 kwargs = dict(kwargs)
                 filled = kwargs.pop(name)
         value = self._native(args, kwargs)
         if self.returns is not None:
-            value = native_scalar(self.returns, value)
+            value = _contract.native_scalar(self.returns, value)
         if filled is not None:
-            buffer = filled.numpy() if isinstance(filled, Arr) else filled
+            buffer = filled.numpy() if isinstance(filled, _arr.Arr) else filled
             buffer.reshape(-1)[0] = value
         return value
 
     @property
     def returns(self) -> Any:
-        """The sort a rule returns (``-> Real``), or ``None`` for a kernel.
-
-        A rule returns its value and writes none of its parameters, so a call
-        of it inside another kernel is a value (:mod:`loopty.calls`).
-        """
+        """The sort a rule returns (``-> Real``), or ``None`` for a kernel."""
         if not hasattr(self, "_returns"):
-            self._returns = returned_sort(self.annotations.get("return"))
+            self._returns = _trace.returned_sort(self.annotations.get("return"))
         return self._returns
 
     @property
@@ -1372,7 +1189,7 @@ class Kernel(_Decorated):
         return tuple(
             name
             for name, annotation in self.annotations.items()
-            if isinstance(annotation, ArrSpec) and annotation.scratch
+            if isinstance(annotation, _arr.ArrSpec) and annotation.scratch
         )
 
     @property
@@ -1381,12 +1198,7 @@ class Kernel(_Decorated):
         return (*self._param_scratch, *self.body_annotations)
 
     def _with_scratch(self, args: tuple, kwargs: dict) -> dict:
-        """``kwargs`` with an array made for each scratch parameter not given.
-
-        Over its declared domain, at the sizes the other arguments give, and
-        zero, as ``Arr.zeros`` makes it: the body stores each cell before it
-        reads it, which the kernel's definedness fact says.
-        """
+        """``kwargs`` with an array made for each scratch parameter not given."""
         scratch = self._param_scratch
         if not scratch:
             return kwargs
@@ -1398,7 +1210,7 @@ class Kernel(_Decorated):
 
         param_types = {k: v for k, v in self.arg_types.items() if k not in missing}
         sizes = resolve_sizes(param_types, bound)
-        explicit_offsets = explicit_ragged_offsets(self.annotations)
+        explicit_offsets = _trace.explicit_ragged_offsets(self.annotations)
         out = dict(kwargs)
         for name in missing:
             typ = self.arg_types[name]
@@ -1416,9 +1228,9 @@ class Kernel(_Decorated):
         else:
             bound = self._bound(args, kwargs)
             const_vals = {}
-        explicit_offsets = explicit_ragged_offsets(self.annotations)
-        layout = declared_layout(tuple(self.arg_types.items()), explicit_offsets)
-        check_arguments(
+        explicit_offsets = _trace.explicit_ragged_offsets(self.annotations)
+        layout = _term.declared_layout(tuple(self.arg_types.items()), explicit_offsets)
+        _contract.check_arguments(
             self.arg_types,
             bound,
             {name: offsets for name, (_, offsets) in layout.items() if offsets},
@@ -1438,7 +1250,7 @@ class Kernel(_Decorated):
                     prepared[pname] = self._prepare(copies.get(pname, bound[pname]))
             for name, (counts, offsets) in layout.items():
                 value = prepared.get(name)
-                if not (isinstance(value, Arr) and value.is_ragged):
+                if not (isinstance(value, _arr.Arr) and value.is_ragged):
                     continue
                 prepared[name] = value.through(
                     prepared.get(counts) if counts else None,
@@ -1447,7 +1259,7 @@ class Kernel(_Decorated):
                 )
             for name, dtype in widened.items():
                 if name in prepared:
-                    read_elements_as(prepared[name], dtype)
+                    _trace.read_elements_as(prepared[name], dtype)
             positional = []
             keywords = {}
             for pname, sparam in sig.parameters.items():
@@ -1471,7 +1283,7 @@ class Kernel(_Decorated):
             prepared = {**dict(zip(names, positional, strict=False)), **keywords}
             for name, (counts, offsets) in layout.items():
                 value = prepared.get(name)
-                if not (isinstance(value, Arr) and value.is_ragged):
+                if not (isinstance(value, _arr.Arr) and value.is_ragged):
                     continue
                 view = value.through(
                     prepared.get(counts) if counts else None,
@@ -1484,9 +1296,9 @@ class Kernel(_Decorated):
                     positional[names.index(name)] = view
             for name, dtype in widened.items():
                 if name in keywords:
-                    read_elements_as(keywords[name], dtype)
+                    _trace.read_elements_as(keywords[name], dtype)
                 elif name in names[: len(positional)]:
-                    read_elements_as(positional[names.index(name)], dtype)
+                    _trace.read_elements_as(positional[names.index(name)], dtype)
         body_locals: dict[str, Any] = {}
         local_types = self.local_types
         if local_types:
@@ -1494,8 +1306,8 @@ class Kernel(_Decorated):
 
             sizes = resolve_sizes(self.arg_types, bound)
             all_ann = {**self.annotations, **self.body_annotations}
-            all_offsets = explicit_ragged_offsets(all_ann)
-            local_layout = declared_layout(
+            all_offsets = _trace.explicit_ragged_offsets(all_ann)
+            local_layout = _term.declared_layout(
                 (*self.arg_types.items(), *local_types.items()), all_offsets
             )
             for lname, ltyp in local_types.items():
@@ -1509,7 +1321,11 @@ class Kernel(_Decorated):
                     self.qualname,
                 )
                 view = self._prepare(arr)
-                if isinstance(view, Arr) and view.is_ragged and lname in local_layout:
+                if (
+                    isinstance(view, _arr.Arr)
+                    and view.is_ragged
+                    and lname in local_layout
+                ):
                     counts_name, offsets_name = local_layout[lname]
                     view = view.through(
                         prepared.get(counts_name) if counts_name else None,
@@ -1520,7 +1336,7 @@ class Kernel(_Decorated):
         exec_fn = self._exec_function()
         try:
             with (
-                push_specialization(self._type_bindings, const_vals),
+                _specialize.push_specialization(self._type_bindings, const_vals),
                 _push_body_locals(body_locals),
             ):
                 return exec_fn(*positional, **keywords)
@@ -1534,12 +1350,7 @@ class Kernel(_Decorated):
                     bound[name].load(copy.storage, copy.numpy(), copy.domain)
 
     def _written_parameters(self) -> set[str] | None:
-        """The parameters the body writes, from its term, or ``None``.
-
-        Asked by the contract only when two arguments share storage, which
-        is legal where the body writes neither, ``dot(x, x)``; a body that
-        cannot be traced answers ``None``, and the call is refused as before.
-        """
+        """The parameters the body writes, from its term, or ``None``."""
         try:
             term = self.term
         except Exception:  # noqa: BLE001 - an untraceable body shares nothing
@@ -1551,21 +1362,16 @@ class Kernel(_Decorated):
     def _over_declared_domains(
         self, bound: dict[str, Any], stored: dict[str, Any]
     ) -> dict[str, Arr]:
-        """Run the declared binders on arrays constructed over equivalent points.
-
-        The boundary checked the points. When their physical layouts agree, a
-        view shares the argument's buffer, including any storage conversion in
-        ``stored``. A different layout needs a copy and writeback.
-        """
+        """Run the declared binders on arrays constructed over equivalent points."""
         from loopty.contract import resolve_sizes
 
         out: dict[str, Arr] = {}
         sizes: dict[str, int] | None = None
         for name, typ in self.arg_types.items():
-            if not isinstance(typ, ArrType) or typ.domain is None:
+            if not isinstance(typ, _term.ArrType) or typ.domain is None:
                 continue
             value = stored.get(name, bound.get(name))
-            if not (isinstance(value, Arr) and value.domain is not None):
+            if not (isinstance(value, _arr.Arr) and value.domain is not None):
                 continue
             if sizes is None:
                 sizes = resolve_sizes(self.arg_types, bound)
@@ -1580,61 +1386,22 @@ class Kernel(_Decorated):
                 continue
             fixed = typ.domain.fixed(needed)
             # Run the declared binders even when the physical buffer is shared.
-            out[name] = Arr._over(fixed, storage, value.stored(storage, fixed))
+            out[name] = _arr.Arr._over(fixed, storage, value.stored(storage, fixed))
         return out
 
     def _storage_copies(
         self, bound: dict[str, Any]
     ) -> tuple[dict[str, Any], dict[str, np.dtype]]:
-        """Copies of the arrays the body only reads, in the dtype of their sort.
-
-        Returned with the dtype each written array that is not copied has its
-        elements read in, which is ``int64`` for an ``int32`` array of
-        ``Fin[m]`` (see below).
-
-        An array is a candidate when its dtype does not hold its declared
-        element sort as the compiled run holds it
-        (:func:`loopty.contract.read_storage`): an integer or ``float32`` array
-        of ``Real``, a float or ``int32`` one of ``Fin``, ``Nat`` or ``Int``, an
-        ``int8`` one of ``Bool``. :func:`loopty.contract.check_arguments` has
-        already required every entry of those to be a value of the sort (a
-        finite whole number inside :func:`loopty.contract.integral_range`, no
-        imaginary part, ``0`` or ``1``), so the copy changes no value, except by
-        rounding to a narrower sort (a ``float64`` array of ``np.float32``),
-        which the compiled run's conversion rounds the same way. An integral
-        sort is copied as ``int64``, which the lowering stores ``Nat`` and
-        ``Int`` in too, and in which both runs compute integer arithmetic; it
-        stores ``Fin[m]`` in ``int32``, and the contract keeps a ``Fin[m]``
-        value inside that range, so both hold it.
-
-        An array the body *writes* is not copied. A copy is a new buffer, and
-        the native run's promise is that writes land in the caller's array; an
-        array that is only read can be copied without anybody being able to
-        tell. So a written candidate is refused
-        (:func:`loopty.contract.written_storage`), naming the dtype to pass.
-        Which arrays are written is a fact about the term, so it is asked of
-        the term, and only when there is a candidate at all: a call whose
-        arrays are all stored as their sorts are never traces. A body that
-        cannot be traced still runs natively, with its arguments as given.
-
-        A written candidate that holds its sort as the compiled run does is
-        accepted: an ``int32`` array of ``Fin[m]``, whose values ``m`` bounds,
-        which the compiled run stores in 32 bits as well. The compiled run
-        computes integer arithmetic on its elements in 64 bits, as on every
-        integer's (:mod:`loopty.promotion`), so the native run reads each of
-        them as an ``int64``, through the masking view
-        (:func:`loopty.trace.read_elements_as`), and writes into the array as
-        it is (#121).
-        """
+        """Copies of the arrays the body only reads, in the dtype of their sort."""
         candidates: dict[str, tuple[Any, np.dtype]] = {}
         for name, typ in self.arg_types.items():
-            if not isinstance(typ, ArrType):
+            if not isinstance(typ, _term.ArrType):
                 continue
             value = bound.get(name)
-            buffer = value.numpy() if isinstance(value, Arr) else value
+            buffer = value.numpy() if isinstance(value, _arr.Arr) else value
             if not isinstance(buffer, np.ndarray):
                 continue
-            want = read_storage(typ.dtype, buffer.dtype)
+            want = _contract.read_storage(typ.dtype, buffer.dtype)
             if want is not None:
                 candidates[name] = (value, want)
         if not candidates:
@@ -1643,9 +1410,9 @@ class Kernel(_Decorated):
             written = {stmt.assignee.array for stmt in self.term.stmts}
         except Exception:  # noqa: BLE001 - reported by facts(), not by a native run
             return {}, {}
-        written_storage(self.arg_types, bound, written & candidates.keys())
+        _contract.written_storage(self.arg_types, bound, written & candidates.keys())
         copies = {
-            name: native_copy(value, want)
+            name: _contract.native_copy(value, want)
             for name, (value, want) in candidates.items()
             if name not in written
         }
@@ -1657,44 +1424,34 @@ class Kernel(_Decorated):
         return copies, widened
 
     def _scalar_copies(self, bound: dict[str, Any]) -> dict[str, Any]:
-        """The scalar arguments in the dtype of their sort, where they are not.
-
-        :func:`loopty.contract.native_scalar` says which and why. A scalar is
-        passed by value, so unlike an array it is converted whether or not
-        the body assigns to its name, and without a trace.
-        """
+        """The scalar arguments in the dtype of their sort, where they are not."""
         out: dict[str, Any] = {}
         for name, sort in self.arg_types.items():
-            if isinstance(sort, ArrType) or name not in bound:
+            if isinstance(sort, _term.ArrType) or name not in bound:
                 continue
-            value = native_scalar(sort, bound[name])
+            value = _contract.native_scalar(sort, bound[name])
             if value is not bound[name]:
                 out[name] = value
         return out
 
     def _prepare(self, value: Any) -> Any:
         """One argument, as the body needs to see it: the native view of it."""
-        if isinstance(value, np.ndarray) and not isinstance(value, Arr):
-            value = Arr(value)
-        return mask_writes(value)
+        if isinstance(value, np.ndarray) and not isinstance(value, _arr.Arr):
+            value = _arr.Arr(value)
+        return _trace.mask_writes(value)
 
     # }}}
 
     # {{{ the term
 
     def trace(self) -> Term:
-        """Trace the body against a generic point and return its term.
-
-        A signature with a sort that is a free name (``a: float`` under
-        postponed annotations gives ``Var("float")``) is refused first, with
-        a :class:`~loopty.trace.TraceError` naming the sort to write instead;
-        see :func:`loopty.term.free_name_sorts`. The native run does not need
-        a sort and is not refused.
-        """
+        """Trace the body against a generic point and return its term."""
         params = (*self.arg_types.items(), *self.local_types.items())
-        found = free_name_sorts(params)
+        found = _term.free_name_sorts(params)
         if found:
-            raise TraceError(free_name_sorts_message(self.qualname, params, found))
+            raise _trace.TraceError(
+                _term.free_name_sorts_message(self.qualname, params, found)
+            )
         effective_consts = self._effective_const_values()
         effective_types = {
             dt: self._type_bindings.get(dt, dt.default) for dt in self.type_params
@@ -1703,8 +1460,8 @@ class Kernel(_Decorated):
         # (loopty.calls).
         self._tracing = True
         try:
-            with push_specialization(effective_types, effective_consts):
-                self._term = trace(
+            with _specialize.push_specialization(effective_types, effective_consts):
+                self._term = _trace.trace(
                     self, self.annotations, const_values=effective_consts
                 )
         finally:
@@ -1715,35 +1472,7 @@ class Kernel(_Decorated):
     # }}}
 
     def facts(self) -> tuple[Fact, ...]:
-        """The obligations this kernel owes, from the typing rules.
-
-        The last one is the ``trace-faithful`` fact: the traced term,
-        interpreted, against the native run of the body, on the module's
-        example inputs and on inputs drawn from the declared types. Every other
-        fact is about the term, and this one is about whether the term is the
-        body; see :mod:`loopty.faithful`. The postcondition is tested on the
-        same native runs: it is evaluated at what each of them left in the
-        arguments, and is ``tested`` when it held after every one
-        (:func:`loopty.faithful.postcondition_fact`), which is what a program
-        that calls the kernel counts it as. So is a ``layout`` fact no isl
-        question decides, which a run that moves a row off its buffer or onto
-        another refutes (:func:`loopty.faithful.layout_fact`), and a write
-        through a cell read from an array, whose distinct writes isl cannot
-        decide: refuted by two instances that write one cell on an input, or
-        ``tested`` (:func:`loopty.faithful.collision_fact`).
-
-        A body that cannot be traced is itself reported as a fact rather than as
-        a crash, so that ``lanky check`` on a file with one broken kernel still
-        prints the ledger of the others.
-
-        The error is also the fact's ``reason``, which lanky prints under the
-        fact's ``REFUTED`` line (``lanky.cli.refutation_lines``, which ``loopty
-        run`` prints too): the error of a :class:`~loopty.trace.TraceError`
-        names the fix, and it belongs on the screen rather than only in the
-        JSON ledger. There is no ``counterexample``, because the claim is not
-        refuted at any assignment in particular, and lanky needs none to print
-        the reason.
-        """
+        """The obligations this kernel owes, from the typing rules."""
         if self._facts is not None:
             return self._facts
         try:
@@ -1751,14 +1480,14 @@ class Kernel(_Decorated):
         except Exception as exc:  # noqa: BLE001 - reported as a fact, not raised
             error = f"{type(exc).__name__}: {exc}"
             self._facts = (
-                Fact(
-                    id=fact_id(
+                _lanky_ledger.Fact(
+                    id=_lanky_ledger.fact_id(
                         "trace", self.qualname, module=self.module, line=self.line
                     ),
                     kind="trace",
                     statement=f"{self.qualname} can be traced",
                     term=None,
-                    status=Status.REFUTED,
+                    status=_lanky_ledger.Status.REFUTED,
                     decided_by="trace",
                     provenance={"error": error, "reason": error},
                     where=self.where,
@@ -1811,26 +1540,7 @@ class Kernel(_Decorated):
         return self._facts
 
     def _applied(self, term: Term, facts: list[Fact]) -> list[Fact]:
-        """``facts`` with what each cited theorem gives, after the postcondition.
-
-        A theorem the kernel cites whose hypotheses are conjuncts of the
-        postcondition gives its conclusion at the kernel's arrays, a fact of
-        kind ``by-theorem`` resting on the theorem and the postcondition
-        (:func:`loopty.dataflow.application_facts`). A refuted postcondition
-        gives nothing.
-
-        A theorem about a series whose terms the kernel adds gives a row of
-        the same kind after the others, the terms it adds read as the
-        theorem's, with the identities the kernel cites to read them so
-        (:mod:`loopty.summands`).
-
-        A theorem that gives nothing, one no fact of the kernel rests on, has
-        a row too, ``assumed``, that says why
-        (:func:`loopty.dataflow.unapplied_facts`): before, it was not in the
-        ledger at all, and a recurrence off by one looked the same as a
-        theorem never cited (#234). So does one whose matching raised, with
-        the exception.
-        """
+        """``facts`` with what each cited theorem gives, after the postcondition."""
         from lanky.ledger import Status
 
         from loopty.dataflow import application_facts, unapplied_facts
@@ -1890,18 +1600,7 @@ class Kernel(_Decorated):
         return [*facts[: at + 1], *applied, *rows, *facts[at + 1 :], *series]
 
     def _decided(self, term: Term, facts: list[Fact]) -> list[Fact]:
-        """``facts`` with the postcondition decided from the term, where it can be.
-
-        Under what the kernel's statements store (:mod:`loopty.dataflow`):
-        where every cell of an array it writes is stored once at most and
-        read after its store, each statement is an equation about what the
-        kernel leaves, and isl decides the postcondition under them, with
-        the theorems the kernel cites. The decided fact keeps what the native
-        runs found in its provenance (``native``), and is preceded by the
-        ``single-assignment`` facts it rests on. A postcondition a native run
-        refuted stays refuted, and one the equations do not decide stays as
-        the runs left it, with the reason (``undecided``).
-        """
+        """``facts`` with the postcondition decided from the term, where it can be."""
         from lanky.ledger import Status
 
         from loopty.dataflow import (
@@ -1943,13 +1642,15 @@ class Kernel(_Decorated):
 
                 bounded = bounded_postcondition(
                     term, facts[at], stored,
-                    fact_id("binary64-postcondition", self.qualname, **key),
+                    _lanky_ledger.fact_id(
+                        "binary64-postcondition", self.qualname, **key
+                    ),
                 )
                 # Retain the separate reading of the original Python body.
                 # The extra fact is a statement about the traced operations.
                 if bounded is not None:
                     facts = [*facts[: at + 1], bounded, *facts[at + 1 :]]
-                faithful = fact_id(FAITHFUL, self.qualname, **key)
+                faithful = _lanky_ledger.fact_id(FAITHFUL, self.qualname, **key)
                 # concluded by a theorem the kernel cites, under conditions on
                 # its tables (loopty.reals.cited_over_the_reals)
                 cited = None
@@ -1957,7 +1658,7 @@ class Kernel(_Decorated):
                     from loopty.reals import cited_over_the_reals
 
                     def identifier(detail: str) -> str:
-                        return fact_id(detail, self.qualname, **key)
+                        return _lanky_ledger.fact_id(detail, self.qualname, **key)
 
                     try:
                         cited = cited_over_the_reals(
@@ -1992,12 +1693,12 @@ class Kernel(_Decorated):
         needed = [
             fact for fact in stored.facts.values() if fact.id in decision.rests_on
         ]
-        decided = Fact(
+        decided = _lanky_ledger.Fact(
             id=post.id,
             kind=post.kind,
             # what isl decided is the claim as written, exactly, which says
             # more than the runs' comparison at its class (loopty.reals)
-            statement=render(term.post),
+            statement=_lanky_terms.render(term.post),
             term=decision.question,
             status=Status.DECIDED,
             decided_by="isl",
@@ -2027,78 +1728,7 @@ class Kernel(_Decorated):
 
 
 class Program(_Decorated):
-    """A sequence of kernel calls: run natively, traced, lowered as one kernel.
-
-    ``python file.py`` runs the body, which calls kernels, which run natively,
-    so a program works end to end without loopy.
-
-    Its :attr:`term` is the kernels it calls, in call order, composed into one
-    term in the program's names (:mod:`loopty.compose`): an array one call
-    writes and the next reads is one array of that term, an array the body
-    makes with :meth:`~loopty.arr.Arr.zeros_like` is a temporary, and the
-    dependences between the calls are in the footprints, as between two
-    statements of one kernel. That term lowers into one loopy kernel whose
-    statements run in call order, so a program can be run compiled
-    (``LoopyExecutor().run(solve, ...)``), scheduled (``Schedule(solve)``)
-    and compared with its native run, which is what ``loopty run`` does with
-    every program in a file. Fusing two calls' loops is a cast over this
-    term (:meth:`~loopty.schedule.Schedule.fuse`), and computing an array
-    the program makes where it is read, instead of storing it, is a step of
-    a schedule too (:meth:`~loopty.schedule.Schedule.substitute`).
-
-    The postcondition of every kernel it calls is restated as a fact *in the
-    scope of the program*: after the call, the callee's claim holds of what
-    the call passed it. The restatement is ``decided`` by the call, and rests
-    on the callee's own fact (lanky's ``rests_on``), so the ledger counts that
-    fact in what the restatement is worth: ``tested`` when the callee's
-    postcondition was tested against its native runs. The id names the
-    callee's definition, so a callee imported from another module under
-    another name is named by its own fact there, and never by a kernel of the
-    same name in the program's file.
-
-    The postconditions are hypotheses as well. A call whose contract checks
-    the cells of an array an earlier call wrote (a ``Fin[m]`` element sort,
-    the offsets a ragged family is read through) has that check as a
-    requirement of the program, decided by isl under the postconditions that
-    held at the call and the theorems the program cites
-    (``@program(uses=[scan_monotone])``), or checked by the compiled program
-    between the two calls where it is not, or where what decided it is not at
-    least ``tested`` (:mod:`loopty.compose`). Each is a ``requirement`` fact,
-    resting on the facts it used. A callee's in-bounds
-    fact its own term leaves ``assumed``, a flat ``val[off[r] + j]``, is
-    decided under the same hypotheses where they decide it
-    (:func:`loopty.typing.scoped_in_bounds_facts`).
-
-    The program's own return annotation is its postcondition, a claim about
-    what it leaves in its parameters, written in their names and the sizes
-    its kernels name::
-
-        @program(uses=[two_passes])
-        def dense(A, B, g, out) -> all(
-            out[q, k, j]
-            == sum(A[q, k, b] * B[q, j, a] * g[q, b, a] for b in Fin[n] for a in Fin[n])
-            for q in Fin[nq] for k in Fin[n] for j in Fin[n]
-        ):
-
-    It is tested on the program's native runs, at the class of the outputs it
-    reads, and decided by isl from what each call stores where that decides
-    it; otherwise Lean is asked, with Mathlib for reals, to prove it from the
-    same and from the theorems the program cites (:meth:`_postcondition`,
-    :mod:`loopty.unfolding`).
-
-    The last fact is the program's ``trace-faithful`` fact, as a kernel's is:
-    its term, interpreted, against its body run natively, on the module's
-    example inputs for it and on inputs drawn from the term's parameters
-    (:mod:`loopty.faithful`). The term is built from what the body does with
-    placeholders, and a body can look at what it was given in ways no
-    placeholder sees (``isinstance(x, Arr)``, say), so this is the fact that
-    catches a term that is not what the body computes.
-
-    ``uses`` are the theorems the program cites, lanky's
-    :class:`~lanky.theory.Theorem` objects (an axiom is one): a theorem is
-    offered as a hypothesis by its statement, so an id or a fact, which name
-    a claim without stating it, is refused.
-    """
+    """A sequence of kernel calls: run natively, traced, lowered as one kernel."""
 
     def __init__(
         self,
@@ -2128,7 +1758,7 @@ class Program(_Decorated):
         self._facts: tuple[Fact, ...] | None = None
         if self._type_bindings or self._const_values:
             base = _origin if _origin is not None else self
-            label, suffix = format_specialization(
+            label, suffix = _specialize.format_specialization(
                 self._type_bindings, self._const_values
             )
             self.__name__ = f"{base._base_name}__{suffix}"
@@ -2157,7 +1787,7 @@ class Program(_Decorated):
                     raw = self._raw_annotations
                 except Exception:  # noqa: BLE001
                     raw = {}
-                for dt in extract_type_params(raw):
+                for dt in _specialize.extract_type_params(raw):
                     add(dt)
                 for callee in self.callees():
                     for dt in callee.unbound_type_params:
@@ -2172,7 +1802,7 @@ class Program(_Decorated):
             raw = self._raw_annotations
         except Exception:  # noqa: BLE001
             raw = {}
-        return extract_const_params(self.fn, raw)
+        return _specialize.extract_const_params(self.fn, raw)
 
     @property
     def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
@@ -2191,26 +1821,6 @@ class Program(_Decorated):
         return dict(self._const_params_cache)
 
     @property
-    def unbound_type_params(self) -> tuple[DType, ...]:
-        return tuple(dt for dt in self.type_params if dt not in self._type_bindings)
-
-    @property
-    def unbound_const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
-        return {
-            name: entry
-            for name, entry in self.const_params.items()
-            if name not in self._const_values
-        }
-
-    @property
-    def is_generic(self) -> bool:
-        return bool(self.unbound_type_params or self.unbound_const_params)
-
-    @property
-    def is_specialized(self) -> bool:
-        return bool(self._type_bindings or self._const_values)
-
-    @property
     def _param_dtypes(self) -> dict[str, DType]:
         """Infer which program parameters carry which ``DType``."""
         if self._param_dtypes_cache is not None:
@@ -2223,9 +1833,11 @@ class Program(_Decorated):
         for pname, ann in raw.items():
             if pname == "return":
                 continue
-            if isinstance(ann, DType):
+            if isinstance(ann, _specialize.DType):
                 out[pname] = ann
-            elif isinstance(ann, ArrSpec) and isinstance(ann.dtype, DType):
+            elif isinstance(ann, _arr.ArrSpec) and isinstance(
+                ann.dtype, _specialize.DType
+            ):
                 out[pname] = ann.dtype
         if self.type_params:
             from loopty.compose import record_program_param_dtypes
@@ -2244,127 +1856,20 @@ class Program(_Decorated):
             elif default is not inspect.Parameter.empty:
                 out[name] = default
             elif name in self._own_const_params:
-                raise TraceError(
+                raise _trace.TraceError(
                     f"{self.qualname}: Const parameter {name} has no default; "
                     f"bind it with .specialize({name}=...)"
                 )
         return out
 
-    def specialize(
-        self, mapping: dict[Any, Any] | None = None, /, **bindings: Any
-    ) -> Program:
-        """Return a cached specialized ``Program`` with concrete bindings."""
-        combined: list[tuple[Any, Any]] = []
-        if mapping is not None:
-            if not hasattr(mapping, "items"):
-                raise TypeError(
-                    "specialize() positional argument must be a mapping, "
-                    f"got {type(mapping).__name__}"
-                )
-            combined.extend(mapping.items())
-        combined.extend(bindings.items())
-        if not combined:
-            return self
-
-        origin = self._origin if self._origin is not None else self
-        by_name: dict[str, DType] = {dt.name: dt for dt in origin.type_params}
-        consts = origin.const_params
-        merged_types = dict(self._type_bindings)
-        merged_consts = dict(self._const_values)
-
-        for key, value in combined:
-            if isinstance(key, DType):
-                dt = by_name.get(key.name)
-                if dt is None or dt != key:
-                    known = ", ".join(
-                        [*(d.name for d in origin.type_params), *consts]
-                    ) or "none"
-                    raise TypeError(
-                        f"{origin.qualname} has no DType parameter {key!r}; "
-                        f"specializable parameters are: {known}"
-                    )
-                merged_types[dt] = dt.check(value)
-            elif isinstance(key, str):
-                if key in by_name:
-                    dt = by_name[key]
-                    merged_types[dt] = dt.check(value)
-                elif key in consts:
-                    spec, _default = consts[key]
-                    merged_consts[key] = spec.check(value, key)
-                else:
-                    known = ", ".join(
-                        [*(d.name for d in origin.type_params), *consts]
-                    ) or "none"
-                    raise TypeError(
-                        f"{origin.qualname} has no DType or Const parameter {key!r}; "
-                        f"specializable parameters are: {known}"
-                    )
-            else:
-                raise TypeError(
-                    f"specialize() keys must be DType or str, got {key!r}"
-                )
-
-        if (
-            merged_types == self._type_bindings
-            and merged_consts == self._const_values
-        ):
-            return self
-
-        ordered_types = {
-            dt: merged_types[dt] for dt in origin.type_params if dt in merged_types
-        }
-        ordered_consts = {
-            name: merged_consts[name] for name in consts if name in merged_consts
-        }
-        cache_key = (tuple(ordered_types.items()), tuple(ordered_consts.items()))
-        cached = origin._specializations.get(cache_key)
-        if cached is not None:
-            return cached
-        specialized = Program(
-            origin.fn,
-            uses=origin.uses,
-            _origin=origin,
-            _type_bindings=ordered_types,
-            _const_values=ordered_consts,
-            _warn=False,
-        )
-        origin._specializations[cache_key] = specialized
-        return specialized
-
-    def __getitem__(self, item: Any) -> Program:
-        """Positional specialization of unbound ``DType``s: ``prog[np.complex128]``."""
-        items = item if isinstance(item, tuple) else (item,)
-        unbound = self.unbound_type_params
-        if not unbound:
-            raise TypeError(
-                f"{self.qualname} has no unbound DType parameters to specialize"
-            )
-        if len(items) > len(unbound):
-            names = ", ".join(dt.name for dt in unbound)
-            raise TypeError(
-                f"{self.qualname} takes at most {len(unbound)} DType binding(s) "
-                f"({names}), got {len(items)}"
-            )
-        return self.specialize(
-            {dt: val for dt, val in zip(unbound, items, strict=False)}
-        )
-
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        """Run the body natively; its kernel calls run natively too.
-
-        Inside another program whose term is being built, the body runs
-        against that program's placeholders, so its calls are recorded there,
-        in place. Inside a kernel's body being traced it is refused: a kernel
-        calls kernels, whose calls are inlined (:mod:`loopty.calls`), and a
-        program is a sequence of kernels with arrays of its own, which a
-        kernel's loops have no place for.
-        """
-        tracer = current_tracer()
-        recorder = current_recorder()
+        """Run the body natively; its kernel calls run natively too."""
+        tracer = _trace.current_tracer()
+        recorder = _compose.current_recorder()
         if recorder is not None:
             return recorder.nested(self, args, kwargs)
         if tracer is not None:
-            raise TraceError(
+            raise _trace.TraceError(
                 f"the kernel {tracer.name} calls the program {self.__name__} at "
                 f"{_where_of(sys._getframe(1))}. A kernel calls kernels, each "
                 "inlined where it is called; call the kernels of "
@@ -2415,39 +1920,27 @@ class Program(_Decorated):
             ]
             bound_for_infer = dict(zip(pos_names, call_args, strict=False))
             bound_for_infer.update(call_kwargs)
-            active_types, _ = active_specialization()
-            inferred = infer_type_bindings(
+            active_types, _ = _specialize.active_specialization()
+            inferred = _specialize.infer_type_bindings(
                 self.unbound_type_params,
                 self._param_dtypes,
                 bound_for_infer,
                 active_types=active_types,
             )
             effective_types.update(inferred)
-        with push_specialization(effective_types, effective_consts):
+        with _specialize.push_specialization(effective_types, effective_consts):
             return self.fn(*call_args, **call_kwargs)
 
     def trace(self) -> Term:
-        """Run the body against placeholders and compose the calls it makes.
-
-        See :func:`loopty.compose.trace_program`. A body the composition
-        refuses raises :class:`~loopty.trace.TraceError` naming the fix; the
-        native run does not need a term and is not refused.
-        """
+        """Run the body against placeholders and compose the calls it makes."""
         effective_consts = self._effective_const_values()
-        with push_specialization(self._type_bindings, effective_consts):
-            self._term = trace_program(self)
+        with _specialize.push_specialization(self._type_bindings, effective_consts):
+            self._term = _compose.trace_program(self)
         self._facts = None
         return self._term
 
     def callees(self) -> tuple[Kernel, ...]:
-        """The kernels this program's body names, and those of the programs it names.
-
-        Read off the code object's global references (and closure cells if
-        nested), which is enough for the straight-line composition a program is,
-        and needs no AST pass. A program the body calls has its calls recorded
-        in place in this program's term (:mod:`loopty.compose`), so its kernels
-        are this program's callees too, and their postconditions are restated here.
-        """
+        """The kernels this program's body names, and those of the programs it names."""
         out: list[Kernel] = []
         seen = {id(self)}
 
@@ -2472,52 +1965,7 @@ class Program(_Decorated):
         return tuple(out)
 
     def facts(self) -> tuple[Fact, ...]:
-        """The restatements, the requirements, then the ``trace-faithful`` fact.
-
-        One restatement per callee postcondition, ``decided`` by the call
-        (see :class:`Program`). Each rests on the callee's postcondition fact,
-        named by the id the callee's own facts give it
-        (:func:`loopty.typing.postcondition_id`),
-        which is keyed by the callee's definition: the module its file's path
-        gives it, its qualified name and its line. When the callee is checked
-        in the same file, that fact is in the same ledger, and the
-        restatement is worth no more than it; when it is not, lanky counts the
-        id it cannot find as an assumption and names it under the table, and
-        it is the id the callee's own file's ledger holds. A kernel of the
-        program's file that has the callee's name, as in ``from helpers import
-        scan as helper_scan`` beside a ``scan`` of its own, has an id of its
-        own, and cannot stand in for the callee.
-
-        The restatement's own id names the program and then the callee's
-        definition, so two callees of one name get a restatement each.
-
-        Then one ``requirement`` fact per requirement of the term
-        (:func:`loopty.typing.requirement_facts`), each resting on the
-        restatements and theorems it was decided by, or ``assumed`` and
-        checked when the program runs; and the in-bounds facts its calls'
-        hypotheses decide (:func:`loopty.typing.scoped_in_bounds_facts`).
-
-        The ``trace-faithful`` fact compares the program's term, interpreted,
-        with its body, run natively, as a kernel's does
-        (:func:`loopty.faithful.faithfulness_fact`), keyed by the program's
-        definition. A program whose term cannot be built has no term to
-        compare, and the fact is ``assumed`` with the reason; ``loopty run``
-        reports the same program as one it cannot schedule. Before it come
-        the ``layout`` facts of the term (:func:`loopty.typing.layout_facts`),
-        when a call rewrites the counts or the offsets a ragged array of the
-        term is read through: a ``Schedule`` of the program rests its
-        ``monotone`` casts on them, as one of a kernel does. And before it
-        too, a ``definedness`` fact for each array the program makes and
-        each call that reads it after another call wrote it
-        (:func:`loopty.typing.definedness_facts`): whether each cell it
-        reads is one a call before it stored or one of the zeros the array
-        was made with, and, where it reads zeros no call stored, which.
-
-        After them, where the program states a postcondition, its
-        ``single-assignment`` facts and the postcondition itself
-        (:meth:`_postcondition`), tested on the same native runs as the
-        ``trace-faithful`` fact compares.
-        """
+        """The restatements, the requirements, then the ``trace-faithful`` fact."""
         if self._facts is not None:
             return self._facts
         out: list[Fact] = []
@@ -2529,7 +1977,7 @@ class Program(_Decorated):
             if post is None:
                 continue
             out.append(
-                Fact(
+                _lanky_ledger.Fact(
                     id=rules.restatement_id(
                         self.qualname,
                         callee.definition,
@@ -2542,7 +1990,7 @@ class Program(_Decorated):
                         f"{rules.postcondition_statement(callee.term, post)}"
                     ),
                     term=rules.RestatedPostcondition(callee.__name__, post),
-                    status=Status.DECIDED,
+                    status=_lanky_ledger.Status.DECIDED,
                     decided_by="call",
                     provenance={
                         "callee": callee.qualname,
@@ -2606,32 +2054,6 @@ class Program(_Decorated):
 
     def _postcondition(self, term: Term, observed: list[Any]) -> list[Fact]:
         """The program's postcondition: tested on its runs, decided or stated for Lean.
-
-        The return annotation is a claim about what the program leaves in its
-        parameters, ``weak_grad``'s that ``grad`` is the weak gradient of
-        ``u`` as the dense operators compute it. A fact of kind
-        ``postcondition``, keyed as a kernel's is:
-
-        - ``tested`` on the program's native runs, the runs its
-          ``trace-faithful`` fact makes, an equation that reads an output
-          compared at that output's class (``approx`` for reals), since the
-          calls sum in an order of their own
-          (:func:`loopty.faithful.postcondition_fact`); ``refuted`` where a
-          run leaves it false;
-        - ``decided`` by isl where what the calls store decides it, as a
-          kernel's postcondition is decided under what its statements store,
-          with the theorems the program cites (:func:`loopty.dataflow.program_stores`,
-          :func:`loopty.dataflow.decide_postcondition`), each equation an atom;
-        - otherwise stated for Lean from the same equations and theorems,
-          unfolded a call at a time (:mod:`loopty.unfolding`), and left as the
-          runs found it: Lean, with Mathlib for a claim about reals, proves
-          it, and the proof rests on the ``single-assignment`` facts the
-          equations need and on the theorems it takes.
-
-        The ``single-assignment`` facts come first, the program's own, one for
-        each array a call stores that the claim needs. A claim that names
-        anything but the program's parameters and the sizes its kernels name
-        is ``assumed``, and says so.
         """
         import dataclasses
 
@@ -2659,12 +2081,12 @@ class Program(_Decorated):
         if unknown:
             sizes = " and ".join(term.sizes) if term.sizes else "none"
             return [
-                Fact(
+                _lanky_ledger.Fact(
                     id=rules.postcondition_id(self.qualname, **key),
                     kind="postcondition",
                     statement=render(term.post),
                     term=rules.AfterCall(term.name, term.post),
-                    status=Status.ASSUMED,
+                    status=_lanky_ledger.Status.ASSUMED,
                     provenance={
                         "kernel": term.name,
                         "reason": (
@@ -2686,7 +2108,7 @@ class Program(_Decorated):
             where=self.where,
             **key,
         )
-        if tested.status is Status.REFUTED:
+        if tested.status is _lanky_ledger.Status.REFUTED:
             return [tested]
         try:
             stored = program_stores(term, self.qualname, **key)
@@ -2710,12 +2132,12 @@ class Program(_Decorated):
             needed = [
                 fact for fact in stored.facts.values() if fact.id in decision.rests_on
             ]
-            decided = Fact(
+            decided = _lanky_ledger.Fact(
                 id=tested.id,
                 kind=tested.kind,
                 statement=tested.statement,
                 term=decision.question,
-                status=Status.DECIDED,
+                status=_lanky_ledger.Status.DECIDED,
                 decided_by="isl",
                 provenance={
                     **tested.provenance,
@@ -2756,26 +2178,7 @@ class Program(_Decorated):
 
 
 class KernelTheory:
-    """The theory loopty registers with lanky, under ``lanky.theories``.
-
-    ``facts(obj)`` traces a registered kernel and runs :mod:`loopty.typing` over
-    the resulting term, returning the obligations: in-bounds per access, write
-    disjointness, the ordering the dependences impose, the exactness class of
-    each reduction, and the postcondition; then the ``trace-faithful`` fact,
-    that the term computes what the body computes (:mod:`loopty.faithful`). A
-    program's are its callees' postconditions restated, and its own
-    ``trace-faithful`` fact. A layout's are its own (:mod:`loopty.layout`), and
-    so are the agreement of a kernel with the code it mirrors
-    (:mod:`loopty.upstream`) and a claim settled by running it
-    (:mod:`loopty.tested`). An object this theory does not own gives an empty
-    tuple, which is how several theories share one ledger.
-
-    After a kernel's or a program's facts come the casts of its schedules
-    that its file holds at module level, as ``loopty run`` finds them
-    (:func:`loopty.cli.collect`): each step's facts, decided by isl as the
-    step was taken (:func:`schedule_facts`), so that ``lanky check`` has
-    Lean prove a schedule's legality as ``loopty run`` does (#191).
-    """
+    """The theory loopty registers with lanky, under ``lanky.theories``."""
 
     name = "kernel"
 
@@ -2789,7 +2192,7 @@ class KernelTheory:
 
     def __call__(self, obj: Any, /) -> Kernel:
         """Decorate ``obj``; the same thing :func:`kernel` does."""
-        return registry.register_object(Kernel(obj))
+        return _lanky_plugins.registry.register_object(Kernel(obj))
 
     def facts(self, obj: Any, /) -> tuple:
         """The facts of a kernel or program, schedules' last, a layout or a claim."""
@@ -2821,15 +2224,6 @@ class KernelTheory:
 
 def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
     """The casts of every schedule of ``obj`` its file holds at module level, each once.
-
-    A schedule is found where ``loopty run`` finds it, among the names the
-    module binds (:func:`loopty.cli.collect`), and is of ``obj`` when its
-    source is, through any schedule of a schedule. Its facts are the ones its
-    steps made, decided by isl as each was taken, and a buildable fact a
-    target refused; the runs are ``loopty run``'s. Two schedules that share
-    their first steps share the facts about them, which name the same claim
-    by the same id (:meth:`loopty.schedule.Schedule.fact_id`), and each id
-    is given once, after the ids in ``taken``, the object's own.
     """
     namespace = getattr(obj.fn, "__globals__", None) or {}
     return _cast_facts(
@@ -2840,18 +2234,7 @@ def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tupl
 
 
 def cited_claim_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
-    """The rows of each claim of another module a schedule of ``obj`` rewrites by.
-
-    A rewrite rests on the claims ``by=`` names, and a ledger counts an id it
-    does not hold as an assumption. A claim of the kernel's own file is in
-    its ledger already; one imported from another module, such as
-    ``loopty.stdlib.identities.exp_as_exp2``, is put in it here, with its reading,
-    marked with its module, as lanky puts a theorem a written proof cites
-    (the design's foreign facts). ``lanky check`` then establishes it like
-    any row, and the rewrite's row is worth what the claim is. A claim a
-    rewrite ``into=`` a program only cites is put in the ledger the same way,
-    to be read, and the row does not rest on it.
-    """
+    """The rows of each claim of another module a schedule of ``obj`` rewrites by."""
     from pathlib import Path
 
     here = getattr(getattr(obj.fn, "__code__", None), "co_filename", None)
@@ -2925,39 +2308,21 @@ kernel_theory = KernelTheory()
 
 
 def ensure_registered() -> KernelTheory:
-    """Put the kernel theory in lanky's registry, once.
-
-    Registration cannot happen at import time. ``lanky check`` loads plugins
-    through the entry points, which imports :mod:`loopty.plugin`, which imports
-    this module; if importing also registered, the theory would be in the
-    registry twice, once from the import and once from the entry point, and
-    every kernel's facts would be asked for twice. So the import is inert and
-    the theory is registered on demand: by the entry point when lanky loads
-    plugins, and by the first ``@kernel`` in a file when nothing loaded them.
-    Either way the registry holds it once, and the check is by identity rather
-    than by name so that a different ``Theory`` also called ``kernel`` is not
-    silently swallowed.
-    """
-    if not any(theory is kernel_theory for theory in registry.theories):
-        registry.register_theory(kernel_theory)
+    """Put the kernel theory in lanky's registry, once."""
+    if not any(theory is kernel_theory for theory in _lanky_plugins.registry.theories):
+        _lanky_plugins.registry.register_theory(kernel_theory)
     return kernel_theory
 
 
 def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
-    """Decorate ``fn`` as a loopty kernel and register it with lanky.
-
-    ``@kernel`` alone, or ``@kernel(uses=[scan_monotone])`` to cite
-    theorems: each is offered as a hypothesis where the kernel's
-    postcondition is decided from its term, and applied to the postcondition
-    where its hypotheses are conjuncts of it (:mod:`loopty.dataflow`).
-    """
+    """Decorate ``fn`` as a loopty kernel and register it with lanky."""
     ensure_registered()
     if fn is None:
         theorems = _theorems(uses, "the kernel")
 
         def decorate(function: Any) -> Kernel:
             locals_map = _capture_annotation_locals(function, sys._getframe(1))
-            return registry.register_object(
+            return _lanky_plugins.registry.register_object(
                 Kernel(function, uses=theorems, _annotation_locals=locals_map)
             )
 
@@ -2968,25 +2333,20 @@ def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
             "kernel cites go in uses=[...]"
         )
     locals_map = _capture_annotation_locals(fn, sys._getframe(1))
-    return registry.register_object(
+    return _lanky_plugins.registry.register_object(
         Kernel(fn, uses=uses, _annotation_locals=locals_map)
     )
 
 
 def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
-    """Decorate ``fn`` as a sequence of kernel calls and register it.
-
-    ``@program`` alone, or ``@program(uses=[scan_monotone])`` to cite
-    theorems, which are offered as hypotheses wherever the program's
-    requirements are decided (see :class:`Program`).
-    """
+    """Decorate ``fn`` as a sequence of kernel calls and register it."""
     ensure_registered()
     if fn is None:
         theorems = _theorems(uses, "the program")
 
         def decorate(function: Any) -> Program:
             locals_map = _capture_annotation_locals(function, sys._getframe(1))
-            return registry.register_object(
+            return _lanky_plugins.registry.register_object(
                 Program(function, uses=theorems, _annotation_locals=locals_map)
             )
 
@@ -2997,19 +2357,13 @@ def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
             "a program cites go in uses=[...]"
         )
     locals_map = _capture_annotation_locals(fn, sys._getframe(1))
-    return registry.register_object(
+    return _lanky_plugins.registry.register_object(
         Program(fn, uses=uses, _annotation_locals=locals_map)
     )
 
 
 def _theorems(uses: Any, owner: str) -> tuple[Any, ...]:
-    """The theorems a ``uses=`` argument names, checked to be statements.
-
-    A theorem is offered to a program's requirements as a hypothesis, which
-    takes its statement: its variables, its hypotheses and its goal. An id
-    or a :class:`~lanky.ledger.Fact` names a claim without stating it in
-    that form, so it is refused, naming the fix.
-    """
+    """The theorems a ``uses=`` argument names, checked to be statements."""
     if uses is None:
         raise TypeError(
             f"uses=None names no claim for {owner}; a program that cites none "
@@ -3041,11 +2395,7 @@ def _is_statement(entry: Any) -> bool:
 
 
 def _warn_shadowed(obj: Any) -> None:
-    """Warn of a loop or a parameter named like an attribute of the API.
-
-    See :class:`loopty.handles.ShadowedName`; the warning names the long
-    form that reaches it.
-    """
+    """Warn of a loop or a parameter named like an attribute of the API."""
     from loopty.handles import warn_shadowed
 
     warn_shadowed(obj)

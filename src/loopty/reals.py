@@ -1,40 +1,4 @@
-"""A postcondition's equations of reals, at the class of what they compare.
-
-The design idea. A kernel's postcondition is evaluated at what its native
-runs leave (:func:`loopty.faithful.postcondition_fact`), and an equation of
-reals there was compared bit for bit. A closed form the kernel computes
-another way is then false in the last bits, and could not be a
-postcondition: ``mass_ffc``'s matrix is ``|J| (1 + delta_jk) / 24`` only to
-the 15 digits of FFC's tables. The compiled run is compared with the native
-one at the class of each output (:mod:`loopty.tolerance`), ``approx`` for
-``Real``, and an equation of a postcondition is now read the same way::
-
-    a == b    read as    |a - b| <= eps_class * (|b| + 1)
-
-with the class the weakest of the arrays and scalars it reads
-(:func:`loopty.tolerance.output_class`). An equation that says the same of
-floats as of reals is compared exactly, as before: one of integers, and one
-whose sides are cells, scalars and literals, perhaps negated, which nothing
-in it rounds (:func:`loopty.dataflow.exact`); so is one whose class is
-``exact``. The fact's statement says which: ``A[0, 0] == abs(...) / 12 and
-..., to the approx tolerance``.
-
-*Proved over the reals.* Where every cell of an array the kernel writes is
-stored once and read after (:func:`loopty.dataflow.stores`), each cell holds
-what its statement computes there. A claim at concrete cells, ``A[0, 0]``,
-whose statements' sums run over concrete bounds and read tables at concrete
-points, is then a claim about the inputs alone, which Lean proves with
-Mathlib (:class:`AtTheClass`): ``A[0, 0]`` is ``2/3 * 2/3 * 1/6 * |J| + ...``
-with each table at the value it holds, ``|J|`` is an atom to ``linarith``,
-and the allowance is what it shows. That is a proof about the term read over
-the reals: the floats the kernel produces round, which the native runs test.
-So the fact rests on the arrays' ``single-assignment`` facts and on the
-``trace-faithful`` fact, which says the term is what the body computes, and
-it is worth ``tested``, as a theorem proved under a tested reading is.
-For a claim over a symbolic size, the statement's guarded value equation is
-instantiated at the claimed cell. A finite sum can be written out under that
-binder when it has the same concrete reduction points at every writer instance.
-"""
+"""A postcondition's equations of reals, at the class of what they compare."""
 
 from __future__ import annotations
 
@@ -95,13 +59,7 @@ def _numbers(term: Term) -> set[str]:
 
 
 def comparison_class(term: Term, comparison: Any) -> str:
-    """The class an equation of ``term``'s numbers is compared at, ``exact`` if none.
-
-    The weakest of the classes of the arrays it reads, an output's
-    accumulations counted (:func:`loopty.tolerance.output_class`), and of the
-    scalars it reads. ``exact`` for one that says the same of floats as of
-    reals (:func:`loopty.dataflow.exact`), whatever it reads.
-    """
+    """The class an equation of ``term``'s numbers is compared at, ``exact`` if none."""
     from loopty.dataflow import exact
     from loopty.hypotheses import _names
     from loopty.tolerance import element_class, output_class
@@ -159,11 +117,7 @@ def _walk(expr: Any) -> list[Any]:
 
 
 def at_the_class(term: Term, prop: Any) -> Any:
-    """``prop`` with each equation of numbers that rounds read at its class.
-
-    See the module. A proposition with none is returned as it is, the same
-    object.
-    """
+    """``prop`` with each equation of numbers that rounds read at its class."""
     from loopty.math import _mapped
 
     def leaf(node: Any) -> Any:
@@ -265,11 +219,7 @@ def _expanded(
     *,
     outer_domain: isl.Set | None = None,
 ) -> Any:
-    """``expr`` at ``values``: each sum written out and each table read at its point.
-
-    With ``read_tables`` false a table's cell stays a cell, ``FE0[0, 1]``,
-    which a claim about any tables of the kernel's shape reads.
-    """
+    """``expr`` at ``values``: each sum written out and each table read at its point."""
     from loopty.hypotheses import substitute
 
     tables = dict(term.tables) if read_tables else {}
@@ -323,12 +273,7 @@ def _expanded(
 def _cell_value(
     term: Term, cell: Any, written: set[str], read_tables: bool = True
 ) -> tuple[str, Any]:
-    """The array of ``cell`` and what its statement leaves there, over the inputs.
-
-    Raises:
-        _Unstated: If no one statement stores the cell at a concrete instance
-            from inputs alone, through its loops, its sums and tables.
-    """
+    """The array of ``cell`` and what its statement leaves there, over the inputs."""
     array = cell.aggregate.name
     index = cell.index if isinstance(cell.index, tuple) else (cell.index,)
     at = tuple(_concrete(item) for item in index)
@@ -482,12 +427,6 @@ def _quantified_claim(
 @dataclass(frozen=True)
 class AtTheClass(AfterCall):
     """A postcondition of reals as its fact's term: run natively, proved over the reals.
-
-    ``claim`` is the postcondition as written, and the fact's status is what
-    the native runs found, at the class (:func:`at_the_class`), as an
-    :class:`~loopty.typing.AfterCall` says. ``term`` is the kernel's, from
-    which Lean is shown each conjunct at the class, the cells it reads
-    replaced by what the kernel stores there (see the module).
     """
 
     term: Term | None = None
@@ -542,12 +481,6 @@ def proved_over_the_reals(
     term: Term, post: Fact, stored: Any, faithful: str
 ) -> tuple[Fact, list[Fact]] | None:
     """``post`` with a term Lean can prove it from, and what it rests on, or ``None``.
-
-    For a postcondition with an equation read at its class (:func:`at_the_class`)
-    that the native runs did not refute: its cells are of arrays with a
-    ``single-assignment`` fact (``stored``, :func:`loopty.dataflow.stores`),
-    which it rests on, with the ``trace-faithful`` fact named ``faithful``.
-    Whether Lean can state it is asked when Lean is (:class:`AtTheClass`).
     """
     claim = term.post
     if claim is None or post.status is Status.REFUTED or not _classes(term, claim):
@@ -635,12 +568,7 @@ def _written_out(expr: Any) -> Any:
 
 
 def _flat(expr: Any) -> Any:
-    """``expr`` with nested sums and products flat, and a sum's zero terms left out.
-
-    lanky's ``sum`` of a literal range reads ``0 + a + b + c``, and what a
-    kernel stores reads ``a + b + c``; flat, both are the sum of ``a``,
-    ``b`` and ``c``, which match term by term.
-    """
+    """``expr`` with nested sums and products flat, and a sum's zero terms left out."""
     if isinstance(expr, prim.Sum | prim.Product):
         kind = prim.Sum if isinstance(expr, prim.Sum) else prim.Product
         children: list[Any] = []
@@ -674,16 +602,7 @@ def _flat(expr: Any) -> Any:
 
 @dataclass(frozen=True)
 class ByTheorem(AfterCall):
-    """A postcondition of reals that a cited theorem concludes, as its fact's term.
-
-    One part per conjunct, about reals: the cells it reads are what the
-    kernel stores there, its tables left as cells; the theorem is restated
-    as it was proved; and its conditions at the kernel's tables are
-    hypotheses, which rows of their own test at the tables' digits
-    (:func:`cited_over_the_reals`). The claim is exact: the tables are what
-    the theorem takes them to be, and the floats the kernel produces are
-    what the native runs test, at the class.
-    """
+    """A postcondition of reals that a cited theorem concludes, as its fact's term."""
 
     term: Term | None = None
     theorem: Any = None
@@ -742,15 +661,6 @@ class ByTheorem(AfterCall):
 
 def _unfolding(lanky: Any, closed: Any, statement: str) -> Any:
     """A :class:`ByTheorem` part's script: its equations rewritten with, then ``ring``.
-
-    What the kernel stores in each cell the conjunct reads, and the
-    theorem's conditions at the kernel's tables, ``FE0[0, 0] == 2/3``, are
-    equations among the part's hypotheses; rewritten with in turn, they
-    leave arithmetic of the tables' values and the kernel's inputs, which
-    ``ring`` compares with the claim (``mass_ffc``'s ``A[0, 0]`` is
-    ``|J| / 12``). ``linarith`` alone, which reads a product of a table and
-    an input as an atom of its own, did not. The theorem's statement is
-    left as it is. A lanky without rewrite steps gets no hints.
     """
     rewrite = getattr(lanky, "Rewrite", None)
     fields = getattr(lanky.Hints, "__dataclass_fields__", {})
@@ -769,19 +679,7 @@ def _unfolding(lanky: Any, closed: Any, statement: str) -> Any:
 def _concluded(
     theorem: Any, term: Term, claim: Any, written: set[str]
 ) -> dict[str, Any] | None:
-    """Where ``theorem`` concludes ``claim`` of what ``term`` stores: its bindings.
-
-    Each conjunct of the claim, its cells read as what the kernel stores there
-    with its tables left as cells, has to have the left side of an equation
-    the theorem concludes, written out, with one binding of the theorem's
-    variables for all of them: ``element_mass``'s ``FE`` is ``FE0``, its
-    ``W`` is ``W3`` and its ``J`` the cell's Jacobian. The equation's right
-    side at that binding has to be the conjunct's right side, as a term or
-    at drawn values of what both read (:func:`_one_value`):
-    ``abs(J) * 2 / 24`` is ``abs(jacobian(x)) / 12``, while a theorem that
-    concludes something else of what the kernel stores concludes nothing of
-    this claim. ``None`` where it does not.
-    """
+    """Where ``theorem`` concludes ``claim`` of what ``term`` stores: its bindings."""
     from lanky.prelude import FnType
 
     from loopty.hypotheses import _Matcher
@@ -847,21 +745,7 @@ def _concluded_side(
 
 
 def _one_value(concluded: Any, claimed: Any) -> bool:
-    """Whether a theorem's right side at its binding is the claim's, by algebra.
-
-    Both sides are read as polynomials with rational coefficients
-    (:func:`_polynomial`), whose indeterminates are the cells, the names and
-    every subterm that is no sum, product, power or quotient by a number:
-    ``abs(...)``, a quotient by a variable, a function applied. Two sides are
-    one value where their polynomials are one, which holds wherever the
-    indeterminates are given values, at zero and over the complex numbers
-    too, with nothing measured: ``element_mass``'s ``abs(J) * 2 / 24`` is
-    ``abs(jacobian(x)) / 12``, the inside of each ``abs`` read the same way,
-    while ``abs(x)`` is not ``x``, ``x / x`` is not ``1`` (it is ``0`` at
-    ``0``, as Lean has it), and ``x * (1 + 1e-13)`` is not ``x``, a float
-    literal being the rational it holds. A side this cannot read is not
-    shown to be the other.
-    """
+    """Whether a theorem's right side at its binding is the claim's, by algebra."""
     if concluded is None:
         return False
     try:
@@ -872,12 +756,6 @@ def _one_value(concluded: Any, claimed: Any) -> bool:
 
 def _polynomial(expr: Any) -> dict[tuple, Any]:
     """``expr`` as a polynomial: each monomial and its coefficient (:func:`_one_value`).
-
-    A monomial is the sorted pairs of its indeterminates' keys and powers;
-    the one with none, ``()``, holds the constant.
-
-    Raises:
-        _Unstated: For a truth value or a number that is not finite.
     """
     import math
     import numbers
@@ -969,20 +847,7 @@ def cited_over_the_reals(
     owner: str,
     identifier: Any,
 ) -> tuple[Fact, list[Fact], list[Fact]] | None:
-    """``post`` concluded by a theorem the kernel cites, and the rows it rests on.
-
-    ``@kernel(uses=[element_mass])`` on ``mass_ffc``: the theorem concludes
-    the element's mass in closed form of any tables that are the P1 basis at
-    the rule's points and its weights. Where its conclusion has the left side
-    of each conjunct of the postcondition, the cells read as what the kernel
-    stores (:func:`_concluded`), its hypotheses at those bindings are
-    conditions on the kernel's tables, each a row tested at the tables'
-    digits (:func:`loopty.rewriting.condition_fact`), and Lean proves the
-    claim over the reals from them, the theorem and what the kernel stores
-    (:class:`ByTheorem`). Returns the fact, the ``single-assignment`` facts
-    it rests on, and the condition rows; ``None`` where no cited theorem
-    concludes it.
-    """
+    """``post`` concluded by a theorem the kernel cites, and the rows it rests on."""
     from loopty.rewriting import (
         Condition,
         _condition_kind,

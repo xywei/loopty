@@ -1,42 +1,4 @@
-"""loopty: loopy, with types.
-
-loopty is loop + ty, for types: a typed polyhedral layer over loopy
-(https://github.com/inducer/loopy). Kernels are decorated Python functions. Their
-bodies run natively under plain ``python`` as the reference implementation and
-are traced under loopty to build a typed term; nothing is parsed, because
-annotations are evaluated and bodies are executed once against a generic point.
-
-Types are isl objects. A statement's type is its iteration domain (an isl set)
-together with its read, write, and accumulation footprints (isl maps), so type
-checking is emptiness, subset, and bijectivity, and dependences are derived by
-flow analysis rather than declared. Index types include ragged, dependent shapes,
-so CSR-style data is a dependent sum and disjointness and in-bounds facts come
-from the shape rather than from offset arithmetic. Loop transformations are casts
-along bijections: any transformation may be applied, and a small isl checker
-either accepts it or rejects it with a concrete pair of statement instances.
-loopy generates the code (C, OpenCL, CUDA, WebAssembly).
-
-loopty is the first plugin for its sister project lanky (a Python-hosted proof
-language over Lean 4; https://github.com/xywei/lanky): loopty's typing rules emit
-facts into lanky's ledger, its isl oracle decides the Presburger ones, and the
-residual obligations become lanky claims.
-
-Status: experimental, and honest about it; the README's status list is the
-long form. Decorated kernels and multi-stage pipelines run natively on NumPy,
-trace to typed terms, discharge obligations via ISL (with residual claims
-checked by ``lanky check``), and lower to CPU C, OpenCL, CUDA, and standalone
-WebAssembly (SIMD128 / Relaxed-SIMD) targets. Specialized subsystems live in
-their dedicated submodules (``loopty.precision``, ``loopty.roofline``,
-``loopty.profiler``, ``loopty.contracts``, ``loopty.autotune``,
-``loopty.guards``, ``loopty.evolve``, ``loopty.quantize``, ``loopty.waterfall``,
-``loopty.budget``, ``loopty.blocks``, ``loopty.dot_isa``, ``loopty.migrate``,
-``loopty.out_of_core``, ``loopty.tcb_gate``, ``loopty.tools``).
-
-``import loopty`` imports nothing but this module. Each name below comes from its
-own module the first time it is used, so the import costs no loopy and no islpy,
-and a file that defines kernels and runs them natively never imports loopy.
-islpy arrives with the first name that needs the tracer, such as ``kernel``.
-"""
+"""loopty: loopy, with types."""
 
 from __future__ import annotations
 
@@ -280,17 +242,33 @@ def __dir__() -> list[str]:
     return sorted({*globals(), *_EXPORTS, *_ALIASES})
 
 
-class _Package(ModuleType):
-    """The ``loopty`` module, which keeps ``kernel`` and ``trace`` the functions.
+class _LazyModule:
+    """Deferred module proxy that replaces itself in ``ns[attr]`` on first use."""
 
-    Both names are also submodules, and importing a submodule binds it on its
-    package under its own name. That used to happen before this module bound
-    the functions, which it did eagerly. Now the submodule can be imported
-    first, and lanky's plugin discovery does exactly that before it imports a
-    kernel file, so ``from loopty import kernel`` would give the module and
-    ``@kernel`` would fail. That one binding is dropped here, and the name is
-    looked up through :func:`__getattr__` as every other one is.
-    """
+    __slots__ = ("_modname", "_ns", "_attr", "_mod")
+
+    def __init__(self, modname: str, ns: dict[str, _TypingAny], attr: str) -> None:
+        self._modname = modname
+        self._ns = ns
+        self._attr = attr
+        self._mod: _TypingAny = None
+
+    def __getattr__(self, name: str) -> _TypingAny:
+        mod = self._mod
+        if mod is None:
+            mod = importlib.import_module(self._modname)
+            self._mod = mod
+            self._ns[self._attr] = mod
+        return getattr(mod, name)
+
+
+def _lazy_module(modname: str, ns: dict[str, _TypingAny], attr: str) -> _TypingAny:
+    """Return a lazy module proxy bound into ``ns[attr]`` on first attribute access."""
+    return _LazyModule(modname, ns, attr)
+
+
+class _Package(ModuleType):
+    """The ``loopty`` module, which keeps ``kernel`` and ``trace`` the functions."""
 
     def __setattr__(self, name: str, value: _TypingAny) -> None:
         if (

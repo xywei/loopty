@@ -1,55 +1,4 @@
-"""The names of isl dimensions: the invariant loopty keeps, and how they change.
-
-loopty builds its isl objects mostly from text and refers to their dimensions
-by name: a statement's domain over its loop variables, with the sizes as
-parameters, a sum's domain over its binders, the cells of an index type, an
-access relation from the loops to the cells. isl itself is positional, and
-its reader breaks a name silently. A tuple variable spelled like a parameter
-is read as that parameter, so the dimension comes back unnamed and equal to
-it: ``[k] -> { [k] : 0 <= k < 5 }`` is one point per ``k``, and a map's
-dimension named like a declared size was read so (#110). Two dimensions of
-one name are two variables isl prints apart (``[i, i']``), and anything that
-finds a dimension by its name then finds the first.
-
-namedisl (inducer/namedisl), the isl in which names matter that loopy's main
-branch builds on, keeps three invariants, and loopty keeps them too wherever
-it names dimensions:
-
-* every parameter, set, ``in`` and ``out`` dimension has a name;
-* no two dimensions of an object share one;
-* so no set, ``in`` or ``out`` dimension is named like a parameter.
-
-:func:`check_names` checks them, and raises :class:`NamingError`, where such
-an object is made: a statement's and a sum's domain when the term records it
-(:class:`loopty.term.Stmt`, :class:`loopty.term.Reduction`), the loops of a
-nest (:func:`loopty.flow.domain_set`), the cells of an index type
-(:func:`loopty.idx.to_set`), an access relation
-(:func:`loopty.flow.access_relation`), and whatever :func:`rename` returns.
-A breach is loopty's own bug, not the kernel's, and the error says what the
-object was and which names clash.
-
-The third invariant has a breach the object cannot show. A name the text
-gives as a tuple variable and also uses in a constraint is read as the
-variable, whatever the parameter list says, so ``{ [j] : 0 <= j < j }``, a
-sum by ``j`` over ``Fin[j]``, is a set over a well-named ``j`` with no
-points, and the size is gone. So a caller that knows which names it meant as
-parameters says so (``meant``), and a dimension named like one is refused
-too.
-
-What is positional by design is left out, named in ``positional``: the cells
-an access reaches are ``x[i + 1]``'s index expressions, which have no names,
-and the padded instance space and its logical time (:mod:`loopty.flow`) are
-positions, the statement's index among them, so that dependences and
-schedules are plain maps. A dimension of such a tuple may be unnamed, and
-its name, if it has one, is no variable of the object's.
-
-:func:`rename` is the one way loopty renames dimensions and replaces
-parameters, all at once: composing a program renames each callee's loop
-variables and sizes apart and replaces a size by the caller's expression
-(:mod:`loopty.compose`), the lowering renames the binders of a nested sum
-(:mod:`loopty.lower`), and the native run fixes a parameter at the value it
-reads (:mod:`loopty.interpret`).
-"""
+"""The names of isl dimensions: the invariant loopty keeps, and how they change."""
 
 from __future__ import annotations
 
@@ -73,11 +22,7 @@ class NamingError(ValueError):
 
 
 def _kinds(obj: Any) -> tuple[tuple[Any, str], ...]:
-    """The dimension types of ``obj`` besides its parameters, and their names.
-
-    isl's set and out types are one type, ``isl.dim_type.set`` and
-    ``isl.dim_type.out`` alike, so the object says which it is.
-    """
+    """The dimension types of ``obj`` besides its parameters, and their names."""
     if isinstance(obj, isl.Map | isl.BasicMap):
         return ((isl.dim_type.in_, "in dimension"), (isl.dim_type.out, "out dimension"))
     return ((isl.dim_type.set, "set dimension"),)
@@ -89,19 +34,24 @@ def check_names(
     positional: Collection[Any] = (),
     meant: Collection[str] = (),
 ) -> Any:
-    """``obj``, once every dimension of it has a name of its own; see the module.
-
-    A parameter and each set dimension (``in`` and ``out`` of a map) has a
-    name, and no two share one, so none is named like a parameter. A
-    dimension type in ``positional`` is left out: its dimensions may be
-    unnamed, and their names are no variables. ``meant`` are the names the
-    caller meant as parameters of ``obj``, which isl's reader takes for a
-    dimension of the same name and drops, and no dimension may have one
-    either. ``what`` says what ``obj`` is, for the message of the
-    :class:`NamingError` raised otherwise. Returns ``obj``, so a constructor
-    can return what it checked.
-    """
+    """``obj``, once every dimension of it has a name of its own; see the module."""
     kinds = ((isl.dim_type.param, "parameter"), *_kinds(obj))
+    seen_names: set[str] = set()
+    has_problem = False
+    for kind, _shown in kinds:
+        if kind in positional and kind != isl.dim_type.param:
+            continue
+        is_param = kind == isl.dim_type.param
+        for position in range(obj.dim(kind)):
+            name = obj.get_dim_name(kind, position)
+            if name is None or name in seen_names or (not is_param and name in meant):
+                has_problem = True
+                break
+            seen_names.add(name)
+        if has_problem:
+            break
+    if not has_problem:
+        return obj
     seen: list[tuple[str, str]] = []
     unnamed: list[str] = []
     for kind, shown in kinds:
@@ -119,8 +69,6 @@ def check_names(
         {name for name, shown in seen if shown != "parameter" and name in meant}
         - set(clashes)
     )
-    if not unnamed and not clashes and not taken:
-        return obj
     about = f"{what}, " if what else ""
     problems = []
     if unnamed:
@@ -154,22 +102,7 @@ def rename(
     exprs: Mapping[str, Any] | None = None,
     what: str = "a set renamed",
 ) -> Any:
-    """``obj`` with dimensions renamed and parameters replaced, all at once.
-
-    ``names`` maps a dimension's name, a parameter's or a set dimension's, to
-    its new one, and ``exprs`` a parameter's to what it stands for: an
-    integer, or an affine expression of other parameters. Every renaming
-    happens at once: ``a -> b`` beside ``b -> c`` gives no dimension the name
-    ``b`` twice, as renaming one after the other would. A parameter renamed to
-    a name the object already has as a parameter is that parameter: the two
-    are equated, as replacing it by that parameter would. A parameter given an
-    expression is replaced: ``obj`` is intersected with ``p = expression`` and
-    ``p`` projected out, which is exact, since an equality determines it; an
-    integer is fixed and projected out without isl's reader. A set dimension
-    renamed to a name a parameter has, or a name another dimension keeps, is
-    a clash, which :func:`check_names` refuses. ``obj`` is a set; the result
-    is checked, as ``what``.
-    """
+    """``obj`` with dimensions renamed and parameters replaced, all at once."""
     names = dict(names or {})
     exprs = dict(exprs or {})
     kinds = (isl.dim_type.param, *(kind for kind, _shown in _kinds(obj)))

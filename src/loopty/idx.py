@@ -1,28 +1,4 @@
-"""Index types as isl objects.
-
-The type of an iteration space is an isl set, and the type of a layout is an isl
-map. This module is the translation: it turns a tuple of axis sizes into the isl
-set of index tuples, normalizes ``Fin[a*b]`` into ``Fin[a] x Fin[b]`` (``Fin`` is
-a semiring homomorphism, so a reshape is the identity on the type), and builds
-the affine map from an index tuple to a flat address for dense row-major and
-column-major storage, or through an offsets array for ragged (dependent-sum)
-storage.
-
-Two facts about isl shape everything here. Its constraints are quasi-affine: a
-product of two unknowns, such as an axis of size ``n*m``, cannot be written down.
-Normalization removes the common cause by splitting the axis; whatever is left is
-*reflected* as a fresh parameter, which is sound (it widens the set) and is the
-rule fixed at the start of the design, types are isl objects: non-affine terms
-never enter the type language. Second, a stride that is not an integer literal makes
-``i*stride`` non-affine, so a dense layout map over symbolic sizes has no isl
-representation at all; :meth:`Layout.to_map` says so with
-:class:`NonAffineLayout` rather than producing a lie, and the delinearization
-helpers give the inverse direction symbolically for the term language.
-
-``Fin`` belongs to ``lanky.prelude`` and is imported from there: an index type
-is a lanky object, because the same ``Fin[n]`` appears in a claim's statement
-and in a kernel's annotation and the two have to be the same thing.
-"""
+"""Index types as isl objects."""
 
 from __future__ import annotations
 
@@ -30,15 +6,21 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from numbers import Integral
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import pymbolic.primitives as prim
 from lanky.prelude import Fin as LankyFin
 from lanky.prelude import FinType
-from pymbolic.mapper.dependency import DependencyMapper
 
-from loopty.names import check_names
+from loopty import _lazy_module
+
+if TYPE_CHECKING:
+    import islpy as isl
+    import pymbolic.primitives as prim
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+
+_names: Any = _lazy_module("loopty.names", globals(), "_names")
 
 __all__ = [
     "Distinct",
@@ -78,14 +60,7 @@ class Distinct(FinType):
 
 
 class NonAffineLayout(ValueError):
-    """Raised when a layout has no quasi-affine isl representation.
-
-    A dense layout's flat address is ``sum_k i_k * stride_k``. isl can express
-    that only when every stride is an integer literal, because ``i_k * stride_k``
-    with a symbolic stride is a product of two unknowns. The caller's options are
-    to instantiate the sizes, to reason on the index tuple rather than on the
-    address, or to reflect the address as an opaque parameter.
-    """
+    """Raised when a layout has no quasi-affine isl representation."""
 
 
 Expression = Any
@@ -142,11 +117,7 @@ class Fin:
 
     @staticmethod
     def loop(bound: Any) -> FinType:
-        """Iterate a statement loop, keeping even a fixed count in the trace.
-
-        As with a symbolic array domain, carry state in an array element.
-        Use ordinary Python iteration for trace-time scalar updates.
-        """
+        """Iterate a statement loop, keeping even a fixed count in the trace."""
         if isinstance(bound, Integral) and not isinstance(bound, bool):
             if bound < 0:
                 raise ValueError("Fin.loop needs a nonnegative count")
@@ -187,11 +158,7 @@ def translation_offset(
 
 
 def axis_size(axis: Axis) -> Any:
-    """Return the size of one axis, given ``Fin[n]``, an int, or a term.
-
-    Several attribute names are tried for the index type's size so that this
-    works with ``lanky.prelude.Fin`` as well as with the local fallback.
-    """
+    """Return the size of one axis, given ``Fin[n]``, an int, or a term."""
     if isinstance(axis, int | prim.ExpressionNode):
         return axis
     for attr in ("size", "n", "bound"):
@@ -212,16 +179,7 @@ def _product_factors(expr: Any) -> tuple[Any, ...]:
 
 
 def normalize(shape: Sequence[Axis]) -> tuple[Fin, ...]:
-    """Split every product axis, so ``Fin[a*b]`` becomes ``Fin[a] x Fin[b]``.
-
-    ``Fin`` is a semiring homomorphism: ``Fin (a*b)`` and ``Fin a x Fin b`` are
-    definitionally the same index type. Splitting is what makes a reshape the
-    identity on the type, and it is also what keeps sizes inside isl's affine
-    fragment, since an axis bound of ``n*m`` is not expressible while two axes
-    bounded by ``n`` and by ``m`` are.
-
-    Integer sizes are left alone: ``Fin[6]`` is one axis, not a factorization.
-    """
+    """Split every product axis, so ``Fin[a*b]`` becomes ``Fin[a] x Fin[b]``."""
     out: list[Fin] = []
     for axis in shape:
         size = axis_size(axis)
@@ -244,14 +202,7 @@ def normalize(shape: Sequence[Axis]) -> tuple[Fin, ...]:
 
 
 def is_affine(expr: Any) -> bool:
-    """Is ``expr`` quasi-affine, hence writable as an isl constraint?
-
-    Quasi-affine means: integer literals and variables, sums, products in which
-    at most one factor is not an integer literal, and floor division or remainder
-    by a positive integer literal. Anything else (a product of two unknowns, a
-    subscript such as ``cnt[r]``, a call) is not, and must be reflected as a
-    fresh parameter before it can appear in a set.
-    """
+    """Is ``expr`` quasi-affine, hence writable as an isl constraint?"""
     if isinstance(expr, int):
         return True
     if isinstance(expr, prim.Variable):
@@ -274,12 +225,7 @@ def is_affine(expr: Any) -> bool:
 
 
 def isl_expr(expr: Any) -> str:
-    """Render a quasi-affine term in isl's input syntax.
-
-    pymbolic's own printing is already isl-compatible for sums and products; the
-    two cases that differ are floor division (``floord(a, b)``) and remainder,
-    which isl writes with explicit parentheses.
-    """
+    """Render a quasi-affine term in isl's input syntax."""
     if isinstance(expr, int):
         return str(expr)
     if isinstance(expr, prim.Variable):
@@ -296,51 +242,18 @@ def isl_expr(expr: Any) -> str:
 
 
 def _reflected_name(expr: Any) -> str:
-    """The *preferred spelling* of the parameter standing for a non-affine term.
-
-    Readable, and deliberately not unique: every non-word run becomes one
-    underscore, so ``cnt[r]`` and ``cnt*r`` both spell ``nl_cnt_r``, and a user
-    size may already be called that. Allocation is :class:`Reflections`'s job;
-    this only says what the parameter would like to be called.
-    """
+    """The *preferred spelling* of the parameter standing for a non-affine term."""
     stem = re.sub(r"\W+", "_", str(expr)).strip("_") or "x"
     return f"nl_{stem}"
 
 
 def _structural_key(expr: Any) -> str:
-    """The identity of a reflected term: two terms share a parameter iff equal.
-
-    ``str`` is the structural form pymbolic prints, so ``cnt[r]`` and
-    ``cnt[r + 1]`` are different keys and the same ``cnt[r]`` built in two
-    places is one key. It is *not* the name: the name is derived from this and
-    then made unique, which is the difference this table exists to keep.
-    """
+    """The identity of a reflected term: two terms share a parameter iff equal."""
     return str(expr)
 
 
 class Reflections:
-    """The non-affine terms of one term, and the isl parameter each stands for.
-
-    isl's constraints are quasi-affine, so an array read such as ``cnt[r]`` or a
-    product of two unknowns has to become a fresh parameter before it can appear
-    in a set. Two properties make that sound and readable, and both need a table
-    rather than a function of the term alone:
-
-    *The same term is the same parameter, everywhere.* A statement's domain, a
-    reduction's domain and the cell set an in-bounds obligation compares it
-    against are three separately built isl objects, and the obligation is
-    meaningless unless ``cnt[r]`` is one parameter across all three. Keyed by
-    :func:`_structural_key`, which is the term and not its spelling.
-
-    *Different terms are different parameters.* The readable spelling is not
-    injective (``cnt[r]`` and ``cnt*r`` both read ``nl_cnt_r``) and may already
-    be a size the kernel declares. A name that is taken gets a numeric suffix,
-    so two distinct terms are never silently asserted equal and a user's
-    ``nl_cnt_r`` keeps its meaning.
-
-    ``reserved`` is every name the parameter must avoid: sizes, parameters,
-    inames, and anything else already in the space.
-    """
+    """The non-affine terms of one term, and the isl parameter each stands for."""
 
     __slots__ = ("_by_key", "_exprs", "_reserved", "fibers")
 
@@ -355,12 +268,7 @@ class Reflections:
         self._reserved.update(names)
 
     def taken(self, name: str) -> bool:
-        """Whether ``name`` is reserved or already stands for a term.
-
-        An iname shares the isl space with the parameters and has to avoid
-        both kinds of name, while ``in`` answers for the allocated parameters
-        only.
-        """
+        """Whether ``name`` is reserved or already stands for a term."""
         return name in self._reserved or name in self._exprs
 
     def adopt(self, name: str, expr: Any) -> str:
@@ -407,6 +315,8 @@ class Reflections:
 def size_params(sizes: Iterable[Any]) -> tuple[str, ...]:
     """Free variable names occurring in a collection of sizes, sorted."""
     names: set[str] = set()
+    from pymbolic.mapper.dependency import DependencyMapper
+
     mapper = DependencyMapper()
     for size in sizes:
         if isinstance(size, int):
@@ -434,24 +344,7 @@ def to_set(
     names: Sequence[str] | None = None,
     reflections: Reflections | None = None,
 ) -> isl.Set:
-    """The isl set of index tuples of ``shape``.
-
-    ``shape`` is a tuple of axes (``Fin[n]``, an int, or a term). The result is
-    ``[params] -> { [i0, ...] : 0 <= i0 < s0 and ... }``. Parameters are the free
-    names in the sizes, plus any extra ``params`` the caller wants in the space
-    (a ragged bound, say), plus one fresh parameter per non-affine size.
-
-    A non-affine size is widened, not rejected: the set of index tuples over
-    ``Fin[n*m]`` becomes the set over ``Fin[nl_n_m]``, which contains it for
-    every instantiation, so an in-bounds proof against the widened set still
-    proves in-bounds. Call :func:`normalize` first when the product is a genuine
-    reshape and the two factors should become two axes.
-
-    ``reflections`` is the term's :class:`Reflections` table, which is what
-    makes the fresh parameter the *same* one another set built for the same
-    term uses, and what keeps it clear of the names already in play. Omit it and
-    the set gets a table of its own, reserved against the names it can see.
-    """
+    """The isl set of index tuples of ``shape``."""
     sizes = [axis_size(axis) for axis in shape]
     if names is None:
         # Clear of every size and parameter: isl reads a dimension spelled
@@ -482,7 +375,7 @@ def to_set(
     constraints = " and ".join(
         f"0 <= {name} < {bound}" for name, bound in zip(names, bounds, strict=True)
     )
-    return check_names(
+    return _names.check_names(
         isl.Set(f"{head}{{ [{dims}] : {constraints} }}"),
         f"the index tuples of {', '.join(str(size) for size in sizes)}",
     )
@@ -514,11 +407,7 @@ def _mod(a: Any, b: Any) -> Any:
 
 
 def strides_of(shape: Sequence[Axis], order: str = "C") -> tuple[Any, ...]:
-    """Strides of a dense layout, in units of elements.
-
-    ``order`` is ``"C"`` for row-major (last axis contiguous) or ``"F"`` for
-    column-major. Strides of a symbolic shape are symbolic terms.
-    """
+    """Strides of a dense layout, in units of elements."""
     sizes = [axis_size(axis) for axis in shape]
     strides: list[Any] = [1] * len(sizes)
     if order == "C":
@@ -549,14 +438,7 @@ def linearize(indices: Sequence[Any], shape: Sequence[Axis], order: str = "C") -
 
 
 def delinearize(flat: Any, shape: Sequence[Axis], order: str = "C") -> tuple[Any, ...]:
-    """Recover the index tuple from a flat address.
-
-    The inverse of :func:`linearize`, written with floor division and remainder
-    so that it is a term in the same language as the forward direction. For an
-    axis whose stride and size are integer literals the result stays inside
-    isl's quasi-affine fragment, which is how a flat array viewed as a matrix
-    gets its in-bounds facts decided.
-    """
+    """Recover the index tuple from a flat address."""
     strides = strides_of(shape, order)
     sizes = [axis_size(axis) for axis in shape]
     # The axis with the largest stride needs no remainder: the flat address is
@@ -576,13 +458,7 @@ def delinearize(flat: Any, shape: Sequence[Axis], order: str = "C") -> tuple[Any
 
 @dataclass(frozen=True)
 class Layout:
-    """A dense layout: the affine map from an index tuple to a flat address.
-
-    ``order`` is ``"C"`` (row-major) or ``"F"`` (column-major). The map is a
-    type, not a computation: it says where an index tuple lives, so that two
-    views of the same buffer can be compared as maps and a reshape can be seen
-    to be the identity.
-    """
+    """A dense layout: the affine map from an index tuple to a flat address."""
 
     shape: tuple[Axis, ...]
     order: str = "C"
@@ -610,12 +486,7 @@ class Layout:
         return to_set(self.shape, params)
 
     def to_map(self, params: Sequence[str] = ()) -> isl.Map:
-        """The isl map from index tuple to flat address.
-
-        Raises :class:`NonAffineLayout` unless every stride is an integer
-        literal: ``i * stride`` with a symbolic stride is a product of two
-        unknowns and has no isl representation.
-        """
+        """The isl map from index tuple to flat address."""
         strides = self.strides
         if not all(isinstance(stride, int) for stride in strides):
             raise NonAffineLayout(
@@ -634,7 +505,7 @@ class Layout:
         dims = ", ".join(names)
         flat = terms if terms else "0"
         universe = isl.Map(f"{head}{{ [{dims}] -> [{flat}] }}")
-        return check_names(
+        return _names.check_names(
             universe.intersect_domain(domain),
             f"the layout {self}",
             positional=(isl.dim_type.out,),
@@ -643,15 +514,7 @@ class Layout:
 
 @dataclass(frozen=True)
 class RaggedLayout:
-    """A ragged layout: row ``r`` starts at ``offsets[r]`` in a flat buffer.
-
-    This is the storage side of a dependent sum: the index type of the second
-    axis depends on the first, and the counts are ``offsets[r+1] - offsets[r]``.
-    The offsets are concrete here (a tuple of ints of length ``nrows + 1``),
-    which is what the runtime :class:`loopty.arr.Arr` has; the parametric
-    version, where ``cnt[r]`` is reflected per row, is the tracing side and is
-    documented in ``loopty.flow``.
-    """
+    """A ragged layout: row ``r`` starts at ``offsets[r]`` in a flat buffer."""
 
     offsets: tuple[int, ...]
     name: str = "off"
@@ -684,11 +547,7 @@ class RaggedLayout:
         return prim.Subscript(prim.Variable(self.name), row) + column
 
     def to_set(self) -> isl.Set:
-        """The isl set ``{ [r, j] : 0 <= r < nrows and 0 <= j < cnt[r] }``.
-
-        With concrete counts this is a finite union of boxes, which is exactly
-        representable; no widening is needed.
-        """
+        """The isl set ``{ [r, j] : 0 <= r < nrows and 0 <= j < cnt[r] }``."""
         pieces = [
             f"[{r}, j] : 0 <= j < {count}"
             for r, count in enumerate(self.counts)

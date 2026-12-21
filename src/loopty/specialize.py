@@ -1,12 +1,4 @@
 """Compile-time specialization: ``DType``, ``Const``, and scoped specialization state.
-
-``DType`` declares a type parameter for polymorphic ``@kernel`` and ``@program``
-definitions (usable inside ``Arr[..., T]``, as a scalar parameter annotation, or
-as a rule's return sort). ``Const[bool]``, ``Const[int]``, and ``Const[str]``
-declare compile-time constant parameters that fold statically during tracing.
-
-This module imports neither ``loopy``, ``islpy``, nor ``pyopencl``, preserving
-loopty's lazy import hygiene.
 """
 
 from __future__ import annotations
@@ -46,14 +38,7 @@ _CONST_NAME_TO_TYPE: dict[str, type] = {
 
 
 def normalize_dtype(value: Any) -> Any:
-    """Normalize a concrete dtype binding while keeping lanky sorts intact.
-
-    NumPy dtypes (``np.dtype('float32')``) and dtype strings (``'float32'``)
-    normalize to their scalar type (``np.float32``), which every part of loopty
-    recognizes uniformly and which hashes/digests deterministically. Lanky sorts
-    (``Real``, ``Complex``, ``Int``, ``Nat``, ``Bool``, ``Fin[...]``) stay as
-    themselves so proof rules keep their symbolic meaning.
-    """
+    """Normalize a concrete dtype binding while keeping lanky sorts intact."""
     if isinstance(value, np.dtype):
         return value.type
     if isinstance(value, type) and issubclass(value, np.generic):
@@ -93,22 +78,7 @@ def _check_dtype_kind(dt: np.dtype, kind: str | None, owner: str, value: Any) ->
 
 @dataclass(frozen=True)
 class DType:
-    """A type parameter for polymorphic ``@kernel`` and ``@program`` signatures.
-
-    Example::
-
-        T = DType("T", default=Real, kind="inexact")
-
-        @kernel
-        def axpy(x: Arr[Fin[n], T], y: Arr[Fin[n], T], a: T):
-            for i in y.dom:
-                y[i] += a * x[i]
-
-    Tracing ``axpy.term`` directly uses ``T.default`` (``Real`` by default), so
-    ``facts_for(axpy.term)`` and ``lanky check`` work out of the box. Calling
-    ``axpy.specialize(T=np.complex128)`` or ``axpy[np.complex128]`` returns a
-    cached specialized kernel.
-    """
+    """A type parameter for polymorphic ``@kernel`` and ``@program`` signatures."""
 
     name: str
     default: Any = field(default=Real, kw_only=True)
@@ -171,12 +141,7 @@ class ConstSpec:
 
 
 class Const:
-    """Compile-time constant annotation: ``Const[bool | int | str]``.
-
-    Parameters annotated with ``Const[...]`` are excluded from the traced
-    :attr:`~loopty.term.Term.params` and injected as raw Python values during
-    tracing so Python ``if`` / ``for range(...)`` branches fold statically.
-    """
+    """Compile-time constant annotation: ``Const[bool | int | str]``."""
 
     def __class_getitem__(cls, item: Any) -> ConstSpec:
         if item is bool or item is int or item is str:
@@ -439,13 +404,6 @@ def infer_type_bindings(
     active_types: Mapping[DType, Any] | None = None,
 ) -> dict[DType, Any]:
     """Infer concrete bindings for ``type_params`` from runtime ``supplied`` arguments.
-
-    Array arguments are authoritative over weak Python scalars (``int``,
-    ``float``); a ``complex`` scalar promotes a real array dtype to complex.
-    An all-integer array input for a ``kind="inexact"`` / ``"floating"`` /
-    ``"complex"`` parameter promotes to the default storage dtype of ``dt`` so
-    read-only integer inputs work seamlessly (written outputs remain checked by
-    the contract and are never silently copied).
     """
     from loopty.contract import compiled_storage
 

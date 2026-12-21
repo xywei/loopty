@@ -1,24 +1,4 @@
-"""Reduction frontends for Loopty kernels.
-
-Loopty owns the computational reduction API. Lanky supplies the generator/binder
-capture machinery used by the frontend, but the tracer converts the captured
-node into :class:`loopty.term.Reduction`, where the reduced ISL domain and
-exactness contract live.
-
-``reduce_max`` and ``reduce_min`` are the largest and the smallest of their
-terms, ``m[i] = reduce_max(s[i, j] for j in Fin[n])``: the row maximum of a
-softmax. Compiled they are loopy's max and min reductions, which start from
-``-inf`` (``+inf`` for the minimum) and take C's ``fmax`` (``fmin``) of each
-term in turn, and the native run does the same, in numpy, so the two runs
-agree to the bit: the result is the largest term that is not a NaN, and
-``-inf`` when every term is one. Of integers they are Python's ``max`` and
-``min``. A maximum rounds nothing, so it is ``exact`` whatever its terms are.
-
-A maximum of nothing has no value, so a domain with no point is refused:
-natively when the generator yields nothing, and when the kernel is traced
-wherever isl finds an instance of the statement whose domain is empty, with
-that instance and the fix (:func:`loopty.trace.lower_reductions`).
-"""
+"""Reduction frontends for Loopty kernels."""
 
 from __future__ import annotations
 
@@ -69,23 +49,7 @@ def _resolve_reduction_dtype(dtype: Any, name: str) -> np.dtype:
 
 
 def reduce_sum(gen: Iterable[Any], *, dtype: Any | None = None) -> Any:
-    """Sum a generator over a concrete or symbolic Loopty domain.
-
-    On concrete domains this behaves like Python's :func:`sum`. During
-    tracing, Lanky captures the generator binders and Loopty immediately lowers
-    that temporary node to :class:`loopty.term.Reduction` with its polyhedral
-    iteration domain.
-
-    Pass ``dtype=np.float32`` (or another numeric type such as ``Real``) to
-    accumulate the sum in that explicit precision (e.g. FP16xFP16 dot products
-    accumulated in FP32 without precision loss or overflow).
-
-    A sum over a ``Fin`` of a number, ``reduce_sum(... for d in Fin[3])``, is
-    traced as its terms added up, since lanky walks the ``Fin`` as a
-    ``range``. The tracer is told the binder and the count
-    (:meth:`loopty.trace.Tracer.unrolled_sum`), so that the ledger states
-    the terms' accesses once, over ``d``, as the source writes them.
-    """
+    """Sum a generator over a concrete or symbolic Loopty domain."""
     unrolled = _over_a_number(gen)
     if dtype is None:
         value = _lanky_sum(gen)
@@ -128,14 +92,7 @@ def reduce_sum(gen: Iterable[Any], *, dtype: Any | None = None) -> Any:
 
 
 def _over_a_number(gen: Any) -> tuple[str, int] | None:
-    """``(binder, count)`` of a generator expression over a range, before it runs.
-
-    ``(d, 3)`` for ``(... for d in Fin[3])``, whose iterable lanky made
-    ``range(3)``. ``None`` for anything else: a generator with more than one
-    ``for`` or a target that is not a name (whose terms are not one per
-    point of the range), one already started, or one over a symbolic
-    domain, which lanky binds a variable over.
-    """
+    """``(binder, count)`` of a generator expression over a range, before it runs."""
     code = getattr(gen, "gi_code", None)
     frame = getattr(gen, "gi_frame", None)
     if code is None or frame is None or getattr(gen, "gi_running", False):
@@ -156,14 +113,7 @@ def _over_a_number(gen: Any) -> tuple[str, int] | None:
 
 
 class Extreme(_LankySum):
-    """The largest or the smallest of a generator's terms, before it is traced.
-
-    lanky captures the binders of ``reduce_max(... for j in D)`` as it does a
-    sum's, and the node is a :class:`lanky.terms.Sum` with the operation
-    named, ``op``: the tracer lowers it to a :class:`loopty.term.Reduction`
-    of that operation, where a sum's is ``"sum"``. :class:`Maximum` and
-    :class:`Minimum` are the two.
-    """
+    """The largest or the smallest of a generator's terms, before it is traced."""
 
     op: ClassVar[str] = ""
 
@@ -193,36 +143,14 @@ class ArgMax(Extreme):
 
 
 def argmin(dom_or_gen: Any, body: Callable[[Any], Any] | None = None) -> Any:
-    """Index of the smallest value over a 1-D domain.
-
-    Accepts either a generator expression ``argmin(expr for j in dom)`` (matching
-    :func:`reduce_sum`, :func:`reduce_min`, and :func:`reduce_max`) or the
-    two-argument form ``argmin(dom, lambda j: expr)``.
-
-    Ties are broken deterministically in favour of the first (smallest) index
-    using strict ``<``. Supports ``int32``, ``int64``, ``float32``, and
-    ``float64`` values across native execution, C, and OpenCL. Refuses empty
-    constant ``Fin[0]`` with :class:`ValueError` and complex or boolean bodies
-    with :class:`~loopty.TraceError`.
-    """
+    """Index of the smallest value over a 1-D domain."""
     if body is None:
         return _arg_extreme_gen(dom_or_gen, ArgMin)
     return _arg_extreme(dom_or_gen, body, ArgMin)
 
 
 def argmax(dom_or_gen: Any, body: Callable[[Any], Any] | None = None) -> Any:
-    """Index of the largest value over a 1-D domain.
-
-    Accepts either a generator expression ``argmax(expr for j in dom)`` (matching
-    :func:`reduce_sum`, :func:`reduce_min`, and :func:`reduce_max`) or the
-    two-argument form ``argmax(dom, lambda j: expr)``.
-
-    Ties are broken deterministically in favour of the first (smallest) index
-    using strict ``>``. Supports ``int32``, ``int64``, ``float32``, and
-    ``float64`` values across native execution, C, and OpenCL. Refuses empty
-    constant ``Fin[0]`` with :class:`ValueError` and complex or boolean bodies
-    with :class:`~loopty.TraceError`.
-    """
+    """Index of the largest value over a 1-D domain."""
     if body is None:
         return _arg_extreme_gen(dom_or_gen, ArgMax)
     return _arg_extreme(dom_or_gen, body, ArgMax)
@@ -509,14 +437,7 @@ def _arg_extreme(dom: Any, body: Callable[[Any], Any], node: type[Extreme]) -> A
 
 
 def reduce_max(gen: Iterable[Any]) -> Any:
-    """The largest of a generator's terms, over a concrete or symbolic domain.
-
-    ``m[i] = reduce_max(s[i, j] for j in Fin[n])``. Natively it is the
-    largest term that is not a NaN, as C's ``fmax`` folds it from ``-inf``
-    (Python's ``max`` of integers); traced it is a max reduction over the
-    generator's domain, which loopy computes the same way. A domain with no
-    point is refused, since a maximum of nothing has no value.
-    """
+    """The largest of a generator's terms, over a concrete or symbolic domain."""
     return _extreme(gen, Maximum)
 
 

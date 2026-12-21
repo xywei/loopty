@@ -1,61 +1,4 @@
-"""Agreement with the code a kernel mirrors: a row of the ledger, tested.
-
-A kernel is often written after someone else's: ``examples/l2p.py`` is
-sumpy's L2P, ``E2PFromSingleBox``. That the two compute the same thing is a
-claim like any other, and it belongs in the ledger beside the kernel's facts,
-with the status it has earned. ``@upstream(kernel)`` names a Python function
-that computes, on the kernel's example inputs, what the code the kernel
-mirrors computes there::
-
-    @upstream(l2p)
-    def sumpy_l2p(coeffs, cx, cy, cnt, tx, ty, pot, rscale):
-        '''sumpy's own E2PFromSingleBox, run on these inputs and recorded.'''
-        return {"pot": recorded_potential()}
-
-The function takes the kernel's arguments, by name, as the file's
-``example_inputs()`` gives them (copies, so it may not change what the kernel
-reads), and returns a dictionary from the names of the arrays the kernel
-writes to what the code it mirrors leaves in them: an array of the kernel's
-cells, in the array's own shape for a dense array, flat for a ragged array
-as :meth:`loopty.arr.Arr.numpy` gives it, or in the order of
-:meth:`loopty.arr.Arr.cells` for an array over a domain. An array of another
-shape is refuted, with both shapes, even where its cells would agree.
-
-``lanky check`` runs the kernel natively on the same inputs and compares,
-output by output, at the accuracy the kernel's types claim for that output
-(:func:`loopty.tolerance.output_class`), cell by cell as the differential
-test does. The outputs compared are the ones the function gives, and the
-claim names them (``the native run of l2p agrees with sumpy_l2p in pot, on
-its example inputs``); an array the kernel writes that the function leaves
-out is not claimed, and the provenance lists it (``uncompared``).
-
-Two codes that compute one thing in two orders agree to round-off, far
-inside the allowance of ``approx``, a millionth of each value. The claim
-can say so: ``@upstream(single_layer, within=1e-12)`` compares each cell of
-an output computed in floating point within ``1e-12`` times the largest
-value the function returned for it, and the claim names that allowance
-(``the native run of single_layer agrees with sumpy_single_layer in out
-within 1e-12 of the largest value, on its example inputs``), so the ledger
-says how close the two are and not only that they agree to the class. An
-output of an exact class is still compared bit for bit, which no allowance
-loosens. The fact reads
-
-* ``tested`` by ``upstream`` when every output agrees, with the largest
-  difference and its allowance in the provenance;
-* ``refuted`` when one does not, with the output, the cell and both values;
-* ``assumed`` when the function could not run here: its package is not
-  installed (``ImportError``), or what it reads is not there
-  (``FileNotFoundError``), or the file has no example inputs for the kernel.
-  The reason says which, so a ledger read in an environment without the
-  upstream code says that the agreement was not checked there, not that it
-  holds.
-
-The comparison is the file's example inputs only: a tested row is evidence
-on those inputs, and its provenance says which they were (``inputs``,
-``example_inputs() of l2p.py``). A comparison declared in a file of its own,
-``l2p_vs_sumpy.py`` importing ``l2p``, runs on that file's
-``example_inputs()``, and on the kernel's file's where it has none.
-"""
+"""Agreement with the code a kernel mirrors: a row of the ledger, tested."""
 
 from __future__ import annotations
 
@@ -78,12 +21,7 @@ _UNAVAILABLE = (ImportError, FileNotFoundError)
 
 
 class Upstream:
-    """The claim that a kernel computes what ``fn`` says the code it mirrors does.
-
-    Made by :func:`upstream`. ``fn`` is the function, and ``kernel`` the
-    decorated kernel or program it is compared with. Its one fact is
-    :meth:`facts`; see the module.
-    """
+    """The claim that a kernel computes what ``fn`` says the code it mirrors does."""
 
     def __init__(self, kernel: Any, fn: Any, within: float | None = None) -> None:
         from loopty.kernel import Kernel, Program
@@ -126,12 +64,7 @@ class Upstream:
         return self.compared_statement(())
 
     def compared_statement(self, outputs: Sequence[str]) -> str:
-        """The claim, naming the outputs compared when they are known.
-
-        ``the native run of l2p agrees with sumpy_l2p in pot, on its example
-        inputs``: only the outputs the function gave are compared, and the
-        claim says which, so that one it left out is not claimed.
-        """
+        """The claim, naming the outputs compared when they are known."""
         compared = f" in {', '.join(outputs)}" if outputs else ""
         if self.within is not None:
             compared += f" within {self.within:g} of the largest value"
@@ -226,10 +159,6 @@ class Upstream:
 
     def _inputs_file(self) -> tuple[Any, str] | str:
         """The ``example_inputs()`` the comparison runs on, and its file, or why none.
-
-        The comparison's own file's first, where it is declared in a file of
-        its own (``l2p_vs_sumpy.py``, importing ``l2p``); then the file that
-        defines the kernel.
         """
         from loopty.cli import EXAMPLE_FUNCTION
 
@@ -374,12 +303,7 @@ class Upstream:
 
 
 def _allowance(name: str, within: Any) -> float | None:
-    """``within`` as the allowance a claim states, or why it cannot be one.
-
-    Raises:
-        TypeError: If it is not a number.
-        ValueError: If it is not a finite number above zero.
-    """
+    """``within`` as the allowance a claim states, or why it cannot be one."""
     if within is None:
         return None
     if isinstance(within, bool) or not isinstance(within, int | float | np.floating):
@@ -400,14 +324,6 @@ def _within(
     got: np.ndarray, want: np.ndarray, within: float
 ) -> tuple[bool, float, float]:
     """``(agree, difference, allowance)``: each cell within ``within`` of the largest.
-
-    The allowance is ``within`` times the largest modulus of ``want``, one
-    number for the whole output, which is what round-off between two orders
-    of summation is measured against. A cell whose two values match (are
-    equal, or are both NaN) agrees, and one that is not finite on either side
-    otherwise does not, as :func:`loopty.tolerance.disagreement` has it.
-    Arrays of two shapes do not agree, as :func:`loopty.executor._compare`
-    has it, and their cells are not compared.
     """
     if got.shape != want.shape:
         return False, float("inf"), 0.0
@@ -430,12 +346,7 @@ def _within(
 
 
 def _beyond(got: np.ndarray, want: np.ndarray, allowance: float) -> np.ndarray:
-    """The cells at which ``got`` is not within ``allowance`` of ``want``, as a mask.
-
-    Two values match when they are equal or both NaN, a complex one part by
-    part, as :func:`loopty.tolerance.disagreement` has it: ``nan + 1j`` and
-    ``nan + 2j`` do not.
-    """
+    """The cells at which ``got`` is not within ``allowance`` of ``want``, as a mask."""
     parts = [
         np.stack([side.real, side.imag], axis=-1)
         if side.dtype.kind == "c"
@@ -452,14 +363,7 @@ def _beyond(got: np.ndarray, want: np.ndarray, allowance: float) -> np.ndarray:
 
 
 def upstream(kernel: Any, *, within: float | None = None) -> Any:
-    """``@upstream(kernel)``: the function computes what the code ``kernel`` mirrors.
-
-    See the module. ``within=1e-12`` states the allowance in the claim, a
-    fraction of the largest value of each output, where the class's is the
-    default. The decorated name is the :class:`Upstream`, which calls the
-    function when called, and whose fact ``lanky check`` lists under the
-    kernel.
-    """
+    """``@upstream(kernel)``: the function computes what the code ``kernel`` mirrors."""
     allowance = _allowance(getattr(kernel, "__name__", "kernel"), within)
 
     def decorate(fn: Any) -> Upstream:

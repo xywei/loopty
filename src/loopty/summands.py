@@ -1,53 +1,4 @@
-"""A cited theorem applied to the terms a kernel adds: one row per series.
-
-The design idea. A kernel cites theorems with ``@kernel(uses=[...])``, and a
-theorem whose hypotheses are conjuncts of the kernel's postcondition gives
-its conclusion at the kernel's arrays (:func:`loopty.dataflow.application_facts`).
-A theorem about a series is about what a kernel adds rather than what it
-leaves. ``line_taylor`` concludes ``all(c(n) == coefficient(-beta / alpha, n)
-for n in Nat if n >= 1)``: a table that satisfies the line-Taylor recurrence
-is the closed form. ``single_layer`` adds ``coefficient(ratio(alpha, beta),
-k)`` for ``k`` from 1 to its order, at ``alpha = c[t] - y[s]`` and ``beta =
-z[t] - c[t]``, with the ratio computed by the conjugate, one real division
-where ``-beta / alpha`` takes three. An identity the kernel cites ties the
-two, ``by_the_conjugate``: ``ratio(alpha, beta) == -beta / alpha``. So the
-kernel's ledger has the row::
-
-    single_layer adds line_taylor's c(n) for n in 1..5, for every c with
-    away, first and ode, read over the complex numbers
-
-*The theorems.* A theorem whose conclusion is ``all(c(n) == E for n in ...)``,
-with ``c`` a family of its own that ``E`` does not name, is about a series,
-whose ``n``-th term is ``E``. One whose conclusion is an equation ``L == R``
-of scalar variables is an identity. ``E`` is rewritten by each identity whose
-right side it holds, right to left: ``-beta / alpha`` in it becomes
-``ratio(alpha, beta)``, the kernel's way.
-
-*The terms.* The terms of each sum in the kernel's statements, put in the
-theorems' spelling (:func:`loopty.math.as_stated`), are matched with the
-rewritten ``E`` (:class:`loopty.hypotheses._Matcher`): a term of an
-addition anywhere in the statement, its sign and factors included, or the
-body of a kernel's sum. A node that is no term of a sum, ``(x * 0.5) ** 2``
-in ``1 / (x * 0.5) ** 2``, is not one the kernel adds. A match binds the
-theorem's scalar variables to expressions of the kernel and ``n`` to a whole
-number the term writes: the trace writes a sum over ``Fin[ORDER + 1]`` out,
-term by term. The number has to be a point of ``n``'s sort that the
-conclusion's guard admits, and each binding of the sort the theorem, or the
-identity, takes it at: a theorem about reals says nothing of complex
-numbers. The matches in one statement at the same bindings are one row.
-
-*The claim.* For every value of the family and of each variable nothing
-bound, under the theorem's hypotheses and the identities' at the bindings,
-each term the kernel adds is the family at its order: ``c(3) == -(ratio(c[t]
-- y[s], z[t] - c[t]))**3 / 3``, for every ``t`` and ``s``. It is about the
-term the kernel evaluates, read over the reals or the complex numbers, as a
-theorem is; the floats the kernel produces round, and the row says nothing
-of them, which it says in words. It is ``decided`` by ``theorem`` and rests
-on the theorems' facts; with Mathlib, Lean checks it one part per term: the
-identities rewritten in the goal, then the theorem applied, with the
-bindings given by name, and its premises the claim's hypotheses or
-arithmetic (:class:`lanky.obligations.Hints`).
-"""
+"""A cited theorem applied to the terms a kernel adds: one row per series."""
 
 from __future__ import annotations
 
@@ -157,13 +108,7 @@ def _scalars(theorem: Any) -> set[str]:
 
 @dataclass(frozen=True)
 class Series:
-    """A series theorem's terms, found in one statement of a kernel.
-
-    ``bindings`` give the theorem's scalar variables the kernel's
-    expressions, in the theorems' spelling; ``rewrites`` the identities
-    used, each with the values of its variables; ``terms`` the order of
-    each term the statement adds and the term, in order.
-    """
+    """A series theorem's terms, found in one statement of a kernel."""
 
     theorem: Any
     family: str
@@ -180,11 +125,7 @@ class Series:
 
 
 def _nodes(expr: Any) -> list[Any]:
-    """Every node of ``expr``, outermost first, at most :data:`_MOST_NODES`.
-
-    The body of a kernel's sum (:class:`loopty.term.Reduction`) is searched
-    too, and the sum itself is no node: its terms are what it adds.
-    """
+    """Every node of ``expr``, outermost first, at most :data:`_MOST_NODES`."""
     from loopty.term import Reduction
 
     out: list[Any] = []
@@ -206,14 +147,7 @@ def _nodes(expr: Any) -> list[Any]:
 
 
 def _addends(expr: Any) -> list[tuple[Any, Reduction | None]]:
-    """What ``expr`` adds: each term of a sum in it, outermost first.
-
-    A term of an addition, ``t`` in ``a + t``, its sign and its factors
-    included (``a - t`` adds ``-t``), and the body of a kernel's sum, at any
-    depth: ``single_layer``'s series is a sum inside ``real(...)``. A node
-    that is no term of a sum, ``(x * 0.5) ** 2`` in ``1 / (x * 0.5) ** 2``,
-    is no term the kernel adds, and no row says it is.
-    """
+    """What ``expr`` adds: each term of a sum in it, outermost first."""
     out = []
     stack = [(expr, None)]
     seen = 0
@@ -266,13 +200,7 @@ def _of_its_sorts(
     added: Any,
     types: dict[str, Any],
 ) -> bool:
-    """Whether each binding is of the sort the theorem takes it at.
-
-    A theorem about reals says nothing of complex numbers, and one about
-    complex numbers is applied by Lean only to complex ones: each of the
-    theorem's scalars and each identity's is bound to an expression of its
-    own sort, and the term the kernel adds is of the family's values.
-    """
+    """Whether each binding is of the sort the theorem takes it at."""
     from loopty.hypotheses import substitute
 
     def same(ours: Any, name: Any, scope: dict[str, Any]) -> bool:
@@ -316,13 +244,6 @@ def _patterns(
     series: _SeriesTheorem, identities: Sequence[_Identity]
 ) -> list[tuple[Any, tuple[tuple[_Identity, dict[str, Any]], ...]]]:
     """The series' term, and each way of rewriting it by the identities, right to left.
-
-    An identity's right side may match more than one node of the term, and
-    not every match is the one the kernel computes: ``-beta / alpha`` matches
-    ``coefficient(-beta / alpha, n)`` itself, ``-(...)**n / n``, with
-    ``alpha`` the order. So each match is a pattern of its own, with the
-    values of the identity's variables there, and the kernel's term decides
-    which say what it adds. The term unrewritten is the first.
     """
     from loopty.hypotheses import _Matcher, substitute
 
@@ -403,12 +324,7 @@ def _symbolic_order(
 
 
 def series_applications(term: Term, theorems: Sequence[Any]) -> list[Series]:
-    """The terms each cited series theorem gives, statement by statement.
-
-    See the module. A theorem whose term, rewritten no way or any way the
-    identities allow (:func:`_patterns`), matches nothing, or matches only
-    at a number its index does not take, gives nothing.
-    """
+    """The terms each cited series theorem gives, statement by statement."""
     from loopty.hypotheses import _Matcher, structural_key, substitute
     from loopty.math import as_stated
 
@@ -535,13 +451,7 @@ def _orders_text(orders: Sequence[int]) -> str:
 
 
 def _premises(series: Series) -> list[str]:
-    """What the row assumes, by name: the theorem's hypotheses, then the identities'.
-
-    An identity's hypothesis is a premise of each part Lean is handed, as the
-    theorem's are, so the row names it too, as ``by_the_conjugate's away``,
-    unless at its values it is one of the theorem's at the bindings, as
-    ``by_the_conjugate``'s ``alpha != 0`` is ``line_taylor``'s ``away``.
-    """
+    """What the row assumes, by name: the theorem's hypotheses, then the identities'."""
     from loopty.hypotheses import structural_key, substitute
 
     bound = dict(series.bindings)
@@ -589,19 +499,7 @@ def series_statement(owner: str, term: Term, series: Series) -> str:
 
 @dataclass(frozen=True)
 class SeriesTerms:
-    """The claim of a series row, as the term of its fact, for Lean.
-
-    One part per term the kernel adds: the theorem and each identity as they
-    were proved, and the theorem's hypotheses and the identities' at the
-    bindings, imply that the family at the order is the kernel's term. Lean
-    rewrites by the identities, applies the theorem with its variables given
-    by name, and closes what is left with the hypotheses or arithmetic. A
-    claim about reals or complex numbers is Mathlib's.
-
-    The theorem's and the identities' hypotheses are citations
-    (:func:`loopty.obligations.cited`): lanky restates each from the text
-    its own command proved, not by printing it again.
-    """
+    """The claim of a series row, as the term of its fact, for Lean."""
 
     term: Term
     series: Series

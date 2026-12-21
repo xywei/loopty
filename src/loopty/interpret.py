@@ -1,54 +1,4 @@
-"""The term interpreter: what a traced term computes, run with numpy semantics.
-
-Tracing runs a body once, at one generic point, and what it records is the
-meaning every later step works from: the typing rules state obligations about
-it, and lowering compiles it. The native run is the other meaning, the body
-itself on real arrays. Nothing forces the two to agree. A body can keep state
-where the tracer does not look, and then the term is one iteration of it, not
-what it computes. This module gives the term a meaning of its own, without
-loopy, so that the two can be compared (:mod:`loopty.faithful`).
-
-:func:`interpret` runs a term on concrete arguments, in place, as the native run
-does. Its reading of the term is literal:
-
-* A statement's instances are the points of its isl domain at the sizes the
-  arguments determine, enumerated with isl, and they run in the order of the
-  source schedule, the 2d+1 time vector that :func:`loopty.flow.schedule_of`
-  states: statement by statement in source order within each iteration of the
-  loops around them.
-* A loop is enumerated when the run reaches it, as the body's ``for`` is. A
-  ragged bound such as ``cnt[r]`` is a reflected parameter of the domain (see
-  :class:`loopty.idx.Reflections`), and it is read from the arrays where the
-  loop it bounds starts, each time it starts: ``for j in val.dom[r]`` reads the
-  length of row ``r`` then, as the statements before have left it, and runs to
-  that length whatever the loop's own statements write. So a kernel that
-  writes its counts runs here as it runs natively (:meth:`_Run.loop`). A bound
-  of two loops of one statement, or of a loop and a sum inside it, is read
-  where each of them starts, as the body reads it (:meth:`_Run.read_apart`),
-  each loop's and each sum's own bound read off the loop nest before a guard
-  or a clause narrowed it, where isl has not merged it into another's.
-* A guard is evaluated at each instance, and an instance whose guard is false
-  writes nothing. Guards and connectives short-circuit, so a condition to the
-  right of a false one is not read.
-* An expression is evaluated node by node with Python's operators on the numpy
-  scalars read from the arrays, which is the arithmetic the native run does, in
-  the order the tree was built. A call is looked up by the name loopy resolves
-  against the target's library (``sqrt`` is :func:`numpy.sqrt`).
-* A reduction adds its terms in the order the native ``reduce_sum`` does:
-  lexicographically over its binders, the order of a generator's nested
-  ``for`` clauses, with Python's :func:`sum`, starting from ``0``. A bound of
-  its own binders is read where it is summed, and one of the loops around it
-  keeps the value it was read at where its loop started, as the body's loop
-  does.
-* A ragged array is read and written through the counts and offsets the
-  kernel declares, as the statements before have left them
-  (:meth:`loopty.arr.Arr.through`), which is how the native run and the
-  lowered kernel index it too.
-
-What the interpreter does not do is guess. A construct it has no numpy meaning
-for, or a domain it cannot enumerate at the given sizes, is an
-:class:`InterpretError` that says so, never a best effort.
-"""
+"""The term interpreter: what a traced term computes, run with numpy semantics."""
 
 from __future__ import annotations
 
@@ -123,13 +73,7 @@ class TooLarge(InterpretError):
 
 
 class CheckFailed(ValueError):
-    """A checked point of a program found a cell its requirement excludes.
-
-    A program checks what a call's contract checks of an array an earlier
-    call wrote, where nothing decided it (:class:`loopty.term.Requirement`).
-    The message is the requirement's, which the compiled run raises too; it
-    is a :class:`ValueError`, as the native refusal of the call is.
-    """
+    """A checked point of a program found a cell its requirement excludes."""
 
 
 class _Unknown(Exception):
@@ -237,48 +181,13 @@ def interpret(
     *,
     log: list[Touch] | None = None,
 ) -> dict[str, np.ndarray]:
-    """Run ``term`` on ``arguments``, in place, and return what it wrote.
-
-    ``arguments`` maps every parameter to its value: an :class:`~loopty.arr.Arr`
-    or a numpy array for an array parameter (a ragged one has to be an ``Arr``,
-    which knows where its rows end), a number for a scalar. Arrays are written
-    in place, as the native run writes them, and the result maps each array the
-    term writes to its buffer.
-
-    ``limit`` bounds the work: the statement instances and the terms of the
-    reductions they evaluate, counted together, since one instance can sum a
-    whole row. More is a :class:`TooLarge`. It is raised before anything runs
-    when the domains that no array bounds are over between them, by their
-    bounding boxes, and otherwise at the loop, the instance or the reduction
-    that goes over, with the arrays partly written. A domain is checked by its
-    bounding box before its points are collected (see :meth:`_Run.enumerate`),
-    so a domain far past the limit costs nothing to refuse. An array the term
-    does not write is read in the dtype its sort is stored in when it is
-    given in another (:func:`loopty.contract.read_storage`): an integral one
-    stored as floats as integers, a ``Real`` one stored as integers as
-    ``float64``, and a scalar is read in that dtype whatever the term does
-    (:func:`loopty.contract.native_scalar`). That is what the native run does
-    (see :meth:`loopty.kernel.Kernel.__call__`).
-
-    ``log``, when given, collects every cell a statement instance touches,
-    in the order the run touches them, as :class:`Touch` entries: each read
-    of its right-hand side, its sums, its guard and its subscripts, and its
-    write. That is where two instances that touch one cell are found when
-    the cell is read from an array, which isl cannot follow
-    (:func:`loopty.faithful.collisions`).
-    """
+    """Run ``term`` on ``arguments``, in place, and return what it wrote."""
     return _Run(term, arguments, log).run(limit)
 
 
 @dataclass(frozen=True)
 class Touch:
-    """One cell one statement instance touched, as :func:`interpret` logs it.
-
-    ``coords`` are the values of the statement's loop variables, in the
-    order of :attr:`loopty.term.Stmt.inames`; ``cell`` the indices of the
-    cell, as the run computed them; ``kind`` ``"read"`` or ``"write"``; and
-    ``value`` what was read or written there.
-    """
+    """One cell one statement instance touched, as :func:`interpret` logs it."""
 
     stmt: str
     coords: tuple[int, ...]
@@ -314,17 +223,7 @@ def _key(indices: Sequence[Any], array: Arr | None = None) -> Any:
 
 @dataclass
 class _Member:
-    """One statement as the walk of the loop tree has reached it.
-
-    ``env`` gives its loop variables down to the walk's level, and the rest of
-    its domain is ``space``, with those fixed, until every reflected bound in
-    ``pending`` has been read; from then on it is ``points``, the coordinates
-    of its instances below the walk's level, and ``space`` is ``None``.
-    ``levels`` gives the loop each bound of the domain bounds, by its depth, or
-    the statement's own depth for a bound of none. ``read`` gives the bounds
-    read so far, by parameter, which a reduction's domain repeats for the
-    loops around it (see :meth:`_Run.reduction`).
-    """
+    """One statement as the walk of the loop tree has reached it."""
 
     index: int
     stmt: Stmt
@@ -461,17 +360,7 @@ class _Run:
         self.tables: dict[tuple[Any, ...], tuple[isl.Set, Any]] = {}
 
     def _temporary(self, name: str, typ: ArrType) -> Arr:
-        """A buffer for one of a program's own arrays, at the arguments' sizes.
-
-        Zeros, which is what the statement that begins its life writes anyway
-        (:mod:`loopty.compose`); the interpreter runs that statement like any
-        other. It is stored as the native ``Arr.zeros_like`` has to store it
-        to hold what the compiled one holds
-        (:func:`loopty.contract.native_storage`): ``float32`` for
-        ``np.float32``, so that what is written into it is rounded here as it
-        is in both runs, ``complex128`` for ``np.complex128``, ``bool`` for
-        ``Bool``, and ``int64`` for an integral sort.
-        """
+        """A buffer for one of a program's own arrays, at the arguments' sizes."""
         if any(typ.ragged):
             raise InterpretError(f"the temporary {name} is ragged")
         dtype = native_storage(typ.dtype) or np.dtype(np.float64)
@@ -509,16 +398,7 @@ class _Run:
     def enumerate(
         self, space: isl.Set, positions: Sequence[int]
     ) -> list[tuple[int, ...]]:
-        """:func:`_enumerate` under the limit, checked before a point is visited.
-
-        Collecting a domain's points is itself the work the limit bounds, so a
-        domain with more points than the limit has left is refused first. The
-        check is by the domain's bounding box, the bound isl gives without
-        visiting points. A box can hold more points than its domain (a triangle
-        fills half of one), so an input near the limit may be refused that
-        would have fit; one far past it is refused at once, not after its
-        points have been collected.
-        """
+        """:func:`_enumerate` under the limit, checked before a point is visited."""
         if self.limit is not None and not space.is_empty() and space.is_bounded():
             if _box_volume(space) > self.limit - self.spent:
                 raise TooLarge(
@@ -527,12 +407,7 @@ class _Run:
         return _enumerate(space, positions)
 
     def run(self, limit: int | None) -> dict[str, np.ndarray]:
-        """Every instance of every statement, in the order of the source schedule.
-
-        The loop tree is walked as the body runs it (:meth:`block`): the
-        statements of one level in source order, and a loop's iterations in
-        order, each with what the loop holds at that iteration.
-        """
+        """Every instance of every statement, in the order of the source schedule."""
         self.limit = limit
         known = self._known()
         members = [
@@ -567,16 +442,7 @@ class _Run:
         }
 
     def member(self, index: int, stmt: Stmt, known: Mapping[str, Any]) -> _Member:
-        """One statement at the start of the run: its domain at the known sizes.
-
-        Its dimensions are its loop variables, outermost first. Every
-        parameter of the domain is a size or a scalar, which is fixed here, or
-        a reflected one, which is left until the loop it bounds starts (see
-        :meth:`loop`); one that is neither has no value anywhere. A reflected
-        bound that reads an array the term writes is read once for each loop
-        and each sum it bounds, where that loop or sum starts, as the body
-        reads it (:meth:`read_apart`).
-        """
+        """One statement at the start of the run: its domain at the known sizes."""
         names = tuple(stmt.domain.get_var_names(isl.dim_type.set))
         if names != tuple(stmt.inames):
             raise InterpretError(
@@ -621,41 +487,7 @@ class _Run:
         )
 
     def read_apart(self, stmt: Stmt) -> tuple[Stmt, dict[str, int]]:
-        """``stmt`` with a written bound read where each loop and sum starts.
-
-        A reflected bound is one parameter of a domain, read once. The body
-        reads it where each loop over it starts, ``for k in val.dom[r]``
-        inside ``for j in val.dom[r]`` as well as the loop over ``j``, and
-        where each sum over it starts, ``reduce_sum(val[r, k] for k in
-        val.dom[r])`` inside the loop over ``j``. Those readings agree unless
-        the term writes what the bound reads in between, so a bound that
-        reads an array the term writes gets a parameter of its own for each
-        of them (#87). The outermost loop it bounds keeps the parameter, and
-        each loop inside that one gets a copy, read where that loop starts
-        (:meth:`read_bounds`). The sums of the statement get one more copy,
-        which no loop reads, so :meth:`reduction` reads it where the sum
-        starts; a sum's domain repeats the bounds of the loops around it, and
-        those keep the copy of their loop, the value the loop was read at.
-
-        A constraint goes with the innermost loop or binder it mentions. One
-        on the parameters alone stays with the outermost reading, unless it
-        names the binder of an enclosing sum, which is that sum's.
-
-        The loops and the sums a bound bounds, and their constraints, are read
-        off the sets before a guard or a clause narrowed them, the
-        statement's ``loop_domain`` and each sum's: isl simplifies the
-        narrowed set, and ``if k == j:`` inside the two loops above leaves
-        no constraint of the bound of ``k`` in it, so ``k`` had no reading of
-        its own and ran past its row's new length (#111). What the guard or
-        the clause adds is the narrowed set's gist in the other, which is
-        intersected back once the bounds are read apart. A gist that still
-        names a bound read apart is refused (:func:`_narrowing`): which loop's
-        reading it is cannot be told.
-
-        Returns the statement, and the loop each reading of a written bound
-        is read where it starts, by depth, which the narrowed set may no
-        longer show: ``j < nl_cnt_r__k`` is about ``k`` once ``k = j``.
-        """
+        """``stmt`` with a written bound read where each loop and sum starts."""
         domain = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
         names = tuple(stmt.inames)
         sums = reductions_in((stmt.expr, stmt.guard))
@@ -765,12 +597,7 @@ class _Run:
         )
 
     def copy_of(self, name: str, spelled: str) -> str:
-        """A fresh parameter that reads what the reflected bound ``name`` reads.
-
-        Named apart from every size, scalar and reflected bound, and from every
-        loop variable and binder of the term, which a domain may have as a set
-        dimension (:mod:`loopty.names`).
-        """
+        """A fresh parameter that reads what the reflected bound ``name`` reads."""
         taken = {*self.sizes, *self.scalars, *self.reflected, *self._bound_names()}
         while spelled in taken:
             spelled += "_"
@@ -787,13 +614,7 @@ class _Run:
         return names
 
     def block(self, members: Sequence[_Member], level: int) -> None:
-        """The statements and loops of one level of the loop tree, in order.
-
-        ``members`` share the loops above ``level`` and are at one iteration
-        of each. They are taken in the order their positions at this level
-        give, the statements that end here as they come and the ones in a
-        loop of this level together, as that loop.
-        """
+        """The statements and loops of one level of the loop tree, in order."""
         items: dict[tuple[int, bool], list[_Member]] = {}
         for member in members:
             nested = len(member.stmt.inames) > level
@@ -807,17 +628,7 @@ class _Run:
                     self.instance(member)
 
     def loop(self, members: Sequence[_Member], level: int) -> None:
-        """One loop, from where it starts: its bounds, then its iterations.
-
-        A reflected bound of a statement in the loop is read now, when the
-        loop is entered, if it bounds this loop or one around it and its term
-        has every value it needs; once a statement has no bound left to read,
-        its points below here are enumerated in one go. A statement that still
-        has one contributes the values this loop can take with those bounds
-        projected out, which can only give it more candidates, and the exact
-        question is asked where its instance would run. Then every iteration
-        runs, in order, with the statements that have a point there.
-        """
+        """One loop, from where it starts: its bounds, then its iterations."""
         values: set[int] = set()
         prepared: list[tuple[_Member, Any]] = []
         for member in members:
@@ -864,12 +675,7 @@ class _Run:
             self.block(inside, level + 1)
 
     def read_bounds(self, member: _Member, level: int) -> None:
-        """Read the reflected bounds of ``member`` that are due at ``level``.
-
-        A bound is due at the loop it bounds, the outermost one if several,
-        and at any loop inside that one; it is read once its term has every
-        value it needs. A bound of no loop is read where the statement runs.
-        """
+        """Read the reflected bounds of ``member`` that are due at ``level``."""
         assert member.space is not None
         for name, expr in list(member.pending.items()):
             if member.levels[name] > level:
@@ -883,12 +689,7 @@ class _Run:
             del member.pending[name]
 
     def instance(self, member: _Member) -> None:
-        """Run one statement at the point the walk has reached, if it has one.
-
-        Its expressions see the bounds its loops were read at as well as its
-        loop variables, so that a sum inside the loops, whose domain repeats
-        their bounds, takes them as the loops did (:meth:`reduction`).
-        """
+        """Run one statement at the point the walk has reached, if it has one."""
         if member.points is not None:
             if not member.points:
                 return
@@ -938,13 +739,7 @@ class _Run:
         )
 
     def _known(self) -> dict[str, Any]:
-        """The sizes and the numeric scalars, which a domain may name.
-
-        A domain parameter is an integer to isl. A scalar that is not a whole
-        number is kept as it is, so that fixing it refuses with its value
-        (:func:`_fix_param`) rather than reporting the parameter unknown.
-        Neither changes while the term runs, so this is worked out once.
-        """
+        """The sizes and the numeric scalars, which a domain may name."""
         if self.known is None:
             self.known = self._sizes_and_scalars()
         return self.known
@@ -968,16 +763,7 @@ class _Run:
     def points(
         self, domain: isl.Set, known: Mapping[str, int]
     ) -> Iterator[dict[str, int]]:
-        """The points of ``domain`` in lexicographic order, as name-value maps.
-
-        A set dimension ``known`` names is fixed there, and so is a parameter;
-        every other parameter has to be a reflected one, which is fixed as soon
-        as the loop variables its term mentions have values. Until then the
-        dimension being walked is enumerated with the unknown parameters
-        projected out, which can only give it more candidates, and the leaf
-        asks the exact question with every parameter fixed. Once every
-        parameter is fixed the rest is enumerated in one go.
-        """
+        """The points of ``domain`` in lexicographic order, as name-value maps."""
         names = domain.get_var_names(isl.dim_type.set)
         params = domain.get_var_names(isl.dim_type.param)
         if all(name in known for name in params):
@@ -1017,27 +803,7 @@ class _Run:
         params: Sequence[str],
         known: Mapping[str, Any],
     ) -> list[dict[str, Any]] | None:
-        """:meth:`points` of a domain all of whose parameters ``known`` gives.
-
-        A reduction's domain is the statement's loop variables followed by
-        its own binders, and :meth:`reduction` asks for its points once per
-        statement instance, with the loop variables fixed. Fixing them and
-        enumerating with isl at each instance was most of what interpreting
-        a sum-factorized kernel cost (lanky #125). So the domain is
-        enumerated once, at the values its parameters have, and its points
-        are kept by the values of the dimensions ``known`` fixes; each
-        instance reads its own, sorted as :func:`_enumerate` sorts them.
-        The limit is checked as :meth:`enumerate` checks it, each instance's
-        points by their bounding box before they are taken, which is the
-        box of the integer points kept for it, as isl's ``dim_min_val`` and
-        ``dim_max_val`` give it.
-
-        ``None`` where the domain at these values is unbounded, or its box
-        holds more points than the work left allows, or the values cannot
-        key a table; :meth:`points` then fixes and enumerates at the
-        instance, as it always did, which refuses an unbounded domain and
-        one past the limit as it did.
-        """
+        """:meth:`points` of a domain all of whose parameters ``known`` gives."""
         fixed = tuple(k for k, name in enumerate(names) if name in known)
         try:
             key = (id(domain), fixed, tuple(known[name] for name in params))
@@ -1208,15 +974,7 @@ class _Run:
         return value
 
     def value(self, node: Any, env: Mapping[str, Any]) -> Any:
-        """The value of one expression at one point, by numpy's arithmetic.
-
-        The nodes a term is mostly made of, numbers, reductions, accesses,
-        subscripts, variables, sums and products, are taken by a rule found
-        once for their type (:func:`_rule_of`), by the tests that come first;
-        any other node by the tests below. A kernel's sums evaluate millions
-        of nodes in a faithful check, and testing each one's type in turn was
-        most of what it cost (lanky #125).
-        """
+        """The value of one expression at one point, by numpy's arithmetic."""
         kind = type(node)
         rule = _RULES.get(kind, _UNSEEN)
         if rule is _UNSEEN:
@@ -1284,21 +1042,7 @@ class _Run:
         return _fold(operator.mul, [self.value(c, env) for c in node.children])
 
     def sum(self, node: prim.Sum, env: Mapping[str, Any]) -> Any:
-        """A sum from the left, as the body wrote it.
-
-        pymbolic builds ``a - b`` as ``a + -1 * b``, and the native run
-        computes the difference: in the type of the two, where ``-1 * b``
-        would negate an ``int8`` ``b`` of ``-128`` into itself first. It
-        builds ``u - 1`` as ``u + -1`` and ``c - -32768`` as ``c + 32768``
-        too, which numpy refuses beside a ``uint64`` ``u`` and an ``int16``
-        ``c``, where it computes the difference. The trace builds a ``-`` as
-        a :class:`~loopty.term.Difference`, whose last term is subtracted
-        here: ``b`` of ``-1 * b``, and a literal's negation. Any other term is
-        added as written, ``a + -b`` and ``u + -1`` included, which numpy
-        computes otherwise (#151). The compiled run computes the same
-        (:meth:`loopty.promotion.Promotion._subtracted`,
-        ``Promotion._arithmetic``).
-        """
+        """A sum from the left, as the body wrote it."""
         from loopty.promotion import _integer_literal, _subtrahend
 
         children = node.children
@@ -1316,12 +1060,7 @@ class _Run:
         return total
 
     def variable(self, name: str, env: Mapping[str, Any]) -> Any:
-        """A loop or binder variable, a scalar argument, or a size.
-
-        Or the length of a ragged row the body read as ``val.dom[r].size``,
-        a Python ``int`` as it is natively, read from the layout where the
-        statement reads it unless its domain read it already.
-        """
+        """A loop or binder variable, a scalar argument, or a size."""
         if name in env:
             value = env[name]
             return int(value) if name in self.lengths else value
@@ -1334,12 +1073,7 @@ class _Run:
         raise _Unknown(name)
 
     def call(self, node: prim.Call, env: Mapping[str, Any]) -> Any:
-        """A call of a library function, by the name the term gives it.
-
-        A parameter of a function sort (``f: Fn[Fin[3], Real]`` of a rule that
-        takes a rule, :mod:`loopty.calls`) is called as the function it was
-        given, as the native run calls it.
-        """
+        """A call of a library function, by the name the term gives it."""
         function = node.function
         name = function.name if isinstance(function, prim.Variable) else None
         given = self.scalars.get(name) if name is not None else None
@@ -1362,24 +1096,7 @@ class _Run:
         return value
 
     def reduction(self, node: Reduction, env: Mapping[str, Any]) -> Any:
-        """A reduction, summed in the order the native ``reduce_sum`` sums it.
-
-        The domain's dimensions are the statement's inames, fixed by ``env``,
-        followed by the reduction's own. An enclosing reduction's binders are
-        parameters of the domain, and ``env`` gives them too. So does a bound
-        of the statement's loops that the domain repeats, at the value it had
-        where its loop started: ``0 <= j < nl_cnt_r`` for a sum inside ``for
-        j in val.dom[r]`` holds at the ``j`` the loop reached, whatever the
-        loop has written into ``cnt[r]`` since. A bound of the sum's own
-        binders is read now, where the native ``reduce_sum`` reads it, the
-        row's length in ``reduce_sum(val[r, k] for k in val.dom[r])`` inside
-        ``for j in val.dom[r]`` included, which is a parameter of its own
-        (:meth:`read_apart`).
-
-        A term the generator's clause masks (:class:`loopty.trace.Masked`) is
-        evaluated at the points where the clause's condition holds, the
-        subset the native run adds, and only there.
-        """
+        """A reduction, summed in the order the native ``reduce_sum`` sums it."""
         if node.op not in ("sum", "max", "min", "argmin", "argmax"):
             raise InterpretError(f"no meaning for a reduction of kind {node.op!r}")
         known = {**self._known(), **env}
@@ -1475,13 +1192,7 @@ def _variable(run: _Run, node: prim.Variable, env: Mapping[str, Any]) -> Any:
 
 
 def _rule_of(node: Any) -> Any:
-    """How :meth:`_Run.value` evaluates a node of this type; ``None`` for its tests.
-
-    The tests come before the ones :meth:`_Run.value` makes at each node,
-    and are about the type alone, so a type is taken by one rule however
-    often it is met: lanky's ``Var`` is a ``prim.Variable``, and is read as
-    one. A type none of them takes is left to :meth:`_Run.value`'s tests.
-    """
+    """How :meth:`_Run.value` evaluates a node of this type; ``None`` for its tests."""
     if isinstance(node, bool | int | float | complex | np.generic):
         return _itself
     if isinstance(node, Reduction):
@@ -1521,15 +1232,7 @@ def _narrowing(
     apart: Mapping[str, Any],
     where: str,
 ) -> isl.Set:
-    """What a guard or a clause adds to ``loops``: ``narrowed``'s gist in it.
-
-    ``narrowed`` is ``loops`` intersected with what the guard states, and
-    the gist is a set that gives ``narrowed`` back when it is intersected
-    with ``loops``, with what ``loops`` already says left out: the loops'
-    bounds, which :meth:`_Run.read_apart` reads apart. One that still names
-    a bound in ``apart`` is one isl could not leave out, and which reading
-    of the bound it is about cannot be told, so it is refused.
-    """
+    """What a guard or a clause adds to ``loops``: ``narrowed``'s gist in it."""
     narrowed = narrowed.align_params(loops.get_space())
     loops = loops.align_params(narrowed.get_space())
     gist = narrowed.gist(loops)
@@ -1552,14 +1255,7 @@ def _intersected(first: isl.Set, second: isl.Set) -> isl.Set:
 
 
 def _read_apart(domain: isl.Set, name: str, reading: Any) -> isl.Set:
-    """``domain`` with the parameter ``name`` read as ``reading(constraint)``.
-
-    Each constraint that mentions ``name`` is stated of the parameter
-    ``reading`` names for it instead, ``name`` itself or a parameter added
-    here; the other constraints are kept as they are. A domain with local
-    variables (a stride, say) is refused: its constraints are not independent
-    of one another, and restating them one by one could lose what ties them.
-    """
+    """``domain`` with the parameter ``name`` read as ``reading(constraint)``."""
     position = domain.find_dim_by_name(isl.dim_type.param, name)
     targets: dict[str, None] = {}
     local = False
@@ -1640,11 +1336,7 @@ def _fold(apply: Any, values: Sequence[Any]) -> Any:
 
 
 def _fix_param(space: isl.Set, name: str, value: Any) -> isl.Set:
-    """``space`` with the parameter ``name`` replaced by an integer value.
-
-    Fixed there and projected out, by :func:`loopty.names.rename`: what is
-    left are the parameters still to be read and the loop variables.
-    """
+    """``space`` with the parameter ``name`` replaced by an integer value."""
     if isinstance(value, bool) or not isinstance(value, int | np.integer):
         if isinstance(value, float | np.floating) and float(value).is_integer():
             value = int(value)
@@ -1680,15 +1372,7 @@ def _enumerate(space: isl.Set, positions: Sequence[int]) -> list[tuple[int, ...]
 
 
 def _product(space: isl.Set, count: int) -> tuple[isl.Set, isl.Set] | None:
-    """``space`` as its first ``count`` dimensions times the rest, when it is that.
-
-    A sum over ``Fin[n]`` inside a loop nest is over the same binders at
-    every instance of the loops, and its domain is the loops' points times
-    the sum's. Where it is, the two factors are returned, the loops' and
-    the sum's, each a set of its own dimensions; ``None`` where the sum's
-    points depend on the loops' (a triangle), or where either side has no
-    dimensions.
-    """
+    """``space`` as its first ``count`` dimensions times the rest, when it is that."""
     total = space.dim(isl.dim_type.set)
     if not 0 < count < total:
         return None

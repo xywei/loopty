@@ -1,50 +1,11 @@
-"""loopty's own description of a set it hands isl, kept on the set.
-
-The design idea. Every isl set loopty builds about a kernel is parsed from text
-loopty wrote: the names of the loops, the bound of each, the conjuncts of a
-guard, the constraints of a polyhedral domain, and which sizes are taken to be
-non-negative. isl keeps what it parsed in a form of its own, simplified and
-coalesced, and a set isl computes from others (an image, a projection, a
-dependence relation) has no text behind it at all.
-
-A fact Lean checks (:mod:`loopty.obligations`) is stated from the first and
-never from the second. That is what makes Lean's proof independent of isl: a
-set isl simplified wrong, or a relation it composed wrong, would otherwise be
-the very statement Lean proves, and the proof would confirm the mistake. So
-loopty keeps its text, and the names the text uses, on the set isl made of it
-(an isl object holds Python attributes): :func:`describe` puts it there and
-:func:`description_of` reads it back. A set with none was computed, and a
-fact over it is not stated for Lean, which says so.
-
-A :class:`Description` is a union of conjunctions, the shape of the text
-loopty writes (:func:`loopty.flow.domain_set`,
-:meth:`loopty.domain.Polyhedron.isl_set`):
-
-- ``dims`` name the set's dimensions in the text, and ``names`` are what the
-  term that made the set calls the same positions, which the parameters a
-  bound reflects are written in (``cnt[r]`` for a loop ``r`` over ``d0``);
-- each :class:`Disjunct` holds its constraints, a ragged bound
-  ``0 <= j < nl_cnt_r`` among them, and the parameters it takes to be
-  non-negative;
-- ``reflected`` gives the term each reflected parameter stands for
-  (``nl_cnt_r`` is ``cnt[r]``), which Lean reads as the array cell it is,
-  an atom for ``omega`` as the parameter is one for isl;
-- ``renamings`` are the substitutions a program's calls made of the names
-  (:func:`loopty.compose.rename_set`), applied in order.
-
-:meth:`Description.predicate` reads it back as a lanky proposition over the
-coordinates it is given: the constraint text is parsed, here, by a reader of
-the isl syntax loopty writes, and a person writes for
-:meth:`loopty.schedule.Schedule.affine` (chained comparisons, ``and``, ``or``,
-sums, integer multiples, ``2 i`` as well as ``2 * i``, ``floord(e, k)``,
-``floor(e / k)`` and ``e % k``), and anything else is refused, which leaves the
-fact to isl with the reason.
-"""
+"""loopty's own description of a set it hands isl, kept on the set."""
 
 from __future__ import annotations
 
+import dataclasses
+import operator
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -58,7 +19,6 @@ from lanky.terms import (
     Product,
     Remainder,
     Var,
-    init_args,
 )
 
 __all__ = [
@@ -71,10 +31,12 @@ __all__ = [
     "described_by_isl",
     "description_of",
     "disjunction",
+    "fast_init_args",
     "map_text",
     "map_text_of",
     "parse",
     "substitute",
+    "variables_in",
 ]
 
 #: The attribute an isl set carries its description under.
@@ -118,11 +80,6 @@ class Description:
         self, names: Mapping[str, str], exprs: Mapping[str, Any]
     ) -> Description:
         """This set after a call's renaming: names to names, parameters to expressions.
-
-        All at once, as :func:`loopty.names.rename` renames the set. The text
-        keeps the names it was written with, and the renaming is applied
-        when the description is read (:meth:`predicate`), after the
-        dimensions, which are read by position.
         """
         mapping: dict[str, Any] = {old: Var(new) for old, new in names.items()}
         mapping.update(exprs)
@@ -151,13 +108,7 @@ class Description:
         ))
 
     def outside(self, keep: int) -> Description:
-        """The set over its first ``keep`` dimensions, whatever the loops inside do.
-
-        :func:`loopty.flow.loops_outside`, on the text: a constraint that
-        mentions a later dimension is dropped, and the others kept. A
-        non-negative parameter is kept with the constraints that mention it,
-        since the assumption is the set's whatever its dimensions.
-        """
+        """The set over its first ``keep`` dimensions, whatever the loops inside do."""
         if keep >= len(self.dims):
             return self
         inner = set(self.dims[keep:])
@@ -187,18 +138,7 @@ class Description:
     def predicate(
         self, coords: Sequence[Any], others: Mapping[str, Any] | None = None
     ) -> Any:
-        """The set as a lanky proposition: that ``coords`` is one of its points.
-
-        ``coords`` are terms, one per dimension, put in as they are. ``others``
-        gives a term for a name the set mentions that is no dimension of its
-        own: a ragged cell set's ``cnt[r]`` is written in the loops of the
-        access that reaches it, and ``r`` there is that access's ``r``. A name
-        in neither stays a variable of its own name, a size or a scalar. A
-        call's renamings (:meth:`renamed`) are applied before either.
-
-        Raises:
-            Unstatable: If a constraint is not text this reader takes.
-        """
+        """The set as a lanky proposition: that ``coords`` is one of its points."""
         if len(coords) != len(self.dims):
             raise Unstatable(
                 f"{len(coords)} coordinates for a set of {len(self.dims)} dimensions"
@@ -254,14 +194,7 @@ class Description:
 
 
 def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
-    """``expr`` with every variable named in ``mapping`` replaced, by name.
-
-    By name and not by the variable: a lanky variable's ``==`` builds a
-    proposition, so a table keyed by variables, as pymbolic's substitution
-    keeps one, would ask a term for its truth value. Nodes are rebuilt from
-    their constructor arguments, so lanky's classes stay lanky's; a
-    description holds no quantifier, so no name is bound below one.
-    """
+    """``expr`` with every variable named in ``mapping`` replaced, by name."""
     if not mapping:
         return expr
     if isinstance(expr, prim.Variable):
@@ -280,13 +213,6 @@ def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
 @dataclass(frozen=True)
 class MapText:
     """A step's map as loopy's checker was given it: loops in, loops out, constraints.
-
-    The constraints name the loops it takes ``a0, a1, ...`` and the loops it
-    makes ``b0, b1, ...``, in the order of ``inputs`` and ``outputs``, as
-    :func:`loopty.schedule._reindexing` writes them, so that a new loop may
-    keep the name of the one it replaces; any other name is a size. ``stems``
-    are the two prefixes, ``a`` and ``b`` unless a size of the text is called
-    like one of those names (``a0``), when :func:`map_text` picks others.
     """
 
     inputs: tuple[str, ...]
@@ -296,13 +222,6 @@ class MapText:
 
     def part(self, inputs: Sequence[str], outputs: Sequence[str]) -> MapText | None:
         """The original conjuncts on these coordinates, if they describe the projection.
-
-        Discard a conjunct on the other coordinates only when their common
-        zero assignment satisfies it for every parameter. That supplies an
-        extension of every point of the retained text to a point of the full
-        map. In particular, both coordinates of an unused split can be zero.
-        A mixed constraint or a parameter-dependent discarded condition needs
-        an existential projection, and has no independent description here.
         """
         from pymbolic.mapper.evaluator import EvaluationMapper
 
@@ -338,10 +257,7 @@ class MapText:
         return MapText(tuple(inputs), tuple(outputs), tuple(constraints), self.stems)
 
     def relation(self, before: Mapping[str, Any], after: Mapping[str, Any]) -> Any:
-        """The map as a proposition: the loops ``before`` go to the loops ``after``.
-
-        ``before`` and ``after`` give a term for each loop by name.
-        """
+        """The map as a proposition: the loops ``before`` go to the loops ``after``."""
         into, out_of = self.stems
         table = {f"{into}{k}": before[name] for k, name in enumerate(self.inputs)}
         table |= {f"{out_of}{k}": after[name] for k, name in enumerate(self.outputs)}
@@ -354,20 +270,6 @@ class MapText:
 
 def map_text(text: str) -> dict[str | None, MapText]:
     """The maps of an isl map's text, by the statement each names (``None`` for none).
-
-    For :meth:`loopty.schedule.Schedule.affine` given text:
-    ``{ S0[t, i] -> [a, b] : a = t + i and b = t - i; ... }``, with the sizes
-    declared before it, ``[n] -> { ... }``. A loop named on both sides keeps
-    its value, as isl reads a name written twice. A piece whose output is not
-    a list of names, or that this reader cannot split, is refused.
-
-    Several pieces for one statement are one piecewise map, as isl reads them,
-    and keep every piece: their constraints are one disjunction, a piece's
-    conjunction each. Pieces of one statement that name its loops
-    differently are refused, since a step matches loops by name.
-
-    Raises:
-        Unstatable: For text of another shape.
     """
     body = text.strip()
     head = re.match(r"^\[[^\]]*\]\s*->\s*", body)
@@ -437,21 +339,48 @@ def _fresh_stem(stem: str, names: set[str]) -> str:
     return stem
 
 
-def _variables(expr: Any) -> set[str]:
-    """The names of the variables of a term."""
-    if isinstance(expr, prim.Variable):
-        return {expr.name}
-    if isinstance(expr, prim.ExpressionNode):
-        out: set[str] = set()
-        for arg in init_args(expr):
-            out |= _variables(arg)
-        return out
-    if isinstance(expr, tuple | list):
-        out = set()
-        for item in expr:
-            out |= _variables(item)
-        return out
-    return set()
+_INIT_GETTERS: dict[type, Callable[[Any], tuple[Any, ...]]] = {}
+
+
+def fast_init_args(expr: Any) -> tuple[Any, ...]:
+    """Cached equivalent of ``lanky.terms.init_args(expr)`` using C attrgetter."""
+    cls = type(expr)
+    getter = _INIT_GETTERS.get(cls)
+    if getter is None:
+        if dataclasses.is_dataclass(cls):
+            names = tuple(f.name for f in dataclasses.fields(cls))
+            if not names:
+                getter = lambda _e: ()  # noqa: E731
+            elif len(names) == 1:
+                g = operator.attrgetter(names[0])
+                getter = lambda e, _g=g: (_g(e),)  # noqa: E731
+            else:
+                getter = operator.attrgetter(*names)
+        else:
+            getter = lambda e: tuple(e.__getinitargs__())  # noqa: E731
+        _INIT_GETTERS[cls] = getter
+    return getter(expr)
+
+
+init_args = fast_init_args
+
+
+def variables_in(expr: Any) -> set[str]:
+    """Every variable name occurring in a pymbolic/lanky term or sequence."""
+    out: set[str] = set()
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, prim.Variable):
+            out.add(node.name)
+        elif isinstance(node, prim.ExpressionNode):
+            stack.extend(fast_init_args(node))
+        elif isinstance(node, tuple | list):
+            stack.extend(node)
+    return out
+
+
+_variables = variables_in
 
 
 def map_text_of(obj: Any) -> MapText | None:
@@ -477,19 +406,6 @@ def description_of(obj: Any) -> Description | None:
 
 def described_by_isl(domain: Any) -> Description:
     """A set isl computed, described by isl's own text of it, with the bounds isl finds.
-
-    A step that builds its sets with isl (an image, a difference, a
-    projection) has no text of loopty's behind them. Stated from isl's own
-    text, a fact is about the set the program runs over, which is what isl
-    computed; what the fact then needs of the set, that a key lands in a
-    listed block, say, Lean shows again from that text. Each dimension's
-    bounds that isl finds, ``0 <= t`` and ``t <= floor((-1 + n)/4)``, are
-    added where isl's text leaves them implied, so that a sum over the
-    dimension has its range.
-
-    Raises:
-        Unstatable: If isl states the set with an existential, or in words
-            this module's reader does not take.
     """
     import islpy as isl
 
@@ -526,11 +442,7 @@ def described_by_isl(domain: Any) -> Description:
 
 
 def _isl_constraints(basic: Any) -> list[str]:
-    """The constraints of one piece of a set, as isl writes them.
-
-    Raises:
-        Unstatable: If isl states the piece with an existential.
-    """
+    """The constraints of one piece of a set, as isl writes them."""
     text = str(basic)
     inner = text.split("{", 1)[1].rsplit("}", 1)[0].strip()
     head, _, body = inner.partition(":")
@@ -547,12 +459,7 @@ def _isl_constraints(basic: Any) -> list[str]:
 
 
 def _as_isl(domain: Any, disjuncts: Sequence[Disjunct]) -> Any:
-    """The set ``disjuncts`` say, over ``domain``'s space, as isl reads that text.
-
-    What loopty read off isl's text is given back to isl, so that a reading
-    that dropped or changed a constraint is caught: the description is kept
-    only if isl finds this set equal to the one it described.
-    """
+    """The set ``disjuncts`` say, over ``domain``'s space, as isl reads that text."""
     import islpy as isl
 
     params = ", ".join(domain.get_var_names(isl.dim_type.param))
@@ -776,14 +683,7 @@ def _negated(term: Any) -> Any:
 
 
 def parse(text: str, resolve: Any = Var) -> Any:
-    """One constraint of loopty's isl text as a lanky proposition.
-
-    ``resolve`` maps a name to the term it stands for, and is a variable of
-    that name by default.
-
-    Raises:
-        Unstatable: If the text is not of the shapes loopty writes.
-    """
+    """One constraint of loopty's isl text as a lanky proposition."""
     reader = _Reader(text, resolve)
     out = reader.disjunction()
     reader.done()

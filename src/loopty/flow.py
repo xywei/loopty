@@ -1,122 +1,8 @@
-"""Footprints and the dependence relation.
-
-The type of a statement is its domain (an isl set) plus three isl maps from
-statement instances to array cells: ``reads``, ``writes`` and ``accs``
-(accumulations). Dependences are not declared, they are *defined* from the
-footprints: two instances depend on each other when they touch the same cell,
-at least one of them writes it, and the source order runs one before the other.
-isl's own flow analysis is a faster way to get the same relation, but it is a
-hint; keeping the definition here in one place is what lets a certifier recheck
-a schedule against the definition rather than against a cached answer.
-
-Three modelling decisions live in this module.
-
-*The instance space is padded and statement-tagged.* Every statement instance is
-a point ``[s, d0, ..., d_{D-1}]`` where ``s`` is the statement's index in source
-order, ``d_k`` is its ``k``-th enclosing iname, and the dimensions past its own
-depth are pinned to zero. Statements therefore all live in one isl space, so a
-dependence relation and a schedule are plain :class:`islpy.Map` objects rather
-than union maps, and the oracle's ``is_monotone`` can take them unchanged. The
-price is that a witness is a padded tuple, which
-:func:`loopty.typing.render_instance` turns back into an instance of a
-statement, ``y[r] += ... (spmv.py:114) at r=2, j=0``.
-
-*Time is the 2d+1 vector.* The source schedule maps an instance to
-``[p0, d0, p1, d1, ..., pD]``, alternating the position of the enclosing block
-in its parent with the iname at that level. Two statements in the same loop nest
-are then correctly interleaved, and statements in sequence are correctly
-ordered, which a schedule of the form "statement index first" would get wrong.
-
-*Ragged bounds become reflected parameters.* The domain of a loop over
-``val.dom[r]`` is ``{[r, j] : 0 <= r < n and 0 <= j < cnt[r]}``, and ``cnt[r]``
-is an array read, which Presburger arithmetic cannot express. It is reflected as
-a fresh isl parameter named after the term (``nl_cnt_r``, the convention
-:func:`loopty.idx.to_set` already uses), so the domain becomes
-``[n, nl_cnt_r] -> {[r, j] : 0 <= r < n and 0 <= j < nl_cnt_r}``. isl answers
-its questions for *every* value of a parameter, so a subset or emptiness verdict
-proved this way is a proof schema over all counts, which is exactly the
-per-generic-row statement wanted, and it is sound because it can only widen.
-The parameter does not hide the array it comes from: the read of ``cnt[r]`` that
-computes it is an access of the statement like any other
-(:func:`layout_reads`), so a statement that writes the counts is ordered
-against the rows they bound.
-
-The allocation of those names is a table and not a function of the term, because
-the readable spelling is not injective: ``cnt[r]`` and ``cnt*r`` both read
-``nl_cnt_r``, and a kernel is free to declare a size of that name. One
-:class:`loopty.idx.Reflections` per term keys the parameter on the *term* and
-suffixes the name when it is taken, so two different bounds are never silently
-asserted equal, and it is shared by every set built about that term, so the
-statement domain, the reduction domain and the cell set of an in-bounds
-obligation all call ``cnt[r]`` by the same parameter. The table travels on
-:attr:`loopty.term.Term.reflected`.
-
-The limit of that choice is worth stating, and is stated again in the README's
-status list, because it is the one place where loopty knows less than a reader
-might assume. Because the parameter is named after the *term*, ``cnt[r]`` and
-``cnt[r + 1]`` are unrelated parameters: nothing here knows that counts are
-non-negative, that they sum to the offsets, or that ``off`` is monotone.
-
-The visible consequence is the flat CSR layout. An access written against flat
-storage, ``val[off[r] + j]``, is not quasi-affine (``off[r]`` is an array read)
-and its element type does not bound it either, so :mod:`loopty.typing` states
-the obligation and reports it **ASSUMED**, with the reason in its provenance.
-It is not ``DECIDED`` in the kernel's own ledger, and it must not be:
-deciding it needs the scan kernel's postcondition as a hypothesis, and the
-kernel alone has none. Widening the reflected parameter until isl could answer
-would turn "unknown" into "proved", which is the one failure mode a ledger
-exists to prevent. The ragged form, ``val[r, j]`` over ``0 <= j < cnt[r]``,
-*is* decided, because raggedness is in the type there rather than in the
-arithmetic; that is the form the demos and the tracer use.
-
-A program has the hypothesis. Where the kernel is called after the scan, the
-scan's postcondition holds, and :mod:`loopty.hypotheses` asks isl the
-question with every cell it reads as a parameter of its own, ``off[r]``,
-``off[r + 1]`` and ``cnt[r]``, and the recurrence instantiated at them, which
-is an affine constraint between those parameters:
-:func:`loopty.typing.scoped_in_bounds_facts` decides the flat access there,
-as a fact of the program's resting on the postcondition.
-
-Within one kernel, the formulation that keeps those relations, ``off[r] <= a
-< off[r + 1]`` with the offsets constrained by the scan recurrence, is not
-needed for in-bounds or disjointness on the ragged form, which is all the
-typing rules of a kernel ask for, as long as the kernel leaves its layout as
-the contract checked it. One that writes its counts or its offsets can move a
-row out of the buffer or onto another, and the ragged form's facts about it
-rest on a layout fact (:func:`loopty.typing.layout_facts`). That fact is
-decided for an offset written back as the counts lay it out, and for one
-written as a value of the loop variables and the sizes, which isl can compare
-with the one start every count vector agrees on, ``off[0] = 0``. Any other
-write is asked in the monotone-offsets formulation, by induction over the
-run: the offsets nondecreasing by the counts and inside the buffer, which the
-contract checks on entry, are hypotheses about the cells a write reads, and
-isl decides whether the write keeps them (#103). A write that keeps every row
-inside the buffer and apart in that order is decided; one isl cannot show
-does is left ``assumed``, and a native run that moves a row past the end or
-onto another refutes it (:func:`loopty.faithful.layout_fact`). A kernel
-whose rows move while it writes the family's arrays is left ``assumed`` too,
-since the cells ``[r, j]`` this module compares are one cell of the buffer
-each only while no row moves, and so is one that writes a row's length
-inside a loop the length bounds.
-
-*Distinct parameters are distinct storage.* :func:`dependences` compares
-footprints array by array and reports nothing between two differently named
-arrays, so the whole dependence relation, and every legality verdict derived
-from it, rests on the assumption that two parameters never name overlapping
-memory. That is an assumption about the *call*, not about the term: a kernel
-reading ``x[i - 1]`` and writing ``y[i]`` carries no dependence and may tag
-``i`` parallel, and the same kernel called with ``x is y`` is a race. The
-assumption is therefore enforced where calls happen rather than left implicit:
-:mod:`loopty.contract` detects overlapping storage among distinct array
-arguments with ``numpy.shares_memory`` and raises ``ValueError`` naming both,
-and :class:`loopty.executor.LoopyExecutor` and
-:meth:`loopty.kernel.Kernel.__call__` both ask it before running anything.
-Without that check the condition is invisible: the differential test copies each
-argument on its own, which destroys the alias and makes the two runs agree.
-"""
+"""Footprints and the dependence relation."""
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -124,9 +10,16 @@ from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import Extremum, init_args
+from lanky.terms import Extremum
 
-from loopty.description import Description, Disjunct, describe, description_of
+from loopty.description import (
+    Description,
+    Disjunct,
+    describe,
+    description_of,
+    variables_in,
+)
+from loopty.description import fast_init_args as init_args
 from loopty.idx import Reflections
 from loopty.names import check_names
 from loopty.term import (
@@ -176,23 +69,7 @@ def expr_text(
     reflected: dict[str, Any] | None = None,
     table: Reflections | None = None,
 ) -> str:
-    """Render ``expr`` in isl's input syntax, reflecting what is not affine.
-
-    ``rename`` maps variable names to isl dimension names, which is how an
-    iname ``r`` becomes the dimension ``d0`` of the padded instance space.
-    ``reflected`` collects the parameters this rendering used for non-affine
-    terms (an array read such as ``cnt[r]``, a product of two unknowns); the
-    parameter is looked up by the term *before* renaming, so the same term
-    always reflects to the same parameter. Passing ``reflected=None`` refuses to
-    widen and raises :class:`NonAffine` instead.
-
-    ``table`` is the :class:`~loopty.idx.Reflections` that allocates those
-    parameters. It is what makes the allocation collision-free and shared across
-    every set built for one term; callers that hold a term pass its table.
-    Without one, each rendering allocates in a table of its own, which is right
-    for a single set standing alone and wrong for a set that has to be compared
-    with another.
-    """
+    """Render ``expr`` in isl's input syntax, reflecting what is not affine."""
     rename = rename or {}
     if isinstance(expr, bool):  # pragma: no cover - a bool is not an index
         return "1" if expr else "0"
@@ -258,15 +135,223 @@ def is_isl_keyword(name: str) -> bool:
     return name.lower() in ISL_KEYWORDS
 
 
-def free_names(text: str) -> set[str]:
-    """The identifiers an isl constraint mentions.
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
-    Parameters are read back off the rendered text rather than off the term,
-    because a term that was reflected contributes its fresh parameter and *not*
-    the names inside it: once ``cnt[r]`` has become ``nl_cnt_r``, ``cnt`` is no
-    longer part of the set.
-    """
-    return set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text)) - _ISL_WORDS
+
+@functools.lru_cache(maxsize=2048)
+def _free_names_frozen(text: str) -> frozenset[str]:
+    return frozenset(_IDENT_RE.findall(text)) - _ISL_WORDS
+
+
+def free_names(text: str) -> set[str]:
+    """The identifiers an isl constraint mentions."""
+    return set(_free_names_frozen(text))
+
+
+def _linear_coeffs(
+    expr: Any, rename: Mapping[str, str] | None = None
+) -> tuple[int, tuple[tuple[str, int], ...]] | None:
+    """Return ``(const, sorted ((var, coeff), ...))`` if ``expr`` is affine linear."""
+    coeffs: dict[str, int] = {}
+
+    def walk(node: Any, scale: int) -> int | None:
+        if type(node) is int:
+            return node * scale
+        if isinstance(node, prim.Variable):
+            name = rename.get(node.name, node.name) if rename else node.name
+            coeffs[name] = coeffs.get(name, 0) + scale
+            return 0
+        if isinstance(node, prim.Sum):
+            total = 0
+            for child in node.children:
+                part = walk(child, scale)
+                if part is None:
+                    return None
+                total += part
+            return total
+        if isinstance(node, prim.Product):
+            factor = scale
+            other = None
+            for child in node.children:
+                if type(child) is int:
+                    factor *= child
+                elif other is None:
+                    other = child
+                else:
+                    return None
+            return factor if other is None else walk(other, factor)
+        return None
+
+    const = walk(expr, 1)
+    if const is None:
+        return None
+    items = tuple(sorted((k, v) for k, v in coeffs.items() if v != 0))
+    return const, items
+
+
+def _alloc_set_space(
+    ctx: Any, params: Sequence[str], dims: Sequence[str]
+) -> isl.Space:
+    dt_p, dt_s = isl.dim_type.param, isl.dim_type.set
+    space = isl.Space.set_alloc(ctx, len(params), len(dims))
+    for i, name in enumerate(params):
+        space = space.set_dim_name(dt_p, i, name)
+    for i, name in enumerate(dims):
+        space = space.set_dim_name(dt_s, i, name)
+    return space
+
+
+def _alloc_map_space(
+    ctx: Any,
+    params: Sequence[str],
+    in_dims: Sequence[str],
+    out_dims: Sequence[str],
+) -> isl.Space:
+    dt_p, dt_in, dt_out = isl.dim_type.param, isl.dim_type.in_, isl.dim_type.out
+    space = isl.Space.alloc(ctx, len(params), len(in_dims), len(out_dims))
+    for i, name in enumerate(params):
+        space = space.set_dim_name(dt_p, i, name)
+    for i, name in enumerate(in_dims):
+        space = space.set_dim_name(dt_in, i, name)
+    for i, name in enumerate(out_dims):
+        if name:
+            space = space.set_dim_name(dt_out, i, name)
+    return space
+
+
+def _build_nonneg_params(ctx: Any, names: tuple[str, ...]) -> isl.Set:
+    space = _alloc_set_space(ctx, names, ())
+    ls = isl.LocalSpace.from_space(space)
+    bset = isl.BasicSet.universe(space)
+    dt_p = isl.dim_type.param
+    for i in range(len(names)):
+        bset = bset.add_constraint(
+            isl.Constraint.inequality_alloc(ls).set_coefficient_val(dt_p, i, 1)
+        )
+    return isl.Set.from_basic_set(bset)
+
+
+@functools.lru_cache(maxsize=512)
+def _nonneg_params_cached(names: tuple[str, ...]) -> isl.Set:
+    return _build_nonneg_params(isl.DEFAULT_CONTEXT, names)
+
+
+@functools.lru_cache(maxsize=2048)
+def _domain_set_linear(
+    names: tuple[str, ...],
+    params: tuple[str, ...],
+    nonneg: tuple[str, ...],
+    bounds: tuple[tuple[int, tuple[tuple[str, int], ...]], ...],
+) -> isl.Set:
+    space = _alloc_set_space(isl.DEFAULT_CONTEXT, params, names)
+    ls = isl.LocalSpace.from_space(space)
+    bset = isl.BasicSet.universe(space)
+    dt_p, dt_s = isl.dim_type.param, isl.dim_type.set
+    param_idx = {name: i for i, name in enumerate(params)}
+    dim_idx = {name: i for i, name in enumerate(names)}
+    for k, (const, coeffs) in enumerate(bounds):
+        # 0 <= dim_k
+        bset = bset.add_constraint(
+            isl.Constraint.inequality_alloc(ls).set_coefficient_val(dt_s, k, 1)
+        )
+        # dim_k < const + sum(c * v)  <=>  (const - 1) + sum(c * v) - dim_k >= 0
+        c_ub = isl.Constraint.inequality_alloc(ls).set_constant_val(const - 1)
+        dim_coeffs = {k: -1}
+        for vname, coeff in coeffs:
+            if vname in dim_idx:
+                idx = dim_idx[vname]
+                dim_coeffs[idx] = dim_coeffs.get(idx, 0) + coeff
+            else:
+                c_ub = c_ub.set_coefficient_val(dt_p, param_idx[vname], coeff)
+        for idx, coeff in dim_coeffs.items():
+            if coeff:
+                c_ub = c_ub.set_coefficient_val(dt_s, idx, coeff)
+        bset = bset.add_constraint(c_ub)
+    for name in nonneg:
+        bset = bset.add_constraint(
+            isl.Constraint.inequality_alloc(ls).set_coefficient_val(
+                dt_p, param_idx[name], 1
+            )
+        )
+    return isl.Set.from_basic_set(bset)
+
+
+@functools.lru_cache(maxsize=2048)
+def _domain_set_parsed(text: str) -> isl.Set:
+    return isl.Set(text)
+
+
+@functools.lru_cache(maxsize=64)
+def _universe_cells(ndim: int) -> isl.Set:
+    space = _alloc_set_space(isl.DEFAULT_CONTEXT, (), [f"a{k}" for k in range(ndim)])
+    return isl.Set.from_basic_set(isl.BasicSet.universe(space))
+
+
+@functools.lru_cache(maxsize=2048)
+def _access_base_linear(
+    names: tuple[str, ...],
+    params: tuple[str, ...],
+    axes: tuple[tuple[int, tuple[tuple[str, int], ...]] | None, ...],
+) -> isl.Map:
+    space = _alloc_map_space(
+        isl.DEFAULT_CONTEXT, params, names, ("",) * len(axes)
+    )
+    ls = isl.LocalSpace.from_space(space)
+    bmap = isl.BasicMap.universe(space)
+    dt_p, dt_in, dt_out = isl.dim_type.param, isl.dim_type.in_, isl.dim_type.out
+    param_idx = {name: i for i, name in enumerate(params)}
+    in_idx = {name: i for i, name in enumerate(names)}
+    for k, spec in enumerate(axes):
+        if spec is None:
+            continue
+        const, coeffs = spec
+        c = isl.Constraint.equality_alloc(ls).set_coefficient_val(dt_out, k, -1)
+        if const:
+            c = c.set_constant_val(const)
+        for vname, coeff in coeffs:
+            if vname in in_idx:
+                c = c.set_coefficient_val(dt_in, in_idx[vname], coeff)
+            else:
+                c = c.set_coefficient_val(dt_p, param_idx[vname], coeff)
+        bmap = bmap.add_constraint(c)
+    return isl.Map.from_basic_map(bmap)
+
+
+@functools.lru_cache(maxsize=2048)
+def _access_base_parsed(text: str) -> isl.Map:
+    return isl.Map(text)
+
+
+@functools.lru_cache(maxsize=1024)
+def _schedule_piece_map(
+    depth: int, n_inames: int, order: tuple[int, ...]
+) -> isl.Map:
+    space = _alloc_map_space(
+        isl.DEFAULT_CONTEXT, (), _instance_dims(depth), ("",) * (2 * depth + 1)
+    )
+    ls = isl.LocalSpace.from_space(space)
+    bmap = isl.BasicMap.universe(space)
+    dt_in, dt_out = isl.dim_type.in_, isl.dim_type.out
+    for k in range(depth):
+        p_val = order[k] if k < len(order) else 0
+        c_p = isl.Constraint.equality_alloc(ls).set_coefficient_val(dt_out, 2 * k, 1)
+        if p_val:
+            c_p = c_p.set_constant_val(-p_val)
+        bmap = bmap.add_constraint(c_p)
+        c_d = isl.Constraint.equality_alloc(ls).set_coefficient_val(
+            dt_out, 2 * k + 1, 1
+        )
+        if k < n_inames:
+            c_d = c_d.set_coefficient_val(dt_in, k + 1, -1)
+        bmap = bmap.add_constraint(c_d)
+    p_last = order[depth] if depth < len(order) else 0
+    c_last = isl.Constraint.equality_alloc(ls).set_coefficient_val(
+        dt_out, 2 * depth, 1
+    )
+    if p_last:
+        c_last = c_last.set_constant_val(-p_last)
+    bmap = bmap.add_constraint(c_last)
+    return isl.Map.from_basic_map(bmap)
 
 
 def _assemble(
@@ -275,21 +360,7 @@ def _assemble(
     params: Sequence[str],
     nonneg: Collection[str],
 ) -> str:
-    """The isl text of a set, given its dimensions, constraints and parameters.
-
-    A parameter that stands for an extent or a count is non-negative, and isl
-    has to be told: a parameter otherwise ranges over all the integers, and an
-    obligation as ordinary as ``off[0]`` being in bounds would be refuted at a
-    negative size. ``nonneg`` names exactly those parameters. Nothing else about
-    them is assumed, in particular no relation between two of them.
-
-    Not every parameter qualifies. A guard brings its own names into a domain,
-    and a signed scalar is a perfectly ordinary thing to guard on:
-    ``if a < 0:`` with ``a : Int`` would make the domain empty if ``a``
-    were assumed non-negative here, and an empty domain discharges every
-    obligation over it vacuously. Which is why the caller says which names are
-    sizes rather than this function assuming all of them are.
-    """
+    """The isl text of a set, given its dimensions, constraints and parameters."""
     unique = list(dict.fromkeys(params))
     head = f"[{', '.join(unique)}] -> " if unique else ""
     body = ", ".join(dims)
@@ -300,25 +371,10 @@ def _assemble(
 
 
 def size_names(term: Term) -> frozenset[str]:
-    """The parameter names of ``term`` that stand for an extent or a count.
-
-    An array axis extent (``n`` in ``Arr[Fin[n], Real]``), the free sizes the
-    term records, and the parameter a ragged bound reflects to (``nl_cnt_r``,
-    which stands for ``cnt[r]`` and is therefore a number of cells) are all
-    non-negative, and :func:`assume_sizes` may say so. So is a name the bound
-    of a ``Fin`` sort mentions, an array's element sort or a scalar's: ``nnz``
-    in ``off: Arr[Fin[n + 1], Fin[nnz + 1]]`` is the size of the buffer the
-    offsets point into, a size like any other, even when no axis of the
-    kernel's is that long, and the value ``0`` written into ``off[0]`` is a
-    point of ``Fin[nnz + 1]`` for every such size.
-
-    A scalar the kernel takes as a parameter is not one of those. ``a : Int`` is
-    signed, and a guard ``if a < 0:`` puts it among the parameters of a
-    statement's domain; assuming it non-negative would make that domain empty
-    and turn every obligation over it into a vacuous truth. Scalar parameters
-    are therefore excluded by name, whatever a derived object's parameter list
-    happens to contain.
-    """
+    """The parameter names of ``term`` that stand for an extent or a count."""
+    cached = term.__dict__.get("_flow_size_names")
+    if cached is not None:
+        return cached
     scalars = {name for name, typ in term.params if not isinstance(typ, ArrType)}
     out: set[str] = set(term.sizes)
     for _, typ in (*term.params, *term.temporaries):
@@ -331,7 +387,9 @@ def size_names(term: Term) -> frozenset[str]:
         out |= set(stmt.domain.get_var_names(isl.dim_type.param))
         for reduction in _reductions_in(stmt.expr):
             out |= set(reduction.domain.get_var_names(isl.dim_type.param))
-    return frozenset(out - scalars)
+    result = frozenset(out - scalars)
+    term.__dict__["_flow_size_names"] = result
+    return result
 
 
 def _fin_bound(sort: Any) -> Any:
@@ -342,21 +400,7 @@ def _fin_bound(sort: Any) -> Any:
     return base.bound if isinstance(base, FinType) else None
 
 
-def _names_in(expr: Any) -> set[str]:
-    """Every variable name occurring in a size term, or a tuple of them."""
-    if isinstance(expr, prim.Variable):
-        return {expr.name}
-    if isinstance(expr, prim.ExpressionNode):
-        out: set[str] = set()
-        for arg in init_args(expr):
-            out |= _names_in(arg)
-        return out
-    if isinstance(expr, tuple | list):
-        out = set()
-        for item in expr:
-            out |= _names_in(item)
-        return out
-    return set()
+_names_in = variables_in
 
 
 def _reductions_in(expr: Any) -> tuple[Any, ...]:
@@ -367,28 +411,19 @@ def _reductions_in(expr: Any) -> tuple[Any, ...]:
 
 
 def assume_sizes(obj: Any, names: Collection[str] | None = None) -> Any:
-    """Constrain the size parameters of ``obj`` to be non-negative.
-
-    The same assumption :func:`_assemble` builds into a set it writes, applied
-    to a set or map that isl derived (the range of an access map, say), whose
-    parameters arrived by alignment and carry no constraints of their own.
-    Without it a question is answered for negative array sizes too, and
-    ``off[0]`` is "refuted" at ``n = -1``.
-
-    ``names`` says which parameters are sizes; :func:`size_names` computes it
-    from a term. With ``names`` omitted every parameter is taken to be one,
-    which is right for an object whose parameters all came from array shapes and
-    wrong for one that a guard contributed to, so a caller holding a term should
-    pass it.
-    """
-    present = list(obj.get_var_names(isl.dim_type.param))
+    """Constrain the size parameters of ``obj`` to be non-negative."""
+    present = tuple(obj.get_var_names(isl.dim_type.param))
     if names is not None:
-        present = [name for name in present if name in names]
+        present = tuple(name for name in present if name in names)
     if not present:
         return obj
-    head = "[" + ", ".join(present) + "] -> "
-    body = " and ".join(f"{name} >= 0" for name in present)
-    return obj.intersect_params(isl.Set(f"{head}{{ : {body} }}"))
+    ctx = obj.get_ctx()
+    param_set = (
+        _nonneg_params_cached(present)
+        if ctx == isl.DEFAULT_CONTEXT
+        else _build_nonneg_params(ctx, present)
+    )
+    return obj.intersect_params(param_set)
 
 
 def domain_set(
@@ -399,25 +434,7 @@ def domain_set(
     names: Sequence[str] | None = None,
     reflections: Reflections | None = None,
 ) -> isl.Set:
-    """The isl set ``{ [i0, ...] : 0 <= i0 < b0 and ... }`` of a loop nest.
-
-    ``bounds`` are the exclusive upper bounds as terms, outermost first, and may
-    mention the enclosing inames (a triangular loop) or reflect a ragged count.
-    ``names`` overrides the isl dimension names, which the padded instance space
-    needs; the terms are renamed to match.
-
-    Only the names a *bound* contributes are assumed non-negative, along with
-    the parameters a ragged bound reflects to and any ``params`` the caller
-    names. A name that reaches the set through ``constraints`` alone comes from
-    a guard, and a guard may perfectly well be ``a < 0`` on a signed scalar;
-    assuming that name non-negative would empty the domain. See
-    :func:`_assemble`.
-
-    ``reflections`` is the term's parameter table for non-affine bounds; see
-    :func:`expr_text`. A caller that builds more than one set about the same
-    term has to pass one, or two sets will call two different things by the same
-    name, or one thing by two names.
-    """
+    """The isl set ``{ [i0, ...] : 0 <= i0 < b0 and ... }`` of a loop nest."""
     if names is None:
         names = tuple(inames)
     rename = dict(zip(inames, names, strict=True))
@@ -429,42 +446,67 @@ def domain_set(
         table = Reflections(reserved)
     reflected: dict[str, Any] = {}
     bound_pieces: list[str] = []
+    bound_lins: list[tuple[int, tuple[tuple[str, int], ...]] | None] = []
     # A bound may name the loops outside its own, and nothing else of the
     # nest: any other name in it is a size, a parameter of the set, which a
     # loop of that name would take for itself (loopty.names).
     meant: set[str] = set(params)
     for position, (name, bound) in enumerate(zip(names, bounds, strict=True)):
+        before_ref = len(reflected)
         text = expr_text(bound, rename, reflected, table)
-        meant |= free_names(text) - set(names[:position])
+        meant |= _free_names_frozen(text) - set(names[:position])
         bound_pieces.append(f"0 <= {name} < {text}")
+        if not constraints:
+            if len(reflected) > before_ref:
+                bound_lins.append((0, ((text, 1),)))
+            else:
+                bound_lins.append(_linear_coeffs(bound, rename))
     pieces = [*constraints, *bound_pieces]
     free: set[str] = set()
     for piece in pieces:
-        free |= free_names(piece)
-    parameters = [*sorted(free - set(names)), *params]
+        free |= _free_names_frozen(piece)
+    names_t = tuple(names)
+    names_set = set(names_t)
+    unique_params = tuple(dict.fromkeys([*sorted(free - names_set), *params]))
     sized: set[str] = set(params) | set(reflected)
     for piece in bound_pieces:
-        sized |= free_names(piece)
-    nonneg = sized - set(names)
-    out = check_names(
-        isl.Set(_assemble(list(names), pieces, parameters, nonneg)),
-        f"the loops over {', '.join(names)}",
-        meant=meant,
+        sized |= _free_names_frozen(piece)
+    nonneg = sized - names_set
+    nonneg_t = tuple(p for p in unique_params if p in nonneg)
+    can_direct = (
+        not constraints
+        and all(lin is not None for lin in bound_lins)
+        and len(names_set) == len(names_t)
+        and not (names_set & set(unique_params))
+        and not any(is_isl_keyword(n) for n in (*names_t, *unique_params))
     )
+    if can_direct:
+        raw = _domain_set_linear(
+            names_t, unique_params, nonneg_t, tuple(bound_lins)  # type: ignore[arg-type]
+        )
+        if meant & names_set:
+            out = check_names(
+                raw.copy(), f"the loops over {', '.join(names_t)}", meant=meant
+            )
+        else:
+            out = raw.copy()
+    else:
+        text = _assemble(list(names_t), pieces, unique_params, nonneg)
+        raw = _domain_set_parsed(text)
+        out = check_names(
+            raw.copy(),
+            f"the loops over {', '.join(names_t)}",
+            meant=meant,
+        )
     # The text isl was given, kept on the set for a fact Lean checks
     # (loopty.description): the constraints, the sizes taken non-negative, in
     # the order _assemble writes them, and what each reflected parameter is.
     return describe(
         out,
         Description(
-            dims=tuple(names),
+            dims=names_t,
             names=tuple(inames),
-            disjuncts=(
-                Disjunct(
-                    tuple(pieces),
-                    tuple(name for name in dict.fromkeys(parameters) if name in nonneg),
-                ),
-            ),
+            disjuncts=(Disjunct(tuple(pieces), nonneg_t),),
             reflected=tuple(
                 (name, expr.then if isinstance(expr, FiberSelector) else expr)
                 for name, expr in table.items() if name in free
@@ -483,26 +525,7 @@ def cell_set(
     names: Sequence[str] | None = None,
     reflections: Reflections | None = None,
 ) -> isl.Set:
-    """The isl set of cells an array has.
-
-    A dense axis contributes ``0 <= a_k < size``. A ragged axis contributes
-    ``0 <= a_k < cnt[e]`` where ``cnt`` is the counts array named by the axis
-    and ``e`` is the index expression the access uses for the axis before it, so
-    that the bound of the fiber is the bound of *that row*. With ``indices``
-    omitted the row index is the cell coordinate itself, which is not affine and
-    reflects to one parameter for the whole array: a coarser set, used where a
-    footprint only has to be sound.
-
-    ``reflections`` has to be the term's table whenever the result is going to
-    be compared with something else isl built (an in-bounds obligation compares
-    it with the range of an access map). Both sides must call ``cnt[r]`` by the
-    same parameter, or the comparison is between two unrelated unknowns.
-
-    An array over a polyhedral domain has the domain's points as its cells,
-    exactly (:mod:`loopty.domain`), and not the box around them: that is what
-    makes ``L[i, i]`` of the lower triangle out of bounds although the box
-    has the cell.
-    """
+    """The isl set of cells an array has."""
     if arrtype.domain is not None:
         # The domain names its own dimensions when none are given, none of
         # them one of its sizes (see loopty.domain.dimension_names).
@@ -548,22 +571,28 @@ def _instance_dims(depth: int) -> list[str]:
     return ["s", *[f"d{k}" for k in range(depth)]]
 
 
+@functools.lru_cache(maxsize=1024)
 def pad_map(n_inames: int, index: int, depth: int) -> isl.Map:
-    """The map from a statement's own iteration space to the instance space.
-
-    ``{ [r, j] -> [s, d0, d1, d2] : s = 1 and d0 = r and d1 = j and d2 = 0 }``:
-    the statement index goes in front, the inames keep their order, and the
-    unused dimensions are pinned so that the image is a set of points and not a
-    slab.
-    """
-    source = ", ".join(f"i{k}" for k in range(n_inames))
-    dims = _instance_dims(depth)
-    constraints = [f"s = {index}"]
+    """The map from a statement's own iteration space to the instance space."""
+    space = _alloc_map_space(
+        isl.DEFAULT_CONTEXT,
+        (),
+        [f"i{k}" for k in range(n_inames)],
+        _instance_dims(depth),
+    )
+    ls = isl.LocalSpace.from_space(space)
+    bmap = isl.BasicMap.universe(space)
+    dt_in, dt_out = isl.dim_type.in_, isl.dim_type.out
+    c_s = isl.Constraint.equality_alloc(ls).set_coefficient_val(dt_out, 0, 1)
+    if index:
+        c_s = c_s.set_constant_val(-index)
+    bmap = bmap.add_constraint(c_s)
     for k in range(depth):
-        constraints.append(f"d{k} = i{k}" if k < n_inames else f"d{k} = 0")
-    target = ", ".join(dims)
-    where = " and ".join(constraints)
-    return isl.Map(f"{{ [{source}] -> [{target}] : {where} }}")
+        c = isl.Constraint.equality_alloc(ls).set_coefficient_val(dt_out, k + 1, 1)
+        if k < n_inames:
+            c = c.set_coefficient_val(dt_in, k, -1)
+        bmap = bmap.add_constraint(c)
+    return isl.Map.from_basic_map(bmap)
 
 
 def _align(obj: Any, space: isl.Space) -> Any:
@@ -586,12 +615,7 @@ def instance_domain(stmt: Stmt, index: int, depth: int) -> isl.Set:
 def index_coordinates(
     indices: Sequence[Any], distinct: Collection[str], inames: Sequence[str]
 ) -> tuple[tuple[str | None, ...], tuple[Any, ...]]:
-    """Coordinates proving equality for reads of the same injective array.
-
-    Keep the name for each indirect axis. A comparison can substitute these
-    coordinates only when both arrays at that axis are the very same array.
-    Accept direct loop coordinates and literals, whose value is exact.
-    """
+    """Coordinates proving equality for reads of the same injective array."""
     sources: list[str | None] = []
     coordinates = []
     for index in indices:
@@ -617,12 +641,7 @@ def index_coordinates(
 
 @dataclass(frozen=True)
 class Footprint:
-    """What one statement does to one array, as a map instance -> cell.
-
-    ``kind`` is ``"read"``, ``"write"`` or ``"acc"``. An accumulation both reads
-    and writes its cell, and is recorded once as ``acc`` rather than twice, so
-    that a rule about reassociation can find it.
-    """
+    """What one statement does to one array, as a map instance -> cell."""
 
     stmt: str
     index: int
@@ -655,41 +674,74 @@ def access_relation(
     domain: isl.Set,
     indices: Sequence[Any],
 ) -> isl.Map:
-    """The map from the points of ``domain`` to the cells one access reaches.
-
-    ``inames`` names the dimensions of ``domain``, which are the enclosing loop
-    variables and, for an access inside a reduction, the reduction's own. When
-    every index is quasi-affine the map is exact. When one is not (the archetype
-    is the indirection ``x[col[r, j]]``) the access is widened to every cell,
-    which is the sound direction for a dependence: more pairs are reported,
-    never fewer, and an in-bounds obligation over such an access is left to a
-    rule that can read the index's *type* instead.
-    """
+    """The map from the points of ``domain`` to the cells one access reaches."""
     names = tuple(inames)
-    source = ", ".join(names)
     per_axis: list[str | None] = []
+    lin_axes: list[tuple[int, tuple[tuple[str, int], ...]] | None] = []
+    all_linear = True
     for index in indices:
+        lin = _linear_coeffs(index)
+        if lin is not None:
+            lin_axes.append(lin)
+            per_axis.append(None)  # computed only if needed for label/fallback
+            continue
         try:
-            per_axis.append(expr_text(index, None, None))
+            text = expr_text(index, None, None)
         except NonAffine:
             per_axis.append(None)
-    if all(text is None for text in per_axis):
-        cells = isl.Set(f"{{ [{', '.join(f'a{k}' for k in range(len(indices)))}] }}")
+            lin_axes.append(None)
+        else:
+            per_axis.append(text)
+            lin_axes.append(None)
+            all_linear = False
+    if all(
+        t is None and lin is None for t, lin in zip(per_axis, lin_axes, strict=True)
+    ):
+        cells = _universe_cells(len(indices))
         return isl.Map.from_domain_and_range(domain, _align(cells, domain.get_space()))
-    free: set[str] = set()
-    for text in per_axis:
+    names_set = set(names)
+    if all_linear and len(names_set) == len(names) and not any(
+        is_isl_keyword(n) for n in names
+    ):
+        free: set[str] = set()
+        for lin in lin_axes:
+            if lin is not None:
+                for vname, _ in lin[1]:
+                    free.add(vname)
+        params_t = tuple(sorted(free - names_set))
+        if not any(is_isl_keyword(p) for p in params_t):
+            relation = _access_base_linear(names, params_t, tuple(lin_axes))
+            return check_names(
+                relation.intersect_domain(_align(domain, relation.get_space())),
+                f"the access over {', '.join(names)}",
+                positional=(isl.dim_type.out,),
+            )
+    # Fallback for quasi-affine (floord/mod/min/max) or non-standard names.
+    full_axis: list[str | None] = []
+    for index, text, lin in zip(indices, per_axis, lin_axes, strict=True):
         if text is not None:
-            free |= free_names(text)
-    params = sorted(free - set(names))
+            full_axis.append(text)
+        elif lin is not None:
+            full_axis.append(expr_text(index, None, None))
+        else:
+            full_axis.append(None)
+    source = ", ".join(names)
+    free = set()
+    for text in full_axis:
+        if text is not None:
+            free |= _free_names_frozen(text)
+    params = sorted(free - names_set)
     head = f"[{', '.join(params)}] -> " if params else ""
-    if all(text is not None for text in per_axis):
-        relation = isl.Map(f"{head}{{ [{source}] -> [{', '.join(per_axis)}] }}")
-        label = f"the access [{', '.join(per_axis)}] over {', '.join(names)}"
+    if all(text is not None for text in full_axis):
+        relation = _access_base_parsed(
+            f"{head}{{ [{source}] -> [{', '.join(full_axis)}] }}"  # type: ignore[arg-type]
+        )
+        label = f"the access [{', '.join(full_axis)}] over {', '.join(names)}"  # type: ignore[arg-type]
     else:
-        used = set(names) | set(params)
+        used = names_set | set(params)
         out_dims: list[str] = []
         constraints: list[str] = []
-        for k, text in enumerate(per_axis):
+        for k, text in enumerate(full_axis):
             dim = f"a{k}"
             while dim in used:
                 dim = f"{dim}_"
@@ -698,10 +750,10 @@ def access_relation(
             if text is not None:
                 constraints.append(f"{dim} = {text}")
         cond = " and ".join(constraints)
-        relation = isl.Map(
+        relation = _access_base_parsed(
             f"{head}{{ [{source}] -> [{', '.join(out_dims)}] : {cond} }}"
         )
-        shown = ", ".join(t if t is not None else "*" for t in per_axis)
+        shown = ", ".join(t if t is not None else "*" for t in full_axis)
         label = f"the access [{shown}] over {', '.join(names)}"
     # The loops are named, and the cells positional (loopty.names).
     return check_names(
@@ -716,68 +768,30 @@ _Access = tuple[str, tuple[Any, ...], str, tuple[str, ...], isl.Set]
 
 
 def statement_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
-    """Every cell family a statement touches, with the domain it touches it over.
-
-    Each entry is ``(array, indices, kind, inames, domain)``, where ``inames``
-    name the dimensions of ``domain``. An access written directly in the
-    statement ranges over the statement's own domain; an access inside a
-    reduction ranges over the reduction's domain, which carries the enclosing
-    inames as its outer dimensions and the reduction's binders as its inner
-    ones. Keeping the two apart is what makes ``val[r, j]`` an obligation about
-    ``j`` in the row's count rather than about an unconstrained ``j``. The read
-    of a ragged loop's bound ranges over the loop nest up to its row, the
-    statement's first few inames, because it happens once per row (see
-    :func:`layout_reads`).
-
-    A statement evaluates three expressions, and all three are read: the
-    right-hand side, the *subscripts of the assignee*, and the guard.
-
-    * ``y[col[i + 1]] = v`` reads ``col[i + 1]`` to find the cell of ``y`` it
-      writes. Recording only the write leaves that read with no in-bounds
-      obligation, while the write itself is discharged *by type* from ``col``'s
-      element sort, so a kernel reading past the end of ``col`` would be
-      reported clean.
-    * ``if flag[i] != 0:`` reads ``flag[i]`` to decide whether the write
-      happens. Recording only the write loses the RAW dependence on an earlier
-      statement that writes ``flag``, so a reordering could let the predicate
-      observe the old value, and leaves the guard's own access unbounded.
-
-    The guard's reads are stated where the body makes them, and not over
-    ``domain``. Each condition of a statement's path is asked where the ones
-    before it held (:attr:`loopty.term.Stmt.path`): ``if i > 0 and x[i - 1] >
-    0:`` reads ``x[i - 1]`` only where ``i > 0``, while ``if (i + 1 < n) &
-    (flag[i + 1] != 0):`` reads ``flag[n]`` at ``i = n - 1``, since ``&`` is
-    eager: stating that read over the narrowed domain would prove it in bounds
-    by the very condition that does not protect it. A guard with no path, of
-    a term written by hand, is read over ``loop_domain``, the loop nest before
-    the guard narrowed it.
-
-    Two more reads belong to none of the three expressions: the layout's, which
-    is why ``term`` is needed at all. A ragged ``val: Arr[Fin[n], Fin[cnt],
-    Real]`` is stored flat, so ``val[r, j]`` is ``val[off[r] + j]`` once
-    lowered, and a loop over ``val.dom[r]`` runs to ``cnt[r]``, which the
-    lowered kernel reads once per row. See :func:`layout_reads` for when those
-    reads are listed and why.
-
-    This is the one collector: :mod:`loopty.typing` states its in-bounds
-    obligations from it, :func:`footprints` builds the dependence relation from
-    it, :func:`loopty.schedule._accesses` checks casts against it and
-    :mod:`loopty.lower` derives an instruction's dependencies from it. An
-    omission here is an omission everywhere, which is the point: it used to be
-    possible for four collectors to disagree about what a statement reads, and
-    the offsets read and the bound's read were, for a while, known to the
-    lowering alone.
-    """
-    return tuple(_with_layout_reads(stmt, term))
+    """Every cell family a statement touches, with the domain it touches it over."""
+    cache = term.__dict__.get("_flow_stmt_accesses")
+    if cache is None:
+        cache = {}
+        term.__dict__["_flow_stmt_accesses"] = cache
+    key = id(stmt)
+    hit = cache.get(key)
+    if hit is not None and hit[0] is stmt:
+        return hit[1]
+    result = tuple(_with_layout_reads(stmt, term))
+    cache[key] = (stmt, result)
+    return result
 
 
 def source_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
-    """The accesses of :func:`statement_accesses` that the source spells.
-
-    Everything but the reads the layout of a ragged array adds (see
-    :func:`layout_reads`). Rules ask :func:`statement_accesses`; this is for
-    saying where an access came from.
-    """
+    """The accesses of :func:`statement_accesses` that the source spells."""
+    cache = term.__dict__.get("_flow_source_accesses")
+    if cache is None:
+        cache = {}
+        term.__dict__["_flow_source_accesses"] = cache
+    key = id(stmt)
+    hit = cache.get(key)
+    if hit is not None and hit[0] is stmt:
+        return hit[1]
     from lanky.terms import structurally_equal
 
     from loopty.trace import accesses_in, reductions_in
@@ -820,28 +834,14 @@ def source_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
                 out.append(
                     (access.array, access.indices, "read", inames, reduction.domain)
                 )
-    return tuple(out)
-
-
-# {{{ the reads a ragged layout makes
+    result = tuple(out)
+    cache[key] = (stmt, result)
+    return result
 
 
 @dataclass(frozen=True)
 class LayoutRead:
-    """One read the layout of a ragged array makes, which the source never spells.
-
-    ``read`` is the entry :func:`statement_accesses` lists for it. ``part`` says
-    what the cell it reads is to row ``row``: ``"start"``, where the row starts
-    in flat storage (``off[r]``), ``"end"``, where it ends (``off[r + 1]``),
-    ``"length"``, how many entries it has (``cnt[r]``), or ``"row"``, a read
-    the row expression itself makes (``p[i]`` in ``cnt[p[i]]``); ``"size"``
-    and ``"size-row"`` are the same where the body reads the length as a
-    value, ``val.dom[r].size`` (:func:`_length_reads`). A read a
-    ragged access is flattened through names that access, as
-    :func:`source_accesses` lists it, in ``access``; a read a loop's bound is
-    computed from names the loops it bounds in ``loops``, by the names the term
-    gives them.
-    """
+    """One read the layout of a ragged array makes, which the source never spells."""
 
     read: _Access
     part: str
@@ -851,45 +851,7 @@ class LayoutRead:
 
 
 def layout_reads(stmt: Stmt, term: Term) -> tuple[LayoutRead, ...]:
-    """Every read the layout of a ragged array makes in ``stmt``, and why.
-
-    A ragged ``val: Arr[Fin[n], Fin[cnt], Real]`` is a flat buffer, and the
-    lowered kernel reads two things to use it that the body never names:
-
-    * **The start of a row**, for every access to ``val[r, j]``, read or
-      written: the flat index is ``off[r] + j``, so the access reads
-      ``off[r]`` (:func:`_index_reads`).
-    * **The length of a row**, for every loop over ``val.dom[r]``, a ``for`` or
-      a reduction's generator: the loop runs to a scalar lowering assigns once
-      per row, ``cnt[r]`` when the counts are a parameter, which they always
-      are in a traced kernel, and ``off[r + 1] - off[r]`` in a term built by
-      hand whose counts are not. A loop over the fiber of any other row,
-      ``val.dom[r - 1]`` or ``val.dom[p[i]]``, reads that row's length where
-      it starts, and whatever the row expression reads (:func:`_bound_reads`).
-
-    ``off[r + 1]`` is therefore listed only where a row's length is computed
-    from the offsets. The flat index does not read it, and neither does
-    anything else in a kernel whose counts are a parameter, so listing it there
-    would order a write of the offsets against a read the code never makes.
-
-    Listing these reads is what makes the layout's uses visible to every rule
-    and not only to the lowering. A statement that writes ``off`` or ``cnt`` is
-    ordered against one that indexes through them or loops over their rows, in
-    the dependence relation and so in every cast's legality check; and each
-    read is an in-bounds obligation of its own, which is where counts or
-    offsets declared a cell short are caught. The native run and the term
-    interpreter read the same arrays, the ones the kernel declares
-    (:func:`loopty.term.declared_layout`), so a kernel that writes them means
-    one thing however it runs.
-
-    Nothing is listed for offsets the kernel does not declare
-    (:meth:`loopty.term.Term.offsets_of`). Lowering then adds them as an
-    argument of ``n + 1`` cells that nothing in the body can name, so there is
-    no writer to order against, and the row index being in bounds of ``val``'s
-    first axis, which ``val[r, j]``'s own obligation states, keeps the reads in
-    bounds. Nor is anything listed for a ragged axis that is not bounded by a
-    counts name, which lowering refuses on its own.
-    """
+    """Every read the layout of a ragged array makes in ``stmt``, and why."""
     out: list[LayoutRead] = []
     for access in source_accesses(stmt, term):
         for read in _index_reads(term, access):
@@ -900,13 +862,7 @@ def layout_reads(stmt: Stmt, term: Term) -> tuple[LayoutRead, ...]:
 
 
 def _index_reads(term: Term, access: _Access) -> tuple[_Access, ...]:
-    """The read of the offsets that one access makes through its flat index.
-
-    For ``val[r, j]`` of a ragged ``val`` flattened through ``off``, that is
-    ``off[r]``, a read over the domain of the access, whatever its kind: a
-    write to ``val[r, j]`` goes through ``off[r]`` just as a read does. This is
-    the read :func:`loopty.lower.lower_generic` indexes through.
-    """
+    """The read of the offsets that one access makes through its flat index."""
     array, indices, _kind, inames, domain = access
     typ = term.array_types.get(array)
     if not isinstance(typ, ArrType):
@@ -924,12 +880,7 @@ def _index_reads(term: Term, access: _Access) -> tuple[_Access, ...]:
 
 
 def counts_families(term: Term) -> tuple[str, ...]:
-    """The counts name of every ragged parameter, in signature order.
-
-    ``cnt`` for ``val: Arr[Fin[n], Fin[cnt], Real]``. A ragged axis whose bound
-    is not a bare name has no counts family, and is skipped here; lowering
-    refuses it, with the reason.
-    """
+    """The counts name of every ragged parameter, in signature order."""
     names: list[str] = []
     for _name, typ in term.params:
         if not isinstance(typ, ArrType):
@@ -961,22 +912,7 @@ def _counts_subscript(
 
 
 def ragged_bound_params(term: Term) -> dict[str, tuple[str, str]]:
-    """Domain parameters standing for a ragged bound: name -> ``(counts, iname)``.
-
-    ``nl_cnt_r`` stands for ``cnt[r]``, the length of row ``r`` of the arrays
-    laid out over ``cnt``, with ``r`` a loop variable of a statement. Those are
-    the bounds lowering can assign in a scalar temporary inside the loop over
-    the row, which is why :func:`layout_reads` states their read once per row.
-
-    Two sources, because a term reaches here two ways. A term written by hand
-    spells the parameter, ``cnt_r`` or ``nl_cnt_r``, and is recognized by
-    :func:`loopty.term.count_param_names`. A traced term records what it
-    allocated on :attr:`loopty.term.Term.reflected`, and a parameter there is a
-    ragged bound when the term it stands for is a counts array subscripted by
-    a loop variable. The second source is what keeps a parameter that had to be
-    suffixed (because the readable spelling was taken) recognizable as the row
-    length it is, instead of being declared as a size argument nobody passes.
-    """
+    """Domain parameters standing for a ragged bound: name -> ``(counts, iname)``."""
     families = counts_families(term)
     inames = {iname for stmt in term.stmts for iname in stmt.inames}
     out: dict[str, tuple[str, str]] = {}
@@ -993,17 +929,7 @@ def ragged_bound_params(term: Term) -> dict[str, tuple[str, str]]:
 
 
 def bounds_dimension(domain: isl.Set, position: int, param: int) -> bool:
-    """Does parameter ``param`` bound set dimension ``position`` of ``domain``?
-
-    Read off the constraints rather than inferred by projecting: a constraint
-    that mentions both the dimension and the parameter is one in which the
-    parameter helps bound it, and nothing else counts. Projecting the other
-    dimensions out instead would answer yes far too often, because eliminating
-    a dimension leaves behind what its own existence implied. For the spmv
-    reduction over ``[r, j]`` with ``0 <= j < nl_cnt_r``, projecting ``j`` out
-    leaves ``nl_cnt_r >= 1``, which would make the *row* loop look as if its
-    bound came from data.
-    """
+    """Does parameter ``param`` bound set dimension ``position`` of ``domain``?"""
     found = False
 
     def visit_basic_set(basic_set: isl.BasicSet) -> None:
@@ -1022,20 +948,7 @@ def bounds_dimension(domain: isl.Set, position: int, param: int) -> bool:
 
 
 def loops_outside(domain: isl.Set, keep: int) -> isl.Set:
-    """``domain`` over its first ``keep`` dimensions, whatever the loops inside do.
-
-    Where something runs once per iteration of the outer loops, as the read of
-    a ragged loop's bound does, it runs whether or not the inner loops have an
-    iteration. So the constraints that mention an inner dimension are dropped
-    before the inner dimensions are projected out: projecting ``j`` out of
-    ``0 <= j < cnt_r`` alone would leave ``cnt_r >= 1`` behind, and a row with
-    no entries reads its length all the same. The constraints on the outer
-    dimensions and on the parameters alone are kept. When dropping leaves a
-    dimension unbounded (a bound written through an inner loop, ``0 <= r <= j <
-    n``, which no loop a person writes has) the plain projection is used, which
-    bounds the same loops. :func:`loopty.lower._outer_part` is the lowering's
-    variant, which also drops the constraints on the parameters alone.
-    """
+    """``domain`` over its first ``keep`` dimensions, whatever the loops inside do."""
     total = domain.dim(isl.dim_type.set)
     if keep >= total:
         return domain
@@ -1055,12 +968,6 @@ def loops_outside(domain: isl.Set, keep: int) -> isl.Set:
 
 def _bound_rows(term: Term) -> dict[str, tuple[str, Any]]:
     """Domain parameters that stand for the length of a row: name -> ``(counts, row)``.
-
-    Every parameter :func:`ragged_bound_params` recognizes, with its loop
-    variable as the row, and every parameter the term reflected for a counts
-    array subscripted by any one index, ``cnt[r - 1]`` or ``cnt[p[i]]``: a
-    bound lowering cannot assign, since no loop has that row as its variable,
-    and one the native run reads all the same.
     """
     families = counts_families(term)
     out: dict[str, tuple[str, Any]] = {
@@ -1084,19 +991,7 @@ def _bound_rows(term: Term) -> dict[str, tuple[str, Any]]:
 
 
 def _bounded_domains(stmt: Stmt) -> list[tuple[isl.Set, tuple[str | None, ...], int]]:
-    """The domains a ragged bound can occur in, with names and a first loop.
-
-    Each is ``(domain, names, first)``, and the bounds of a domain are looked
-    for from dimension ``first`` on. The statement's loop nest comes first,
-    over its loop variables and before a guard narrowed it (``loop_domain``,
-    since the loops run whatever the guard says), from ``0``.
-    Then the domain of every reduction it evaluates, in the right-hand side,
-    the assignee's subscripts or the guard, over the loop variables and then
-    the reduction's binders, from the first binder, since a bound of a loop
-    variable there is the statement's own again, and before the statement's
-    guard or the sum's clause narrowed it (its ``loop_domain``), for the same
-    reason. A dimension whose name cannot be told is ``None``.
-    """
+    """The domains a ragged bound can occur in, with names and a first loop."""
     from loopty.trace import reductions_in
 
     loops = stmt.loop_domain if stmt.loop_domain is not None else stmt.domain
@@ -1122,23 +1017,7 @@ def _bounded_domains(stmt: Stmt) -> list[tuple[isl.Set, tuple[str | None, ...], 
 
 
 def _bound_reads(stmt: Stmt, term: Term) -> list[LayoutRead]:
-    """The reads the bounds of the ragged loops of ``stmt`` make.
-
-    For each parameter of the statement's domain, or of a reduction's, that
-    stands for the length of a row (:func:`_bound_rows`): ``cnt[e]`` when the
-    counts are a parameter, which they always are in a traced kernel, together
-    with whatever ``e`` reads itself (``p[i]`` in ``cnt[p[i]]``), or ``off[e]``
-    and ``off[e + 1]`` when only the offsets are.
-
-    Where the read happens depends on who computes the bound. The length of
-    row ``r`` of a loop variable ``r`` (:func:`ragged_bound_params`) is
-    assigned by lowering once per row, in the loop over ``r`` and outside any
-    loop inside it or any guard, whether or not the row has entries, so the
-    read is stated over the loop nest up to ``r``: :func:`loops_outside` of
-    the statement's ``loop_domain``. Any other bound is read where the loop it
-    bounds starts, once per iteration of the loops around that one, which are
-    the dimensions of the domain before the first one it bounds.
-    """
+    """The reads the bounds of the ragged loops of ``stmt`` make."""
     rows = _bound_rows(term)
     lowered = ragged_bound_params(term)
     params = dict(term.params)
@@ -1257,12 +1136,7 @@ def _row_length_reads(
     *,
     logical: bool = False,
 ) -> list[LayoutRead]:
-    """The reads computing the length of row ``row``, over ``read_over``.
-
-    No read for a family whose offsets the kernel does not declare, which no
-    array of the term holds; with ``logical``, ``fam[row]``, the row itself
-    over the family's rows (:func:`row_selections`).
-    """
+    """The reads computing the length of row ``row``, over ``read_over``."""
     from loopty.trace import accesses_in
 
     inames, domain = read_over
@@ -1293,15 +1167,8 @@ def _row_length_reads(
 
 
 def _with_layout_reads(stmt: Stmt, term: Term) -> list[_Access]:
-    """The source's accesses, each ragged one followed by its offsets read,
-    and then the reads the ragged loops' bounds make.
-
-    A layout read already listed over the same domain is not listed twice:
-    ``val[r, j]`` and ``col[r, j]`` in one reduction share their offsets, a
-    statement may read ``off[r]`` or ``cnt[r]`` itself, and two reductions over
-    ``val.dom[r]`` share their bound. Over a different domain it is kept,
-    because that is a different set of instances reading it.
-    """
+    """The source's accesses, each ragged one followed by its offsets read, and then the
+    reads the ragged loops' bounds make."""
     from lanky.terms import structurally_equal
 
     out: list[_Access] = []
@@ -1329,20 +1196,7 @@ def _with_layout_reads(stmt: Stmt, term: Term) -> list[_Access]:
 def _length_reads(
     stmt: Stmt, term: Term, *, logical: bool = False
 ) -> list[LayoutRead]:
-    """The reads a row's length makes where the body reads it as a value.
-
-    ``val.dom[r].size`` (:attr:`loopty.term.Term.lengths_read`) is computed
-    where the statement reads it, as the loop's bound is computed where the
-    loop starts: ``cnt[r]`` when the counts are a parameter, or ``off[r]``
-    and ``off[r + 1]`` when only the offsets are (:func:`_row_length_reads`),
-    and whatever the row expression reads itself (``p[i]`` in
-    ``val.dom[p[i]]``). It is read over the domain of the expression it is
-    in: the statement's for its value and subscripts, the points each
-    condition of its path is asked at for its guard, and a sum's domain for a
-    sum's term. With ``logical``, a family whose offsets the kernel does not
-    declare reads ``fam[r]`` too, the row it takes the length of
-    (:func:`row_selections`).
-    """
+    """The reads a row's length makes where the body reads it as a value."""
     lengths = term.lengths_read
     if not lengths:
         return []
@@ -1385,16 +1239,7 @@ def _length_reads(
 
 
 def implicit_rows(term: Term) -> dict[str, ArrType]:
-    """The rows of each family whose offsets the kernel does not declare.
-
-    ``{"grp": Arr[Fin[n], Nat]}`` for ``val: Arr[Fin[n], Ragged("grp"),
-    Real]``: one cell for each row. Lowering adds the offsets of such a family
-    as an argument of ``n + 1`` cells that nothing in the body can name
-    (:meth:`loopty.term.Term.offsets_of`), so the length of row ``r`` reads
-    cells ``r`` and ``r + 1`` of an array no fact is about; the row being one
-    of the ``n`` is what keeps both in bounds, and this is the array a fact
-    about the row is stated over (:func:`row_selections`).
-    """
+    """The rows of each family whose offsets the kernel does not declare."""
     from lanky.prelude import Nat
 
     params = dict(term.params)
@@ -1414,17 +1259,7 @@ def implicit_rows(term: Term) -> dict[str, ArrType]:
 
 
 def row_selections(stmt: Stmt, term: Term) -> tuple[LayoutRead, ...]:
-    """The rows ``stmt`` takes the length of through offsets nobody declares.
-
-    ``val.dom[r + 1].size`` of a family whose offsets the kernel does not
-    declare (:func:`implicit_rows`) is ``off[r + 2] - off[r + 1]`` once
-    lowered, of an argument the term cannot name: so no read of it is listed
-    (:func:`layout_reads`), and nothing else states that row ``r + 1`` is one
-    of the family's, which an access ``val[r + 1, j]`` would. Each is
-    ``fam[r + 1]`` here, a read of the row over the family's rows, for
-    :func:`loopty.typing.in_bounds_facts` to state that obligation, and for
-    no other rule: no array of that name is read or written.
-    """
+    """The rows ``stmt`` takes the length of through offsets nobody declares."""
     implicit = implicit_rows(term)
     if not implicit:
         return ()
@@ -1460,22 +1295,29 @@ def _lengths_in(expr: Any, lengths: Collection[str]) -> list[str]:
 # }}}
 
 
+@functools.lru_cache(maxsize=512)
 def _lift(n_inames: int, n_prefix: int) -> isl.Map:
     """``{ [i0, i1, i2] -> [i0, i1] }``: a statement's instance to a loop prefix."""
-    source = ", ".join(f"i{k}" for k in range(n_inames))
-    target = ", ".join(f"i{k}" for k in range(n_prefix))
-    return isl.Map(f"{{ [{source}] -> [{target}] }}")
+    space = _alloc_map_space(
+        isl.DEFAULT_CONTEXT,
+        (),
+        [f"i{k}" for k in range(n_inames)],
+        [f"i{k}" for k in range(n_prefix)],
+    )
+    ls = isl.LocalSpace.from_space(space)
+    bmap = isl.BasicMap.universe(space)
+    dt_in, dt_out = isl.dim_type.in_, isl.dim_type.out
+    for k in range(n_prefix):
+        bmap = bmap.add_constraint(
+            isl.Constraint.equality_alloc(ls)
+            .set_coefficient_val(dt_out, k, 1)
+            .set_coefficient_val(dt_in, k, -1)
+        )
+    return isl.Map.from_basic_map(bmap)
 
 
 def fiber_parameters(term: Term, domain: isl.Set) -> tuple[str, ...]:
-    """Parameters whose selected row may differ at a different instance.
-
-    A row's length the body reads as a value, ``val.dom[r].size``
-    (:attr:`loopty.term.Term.lengths_read`), is one too: a guard on it, ``if
-    val.dom[r].size == 0:``, is a constraint on that one row's length, and
-    one parameter for every row would leave out the pairs of instances
-    whose rows have different lengths.
-    """
+    """Parameters whose selected row may differ at a different instance."""
     lengths = term.lengths_read
     return tuple(
         name for name, value in term.reflected
@@ -1493,22 +1335,10 @@ def independent_fibers(term: Term, domain: isl.Set) -> isl.Set:
 
 
 def footprints(term: Term) -> tuple[Footprint, ...]:
-    """Every read, write and accumulation of every statement in ``term``.
-
-    Reads are read off the right-hand side, which is where the tracer left them:
-    an array reference in an expression is a pymbolic subscript, and the
-    assignee is the statement's :class:`~loopty.term.Access`. Relations are in
-    the padded instance space, so footprints of different statements compose;
-    the dimensions a reduction adds are projected out, because a reduction is
-    part of one statement instance and not a set of instances of its own.
-
-    A read stated over fewer loops than the statement has, the bound of a
-    ragged loop read once per row, is a read of every instance in that row:
-    each of them runs after the bound is read, so a writer of the counts has
-    to be ordered against all of them, which can only add pairs. The instances
-    are the statement's, since the order the pairs are intersected with is
-    defined on those alone.
-    """
+    """Every read, write and accumulation of every statement in ``term``."""
+    cached = term.__dict__.get("_flow_footprints")
+    if cached is not None:
+        return cached
     depth = instance_space_depth(term)
     out: list[Footprint] = []
     for index, stmt in enumerate(term.stmts):
@@ -1547,7 +1377,9 @@ def footprints(term: Term) -> tuple[Footprint, ...]:
                     input_cells,
                 )
             )
-    return tuple(out)
+    result = tuple(out)
+    term.__dict__["_flow_footprints"] = result
+    return result
 
 
 # }}}
@@ -1558,26 +1390,7 @@ def footprints(term: Term) -> tuple[Footprint, ...]:
 
 @dataclass(frozen=True)
 class Definedness:
-    """Whether the cells some statements read of an array are cells others store.
-
-    ``ok`` is ``True`` when isl shows that every cell read is a cell
-    stored, and ``False`` when it shows one that is not, and that nothing
-    else the question was told of stores either: ``witness`` is that cell,
-    ``parameters`` the sizes it is one at, and ``reader`` the statement that
-    reads it. ``None`` means it cannot tell: a read whose index is not
-    affine reaches cells nobody can list, a read under a guard isl cannot
-    state is listed where the guard may not hold, and a write whose index is
-    not affine, or under such a guard, stores cells nobody can list either,
-    so none of them counts as stored; and a cell the reader's own call
-    stores may have been stored before the read or after it. ``detail`` says
-    which, in words, or names the cell. ``read`` and ``stored`` are the two
-    sets of cells when ``ok`` is ``True``, the question isl answered.
-    ``zeros`` is the set of cells read that no writer stores, when the
-    question was given the statements that zeroed the array, which stored
-    them, and a read reaches one (``None`` otherwise); ``stored`` then
-    includes what the zeroing stored, and ``detail`` lists the cells each
-    reader reads the zeros at.
-    """
+    """Whether the cells some statements read of an array are cells others store."""
 
     ok: bool | None
     witness: tuple[int, ...] | None = None
@@ -1597,53 +1410,7 @@ def definedness(
     own: Sequence[Stmt] = (),
     zeros: Sequence[Stmt] = (),
 ) -> Definedness:
-    """Are the cells of ``array`` that ``readers`` read cells ``writers`` store?
-
-    The question a program's intermediate is asked: its consumer reads only
-    cells its producer wrote, or the zeros it was made with; see
-    :func:`loopty.typing.definedness_facts`, and
-    :meth:`loopty.schedule.Schedule.substitute`, which asks it without the
-    zeros, since computing the array where it is read leaves none. It is
-    an isl subset question between two sets of cells, the cells every read
-    reaches, over the domain the read is made in (a guard's over the loops
-    before the guard narrows them, a sum's over the sum's), and the cells
-    every write stores; a read is taken to reach only cells the array has,
-    which the in-bounds facts are about. A read is over-approximated when
-    its index is not affine, or when it is made under a guard isl cannot
-    state (its domain is then the loops the guard does not narrow, and the
-    guard's own reads are listed wherever the guards around it may be
-    false), which can only make the answer ``None``; a write that cannot be
-    listed counts for nothing, which can only make it ``None`` too, so
-    ``True`` and ``False`` are both exact. The flag of a checked point a
-    program puts before a call (``term.checks``) is the one such guard that
-    is left out: wherever it is set, the program stops, and no statement
-    after it runs, reader or writer.
-
-    ``zeros`` are the statements that zeroed the array where the program
-    made it (``f = Arr.zeros_like(u)``, see :mod:`loopty.compose`), before
-    any of ``writers`` ran. A cell they store counts as stored, and the
-    answer is ``True`` where a read reaches one that ``writers`` do not
-    store, with the cells in ``zeros`` of the answer and listed in its
-    ``detail`` (``rhs[i] = ... (composition.py:74) reads the zeros at f[0]
-    and f[n - 1]``, each statement named by its text and line,
-    :class:`loopty.source.Named`): a
-    program may mean them, as the boundary of a stencil, and the cells say
-    where it reads them. So the read has to be listed exactly, and one
-    that is over-approximated still leaves the answer ``None`` there. A
-    write that cannot be listed may have stored some of those cells, and
-    the detail says so. ``False`` is then a cell no writer stores and the
-    zeros do not either, which for an array ``Arr.zeros_like`` made, whose
-    zeroing stores every cell, isl never shows.
-
-    ``own`` are the statements that store into the array in the call the
-    readers belong to, which may store a cell before it is read there
-    (``f[0] = ...``, then ``... f[0] ...``) or after. Whether they did is
-    not asked: they count for nothing towards ``True``, and a cell they
-    store, or may store, is no witness of ``False``, which is then a cell
-    that nothing stores before the read, so that the read sees the zeros.
-    Given ``zeros``, such a cell holds the zeros or what they stored, and
-    the detail says that it is one or the other.
-    """
+    """Are the cells of ``array`` that ``readers`` read cells ``writers`` store?"""
     from lanky.terms import Comparison, Subscript, Var, render
 
     from loopty.domain import dimension_names
@@ -1867,16 +1634,7 @@ def _sampled(cells: isl.Set) -> tuple[tuple[int, ...], tuple[tuple[str, int], ..
 
 
 def cells_text(cells: isl.Set, array: str, within: isl.Set | None = None) -> str:
-    """The cells of ``array`` in ``cells``, in words: ``f[0] and f[n - 1]``.
-
-    Each piece of the set is one cell where the sizes fix its coordinates
-    (``f[n - 1]``), and the cells of a range otherwise, named by the set's
-    dimensions (``f[a0] for 2 <= a0 <= n - 1, 2*a0 >= n``). A condition on
-    the sizes alone is said (``f[0] when n >= 5``), unless ``within``, the
-    cells the array has, leaves the same cells out without it: ``f[n - 1]``
-    is the last cell for every size the array has one. A piece isl writes
-    with a quotient or a remainder is given in isl's own words.
-    """
+    """The cells of ``array`` in ``cells``, in words: ``f[0] and f[n - 1]``."""
     pieces = cells.coalesce().get_basic_sets()
     rendered = [_piece_text(piece, array) for piece in pieces]
     if not pieces or any(text is None for text in rendered):
@@ -2038,27 +1796,15 @@ def _affine_text(terms: Sequence[tuple[str, int]], constant: int) -> str:
 
 
 def schedule_of(term: Term) -> isl.Map:
-    """The source schedule: instance -> logical time, as a 2d+1 vector.
-
-    ``[p0, d0, p1, d1, ..., pD]`` where ``p_k`` is the position of the block the
-    statement sits in at depth ``k`` (its ``order`` path, recorded by the
-    tracer) and ``d_k`` is the iname at that depth. Lexicographic order on these
-    vectors is the order in which plain Python ran the body, which is the order
-    every legality question is asked against.
-    """
+    """The source schedule: instance -> logical time, as a 2d+1 vector."""
+    cached = term.__dict__.get("_flow_schedule_of")
+    if cached is not None:
+        return cached
     depth = instance_space_depth(term)
-    dims = _instance_dims(depth)
     union: isl.Map | None = None
     for index, stmt in enumerate(term.stmts):
-        order = stmt.order or (0,) * (len(stmt.inames) + 1)
-        time: list[str] = []
-        for k in range(depth):
-            time.append(str(order[k]) if k < len(order) else "0")
-            time.append(f"d{k}" if k < len(stmt.inames) else "0")
-        time.append(str(order[depth]) if depth < len(order) else "0")
-        piece = isl.Map(
-            f"{{ [{', '.join(dims)}] -> [{', '.join(time)}] }}"
-        )
+        order = tuple(stmt.order) if stmt.order else (0,) * (len(stmt.inames) + 1)
+        piece = _schedule_piece_map(depth, len(stmt.inames), order)
         instances = independent_fibers(term, instance_domain(stmt, index, depth))
         piece = piece.intersect_domain(_align(instances, piece.get_space()))
         if union is None:
@@ -2066,33 +1812,31 @@ def schedule_of(term: Term) -> isl.Map:
         else:
             union = union.union(_align(piece, union.get_space()))
     if union is None:
-        dims = ", ".join(_instance_dims(0))
-        nothing = isl.Set(f"{{ [{dims}] : 1 = 0 }}")
-        return isl.Map(f"{{ [{dims}] -> [0] }}").intersect_domain(nothing)
+        dims_str = ", ".join(_instance_dims(0))
+        nothing = isl.Set(f"{{ [{dims_str}] : 1 = 0 }}")
+        union = isl.Map(f"{{ [{dims_str}] -> [0] }}").intersect_domain(nothing)
+    term.__dict__["_flow_schedule_of"] = union
     return union
 
 
 def program_order(term: Term) -> isl.Map:
     """Pairs of instances that the source order runs one strictly before the other."""
-    # Sibling statements often share one domain and differ only by their
-    # position. Merge that family before forming pairs. Otherwise each access
-    # comparison intersects the product of all statement pieces.
+    cached = term.__dict__.get("_flow_program_order")
+    if cached is not None:
+        return cached
     schedule = schedule_of(term).coalesce()
     lex = isl.Map.lex_lt(schedule.get_space().range())
-    return schedule.apply_range(_align(lex, schedule.get_space())).apply_range(
+    result = schedule.apply_range(_align(lex, schedule.get_space())).apply_range(
         schedule.reverse()
     )
+    term.__dict__["_flow_program_order"] = result
+    return result
 
 
 def _access_families(
     accesses: tuple[Footprint, ...], updates: set[str]
 ) -> list[Footprint]:
-    """Merge accesses that use the same collision rule in dependences().
-
-    Sharing composes a relation with the reverse of another. Both operations
-    distribute over union. Keep the statement id within each instance point,
-    and use a representative only for properties shared by the whole family.
-    """
+    """Merge accesses that use the same collision rule in dependences()."""
     groups: dict[tuple, list[Footprint]] = {}
     for access in accesses:
         key = (
@@ -2126,25 +1870,10 @@ def _access_families(
 
 
 def dependences(term: Term) -> isl.Map:
-    """The dependence relation of ``term``, defined from its footprints.
-
-    A pair of instances is a dependence when they touch the same cell of the
-    same array, at least one of them writes it (RAW, WAR, WAW, and accumulation
-    against anything), and the source order runs the first before the second.
-    The relation is a plain map in the padded instance space, so the oracle can
-    ask whether a proposed schedule is monotone on it without further surgery.
-
-    "The same array" is by name. Two differently named parameters are taken to
-    be disjoint storage, which is an assumption about how the kernel is called;
-    :mod:`loopty.contract` enforces it at every executor and native entry point,
-    and the module docstring says why it cannot be left implicit.
-
-    Two updates of one cell, ``y[cell[c, j]] += v`` and another, are no
-    dependence when both commute (:func:`loopty.term.commutes`): either
-    order gives the sum, to the class of the accumulation. That two of them
-    do not run at the same time, unless they are atomic, is a separate
-    question, which a schedule asks (:meth:`loopty.schedule.Schedule.atomic`).
-    """
+    """The dependence relation of ``term``, defined from its footprints."""
+    cached = term.__dict__.get("_flow_dependences")
+    if cached is not None:
+        return cached
     before = program_order(term)
     updates = {stmt.id for stmt in term.stmts if commutes(stmt, term)}
     prints = _access_families(footprints(term), updates)
@@ -2171,7 +1900,8 @@ def dependences(term: Term) -> isl.Map:
                 deps = deps.union(_align(pairs, deps.get_space()))
     if deps is None:
         empty = before.copy()
-        return empty.subtract(empty)
+        deps = empty.subtract(empty)
+    term.__dict__["_flow_dependences"] = deps
     return deps
 
 

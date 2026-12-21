@@ -1,35 +1,4 @@
-"""loopy's refusals of a kernel, said in the kernel's own terms.
-
-loopy checks and generates a kernel loopty lowered, and two of its refusals
-name an instruction of its own and no fix:
-
-* its bounds check reads a guard into isl only where the guard is an affine
-  comparison of integers, and under any other guard it checks an access at
-  every point of the loop, so it refuses one the guard keeps in bounds:
-  ``x[i + 4]`` under ``if i * 0.5 < 2:``, ``if i * i < 16:`` or
-  ``if m[i] > 0.5:`` fails with ``LoopyIndexError: 'x[i + 4]' in
-  instruction 'S0' ... could not establish ...`` (#148, note 23 in
-  ``docs/loopy-notes.md``);
-* its type inference visits an instruction's value and never its guard, so a
-  function only a guard calls is never resolved, and loopy fails with
-  ``KeyError`` and the function's name (#154, note 20).
-
-:func:`naming_the_fix` runs loopy, and where it refuses so, raises instead an
-error that names the statement, where the body wrote it, the guard, and what
-to write: :class:`GuardNotRead`, a ``LoopyIndexError`` still, with loopy's
-message at its end, and a :class:`~loopty.lower.LoweringError` for a call.
-:meth:`loopty.executor.LoopyExecutor.run` and :func:`loopty.executor.emit_code`
-run loopy inside it. Any other refusal is loopy's own, raised as it is.
-
-The compiled run is also refused where the native run is, at a point the
-call's sizes reach: numpy converts a Python int beside a numpy integer into
-the integer's type, and refuses one the type does not hold, so ``u[i] + (i -
-3)`` of a ``uint32`` ``u`` is refused natively at ``i = 0`` and ``a[i] * (i *
-100)`` of an ``int8`` ``a`` from ``i = 2``, where C computes both (#153).
-:func:`refuse_where_native_does` finds such a point with isl before the
-compiled run starts, and raises :class:`RefusedNatively`, an
-``OverflowError`` as numpy's is.
-"""
+"""loopy's refusals of a kernel, said in the kernel's own terms."""
 
 from __future__ import annotations
 
@@ -67,21 +36,12 @@ _INSTRUCTION = re.compile(r"in instruction '([^']+)'")
 
 
 class GuardNotRead(LoopyIndexError):
-    """loopy's bounds check refused an access under a guard it does not read.
-
-    The message names the statement, the guard and the fix, and ends with
-    loopy's own; a caller catching loopy's ``LoopyIndexError`` catches this
-    too (#148).
-    """
+    """loopy's bounds check refused an access under a guard it does not read."""
 
 
 @contextmanager
 def naming_the_fix(lowering: Lowering) -> Iterator[None]:
-    """Run loopy on ``lowering``'s kernel, naming the fix where it refuses a guard.
-
-    See the module. loopy prints the translation unit it refuses before it
-    raises, which is left as it is.
-    """
+    """Run loopy on ``lowering``'s kernel, naming the fix where it refuses a guard."""
     try:
         yield
     except LoopyIndexError as exc:
@@ -117,12 +77,6 @@ def _said(term: Term, stmt_id: str) -> str:
 
 def _unread_guard(error: LoopyIndexError, lowering: Lowering) -> GuardNotRead | None:
     """:class:`GuardNotRead` for loopy's refusal where a guard explains it, or ``None``.
-
-    The statement has to have a guard conjunct its domain does not state
-    (:attr:`loopty.term.Stmt.unnarrowed`): those are the guards loopy reads
-    no more than loopty does, a product of loop variables, a guard computed in
-    floating point, a ``Real`` scalar's, or an array's entry. Under a guard
-    it does read, the refusal is loopy's to make.
     """
     text = str(error)
     found = _INSTRUCTION.search(text)
@@ -158,17 +112,7 @@ def _unread_guard(error: LoopyIndexError, lowering: Lowering) -> GuardNotRead | 
 
 
 def _in_bounds_guards(stmt: Stmt, lowering: Lowering) -> list[str]:
-    """Guards over the loops under which every access loopy refused is in bounds.
-
-    For each access of the statement's value and its assignee that is not in
-    bounds at every point of the statement's domain, the points where it is,
-    less what the domain says already, written as the body would write it:
-    ``i <= x.dom.size - 5`` for ``x[i + 4]`` of an ``x`` of ``n`` cells, a
-    size as an array's domain reads it (:func:`_size_spellings`), since the
-    body has no name ``n``. Only one isl writes with no quotient and over the
-    loop variables, the scalars and the sizes an axis of an array is is
-    given; anything else, or an error, gives none.
-    """
+    """Guards over the loops under which every access loopy refused is in bounds."""
     from loopty import flow
 
     term = lowering.term
@@ -211,15 +155,7 @@ def _in_bounds_guards(stmt: Stmt, lowering: Lowering) -> list[str]:
 
 
 def _size_spellings(term: Term, stmt: Stmt) -> dict[str, str]:
-    """How the body reads each size that is an axis of an array parameter.
-
-    ``x.dom.size`` for the ``n`` of ``x: Arr[Fin[n], Real]``, and
-    ``m.dom[0].size`` for the ``k`` of ``m: Arr[Fin[n], Fin[k], Real]``: a
-    body asks an array's domain for a size, and has no name for it. The
-    statement's own array is asked first, then the parameters in order. A
-    ragged axis, an extent that is not one size, and an array over a
-    polyhedral domain spell none.
-    """
+    """How the body reads each size that is an axis of an array parameter."""
     types = dict(term.params)
     order = [stmt.assignee.array, *(name for name, _ in term.params)]
     out: dict[str, str] = {}
@@ -237,9 +173,6 @@ def _size_spellings(term: Term, stmt: Stmt) -> dict[str, str]:
 
 def _guard_text(points: isl.Set, names: Mapping[str, str]) -> str | None:
     """``points`` as a Python guard, ``(i <= x.dom.size - 5) & (j >= 1)``, or ``None``.
-
-    ``names`` holds the names a guard may use, each with how the body writes
-    it.
     """
     from loopty.flow import _constraint_text
 
@@ -288,12 +221,7 @@ def _coefficients(
 
 
 def _called_in_a_guard(error: KeyError, lowering: Lowering) -> LoweringError | None:
-    """A :class:`~loopty.lower.LoweringError` for a function only a guard calls.
-
-    loopy's ``KeyError`` names the function. It is explained only where a
-    statement's guard calls a function of that name and no statement's value
-    does; any other ``KeyError`` is loopy's, or loopty's own, and stands.
-    """
+    """A :class:`~loopty.lower.LoweringError` for a function only a guard calls."""
     if len(error.args) != 1 or not isinstance(error.args[0], str):
         return None
     name = error.args[0]
@@ -335,16 +263,7 @@ class _CallRefusal(OverflowError):
 
 
 class RefusedNatively(_CallRefusal):
-    """The compiled run refused a call at a point where the native run is refused.
-
-    numpy refuses there, with an ``OverflowError``, a Python int beside a
-    numpy integer whose type does not hold it, and the compiled kernel would
-    compute a value in C's type instead (#153). The message names the point
-    and the fix. ``checks`` names the flags of a program's checked points the
-    refused statement runs after, empty for one every run reaches, and
-    ``statement`` the refused statement's id, for the executor to stop the
-    program at the call it is in (#176).
-    """
+    """The compiled run refused a call at a point where the native run is refused."""
 
 
 class _CompiledIntegerOverflow(_CallRefusal):
@@ -356,15 +275,7 @@ class _NeedsValues(Exception):
 
 
 class NeedsHostValues(Exception):
-    """:func:`refuse_where_native_does` cannot answer from the sizes alone.
-
-    Raised when it is asked with ``values=False`` and the answer rests on the
-    argument values: a guard or a row length the data decide, a conversion
-    whose operands are read from an array, or an access whose in-bounds fact
-    is not decided at the call's sizes. Each is checked natively by replaying
-    the body on host copies of the arguments, which a compiled call on a
-    device does not make (:mod:`loopty.compiled`).
-    """
+    """:func:`refuse_where_native_does` cannot answer from the sizes alone."""
 
 
 def _access_facts(term: Term) -> list[Any]:
@@ -379,16 +290,7 @@ def _access_facts(term: Term) -> list[Any]:
 
 
 def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
-    """Project the ledger's possible out-of-bounds accesses onto call parameters.
-
-    An isl witness under an omitted guard may be masked at run time, and an
-    access whose fact rests on what the term writes is decided by the data:
-    ``None``, which a check of the actual source execution answers. isl
-    counts exactly, so the facts hold natively only where no index
-    arithmetic in a numpy integer wraps, which the sizes decide
-    (:attr:`loopty.term.Term.subscript_spans`, asked with these sets by
-    :func:`_check_access_values`).
-    """
+    """Project the ledger's possible out-of-bounds accesses onto call parameters."""
     from lanky.ledger import Status
 
     from loopty.oracle import Empty, Subset
@@ -428,13 +330,7 @@ def access_check_sizes(term: Term) -> tuple[isl.Set, ...] | None:
 
 
 def _check_access_values(term: Term, sizes: Mapping[str, int]) -> bool:
-    """Whether a call at ``sizes`` checks its accesses on the argument values.
-
-    It does where an access may leave its array at these sizes, or where the
-    data decide its fact (:func:`access_check_sizes`), and where index
-    arithmetic computed in a numpy integer may wrap there, so that the facts,
-    which count exactly, do not hold natively (:func:`wrapping_spans`).
-    """
+    """Whether a call at ``sizes`` checks its accesses on the argument values."""
     possible = term.access_check_sizes
     if possible is None:
         return True
@@ -464,11 +360,6 @@ def _check_access_values(term: Term, sizes: Mapping[str, int]) -> bool:
 
 def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
     """The accesses a call at ``sizes`` checks on its values, as the ledger says them.
-
-    Those whose in-bounds fact is not decided and may reach outside the array
-    at these sizes (:func:`access_check_sizes`). Those whose fact rests on
-    what the term writes, decided or not, are said by
-    :func:`resting_accesses`, with what they rest on.
     """
     from lanky.ledger import Status
 
@@ -516,16 +407,6 @@ def undecided_accesses(term: Term, sizes: Mapping[str, int]) -> list[str]:
 
 def resting_accesses(term: Term) -> tuple[list[str], list[str]]:
     """The accesses whose in-bounds fact rests on what ``term`` writes, said in words.
-
-    Such a fact is decided by the element sort of the index array an access
-    reads its index from, or by the layout of a ragged array's rows, both of
-    which the contract checks when the call starts. A term that writes that
-    array or that layout can change it before the access reads it, so no size
-    decides the access, and the call checks it on its values whatever the
-    fact's status (:func:`access_check_sizes`). Each access is said with what
-    its fact rests on: ``x[idx[i]] rests on the element sort of idx, which K
-    writes``. The second list is the arrays the term writes that those facts
-    rest on, which the fix names.
     """
     from lanky.ledger import fact_id
 
@@ -584,15 +465,7 @@ def _listed(names: Sequence[str]) -> str:
 
 
 class Span(NamedTuple):
-    """Index arithmetic computed natively in a numpy integer, to bound at each size.
-
-    ``expr`` is the arithmetic, a prefix of a sum or a product of several
-    where numpy computes that prefix first; ``dtypes`` the numpy integers
-    the native run may compute it in, each of which has to hold it;
-    ``points`` the loop points it is computed at; ``stmt`` the statement.
-    ``why`` is set, and the rest may be ``None``, for arithmetic no size can
-    bound, such as a sum's ``if`` clause the term no longer holds.
-    """
+    """Index arithmetic computed natively in a numpy integer, to bound at each size."""
 
     expr: Any
     dtypes: tuple[np.dtype, ...]
@@ -605,22 +478,7 @@ class Span(NamedTuple):
 
 
 def subscript_spans(term: Term) -> tuple[Span, ...]:
-    """The index arithmetic of ``term`` whose wrap-around isl's facts do not see.
-
-    isl counts in mathematical integers, so an in-bounds fact about
-    ``x[idx[i] + 1]`` holds natively only where ``idx[i] + 1`` does not wrap
-    in the dtype numpy computes it in. numpy computes each operation in its
-    operands' dtype (NEP 50): ``b[i] + 1`` of an ``np.int8`` ``b`` is an
-    int8 addition, even inside ``b[i] + 1 + k`` with ``k: Int``. So every
-    operation in a subscript whose native type is a numpy integer is a
-    :class:`Span`, nested ones and each prefix of a sum of several included,
-    each against its own dtypes; and, in a term that has one, every such
-    operation in a condition that narrows the points (a statement's guard,
-    its path, a conditional expression), since the facts are stated over
-    those points. A sum's ``if`` clause narrows its points and is not kept
-    in the term: where it can read an integer scalar computed in a numpy
-    integer, no size bounds it. Asked at each size by :func:`wrapping_spans`.
-    """
+    """The index arithmetic of ``term`` whose wrap-around isl's facts do not see."""
     from lanky.terms import init_args
 
     from loopty.flow import statement_accesses
@@ -740,12 +598,7 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
 def _add_spans(
     promotion: Any, node: Any, points: isl.Set | None, stmt: Stmt, into: list[Span]
 ) -> None:
-    """Add a :class:`Span` for ``node``, and for each prefix numpy computes first.
-
-    numpy computes ``a + b + c`` as ``(a + b) + c``, each step in its own
-    dtype (:meth:`loopty.promotion.Promotion.steps`), so every left-to-right
-    prefix of a sum or a product of several is bounded against its own.
-    """
+    """Add a :class:`Span` for ``node``, and for each prefix numpy computes first."""
     if isinstance(node, _CONVERTING):
         operands = _operands(node)
         steps = promotion.steps(node)
@@ -775,12 +628,7 @@ def _add_spans(
 
 
 def _traced(term: Term) -> bool:
-    """Whether ``term`` came of a trace, which keeps every sum's ``if`` clause.
-
-    A traced statement has the source's text; one written by hand has none,
-    and a sum of it whose domain a clause may have narrowed has no clause to
-    bound (:attr:`loopty.term.Reduction.clause`).
-    """
+    """Whether ``term`` came of a trace, which keeps every sum's ``if`` clause."""
     return all(stmt.text for stmt in term.stmts)
 
 
@@ -795,11 +643,7 @@ def _abs_call(expr: Any) -> bool:
 
 
 def _clause_possible(reduction: Reduction, stmt: Stmt) -> bool:
-    """Whether a sum's own ``if`` clause may have narrowed its points.
-
-    Not where the statement's guard alone narrowed them
-    (:func:`_summed_points`), whose arithmetic the term keeps.
-    """
+    """Whether a sum's own ``if`` clause may have narrowed its points."""
     if stmt.guard is None or stmt.path:
         return True
     return _summed_points(reduction, stmt) is not reduction.loop_domain
@@ -808,17 +652,7 @@ def _clause_possible(reduction: Reduction, stmt: Stmt) -> bool:
 def wrapping_spans(
     term: Term, sizes: Mapping[str, int], *, first: bool = False
 ) -> list[str]:
-    """Why each span of ``term`` may wrap at ``sizes``; empty where none can.
-
-    Each :class:`Span` is bounded with the interval routine of the integer
-    range check (:func:`_integer_span`): a loop variable over its loop at the
-    sizes, a size or an integer scalar at its value (so a span reading a
-    scalar is asked at each call's value), and an array's cell over what the
-    call knows of it (:func:`_cell_range`). A span that fits every dtype
-    numpy may compute it in is computed exactly natively; one that may not,
-    or that nothing bounds, is said, with the fix. ``first`` stops at the
-    first one.
-    """
+    """Why each span of ``term`` may wrap at ``sizes``; empty where none can."""
     found: list[str] = []
     for span in term.subscript_spans:
         why = _span_fault(term, span, sizes)
@@ -837,11 +671,7 @@ def _span_fault(
     *,
     consequence: str = "the facts would not hold",
 ) -> str | None:
-    """Why ``span`` may leave a dtype it is computed in at ``sizes``, or ``None``.
-
-    ``consequence`` says what a wrap would do, after "numpy would wrap it
-    there, and".
-    """
+    """Why ``span`` may leave a dtype it is computed in at ``sizes``, or ``None``."""
     stmt = span.stmt
     if span.why is not None:
         return f"{_said(term, stmt.id)}: {span.why}"
@@ -945,41 +775,11 @@ def _span_fault(
 
 
 class WrappedCondition(_CallRefusal):
-    """A condition isl states exactly wraps natively, and the runs would differ.
-
-    isl counts a guard's arithmetic in mathematical integers, and the
-    compiled kernel visits only the points isl finds; numpy computes it in
-    the operands' types, and where it wraps the native run takes the branch
-    the wrapped value chooses: ``if i + k < n`` of a ``Nat`` ``k`` near the
-    int64 limit holds natively where ``i + k`` wraps to a negative number.
-    At sizes where a guard may wrap the call walks the statement over its
-    loops with the guard computed natively, and raises this where numpy
-    would run an instance isl leaves out and the instance raises nothing
-    there (:func:`_check_concrete_values`); a sum's ``if`` clause that may
-    wrap refuses the sizes outright. The message names the instance, the
-    arithmetic, its dtype and its range (:func:`condition_spans`).
-    """
+    """A condition isl states exactly wraps natively, and the runs would differ."""
 
 
 def condition_spans(term: Term) -> tuple[Span, ...]:
-    """The arithmetic of the conditions isl states, computed in a numpy integer.
-
-    A statement's guard, each condition of its path, and a sum's ``if``
-    clause narrow the points the term runs at, and where isl states one,
-    an affine comparison of loop variables, sizes and integer scalars
-    (:attr:`loopty.term.Stmt.unnarrowed` lists the rest), isl decides in
-    mathematical integers which points the compiled kernel visits; a
-    guard's predicate, computed in numpy's types, is asked only at those.
-    numpy computes it in the operands' types, so each operation of
-    such a comparison whose native type is a numpy integer is a
-    :class:`Span`, bounded at each size (:func:`wrapping_conditions`) over
-    the points the condition is asked at. A comparison that reads an array
-    or compares with ``!=`` is computed at run time, by the compiled kernel
-    in numpy's types as natively, and is left out. Unlike
-    :func:`subscript_spans` these are asked whether or not a subscript has
-    arithmetic of its own: a wrapped guard changes what the kernel writes,
-    not only where it reads.
-    """
+    """The arithmetic of the conditions isl states, computed in a numpy integer."""
     from loopty.promotion import Promotion
 
     promotion = Promotion(term)
@@ -1054,13 +854,7 @@ def wrapping_conditions(
     *,
     of_sum: bool | None = None,
 ) -> list[tuple[str, str]]:
-    """Each condition of ``term`` that may wrap at ``sizes``: its statement and why.
-
-    Each of :func:`condition_spans` bounded as :func:`wrapping_spans` bounds
-    a subscript's; empty where none can wrap. ``stmt`` keeps one statement's,
-    and ``of_sum`` the sums' clauses alone (``True``) or the statements'
-    conditions alone (``False``).
-    """
+    """Each condition of ``term`` that may wrap at ``sizes``: its statement and why."""
     found: list[tuple[str, str]] = []
     for span in term.condition_spans:
         if stmt is not None and span.stmt.id != stmt.id:
@@ -1083,12 +877,7 @@ def wrapping_conditions(
 def _refuse_wrapping_clauses(
     term: Term, stmt: Stmt, sizes: Mapping[str, int]
 ) -> None:
-    """Raise :class:`WrappedCondition` where a sum's clause in ``stmt`` may wrap.
-
-    The replay sums over the points isl leaves, as the compiled kernel
-    does, and does not compute the clause natively, so nothing follows
-    numpy there: the call is refused at these sizes, in words.
-    """
+    """Raise :class:`WrappedCondition` where a sum's clause in ``stmt`` may wrap."""
     if not term.condition_spans:
         return
     found = wrapping_conditions(term, sizes, stmt, of_sum=True)
@@ -1105,11 +894,7 @@ def _refuse_wrapping_clauses(
 
 
 def _wrapped_guards(term: Term, sizes: Mapping[str, int]) -> dict[str, str]:
-    """The statements whose guard may wrap at ``sizes``, each with why.
-
-    Their points are walked over their loops by the replay, with the guard
-    computed natively, as the body does (:func:`_check_concrete_values`).
-    """
+    """The statements whose guard may wrap at ``sizes``, each with why."""
     if not term.condition_spans:
         return {}
     found: dict[str, str] = {}
@@ -1160,11 +945,6 @@ def _loop_ranges(
     points: isl.Set | None, sizes: Mapping[str, int], names: Collection[str]
 ) -> dict[str, tuple[int, int]] | None:
     """The range of each loop variable of ``points`` named in ``names``, at ``sizes``.
-
-    ``None`` where ``points`` is empty at the sizes. A parameter no size fixes,
-    the length of a ragged row, ranges over the compiled index type, as in
-    :func:`_integer_overflow`; a variable with no finite bound is left out,
-    for the caller to say that nothing bounds it.
     """
     if points is None:
         return {}
@@ -1207,16 +987,7 @@ def _loop_ranges(
 def _cell_range(
     term: Term, name: str | None, sizes: Mapping[str, int]
 ) -> tuple[tuple[int, int], str, str] | None:
-    """What a call knows bounds a cell of array ``name``: the range, said, and a fix.
-
-    A cell of an array the term does not write ranges over its element sort,
-    which the call's contract checks before the sizes are asked: ``Fin[m]``
-    over ``0 .. m - 1``, ``Nat`` and ``Int`` over int64, read natively in
-    int64 whatever the array's dtype, and a numpy integer sort over its
-    dtype. The sort of an array the term writes is not trusted, since the
-    term may store a value outside it before it reads one: its cell ranges
-    over the dtype it is held in natively. ``None`` where nothing bounds it.
-    """
+    """What a call knows bounds a cell of array ``name``: the range, said, and a fix."""
     from lanky.prelude import FinType
     from lanky.terms import evaluate
 
@@ -1273,13 +1044,7 @@ def _cell_range(
 
 
 def _rounded_address(term: Term, promotion: Any) -> bool:
-    """Whether target-dependent rounding can select a different access at execution.
-
-    Walk the guards and subscripts, following arrays that the term writes.
-    A comparison of input cells observes the same stored bits on both targets.
-    A comparison of library calls or floating arithmetic may choose a different
-    branch. A reference execution alone cannot validate that branch's addresses.
-    """
+    """Whether target-dependent rounding can select a different access at execution."""
     from loopty.flow import statement_accesses
 
     writes: dict[str, list[Stmt]] = {}
@@ -1338,15 +1103,7 @@ _FINGERPRINT_LIMIT = 1 << 22
 
 
 def _fingerprint(value: Any) -> Any:
-    """What of an argument the walk can depend on, in a hashable form.
-
-    The walk asks about the sizes (in the key separately), the dtypes, and the
-    integers a call computes with: an integer or truth-valued array's contents
-    (an index, a row length), an integer scalar's value. A floating array's
-    values are read only on the native-interpreter path, which a cached result
-    never took. ``None`` where an argument is not understood: such a call is
-    not cached.
-    """
+    """What of an argument the walk can depend on, in a hashable form."""
     import hashlib
 
     from loopty.arr import Arr
@@ -1372,12 +1129,7 @@ def _fingerprint(value: Any) -> Any:
 
 
 def call_key(term: Term, supplied: Mapping[str, Any]) -> tuple | None:
-    """A key under which two calls of ``term`` are walked alike, or ``None``.
-
-    It includes the count of ``@library`` registrations
-    (``loopty.library._VERSION``): the walk types a library call by what is
-    registered under its name.
-    """
+    """A key under which two calls of ``term`` are walked alike, or ``None``."""
     from loopty.contract import resolve_sizes
     from loopty.library import _VERSION
 
@@ -1397,16 +1149,7 @@ def call_key(term: Term, supplied: Mapping[str, Any]) -> tuple | None:
 def refuse_where_native_does_cached(
     term: Term, supplied: Mapping[str, Any], *, kernel: Any, lowering: Lowering,
 ) -> _CallRefusal | None:
-    """:func:`refuse_where_native_does`, remembered for a call it refused nothing in.
-
-    The walk visits every operation of every statement and types each with
-    numpy's promotion, which for a kernel of hundreds of statements cost most
-    of a second at every call. Its answer depends only on the term, the sizes,
-    the dtypes and the integers the call passes (:func:`call_key`), except
-    where it runs the native interpreter on the call's values; so a call that
-    was walked, refused nothing and needed no values is not walked again with
-    the same key. A refusal is never remembered.
-    """
+    """:func:`refuse_where_native_does`, remembered for a call it refused nothing in."""
     key = call_key(term, supplied)
     if key is not None and _NOT_REFUSED.get(key) is term:
         return None
@@ -1429,60 +1172,7 @@ def refuse_where_native_does(
     lowering: Lowering,
     values: bool = True,
 ) -> _CallRefusal | None:
-    """Refuse the compiled run of ``term`` on ``supplied`` where the native run is.
-
-    Arithmetic of loop variables and sizes is a Python int natively, and
-    beside a numpy integer numpy converts it into the integer's type and
-    refuses a value the type does not hold (NEP 50). The compiled kernel
-    computes it in C's type, so it computed a value at a point where the
-    native run has none: ``u[i] + (i - 3)`` of a ``uint32`` ``u``, and ``y[i]
-    = i`` of an ``int8`` ``y`` from ``i = 128`` (#153). The value is known
-    only once the sizes are, which the call gives, and isl finds whether the
-    loops reach a point where the type does not hold it:
-
-    * an operation, ``+``, ``*``, ``//``, ``%``, ``**``, ``^``, ``<<`` or
-      ``>>``, of such arithmetic beside a numpy integer narrower than 64 bits
-      or an unsigned one, where the body computes it: a statement's value and
-      subscripts over its domain, which its path condition narrows, and each
-      condition of the path over the points it is asked at
-      (:attr:`loopty.term.Stmt.path`); a guard with no path, a program's
-      checked point, over the loops with no guard applied; inside a sum, over
-      the sum's own, narrowed by the generator's ``if`` clause, which skips
-      the body (:func:`_summed_points`). A point where one of the integer's
-      reads is out of bounds is left out, since the native run stops at the
-      read;
-    * a store of such arithmetic into an array stored so natively, over the
-      points the statement stores at, when its guard narrows its domain
-      whole, a program's checked points apart (:func:`_store`); and of a
-      literal the array's type does not hold on a branch, which the trace
-      leaves here (:func:`loopty.trace.trace`), since the branch may be taken
-      nowhere: ``if i < 0: y[i] = 300``;
-    * such arithmetic a kernel called in a loop is given for a scalar of a
-      numpy integer sort, which its contract converts into that type, over
-      the points the call is made at (:func:`_converted`, #232).
-
-    An integer of 64 bits that is signed is not asked about, since loop
-    arithmetic leaves it only past 64 bits, which is #139's limit. A square
-    uses the integer square root of the limit. For unresolved products,
-    data-dependent guards and ragged bounds, a NumPy reference run on
-    private written buffers checks the actual conversions (#166). This also
-    catches an unsigned value too large for a signed integer store (#159).
-
-    A program's statement after a checked point runs only where the point
-    passed (:meth:`loopty.compose._Composer.guarded`), and natively the call
-    after a point that fails is refused before it starts, with the point's
-    error. So its refusal is returned, not raised, with the flags of the
-    points before it (:attr:`RefusedNatively.checks`) and the statement
-    (:attr:`RefusedNatively.statement`), for the executor to run the program
-    up to the statement's call and raise it once the run has shown that
-    those points passed, before anything a later point says. A later call
-    every run reaches likewise keeps the writes before it.
-
-    With ``values=False`` the arguments are read for their sizes only, and a
-    question the values decide raises :class:`NeedsHostValues` instead of
-    replaying the body on them. The answer then depends on the sizes alone,
-    which is what a compiled call keeps per size (:mod:`loopty.compiled`).
-    """
+    """Refuse the compiled run of ``term`` on ``supplied`` where the native run is."""
     from loopty.contract import resolve_sizes
 
     sizes = resolve_sizes(dict(term.params), supplied)
@@ -1586,28 +1276,7 @@ Probe = Any
 
 
 class Walk:
-    """:func:`refuse_where_native_does` of one term, all but its sizes done once.
-
-    The walk visits every operation of every statement and types each with
-    numpy's promotion, which costs the same at every size: for a kernel of
-    a few hundred operations, tens of milliseconds, which a compiled call
-    paid at every new set of sizes. What the sizes decide is a few questions
-    to isl, only where the types make one: loop arithmetic beside a numpy
-    integer narrower than 64 bits or unsigned, loop arithmetic whose exact
-    value may leave the compiled integer, a store into an integer array, a
-    scalar a call converts, a row a call is passed. Here the typing is done
-    once and those questions are kept, as probes, in the order the walk
-    asks them; a call at new sizes asks the probes alone, and is answered
-    as the whole walk answered it.
-
-    Each statement's and each call's probes are found when the walk first
-    reaches it, the whole statement at once: an error typing a statement is
-    raised when the walk reaches that statement, before any probe of it is
-    asked. Within one statement the typing comes first, so an error typing a
-    later operation is raised ahead of a refusal the sizes decide of an
-    earlier one. The typing depends on what ``@library`` has registered,
-    which the walk is kept with (:func:`walk_of`).
-    """
+    """:func:`refuse_where_native_does` of one term, all but its sizes done once."""
 
     def __init__(self, term: Term, version: int) -> None:
         from loopty.promotion import Promotion
@@ -1640,11 +1309,6 @@ class Walk:
         self, position: int
     ) -> tuple[tuple[tuple[Probe, ...], ...], Probe | None]:
         """The probes of the statement at ``position``: its operations, then its store.
-
-        The operations' come in units, one per operation, in the order the
-        walk visits them; a unit stops at the first probe that needs the
-        argument values (:func:`_ask`). The store's probe takes the sizes and
-        the arguments, or ``None``.
         """
         kept = self._stmts.get(position)
         if kept is None:
@@ -1679,11 +1343,7 @@ class Walk:
         return self._rounded
 
     def find_probes(self) -> None:
-        """Find every statement's and every call's probes now, before a call asks.
-
-        A statement whose typing raises is left for the walk to reach, which
-        raises it where it did.
-        """
+        """Find every statement's and every call's probes now, before a call asks."""
         for position in range(len(self.term.calls)):
             try:
                 self.call(position)
@@ -1697,11 +1357,7 @@ class Walk:
 
 
 def walk_of(term: Term) -> Walk:
-    """The :class:`Walk` of ``term``, found once and kept with the term.
-
-    Found again once ``@library`` registers a function
-    (``loopty.library._VERSION``), which can change how a call types.
-    """
+    """The :class:`Walk` of ``term``, found once and kept with the term."""
     from loopty.library import _VERSION
 
     kept = term.__dict__.get("_refusal_walk")
@@ -1719,11 +1375,7 @@ def _ask(
     sizes: Mapping[str, int],
     needs_values: set[str],
 ) -> None:
-    """Ask each operation's probes at ``sizes``, as :func:`_operations` asks them.
-
-    An operation whose question its values decide stops there, and the
-    statement is noted in ``needs_values``; a refusal is raised.
-    """
+    """Ask each operation's probes at ``sizes``, as :func:`_operations` asks them."""
     for unit in units:
         try:
             for probe in unit:
@@ -1743,27 +1395,7 @@ def _check_concrete_values(
     flags: set[str],
     wrapped: Mapping[str, str] | None = None,
 ) -> _CallRefusal | None:
-    """Run the existing NumPy term interpreter on private written buffers.
-
-    Counted in :data:`_VALUE_CHECKS`: a call whose walk ran this is not
-    remembered as refusing nothing (:func:`refuse_where_native_does_cached`).
-
-    A shape proof cannot see a row length that the code reads, the contents
-    of a masked store, or a value produced by an earlier program call. Walking
-    the source schedule keeps those reads, writes and checkpoint failures in
-    their native order. Successful calls still execute their compiled schedule.
-
-    ``wrapped`` names the statements whose guard numpy may compute otherwise
-    than isl counts it at these sizes (:func:`_wrapped_guards`), each with
-    why. Those are walked over their loops, not over the points isl leaves,
-    with the guard computed natively, as the body runs: a point where it holds
-    natively and isl's count leaves out runs the statement here, so that an
-    access it makes out of bounds is raised as natively, and where it runs
-    without one the call is refused in words (:class:`WrappedCondition`),
-    since the compiled kernel would not run it there. Where the guard fails
-    natively inside isl's points the compiled kernel's predicate, computed in
-    numpy's types, skips it too.
-    """
+    """Run the existing NumPy term interpreter on private written buffers."""
     _VALUE_CHECKS[0] += 1
     from dataclasses import replace
 
@@ -1803,11 +1435,7 @@ def _check_concrete_values(
 
     class ConversionCheck(_Run):
         def left_out(self, member: Any, point: Mapping[str, Any]) -> bool:
-            """Whether isl's count leaves out the instance at ``point``.
-
-            Where a parameter of the statement's domain has no value here,
-            every instance may be, which refuses wherever the guard holds.
-            """
+            """Whether isl's count leaves out the instance at ``point``."""
             stmt = exact[member.stmt.id]
             if stmt.id in on_loops:
                 return False
@@ -1951,25 +1579,6 @@ def _checks_before(stmt: Stmt, flags: set[str]) -> frozenset[str]:
     return frozenset(out)
 
 
-def _operations(
-    expr: Any,
-    term: Term,
-    stmt: Stmt,
-    promotion: Any,
-    loops: isl.Set,
-    sizes: Mapping[str, int],
-    *,
-    index_value: bool = True,
-    needs_values: set[str],
-) -> None:
-    """:func:`refuse_where_native_does` of the operations in ``expr``."""
-    units: list[tuple[Probe, ...]] = []
-    _operation_units(
-        expr, term, stmt, promotion, loops, index_value=index_value, into=units
-    )
-    _ask(units, stmt, sizes, needs_values)
-
-
 def _operation_units(
     expr: Any,
     term: Term,
@@ -1980,12 +1589,7 @@ def _operation_units(
     index_value: bool = True,
     into: list[tuple[Probe, ...]],
 ) -> None:
-    """The probes of the operations in ``expr``, a unit per operation, into ``into``.
-
-    The walk of :func:`refuse_where_native_does` without the sizes: each
-    operation's questions (:func:`_operation_probes`), then its operands',
-    in the order the walk asks them.
-    """
+    """The probes of the operations in ``expr``, a unit per operation, into ``into``."""
     from lanky.terms import init_args
 
     def visit(node: Any, points: isl.Set = loops, *, value: bool = index_value) -> None:
@@ -2045,17 +1649,7 @@ def _operation_units(
 
 
 def _summed_points(reduction: Reduction, stmt: Stmt) -> isl.Set:
-    """The points at which the native run computes a sum's body.
-
-    The sum's loops, narrowed by the generator's own ``if`` clause, which
-    skips the body where it is false, and not by the statement's guard,
-    which masks only the write: ``reduce_sum(a[j] + j for j in a.dom if j <
-    100)`` computes ``a[j] + j`` for ``j < 100`` alone. The sum's
-    ``loop_domain`` is narrowed by neither and its ``domain`` by both. Under a
-    guard the clause cannot be told apart from the guard once both narrow the
-    domain, and then the sum's ``domain`` is asked, a part of those points;
-    the points the guard leaves out are left to the native refusal (#166).
-    """
+    """The points at which the native run computes a sum's body."""
     if stmt.path or reduction.loop_domain is None:
         # A Python if skips the entire statement, including the creation and
         # evaluation of its generator. The reduction's domain includes both
@@ -2121,17 +1715,7 @@ def _operation_probes(
     *,
     index_value: bool,
 ) -> tuple[Probe, ...]:
-    """What the sizes decide of one operation, operand by operand, as probes.
-
-    numpy computes a sum or a product of several from the left, so an
-    operand after the first stands beside what the ones before it make, and
-    the first beside the second. A difference subtracts the operand its last
-    term negates (:func:`loopty.term.subtracted`). Loop arithmetic beside a
-    narrow or unsigned integer is asked where it leaves that integer
-    (:func:`_leaves_beside`), and loop arithmetic where its exact value leaves
-    the compiled integer (:func:`_overflows`); the types, which decide
-    whether either is asked, are the same at every size.
-    """
+    """What the sizes decide of one operation, operand by operand, as probes."""
     from functools import partial
 
     from loopty.promotion import _subtrahend
@@ -2197,14 +1781,7 @@ def _overflows(
     stmt: Stmt,
     sizes: Mapping[str, int],
 ) -> None:
-    """Refuse loop arithmetic ``prefix`` where its value leaves a signed ``bits``.
-
-    A ragged row's length the body reads as a value, ``2 * val.dom[r].size``
-    (:attr:`loopty.term.Term.lengths_read`), is a parameter of the loops here
-    as it is of the loop over the row, which no domain outside that loop
-    names: so it ranges over the index type, as the loop's bound does
-    (:func:`_integer_overflow`), rather than over values nothing bounds.
-    """
+    """Refuse loop arithmetic ``prefix`` where its value leaves a signed ``bits``."""
     named = {node.name for node in walk(prefix) if isinstance(node, prim.Variable)}
     for name in sorted(named & term.lengths_read):
         if loops.find_dim_by_name(isl.dim_type.param, name) < 0:
@@ -2267,12 +1844,7 @@ def _integer_span(
     region: isl.Set | None = None,
     leaves: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[int, int] | None:
-    """Enclose a Python integer expression using the ranges of its variables.
-
-    ``leaves`` gives the range of a node by its ``id``, for the leaves no name
-    stands for: an array's cell and a numpy integer literal
-    (:func:`_span_fault`).
-    """
+    """Enclose a Python integer expression using the ranges of its variables."""
     if leaves is not None and id(expr) in leaves:
         return leaves[id(expr)]
     if isinstance(expr, int):
@@ -2390,14 +1962,7 @@ def _integer_span(
 
 
 class _Witness(NamedTuple):
-    """Where :func:`_integer_overflow` finds loop arithmetic leaving its range.
-
-    ``point`` says where, as ``outside int64 at i = 6209``. ``unresolved``
-    names the parameters of the loops no size of the call fixes (a ragged
-    row's length), over every value of which the point was looked for, and
-    ``unbounded`` says that no bound of the value is known at all; either
-    makes the witness one the loops may reach rather than one they reach.
-    """
+    """Where :func:`_integer_overflow` finds loop arithmetic leaving its range."""
 
     point: str
     unresolved: tuple[str, ...] = ()
@@ -2407,18 +1972,7 @@ class _Witness(NamedTuple):
 def _integer_overflow(
     expr: Any, loops: isl.Set, sizes: Mapping[str, int], *, bits: int = 64
 ) -> _Witness | None:
-    """Find a point where exact index arithmetic may leave its compiled range.
-
-    Most expressions fit even over the whole index type. For the rest,
-    intersect with the actual loop domain, using interval bounds to discard
-    whole regions at once. Splitting a possibly overflowing box until its
-    coordinates are fixed prevents spurious reports from correlated inames.
-
-    ``None`` only where the value is shown to fit. A parameter of the loops
-    that no size fixes, the length of a ragged row, ranges over the index
-    type, as the compiled loop's own counter does, and an expression whose
-    value has no known bound is a witness: unknown is never taken to fit.
-    """
+    """Find a point where exact index arithmetic may leave its compiled range."""
     names = {node.name for node in walk(expr) if isinstance(node, prim.Variable)}
     index_limits = -(2**31), 2**31 - 1
     unresolved = tuple(
@@ -2526,14 +2080,7 @@ def _store(
     flags: Collection[str] = (),
     supplied: Mapping[str, Any] | None = None,
 ) -> None:
-    """:func:`refuse_where_native_does` of the store a statement makes.
-
-    A guard isl does not read leaves points in the statement's domain at
-    which nothing is stored, and the store is not asked about; but for the
-    flags of a program's checked points (``flags``), which say whether the
-    statement runs at all, and are asked after the run
-    (:attr:`RefusedNatively.checks`).
-    """
+    """:func:`refuse_where_native_does` of the store a statement makes."""
     probe = _store_probe(term, stmt, promotion, flags)
     if probe is not None:
         probe(sizes, supplied)
@@ -2542,11 +2089,7 @@ def _store(
 def _store_probe(
     term: Term, stmt: Stmt, promotion: Any, flags: Collection[str] = ()
 ) -> Probe | None:
-    """What the sizes and the values decide of a statement's store, or ``None``.
-
-    The probe takes the sizes and the arguments (``None`` for a call read
-    for its sizes alone); see :func:`_store`.
-    """
+    """What the sizes and the values decide of a statement's store, or ``None``."""
     from functools import partial
 
     from loopty.contract import native_storage
@@ -2645,18 +2188,8 @@ def _read_fits(
     )
 
 
-def _check_domain_rows(term: Term, call: Any, sizes: Mapping[str, int]) -> None:
-    """Check row selection itself, even when the callee never reads the row."""
-    for probe in _domain_row_probes(term, call):
-        probe(sizes)
-
-
 def _domain_row_probes(term: Term, call: Any) -> tuple[Probe, ...]:
-    """The rows ``call`` is passed that may leave their arrays, as probes.
-
-    Each is the points the row reaches outside the array, over the size
-    parameters; the probe fixes the sizes and asks whether one is left.
-    """
+    """The rows ``call`` is passed that may leave their arrays, as probes."""
     from functools import partial
 
     from loopty.flow import access_relation
@@ -2698,18 +2231,7 @@ def _row_outside(
 def _converted(
     term: Term, call: Any, promotion: Any, sizes: Mapping[str, int]
 ) -> None:
-    """:func:`refuse_where_native_does` of the scalars a call converts.
-
-    Natively a kernel called in a loop converts each scalar it is given into
-    the numpy type its sort is stored in, and numpy refuses a Python int that
-    type does not hold: ``i - 1`` for an ``np.uint32`` parameter at ``i = 0``,
-    ``i + 120`` for an ``np.int8`` one from ``i = 8``. The compiled kernel
-    converts it as C does, and wraps round (:mod:`loopty.calls`, #232). The
-    points are the call's, narrowed by the guards around it, under which the
-    native run makes no call, and those of each of its paths where they do
-    not join into one (:attr:`loopty.term.Call.paths`); a call under a guard
-    isl does not read is left to the native refusal, as a store is.
-    """
+    """:func:`refuse_where_native_does` of the scalars a call converts."""
     for probe in _converted_probes(term, call, promotion):
         probe(sizes)
 
@@ -2782,11 +2304,7 @@ def _narrow_integer(native: Any) -> np.dtype | None:
 
 
 def _loop_arithmetic(expr: Any, native: Any) -> bool:
-    """Whether ``expr`` is arithmetic of loop variables and sizes.
-
-    A Python int natively, and no literal: the trace refuses a literal a
-    numpy integer does not hold, at every point (#141).
-    """
+    """Whether ``expr`` is arithmetic of loop variables and sizes."""
     from loopty.promotion import _weak_integers
 
     if isinstance(expr, bool | int | np.generic):
@@ -2804,15 +2322,7 @@ def _leaves(
     *,
     concrete: bool = False,
 ) -> str | None:
-    """Where the loop arithmetic ``expr`` leaves ``dtype``, at the call's sizes.
-
-    ``loops`` with its parameters fixed to ``sizes``, less the points where a
-    read in ``others`` is out of bounds, and the least point there at which
-    the value of ``expr`` is outside ``dtype``, as ``-3 at i = 0``. ``None``
-    where there is none, and where isl cannot say: ``expr`` is not
-    quasi-affine, or a parameter of the loops or of ``expr`` is no size the
-    call fixes.
-    """
+    """Where the loop arithmetic ``expr`` leaves ``dtype``, at the call's sizes."""
     from lanky.terms import evaluate
 
     from loopty import flow

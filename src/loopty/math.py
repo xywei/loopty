@@ -1,104 +1,4 @@
-"""Elementary functions and complex parts, for kernel bodies.
-
-::
-
-    from loopty.math import log, real, sqrt
-
-    @kernel
-    def single_layer(z, c, y, w, out):
-        for t in out.dom:
-            out[t] = reduce_sum(w[s] * real(log(c[t] - y[s])) for s in y.dom)
-
-Each function is numpy's when the body runs natively, on the numbers it is
-given, and a call the trace records when the body is traced, which the term
-interpreter evaluates with the same numpy function and the lowering writes as
-the target's library function: ``sqrt`` and ``log`` of a double, ``csqrt``
-and ``clog`` of a complex number on the C target, ``cdouble_sqrt`` and
-``cdouble_log`` on OpenCL. So a kernel that uses them runs, traces, checks and
-compiles as any other, and its compiled run is compared with its native run.
-
-The type of each result is numpy's, as for every other operation
-(:mod:`loopty.promotion`): ``sqrt`` of a ``float32`` is single precision,
-``sqrt(k[i])`` of an integer ``k`` a double, which the lowering computes as
-``sqrt((double) k[i])``, ``real`` and ``imag`` of a ``complex128`` doubles,
-and ``real``, ``imag`` and ``conj`` of a number that is not complex the number
-itself, ``0`` and the number, each in numpy's type. One numpy computes in a
-type the compiled kernel has none of is refused when the body is traced:
-``sqrt`` of an ``int8`` or of a truth value is a ``float16`` natively, and the
-trace names ``sqrt(1.0 * k[i])``, a double.
-
-A function of a value is what these take, ``sqrt(x[i])``; an array whole,
-``sqrt(x)``, is refused natively as it is when traced.
-
-A theorem may call them too, directly or through a helper the kernel calls:
-``ratio(alpha, beta)``, which a kernel's body computes with ``conj`` and
-``real``, is in a theorem's annotation the same expression over the
-theorem's variables, in lanky's own functions (:class:`lanky.terms.Elementary`),
-which every oracle reads: ``conj(alpha)`` there is the conjugate, and not a
-family named ``conj``; where lanky runs the annotation again at numbers, the
-numbers are Python's, as lanky computes them. A kernel's own annotations,
-its postcondition, keep the kernel's spelling (:func:`as_traced`), which is
-what its body's trace compares them with, and :func:`as_stated` puts a
-kernel's term in a theorem's.
-
-``erf`` and ``erfc`` are the error function and its complement, which the
-C library and OpenCL C have and numpy has not: natively they are Python's
-``math.erf`` and ``math.erfc``, which call the C library's, cell by cell, in
-the floating type numpy computes ``sqrt`` of the operand in; compiled they
-are the target's ``erf`` and ``erfc`` (``erff`` of a ``float32``). They take
-a real operand: of a complex number there is no library function, and the
-trace refuses it.
-
-``exp2(x)`` is two to the power ``x``, numpy's ``exp2`` natively and the
-target's ``exp2`` compiled (``exp2f`` of a ``float32`` on the C target),
-which is how a GPU computes an exponential: ``exp(x)`` is ``exp2(x *
-log2(e))``, the claim :data:`loopty.stdlib.identities.exp_as_exp2` a schedule cites to
-rewrite one into the other. It takes a real operand; of a complex one there
-is no library function, and the trace refuses it. A theorem states it as
-``exp(x * log(2))`` and ``log2(x)`` as ``log(x) / log(2)``, which is what each
-is over the real numbers, so that Lean can read them (:func:`as_stated`),
-and a theorem's ``exp(y * log(2))`` and ``log(x) / log(2)`` are the two
-calls again in a kernel (:func:`as_traced`).
-
-``where(c, a, b)`` is ``a`` where the condition ``c`` holds and ``b`` where it
-does not, numpy's ``where`` of one cell. It chooses a value and branches
-nothing: traced, it is a select the term keeps as it is, which C computes
-with ``?:`` (only the chosen side), where an ``if`` on data runs the body
-once more per condition and a body with many is refused (``MAX_RUNS``).
-Natively both sides are computed, as the arguments of any call are, so a
-side that is out of its domain where it is not chosen should be given an
-argument clamped into it: ``where(x <= 1, series(fmin(x, 1)), tail(fmax(x,
-1)))``.
-
-``bessel_j(n, x)`` and ``bessel_y(n, x)`` are the Bessel functions of the
-first and the second kind of an integer order ``n``, and ``expm1`` and
-``log1p`` are ``exp(x) - 1`` and ``log(1 + x)``, accurate where ``x`` is
-small. They are functions of a target's library (:mod:`loopty.library`):
-compiled, glibc's ``jn`` and ``yn`` on the C target and pyopencl's
-``bessel_jn`` and ``bessel_yn`` on OpenCL, and C's and OpenCL's own
-``expm1`` and ``log1p``; natively, scipy's ``jv`` and ``yv`` and numpy's
-``expm1`` and ``log1p``. scipy is optional, and only the native run needs
-it. They take a real argument, and the order an integer, and a statement
-that calls one is compared with its native run at the ``approx`` class,
-since two libraries round each their own way. ``hankel1(n, x)``, the Hankel
-function of the first kind, is ``bessel_j(n, x) + 1j * bessel_y(n, x)``, in
-:mod:`loopty.library`.
-
-``abs(x)`` uses Python's scalar absolute value, including the modulus of a
-complex number. For two real coordinates, ``hypot(x, y)`` computes their
-Euclidean length. ``asinh(x)`` computes the inverse hyperbolic sine of a
-real value. The latter two use NumPy natively and the target's library
-when compiled. Their comparison class is ``approx``.
-
-``ipow(x, n)`` is ``x`` to the integer power ``n``, multiplied out as loopy
-computes an integer power: by squaring, ``x * x`` and the odd factors taken
-along, rounded at every product. ``x ** n`` of a real ``x`` is numpy's, the C
-library's ``pow``, which the compiled kernel calls too, so that both runs
-round alike; ``ipow`` is the same multiplications in both runs, so they still
-agree bit for bit, and the compiled one costs a few products where ``pow``
-costs a library call. It is not ``x ** n``: the two can differ in the last
-bits, which is why it has a name of its own.
-"""
+"""Elementary functions and complex parts, for kernel bodies."""
 
 from __future__ import annotations
 
@@ -125,22 +25,7 @@ __all__ = [
 ]
 
 def integer_power(x: Any, n: Any) -> Any:
-    """``x`` to the integer power ``n``, by squaring, as loopy's C does it.
-
-    loopy defines ``loopy_pow_<base>_<exponent>`` for a power with an
-    integer exponent (``loopy.target.c``): ``1`` at ``n == 0``; for a
-    negative ``n``, ``x`` replaced by ``1 / x`` and ``n`` by ``-n``; then,
-    while ``n > 1``, the odd factor multiplied into ``y`` and ``x`` squared;
-    and ``x * y`` at the end. This is that loop, in ``x``'s own type, so the
-    native run and the compiled one multiply the same numbers in the same
-    order.
-
-    The one power it cannot match is the smallest of the integer type the
-    compiled kernel holds ``n`` in, whose negation that type does not hold:
-    there loopy's ``-n`` stays negative and its loop computes another power.
-    So it is refused, ``-2**31`` and ``-2**63`` of a Python integer, and the
-    smallest value of a numpy one.
-    """
+    """``x`` to the integer power ``n``, by squaring, as loopy's C does it."""
     smallest = (
         {int(np.iinfo(n.dtype).min)}
         if isinstance(n, np.signedinteger)
@@ -172,16 +57,7 @@ def integer_power(x: Any, n: Any) -> Any:
 
 
 def _real_library(name: str, scalar: Callable[[float], float]) -> Callable[..., Any]:
-    """A C library function numpy lacks, cell by cell, in numpy's type for it.
-
-    ``scalar`` is Python's, which computes in double precision with the C
-    library's function. The result is in the floating type numpy computes
-    ``sqrt`` of the operand in: a double of a double or of an integer, a
-    ``float32`` of a ``float32``, and a ``float16`` of an ``int8`` or a truth
-    value, which the trace refuses as it refuses ``sqrt`` there. A numpy
-    scalar or a Python number gives a numpy scalar, an array an array, so the
-    interpreter can call it on the points of a domain at once.
-    """
+    """A C library function numpy lacks, cell by cell, in numpy's type for it."""
 
     def native(x: Any) -> Any:
         array = np.asarray(x)
@@ -374,24 +250,14 @@ _PUBLIC_NAME = {
 
 def _holds_cells(operand: Any) -> bool:
     """Whether ``operand`` is an array of cells, an :class:`~loopty.arr.Arr` or a numpy
-    array of one dimension or more, where a function of this module takes one value.
-
-    An ``Arr`` is known by its ``dom``, not by its class: the check of a claim that
-    calls ``exp2`` (:mod:`lanky.faithful`) copies what the call reaches, and a
-    class of the user's that holds methods is not copied.
-    """
+    array of one dimension or more, where a function of this module takes one value."""
     return hasattr(type(operand), "dom") or (
         isinstance(operand, np.ndarray) and operand.ndim > 0
     )
 
 
 def _applied(name: str, value: Any, *other: Any) -> Any:
-    """``name`` of ``value``: numpy's natively, a recorded call when traced.
-
-    The call is lanky's, as every traced value is, so that it compares and
-    combines like one: ``if sqrt(x[i]) > 1.5:`` is a branch, where a plain
-    pymbolic call refused the comparison ("expressions don't have an order").
-    """
+    """``name`` of ``value``: numpy's natively, a recorded call when traced."""
     operands = (value, *other)
     for operand in operands:
         if _holds_cells(operand):
@@ -413,18 +279,7 @@ def _applied(name: str, value: Any, *other: Any) -> Any:
 
 
 def _statements_function(name: str, value: Any) -> Any:
-    """lanky's ``name`` where a statement's annotation is read or rerun, or ``None``.
-
-    A theorem's annotation that calls ``conj(alpha)``, itself or through a
-    helper, means the conjugate, which lanky's oracles read as
-    :class:`lanky.terms.Elementary`; a kernel's body is traced outside any
-    annotation, and keeps the call its lowering knows. Where lanky runs the
-    annotation again at numbers, to check that its term computes what it
-    computes (:mod:`lanky.faithful`), the numbers are Python's, as lanky's
-    functions compute them, so that ``1 / real(0j)`` stops as Python stops
-    where numpy's would be ``inf``. A lanky without the functions, or that
-    cannot say whether an annotation is read, gets numpy's and the call.
-    """
+    """lanky's ``name`` where a statement's annotation is read or rerun, or ``None``."""
     if name not in getattr(terms, "ELEMENTARY_FUNCTIONS", ()):
         return None
     if isinstance(value, prim.ExpressionNode):
@@ -443,11 +298,6 @@ _STATED_HERE = ("exp2", "log2")
 
 def _loopty_statement(name: str, value: Any) -> Any:
     """How a statement's annotation reads ``exp2`` or ``log2`` of a term, or ``None``.
-
-    As lanky's functions, by what each is over the real numbers:
-    ``exp(y * log(2))`` and ``log(x) / log(2)`` (:func:`_stated_call`). Where
-    lanky reruns the annotation at numbers, Python's. Anything else, or a
-    kernel's body, gets ``None``, and the call.
     """
     if name not in _STATED_HERE:
         return None
@@ -490,8 +340,6 @@ def _is_log_of_two(node: Any) -> bool:
 
 def _stated_back(node: Any) -> tuple[str, Any] | None:
     """``("exp2", y)`` of ``exp(y * log(2))``; ``("log2", x)`` of ``log(x) / log(2)``.
-
-    The converse of :func:`_stated_call`, by the shape alone.
     """
     if (
         isinstance(node, Elementary)
@@ -514,11 +362,7 @@ def _stated_back(node: Any) -> tuple[str, Any] | None:
 
 
 def _mapped(expr: Any, leaf: Callable[[Any], Any]) -> Any:
-    """``expr`` with each node ``leaf`` rewrites rewritten, and the rest as it was.
-
-    A kernel's sum (:class:`loopty.term.Reduction`) is no pymbolic node, and
-    its body is rewritten too.
-    """
+    """``expr`` with each node ``leaf`` rewrites rewritten, and the rest as it was."""
     import dataclasses
 
     from loopty.term import Reduction
@@ -543,14 +387,7 @@ def _mapped(expr: Any, leaf: Callable[[Any], Any]) -> Any:
 
 
 def as_traced(expr: Any) -> Any:
-    """``expr`` with lanky's functions of this module's names as a kernel's calls.
-
-    A kernel's postcondition is read as an annotation, where ``sqrt(x[i])``
-    is lanky's :class:`~lanky.terms.Elementary`; its body's trace records
-    the call ``sqrt(x[i])``, and the two are compared, by isl's atoms and
-    natively, so the postcondition is put in the trace's spelling. Anything
-    else is left as it is.
-    """
+    """``expr`` with lanky's functions of this module's names as a kernel's calls."""
     def leaf(node: Any) -> Any:
         back = _stated_back(node)
         if back is not None:
@@ -565,12 +402,6 @@ def as_traced(expr: Any) -> Any:
 
 def as_stated(expr: Any) -> Any:
     """``expr`` with this module's calls as lanky's functions, as a theorem states them.
-
-    The converse of :func:`as_traced`: a kernel's term records ``conj(alpha)``
-    as a call, and a theorem the kernel cites has the conjugate, lanky's
-    :class:`~lanky.terms.Elementary`, so a term is put in the theorem's
-    spelling before the two are matched, and before Lean is shown it. A
-    call of a function lanky has no node for, ``sin``, is left a call.
     """
     stated = getattr(terms, "ELEMENTARY_FUNCTIONS", ())
 
@@ -614,11 +445,7 @@ def log(x: Any) -> Any:
 
 
 def exp2(x: Any) -> Any:
-    """Two to the power ``x``, ``numpy.exp2``; compiled, the target's ``exp2``.
-
-    ``exp(x)`` is ``exp2(x * log2(e))``, and a GPU computes the second: its
-    special-function unit has an ``exp2`` and no ``exp``. Of a real operand.
-    """
+    """Two to the power ``x``, ``numpy.exp2``; compiled, the target's ``exp2``."""
     return _applied("exp2", x)
 
 
@@ -638,11 +465,7 @@ def erf(x: Any) -> Any:
 
 
 def erfc(x: Any) -> Any:
-    """The complementary error function ``1 - erf(x)``, the C library's ``erfc``.
-
-    Computed directly, so it keeps its relative accuracy where ``erf(x)`` is
-    near one: ``erfc(6.0)`` is about ``2e-17``, where ``1 - erf(6.0)`` is ``0``.
-    """
+    """The complementary error function ``1 - erf(x)``, the C library's ``erfc``."""
     return _applied("erfc", x)
 
 
@@ -737,13 +560,7 @@ def conj(x: Any) -> Any:
 
 
 def ipow(x: Any, n: Any) -> Any:
-    """``x`` to the integer power ``n``, multiplied out as loopy does it.
-
-    See the module: the same products natively and compiled, where ``x **
-    n`` is the C library's ``pow`` in both. ``x`` is a real number, of a
-    floating type, and ``n`` an integer, a loop variable, an integral cell or
-    a literal; ``ipow(x[i], k)`` and ``ipow(x[i], 3)``.
-    """
+    """``x`` to the integer power ``n``, multiplied out as loopy does it."""
     from loopty.arr import Arr
 
     for value, what in ((x, "x"), (n, "n")):
@@ -772,15 +589,7 @@ def ipow(x: Any, n: Any) -> Any:
 
 
 def where(condition: Any, then: Any, otherwise: Any) -> Any:
-    """``then`` where ``condition`` holds and ``otherwise`` where it does not.
-
-    One value, chosen without branching the body: traced, the select
-    ``(then if condition else otherwise)`` goes into the term as it is,
-    and C computes only the side it chooses; natively ``then`` and
-    ``otherwise`` were both computed before the call, as any call's
-    arguments are. A condition of plain numbers chooses in Python.
-    ``where(X <= 40.0, exp(-X), 0.0)``.
-    """
+    """``then`` where ``condition`` holds and ``otherwise`` where it does not."""
     from loopty.arr import Arr
 
     named = ((condition, "condition"), (then, "then"), (otherwise, "otherwise"))
@@ -896,14 +705,7 @@ def _normalize_cast_dtype(dtype: Any) -> np.dtype:
 
 
 def cast(x: Any, dtype: Any) -> Any:
-    """Explicitly cast one scalar value or traced expression to ``dtype``.
-
-    Natively converts a Python or NumPy scalar to ``dtype`` (truncating floats
-    toward zero and wrapping fixed-width integers in two's complement, matching
-    C/OpenCL/CUDA/Wasm cast semantics). During kernel tracing, produces a typed
-    conversion node lowering directly to ``(int8_t)(...)``, ``(uint8_t)(...)``,
-    ``(int32_t)(...)``, ``(float)(...)``, ``(double)(...)``, etc.
-    """
+    """Explicitly cast one scalar value or traced expression to ``dtype``."""
     from loopty.contract import convert_scalar
 
     if _holds_cells(x):
@@ -932,13 +734,7 @@ def cast(x: Any, dtype: Any) -> Any:
 
 
 def let(x: Any) -> Any:
-    """Bind a scalar value so lowering evaluates it once into a private temporary.
-
-    Natively ``let(x)`` returns ``x`` unchanged. During tracing, ``x`` is
-    recorded on the active tracer so that lowering hoists it into a single
-    ``PRIVATE`` scalar temporary shared across uses within a statement and
-    across statements in the same loop nest.
-    """
+    """Bind a scalar value so lowering evaluates it once into a private temporary."""
     if _holds_cells(x):
         raise TypeError(
             "loopty.let takes a scalar value, such as let(reduce_sum(...)) "

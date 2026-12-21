@@ -83,11 +83,7 @@ class TileFootprint:
         return _points_at(self.relation, tile, sizes)
 
     def layout(self, *steps: Any, capacity: int) -> TileLayout:
-        """Compose static index maps and check capacity and per-tile injectivity.
-
-        Each step consumes the coordinates produced by its predecessor.
-        The final offset counts elements. Slots may be reused between tiles.
-        """
+        """Compose static index maps and check capacity and per-tile injectivity."""
         if not steps or type(capacity) is not int or capacity <= 0:
             raise ValueError("give one or more layout steps and a positive capacity")
         cells = self.relation.range()
@@ -149,12 +145,7 @@ def exact_access(access: window.Access, origin: _Layout, name: str) -> isl.Map:
 def footprint(
     schedule: Schedule, array: Array, *, at: tuple[Loop, ...]
 ) -> TileFootprint:
-    """Group exact affine reads by the current loops named in at.
-
-    Only immutable inputs have one version over the tile. A partial guard
-    or indirect subscript would give a widened dependence approximation,
-    which cannot justify an exact copy.
-    """
+    """Group exact affine reads by the current loops named in at."""
     term = schedule.term
     name = schedule._array(array, "footprint")
     typ = dict(term.params).get(name)

@@ -1,67 +1,4 @@
-"""What a kernel leaves in its arrays, read off its term: exact dataflow.
-
-The design idea. A kernel's postcondition is a claim about its arrays once the
-body has run: ``scan`` claims ``off[0] == 0`` and ``off[r + 1] == off[r] +
-cnt[r]``. Its native runs test the claim at the inputs they try
-(:func:`loopty.faithful.postcondition_fact`). The term can decide it, for
-every input, once one thing is known of an array the kernel writes: that no
-cell of it is stored twice, or read before its store. Then the value a
-statement stores is the value the cell holds when the kernel returns, and a
-cell the statement reads holds then what it held when the statement read it,
-since nothing stores it after the read. So each statement that stores into
-such an array is an equation about the arrays as the kernel leaves them, its
-*value equation*, at every instance of its domain::
-
-    off[0] == 0                                                       (S0)
-    all(off[r + 1] == off[r] + cnt[r] for r with 0 <= r < n)          (S1)
-
-and the postcondition is decided under them, as a program's requirement is
-decided under what its calls left (:func:`loopty.hypotheses.discharge`): the
-points at which the claim fails where the equations hold are an isl set, and
-it is empty. Each equation is used at the cells the claim reads, and the cells
-that equation reads in turn, so the claim ``off[r + 1] == off[r] + cnt[r]``
-takes ``S1``'s equation at ``r``. A claim about reals, ``R[a + 2, b] ==
--R[a, b + 2]``, is decided the same way, with each equation of values isl
-cannot read an atom of its own (``atoms=True``): the claim is the equation
-``S2`` stores, at ``(a + 2, b)``, and needs no arithmetic of reals.
-
-That a cell is stored at most once and never read before its store is a fact
-of the kernel's own, of kind ``single-assignment``, one per array, decided by
-isl and stated for Lean (:func:`loopty.obligations.single_assignment_obligation`):
-
-- two instances that store into the array, of one statement or of two, store
-  into cells that differ; and
-- an instance that stores a cell runs before every instance that reads it,
-  in the source order (:func:`loopty.flow.schedule_of`), for every read of
-  the array the kernel makes: in a statement's value, in a sum, in a
-  subscript, in a guard, and the reads a ragged layout makes. The instance
-  that stores a cell is not before itself: ``x[i] = 2 * x[i + 1 - 1] - 5``
-  reads ``x[i]`` as it was before its store, so it says nothing of what the
-  kernel leaves there, and ``x`` has no such fact.
-
-An array that is updated in place (``y[r] += ...``, or a scatter-add through
-a map, ``y[cell[c, k]] += ...``), whose cells hold what they held on entry
-plus every update and so no one statement's value, that is stored under a
-guard isl cannot state (whose instances store nowhere it can name), or that
-is stored or read through an index isl does not read exactly, has no such
-fact, and its statements no equation: the postcondition is then left to the
-native runs, as before, with the reason. So is a statement that reads an
-array without the fact: what it read may have been stored over since.
-
-The postcondition fact rests on the ``single-assignment`` facts of the
-arrays whose equations decided it, and on any theorem the kernel cites that
-did (``@kernel(uses=[...])``, see :func:`theorem_instances`). It keeps what
-the native runs found, in its provenance, and a native run that refutes it
-still refutes it: the term and the body would then disagree, which the
-``trace-faithful`` fact is about, and a counterexample is the stronger word.
-
-For distinct source writes to the same cells, the final writer is the
-lexicographic maximum of the actual source times for each cell. Its value
-equation holds on the piece where that instance is final. Lean checks
-membership, the cell address, completeness, and source maximality from the
-original statements. Direct reads of an earlier stored integer constant or
-same-sort copy carry a separate proof of the writer at the reading time.
-"""
+"""What a kernel leaves in its arrays, read off its term: exact dataflow."""
 
 from __future__ import annotations
 
@@ -124,15 +61,7 @@ def single_assignment_id(
 
 @dataclass(frozen=True)
 class Stores:
-    """What a kernel's statements store, as equations about what it leaves.
-
-    ``facts`` are the ``single-assignment`` facts of the arrays whose
-    statements store final values, one per array, by array (a program's,
-    one per array a call stores, by the fact's id); ``equations``
-    the value equations of those statements (:class:`~loopty.term.Hypothesis`,
-    each resting on the facts it needs); ``why`` says, for each array the
-    kernel writes that has none, why.
-    """
+    """What a kernel's statements store, as equations about what it leaves."""
 
     facts: Mapping[str, Fact] = field(default_factory=dict)
     equations: tuple[Hypothesis, ...] = ()
@@ -142,12 +71,7 @@ class Stores:
 def stores(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> Stores:
-    """The ``single-assignment`` facts of a kernel's arrays and its value equations.
-
-    A program's term is not a kernel's (its calls are one after another, and
-    its arrays pass between them), and gets none here; see
-    :func:`program_stores`.
-    """
+    """The ``single-assignment`` facts of a kernel's arrays and its value equations."""
     if term.scopes or term.temporaries:
         return Stores()
     return _stored(term, owner, module=module, line=line)
@@ -157,22 +81,6 @@ def program_stores(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> Stores:
     """What each call of a program stores, as equations about what the program leaves.
-
-    A program's calls run one after another, so each call's statements are
-    read as a kernel's are, on their own: where the call stores no cell of
-    an array twice, and reads none before its store, a fact of kind
-    ``single-assignment`` of the program's says so for that call, and each
-    of its statements that stores into the array is an equation about what
-    the call leaves. The zeros an ``Arr.zeros_like`` starts an array with
-    are no call's, and a call that stores every cell of the array leaves
-    them nowhere.
-
-    An equation of a call holds after it until a later statement of the
-    program writes an array it names, the stored one or one it reads, as a
-    callee's postcondition does (:meth:`loopty.compose._Composer.travel`);
-    those that hold when the program returns are the ones kept, each resting
-    on the facts of the call's arrays it needs. ``why`` says, for each array
-    a call writes that has no fact, why, keyed ``array in call``.
     """
     from dataclasses import replace
 
@@ -283,12 +191,7 @@ def _stored(
     line: int | None = None,
     call: str | None = None,
 ) -> Stores:
-    """:func:`stores` of ``term``'s statements, or of one call's, with ``call``.
-
-    For a call, the facts are the program's, named after the call as well
-    as the array, and an equation mentions every array it names, since a
-    later call that writes one it only reads retires it as surely.
-    """
+    """:func:`stores` of ``term``'s statements, or of one call's, with ``call``."""
     from loopty.obligations import (
         Stated,
         last_write_obligation,
@@ -701,16 +604,7 @@ def _single_assignment(term: Term, array: str) -> tuple[Any, list[Stmt], list] |
 
 
 def _reading_time(stmt: Stmt, inames: Sequence[str], depth: int) -> Any:
-    """``{ [loops] -> [time] }``: when a read over ``inames`` of ``stmt`` is made.
-
-    A read in a sum is made inside the instance, at its time
-    (:func:`loopty.obligations._time_map`). A read made at the outer loops
-    alone, the length of a ragged row, is made once per row, before the
-    row's instances (:func:`loopty.flow.layout_reads`); it is taken to be
-    made at the time of every instance of the row, the inner loops left
-    free, which finds a store after it wherever one comes after any of
-    them: more than the read itself, never less.
-    """
+    """``{ [loops] -> [time] }``: when a read over ``inames`` of ``stmt`` is made."""
     from loopty.obligations import _time_map
 
     if len(inames) >= len(stmt.inames):
@@ -722,12 +616,6 @@ def _reading_time(stmt: Stmt, inames: Sequence[str], depth: int) -> Any:
 
 def _equation(stmt: Stmt) -> Any:
     """The value equation of one statement: the cell it stores is what it stores there.
-
-    ``all(off[r + 1] == off[r] + cnt[r] for r with <its domain>)``, a
-    universal over the statement's loops, of sort ``Int``, whose guard is the
-    statement's domain as loopty wrote it (:mod:`loopty.description`), so
-    that an instance is taken only where the statement runs. ``None`` for a
-    statement whose domain isl computed.
     """
     described = description_of(stmt.domain)
     if described is None:
@@ -756,13 +644,7 @@ def _equation(stmt: Stmt) -> Any:
 
 @dataclass(frozen=True)
 class Decision:
-    """A postcondition isl decided under what the statements store.
-
-    ``question`` is the isl question the fact keeps, every conjunct's empty
-    set of points at which the claim fails where the hypotheses it used hold,
-    and ``used`` the hypotheses, each once: value equations, and a cited
-    theorem's instances.
-    """
+    """A postcondition isl decided under what the statements store."""
 
     question: Empty
     used: tuple[Hypothesis, ...]
@@ -819,15 +701,7 @@ def decide_postcondition(
     theorems: Sequence[Any] = (),
     entry: Sequence[Hypothesis] = (),
 ) -> Decision | str:
-    """The postcondition decided conjunct by conjunct, or why it is not.
-
-    Each conjunct is asked of isl under ``hypotheses``, the value equations
-    (:func:`stores`), with every equation isl cannot state an atom of its own
-    (:func:`loopty.hypotheses.discharge`). A conjunct they do not decide is
-    asked again under the instances of the ``theorems`` the kernel cites,
-    whose hypotheses the conjuncts decided before it, and the types of the
-    arrays nothing writes (``entry``), match (:func:`theorem_instances`).
-    """
+    """The postcondition decided conjunct by conjunct, or why it is not."""
     from loopty.hypotheses import discharge, structural_key
     from loopty.obligations import Stated
 
@@ -960,13 +834,6 @@ def _claim(
     conjunct: Any, term: Term, path_constraints: Sequence[str] = ()
 ) -> tuple[Any, Any, dict[str, Any]] | str:
     """A conjunct as isl asks it: its binders' domain, the claim, the cells it reflects.
-
-    A universal's binders are the dimensions, each bounded by its sort: a
-    point of ``Fin[e]`` is ``0 <= x < e``, a natural ``x >= 0``, an integer
-    anything; the guard goes into the claim, as what it is claimed under. A
-    bound that reads an array, ``Fin[cnt[r]]``,
-    is a parameter of the domain that stands for the cell. A conjunct with no
-    binder is claimed at the one point of a set of no dimensions.
     """
     from loopty.idx import Reflections
 
@@ -1067,20 +934,7 @@ def real_names(term: Term) -> set[str]:
 
 
 def exact(prop: Any, reals: set[str], families: Collection[str] = ()) -> bool:
-    """Whether ``prop`` says the same of floats read as reals as it says of floats.
-
-    A conjunct of a postcondition is decided as the kernel computes, in
-    floating point, and a theorem the kernel cites is about the reals. The
-    two readings of a comparison of reals agree where nothing in it rounds:
-    cells, scalars and literals (a float is the rational it holds, and Lean
-    reads it so), each perhaps negated. ``R[a + 2, b] == -R[a, b + 2]`` is
-    one, and a theorem may take it as a hypothesis. ``s[i] == a[i] + b[i]``
-    is not: the stored sum is rounded, so ``s[i]`` is not ``a[i] + b[i]`` as
-    reals, and a theorem that concluded ``s[i] - a[i] == b[i]`` from it
-    would say of the arrays what they do not hold. Comparisons of integers
-    are exact. A value of one of ``families``, a theorem's table that
-    nothing bound (``D(a)(b)``), is a real as it stands, and exact too.
-    """
+    """Whether ``prop`` says the same of floats read as reals as it says of floats."""
     from loopty.hypotheses import _call_spine, _names
 
     def value(expr: Any) -> bool:
@@ -1132,13 +986,7 @@ def theorem_instances(
     available: Sequence[Hypothesis],
     equations: Sequence[Hypothesis],
 ) -> list[Hypothesis]:
-    """The instances of the cited theorems whose hypotheses ``available`` give.
-
-    Every hypothesis of a theorem has to match a conjunct of one of
-    ``available``, as a program's cited theorem does
-    (:func:`loopty.hypotheses.theorem_instances`), and its families stand for
-    the kernel's arrays where :func:`applicable` says they may.
-    """
+    """The instances of the cited theorems whose hypotheses ``available`` give."""
     from loopty.claim_bounds import checked_reads
     from loopty.hypotheses import linear
     from loopty.hypotheses import theorem_instances as instances_of
@@ -1200,11 +1048,6 @@ def real_scalars(term: Term) -> set[str]:
 
 def _real_value(expr: Any, scalars: Collection[str]) -> bool:
     """Whether a theorem's ``Real`` may stand for ``expr``: a real scalar, or a number.
-
-    A real scalar of the kernel is the real its float holds, and a number
-    the rational it is, as Lean reads it. Anything computed from them may
-    round, and is refused, as a conjunct that rounds is not matched
-    (:func:`exact`).
     """
     if isinstance(expr, bool):
         return False
@@ -1214,19 +1057,7 @@ def _real_value(expr: Any, scalars: Collection[str]) -> bool:
 
 
 def applicable(term: Term, written: set[str], array: str, codomain: Any) -> str | None:
-    """Why the kernel's ``array`` cannot stand for a family into ``codomain``.
-
-    ``None`` when it can.
-
-    A family's values are points of its codomain, and an array's cells are
-    points of its element sort only where something says so: a real array
-    stands for a family of reals, and an integral one for a family of
-    integers (``Int``); a family of naturals, or of a ``Fin`` sort, takes an
-    array the kernel does not write, whose cells the contract checks are
-    points of that sort when the kernel is called. The cells a kernel writes
-    are what it stores, which nothing says are naturals: a theorem about
-    them is over ``Int``.
-    """
+    """Why the kernel's ``array`` cannot stand for a family into ``codomain``."""
     types = dict(term.params)
     typ = types.get(array)
     if not isinstance(typ, ArrType):
@@ -1269,18 +1100,7 @@ APPLIED = "by-theorem"
 
 @dataclass(frozen=True)
 class Application:
-    """A cited theorem applied to a kernel's postcondition.
-
-    ``bindings`` give each theorem variable the kernel's postcondition
-    binds: a family, the name of the kernel's array it stands for; a scalar,
-    the expression of the kernel's sizes. ``matched`` pairs each hypothesis
-    of the theorem a conjunct of the postcondition gives with that
-    conjunct's position. ``claim`` is what follows: the theorem's conclusion
-    at the kernel's arrays, for every value of the variables nothing binds,
-    under the hypotheses nothing gives. ``conclusion`` is that conclusion
-    alone, ``free`` the names of the variables nothing binds and ``unmatched``
-    the names of the hypotheses nothing gives, which the ledger's row names.
-    """
+    """A cited theorem applied to a kernel's postcondition."""
 
     theorem: Any
     bindings: tuple[tuple[str, Any], ...]
@@ -1295,48 +1115,7 @@ class Application:
 def theorem_applications(
     term: Term, theorems: Sequence[Any], given: Sequence[Any]
 ) -> list[Application]:
-    """What each cited theorem gives the kernel, from its postcondition's conjuncts.
-
-    As many of a theorem's hypotheses as can be are matched with conjuncts
-    of the postcondition, ``given``, up to the names of their binders, a
-    family ``R(a)(b)`` matching a cell ``R[a, b]`` (:mod:`loopty.hypotheses`),
-    which binds the families the hypotheses apply to the kernel's arrays and
-    their scalars to expressions of its sizes. The theorem's conclusion with
-    those put in is the kernel's, for every value of the variables nothing
-    bound, under the hypotheses nothing matched: ``on_the_triangle``, whose
-    copies and recurrence are the conjuncts of ``reconstruct``'s
-    postcondition, gives that ``R`` is ``D`` on the triangle for every table
-    ``D`` of the PDE's whose stored entries ``c`` holds.
-
-    A match is taken only where it says something of what the kernel
-    computes, from what the kernel was shown to leave:
-
-    - its conclusion is about an array the kernel writes, and every
-      hypothesis about such an array is a conjunct of the postcondition. A
-      hypothesis about what the kernel stores that nothing matched would be
-      a guard of the claim the kernel does not establish. A kernel whose
-      recurrence is off by one matches only the theorem's copies, and so
-      gives nothing, rather than a claim under a recurrence it does not
-      compute;
-    - a conjunct about reals is matched only where it reads the same as
-      reals as it does in floating point (:func:`exact`), since the theorem
-      is about the reals;
-    - two families of the theorem stand for two arrays of the kernel, never
-      for one: the copies ``R(a)(b) == c(a)(b)`` read backwards would
-      otherwise match the stored entries ``c(a)(b) == D(a)(b)``, with ``D``
-      and ``R`` both ``c``, and give a claim about ``c`` and itself;
-    - each binding is one an array or a size can stand for (:func:`_misfit`);
-    - the claim names nothing but the kernel's names and its own binders.
-      The theorem's sizes are put in wherever they are, the sort of a family
-      nothing bound included (``D: Fn[Fin[n], Real]`` with ``n`` bound to
-      ``p`` ranges over ``Fin[p]``), so a name of the theorem's left in the
-      claim would make it about a size the kernel does not have, or about
-      one of its own that is not the size the theorem was taken at.
-
-    Of the matches that pass, the one that matches the most hypotheses is
-    taken. A theorem with none, or whose conclusion is a conjunct of the
-    postcondition already, gives nothing.
-    """
+    """What each cited theorem gives the kernel, from its postcondition's conjuncts."""
     return [
         found
         for _theorem, found in theorem_outcomes(term, theorems, given)
@@ -1447,19 +1226,7 @@ def _match_on_subdomain(term, matcher, hypothesis, given, bindings):
 def theorem_outcomes(
     term: Term, theorems: Sequence[Any], given: Sequence[Any]
 ) -> list[tuple[Any, Application | str]]:
-    """Each cited theorem with what it gives the kernel, or why it gives nothing.
-
-    The applications are :func:`theorem_applications`'. A theorem that gives
-    nothing says why, in the kernel's terms (#234), from the match that got
-    furthest before it was refused (:data:`_STAGES`), the most hypotheses
-    matched among those: its hypothesis about an array the kernel writes
-    that no conjunct of the postcondition is, put in the kernel's names, with
-    the nearest conjunct (``the nearest is ...``); a binding no array or size
-    of the kernel's can stand for; its conclusion, where it rounds, or is a
-    conjunct already. Where nothing matched, a conjunct about reals that a
-    hypothesis would match and that rounds, or that no conjunct is any of its
-    hypotheses.
-    """
+    """Each cited theorem with what it gives the kernel, or why it gives nothing."""
     from lanky.prelude import FnType
 
     from loopty.hypotheses import (
@@ -1673,12 +1440,7 @@ def _unmatched_words(
     given: Sequence[Any],
     taken: Collection[int],
 ) -> str:
-    """``no conjunct of the postcondition is its hypothesis recurrence, ...``.
-
-    The hypothesis in the kernel's names, as the match put them, and the
-    conjunct nearest it: one about the same arrays that no hypothesis
-    matched, else any about them.
-    """
+    """``no conjunct of the postcondition is its hypothesis recurrence, ...``."""
     from loopty.hypotheses import _apply, _names
 
     k = missing[0]
@@ -1709,11 +1471,7 @@ def _nothing_matched(
     usable: Sequence[bool],
     matcher: Any,
 ) -> str:
-    """Why no hypothesis of a theorem matched a conjunct of the postcondition.
-
-    A conjunct about reals that rounds, which a hypothesis would match: a
-    theorem about the reals is not given it. Else none is any hypothesis.
-    """
+    """Why no hypothesis of a theorem matched a conjunct of the postcondition."""
     for name, prop in named:
         for position, conjunct in enumerate(given):
             if usable[position]:
@@ -1742,17 +1500,7 @@ def _misfit(
     sigma: Mapping[str, Any],
     linear: Any,
 ) -> str | None:
-    """Why a binding is not one the theorem may be taken at, or ``None``.
-
-    A family stands for an array of as many axes as the family takes
-    arguments, whose cells are points of the family's values
-    (:func:`applicable`); a natural scalar for an expression of the sizes
-    that is never negative; an integer scalar for an affine expression of
-    the sizes and the kernel's integer scalars, never of a real one: a
-    theorem about an integer ``k`` taken at a real ``s`` says what may be
-    false of it; and a real scalar for one of the kernel's real scalars, or
-    a number, which read as reals as their floats do (:func:`_real_value`).
-    """
+    """Why a binding is not one the theorem may be taken at, or ``None``."""
     from lanky.prelude import FnType
 
     reals = real_scalars(term)
@@ -1821,16 +1569,7 @@ def _applied_claim(
     matched: Sequence[tuple[int, int]],
     bound: set[str],
 ) -> tuple[Any, Any, tuple[str, ...]] | None:
-    """The theorem's conclusion at the kernel's arrays, under what nothing matched.
-
-    A variable nothing bound is a binder of the claim, named apart from the
-    kernel's names, and a hypothesis nothing matched its guard. Every sort is
-    put in the kernel's names with the rest (:func:`loopty.hypotheses._apply_sort`),
-    and a binder whose sort names another variable nothing bound
-    (``D: Fn[Fin[m], Real]``) comes after it. Returns the claim, the
-    conclusion alone, and the names of the claim's binders; ``None`` when no
-    order of the binders has each sort name only those before it.
-    """
+    """The theorem's conclusion at the kernel's arrays, under what nothing matched."""
     from loopty.hypotheses import _apply, _apply_sort, _fresh, _names, _sort_terms
 
     taken = {name for name, _ in term.params} | set(term.sizes)
@@ -1880,21 +1619,7 @@ def _applied_claim(
 
 @dataclass(frozen=True)
 class Applied:
-    """The claim a cited theorem gives a kernel, as the term of its fact, for Lean.
-
-    One part: the theorem as it was proved and the conjuncts of the
-    postcondition it was matched with, as hypotheses, imply the claim. Lean
-    applies the theorem, with the variables loopty bound given by name, and
-    finds the others where its conclusion is the goal; each premise left is
-    a conjunct of the postcondition, a hypothesis of the claim's own, or
-    arithmetic. So Lean checks that the theorem applies, and not only what
-    follows from it. A claim about reals is a part of Mathlib's
-    (:attr:`lanky.obligations.Part.mathlib`).
-
-    The theorem's hypothesis is a citation (:func:`loopty.obligations.cited`):
-    lanky restates it from the text the theorem's own command proved, not by
-    printing the theorem again.
-    """
+    """The claim a cited theorem gives a kernel, as the term of its fact, for Lean."""
 
     term: Term
     application: Application
@@ -1987,14 +1712,7 @@ class Applied:
 
 
 def applied_statement(name: str, application: Application) -> str:
-    """The ledger's words for an application: the theorem, for what, its conclusion.
-
-    ``by on_the_triangle, for every D with pde and stored: forall a in
-    Fin(p + 1), b in Fin(p + 1) where a + b <= p. R[a, b] == D(a)(b)``: the
-    variables nothing bound, and the hypotheses nothing matched, by the names
-    the theorem gives them, which the full claim (:attr:`Application.claim`)
-    spells out.
-    """
+    """The ledger's words for an application: the theorem, for what, its conclusion."""
     from loopty.hypotheses import held_under
 
     conclusion = application.conclusion
@@ -2021,13 +1739,7 @@ def application_facts(
     module: str | None = None,
     line: int | None = None,
 ) -> list[Fact]:
-    """One fact per claim a cited theorem gives (:func:`theorem_applications`).
-
-    ``decided`` by ``theorem``: the theorem's hypotheses it matched are
-    conjuncts of the postcondition, so its conclusion holds of the kernel's
-    arrays, resting on the theorem's fact and the postcondition's. Lean
-    checks the application (:class:`Applied`).
-    """
+    """One fact per claim a cited theorem gives (:func:`theorem_applications`)."""
     from loopty.hypotheses import free_in
 
     if term.post is None:
@@ -2086,20 +1798,7 @@ def unapplied_facts(
     line: int | None = None,
     where: str = "",
 ) -> list[Fact]:
-    """A row for each cited theorem that gives the kernel nothing, with why (#234).
-
-    ``theorems`` are the ones no fact of the kernel rests on: no row of
-    theirs (:func:`application_facts`, :func:`loopty.summands.series_facts`),
-    and no conjunct of the postcondition decided under them. The citation
-    claims the theorem applies, and nothing established that, so the row is
-    ``assumed``, kind ``by-theorem``, and says why under ``declined``, which
-    ``lanky check`` prints under the table: a hypothesis about an array the
-    kernel writes that no conjunct of the postcondition is, with the nearest
-    conjunct; a conjunct about reals that rounds; a binding no array or size
-    can stand for; a conclusion that rounds; the postcondition refuted, or
-    none; and an exception, as the exception (``raised``, by the theorem's
-    ``id``). Before, such a theorem was not in the ledger at all.
-    """
+    """A row for each cited theorem that gives the kernel nothing, with why (#234)."""
     from loopty.summands import _identity, _series_theorem
 
     raised = dict(raised or {})

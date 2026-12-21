@@ -1,35 +1,4 @@
-"""Operations numpy defines for every input, written in C as numpy computes them.
-
-C leaves some arithmetic undefined that numpy defines (note 20 in
-``docs/loopy-notes.md``):
-
-* integer ``a // b`` and ``a % b`` with ``b == 0`` divide by zero, which kills
-  the process with ``SIGFPE``, where numpy gives ``0`` (#105); so does the
-  smallest integer by ``-1``, which numpy gives as the smallest integer and
-  ``0``. loopy's own floor division (``loopy_floor_div_*``) also overflows
-  near the ends of the range, at ``a - (b + 1)`` for a large ``a``;
-* floating ``a // b`` and ``a % b`` are not lowered by loopy at all (#104);
-  numpy computes them with ``fmod`` and a correction toward the sign of the
-  divisor, which is Python's;
-* ``a << b`` and ``a >> b`` are undefined in C for a shift past the width or a
-  negative one, and ``a << b`` for a negative ``a``; numpy gives ``0`` (or
-  ``-1`` for a negative ``a`` shifted right) past the width (#107).
-
-Each is a function of two operands of one type, defined in a preamble as
-numpy's loops define it (``floor_div``, ``npy_remainder``, ``npy_divmod``,
-``npy_lshift`` and ``npy_rshift``). They are emitted where loopy generates
-code for the node, by :class:`NumpyArithmetic`, which loopty's targets
-(:func:`loopty.lower.target_for`) use for every expression, a guard's
-included: loopy's type inference never visits a guard, so a function given to
-loopy as a callable is not found there. A floor division or remainder of a
-non-negative integer by a positive constant, which C's ``/`` and ``%`` compute
-exactly, stays C's, as loopy writes it for an index ``i // 2``.
-
-This module's source, and that of the modules that decide what a lowered
-kernel holds, is hashed into the targets' persistent hash
-(:data:`CODE_DIGEST`), so loopy's cache of generated code never serves code
-generated from another definition or another plan.
-"""
+"""Operations numpy defines for every input, written in C as numpy computes them."""
 
 from __future__ import annotations
 
@@ -229,11 +198,7 @@ _SOURCES = ("operations.py", "promotion.py", "lower.py", "isl_reading.py")
 
 
 def _digest() -> str:
-    """A digest of the sources in :data:`_SOURCES`.
-
-    A module's name stands for it if its source cannot be read, and the
-    definitions for this one's.
-    """
+    """A digest of the sources in :data:`_SOURCES`."""
     digest = hashlib.sha256()
     for name in _SOURCES:
         try:
@@ -264,12 +229,7 @@ def operation_name(operation: str, dtype: np.dtype) -> str:
 
 
 def definition(operation: str, dtype: np.dtype, target: Any) -> str:
-    """The C definition of ``operation`` on operands of ``dtype``, for ``target``.
-
-    An OpenCL target gets ``inline`` functions and its overloaded ``fmod``,
-    ``floor`` and ``copysign``; a C one ``static inline`` functions, the
-    single-precision forms for a ``float``, and the headers they need.
-    """
+    """The C definition of ``operation`` on operands of ``dtype``, for ``target``."""
     from loopy.target.opencl import OpenCLTarget
 
     dtype = np.dtype(dtype)
@@ -505,12 +465,7 @@ def intrinsic_callables(*, opencl: bool) -> dict[str, LooptyIntrinsicCallable]:
 
 
 def numpy_arithmetic_preambles(preamble_info: Any) -> Iterator[tuple[str, str]]:
-    """The definitions of the operations a kernel's code calls.
-
-    A preamble generator, as loopy's own ``_preamble_generator`` is for its
-    floor division: :class:`NumpyArithmetic` records each function it calls
-    among the code generator's seen functions.
-    """
+    """The definitions of the operations a kernel's code calls."""
     target = preamble_info.kernel.target
     for function in sorted(preamble_info.seen_functions, key=lambda f: f.c_name):
         if function.name == "loopty_complex_sqrt":
@@ -585,20 +540,7 @@ inline {signed} {function.c_name}({signed} value, {exponent} power)
 
 @expr_dataclass(init=False)
 class ScalarLiteral(TypeCast):
-    """A Loopy constant distinguished by numpy dtype and exact bit pattern.
-
-    The type-cast interface gives ordinary loopy mappers its result type
-    and a child with no dependencies. Loopty's target and affine readers
-    recover the scalar from its bits.
-
-    loopy's type inference still types the child, and it refuses an integer
-    constant outside ``int64`` ("integer constant too large"). So the bits are
-    kept as signed 64-bit words: one word for a scalar of up to eight bytes,
-    and for a ``complex128`` a sum of its two words, real part first, which
-    loopy types as an ``int64`` too. Read unsigned, the bits of a negative
-    ``float64`` such as ``-1.0`` are ``0xBFF0000000000000``, which is past
-    ``int64``, and a kernel with one stopped in type inference.
-    """
+    """A Loopy constant distinguished by numpy dtype and exact bit pattern."""
 
     mapper_method = "map_type_cast"
 
@@ -626,20 +568,6 @@ class ScalarLiteral(TypeCast):
 
 class NumpyArithmetic:
     """loopy's C expression code generator, with ``//``, ``%``, ``<<``, ``>>`` numpy's.
-
-    A mixin over ``ExpressionToCExpressionMapper`` or one of its subclasses.
-    Each operation is a call of the function :func:`definition` writes, in the
-    type loopy infers for the node, which the lowering has made numpy's
-    (:mod:`loopty.promotion`); the call is recorded among the seen functions
-    for :func:`numpy_arithmetic_preambles`.
-
-    Index arithmetic is left to loopy, as it has always written it: a floor
-    division or a remainder by a positive constant, in loopy's 32-bit index
-    type, of a numerator that reads no array, which is a loop bound isl
-    generates (``(1 + n) / 2``), a subscript ``x[i // 2]`` or a guard on the
-    loops. loopy writes C's ``/`` for one it finds non-negative and its own
-    floor division otherwise, which is exact there, since a loop variable
-    and a size are far from the ends of the range.
     """
 
     #: Whether the target's signed arithmetic wraps round, as C's does under
@@ -698,14 +626,7 @@ class NumpyArithmetic:
         return super().map_call(expr, type_context)
 
     def map_comparison(self, expr: Any, type_context: Any) -> Any:
-        """A comparison, its literals written as :meth:`_literal_context` says.
-
-        loopy writes the operands of a comparison in the type it infers for
-        their difference, which is a double for a ``uint64`` beside a signed
-        integer: ``u[i] == 9007199254740993`` was written ``u[i] ==
-        9007199254740992.0``, true at ``2**53``, where numpy compares exactly
-        and the compiled run compares the integers so too (#122).
-        """
+        """A comparison, its literals written as :meth:`_literal_context` says."""
         if self.compare_complex_equality_by_parts or expr.operator not in ("==", "!="):
             # Adding has the same promotion as subtracting. Constructing the
             # difference first would negate a literal -2**63 into +2**63.
@@ -760,27 +681,7 @@ class NumpyArithmetic:
         children: Any = None,
         whole: Any = None,
     ) -> Any:
-        """The type context a sum, product or ``^`` writes its literals in.
-
-        loopy writes a Python number in the type context it is handed, and
-        hands an operation's operands the context of the place the operation
-        stands in: the assignment's, for its right-hand side. So ``k[i] + 3``
-        of an integer ``k`` stored into a real was written ``k[i] + 3.0``,
-        which C computes in double, rounding past ``2**53`` and never wrapping
-        round where numpy's integer sum does, ``-1 * k[i]`` was ``-1.0 *
-        k[i]``, ``k[i] ^ 3`` was ``k[i] ^ 3.0``, which C refuses, and ``-1 *
-        x[i]`` of a ``float32`` ``x`` was ``-1.0 * x[i]``, a double. An
-        operation whose operands are all integers, literals or not, writes its
-        literals as integers, and any other in the type of its operands that
-        are no Python number, beside which numpy takes a Python int into their
-        type, and a Python float into a real one (note 25 in
-        ``docs/loopy-notes.md``). Not in loopy's type
-        for the whole operation, which types an integer literal of 32 bits or
-        more as an ``int64``, and a ``float32`` beside one as a double: ``2**62
-        * x[i]`` of a ``float32`` ``x`` was written with a double
-        ``4.611686018427388e+18``, which C multiplied in double, where numpy's
-        ``float32`` product is infinite at ``x[i] = 3e38``.
-        """
+        """The type context a sum, product or ``^`` writes its literals in."""
         from loopty.promotion import _loopy_result
 
         children = expr.children if children is None else children
@@ -820,28 +721,6 @@ class NumpyArithmetic:
 
     def map_constant(self, expr: Any, type_context: Any) -> Any:
         """A ``uint32`` literal as C's ``unsigned int``, ``3u``, a narrower one ``3``.
-
-        loopy gives every integer literal of a type wider than 31 bits an
-        ``l``, so an ``np.uint32(3)`` was ``3ul``, an ``unsigned long``, and
-        ``u[i] + 3ul`` of a ``uint32`` ``u`` was computed in 64 bits, where
-        numpy wraps round at ``2**32`` (#122). It gives every unsigned one a
-        ``u`` too, so an ``np.uint8(3)`` or an ``np.uint16(3)`` was ``3u``,
-        an ``unsigned int``, where C's integer promotion makes an ``int`` of
-        a value of either type, as :mod:`loopty.promotion` types it: ``a[i]
-        + np.uint16(3)`` of an ``int8`` ``a`` was ``4294967294`` compiled at
-        ``a[i] = -5``, and ``a[i] < np.uint8(3)`` false, where numpy computes
-        ``-2`` and true. Such a literal is written as that ``int``, ``3``.
-
-        The smallest ``int32`` and ``int64`` have no literal in C: ``-2147483648``
-        is the negation of ``2147483648``, a ``long``, so ``k[i] +
-        -2147483648`` of an ``int32`` ``k`` was computed in 64 bits, where
-        numpy wraps round in ``int32`` (#151), and ``9223372036854775808`` fits
-        no signed type at all, which GCC reads in 128 bits with a warning and
-        clang as an ``unsigned long``. Each is written as C writes ``INT_MIN``,
-        ``(-2147483647 - 1)``, and ``(-9223372036854775807l - 1)``, in the type
-        loopy gives it (:func:`_smallest`), where the target wraps round a
-        signed sum (:attr:`wraps`). OpenCL expressions compute the sum in
-        unsigned arithmetic and reinterpret its bits in the signed dtype.
         """
         from loopy.symbolic import Literal
 
@@ -867,16 +746,7 @@ class NumpyArithmetic:
         return super().map_constant(expr, type_context)
 
     def map_type_cast(self, expr: Any, type_context: Any) -> Any:
-        """A conversion, written out where loopy would leave it out.
-
-        loopy writes a cast only where the type it infers for the operand is
-        not the one cast to. It infers ``int8`` for ``a[i] * a[i]`` of an
-        ``int8`` ``a``, which C computes as an ``int`` (its integer
-        promotion), so the conversion back into ``int8`` that numpy's
-        arithmetic in that type stands for (:mod:`loopty.promotion`, #122) was
-        left out. A conversion into an integer narrower than ``int`` is
-        always written.
-        """
+        """A conversion, written out where loopy would leave it out."""
         if isinstance(expr, ScalarLiteral):
             return self.map_constant(expr.value, type_context)
         dtype = expr.type.numpy_dtype
@@ -936,12 +806,7 @@ class NumpyArithmetic:
     def _index_arithmetic(
         self, dtype: np.dtype, numerator: Any, denominator: Any
     ) -> bool:
-        """Whether a division is index arithmetic, which loopy writes exactly.
-
-        A positive constant divisor, loopy's index type, and a numerator that
-        reads no array, a scalar temporary such as a row's length included;
-        see the class.
-        """
+        """Whether a division is index arithmetic, which loopy writes exactly."""
         if dtype != self.kernel.index_dtype.numpy_dtype:
             return False
         if not isinstance(denominator, int | np.integer) or denominator <= 0:
@@ -960,12 +825,7 @@ class NumpyArithmetic:
 
 
 def _smallest(expr: Any, type_context: Any) -> str | None:
-    """How C writes the smallest ``int32`` or ``int64``, where ``expr`` is one.
-
-    loopy types a Python int by its value, as an ``int32`` where one holds it
-    and an ``int64`` otherwise, and writes it as an integer in an integer
-    context or none; in a real one it writes a real, which this leaves to it.
-    """
+    """How C writes the smallest ``int32`` or ``int64``, where ``expr`` is one."""
     if isinstance(expr, bool | np.bool_) or not isinstance(expr, int | np.integer):
         return None
     if not isinstance(expr, np.integer) and type_context in ("f", "d"):

@@ -1,29 +1,4 @@
-"""The isl oracle: a decision procedure with witnesses.
-
-Types are isl objects, so type checking is emptiness, subset, bijectivity, and
-one more question that belongs to scheduling: is the new execution order monotone
-on the dependence relation? All four are decidable in Presburger arithmetic, and
-isl decides them. That is the oracle's trust class: ``decision-procedure``, below
-a Lean kernel proof and above a property test, and re-derivable later by ``omega``
-because the same statements are expressible in Lean.
-
-What makes the verdicts usable is the witness. A failed check returns a concrete
-point of the offending set, or a concrete pair of statement instances, so a
-rejected schedule can say *which* two instances it would reorder rather than
-merely refusing. Every primitive here returns a :class:`Verdict` carrying that
-witness.
-
-The fact-level entry points (``can_establish``, ``establish``) dispatch on the
-four question types below. A typing rule states an obligation by putting one of
-them in a fact's ``term``; the oracle answers it and writes back ``DECIDED`` or
-``REFUTED``, and a refuted fact carries the witness in its provenance, labelled
-with the names of the coordinates so that it reads ``S0[r=4]`` rather than
-``(0, 4)``. The labelled witness is also in the fact's ``reason``, next to what
-the question asked, because the reason is what lanky prints under a
-``REFUTED`` line (``lanky.cli.refutation_lines``). A fact whose term is not one
-of them is declined, which leaves it to a weaker oracle (the property tester)
-or to ``ASSUMED``.
-"""
+"""The isl oracle: a decision procedure with witnesses."""
 
 from __future__ import annotations
 
@@ -93,15 +68,7 @@ TRUST_CLASS = "decision-procedure"
 
 @dataclass(frozen=True)
 class Verdict:
-    """The answer to one decidable question, with a witness when it fails.
-
-    ``witness`` is a concrete counterexample: a point of an index space, or a
-    pair of statement instances. ``parameters`` is the size valuation isl chose
-    at the same time, which a parametric question needs: the cell ``a0=2`` is
-    out of bounds only for some ``n``, and without the ``n`` the witness reads as
-    if it were in bounds. ``detail`` is one line naming what went wrong, for the
-    ledger's provenance record.
-    """
+    """The answer to one decidable question, with a witness when it fails."""
 
     ok: bool
     witness: Any = None
@@ -130,12 +97,7 @@ def _unproved_verdict(exc: IslQuotaExceeded) -> Verdict:
 
 
 def _sample_full(a_set: isl.Set) -> tuple[tuple[int, ...], dict[str, int]] | None:
-    """Sample ``a_set`` once and read back both its point and its parameters.
-
-    Sampling once matters: a parametric set has a point only *at* a parameter
-    valuation, and reading the two from separate samples could report a cell and
-    a size that do not belong together.
-    """
+    """Sample ``a_set`` once and read back both its point and its parameters."""
     with isl_quota(a_set.get_ctx(), label="oracle.sample", objects=(a_set,)):
         if a_set.is_empty():
             return None
@@ -163,22 +125,14 @@ def _sample_full(a_set: isl.Set) -> tuple[tuple[int, ...], dict[str, int]] | Non
 
 
 def sample_point(a_set: isl.Set) -> tuple[int, ...] | None:
-    """One concrete point of ``a_set``, or ``None`` if it is empty.
-
-    isl's ``sample`` returns a basic set containing a single point; the
-    coordinates are read out as Python ints so that a witness can be printed and
-    compared without isl on the other end.
-    """
+    """One concrete point of ``a_set``, or ``None`` if it is empty."""
     sampled = _sample_full(a_set)
     return None if sampled is None else sampled[0]
 
 
 def sample_parameters(a_set: isl.Set | isl.Map) -> dict[str, int]:
-    """The parameter valuation at which ``a_set`` has the point ``sample_point``
-    returns.
-
-    Empty for a set with no parameters, and for an empty set, which has no
-    witness to place.
+    """
+    The parameter valuation at which ``a_set`` has the point ``sample_point`` returns.
     """
     if isinstance(a_set, isl.Map):
         a_set = a_set.wrap()
@@ -187,12 +141,7 @@ def sample_parameters(a_set: isl.Set | isl.Map) -> dict[str, int]:
 
 
 def sample_pair(a_map: isl.Map) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
-    """One concrete ``(source, target)`` pair of ``a_map``, or ``None``.
-
-    The map is wrapped into a set of pairs, sampled, and split back at the
-    domain dimension, which is how a dependence violation becomes a pair of
-    statement instances.
-    """
+    """One concrete ``(source, target)`` pair of ``a_map``, or ``None``."""
     sampled = _sample_pair_full(a_map)
     return None if sampled is None else sampled[0]
 
@@ -213,14 +162,7 @@ def _sample_pair_full(
 
 
 def _witness(obj: isl.Set | isl.Map) -> tuple[Any, dict[str, int]]:
-    """A counterexample and the parameter valuation it is one at, sampled once.
-
-    Every refutation below reports a point (or a pair of instances) together
-    with the sizes it was read off at, and the two only belong together if they
-    come from the same sample: asking isl twice leaves it free to answer with
-    two different points, and a cell reported outside an array at a size where
-    it is inside is a counterexample to nothing. A map is sampled as a pair.
-    """
+    """A counterexample and the parameter valuation it is one at, sampled once."""
     if isinstance(obj, isl.Map):
         sampled = _sample_pair_full(obj)
     else:
@@ -279,13 +221,7 @@ _session: ContextVar[_Session | None] = ContextVar("isl_decisions", default=None
 
 @contextmanager
 def reuse_decisions(capacity: int = 128) -> Iterator[DecisionStats]:
-    """Reuse successful isl checks while exploring related schedules.
-
-    Keys are the primitive and structural copies of all its isl operands.
-    A refutation is always recomputed to give this caller its own witness.
-    Each scope starts empty, evicts least recently used entries, and drops
-    its references on exit. Work sent to another thread bypasses this scope.
-    """
+    """Reuse successful isl checks while exploring related schedules."""
     if type(capacity) is not int or capacity < 1:
         raise ValueError("capacity must be a positive integer")
     session = _Session(capacity)
@@ -343,12 +279,7 @@ def is_empty(a_set: isl.Set | isl.Map) -> bool:
 
 @_reusable
 def is_subset(small: isl.Set, large: isl.Set) -> Verdict:
-    """Is every point of ``small`` a point of ``large``?
-
-    This is the in-bounds check: ``small`` is the set of addresses an access can
-    produce, ``large`` is the set the array has. The witness is a point that the
-    access reaches and the array does not.
-    """
+    """Is every point of ``small`` a point of ``large``?"""
     try:
         fast = fast_is_subset(small, large)
         if fast is not None:
@@ -387,14 +318,7 @@ def is_subset(small: isl.Set, large: isl.Set) -> Verdict:
 
 @_reusable
 def is_bijective(a_map: isl.Map) -> Verdict:
-    """Is ``a_map`` a bijection between its domain and its range?
-
-    This is the obligation of a reindexing cast: split, tile, interchange, and
-    skew are admissible exactly when they rename statement instances one for one.
-    The witness distinguishes the two failure modes. Not injective: two domain
-    instances that would collapse onto one. Not single-valued: one instance sent
-    to two places.
-    """
+    """Is ``a_map`` a bijection between its domain and its range?"""
     try:
         fast = fast_is_bijective(a_map)
         if fast is not None and fast.value:
@@ -441,14 +365,7 @@ def is_bijective(a_map: isl.Map) -> Verdict:
 
 @_reusable
 def is_bijection_on(a_map: isl.Map, domain: isl.Set) -> Verdict:
-    """Is ``a_map`` defined at every point of ``domain``, and a bijection there?
-
-    :func:`is_bijective` asks about the map's own domain, which is the whole
-    question for a reindexing loopty writes and not for one a caller writes: a
-    map that is undefined at some statement instance renames the others one
-    for one and drops that instance from the program. The witness of the
-    first failure is the point the map misses.
-    """
+    """Is ``a_map`` defined at every point of ``domain``, and a bijection there?"""
     try:
         fast = fast_is_bijection_on(a_map, domain)
         if fast is not None and fast.value:
@@ -477,24 +394,7 @@ def is_bijection_on(a_map: isl.Map, domain: isl.Set) -> Verdict:
 
 @_reusable
 def is_monotone(schedule: isl.Map, deps: isl.Map) -> Verdict:
-    """Does ``schedule`` order every dependence forward in time?
-
-    ``schedule`` maps statement instances to logical time (the loop nest, one
-    dimension per level); ``deps`` maps a source instance to a sink instance that
-    must run after it. The schedule is legal when, for every dependence, the
-    source's time is lexicographically strictly before the sink's.
-
-    The check runs in time space and the witness is pulled back to instance
-    space: the violating times are mapped back through the inverse schedule and
-    intersected with the dependences, so the pair reported is a real source and
-    sink of the program, which is what the tutorial's rejected tiling prints.
-
-    Self-dependences are dropped first: an instance never has to run before
-    itself. Parallel (``g.*``, ``l.*``) inames are unordered and must be removed
-    from the schedule by the caller before asking, because this question is about
-    a sequential order. That a dependence joins no two work items of a hardware
-    axis is a separate question, which :mod:`loopty.schedule` asks.
-    """
+    """Does ``schedule`` order every dependence forward in time?"""
     try:
         fast = fast_is_monotone(schedule, deps)
         if fast is not None and fast.value:
@@ -549,15 +449,7 @@ def is_monotone(schedule: isl.Map, deps: isl.Map) -> Verdict:
 
 
 class _Stated:
-    """What every question has: a way to state it for Lean.
-
-    ``lean`` is a function of isl's verdict that states the question's fact
-    from loopty's own description of the kernel (:mod:`loopty.obligations`),
-    or ``None`` for a question loopty states for isl only. lanky's Lean
-    oracle calls :meth:`lean_obligation` when it is asked about the fact,
-    and isl decides the question first, so that a refuted fact is stated
-    with its counterexample.
-    """
+    """What every question has: a way to state it for Lean."""
 
     lean: Any
     #: A function of a refuting verdict that says what refutes the question
@@ -576,12 +468,7 @@ class _Stated:
 
 @dataclass(frozen=True)
 class Empty(_Stated):
-    """Is this set (or map) empty?
-
-    The shape of a disjointness obligation: the set is the *bad* case, the pairs
-    of instances that write the same cell, so emptiness is the good news and a
-    sample point is the counterexample.
-    """
+    """Is this set (or map) empty?"""
 
     obj: Any
     description: str = ""
@@ -592,11 +479,7 @@ class Empty(_Stated):
 
 @dataclass(frozen=True)
 class Subset(_Stated):
-    """Is every point of ``small`` a point of ``large``?
-
-    The shape of an in-bounds obligation: ``small`` is the set of cells an
-    access reaches, ``large`` is the set of cells the array has.
-    """
+    """Is every point of ``small`` a point of ``large``?"""
 
     small: Any
     large: Any
@@ -608,11 +491,7 @@ class Subset(_Stated):
 
 @dataclass(frozen=True)
 class Bijective(_Stated):
-    """Is this map a bijection?
-
-    The shape of a reindexing cast: split, tile, interchange and skew are
-    admissible exactly when they rename statement instances one for one.
-    """
+    """Is this map a bijection?"""
 
     map: Any
     description: str = ""
@@ -623,11 +502,7 @@ class Bijective(_Stated):
 
 @dataclass(frozen=True)
 class Monotone(_Stated):
-    """Does ``schedule`` run every dependence of ``deps`` forward in time?
-
-    The shape of a legality obligation, asked of the source order by the typing
-    rules and of every proposed schedule by :mod:`loopty.schedule`.
-    """
+    """Does ``schedule`` run every dependence of ``deps`` forward in time?"""
 
     schedule: Any
     deps: Any
@@ -639,17 +514,7 @@ class Monotone(_Stated):
 
 @dataclass(frozen=True, eq=False)
 class AtSizes(_Stated):
-    """A question isl cannot ask at every size, asked at each of a few.
-
-    The shape of a layout's facts where a size multiplies an index,
-    ``n**3 * e + (i + n * j + n**2 * k)``, which isl cannot state for every
-    ``n`` (:mod:`loopty.layout`). ``sizes`` are the sizes fixed, ``samples``
-    the values they are fixed at, and ``ask`` the question isl answers at one
-    of them. Held at every sample, the claim is ``tested`` there, and Lean is
-    asked about every size; failing at one, it is refuted by that sample's
-    witness, read at the sizes it failed at. ``why`` says in words why isl
-    asks so.
-    """
+    """A question isl cannot ask at every size, asked at each of a few."""
 
     sizes: tuple[str, ...]
     samples: tuple[dict[str, int], ...]
@@ -716,12 +581,7 @@ IslQuestion = Empty | Subset | Bijective | Monotone | AtSizes
 
 
 def label_witness(witness: Any, labels: tuple[str, ...]) -> str:
-    """Render a witness with the names of its coordinates.
-
-    A witness is a tuple of integers, or a pair of them; the labels are the
-    dimension names of the space it lives in, which is what turns ``(0, 4, 0)``
-    into ``s=0, d0=4, d1=0`` and makes a rejected schedule readable.
-    """
+    """Render a witness with the names of its coordinates."""
     if witness is None:
         return ""
     if (
@@ -766,20 +626,7 @@ def decide(question: IslQuestion) -> Verdict:
 
 
 def _refutation(question: IslQuestion, verdict: Verdict) -> str:
-    """What refutes ``question``, in words: the labelled witness and the question.
-
-    The question's ``description`` says what was asked. For :class:`Empty` it
-    names the bad case, so the witness is one of them: ``[s=0, d0=1] -> [s=0,
-    d0=0] is one of the pairs of instances of y[i // 2] = x[i] (f.py:3)
-    writing the same cell``. For the
-    other three it states the claim, so the witness is the exception: ``cells
-    u[i + 1] reaches are cells u has, except [a0=1]``. The sizes the witness was
-    read off at close the sentence. A question with no description, or a
-    verdict with no witness, is explained by the verdict's own ``detail``. A
-    question that says how to put its witness in words (``explain``, as a
-    layout's do: ``fold stores (a=1, b=3) and (a=3, b=2) both at 7``) is
-    explained so.
-    """
+    """What refutes ``question``, in words: the labelled witness and the question."""
     if question.explain is not None:
         said = question.explain(verdict)
         if said:
@@ -794,13 +641,7 @@ def _refutation(question: IslQuestion, verdict: Verdict) -> str:
 
 
 def _wider_lines(unnarrowed: Any) -> list[str]:
-    """What a refutation over a domain a guard left wide adds to its reason.
-
-    ``unnarrowed`` is what :mod:`loopty.typing` records: a list of
-    ``{"conjunct", "why"}`` for a fact about one statement, or a dictionary of
-    such lists by statement for the ordering fact, which is about all of
-    them. Nothing when it is empty, which is the case of a guard stated whole.
-    """
+    """What a refutation over a domain a guard left wide adds to its reason."""
     if not unnarrowed:
         return []
     listed: list[tuple[str, dict[str, str]]] = []
@@ -823,16 +664,7 @@ def _wider_lines(unnarrowed: Any) -> list[str]:
 
 
 class IslOracle:
-    """lanky's oracle for the Presburger fragment.
-
-    Registered under the ``lanky.oracles`` entry-point group. The primitives
-    above are the whole decision procedure; this class is the adapter that
-    lanky's ledger talks to. The typing rules in :mod:`loopty.typing` state
-    their obligations as :data:`IslQuestion` terms, and this class answers them,
-    attaching the witness of a failure to the ``REFUTED`` fact's provenance, and
-    a ``reason`` that puts it in words, so that the ledger can say which cell or
-    which pair of statement instances went wrong.
-    """
+    """lanky's oracle for the Presburger fragment."""
 
     name = "isl"
 
@@ -844,33 +676,13 @@ class IslOracle:
         return TRUST_CLASS
 
     def can_establish(self, fact: Any) -> bool:
-        """Can this oracle decide ``fact``?
-
-        True for a fact whose term is one of the four questions, and for the
-        four kind names as a courtesy to a caller that has not built the term
-        yet. Anything else -- a postcondition with multiplication in it, a claim
-        about floating point -- belongs to a stronger or a weaker oracle, and
-        saying so here is what lets lanky try them strongest first.
-        """
+        """Can this oracle decide ``fact``?"""
         if isinstance(getattr(fact, "term", None), IslQuestion):
             return True
         return getattr(fact, "kind", None) in self.KINDS
 
     def establish(self, fact: Any) -> Any:
-        """Decide ``fact``; a refuted one comes back with a witness and a reason.
-
-        Returns ``None`` to decline a fact whose term is not an isl question,
-        which is how a fact merely *named* like one is passed on to the next
-        oracle rather than silently failed.
-
-        A fact stated over a domain a guard left wide (``unnarrowed`` in its
-        provenance, see :mod:`loopty.typing`) is decided as it stands, because
-        a wider domain is a harder obligation. Refuted, its witness may be an
-        instance the guard masks, which writes nothing, so its reason says so
-        and names each conjunct left out and why (see :func:`_wider_lines`):
-        read without it, a refuted in-bounds fact is taken for an access that
-        does go out of bounds.
-        """
+        """Decide ``fact``; a refuted one comes back with a witness and a reason."""
         question = getattr(fact, "term", None)
         if not isinstance(question, IslQuestion):
             return None
