@@ -1,6 +1,6 @@
 # Loopty
 
-[Documentation](https://xywei.github.io/loopty/) · [For GPU experts](docs/for-gpu-experts.md) · [Verified migration](docs/migrate.md) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
+[Documentation](https://xywei.github.io/loopty/) · [The Zen of Loopty](docs/zen.md) · [Agent skill](skills/idiomatic-loopty/SKILL.md) · [For GPU experts](docs/for-gpu-experts.md) · [Verified migration](docs/migrate.md) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
 
 **Pythonic HPC**
 
@@ -164,7 +164,10 @@ live in `loopty.tools` (`inspect`, `check_against_native`, `bench`,
 `compare_schedules`, `tune`, `trace_launches`), strictly above the
 [core package](docs/layers.md).
 
-For a one-page cheat sheet of modern v0.10+ patterns (`dims`, `Arr[n, m, T]`,
+For the philosophy and "Don't / Do" patterns behind idiomatic Loopty code (for
+both humans and coding agents), read [The Zen of Loopty](docs/zen.md) and the
+accompanying [`idiomatic-loopty` skill](skills/idiomatic-loopty/SKILL.md). For
+a one-page cheat sheet of modern v0.10+ patterns (`dims`, `Arr[n, m, T]`,
 `DType`/`Const`, count-free `Ragged("fam")`, `scratch()`, `parallel_for(...,
 device="auto")`, and `Schedule.launch(..., checking_once=...)`), see
 [Canonical Loopty Recipes](docs/idioms.md).
