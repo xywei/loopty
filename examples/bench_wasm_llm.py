@@ -44,13 +44,23 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from examples.wasm_edge_llm import (
-    ModelConfig,
-    _build_engine_js,
-    compile_edge_llm_wasm,
-    init_random_model,
-    serialize_model_weights,
-)
+
+try:
+    from examples.wasm_edge_llm import (
+        ModelConfig,
+        _build_engine_js,
+        compile_edge_llm_wasm,
+        init_random_model,
+        serialize_model_weights,
+    )
+except ImportError:  # executed directly via `python examples/bench_wasm_llm.py`
+    from wasm_edge_llm import (  # type: ignore[no-redef]
+        ModelConfig,
+        _build_engine_js,
+        compile_edge_llm_wasm,
+        init_random_model,
+        serialize_model_weights,
+    )
 
 #: Matched synthetic vocab for fair full-stack decode benchmarking across all engines.
 BENCH_VOCAB = 512
@@ -1271,6 +1281,14 @@ def main() -> None:
         "--out-json", type=Path, default=None, help="Write JSON results to this path."
     )
     args = parser.parse_args()
+
+    from loopty.wasm import detect_wasm_toolchain
+
+    if detect_wasm_toolchain() is None or shutil.which("node") is None:
+        print(
+            "Skipping live Wasm V8 showdown: requires a wasm32 toolchain and node."
+        )
+        return
 
     node_ver = subprocess.run(
         ["node", "--version"], capture_output=True, text=True, check=True

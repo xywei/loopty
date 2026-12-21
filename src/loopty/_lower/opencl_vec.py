@@ -49,7 +49,7 @@ def _isl_divisible(expr: Any, width: int, assumptions: Any) -> bool:
         not_div = isl.Set(
             f"[{param_str}] -> {{ : ({expr}) mod {width} != 0 }}"
         )
-        return a_set.intersect(not_div).is_empty()
+        return a_set.intersect_params(not_div).is_empty()
     except Exception:
         return False
 
