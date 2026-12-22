@@ -162,6 +162,25 @@ def test_host_pragma_keeps_iname_indexed_array_temps_shared() -> None:
     assert np.all(np.isfinite(out))
     np.testing.assert_allclose(out, (a + b) * 2.0, rtol=1e-6, atol=1e-6)
 
+    # Non-injective modular index (h % 4) under parallel(h.outer) MUST stay private!
+    sched_mod = (
+        Schedule(_head_contracted, target="c")
+        .split(_head_contracted.h1, 4)
+        .split(_head_contracted.h2, 4)
+        .fuse(_head_contracted.h1.outer, _head_contracted.h2.outer)
+        .contract(_head_contracted.tmp, lambda h, j: (h % 4, j), memory="private")
+        .parallel(_head_contracted.h1.outer)
+    )
+    code_mod = emit_code(sched_mod)
+    pragma_mod = next(
+        line for line in code_mod.splitlines() if "omp parallel for" in line
+    )
+    assert "private(" in pragma_mod and "tmp_window" in pragma_mod
+    out_mod = np.full_like(a, np.nan)
+    sched_mod.compiled()(a=a, b=b, out=out_mod)
+    assert np.all(np.isfinite(out_mod))
+    np.testing.assert_allclose(out_mod, (a + b) * 2.0, rtol=1e-6, atol=1e-6)
+
 
 def test_compile_pipeline_propagates_host_isa_and_openmp() -> None:
     """compile_pipeline propagates -march=native and -fopenmp from stage schedules."""

@@ -313,13 +313,18 @@ def _simd_reduction_op(kernel: Any, iname: str, var_name: str) -> str | None:
 
 
 def _temp_partitioned_by_iname(kernel: Any, iname: str, var_name: str) -> bool:
-    """Return True if array temp ``var_name`` is indexed by ``iname`` on all writes."""
-    from loopy.symbolic import get_dependencies
+    """Return True if every write in ``iname`` indexes ``var_name`` directly by it.
 
+    Requires ``prim.Variable(iname)`` to appear directly as an index axis (not
+    inside a modular expression like ``(4 * i_outer + i_inner) % 4``, which is
+    non-injective in ``i_outer`` and still requires ``private(...)``).
+    """
     tvar = kernel.temporary_variables.get(var_name)
     if tvar is None or not tvar.shape:
         return False
+    target_var = prim.Variable(iname)
     saw_write = False
+    axis_pos: int | None = None
     for insn in kernel.instructions:
         if iname not in insn.within_inames:
             continue
@@ -329,11 +334,14 @@ def _temp_partitioned_by_iname(kernel: Any, iname: str, var_name: str) -> bool:
         assignee = getattr(insn, "assignee", None)
         if not isinstance(assignee, prim.Subscript):
             return False
-        idx_deps = {
-            v.name if isinstance(v, prim.Variable) else str(v)
-            for v in get_dependencies(assignee.index)
-        }
-        if iname not in idx_deps:
+        idx = assignee.index
+        axes = idx if isinstance(idx, tuple) else (idx,)
+        matches = [pos for pos, ax in enumerate(axes) if ax == target_var]
+        if len(matches) != 1:
+            return False
+        if axis_pos is None:
+            axis_pos = matches[0]
+        elif axis_pos != matches[0]:
             return False
     return saw_write
 
