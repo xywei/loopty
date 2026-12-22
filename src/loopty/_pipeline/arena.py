@@ -2386,40 +2386,91 @@ def compile_pipeline(
         math_policy=math_policy,
     )
     cc = _find_c_compiler()
-    digest = hashlib.sha256(
-        f"{cc}\n{c_source}\nO{opt_level}\n{' '.join(extra_flags)}".encode()
-    ).hexdigest()[:16]
-    cache_dir = Path(tempfile.gettempdir()) / "loopty_pipeline_cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    so_path = cache_dir / f"{pipeline.name}_{digest}.so"
-    if not so_path.exists():
-        c_path = cache_dir / f"{pipeline.name}_{digest}.c"
-        tmp_so = cache_dir / f"{pipeline.name}_{digest}.{os.getpid()}.so"
-        c_path.write_text(c_source, encoding="utf-8")
-        res = subprocess.run(
-            [cc, "-std=c99", f"-O{int(opt_level)}", "-shared", "-fPIC",
-             *extra_flags, str(c_path), "-o", str(tmp_so), "-lm"],
-            capture_output=True, text=True, check=False,
-        )
-        if res.returncode != 0 and "-fopenmp-simd" in extra_flags:
-            fallback_flags = tuple(
-                "-fopenmp" if f == "-fopenmp-simd" else f for f in extra_flags
-            )
+    from loopty._disk_cache import (
+        cache_root,
+        get_native_lib,
+        native_lib_key,
+        put_native_lib,
+    )
+
+    cache_key = native_lib_key(
+        cc=cc,
+        c_source=c_source,
+        cflags=("-std=c99", f"-O{int(opt_level)}", "-shared", "-fPIC", *extra_flags),
+        libraries=("m",),
+        fn_name=pipeline.name,
+        kind="pipeline_c_so",
+    )
+    root = cache_root()
+    so_path: Path | None = (
+        get_native_lib(cache_key, suffix=".so") if root is not None else None
+    )
+    lib: Any = None
+    if so_path is not None:
+        try:
+            lib = ctypes.CDLL(str(so_path))
+            meta_path = so_path.with_suffix(".meta.json")
+            if meta_path.is_file():
+                import json as _json
+
+                meta = _json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(meta.get("effective_flags"), list):
+                    extra_flags = tuple(meta["effective_flags"])
+        except OSError:
+            try:
+                so_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            so_path = None
+            lib = None
+
+    if lib is None:
+        with tempfile.TemporaryDirectory(prefix="loopty_pipeline_") as build_dir:
+            bdir = Path(build_dir)
+            c_path = bdir / f"{pipeline.name}.c"
+            tmp_so = bdir / f"{pipeline.name}.so"
+            c_path.write_text(c_source, encoding="utf-8")
             res = subprocess.run(
                 [cc, "-std=c99", f"-O{int(opt_level)}", "-shared", "-fPIC",
-                 *fallback_flags, str(c_path), "-o", str(tmp_so), "-lm"],
+                 *extra_flags, str(c_path), "-o", str(tmp_so), "-lm"],
                 capture_output=True, text=True, check=False,
             )
-            if res.returncode == 0:
-                extra_flags = fallback_flags
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"failed to compile pipeline {pipeline.name!r} with {cc}:\n"
-                f"{res.stderr}\n--- C source ---\n{c_source}"
+            if res.returncode != 0 and "-fopenmp-simd" in extra_flags:
+                fallback_flags = tuple(
+                    "-fopenmp" if f == "-fopenmp-simd" else f for f in extra_flags
+                )
+                res = subprocess.run(
+                    [cc, "-std=c99", f"-O{int(opt_level)}", "-shared", "-fPIC",
+                     *fallback_flags, str(c_path), "-o", str(tmp_so), "-lm"],
+                    capture_output=True, text=True, check=False,
+                )
+                if res.returncode == 0:
+                    extra_flags = fallback_flags
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"failed to compile pipeline {pipeline.name!r} with {cc}:\n"
+                    f"{res.stderr}\n--- C source ---\n{c_source}"
+                )
+            stored = (
+                put_native_lib(
+                    cache_key,
+                    tmp_so,
+                    suffix=".so",
+                    meta={
+                        "fn_name": pipeline.name,
+                        "cc": cc,
+                        "effective_flags": list(extra_flags),
+                    },
+                )
+                if root is not None
+                else None
             )
-        tmp_so.replace(so_path)
-
-    lib = ctypes.CDLL(str(so_path))
+            if stored is not None:
+                so_path = stored
+                lib = ctypes.CDLL(str(stored))
+            else:
+                so_path = tmp_so
+                lib = ctypes.CDLL(str(tmp_so))
     fn = getattr(lib, pipeline.name)
     fn.restype = None
     fn.argtypes = [

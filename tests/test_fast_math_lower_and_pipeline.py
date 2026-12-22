@@ -245,6 +245,7 @@ def test_compile_pipeline_host_c_passes_c_compiler_flags(
     import loopty._pipeline.arena as arena_mod
 
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path / "loopty_cache"))
 
     seen_cmds: list[list[str]] = []
     real_run = subprocess.run
@@ -289,6 +290,7 @@ def test_compile_pipeline_host_c_fast_math_preserves_inf_and_nan(
     import tempfile
 
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path / "loopty_cache"))
 
     pipe = _make_softmax_pipeline("softmax_inf_nan_safe")
     try:

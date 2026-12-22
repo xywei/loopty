@@ -1216,10 +1216,17 @@ def emit_code(obj: Any, target: str | None = None) -> str:
 
     import loopy as lp
 
+    from loopty._disk_cache import (
+        emitted_code_key,
+        get_emitted_code,
+        put_emitted_code,
+    )
     from loopty.refusal import naming_the_fix
     from loopty.schedule import Schedule
 
     sched_key: Any = None
+    disk_key: str | None = None
+    disk_target: str = target or "c"
     if isinstance(obj, Schedule):
         if target is not None and target != obj.target:
             _resolve(obj, target, running=False)
@@ -1230,11 +1237,56 @@ def emit_code(obj: Any, target: str | None = None) -> str:
 
             return emit_c_bf16_linear_source(c_bf16)
         obj.require_buildable()
+        disk_target = obj.target
         sched_key = _schedule_code_key(obj, obj.term, obj.target)
         if sched_key is not None:
             hit = _GENERATED_CODE_SCHED.get(sched_key)
             if hit is not None and hit[0] is obj.term:
                 return hit[1]
+            entry_opts = getattr(
+                getattr(obj.kernel, "default_entrypoint", None), "options", None
+            )
+            disk_key = emitted_code_key(
+                obj.term,
+                obj.target,
+                step_texts=obj.__dict__["_step_texts"],
+                layouts=obj._layouts,
+                assumptions=obj._assumptions,
+                scoped_memory=obj._scoped_memory,
+                math_policy=obj.__dict__.get("_math_policy"),
+                extra={
+                    "raw_target": getattr(obj, "_raw_target", obj.target),
+                    "order": tuple(getattr(obj, "_order", ())),
+                    "tags": tuple(sorted(getattr(obj, "_tags", {}).items())),
+                    "build_options": tuple(getattr(entry_opts, "build_options", ())),
+                },
+            )
+            if disk_key is not None:
+                disk_hit = get_emitted_code(disk_key)
+                if disk_hit is not None:
+                    code = disk_hit["code"]
+                    if len(_GENERATED_CODE_SCHED) >= 256:
+                        _GENERATED_CODE_SCHED.clear()
+                    _GENERATED_CODE_SCHED[sched_key] = (obj.term, code)
+                    return code
+    else:
+        raw_term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
+        if raw_term is None and hasattr(obj, "trace"):
+            try:
+                raw_term = obj.trace()
+            except Exception:  # noqa: BLE001
+                raw_term = None
+        if isinstance(raw_term, Term):
+            disk_target = target or "c"
+            disk_key = emitted_code_key(
+                raw_term,
+                disk_target,
+                extra={"unscheduled": True},
+            )
+            if disk_key is not None:
+                disk_hit = get_emitted_code(disk_key)
+                if disk_hit is not None:
+                    return disk_hit["code"]
 
     term, kernel, lowering, target = _resolve(obj, target, running=False)
     if target not in ("opencl", "cuda"):
@@ -1255,6 +1307,9 @@ def emit_code(obj: Any, target: str | None = None) -> str:
         from loopty.wasm import postprocess_wasm_c
 
         code = postprocess_wasm_c(code, kernel=kernel, lowering=lowering)
+    if disk_key is not None:
+        buildable = obj.buildable if isinstance(obj, Schedule) else None
+        put_emitted_code(disk_key, code, target=target, buildable=buildable)
     if sched_key is not None:
         if len(_GENERATED_CODE_SCHED) >= 256:
             _GENERATED_CODE_SCHED.clear()

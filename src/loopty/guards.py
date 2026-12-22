@@ -1921,7 +1921,6 @@ class NativeCDispatch:
         fast_math: bool | None = None,
     ) -> None:
         import ctypes
-        import hashlib
         import subprocess
         import tempfile
         from pathlib import Path
@@ -1982,16 +1981,50 @@ class NativeCDispatch:
             fast_math=fast_math,
         )
         self._compile_flags = compile_flags
-        key_payload = f"{cc}\n{' '.join(compile_flags)}\n{self._c_source}"
-        cache_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
+        from loopty._disk_cache import (
+            cache_root,
+            get_native_lib,
+            native_lib_key,
+            put_native_lib,
+        )
+
+        cache_key = native_lib_key(
+            cc=cc,
+            c_source=self._c_source,
+            cflags=("-O3", "-fPIC", "-shared", *compile_flags),
+            libraries=("m",),
+            fn_name=fn_name,
+            kind="native_dispatch_so",
+        )
+        root = cache_root()
+        mem_key = f"{root}:{cache_key}" if root is not None else None
         with _NATIVE_C_LOCK:
-            lib = _NATIVE_C_LIB_CACHE.get(cache_key)
+            lib = _NATIVE_C_LIB_CACHE.get(mem_key) if mem_key is not None else None
+            if lib is None and root is not None:
+                cached_so = get_native_lib(cache_key, suffix=".so")
+                if cached_so is not None:
+                    try:
+                        lib = ctypes.CDLL(str(cached_so))
+                        meta_path = cached_so.with_suffix(".meta.json")
+                        if meta_path.is_file():
+                            import json as _json
+
+                            meta = _json.loads(meta_path.read_text(encoding="utf-8"))
+                            if isinstance(meta.get("effective_flags"), list):
+                                self._compile_flags = tuple(meta["effective_flags"])
+                    except OSError:
+                        try:
+                            cached_so.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        lib = None
             if lib is None:
-                cache_dir = Path(tempfile.gettempdir()) / "loopty_native_dispatch"
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                c_path = cache_dir / f"{fn_name}_{cache_key}.c"
-                so_path = cache_dir / f"{fn_name}_{cache_key}.so"
-                if not so_path.exists():
+                with tempfile.TemporaryDirectory(
+                    prefix="loopty_native_dispatch_"
+                ) as build_dir:
+                    bdir = Path(build_dir)
+                    c_path = bdir / f"{fn_name}.c"
+                    so_path = bdir / f"{fn_name}.so"
                     c_path.write_text(self._c_source, encoding="utf-8")
                     cmd = [
                         cc,
@@ -2026,8 +2059,26 @@ class NativeCDispatch:
                         self._compile_flags = fallback_flags
                     elif done.returncode != 0:
                         done.check_returncode()
-                lib = ctypes.CDLL(str(so_path))
-                _NATIVE_C_LIB_CACHE[cache_key] = lib
+                    stored = (
+                        put_native_lib(
+                            cache_key,
+                            so_path,
+                            suffix=".so",
+                            meta={
+                                "fn_name": fn_name,
+                                "cc": cc,
+                                "effective_flags": list(self._compile_flags),
+                            },
+                        )
+                        if root is not None
+                        else None
+                    )
+                    if stored is not None:
+                        lib = ctypes.CDLL(str(stored))
+                    else:
+                        lib = ctypes.CDLL(str(so_path))
+            if mem_key is not None:
+                _NATIVE_C_LIB_CACHE[mem_key] = lib
 
         fn = getattr(lib, fn_name)
         fn.argtypes = argtypes

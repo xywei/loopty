@@ -28,6 +28,7 @@ from loopty import __version__
 __all__ = [
     "RunVerb",
     "build_parser",
+    "cache",
     "calibrate",
     "check",
     "collect",
@@ -751,6 +752,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="overwrite existing skill files if their contents differ",
     )
+
+    cache_p = verbs.add_parser(
+        "cache",
+        help="inspect or clear Loopty's persistent on-disk cache",
+    )
+    cache_sub = cache_p.add_subparsers(dest="cache_action")
+    cache_stats_p = cache_sub.add_parser(
+        "stats", help="show persistent disk cache location, sizes, and entry counts"
+    )
+    cache_stats_p.add_argument(
+        "--json", action="store_true", help="print stats as JSON"
+    )
+    cache_clear_p = cache_sub.add_parser(
+        "clear", help="remove cached binaries, emitted code, ISL verdicts, and builds"
+    )
+    cache_clear_p.add_argument(
+        "--tier",
+        action="append",
+        choices=("builds", "native_libs", "emitted_code", "isl_verdicts"),
+        default=None,
+        help="specific tier(s) to clear (repeatable; default: all tiers)",
+    )
+    cache_clear_p.add_argument(
+        "--json", action="store_true", help="print clear summary as JSON"
+    )
     return parser
 
 
@@ -1301,6 +1327,47 @@ def install_skill(args: Any) -> int:
     return 1 if result.conflicts else 0
 
 
+def cache(args: Any) -> int:
+    """Inspect or clear Loopty's persistent on-disk cache (``loopty cache``)."""
+    import json
+
+    from loopty._disk_cache import clear_disk_cache, disk_cache_stats
+
+    action = getattr(args, "cache_action", None) or "stats"
+    as_json = bool(getattr(args, "json", False))
+    if action == "clear":
+        tiers = getattr(args, "tier", None)
+        summary = clear_disk_cache(tiers=tiers)
+        if as_json:
+            print(json.dumps(summary, indent=2, sort_keys=True))
+        else:
+            mb = summary["freed_bytes"] / (1024 * 1024)
+            print(
+                f"cleared {summary['removed_files']} file(s) "
+                f"({mb:.2f} MiB) from Loopty disk cache"
+            )
+        return 0
+    stats = disk_cache_stats()
+    if as_json:
+        print(json.dumps(stats, indent=2, sort_keys=True))
+    else:
+        status = "enabled" if stats["enabled"] else "disabled"
+        total_mb = stats["total_bytes"] / (1024 * 1024)
+        cap = (
+            f"{stats['max_bytes'] / (1024 * 1024):.1f} MiB"
+            if stats["max_bytes"] is not None
+            else "unlimited"
+        )
+        print(f"Loopty persistent disk cache: {status}")
+        print(f"  root:    {stats['root']}")
+        entries = stats["total_entries"]
+        print(f"  usage:   {total_mb:.2f} MiB / {cap} ({entries} entries)")
+        for tier, info in stats["tiers"].items():
+            t_mb = info["bytes"] / (1024 * 1024)
+            print(f"  {tier:13s} {info['entries']:6d} entries  ({t_mb:.2f} MiB)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``loopty`` console script."""
     parser = build_parser()
@@ -1318,6 +1385,7 @@ def main(argv: list[str] | None = None) -> int:
         "calibrate": calibrate,
         "skill": skill,
         "install-skill": install_skill,
+        "cache": cache,
     }
     return dispatch.get(args.verb, check)(args)
 
