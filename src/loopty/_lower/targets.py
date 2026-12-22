@@ -790,7 +790,13 @@ class _ReadDeclining:
 
 
 class _ProcessCompiler(CCompiler):
-    """loopy's C compiler, with one build directory per process, removed at exit."""
+    """loopy's C compiler, with one build directory per process, removed at exit.
+
+    Compiled shared libraries are also persisted in Loopty's content-addressed
+    on-disk cache (:mod:`loopty._disk_cache`) so cross-process runs skip
+    redundant ``gcc``/``clang`` invocations when the C source, compiler
+    identity, flags, and ABI match.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -808,11 +814,70 @@ class _ProcessCompiler(CCompiler):
             )
             return self._build_in_process(*args, **kwargs)
 
+    def _disk_cache_key(
+        self,
+        name: str,
+        code: str,
+        *,
+        debug: bool = False,
+        extra_build_options: Any = (),
+    ) -> tuple[str, str]:
+        from loopty._disk_cache import native_lib_key
+
+        tc = self.toolchain
+        so_ext = str(getattr(tc, "so_ext", ".so") or ".so")
+        key = native_lib_key(
+            cc=str(getattr(tc, "cc", "gcc")),
+            c_source=code,
+            cflags=(*getattr(tc, "cflags", ()), *extra_build_options),
+            ldflags=tuple(getattr(tc, "ldflags", ())),
+            libraries=tuple(getattr(tc, "libraries", ())),
+            library_dirs=tuple(getattr(tc, "library_dirs", ())),
+            include_dirs=tuple(getattr(tc, "include_dirs", ())),
+            defines=tuple(getattr(tc, "defines", ())),
+            undefines=tuple(getattr(tc, "undefines", ())),
+            fn_name=name,
+            debug=bool(debug),
+            source_suffix=str(getattr(self, "source_suffix", "c")),
+            kind="loopy_c_so",
+        )
+        return key, so_ext
+
     def _build_in_process(self, *args: Any, **kwargs: Any) -> Any:
         if self._owner != os.getpid():
             self.tempdir = tempfile.mkdtemp(prefix="tmp_loopy")
             self._owner = os.getpid()
             self._removed = False
+
+        import ctypes
+        from pathlib import Path
+
+        from loopty._disk_cache import cache_root, get_native_lib, put_native_lib
+
+        name = args[0] if len(args) >= 1 else kwargs.get("name", "")
+        code = args[1] if len(args) >= 2 else kwargs.get("code", "")
+        debug = args[2] if len(args) >= 3 else kwargs.get("debug", False)
+        extra_opts = (
+            args[5] if len(args) >= 6 else kwargs.get("extra_build_options", ())
+        )
+
+        cache_key: str | None = None
+        so_ext = ".so"
+        if isinstance(name, str) and isinstance(code, str) and cache_root() is not None:
+            cache_key, so_ext = self._disk_cache_key(
+                name, code, debug=bool(debug), extra_build_options=extra_opts
+            )
+            cached = get_native_lib(cache_key, suffix=so_ext)
+            if cached is not None:
+                try:
+                    return ctypes.CDLL(str(cached))
+                except OSError:
+                    # Corrupted or incompatible cached binary: evict and rebuild.
+                    try:
+                        cached.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
         if self._removed:
             # An earlier-registered application exit handler can still build.
             # Its build must clean up here since our exit handler already ran.
@@ -821,8 +886,35 @@ class _ProcessCompiler(CCompiler):
             ) as directory:
                 late = copy.copy(self)
                 late.tempdir = directory
-                return CCompiler.build(late, *args, **kwargs)
-        return super().build(*args, **kwargs)
+                built = CCompiler.build(late, *args, **kwargs)
+                if cache_key is not None and getattr(built, "_name", None):
+                    stored = put_native_lib(
+                        cache_key,
+                        Path(built._name),
+                        suffix=so_ext,
+                        meta={"fn_name": name, "cc": str(self.toolchain.cc)},
+                    )
+                    if stored is not None:
+                        try:
+                            return ctypes.CDLL(str(stored))
+                        except OSError:
+                            pass
+                return built
+
+        built = super().build(*args, **kwargs)
+        if cache_key is not None and getattr(built, "_name", None):
+            stored = put_native_lib(
+                cache_key,
+                Path(built._name),
+                suffix=so_ext,
+                meta={"fn_name": name, "cc": str(self.toolchain.cc)},
+            )
+            if stored is not None:
+                try:
+                    return ctypes.CDLL(str(stored))
+                except OSError:
+                    pass
+        return built
 
     def _tempname(self, name: str) -> str:
         """``name`` as it is, so that codepy keeps a kernel's source in its entry."""

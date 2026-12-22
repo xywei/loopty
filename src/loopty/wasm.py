@@ -1002,6 +1002,32 @@ def _compile_c_to_wasm(
         else ["-mno-simd128", "-mnontrapping-fptoint", "-mbulk-memory", "-msign-ext"]
     )
 
+    from loopty._disk_cache import (
+        cache_root,
+        get_wasm_bytes,
+        native_lib_key,
+        put_wasm_bytes,
+    )
+
+    wasm_cache_key: str | None = None
+    if cache_root() is not None:
+        wasm_cache_key = native_lib_key(
+            cc=tc.compiler,
+            c_source=c_source,
+            cflags=(f"-O{opt_level}", *clang_feats, *math_flags),
+            extra={
+                "tc_kind": tc.kind,
+                "linker": tc.linker,
+                "stack_size": stack_size,
+                "simd128": simd128,
+                "relaxed_simd": relaxed_simd,
+            },
+            kind="wasm_bin",
+        )
+        cached_wasm = get_wasm_bytes(wasm_cache_key)
+        if cached_wasm is not None:
+            return cached_wasm
+
     with tempfile.TemporaryDirectory(prefix="loopty_wasm_") as tmpdir:
         tmp = Path(tmpdir)
         src_path, wasm_path = tmp / "kernels.c", tmp / "kernels.wasm"
@@ -1104,7 +1130,10 @@ def _compile_c_to_wasm(
                 raise RuntimeError(f"emcc wasm32 compilation failed:\n{r.stderr}")
         else:
             raise RuntimeError(f"unsupported toolchain kind: {tc.kind!r}")
-        return wasm_path.read_bytes(), tc.kind
+        wasm_bytes = wasm_path.read_bytes()
+        if wasm_cache_key is not None:
+            put_wasm_bytes(wasm_cache_key, wasm_bytes, tc.kind)
+        return wasm_bytes, tc.kind
 
 
 def _infer_fast_math(terms: Mapping[str, Any]) -> bool:

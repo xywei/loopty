@@ -16,7 +16,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-__all__ = ["UnsafeBuildCache", "clear", "digest", "location"]
+__all__ = [
+    "UnsafeBuildCache",
+    "clear",
+    "clear_disk_cache",
+    "digest",
+    "disk_cache_stats",
+    "location",
+]
 
 #: The environment variable that names the directory, or ``off``.
 ENVIRONMENT = "LOOPTY_BUILD_CACHE"
@@ -31,13 +38,34 @@ class UnsafeBuildCache(UserWarning):
 
 def location() -> Path | None:
     """The directory builds are kept in, or ``None`` with the cache off."""
+    from loopty._disk_cache import is_disabled
+
+    if is_disabled():
+        return None
     named = os.environ.get(ENVIRONMENT, "").strip()
     if named.lower() == "off":
         return None
     if named:
         return Path(named).expanduser()
+    cache_dir = os.environ.get("LOOPTY_CACHE_DIR", "").strip()
+    if cache_dir:
+        return Path(cache_dir).expanduser() / "builds"
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join("~", ".cache")
     return Path(base).expanduser() / "loopty" / "builds"
+
+
+def disk_cache_stats() -> dict[str, Any]:
+    """Return sizes, entry counts, and session hit/miss stats for the disk cache."""
+    from loopty._disk_cache import disk_cache_stats as _stats
+
+    return _stats()
+
+
+def clear_disk_cache(*, tiers: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """Clear Loopty's persistent on-disk cache across ``tiers`` (default: all)."""
+    from loopty._disk_cache import clear_disk_cache as _clear
+
+    return _clear(tiers=tiers)
 
 
 def clear() -> int:
@@ -238,7 +266,7 @@ def _read_code() -> dict[str, Any]:
             found.append((name, None))
             continue
         root = Path(module.__file__).parent
-        if name in _BY_VERSION:
+        if name in _BY_VERSION or name in ("loopy", "pymbolic", "pytools"):
             version = _released(name, root)
             if version is not None:
                 found.append((name, version))
@@ -408,7 +436,21 @@ class _Writer(pickle.Pickler):
     def persistent_id(self, obj: Any) -> Any:
         if obj is None or isinstance(obj, bool | int | float | str | bytes):
             return None
-        return self._tokens.get(id(obj))
+        token = self._tokens.get(id(obj))
+        if token is not None:
+            return token
+        # islpy's built-in Map/BasicMap pickler fails with
+        # ``RuntimeError: non-unique var name`` when domain and range share dim
+        # names (e.g. multi-statement @program dependences with dim 's').
+        # Canonical ISL string round-trips preserving exact space, dim names,
+        # constraints, and DEFAULT_CONTEXT.
+        kind = type(obj)
+        if kind.__module__.startswith("islpy") and kind.__name__ in (
+            "Map",
+            "BasicMap",
+        ):
+            return ("isl_map", kind.__name__, obj.to_str())
+        return None
 
 
 class _Reader(pickle.Unpickler):
@@ -417,6 +459,15 @@ class _Reader(pickle.Unpickler):
         self._parts = parts
 
     def persistent_load(self, token: Any) -> Any:
+        if (
+            isinstance(token, tuple)
+            and len(token) == 3
+            and token[0] == "isl_map"
+            and token[1] in ("Map", "BasicMap")
+        ):
+            import islpy as isl
+
+            return getattr(isl, token[1])(token[2])
         return self._parts[token]
 
 
@@ -488,6 +539,11 @@ def write(entry: str, term: Any, values: dict[str, Any]) -> bool:
             if len(_MEMORY_CACHE) >= 256:
                 _MEMORY_CACHE.clear()
             _MEMORY_CACHE[(where, entry)] = ((st.st_size, st.st_mtime_ns), term, values)
+            from loopty._disk_cache import _maybe_evict_after_write, cache_root
+
+            root = cache_root()
+            if root is not None and where == root / "builds":
+                _maybe_evict_after_write(st.st_size)
         except OSError:
             pass
     except Exception:  # noqa: BLE001 - a build that does not pickle is not kept

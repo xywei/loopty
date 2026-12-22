@@ -85,12 +85,14 @@ _EXPORTS = {
     "atomic_min": "loopty.arr",
     "atomic_or": "loopty.arr",
     "auto_tile": "loopty.autotile",
+    "clear_disk_cache": "loopty._disk_cache",
     "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.wasm",
     "compile_wasm_module": "loopty.wasm",
     "declare_domain": "loopty.domain",
     "default_isl_max_ops": "loopty._isl_quota",
     "dims": "lanky.terms",
+    "disk_cache_stats": "loopty._disk_cache",
     "domain_product": "loopty.domain",
     "emit_code": "loopty.executor",
     "emit_pipeline_c": "loopty.pipeline",
@@ -304,6 +306,12 @@ if TYPE_CHECKING:
     from lanky.prelude import Bool, Complex, Int, Nat, Real
     from lanky.terms import Dim, dims
 
+    from loopty._disk_cache import (
+        clear_disk_cache as clear_disk_cache,
+    )
+    from loopty._disk_cache import (
+        disk_cache_stats as disk_cache_stats,
+    )
     from loopty._isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
     from loopty._skill import skill_path
     from loopty.arr import (
