@@ -1844,10 +1844,82 @@ def _c_type_to_ctypes(ctype: str) -> tuple[TypingAny, bool]:
     return mapping[base], False
 
 
+def _dispatch_schedule_build_options(dispatch: DispatchSchedule) -> tuple[str, ...]:
+    """Collect unique host C ``build_options`` from all branches and fallback."""
+    seen: list[str] = []
+    schedules = [*(br.schedule for br in dispatch.branches), dispatch.fallback]
+    for sched in schedules:
+        kernel = getattr(sched, "kernel", None)
+        entry = getattr(kernel, "default_entrypoint", kernel)
+        opts = getattr(getattr(entry, "options", None), "build_options", None) or ()
+        for flag in opts:
+            s = str(flag)
+            if s not in seen:
+                seen.append(s)
+    return tuple(seen)
+
+
+def _omp_flags_for_c_source(c_source: str) -> tuple[str, ...]:
+    """Return OpenMP compiler flags needed for pragmas present in ``c_source``."""
+    if any(
+        tok in c_source
+        for tok in ("#pragma omp parallel", "#pragma omp for", "#pragma omp atomic")
+    ):
+        return ("-fopenmp",)
+    if "#pragma omp simd" in c_source or "#pragma omp" in c_source:
+        return ("-fopenmp-simd",)
+    return ()
+
+
+def _collect_dispatch_c_flags(
+    dispatch: DispatchSchedule,
+    c_source: str,
+    *,
+    native: bool | None = None,
+    fast_math: bool | None = None,
+) -> tuple[str, ...]:
+    """Resolve safe C compiler flags for :class:`NativeCDispatch`."""
+    from loopty.fast_math import c_compiler_flags, math_policy_for
+
+    base_policy = math_policy_for(dispatch.fallback)
+    if fast_math is True:
+        policy = math_policy_for(dispatch.fallback, exactness="approx")
+    elif fast_math is False:
+        target_ex = "exact" if base_policy.exactness == "exact" else "reassoc"
+        policy = math_policy_for(dispatch.fallback, exactness=target_ex)
+    else:
+        policy = base_policy
+
+    sched_opts = _dispatch_schedule_build_options(dispatch)
+    want_native = ("-march=native" in sched_opts) if native is None else bool(native)
+
+    flags: list[str] = []
+    for flag in _omp_flags_for_c_source(c_source):
+        if flag not in flags:
+            flags.append(flag)
+    if want_native:
+        for flag in ("-march=native", "-fno-math-errno", "-fno-trapping-math"):
+            if flag not in flags:
+                flags.append(flag)
+    for flag in ("-fwrapv", "-fno-math-errno", "-fno-trapping-math"):
+        if flag in sched_opts and flag not in flags:
+            flags.append(flag)
+    for flag in c_compiler_flags(policy):
+        if flag not in flags:
+            flags.append(flag)
+    return tuple(flags)
+
+
 class NativeCDispatch:
     """Zero-Python-branching native C dispatcher compiled from branch-hoisted C."""
 
-    def __init__(self, dispatch: DispatchSchedule) -> None:
+    def __init__(
+        self,
+        dispatch: DispatchSchedule,
+        *,
+        native: bool | None = None,
+        fast_math: bool | None = None,
+    ) -> None:
         import ctypes
         import hashlib
         import subprocess
@@ -1855,7 +1927,6 @@ class NativeCDispatch:
         from pathlib import Path
 
         from loopty._pipeline.arena import _find_c_compiler
-        from loopty.fast_math import c_compiler_flags, math_policy_for
 
         for br in dispatch.branches:
             if br.guard.to_c_expr() is None:
@@ -1903,35 +1974,58 @@ class NativeCDispatch:
                     size_extractors[ax_name] = (pname, ax_idx)
         self._size_extractors = size_extractors
 
-        cache_key = hashlib.sha256(self._c_source.encode("utf-8")).hexdigest()[:24]
+        cc = _find_c_compiler()
+        compile_flags = _collect_dispatch_c_flags(
+            dispatch,
+            self._c_source,
+            native=native,
+            fast_math=fast_math,
+        )
+        self._compile_flags = compile_flags
+        key_payload = f"{cc}\n{' '.join(compile_flags)}\n{self._c_source}"
+        cache_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
         with _NATIVE_C_LOCK:
             lib = _NATIVE_C_LIB_CACHE.get(cache_key)
             if lib is None:
-                cc = _find_c_compiler()
-                policy = math_policy_for(dispatch.fallback)
-                extra_flags = list(c_compiler_flags(policy))
                 cache_dir = Path(tempfile.gettempdir()) / "loopty_native_dispatch"
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 c_path = cache_dir / f"{fn_name}_{cache_key}.c"
                 so_path = cache_dir / f"{fn_name}_{cache_key}.so"
                 if not so_path.exists():
                     c_path.write_text(self._c_source, encoding="utf-8")
-                    omp_flags = (
-                        ["-fopenmp"] if "#pragma omp" in self._c_source else []
-                    )
                     cmd = [
                         cc,
                         "-O3",
                         "-fPIC",
                         "-shared",
-                        *omp_flags,
-                        *extra_flags,
+                        *compile_flags,
                         str(c_path),
                         "-o",
                         str(so_path),
                         "-lm",
                     ]
-                    subprocess.run(cmd, check=True, capture_output=True)
+                    done = subprocess.run(cmd, check=False, capture_output=True)
+                    if done.returncode != 0 and "-fopenmp-simd" in compile_flags:
+                        # Some C toolchains lack -fopenmp-simd; retry with -fopenmp.
+                        fallback_flags = tuple(
+                            "-fopenmp" if f == "-fopenmp-simd" else f
+                            for f in compile_flags
+                        )
+                        cmd = [
+                            cc,
+                            "-O3",
+                            "-fPIC",
+                            "-shared",
+                            *fallback_flags,
+                            str(c_path),
+                            "-o",
+                            str(so_path),
+                            "-lm",
+                        ]
+                        done = subprocess.run(cmd, check=True, capture_output=True)
+                        self._compile_flags = fallback_flags
+                    elif done.returncode != 0:
+                        done.check_returncode()
                 lib = ctypes.CDLL(str(so_path))
                 _NATIVE_C_LIB_CACHE[cache_key] = lib
 
@@ -1944,6 +2038,11 @@ class NativeCDispatch:
     def c_source(self) -> str:
         """The compiled branch-hoisted C translation unit."""
         return self._c_source
+
+    @property
+    def compile_flags(self) -> tuple[str, ...]:
+        """Compiler optimization, ISA, and OpenMP flags used to build this dispatch."""
+        return self._compile_flags
 
     @property
     def dispatch_schedule(self) -> DispatchSchedule:
@@ -2219,10 +2318,29 @@ class DispatchSchedule:
         """Emit branch-hoisted C, Wasm, or OpenCL dispatch source code."""
         return _emit_dispatch_code(self, target=target)
 
-    def compile_c(self) -> NativeCDispatch:
-        """Compile a zero-Python-overhead branch-hoisted native C dispatcher."""
+    def compile_c(
+        self,
+        *,
+        native: bool | None = None,
+        fast_math: bool | None = None,
+    ) -> NativeCDispatch:
+        """Compile a zero-Python-overhead branch-hoisted native C dispatcher.
+
+        Parameters
+        ----------
+        native:
+            When ``True``, pass ``-march=native`` (plus ``-fno-math-errno`` and
+            ``-fno-trapping-math``). When ``False``, compile for a portable ISA.
+            When ``None`` (default), inherit ``-march=native`` automatically if
+            any branch or fallback schedule applied :meth:`Schedule.with_host_isa`.
+        fast_math:
+            Optional exactness override: ``True`` requests ``exactness="approx"``
+            (refused on ``"exact"`` kernels), ``False`` disables ``-ffast-math``
+            while preserving legal FMA contraction, and ``None`` uses the
+            schedule's inferred :class:`~loopty.fast_math.MathPolicy`.
+        """
         sched = self if self.target == "c" else self.retarget("c")
-        return NativeCDispatch(sched)
+        return NativeCDispatch(sched, native=native, fast_math=fast_math)
 
     def retarget(self, target: str) -> DispatchSchedule:
         """Return a new :class:`DispatchSchedule` targeting ``target``."""

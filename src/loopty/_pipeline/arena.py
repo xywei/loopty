@@ -1832,7 +1832,9 @@ def _emit_pipeline_c_bundle(
             else:
                 raw_c = _cached_loopy_device_code(lp_kernel, lowering)
                 st_math = "#include <math.h>" in raw_c
-                cleaned = _strip_headers_and_pragmas(raw_c, simd128=use_simd)
+                cleaned = _strip_headers_and_pragmas(
+                    raw_c, simd128=use_simd, preserve_openmp=(target == "c")
+                )
                 helpers_list, main_fn = _split_helpers_and_body(cleaned, fn_name)
                 helpers = tuple(helpers_list)
                 arg_sig = tuple(
@@ -2086,6 +2088,7 @@ class CompiledPipeline:
     _lib_path: Path | None = field(default=None, repr=False)
     _wasm_module: Any = field(default=None, repr=False)
     _invocation_count: int = field(default=0, repr=False)
+    compile_flags: tuple[str, ...] = ()
 
     @property
     def entrypoint_name(self) -> str:
@@ -2246,6 +2249,55 @@ def _host_c_math_flags(
     return c_compiler_flags(policy)
 
 
+def _pipeline_host_c_flags(
+    pipeline: Pipeline,
+    c_source: str,
+    *,
+    native: bool | None = None,
+    fast_math: bool = False,
+    math_policy: Any = None,
+) -> tuple[str, ...]:
+    """Resolve OpenMP, host-ISA, and math flags for host C pipeline compilation."""
+    math_flags = _host_c_math_flags(fast_math=fast_math, math_policy=math_policy)
+    stage_opts: list[str] = []
+
+    def _walk_stages(stages: Sequence[Any]) -> None:
+        for st in stages:
+            if hasattr(st, "body") and isinstance(st.body, Sequence):
+                _walk_stages(st.body)
+            sched = getattr(st, "schedule", None)
+            kernel = getattr(sched, "kernel", None)
+            entry = getattr(kernel, "default_entrypoint", kernel)
+            opts = getattr(getattr(entry, "options", None), "build_options", None) or ()
+            for flag in opts:
+                s = str(flag)
+                if s not in stage_opts:
+                    stage_opts.append(s)
+
+    _walk_stages(getattr(pipeline, "stages", ()))
+    want_native = ("-march=native" in stage_opts) if native is None else bool(native)
+
+    flags: list[str] = []
+    if any(
+        tok in c_source
+        for tok in ("#pragma omp parallel", "#pragma omp for", "#pragma omp atomic")
+    ):
+        flags.append("-fopenmp")
+    elif "#pragma omp simd" in c_source or "#pragma omp" in c_source:
+        flags.append("-fopenmp-simd")
+    if want_native:
+        for flag in ("-march=native", "-fno-math-errno", "-fno-trapping-math"):
+            if flag not in flags:
+                flags.append(flag)
+    for flag in ("-fwrapv", "-fno-math-errno", "-fno-trapping-math"):
+        if flag in stage_opts and flag not in flags:
+            flags.append(flag)
+    for flag in math_flags:
+        if flag not in flags:
+            flags.append(flag)
+    return tuple(flags)
+
+
 def compile_pipeline(
     pipeline: Pipeline,
     *,
@@ -2257,6 +2309,7 @@ def compile_pipeline(
     relaxed_simd: bool = False,
     fast_math: bool = False,
     math_policy: Any = None,
+    native: bool | None = None,
 ) -> CompiledPipeline:
     """Compile a :class:`Pipeline` into a single-entrypoint C or Wasm binary."""
     import ctypes
@@ -2325,10 +2378,16 @@ def compile_pipeline(
             _wasm_module=wmod,
         )
 
-    math_flags = _host_c_math_flags(fast_math=fast_math, math_policy=math_policy)
+    extra_flags = _pipeline_host_c_flags(
+        pipeline,
+        c_source,
+        native=native,
+        fast_math=fast_math,
+        math_policy=math_policy,
+    )
     cc = _find_c_compiler()
     digest = hashlib.sha256(
-        f"{c_source}\nO{opt_level}\n{' '.join(math_flags)}".encode()
+        f"{cc}\n{c_source}\nO{opt_level}\n{' '.join(extra_flags)}".encode()
     ).hexdigest()[:16]
     cache_dir = Path(tempfile.gettempdir()) / "loopty_pipeline_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -2339,9 +2398,20 @@ def compile_pipeline(
         c_path.write_text(c_source, encoding="utf-8")
         res = subprocess.run(
             [cc, "-std=c99", f"-O{int(opt_level)}", "-shared", "-fPIC",
-             *math_flags, str(c_path), "-o", str(tmp_so), "-lm"],
+             *extra_flags, str(c_path), "-o", str(tmp_so), "-lm"],
             capture_output=True, text=True, check=False,
         )
+        if res.returncode != 0 and "-fopenmp-simd" in extra_flags:
+            fallback_flags = tuple(
+                "-fopenmp" if f == "-fopenmp-simd" else f for f in extra_flags
+            )
+            res = subprocess.run(
+                [cc, "-std=c99", f"-O{int(opt_level)}", "-shared", "-fPIC",
+                 *fallback_flags, str(c_path), "-o", str(tmp_so), "-lm"],
+                capture_output=True, text=True, check=False,
+            )
+            if res.returncode == 0:
+                extra_flags = fallback_flags
         if res.returncode != 0:
             raise RuntimeError(
                 f"failed to compile pipeline {pipeline.name!r} with {cc}:\n"
@@ -2359,7 +2429,7 @@ def compile_pipeline(
     return CompiledPipeline(
         pipeline=pipeline, target="c", c_source=c_source,
         sig_params=tuple(sig_params), static_arena_plan=static_plan,
-        _ctypes_fn=fn, _lib_path=so_path,
+        _ctypes_fn=fn, _lib_path=so_path, compile_flags=extra_flags,
     )
 
 

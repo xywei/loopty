@@ -379,7 +379,9 @@ def detect_wasm_runtime(preferred: str | None = None) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _strip_headers_and_pragmas(c_source: str, *, simd128: bool = True) -> str:
+def _strip_headers_and_pragmas(
+    c_source: str, *, simd128: bool = True, preserve_openmp: bool = False
+) -> str:
     lines: list[str] = []
     for line in c_source.splitlines():
         stripped = line.strip()
@@ -387,13 +389,14 @@ def _strip_headers_and_pragmas(c_source: str, *, simd128: bool = True) -> str:
             continue
         if stripped.startswith("#pragma GCC"):
             continue
-        if _OMP_SIMD_RE.match(stripped):
-            if simd128:
-                indent = line[: len(line) - len(line.lstrip())]
-                lines.append(f"{indent}#pragma clang loop vectorize(enable)")
-            continue
-        if _OMP_ANY_RE.match(stripped):
-            continue
+        if not preserve_openmp:
+            if _OMP_SIMD_RE.match(stripped):
+                if simd128:
+                    indent = line[: len(line) - len(line.lstrip())]
+                    lines.append(f"{indent}#pragma clang loop vectorize(enable)")
+                continue
+            if _OMP_ANY_RE.match(stripped):
+                continue
         lines.append(line)
     return "\n".join(lines).strip()
 
