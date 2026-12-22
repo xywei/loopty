@@ -331,9 +331,10 @@ def _enclosing_local_axes(
 ) -> list[tuple[int, str, int, int]]:
     """Sorted ``(axis_num, iname, max_extent, base)`` for enclosing ``l.*`` loops."""
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff
     from loopy.kernel.data import LocalInameTag
     from loopy.kernel.tools import get_hw_axis_base_for_codegen
+
+    from loopty._isl_bridge import static_max_of_pw_aff
 
     locals_found: list[tuple[int, str, int, int]] = []
     for name in sorted(insn.within_inames):
@@ -349,7 +350,7 @@ def _enclosing_local_axes(
             )
         size = entry.get_iname_bounds(name).size
         try:
-            max_aff = as_isl(static_max_of_pw_aff(size, constants_only=True))
+            max_aff = static_max_of_pw_aff(size, constants_only=True)
             max_val = max_aff.get_constant_val()
             if not max_val.is_int():
                 raise StaticValueFindingError("non-integer constant upper bound")

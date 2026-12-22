@@ -3320,7 +3320,7 @@ def trace(
             params.append((parameter, annotation))
             sym_by_name[parameter] = Var(parameter)
     body_local_types: list[tuple[str, ArrType]] = []
-    body_sym: dict[str, SymArr] = {}
+    body_sym: dict[str, Any] = {}
     if body_specs:
         param_scratch_names = set(getattr(kernel, "_param_scratch", ()) or ())
         public_sizes: set[str] = set()
@@ -3331,11 +3331,24 @@ def trace(
                 public_sizes |= _free_size_names(ptyp.shape_terms)
             else:
                 public_sizes.add(pname)
+        body_size_errors = getattr(kernel, "_body_size_errors", None) or {}
+        for sname in getattr(kernel, "_bare_size_symbols", ()) or ():
+            if sname in public_sizes:
+                body_sym[f"__size__:{sname}"] = Var(sname)
         for local_name, annotation in body_specs.items():
             arrtype = array_type(annotation, all_specs, local_name)
             needed_sizes = _free_size_names(arrtype.shape_terms)
             missing = sorted(needed_sizes - public_sizes)
             if missing:
+                for sym in missing:
+                    reason = body_size_errors.get((local_name, sym))
+                    if reason is not None:
+                        raise TraceError(
+                            f"local array {local_name!r} in {name} uses size "
+                            f"symbol {sym!r} which {reason}; every dimension "
+                            "must be an affine integer expression of constants "
+                            "or kernel parameters"
+                        )
                 missing_str = ", ".join(missing)
                 raise TraceError(
                     f"local array {local_name!r} in {name} uses unresolved size "

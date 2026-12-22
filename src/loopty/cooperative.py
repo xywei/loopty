@@ -338,8 +338,7 @@ def verify_local_barriers(
     local_temps: Sequence[str] = (),
 ) -> _CheckedExchange:
     """Verify uniform barriers and race-free ``__local`` reuse for a schedule."""
-    from loopy.isl_helpers import static_max_of_pw_aff
-
+    from loopty._isl_bridge import static_max_of_pw_aff
     from loopty.hoist import hoist_invariants
 
     array_names = tuple(dict.fromkeys(arrays))
@@ -390,10 +389,8 @@ def verify_local_barriers(
                 width = entry.get_constant_iname_length(iname)
             except StaticValueFindingError as exc:
                 try:
-                    max_aff = as_isl(
-                        static_max_of_pw_aff(
-                            entry.get_iname_bounds(iname).size, constants_only=True
-                        )
+                    max_aff = static_max_of_pw_aff(
+                        entry.get_iname_bounds(iname).size, constants_only=True
                     )
                     max_val = max_aff.get_constant_val()
                     if not max_val.is_int():

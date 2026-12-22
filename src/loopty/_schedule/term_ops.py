@@ -54,7 +54,7 @@ from loopty.isl_reading import declining_methods
 from loopty.lower import (
     _reduction_nesting,
 )
-from loopty.named import as_isl, domains_of, to_named, with_domains
+from loopty.named import domains_of, with_domains
 from loopty.term import Stmt, Term
 
 if TYPE_CHECKING:
@@ -1515,15 +1515,14 @@ class _ScheduleTermMixin:
         text: str,
     ) -> Schedule:
         """Stage a read-only input tile into local/private memory after split/fuse."""
-        from loopy.isl_helpers import static_max_of_pw_aff
-        from loopy.symbolic import (
-            SubstitutionMapper,
-            get_dependencies,
-            pw_aff_to_expr,
-        )
+        from loopy.symbolic import SubstitutionMapper, get_dependencies
         from pymbolic.mapper.substitutor import make_subst_func
 
-        from loopty.named import as_isl_set
+        from loopty._isl_bridge import (
+            as_isl_set,
+            pw_aff_to_expr,
+            static_max_of_pw_aff,
+        )
         from loopty.storage import UnsupportedStoragePlan
         from loopty.term import Access, Binder, Callsite, Stmt
         from loopty.window import normalize_pad, placement_of
@@ -1662,8 +1661,8 @@ class _ScheduleTermMixin:
                         diff_pw = ub_pw.align_params(cand_pw.get_space()).sub(
                             cand_pw.align_params(ub_pw.get_space())
                         )
-                        max_d = as_isl(
-                            static_max_of_pw_aff(to_named(diff_pw), constants_only=True)
+                        max_d = static_max_of_pw_aff(
+                            diff_pw, constants_only=True
                         ).get_constant_val()
                         if max_d.is_int() and int(max_d.to_python()) >= 0:
                             lb_aff = aff
@@ -1679,8 +1678,8 @@ class _ScheduleTermMixin:
                 lb_pw_const.align_params(ub_pw.get_space())
             )
             try:
-                max_off_val = as_isl(
-                    static_max_of_pw_aff(to_named(span_pw), constants_only=True)
+                max_off_val = static_max_of_pw_aff(
+                    span_pw, constants_only=True
                 ).get_constant_val()
                 if not max_off_val.is_int():
                     raise ValueError("non-integer tile extent")
@@ -1690,7 +1689,7 @@ class _ScheduleTermMixin:
                     f"{text}: tile axis {v} of {input_name} needs a constant "
                     "extent (add schedule.assume(...) for symbolic dimensions)"
                 ) from exc
-            lb_expr = pw_aff_to_expr(to_named(lb_pw_const))
+            lb_expr = pw_aff_to_expr(lb_pw_const)
             axis_lbs.append(lb_expr)
             axis_extents.append(extent)
             local_expr = (

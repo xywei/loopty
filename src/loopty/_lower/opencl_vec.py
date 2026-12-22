@@ -8,8 +8,13 @@ import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty._isl_bridge import (
+    as_isl_set,
+    intersect_params,
+    static_max_int,
+    static_min_int,
+)
 from loopty._lower.exprs import _names_in
-from loopty.named import as_isl, as_isl_set
 
 _OPENCL_VEC_DTYPES: frozenset[np.dtype] = frozenset(
     np.dtype(t)
@@ -49,7 +54,7 @@ def _isl_divisible(expr: Any, width: int, assumptions: Any) -> bool:
         not_div = isl.Set(
             f"[{param_str}] -> {{ : ({expr}) mod {width} != 0 }}"
         )
-        return a_set.intersect_params(not_div).is_empty()
+        return intersect_params(a_set, not_div).is_empty()
     except Exception:
         return False
 
@@ -161,27 +166,11 @@ def _split_vec_subscript(
 def _vec_iname_full_width(entry: Any, vec_iname: str) -> int | None:
     """Return constant width W in (2,4,8,16) if ``vec_iname`` has full lanes [0,W)."""
     import islpy as isl
-    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
-
-    def _const_int(val: Any) -> int | None:
-        if isinstance(val, int):
-            return val
-        raw = as_isl(val)
-        if hasattr(raw, "is_cst") and raw.is_cst():
-            if hasattr(raw, "get_constant_val"):
-                return int(raw.get_constant_val().to_python())
-            if hasattr(raw, "as_aff"):
-                return int(raw.as_aff().get_constant_val().to_python())
-        return None
 
     try:
         bounds = entry.get_iname_bounds(vec_iname, constants_only=True)
-        lo = _const_int(
-            static_min_of_pw_aff(bounds.lower_bound_pw_aff, constants_only=True)
-        )
-        hi = _const_int(
-            static_max_of_pw_aff(bounds.upper_bound_pw_aff, constants_only=True)
-        )
+        lo = static_min_int(bounds.lower_bound_pw_aff)
+        hi = static_max_int(bounds.upper_bound_pw_aff)
         if lo is None or hi is None:
             return None
         width = hi - lo + 1

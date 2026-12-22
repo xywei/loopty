@@ -663,9 +663,27 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             self._hoisted = made
         return made[1]
 
-    def compiled(self, queue: Any = None) -> Compiled | Any:
-        """The schedule built once, as a call on arrays where they are."""
-        from loopty.compiled import AdaptiveCompiled, Compiled, PolymorphicCompiled
+    def compiled(
+        self,
+        queue: Any = None,
+        *,
+        static_inputs: Any = (),
+        checking_once: Any = (),
+        auto_check_once: bool = False,
+    ) -> Compiled | Any:
+        """The schedule built once, as a call on arrays where they are.
+
+        ``static_inputs`` accepts parameter name(s), ``True``, or ``"auto"`` to
+        declare static index/offset arrays once at compile time (weakref-backed
+        ``checking_once`` per live buffer). ``auto_check_once=True`` enables
+        automatic weakref memoization for all read-only checked inputs.
+        """
+        from loopty.compiled import (
+            AdaptiveCompiled,
+            Compiled,
+            PolymorphicCompiled,
+            _apply_static_inputs,
+        )
 
         if self._target == "cuda":
             from loopty.cuda import compiled as cuda_compiled
@@ -681,6 +699,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             inner = AdaptiveCompiled(self, queue)
         else:
             inner = Compiled(self, queue)
+        inner = _apply_static_inputs(
+            inner,
+            static_inputs=static_inputs,
+            checking_once=checking_once,
+            auto_check_once=auto_check_once,
+        )
         prec_rt = self.__dict__.get("_precision_runtime")
         if prec_rt is not None:
             from loopty.precision import MixedPrecisionCompiled
@@ -690,6 +714,22 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 mp_meta, inner, queue=queue, per_array_specs=per_array_specs
             )
         return inner
+
+    def compile(
+        self,
+        queue: Any = None,
+        *,
+        static_inputs: Any = (),
+        checking_once: Any = (),
+        auto_check_once: bool = False,
+    ) -> Compiled | Any:
+        """Alias for :meth:`compiled` supporting ``static_inputs`` and auto-check."""
+        return self.compiled(
+            queue,
+            static_inputs=static_inputs,
+            checking_once=checking_once,
+            auto_check_once=auto_check_once,
+        )
 
     def launch(
         self,

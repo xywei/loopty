@@ -19,7 +19,6 @@ from constantdict import constantdict
 from loopy.kernel.function_interface import CallableKernel, ScalarCallable
 from loopy.kernel.tools import CallablesIDCollector
 from loopy.symbolic import Reduction as LoopyReduction
-from loopy.symbolic import set_to_cond_expr
 from loopy.target.pyopencl import (
     ExpressionToPyOpenCLCExpressionMapper,
     PyOpenCLCASTBuilder,
@@ -131,7 +130,7 @@ from loopty.flow import (
 from loopty.idx import linearize
 from loopty.isl_reading import declining
 from loopty.library import called_symbols, register_callables
-from loopty.named import to_named, to_named_set
+from loopty.named import to_named_set
 from loopty.names import check_names, rename
 from loopty.operations import (
     CODE_DIGEST,
@@ -3565,7 +3564,9 @@ def _narrowing_predicates(
         if extra.plain_is_universe():  # pragma: no cover - is_equal caught this
             continue
         try:
-            out.append(set_to_cond_expr(to_named(extra)))
+            from loopty._isl_bridge import set_to_cond_expr
+
+            out.append(set_to_cond_expr(extra))
         except Exception as exc:
             raise LoweringError(
                 f"the domain of {insn_id}, {domain}, is narrower than the "

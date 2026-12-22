@@ -9,8 +9,13 @@ import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty._isl_bridge import (
+    as_isl_set,
+    find_dim_by_name,
+    pw_aff_to_expr,
+    with_domains,
+)
 from loopty.handles import Statement
-from loopty.named import as_isl_set, to_named, with_domains
 
 __all__ = ["apply_mma_tile"]
 
@@ -260,7 +265,7 @@ def apply_mma_tile(
         ("K", red_node.domain, k_iname, k),
     ):
         dset = as_isl_set(dom_src)
-        pos = dset.find_dim_by_name(isl.dim_type.set, iname)
+        pos = find_dim_by_name(dset, isl.dim_type.set, iname)
         if pos < 0:
             raise ValueError(f"{text}: cannot resolve {dim_label} loop {iname!r}")
         dset, assm = isl.align_two(dset, check_assumptions)
@@ -299,9 +304,7 @@ def apply_mma_tile(
             )
         ext_val: Any = None
         if size_pw.n_piece() == 1:
-            from loopy.symbolic import pw_aff_to_expr
-
-            ext_val = pw_aff_to_expr(to_named(size_pw))
+            ext_val = pw_aff_to_expr(size_pw)
         if dim_label == "M":
             m_ext_expr = ext_val
         elif dim_label == "N":
@@ -347,7 +350,7 @@ def apply_mma_tile(
         if is_batched:
             b_iname = stmt.inames[0]
             b_dset = as_isl_set(stmt.domain)
-            b_pos = b_dset.find_dim_by_name(isl.dim_type.set, b_iname)
+            b_pos = find_dim_by_name(b_dset, isl.dim_type.set, b_iname)
             if b_pos >= 0:
                 b_dset, b_assm = isl.align_two(b_dset, check_assumptions)
                 b_dset = b_dset.intersect_params(b_assm).coalesce()
@@ -357,9 +360,7 @@ def apply_mma_tile(
                     .add_constant_val(1)
                 )
                 if b_size.n_piece() == 1:
-                    from loopy.symbolic import pw_aff_to_expr
-
-                    batch_ext_expr = pw_aff_to_expr(to_named(b_size))
+                    batch_ext_expr = pw_aff_to_expr(b_size)
         if (
             level == "wmma"
             and len(schedule._term.stmts) == 1

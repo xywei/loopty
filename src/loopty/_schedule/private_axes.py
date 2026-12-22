@@ -69,11 +69,10 @@ def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
         raise ValueError(f"mode must be 'both', 'hw', or 'local', got {mode!r}")
 
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
     from loopy.kernel.data import GroupInameTag, LocalInameTag, ValueArg
     from loopy.symbolic import IdentityMapper, WalkMapper, get_dependencies
 
-    from loopty.named import as_isl
+    from loopty._isl_bridge import static_max_of_pw_aff, static_min_of_pw_aff
 
     entry = kernel.default_entrypoint
     use_hw = mode in ("both", "hw")
@@ -101,8 +100,8 @@ def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
             return bounds_cache[iname]
         try:
             bnds = entry.get_iname_bounds(iname)
-            lo_aff = as_isl(
-                static_min_of_pw_aff(bnds.lower_bound_pw_aff, constants_only=True)
+            lo_aff = static_min_of_pw_aff(
+                bnds.lower_bound_pw_aff, constants_only=True
             )
             lo_val = lo_aff.get_constant_val()
             if not lo_val.is_int():
@@ -112,9 +111,7 @@ def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
             try:
                 width = entry.get_constant_iname_length(iname)
             except StaticValueFindingError:
-                hi_aff = as_isl(
-                    static_max_of_pw_aff(bnds.size, constants_only=True)
-                )
+                hi_aff = static_max_of_pw_aff(bnds.size, constants_only=True)
                 hi_val = hi_aff.get_constant_val()
                 if not hi_val.is_int():
                     bounds_cache[iname] = None
