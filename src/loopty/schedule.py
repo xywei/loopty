@@ -710,8 +710,15 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             from loopty.precision import MixedPrecisionCompiled
 
             mp_meta, per_array_specs = prec_rt
-            return MixedPrecisionCompiled(
+            inner = MixedPrecisionCompiled(
                 mp_meta, inner, queue=queue, per_array_specs=per_array_specs
+            )
+        sym_guards = self.__dict__.get("_symmetry_guards")
+        if sym_guards:
+            from loopty._schedule.algebraic import SymmetryGuardedCompiled
+
+            return SymmetryGuardedCompiled(
+                inner, sym_guards, tuple(self._term.param_names)
             )
         return inner
 
@@ -5655,6 +5662,66 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             strict=strict,
             error_model=error_model,  # type: ignore[arg-type]
             allow_non_ieee=allow_non_ieee,
+        )
+
+    def batch(
+        self,
+        axis_name: str,
+        size_sym: Any,
+        *,
+        layout: str = "trailing",
+        shared_arrays: Iterable[Any] | None = None,
+    ) -> Schedule:
+        """Lift this schedule by a new batch axis ``axis_name: Fin[size_sym]``.
+
+        Keeps invariant matrix/operator arrays (``shared_arrays``, auto-inferred
+        or explicit) unbatched so every matrix load is shared across all batch
+        elements, while preserving full ISL verification (0 REFUTED).
+        """
+        from loopty._schedule.batch_lift import batch_schedule
+
+        return batch_schedule(
+            self,
+            axis_name,
+            size_sym,
+            layout=layout,
+            shared_arrays=shared_arrays,
+        )
+
+    def split_complex(self) -> Schedule:
+        """Lower complex arrays and arithmetic into real-split SoA ``(re, im)``.
+
+        Exposes pure real SIMD/FMA vectorization without AoS shuffle overhead,
+        verified by ISL and algebraic equivalence (0 REFUTED).
+        """
+        from loopty._schedule.algebraic import split_complex_schedule
+
+        return split_complex_schedule(self)
+
+    def fold_symmetric(
+        self,
+        axis: Any,
+        *,
+        parity: str = "even_odd",
+        matrix: Any = None,
+        rtol: float | None = None,
+        atol: float | None = None,
+    ) -> Schedule:
+        """Fold a symmetric contraction along ``axis`` into even/odd halves.
+
+        Halves contraction FLOPs per folded axis (2x in 1D, 4x in 2D, 8x in 3D)
+        with compile-time and runtime symmetry witnesses, refusing non-symmetric
+        matrices.
+        """
+        from loopty._schedule.algebraic import fold_symmetric_schedule
+
+        return fold_symmetric_schedule(
+            self,
+            axis,
+            parity=parity,
+            matrix=matrix,
+            rtol=rtol,
+            atol=atol,
         )
 
     def precision_report(self) -> Any:

@@ -68,10 +68,10 @@ to hand-tuning or benchmarking.
 
 ### Step 4 — Transform via checked `Schedule` & `Pipeline` passes
 - Apply checked single-kernel transformations on `Schedule`:
-  `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`,
-  `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.parallel_for`,
-  `.parallel_reduce`, `.precision`, `.quantize`, `.tile_waterfall`,
-  `.specialize_when`.
+  `.batch`, `.split_complex`, `.fold_symmetric`, `.tile`, `.split`,
+  `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`,
+  `.split_reduce`, `.vectorize`, `.unroll`, `.parallel_for`, `.parallel_reduce`,
+  `.precision`, `.quantize`, `.tile_waterfall`, `.specialize_when`.
 - Refine `Real`-polymorphic kernels and pipelines via checked
   `sched.precision("fp16", accum="fp32", bounds=..., tol=...)` or
   `pipe.precision("auto", tol=1e-5, bounds=...)` and inspect
@@ -80,7 +80,8 @@ to hand-tuning or benchmarking.
   copy-pasting bodies.
 - Wire multi-stage flows in `Pipeline` (auto-inferred internal buffers,
   `arena_plan().verify_disjoint()`, `prune_dead_slices(...)`, `fit_budget(...)`,
-  `compile_pipeline(...)` / `compile_wasm(...)`).
+  `compile_c(...)`, `compile_opencl(queue, ...)`, `emit_cuda_driver(...)`,
+  `compile_wasm(...)`).
 - For systematic search, enumerate legal moves with `loopty.evolve.legal_moves`
   or run cost-model-pruned `loopty.autotune.autotune`.
 - When ISL raises `IllegalCast`, `FusionError`, or `IllegalStreaming`, **read
@@ -139,8 +140,8 @@ compiler.
 | Area | Key APIs | Purpose |
 | --- | --- | --- |
 | **Core kernel & types** | `@kernel`, `@program`, `Arr`, `Fin`, `dims`, `DType`, `Const`, `Ragged("fam")`, `Where`, `Distinct`, `name: Arr[...]` (body local), `scratch(...)`, `reduce_sum`/`max`/`min`, `argmin`/`argmax` | Symbolic I/O-only math specs with native NumPy reference execution |
-| **`Schedule` transforms** | `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.on_groups`, `.on_items`, `.parallel_for`, `.parallel_reduce`, `.precision`, `.precision_report`, `.quantize`, `.tile_waterfall`, `.specialize_when`, `.facts`, `.launch` | Polyhedral checked schedule construction, checked precision refinement, quantization, guarded dispatch, cached execution |
-| **`Pipeline` & fusion** | `Pipeline`, `Stage`, `LoopStage`, `pipeline_from_program`, `.precision(...)`, `.precision_report()`, `.arena_plan()`, `.prune_dead_slices(...)`, `.fit_budget(...)`, `.compile_wasm(...)`, `compile_pipeline`, `emit_pipeline_c`, `fuse_kernels`, `fuse_chain` | Auto-inferred intermediate buffers, checked multi-stage precision lowering, graph-colored arenas, ISL demand slicing, checked fusion, zero-glue C/Wasm emission |
+| **`Schedule` transforms** | `.batch`, `.split_complex`, `.fold_symmetric`, `.tile`, `.split`, `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`, `.split_reduce`, `.vectorize`, `.unroll`, `.on_groups`, `.on_items`, `.parallel_for`, `.parallel_reduce`, `.precision`, `.precision_report`, `.quantize`, `.tile_waterfall`, `.specialize_when`, `.facts`, `.launch` | Polyhedral & algebraic checked schedule transforms (batch lifting, real-split complex SoA, symmetric even/odd folding), precision refinement, quantization, guarded dispatch |
+| **`Pipeline` & fusion** | `Pipeline`, `Stage`, `LoopStage`, `pipeline_from_program`, `.precision(...)`, `.precision_report()`, `.arena_plan()`, `.prune_dead_slices(...)`, `.fit_budget(...)`, `.compile_c(...)`, `.compile_opencl(...)`, `.emit_cuda_driver(...)`, `.compile_wasm(...)`, `compile_pipeline`, `emit_pipeline_c`, `fuse_kernels`, `fuse_chain` | Auto-inferred intermediate buffers, checked multi-stage precision lowering, graph-colored zero-alloc C/OpenCL/CUDA/Wasm arenas, ISL demand slicing, checked fusion |
 | **`loopty.roofline`** | `analyze_roofline`, `analyze_solver_roofline`, `SolverStage`, `suggest_optimizations`, `HardwareProfile`, `sched.roofline(...)` | 3-layer roofline (algorithmic, ISA pipe, scheduled/Little's Law) & whole-solver Amdahl modeling |
 | **`loopty.profiler`** | `calibrate_device`, `profile_kernel`, `inspect_compiler_feedback`, `sched.profile(...)`, CLI `loopty calibrate` | Neutral cached hardware calibration, empirical roofline timing, `nvcc -Xptxas`/`clang -Rpass` parsing |
 | **`loopty.contracts`** | `assert_tiled`, `assert_vector_width`, `assert_isa`, `assert_zero_spills`, `assert_max_barriers`, `assert_min_roofline_fraction`, `enforce_contracts`, `check_contracts` | Deterministic offline CI performance regression gates |
