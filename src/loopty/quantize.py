@@ -752,42 +752,46 @@ def _synthesize_quantized_source(
     wq_name, wq_dtype, wq_inner = (
         ("w_q4", "np.uint8", half) if is_q4 else ("w_q", "np.int8", g)
     )
-    mt, b_t, out_idx = ("mt", "b, t", "t, mt, r") if batched else ("t", "b", "t, r")
+    blk = "kb" if pattern.bias_name == "b" else "b"
+    mt, b_t, out_idx = (
+        ("mt", f"{blk}, t", "t, mt, r") if batched else ("t", blk, "t, r")
+    )
     nt_p = "Fin[nt], " if batched else ""
     init_rhs = f"{pattern.bias_name}[{mt}, r]" if has_bias else "np.float32(0.0)"
     x_sum_param = f"    x_sum: Arr[Fin[nb], {nt_p}np.int32],\n" if is_q4 else ""
     ind = "                    " if batched else "                "
     if is_q4:
-        lo_n = f"bit_and({wq_name}[{mt}, b, r, j], np.uint8(15))"
-        hi_n = f"rshift({wq_name}[{mt}, b, r, j], np.uint8(4))"
+        lo_n = f"bit_and({wq_name}[{mt}, {blk}, r, j], np.uint8(15))"
+        hi_n = f"rshift({wq_name}[{mt}, {blk}, r, j], np.uint8(4))"
         dot_expr = (
             f"(\n{ind}    reduce_sum(\n"
             f"{ind}        (np.int32(0) + {lo_n}) * (np.int32(0) + x_q[{b_t}, j])\n"
             f"{ind}        + (np.int32(0) + {hi_n})\n"
             f"{ind}        * (np.int32(0) + x_q[{b_t}, j + {half}])\n"
-            f"{ind}        for j in {wq_name}.dom[{mt}, b, r]\n"
+            f"{ind}        for j in {wq_name}.dom[{mt}, {blk}, r]\n"
             f"{ind}    ) - np.int32(8) * x_sum[{b_t}]\n{ind})"
         )
     else:
         dot_expr = (
-            f"reduce_sum(\n{ind}    (np.int32(0) + {wq_name}[{mt}, b, r, j])\n"
+            f"reduce_sum(\n{ind}    (np.int32(0) + {wq_name}[{mt}, {blk}, r, j])\n"
             f"{ind}    * (np.int32(0) + x_q[{b_t}, j])\n"
-            f"{ind}    for j in {wq_name}.dom[{mt}, b, r]\n{ind})"
+            f"{ind}    for j in {wq_name}.dom[{mt}, {blk}, r]\n{ind})"
         )
     if batched:
         body = (
             f"    for mt in w_scale.dom:\n        for t in {out}.dom:\n"
             f"            for r in {out}.dom[t, mt]:\n"
             f"                {out}[t, mt, r] = {init_rhs}\n"
-            f"        for b in w_scale.dom[mt]:\n            for t in x_scale.dom[b]:\n"
-            f"                for r in w_scale.dom[mt, b]:\n"
+            f"        for {blk} in w_scale.dom[mt]:\n"
+            f"            for t in x_scale.dom[{blk}]:\n"
+            f"                for r in w_scale.dom[mt, {blk}]:\n"
         )
     else:
         body = (
             f"    for t in {out}.dom:\n        for r in {out}.dom[t]:\n"
             f"            {out}[t, r] = {init_rhs}\n"
-            f"        for b in w_scale.dom[t]:\n"
-            f"            for r in w_scale.dom[t, b]:\n"
+            f"        for {blk} in w_scale.dom[t]:\n"
+            f"            for r in w_scale.dom[t, {blk}]:\n"
         )
     return (
         f"@kernel\ndef {fn_name}(\n"
@@ -800,7 +804,8 @@ def _synthesize_quantized_source(
         f"{x_sum_param}"
         f"    {out}: Arr[{nt_p}Fin[m_t], Fin[{rt}], np.float32],\n):\n"
         f"{body}"
-        f"{ind}{out}[{out_idx}] += w_scale[{mt}, b, r] * x_scale[{b_t}] * {dot_expr}"
+        f"{ind}{out}[{out_idx}] += "
+        f"w_scale[{mt}, {blk}, r] * x_scale[{b_t}] * {dot_expr}"
     )
 
 
@@ -949,6 +954,19 @@ class QuantizedSchedule:
             return np.zeros(out_shape, dtype=np.float32)
         if executor is None or executor == "native":
             self.kernel(**kwargs)
+        elif executor == "c":
+            from loopty._lower.c_isa_simd import supports_c_quantized_simd
+
+            if supports_c_quantized_simd(self):
+                return self.compile_c().run_raw(kwargs, out_shape=out_shape, nt=nt)
+            from loopty.executor import LoopyExecutor
+
+            sched = (
+                self.schedule
+                if self.schedule.target == "c"
+                else self.schedule.retarget("c")
+            )
+            LoopyExecutor(target="c").run(sched, **kwargs)
         elif isinstance(executor, str):
             from loopty.executor import LoopyExecutor
 
@@ -961,6 +979,20 @@ class QuantizedSchedule:
         else:
             executor.run(self.schedule, **kwargs)
         return np.ascontiguousarray(kwargs[self.out_name].reshape(out_shape))
+
+    def compile_c(
+        self,
+        *,
+        native: bool = True,
+        openmp: bool = True,
+        extra_flags: Sequence[str] = (),
+    ) -> Any:
+        """Compile native-C AVX-512 VNNI / ARM64 SDOT / AVX2 / portable kernel."""
+        from loopty._lower.c_isa_simd import compile_c_quantized
+
+        return compile_c_quantized(
+            self, native=native, openmp=openmp, extra_flags=extra_flags
+        )
 
     def emit_code(
         self,
@@ -976,6 +1008,14 @@ class QuantizedSchedule:
                 self.schedule,
                 simd128=simd128, relaxed_simd=relaxed_simd, fast_math=fast_math,
             )
+        if self.target in ("c", "c-source"):
+            from loopty._lower.c_isa_simd import (
+                emit_c_quantized_source,
+                supports_c_quantized_simd,
+            )
+
+            if supports_c_quantized_simd(self):
+                return emit_c_quantized_source(self)
         from loopty.executor import emit_code
 
         return emit_code(self.schedule)

@@ -1449,6 +1449,55 @@ class MixedPrecisionCompiled:
         self._param_order = tuple(name for name, _ in self._term.params)
         self.last_overflow_count: int = 0
         self.last_underflow_count: int = 0
+        self._c_bf16_lowering = (
+            getattr(mp_schedule.schedule, "_c_bf16_lowering", None)
+            if not mp_schedule.per_block_scale
+            else None
+        )
+        self._c_bf16_compiled: Any = None
+
+    def _get_c_bf16(
+        self,
+        *,
+        native: bool = True,
+        openmp: bool = True,
+        extra_flags: Sequence[str] = (),
+    ) -> Any:
+        from loopty._lower.c_isa_simd import compile_c_bf16_linear
+
+        if native and openmp and not extra_flags:
+            if self._c_bf16_compiled is None:
+                self._c_bf16_compiled = compile_c_bf16_linear(self._c_bf16_lowering)
+            return self._c_bf16_compiled
+        return compile_c_bf16_linear(
+            self._c_bf16_lowering,
+            native=native,
+            openmp=openmp,
+            extra_flags=extra_flags,
+        )
+
+    @property
+    def c_bf16(self) -> Any:
+        """Compiled native-C AVX-512 BF16 / portable callable, if active."""
+        if self._c_bf16_lowering is None:
+            return None
+        return self._get_c_bf16()
+
+    def compile_c(
+        self,
+        *,
+        native: bool = True,
+        openmp: bool = True,
+        extra_flags: Sequence[str] = (),
+    ) -> Any:
+        """Compile native-C BF16 lowering with explicit ISA/OpenMP flags."""
+        if self._c_bf16_lowering is None:
+            raise ValueError(
+                f"{self.mp_schedule.name!r} has no native-C BF16 linear lowering"
+            )
+        return self._get_c_bf16(
+            native=native, openmp=openmp, extra_flags=extra_flags
+        )
 
     def _bind_arguments(
         self, args: tuple[Any, ...], kwargs: Mapping[str, Any]
@@ -1468,6 +1517,10 @@ class MixedPrecisionCompiled:
         return bound
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if self._c_bf16_lowering is not None:
+            self.last_overflow_count = self.last_underflow_count = 0
+            return self._get_c_bf16()(*args, **kwargs)
+
         bound = self._bind_arguments(args, kwargs)
         mp = self.mp_schedule
         spec = mp.spec
@@ -3990,6 +4043,11 @@ def transform_schedule_precision(
 
     out._precision_report = report
     out._precision_facts = stage_report.facts
+    out._c_bf16_lowering = None
+    if target in ("c", "c-source") and not resolved_scale:
+        from loopty._lower.c_isa_simd import detect_c_bf16_linear
+
+        out._c_bf16_lowering = detect_c_bf16_linear(term, arr_specs, accum_spec)
     if needs_runtime_quant:
         mp_meta = MixedPrecisionSchedule(
             schedule=out,
