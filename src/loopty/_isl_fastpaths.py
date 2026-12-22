@@ -71,10 +71,12 @@ class FastDecision:
 def fastpaths_enabled() -> bool:
     """Return ``True`` unless ``LOOPTY_ISL_FASTPATHS`` explicitly disables tiers."""
     raw = os.environ.get(ENV_ISL_FASTPATHS)
-    if raw is None or not raw.strip():
+    if raw is None or raw == "1" or raw == "":
         return True
+    if raw == "0":
+        return False
     token = raw.strip().lower()
-    if token in _TRUE_TOKENS:
+    if not token or token in _TRUE_TOKENS:
         return True
     if token in _FALSE_TOKENS:
         return False
@@ -138,8 +140,8 @@ class _StructKey:
 
     __slots__ = ("_hash", "value")
 
-    def __init__(self, value: Any) -> None:
-        self.value = value.copy()
+    def __init__(self, value: Any, *, copy: bool = True) -> None:
+        self.value = value.copy() if copy else value
         self._hash = hash(self.value)
 
     def __hash__(self) -> int:
@@ -149,6 +151,8 @@ class _StructKey:
         if not isinstance(other, _StructKey):
             return NotImplemented
         a, b = self.value, other.value
+        if a is b:
+            return True
         return type(a) is type(b) and a.get_ctx() == b.get_ctx() and a.plain_is_equal(b)
 
 
@@ -162,9 +166,10 @@ def _is_basic_isl_map(obj: Any) -> bool:
 
 def _cache_get(key: tuple[Any, ...]) -> Any:
     with _LOCK:
-        if key in _STRUCT_CACHE:
+        hit = _STRUCT_CACHE.get(key)
+        if hit is not None:
             _STRUCT_CACHE.move_to_end(key)
-            return _STRUCT_CACHE[key]
+            return hit
     return None
 
 
@@ -179,11 +184,13 @@ def _cache_put(key: tuple[Any, ...], value: Any) -> None:
         _STRUCT_CACHE[key] = value
 
 
-def _make_cache_key(op: str, *objs: Any) -> tuple[Any, ...] | None:
+def _make_cache_key(
+    op: str, *objs: Any, copy: bool = True
+) -> tuple[Any, ...] | None:
     for obj in objs:
         if type(obj).__name__ not in ("Set", "Map"):
             return None
-    return (op, *(_StructKey(o) for o in objs))
+    return (op, *(_StructKey(o, copy=copy) for o in objs))
 
 
 def _tier0_cache_hit(
@@ -191,11 +198,18 @@ def _tier0_cache_hit(
 ) -> FastDecision | None:
     if not _STRUCT_CACHE:
         return None
-    key = _make_cache_key(op, *objs)
+    key = _make_cache_key(op, *objs, copy=False)
     if key is None:
         return None
     cached = _cache_get(key)
-    if cached is None or (only_true and cached is not True):
+    if cached is None:
+        return None
+    if isinstance(cached, tuple):
+        val, witness = cached
+        if only_true and not val and witness is None:
+            return None
+        return FastDecision(bool(val), "tier0", witness=witness)
+    if only_true and cached is not True:
         return None
     return FastDecision(bool(cached), "tier0")
 
@@ -312,6 +326,34 @@ class _ParsedMapPiece:
     is_false: bool = False
 
 
+def _split_cmp_atom(atom: str) -> list[str]:
+    """Fast non-regex split of comparison chains like ``0 <= i < m``."""
+    parts: list[str] = []
+    n = len(atom)
+    start = 0
+    i = 0
+    while i < n:
+        ch = atom[i]
+        if ch == "<" or ch == ">":
+            parts.append(atom[start:i])
+            if i + 1 < n and atom[i + 1] == "=":
+                parts.append(atom[i : i + 2])
+                i += 2
+            else:
+                parts.append(ch)
+                i += 1
+            start = i
+        elif ch == "=":
+            parts.append(atom[start:i])
+            parts.append("=")
+            i += 1
+            start = i
+        else:
+            i += 1
+    parts.append(atom[start:])
+    return parts
+
+
 def _parse_lin_expr(
     text: str, allowed_vars: frozenset[str]
 ) -> tuple[int, dict[str, int]] | None:
@@ -319,7 +361,7 @@ def _parse_lin_expr(
     s = text.strip()
     if not s:
         return None
-    # Ultra-fast paths for the 85%+ of ISL constraint atoms that are single tokens.
+    # Ultra-fast paths for the 85%+ of ISL constraint atoms that are 1-2 tokens.
     if s in allowed_vars:
         return 0, {s: 1}
     c0 = s[0]
@@ -331,6 +373,33 @@ def _parse_lin_expr(
             return 0, {rest: -1}
         if rest.isdigit():
             return -int(rest), {}
+
+    # Fast path for two-token ISL canonical sums: ``-1 + m``, ``i + j``, ``n - 1``
+    if " + " in s:
+        p = s.find(" + ")
+        if s.find(" + ", p + 3) < 0 and " - " not in s:
+            a, b = s[:p].strip(), s[p + 3 :].strip()
+            if a in allowed_vars:
+                if b in allowed_vars:
+                    return (0, {a: 2}) if a == b else (0, {a: 1, b: 1})
+                if b.isdigit():
+                    return int(b), {a: 1}
+            elif b in allowed_vars:
+                if a.isdigit():
+                    return int(a), {b: 1}
+                if a.startswith("-") and a[1:].isdigit():
+                    return -int(a[1:]), {b: 1}
+    elif " - " in s:
+        p = s.find(" - ")
+        if s.find(" - ", p + 3) < 0:
+            a, b = s[:p].strip(), s[p + 3 :].strip()
+            if a in allowed_vars:
+                if b in allowed_vars:
+                    return (0, {}) if a == b else (0, {a: 1, b: -1})
+                if b.isdigit():
+                    return -int(b), {a: 1}
+            elif b in allowed_vars and a.isdigit():
+                return int(a), {b: -1}
 
     const = 0
     coeffs: dict[str, int] = {}
@@ -440,7 +509,7 @@ def _parse_conjunction(
             continue
         if atom == "false":
             return [], True
-        parts = _CMP_SPLIT_RE.split(atom)
+        parts = _split_cmp_atom(atom)
         # parts = [expr0, op0, expr1, op1, expr2, ...]
         n_parts = len(parts)
         if n_parts < 3 or (n_parts & 1) == 0:
@@ -564,33 +633,37 @@ class _SetIR:
 
 
 def _get_set_ir(a_set: Any) -> _SetIR:
-    key = _StructKey(a_set)
-    with _LOCK:
-        hit = _SET_IR_CACHE.get(key)
-        if hit is not None:
-            _SET_IR_CACHE.move_to_end(key)
-            return hit
+    if _SET_IR_CACHE:
+        lookup_key = _StructKey(a_set, copy=False)
+        with _LOCK:
+            hit = _SET_IR_CACHE.get(lookup_key)
+            if hit is not None:
+                _SET_IR_CACHE.move_to_end(lookup_key)
+                return hit
     ir = _SetIR(_parse_single_set(a_set))
+    store_key = _StructKey(a_set, copy=True)
     with _LOCK:
         if len(_SET_IR_CACHE) >= _IR_CACHE_CAPACITY:
             _SET_IR_CACHE.popitem(last=False)
-        _SET_IR_CACHE[key] = ir
+        _SET_IR_CACHE[store_key] = ir
     return ir
 
 
 def _get_map_pieces_cached(
     a_map: Any, *, max_pieces: int = 16
 ) -> list[_ParsedMapPiece] | None:
-    key = (_StructKey(a_map), max_pieces)
-    with _LOCK:
-        if key in _MAP_IR_CACHE:
-            _MAP_IR_CACHE.move_to_end(key)
-            return _MAP_IR_CACHE[key]
+    if _MAP_IR_CACHE:
+        lookup_key = (_StructKey(a_map, copy=False), max_pieces)
+        with _LOCK:
+            if lookup_key in _MAP_IR_CACHE:
+                _MAP_IR_CACHE.move_to_end(lookup_key)
+                return _MAP_IR_CACHE[lookup_key]
     pieces = _parse_map_pieces(a_map, max_pieces=max_pieces)
+    store_key = (_StructKey(a_map, copy=True), max_pieces)
     with _LOCK:
         if len(_MAP_IR_CACHE) >= _IR_CACHE_CAPACITY:
             _MAP_IR_CACHE.popitem(last=False)
-        _MAP_IR_CACHE[key] = pieces
+        _MAP_IR_CACHE[store_key] = pieces
     return pieces
 
 
@@ -831,9 +904,21 @@ def _extract_box(parsed: _ParsedSet) -> _Box | None:
     param_cs: list[_LinConstraint] = []
 
     for c in parsed.constraints:
-        set_vars = [(k, v) for k, v in c.coeffs if k in dim_index]
-        param_vars = tuple((k, v) for k, v in c.coeffs if k not in dim_index)
-        if not set_vars:
+        # Fast scan: reject immediately if >= 2 set dims appear in one constraint
+        var_name = ""
+        coeff = 0
+        n_set = 0
+        param_vars_list: list[tuple[str, int]] = []
+        for k, v in c.coeffs:
+            if k in dim_index:
+                n_set += 1
+                if n_set > 1:
+                    return None
+                var_name, coeff = k, v
+            else:
+                param_vars_list.append((k, v))
+        param_vars = tuple(param_vars_list)
+        if n_set == 0:
             if not param_vars:
                 if (c.is_eq and c.const != 0) or (not c.is_eq and c.const < 0):
                     return _Box(
@@ -847,9 +932,6 @@ def _extract_box(parsed: _ParsedSet) -> _Box | None:
                 continue
             param_cs.append(c)
             continue
-        if len(set_vars) > 1:
-            return None
-        var_name, coeff = set_vars[0]
         d_idx = dim_index[var_name]
         if abs(coeff) == 1:
             # coeff * x + const + sum(p*P) >= 0 (or == 0)
@@ -1720,6 +1802,29 @@ class _DBM:
     # Raw edges before closure: list of (a, b, w)
     edges: tuple[tuple[int, int, int], ...]
     trivially_empty: bool = False
+    raw_min: dict[tuple[int, int], int] | None = None
+
+
+def _dbm_direct_subset(small: _DBM, large: _DBM) -> bool:
+    """Fast O(|E_large|) sound check: every edge of ``large`` is in ``small``."""
+    if large.trivially_empty:
+        return False
+    raw = small.raw_min
+    if raw is None:
+        raw = {}
+        for a, b, w in small.edges:
+            prev = raw.get((a, b))
+            if prev is None or w < prev:
+                raw[(a, b)] = w
+    for a, b, w_b in large.edges:
+        if a == b:
+            if w_b < 0:
+                return False
+            continue
+        w_s = raw.get((a, b))
+        if w_s is None or w_s > w_b:
+            return False
+    return True
 
 
 def _extract_dbm(parsed: _ParsedSet) -> _DBM | None:
@@ -1788,7 +1893,14 @@ def _extract_dbm(parsed: _ParsedSet) -> _DBM | None:
         else:
             return None
 
-    return _DBM(nodes, len(parsed.params), len(parsed.dims), tuple(edges), False)
+    raw_min: dict[tuple[int, int], int] = {}
+    for a, b, w in edges:
+        prev = raw_min.get((a, b))
+        if prev is None or w < prev:
+            raw_min[(a, b)] = w
+    return _DBM(
+        nodes, len(parsed.params), len(parsed.dims), tuple(edges), False, raw_min
+    )
 
 
 def _dbm_close(
@@ -1882,6 +1994,8 @@ def _dbm_subset_closed(
 def _dbm_is_subset(small: _DBM, large: _DBM) -> tuple[bool, tuple[int, ...] | None]:
     """Exact DBM subset decision: ``small <= large``."""
     if small.trivially_empty:
+        return True, None
+    if _dbm_direct_subset(small, large):
         return True, None
     dist_s, neg_cycle = _dbm_close(len(small.nodes), small.edges)
     if neg_cycle:
@@ -2670,6 +2784,10 @@ def _tier3_is_empty_parsed(parsed: _ParsedSet, ctx: Any) -> FastDecision | None:
     blocks = _union_find_components(parsed.dims, groups)
     if len(blocks) < 2:
         return None
+    # O(|C|) sound witness check: an explicit integer assignment satisfying all
+    # constraints proves non-emptiness without partitioning or solving blocks!
+    if _try_concrete_nonempty_witness(parsed):
+        return FastDecision(False, "tier3")
     sub_sets, disjoint_params = _partition_set_constraints(parsed, blocks)
     for sub in sub_sets:
         if _solve_block_empty(sub, ctx):
@@ -2707,6 +2825,12 @@ def _tier3_is_subset_parsed(
     blocks = _union_find_components(p_small.dims, groups)
     if len(blocks) < 2:
         return None
+
+    # O(|C|) direct constraint subsumption on separable product sets avoids
+    # partitioning and solving every block independently when every bound of
+    # p_large is already implied directly by p_small!
+    if not p_large.is_false and _direct_linear_subsumption(p_small, p_large):
+        return FastDecision(True, "tier3")
 
     subs_s, disj_s = _partition_set_constraints(p_small, blocks)
     subs_l, disj_l = _partition_set_constraints(p_large, blocks)
@@ -2927,7 +3051,7 @@ def fast_is_subset(small: Any, large: Any) -> FastDecision | None:
                     else _extract_dbm(_rename_parsed_set_dims(p_large, p_small.dims))
                 )
                 if dbm_l is not None:
-                    if dbm_s.trivially_empty:
+                    if dbm_s.trivially_empty or _dbm_direct_subset(dbm_s, dbm_l):
                         dec = FastDecision(True, "tier2")
                     else:
                         closed = ir_s.get_dbm_closed()
@@ -2944,10 +3068,10 @@ def fast_is_subset(small: Any, large: Any) -> FastDecision | None:
                 p_large if same_dims else _rename_parsed_set_dims(p_large, p_small.dims)
             )
             dec = _tier3_is_subset_parsed(p_small, p_large_canon, small.get_ctx())
-    if dec is not None and dec.value is True:
+    if dec is not None and (dec.value is True or dec.witness is not None):
         key = _make_cache_key("subset", small, large)
         if key is not None:
-            _cache_put(key, True)
+            _cache_put(key, True if dec.value else (False, dec.witness))
     return dec
 
 

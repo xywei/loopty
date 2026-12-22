@@ -1202,6 +1202,11 @@ def _schedule_code_key(obj: Any, term: Any, target: str) -> Any:
 @declining()
 def emit_code(obj: Any, target: str | None = None) -> str:
     """The code loopy generates for a kernel or a schedule, as a string."""
+    from loopty.guards import DispatchSchedule
+
+    if isinstance(obj, DispatchSchedule):
+        return obj.emit_code(target=target)
+
     import loopy as lp
 
     from loopty.refusal import naming_the_fix

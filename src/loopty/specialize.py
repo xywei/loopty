@@ -14,19 +14,36 @@ import numpy as np
 from lanky.prelude import Real
 
 __all__ = [
+    "CompiledDispatch",
     "Const",
     "ConstSpec",
     "DType",
+    "DispatchBranch",
+    "DispatchSchedule",
+    "NativeCDispatch",
+    "UnsoundSpecialization",
     "active_specialization",
     "extract_const_params",
     "extract_type_params",
+    "fast_path",
     "format_specialization",
     "infer_type_bindings",
     "normalize_dtype",
     "push_specialization",
     "resolve_dtype",
+    "specialize_when",
     "substitute_annotations",
 ]
+
+from loopty.guards import (  # noqa: E402
+    CompiledDispatch,
+    DispatchBranch,
+    DispatchSchedule,
+    NativeCDispatch,
+    UnsoundSpecialization,
+    fast_path,
+    specialize_when,
+)
 
 _DTYPE_KINDS = frozenset({"floating", "complex", "inexact", "integer", "signed"})
 
