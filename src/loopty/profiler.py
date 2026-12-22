@@ -102,6 +102,8 @@ class CalibratedDevice:
     dram_latency_ns: float | None = None
     h2d_bw_gbs: float | None = None
     d2h_bw_gbs: float | None = None
+    detected_l3_mib: float | None = None
+    dram_probe_mib: float | None = None
     warp_size: int | None = None
     simd_width_bits: int | None = None
     max_work_group_size: int | None = None
@@ -119,6 +121,8 @@ class CalibratedDevice:
         "dram_latency_ns",
         "h2d_bw_gbs",
         "d2h_bw_gbs",
+        "detected_l3_mib",
+        "dram_probe_mib",
     )
     _OPT_INT_FIELDS = (
         "l1_size_bytes",
@@ -253,6 +257,21 @@ class CalibratedDevice:
             "| --- | ---: |",
             f"| DRAM/L2 STREAM Bandwidth | {self.dram_bw_gbs:.2f} GB/s |",
         ]
+        if self.dram_probe_mib is not None and self.detected_l3_mib is not None:
+            ratio_txt = (
+                f" ({self.dram_probe_mib / self.detected_l3_mib:.1f}x L3)"
+                if self.detected_l3_mib > 0.0
+                else ""
+            )
+            lines.append(
+                f"| DRAM Probe / Detected L3 | "
+                f"{self.dram_probe_mib:.1f} MiB / {self.detected_l3_mib:.1f} MiB"
+                f"{ratio_txt} |"
+            )
+        elif self.dram_probe_mib is not None:
+            lines.append(f"| DRAM Probe Working Set | {self.dram_probe_mib:.1f} MiB |")
+        elif self.detected_l3_mib is not None:
+            lines.append(f"| Detected Total L3 | {self.detected_l3_mib:.1f} MiB |")
         if self.l2_bw_gbs is not None:
             l2_sz = f" ({_fmt_bytes(self.l2_size_bytes)})" if self.l2_size_bytes else ""
             lines.append(f"| L2 Cache Bandwidth{l2_sz} | {self.l2_bw_gbs:.2f} GB/s |")
@@ -337,6 +356,8 @@ class _CalibrationMeasurement:
     dram_latency_ns: float | None = None
     h2d_bw_gbs: float | None = None
     d2h_bw_gbs: float | None = None
+    detected_l3_mib: float | None = None
+    dram_probe_mib: float | None = None
     warp_size: int | None = None
     simd_width_bits: int | None = None
     max_work_group_size: int | None = None
@@ -455,6 +476,8 @@ def _apply_cache_sweep(
     l1_bw: float,
     dram_bw: float,
     probes: list[str],
+    *,
+    dram_probe_bytes: int | None = None,
 ) -> tuple[float, float | None, float, int | None, int | None]:
     """Extract L1/L2/DRAM ceilings from ``sweep`` and fold them into metrics."""
     if not sweep:
@@ -463,7 +486,16 @@ def _apply_cache_sweep(
     for p in ("cache_sweep", "l2_bw_gbs"):
         if p not in probes and (p != "l2_bw_gbs" or l2_bw is not None):
             probes.append(p)
-    return max(l1_bw, l1_s), l2_bw, max(dram_bw, dram_s), l1_sz, l2_sz
+    max_sweep_bytes = max(float(p["bytes"]) for p in sweep)
+    if (
+        dram_bw > 0.0
+        and dram_probe_bytes is not None
+        and max_sweep_bytes < float(dram_probe_bytes)
+    ):
+        eff_dram_bw = dram_bw
+    else:
+        eff_dram_bw = max(dram_bw, dram_s)
+    return max(l1_bw, l1_s), l2_bw, eff_dram_bw, l1_sz, l2_sz
 
 
 def _build_ptr_chase_cycle(
@@ -474,6 +506,156 @@ def _build_ptr_chase_cycle(
     buf = np.zeros(n_lines * stride_u32, dtype=np.uint32)
     buf[order * np.uint32(stride_u32)] = np.roll(order, -1) * np.uint32(stride_u32)
     return buf
+
+
+def _parse_cache_size_bytes(raw: str) -> int | None:
+    """Parse sysfs/OS cache size strings like ``'32768K'``, ``'32M'``, ``'1G'``."""
+    text = str(raw).strip()
+    if not text:
+        return None
+    m = re.fullmatch(r"(\d+)\s*([KkMmGgTt]?)[Ii]?[Bb]?", text)
+    if not m:
+        return None
+    val = int(m.group(1))
+    if val <= 0:
+        return None
+    scale = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}[
+        m.group(2).upper()
+    ]
+    return val * scale
+
+
+def _detect_host_l3_bytes(*, sysfs_cpu_root: Path | None = None) -> int | None:
+    """Detect total host LLC/L3 cache size in bytes by summing unique instances.
+
+    On Linux, walks ``/sys/devices/system/cpu/cpu*/cache/index*`` and deduplicates
+    unique level-3 Data/Unified cache instances by ``shared_cpu_list`` (falling
+    back to ``shared_cpu_map`` or ``id``). On macOS, queries ``sysctl -n
+    hw.l3cachesize``. Returns ``None`` when unavailable.
+    """
+    root = sysfs_cpu_root or Path("/sys/devices/system/cpu")
+    if root.is_dir():
+        instances: dict[tuple[str, str, str], int] = {}
+        try:
+            for cpu_dir in sorted(root.iterdir()):
+                if not re.fullmatch(r"cpu\d+", cpu_dir.name):
+                    continue
+                cache_root = cpu_dir / "cache"
+                if not cache_root.is_dir():
+                    continue
+                for idx_dir in sorted(cache_root.iterdir()):
+                    if not idx_dir.name.startswith("index"):
+                        continue
+                    try:
+                        level = (idx_dir / "level").read_text(encoding="utf-8").strip()
+                        if level != "3":
+                            continue
+                        ctype = (idx_dir / "type").read_text(encoding="utf-8").strip()
+                        if ctype.lower() == "instruction":
+                            continue
+                        sz_text = (idx_dir / "size").read_text(encoding="utf-8").strip()
+                    except OSError:
+                        continue
+                    sz_bytes = _parse_cache_size_bytes(sz_text)
+                    if sz_bytes is None:
+                        continue
+                    ident: str | None = None
+                    for key_file in ("shared_cpu_list", "shared_cpu_map", "id"):
+                        kp = idx_dir / key_file
+                        if kp.is_file():
+                            try:
+                                val = kp.read_text(encoding="utf-8").strip()
+                                if val:
+                                    ident = f"{key_file}:{val}"
+                                    break
+                            except OSError:
+                                continue
+                    if ident is None:
+                        ident = f"dir:{cpu_dir.name}/{idx_dir.name}"
+                    instances.setdefault((level, ctype.lower(), ident), sz_bytes)
+        except OSError:
+            pass
+        if instances:
+            total = sum(instances.values())
+            return total if total > 0 else None
+
+    if sysfs_cpu_root is None and platform.system() == "Darwin":
+        try:
+            done = subprocess.run(
+                ["sysctl", "-n", "hw.l3cachesize"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if done.returncode == 0:
+                val = int(done.stdout.strip())
+                if val > 0:
+                    return val
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+
+    return None
+
+
+def _detect_available_ram_bytes(*, meminfo_path: Path | None = None) -> int | None:
+    """Detect available host RAM in bytes (safe fallback to ``None``)."""
+    meminfo = meminfo_path or Path("/proc/meminfo")
+    if meminfo.is_file():
+        try:
+            fields: dict[str, int] = {}
+            for line in meminfo.read_text(errors="ignore").splitlines():
+                if ":" not in line:
+                    continue
+                k, rest = line.split(":", 1)
+                if k in ("MemAvailable", "MemFree", "MemTotal"):
+                    parts = rest.split()
+                    if parts and parts[0].isdigit():
+                        fields[k] = int(parts[0]) * 1024
+            for key in ("MemAvailable", "MemFree", "MemTotal"):
+                if fields.get(key, 0) > 0:
+                    return fields[key]
+        except OSError:
+            pass
+    if meminfo_path is None and hasattr(os, "sysconf"):
+        try:
+            page_sz = int(os.sysconf("SC_PAGE_SIZE"))
+            for name in ("SC_AVPHYS_PAGES", "SC_PHYS_PAGES"):
+                try:
+                    pages = int(os.sysconf(name))
+                    if pages > 0 and page_sz > 0:
+                        return pages * page_sz
+                except (ValueError, OSError):
+                    continue
+        except (ValueError, OSError):
+            pass
+    return None
+
+
+def _compute_dram_probe_bytes(
+    l3_bytes: int | None,
+    avail_ram_bytes: int | None,
+    *,
+    min_bytes: int = 256 << 20,
+    l3_multiplier: int = 4,
+    max_ram_fraction: float = 0.25,
+    floor_bytes: int = 12 << 20,
+) -> int:
+    """Size the STREAM Triad DRAM probe to bypass total LLC safely.
+
+    Targets ``max(min_bytes, l3_multiplier * l3_bytes)`` so multi-socket CPUs
+    with 256-768 MiB L3 stream from main memory, while capping at
+    ``max_ram_fraction`` of available RAM (with a safe minimum floor).
+    """
+    target = (
+        max(min_bytes, int(l3_multiplier) * int(l3_bytes))
+        if l3_bytes is not None and l3_bytes > 0
+        else int(min_bytes)
+    )
+    if avail_ram_bytes is not None and avail_ram_bytes > 0:
+        ram_cap = max(int(floor_bytes), int(avail_ram_bytes * max_ram_fraction))
+        target = min(target, ram_cap)
+    return max(int(floor_bytes), target)
 
 
 def _cpuinfo_flags() -> set[str]:
@@ -1001,6 +1183,7 @@ _C_MICROBENCH_SRC = r"""
 #include <stdint.h>
 #include <stdlib.h>
 #ifdef _OPENMP
+#include <omp.h>
 #define OMP_PAR _Pragma("omp parallel")
 #define OMP_FOR _Pragma("omp for schedule(static)")
 #define OMP_RED_ACC _Pragma("omp parallel reduction(+:acc)")
@@ -1011,6 +1194,23 @@ _C_MICROBENCH_SRC = r"""
 #define OMP_RED_ACC
 #define OMP_RED_TOT
 #endif
+int bench_omp_threads(void) {
+#ifdef _OPENMP
+  return omp_get_max_threads();
+#else
+  return 1;
+#endif
+}
+void bench_stream_init(float *__restrict__ c, float *__restrict__ a,
+    float *__restrict__ b, int64_t n) {
+  OMP_PAR {
+    OMP_FOR for (int64_t i = 0; i < n; ++i) {
+      a[i] = 1.0f;
+      b[i] = 2.0f;
+      c[i] = 0.0f;
+    }
+  }
+}
 void bench_stream_triad(float *__restrict__ c, const float *__restrict__ a,
     const float *__restrict__ b, float s, int64_t n, int reps) {
   OMP_PAR {
@@ -1044,10 +1244,44 @@ void bench_private_copy_mt(int64_t n_pt, int reps) {
     free(src); free(dst);
   }
 }
+int bench_fma_fp32_fpi(void) {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX512F__)
+  return 256;
+#else
+  return 128;
+#endif
+}
+int bench_fma_fp64_fpi(void) {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX512F__)
+  return 128;
+#else
+  return 64;
+#endif
+}
 float bench_fma(int64_t iters, float ks, float cs) {
   float acc = 0.0f;
   OMP_RED_ACC {
-    #if defined(__GNUC__) || defined(__clang__)
+    #if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX512F__)
+    typedef float v16f __attribute__((vector_size(64)));
+    v16f k = {ks,ks,ks,ks,ks,ks,ks,ks,ks,ks,ks,ks,ks,ks,ks,ks};
+    v16f c = {cs,cs,cs,cs,cs,cs,cs,cs,cs,cs,cs,cs,cs,cs,cs,cs};
+    v16f a0={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+    v16f a1={2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17};
+    v16f a2={3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18};
+    v16f a3={4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19};
+    v16f a4={5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20};
+    v16f a5={6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21};
+    v16f a6={7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22};
+    v16f a7={8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23};
+    for (int64_t i = 0; i < iters; ++i) {
+      a0=a0*k+c; a1=a1*k+c; a2=a2*k+c; a3=a3*k+c;
+      a4=a4*k+c; a5=a5*k+c; a6=a6*k+c; a7=a7*k+c;
+    }
+    v16f s = (a0+a1)+(a2+a3)+(a4+a5)+(a6+a7);
+    float loc = 0.0f;
+    for (int j = 0; j < 16; ++j) loc += s[j];
+    acc += loc;
+    #elif defined(__GNUC__) || defined(__clang__)
     typedef float v8f __attribute__((vector_size(32)));
     v8f k = {ks,ks,ks,ks,ks,ks,ks,ks}, c = {cs,cs,cs,cs,cs,cs,cs,cs};
     v8f a0={1,2,3,4,5,6,7,8}, a1={2,3,4,5,6,7,8,9};
@@ -1074,7 +1308,22 @@ float bench_fma(int64_t iters, float ks, float cs) {
 double bench_fma_fp64(int64_t iters, double ks, double cs) {
   double acc = 0.0;
   OMP_RED_ACC {
-    #if defined(__GNUC__) || defined(__clang__)
+    #if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX512F__)
+    typedef double v8d __attribute__((vector_size(64)));
+    v8d k = {ks,ks,ks,ks,ks,ks,ks,ks}, c = {cs,cs,cs,cs,cs,cs,cs,cs};
+    v8d a0={1,2,3,4,5,6,7,8}, a1={2,3,4,5,6,7,8,9};
+    v8d a2={3,4,5,6,7,8,9,10}, a3={4,5,6,7,8,9,10,11};
+    v8d a4={5,6,7,8,9,10,11,12}, a5={6,7,8,9,10,11,12,13};
+    v8d a6={7,8,9,10,11,12,13,14}, a7={8,9,10,11,12,13,14,15};
+    for (int64_t i = 0; i < iters; ++i) {
+      a0=a0*k+c; a1=a1*k+c; a2=a2*k+c; a3=a3*k+c;
+      a4=a4*k+c; a5=a5*k+c; a6=a6*k+c; a7=a7*k+c;
+    }
+    v8d s = (a0+a1)+(a2+a3)+(a4+a5)+(a6+a7);
+    double loc = 0.0;
+    for (int j = 0; j < 8; ++j) loc += s[j];
+    acc += loc;
+    #elif defined(__GNUC__) || defined(__clang__)
     typedef double v4d __attribute__((vector_size(32)));
     v4d k = {ks,ks,ks,ks}, c = {cs,cs,cs,cs};
     v4d a0={1,2,3,4}, a1={2,3,4,5}, a2={3,4,5,6}, a3={4,5,6,7};
@@ -1124,6 +1373,9 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
     if cc is None:
         return None
     cores, simd_bits, warp_size = _cpu_topology()
+    l3_bytes = _detect_host_l3_bytes()
+    avail_ram = _detect_available_ram_bytes()
+    probe_bytes = _compute_dram_probe_bytes(l3_bytes, avail_ram)
     with tempfile.TemporaryDirectory(prefix="loopty_cal_") as td:
         src, so = Path(td) / "cal.c", Path(td) / "cal.so"
         src.write_text(_C_MICROBENCH_SRC)
@@ -1155,9 +1407,13 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             ctypes.c_double,
         )
         for sym, args, res in (
+            ("bench_omp_threads", [], ci),
+            ("bench_stream_init", [vp, vp, vp, i64], None),
             ("bench_stream_triad", [vp, vp, vp, cf, i64, ci], None),
             ("bench_l1_copy", [vp, vp, i64, ci], None),
             ("bench_private_copy_mt", [i64, ci], None),
+            ("bench_fma_fp32_fpi", [], ci),
+            ("bench_fma_fp64_fpi", [], ci),
             ("bench_fma", [i64, cf, cf], cf),
             ("bench_fma_fp64", [i64, cd, cd], cd),
             ("bench_int8_dot", [vp, vp, i64, ci], i64),
@@ -1169,7 +1425,7 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             if res is not None:
                 fn_c.restype = res
 
-        nt = cores if has_omp else 1
+        nt = max(1, int(lib.bench_omp_threads())) if has_omp else 1
         probes = [
             "dram_bw_gbs",
             "l1_bw_gbs",
@@ -1177,19 +1433,26 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             "launch_overhead_us",
             "topology_query",
         ]
-        n_s = 4_000_000
-        a = np.ones(n_s, dtype=np.float32)
-        b = np.full(n_s, 2.0, dtype=np.float32)
-        c = np.empty(n_s, dtype=np.float32)
-        dram_bw = _bench_rate(
-            3 * n_s * 12,
-            lambda: lib.bench_stream_triad(
-                c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_s, 3
-            ),
-            warmup=lambda: lib.bench_stream_triad(
-                c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_s, 1
-            ),
-        )
+        n_s = max(1, probe_bytes // 12)
+        actual_probe_bytes = n_s * 12
+
+        def _measure_c_stream() -> float:
+            a = np.empty(n_s, dtype=np.float32)
+            b = np.empty(n_s, dtype=np.float32)
+            c = np.empty(n_s, dtype=np.float32)
+            # Parallel first-touch initialization distributes pages across NUMA nodes.
+            lib.bench_stream_init(c.ctypes.data, a.ctypes.data, b.ctypes.data, n_s)
+            return _bench_rate(
+                3 * actual_probe_bytes,
+                lambda: lib.bench_stream_triad(
+                    c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_s, 3
+                ),
+                warmup=lambda: lib.bench_stream_triad(
+                    c.ctypes.data, a.ctypes.data, b.ctypes.data, 1.5, n_s, 1
+                ),
+            )
+
+        dram_bw = _measure_c_stream()
         la, lc = np.ones(4096, dtype=np.float32), np.empty(4096, dtype=np.float32)
         l1_bw = _bench_rate(
             4000 * 4096 * 8,
@@ -1209,7 +1472,9 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             )
             return max(gf, _bench_np_matmul_gflops(256, dt))
 
-        fp32_gf = _fma_peak(lib.bench_fma, 128.0, np.float32)
+        fp32_fpi = float(lib.bench_fma_fp32_fpi())
+        fp64_fpi = float(lib.bench_fma_fp64_fpi())
+        fp32_gf = _fma_peak(lib.bench_fma, fp32_fpi, np.float32)
         launch_us = (_bench_dt(lib.bench_noop, reps=2000) / 2000) * 1e6
 
         extra: dict[str, Any] = {}
@@ -1237,7 +1502,7 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
 
             sweep = _run_cache_sweep(4096, max_ws, _c_sw)
             l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
-                sweep, l1_bw, dram_bw, probes
+                sweep, l1_bw, dram_bw, probes, dram_probe_bytes=actual_probe_bytes
             )
             if has_omp and nt > 1:
                 for sz, lo, hi, cap, warm, is_l1 in (
@@ -1281,7 +1546,7 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
                 l2_bw_gbs=l2_bw,
                 l1_size_bytes=l1_sz,
                 l2_size_bytes=l2_sz,
-                fp64_gflops=_fma_peak(lib.bench_fma_fp64, 64.0, np.float64),
+                fp64_gflops=_fma_peak(lib.bench_fma_fp64, fp64_fpi, np.float64),
                 int8_giops=i8_giops,
                 dram_latency_ns=(dt_ch * 1e9) / 1_500_000,
             )
@@ -1293,6 +1558,8 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             compute_gflops=fp32_gf,
             fp32_gflops=fp32_gf,
             launch_overhead_us=launch_us,
+            detected_l3_mib=(l3_bytes / (1 << 20)) if l3_bytes else None,
+            dram_probe_mib=actual_probe_bytes / (1 << 20),
             warp_size=warp_size,
             simd_width_bits=simd_bits,
             local_mem_bytes=l1_sz or 32 * 1024,
@@ -1305,6 +1572,9 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
 def _calibrate_numpy_fallback(*, suite: str = "standard") -> _CalibrationMeasurement:
     """Pure-NumPy fast host calibration fallback when no C compiler is present."""
     cores, simd_bits, warp_size = _cpu_topology()
+    l3_bytes = _detect_host_l3_bytes()
+    avail_ram = _detect_available_ram_bytes()
+    probe_bytes = _compute_dram_probe_bytes(l3_bytes, avail_ram)
     probes = [
         "dram_bw_gbs",
         "l1_bw_gbs",
@@ -1312,16 +1582,21 @@ def _calibrate_numpy_fallback(*, suite: str = "standard") -> _CalibrationMeasure
         "launch_overhead_us",
         "topology_query",
     ]
-    n_s = 2_000_000
-    a = np.ones(n_s, dtype=np.float32)
-    b = np.full(n_s, 2.0, dtype=np.float32)
-    c = np.empty(n_s, dtype=np.float32)
+    n_s = max(1, probe_bytes // 12)
+    actual_probe_bytes = n_s * 12
 
-    def _triad() -> None:
-        np.multiply(b, np.float32(1.5), out=c)
-        np.add(a, c, out=c)
+    def _measure_np_stream() -> float:
+        a = np.ones(n_s, dtype=np.float32)
+        b = np.full(n_s, 2.0, dtype=np.float32)
+        c = np.empty(n_s, dtype=np.float32)
 
-    dram_bw = _bench_rate(3 * n_s * 12, _triad, reps=3)
+        def _triad() -> None:
+            np.multiply(b, np.float32(1.5), out=c)
+            np.add(a, c, out=c)
+
+        return _bench_rate(3 * actual_probe_bytes, _triad, reps=3)
+
+    dram_bw = _measure_np_stream()
     la, lc = np.ones(4096, dtype=np.float32), np.empty(4096, dtype=np.float32)
     l1_bw = _bench_rate(
         500 * 4096 * 8, lambda: np.add(la, np.float32(1.0), out=lc), reps=500
@@ -1348,7 +1623,7 @@ def _calibrate_numpy_fallback(*, suite: str = "standard") -> _CalibrationMeasure
 
         sweep = _run_cache_sweep(4096, max_ws, _np_sw)
         l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
-            sweep, l1_bw, dram_bw, probes
+            sweep, l1_bw, dram_bw, probes, dram_probe_bytes=actual_probe_bytes
         )
         extra.update(
             cache_sweep=sweep,
@@ -1366,6 +1641,8 @@ def _calibrate_numpy_fallback(*, suite: str = "standard") -> _CalibrationMeasure
         compute_gflops=fp32_gf,
         fp32_gflops=fp32_gf,
         launch_overhead_us=launch_us,
+        detected_l3_mib=(l3_bytes / (1 << 20)) if l3_bytes else None,
+        dram_probe_mib=actual_probe_bytes / (1 << 20),
         warp_size=warp_size,
         simd_width_bits=simd_bits,
         local_mem_bytes=l1_sz or 32 * 1024,
@@ -1492,13 +1769,26 @@ def _calibrate_opencl(
     except Exception:  # noqa: BLE001
         pass
 
-    n = 1_048_576
+    is_ocl_cpu = bool(dev.type & cl.device_type.CPU)
+    l3_bytes = _detect_host_l3_bytes() if is_ocl_cpu else None
+    if is_ocl_cpu:
+        avail_ram = _detect_available_ram_bytes()
+        mem_cap = (
+            min(avail_ram, gmem)
+            if (avail_ram and gmem > 0)
+            else (avail_ram or gmem or None)
+        )
+        probe_bytes = _compute_dram_probe_bytes(l3_bytes, mem_cap)
+        n = max(1_048_576, probe_bytes // 12)
+    else:
+        n = 1_048_576
+    actual_probe_bytes = n * 12
     a = cl_array.to_device(queue, np.ones(n, dtype=np.float32))
     b = cl_array.to_device(queue, np.full(n, 2.0, dtype=np.float32))
     c = cl_array.empty(queue, n, dtype=np.float32)
     k_tr = prg.triad
     dram_bw = _bench_rate(
-        5 * n * 12,
+        5 * actual_probe_bytes,
         lambda: k_tr(
             queue, (n,), None, c.data, a.data, b.data, np.float32(1.5), np.int32(n)
         ),
@@ -1574,7 +1864,7 @@ def _calibrate_opencl(
 
         sweep = _run_cache_sweep(16_384, cap_ws, _ocl_sw)
         l1_bw, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
-            sweep, l1_bw, dram_bw, probes
+            sweep, l1_bw, dram_bw, probes, dram_probe_bytes=actual_probe_bytes
         )
         extra.update(
             cache_sweep=sweep, l2_bw_gbs=l2_bw, l1_size_bytes=l1_sz, l2_size_bytes=l2_sz
@@ -1673,6 +1963,8 @@ def _calibrate_opencl(
         compute_gflops=fp32_gf,
         fp32_gflops=fp32_gf,
         launch_overhead_us=launch_us,
+        detected_l3_mib=(l3_bytes / (1 << 20)) if l3_bytes else None,
+        dram_probe_mib=actual_probe_bytes / (1 << 20),
         warp_size=warp_size,
         simd_width_bits=simd_bits,
         max_work_group_size=max_wg,
@@ -1817,7 +2109,7 @@ def _calibrate_cuda_or_preset(
 
                 sweep = _run_cache_sweep(32_768, 64 << 20, _cu_sw)
                 l1_s, l2_bw, dram_bw, l1_sz, l2_sz = _apply_cache_sweep(
-                    sweep, dram_bw, dram_bw, probes
+                    sweep, dram_bw, dram_bw, probes, dram_probe_bytes=n * 12
                 )
                 l1_bw = max(l1_s, dram_bw)
 
@@ -1894,6 +2186,7 @@ def _calibrate_cuda_or_preset(
                 compute_gflops=fp32_gf,
                 fp32_gflops=fp32_gf,
                 launch_overhead_us=launch_us,
+                dram_probe_mib=(n * 12) / (1 << 20),
                 warp_size=32,
                 simd_width_bits=128,
                 max_work_group_size=max_wg,

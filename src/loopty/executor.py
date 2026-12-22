@@ -75,6 +75,10 @@ def _resolve(
             from loopty.lower import lower_opencl_vector_axes
 
             kernel = lower_opencl_vector_axes(kernel)
+        elif obj.target in ("c", "c-source", "wasm"):
+            from loopty._lower.targets import order_ilp_privatization
+
+            kernel = order_ilp_privatization(kernel, getattr(obj, "_order", ()))
         return obj.term, kernel, obj.lowering, obj.target
     term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
     if term is None and hasattr(obj, "trace"):

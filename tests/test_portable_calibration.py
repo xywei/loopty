@@ -65,6 +65,7 @@ def test_live_cpu_full_calibration_probes_and_cache(tmp_path: Path) -> None:
     assert dev.target == "c"
     assert dev.device_label.startswith("host-c-")
     assert dev.dram_bw_gbs > 0.0
+    assert dev.dram_probe_mib is not None and dev.dram_probe_mib >= 12.0
     assert dev.l1_bw_gbs > 0.0
     assert dev.compute_gflops > 0.0
     assert dev.launch_overhead_us >= 0.0
@@ -195,6 +196,8 @@ def test_calibrated_device_save_load_roundtrip_and_backcompat(
         dram_latency_ns=620.0,
         h2d_bw_gbs=24.0,
         d2h_bw_gbs=22.5,
+        detected_l3_mib=256.0,
+        dram_probe_mib=1024.0,
         warp_size=64,
         simd_width_bits=128,
         max_work_group_size=1024,
@@ -250,8 +253,106 @@ def test_calibrated_device_save_load_roundtrip_and_backcompat(
     assert v1.dram_latency_ns is None
     assert v1.h2d_bw_gbs is None
     assert v1.d2h_bw_gbs is None
+    assert v1.detected_l3_mib is None
+    assert v1.dram_probe_mib is None
     assert v1.cache_sweep == []
     assert v1.probes_measured == []
+
+
+def test_l3_detection_and_dram_probe_sizing(tmp_path: Path) -> None:
+    """LLC detection deduplicates unique L3 instances and sizes DRAM probe >= 4x L3."""
+    from loopty.profiler import (
+        _apply_cache_sweep,
+        _compute_dram_probe_bytes,
+        _detect_available_ram_bytes,
+        _detect_host_l3_bytes,
+        _parse_cache_size_bytes,
+    )
+
+    assert _parse_cache_size_bytes("32768K") == 32 << 20
+    assert _parse_cache_size_bytes("256M") == 256 << 20
+    assert _parse_cache_size_bytes("1G") == 1 << 30
+    assert _parse_cache_size_bytes("8192KiB") == 8 << 20
+    assert _parse_cache_size_bytes("0") is None
+    assert _parse_cache_size_bytes("invalid") is None
+
+    # Synthetic dual-CCD sysfs topology: 4 CPUs sharing 2 unique 32 MiB Unified L3s
+    # plus L1/L2 and an Instruction cache entry that must be ignored.
+    sysfs = tmp_path / "sys_cpu"
+    for cpu, shared in ((0, "0-1"), (1, "0-1"), (2, "2-3"), (3, "2-3")):
+        idx_l2 = sysfs / f"cpu{cpu}" / "cache" / "index2"
+        idx_l2.mkdir(parents=True)
+        (idx_l2 / "level").write_text("2\n", encoding="utf-8")
+        (idx_l2 / "type").write_text("Unified\n", encoding="utf-8")
+        (idx_l2 / "size").write_text("1024K\n", encoding="utf-8")
+        (idx_l2 / "shared_cpu_list").write_text(f"{cpu}\n", encoding="utf-8")
+
+        idx_l3 = sysfs / f"cpu{cpu}" / "cache" / "index3"
+        idx_l3.mkdir(parents=True)
+        (idx_l3 / "level").write_text("3\n", encoding="utf-8")
+        (idx_l3 / "type").write_text("Unified\n", encoding="utf-8")
+        (idx_l3 / "size").write_text("32768K\n", encoding="utf-8")
+        (idx_l3 / "shared_cpu_list").write_text(f"{shared}\n", encoding="utf-8")
+
+        idx_l3i = sysfs / f"cpu{cpu}" / "cache" / "index4"
+        idx_l3i.mkdir(parents=True)
+        (idx_l3i / "level").write_text("3\n", encoding="utf-8")
+        (idx_l3i / "type").write_text("Instruction\n", encoding="utf-8")
+        (idx_l3i / "size").write_text("16384K\n", encoding="utf-8")
+        (idx_l3i / "shared_cpu_list").write_text(f"{shared}\n", encoding="utf-8")
+
+    assert _detect_host_l3_bytes(sysfs_cpu_root=sysfs) == 64 << 20
+    assert _detect_host_l3_bytes(sysfs_cpu_root=tmp_path / "missing") is None
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        "MemTotal:       395313152 kB\n"
+        "MemFree:        120000000 kB\n"
+        "MemAvailable:   300000000 kB\n",
+        encoding="utf-8",
+    )
+    assert _detect_available_ram_bytes(meminfo_path=meminfo) == 300_000_000 * 1024
+
+    # 256 MiB total L3 with 256 GiB free RAM -> 1024 MiB (4x L3)
+    assert _compute_dram_probe_bytes(256 << 20, 256 << 30) == 1024 << 20
+    # 768 MiB total L3 with 512 GiB free RAM -> 3072 MiB (4x L3)
+    assert _compute_dram_probe_bytes(768 << 20, 512 << 30) == 3072 << 20
+    # 8 MiB desktop L3 with 16 GiB free RAM -> 256 MiB floor
+    assert _compute_dram_probe_bytes(8 << 20, 16 << 30) == 256 << 20
+    # Unknown L3 -> 256 MiB safe default
+    assert _compute_dram_probe_bytes(None, 16 << 30) == 256 << 20
+    # RAM-capped: 768 MiB L3 on 4 GiB free RAM -> capped at 25% = 1024 MiB
+    assert _compute_dram_probe_bytes(768 << 20, 4 << 30) == 1024 << 20
+    # Tiny container: 256 MiB free RAM -> capped at 64 MiB
+    assert _compute_dram_probe_bytes(256 << 20, 256 << 20) == 64 << 20
+
+    # A smaller-working-set cache sweep (64 MiB) must not inflate true DRAM BW
+    # measured with a 1024 MiB L3-bypassing probe.
+    sweep = [
+        {"bytes": 16384.0, "bw_gbs": 240.0},
+        {"bytes": 524288.0, "bw_gbs": 160.0},
+        {"bytes": 67108864.0, "bw_gbs": 980.0},
+    ]
+    probes: list[str] = []
+    _l1, _l2, dram, _l1_sz, _l2_sz = _apply_cache_sweep(
+        sweep, 240.0, 420.0, probes, dram_probe_bytes=1024 << 20
+    )
+    assert dram == pytest.approx(420.0)
+    # Summary card renders DRAM probe / detected L3 audit row cleanly
+    card = CalibratedDevice(
+        target="c",
+        fingerprint="abcd0123456789ef",
+        device_label="host-c-x86_64-64t-avx512f",
+        dram_bw_gbs=420.0,
+        l1_bw_gbs=5000.0,
+        compute_gflops=11000.0,
+        launch_overhead_us=0.1,
+        calibrated_at=1000.0,
+        detected_l3_mib=256.0,
+        dram_probe_mib=1024.0,
+    ).summary()
+    assert "DRAM Probe / Detected L3" in card
+    assert "1024.0 MiB / 256.0 MiB (4.0x L3)" in card
 
 
 # }}}

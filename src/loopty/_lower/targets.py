@@ -312,6 +312,40 @@ def _simd_reduction_op(kernel: Any, iname: str, var_name: str) -> str | None:
     return op_found if saw_write else None
 
 
+def _temp_partitioned_by_iname(kernel: Any, iname: str, var_name: str) -> bool:
+    """Return True if every write in ``iname`` indexes ``var_name`` directly by it.
+
+    Requires ``prim.Variable(iname)`` to appear directly as an index axis (not
+    inside a modular expression like ``(4 * i_outer + i_inner) % 4``, which is
+    non-injective in ``i_outer`` and still requires ``private(...)``).
+    """
+    tvar = kernel.temporary_variables.get(var_name)
+    if tvar is None or not tvar.shape:
+        return False
+    target_var = prim.Variable(iname)
+    saw_write = False
+    axis_pos: int | None = None
+    for insn in kernel.instructions:
+        if iname not in insn.within_inames:
+            continue
+        if var_name not in insn.assignee_var_names():
+            continue
+        saw_write = True
+        assignee = getattr(insn, "assignee", None)
+        if not isinstance(assignee, prim.Subscript):
+            return False
+        idx = assignee.index
+        axes = idx if isinstance(idx, tuple) else (idx,)
+        matches = [pos for pos, ax in enumerate(axes) if ax == target_var]
+        if len(matches) != 1:
+            return False
+        if axis_pos is None:
+            axis_pos = matches[0]
+        elif axis_pos != matches[0]:
+            return False
+    return saw_write
+
+
 def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     """The OpenMP pragma before the loop over ``iname``, or ``None``."""
     kernel = codegen_state.kernel
@@ -350,6 +384,17 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
             outside |= written
             reads_outside.update(insn.read_dependency_names())
     inside -= atomic_temps
+    if head == "omp parallel for":
+        # An array temporary whose every write inside ``iname`` already indexes
+        # by ``iname`` is thread-partitioned in shared storage; marking it
+        # ``private(...)`` would duplicate an O(extent(iname)) VLA onto every
+        # worker thread's stack.
+        partitioned = {
+            name
+            for name in inside
+            if _temp_partitioned_by_iname(kernel, iname, name)
+        }
+        inside -= partitioned
     shared = inside & (outside | reads_outside)
     simd_reductions: dict[str, list[str]] = {}
     if head == "omp simd" and shared:
@@ -402,6 +447,53 @@ def _lanes_around(kernel: Any, iname: str) -> list[str]:
         elif isinstance(item, LeaveLoop):
             open_loops.pop()
     return around
+
+
+def order_ilp_privatization(kernel: Any, order: Any = ()) -> Any:
+    """Privatize multi-axis ILP temporaries deterministically in schedule order.
+
+    Loopy's built-in ``realize_ilp`` passes a ``frozenset`` of ILP inames to
+    ``privatize_temporaries_with_inames``, making the axis layout and unroll
+    order of multi-axis ILP accumulators (e.g. ``acc_t[MR * NR]`` vs
+    ``acc_t[NR * MR]``) depend on ``PYTHONHASHSEED``. Privatizing one ILP iname
+    at a time in outermost-to-innermost schedule order guarantees contiguous
+    innermost vector accesses and deterministic SIMD codegen.
+    """
+    from loopy.kernel import KernelState
+    from loopy.kernel.data import IlpBaseTag, filter_iname_tags_by_type
+
+    from loopty.isl_reading import declining
+
+    if not isinstance(kernel, lp.TranslationUnit):
+        return kernel
+    entry = kernel.default_entrypoint
+    if entry.state >= KernelState.PREPROCESSED:
+        return kernel
+    ilp_set = {
+        name
+        for name, iname in entry.inames.items()
+        if filter_iname_tags_by_type(iname.tags, (IlpBaseTag,))
+    }
+    if len(ilp_set) < 2:
+        return kernel
+    rank = {name: idx for idx, name in enumerate(order)}
+    ordered_ilp = sorted(ilp_set, key=lambda n: (rank.get(n, len(rank)), n))
+    with declining():
+        out = lp.realize_reduction(kernel)
+        for iname in ordered_ilp:
+            out = lp.privatize_temporaries_with_inames(out, iname)
+        # Pin relative loop priority for each instruction sharing >= 2 ILP axes.
+        entry_out = out.default_entrypoint
+        existing = set(entry_out.loop_priority)
+        for insn in entry_out.instructions:
+            shared = tuple(n for n in ordered_ilp if n in insn.within_inames)
+            if len(shared) >= 2 and shared not in existing:
+                existing.add(shared)
+        if len(existing) != len(entry_out.loop_priority):
+            out = out.with_kernel(
+                entry_out.copy(loop_priority=frozenset(existing))
+            )
+    return out
 
 
 def with_host_flags(kernel: Any) -> Any:
