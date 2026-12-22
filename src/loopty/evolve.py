@@ -727,6 +727,7 @@ def legal_moves(
     include_guarded: bool = True,
     max_moves: int | None = None,
     suite: WorkloadSuite | None = None,
+    device: Any = None,
 ) -> list[LegalMove]:
     """Enumerate applicable, legality-checked candidate moves on ``sched``.
 
@@ -945,8 +946,80 @@ def legal_moves(
         candidates.append(LegalMove(name, desc, fn, cat, guard))
         return True
 
+    # 0. Hardware-guided proposals from CalibratedDevice / HardwareProfile
+    hw_split_factors: tuple[int, ...] = ()
+    hw_tile_pairs: tuple[tuple[int, int], ...] = ()
+    if device is not None and not _reached_limit():
+        from loopty.autotile import _infer_primary_dtype, derive_tile_plan
+
+        hw_dtype = _infer_primary_dtype(base_sched)
+        hw_target = (
+            str(getattr(base_sched, "_target", "") or "").strip().lower()
+            or ("opencl" if is_gpu else "c")
+        )
+        hw_plan = derive_tile_plan(device, dtype=hw_dtype, target=hw_target)
+
+        # 0a. Full hardware-adaptive auto_tile(device) move
+        _add(
+            f"auto_tile_{hw_plan.mr}x{hw_plan.nr}_kc{hw_plan.kc}",
+            f"Hardware-adaptive auto_tile({hw_plan.device_label}: "
+            f"MRxNR={hw_plan.mr}x{hw_plan.nr}, MC={hw_plan.mc}, "
+            f"KC={hw_plan.kc}, NC={hw_plan.nc})",
+            lambda s, dev=device: s.auto_tile(dev),
+            "autotile",
+        )
+
+        # 0b. Hardware-derived 2D micro-tile and cache-tile factors
+        if not is_gpu:
+            hw_tile_pairs = ((hw_plan.mr, hw_plan.nr),)
+            hw_split_factors = tuple(
+                dict.fromkeys(
+                    f
+                    for f in (hw_plan.simd_lanes, hw_plan.nr, hw_plan.mr, hw_plan.kc)
+                    if f >= 2
+                )
+            )
+        else:
+            hw_tile_pairs = ((hw_plan.wg_m, hw_plan.wg_n),)
+            hw_split_factors = tuple(
+                dict.fromkeys(
+                    f for f in (hw_plan.wg_m, hw_plan.kc) if f >= 2
+                )
+            )
+
+        # 0c. Explicit 2D hardware-optimal micro-tile move on compatible outer loops
+        if n_loops >= 2 and not _reached_limit():
+            for ia in range(min(n_loops, 3)):
+                if loop_is_tagged[ia] or loop_is_reduction[ia]:
+                    continue
+                for ib in range(ia + 1, min(n_loops, 3)):
+                    if loop_is_tagged[ib] or loop_is_reduction[ib]:
+                        continue
+                    if entry is not None and not (loop_insns[ia] & loop_insns[ib]):
+                        continue
+                    la, lb = active[ia][0], active[ib][0]
+                    sa, sb = lh_str[ia], lh_str[ib]
+                    for tm_f, tn_f in hw_tile_pairs:
+                        if _reached_limit():
+                            return candidates
+                        ext_a, ext_b = loop_max_ext[ia], loop_max_ext[ib]
+                        if (ext_a is not None and ext_a <= tm_f) or (
+                            ext_b is not None and ext_b <= tn_f
+                        ):
+                            continue
+                        _add(
+                            f"hw_tile_{sa}_{sb}_{tm_f}x{tn_f}",
+                            f"Hardware-guided tile({sa}, {sb}, {tm_f}, {tn_f}) "
+                            f"for {hw_plan.device_label}",
+                            lambda s, a=la, b=lb, fm=tm_f, fn=tn_f: s.tile(
+                                a, b, fm, fn
+                            ),
+                            "tiling",
+                        )
+
     # 1. Tiling / splitting (skip tagged loops and oversized factors E <= k)
-    split_factors = (4, 8, 16) if not is_gpu else (8, 16, 32)
+    base_splits = (4, 8, 16) if not is_gpu else (8, 16, 32)
+    split_factors = tuple(dict.fromkeys((*hw_split_factors, *base_splits)))
     for idx, (lh, _inames) in enumerate(active):
         if _reached_limit():
             return candidates
@@ -1917,6 +1990,7 @@ def mutate_dispatch(
     rng: random.Random | None = None,
     max_branches: int = 4,
     candidate_moves: Sequence[LegalMove] | None = None,
+    device: Any = None,
 ) -> DispatchSchedule | None:
     """Apply one verified mutation operator to ``sched_or_dispatch``.
 
@@ -1936,7 +2010,9 @@ def mutate_dispatch(
     moves = (
         list(candidate_moves)
         if candidate_moves is not None
-        else legal_moves(base, target=target, include_guarded=True, suite=suite)
+        else legal_moves(
+            base, target=target, include_guarded=True, suite=suite, device=device
+        )
     )
     guarded_moves = [m for m in moves if m.category == "guarded_specialization"]
     existing_guards = {str(b.guard) for b in disp.branches}
@@ -2415,6 +2491,7 @@ def evolve_fast_paths(
     rtol: float = 1e-4,
     atol: float = 1e-5,
     name: str | None = None,
+    device: Any = None,
 ) -> EvolutionResult:
     """Discover verified guarded fast paths over ``suite`` via evolutionary search.
 
@@ -2526,6 +2603,7 @@ def evolve_fast_paths(
         target=target,
         include_guarded=True,
         suite=suite,
+        device=device,
     )
     guarded_moves = [m for m in all_moves if m.category == "guarded_specialization"]
 
