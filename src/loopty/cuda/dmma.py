@@ -26,10 +26,9 @@ def fp64_dmma_gemm_schedule(
 ) -> Any:
     """Build a verified CUDA FP64 ``8x8x4`` DMMA schedule for a dense/batched GEMM."""
     import islpy as isl
-    from loopy.symbolic import pw_aff_to_expr
     from pymbolic import primitives as prim
 
-    from loopty.named import as_isl_set, to_named
+    from loopty._isl_bridge import as_isl_set, find_dim_by_name, pw_aff_to_expr
     from loopty.schedule import Schedule
     from loopty.term import Reduction
 
@@ -84,12 +83,12 @@ def fp64_dmma_gemm_schedule(
             (red_node.domain, k_iname, 4),
         ):
             dset = as_isl_set(dom_src)
-            pos = dset.find_dim_by_name(isl.dim_type.set, iname)
+            pos = find_dim_by_name(dset, isl.dim_type.set, iname)
             if pos < 0:
                 continue
             size_pw = dset.dim_max(pos).sub(dset.dim_min(pos)).add_constant_val(1)
             if size_pw.n_piece() == 1:
-                ext_expr = pw_aff_to_expr(to_named(size_pw))
+                ext_expr = pw_aff_to_expr(size_pw)
                 if isinstance(ext_expr, prim.Variable):
                     key = (ext_expr.name, tile_sz)
                     if key not in seen_assm and hasattr(src, ext_expr.name):

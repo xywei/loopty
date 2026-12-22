@@ -11,7 +11,7 @@ import pymbolic.primitives as prim
 
 from loopty._schedule.helpers import _dim_names, _loopy_dtype, _widens
 from loopty._schedule.private_axes import shrink_private_axes
-from loopty.named import as_isl, domains_of, to_named, with_domains
+from loopty.named import as_isl, domains_of, with_domains
 
 
 def _unconverted_in_subscripts(kernel: Any, rules: Mapping[str, Any]) -> Any:
@@ -497,7 +497,7 @@ def _first(own: Any, others: frozenset[Any]) -> frozenset[Any]:
 
 def _substitution(mapping: isl.Map, domain: Any) -> dict[str, Any]:
     """Each old loop as the expression of the new ones that ``mapping`` gives."""
-    from loopy.symbolic import pw_aff_to_expr
+    from loopty._isl_bridge import pw_aff_to_expr
 
     inverse = _inverse(mapping, domain)
     out = {}
@@ -508,7 +508,7 @@ def _substitution(mapping: isl.Map, domain: Any) -> dict[str, Any]:
                 f"the inverse of the map is piecewise in {name} ({piece}), "
                 "and a loop variable is replaced by one expression"
             )
-        out[name] = pw_aff_to_expr(to_named(piece))
+        out[name] = pw_aff_to_expr(piece)
     return out
 
 
@@ -548,7 +548,7 @@ def _shared_image(
     images: Mapping[str, isl.Set], before: Any, sizes: Sequence[str] = ()
 ) -> tuple[isl.BasicSet, dict[str, Any]]:
     """One domain for loops whose statements move by maps of their own."""
-    from loopy.symbolic import set_to_cond_expr
+    from loopty._isl_bridge import set_to_cond_expr
 
     union: isl.Set | None = None
     for image in images.values():
@@ -585,7 +585,7 @@ def _shared_image(
             continue
         extra = narrow.gist(wide.align_params(narrow.get_space()))
         try:
-            predicates[key] = set_to_cond_expr(to_named(extra))
+            predicates[key] = set_to_cond_expr(extra)
         except Exception as exc:  # noqa: BLE001 - loopy's words for it vary
             raise _Inexpressible(
                 f"the image of the domain {before} for {key} is {image}, "
@@ -774,10 +774,11 @@ def _stepped(
     from loopy.symbolic import (
         RuleAwareSubstitutionMapper,
         SubstitutionRuleMappingContext,
-        aff_to_expr,
         get_dependencies,
     )
     from pymbolic.mapper.substitutor import make_subst_func
+
+    from loopty._isl_bridge import aff_to_expr
 
     entry = kernel.default_entrypoint
     within: dict[str, set[str]] = {}
@@ -824,7 +825,7 @@ def _stepped(
                 for outer in ranked[:k]
                 if within[name] <= within.get(outer, set())
             }
-            value = aff_to_expr(to_named(offset))
+            value = aff_to_expr(offset)
             if not set(get_dependencies(value)) - params <= around:
                 continue
             counter = fresh(f"{name}_step")
@@ -878,7 +879,6 @@ def _zero_base_unrolled(kernel: Any) -> Any:
     if kernel is None:
         return None
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff
     from loopy.kernel.data import UnrolledIlpTag, UnrollTag, VectorizeTag
     from loopy.match import parse_stack_match
     from loopy.symbolic import (
@@ -887,6 +887,8 @@ def _zero_base_unrolled(kernel: Any) -> Any:
         SubstitutionRuleMappingContext,
     )
     from pymbolic.mapper.substitutor import make_subst_func
+
+    from loopty._isl_bridge import static_max_of_pw_aff
 
     entry = kernel.default_entrypoint
     unroll_types = (UnrollTag, UnrolledIlpTag, VectorizeTag)
@@ -987,11 +989,17 @@ def _prepare_opencl_local(kernel: Any) -> Any:
     if kernel is None:
         return None
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
     from loopy.kernel.data import GroupInameTag, LocalInameTag
-    from loopy.symbolic import constraint_to_cond_expr, get_dependencies
+    from loopy.symbolic import get_dependencies
 
-    from loopty.named import as_isl, as_isl_set, to_named
+    from loopty._isl_bridge import (
+        as_isl,
+        as_isl_set,
+        constraint_to_cond_expr,
+        find_dim_by_name,
+        static_max_of_pw_aff,
+        static_min_of_pw_aff,
+    )
 
     entry = kernel.default_entrypoint
     local_axes: dict[str, int] = {}
@@ -1009,8 +1017,8 @@ def _prepare_opencl_local(kernel: Any) -> Any:
     def _const_local_bounds(iname: str) -> tuple[int, int] | None:
         try:
             bnds = entry.get_iname_bounds(iname)
-            lo_aff = as_isl(
-                static_min_of_pw_aff(bnds.lower_bound_pw_aff, constants_only=True)
+            lo_aff = static_min_of_pw_aff(
+                bnds.lower_bound_pw_aff, constants_only=True
             )
             lo_val = lo_aff.get_constant_val()
             if not lo_val.is_int():
@@ -1019,9 +1027,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
             try:
                 width = entry.get_constant_iname_length(iname)
             except StaticValueFindingError:
-                hi_aff = as_isl(
-                    static_max_of_pw_aff(bnds.size, constants_only=True)
-                )
+                hi_aff = static_max_of_pw_aff(bnds.size, constants_only=True)
                 hi_val = hi_aff.get_constant_val()
                 if not hi_val.is_int():
                     return None
@@ -1144,7 +1150,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                                 isl.dim_type.set, loc_pos, 1
                             ):
                                 continue
-                            cond_expr = constraint_to_cond_expr(to_named(c))
+                            cond_expr = constraint_to_cond_expr(c)
                             conds.append(cond_expr)
                         if not ok_conds:
                             continue
@@ -1258,7 +1264,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                     if p in wg_bounds
                     and dom.involves_dims(
                         isl.dim_type.param,
-                        dom.find_dim_by_name(isl.dim_type.param, p),
+                        find_dim_by_name(dom, isl.dim_type.param, p),
                         1,
                     )
                 ]
@@ -1314,9 +1320,8 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                             widened_domains.append(dom)
                             continue
                         (ebset,) = bsets
-                        ebspace = ebset.get_space()
                         loc_positions = [
-                            ebspace.find_dim_by_name(isl.dim_type.set, loc)
+                            find_dim_by_name(ebset, isl.dim_type.set, loc)
                             for loc in dep_param_locs
                         ]
                         for c in ebset.get_constraints():
@@ -1325,7 +1330,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                                 and c.involves_dims(isl.dim_type.set, pos, 1)
                                 for pos in loc_positions
                             ):
-                                conds.append(constraint_to_cond_expr(to_named(c)))
+                                conds.append(constraint_to_cond_expr(c))
                     # Verify every instruction running inside seq_inames that
                     # depends on dep_param_locs has all predicate vars in scope.
                     preds_ok = True
@@ -1528,10 +1533,10 @@ def _stepped_text(
     stride: int, counter: str, offset: Any, order: Sequence[str] = ()
 ) -> str:
     """``2*b_step - a``: a loop as its counter, the way a reader writes it."""
-    from loopy.symbolic import aff_to_expr
+    from loopty._isl_bridge import aff_to_expr
 
     if offset.dim(isl.dim_type.div) or offset.get_denominator_val().to_python() != 1:
-        return f"{stride}*{counter} + {aff_to_expr(to_named(offset))}"
+        return f"{stride}*{counter} + {aff_to_expr(offset)}"
     terms = [(stride, counter)]
     for kind in (isl.dim_type.in_, isl.dim_type.param):
         found = []

@@ -40,7 +40,7 @@ from loopty.lower import (
     _reduction_nesting,
     _sanitize,
 )
-from loopty.named import as_isl, domains_of, guarded_domain, to_named, with_domains
+from loopty.named import as_isl, domains_of, guarded_domain, with_domains
 from loopty.term import Term
 
 if TYPE_CHECKING:
@@ -560,8 +560,8 @@ def _extent_reason(draft: _Draft, key: str, inames: Sequence[str]) -> str | None
 def _unbounded_extent(kernel: Any, iname: str) -> str | None:
     """The extent of ``iname`` when it has no numeric maximum, or ``None``."""
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff
-    from loopy.symbolic import pw_aff_to_expr
+
+    from loopty._isl_bridge import pw_aff_to_expr, static_max_of_pw_aff
 
     size = kernel.default_entrypoint.get_iname_bounds(iname).size
     try:
@@ -934,9 +934,8 @@ def _axis_reason(draft: _Draft) -> str | None:
 
     def _local_axis_constant(axis_num: int) -> bool:
         from loopy.diagnostic import StaticValueFindingError
-        from loopy.isl_helpers import static_max_of_pw_aff
 
-        from loopty.named import as_isl
+        from loopty._isl_bridge import static_max_of_pw_aff
 
         for iname, itags in tags.items():
             if not any(
@@ -949,10 +948,8 @@ def _axis_reason(draft: _Draft) -> str | None:
                     return True
             except (StaticValueFindingError, Exception):
                 try:
-                    max_aff = as_isl(
-                        static_max_of_pw_aff(
-                            entry.get_iname_bounds(iname).size, constants_only=True
-                        )
+                    max_aff = static_max_of_pw_aff(
+                        entry.get_iname_bounds(iname).size, constants_only=True
                     )
                     max_val = max_aff.get_constant_val()
                     if max_val.is_int() and int(max_val.to_python()) >= 1:
@@ -1056,9 +1053,8 @@ def _axis_reason(draft: _Draft) -> str | None:
             continue
         # loopy's own grid size (``get_grid_sizes_for_insn_ids_as_dicts``): the
         from loopy.diagnostic import StaticValueFindingError
-        from loopy.isl_helpers import static_max_of_pw_aff
 
-        from loopty.named import as_isl
+        from loopty._isl_bridge import as_isl, static_max_of_pw_aff
 
         tag = next(
             t for t in tags[names[0]] if isinstance(t, grid_tags) and t.key == key
@@ -1075,12 +1071,10 @@ def _axis_reason(draft: _Draft) -> str | None:
                     size = largest.max(size)
                 largest = size
             try:
-                static = as_isl(
-                    static_max_of_pw_aff(
-                        to_named(largest),
-                        constants_only=isinstance(tag, LocalInameTag),
-                        context=entry.assumptions,
-                    )
+                static = static_max_of_pw_aff(
+                    largest,
+                    constants_only=isinstance(tag, LocalInameTag),
+                    context=entry.assumptions,
                 )
                 if isinstance(static, isl.Aff):
                     static = isl.PwAff.from_aff(static)
@@ -1108,10 +1102,15 @@ def _axis_reason(draft: _Draft) -> str | None:
 def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
     """Find an affine lower bound ``L(outer)`` and constant width ``W`` for ``inam..."""
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff, static_min_of_pw_aff
-    from loopy.symbolic import aff_to_expr, get_dependencies
+    from loopy.symbolic import get_dependencies
 
-    from loopty.named import as_isl_set
+    from loopty._isl_bridge import (
+        aff_to_expr,
+        as_isl_set,
+        find_dim_by_name,
+        static_max_of_pw_aff,
+        static_min_of_pw_aff,
+    )
 
     # Never rewrite an iname that another domain references as a parameter.
     for dom_raw in domains_of(entry):
@@ -1134,7 +1133,7 @@ def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
         assumptions = as_isl_set(entry.assumptions)
         dom, assumed = isl.align_two(dom, assumptions)
         dom = dom.intersect_params(assumed).coalesce()
-        pos = dom.find_dim_by_name(isl.dim_type.set, iname)
+        pos = find_dim_by_name(dom, isl.dim_type.set, iname)
         if pos < 0:
             return None
         for idx in range(dom.dim(isl.dim_type.set) - 1, -1, -1):
@@ -1185,7 +1184,7 @@ def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
             )
             if has_div or lo_aff.get_denominator_val().to_python() != 1:
                 continue
-            lo_expr = aff_to_expr(to_named(lo_aff))
+            lo_expr = aff_to_expr(lo_aff)
             dep_names = {
                 v.name if isinstance(v, prim.Variable) else str(v)
                 for v in get_dependencies(lo_expr)
@@ -1193,20 +1192,16 @@ def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
             if not (dep_names <= avail):
                 continue
             lo_pw = isl.PwAff.from_aff(lo_aff)
-            min_diff = as_isl(
-                static_min_of_pw_aff(
-                    to_named((dim_min - lo_pw).coalesce()), constants_only=True
-                )
+            min_diff = static_min_of_pw_aff(
+                (dim_min - lo_pw).coalesce(), constants_only=True
             )
             if (
                 not min_diff.is_cst()
                 or int(min_diff.get_constant_val().to_python()) < 0
             ):
                 continue
-            max_span = as_isl(
-                static_max_of_pw_aff(
-                    to_named((dim_max - lo_pw + 1).coalesce()), constants_only=True
-                )
+            max_span = static_max_of_pw_aff(
+                (dim_max - lo_pw + 1).coalesce(), constants_only=True
             )
             if not max_span.is_cst():
                 continue
@@ -1221,7 +1216,8 @@ def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
 def _has_numeric_length(kernel: Any, iname: str) -> bool:
     """Does ``iname`` run a number of times known when the code is generated?"""
     from loopy.diagnostic import StaticValueFindingError
-    from loopy.isl_helpers import static_max_of_pw_aff
+
+    from loopty._isl_bridge import static_max_of_pw_aff
 
     entry = kernel.default_entrypoint
     try:
@@ -1234,7 +1230,7 @@ def _has_numeric_length(kernel: Any, iname: str) -> bool:
 
 def _extent_text(kernel: Any, iname: str) -> str:
     """The extent of ``iname`` in words, as its bounds give it."""
-    from loopy.symbolic import pw_aff_to_expr
+    from loopty._isl_bridge import pw_aff_to_expr
 
     size = kernel.default_entrypoint.get_iname_bounds(iname).size
     try:

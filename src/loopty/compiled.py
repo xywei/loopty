@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import sys
 import threading
@@ -931,6 +932,293 @@ def _normalize_checking_once(checking_once: Any) -> tuple[str, ...] | bool:
     )
 
 
+def _normalize_static_inputs(static_inputs: Any) -> tuple[str, ...] | str | bool:
+    """Normalize ``static_inputs`` for ``Schedule.compiled`` / ``compile``."""
+    if static_inputs is None or static_inputs is False:
+        return ()
+    if static_inputs is True:
+        return True
+    if isinstance(static_inputs, str):
+        if static_inputs == "auto":
+            return "auto"
+        return (static_inputs,)
+    if isinstance(static_inputs, Iterable):
+        names = tuple(dict.fromkeys(static_inputs))
+        for item in names:
+            if not isinstance(item, str):
+                raise TypeError(
+                    "static_inputs expects parameter name(s) as str, 'auto', "
+                    f"or bool, got {type(item).__name__}"
+                )
+        return names
+    raise TypeError(
+        "static_inputs expects a bool, 'auto', str, or iterable of str, "
+        f"got {type(static_inputs).__name__}"
+    )
+
+
+def _apply_static_inputs(
+    compiled_obj: Any,
+    *,
+    static_inputs: Any = (),
+    checking_once: Any = (),
+    auto_check_once: bool = False,
+) -> Any:
+    """Apply ``checking_once``, ``static_inputs``, and ``auto_check_once``."""
+    once_key = _normalize_checking_once(checking_once)
+    if once_key is True:
+        compiled_obj = compiled_obj.checking_once()
+    elif once_key:
+        compiled_obj = compiled_obj.checking_once(*once_key)
+
+    static_key = _normalize_static_inputs(static_inputs)
+    if auto_check_once or static_key == "auto" or static_key is True:
+        if hasattr(compiled_obj, "auto_checking_once"):
+            compiled_obj = compiled_obj.auto_checking_once()
+        elif hasattr(compiled_obj, "checking_once"):
+            compiled_obj = compiled_obj.checking_once()
+    elif static_key:
+        if hasattr(compiled_obj, "with_static_inputs"):
+            compiled_obj = compiled_obj.with_static_inputs(*static_key)
+        elif hasattr(compiled_obj, "checking_once"):
+            compiled_obj = compiled_obj.checking_once(*static_key)
+    return compiled_obj
+
+
+# {{{ ABA-safe weakref-evicted array/buffer cache
+
+
+_CACHE_GEN_IDS = itertools.count(1)
+
+
+class _LifetimeAnchor:
+    """Weakrefable sentinel attached to non-weakrefable C buffer wrappers."""
+
+    __slots__ = ("__weakref__",)
+
+
+def _weakref_target_for_single(obj: Any) -> Any | None:
+    """Return a weakrefable lifetime target bound to ``obj``, or ``None``."""
+    try:
+        weakref.ref(obj)
+        return obj
+    except TypeError:
+        pass
+    anchor = getattr(obj, "_loopty_weak_anchor", None)
+    if isinstance(anchor, _LifetimeAnchor):
+        return anchor
+    anchor = _LifetimeAnchor()
+    try:
+        setattr(obj, "_loopty_weak_anchor", anchor)
+    except (AttributeError, TypeError):
+        return None
+    return anchor
+
+
+def _extract_lifetime_targets(owners: Sequence[Any]) -> tuple[Any, ...] | None:
+    """Extract weakrefable lifetime targets for ``owners`` (``None`` if unsafe).
+
+    Unwraps ``Rows``, ``Arr``, NumPy views (via ``.base``), and OpenCL device
+    arrays (via ``base_data`` / ``associated_memobject``). If any backing object
+    supports neither ``weakref`` nor attribute anchoring, returns ``None`` so
+    the cache refuses to store an ABA-vulnerable immortal entry.
+    """
+    from loopty.arr import Arr
+
+    targets: list[Any] = []
+    seen_ids: set[int] = set()
+
+    def _add_target(candidate: Any) -> bool:
+        tgt = _weakref_target_for_single(candidate)
+        if tgt is None:
+            return False
+        tid = id(tgt)
+        if tid not in seen_ids:
+            seen_ids.add(tid)
+            targets.append(tgt)
+        return True
+
+    def _visit(obj: Any) -> bool:
+        if obj is None:
+            return True
+        if isinstance(obj, Rows):
+            return _visit(obj.values) and _visit(obj.offsets)
+        if isinstance(obj, Arr):
+            if not _visit(obj.numpy()):
+                return False
+            if obj.is_ragged:
+                return _visit(obj.offsets)
+            return True
+        if isinstance(obj, np.ndarray):
+            base = obj.base if isinstance(obj.base, np.ndarray) else obj
+            return _add_target(base)
+        base_data = getattr(obj, "base_data", None)
+        if base_data is not None:
+            if not _add_target(base_data):
+                return False
+            parent = getattr(base_data, "associated_memobject", None)
+            if parent is not None and not _add_target(parent):
+                return False
+            return True
+        return _add_target(obj)
+
+    for owner in owners:
+        if not _visit(owner):
+            return None
+    if not targets:
+        return None
+    return tuple(targets)
+
+
+class _WeakCacheRecord:
+    """One generation-tagged entry in :class:`_WeakKeyArrayCache`."""
+
+    __slots__ = ("finalizers", "gen", "refs", "value")
+
+    def __init__(
+        self,
+        gen: int,
+        value: Any,
+        refs: tuple[weakref.ref[Any], ...],
+        finalizers: tuple[weakref.finalize, ...],
+    ) -> None:
+        self.gen = gen
+        self.value = value
+        self.refs = refs
+        self.finalizers = finalizers
+
+    def detach(self) -> None:
+        for fin in self.finalizers:
+            fin.detach()
+
+
+def _evict_weak_cache_entry(
+    cache_ref: weakref.ref[_WeakKeyArrayCache], key: Any, gen: int
+) -> None:
+    """Finalizer callback that evicts ``key`` only if generation ``gen`` matches."""
+    cache = cache_ref()
+    if cache is None:
+        return
+    cache._evict_if_gen(key, gen)
+
+
+class _WeakKeyArrayCache:
+    """Thread-safe, ABA-proof cache evicted automatically via ``weakref.finalize``.
+
+    Entries are keyed by any hashable ``key`` (including raw device buffer
+    pointers like ``cl_mem.int_ptr`` or NumPy ``data`` addresses) and tied to
+    the lifetimes of their underlying array/buffer ``owners``. When any owner is
+    garbage-collected, its ``weakref.finalize`` callback immediately removes the
+    entry (guarded by a monotonic generation ID so delayed finalizers can never
+    evict a newer entry that reused the same pointer under LIFO recycling).
+    """
+
+    def __init__(self, max_entries: int = 256) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._entries: OrderedDict[Any, _WeakCacheRecord] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def _evict_if_gen(self, key: Any, gen: int) -> None:
+        with self._lock:
+            rec = self._entries.get(key)
+            if rec is not None and rec.gen == gen:
+                self._entries.pop(key, None)
+                rec.detach()
+
+    def get(self, key: Any, *, owners: Sequence[Any] = ()) -> Any:
+        """Return the cached value for ``key`` if all backing owners are still live."""
+        with self._lock:
+            rec = self._entries.get(key)
+            if rec is None:
+                return None
+            live = tuple(ref() for ref in rec.refs)
+            if any(obj is None for obj in live):
+                self._entries.pop(key, None)
+                rec.detach()
+                return None
+            if owners:
+                cur_targets = _extract_lifetime_targets(owners)
+                if (
+                    cur_targets is None
+                    or len(cur_targets) != len(live)
+                    or any(a is not b for a, b in zip(cur_targets, live, strict=True))
+                ):
+                    self._entries.pop(key, None)
+                    rec.detach()
+                    return None
+            self._entries.move_to_end(key)
+            return rec.value
+
+    def set(self, key: Any, value: Any, *, owners: Sequence[Any]) -> bool:
+        """Store ``value`` at ``key`` bound to ``owners``; return False if unsafe."""
+        targets = _extract_lifetime_targets(owners)
+        if targets is None:
+            return False
+        cache_ref = weakref.ref(self)
+        gen = next(_CACHE_GEN_IDS)
+        refs = tuple(weakref.ref(t) for t in targets)
+        finalizers = tuple(
+            weakref.finalize(t, _evict_weak_cache_entry, cache_ref, key, gen)
+            for t in targets
+        )
+        rec = _WeakCacheRecord(gen, value, refs, finalizers)
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                old.detach()
+            self._entries[key] = rec
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                _, evicted = self._entries.popitem(last=False)
+                evicted.detach()
+        return True
+
+    def invalidate(self, owner: Any) -> int:
+        """Evict every entry tied to ``owner`` and return how many were removed."""
+        targets = _extract_lifetime_targets((owner,))
+        if not targets:
+            return 0
+        target_ids = {id(t) for t in targets}
+        removed = 0
+        with self._lock:
+            for key in list(self._entries):
+                rec = self._entries[key]
+                if any(
+                    (obj := ref()) is None or id(obj) in target_ids
+                    for ref in rec.refs
+                ):
+                    self._entries.pop(key, None)
+                    rec.detach()
+                    removed += 1
+        return removed
+
+    def clear(self) -> None:
+        """Evict all entries and detach all finalizers."""
+        with self._lock:
+            for rec in self._entries.values():
+                rec.detach()
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            dead = [
+                key
+                for key, rec in self._entries.items()
+                if any(ref() is None for ref in rec.refs)
+            ]
+            for key in dead:
+                rec = self._entries.pop(key, None)
+                if rec is not None:
+                    rec.detach()
+            return len(self._entries)
+
+    def __contains__(self, key: Any) -> bool:
+        return self.get(key) is not None
+
+
+# }}}
+
+
 @dataclass
 class _CompiledCore:
     """Shareable compiled state cached weakly per OpenCL context."""
@@ -986,7 +1274,9 @@ def _context_cache_key(
     from loopty import build_cache
     from loopty.schedule import Schedule
 
-    dev_id = getattr(device, "int_ptr", id(device)) if device is not None else None
+    dev_id = (
+        (_device_cache_key(device) or id(device)) if device is not None else None
+    )
     term_digest = build_cache.digest(term)
     if term_digest is None:
         return None
@@ -1049,8 +1339,10 @@ class Compiled:
         self._heaps: dict[frozenset[str], Any] = {}
         self._pads: dict[np.dtype, Any] = {}
         self._variants: dict[tuple[Any, ...], Any] = {}
-        #: The key of the last host call whose checks read only their layout,
-        self._checked: tuple[tuple[Any, ...], Mapping[str, Any]] | None = None
+        #: ABA-safe weakref-evicted layout-check cache for host calls.
+        self._checked_cache: _WeakKeyArrayCache = _WeakKeyArrayCache(max_entries=64)
+        #: Static input parameter names declared via ``static_inputs=...``.
+        self._static_inputs: frozenset[str] = frozenset()
         #: Whether :class:`SlowCall` was issued; shared with a copy.
         self._said_slow = [False]
         self._tls = threading.local()
@@ -1207,6 +1499,7 @@ class Compiled:
         other = object.__new__(Compiled)
         other.__dict__.update(self.__dict__)
         other.__dict__.update(changes)
+        other._checked_cache = _WeakKeyArrayCache(max_entries=64)
         other._tls = threading.local()
         return other
 
@@ -1284,6 +1577,11 @@ class Compiled:
             if name in self._plan.types and offsets in self._plan.dtypes
         }
 
+    @property
+    def static_inputs(self) -> frozenset[str]:
+        """Parameter names declared static / checked once per live buffer."""
+        return self._static_inputs | self._contract.once
+
     def checking_once(self, *names: str) -> Compiled:
         """This call, checking ``names`` on first use of each buffer only."""
         known = [
@@ -1298,6 +1596,50 @@ class Compiled:
                 + (", ".join(known) if known else "none")
             )
         return self._copy(_contract=self._contract.checking_once(names))
+
+    def with_static_inputs(self, *names: str) -> Compiled:
+        """Return a copy treating ``names`` as static (checked once per buffer)."""
+        valid = set(self._plan.names)
+        unknown = [n for n in names if n not in valid]
+        if unknown:
+            raise ValueError(
+                f"{unknown[0]!r} is not a parameter of {self._term.name}; "
+                f"parameters are {', '.join(self._plan.names)}"
+            )
+        written = set(self._lowering.results)
+        bad_written = [
+            n for n in names if n in written and self._contract.properties(n)
+        ]
+        if bad_written:
+            raise ValueError(
+                f"{bad_written[0]!r} is written by {self._term.name} and cannot "
+                "be declared in static_inputs"
+            )
+        checked = tuple(
+            dict.fromkeys(n for n in names if self._contract.properties(n))
+        )
+        new_contract = (
+            self._contract.checking_once(checked) if checked else self._contract
+        )
+        return self._copy(
+            _contract=new_contract,
+            _static_inputs=self._static_inputs | frozenset(names),
+        )
+
+    def auto_checking_once(self) -> Compiled:
+        """Automatically memoize value checks for all read-only checked inputs."""
+        written = set(self._lowering.results)
+        ro_checked = tuple(
+            name
+            for name in self._plan.names
+            if name not in written and self._contract.properties(name)
+        )
+        if not ro_checked:
+            return self
+        return self._copy(
+            _contract=self._contract.checking_once(ro_checked),
+            _static_inputs=self._static_inputs | frozenset(ro_checked),
+        )
 
     @property
     def contract(self) -> tuple[str, ...]:
@@ -1510,19 +1852,19 @@ class Compiled:
 
             launch_wait.append(cl.enqueue_marker(q))
         supplied = self._supplied(arguments, run_q, launch_wait)
-        key = None if skip_contract else self._layout_key(supplied)
-        checked = self._checked
+        layout_info = None if skip_contract else self._layout_key(supplied)
+        key, key_owners = layout_info if layout_info is not None else (None, ())
+        cached = (
+            self._checked_cache.get(key, owners=key_owners)
+            if key is not None
+            else None
+        )
         strided_ranks: tuple[tuple[str, int], ...] = ()
         offset_dtypes: tuple[tuple[str, np.dtype], ...] = ()
         index_dtypes: tuple[tuple[str, np.dtype], ...] = ()
-        if key is not None and checked is not None and checked[0] == key:
+        if cached is not None:
             # The checks read nothing but what the key holds, and passed on it.
-            sizes, strided_ranks, offset_dtypes, index_dtypes = (
-                checked[1],
-                checked[2],
-                checked[3],
-                checked[4],
-            )
+            sizes, strided_ranks, offset_dtypes, index_dtypes = cached
         else:
             strided_ranks, offset_dtypes, index_dtypes = self._require_layout(supplied)
             if not skip_contract:
@@ -1570,13 +1912,11 @@ class Compiled:
             if _extra_sizes:
                 for sname, sval in _extra_sizes.items():
                     sizes.setdefault(sname, sval)
-            if key is not None:
-                self._checked = (
+            if key is not None and key_owners:
+                self._checked_cache.set(
                     key,
-                    sizes,
-                    strided_ranks,
-                    offset_dtypes,
-                    index_dtypes,
+                    (sizes, strided_ranks, offset_dtypes, index_dtypes),
+                    owners=key_owners,
                 )
         sized = self._sized_at(sizes, supplied, run_q)
         if sized["refusal"] is _NEEDS_VALUES:
@@ -1710,13 +2050,16 @@ class Compiled:
             return {name: supplied[name] for name in lowering.results}
         return event
 
-    def _layout_key(self, supplied: Mapping[str, Any]) -> tuple[Any, ...] | None:
-        """What the checks of a host call read, where they read nothing else."""
+    def _layout_key(
+        self, supplied: Mapping[str, Any]
+    ) -> tuple[tuple[Any, ...], tuple[Any, ...]] | None:
+        """What the checks of a host call read, paired with backing array owners."""
         from loopty.term import ArrType
 
         if self._context is not None:
             return None
         parts: list[Any] = []
+        owners: list[Any] = []
         for name, value in supplied.items():
             if isinstance(value, np.ndarray):
                 typ = self._plan.types.get(name)
@@ -1730,13 +2073,14 @@ class Compiled:
                     value.dtype.str,
                     value.flags.writeable,
                 ))
+                owners.append(value)
             elif isinstance(value, int | float | np.number) and not isinstance(
                 value, bool | np.bool_
             ):
                 parts.append((name, type(value), value))
             else:
                 return None
-        return tuple(parts)
+        return tuple(parts), tuple(owners)
 
     def prepare(self, **arguments: Any) -> Prepared:
         """Check this call once and reuse it on the same host arrays."""
@@ -2512,6 +2856,8 @@ class PolymorphicCompiled:
         *,
         _once: tuple[str, ...] = (),
         _once_all: bool = False,
+        _static_inputs: tuple[str, ...] = (),
+        _auto_once: bool = False,
     ) -> None:
         self._schedule = schedule
         self._source = schedule._source
@@ -2519,6 +2865,8 @@ class PolymorphicCompiled:
         self._ctx_or_queue = ctx_or_queue
         self._once = tuple(_once)
         self._once_all = bool(_once_all)
+        self._static_inputs = tuple(_static_inputs)
+        self._auto_once = bool(_auto_once)
         self._pos_names = _positional_names(schedule._source)
         self._cache: OrderedDict[tuple[Any, ...], Compiled] = OrderedDict()
         self._cache_max: int = 256
@@ -2629,6 +2977,11 @@ class PolymorphicCompiled:
             checking = f", checking {', '.join(once)} once per buffer" if once else ""
         return f"<compiled {self._schedule!r} {where}{checking}>"
 
+    @property
+    def static_inputs(self) -> frozenset[str]:
+        """Static / checking-once input names configured on this callable."""
+        return frozenset(self._static_inputs) | frozenset(self._once)
+
     def checking_once(self, *names: str) -> PolymorphicCompiled:
         """Return a copy forwarding ``checking_once(*names)`` to specializations."""
         if not names:
@@ -2637,6 +2990,8 @@ class PolymorphicCompiled:
                 self._ctx_or_queue,
                 _once=self._once,
                 _once_all=True,
+                _static_inputs=self._static_inputs,
+                _auto_once=self._auto_once,
             )
         merged = tuple(dict.fromkeys((*self._once, *names)))
         return PolymorphicCompiled(
@@ -2644,19 +2999,58 @@ class PolymorphicCompiled:
             self._ctx_or_queue,
             _once=merged,
             _once_all=self._once_all,
+            _static_inputs=self._static_inputs,
+            _auto_once=self._auto_once,
         )
+
+    def with_static_inputs(self, *names: str) -> PolymorphicCompiled:
+        """Return a copy forwarding ``static_inputs`` to specializations."""
+        import inspect
+
+        valid = set(inspect.signature(self._source.fn).parameters)
+        unknown = [n for n in names if n not in valid]
+        if unknown:
+            raise ValueError(
+                f"{unknown[0]!r} is not a parameter of {self._source.qualname}"
+            )
+        merged = tuple(dict.fromkeys((*self._static_inputs, *names)))
+        return PolymorphicCompiled(
+            self._schedule,
+            self._ctx_or_queue,
+            _once=self._once,
+            _once_all=self._once_all,
+            _static_inputs=merged,
+            _auto_once=self._auto_once,
+        )
+
+    def auto_checking_once(self) -> PolymorphicCompiled:
+        """Return a copy auto-memoizing read-only checked inputs per buffer."""
+        return PolymorphicCompiled(
+            self._schedule,
+            self._ctx_or_queue,
+            _once=self._once,
+            _once_all=self._once_all,
+            _static_inputs=self._static_inputs,
+            _auto_once=True,
+        )
+
+    def _apply_policies(self, compiled: Any) -> Any:
+        if self._once_all:
+            compiled = compiled.checking_once()
+        elif self._once:
+            compiled = compiled.checking_once(*self._once)
+        if self._auto_once:
+            compiled = compiled.auto_checking_once()
+        elif self._static_inputs:
+            compiled = compiled.with_static_inputs(*self._static_inputs)
+        return compiled
 
     def specialize(
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Compiled | PolymorphicCompiled:
         """Bind some or all ``DType`` / ``Const`` parameters and compile."""
         spec_sched = self._schedule.specialize(mapping, **bindings)
-        compiled = spec_sched.compiled(self._ctx_or_queue)
-        if self._once_all:
-            compiled = compiled.checking_once()
-        elif self._once:
-            compiled = compiled.checking_once(*self._once)
-        return compiled
+        return self._apply_policies(spec_sched.compiled(self._ctx_or_queue))
 
     def _get_compiled(
         self, type_bindings: Mapping[Any, Any], const_values: Mapping[str, Any]
@@ -2671,11 +3065,7 @@ class PolymorphicCompiled:
                 self._cache.move_to_end(key)
                 return found
             spec_sched = self._schedule.specialize(type_bindings, **const_values)
-            compiled = spec_sched.compiled(self._ctx_or_queue)
-            if self._once_all:
-                compiled = compiled.checking_once()
-            elif self._once:
-                compiled = compiled.checking_once(*self._once)
+            compiled = self._apply_policies(spec_sched.compiled(self._ctx_or_queue))
             self._cache[key] = compiled
             self._cache.move_to_end(key)
             while len(self._cache) > self._cache_max:
@@ -2943,6 +3333,7 @@ class AdaptiveCompiled:
         self._device = device
         self._once = tuple(_once)
         self._once_all = bool(_once_all)
+        self._static_inputs: frozenset[str] = frozenset()
         self._lock = threading.RLock()
         self._variants: dict[tuple[int, int], Compiled] = {}
         self._once_variants: dict[
@@ -3077,6 +3468,11 @@ class AdaptiveCompiled:
             )
         return rows
 
+    @property
+    def static_inputs(self) -> frozenset[str]:
+        """Parameter names declared static / checked once per live buffer."""
+        return self._static_inputs | self._contract.once
+
     def checking_once(self, *names: str) -> AdaptiveCompiled:
         """Return a copy checking ``names`` on first use of each buffer only."""
         known = [
@@ -3099,6 +3495,56 @@ class AdaptiveCompiled:
         return self._copy(
             _once=merged,
             _contract=self._contract.checking_once(merged),
+        )
+
+    def with_static_inputs(self, *names: str) -> AdaptiveCompiled:
+        """Return a copy treating ``names`` as static (checked once per buffer)."""
+        valid = set(self._plan.names)
+        unknown = [n for n in names if n not in valid]
+        if unknown:
+            raise ValueError(
+                f"{unknown[0]!r} is not a parameter of {self._term.name}; "
+                f"parameters are {', '.join(self._plan.names)}"
+            )
+        written = set(self._lowering.results)
+        bad_written = [
+            n for n in names if n in written and self._contract.properties(n)
+        ]
+        if bad_written:
+            raise ValueError(
+                f"{bad_written[0]!r} is written by {self._term.name} and cannot "
+                "be declared in static_inputs"
+            )
+        checked = tuple(
+            dict.fromkeys(n for n in names if self._contract.properties(n))
+        )
+        merged_once = tuple(dict.fromkeys((*self._once, *checked)))
+        new_contract = (
+            self._contract.checking_once(merged_once)
+            if merged_once
+            else self._contract
+        )
+        return self._copy(
+            _once=merged_once,
+            _contract=new_contract,
+            _static_inputs=self._static_inputs | frozenset(names),
+        )
+
+    def auto_checking_once(self) -> AdaptiveCompiled:
+        """Automatically memoize value checks for all read-only checked inputs."""
+        written = set(self._lowering.results)
+        ro_checked = tuple(
+            name
+            for name in self._plan.names
+            if name not in written and self._contract.properties(name)
+        )
+        if not ro_checked:
+            return self
+        merged_once = tuple(dict.fromkeys((*self._once, *ro_checked)))
+        return self._copy(
+            _once=merged_once,
+            _contract=self._contract.checking_once(merged_once),
+            _static_inputs=self._static_inputs | frozenset(ro_checked),
         )
 
     def __repr__(self) -> str:

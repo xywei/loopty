@@ -35,6 +35,8 @@ rules: Any = _lazy_module("loopty.typing", globals(), "rules")
 _arr: Any = _lazy_module("loopty.arr", globals(), "_arr")
 _compose: Any = _lazy_module("loopty.compose", globals(), "_compose")
 _contract: Any = _lazy_module("loopty.contract", globals(), "_contract")
+_domain: Any = _lazy_module("loopty.domain", globals(), "_domain")
+_idx: Any = _lazy_module("loopty.idx", globals(), "_idx")
 _specialize: Any = _lazy_module("loopty.specialize", globals(), "_specialize")
 _term: Any = _lazy_module("loopty.term", globals(), "_term")
 _trace: Any = _lazy_module("loopty.trace", globals(), "_trace")
@@ -329,10 +331,588 @@ def _eval_body_arr_specs(
     return specs, (func_node, start_lineno, indent)
 
 
+def _is_integer_scalar_ann(ann: Any) -> bool:
+    """Whether ``ann`` denotes an integer scalar parameter (not bool/float/array)."""
+    if isinstance(ann, _arr.ArrSpec):
+        return False
+    if ann is bool or ann is np.bool_:
+        return False
+    if ann is int:
+        return True
+    if isinstance(ann, type) and issubclass(ann, np.integer):
+        return True
+    if isinstance(ann, np.dtype) and ann.kind in "iu":
+        return True
+    if isinstance(ann, _idx.FinType):
+        return True
+    name = getattr(ann, "name", None)
+    if isinstance(name, str) and name in ("Nat", "Int"):
+        return True
+    # Refined integer sort (e.g. Refined(Nat, ...))
+    base = getattr(ann, "sort", None)
+    if base is not None and base is not ann:
+        return _is_integer_scalar_ann(base)
+    return False
+
+
+def _extract_spec_axes(
+    spec: ArrSpec, all_specs: Mapping[str, Any]
+) -> tuple[Any | None, ...]:
+    """Extract dense axis extents for ``spec`` (``None`` for ragged/constrained)."""
+    if len(spec.axes) == 1 and isinstance(spec.axes[0], _domain.Polyhedron):
+        poly = spec.axes[0]
+        if poly.constraints:
+            return (None,) * len(poly.binders)
+        return tuple(bound for _name, bound in poly.binders)
+    out: list[Any | None] = []
+    for axis in spec.axes:
+        if isinstance(axis, _arr.RaggedSpec):
+            out.append(None)
+        elif isinstance(axis, _idx.FinType):
+            bound = axis.bound
+            if (
+                isinstance(bound, prim.Variable)
+                and bound.name in all_specs
+                and isinstance(all_specs[bound.name], _arr.ArrSpec)
+            ):
+                out.append(None)
+            else:
+                out.append(bound)
+        else:
+            out.append(axis)
+    return tuple(out)
+
+
+def _subst_body_size_term(expr: Any, mapping: Mapping[str, Any]) -> Any:
+    """Substitute body-computed size symbols in a symbolic term."""
+    if not mapping:
+        return expr
+    if isinstance(expr, prim.Variable) and expr.name in mapping:
+        return mapping[expr.name]
+    if isinstance(expr, prim.ExpressionNode):
+        from loopty.hypotheses import substitute
+
+        return substitute(expr, dict(mapping))
+    return expr
+
+
+def _subst_arr_spec_sizes(spec: ArrSpec, mapping: Mapping[str, Any]) -> ArrSpec:
+    """Substitute body-computed size expressions into ``spec.axes``."""
+    if not mapping:
+        return spec
+    new_axes: list[Any] = []
+    changed = False
+    for axis in spec.axes:
+        if isinstance(axis, _idx.FinType):
+            new_bound = _subst_body_size_term(axis.bound, mapping)
+            if new_bound is not axis.bound:
+                new_axes.append(type(axis)(new_bound))
+                changed = True
+            else:
+                new_axes.append(axis)
+        elif isinstance(axis, _domain.Polyhedron):
+            active = dict(mapping)
+            new_binders: list[tuple[str, Any]] = []
+            poly_changed = False
+            for bname, bbound in axis.binders:
+                nb = _subst_body_size_term(bbound, active)
+                if nb is not bbound:
+                    poly_changed = True
+                new_binders.append((bname, nb))
+                active.pop(bname, None)
+            new_constraints: list[Any] = []
+            for c in axis.constraints:
+                nc = _subst_body_size_term(c, active)
+                if nc is not c:
+                    poly_changed = True
+                new_constraints.append(nc)
+            if poly_changed:
+                new_axes.append(
+                    dataclasses.replace(
+                        axis,
+                        binders=tuple(new_binders),
+                        constraints=tuple(new_constraints),
+                    )
+                )
+                changed = True
+            else:
+                new_axes.append(axis)
+        elif isinstance(axis, prim.ExpressionNode):
+            na = _subst_body_size_term(axis, mapping)
+            if na is not axis:
+                changed = True
+            new_axes.append(na)
+        else:
+            new_axes.append(axis)
+    if not changed:
+        return spec
+    return dataclasses.replace(spec, axes=tuple(new_axes))
+
+
+def _spec_free_size_names(spec: ArrSpec) -> set[str]:
+    """Return free size symbol names referenced in ``spec.axes``."""
+    from loopty.trace import _free_size_names
+
+    terms: list[Any] = []
+    for axis in spec.axes:
+        if isinstance(axis, _idx.FinType):
+            terms.append(axis.bound)
+        elif isinstance(axis, _domain.Polyhedron):
+            terms.extend(bound for _name, bound in axis.binders)
+            terms.extend(axis.constraints)
+        elif isinstance(axis, prim.ExpressionNode):
+            terms.append(axis)
+    return _free_size_names(terms)
+
+
+def _parse_dom_axis(node: ast.AST) -> tuple[str, int] | None:
+    """Parse ``arr.dom``, ``arr.dom[i]``, ``arr.dom[i, j]`` into ``(arr, axis)``."""
+    depth = 0
+    cur = node
+    while isinstance(cur, ast.Subscript):
+        if isinstance(cur.slice, ast.Tuple):
+            depth += len(cur.slice.elts)
+        else:
+            depth += 1
+        cur = cur.value
+    if (
+        isinstance(cur, ast.Attribute)
+        and cur.attr == "dom"
+        and isinstance(cur.value, ast.Name)
+    ):
+        return cur.value.id, depth
+    return None
+
+
+def _const_int_node(node: ast.AST) -> int | None:
+    """Evaluate a literal signed integer AST node, or return ``None``."""
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
+        return int(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd | ast.USub):
+        inner = _const_int_node(node.operand)
+        if inner is None:
+            return None
+        return -inner if isinstance(node.op, ast.USub) else inner
+    return None
+
+
+def _eval_affine_extent_ast(
+    node: ast.AST,
+    *,
+    array_axes: Mapping[str, tuple[Any | None, ...]],
+    int_params: frozenset[str],
+    non_int_params: frozenset[str],
+    size_syms: frozenset[str],
+    consts: Mapping[str, int],
+    local_bindings: Mapping[str, Any],
+    bad_bindings: Mapping[str, str],
+) -> tuple[Any, str | None]:
+    """Evaluate a body scalar RHS into an affine/quasi-affine integer term."""
+    from lanky.terms import Var
+
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, int) and not isinstance(node.value, bool):
+            return int(node.value), None
+        return None, f"is a non-integer constant ({node.value!r})"
+
+    if isinstance(node, ast.Name):
+        name = node.id
+        if name in local_bindings:
+            return local_bindings[name], None
+        if name in bad_bindings:
+            return None, bad_bindings[name]
+        if name in consts:
+            return consts[name], None
+        if name in int_params or name in size_syms:
+            return Var(name), None
+        if name in non_int_params:
+            return None, f"depends on non-integer parameter {name!r}"
+        if name in array_axes:
+            return None, f"uses array {name!r} directly instead of an integer extent"
+        return None, f"references unresolved name {name!r}"
+
+    if isinstance(node, ast.Attribute):
+        if node.attr == "size":
+            parsed = _parse_dom_axis(node.value)
+            if parsed is not None:
+                arr_name, axis_idx = parsed
+                axes = array_axes.get(arr_name)
+                if axes is None:
+                    return None, f"references unknown array {arr_name!r}"
+                if axis_idx >= len(axes):
+                    return (
+                        None,
+                        f"indexes axis {axis_idx} of {len(axes)}-D array {arr_name!r}",
+                    )
+                extent = axes[axis_idx]
+                if extent is None:
+                    return (
+                        None,
+                        f"depends on ragged or constrained extent of {arr_name!r}",
+                    )
+                return extent, None
+        return None, f"uses unsupported attribute `{ast.unparse(node)}`"
+
+    if isinstance(node, ast.Subscript):
+        if (
+            isinstance(node.value, ast.Attribute)
+            and node.value.attr == "shape"
+            and isinstance(node.value.value, ast.Name)
+        ):
+            arr_name = node.value.value.id
+            axes = array_axes.get(arr_name)
+            idx = _const_int_node(node.slice)
+            if axes is not None and idx is not None:
+                if -len(axes) <= idx < len(axes):
+                    extent = axes[idx]
+                    if extent is None:
+                        return (
+                            None,
+                            f"depends on ragged or constrained extent of {arr_name!r}",
+                        )
+                    return extent, None
+                return (
+                    None,
+                    f"indexes axis {idx} of {len(axes)}-D array {arr_name!r}",
+                )
+        return None, f"depends on array data (`{ast.unparse(node)}`)"
+
+    if isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            arg = node.args[0]
+            if isinstance(arg, ast.Name) and arg.id in array_axes:
+                axes = array_axes[arg.id]
+                if axes and axes[0] is not None:
+                    return axes[0], None
+                return None, f"depends on ragged or constrained extent of {arg.id!r}"
+            parsed = _parse_dom_axis(arg)
+            if parsed is not None:
+                arr_name, axis_idx = parsed
+                axes = array_axes.get(arr_name)
+                if axes is not None and axis_idx < len(axes):
+                    if axes[axis_idx] is not None:
+                        return axes[axis_idx], None
+                    return (
+                        None,
+                        f"depends on ragged or constrained extent of {arr_name!r}",
+                    )
+        return (
+            None,
+            f"calls `{ast.unparse(node.func)}(...)`, which is not an affine "
+            "integer expression",
+        )
+
+    if isinstance(node, ast.UnaryOp):
+        val, err = _eval_affine_extent_ast(
+            node.operand,
+            array_axes=array_axes,
+            int_params=int_params,
+            non_int_params=non_int_params,
+            size_syms=size_syms,
+            consts=consts,
+            local_bindings=local_bindings,
+            bad_bindings=bad_bindings,
+        )
+        if err is not None:
+            return None, err
+        if isinstance(node.op, ast.UAdd):
+            return val, None
+        if isinstance(node.op, ast.USub):
+            return -val, None
+        return None, f"uses unsupported unary operator in `{ast.unparse(node)}`"
+
+    if isinstance(node, ast.BinOp):
+        lval, lerr = _eval_affine_extent_ast(
+            node.left,
+            array_axes=array_axes,
+            int_params=int_params,
+            non_int_params=non_int_params,
+            size_syms=size_syms,
+            consts=consts,
+            local_bindings=local_bindings,
+            bad_bindings=bad_bindings,
+        )
+        if lerr is not None:
+            return None, lerr
+        rval, rerr = _eval_affine_extent_ast(
+            node.right,
+            array_axes=array_axes,
+            int_params=int_params,
+            non_int_params=non_int_params,
+            size_syms=size_syms,
+            consts=consts,
+            local_bindings=local_bindings,
+            bad_bindings=bad_bindings,
+        )
+        if rerr is not None:
+            return None, rerr
+        if isinstance(node.op, ast.Add):
+            return lval + rval, None
+        if isinstance(node.op, ast.Sub):
+            return lval - rval, None
+        if isinstance(node.op, ast.Mult):
+            if isinstance(lval, int) or isinstance(rval, int):
+                return lval * rval, None
+            return (
+                None,
+                f"multiplies two non-constant quantities in `{ast.unparse(node)}` "
+                "(not affine)",
+            )
+        if isinstance(node.op, ast.FloorDiv):
+            if not isinstance(rval, int):
+                return (
+                    None,
+                    f"divides by non-constant `{ast.unparse(node.right)}` "
+                    "(not quasi-affine)",
+                )
+            if rval <= 0:
+                return None, f"divides by non-positive integer {rval}"
+            return lval // rval, None
+        if isinstance(node.op, ast.Mod):
+            if not isinstance(rval, int):
+                return (
+                    None,
+                    f"takes modulo by non-constant `{ast.unparse(node.right)}` "
+                    "(not quasi-affine)",
+                )
+            if rval <= 0:
+                return None, f"takes modulo by non-positive integer {rval}"
+            return lval % rval, None
+        if isinstance(node.op, ast.Div):
+            return (
+                None,
+                f"uses floating-point division `/` in `{ast.unparse(node)}` "
+                "(use integer floor division `//`)",
+            )
+        return None, f"uses non-affine operator in `{ast.unparse(node)}`"
+
+    return None, f"is not an affine integer expression (`{ast.unparse(node)}`)"
+
+
+def _assigned_names_in_stmt(stmt: ast.stmt) -> set[str]:
+    """Return every local variable name stored inside ``stmt``."""
+    return {
+        child.id
+        for child in ast.walk(stmt)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
+    }
+
+
+def _resolve_body_size_bindings(
+    fn: Any,
+    func_node: ast.FunctionDef,
+    body_specs: Mapping[str, ArrSpec],
+    param_annotations: Mapping[str, Any],
+    const_values: Mapping[str, Any],
+    extra_locals: Mapping[str, Any],
+) -> tuple[dict[str, ArrSpec], dict[tuple[str, str], str]]:
+    """Resolve top-level affine/quasi-affine scalar bindings used in ``Arr[...]``."""
+    from loopty.trace import _free_size_names
+
+    sig_params = set(inspect.signature(fn).parameters)
+    array_axes: dict[str, tuple[Any | None, ...]] = {}
+    int_params: set[str] = set()
+    non_int_params: set[str] = set()
+    size_syms: set[str] = set()
+    for pname, ann in param_annotations.items():
+        if pname == "return":
+            continue
+        if isinstance(ann, _arr.ArrSpec):
+            axes = _extract_spec_axes(ann, param_annotations)
+            array_axes[pname] = axes
+            size_syms |= _free_size_names([a for a in axes if a is not None])
+            size_syms |= _spec_free_size_names(ann)
+        elif _is_integer_scalar_ann(ann):
+            int_params.add(pname)
+        else:
+            non_int_params.add(pname)
+
+    # Integer constants from Const[int] params + closure/globals not shadowed by params.
+    consts: dict[str, int] = {}
+    merged_ns = {**getattr(fn, "__globals__", {}), **extra_locals}
+    if fn.__closure__:
+        for fv, cell in zip(fn.__code__.co_freevars, fn.__closure__, strict=True):
+            try:
+                merged_ns[fv] = cell.cell_contents
+            except ValueError:
+                pass
+    for k, v in merged_ns.items():
+        if (
+            k not in sig_params
+            and k not in size_syms
+            and isinstance(v, int | np.integer)
+            and not isinstance(v, bool | np.bool_)
+        ):
+            consts[k] = int(v)
+    for k, v in const_values.items():
+        if isinstance(v, int | np.integer) and not isinstance(v, bool | np.bool_):
+            consts[k] = int(v)
+
+    public_sizes = size_syms | int_params
+    local_bindings: dict[str, Any] = {}
+    bad_bindings: dict[str, str] = {}
+    resolved: dict[str, ArrSpec] = dict(body_specs)
+    size_errors: dict[tuple[str, str], str] = {}
+
+    int_params_fs = frozenset(int_params)
+    non_int_params_fs = frozenset(non_int_params)
+    size_syms_fs = frozenset(size_syms)
+
+    for stmt in func_node.body:
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and stmt.value is None
+            and stmt.simple
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id in resolved
+        ):
+            local_name = stmt.target.id
+            spec = resolved[local_name]
+            needed = _spec_free_size_names(spec) - public_sizes
+            subst_map: dict[str, Any] = {}
+            for sym in sorted(needed):
+                if sym in local_bindings:
+                    subst_map[sym] = local_bindings[sym]
+                elif sym in bad_bindings:
+                    size_errors[local_name, sym] = bad_bindings[sym]
+            if subst_map:
+                spec = _subst_arr_spec_sizes(spec, subst_map)
+                resolved[local_name] = spec
+            array_axes[local_name] = _extract_spec_axes(
+                spec, {**param_annotations, **resolved}
+            )
+            continue
+
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            var = stmt.targets[0].id
+            val, err = _eval_affine_extent_ast(
+                stmt.value,
+                array_axes=array_axes,
+                int_params=int_params_fs,
+                non_int_params=non_int_params_fs,
+                size_syms=size_syms_fs,
+                consts=consts,
+                local_bindings=local_bindings,
+                bad_bindings=bad_bindings,
+            )
+            if err is None:
+                local_bindings[var] = val
+                bad_bindings.pop(var, None)
+            else:
+                local_bindings.pop(var, None)
+                bad_bindings[var] = err
+            continue
+
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and stmt.value is not None
+            and stmt.simple
+            and isinstance(stmt.target, ast.Name)
+        ):
+            var = stmt.target.id
+            val, err = _eval_affine_extent_ast(
+                stmt.value,
+                array_axes=array_axes,
+                int_params=int_params_fs,
+                non_int_params=non_int_params_fs,
+                size_syms=size_syms_fs,
+                consts=consts,
+                local_bindings=local_bindings,
+                bad_bindings=bad_bindings,
+            )
+            if err is None:
+                local_bindings[var] = val
+                bad_bindings.pop(var, None)
+            else:
+                local_bindings.pop(var, None)
+                bad_bindings[var] = err
+            continue
+
+        if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+            var = stmt.target.id
+            synth = ast.BinOp(
+                left=ast.Name(id=var, ctx=ast.Load()),
+                op=stmt.op,
+                right=stmt.value,
+            )
+            ast.copy_location(synth, stmt)
+            val, err = _eval_affine_extent_ast(
+                synth,
+                array_axes=array_axes,
+                int_params=int_params_fs,
+                non_int_params=non_int_params_fs,
+                size_syms=size_syms_fs,
+                consts=consts,
+                local_bindings=local_bindings,
+                bad_bindings=bad_bindings,
+            )
+            if err is None:
+                local_bindings[var] = val
+                bad_bindings.pop(var, None)
+            else:
+                local_bindings.pop(var, None)
+                bad_bindings[var] = err
+            continue
+
+        if isinstance(stmt, ast.For | ast.If | ast.While | ast.With | ast.Try):
+            for assigned in _assigned_names_in_stmt(stmt):
+                local_bindings.pop(assigned, None)
+                bad_bindings[assigned] = (
+                    "is assigned conditionally or inside a loop before the "
+                    "local array declaration"
+                )
+
+    return resolved, size_errors
+
+
+def _bare_body_size_symbols(
+    fn: Any,
+    func_node: ast.FunctionDef,
+    raw_param_annotations: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Return annotation size symbols loaded bare in ``func_node.body``."""
+    size_syms: set[str] = set()
+    for pname, ann in raw_param_annotations.items():
+        if pname != "return" and isinstance(ann, _arr.ArrSpec):
+            size_syms |= _spec_free_size_names(ann)
+    if not size_syms:
+        return ()
+    sig_params = set(inspect.signature(fn).parameters)
+    globals_set = set(getattr(fn, "__globals__", ()))
+    freevars_set = set(fn.__code__.co_freevars)
+    stored: set[str] = set()
+    loaded: set[str] = set()
+    for stmt in func_node.body:
+        for child in ast.walk(stmt):
+            if isinstance(child, ast.Name):
+                if isinstance(child.ctx, ast.Store):
+                    stored.add(child.id)
+                elif isinstance(child.ctx, ast.Load):
+                    loaded.add(child.id)
+    bare = (
+        (size_syms & loaded) - sig_params - globals_set - freevars_set - stored
+    )
+    return tuple(sorted(bare))
+
+
 def _compile_body_locals_fn(
     fn: Any,
     parsed: tuple[ast.FunctionDef, int, int],
     local_names: frozenset[str],
+    size_names: tuple[str, ...] = (),
 ) -> FunctionType:
     """Compile a clone of ``fn`` that binds top-level ``name: Arr[...]`` locals."""
     func_node, start_lineno, indent = parsed
@@ -379,7 +959,30 @@ def _compile_body_locals_fn(
     func_copy.args.kw_defaults = [None] * len(func_copy.args.kwonlyargs)
 
     new_body: list[ast.stmt] = []
-    for stmt in func_copy.body:
+    body_stmts = list(func_copy.body)
+    # Keep any leading docstring first, then inject bare size-symbol bindings
+    # (e.g. `n_bt = (nb + 15) // 16`) so native Python and tracing both resolve them.
+    if (
+        size_names
+        and body_stmts
+        and isinstance(body_stmts[0], ast.Expr)
+        and isinstance(body_stmts[0].value, ast.Constant)
+        and isinstance(body_stmts[0].value.value, str)
+    ):
+        new_body.append(body_stmts.pop(0))
+    for sname in size_names:
+        s_assign = ast.Assign(
+            targets=[ast.Name(id=sname, ctx=ast.Store())],
+            value=ast.Call(
+                func=ast.Name(id=helper_name, ctx=ast.Load()),
+                args=[ast.Constant(value=f"__size__:{sname}")],
+                keywords=[],
+            ),
+        )
+        ast.copy_location(s_assign, func_copy)
+        ast.fix_missing_locations(s_assign)
+        new_body.append(s_assign)
+    for stmt in body_stmts:
         if (
             isinstance(stmt, ast.AnnAssign)
             and stmt.value is None
@@ -482,6 +1085,8 @@ def _allocate_scratch_array(
     param_types: Mapping[str, Any],
     explicit_offsets: Sequence[tuple[str, str]],
     qualname: str,
+    *,
+    size_errors: Mapping[tuple[str, str], str] | None = None,
 ) -> Arr:
     """Allocate a concrete native ``Arr`` for a kernel-local or scratch array."""
     from lanky.terms import evaluate
@@ -489,28 +1094,36 @@ def _allocate_scratch_array(
     from loopty.contract import native_storage
     from loopty.trace import _free_size_names
 
+    def _unresolved_error(missing: Sequence[str]) -> TypeError:
+        if size_errors:
+            for sym in missing:
+                reason = size_errors.get((name, sym))
+                if reason is not None:
+                    return TypeError(
+                        f"local array {name!r} in {qualname} uses size symbol "
+                        f"{sym!r} which {reason}; every dimension must be an "
+                        "affine integer expression of constants or kernel "
+                        "parameters"
+                    )
+        missing_str = ", ".join(missing)
+        return TypeError(
+            f"local array {name!r} in {qualname} uses unresolved size "
+            f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
+            "every dimension must come from a constant or a kernel parameter"
+        )
+
     dtype = native_storage(typ.dtype) or typ.dtype
     if typ.domain is not None:
         needed_names = sorted(typ.domain.size_names())
         missing = [s for s in needed_names if s not in sizes]
         if missing:
-            missing_str = ", ".join(missing)
-            raise TypeError(
-                f"local array {name!r} in {qualname} uses unresolved size "
-                f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
-                "every dimension must come from a constant or a kernel parameter"
-            )
+            raise _unresolved_error(missing)
         needed = {size: sizes[size] for size in needed_names}
         return _arr.Arr.zeros(typ.domain, dtype, storage=typ.layout or "box", **needed)
     if any(typ.ragged):
         missing = sorted(_free_size_names(typ.shape_terms) - set(sizes))
         if missing:
-            missing_str = ", ".join(missing)
-            raise TypeError(
-                f"local array {name!r} in {qualname} uses unresolved size "
-                f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
-                "every dimension must come from a constant or a kernel parameter"
-            )
+            raise _unresolved_error(missing)
         rag_axis = typ.axes[1]
         rag_name = getattr(rag_axis, "name", None)
         offsets_map = dict(explicit_offsets)
@@ -549,12 +1162,7 @@ def _allocate_scratch_array(
         )
     missing = sorted(_free_size_names(typ.shape_terms) - set(sizes))
     if missing:
-        missing_str = ", ".join(missing)
-        raise TypeError(
-            f"local array {name!r} in {qualname} uses unresolved size "
-            f"symbol{'s' if len(missing) > 1 else ''} {missing_str}; "
-            "every dimension must come from a constant or a kernel parameter"
-        )
+        raise _unresolved_error(missing)
     shape = tuple(int(evaluate(term, sizes)) for term in typ.shape_terms)
     return _arr.Arr.zeros(shape, dtype)
 
@@ -1142,6 +1750,9 @@ class Kernel(_Decorated):
         self._arg_types: dict[str, Any] | None = None
         self._raw_body_annotations_cache: dict[str, ArrSpec] | None = None
         self._body_parsed_cache: tuple[ast.FunctionDef, int, int] | None = None
+        self._body_annotations_cache: dict[str, ArrSpec] | None = None
+        self._body_size_errors_cache: dict[tuple[str, str], str] | None = None
+        self._bare_size_symbols_cache: tuple[str, ...] | None = None
         self._exec_fn_cache: Any = None
         self._local_types_cache: dict[str, ArrType] | None = None
         self._scratch_warned: bool = False
@@ -1209,8 +1820,12 @@ class Kernel(_Decorated):
     @property
     def body_annotations(self) -> dict[str, ArrSpec]:
         """Top-level body ``name: Arr[...]`` declarations, specialized."""
+        if self._body_annotations_cache is not None:
+            return dict(self._body_annotations_cache)
         raw = self._raw_body_annotations
         if not raw:
+            self._body_annotations_cache = {}
+            self._body_size_errors_cache = {}
             return {}
         const_values = self._effective_const_values_for_annotations()
         out = _specialize.substitute_annotations(
@@ -1220,7 +1835,45 @@ class Kernel(_Decorated):
             out = _apply_precision_overrides(
                 out, self._precision_overrides, self.qualname
             )
-        return out
+        origin = self._origin if self._origin is not None else self
+        parsed = origin._body_parsed_cache
+        size_errors: dict[tuple[str, str], str] = {}
+        if parsed is not None:
+            func_node, _start_lineno, _indent = parsed
+            out, size_errors = _resolve_body_size_bindings(
+                origin.fn,
+                func_node,
+                out,
+                self.annotations,
+                const_values,
+                origin._annotation_locals,
+            )
+        self._body_annotations_cache = out
+        self._body_size_errors_cache = size_errors
+        return dict(out)
+
+    @property
+    def _body_size_errors(self) -> dict[tuple[str, str], str]:
+        """Validation errors for invalid body-computed local size symbols."""
+        if self._body_size_errors_cache is None:
+            _ = self.body_annotations
+        return dict(self._body_size_errors_cache or {})
+
+    @property
+    def _bare_size_symbols(self) -> tuple[str, ...]:
+        """Annotation size symbols referenced bare in the body of this kernel."""
+        if self._origin is not None:
+            return self._origin._bare_size_symbols
+        if self._bare_size_symbols_cache is None:
+            raw = self._raw_body_annotations
+            if not raw or self._body_parsed_cache is None:
+                self._bare_size_symbols_cache = ()
+            else:
+                func_node, _start_lineno, _indent = self._body_parsed_cache
+                self._bare_size_symbols_cache = _bare_body_size_symbols(
+                    self.fn, func_node, self._raw_annotations
+                )
+        return self._bare_size_symbols_cache
 
     def refine_precision(
         self,
@@ -1365,7 +2018,10 @@ class Kernel(_Decorated):
                 self._exec_fn_cache = self.fn
             else:
                 self._exec_fn_cache = _compile_body_locals_fn(
-                    self.fn, self._body_parsed_cache, frozenset(raw)
+                    self.fn,
+                    self._body_parsed_cache,
+                    frozenset(raw),
+                    self._bare_size_symbols,
                 )
         return self._exec_fn_cache
 
@@ -1751,11 +2407,15 @@ class Kernel(_Decorated):
             from loopty.contract import resolve_sizes
 
             sizes = resolve_sizes(self.arg_types, bound)
+            for sname in self._bare_size_symbols:
+                if sname in sizes:
+                    body_locals[f"__size__:{sname}"] = int(sizes[sname])
             all_ann = {**self.annotations, **self.body_annotations}
             all_offsets = _trace.explicit_ragged_offsets(all_ann)
             local_layout = _term.declared_layout(
                 (*self.arg_types.items(), *local_types.items()), all_offsets
             )
+            size_errors = self._body_size_errors
             for lname, ltyp in local_types.items():
                 arr = _allocate_scratch_array(
                     lname,
@@ -1765,6 +2425,7 @@ class Kernel(_Decorated):
                     self.arg_types,
                     all_offsets,
                     self.qualname,
+                    size_errors=size_errors,
                 )
                 view = self._prepare(arr)
                 if (

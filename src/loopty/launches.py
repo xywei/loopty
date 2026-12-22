@@ -1227,20 +1227,44 @@ class LaunchPlan:
             return _build_scheduled_plan(spec_sched, self._cuts, self._phase_fns)
         return launch_plan(spec_sched, after=self._cuts)
 
-    def compiled(self, queue: Any = None) -> Any:
+    def compiled(
+        self,
+        queue: Any = None,
+        *,
+        static_inputs: Any = (),
+        checking_once: Any = (),
+        auto_check_once: bool = False,
+    ) -> Any:
         """Bind the contract to this plan and compile for ``queue`` or ``context``."""
+        from loopty.compiled import Compiled, _apply_static_inputs
+
         self._checked_schedule()
         if self._phase_schedules is not None:
             if self.schedule.target == "cuda":
-                return _CudaMultiPhaseCompiled(self, queue)
-            if getattr(self.schedule._source, "is_generic", False):
-                return _PolymorphicMultiPhaseCompiled(self, queue)
-            return _MultiPhaseCompiled(self, queue)
+                out: Any = _CudaMultiPhaseCompiled(self, queue)
+            elif getattr(self.schedule._source, "is_generic", False):
+                out = _PolymorphicMultiPhaseCompiled(self, queue)
+            else:
+                out = _MultiPhaseCompiled(self, queue)
+            return _apply_static_inputs(
+                out,
+                static_inputs=static_inputs,
+                checking_once=checking_once,
+                auto_check_once=auto_check_once,
+            )
         if self.schedule.target == "cuda":
-            return self.schedule.compiled(queue)
-        from loopty.compiled import Compiled
-
-        return Compiled(self, queue)
+            return self.schedule.compiled(
+                queue,
+                static_inputs=static_inputs,
+                checking_once=checking_once,
+                auto_check_once=auto_check_once,
+            )
+        return _apply_static_inputs(
+            Compiled(self, queue),
+            static_inputs=static_inputs,
+            checking_once=checking_once,
+            auto_check_once=auto_check_once,
+        )
 
     def launch(
         self,

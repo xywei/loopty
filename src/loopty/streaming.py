@@ -619,16 +619,13 @@ def _extent_of(term: Term, stmt: Stmt, loop: str) -> Any:
 
 def _block_extent(blocks: isl.Set, t: str) -> Any:
     """How many cells a state needs along ``t``: past the largest block, plus one."""
-    from loopy.symbolic import pw_aff_to_expr
+    from loopty._isl_bridge import find_dim_by_name, pw_aff_to_expr
 
-    from loopty.named import to_named
-
-    position = blocks.find_dim_by_name(isl.dim_type.set, t)
+    position = find_dim_by_name(blocks, isl.dim_type.set, t)
     largest = blocks.dim_max(position)
     pieces = largest.get_pieces()
     if len(pieces) == 1:
-        # loopy's main branch takes namedisl objects only (loopty.named)
-        expr = pw_aff_to_expr(to_named(largest))
+        expr = pw_aff_to_expr(largest)
         return prim.Sum((expr, 2))
     return None
 
@@ -677,16 +674,14 @@ def _block_axis_extent(
                             return arrtype.axes[axis]
                         if arrtype.domain is not None and axis < arrtype.domain.ndim:
                             return arrtype.domain.box()[axis]
-    from loopy.symbolic import pw_aff_to_expr
+    from loopty._isl_bridge import find_dim_by_name, pw_aff_to_expr
 
-    from loopty.named import to_named
-
-    position = domain.find_dim_by_name(isl.dim_type.set, binder)
+    position = find_dim_by_name(domain, isl.dim_type.set, binder)
     if position >= 0:
         largest = domain.dim_max(position)
         pieces = largest.get_pieces()
         if len(pieces) == 1:
-            return prim.Sum((pw_aff_to_expr(to_named(largest)), 1))
+            return prim.Sum((pw_aff_to_expr(largest), 1))
     return None
 
 

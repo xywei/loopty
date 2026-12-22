@@ -14,7 +14,7 @@ from loopy.symbolic import Reduction as LoopyReduction
 from loopy.symbolic import TypeCast, get_dependencies
 
 from loopty.lower import walk
-from loopty.named import as_isl, as_isl_set, slab, to_named_set
+from loopty.named import as_isl, as_isl_set, slab
 
 __all__ = ["hoist_invariants"]
 
@@ -423,7 +423,7 @@ class _Operands:
 
     def _in_bounds(self, node: Any, domain: Any) -> bool:
         """Whether the cells subscript ``node`` reads are inside its array's shape."""
-        from loopy.symbolic import get_access_map
+        from loopty._isl_bridge import access_map
 
         if not isinstance(node.aggregate, prim.Variable):
             return False
@@ -452,7 +452,7 @@ class _Operands:
         if not get_dependencies(index) <= set(domain.get_var_dict()):
             return False
         try:
-            cells = as_isl(get_access_map(to_named_set(domain), index)).range()
+            cells = access_map(domain, index).range()
             box = isl.Set.universe(cells.get_space())
             for axis, extent in enumerate(shape):
                 box = box & slab(box.get_space(), axis, extent)

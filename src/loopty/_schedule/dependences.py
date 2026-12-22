@@ -536,7 +536,8 @@ def _grid_base(
     if kernel is None:
         return None
     from loopy.kernel.tools import get_hw_axis_base_for_codegen
-    from loopy.symbolic import aff_to_expr
+
+    from loopty._isl_bridge import aff_to_expr
 
     try:
         base = get_hw_axis_base_for_codegen(kernel.default_entrypoint, name)
