@@ -2326,7 +2326,15 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             return lp.set_options(kernel, build_options=[*options, *added])
 
         draft.kernel = _transformed(draft.kernel, built)
-        return self._commit(draft, text, recipe, cast=False)
+        out = self._commit(draft, text, recipe, cast=False)
+        if self.__dict__.get("_pack_specs"):
+            out._pack_specs = self._pack_specs
+            out._pack_facts = self.__dict__.get("_pack_facts", ())
+            packed_code = _transformed(self._code, built)
+            out._code = packed_code
+            out._code_origin = packed_code
+            out._hoisted = None
+        return out
 
     def on_groups(self, *loops: Any, axis: int = 0) -> Schedule:
         """Run each value of a loop in a work group of its own: ``tag(loop, "g.0")``."""
@@ -5480,7 +5488,97 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         )
         rows = tuple(fact for step in steps for fact in step.facts(self))
         prec_facts = self.__dict__.get("_precision_facts", ())
-        return (*rows, *self._facts, *prec_facts)
+        pack_facts = self.__dict__.get("_pack_facts", ())
+        return (*rows, *self._facts, *prec_facts, *pack_facts)
+
+    @property
+    def tile_plan(self) -> Any:
+        """Return the :class:`~loopty.autotile.TilePlan` from :meth:`auto_tile`."""
+        return self.__dict__.get("_tile_plan")
+
+    @property
+    def pack_specs(self) -> tuple[Any, ...]:
+        """Return checked BLIS :class:`~loopty._schedule.pack.PanelPackSpec` entries."""
+        return self.__dict__.get("_pack_specs", ())
+
+    def pack(
+        self,
+        *handles: Any,
+        tile: Any = None,
+        micro_tile: Any = None,
+        scope: Any = None,
+        align: int | None = None,
+        k_unroll: int | None = None,
+        prefetch: bool | None = None,
+        omp_schedule: str | None = None,
+        simd_width_bits: int | None = None,
+        parallel: bool | None = None,
+    ) -> Schedule:
+        """Pack polyhedral-domain arrays or apply checked BLIS panel packing.
+
+        When called with only positional handles (no ``tile``/``scope``/BLIS
+        options), stores ``Where``/``Sigma``/union arrays packed row-by-row.
+        When any panel-packing option (``tile``, ``micro_tile``, ``scope``,
+        ``align``, ``k_unroll``, ``prefetch``, ``omp_schedule``,
+        ``simd_width_bits``, ``parallel``) is provided, verifies packing index
+        bijection and bounds via ISL and lowers to a 64-byte-aligned BLIS
+        panel-packed microkernel.
+        """
+        if all(
+            opt is None
+            for opt in (
+                tile,
+                micro_tile,
+                scope,
+                align,
+                k_unroll,
+                prefetch,
+                omp_schedule,
+                simd_width_bits,
+                parallel,
+            )
+        ):
+            return super().pack(*handles)
+        from loopty._schedule.pack import apply_panel_pack
+
+        return apply_panel_pack(
+            self,
+            handles,
+            tile=tile,
+            micro_tile=micro_tile,
+            scope=scope,
+            align=align,
+            k_unroll=k_unroll,
+            prefetch=prefetch,
+            omp_schedule=omp_schedule,
+            simd_width_bits=simd_width_bits,
+            parallel=parallel,
+        )
+
+    def auto_tile(
+        self,
+        device: Any = None,
+        *,
+        pack: bool = True,
+        shapes: Mapping[str, int] | None = None,
+        k_unroll: int | None = None,
+        omp_schedule: str = "static",
+        prefetch: bool = True,
+        host_isa: bool = True,
+    ) -> Schedule:
+        """Automatically derive and apply hardware-optimal tiles from ``device``."""
+        from loopty.autotile import auto_tile
+
+        return auto_tile(
+            self,
+            device=device,
+            pack=pack,
+            shapes=shapes,
+            k_unroll=k_unroll,
+            omp_schedule=omp_schedule,
+            prefetch=prefetch,
+            host_isa=host_isa,
+        )
 
     def precision(
         self,
