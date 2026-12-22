@@ -814,4 +814,62 @@ def test_opencl_multi_launch_plan_supports_nonzero_offset_slices(queue) -> None:
     np.testing.assert_allclose(y_buf.get(), expected)
 
 
+def test_detached_local_root_domain_precedes_lane_dependent_child() -> None:
+    """Pass 1 of _prepare_opencl_local orders detached root domains before children."""
+    from loopty import emit_code, scratch
+
+    @kernel
+    def per_box_lane_reduce(
+        x: Arr[Fin[nb], Fin[n_q], np.float32],
+        out: Arr[Fin[nb], np.float32],
+    ):
+        n_bt = (out.dom.size + 15) // 16
+        tile_buf = scratch((n_bt, 16, 16), np.float32)
+        n_col = x.dom[0].size
+        for bt in tile_buf.dom:
+            for bi in tile_buf.dom[bt]:
+                for lane in tile_buf.dom[bt, bi]:
+                    b_idx = bt * 16 + bi
+                    if b_idx < out.dom.size and lane < n_col:
+                        tile_buf[bt, bi, lane] = reduce_sum(
+                            x[b_idx, k * 16 + lane]
+                            for k in Fin[(n_col - 1 - lane) // 16 + 1]
+                        )
+            for bo in tile_buf.dom[bt]:
+                b_out = bt * 16 + bo
+                if b_out < out.dom.size and n_col >= 16:
+                    out[b_out] = reduce_sum(
+                        tile_buf[bt, bo, t] for t in tile_buf.dom[bt, bo]
+                    )
+
+    sched = (
+        Schedule(per_box_lane_reduce, target="opencl")
+        .contract(per_box_lane_reduce.tile_buf, memory="local")
+        .on_groups(per_box_lane_reduce.bt)
+        .on_items(per_box_lane_reduce.lane, per_box_lane_reduce.bo)
+    )
+    assert sched.buildable == (True, ""), sched.buildable
+    code = emit_code(sched)
+    assert "__local float" in code
+
+
+def test_same_expr_avoids_pymbolic_getinitargs_deprecation() -> None:
+    """_same_expr uses dataclasses.fields without emitting pymbolic warnings."""
+    import warnings
+
+    import pymbolic.primitives as prim
+
+    from loopty.term import _same_expr
+
+    a = prim.Sum((prim.Variable("i"), 1))
+    b = prim.Sum((prim.Variable("i"), 1))
+    c = prim.Sum((prim.Variable("j"), 1))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert _same_expr(a, b) is True
+        assert _same_expr(a, c) is False
+    dep = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    assert dep == [], dep
+
+
 # }}}

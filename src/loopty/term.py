@@ -825,6 +825,13 @@ def _same_expr(a: Any, b: Any) -> bool:
             _same_expr(x, y) for x, y in zip(a, b, strict=True)
         )
     if isinstance(a, prim.ExpressionNode):
+        import dataclasses
+
+        if dataclasses.is_dataclass(a):
+            return all(
+                _same_expr(getattr(a, f.name), getattr(b, f.name))
+                for f in dataclasses.fields(a)
+            )
         return _same_expr(a.__getinitargs__(), b.__getinitargs__())
     return repr(a) == repr(b)
 

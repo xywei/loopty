@@ -1199,7 +1199,7 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                 insns = new_insns
             entry = with_domains(
                 entry,
-                [*updated_domains, *new_root_domains],
+                [*new_root_domains, *updated_domains],
                 instructions=insns,
             )
             kernel = kernel.with_kernel(entry)
@@ -1314,8 +1314,9 @@ def _prepare_opencl_local(kernel: Any) -> Any:
                             widened_domains.append(dom)
                             continue
                         (ebset,) = bsets
+                        ebspace = ebset.get_space()
                         loc_positions = [
-                            ebset.find_dim_by_name(isl.dim_type.set, loc)
+                            ebspace.find_dim_by_name(isl.dim_type.set, loc)
                             for loc in dep_param_locs
                         ]
                         for c in ebset.get_constraints():
