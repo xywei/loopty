@@ -168,6 +168,18 @@ q_act = qsched.quantize_activations(x_fp32)
 
 # Or schedule the exact same @kernel for a GPU or tiled CPU:
 cpu_sched = Schedule(linear, target="c").tile(linear.m, linear.n, 16, 16)
+
+# Lift a single-RHS MATVEC into a register-tiled GEMM without duplicating @kernel:
+gemm_sched = (
+    Schedule(matvec, target="c")
+    .batch("rhs", K, layout="trailing")  # auto-shares matrix A across all K RHSs
+    .tile(matvec.i, "rhs", 8, 8)
+)
+
+# Split complex kernels into SoA (re, im) for pure real SIMD/FMA, or fold
+# centrosymmetric 1D/ND contractions to halve FLOPs per folded axis (2x/4x/8x):
+soa_sched = Schedule(cmatvec, target="c").split_complex()
+sym_sched = Schedule(matvec, target="c").fold_symmetric(matvec.j, parity="even_odd")
 ```
 
 One 3-line `@kernel` serves as your NumPy reference, your quantized Wasm
@@ -293,14 +305,15 @@ pipe = Pipeline(
 arena = pipe.arena_plan(sizes={"seq": 64, "d": 256})
 assert arena.verify_disjoint()  # Graph-colored lifetimes proved non-overlapping
 
-compiled = compile_pipeline(pipe, target="c", sizes={"seq": 64, "d": 256})
-# Or for freestanding WebAssembly Relaxed SIMD:
+compiled_c = pipe.compile_c(shape_hints={"seq": 64, "d": 256})       # persistent static C arena
+# compiled_cl = pipe.compile_opencl(queue, shape_hints={"seq": 64, "d": 256})  # single device arena + checking_once
+# cuda_drv = pipe.emit_cuda_driver(shape_hints={"seq": 64, "d": 256})          # self-contained .cu driver
 # mod = pipe.compile_wasm(shape_hints={"seq": 64, "d": 256}, relaxed_simd=True)
 ```
 
 `Pipeline` infers every internal buffer from stage wiring, colors non-overlapping
 lifetimes into a single aligned arena, verifies disjointness, and synthesizes
-the freestanding C or WebAssembly entry point directly. See
+the zero-alloc host C, PyOpenCL, CUDA, or freestanding WebAssembly driver directly. See
 [Step 7](step-7.md) for a full 6-layer transformer built with zero lines of C.
 
 ---

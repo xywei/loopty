@@ -23,6 +23,7 @@ This module is the public compatibility facade over four modular subsystems:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from loopty._pipeline.arena import (
     ArenaAllocation,
@@ -48,6 +49,15 @@ from loopty._pipeline.arena import (
     _host_c_math_flags as _host_c_math_flags,
 )
 from loopty._pipeline.expr import eval_dim_expr
+from loopty._pipeline.native_drivers import (
+    CompiledCPipeline,
+    CompiledOpenCLPipeline,
+    CudaPipelineDriver,
+    compile_pipeline_c,
+    compile_pipeline_cuda,
+    compile_pipeline_opencl,
+    emit_cuda_driver,
+)
 from loopty._pipeline.protocol import (
     Buffer,
     PipelineError,
@@ -140,15 +150,108 @@ def _pipeline_compile_wasm(
     )
 
 
+def _pipeline_compile_c(
+    self: Pipeline,
+    *,
+    shape_hints: Mapping[str, int] | None = None,
+    sizes: Mapping[str, int] | None = None,
+    alignment: int | None = None,
+    opt_level: int = 3,
+    fast_math: bool = False,
+    math_policy: Any = None,
+    native: bool | None = None,
+) -> CompiledCPipeline:
+    """Compile this pipeline to native host C with a persistent static arena."""
+    return compile_pipeline_c(
+        self,
+        shape_hints=shape_hints,
+        sizes=sizes,
+        alignment=alignment,
+        opt_level=opt_level,
+        fast_math=fast_math,
+        math_policy=math_policy,
+        native=native,
+    )
+
+
+def _pipeline_compile_opencl(
+    self: Pipeline,
+    queue: Any,
+    *,
+    shape_hints: Mapping[str, int] | None = None,
+    sizes: Mapping[str, int] | None = None,
+    alignment: int | None = None,
+    checking_once: bool | Sequence[str] = True,
+    deduplicate_stages: bool = True,
+) -> CompiledOpenCLPipeline:
+    """Compile this pipeline to PyOpenCL with a single pre-allocated device arena."""
+    return compile_pipeline_opencl(
+        self,
+        queue,
+        shape_hints=shape_hints,
+        sizes=sizes,
+        alignment=alignment,
+        checking_once=checking_once,
+        deduplicate_stages=deduplicate_stages,
+    )
+
+
+def _pipeline_emit_cuda_driver(
+    self: Pipeline,
+    *,
+    entry_name: str | None = None,
+    arch: str | None = None,
+    sizes: Mapping[str, int] | None = None,
+    shape_hints: Mapping[str, int] | None = None,
+    alignment: int = 256,
+) -> CudaPipelineDriver:
+    """Emit a self-contained CUDA ``.cu`` driver with a liveness-colored arena."""
+    return emit_cuda_driver(
+        self,
+        entry_name=entry_name,
+        arch=arch,
+        sizes=sizes,
+        shape_hints=shape_hints,
+        alignment=alignment,
+    )
+
+
+def _pipeline_compile_cuda(
+    self: Pipeline,
+    *,
+    entry_name: str | None = None,
+    arch: str | None = None,
+    sizes: Mapping[str, int] | None = None,
+    shape_hints: Mapping[str, int] | None = None,
+    alignment: int = 256,
+) -> CudaPipelineDriver:
+    """Compile/emit this pipeline for CUDA with a liveness-colored device arena."""
+    return compile_pipeline_cuda(
+        self,
+        entry_name=entry_name,
+        arch=arch,
+        sizes=sizes,
+        shape_hints=shape_hints,
+        alignment=alignment,
+    )
+
+
 Pipeline.wasm_arena_layout = _pipeline_wasm_arena_layout  # type: ignore[attr-defined]
 Pipeline.compile_wasm = _pipeline_compile_wasm  # type: ignore[attr-defined]
+Pipeline.compile_c = _pipeline_compile_c  # type: ignore[attr-defined]
+Pipeline.compile_opencl = _pipeline_compile_opencl  # type: ignore[attr-defined]
+Pipeline.emit_cuda_driver = _pipeline_emit_cuda_driver  # type: ignore[attr-defined]
+Pipeline.compile_cuda = _pipeline_compile_cuda  # type: ignore[attr-defined]
 
 __all__ = [
     "ArenaAllocation",
     "ArenaPlan",
     "Buffer",
     "BufferSpec",
+    "CompiledCPipeline",
+    "CompiledOpenCLPipeline",
     "CompiledPipeline",
+    "CudaPipelineDriver",
     "DynamicDimHook",
     "IndexView",
     "LoopStage",
@@ -170,8 +273,12 @@ __all__ = [
     "buffer",
     "check",
     "compile_pipeline",
+    "compile_pipeline_c",
+    "compile_pipeline_cuda",
+    "compile_pipeline_opencl",
     "compile_pipeline_wasm",
     "copy",
+    "emit_cuda_driver",
     "emit_pipeline_c",
     "emit_wasm_pipeline_driver",
     "pipeline_from_program",

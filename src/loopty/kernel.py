@@ -2835,6 +2835,25 @@ class Kernel(_Decorated):
         verdicts = scoped_real_postcondition(term, post, decided, self.uses)
         return [*facts[:at], *needed, *verdicts, *facts[at + 1 :]]
 
+    def batch(
+        self,
+        axis_name: str,
+        size_sym: Any,
+        *,
+        layout: str = "trailing",
+        shared_arrays: Iterable[Any] | None = None,
+    ) -> Any:
+        """Lift this single-RHS kernel by a batch axis ``axis_name: Fin[size_sym]``."""
+        from loopty._schedule.batch_lift import batch_kernel
+
+        return batch_kernel(
+            self,
+            axis_name,
+            size_sym,
+            layout=layout,
+            shared_arrays=shared_arrays,
+        )
+
     def __repr__(self) -> str:
         return f"<kernel {self.__name__} at {self.where}>"
 
