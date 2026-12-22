@@ -1207,9 +1207,12 @@ def _schedule_code_key(obj: Any, term: Any, target: str) -> Any:
 def emit_code(obj: Any, target: str | None = None) -> str:
     """The code loopy generates for a kernel or a schedule, as a string."""
     from loopty.guards import DispatchSchedule
+    from loopty.quantize import QuantizedSchedule
 
     if isinstance(obj, DispatchSchedule):
         return obj.emit_code(target=target)
+    if isinstance(obj, QuantizedSchedule):
+        return obj.emit_code()
 
     import loopy as lp
 
@@ -1220,6 +1223,12 @@ def emit_code(obj: Any, target: str | None = None) -> str:
     if isinstance(obj, Schedule):
         if target is not None and target != obj.target:
             _resolve(obj, target, running=False)
+        eff_target = target or obj.target
+        c_bf16 = obj.__dict__.get("_c_bf16_lowering")
+        if c_bf16 is not None and eff_target in ("c", "c-source"):
+            from loopty._lower.c_isa_simd import emit_c_bf16_linear_source
+
+            return emit_c_bf16_linear_source(c_bf16)
         obj.require_buildable()
         sched_key = _schedule_code_key(obj, obj.term, obj.target)
         if sched_key is not None:
