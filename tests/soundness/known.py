@@ -43,7 +43,8 @@ def f(y: Arr[Fin[n], Real]):
         for r in Fin[n]:
             u[i, r] = 2.0
         y[i] = reduce_sum(u[i, j] for j in Fin[n])
-""", text=r"\n        \w.* = .*\n        for .*(\n         .*)+\n        \w.*reduce_sum"),
+""", text=r"\n        \w.* = .*\n        for .*(\n         .*)+"
+           r"\n        \w.*reduce_sum"),
     Known(778, r"\.split_reduce\(",
           "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')"
           ".split_reduce(k.y.j.outer, parts=2)", """\
