@@ -53,6 +53,7 @@ def _work(options: argparse.Namespace) -> None:
     first, last, stride = options.work
     end = time.monotonic() + options.seconds
     for seed in range(first, last, stride):
+        print(json.dumps({"seed": seed, "method": "compiled", "step": "s"}), flush=True)
         source, found = trials(
             seed, options.methods, options.steps, "opencl" if queue else "c"
         )
@@ -67,7 +68,8 @@ def _work(options: argparse.Namespace) -> None:
             elif plainly.kind != "agrees":
                 break
             else:
-                print(json.dumps({"seed": seed, "step": step}), flush=True)
+                started = {"seed": seed, "method": method, "step": step}
+                print(json.dumps(started), flush=True)
                 outcome = check(source, step, queue)
             text, kind = "", outcome.kind
             if kind == "wrong" and known(step, source):
@@ -118,9 +120,9 @@ def main() -> int:
         lines = [json.loads(line) for line in output if line.startswith("{")]
         done = [row for row in lines if "kind" in row]
         if worker.returncode:
-            row = {"method": "compiled", "kind": "wrong", "text": "", **(
-                lines[-1] if lines else {})}
-            row["text"] = f"the process died with {worker.returncode} at {row}"
+            row = {"method": "compiled", **(lines[-1] if lines else {})}
+            row["text"] = f" died with {worker.returncode} at step {row.get('step')}"
+            row["kind"] = "wrong"
             done.append(row)
         rows += done
     for row in rows:
