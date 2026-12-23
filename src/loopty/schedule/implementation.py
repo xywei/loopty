@@ -13,6 +13,7 @@ from loopty.ir.handles import Expression
 from loopty.ir.library import LibraryFunction, registered
 from loopty.ir.term import Access, Reduction
 from loopty.ir.trace import _nodes
+from loopty.schedule.rewrites import rescheduled
 from loopty.verify.hypotheses import structural_key
 from loopty.verify.tolerance import TOLERANCE, element_class
 
@@ -146,7 +147,10 @@ def implement(
         )
     changed = replace(stmt, expr=expr)
     after = replace(term, stmts=tuple(changed if s is stmt else s for s in term.stmts))
-    out = schedule._from_term(after, text, recipe)
+    schedule._checked_step(
+        after, text, recipe, by=f"the contract of {using.identity}, assumed"
+    )
+    out = rescheduled(schedule, after, text, recipe)
     match = Fact(
         id=out._fact_id(
             "implementation-match", out._steps, str(selected), target=False

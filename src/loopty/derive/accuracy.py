@@ -591,24 +591,38 @@ def _verify_and_wrap(
     provenance: Mapping[str, Any] | None = None,
     domain: tuple[float, float] | None = None,
     notes: str = "",
+    same_loops: bool = True,
 ) -> DerivedResult:
-    """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result."""
+    """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result.
+
+    With ``same_loops`` each statement stores what one of ``origin`` stored, at
+    the same loops, and is checked against it. Another algorithm for the result,
+    with loops of its own, is only checked itself.
+    """
     from lanky.ledger import Fact, Status
 
-    from loopty.verify.typing import decided_facts, refuted_text
+    from loopty.schedule.helpers import IllegalCast
+    from loopty.schedule.rewrites import (
+        derived,
+        evidence_of,
+        kernel_of,
+        replaced,
+        rewritten,
+    )
 
-    checked = decided_facts(new_term)
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        raise DerivationError(
-            f"{name} failed ISL verification ({len(refuted)} REFUTED): "
-            f"{refuted_text(refuted)}"
-        )
+    try:
+        if same_loops:
+            old = origin.term
+            rewritten(old, new_term, replaced(old, new_term, name, decided_by))
+        else:
+            derived(new_term, statement if origin is None else origin, by=name)
+    except IllegalCast as exc:
+        raise DerivationError(str(exc)) from exc
 
     prov = {
         "transform": name,
         "tier": tier,
-        "verified_isl_obligations": len(checked),
+        "verified_isl_obligations": evidence_of(new_term).proved,
         **(dict(provenance) if provenance else {}),
     }
     fact = Fact(
@@ -632,7 +646,7 @@ def _verify_and_wrap(
         domain=domain,
         notes=notes,
     )
-    dk = DerivedKernel(new_term, origin=origin, evidence=evidence)
+    dk = kernel_of(DerivedKernel, new_term, origin=origin, evidence=evidence)
     return DerivedResult(dk, evidence)
 
 
