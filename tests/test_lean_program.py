@@ -128,7 +128,8 @@ def lean(tmp_path_factory: pytest.TempPathFactory) -> Any:
         return done.stdout
 
     modules = ("Program", "Reorder", "Kernels", "Examples", "Storage", "Value",
-               "Rounding", "Run", "Exact", "Judge", "Written", "Values")
+               "Rounding", "Run", "Exact", "Judge", "Standard", "Within", "Enclose",
+               "Written", "Values")
     for name in modules:
         said = run("-o", str(built / f"{name}.olean"), f"{name}.lean")
         # A sorry is a warning, and so would be a proof that no longer closes.

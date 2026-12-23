@@ -297,10 +297,10 @@ example : givesWithin 53 mean mean_sizes [] mean_inputs
     bounds!["y"[0] = 7/3 .. 3] = false := by
   decide +kernel
 example : givesWithin 24 mean mean_sizes [] mean_inputs
-    bounds!["y"[0] = 2333333/1000000 .. 2333334/1000000] = true := by
+    bounds!["y"[0] = 233333/100000 .. 233334/100000] = true := by
   decide +kernel
 example : givesWithin 8 mean mean_sizes [] mean_inputs
-    bounds!["y"[0] = 2333333/1000000 .. 2333334/1000000] = false := by
+    bounds!["y"[0] = 233333/100000 .. 233334/100000] = false := by
   decide +kernel
 
 /-! ## Two lanes

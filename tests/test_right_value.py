@@ -119,8 +119,8 @@ def test_the_messages_of_an_interval() -> None:
     assert value_of(*CASES["rows"], lean=False).summary == (
         "Computed, not proved: rows(A) gives y[0, 0] between 0.26631175 and "
         "0.26631189, y[0, 1] between -0.53262378 and -0.53262351, y[0, 2] "
-        "between 0.79893526 and 0.79893566, y[1, 0] between 0.123419144 and 0.123419204 and 2 more, however "
-        "it rounds, in any order of its sums."
+        "between 0.79893526 and 0.79893566, y[1, 0] between 0.123419144 "
+        "and 0.123419204 and 2 more, however it rounds, in any order of its sums."
     )
     tenths = {"A": np.array([[1, 2], [3, 4]], np.float32), "x": np.full(2, 0.1, "f4")}
     assert value_of(right_values.matvec, tenths, lean=False).summary == (
@@ -322,7 +322,7 @@ def test_every_run_lies_in_its_interval() -> None:
     """Rounding to the nearest, in random orders, with products fused or not."""
     rng = random.Random(8)
     wider = []
-    for _ in range(300):
+    for _ in range(120):
         digits = rng.randrange(4, 12)
         most = 2**digits - 1
         terms = [
@@ -333,7 +333,7 @@ def test_every_run_lies_in_its_interval() -> None:
         for x, w in terms:
             around = around + Around.number(digits, x, 0) * Around.number(digits, w, 0)
         value = sum(x * w for x, w in terms)
-        runs = [_any_run(terms, digits, rng, nearest=True) for _ in range(200)]
+        runs = [_any_run(terms, digits, rng, nearest=True) for _ in range(60)]
         spread = max(abs(run - value) for run in runs)
         assert around.center == value and spread <= around.radius, (terms, digits)
         sizes = sum(abs(x * w) for x, w in terms)

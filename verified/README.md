@@ -18,8 +18,11 @@ again, and belong to [Models of shared memory](../docs/plan-models.md).
 | `Run.lean` | A quick way to run a program in Lean's kernel, proved to be the same. |
 | `Exact.lean` | When no step rounds, in any order of the sums. |
 | `Judge.lean` | From a kernel and its inputs to the two statements, as `true` or `false`. |
+| `Standard.lean` | The standard model of rounding, in words and as definitions: what a compiled calculation may return. |
+| `Within.lean` | The interval that rounding leaves a calculation, for every order. The usual bounds for sums and dot products. |
+| `Enclose.lean` | From a kernel and its inputs to an interval for each result, as `true` or `false`. |
 | `Written.lean` | Long lists of numbers, written as they are read. |
-| `Values.lean` | Right values of five kernels, and wrong ones refused, written by `export_values.py`. |
+| `Values.lean` | Right values and intervals of a few kernels, and wrong ones refused, written by `export_values.py`. |
 | `Axioms.lean` | Prints what each theorem rests on. |
 | `Storage.lean` | Arenas, rings, chunks, slots and barriers, proved for all sizes. |
 | `Steps.tla` | What a TLA+ model of a plan means. |
@@ -31,7 +34,7 @@ To check everything, install Lean 4.29.1 and run from this directory:
 out=$(mktemp -d)
 export LEAN_PATH="$out"
 for file in Program Reorder Kernels Examples Storage \
-    Value Rounding Run Exact Judge Written Values Axioms; do
+    Value Rounding Run Exact Judge Standard Within Enclose Written Values Axioms; do
   lean +leanprover/lean4:v4.29.1 -o "$out/$file.olean" "$file.lean"
 done
 ```
@@ -41,8 +44,8 @@ done
 `tests/test_lean_program.py`, which also runs the exported programs beside
 Loopty's interpreter.
 
-`python verified/export_values.py` writes `Values.lean`. To write `Kernels.lean` again, run `PYTHONPATH=src python verified/export.py` from
-the root of the repository. The four sources come from `loopty.ir.lean_program`.
+`python verified/export_values.py` writes `Values.lean`. To write `Kernels.lean`
+again, run `PYTHONPATH=src python verified/export.py` from the root of the repository. The four sources come from `loopty.ir.lean_program`.
 The scheduled Taylor kernel is read from its lowered Loopy kernel: its domain,
 guards, addresses and operations. Only the labels that pair its instances with
 the source's are supplied by hand, and a wrong label can only cause a refusal.
