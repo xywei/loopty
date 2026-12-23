@@ -11,6 +11,17 @@ import re
 _PACKAGES = ("loopty", "loopy", "islpy", "pymbolic", "numpy", "lanky", "codepy")
 
 
+#: Makes signed integer overflow wrap round, as numpy's does. Without it C leaves
+#: the result undefined, and GCC folds ``x + 1 > x`` to true.
+WRAP_FLAG = "-fwrapv"
+
+#: Says that a math library call sets no ``errno``.
+MATH_ERRNO_FLAG = "-fno-math-errno"
+
+#: The flags every C build of loopty has, whichever way it is started.
+C_FLAGS = (WRAP_FLAG, MATH_ERRNO_FLAG)
+
+
 def compiler_kind(version: str) -> str:
     """``"clang"`` or ``"gcc"`` from a compiler's ``--version`` line; ``"cc"`` else."""
     text = version.lower()
@@ -44,6 +55,11 @@ def compiler_workarounds(cc: str) -> tuple[str, ...]:
     from loopty.backends.disk_cache import compiler_identity
 
     return workaround_flags(compiler_identity(cc)[1])
+
+
+def build_flags(cc: str) -> tuple[str, ...]:
+    """What every C build with ``cc`` starts from: the rules and the workarounds."""
+    return (*C_FLAGS, *compiler_workarounds(cc))
 
 
 def libm() -> str:

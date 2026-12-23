@@ -35,6 +35,8 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.toolchain import C_FLAGS
+
 __all__ = [
     "CalibratedDevice",
     "CompilerFeedback",
@@ -1373,7 +1375,7 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if cc is None:
         return None
-    from loopty.backends.toolchain import compiler_workarounds
+    from loopty.backends.toolchain import build_flags
 
     cores, simd_bits, warp_size = _cpu_topology()
     l3_bytes = _detect_host_l3_bytes()
@@ -1389,7 +1391,7 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             "-ffp-contract=fast",
             "-shared",
             "-fPIC",
-            *compiler_workarounds(cc),
+            *build_flags(cc),
             str(src),
             "-o",
             str(so),
@@ -2503,6 +2505,7 @@ def _inspect_wasm_compiler_feedback(
             clang,
             "--target=wasm32",
             "-O3",
+            *C_FLAGS,
             "-msimd128",
             *(["-mrelaxed-simd"] if relaxed else []),
             "-mnontrapping-fptoint",
@@ -2527,6 +2530,7 @@ def _inspect_wasm_compiler_feedback(
                 "wasm32-freestanding",
                 f"-mcpu={mcpu}",
                 "-O3",
+                *C_FLAGS,
                 "-Rpass=loop-vectorize",
                 "-Rpass-missed=loop-vectorize",
                 "-c",
@@ -2618,6 +2622,7 @@ def inspect_compiler_feedback(
         cmd = [
             clang,
             "-O3",
+            *C_FLAGS,
             "-march=native",
             *(["-fopenmp-simd"] if "#pragma omp" in source else []),
             "-Rpass=loop-vectorize",

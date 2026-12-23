@@ -7,10 +7,11 @@ the first kind to a directory.
 from __future__ import annotations
 
 import dataclasses
+import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
-import plan_models
 from lanky.prelude import Nat, Real
 from loopy.schedule import Barrier
 
@@ -24,6 +25,11 @@ from loopty.pipeline.arena import (
 )
 from loopty.pipeline.out_of_core import partition_chunks
 from loopty.schedule.ring_buffer import _lower_modulo_term, analyze_ring_buffer
+
+if (verified := str(Path(__file__).resolve().parents[2] / "verified")) not in sys.path:
+    sys.path.append(verified)
+
+import plan_models  # noqa: E402
 
 # {{{ work groups
 

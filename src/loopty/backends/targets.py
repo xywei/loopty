@@ -38,7 +38,6 @@ from loopty.ir.operations import (
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
 
-C_FLAGS = ("-fwrapv", "-fno-math-errno")
 C_COUNTER_DTYPE = np.dtype(np.int64)
 
 

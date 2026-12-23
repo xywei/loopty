@@ -921,6 +921,8 @@ def test_real_loopty_schedules_high_hit_rate_and_exact_equivalence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real Loopty schedules verify identically with high Timsort fast-path hit rate."""
+    # An answer from an earlier run's disk cache would count as a miss here.
+    monkeypatch.setenv("LOOPTY_NO_DISK_CACHE", "1")
 
     @kernel
     def gemm(
