@@ -629,7 +629,7 @@ def chan_parallel_merge(kernel: Any = None) -> DerivedResult:
     from lanky.prelude import Real
     from lanky.terms import Quotient, Var
 
-    from loopty.ir.term import Access, ArrType, Binder, Stmt, Term
+    from loopty.ir.term import Access, ArrType, Binder, Stmt, Term, sequenced
 
     m_var = Var("m")
     dom = isl.Set("[m] -> { [i] : m >= 0 and 0 <= i < m }")
@@ -725,7 +725,7 @@ def chan_parallel_merge(kernel: Any = None) -> DerivedResult:
         name="chan_parallel_merge",
         params=params,
         sizes=("m",),
-        stmts=stmts,
+        stmts=sequenced(stmts),
         post=None,
         temporaries=temps,
         scratch=tuple(made for made, _ in temps),
