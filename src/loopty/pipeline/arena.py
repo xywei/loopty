@@ -2389,12 +2389,9 @@ def _pipeline_host_c_flags(
     elif "#pragma omp simd" in c_source or "#pragma omp" in c_source:
         flags.append("-fopenmp-simd")
     if want_native:
-        for flag in ("-march=native", "-fno-math-errno", "-fno-trapping-math"):
-            if flag not in flags:
-                flags.append(flag)
-    for flag in ("-fwrapv", "-fno-math-errno", "-fno-trapping-math"):
-        if flag in stage_opts and flag not in flags:
-            flags.append(flag)
+        flags += ["-march=native", "-fno-trapping-math"]
+    if "-fno-trapping-math" in stage_opts and "-fno-trapping-math" not in flags:
+        flags.append("-fno-trapping-math")
     for flag in math_flags:
         if flag not in flags:
             flags.append(flag)
@@ -2481,11 +2478,11 @@ def compile_pipeline(
             _wasm_module=wmod,
         )
 
-    from loopty.backends.toolchain import compiler_workarounds
+    from loopty.backends.toolchain import build_flags
 
     cc = _find_c_compiler()
     extra_flags = (
-        *compiler_workarounds(cc),
+        *build_flags(cc),
         *_pipeline_host_c_flags(
             pipeline,
             c_source,
