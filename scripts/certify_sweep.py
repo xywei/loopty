@@ -40,7 +40,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from read_back import library  # noqa: E402
 
 #: How many have to be certified. Raise a number when a rule is added.
-FLOOR = {"tile": 120, "interchange": 116, "split": 127}
+FLOOR = {
+    "expand_reduction": 62, "fuse": 99, "interchange": 181, "split": 163, "tile": 163,
+}
 
 
 @functools.cache
