@@ -197,7 +197,7 @@ def _loop_steps(x: Shape) -> str:
         nested = [pair for pair in x.pairs if set(pair) <= whole]
         if nested:
             a, b = x.rng.choice(nested)
-            factor = x.rng.choice((-1, 1, x.width()))
+            factor = x.rng.choice((-1, 1, x.width(), x.width()))
             moves += 2 * [(f".skew(k.{b}, by=k.{a}, factor={factor})", set())]
             moves += [
                 (f".interchange(k.{b}, k.{a})", set()),

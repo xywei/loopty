@@ -256,14 +256,16 @@ def _between(rng: random.Random) -> str:
 
     The store changes what the local was computed from, or an array nobody reads.
     """
-    rows = rng.random() < 0.7
-    extents = ("n", "m") if rows else ("n",)
+    rows = rng.random() < 0.8
+    short = rng.choice(("m", "2", "2", "3"))
+    extents = ("n", short) if rows else ("n",)
 
     def nest(names: str, line: str, after: str = "") -> list[str]:
         """Lines around ``line``, where ``@`` is this nest's own cell."""
         body, pad = [], ""
-        for name, extent in zip(names, extents, strict=False):
-            body.append(f"{pad}for {name} in Fin[{extent}]:")
+        axes = ("", f"[{names[0]}]")[: len(extents)]
+        for name, row in zip(names, axes, strict=False):
+            body.append(f"{pad}for {name} in z.dom{row}:")
             pad += "    "
         if after:
             body.append(f"{pad}if {names[0]} > 0:")
@@ -275,16 +277,16 @@ def _between(rng: random.Random) -> str:
     into = rng.choice(("y", "y", "y", "w"))
     value = rng.choice(("3.0 * x[@]", "x[@] - 1.0", "3.0"))
     if rows:
-        read = rng.choice(("f[@]", "f[@]", "f[n - 1 - r, s]", "f[r, m - 1 - s]"))
+        read = rng.choice(("f[@]", "f[@]", "f[n - 1 - r, s]", f"f[r, {short} - 1 - s]"))
     else:
         read = rng.choice(("f[@]", "f[@]", "f[n - 1 - r]"))
     more = rng.choice(("", " + y[@]", " + x[@] * y[@]"))
     body = nest("ij", f"f[@] = {made}")
     if rng.random() < 0.25 and rows:  # a recurrence, so that a window can hold it
-        body = ["for i in Fin[n]:", "    for j in Fin[m]:", "        if j == 0:",
+        body = ["for i in z.dom:", "    for j in z.dom[i]:", "        if j == 0:",
                 f"            f[i, j] = {made.replace('@', 'i, j')}", "        else:",
                 f"            f[i, j] = f[i, j - 1] + {made.replace('@', 'i, j')}"]
-    body += nest("kq", f"{into}[@] = {value}", rng.choice(("", "after the first row")))
+    body += nest("kq", f"{into}[@] = {value}", rng.choice(("", "first", "first")))
     body += nest("rs", f"z[@] = {read}{more}")
     kind = ", ".join(f"Fin[{extent}]" for extent in extents)
     head = ", ".join(f"{name}: Arr[{kind}, Real]" for name in "wxyz")
