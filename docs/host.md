@@ -101,6 +101,61 @@ You get a message in two cases:
 A pass means that the compiler does not have the faults in the table. It can have
 others. The table is `KNOWN_FAULTS` in `loopty.backends.known_faults`.
 
+### Check one kernel on everything you have
+
+```python
+from __future__ import annotations
+from loopty import Arr, Fin, Real, Schedule, dims, kernel, reduce_sum
+
+n, = dims("n")
+
+@kernel
+def dot(x: Arr[Fin[n], Real], w: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):
+    y[0] = reduce_sum(x[i] * w[i] for i in x.dom)
+
+sched = Schedule(dot, target="c")
+print(sched.cross_check())
+```
+
+On a machine with a faulty compiler it prints, for example:
+
+```text
+dot, at n = 0, 1, 2, 3, 4 and 17:
+  plain Python                 right
+  the interpreter              right
+  gcc 16.2.0                   right
+  zig 0.16.0 for WebAssembly   wrong: y[0] = 8, and it has to be 3
+  PoCL 7.2, CPU                right
+Nothing rounds on these numbers, so all results have to be equal to the last digit.
+
+zig 0.16.0 for WebAssembly computes dot wrongly at -O3 -ffast-math -mrelaxed-simd. Loopty's C is right: the same C gives y[0] = 3 at -O0 and 8 at -O3.
+What to do: compile_wasm(sched, relaxed_simd=False) avoids it. So does the flag -ffp-contract=off.
+Example without loopty: ./fault_zig_0.16.0_dot.c
+Please report it, so that loopty avoids it for everyone: https://github.com/xywei/loopty/issues/new (add the file)
+```
+
+`cross_check()` chooses small inputs from the types of the kernel and runs it in plain
+Python, in the interpreter, and with every C compiler, WebAssembly compiler and OpenCL
+device it finds. A tool that is missing, or that cannot run this kernel, is listed as
+not checked. The answer is true if nothing is wrong, so `assert sched.cross_check()`
+is a test. To check on your own inputs, pass them: `sched.cross_check(x=x, w=w, y=y)`.
+
+If a result is wrong, loopty finds out who is at fault. It makes the program smaller and
+tries other levels and flags. If the C is also wrong at `-O0`, or a sanitizer finds an
+error in it, the message says that the fault is loopty's.
+
+With `LOOPTY_CROSS_CHECK=1` in the environment, every compiled kernel is checked this way
+before its first run. A wrong one gives a warning.
+
+`loopty doctor --minutes 5` tries random kernels on your compilers and devices for five
+minutes.
+
+Agreement is evidence, not a proof:
+
+- Only small inputs are tried. A fault that needs large arrays stays hidden.
+- Tools built on the same compiler library can share a fault. The report names them.
+- CUDA is not run, nor complex numbers on WebAssembly.
+
 ## Keep rounding separate from instruction selection
 
 With `contract=False` the multiply rounds before the add. With

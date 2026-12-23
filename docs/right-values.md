@@ -150,6 +150,10 @@ a run is called wrong, so agreement costs no time. `.wrong` has the names of the
 runs. Where the kernel has no right value, every verdict is `"unknown"` and the first line
 says why.
 
+To run and compare every compiler and device on your machine without choosing inputs, use
+[`sched.cross_check()`](host.md#check-one-kernel-on-everything-you-have). It judges by the
+same rules.
+
 ## What is outside
 
 - **Large cases.** Lean gets at most 2000 arithmetic operations. More are computed.

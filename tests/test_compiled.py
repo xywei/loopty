@@ -967,7 +967,7 @@ def test_only_pocl_on_a_cpu_is_tried_for_known_faults(monkeypatch) -> None:
         platform = SimpleNamespace(name=runtime, version="OpenCL 3.0 PoCL 7.2  Linux")
         device = SimpleNamespace(
             type=kind, platform=platform, name="x", driver_version="1",
-            int_ptr=(runtime, kind),
+            int_ptr=(runtime, kind), extensions="cl_khr_fp64",
         )
         platform.get_devices = lambda: [device]
         monkeypatch.setattr(cl, "get_platforms", lambda: [platform])
