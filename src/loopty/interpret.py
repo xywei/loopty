@@ -298,6 +298,9 @@ class _Run:
                     self.arrays.get(offsets) if offsets else None,
                 )
         self.sizes = resolve_sizes(dict(term.params), arguments)
+        # A size no array gives alone, d of Fin[n + d], given by name.
+        for name in set(term.sizes) & set(arguments):
+            self.sizes.setdefault(name, int(arguments[name]))
         for name, typ in term.temporaries:
             self.arrays[name] = self._temporary(name, typ)
         for name, values in term.tables:

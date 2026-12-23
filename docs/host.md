@@ -68,6 +68,32 @@ The answers can differ when large values nearly cancel. The default
 prohibit contraction. Disabling contraction alone cannot guarantee identical
 results across math libraries or reduction orders.
 
+## See how many digits rounding costs
+
+`check_rounding` runs the compiled kernel, then the same formulas in 40-digit arithmetic, and reports the entry where the two are furthest apart. It needs mpmath: `pip install 'loopty[precision]'`.
+
+```python
+from __future__ import annotations
+import numpy as np
+from loopty import Arr, Fin, Real, check_rounding, dims, kernel
+
+n, = dims("n")
+
+@kernel
+def shifted(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in x.dom:
+        y[i] = (x[i] + 1.0) - 1.0
+
+report = check_rounding(shifted, dict(x=np.array([0.5, 1e-9]), y=np.zeros(2)))
+print(report)                  # shifted: 8.3e-08 relative, in y[1]
+print(float(report.worst))
+print(report.errors["y"])      # the relative error of every entry
+```
+
+Pass a schedule to check the code it compiles to. The input arrays are taken as exact, and a number in the source such as `0.1` is read as it is written. Python computes a constant such as `1 / 3` before Loopty sees it, so it is read as the 16-digit number Python made. The report covers rounding only: a series cut off too early gives the same answer in both runs.
+
+High precision runs in Python, so choose small sizes. Three thousand statement instances took about a second on an older server. The kernel itself still refuses extended-precision arrays.
+
 ## Bind the buffers once
 
 For many small calls, Python argument processing can cost more than the

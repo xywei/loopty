@@ -258,6 +258,7 @@ def reference(
     precisions: Sequence[int] = PRECISIONS,
     agreement: int = AGREEMENT_BITS,
     limit: int | None = 2_000_000,
+    evaluator: type[_Lifted] = _Lifted,
 ) -> Reference:
     """What ``term`` computes on ``arguments``, in precision that has settled."""
     mpmath = _mpmath()
@@ -266,7 +267,7 @@ def reference(
 
     def at(bits: int) -> dict[str, np.ndarray]:
         with mpmath.workprec(bits):
-            run = _Lifted(term, _copies(arguments))
+            run = evaluator(term, _copies(arguments))
             out = run.run(limit)
             calls.update(run.binary64)
             return {
