@@ -56,6 +56,7 @@ from loopty.math import (
     pow as l_pow,
 )
 from loopty.schedule.batch_lift import TermKernel
+from loopty.schedule.rewrites import Refuted, derived, evidence_of, kernel_of
 from loopty.verify.decided import DecidedFact, known_facts
 from loopty.verify.typing import decided_facts, refuted_text
 
@@ -2056,8 +2057,12 @@ def log_semiring(
         temporaries=(*term.temporaries, *extra_temps),
         scratch=(*term.scratch, *(made for made, _ in extra_temps)),
     )
-    derived_knl = TermKernel(new_term, origin=src_kernel)
-    isl_facts = _isl_facts_checked(derived_knl, cache=False)
+    try:
+        derived(new_term, src_kernel, by=f"log_semiring({mode})")
+    except Refuted as exc:
+        raise DerivationRefusal(str(exc), fact=exc.fact) from exc
+    derived_knl = kernel_of(TermKernel, new_term, origin=src_kernel)
+    isl_facts = evidence_of(new_term).facts
 
     homo_fact = _make_fact(
         "semiring-homomorphism",
