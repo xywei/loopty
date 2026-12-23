@@ -24,7 +24,7 @@ Setting ``LOOPTY_CROSS_CHECK=1`` does this at the first call of each compiled ke
 from __future__ import annotations
 
 import contextlib
-import inspect
+import io
 import os
 import shutil
 import sys
@@ -217,8 +217,9 @@ def _cases(schedule: Any, source: Any, given: Mapping[str, Any]) -> tuple[Any, A
         if at in sizes or len(found) >= _ENOUGH:
             continue
         for draw in (_WholeNumbers, _Positive):
+            numbers = draw(np.random.PCG64(sum(at.values())))
             try:
-                inputs, _ = sample_arguments(term, draw(np.random.PCG64(sum(at.values()))), at=at)
+                inputs, _ = sample_arguments(term, numbers, at=at)
             except (_NoSample, ValueError, TypeError) as error:
                 reason = reason or _first_line(error)
                 break
@@ -552,14 +553,10 @@ def _concrete(schedule: Any) -> Any:
         each: each.default or wide.get(str(getattr(each, "kind", "")), np.float64)
         for each in source.unbound_type_params
     }
-    constants = {}
-    for name, (_spec, default) in source.unbound_const_params.items():
-        if default is inspect.Parameter.empty:
-            raise NotCovered(
-                f"{source.qualname} needs a value for {name}. Use "
-                f"sched.specialize({name}=...).cross_check()"
-            )
-        constants[name] = default
+    # a schedule is not made while one of these has no default
+    constants = {
+        name: default for name, (_, default) in source.unbound_const_params.items()
+    }
     return schedule.specialize(types, **constants)
 
 
@@ -643,7 +640,9 @@ class Comparison:
                 self.jobs.append((tool, [], tool.note))
                 continue
             try:
-                self.jobs.append((tool, self.builds.of(tool), ""))
+                # loopy prints a kernel that it refuses
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.jobs.append((tool, self.builds.of(tool), ""))
             except FaultyCompilerError as error:
                 self.jobs.append((tool, [], f"loopty does not use it. {error}"))
             except Exception as error:  # noqa: BLE001 - it may not fit a target

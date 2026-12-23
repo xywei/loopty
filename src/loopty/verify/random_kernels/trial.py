@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import random
 import time
 import warnings
@@ -60,7 +62,8 @@ def _comparison(
     from loopty.backends.standalone import Stage
     from loopty.schedule import Schedule
 
-    with warnings.catch_warnings():
+    # loopy prints a kernel that it refuses
+    with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
         warnings.simplefilter("ignore")
         try:
             schedule = Schedule(load(source), target="c")

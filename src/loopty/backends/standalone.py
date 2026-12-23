@@ -515,7 +515,7 @@ RUN_LIMIT = 20.0
 
 def _first_error(text: str) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    errors = [line for line in lines if "rror" in line]
+    errors = [line for line in lines if "error" in line.lower()]
     said = (errors or lines or [""])[0]
     return re.sub(r"^\S*/", "", said)[:200]
 
@@ -527,6 +527,8 @@ class CTool:
     name: str
     kind: str
     path: str
+    #: Seconds for one run, where not :data:`RUN_LIMIT`.
+    limit: float = 0.0
     target = "c"
 
     def run(self, program: Program, flags: Sequence[str]) -> Ran:
@@ -541,7 +543,9 @@ class CTool:
             if made.returncode != 0:
                 return Ran("not built", said=_first_error(made.stderr))
             try:
-                done = known_faults.limited_run([str(built)], timeout=RUN_LIMIT)
+                done = known_faults.limited_run(
+                    [str(built)], timeout=self.limit or RUN_LIMIT
+                )
             except subprocess.TimeoutExpired:
                 return Ran("timed out")
             except OSError as exc:

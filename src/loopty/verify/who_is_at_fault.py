@@ -34,6 +34,8 @@ REPORT = "https://github.com/xywei/loopty/issues/new"
 
 #: Seconds to spend on a smaller program.
 SHRINK_LIMIT = 30.0
+#: Seconds after which a program does not end.
+QUICK_LIMIT = 3.0
 _JOBS = 4
 
 
@@ -200,6 +202,8 @@ class _Case:
         self, tool: Any, program: Program, flags: Sequence[str],
         judge: Callable[[Any, Sequence[str]], Answer],
     ) -> None:
+        if isinstance(tool, CTool):  # small programs, and many of them may hang
+            tool = replace(tool, limit=min(QUICK_LIMIT, tool.limit or QUICK_LIMIT))
         self.tool, self.program, self.flags = tool, program, list(flags)
         self._judge = judge
 
@@ -226,7 +230,8 @@ class _Case:
 
 
 _SANITIZE = (
-    "-O1", "-g0", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+    # without optimization, so that a fault of the compiler does not show here
+    "-O0", "-g0", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
     # loopty's C counts on this, and builds with it
     "-fwrapv",
 )
@@ -239,9 +244,9 @@ def _sanitized(case: _Case, tools: Sequence[Any]) -> tuple[str, str, Any]:
         ran = tool.run(case.program, [*std, *_SANITIZE])
         if ran.state == "done":
             return tool.name, "", tool
-        if ran.state == "crashed" and "rror" in ran.said:
-            said = re.sub(r"^.*?(runtime error|AddressSanitizer): ", "", ran.said)
-            return tool.name, said, tool
+        found = re.search(r"(runtime error|AddressSanitizer): (.*)", ran.said)
+        if ran.state == "crashed" and found:
+            return tool.name, found[2].partition(" on address")[0], tool
     return "", "", None
 
 
@@ -303,7 +308,7 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
         base, base_answer = case.try_(plain)
     if not base_answer.is_good:
         for other in compilers:
-            if other is tool:
+            if other.name == tool.name:
                 continue
             _, second = case.try_(_plain(case.flags), other)
             if second.is_good:
@@ -325,6 +330,7 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
 
     needs = _needed(case)
     avoided = _avoided(case)
+    todo = _words(case, avoided)
     case, base = _shrunk(case, needs, plain, base, sanitizer)
     ran, _ = case.try_(needs)
     cell, gives, right = _first_difference(ran, base)
@@ -334,11 +340,14 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
     if ran.state != "done":
         does = "crashes" if ran.state == "crashed" else "does not end"
         what = f"makes a program that {does} of {kernel} at"
-    numbers = f"{cell[0]}[{cell[1]}] = {right} at -O0"
+    others = [flag for flag in needs if not _is_level(flag)]
+    slow = "-O0"
+    if others and not case.is_good(_at("-O0", needs)):
+        slow = f"-O0 without {' '.join(others)}"
+    numbers = f"{cell[0]}[{cell[1]}] = {right} at {slow}"
     if gives:
         numbers += f" and {gives} at {level}"
     whose = f"Loopty's {language} is right: the same C gives {numbers}{clean}."
-    todo = _words(case, avoided)
     return _maker(case, kernel)(
         "compiler",
         f"{tool.name} {what} {_shown_flags(needs)}. {whose}",
@@ -445,8 +454,15 @@ def _shrunk(
             if right is not None:
                 code, base, going = less, right, True
                 break
+    if code == case.program.code:
+        return case, base
+
+    def judge(outputs: Any, flags: Sequence[str]) -> Answer:
+        same = _same([outputs], base.outputs)
+        return Answer("right" if same else "wrong")
+
     less = replace(case.program, code=code)
-    return _Case(case.tool, less, case.flags, case._judge), base
+    return _Case(case.tool, less, case.flags, judge), base
 
 
 def _first_difference(
@@ -490,7 +506,7 @@ def _find_in_opencl(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
             "it was tried again.",
         )
     gives = _message_of(ran, wrong)
-    needs = _needed(case)
+    needs = case.flags if ran.state == "timed out" else _needed(case)
     if off not in case.flags:
         base, good = case.try_([*case.flags, off])
         if good.is_good:
@@ -591,7 +607,10 @@ def _write(
     if target != "opencl":
         levels = ("-O0", "-O1", "-O2", "-O3")
         good = [level for level in levels if case.is_good(_at(level, needs))]
-        header.append(f"It is right at {', '.join(good) or '-O0 without the others'}.")
+        others = " ".join(flag for flag in needs if not _is_level(flag))
+        header.append(
+            f"It is right at {', '.join(good) or f'-O0 without {others}'}."
+        )
     if avoided:
         header.append(f"It is right with {avoided}.")
     header.append(
