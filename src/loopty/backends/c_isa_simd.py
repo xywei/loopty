@@ -3525,6 +3525,20 @@ class CCompiledOzakiFP64Gemm:
         )
         return out_arr, timings
 
+    def _input(self, name: str, value: Any) -> np.ndarray:
+        """An input as contiguous float64. A NaN has no slices, so it is refused."""
+        from loopty.ir.contract import argument_array
+
+        array = argument_array(self.fn_name, name, value, np.float64, written=False)
+        finite = np.isfinite(array)
+        if not finite.all():
+            at = tuple(int(i) for i in np.argwhere(~finite)[0])
+            raise ValueError(
+                f"{name}{list(at)} is {array[at]}, and {self.fn_name} multiplies "
+                "finite numbers only: it splits each entry into integers"
+            )
+        return array
+
     def _execute(
         self,
         a: Any,
@@ -3533,8 +3547,18 @@ class CCompiledOzakiFP64Gemm:
         out: np.ndarray | None = None,
         collect_timings: bool = False,
     ) -> tuple[np.ndarray, OzakiGemmTimings | None]:
-        a_arr = np.ascontiguousarray(a, dtype=np.float64)
-        b_arr = np.ascontiguousarray(b, dtype=np.float64)
+        from loopty.ir.contract import argument_array
+
+        low = self.lowering
+        names = (low.a_name, low.b_name, low.out_name) if low else ("A", "B", "out")
+        a_arr = self._input(names[0], a)
+        b_arr = self._input(names[1], b)
+        if out is not None:
+            # written through a copy where it has strides
+            out = argument_array(
+                self.fn_name, names[2], out, np.float64, written=True,
+                in_place=lambda _array: True,
+            )
         if a_arr.ndim == 2 and b_arr.ndim == 2:
             return self._execute_2d(
                 a_arr, b_arr, out=out, collect_timings=collect_timings
@@ -3653,9 +3677,11 @@ def compile_c_ozaki_fp64_gemm(
     """Compile a verified Ozaki I INT8-VNNI -> FP64 GEMM native C callable.
 
     Splits FP64 inputs into ``slices`` exact non-overlapping 7-bit signed
-    ``int8`` mantissa slices (``8 * 7 = 56 > 53`` bits for full FP64 accuracy;
-    ``10 * 7 = 70`` bits for super-FP64 accuracy on ill-conditioned products),
-    executes the ``S*(S+1)/2`` upper-triangular slice products ``p + q < S``
+    ``int8`` slices, which count in steps of the largest entry of the row of ``A``
+    and of the column of ``B``. ``7 * slices`` bits below that entry are kept, and
+    what is smaller is cut off (:func:`loopty.derive.accuracy.ozaki_slice` has the
+    bound of the error).
+    Executes the ``S*(S+1)/2`` upper-triangular slice products ``p + q < S``
     via AVX-512 VNNI ``_mm512_dpbusd_epi32`` (with AVX2, ARM64 ``vdotq_s32``,
     and portable C99 fallbacks), and recombines exact ``int64`` diagonal sums
     with double-double ``TwoSum`` + exact power-of-2 ``ldexp`` scaling.

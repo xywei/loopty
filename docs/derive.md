@@ -16,7 +16,7 @@ Every derivation step records its mathematical guarantee in a `SoundnessTier` le
 
 | Tier | Meaning | Verification |
 | --- | --- | --- |
-| **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Ozaki exact splitting, Clifford blade pruning. | CAS / `lanky.induction` + ISL `0 REFUTED`. |
+| **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Clifford blade pruning. | CAS / `lanky.induction` + ISL `0 REFUTED`. |
 | **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | Higham forward-error / ULP bound + ISL `0 REFUTED`. |
 | **`BOUNDED_APPROX`** | Certified approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., interval-certified minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | Certified `max_error_bound <= tol` + domain guard + ISL `0 REFUTED`. |
 
@@ -102,9 +102,13 @@ orient = predicates.derive_orient2d()   # adaptive Stage-1 fast filter -> exact 
 assert orient.evidence.verified and orient.evidence.refuted_count == 0
 ```
 
-### 3. Ozaki INT8-to-FP64 Exact Splitting (`EXACT` / `ACCURACY_RESCUE`)
+### 3. Ozaki INT8 slices for an FP64 product (`BOUNDED_APPROX`)
 
-Split FP64 operands into error-free slices for integer/tensor-core accumulation while retaining full IEEE-754 binary64 accuracy via `derive(dot_kernel).factor("out", method="ozaki")`.
+`derive(dot_kernel).factor("out", method="ozaki", slices=8)` splits the FP64 operands into slices of small integers, whose products are summed exactly.
+
+Use it for a product whose entries are of similar size in each row of `A` and each column of `B`, on hardware that is fast with small integers, or with 10 slices where large terms cancel. Entries much smaller than the largest of their row or column are cut off: 8 slices keep 56 bits below the largest one.
+
+The error is at most `max_error_bound * K * max|A[i, :]| * max|B[:, j]|` for a sum of `K` terms, where nothing over- or underflows. It is not relative to the result: `[1, 1e-20] @ [1e-20, 1]` gives 0. The matrix product that `compile_c()` calls refuses a NaN or an infinity. The code of the derived kernel gives a result that is not finite.
 
 ---
 
