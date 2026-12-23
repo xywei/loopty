@@ -1,4 +1,4 @@
-import Reorder
+import Sums
 
 /-!
 A reordering that is legal at every size.
@@ -7,6 +7,11 @@ A reordering that is legal at every size.
 instance each new one runs, and by which loops the order of each conflicting pair
 is kept. `Certificate.obligations` turns it into linear statements about integers
 with the sizes left open, and `Certificate.sound` proves that they are enough.
+
+Before that, the old program may be changed in the ways of `Sums.lean`: statements
+whose values nobody reads are left out, and sums are added up where they are stored.
+What is reordered is the program after that, `Certificate.middle`.
+
 Whoever wrote the certificate is not trusted: a wrong one leaves a false statement.
 -/
 
@@ -208,47 +213,6 @@ def Code.sites : Code → Nat → List Site
   | guard c body, n => (body.sites n).map fun s => { s with conds := c :: s.conds }
   | assign s, _ => [⟨0, [], [], s⟩]
 
-def Ix.scoped (n : Nat) : Ix → Bool
-  | var k => k < n
-  | const _ => true
-  | add a b | min a b | max a b => a.scoped n && b.scoped n
-  | mul _ a | div a _ | mod a _ => a.scoped n
-
-def Cond.scoped (n : Nat) : Cond → Bool
-  | le a b | eq a b => a.scoped n && b.scoped n
-  | and p q | or p q => p.scoped n && q.scoped n
-  | not p => p.scoped n
-
-/-- Bounds and guards use only the sizes and the loops around them. -/
-def Code.scoped : Code → Nat → Bool
-  | skip, _ | assign _, _ => true
-  | seq a b, n => a.scoped n && b.scoped n
-  | loop _ lo hi body, n => lo.scoped n && hi.scoped n && body.scoped (n + 1)
-  | guard c body, n => c.scoped n && body.scoped n
-
-theorem Ix.eval_scoped {e v : Env} {a : Ix} (h : a.scoped e.length = true) :
-    a.eval (e ++ v) = a.eval e := by
-  induction a with
-  | var k =>
-    simp only [Ix.scoped, decide_eq_true_eq] at h
-    simp [Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left h]
-  | const => rfl
-  | add _ _ iha ihb | min _ _ iha ihb | max _ _ iha ihb =>
-    simp only [Ix.scoped, Bool.and_eq_true] at h
-    simp only [Ix.eval, iha h.1, ihb h.2]
-  | mul _ _ ih | div _ _ ih | mod _ _ ih => simp only [Ix.eval, ih h]
-
-theorem Cond.eval_scoped {e v : Env} {c : Cond} (h : c.scoped e.length = true) :
-    c.eval (e ++ v) = c.eval e := by
-  induction c with
-  | le | eq =>
-    simp only [Cond.scoped, Bool.and_eq_true] at h
-    simp only [Cond.eval, Ix.eval_scoped h.1, Ix.eval_scoped h.2]
-  | and _ _ iha ihb | or _ _ iha ihb =>
-    simp only [Cond.scoped, Bool.and_eq_true] at h
-    simp only [Cond.eval, iha h.1, ihb h.2]
-  | not _ ih => simp only [Cond.eval, ih h]
-
 /-- The instances of a program are those of its assignments, wherever their
     conditions hold. -/
 theorem Code.mem_trace {code : Code} {e : Env} (h : code.scoped e.length = true)
@@ -379,6 +343,38 @@ theorem cases_holds {e : Env} {s t : List Mark}
           simp only [List.mem_cons, forall_eq_or_imp]
           exact ⟨h, hc⟩
 
+theorem cases_earlier {e : Env} {s t : List Mark}
+    (h : ∃ cs ∈ cases s t, ∀ c ∈ cs, c.Holds e) :
+    earlier (s.map (·.eval e)) (t.map (·.eval e)) = true := by
+  induction s generalizing t with
+  | nil => simp [cases] at h
+  | cons a s ih =>
+    cases t with
+    | nil => simp [cases] at h
+    | cons b t =>
+      rw [List.map_cons, List.map_cons, earlier_cons]
+      have value : ∀ m : Mark, (m.eval e).value =
+          (match m with | .seq x | .par x => x).eval e := by
+        intro m; cases m <;> rfl
+      rw [value a, value b]
+      obtain ⟨cs, hcs, hc⟩ := h
+      simp only [cases] at hcs
+      split at hcs
+      · rename_i c d hc hd
+        rw [hc, hd]
+        simp only [Ix.eval]
+        split at hcs
+        · exact .inl (by assumption)
+        · split at hcs
+          · exact .inr ⟨by assumption, ih ⟨cs, hcs, by assumption⟩⟩
+          · simp at hcs
+      · rcases List.mem_cons.mp hcs with rfl | hcs
+        · simp only [List.mem_singleton, forall_eq, Cond.Holds, Ix.eval] at hc
+          exact .inl (by omega)
+        · obtain ⟨cs, hcs', rfl⟩ := List.mem_map.mp hcs
+          simp only [List.mem_cons, forall_eq_or_imp] at hc
+          exact .inr ⟨hc.1, ih ⟨cs, hcs', hc.2⟩⟩
+
 /-- That one time is before another, decided at one of the `levels`. At every other
     level the two are equal. -/
 def kept (levels : List Nat) (level : Nat) : List Mark → List Mark → Cond
@@ -436,8 +432,6 @@ theorem kept_before {e : Env} {levels : List Nat} {level : Nat} {s t : List Mark
 
 /-! ## The certificate -/
 
-deriving instance DecidableEq for Ix
-deriving instance DecidableEq for Access
 deriving instance Inhabited for Ix
 instance : Inhabited Access := ⟨⟨"", []⟩⟩
 instance : Inhabited Stmt := ⟨⟨0, [], .lit "", default⟩⟩
@@ -468,6 +462,22 @@ structure Reason where
   levels : List Nat
   deriving Repr
 
+/-- Where a read sees the value it reads: `site` is an old assignment that reads, `read`
+    one of its reads, and each image is an assignment that wrote the cell before. -/
+structure Seen where
+  site : Nat
+  read : Nat
+  images : List Image
+  deriving Repr
+
+/-- A scratch array whose sums are added up in `array`, where they are stored. With
+    `exact` they are regrouped. -/
+structure Move where
+  name : String
+  array : String
+  exact : Bool
+  deriving Repr
+
 /-- What is said of two programs. Assignments are numbered as they are written. -/
 structure Certificate where
   /-- How many of the integer variables are sizes. -/
@@ -479,6 +489,14 @@ structure Certificate where
   /-- One list for each old assignment, a case for each piece of the map. -/
   images : List (List Image)
   reasons : List Reason
+  /-- The labels of old assignments that no longer run, and the arrays they store in. -/
+  gone : List Nat := []
+  fills : List String := []
+  seen : List Seen := []
+  /-- The sums that are added up where they are stored. -/
+  moves : List Move := []
+  /-- The arrays whose sums are added up in another order. -/
+  sums : List String := []
   deriving Repr
 
 /-- One of the things an obligation says: `goal` wherever `given` holds. -/
@@ -620,6 +638,69 @@ theorem Stmt.conflicts_complete {s t : Stmt} {e f : Env}
   · obtain ⟨h1, h2, h3⟩ := same _ _ h
     exact ⟨(r, t.write), ⟨by simp [hr], h1, h2⟩, h2, h3⟩
 
+/-- The assignment adds a term to the cell it writes. -/
+def Stmt.adds (s : Stmt) : Bool :=
+  match s.value with
+  | .bin op (.read r) term => op = "+" && r = s.write && !term.arrays.contains s.write.array
+  | _ => false
+
+theorem Stmt.adds_event {s : Stmt} (h : s.adds = true) (e : Env) :
+    (s.event e).adds = true := by
+  unfold Stmt.adds at h
+  split at h
+  · rename_i op r term hv
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', List.contains_eq_mem,
+      decide_eq_false_iff_not] at h
+    obtain ⟨⟨rfl, rfl⟩, ht⟩ := h
+    simp only [Event.adds, Stmt.event, hv, Expr.map, decide_true, Bool.true_and,
+      Bool.not_eq_true', List.contains_eq_mem, decide_eq_false_iff_not]
+    exact fun hr => ht (Stmt.reads_event (s := ⟨0, [], term, s.write⟩) hr)
+  · cases h
+
+/-- The two add to one array whose sums are exact, so they need no order. -/
+def Stmt.free (sums : List String) (s t : Stmt) : Bool :=
+  sums.contains s.write.array && s.adds && t.adds && s.write.array = t.write.array
+
+/-- The pairs of accesses for which the two have to keep their order. -/
+def Stmt.needed (sums : List String) (s t : Stmt) : List (Access × Access) :=
+  if s.free sums t then [] else s.conflicts t
+
+theorem Stmt.adds_conflict {s t : Stmt} {e f : Env} (hs : s.adds = true) (ht : t.adds = true)
+    (same : s.write.array = t.write.array) (h : Conflict (s.event e) (t.event f)) :
+    (s.event e).write = (t.event f).write := by
+  have only : ∀ (u : Stmt) (g : Env) (c : Cell), u.adds = true → c.array = u.write.array →
+      c ∈ (u.event g).value.reads → c = (u.event g).write := by
+    intro u g c hu hc hr
+    unfold Stmt.adds at hu
+    split at hu
+    · rename_i op r term hv
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', List.contains_eq_mem,
+        decide_eq_false_iff_not] at hu
+      obtain ⟨⟨_, rfl⟩, hterm⟩ := hu
+      simp only [Stmt.event, hv, Expr.map, Expr.reads, List.singleton_append,
+        List.mem_cons] at hr
+      rcases hr with hr | hr
+      · exact hr
+      · exact (hterm (hc ▸ Stmt.reads_event (s := ⟨0, [], term, u.write⟩) hr)).elim
+    · cases hu
+  rcases h with h | h | h
+  · exact h
+  · exact only t f _ ht same h
+  · exact (only s e _ hs same.symm h).symm
+
+theorem Stmt.needed_complete {sums : List String} {s t : Stmt} {e f : Env}
+    (h : Needed sums (s.event e) (t.event f)) :
+    ∃ p ∈ s.needed sums t, p.1.index.length = p.2.index.length ∧
+      p.1.index.map (·.eval e) = p.2.index.map (·.eval f) := by
+  unfold Stmt.needed
+  split
+  · rename_i hf
+    simp only [Stmt.free, Bool.and_eq_true, decide_eq_true_eq, List.contains_eq_mem] at hf
+    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hf
+    exact (h.2 ⟨h1, Stmt.adds_event h2 e, Stmt.adds_event h3 f,
+      Stmt.adds_conflict h2 h3 h4 h.1⟩).elim
+  · exact Stmt.conflicts_complete h.1
+
 /-! ## What a certificate leaves to prove -/
 
 namespace Certificate
@@ -696,7 +777,8 @@ def runsOnce (new : List Site) (i j : Nat) : List Obligation :=
         else .no⟩]⟩]
   else []
 
-/-- A pair that shares a cell keeps its order. -/
+/-- A pair that shares a cell keeps its order. Two that add to one cell of an array in
+    `sums` may run in either order, one after the other. -/
 def inOrder (old new : List Site) (i j : Nat) : Obligation :=
   let s := new.getD i default
   let t := new.getD j default
@@ -707,13 +789,20 @@ def inOrder (old new : List Site) (i j : Nat) : Obligation :=
   let now := s.time.map (·.at p)
   let after := t.time.map (·.at q)
   ⟨c.sizes + s.depth + t.depth, c.given :: s.conds.map (·.at p) ++ t.conds.map (·.at q),
-    (s.stmt.conflicts t.stmt).flatMap fun (a, b) => earlier.map fun was =>
+    ((s.stmt.needed c.sums t.stmt).flatMap fun (a, b) => earlier.map fun was =>
       ⟨told j (told i s!"the order at {a.array} of new statements"),
         equal (a.index.map (·.at p)) (b.index.map (·.at q)) ++ was,
-        kept (c.levels i j a.array) 0 now after⟩⟩
+        kept (c.levels i j a.array) 0 now after⟩) ++
+    if s.stmt.free c.sums t.stmt ∧ s.stmt.write.index.length = t.stmt.write.index.length then
+      let each := List.range (now.length + after.length)
+      earlier.map fun was =>
+        ⟨told j (told i s!"one after the other at {s.stmt.write.array}, new statements"),
+          equal (s.stmt.write.index.map (·.at p)) (t.stmt.write.index.map (·.at q)) ++ was,
+          .or (kept each 0 now after) (kept each 0 after now)⟩
+    else []⟩
 
-/-- Everything a certificate leaves to prove. -/
-def obligations (source target : Code) : List Obligation :=
+/-- What is left to prove of an order. -/
+def reorders (source target : Code) : List Obligation :=
   let old := source.sites c.sizes
   let new := target.sites c.sizes
   let each := List.range new.length
@@ -722,6 +811,83 @@ def obligations (source target : Code) : List Obligation :=
   (List.range old.length).map (c.stillRuns old new) ++
   each.flatMap (fun j => (List.range (j + 1)).flatMap fun i => c.runsOnce new i j) ++
   each.flatMap (fun i => each.map fun j => c.inOrder old new i j)
+
+/-- Statements are left out: they store in scratch arrays only, before any other statement
+    stores in the cell, and what reads the cell sees such another statement. -/
+def leavesOut (source : Code) : List Obligation :=
+  let old := source.sites c.sizes
+  let each := List.range old.length
+  let out := fun k => c.gone.contains (old.getD k default).stmt.label
+  plain "a bound, a guard or an assumption uses a loop that is not around it"
+    (source.scoped c.sizes && c.given.scoped c.sizes) ++
+  plain "a statement that is left out stores in an array that is kept"
+    (each.all fun k => !out k || c.fills.contains (old.getD k default).stmt.write.array) ++
+  each.flatMap (fun k => each.flatMap fun j =>
+    let s := old.getD k default
+    let t := old.getD j default
+    let p := first (c.sizes + s.depth)
+    let q := second c.sizes s.depth
+    if out k ∧ ¬ out j ∧ s.stmt.write.array = t.stmt.write.array ∧
+        s.stmt.write.index.length = t.stmt.write.index.length then
+      [⟨c.sizes + s.depth + t.depth,
+        c.given :: s.conds.map (·.at p) ++ t.conds.map (·.at q),
+        [⟨told j (told k "stored later, old statements"),
+          equal (s.stmt.write.index.map (·.at p)) (t.stmt.write.index.map (·.at q)),
+          any ((cases (s.time.map (·.at p)) (t.time.map (·.at q))).map all)⟩]⟩]
+    else []) ++
+  each.flatMap (fun k => if out k then [] else
+    let s := old.getD k default
+    let p := first (c.sizes + s.depth)
+    (List.range s.stmt.value.reads.length).flatMap fun n =>
+      let a := s.stmt.value.reads.getD n default
+      if c.fills.contains a.array then
+        [⟨c.sizes + s.depth, c.given :: s.conds.map (·.at p),
+          [⟨told k s!"every value of {a.array} is stored before it is read by old statement",
+            [], any <| (c.seen.filter fun x => x.site = k ∧ x.read = n).flatMap fun x =>
+            x.images.map fun x =>
+              let t := old.getD x.site default
+              let q : Place := fun k => bif Nat.blt k c.sizes then .var k
+                else (x.loops.getD (k - c.sizes) (.const 0)).at p
+              if x.site < old.length ∧ ¬ out x.site ∧ x.loops.length = t.depth ∧
+                  t.stmt.write.array = a.array ∧
+                  t.stmt.write.index.length = a.index.length then
+                all (x.when.at p :: t.conds.map (·.at q) ++
+                  equal (t.stmt.write.index.map (·.at q)) (a.index.map (·.at p)) ++
+                  [any ((cases (t.time.map (·.at q)) (s.time.map (·.at p))).map all)])
+              else .no⟩]⟩]
+      else [])
+
+/-- The moves can be made one after another, `n` variables being known. -/
+def canMove : List Move → Code → Nat → Bool
+  | [], _, _ => true
+  | x :: xs, code, n =>
+    code.movable x.name x.array x.exact n && canMove xs (code.inPlace x.name) n
+
+def moved : List Move → Code → Code
+  | [], code => code
+  | x :: xs, code => moved xs (code.inPlace x.name)
+
+/-- The old program without what is left out, and with its sums where they are stored. -/
+def middle (source : Code) : Code := moved c.moves (source.without c.gone)
+
+/-- Everything a certificate leaves to prove. -/
+def obligations (source target : Code) : List Obligation :=
+  (if c.gone.isEmpty then [] else c.leavesOut source) ++
+  plain "a sum cannot be added up where it is stored"
+    (canMove c.moves (source.without c.gone) c.sizes) ++
+  c.reorders (c.middle source) target
+
+/-- What the arithmetic has to allow. -/
+structure Allows (I : Interp V) : Prop where
+  sums : ∀ a ∈ c.sums, Exact I a
+  moves : ∀ x ∈ c.moves, Moves I x.name x.array x.exact
+
+/-- The scratch arrays that the two programs may leave with other values. -/
+def scratch : List String := c.fills ++ c.moves.map (·.name)
+
+/-- Nothing but the order is changed. -/
+def onlyOrders : Bool :=
+  c.gone.isEmpty && c.fills.isEmpty && c.moves.isEmpty && c.sums.isEmpty
 
 /-! ## That it is enough -/
 
@@ -760,10 +926,14 @@ theorem cond_at {x : Cond} {p : Place} {l f : Env} (h : p.Gives l f) :
     (x.at p).Holds l ↔ x.eval f = true := by simp [Cond.holds_iff, Cond.eval_at h]
 
 /-- If every obligation holds, the new program is a legal reordering of the old one,
-    at every size that `given` allows. -/
-theorem sound (h : ∀ o ∈ c.obligations source target, o.Holds)
-    (he : e.length = c.sizes) (hg : c.given.eval e = true) : Legal source target e := by
-  simp only [obligations, shapes, List.mem_append, or_imp, forall_and] at h
+    at every size that `given` allows. The second part says that two instances that share
+    a cell never run at the same time, also where they may run in either order. -/
+theorem reorders_sound (h : ∀ o ∈ c.reorders source target, o.Holds)
+    (he : e.length = c.sizes) (hg : c.given.eval e = true) :
+    Legal source target e (Needed c.sums) ∧
+    ∀ p ∈ target.trace e, ∀ q ∈ target.trace e, Conflict p.2 q.2 → p.2 ≠ q.2 →
+      before p.1 q.1 = true ∨ before q.1 p.1 = true := by
+  simp only [reorders, shapes, List.mem_append, or_imp, forall_and] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
   have around := plain_holds h1
   simp only [Bool.and_eq_true] at around
@@ -902,15 +1072,18 @@ theorem sound (h : ∀ o ∈ c.obligations source target, o.Holds)
       simp only [List.length_append, List.append_nil, List.append_assoc, he, hw, hw'] at a b
       exact ⟨rfl, a.symm.trans (this.trans b)⟩
     · exact (Cond.not_no this).elim
-  refine ⟨Code.trace_nodup ?_, Code.trace_nodup ?_, fun x => ?_, ?_⟩
-  · rintro _ hp _ hq hlt heq
+  have nodupS : ((source.trace e).map (·.2)).Nodup := by
+    refine Code.trace_nodup ?_
+    rintro _ hp _ hq hlt heq
     obtain ⟨s, hs, v, hv, _, rfl⟩ := memS.mp hp
     obtain ⟨t, ht, w, hw, _, rfl⟩ := memS.mp hq
     obtain ⟨k, hk, rfl⟩ := getS s hs
     obtain ⟨k', hk', rfl⟩ := getS t ht
     obtain ⟨rfl, rfl⟩ := one k hk k' hk' v w hv hw heq
     exact earlier_asymm hlt hlt
-  · rintro _ hp _ hq hlt heq
+  have nodupT : ((target.trace e).map (·.2)).Nodup := by
+    refine Code.trace_nodup ?_
+    rintro _ hp _ hq hlt heq
     obtain ⟨s, hs, v, hv, hc, rfl⟩ := memT.mp hp
     obtain ⟨t, ht, w, hw, hd, rfl⟩ := memT.mp hq
     obtain ⟨i, hi, rfl⟩ := getT s hs
@@ -926,7 +1099,9 @@ theorem sound (h : ∀ o ∈ c.obligations source target, o.Holds)
         exact ⟨this.1.symm, this.2.symm⟩
     obtain ⟨rfl, rfl⟩ := this
     exact earlier_asymm hlt hlt
-  · simp only [List.mem_map]
+  have same : ∀ x, x ∈ (source.trace e).map (·.2) ↔ x ∈ (target.trace e).map (·.2) := by
+    intro x
+    simp only [List.mem_map]
     constructor
     · rintro ⟨_, hp, rfl⟩
       obtain ⟨s, hs, v, hv, hc, rfl⟩ := memS.mp hp
@@ -938,7 +1113,12 @@ theorem sound (h : ∀ o ∈ c.obligations source target, o.Holds)
       obtain ⟨i, hi, rfl⟩ := getT t ht
       obtain ⟨h1, h2, h3⟩ := down i hi w hw hd
       exact ⟨_, memS.mpr ⟨_, inS _ (origins i hi).1, _, h1, h2, rfl⟩, h3.symm⟩
-  · rintro _ hp _ hq hlt hc _ hp' _ hq' ep eq
+  have both : ∀ p ∈ source.trace e, ∀ q ∈ source.trace e,
+      earlier p.1 q.1 = true → Conflict p.2 q.2 →
+      ∀ p' ∈ target.trace e, ∀ q' ∈ target.trace e, p'.2 = p.2 → q'.2 = q.2 →
+        (Needed c.sums p.2 q.2 → before p'.1 q'.1 = true) ∧
+        (before p'.1 q'.1 = true ∨ before q'.1 p'.1 = true) := by
+    rintro _ hp _ hq hlt hc _ hp' _ hq' ep eq
     obtain ⟨s, hs, v, hv, _, rfl⟩ := memS.mp hp
     obtain ⟨t, ht, v', hv', _, rfl⟩ := memS.mp hq
     obtain ⟨k, hk, rfl⟩ := getS s hs
@@ -951,8 +1131,7 @@ theorem sound (h : ∀ o ∈ c.obligations source target, o.Holds)
     obtain ⟨b1, _, b3⟩ := down j hj w' hw' hd'
     obtain ⟨rfl, rfl⟩ := one _ (origins i hi).1 _ hk _ _ a1 hv (a3.symm.trans ep)
     obtain ⟨rfl, rfl⟩ := one _ (origins j hj).1 _ hk' _ _ b1 hv' (b3.symm.trans eq)
-    rw [← ep, ← eq] at hc
-    obtain ⟨⟨a, b⟩, hab, hlen, hcell⟩ := Stmt.conflicts_complete hc
+    rw [← ep, ← eq] at hc ⊢
     have hP : (first (c.sizes + (T.getD i default).depth)).Gives (e ++ (w ++ w')) (e ++ w) := by
       simpa using first_gives (e := e ++ w) (v := w') (by simp [he, hw])
     have hQ := second_gives (w := w') he hw
@@ -966,27 +1145,225 @@ theorem sound (h : ∀ o ∈ c.obligations source target, o.Holds)
     simp only [Site.run, Site.time_at] at hlt'
     rw [← marks _ _ _ _ (back_gives he hP), ← marks _ _ _ _ (back_gives he hQ)] at hlt'
     obtain ⟨was, hwas, hcase⟩ := cases_holds hlt'
-    have := h8 _ (List.mem_flatMap.mpr ⟨i, List.mem_range.mpr hi, List.mem_map.mpr
+    have holds := h8 _ (List.mem_flatMap.mpr ⟨i, List.mem_range.mpr hi, List.mem_map.mpr
       ⟨j, List.mem_range.mpr hj, rfl⟩⟩) (e ++ (w ++ w'))
       (by simp [inOrder, he, hw, hw', Nat.add_assoc]) (by
         simp only [inOrder, List.mem_cons, List.mem_append, or_imp, forall_and, forall_eq]
-        exact ⟨⟨hg'' _, (conds_at hP).mpr hd⟩, (conds_at hQ).mpr hd'⟩) _
-      (List.mem_flatMap.mpr ⟨(a, b), hab, List.mem_map_of_mem hwas⟩) (by
+        exact ⟨⟨hg'' _, (conds_at hP).mpr hd⟩, (conds_at hQ).mpr hd'⟩)
+    have needed : (∃ p ∈ (T.getD i default).stmt.needed c.sums (T.getD j default).stmt,
+        p.1.index.length = p.2.index.length ∧
+        p.1.index.map (·.eval (e ++ w)) = p.2.index.map (·.eval (e ++ w'))) →
+        before ((T.getD i default).run (e ++ w)).1 ((T.getD j default).run (e ++ w')).1
+          = true := by
+      rintro ⟨⟨a, b⟩, hab, hlen, hcell⟩
+      have := holds _ (List.mem_append_left _
+        (List.mem_flatMap.mpr ⟨(a, b), hab, List.mem_map_of_mem hwas⟩)) (by
         simp only [List.mem_append, or_imp, forall_and]
         refine ⟨?_, hcase⟩
         rw [equal_holds (by simpa using hlen), at_eval hP, at_eval hQ]
         exact hcell)
-    have := kept_before this
-    rwa [marks _ _ _ _ hP, marks _ _ _ _ hQ] at this
+      have := kept_before this
+      rwa [marks _ _ _ _ hP, marks _ _ _ _ hQ] at this
+    refine ⟨fun h => needed (Stmt.needed_complete h), ?_⟩
+    by_cases hf : (T.getD i default).stmt.free c.sums (T.getD j default).stmt = true
+    · have hf' := hf
+      simp only [Stmt.free, Bool.and_eq_true, decide_eq_true_eq] at hf'
+      have hw := Stmt.adds_conflict hf'.1.1.2 hf'.1.2 hf'.2 hc
+      simp only [Stmt.event, Access.eval, Cell.mk.injEq] at hw
+      have hlen : (T.getD i default).stmt.write.index.length =
+          (T.getD j default).stmt.write.index.length := by
+        simpa using congrArg List.length hw.2
+      have := holds _ (List.mem_append_right _ (by
+        rw [if_pos ⟨hf, hlen⟩]; exact List.mem_map_of_mem hwas)) (by
+        simp only [List.mem_append, or_imp, forall_and]
+        refine ⟨?_, hcase⟩
+        rw [equal_holds (by simpa using hlen), at_eval hP, at_eval hQ]
+        exact hw.2)
+      refine this.imp (fun h => ?_) (fun h => ?_) <;>
+      · have := kept_before h
+        rwa [marks _ _ _ _ hP, marks _ _ _ _ hQ] at this
+    · refine .inl (needed ?_)
+      rw [Stmt.needed, if_neg hf]
+      exact Stmt.conflicts_complete hc
+  refine ⟨⟨nodupS, nodupT, same, fun p hp q hq h hn p' hp' q' hq' ep eq =>
+    (both p hp q hq h hn.1 p' hp' q' hq' ep eq).1 hn⟩, fun p' hp' q' hq' hc hne => ?_⟩
+  obtain ⟨p, hp, ep⟩ := List.mem_map.mp ((same p'.2).mpr (List.mem_map_of_mem hp'))
+  obtain ⟨q, hq, eq⟩ := List.mem_map.mp ((same q'.2).mpr (List.mem_map_of_mem hq'))
+  have hpq : p ≠ q := fun h => hne (ep.symm.trans (h ▸ eq))
+  have turn : ∀ {x y : Event}, Conflict x y → Conflict y x := fun h =>
+    h.elim (fun h => .inl h.symm) (fun h => .inr (h.symm))
+  rw [← ep, ← eq] at hc
+  rcases precedes_or hp hq hpq with hs | hs
+  · have := (source.trace_earlier e).sublist hs
+    simp only [List.pairwise_cons, List.mem_singleton, forall_eq] at this
+    exact (both p hp q hq this.1 hc p' hp' q' hq' ep.symm eq.symm).2
+  · have := (source.trace_earlier e).sublist hs
+    simp only [List.pairwise_cons, List.mem_singleton, forall_eq] at this
+    exact (both q hq p hp this.1 (turn hc) q' hq' p' hp' eq.symm ep.symm).2.symm
 
-/-- Every way the new program may run, from every memory and for every meaning of the
-    operations, ends in the memory the old one ends in, at every size that `given`
-    allows. -/
-theorem same_memory (h : ∀ o ∈ c.obligations source target, o.Holds)
+/-- What is left out changes only the arrays in `fills`. -/
+theorem leavesOut_sound (h : ∀ o ∈ c.leavesOut source, o.Holds)
     (he : e.length = c.sizes) (hg : c.given.eval e = true) {V : Type} (I : Interp V)
-    {l : List (Time × Event)} (hl : Linearisation target e l) (m : Mem V) :
-    runAll I l m = source.exec I e m :=
-  (sound h he hg).same_memory I hl m
+    (m : Mem V) :
+    Mem.Same c.fills (source.exec I e m) ((source.without c.gone).exec I e m) := by
+  simp only [leavesOut, List.mem_append, or_imp, forall_and] at h
+  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+  have around := plain_holds h1
+  simp only [Bool.and_eq_true] at around
+  have hg'' : ∀ w, c.given.Holds (e ++ w) := fun w => by
+    rw [Cond.holds_iff, Cond.eval_scoped (by rw [he]; exact around.2)]; exact hg
+  have arrays := plain_holds h2
+  simp only [List.all_eq_true, List.mem_range, Bool.or_eq_true, Bool.not_eq_true'] at arrays
+  generalize hS : source.sites c.sizes = S at *
+  have memS : ∀ {p}, p ∈ source.trace e ↔ _ := fun {p} =>
+    Code.mem_trace (code := source) (e := e) (p := p) (by rw [he]; exact around.1)
+  rw [he, hS] at memS
+  have getS : ∀ s ∈ S, ∃ k < S.length, S.getD k default = s := fun s hs => by
+    obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hs; exact ⟨k, hk, by simp [hk]⟩
+  have inS : ∀ k < S.length, S.getD k default ∈ S := fun k hk => by simp [hk]
+  have marks : ∀ (ts : List Mark) (p : Place) (l f : Env), p.Gives l f →
+      (ts.map (·.at p)).map (Mark.eval l) = ts.map (Mark.eval f) := by
+    intro ts p l f h
+    simp only [List.map_map, List.map_inj_left]
+    intro m _
+    cases m <;> simp [Mark.at, Mark.eval, Ix.eval_at h]
+  have sooner : ∀ {l f g : Env} {p q : Place} {s t : Site}, p.Gives l f → q.Gives l g →
+      (any ((cases (s.time.map (·.at p)) (t.time.map (·.at q))).map all)).Holds l →
+      earlier (s.run f).1 (t.run g).1 = true := by
+    intro l f g p q s t hp hq h
+    rw [any_holds] at h
+    obtain ⟨_, hx, h⟩ := h
+    obtain ⟨cs, hcs, rfl⟩ := List.mem_map.mp hx
+    have := cases_earlier ⟨cs, hcs, all_holds.mp h⟩
+    rwa [marks _ _ _ _ hp, marks _ _ _ _ hq] at this
+  rw [Code.exec_eq, Code.exec_eq, Code.trace_without]
+  refine runAll_without I c.fills (fun x => c.gone.contains x.label) _
+    (source.trace_earlier e) ?_ ?_ ?_ m
+  · intro p hp hgone
+    obtain ⟨s, hs, v, _, _, rfl⟩ := memS.mp hp
+    obtain ⟨k, hk, rfl⟩ := getS s hs
+    rcases arrays k hk with h | h
+    · simp only [Site.run, Stmt.event] at hgone
+      rw [h] at hgone; cases hgone
+    · simpa [Site.run, Stmt.event, Access.eval] using h
+  · intro p hp hgone q hq hstay hw
+    obtain ⟨s, hs, v, hv, hc, rfl⟩ := memS.mp hp
+    obtain ⟨t, ht, w, hw', hd, rfl⟩ := memS.mp hq
+    obtain ⟨k, hk, rfl⟩ := getS s hs
+    obtain ⟨j, hj, rfl⟩ := getS t ht
+    simp only [Site.run, Stmt.event, Access.eval, Cell.mk.injEq] at hgone hstay hw
+    have hlen : (S.getD k default).stmt.write.index.length =
+        (S.getD j default).stmt.write.index.length := by
+      simpa using congrArg List.length hw.2
+    have hP : (first (c.sizes + (S.getD k default).depth)).Gives (e ++ (v ++ w)) (e ++ v) := by
+      simpa using first_gives (e := e ++ v) (v := w) (by simp [he, hv])
+    have hQ := second_gives (w := w) he hv
+    have := h3 _ (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, List.mem_flatMap.mpr
+      ⟨j, List.mem_range.mpr hj, by
+        rw [if_pos ⟨hgone, ne_true_of_eq_false hstay, hw.1, hlen⟩]; exact List.mem_cons_self⟩⟩)
+      (e ++ (v ++ w)) (by simp [he, hv, hw', Nat.add_assoc]) (by
+        simp only [List.mem_cons, List.mem_append, or_imp, forall_and, forall_eq]
+        exact ⟨⟨hg'' _, (conds_at hP).mpr hc⟩, (conds_at hQ).mpr hd⟩) _ List.mem_cons_self
+      (by rw [equal_holds (by simpa using hlen), at_eval hP, at_eval hQ]; exact hw.2)
+    exact sooner hP hQ this
+  · intro r hr hstay cell hcell hfill
+    obtain ⟨s, hs, v, hv, hc, rfl⟩ := memS.mp hr
+    obtain ⟨k, hk, rfl⟩ := getS s hs
+    have hstay' : c.gone.contains (S.getD k default).stmt.label = false := hstay
+    simp only [Site.run, Stmt.event, Expr.reads_map, List.mem_map] at hcell
+    obtain ⟨a, ha, rfl⟩ := hcell
+    obtain ⟨n, hn, rfl⟩ := List.mem_iff_getElem.mp ha
+    have hp : (first (c.sizes + (S.getD k default).depth)).Gives (e ++ v) (e ++ v) := by
+      simpa using first_gives (e := e ++ v) (v := []) (by simp [he, hv])
+    have hget : (S.getD k default).stmt.value.reads.getD n default =
+        (S.getD k default).stmt.value.reads[n] := (List.getElem_eq_getD default).symm
+    have := h4 _ (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, by
+      rw [if_neg (by simp only [hstay']; exact Bool.false_ne_true)]
+      exact List.mem_flatMap.mpr ⟨n, List.mem_range.mpr hn, by
+        rw [hget, if_pos (by simpa [Access.eval] using hfill)]
+        exact List.mem_cons_self⟩⟩)
+      (e ++ v) (by simp [he, hv]) (by
+        simp only [List.mem_cons, forall_eq_or_imp]
+        exact ⟨hg'' _, (conds_at hp).mpr hc⟩) _ List.mem_cons_self (by simp)
+    simp only [any_holds, List.mem_flatMap, List.mem_map] at this
+    obtain ⟨_, ⟨_, _, x, _, rfl⟩, h⟩ := this
+    split at h
+    · rename_i hx
+      obtain ⟨hx1, hx2, hx3, hx4, hx5⟩ := hx
+      simp only [all_holds, List.mem_append, List.mem_cons, or_imp, forall_and,
+        forall_eq, List.not_mem_nil, false_imp_iff,
+        and_true] at h
+      have hq := mapped_gives (ls := x.loops) he hp
+      refine ⟨(S.getD x.site default).run (e ++ x.loops.map (·.eval (e ++ v))),
+        memS.mpr ⟨_, inS _ hx1, _, by simpa using hx3, (conds_at hq).mp h.1.1.2, rfl⟩,
+        by simpa [Site.run, Stmt.event] using hx2, ?_, sooner hq hp h.2⟩
+      have := (equal_holds (by simpa using hx5)).mp h.1.2
+      rw [at_eval hq, at_eval hp] at this
+      simp only [Site.run, Stmt.event, Access.eval, hx4, this]
+    · exact (Cond.not_no h).elim
+
+theorem moved_same {V : Type} (I : Interp V) (xs : List Move)
+    (allowed : ∀ x ∈ xs, Moves I x.name x.array x.exact) (code : Code) (n : Nat)
+    (h : canMove xs code n = true) (he : e.length = n) (m : Mem V) :
+    Mem.Same (xs.map (·.name)) (code.exec I e m) ((moved xs code).exec I e m) := by
+  induction xs generalizing code with
+  | nil => exact fun _ _ => rfl
+  | cons x xs ih =>
+    simp only [canMove, Bool.and_eq_true] at h
+    have h1 := Code.inPlace_same I (allowed x List.mem_cons_self) code e
+      (by rw [he]; exact h.1) m m fun _ _ => rfl
+    have h2 := ih (fun y hy => allowed y (List.mem_cons_of_mem _ hy)) (code.inPlace x.name) h.2
+    intro cell hc
+    simp only [List.map_cons, List.mem_cons, not_or] at hc
+    exact (h1 cell (by simpa using hc.1)).trans (h2 cell hc.2)
+
+theorem obligations_split (h : ∀ o ∈ c.obligations source target, o.Holds) :
+    (c.gone.isEmpty = false → ∀ o ∈ c.leavesOut source, o.Holds) ∧
+    canMove c.moves (source.without c.gone) c.sizes = true ∧
+    ∀ o ∈ c.reorders (c.middle source) target, o.Holds := by
+  simp only [obligations, List.mem_append, or_imp, forall_and] at h
+  exact ⟨fun hg => by simpa [hg] using h.1.1, plain_holds h.1.2, h.2⟩
+
+theorem Code.without_nothing (code : Code) : code.without [] = code := by
+  induction code <;> simp_all [Code.without]
+
+/-- Every way the new program may run, from every memory, ends in the memory the old one
+    ends in, at every size that `given` allows. The arrays in `scratch` may differ, and
+    the arithmetic has to be one that the certificate allows. -/
+theorem same_memory_but (h : ∀ o ∈ c.obligations source target, o.Holds)
+    (he : e.length = c.sizes) (hg : c.given.eval e = true) {V : Type} (I : Interp V)
+    (allowed : c.Allows I) {l : List (Time × Event)} (hl : Linearisation target e l)
+    (m : Mem V) : Mem.Same c.scratch (runAll I l m) (source.exec I e m) := by
+  obtain ⟨h1, h2, h3⟩ := obligations_split h
+  have order := (reorders_sound h3 he hg).1.same_memory_of I
+    (Needed.free allowed.sums) hl m
+  have moves := moved_same I c.moves allowed.moves _ _ h2 he m
+  intro cell hc
+  simp only [scratch, List.mem_append, not_or] at hc
+  rw [order, middle, ← moves cell hc.2]
+  cases hgone : c.gone.isEmpty with
+  | true => rw [List.isEmpty_iff.mp hgone, Code.without_nothing]
+  | false => exact (leavesOut_sound (h1 hgone) he hg I m cell hc.1).symm
+
+/-- Where only the order changes, every cell is the same, for every meaning of the
+    operations. -/
+theorem same_memory (h : ∀ o ∈ c.obligations source target, o.Holds)
+    (he : e.length = c.sizes) (hg : c.given.eval e = true) (plain : c.onlyOrders = true)
+    {V : Type} (I : Interp V) {l : List (Time × Event)} (hl : Linearisation target e l)
+    (m : Mem V) : runAll I l m = source.exec I e m := by
+  simp only [onlyOrders, Bool.and_eq_true, List.isEmpty_iff] at plain
+  obtain ⟨⟨⟨_, h2⟩, h3⟩, h4⟩ := plain
+  have := same_memory_but h he hg I ⟨by simp [h4], by simp [h3]⟩ hl m
+  funext cell
+  exact this cell (by simp [scratch, h2, h3])
+
+/-- Two instances of the new program that share a cell, one of them writing it, never run
+    at the same time. -/
+theorem one_at_a_time (h : ∀ o ∈ c.obligations source target, o.Holds)
+    (he : e.length = c.sizes) (hg : c.given.eval e = true) :
+    ∀ p ∈ target.trace e, ∀ q ∈ target.trace e, Conflict p.2 q.2 → p.2 ≠ q.2 →
+      before p.1 q.1 = true ∨ before q.1 p.1 = true :=
+  (reorders_sound (obligations_split h).2.2 he hg).2
 
 end
 

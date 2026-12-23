@@ -76,12 +76,15 @@ class Placed:
 
     ``at`` gives each old loop, outermost first, in the new loops and the sizes.
     With ``unchanged`` the expressions of the statement are still written in the
-    old loops, and only its domain is in the new ones.
+    old loops, and only its domain is in the new ones. ``part`` is ``"start"`` or
+    ``"step"`` where the statement runs that part of the old one's sum, and ``at``
+    then ends with the binders of the sum at a step.
     """
 
     stmt: str
     at: tuple[tuple[str, Any], ...]
     unchanged: bool = False
+    part: str = "whole"
 
 
 def export(
@@ -451,11 +454,14 @@ class _Export:
     def label(self, stmt: Stmt, role: str, k: int) -> int:
         """The label of the old assignment that this one, the ``k``-th, runs."""
         assert self.source is not None
-        old = self.placed[stmt.id].stmt
+        old, part = self.placed[stmt.id].stmt, self.placed[stmt.id].part
         labels = [
             label for label, (name, _) in enumerate(self.source.statements)
             if name == old
         ]
+        if part != "whole" and role == "store":
+            # The sum starts, takes a step and is stored last in its statement.
+            return labels[-3 if part == "start" else -2]
         if k >= len(labels) or self.source.statements[labels[k]][1] != role:
             raise NotExpressible(
                 f"{self.said(stmt)} has other reductions than the statement it runs"
@@ -467,8 +473,10 @@ class _Export:
         own = self.own.setdefault(stmt.id, [])
         name = f"{stmt.id}.{op}{len(self.accumulators)}"
         if self.source is not None:
-            old = self.placed[stmt.id].stmt
-            names = dict(self.source.accumulators).get(old, ())
+            old = self.placed[stmt.id]
+            names = dict(self.source.accumulators).get(old.stmt, ())
+            # The sum that is written out has the first, and needs none now.
+            names = names[old.part == "step":]
             if len(own) < len(names):
                 name = names[len(own)]
         self.accumulators.append(name)
