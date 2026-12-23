@@ -18,6 +18,7 @@ from loopty.ir.contract import (
     check_arguments,
     checked_storage,
     inherited_storage,
+    stored_array,
     stored_row_counts,
     writeable_outputs,
 )
@@ -157,26 +158,6 @@ def _off_the_stack(
     return heap_temporaries(kernel, term, sizes)
 
 
-def require_int32(name: str, array: np.ndarray, dtype: np.dtype) -> None:
-    """Refuse to cut wider whole numbers to the ``int32`` a kernel reads them as.
-
-    A row's offset, or a position in another array, past ``2**31 - 1`` would become
-    the address of another cell.
-    """
-    if dtype != np.int32 or array.dtype not in (np.int64, np.uint32, np.uint64):
-        return
-    if not array.size:
-        return
-    limits = np.iinfo(np.int32)
-    least, most = int(array.min()), int(array.max())
-    if least < limits.min or most > limits.max:
-        worst = most if most > limits.max else least
-        raise ValueError(
-            f"{worst} in {name} does not fit in int32, which the kernel reads "
-            f"{name} as"
-        )
-
-
 def require_cells(name: str, cells: int, where: str) -> None:
     """Refuse an array with more cells than a kernel counts in 32 bits."""
     if cells > np.iinfo(np.int32).max:
@@ -188,7 +169,7 @@ def require_cells(name: str, cells: int, where: str) -> None:
 
 
 def _as_numpy(
-    value: Any, dtype: np.dtype | None = None, name: str = "the argument"
+    value: Any, dtype: np.dtype | None = None, name: str = "array"
 ) -> np.ndarray:
     """A numpy view of an argument, unwrapping a runtime :class:`~loopty.ir.arr.Arr`."""
     from loopty.ir.arr import Arr
@@ -199,8 +180,7 @@ def _as_numpy(
     if dtype is not None and array.dtype != dtype:
         if array.dtype.kind == "c" and np.dtype(dtype).kind != "c":
             array = array.real
-        require_int32(name, array, np.dtype(dtype))
-        array = array.astype(dtype)
+        return stored_array(name, array, dtype)
     return np.ascontiguousarray(array)
 
 
@@ -329,7 +309,7 @@ class ArgumentPlan:
             layout = layouts.get(name)
             if layout is not None and table in self.declared:
                 fixed[table] = _as_numpy(
-                    layout.table(), self.dtypes.get(table), f"the row starts {table}"
+                    layout.table(), self.dtypes.get(table), table
                 )
         for name, length in lowering.temporary_sizes.items():
             shape = layouts[name].storage_shape(lowering.storage[name])
@@ -377,7 +357,7 @@ class ArgumentPlan:
                 offsets = lowering.ragged.get(name)
                 if offsets is not None and offsets not in supplied:
                     out[offsets] = _as_numpy(
-                        value.offsets, dtypes.get(offsets), f"the offsets of {name}"
+                        value.offsets, dtypes.get(offsets), f"{name}.offsets"
                     )
             if isinstance(value, np.ndarray | Arr):
                 out[name] = _as_numpy(value, dtypes.get(name), name)

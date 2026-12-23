@@ -21,6 +21,10 @@ per-stage heap allocations:
   stage may read one of the zeros. A buffer that a round of a `LoopStage` reads
   as an earlier round left it is in use for the whole loop. Where isl cannot tell
   that a read finds something written, a buffer without zeros shares with no other.
+- **Index arrays:** A buffer whose elements are `Fin[m]` holds `int32` on every
+  target, also if `inputs=` or `buffers=` names another integer type. An array you
+  pass in another type is converted, and a value that `int32` does not hold is
+  refused. A compiled pipeline does not check that an index is below `m`.
 - **ISL demand slicing (`Pipeline.prune_dead_slices`):** Given a requested
   output slice (for example, the last token of a sequence or a subset of output
   channels), propagates demand backward through every stage's ISL access

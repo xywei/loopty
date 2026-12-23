@@ -135,6 +135,7 @@ from loopty.backends.targets import (  # noqa: F401
     numpy_dtype,
     with_host_flags,
 )
+from loopty.backends.toolchain import C_FLAGS, MATH_ERRNO_FLAG, WRAP_FLAG
 from loopty.ir.contract import compiled_storage
 from loopty.ir.domain import STORAGES, Union
 from loopty.ir.flow import (
@@ -229,15 +230,6 @@ _LANG_VERSION = (2018, 2)
 
 #: The C compiler flag that keeps ``a * b + c`` two roundings, set on a kernel
 NO_CONTRACTION_FLAG = "-ffp-contract=off"
-
-#: The C compiler flag that makes signed integer overflow wrap round, as numpy's
-WRAP_FLAG = "-fwrapv"
-
-#: The C compiler flag that says a math library call sets no ``errno``, set on
-MATH_ERRNO_FLAG = "-fno-math-errno"
-
-#: The flags every kernel the C target builds has, before any step's.
-C_FLAGS = (WRAP_FLAG, MATH_ERRNO_FLAG)
 
 #: The type the C target declares its loop counters in. loopy declares them
 C_COUNTER_DTYPE = np.dtype(np.int64)

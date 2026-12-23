@@ -1022,9 +1022,11 @@ def _compile_c_to_wasm(
         raise ValueError(f"opt_level must be 0, 1, 2, or 3, got {opt_level!r}")
 
     from loopty.backends.fast_math import MathPolicy, c_compiler_flags
+    from loopty.backends.toolchain import C_FLAGS
 
-    math_flags = list(
-        c_compiler_flags(
+    math_flags = [
+        *C_FLAGS,
+        *c_compiler_flags(
             MathPolicy(
                 exactness="approx" if fast_math else "exact",
                 target="wasm",
@@ -1032,8 +1034,8 @@ def _compile_c_to_wasm(
                 fast_transcendentals=fast_math,
                 max_ulp_bound=4.0 if fast_math else 0.5,
             )
-        )
-    )
+        ),
+    ]
     if (
         relaxed_simd
         and fast_math
@@ -1289,8 +1291,8 @@ def _bind_wasm_arguments(
     """Bind caller arrays/scalars + inferred dimension sizes + scratch buffers."""
     from pymbolic import evaluate
 
-    from loopty.backends.executor import require_cells, require_int32
-    from loopty.ir.contract import resolve_sizes
+    from loopty.backends.executor import require_cells
+    from loopty.ir.contract import resolve_sizes, stored_array
 
     for p in sig.params:
         if p.is_pointer and p.name in supplied:
@@ -1307,6 +1309,8 @@ def _bind_wasm_arguments(
     for p in sig.params:
         if not p.is_pointer and p.name in supplied:
             val = supplied[p.name]
+            if p.dtype.kind in "iu":
+                val = stored_array(p.name, val, p.dtype).item()
             bound[p.name] = _coerce_scalar(val, p.dtype)
             if p.dtype.kind in "iu":
                 sizes[p.name] = int(val)
@@ -1321,9 +1325,9 @@ def _bind_wasm_arguments(
         if not p.is_pointer:
             continue
         if p.name in supplied:
-            raw = _plain_array(supplied[p.name])
-            require_int32(p.name, raw, p.dtype)
-            bound[p.name] = np.ascontiguousarray(np.asarray(raw, dtype=p.dtype))
+            bound[p.name] = stored_array(
+                p.name, _plain_array(supplied[p.name]), p.dtype
+            )
         elif p.is_temporary or p.is_output:
             if not p.shape_exprs:
                 raise KeyError(f"kernel {sig.name!r} missing array argument {p.name!r}")

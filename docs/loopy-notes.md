@@ -1159,7 +1159,7 @@ sum's variable named like one of isl's keywords, or outside ASCII, is refused.
 Signed overflow is undefined in C as well, where numpy wraps round: GCC at
 `-O3` folds `x[i] + 1 > x[i]` of an `Int` to true, and numpy wraps `2**63 -
 1` round to the smallest `int64` and finds it false. Every kernel the C
-target builds gets `-fwrapv` in its build options (`lower.WRAP_FLAG`), which
+target builds gets `-fwrapv` in its build options (`toolchain.WRAP_FLAG`), which
 GCC and clang take, so the compiled run wraps round as numpy does.
 
 `abs` of a real in a guard is written without a call,

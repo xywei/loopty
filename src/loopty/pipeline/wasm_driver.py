@@ -371,14 +371,18 @@ class WasmPipelineModule:
     def _coerce_slot_array(self, slot: WasmBufferSlot, raw: Any) -> Any:
         import numpy as np
 
+        from loopty.ir.contract import stored_array
+
         if hasattr(raw, "numpy"):
             raw = raw.numpy()
-        return np.ascontiguousarray(np.asarray(raw, dtype=np.dtype(slot.dtype)))
+        return stored_array(slot.name, raw, np.dtype(slot.dtype))
 
     def _collect_scalars_and_sizes(
         self, kwargs: Mapping[str, Any]
     ) -> list[tuple[str, int | float, str]]:
         import numpy as np
+
+        from loopty.ir.contract import stored_array
 
         inferred = dict(self._size_hints)
         for sname in (*self.size_params, *self.loop_count_params):
@@ -391,6 +395,8 @@ class WasmPipelineModule:
                     f"pipeline {self.entry_name!r} missing scalar argument {pname!r}"
                 )
             val = kwargs[pname]
+            if np.dtype(dt_name).kind in "iu":
+                val = stored_array(pname, val, dt_name).item()
             wtype = "i64" if dt_name in ("int64", "uint64") else "num"
             cval = float(val) if np.dtype(dt_name).kind == "f" else int(val)
             items.append((pname, cval, wtype))
@@ -829,7 +835,11 @@ def _resolve_stage_call_args(
 ) -> list[_RenderedArg]:
     import loopy as lp
 
-    from loopty.pipeline.arena import _format_c_literal, _resolve_binding_c_offset
+    from loopty.pipeline.arena import (
+        _check_pointer,
+        _format_c_literal,
+        _resolve_binding_c_offset,
+    )
 
     stage_smap = pipeline._stage_size_maps[flat.index]
     temp_set = set(info.lowering.temporaries)
@@ -856,6 +866,7 @@ def _resolve_stage_call_args(
                 continue
             assert target is not None
             if is_ptr:
+                _check_pointer(pipeline, target, lp_arg, flat.stage)
                 slot = layout.slot_of(target)
                 arena_off = (
                     slot.offset

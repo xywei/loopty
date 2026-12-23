@@ -2443,9 +2443,9 @@ class Compiled:
         if want is not None and got != want:
             if not (flex and got in (np.dtype(np.int32), np.dtype(np.int64))):
                 if self._context is None:
-                    from loopty.backends.executor import require_int32
+                    from loopty.ir.contract import stored_array
 
-                    require_int32(f"the offsets of {name}", offsets, want)
+                    stored_array(f"{name}.offsets", offsets, want)
                 raise TypeError(
                     f"the offsets of {name} are {got}, and the kernel reads where a "
                     f"row of {name} starts as {want}. A compiled call does not convert "
