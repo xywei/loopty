@@ -2285,6 +2285,7 @@ class _ScheduleTermMixin:
         other._reindex = reindex
         other._before = before
         other._order = new_order
+        other._logged = {}  # of the term without the fill
         other._deps = tuple(widened_deps)
         other._deps_total = new_total
         if extra_orig > 0 and self._updates:

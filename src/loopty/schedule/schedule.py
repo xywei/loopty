@@ -490,22 +490,16 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
 
     @property
     def _before(self) -> isl.Map:
-        cached = self.__dict__.get("_before_cache")
-        if cached is None:
+        """The pairs of instances, as the term wrote them, of which the first runs
+        first. No step changes it: a step that changes the instances sets it."""
+        if self._before_cache is None:
             nest = nest_of(self._term)
-            if self._layout is nest.layout and self._order == nest.order:
-                self._before_cache = nest.before
-                return nest.before
-            time = _time_map(self._layout, self._order, {})
-            lex = isl.Map.lex_lt(time.get_space().range())
-            cached = (
-                time.apply_range(lex)
-                .apply_range(time.reverse())
-                .intersect_domain(self._instances)
-                .intersect_range(self._instances)
-            )
-            self._before_cache = cached
-        return cached
+            if self._origin_layout is not nest.layout:
+                raise RuntimeError(
+                    f"{self!r}: a step changed the instances and not their order"
+                )
+            self._before_cache = nest.before
+        return self._before_cache
 
     @_before.setter
     def _before(self, value: isl.Map) -> None:
