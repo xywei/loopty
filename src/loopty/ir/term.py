@@ -916,6 +916,9 @@ class ExpandedReduction:
     #: For each statement of ``after``, in order: the statement of the term it
     #: runs a part of, and where among its own loops that statement's loops are.
     origins: tuple[tuple[str, tuple[int, ...]], ...]
+    #: The term with the sum in an array of its own, :func:`held_sum_term`, where
+    #: the output's sort is another one. ``origins`` then names its statements.
+    held: Term | None = None
 
 
 def _permute_isl_set(
@@ -1094,6 +1097,112 @@ def _isl_dims_independent(
     return bool(domain.is_equal(without_loop.intersect(without_others)))
 
 
+def _adds_in_another_sort(red: Reduction, held: ArrType) -> bool:
+    """Whether ``red`` names an accumulator of another sort than ``held`` stores."""
+    from lanky.terms import structurally_equal
+
+    from loopty.ir.contract import compiled_storage
+
+    if red.dtype is None or structurally_equal(red.dtype, held.dtype):
+        return False
+    sorts = compiled_storage(red.dtype), compiled_storage(held.dtype)
+    return None in sorts or sorts[0] != sorts[1]
+
+
+def held_sum_term(term: Term, stmt_id: str) -> tuple[Term, str]:
+    """``term`` with the sum of ``stmt_id`` stored on its own first, in its sort.
+
+    ``y[i] = reduce_sum(..., dtype=wide)`` becomes ``y_sum[i] = reduce_sum(...)``
+    and ``y[i] = y_sum[i]``, where ``y_sum`` has the sort the sum adds in.
+    Returns the term and the id of the statement with the sum.
+    """
+    from dataclasses import replace
+
+    from loopty.ir import flow
+
+    stmt = term.stmt(stmt_id)
+    red = _extract_top_sum(stmt)[0]
+    target = stmt.assignee
+    typ = term.array_types[target.array]
+    why = (
+        f"cannot expand reduction into {target.array}: it adds in "
+        f"{getattr(red.dtype, 'name', red.dtype)}, and {target.array} holds "
+        f"{getattr(typ.dtype, 'name', typ.dtype)}, so the sum needs an array of its "
+        "own, and "
+    )
+    if any(typ.ragged) or typ.domain is not None:
+        raise ValueError(f"{why}one with rows of their own lengths is not made here")
+    try:
+        cells = flow.access_relation(stmt.inames, stmt.domain, target.indices)
+        apart = cells.is_injective()
+    except (flow.NonAffine, ValueError):
+        apart = False
+    if not apart:
+        raise ValueError(f"{why}two instances of the statement may store one cell")
+
+    taken = {
+        *(name for name, _ in term.params),
+        *(name for name, _ in term.temporaries),
+        *term.sizes,
+        *(name for name, _ in term.reflected),
+        *(name for name, _ in term.tables),
+        *(name for other in term.stmts for name in (other.id, *other.inames)),
+        *(name for binder in term.binders for name in (binder.name, binder.binder)),
+    }
+    array = _fresh_term_name(f"{target.array}_sum", taken)
+    made = _fresh_term_name(f"{stmt.id}_sum", taken)
+    cell = prim.Subscript(prim.Variable(array), target.indices)
+    summed = replace(
+        stmt,
+        id=made,
+        assignee=Access(array, target.indices),
+        expr=red,
+        kind="assign",
+        exactness=red.exactness,
+        unnarrowed=(),
+        role="sum in its own sort",
+    )
+    stored = replace(
+        stmt,
+        expr=type(stmt.expr)(
+            tuple(cell if child is red else child for child in stmt.expr.children)
+        )
+        if stmt.expr is not red
+        else cell,
+    )
+    stmts: list[Stmt] = []
+    places: list[list[tuple[float, ...]]] = []
+    for other in term.stmts:
+        for one, position in (
+            ((summed, 0), (stored, 1)) if other.id == stmt.id else ((other, 0),)
+        ):
+            stmts.append(one)
+            *above, last = own_places(other)
+            places.append([*above, (*last, position)])
+
+    def with_sum(group: Any) -> Any:
+        return replace(
+            group,
+            statements=tuple(
+                name
+                for old in group.statements
+                for name in ((made, old) if old == stmt.id else (old,))
+            ),
+        )
+
+    after = replace(
+        term,
+        stmts=numbered(stmts, places),
+        temporaries=(
+            *term.temporaries,
+            (array, ArrType(axes=typ.axes, dtype=red.dtype, ragged=typ.ragged)),
+        ),
+        scopes=tuple(map(with_sum, term.scopes)),
+        calls=tuple(map(with_sum, term.calls)),
+    )
+    return after, made
+
+
 def expand_reduction_term(
     term: Term,
     stmt_id: str,
@@ -1109,6 +1218,13 @@ def expand_reduction_term(
 
     stmt = term.stmt(stmt_id)
     red, is_accumulate, init_expr = _extract_top_sum(stmt)
+    if _adds_in_another_sort(red, term.array_types[stmt.assignee.array]):
+        # The steps of the sum add in the cell they store it in.
+        held, summed = held_sum_term(term, stmt_id)
+        expanded = expand_reduction_term(
+            held, summed, inner_loops=inner_loops, binders=binders
+        )
+        return replace(expanded, held=held, array=stmt.assignee.array)
 
     # Guard against clobbering: if the summand reads the output array, zeroing
     # or incrementally updating out[...] before all terms are read changes semantics.
@@ -1328,6 +1444,7 @@ def expand_reduction_term(
             unnarrowed=red.unnarrowed,
             clause=red.clause,
             outer=None,
+            dtype=red.dtype,
         )
         acc_expr = Add((lhs, inner_red))
         acc_unnarrowed = stmt.unnarrowed

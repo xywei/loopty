@@ -396,6 +396,14 @@ jobs:
         working-directory: loopty
         run: uv run --no-sync pytest -q tests/test_lean_program.py
 
+      # The C of every kernel in the repository, read and compared with the
+      # schedule, and a few of both given to the checker.
+      - name: Read the generated C back
+        working-directory: loopty
+        run: |
+          uv run --no-sync python scripts/read_back.py
+          uv run --no-sync pytest -q -m lean tests/test_read_back.py
+
       # The TLA+ models of barriers, arenas, streams and rings, made from the
       # plans here. The runner image has Java. The digest is of release 1.7.4.
       - name: Check the models of shared memory with TLC

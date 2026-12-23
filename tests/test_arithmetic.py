@@ -1681,15 +1681,14 @@ def shadowed(loopty_mod_int64: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: 
         y[i] = loopty_mod_int64[i] % 3
 
 
-def test_a_name_of_a_helper_is_refused_in_a_kernel():
+def test_a_name_of_a_helper_is_renamed_in_the_code():
     # The parameter shadowed the helper in the kernel's body, and the call of
-    # it failed to compile. A parameter is not renamed, since a caller passes
-    # it by name, so it is refused, as a C keyword is.
-    from loopty.backends.lower import LoweringError
-
-    with pytest.raises(LoweringError, match="parameters loopty_mod_int64") as refused:
-        emit_code(shadowed)
-    assert "helper function loopy or loopty defines" in str(refused.value)
+    # it failed to compile. A caller still passes it by the name it has.
+    assert "v_loopty_mod_int64[" in emit_code(shadowed)
+    agrees(
+        shadowed,
+        lambda: {"loopty_mod_int64": np.arange(-4, 5), "y": np.zeros(9, np.int64)},
+    )
 
 
 # }}}
@@ -3192,36 +3191,33 @@ def _with_parameter(name: str):
     return kernel(copy)
 
 
-def test_a_name_a_header_defines_or_a_called_function_is_refused():
+def test_a_name_a_header_defines_or_a_called_function_is_renamed():
     # complex.h defines I as a macro, which gcc expanded in the declaration
     # of the parameter I; a parameter pow hid the pow its power calls.
-    from loopty.backends.lower import LoweringError
-
-    with pytest.raises(LoweringError, match=r"parameters I \(a macro or type complex"):
-        emit_code(kernel(_cubed_complex))
-    with pytest.raises(LoweringError, match="a C library function the kernel calls"):
-        emit_code(kernel(_powered))
+    z = np.array([1.0 + 2.0j, 3.0 - 0.5j])
+    assert "v_I[" in emit_code(kernel(_cubed_complex))
+    agrees(kernel(_cubed_complex), lambda: {"I": z.copy(), "w": np.zeros(2, complex)})
+    assert "v_pow[" in emit_code(kernel(_powered))
+    agrees(kernel(_powered), lambda: {"pow": np.arange(3.0), "y": np.zeros(3)})
     # A function of the name the kernel never calls is no clash: floor here.
+    assert "v_floor" not in emit_code(kernel(_floored))
     agrees(kernel(_floored), lambda: {"floor": np.arange(3.0), "y": np.zeros(3)})
-    for name, meaning in (
-        ("NAN", "math.h"),
-        ("INT32_MAX", "stdint.h"),
-        ("M_PI", "OpenCL C"),
-        ("get_local_id", "parallel loop"),
-        # loopy syncs the work items of a sum on a local axis with barrier(),
-        # which a parameter barrier hid: the OpenCL build failed.
-        ("barrier", "parallel loop"),
-        # Built on an OpenCL device, each of these failed to compile:
-        # OpenCL C defines NULL, SCHAR_MAX and a macro per extension.
-        ("NULL", "OpenCL C"),
-        ("SCHAR_MAX", "OpenCL C"),
-        ("cl_khr_fp64", "OpenCL C"),
-        ("pipe", "reserved words"),
-        ("image2d_t", "reserved words"),
+    # What a header or OpenCL C defines, and what a parallel loop calls.
+    for name in (
+        "NAN",
+        "INT32_MAX",
+        "M_PI",
+        "get_local_id",
+        "barrier",
+        "NULL",
+        "SCHAR_MAX",
+        "cl_khr_fp64",
+        "pipe",
+        "image2d_t",
+        "exp",
     ):
-        with pytest.raises(LoweringError, match=meaning):
-            emit_code(_with_parameter(name))
-    agrees(_with_parameter("exp"), lambda: {"exp": np.arange(3.0), "y": np.zeros(3)})
+        make = lambda: {name: np.arange(3.0), "y": np.zeros(3)}  # noqa: B023, E731
+        agrees(_with_parameter(name), make)
 
 
 def test_a_kernel_named_like_an_opencl_builtin_is_renamed(plain_opencl):

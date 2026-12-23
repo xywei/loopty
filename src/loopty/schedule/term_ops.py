@@ -1150,8 +1150,17 @@ class _ScheduleTermMixin:
                     ),
                 )
 
-        self._checked_step(
-            expanded.after, text, recipe, _expansion(self._term, expanded, text)
+        before = self._term
+        if expanded.held is not None:
+            # Two steps: the sum stored on its own, and then written out.
+            by = "the sum in an array of its own, in the sort it adds in"
+            before = self._checked_step(expanded.held, text, recipe, by=by)
+        rewrites.rewritten(
+            before,
+            expanded.after,
+            _expansion(before, expanded, text),
+            schedule=self if before is self._term else None,
+            recipe=recipe,
         )
         out = rewrites.rescheduled(self, expanded.after, text, recipe)
         out._facts = (*out._facts, out._order_fact(text, recipe))

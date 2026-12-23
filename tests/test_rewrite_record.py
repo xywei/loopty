@@ -608,13 +608,31 @@ def test_a_sum_is_not_written_out_into_a_narrower_cell():
     """The steps would add in ``y``, and lose what the wide accumulator keeps."""
 
     @kernel
-    def wide_sum(A: Arr[Fin[n], Fin[m], np.float32], y: Arr[Fin[n], np.float32]):
+    def rows(A: Arr[Fin[n], Fin[m], np.float32], y: Arr[Fin[n], np.float32]):
+        for i in y.dom:
+            y[i] = reduce_sum(A[i, j] for j in A.dom[i])
+
+    term = rows.term
+    (stmt,) = term.stmts
+    wide = with_stmts(
+        term, replace(stmt, expr=replace(stmt.expr, dtype=np.float64))
+    )
+    out = Schedule(rows, target="c").expand_reduction(rows.y)._term
+    record = evidence_of(out).record
+    rewritten(term, out, record)
+    refused(wide, out, record, "adds in float64")
+
+
+def test_a_sum_in_its_own_sort_is_stored_and_then_written_out():
+    @kernel
+    def wide_rows(A: Arr[Fin[n], Fin[m], np.float32], y: Arr[Fin[n], np.float32]):
         for i in y.dom:
             y[i] = reduce_sum((A[i, j] for j in A.dom[i]), dtype=np.float64)
 
-    schedule = Schedule(wide_sum, target="c")
-    with pytest.raises(IllegalCast, match="adds in float64"):
-        schedule.expand_reduction(wide_sum.y)
+    schedule = Schedule(wide_rows, target="c").expand_reduction(wide_rows.y)
+    held = evidence_of(schedule._term).source
+    assert "y_sum" in dict(held.temporaries)
+    assert evidence_of(held).source is wide_rows.term
 
 
 def test_a_derivation_on_the_same_loops_is_checked_against_the_old_kernel():
