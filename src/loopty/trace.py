@@ -288,6 +288,8 @@ class Tracer:
         #: The kernels the body calls, each inlined where it is called
         #: (:mod:`loopty.calls`), as :class:`loopty.term.Call` records.
         self.calls: list[Any] = []
+        #: What the body requires of its sizes (:mod:`loopty.size_conditions`).
+        self.size_conditions: list[Any] = []
         #: The calls being inlined now, outermost first: their labels, and the
         #: kernel with the code of each function it was passed, so that a
         #: kernel that calls itself is refused (:mod:`loopty.calls`).
@@ -866,7 +868,10 @@ class Tracer:
 
     def loop_constraints(self) -> tuple[str, ...]:
         """The isl text of what else bounds the enclosing loops."""
-        return tuple(text for loop in self.loops for text in loop.texts)
+        return (
+            *(condition.constraint() for condition in self.size_conditions),
+            *(text for loop in self.loops for text in loop.texts),
+        )
 
     # }}}
 
@@ -890,6 +895,7 @@ class Tracer:
         self._counters = [0]
         self.stmts = []
         self.calls = []
+        self.size_conditions = []
         self.binder_records = []
         self._reached = {}
         self._run = _Run()
@@ -3474,6 +3480,7 @@ def trace(
         temporaries_like=tuple(tracer.inherits.items()),
         calls=tuple(tracer.calls),
         evaluations=tracer.evaluations,
+        size_conditions=tuple(tracer.size_conditions),
         result=None if result is None else result.name,
         offsets=explicit_offsets,
         binders=_binders_of(tracer),

@@ -494,6 +494,9 @@ class Term:
     stored_counts: tuple[tuple[str, str], ...] = ()
     #: Counts whose first ragged consumer occurs after a write.
     deferred_counts: tuple[str, ...] = ()
+    #: What every call's sizes satisfy, by ``require(n >= 1)``
+    #: (:mod:`loopty.size_conditions`). The statements' domains assume it.
+    size_conditions: tuple[Any, ...] = ()
 
     @property
     def omittable_inputs(self) -> frozenset[str]:

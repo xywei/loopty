@@ -932,6 +932,7 @@ def _lower_modulo_term(
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
     return new_term, ring_name
 
@@ -1282,6 +1283,7 @@ def _lower_registers_term(
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
     return new_term, reg_names
 

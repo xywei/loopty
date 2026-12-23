@@ -674,6 +674,7 @@ def _rebuild_term(
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
 
 

@@ -18,6 +18,7 @@ from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from loopty import _lazy_module
+from loopty.size_conditions import check_size_conditions, sizes_of_call
 
 if TYPE_CHECKING:
     import numpy as np
@@ -2338,6 +2339,15 @@ class Kernel(_Decorated):
             {name: offsets for name, (_, offsets) in layout.items() if offsets},
             writes=self._written_parameters,
         )
+
+        def call_sizes() -> dict[str, int]:
+            return _contract.resolve_sizes(self.arg_types, bound)
+
+        if "require" in self.fn.__code__.co_names:
+            # Before any array is made at these sizes.
+            check_size_conditions(
+                self.__name__, self._size_conditions(), call_sizes()
+            )
         stored, widened = self._storage_copies(bound)
         declared = self._over_declared_domains(bound, stored)
         written = self._written_parameters() if declared else set()
@@ -2445,6 +2455,7 @@ class Kernel(_Decorated):
             with (
                 _specialize.push_specialization(self._type_bindings, const_vals),
                 _push_body_locals(body_locals),
+                sizes_of_call(call_sizes),
             ):
                 return exec_fn(*positional, **keywords)
         finally:
@@ -2457,6 +2468,13 @@ class Kernel(_Decorated):
                     bound[name].load(
                         arr_copy.storage, arr_copy.numpy(), arr_copy.domain
                     )
+
+    def _size_conditions(self) -> tuple[Any, ...]:
+        """What the body requires of its sizes, or nothing where it has no term."""
+        try:
+            return self.term.size_conditions
+        except Exception:  # noqa: BLE001 - the body's own require() checks it
+            return ()
 
     def _written_parameters(self) -> set[str] | None:
         """The parameters the body writes, from its term, or ``None``."""

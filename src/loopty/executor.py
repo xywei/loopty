@@ -376,13 +376,19 @@ def _pad_empty_arrays(
 
 def _check_assumptions(obj: Any, term: Any, supplied: dict[str, Any]) -> None:
     """Refuse a call whose sizes break what its schedule assumed of them."""
+    from loopty.contract import resolve_sizes
+
+    if term.size_conditions:
+        from loopty.size_conditions import check_size_conditions
+
+        check_size_conditions(
+            term.name, term.size_conditions, resolve_sizes(dict(term.params), supplied)
+        )
     assumed = getattr(obj, "assumptions", ())
     if not assumed:
         return
     from pymbolic import evaluate
     from pymbolic.mapper.dependency import DependencyMapper
-
-    from loopty.contract import resolve_sizes
 
     sizes = resolve_sizes(dict(term.params), supplied)
     for expr in assumed:
