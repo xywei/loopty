@@ -216,6 +216,17 @@ def _dependences(
                     (one, name, idx_tuple, part, direct, tuple(inames), domain)
                 )
         listed.append(entries)
+    # A table written out by its cells has thousands of reads: which references of
+    # a statement touch an array, and which of them write it.
+    touched: list[dict[str, list[int]]] = []
+    written: list[dict[str, list[int]]] = []
+    for entries in listed:
+        touched.append({})
+        written.append({})
+        for k, (kind, name, *_rest) in enumerate(entries):
+            touched[-1].setdefault(name, []).append(k)
+            if kind != "read":
+                written[-1].setdefault(name, []).append(k)
     uniform_cache: dict[tuple[int, int], isl.Map | None] = {}
 
     def _exact_access(stmt_idx: int, acc_idx: int) -> isl.Map | None:
@@ -244,13 +255,9 @@ def _dependences(
             for ja, (a_kind, a_array, a_indices, a_part, left, _, _) in enumerate(
                 a_accesses
             ):
-                for jb, (b_kind, b_array, b_indices, b_part, right, _, _) in enumerate(
-                    b_accesses
-                ):
-                    if a_array != b_array:
-                        continue
-                    if a_kind == "read" and b_kind == "read":
-                        continue
+                others = written if a_kind == "read" else touched
+                for jb in others[ib].get(a_array, ()):
+                    b_kind, b_array, b_indices, b_part, right, _, _ = b_accesses[jb]
                     if _updating(a, b, a_array, term):
                         continue
                     if len(a_indices) != len(b_indices):

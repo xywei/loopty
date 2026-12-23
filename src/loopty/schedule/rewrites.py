@@ -279,12 +279,21 @@ def replaced(
             for source in old.stmts
             if source.assignee.array == array and not left.get(source.id)
         ]
+        # A statement kept its id where the step only changed its expression. The
+        # others may run in the same places, under a condition isl cannot state.
+        own = [
+            source
+            for source in sources
+            if source.id == stmt.id
+            and _same_field(source.guard, stmt.guard)
+            and _set_over(source).is_equal(_set_over(stmt))
+        ]
         stmts.append(
             (
                 stmt.id,
                 tuple(
                     Origin(source.id, _loops_of(source, stmt, renamed), decided(by))
-                    for source in sources
+                    for source in own or sources
                 ),
             )
         )
@@ -495,6 +504,8 @@ class _Check:
                 continue
             placed = self.placed(stmt, origins)
             for origin, mapping in zip(origins, placed, strict=True):
+                if len(origins) > 1 and mapping.is_empty():
+                    continue  # no instance runs this one
                 source = self.source = self.before[origin.stmt]
                 self.pieces.append((name, origin, mapping))
                 if stmt is source and origin.law == SAME:
@@ -940,6 +951,10 @@ class _Check:
         for name, source in self.before.items():
             mine = [piece for piece in self.pieces if piece[1].stmt == name]
             if not mine:
+                if name not in dict(self.record.removed) and not self.sized(
+                    _set_over(source)
+                ).is_empty():
+                    raise self.refuse(f"instances of {source.text or name} do not run")
                 continue
             stored = {self.after[made].assignee.array for made, _o, _m in mine}
             missing = set(split.get(source.assignee.array, ())) - stored
@@ -959,17 +974,18 @@ class _Check:
                     )
                 continue
             every = self.in_all_lanes(self.sized(_set_over(source)))
-            left = {array: every for array in stored}
+            done: dict[str, list[isl.Set]] = {array: [] for array in stored}
             for made, mapping in whole:
                 array = self.after[made].assignee.array
                 mapping = self.in_one_lane(made, mapping)
                 if not mapping.is_injective():
                     raise self.refuse(f"{made} runs an instance of {name} twice")
                 runs = self.sized(mapping.range())
-                if not runs.is_subset(left[array]):
+                if not all(runs.is_disjoint(others) for others in done[array]):
                     raise self.refuse(f"{made} runs instances of {name} again")
-                left[array] = left[array].subtract(runs)
-            if not all(points.is_empty() for points in left.values()):
+                done[array].append(runs)
+            # Many strips are quick to join, and slow to take away one by one.
+            if not all(_covers(parts, every) for parts in done.values()):
                 raise self.refuse(f"instances of {source.text or name} do not run")
 
     def sized(self, points: isl.Set) -> isl.Set:
@@ -1048,7 +1064,7 @@ class _Check:
         if not wrong.is_empty():
             self.reordered_pairs(old, mine, wrong, backwards)
         self.one_instance(deps, acts, old)
-        self.inlined(old, new, total, acts)
+        self.inlined(old, mine, extra, acts)
 
     def filled(self, old: Nest, new: Nest) -> None:
         """No array the step made is read before it is stored."""
@@ -1195,7 +1211,11 @@ class _Check:
             )
 
     def inlined(
-        self, old: Nest, new: Nest, total: isl.Map, acts: isl.Map
+        self,
+        old: Nest,
+        mine: Sequence[tuple[_Dep, isl.Map]],
+        extra: isl.Map | None,
+        acts: isl.Map,
     ) -> None:
         """What a removed statement read is read where it is still the same."""
         removed = {name for name, _why in self.record.removed}
@@ -1205,7 +1225,16 @@ class _Check:
             for dep in old.deps
             if dep.array not in gone and (dep.source in removed or dep.sink in removed)
         ]
-        if not turned:
+        shared = {dep.array for dep in turned}
+        total = _union(
+            [
+                relation
+                for dep, relation in mine
+                if self.source_of.get(dep.array, dep.array) in shared
+            ]
+            + ([] if extra is None else [extra])
+        )
+        if not turned or total is None:
             return
         flow = _union(
             source
@@ -1217,13 +1246,13 @@ class _Check:
         )
         if flow is None:
             return
-        reach = acts.apply_range(flow)
-        for _ in removed:
-            more = reach.apply_range(flow)
-            if more.is_subset(reach):
+        every = acts
+        through = acts
+        for _ in range(len(removed) + 1):
+            through = through.apply_range(flow).coalesce()
+            if through.is_empty():
                 break
-            reach = reach.union(more).coalesce()
-        every = acts.union(reach)
+            every = every.union(through)
         pairs = total.apply_domain(every).apply_range(every).reverse()
 
         def moved() -> Iterator[tuple[_Dep, isl.Map]]:
@@ -1374,6 +1403,16 @@ class _Check:
             fact=plan._order_fact(self.step, self.recipe, message, bad[1]),
             instances=plan._witnessed(bad[1]),
         )
+
+
+def _covers(parts: Sequence[isl.Set], every: isl.Set) -> bool:
+    """Whether ``parts`` together have every point of ``every``."""
+    if not parts:
+        return bool(every.is_empty())
+    whole = parts[0]
+    for part in parts[1:]:
+        whole = whole.union(part)
+    return bool(every.is_subset(whole.coalesce()))
 
 
 def _extracted(stmt: Stmt, check: _Check) -> tuple[Any, bool, Any]:
