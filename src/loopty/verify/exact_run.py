@@ -2,7 +2,7 @@
 
 :func:`read` reads the text that :mod:`loopty.ir.lean_program` writes, and
 :func:`run` does with it what ``verified/Value.lean`` and ``verified/Rounding.lean``
-say. With ``digits`` it also does what ``verified/Within.lean`` does for steps that
+say. With a :class:`Rounding` it also does what ``verified/Within.lean`` does for steps that
 round. The numbers found here are what Lean is asked to prove. Without Lean they are
 all there is, so the tests compare the two.
 """
@@ -22,6 +22,7 @@ from loopty.ir.lean_program import LeanProgram
 __all__ = [
     "Around",
     "Cell",
+    "Rounding",
     "Tally",
     "TooManySteps",
     "Undefined",
@@ -166,8 +167,10 @@ class Around:
         low, high = self.center - self.radius, self.center + self.radius
         if low < 0:
             return Undefined("it takes the square root of a number that may be negative")
-        log = [max(part.bit_length() - 1, 0) for part in (high.numerator, high.denominator)]
-        k = self.digits + 8 - (log[0] - log[1]) // 2
+        log = max(high.numerator.bit_length() - 1, 0) - (
+            high.denominator.bit_length() - 1
+        )
+        k = self.digits + 8 - log // 2
         scale = Fraction(4) ** k
         below = math.isqrt(math.floor(low * scale)) / Fraction(2) ** k
         above = (math.isqrt(math.floor(high * scale)) + 1) / Fraction(2) ** k
@@ -193,6 +196,16 @@ class Value:
             Fraction(n) * Fraction(2) ** e, Tally.number(n, e),
             _NOT_ASKED if digits is None else Around.number(digits, n, e),
         )
+
+
+@dataclass(frozen=True)
+class Rounding:
+    """A floating-point format: its binary digits, its smallest normal number and a
+    bound on its largest one."""
+
+    digits: int
+    least: Fraction
+    most: Fraction
 
 
 _NOT_ASKED = Undefined("nobody asked how it rounds")
@@ -297,11 +310,13 @@ class _Run:
     def __init__(
         self, memory: Mapping[Cell, tuple[int, int]],
         literals: Mapping[str, tuple[int, int] | None], limit: int,
-        digits: int | None,
+        rounding: Rounding | None,
     ) -> None:
+        digits = rounding.digits if rounding else None
         self.memory = {
             cell: Value.number(*number, digits) for cell, number in memory.items()
         }
+        self.rounding = rounding
         self.digits = digits
         self.literals = literals
         self.limit = limit
@@ -373,8 +388,19 @@ class _Run:
         return Value(
             _of(_exact, op, [value.exact for value in values]),
             _of(_tally, op, [value.tally for value in values]),
-            _of(_around, op, [value.around for value in values]),
+            self.around(op, [value.around for value in values]),
         )
+
+    def around(self, op: str, args: list[Any]) -> Around | Undefined:
+        """The interval of one more step, where the step stays inside the format."""
+        found = _of(_around, op, args)
+        if self.rounding is None or isinstance(found, Undefined):
+            return found
+        if op in ("*", "/") and 0 < abs(found.center) < self.rounding.least:
+            return Undefined("a product or quotient may be too small")
+        if found.total >= self.rounding.most:
+            return Undefined("a step may overflow")
+        return found
 
     def code(self, node: Any, env: tuple[int, ...]) -> None:
         if node == ".skip":
@@ -431,14 +457,14 @@ def run(
     memory: Mapping[Cell, tuple[int, int]],
     literals: Mapping[str, tuple[int, int] | None],
     limit: int = 200_000,
-    digits: int | None = None,
+    rounding: Rounding | None = None,
 ) -> Ran:
     """Run ``program`` from ``memory``, whose numbers ``(n, e)`` are ``n * 2**e``.
 
-    With ``digits``, each value also gets the interval that rounding to so many
-    binary digits leaves it, in any order of the sums.
+    With ``rounding``, each value also gets the interval that rounding leaves it, in
+    any order of the sums.
     """
-    this = _Run(memory, literals, limit, digits)
+    this = _Run(memory, literals, limit, rounding)
     this.code(read(program), tuple(sizes[name] for name in program.sizes))
     kept = {
         cell: this.memory[cell] for cell in this.written

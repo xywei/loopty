@@ -17,7 +17,12 @@ every order of the sums, every fused multiply-add and every direction of roundin
 give the same result, and a program that returns another one is wrong, also under
 ``-ffast-math``. :func:`must_be_exact` answers this question alone, without Lean.
 
-Lean proves both statements, where it is installed and the kernel runs at most
+Where steps may round, :func:`right_value` gives an interval instead, for ``+``, ``-``,
+``*``, ``/`` and square roots of one floating-point type. Every result of a correct
+program lies in it, if each step rounds to the nearest number and the compiler does no
+more than change the order of sums and products, move signs, and fuse.
+
+Lean proves these statements, where it is installed and the kernel runs at most
 :data:`LEAN_OPERATIONS` operations. Otherwise the same numbers are computed here,
 and the result says *computed* and not *proved*. ``docs/right-values.md`` has the
 theorems, and what stays trusted.
@@ -30,7 +35,9 @@ import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Context, Decimal
 from fractions import Fraction
+from math import ceil, floor, log10
 from typing import Any
 
 import numpy as np
@@ -40,8 +47,10 @@ from loopty.ir.lean_program import LeanProgram, NotExpressible, _quoted, export
 from loopty.ir.term import ArrType, Term
 from loopty.verify import lean_files
 from loopty.verify.exact_run import (
+    Around,
     Cell,
     Ran,
+    Rounding,
     Tally,
     TooManySteps,
     Undefined,
@@ -210,6 +219,8 @@ class _Question:
     ran: Ran
     values: dict[Cell, Fraction]
     why_rounded: str
+    ends: dict[Cell, tuple[Fraction, Fraction]]
+    why_open: str
 
     @property
     def exact(self) -> bool:
@@ -232,13 +243,30 @@ class _Question:
         return "\n".join(out)
 
     def theorem(self, name: str) -> str:
-        """The strongest statement that holds: in any order, or without rounding."""
-        values = ",\n      ".join(
-            f"{_quoted(array)}[{', '.join(map(str, index))}] = "
-            + str(value).replace("/", " / ")
-            for (array, index), value in self.values.items()
-        )
+        """The strongest statements that hold: in any order, or without rounding, and
+        then with the interval that rounding leaves."""
         literals = f"{name}_literals" if self.literals else "[]"
+        out = []
+        if self.values:
+            out.append(self._value(name, literals))
+        if self.ends and not self.exact:
+            ends = ",\n      ".join(
+                f"{_lean_cell(cell)} = {_lean_number(low)} .. {_lean_number(high)}"
+                for cell, (low, high) in self.ends.items()
+            )
+            out.append(
+                f"theorem {name}_within :\n"
+                f"    {name}.GivesWithin {self.format.digits} {name}_sizes {literals} "
+                f"{name}_inputs bounds![\n      {ends}] :=\n"
+                "  givesWithin_sound (by decide +kernel)\n"
+            )
+        return "\n".join(out)
+
+    def _value(self, name: str, literals: str) -> str:
+        values = ",\n      ".join(
+            f"{_lean_cell(cell)} = {_lean_number(value)}"
+            for cell, value in self.values.items()
+        )
         at = f"{name}_sizes {literals} {name}_inputs values![\n      {values}]"
         if self.exact:
             claim = f"{name}.GivesInAnyOrder {self.format.lean()} {at}"
@@ -255,8 +283,17 @@ class _Question:
             "is the number `n * 2 ^ e`. -/\n",
             self.definitions("program"),
             self.theorem("program"),
-            "#print axioms program_value\n",
+            *(["#print axioms program_value\n"] if self.values else []),
+            *(["#print axioms program_within\n"] if self.ends and not self.exact else []),
         ])
+
+
+def _lean_cell(cell: Cell) -> str:
+    return f"{_quoted(cell[0])}[{', '.join(map(str, cell[1]))}]"
+
+
+def _lean_number(value: Fraction) -> str:
+    return str(value).replace("/", " / ")
 
 
 def _term(kernel: Any) -> Term:
@@ -323,12 +360,13 @@ def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
         if name in given and given[name].not_a_number:
             raise NoRightValue(given[name].not_a_number)
 
-    values, tallies = {}, []
+    values, tallies, missing = {}, [], ""
     for cell, value in ran.cells.items():
         if isinstance(value.exact, Undefined):
             reason = value.exact.reason
-            raise NoRightValue(f"{_said(cell)} has no right value here: {reason}")
-        values[cell] = value.exact
+            missing = missing or f"{_said(cell)} has no right value here: {reason}"
+        else:
+            values[cell] = value.exact
         tallies.append((cell, value.tally))
     why = _why_rounded(number, _format_name(names), tallies)
     if why and whole:
@@ -336,6 +374,22 @@ def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
             f"it computes with integers in {', '.join(dict.fromkeys(whole))}, which "
             f"may overflow or be cut: {why}"
         )
+    ends: dict[Cell, tuple[Fraction, Fraction]] = {}
+    why_open = ""
+    if why:
+        rounding = _ROUNDED.get(names[0]) if len(names) == 1 else None
+        if rounding is None:
+            why_open = f"it computes with {_format_name(names)}"
+        else:
+            rounded = run(program, sizes, memory, literals, rounding=rounding)
+            for cell, value in rounded.cells.items():
+                if isinstance(value.around, Undefined):
+                    why_open = f"for {_said(cell)}, {value.around.reason}"
+                    ends = {}
+                    break
+                ends[cell] = _ends(value.around)
+    if missing and not ends:
+        raise NoRightValue(missing)
     read = [name for name in types if name in ran.read]
     return _Question(
         name=term.name,
@@ -349,7 +403,29 @@ def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
         ran=ran,
         values=values,
         why_rounded=why,
+        ends=ends,
+        why_open=why_open,
     )
+
+
+#: The formats whose steps a compiled program rounds to the nearest number.
+_ROUNDED = {
+    name: Rounding(
+        kind.digits, Fraction(2) ** kind.low, Fraction(2) ** (kind.digits + kind.high)
+    )
+    for name, kind in _FORMATS.items() if name in ("float32", "float64")
+}
+
+
+def _ends(around: Around) -> tuple[Fraction, Fraction]:
+    """The ends of the interval, moved outwards to numbers with few digits."""
+    low, high = around.center - around.radius, around.center + around.radius
+    if low == high:
+        return low, high
+    width = high - low
+    log = width.numerator.bit_length() - width.denominator.bit_length()
+    step = Fraction(2) ** (log - 6)
+    return floor(low / step) * step, ceil(high / step) * step
 
 
 def _buffer(value: Any) -> Any:
@@ -406,13 +482,15 @@ class Exactness:
 class Judgement:
     """What the right value says about a result.
 
-    ``verdict`` is ``"right"``, ``"wrong"`` or ``"unknown"``. ``wrong`` lists the
-    cells that are wrong, each with what was returned and what is right.
+    ``verdict`` is ``"right"``, ``"wrong"``, ``"possible"`` or ``"unknown"``. A
+    possible result lies in the interval that rounding explains, which does not make
+    it right. ``wrong`` lists the cells that are wrong, each with what was returned
+    and the lowest and highest number that is allowed there.
     """
 
     verdict: str
     text: str
-    wrong: tuple[tuple[Cell, Any, Fraction], ...] = ()
+    wrong: tuple[tuple[Cell, Any, tuple[Fraction, Fraction]], ...] = ()
 
     def __str__(self) -> str:
         return self.text
@@ -425,12 +503,14 @@ class RightValue:
     Attributes:
         kernel: The name of the kernel.
         arguments: The arguments it reads.
-        cells: The exact value of each cell it writes, by array and subscript.
+        cells: The exact value of each cell it writes, by array and subscript. A cell
+            made with a square root is not here.
         exact: Whether every order of the sums, with any rounding and fusing, has
             to return exactly these values.
         why_rounded: Why steps may round, where ``exact`` is false.
         low, high: The ends of an interval that holds every allowed result. They
             are ``cells`` where ``exact``, and ``None`` where no interval is known.
+        why_open: Why no interval is known, where steps may round.
         how: ``"proved"`` by Lean, or ``"computed"`` in Python.
         why_computed: Why Lean did not prove it.
         types: The number types the kernel computes with.
@@ -453,6 +533,7 @@ class RightValue:
     operations: int
     lean: str
     sums: str = ""
+    why_open: str = ""
     axioms: tuple[str, ...] = ()
     seconds: float = 0.0
     version: str = ""
