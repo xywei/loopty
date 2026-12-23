@@ -80,7 +80,7 @@ the right numbers or refuses with the reason.
   the sum or product as reals, and OpenCL does not say what a negative real becomes
   as an unsigned integer. PoCL makes it 0, so both examples gave a wrong number for
   most `i`; another device may give the right one. An integer that is only an index
-  was right, and so were C, WebAssembly and CUDA (#NNN).
+  was right, and so were C, WebAssembly and CUDA (#846).
 - **`Schedule.alias_scratchpads`**, on two `__local` windows that a loop inside the
   group uses in turn, where a round reads the first window as an earlier round left
   it. The two got the same cells, and the second overwrote the first. Without the
