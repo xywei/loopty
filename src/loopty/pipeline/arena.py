@@ -777,7 +777,6 @@ class Pipeline:
             )
         self._scratch_specs: dict[str, BufferSpec] = dict(explicit_buffers)
         self._flat_stages: list[_FlatStage] = []
-        self._loop_spans: dict[int, tuple[int, int]] = {}
         self._loop_count_params: list[str] = []
         self._buffer_dtypes: dict[str, Any] = {}
         self._buffer_shapes: dict[str, tuple[Any, ...]] = {}
@@ -787,6 +786,7 @@ class Pipeline:
         self._arena_plan_cache: dict[
             tuple[tuple[tuple[str, int], ...], int], ArenaPlan
         ] = {}
+        self._lifetimes: dict[str, tuple[int, int]] | None = None
         self._precision_report: Any = None
         self._analyze()
 
@@ -803,10 +803,7 @@ class Pipeline:
                         for tok in _IDENT_RE.findall(node.count):
                             if tok not in self._loop_count_params:
                                 self._loop_count_params.append(tok)
-                    start_idx = len(self._flat_stages)
                     flatten(node.stages, (*loop_stack, node))
-                    end_idx = len(self._flat_stages) - 1
-                    self._loop_spans[id(node)] = (start_idx, max(start_idx, end_idx))
                     continue
 
                 term = _stage_term(node)
@@ -1267,54 +1264,15 @@ class Pipeline:
         return tuple(self._loop_count_params)
 
     def liveness_intervals(self) -> dict[str, tuple[int, int]]:
-        """Compute ``[first_write_stage, last_read_stage]`` for every scratch buffer."""
-        intervals: dict[str, tuple[int, int]] = {}
-        for name in self._scratch_specs:
-            first_w = last_r = first_u = last_u = None
-            touches: list[_FlatStage] = []
-            for flat in self._flat_stages:
-                is_w, is_r = name in flat.written_buffers, name in flat.read_buffers
-                if not (is_w or is_r):
-                    continue
-                touches.append(flat)
-                i = flat.index
-                if first_u is None:
-                    first_u = i
-                last_u = i
-                if is_w and first_w is None:
-                    first_w = i
-                if is_r:
-                    last_r = i
-            if first_u is None:
-                intervals[name] = (0, 0)
-                continue
-            start = min(first_w, first_u) if first_w is not None else first_u
-            end = (
-                max(last_r, last_u or start)
-                if last_r is not None
-                else (last_u or start)
-            )
+        """The first and the last stage at which each scratch buffer is in use.
 
-            for flat in touches:
-                for loop in flat.loop_stack:
-                    l_start, l_end = self._loop_spans[id(loop)]
-                    if start < l_start or end > l_end:
-                        start, end = min(start, l_start), max(end, l_end)
-                        continue
-                    lf_w = next(
-                        (s.index for s in self._flat_stages[l_start : l_end + 1]
-                         if name in s.written_buffers),
-                        None,
-                    )
-                    lf_r = next(
-                        (s.index for s in self._flat_stages[l_start : l_end + 1]
-                         if name in s.read_buffers),
-                        None,
-                    )
-                    if lf_r is not None and (lf_w is None or lf_r <= lf_w):
-                        start, end = min(start, l_start), max(end, l_end)
-            intervals[name] = (start, end)
-        return intervals
+        See :func:`loopty.pipeline.lifetimes.buffer_lifetimes`.
+        """
+        if self._lifetimes is None:
+            from loopty.pipeline.lifetimes import buffer_lifetimes
+
+            self._lifetimes = buffer_lifetimes(self)
+        return dict(self._lifetimes)
 
     def _scratch_nbytes(
         self, spec: BufferSpec, sizes: Mapping[str, int]
