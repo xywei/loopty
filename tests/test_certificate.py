@@ -160,6 +160,17 @@ CERTIFIED = {
     "skew and tile": lambda: _skewed().tile(
         kernels.waves.loops.s, kernels.waves.loops.i, 4, 8
     ),
+    "affine, with parallel waves": lambda: Schedule(kernels.waves).affine(
+        "{ [s,i] -> [w,r] : w = i + 2 * s and r = s }"
+    ).tag(kernels.waves.loops.r, "threads"),
+    "diamonds": lambda: Schedule(kernels.waves).tile_image(
+        {
+            kernels.waves.loops.p: kernels.waves.loops.s + kernels.waves.loops.i,
+            kernels.waves.loops.q: kernels.waves.loops.s - kernels.waves.loops.i,
+        },
+        {kernels.waves.loops.p: 4, kernels.waves.loops.q: 3},
+        within=(kernels.waves.loops.s, kernels.waves.loops.i),
+    ),
     "a parallel loop": lambda: Schedule(kernels.matvec).tag(
         kernels.matvec.loops.i, "threads"
     ),
@@ -182,7 +193,7 @@ def test_lean_certifies_for_all_sizes(name: str, lean: None) -> None:
     assert result.certified, str(result)
     (step,) = result.steps
     assert step.seconds > 0
-    if name == "a parallel loop":
+    if "parallel" in name:
         assert "(.loop true" in step.certificate.target.code
 
 

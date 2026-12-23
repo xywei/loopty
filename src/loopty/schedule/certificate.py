@@ -250,7 +250,8 @@ def _read(text: str) -> _Node:
 
 @dataclass(frozen=True)
 class _Site:
-    """An assignment with everything around it: ``Site`` of ``Certificate.lean``."""
+    """An assignment and what is around it, as ``Site`` of ``Certificate.lean`` has it
+    but for the ends of loops that a guard says again."""
 
     depth: int
     conds: tuple[_Node, ...]
@@ -283,7 +284,10 @@ def _sites(program: LeanProgram) -> list[_Site]:
         elif kind == "loop":
             _, parallel, low, high, body = node
             var = ("var", n)
-            inside = (("le", low, var), ("le", ("add", var, ("const", 1)), high))
+            inside = [("le", low, var), ("le", ("add", var, ("const", 1)), high)]
+            # An end that is the least or largest of several is said again by the
+            # guard of each statement, and isl takes long to split it into cases.
+            inside = [end for end in inside if not _splits(end)]
             yield from walk(
                 body, n + 1, depth + 1, (*conds, *inside), (*time, (parallel, var))
             )
@@ -297,6 +301,12 @@ def _sites(program: LeanProgram) -> list[_Site]:
             )
 
     return list(walk(_read(program.code), len(program.sizes), 0, (), ()))
+
+
+def _splits(node: _Node) -> bool:
+    return isinstance(node, tuple) and (
+        node[0] in ("min", "max") or any(map(_splits, node[1:]))
+    )
 
 
 def _said(node: _Node, names: Sequence[str]) -> str:
@@ -375,29 +385,33 @@ class _Writer:
         old = self.old[k]
         v = self.names("v", old)
         runs = self.set(v, self.conds(old, v))
+        own = [i for i, place in enumerate(self.places) if place == k]
         out = []
-        for i, new in enumerate(self.new):
-            if self.places[i] != k:
-                continue
+        for i in own:
+            new = self.new[i]
             w = self.names("w", new)
             at = [
                 f"{name} = {_said(value, [*self.sizes, *w])}"
                 for name, value in zip(v, new.point, strict=True)
             ]
-            inverse = self.map(v, w, [*at, *self.conds(new, w)]).intersect_domain(runs)
-            if inverse.is_empty():
-                continue
-            if not inverse.is_single_valued():
-                raise NoRule("an instance of the old kernel runs more than once")
             # Without what depends on the sizes the map is often a single simple
             # piece, i // 8 and i % 8 for a tile, where isl writes one for each end.
-            simple = self.map(v, w, [
+            inverse = self.map(v, w, [
                 *at,
                 *(_said(cond, [*self.sizes, *w]) for cond in _conjuncts(new.conds)
                   if not _uses_below(cond, len(self.sizes))),
             ])
-            if simple.is_single_valued() and runs.is_subset(inverse.domain()):
-                inverse = simple
+            if (
+                len(own) > 1
+                or not inverse.is_single_valued()
+                or not runs.is_subset(inverse.domain())
+            ):
+                inverse = self.map(v, w, [*at, *self.conds(new, w)])
+                inverse = inverse.intersect_domain(runs)
+            if inverse.is_empty():
+                continue
+            if not inverse.is_single_valued():
+                raise NoRule("an instance of the old kernel runs more than once")
             scope = {name: n for n, name in enumerate([*self.sizes, *v])}
             for piece, values in _pieces(inverse):
                 pieces = _constraints(
