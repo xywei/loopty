@@ -482,8 +482,12 @@ def _emit_waterfall_body(
     dom_lookup: Mapping[str, str],
     size_lookup: Mapping[str, str],
     hoist_filter: set[str] | None,
-) -> tuple[list[str], tuple[str, ...]]:
-    """Synthesize zero-padding waterfall loop body for every statement in ``term``."""
+) -> tuple[list[str], tuple[str, ...], list[_Emitted]]:
+    """Synthesize zero-padding waterfall loop body for every statement in ``term``.
+
+    The last value has, for each statement of the body in order, the one of
+    ``term`` it runs, the strip and lane, and which part of it.
+    """
     import pymbolic.primitives as prim
 
     from loopty.schedule.fusion import (
@@ -498,6 +502,7 @@ def _emit_waterfall_body(
     all_types = {**params_map, **sc_map}
     body_lines: list[str] = []
     hoisted_arrays: list[str] = []
+    emitted: list[_Emitted] = []
 
     def _note_hoist(arr: str) -> None:
         if arr not in hoisted_arrays:
@@ -532,6 +537,7 @@ def _emit_waterfall_body(
                 stmt.expr, dom_lookup=dom_lookup, size_lookup=size_lookup
             )
             body_lines.append(f"{indent}{stmt.assignee.array}[{lhs_idx}] = {rhs_s}")
+            emitted.append((stmt, None, 0, "whole"))
             continue
 
         loop_pos, stmt_loop_var = match
@@ -615,6 +621,7 @@ def _emit_waterfall_body(
                         for idx_e in stmt.assignee.indices
                     )
                     body_lines.append(f"{indent}{out_arr}[{lhs_idx}] = {init_s}")
+                emitted += [(stmt, st_i, n, "start") for n in range(strip.width)]
 
                 # 2. Inner reduction loop: load hoisted W[r, k] ONCE for all `w` lanes!
                 body_lines.append(f"{indent}for {red_iname} in {red_it}:")
@@ -641,6 +648,7 @@ def _emit_waterfall_body(
                         inc_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
                     )
                     body_lines.append(f"{k_indent}{out_arr}[{lhs_idx}] += {inc_s}")
+                emitted += [(stmt, st_i, n, "step") for n in range(strip.width)]
             continue
 
         # Case B: General statement (elementwise map, init, or quantized GEMM accum)
@@ -759,8 +767,58 @@ def _emit_waterfall_body(
                 body_lines.append(
                     f"{cur_indent}{stmt.assignee.array}[{lhs_idx}] {op_s} {rhs_s}"
                 )
+                emitted.append((stmt, st_i, lane, "whole"))
 
-    return body_lines, tuple(hoisted_arrays)
+    return body_lines, tuple(hoisted_arrays), emitted
+
+
+#: A statement of the body: the one it runs, its strip and lane, and the part.
+_Emitted = tuple[Any, int | None, int, str]
+
+
+def _strip_record(
+    old: Any,
+    new: Any,
+    emitted: Sequence[_Emitted],
+    loop_var: str,
+    widths: Sequence[int],
+    extent: str,
+    step: str,
+) -> Any:
+    """What each statement of the waterfall kernel runs, for the checks of a step."""
+    from pymbolic import parse
+    from pymbolic.primitives import Variable
+
+    from loopty.schedule import IllegalCast, rewrites
+
+    if len(new.stmts) != len(emitted):
+        raise IllegalCast(
+            f"{step} wrote {len(emitted)} statements, and its kernel has "
+            f"{len(new.stmts)}: a statement with a condition has to be split first"
+        )
+    strips, _isl = _build_strip_expressions(f"({extent})", extent, tuple(widths))
+    origins = {}
+    for made, (stmt, strip, lane, part) in zip(new.stmts, emitted, strict=True):
+        loops = [Variable(name) for name in made.inames]
+        places = dict(zip(stmt.inames, loops, strict=False))
+        over = {}
+        if strip is not None:
+            pos, name = _stmt_loop_match(stmt, loop_var) or (0, "")
+            if part != "whole":  # the strip's loop is inside the others
+                others = [other for other in stmt.inames if other != name]
+                places = dict(zip(others, loops, strict=False))
+                pos = len(others)
+            if part == "step":
+                red, _init = _split_top_level_sum_reduction(stmt.expr)
+                over = {red.inames[0]: loops[-1]}
+            at = strips[strip]
+            places[name] = (
+                parse(at.start_py) + at.width * loops[pos] + lane
+            )
+        origins[made.id] = rewrites.Origin(
+            stmt.id, tuple(places.items()), part=part, over=tuple(over.items())
+        )
+    return rewrites.kept(old, new, step, origins)
 
 
 def _compile_waterfall_kernel(
@@ -803,6 +861,7 @@ def tile_waterfall(
         _isl_dim_bounds,
     )
     from loopty.schedule.quantize import QuantizedSchedule
+    from loopty.schedule.rewrites import rewritten
 
     quantized_src: QuantizedSchedule | None = None
     if isinstance(kernel_or_sched, QuantizedSchedule):
@@ -883,7 +942,7 @@ def tile_waterfall(
         hoist_filter = {str(h) for h in hoist}
 
     # 2. Synthesize waterfall @kernel body
-    body_lines, hoisted_arrays = _emit_waterfall_body(
+    body_lines, hoisted_arrays, emitted = _emit_waterfall_body(
         term, loop_var, strips, dom_lookup, size_lookup, hoist_filter
     )
     sig_str = _format_param_sig(term.params, scratch_list)
@@ -911,6 +970,12 @@ def tile_waterfall(
         raise IllegalCast(
             f"waterfall kernel {wf_name!r} failed ISL obligations: {details}"
         )
+
+    # 4. The strips run what the loop ran, in an order its dependences allow
+    step = f"tile_waterfall({loop_var!r}, widths={tuple(widths)!r})"
+    made = wf_kernel.term
+    record = _strip_record(term, made, emitted, loop_var, widths, extent_str, step)
+    rewritten(term, made, record)
 
     wf_sched = Schedule(wf_kernel, target=resolved_target)
     return WaterfallSchedule(

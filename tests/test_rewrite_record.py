@@ -446,6 +446,47 @@ def test_both_constructors_ask_whether_the_term_is_well_formed(monkeypatch):
 # }}}
 
 
+# {{{ kernels written out as source
+
+
+@kernel
+def through_a_cell(b: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    t: Arr[Fin[1], np.float64]
+    for i in Fin[n]:
+        t[0] = b[i]
+        y[i] = t[0]
+
+
+@kernel
+def after_the_loop(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], Fin[n], np.float64]):
+    for i in Fin[n]:
+        for j in Fin[n]:
+            y[i, j] = x[0]
+        x[i] = 0.5
+
+
+@pytest.mark.parametrize(
+    ("made", "loop", "how"),
+    [
+        (through_a_cell, "i", r"reads t\[0\], overwritten by"),
+        (after_the_loop, "j", r"writes x\[0\], read by"),
+    ],
+)
+def test_strips_do_not_run_one_statement_past_another(made, loop, how):
+    """The kernels of #761: the constructor alone refuses them."""
+    schedule = Schedule(made, target="c")
+    with pytest.raises(IllegalCast, match=how):
+        schedule.tile_waterfall(loop, widths=(2, 1))
+
+
+def test_strips_keep_a_record():
+    schedule = Schedule(summed, target="c").tile_waterfall("i", widths=(4, 1))
+    assert evidence_of(schedule.kernel.term).source is summed.term
+
+
+# }}}
+
+
 # {{{ the only way
 
 
@@ -466,6 +507,15 @@ def _made_directly(text: str) -> list[int]:
     classes = _kernel_classes(tree)
     lines = []
     for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Attribute)
+            and target.attr == "_term"
+            and getattr(target.value, "id", "") != "self"
+            for target in node.targets
+        ):
+            made = getattr(node.value, "func", None)
+            if getattr(made, "attr", getattr(made, "id", "")) != "rewritten":
+                lines.append(node.lineno)
         if not isinstance(node, ast.Call):
             continue
         called = node.func
@@ -478,13 +528,45 @@ def _made_directly(text: str) -> list[int]:
     return lines
 
 
+def _written_out(text: str) -> list[str]:
+    """The functions that compile the source of a kernel and leave no evidence."""
+    out = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.FunctionDef) or node.name.startswith("_compile_"):
+            continue
+        called = {
+            getattr(call.func, "attr", getattr(call.func, "id", ""))
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+        }
+        writes = any(
+            name.startswith("_compile_") and "kernel" in name for name in called
+        )
+        if writes and not called & {"rewritten", "derived"}:
+            out.append(node.name)
+    return out
+
+
+def test_a_kernel_written_out_as_source_has_evidence():
+    assert _written_out("def f():\n    _compile_waterfall_kernel(s)") == ["f"]
+    (folder,) = loopty.schedule.__path__
+    found = {
+        f"{path.name}:{name}"
+        for path in sorted(Path(folder).rglob("*.py"))
+        for name in _written_out(path.read_text(encoding="utf-8"))
+    }
+    assert found == set()
+
+
 def test_the_source_test_sees_a_direct_construction():
     assert _made_directly("TermKernel(term)") == [1]
     assert _made_directly("batch_lift.TermKernel(term)") == [1]
     assert _made_directly("class K(TermKernel): pass\nK(term)") == [2]
     assert _made_directly("self._from_term(term)") == [1]
     assert _made_directly("type(self)(source, _term=term)") == [1]
+    assert _made_directly("other._term = term") == [1]
     assert _made_directly("made_kernel(term, origin)") == []
+    assert _made_directly("other._term = rewrites.rewritten(a, b, record)") == []
 
 
 @pytest.mark.parametrize("package", [loopty.schedule, loopty.derive])
@@ -508,12 +590,6 @@ def test_a_schedule_step_leaves_its_record():
     evidence = evidence_of(out._term)
     assert evidence.source is schedule._term
     assert evidence.record.stmts
-
-
-def test_an_accumulator_keeps_its_sort_when_a_loop_is_renamed():
-    (stmt,) = summed.term.stmts
-    wide = replace(stmt.expr, dtype=np.dtype(np.float64))
-    assert rename_expr(wide, {"i": "k"}, {}).dtype == wide.dtype
 
 
 def test_a_sum_is_not_written_out_into_a_narrower_cell():

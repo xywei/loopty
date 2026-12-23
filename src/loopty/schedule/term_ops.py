@@ -2261,7 +2261,11 @@ class _ScheduleTermMixin:
         draft.kernel = new_kernel
 
         other = self._clone()
-        other._term = new_term
+        # Only names are new: the fill is in the lowered kernel, and the checks
+        # above are what is known of it.
+        other._term = rewrites.rewritten(
+            self._term, new_term, rewrites.kept(self._term, new_term, text)
+        )
         other._handles = new_handles
         other._loops = new_loops
         other._layout = new_layout

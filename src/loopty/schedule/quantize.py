@@ -1067,6 +1067,7 @@ def quantize_kernel(
     from loopty.backends.dot_isa import DotSpec, check_dot_obligations
     from loopty.schedule import IllegalCast, Schedule
     from loopty.schedule.fusion import _discharge_obligations
+    from loopty.schedule.rewrites import derived
     from loopty.verify.tcb_gate import verify_template_domain_contract
 
     bq = BlockQuant.from_spec(scheme)
@@ -1144,6 +1145,7 @@ def quantize_kernel(
         raise IllegalCast(
             f"synthesized quantized kernel {q_name!r} failed ISL obligations: {details}"
         )
+    derived(q_kernel.term, term, by=f"quantize({arg!r}, {bq.scheme!r})")
 
     granularity = (
         "per-row" if bq.group_size is None else f"group_size={bq.group_size}"

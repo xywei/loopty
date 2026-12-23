@@ -1276,7 +1276,6 @@ def expand_reduction_term(
             unnarrowed=red.unnarrowed,
             clause=red.clause,
             outer=None,
-            dtype=red.dtype,
         )
         acc_expr = Add((lhs, inner_red))
         acc_unnarrowed = stmt.unnarrowed

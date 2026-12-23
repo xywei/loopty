@@ -15,9 +15,10 @@ from lanky.prelude import Fn, Nat, Real
 from loopty import (
     Arr,
     Fin,
+    IslOracle,
     Schedule,
-    decided_facts,
     derive,
+    facts_for,
     kernel,
     reduce_sum,
 )
@@ -55,7 +56,7 @@ def _assert_zero_refuted(sched_or_term) -> None:
         term = sched_or_term.term
     else:
         term = sched_or_term
-    checked = decided_facts(term)
+    checked = facts_for(term, IslOracle())
     refuted_isl = [f for f in checked if f.status == Status.REFUTED]
     assert not refuted_isl, refuted_isl
 
@@ -222,12 +223,7 @@ def test_split_complex_inplace_updates_c_native_opencl_and_derive(
             {"x": x0.copy(), **({"a": a0.copy()} if uses_a else {})},
             s_ocl._split_complex_meta,
         )
-        import pyopencl.array as cla
-
-        device = {name: cla.to_device(q, value) for name, value in kw_ocl.items()}
-        s_ocl.compiled(q)(**device)
-        q.finish()
-        kw_ocl = {name: value.get() for name, value in device.items()}
+        s_ocl.compiled(q)(**kw_ocl)
         got_ocl = join_complex_outputs(kw_ocl, s_ocl._split_complex_meta)["x"]
         np.testing.assert_allclose(got_ocl, expected, rtol=1e-13, atol=1e-13)
 
@@ -293,8 +289,8 @@ def _fold_per_row_cell_overwrite(
     M: Arr[Fin[n], Fin[n], Real],
     x: Arr[Fin[n], Real],
     y: Arr[Fin[n], Real],
+    t: Arr[Fin[1], Real],
 ):
-    t: Arr[Fin[1], Real]
     for i in y.dom:
         t[0] = x[i]
         y[i] = reduce_sum(M[i, j] * t[0] * x[j] for j in M.dom[i])
@@ -415,11 +411,12 @@ def test_fold_symmetric_per_row_cell_overwrite(parity: str) -> None:
     else:
         xv = rng.standard_normal(6)
         yv = np.zeros(6)
+        tv = np.zeros(1)
         s = Schedule(_fold_per_row_cell_overwrite, target="c").fold_symmetric(
             "j", parity=parity, matrix=mat
         )
         _assert_zero_refuted(s)
-        s.compiled()(M=mat, x=xv, y=yv)
+        s.compiled()(M=mat, x=xv, y=yv, t=tv)
         np.testing.assert_allclose(yv, xv * (mat @ xv), rtol=1e-13, atol=1e-13)
 
 

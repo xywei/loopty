@@ -397,6 +397,9 @@ class _Check:
         self.made = {name for name, _why in record.arrays}
         #: Each origin of a new statement, with the map to its instances.
         self.pieces: list[tuple[str, Origin, isl.Map]] = []
+        #: The steps of each sum: the statement, its law, the sum, the loops and
+        #: binders that say which term, the terms, and the old instances.
+        self.added: dict[str, list[tuple[Any, ...]]] = {}
         #: The old statement that a new one is being compared with.
         self.source: Stmt = old.stmts[0]
         #: The reads of contracted arrays: the new statement and the old one, the
@@ -488,7 +491,7 @@ class _Check:
         for name, stmt in self.after.items():
             origins = self.origins.get(name)
             if origins is None:
-                self.added(stmt)
+                self.addition(stmt)
                 continue
             placed = self.placed(stmt, origins)
             for origin, mapping in zip(origins, placed, strict=True):
@@ -504,8 +507,9 @@ class _Check:
                     )
                 self.guarded(source, stmt, env, origin)
                 self.lawful(source, stmt, env, origin, mapping)
+        self.every_term()
 
-    def added(self, stmt: Stmt) -> None:
+    def addition(self, stmt: Stmt) -> None:
         said = self.said[stmt.id]
         assert isinstance(said, Added)
         if not said.why:
@@ -700,6 +704,7 @@ class _Check:
                 isinstance(inner, Reduction)
                 and inner.op == reduction.op
                 and inner.exactness == reduction.exactness
+                and inner.dtype == reduction.dtype
                 and len(inner.inames) == len(left)
             )
             if matches:
@@ -715,35 +720,57 @@ class _Check:
             matches = self.same(reduction.body, parts[1], body, stmt, stmt.inames)
         if not matches:
             raise self.refuse(f"{stmt.id} adds {parts[1]}, no term of {reduction}")
-        self.every_term(source, stmt, reduction, {**env, **over}, origin)
+        self.term_of(source, stmt, reduction, {**env, **over}, origin, mapping)
         self.reordered(source, stmt, reduction, over, origin, mapping)
 
-    def every_term(
+    def term_of(
         self,
         source: Stmt,
         stmt: Stmt,
         reduction: Reduction,
         at: Mapping[str, Any],
         origin: Origin,
+        mapping: isl.Map,
     ) -> None:
-        """The steps are the terms of the sum, each of them once."""
+        """Each step is another term of the sum; :meth:`every_term` has them all."""
         names = _dims(reduction.domain)
-        places = [at.get(name) for name in names if name in at]
-        points = reduction.domain
-        for k in reversed(range(len(names))):
-            if names[k] not in at:
-                points = points.project_out(isl.dim_type.set, k, 1)
-        points = points.intersect_params(_set_over(source).params())
+        kept = tuple(name for name in names if name in at)
         try:
-            terms = _loops_map(stmt.inames, _set_over(stmt), places)
+            terms = _loops_map(
+                stmt.inames, _set_over(stmt), [at[name] for name in kept]
+            )
         except NonAffine as exc:
             raise self.refuse(f"which term {stmt.id} adds is not affine") from exc
         if not terms.is_injective():
             raise self.refuse(f"{stmt.id} adds a term of {origin.stmt} twice")
-        if not terms.range().is_equal(points):
-            raise self.refuse(
-                f"the steps of {stmt.id} are not the terms of {origin.stmt}"
-            )
+        self.added.setdefault(source.id, []).append(
+            (stmt.id, origin.law, reduction, kept, terms.range(), mapping.range())
+        )
+
+    def every_term(self) -> None:
+        """The steps of a sum are its terms, each of them once."""
+        for name, steps in self.added.items():
+            reduction, kept = steps[0][2:4]
+            names = _dims(reduction.domain)
+            left = reduction.domain
+            for k in reversed(range(len(names))):
+                if names[k] not in kept:
+                    left = left.project_out(isl.dim_type.set, k, 1)
+            left = left.intersect_params(_set_over(self.before[name]).params())
+            for made, _law, _red, loops, terms, _runs in steps:
+                if loops != kept or not terms.is_subset(left):
+                    raise self.refuse(
+                        f"{made} adds what is no term of {name}, or one that was added"
+                    )
+                left = left.subtract(terms)
+            if not self.sized(left).is_empty():
+                who = " and ".join(step[0] for step in steps)
+                raise self.refuse(f"the steps of {who} are not the terms of {name}")
+            for one, other in itertools.combinations(steps, 2):
+                if one[1] == SAME and not one[5].is_disjoint(other[5]):
+                    raise self.refuse(
+                        f"{one[0]} and {other[0]} add to one sum in another order"
+                    )
 
     def reordered(
         self,

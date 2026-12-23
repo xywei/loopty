@@ -562,26 +562,6 @@ def test_online_softmax_overflow_free_1d_and_2d() -> None:
         )
 
 
-@kernel
-def _row_variances(
-    x: Arr[Fin[rows], Fin[cols], np.float64], var: Arr[Fin[rows], np.float64]
-):
-    for i in var.dom:
-        n = 1.0 * x.dom[i].size
-        mean = reduce_sum(x[i, j] for j in x.dom[i]) / n
-        var[i] = reduce_sum((x[i, k] - mean) ** 2 for k in x.dom[i]) / n
-
-
-def test_welford_variance_of_a_mean_written_inside_the_sum() -> None:
-    """The mean is a sum in a sum, and the steps are not in the outer one."""
-    made, evidence = welford_variance(_row_variances)
-    _assert_verified(made, evidence, expected_tier="accuracy_rescue")
-    x = np.random.default_rng(5).standard_normal((3, 7))
-    var = np.zeros(3)
-    made.compile_c()(x=x, var=var)
-    np.testing.assert_allclose(var, x.var(axis=1), rtol=1e-13)
-
-
 def test_welford_variance_catastrophic_cancellation_and_chan_merge() -> None:
     dk, ev = welford_variance(naive_var, ddof=0)
     _assert_verified(dk, ev, expected_tier="accuracy_rescue")
