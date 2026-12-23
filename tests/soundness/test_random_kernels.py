@@ -57,6 +57,16 @@ def test_a_kernel_computes_what_its_text_says(seed) -> None:
         pytest.skip(outcome.detail)
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_kernel_computes_what_its_text_says_on_a_device(seed, queue) -> None:
+    source = kernel_of(seed)
+    outcome = check(source, "s", queue)
+    if outcome.kind == "wrong":
+        fail(source, "s", queue)
+    if outcome.kind != "agrees":
+        pytest.skip(outcome.detail)
+
+
 def steps_of(method: str, target: str):
     """Seeds and steps of ``method``, one step for each kernel it fits."""
     for seed in itertools.count():
