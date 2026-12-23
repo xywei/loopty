@@ -24,6 +24,20 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Four steps could reorder reads and writes of one cell and return wrong
+  numbers.** Each now refuses the kernel with the two instances that share the
+  cell, or keeps their order:
+  - `expand_reduction`, and `interchange(..., accumulate=True)`, moved a sum out
+    of its loop past a statement that overwrites a cell the sum reads or stores
+    (#729). It is refused.
+  - `fold_symmetric` read its input once, before statements that change it (#730).
+    It now reads the input again after such a statement, and is refused where the
+    change is in the same nest or where a fold of the rows would reorder them. A
+    matrix the kernel itself writes is refused too.
+  - `split_complex` stored the new real part before the imaginary part had read
+    the old one, in statements such as `x[i] = x[i] * a[i]` (#731).
+  - `rewrite(..., keep=...)` computed the kept sum before a nest that changes
+    what the sum reads (#732). It is refused.
 - `Schedule.compile_c` kernels now check the conditions given to `Schedule.assume` at each call, as `Schedule.compiled` kernels already did.
 - With the umask 002, which Debian and Ubuntu give their users, loopty made its
   cache directory writable by the group and then refused to use it, so every

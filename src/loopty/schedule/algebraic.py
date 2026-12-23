@@ -579,9 +579,11 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
     """Lower a complex :class:`~loopty.ir.term.Term` into real-split SoA ``(re, im)``.
     """
     import numpy as np
+    import pymbolic.primitives as prim
     from lanky.ledger import Fact, Status
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt, Term
+    from loopty.ir.trace import accesses_in
     from loopty.schedule.helpers import IllegalCast
     from loopty.verify.oracle import IslOracle
     from loopty.verify.typing import facts_for
@@ -697,6 +699,7 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
     )
 
     new_stmts: list[Stmt] = []
+    held: list[str] = []
     max_probe_err = 0.0
     for stmt in term.stmts:
         target_arr = stmt.assignee.array
@@ -712,15 +715,50 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
                     f"statement {stmt.id!r} (rel_err={err:.3e})"
                 )
             z = _real_zero(rdt)
-            new_stmts.append(
-                dataclasses.replace(
-                    stmt,
-                    id=f"{stmt.id}_re",
-                    assignee=Access(f"{target_arr}_re", stmt.assignee.indices),
-                    expr=re_expr if re_expr is not None else z,
-                    order=(*stmt.order, 0),
-                )
+            real_part = dataclasses.replace(
+                stmt,
+                id=f"{stmt.id}_re",
+                assignee=Access(f"{target_arr}_re", stmt.assignee.indices),
+                expr=re_expr if re_expr is not None else z,
+                order=(*stmt.order, 0),
             )
+            last: tuple[Stmt, ...] = ()
+            if im_expr is not None and any(
+                read.array == f"{target_arr}_re" for read in accesses_in(im_expr)
+            ):
+                # ``x[i] = x[i] * a[i]``: the imaginary part needs the old real
+                # part, so the new one is kept aside until both are computed
+                kept = f"{target_arr}_re_new"
+                if kept not in held:
+                    if kept in all_names:
+                        raise IllegalCast(
+                            f"split_complex(): generated name {kept!r} collides "
+                            f"with an existing symbol in {term.name!r}"
+                        )
+                    whole = dict((*term.params, *term.temporaries))[target_arr]
+                    new_temporaries.append(
+                        (kept, dataclasses.replace(whole, dtype=rdt))
+                    )
+                    held.append(kept)
+                new_stmts.append(
+                    dataclasses.replace(
+                        real_part,
+                        id=f"{stmt.id}_re_new",
+                        assignee=Access(kept, stmt.assignee.indices),
+                        kind="assign",
+                        exactness=None,
+                    )
+                )
+                real_part = dataclasses.replace(
+                    real_part,
+                    expr=prim.Subscript(prim.Variable(kept), stmt.assignee.indices),
+                    kind="assign",
+                    exactness=None,
+                    order=(*stmt.order, 2),
+                )
+                last = (real_part,)
+            else:
+                new_stmts.append(real_part)
             new_stmts.append(
                 dataclasses.replace(
                     stmt,
@@ -730,6 +768,7 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
                     order=(*stmt.order, 1),
                 )
             )
+            new_stmts.extend(last)
         else:
             if im_expr is not None:
                 raise IllegalCast(
@@ -753,12 +792,17 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
         post=None,
         reflected=term.reflected,
         temporaries=tuple(new_temporaries),
-        scratch=tuple(
-            x
-            for name in term.scratch
-            for x in (
-                (f"{name}_re", f"{name}_im") if name in complex_temps else (name,)
-            )
+        scratch=(
+            *(
+                x
+                for name in term.scratch
+                for x in (
+                    (f"{name}_re", f"{name}_im")
+                    if name in complex_temps
+                    else (name,)
+                )
+            ),
+            *held,
         ),
         scoped_temporaries=tuple(new_scoped),
         offsets=term.offsets,
@@ -863,6 +907,11 @@ def split_complex_schedule(schedule: Schedule) -> Schedule:
 # 2. Schedule.fold_symmetric(axis, *, parity="even_odd")
 # ---------------------------------------------------------------------------
 
+
+#: The folds that also pair the output rows, and so split the contraction in two.
+_CENTRO_PARITIES = frozenset(
+    {"even_odd", "centrosymmetric", "anti_even_odd", "antisymmetric"}
+)
 
 _VALID_PARITIES = frozenset(
     {
@@ -1373,6 +1422,7 @@ def _fold_symmetric_term(
     examples: Mapping[str, Any] | None = None,
     rtol: float | None = None,
     atol: float | None = None,
+    schedule: Schedule | None = None,
 ) -> tuple[Term, tuple[SymmetryGuard, ...], Any]:
     """Apply checked even/odd symmetric folding to ``term`` along ``axis_name``."""
     import numpy as np
@@ -1404,6 +1454,21 @@ def _fold_symmetric_term(
             f"fold_symmetric({axis_name!r}, parity={parity!r}) found no foldable "
             f"contraction statement along axis {axis_name!r} in {term.name!r}"
         )
+
+    if schedule is None:
+        from loopty.schedule import Schedule as ScheduleCls
+        from loopty.schedule.batch_lift import TermKernel
+
+        schedule = ScheduleCls(TermKernel(term), target="c")
+    _refuse_unfoldable_order(schedule, matches, axis_name, parity)
+    for mc in matches:
+        writer = next((s for s in term.stmts if s.assignee.array == mc.M_name), None)
+        if writer is not None:
+            raise IllegalCast(
+                f"fold_symmetric({axis_name!r}, parity={parity!r}) illegal: "
+                f"{writer.text or writer.id} writes {mc.M_name}, and the symmetry "
+                "of a matrix is checked on the values the kernel is called with"
+            )
 
     arr_types = term.array_types
     tables_map = dict(term.tables)
@@ -1502,6 +1567,36 @@ def _fold_symmetric_term(
         order_seq += 1
         return (order_seq,)
 
+    # Without a fold of the rows the contraction stays in its loops, beside the
+    # statements it was written with. Only the halves of its input are new, and
+    # they go before the whole nest.
+    in_place = parity not in _CENTRO_PARITIES
+    nest_order = 0
+    nest_start = 0
+
+    def _own_order(stmt: Stmt, after: int = 0) -> tuple[int, ...]:
+        """Where ``stmt`` was in its nest, with room for one statement after it."""
+        inner = (*stmt.order[1:], *(0,) * len(stmt.inames))[: len(stmt.inames)]
+        doubled = [2 * place for place in inner]
+        if doubled:
+            doubled[-1] += after
+        return (nest_order, *doubled)
+
+    def _before_nest(made: Stmt) -> None:
+        """Put a table of the input's halves in front of the open nest."""
+        nonlocal nest_order, nest_start
+        if not in_place:
+            new_stmts.append(made)
+            return
+        new_stmts.insert(nest_start, made)
+        nest_start += 1
+        nest_order += 1
+        for at in range(nest_start, len(new_stmts)):
+            moved = new_stmts[at]
+            new_stmts[at] = dataclasses.replace(
+                moved, order=(nest_order, *moved.order[1:])
+            )
+
     def _extents_for_inames(
         inames: Sequence[str],
         mc: _MatchedContraction,
@@ -1532,8 +1627,21 @@ def _fold_symmetric_term(
         return [(nm, found[nm]) for nm in inames]
 
     for s_idx, stmt in enumerate(term.stmts):
+        if s_idx:
+            # the halves of an input are those of its values before this write
+            stored = term.stmts[s_idx - 1].assignee.array
+            for in_key in [key for key in folded_inputs if key[0] == stored]:
+                del folded_inputs[in_key]
+        if in_place and (
+            not s_idx
+            or not stmt.order
+            or stmt.order[:1] != term.stmts[s_idx - 1].order[:1]
+        ):
+            nest_order += 1
+            nest_start = len(new_stmts)
         if s_idx not in match_by_idx:
-            new_stmts.append(dataclasses.replace(stmt, order=_next_order()))
+            placed = _own_order(stmt) if in_place else _next_order()
+            new_stmts.append(dataclasses.replace(stmt, order=placed))
             continue
 
         mc = match_by_idx[s_idx]
@@ -1569,12 +1677,7 @@ def _fold_symmetric_term(
             "odd",
             "alternating",
         )
-        is_centro = parity in (
-            "even_odd",
-            "centrosymmetric",
-            "anti_even_odd",
-            "antisymmetric",
-        )
+        is_centro = parity in _CENTRO_PARITIES
         is_anti = parity in ("anti_even_odd", "antisymmetric")
 
         # 1. Pre-fold input X[..., j, ...] -> u_even / u_odd of half extent H_j
@@ -1608,7 +1711,7 @@ def _fold_symmetric_term(
             x_lhs_sub = prim.Subscript(Var(mc.X_name), x_vars)
             x_mir_sub = prim.Subscript(Var(mc.X_name), x_mirror_vars)
             if need_even:
-                new_stmts.append(
+                _before_nest(
                     Stmt(
                         id=_fresh(f"{stmt.id}_ue"),
                         inames=x_inames,
@@ -1618,11 +1721,11 @@ def _fold_symmetric_term(
                         kind="assign",
                         guard=None,
                         where=stmt.where,
-                        order=_next_order(),
+                        order=(nest_order,) if in_place else _next_order(),
                     )
                 )
             if need_odd:
-                new_stmts.append(
+                _before_nest(
                     Stmt(
                         id=_fresh(f"{stmt.id}_uo"),
                         inames=x_inames,
@@ -1632,7 +1735,7 @@ def _fold_symmetric_term(
                         kind="assign",
                         guard=None,
                         where=stmt.where,
-                        order=_next_order(),
+                        order=(nest_order,) if in_place else _next_order(),
                     )
                 )
             folded_inputs[in_key] = (u_e_name, u_o_name)
@@ -2077,7 +2180,7 @@ def _fold_symmetric_term(
                     kind="assign",
                     guard=None,
                     where=stmt.where,
-                    order=_next_order(),
+                    order=_own_order(stmt),
                 )
             )
             if parity in ("even", "alternating") and not N_even_known:
@@ -2140,7 +2243,7 @@ def _fold_symmetric_term(
                         kind="accumulate",
                         guard=None,
                         where=stmt.where,
-                        order=_next_order(),
+                        order=_own_order(stmt, 1),
                         exactness="approx",
                     )
                 )
@@ -2201,6 +2304,40 @@ def _fold_symmetric_term(
     return folded_term, tuple(guards), fact
 
 
+def _refuse_unfoldable_order(
+    schedule: Schedule,
+    matches: Sequence[_MatchedContraction],
+    axis_name: str,
+    parity: str,
+) -> None:
+    """Refuse a fold that would run two instances sharing a cell the other way.
+
+    A fold of the rows runs each statement for all its loops before the next
+    one, and the contraction itself for two rows at a time. A pair of instances
+    that shares a cell keeps its order if the statement that runs first comes
+    first in the kernel, and no two instances of the contraction may be such a
+    pair. The other folds move only the read of the input, to before the nest,
+    so nothing in the nest may write a cell the contraction reads after it.
+    """
+    text = f"fold_symmetric({axis_name!r}, parity={parity!r})"
+    recipe = ("fold_symmetric", (axis_name,), {"parity": parity})
+    folded = {mc.stmt.id: (mc.X_name,) for mc in matches}
+    if parity not in _CENTRO_PARITIES:
+        schedule._refuse_early_reads(folded, text, recipe)
+        return
+    index = schedule._layout.index
+    schedule._refuse_reordered(
+        (
+            (dep, dep.relation)
+            for dep in schedule._deps
+            if index(dep.source) > index(dep.sink)
+            or (dep.source == dep.sink and dep.source in folded)
+        ),
+        text,
+        recipe,
+    )
+
+
 def fold_symmetric_schedule(
     schedule: Schedule,
     axis: Any,
@@ -2243,6 +2380,7 @@ def fold_symmetric_schedule(
         examples=schedule._examples,
         rtol=rtol,
         atol=atol,
+        schedule=schedule,
     )
     origin = schedule._source
     origin_qual = getattr(
