@@ -27,9 +27,11 @@ import atexit
 import contextlib
 import ctypes
 import hashlib
+import inspect
 import json
 import math
 import os
+import pickle
 import platform
 import re
 import shutil
@@ -38,7 +40,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +60,7 @@ __all__ = [
     "NativeCUnavailableError",
     "cached_native_c_kernel",
     "clear_native_c_cache",
+    "compile_kernel",
     "compile_native_c",
     "find_c_compiler",
     "host_cpu_fingerprint",
@@ -822,6 +825,9 @@ class NativeCKernel:
             scratch_pool if scratch_pool is not None else HostScratchPool()
         )
         self.call_count: int = 0
+        #: Whether this process checked the kernel or loaded a kept check, and
+        #: why (:meth:`loopty.Kernel.compile_c`).
+        self.startup: str = "checked and compiled by this process"
 
         # Whether any parameter has runtime value checks (Fin, Distinct, Ragged, Bool).
         self._checked_params: tuple[str, ...] = (
@@ -1854,6 +1860,191 @@ def cached_native_c_kernel(
     with _CACHE_LOCK:
         _SCHEDULE_KERNEL_CACHE[cache_key] = compiled
     return compiled
+
+
+# {{{ one kernel, checked once for every process
+
+
+def compile_kernel(
+    kernel: Any, schedule: Any, options: Mapping[str, Any]
+) -> NativeCKernel:
+    """:meth:`loopty.Kernel.compile_c`: the kept kernel, or a new check and build."""
+    from loopty._disk_cache import cache_root
+    from loopty._kernel_key import NoKey, kernel_key
+
+    if schedule is not None and not callable(schedule):
+        raise TypeError(
+            f"compile_c takes a function that is given the schedule and returns the "
+            f"one to build, as in compile_c(lambda s: s.tile(...)), and was given "
+            f"{schedule!r}. A schedule that is already made has its own "
+            "compile_c(): my_schedule.compile_c()"
+        )
+    cc = find_c_compiler(
+        options.get("explicit_cc"),
+        env_vars=options.get("env_vars", ("LOOPTY_CC", "CC")),
+    )
+
+    def key() -> str:
+        if cache_root() is None:
+            raise NoKey("the disk cache is off")
+        if cc is None:
+            raise NoKey("there is no C compiler")
+        return kernel_key(kernel, schedule, options, cc)
+
+    why = "nothing was kept for it yet"
+    entry: str | None = None
+    try:
+        entry = key()
+    except NoKey as exc:
+        why = f"its check cannot be kept: {exc}"
+    if entry is not None:
+        kept = _load_kept(entry)
+        if kept is not None:
+            return kept
+
+    from loopty.schedule import Schedule
+
+    made = Schedule(kernel, target="c")
+    if schedule is not None:
+        made = schedule(made)
+        if not isinstance(made, Schedule):
+            raise TypeError(
+                "the function given to compile_c returns the schedule to build, and "
+                f"returned {made!r}. End it with the schedule, as in "
+                "lambda s: s.tile(...)"
+            )
+    compiled = compile_native_c(made, **options)
+    if entry is not None:
+        # Read again: a check that changed what it was made from is not kept.
+        try:
+            if key() != entry:
+                why = (
+                    "its check cannot be kept: something the kernel uses changed "
+                    "while it was checked"
+                )
+            elif not _keep(entry, compiled):
+                why = "its check could not be written to the disk cache"
+        except NoKey as exc:
+            why = f"its check cannot be kept: {exc}"
+    compiled.startup = f"checked and compiled by this process: {why}"
+    return compiled
+
+
+#: What a later process finds for itself: the library, its function, and the
+#: contract, which is kept by its types.
+_FOUND_AGAIN = frozenset({"so_path", "lib", "c_fn", "contract", "scratch_pool"})
+
+
+def _part(kernel: NativeCKernel, name: str) -> Any:
+    """What ``kernel`` was made with as its argument ``name``.
+
+    An argument that is not found raises, so that a kernel is not kept without it.
+    """
+    if name == "offset_to_ragged_param":
+        return kernel._offset_to_ragged
+    if name == "size_checks":
+        return dict(kernel._size_checks)
+    held = f"_{name}"
+    return getattr(kernel, held if hasattr(kernel, held) else name)
+
+
+def _keep(entry: str, kernel: NativeCKernel) -> bool:
+    """Keep what a later process needs to call ``kernel``; whether it was kept."""
+    from loopty import build_cache
+    from loopty._disk_cache import get_native_lib, put_checked_kernel
+
+    library = kernel.so_path
+    contract = kernel._contract
+    try:
+        if get_native_lib(library.stem, suffix=_SHARED_LIB_SUFFIX) != library:
+            return False  # built in a directory that goes with the process
+        values = {
+            name: _part(kernel, name)
+            for name in inspect.signature(NativeCKernel).parameters
+            if name not in _FOUND_AGAIN
+        }
+        values |= {
+            "contract": None
+            if contract is None
+            else (contract.types, tuple(sorted(contract.once))),
+            "library": (library.stem, _digest_of(library)),
+        }
+        data = _pickled(values)
+        # A type that does not come back as it was is not kept.
+        before = build_cache.digest(values)
+        if before is None or build_cache.digest(pickle.loads(data)) != before:
+            return False
+    except Exception:  # noqa: BLE001 - what cannot be kept is checked next time
+        return False
+    return put_checked_kernel(entry, data)
+
+
+def _pickled(values: Any) -> bytes:
+    """``values`` pickled, with expressions by their fields.
+
+    pymbolic's own reduction of an expression warns that it is deprecated.
+    """
+    import io
+
+    import pymbolic.primitives as prim
+
+    class Pickler(pickle.Pickler):
+        def reducer_override(self, obj: Any) -> Any:
+            if isinstance(obj, prim.ExpressionNode) and is_dataclass(obj):
+                return type(obj), tuple(getattr(obj, f.name) for f in fields(obj))
+            return NotImplemented
+
+    out = io.BytesIO()
+    Pickler(out, protocol=pickle.HIGHEST_PROTOCOL).dump(values)
+    return out.getvalue()
+
+
+def _load_kept(entry: str) -> NativeCKernel | None:
+    """The kernel kept under ``entry``, or ``None`` when any part of it is not whole."""
+    from loopty._disk_cache import get_checked_kernel, get_native_lib
+
+    data = get_checked_kernel(entry)
+    if data is None:
+        return None
+    try:
+        values = pickle.loads(data)
+        stem, digest = values.pop("library")
+        types_and_once = values.pop("contract")
+        library = get_native_lib(stem, suffix=_SHARED_LIB_SUFFIX)
+        if library is None:
+            return None
+        if _digest_of(library) != digest:
+            library.unlink(missing_ok=True)  # damaged, and no use to a build either
+            return None
+        shim = _build_complex_scalar_shim(values["name"], values["c_params"])
+        if shim is None:
+            symbol = values["name"]
+            argtypes = [
+                ctypes.c_void_p if p.is_pointer else _DTYPE_NAME_TO_CTYPES[p.dtype.name]
+                for p in values["c_params"]
+            ]
+        else:
+            symbol, _code, argtypes = shim
+        lib = ctypes.CDLL(str(library))
+        c_fn = getattr(lib, symbol)
+        c_fn.restype = None
+        c_fn.argtypes = argtypes
+        contract = None
+        if types_and_once is not None:
+            from loopty.device_contract import CallContract
+
+            contract = CallContract(types_and_once[0], once=types_and_once[1])
+        kernel = NativeCKernel(
+            **values, so_path=library, lib=lib, c_fn=c_fn, contract=contract
+        )
+    except Exception:  # noqa: BLE001 - an entry not read back is checked again
+        return None
+    kernel.startup = "loaded: an earlier process checked and compiled it"
+    return kernel
+
+
+def _digest_of(path: Path) -> str:
+    return hashlib.blake2b(path.read_bytes(), digest_size=24).hexdigest()
 
 
 # }}}

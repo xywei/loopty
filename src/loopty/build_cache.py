@@ -218,7 +218,7 @@ def _code(code: types.CodeType) -> bytes:
 _BY_SOURCE = ("loopty", "lanky", "loopy", "pymbolic", "pytools")
 
 #: The compiled packages a build runs, kept by version where they were
-_BY_VERSION = ("numpy", "islpy")
+_BY_VERSION = ("numpy", "islpy", "namedisl", "cgen", "genpy")
 
 #: The code read once per process (:func:`_read_code`): ``versions``, the
 _CODE: dict[str, Any] = {}
@@ -251,22 +251,23 @@ def _versions() -> tuple[Any, ...] | None:
 
 def _read_code() -> dict[str, Any]:
     """Python, the platform, the machine, and each package's code."""
-    import importlib
     import platform
     from importlib.machinery import EXTENSION_SUFFIXES
+    from importlib.util import find_spec
 
     import loopty
 
     found: list[Any] = [sys.version, sys.platform, platform.machine(), _FORMAT]
     files: list[tuple[Path, tuple[int, int] | None]] = []
     for name in (*_BY_SOURCE, *_BY_VERSION):
-        try:
-            module = importlib.import_module(name)
-        except ImportError:
+        # Found, not imported: a process that only loads a kept kernel has no
+        # other use for loopy.
+        spec = find_spec(name)
+        if spec is None or spec.origin is None:
             found.append((name, None))
             continue
-        root = Path(module.__file__).parent
-        if name in _BY_VERSION or name in ("loopy", "pymbolic", "pytools"):
+        root = Path(spec.origin).parent
+        if name not in ("loopty", "lanky"):
             version = _released(name, root)
             if version is not None:
                 found.append((name, version))
@@ -516,8 +517,11 @@ def write(entry: str, term: Any, values: dict[str, Any]) -> bool:
     if where is None:
         return False
     try:
-        # Made for its owner alone: an entry is read back with pickle.
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Made for its owner alone: an entry is read back with pickle. So is
+        # the directory above it, which the other tiers share: ``mkdir`` gives
+        # a parent it makes the umask's permissions, not the mode.
+        where.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        where.mkdir(exist_ok=True, mode=0o700)
     except OSError:
         return False
     if _alone(where) is None:

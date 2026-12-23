@@ -15,6 +15,7 @@ __all__ = [
     "loops_back",
     "normalize_offset",
     "overwritten_before_read",
+    "starts_a_for",
 ]
 
 #: Instructions that do nothing here: ``NOT_TAKEN``, which 3.14 puts after a
@@ -100,6 +101,24 @@ def for_targets(code: Any, offset: int) -> tuple[str, ...] | None:
     ):
         return _targets_from(listing, position)
     return None
+
+
+def starts_a_for(code: Any, offset: int) -> bool:
+    """Whether ``offset`` asks for the iterator of a ``for`` in ``code`` itself.
+
+    A generator expression asks for its first iterator the same way and hands
+    it to the generator (``sum(x for s in D)``); that is not such a loop.
+    """
+    listing, index_of = _instructions(code)
+    position = index_of.get(normalize_offset(code, offset))
+    if position is None or listing[position].opname != "GET_ITER":
+        return False
+    after = _next(listing, position + 1)
+    return (
+        code.co_name != "<genexpr>"
+        and after < len(listing)
+        and listing[after].opname == "FOR_ITER"
+    )
 
 
 def _targets_from(listing: tuple[Any, ...], position: int) -> tuple[str, ...] | None:

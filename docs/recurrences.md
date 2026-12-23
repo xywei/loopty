@@ -84,8 +84,16 @@ The bound of the loop over `k` is then the number `2` in the generated code, and
 | What should happen? | What to write |
 | --- | --- |
 | Reuse a number in one formula | Bind a Python name such as `v = x[i] + 1.0` and write `y[i] = v * v`. |
-| Build a short formula while tracing | Use `range(3)` or `Fin[3]`. Python visits all three iterations. |
+| Build a short formula while tracing | Use `range(3)` or `Fin[3]`. Python visits all three iterations and writes the body out three times. |
 | Keep a loop in the schedule | Use `Fin.loop(3)` or a symbolic domain. Carry the value in an output cell or a [kernel-local array](locals.md). |
+
+`for s in Fin[4]` with a long body makes four copies of every statement, and checking time grows faster than the number of statements. When the copies add 24 statements or more, Loopty names the loop in a `PerformanceWarning`:
+
+```text
+faces.py:12: PerformanceWarning: potentials: unrolled `for s in Fin[4]` (faces.py:12) 4 times. The kernel now has 88 statements to check, and every copy adds to the checking time. Write Fin.loop(4) to keep one loop, or Fin.unrolled(4) if you want the copies (for example, when the body uses the loop variable as a Python integer)
+```
+
+`Fin.loop(4)` keeps one loop. `Fin.unrolled(4)` keeps the copies without the message. The numbers computed are the same. Set `LOOPTY_NO_PERF_WARNINGS=1` to turn all performance warnings off.
 
 Loopty traces a scheduled loop by visiting one representative step. Reassigning a Python variable created outside that loop to carry state raises a tracing error. Indexing the state lets Loopty check which steps can run together.
 
