@@ -332,6 +332,8 @@ class _Writer:
         self.rng = rng
         self.element = element
         self.calm = calm
+        #: For choices added later: the seeds keep the rest of their kernels.
+        self.later = random.Random(repr(rng.getstate()))
         self.extents: dict[str, tuple[str, ...]] = {}
         self.stored: set[str] = set()
         self.inputs: list[str] = []
@@ -386,15 +388,24 @@ class _Writer:
             return self.sum(scope)
         if depth >= 2 or roll < 0.35:
             if self.rng.random() < 0.15 and scope.around:
-                name = self.rng.choice(scope.around)[0]
-                one = "1" if self.element == "np.int64" else "1.0"
-                return f"{one} * {name}"
+                return self.counted(scope, *self.rng.choice(scope.around))
             return self.read(scope)
         left, right = self.value(scope, depth + 1), self.value(scope, depth + 1)
         operator = self.rng.choice(("+", "+", "*", "-", "*"))
         if operator == "*" and self.rng.random() < 0.5:
             left = self.literal()
         return f"({left} {operator} {right})"
+
+    def counted(self, scope: _Scope, name: str, extent: str) -> str:
+        """A number times an integer computed from the loop variables."""
+        other = self.later.choice(scope.around)[0]
+        integer = self.later.choice((
+            name, f"(1 - {name})", f"(3 - 2 * {name})", f"({extent} - 1 - {name})",
+            f"({name} * {other} - 2)", f"({other} - {name} - 1)", f"(-{name})",
+            f"({name} // 2 - 1)", f"({name} % 2 - 1)", f"(1 - ({name} << 1))",
+            f"((1 - {name}) ** 2 - 3)",
+        ))
+        return f"{'1' if self.element == 'np.int64' else '1.0'} * {integer}"
 
     def sum(self, scope: _Scope) -> str:
         name = self.variable()
