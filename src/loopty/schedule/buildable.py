@@ -293,6 +293,8 @@ def _scoped_opencl_reason(kernel: Any, term: Term) -> str | None:
     """Return why an OpenCL ``ScopedTemp`` cannot be built yet, or ``None``."""
     if kernel is None or not term.scoped_temporaries:
         return None
+    from loopy.types import AtomicType
+
     entry = kernel.default_entrypoint
     touched: set[str] = set()
     for insn in entry.instructions:
@@ -306,6 +308,15 @@ def _scoped_opencl_reason(kernel: Any, term: Term) -> str | None:
             continue
         if tv.address_space not in (lp.AddressSpace.PRIVATE, lp.AddressSpace.LOCAL):
             continue
+        if tv.address_space == lp.AddressSpace.PRIVATE and isinstance(
+            tv.dtype, AtomicType
+        ):
+            return (
+                f"the scratch array {st.name!r} is private to each work item, and "
+                "an atomic update needs global or local memory. No other work item "
+                "can update it: leave out atomic(), or move it with "
+                "set_memory(..., 'local')"
+            )
         if any(not isinstance(ext, int) for ext in (tv.shape or ())):
             space_name = (
                 "local" if tv.address_space == lp.AddressSpace.LOCAL else "private"
@@ -364,6 +375,7 @@ def _unbuildable_reason(
         _unroll_reason,
         _privatized_reason,
         _vectorize_stride_reason,
+        _vectorize_guard_reason,
         _sum_place_reason,
     ):
         reason = check(draft)
@@ -1465,6 +1477,53 @@ def _linear_coeff(expr: Any, var: str) -> int | None:
                     return None
         return None if var_coeff is None else const * var_coeff
     return None
+
+
+def _vectorize_guard_reason(draft: _Draft) -> str | None:
+    """An OpenCL ``vec`` loop with a guard that loopy writes for no lane.
+
+    loopy runs the lanes one by one where a bound of the statement depends on
+    the lane, and the guard is then right. Without such a bound it writes the
+    guard once for the whole vector, with the loop's name, which it never
+    declares, and the program does not build.
+    """
+    if draft.target not in _GPU_TARGETS or draft.kernel is None:
+        return None
+    from loopy.kernel.data import VectorizeTag
+    from loopy.symbolic import get_dependencies
+
+    entry = draft.kernel.default_entrypoint
+    vectorized = {
+        name
+        for name, found in _kernel_tags(draft).items()
+        if any(isinstance(tag, VectorizeTag) for tag in found)
+    }
+    for insn in entry.instructions:
+        guarded = {name for pred in insn.predicates for name in get_dependencies(pred)}
+        for name in sorted(vectorized & guarded & set(insn.within_inames)):
+            if _bounds_depend_on(entry, insn.within_inames, name):
+                continue
+            shown = draft.show(name)
+            return (
+                f"the loop {shown} is tagged vec, and a guard of "
+                f"{_instruction_text(draft, insn.id)} depends on {shown}. loopy "
+                "writes that guard once for the whole vector, so it cannot "
+                f"generate working code for it. Unroll {shown} (unr) instead, or "
+                "leave it sequential"
+            )
+    return None
+
+
+def _bounds_depend_on(entry: Any, inames: Collection[str], name: str) -> bool:
+    """Whether at some point only a part of the lanes of ``name`` runs."""
+    dim = isl.dim_type.set
+    domain = as_isl(guarded_domain(entry, inames, ()))
+    at = domain.find_dim_by_name(dim, name)
+    last = domain.dim_max_val(at) if domain.dim_has_upper_bound(dim, at) else None
+    if last is None or not last.is_int():
+        return True
+    lanes = domain.eliminate(dim, at, 1).lower_bound_val(dim, at, 0)
+    return not lanes.upper_bound_val(dim, at, last).is_subset(domain)
 
 
 def _vectorize_stride_reason(draft: _Draft) -> str | None:
