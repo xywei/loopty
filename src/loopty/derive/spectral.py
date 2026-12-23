@@ -2572,77 +2572,74 @@ def _schulten_gordon_wigner3j_kernel(
     dn: Arr[Fin[N], Real]
     norm2: Arr[Fin[1], Real]
     ratio: Arr[Fin[1], Real]
-    both: Arr[Fin[1], Real]
-    size: Arr[Fin[1], Real]
 
+    require(N >= 1)
     m1 = -(m2 + m3)
     mid = N // 2
 
     # Upward pass: k = 0 .. mid
-    for k in Fin[N]:
-        if k <= mid:
-            if k == 0:
-                up[0] = 1.0
-            elif k == 1:
-                j_prev = j_min
-                j_cur = j_min + 1
-                a_p1 = sqrt(
-                    1.0
-                    * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
-                    * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
-                    * (j_cur * j_cur - m1 * m1)
-                )
-                b_prev = -(2 * j_prev + 1) * (
-                    j2 * (j2 + 1) * m1
-                    - j3 * (j3 + 1) * m1
-                    - j_prev * (j_prev + 1) * (m3 - m2)
-                )
-                denom_0 = where(j2 == 0, 1.0, 2.0 * sqrt(1.0 * j2 * (j2 + 1)))
-                denom_1 = j_prev * a_p1
-                up[1] = where(
-                    j_prev == 0,
-                    where(j2 > 0, -(m3 - m2) * up[0] / denom_0, 0.0),
-                    where(
-                        denom_1 > 0.0,
-                        -b_prev * up[0] / where(denom_1 > 0.0, denom_1, 1.0),
-                        0.0,
-                    ),
-                )
-            else:
-                j_prev = j_min + k - 1
-                j_cur = j_min + k
-                a_p1 = sqrt(
-                    1.0
-                    * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
-                    * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
-                    * (j_cur * j_cur - m1 * m1)
-                )
-                a_p0 = sqrt(
-                    1.0
-                    * (j_prev * j_prev - (j2 - j3) * (j2 - j3))
-                    * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_prev * j_prev)
-                    * (j_prev * j_prev - m1 * m1)
-                )
-                b_p = -(2 * j_prev + 1) * (
-                    j2 * (j2 + 1) * m1
-                    - j3 * (j3 + 1) * m1
-                    - j_prev * (j_prev + 1) * (m3 - m2)
-                )
-                denom_u = j_prev * a_p1
-                up[k] = where(
-                    denom_u > 0.0,
-                    -(b_p * up[k - 1] + (j_prev + 1) * a_p0 * up[k - 2])
-                    / where(denom_u > 0.0, denom_u, 1.0),
+    up[0] = 1.0
+    for q in Fin[mid]:
+        k = q + 1
+        if k == 1:
+            j_prev = j_min
+            j_cur = j_min + 1
+            a_p1 = sqrt(
+                1.0
+                * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
+                * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
+                * (j_cur * j_cur - m1 * m1)
+            )
+            b_prev = -(2 * j_prev + 1) * (
+                j2 * (j2 + 1) * m1
+                - j3 * (j3 + 1) * m1
+                - j_prev * (j_prev + 1) * (m3 - m2)
+            )
+            denom_0 = where(j2 == 0, 1.0, 2.0 * sqrt(1.0 * j2 * (j2 + 1)))
+            denom_1 = j_prev * a_p1
+            up[1] = where(
+                j_prev == 0,
+                where(j2 > 0, -(m3 - m2) * up[0] / denom_0, 0.0),
+                where(
+                    denom_1 > 0.0,
+                    -b_prev * up[0] / where(denom_1 > 0.0, denom_1, 1.0),
                     0.0,
-                )
+                ),
+            )
+        else:
+            j_prev = j_min + k - 1
+            j_cur = j_min + k
+            a_p1 = sqrt(
+                1.0
+                * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
+                * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
+                * (j_cur * j_cur - m1 * m1)
+            )
+            a_p0 = sqrt(
+                1.0
+                * (j_prev * j_prev - (j2 - j3) * (j2 - j3))
+                * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_prev * j_prev)
+                * (j_prev * j_prev - m1 * m1)
+            )
+            b_p = -(2 * j_prev + 1) * (
+                j2 * (j2 + 1) * m1
+                - j3 * (j3 + 1) * m1
+                - j_prev * (j_prev + 1) * (m3 - m2)
+            )
+            denom_u = j_prev * a_p1
+            up[k] = where(
+                denom_u > 0.0,
+                -(b_p * up[k - 1] + (j_prev + 1) * a_p0 * up[k - 2])
+                / where(denom_u > 0.0, denom_u, 1.0),
+                0.0,
+            )
 
-    # Downward pass: k = N-1 down to mid - 1
-    for t in Fin[N]:
-        k = N - 1 - t
-        if k + 1 >= mid:
+    # Downward pass: k = N-1 .. mid - 1, or .. 0 when there is one value
+    dn[N - 1] = 1.0
+    for t in Fin[N - mid]:
+        k = N - 2 - t
+        if k >= 0:
             if t == 0:
-                dn[k] = 1.0
-            elif t == 1:
                 j_hi = j_min + N - 1
                 a_hi = sqrt(
                     1.0
@@ -2691,22 +2688,15 @@ def _schulten_gordon_wigner3j_kernel(
 
     # Match the passes on two neighbours. One of the two values may be zero,
     # for instance by parity when m1 = m2 = m3 = 0, but never both.
-    both[0] = 0.0
-    size[0] = 0.0
-    for k in Fin[N]:
-        if k == mid:
-            both[0] = both[0] + up[k] * dn[k]
-            size[0] = size[0] + up[k] * up[k]
-        elif k + 1 == mid:
-            both[0] = both[0] + up[k] * dn[k]
-            size[0] = size[0] + up[k] * up[k]
-    ratio[0] = both[0] / where(size[0] > 0.0, size[0], 1.0)
+    if N >= 2:
+        ratio[0] = (up[mid] * dn[mid] + up[mid - 1] * dn[mid - 1]) / (
+            up[mid] * up[mid] + up[mid - 1] * up[mid - 1]
+        )
 
-    for k in Fin[N]:
-        if k < mid:
-            out[k] = up[k] * ratio[0]
-        else:
-            out[k] = dn[k]
+    for k in Fin[mid]:
+        out[k] = up[k] * ratio[0]
+    for t in Fin[N - mid]:
+        out[mid + t] = dn[mid + t]
 
     norm2[0] = reduce_sum(
         (2 * (j_min + k) + 1) * out[k] * out[k] for k in Fin[N]
@@ -2717,9 +2707,7 @@ def _schulten_gordon_wigner3j_kernel(
         0.0,
     )
     target_sgn = where(((j2 - j3 - m1) % 2) == 0, 1.0, -1.0)
-    for k in Fin[N]:
-        if k == N - 1:
-            ratio[0] = where(out[k] * target_sgn < 0.0, -inv_norm, inv_norm)
+    ratio[0] = where(out[N - 1] * target_sgn < 0.0, -inv_norm, inv_norm)
     for k in Fin[N]:
         out[k] = out[k] * ratio[0]
 
