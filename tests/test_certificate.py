@@ -24,6 +24,10 @@ from loopty import Schedule
 from loopty.schedule import certificate as cert
 from loopty.schedule.certificate import Certificate, certify, check, written
 from loopty.schedule.rewrites import evidence_of
+from soundness import transforms
+from soundness.check import names
+from soundness.families import FITS, family_of, kernel_of
+from soundness.kernels import load, parts
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
@@ -514,8 +518,6 @@ def test_without_lean_nothing_is_certified(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_the_table_has_every_transform_once() -> None:
     """``docs/lean-meaning.md`` says of each what the code here does with it."""
-    from soundness import transforms
-
     builds = {"compile", "compile_c", "compiled", "launch", "part", "storage"}
     reads = {k for k, why in transforms.NOT_TRIED.items() if why == transforms._READS}
     methods = set(transforms.public_methods()) - builds - reads
@@ -540,18 +542,17 @@ def test_the_table_has_every_transform_once() -> None:
             assert status == "certified", name
 
 
-@pytest.mark.parametrize("method", sorted(set(cert.NO_RULE) - {"specialize"}))
+#: These give no schedule to certify, or the schedule of another kernel.
+_OTHERS = {"fast_path", "specialize", "specialize_when", "tile_waterfall"}
+
+
+@pytest.mark.parametrize(
+    "method", sorted(set(cert.NO_RULE) & set(transforms.STEPS) - _OTHERS)
+)
 def test_a_step_without_a_rule_never_leaves_a_certificate(
     method: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On the generated kernels: one verdict at least says that no rule covers it."""
-    from soundness import transforms
-    from soundness.check import names
-    from soundness.families import FITS, family_of, kernel_of
-    from soundness.kernels import load, parts
-
-    if method not in transforms.STEPS:
-        pytest.skip("the generated kernels have no such step for C")
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     tried = 0
     for seed in range(200):
@@ -566,8 +567,6 @@ def test_a_step_without_a_rule_never_leaves_a_certificate(
                 made = eval(step, names(schedule, k, None))  # noqa: S307 - our text
             except Exception:  # noqa: BLE001, S112 - loopty does not take it
                 continue
-            if not isinstance(made, Schedule):
-                pytest.skip("it makes no schedule, and there is nothing to certify")
             verdicts = [each.verdict for each in made.certify().steps]
             assert "not certified" in verdicts, f"{step} of\n{source}"
             tried += 1
