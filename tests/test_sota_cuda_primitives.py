@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import Arr, Dim, Fin, Scratch, Sigma, Where, kernel, reduce_sum
+from loopty import Arr, Dim, Fin, Sigma, Where, kernel, reduce_sum
 from loopty.backends.cuda import (
     SwizzleLayout,
     cp_async_swizzle_preamble,
@@ -59,6 +59,8 @@ from loopty.backends.cuda import (
 from loopty.math import exp
 from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
+B = Dim("B")
+H = Dim("H")
 N = Dim("N")
 M = Dim("M")
 K = Dim("K")
@@ -71,44 +73,75 @@ WIN_CONST = 128
 
 @kernel
 def _dense_attn(
-    q: Arr[Fin[N], Fin[D], np.float32],
-    k: Arr[Fin[N], Fin[D], np.float32],
-    v: Arr[Fin[N], Fin[D], np.float32],
-    s: Scratch[Fin[N], Fin[N], np.float32],
-    o: Arr[Fin[N], Fin[D], np.float32],
+    q: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
+    k: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    v: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    sink: Arr[Fin[4 * H], np.float32],
+    scale: np.float32,
+    o: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
 ):
-    for i, j in s.dom:
-        s[i, j] = reduce_sum(q[i, e] * k[j, e] for e in q.dom[i])
-    for i, e in o.dom:
-        o[i, e] = reduce_sum(exp(s[i, j]) * v[j, e] for j in s.dom[i])
+    s: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[N], np.float32]
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
 @kernel
 def _causal_attn(
-    q: Arr[Fin[N], Fin[D], np.float32],
-    k: Arr[Fin[N], Fin[D], np.float32],
-    v: Arr[Fin[N], Fin[D], np.float32],
-    s: Scratch[Where[i : Fin[N], j : Fin[N], j <= i], np.float32],
-    o: Arr[Fin[N], Fin[D], np.float32],
+    q: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
+    k: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    v: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    sink: Arr[Fin[4 * H], np.float32],
+    scale: np.float32,
+    o: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
 ):
-    for i, j in s.dom:
-        s[i, j] = reduce_sum(q[i, e] * k[j, e] for e in q.dom[i])
-    for i, e in o.dom:
-        o[i, e] = reduce_sum(exp(s[i, j]) * v[j, e] for j in s.dom[i])
+    s: Arr[
+        Where[b : Fin[B], h : Fin[4 * H], i : Fin[N], j : Fin[N], j <= i],
+        np.float32,
+    ]
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
 @kernel
 def _sliding_window_attn(
-    q: Arr[Fin[N], Fin[D], np.float32],
-    k: Arr[Fin[N], Fin[D], np.float32],
-    v: Arr[Fin[N], Fin[D], np.float32],
-    s: Scratch[Where[i : Fin[N], j : Fin[N], i - WIN_CONST < j, j <= i], np.float32],
-    o: Arr[Fin[N], Fin[D], np.float32],
+    q: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
+    k: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    v: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    sink: Arr[Fin[4 * H], np.float32],
+    scale: np.float32,
+    o: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
 ):
-    for i, j in s.dom:
-        s[i, j] = reduce_sum(q[i, e] * k[j, e] for e in q.dom[i])
-    for i, e in o.dom:
-        o[i, e] = reduce_sum(exp(s[i, j]) * v[j, e] for j in s.dom[i])
+    s: Arr[
+        Where[
+            b : Fin[B],
+            h : Fin[4 * H],
+            i : Fin[N],
+            j : Fin[N],
+            i - WIN_CONST < j,
+            j <= i,
+        ],
+        np.float32,
+    ]
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
 @kernel
@@ -119,6 +152,16 @@ def _dense_gemm_f64(
 ):
     for i, j in c.dom:
         c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[i])
+
+
+@kernel
+def _batched_gemm_nt_f64(
+    a: Arr[Fin[B], Fin[M], Fin[K], np.float64],
+    b: Arr[Fin[B], Fin[N], Fin[K], np.float64],
+    c: Arr[Fin[B], Fin[M], Fin[N], np.float64],
+):
+    for t, i, j in c.dom:
+        c[t, i, j] = reduce_sum(a[t, i, r] * b[t, j, r] for r in a.dom[t, i])
 
 
 @kernel
@@ -1277,7 +1320,7 @@ def test_emitted_ptx_instructions_and_wgmma_fallback() -> None:
 
     # Multi-warp FP64 DMMA
     dmma = emit_dmma_multiwarp_cuda(
-        _dense_gemm_f64,
+        _batched_gemm_nt_f64,
         block_m=128,
         block_n=64,
         block_k=16,

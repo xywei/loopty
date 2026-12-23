@@ -1,41 +1,34 @@
-# Replaying Taylor schedule legality
+# The Lean checker
 
-The Lean artifact describes a bounded two-dimensional integer grid, affine
-guards, and ordinary stores of one array read or its negation. Each artifact
-has its own grid coordinates and affine map back to logical instance IDs.
-The source executes rows, then columns, then statements in list order. Each
-scheduled lane executes in increasing sequential-coordinate order. Distinct
-lanes have no synchronization. Array names denote disjoint storage, addresses
-are integer pairs, and integer arithmetic has unbounded precision. The checker
-compares value operations syntactically and does not model device arithmetic,
-aliasing, allocation, or hardware execution.
+These files say in core Lean what a kernel means, and prove that a legal
+reordering leaves the same memory. [What the Lean checker
+checks](../docs/lean-meaning.md) explains them and says what is outside.
 
-For each logical instance the checker compares both addresses and the value
-operation. It rejects missing, extra, or duplicate instances and requires every
-source-ordered read/write, write/read, and write/write conflict to stay ordered.
-The theorem `check_sound` relates acceptance to instance correspondence and
-the pairwise dependence-order judgment.
+| File | What it holds |
+| --- | --- |
+| `Program.lean` | The syntax and its meaning. Only definitions. |
+| `Reorder.lean` | The theorems, and `check` with `check_sound`. |
+| `Kernels.lean` | Four Loopty kernels and one scheduled kernel, written by `export.py`. |
+| `Examples.lean` | Reorderings that are accepted, and wrong ones that are refused. |
+| `Axioms.lean` | Prints what each theorem rests on. |
 
-Replay the committed source and scheduled artifacts using Lean 4.29.1 and its
-standard library. From this directory run:
+To check everything, install Lean 4.29.1 and run from this directory:
 
 ```sh
 out=$(mktemp -d)
 export LEAN_PATH="$out"
-lean +leanprover/lean4:v4.29.1 -o "$out/Affine.olean" Affine.lean
-lean +leanprover/lean4:v4.29.1 -o "$out/Taylor.olean" Taylor.lean
-lean +leanprover/lean4:v4.29.1 Replay.lean
+for file in Program Reorder Kernels Examples Axioms; do
+  lean +leanprover/lean4:v4.29.1 -o "$out/$file.olean" "$file.lean"
+done
 ```
 
-Replay specializes the example to its declared order, 6. Lean reduces the
-decision procedure in its kernel. The negative examples change a read address,
-drop a row with a guard, and parallelize columns across a recurrence dependence.
+The last file prints the axioms. They are Lean's own: `propext`,
+`Classical.choice` and `Quot.sound`. CI runs the same files through
+`tests/test_lean_program.py`, which also runs the exported programs beside
+Loopty's interpreter.
 
-To regenerate the artifacts in the repository's Python development environment,
-run `PYTHONPATH=src:examples python verified/export_taylor.py` from the repository
-root. The exporter reads both lowered Loopy kernels, specializes their actual
-domains, and reads the predicates, addresses and negations from their instructions.
-It uses the specified transformation's inverse to name the scheduled instances
-and checks the expected parallel tag and axis names. The Lean theorem starts at
-these exported artifacts. The exporter and the correspondence between Loopy and
-a device executable are outside the theorem.
+To write `Kernels.lean` again, run `PYTHONPATH=src python verified/export.py` from
+the root of the repository. The four sources come from `loopty.ir.lean_program`.
+The scheduled Taylor kernel is read from its lowered Loopy kernel: its domain,
+guards, addresses and operations. Only the labels that pair its instances with
+the source's are supplied by hand, and a wrong label can only cause a refusal.

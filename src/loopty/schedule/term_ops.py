@@ -24,6 +24,7 @@ from loopty.ir.handles import (
     binders_of,
 )
 from loopty.ir.term import Stmt, Term
+from loopty.ir.validate import validate
 from loopty.schedule.helpers import (
     _REPLAYED_AT,
     IllegalCast,
@@ -255,6 +256,7 @@ class _ScheduleTermMixin:
         self, after: Term, text: str, recipe: tuple[str, tuple, dict]
     ) -> Schedule:
         """The schedule built again from the term a term step left, as :meth:`rewr..."""
+        validate(after)
         out = type(self)(
             self._source,
             target=self.__dict__.get("_raw_target", self._target),

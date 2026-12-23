@@ -357,6 +357,15 @@ class CompiledCudaKernel:
             f"cuLaunchKernel({symbol})",
         )
 
+    def _check_sink(self, sink: Any) -> None:
+        """Refuse a sink the kernel has not, and a kernel's sink left out."""
+        wanted = self.emitted.metadata.get("sink")
+        if wanted is not None and wanted != (sink is not None):
+            raise ValueError(
+                f"{self.emitted.name} "
+                + ("needs its sink argument" if wanted else "has no sink argument")
+            )
+
     def run_attention(
         self,
         Q: Any,
@@ -370,6 +379,7 @@ class CompiledCudaKernel:
     ) -> Any:
         """Launch a Gen-9 FA2 (``mma.sync``) or Gen-10 FA3 (``WGMMA``) kernel."""
         meta = self.emitted.metadata
+        self._check_sink(sink)
         if len(Q.shape) != 4 or len(K.shape) != 4 or len(V.shape) != 4:
             raise ValueError(
                 f"run_attention expects 4D (B, H, N, D) tensors, got "
@@ -426,6 +436,7 @@ class CompiledCudaKernel:
     ) -> Any:
         """Launch Stage 1 + Stage 2 of a Gen-9 FP16 ``half8`` Split-K GQA kernel."""
         meta = self.emitted.metadata
+        self._check_sink(sink)
         q_shape = tuple(int(x) for x in Q.shape)
         if len(q_shape) == 4:
             batch, n_q_heads, n_q, head_dim = q_shape

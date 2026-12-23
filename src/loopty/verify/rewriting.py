@@ -25,7 +25,7 @@ from lanky.terms import (
 )
 from lanky.terms import Sum as LankySum
 
-from loopty.ir.term import ArrType, Reduction, Stmt, Term
+from loopty.ir.term import ArrType, Reduction, Stmt, Term, sequenced
 
 __all__ = [
     "COMPARED",
@@ -3123,7 +3123,7 @@ def _renumbered(stmts: Sequence[Stmt]) -> tuple[Stmt, ...]:
         previous = first
         order = (block, *stmt.order[1:]) if stmt.order else (block,)
         out.append(dataclasses.replace(stmt, order=order))
-    return tuple(out)
+    return sequenced(out)
 
 
 def into_term(rewritten: Rewritten, target: Any, source: Any, text: str) -> Rewritten:

@@ -505,6 +505,53 @@ def _classify_fused_attention_domain(
     return (mask, window, resolved_group, shapes)
 
 
+def _refuse_another_attention(
+    sched: Any, *, mask: str, window: int | None, group: int, head_dim: int
+) -> None:
+    """Compare the kernel of ``sched`` with what the fused template computes."""
+    import islpy as isl
+    import numpy as np
+
+    from loopty.backends.cuda._template_match import match_attention, refuse
+    from loopty.verify.window import _aligned
+
+    template_name = "cuda_fused_wmma_stages"
+    given = match_attention(
+        getattr(sched, "traced", None),
+        template_name=template_name,
+        mask=mask,
+        window=window,
+        head_dim=head_dim,
+        group=group,
+    )
+    # The template names its arguments.
+    for role in ("q", "k", "v", "sink", "scale", "o"):
+        if getattr(given, role) != role:
+            raise refuse(
+                template_name, f"{role!r} there is {getattr(given, role)!r} here"
+            )
+    entry = sched._code.default_entrypoint
+    for role in ("q", "k", "v", "sink", "scale", "o"):
+        dtype = entry.arg_dict[role].dtype
+        if dtype is None or dtype.numpy_dtype != np.dtype(np.float32):
+            raise refuse(template_name, f"{role!r} is float32 there and {dtype} here")
+    # The template writes whole tiles of 16 rows and head_dim columns.
+    _, _, n, d = (str(extent) for extent in entry.arg_dict["o"].shape)
+    names = entry.assumptions.get_var_names(isl.dim_type.param)
+    known = isl.Set.from_basic_set(entry.assumptions.params())
+    names = dict.fromkeys((*names, *(x for x in (n, d) if x.isidentifier())))
+    needed = isl.Set(
+        f"[{', '.join(names)}] -> {{ : {d} = {head_dim} and ({n}) mod 16 = 0 }}"
+    ).params()
+    known, needed = _aligned(known, needed)
+    if not known.is_subset(needed):
+        raise refuse(
+            template_name,
+            f"it needs {d} = {head_dim} and {n} a multiple of 16; "
+            "say so with Schedule.assume",
+        )
+
+
 def lower_cuda_fused_wmma_stages(
     sched: Any,
     *,
@@ -566,6 +613,9 @@ def lower_cuda_fused_wmma_stages(
     entry = t_unit.default_entrypoint
     mask, window, resolved_group, shapes = _classify_fused_attention_domain(
         entry, group=group
+    )
+    _refuse_another_attention(
+        sched, mask=mask, window=window, group=resolved_group, head_dim=head_dim
     )
 
     fn_suffix = "f16" if dtype == "float16" else "bf16"
