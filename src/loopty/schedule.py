@@ -738,6 +738,44 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             auto_check_once=auto_check_once,
         )
 
+    def compile_c(
+        self,
+        *,
+        native: bool | None = True,
+        openmp: bool = True,
+        contract: bool | None = None,
+        opt_level: int = 3,
+        fast_math: bool | None = None,
+        math_policy: Any = None,
+        checking_once: Any = True,
+        check_contract: bool = True,
+        strided: bool | Sequence[str] = False,
+        extra_flags: Sequence[str] = (),
+        explicit_cc: str | None = None,
+    ) -> Any:
+        """Compile this schedule into a zero-copy native host C shared library.
+
+        Mirrors :meth:`~loopty.pipeline.Pipeline.compile_c` and
+        :meth:`~loopty.guards.DispatchSchedule.compile_c`, delegating to
+        :func:`loopty.native_c.compile_native_c`.
+        """
+        from loopty.native_c import compile_native_c
+
+        return compile_native_c(
+            self,
+            native=native,
+            openmp=openmp,
+            contract=contract,
+            opt_level=opt_level,
+            fast_math=fast_math,
+            math_policy=math_policy,
+            checking_once=checking_once,
+            check_contract=check_contract,
+            strided=strided,
+            extra_flags=extra_flags,
+            explicit_cc=explicit_cc,
+        )
+
     def launch(
         self,
         queue: Any,
