@@ -113,7 +113,7 @@ def test_a_row_past_32_bits_is_refused_by_name(build: str) -> None:
     counts = np.array([2**31, 3])
     values = np.zeros(counts.sum(), np.int8)
     run = BUILDS[build](heads)
-    with pytest.raises(ValueError, match=r"val\.offsets holds .* as int32"):
+    with pytest.raises(ValueError, match=r"(val\.offsets|off_cnt) holds .* as int32"):
         run(cnt=counts, val=Arr.ragged(counts, values), y=np.zeros(2, np.int8))
 
 

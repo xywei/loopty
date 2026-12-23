@@ -973,11 +973,17 @@ def _marshal_c_args(
     make_ptr: Callable[[np.ndarray], tuple[Any, Any]],
     make_scalar: Callable[[np.dtype, Any], Any],
 ) -> tuple[dict[str, Any], list[Any]]:
+    from loopty.ir.contract import stored_array
+
     bufs: dict[str, Any] = {}
     args: list[Any] = []
     for p in parsed.params:
         if p.is_pointer:
-            buf, arg = make_ptr(np.ascontiguousarray(inputs[p.name].copy()))
+            given = inputs[p.name].copy()
+            # The C may name another type than the kernel's, and reads the bytes as it.
+            if p.c_type in C_TYPE_TO_CANONICAL:
+                given = stored_array(p.name, given, _c_scalar_numpy_dtype(p.c_type))
+            buf, arg = make_ptr(np.ascontiguousarray(given))
             bufs[p.name] = buf
             args.append(arg)
         else:

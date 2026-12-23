@@ -1281,10 +1281,6 @@ def _coerce_scalar(value: Any, dtype: np.dtype) -> int | float:
     return float(value) if dtype.kind == "f" else int(value)
 
 
-def _plain_array(value: Any) -> np.ndarray:
-    return np.asarray(value.numpy() if hasattr(value, "numpy") else value)
-
-
 def _bind_wasm_arguments(
     sig: WasmKernelSig, term: Any, lowering: Any, supplied: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -1292,12 +1288,13 @@ def _bind_wasm_arguments(
     from pymbolic import evaluate
 
     from loopty.backends.executor import require_cells
-    from loopty.ir.contract import resolve_sizes, stored_array
+    from loopty.ir.contract import argument_array, resolve_sizes, stored_number
 
     for p in sig.params:
         if p.is_pointer and p.name in supplied:
-            cells = np.size(_plain_array(supplied[p.name]))
-            require_cells(p.name, cells, "WebAssembly")
+            value = supplied[p.name]
+            array = value.numpy() if hasattr(value, "numpy") else value
+            require_cells(p.name, np.size(array), "WebAssembly")
     bound: dict[str, Any] = {}
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}
@@ -1310,7 +1307,7 @@ def _bind_wasm_arguments(
         if not p.is_pointer and p.name in supplied:
             val = supplied[p.name]
             if p.dtype.kind in "iu":
-                val = stored_array(p.name, val, p.dtype).item()
+                val = stored_number(p.name, val, p.dtype)
             bound[p.name] = _coerce_scalar(val, p.dtype)
             if p.dtype.kind in "iu":
                 sizes[p.name] = int(val)
@@ -1325,8 +1322,9 @@ def _bind_wasm_arguments(
         if not p.is_pointer:
             continue
         if p.name in supplied:
-            bound[p.name] = stored_array(
-                p.name, _plain_array(supplied[p.name]), p.dtype
+            bound[p.name] = argument_array(
+                sig.name, p.name, supplied[p.name], p.dtype,
+                written=p.is_output, copied_back=True,
             )
         elif p.is_temporary or p.is_output:
             if not p.shape_exprs:

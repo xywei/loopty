@@ -2291,7 +2291,7 @@ class CompiledPipeline:
 
         import numpy as np
 
-        from loopty.ir.contract import stored_array
+        from loopty.ir.contract import argument_array, stored_number
 
         sizes = self._infer_sizes(kwargs)
         plan = (
@@ -2349,7 +2349,10 @@ class CompiledPipeline:
                     )
                 raw = kwargs[pname]
                 orig = raw.numpy() if hasattr(raw, "numpy") else raw
-                arr = stored_array(pname, orig, dt)
+                arr = argument_array(
+                    self.pipeline.name, pname, orig, dt,
+                    written=role == "output", copied_back=True,
+                )
                 if role == "output":
                     out_arrays[pname], orig_outputs[pname] = arr, orig
                 c_args.append(arr.ctypes.data_as(ctypes.c_void_p))
@@ -2362,7 +2365,7 @@ class CompiledPipeline:
                 ctype = _numpy_dtype_to_ctypes(dt)
                 val = kwargs[pname]
                 if dt.kind in "iu":
-                    val = stored_array(pname, val, dt).item()
+                    val = stored_number(pname, val, dt)
                 c_args.append(
                     ctype(float(val))
                     if dt.kind == "f"

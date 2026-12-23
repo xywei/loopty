@@ -91,6 +91,11 @@ the right numbers or refuses with the reason.
   `Pipeline.compile_wasm` gave wrong numbers without a message. `compile_c` did so
   only with a compiler that warns about the pointer type, such as gcc before 14. gcc
   14 and later refuse the C. OpenCL was right (#815).
+- **`compile_c()` on a schedule with a fast path** (`Schedule.fast_path` or
+  `specialize_when`), called with an array of another type than the kernel's, or
+  with one that is not contiguous, such as `x[::2]`. The code read its bytes as if
+  they were right, for an input and for an output. numpy's `int64` as an index
+  array is enough. `compiled()` on the same schedule was right (#818).
 
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,
@@ -197,6 +202,20 @@ since 0.15.0.
   A value that does not fit is refused, as in `the argument at holds 4294967296,
   and compiled code stores its elements as int32`, and so is a number that is not
   whole. The same goes for a scalar argument, which was cut to 32 bits.
+- One check, `loopty.ir.contract.argument_array`, now stands before every call of
+  compiled code on numpy arrays: `compile_c`, a dispatch, a pipeline on C or OpenCL,
+  and WebAssembly (#818).
+  - An input of another type is converted. A value that the kernel's integers do not
+    hold is refused, where `compile_c` and WebAssembly cut it off before.
+  - An output of another type is refused by name. Pipelines and WebAssembly used to
+    convert it back.
+  - A dispatch also checks shapes, index values and `require(...)` conditions, as
+    `compile_c` on a plain schedule does.
+- `CompiledCudaKernel`, which runs the CUDA templates, refuses a device array whose
+  type is not the template's, or that is not contiguous. It passed the address of
+  any array (#818).
+- `verify_migration` gives a C kernel its arrays in the types the C declares, so
+  that a `long` index array no longer reads `int` data.
 - A slice from `Pipeline.prune_dead_slices` compiles if a stage takes the variable
   of a `LoopStage` as a number (#819).
 
