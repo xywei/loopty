@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from loopty.effects import Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Sync
+from loopty.pipeline.execution import ExecutionPlan
 
 
 def substitute(old: tuple[Sync, ...], new: tuple[Sync, ...] = ()):

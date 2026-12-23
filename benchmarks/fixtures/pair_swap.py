@@ -17,9 +17,9 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel
-from loopty.effects import Event, Sync, barrier
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group, Instruction
+from loopty.pipeline.effects import Event, Sync, barrier
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group, Instruction
 
 
 # 1. What to compute. A pair has two slots, so the shape rules out odd

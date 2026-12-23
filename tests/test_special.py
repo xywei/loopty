@@ -17,9 +17,9 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.faithful import KIND
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.stdlib.special import ein, exp1, owens_t
+from loopty.verify.faithful import KIND
 
 pytest.importorskip("loopy")
 mpmath = pytest.importorskip("mpmath")
@@ -141,7 +141,7 @@ def test_compiled_agrees_with_native() -> None:
 
 def test_scipys_exp1_and_owens_t_of_a_traced_value_name_loopty_special() -> None:
     special = pytest.importorskip("scipy.special")
-    from loopty.trace import TraceError
+    from loopty.ir.trace import TraceError
 
     @kernel
     def scipys_exp1(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821

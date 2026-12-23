@@ -419,8 +419,8 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run natively on both meshes, then the refused and the accepted schedules."""
-    from loopty.executor import LoopyExecutor, differences
-    from loopty.obligations import prove
+    from loopty.backends.executor import LoopyExecutor, differences
+    from loopty.verify.obligations import prove
 
     coords, cells = pyop2_mesh()
     data = inputs_on((coords, cells))

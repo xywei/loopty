@@ -6,11 +6,11 @@ import importlib
 from collections.abc import Mapping
 from typing import Any
 
+from loopty.backends.executor import LoopyExecutor
 from loopty.cli import RunVerb
-from loopty.executor import LoopyExecutor
-from loopty.kernel import KernelTheory
-from loopty.oracle import IslOracle
-from loopty.storage_evidence import StorageOracle
+from loopty.ir.kernel import KernelTheory
+from loopty.verify.oracle import IslOracle
+from loopty.verify.storage_evidence import StorageOracle
 
 __all__ = [
     "AttentionLemmaLibrary",

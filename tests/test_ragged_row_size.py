@@ -39,9 +39,9 @@ from loopty import (
     reduce_min,
     reduce_sum,
 )
-from loopty.executor import emit_code
-from loopty.interpret import InterpretError, interpret
-from loopty.oracle import IslOracle
+from loopty.backends.executor import emit_code
+from loopty.ir.interpret import InterpretError, interpret
+from loopty.verify.oracle import IslOracle
 
 pytest.importorskip("loopy")
 

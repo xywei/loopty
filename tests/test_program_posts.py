@@ -1,11 +1,11 @@
 """A program's postcondition: tested at its outputs' class, decided, or unfolded.
 
 A ``@program``'s return annotation is a claim about what it leaves in its
-parameters (:meth:`loopty.kernel.Program.facts`). Its native runs test it, an
+parameters (:meth:`loopty.ir.kernel.Program.facts`). Its native runs test it, an
 equation of an output compared at that output's class; isl decides it under
-what each call stores (:func:`loopty.dataflow.program_stores`) where it can;
+what each call stores (:func:`loopty.verify.dataflow.program_stores`) where it can;
 and otherwise it is stated for Lean from those equations and the theorems the
-program cites (:mod:`loopty.unfolding`), which Lean with Mathlib proves. The
+program cites (:mod:`loopty.verify.unfolding`), which Lean with Mathlib proves. The
 first half needs no Lean; the second runs it, and skips without it.
 """
 
@@ -26,8 +26,8 @@ from lanky.prelude import FinType
 from lanky.terms import Comparison, Forall, Subscript, Var, render
 
 from conftest import close_lean
-from loopty.dataflow import KIND, program_stores
-from loopty.unfolding import Unfolded, as_sums, unfolded
+from loopty.verify.dataflow import KIND, program_stores
+from loopty.verify.unfolding import Unfolded, as_sums, unfolded
 
 pytest.importorskip("loopy")
 
@@ -261,8 +261,8 @@ def test_a_loopty_sum_is_a_lanky_sum_over_the_bound_loopty_wrote() -> None:
     total = as_sums(stmt.expr)
     assert [(var.name, str(sort)) for var, sort in total.binders] == [("a", "Fin(n)")]
     assert total.guard is not None  # the loops around it, which no equation says
-    from loopty.dataflow import _equation
-    from loopty.unfolding import statable_equation
+    from loopty.verify.dataflow import _equation
+    from loopty.verify.unfolding import statable_equation
 
     equation = statable_equation(_equation(stmt))
     value = equation.body.right
@@ -272,7 +272,7 @@ def test_a_loopty_sum_is_a_lanky_sum_over_the_bound_loopty_wrote() -> None:
 
 def test_the_native_comparison_walks_points_where_the_binders_make_no_box() -> None:
     """A bound that names another binder is evaluated point by point, at the class."""
-    from loopty.faithful import _at_class
+    from loopty.verify.faithful import _at_class
 
     term = programs.tripled.term
     i, j, n = Var("i"), Var("j"), Var("n")

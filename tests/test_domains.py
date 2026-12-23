@@ -21,12 +21,12 @@ from lanky.prelude import Fin, Real, SumType
 from lanky.terms import Var, evaluate_annotations
 
 from loopty import Arr, Schedule, Sigma, Where, kernel, program, reduce_sum, table
-from loopty import typing as rules
-from loopty.domain import Polyhedron, Union, index_domain
-from loopty.faithful import KIND
-from loopty.interpret import interpret
-from loopty.oracle import IslOracle
-from loopty.trace import TraceError, array_type, reductions_in, trace
+from loopty.ir.domain import Polyhedron, Union, index_domain
+from loopty.ir.interpret import interpret
+from loopty.ir.trace import TraceError, array_type, reductions_in, trace
+from loopty.verify import typing as rules
+from loopty.verify.faithful import KIND
+from loopty.verify.oracle import IslOracle
 
 KERNELS = Path(__file__).parent / "kernels"
 K = import_path(str(KERNELS / "domains.py"))
@@ -39,7 +39,7 @@ off_f = table([2.0, 3.0, 5.0])
 
 
 def test_a_packed_offset_argument_keeps_its_name_apart_from_a_constant_table():
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     @kernel
     def fill(f: Arr[TRIANGLE, Real]):
@@ -142,7 +142,7 @@ def test_a_domain_isl_cannot_state_exactly_is_refused(build, words) -> None:
 
 @pytest.mark.parametrize("storage", ["box", "packed"])
 def test_batched_triangle_is_the_product_of_its_factors(storage):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     @kernel
     def fill(f: Arr[Fin[m], TRIANGLE, Real]):
@@ -255,7 +255,7 @@ def fill_mixed(a: Arr[MIXED_RANK, Real]):
 @pytest.mark.parametrize("storage", ["box", "packed"])
 @pytest.mark.parametrize("target", ["native", "interpreter", "c", "opencl"])
 def test_union_pieces_have_their_own_coordinate_arity(storage, target):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     if target == "opencl":
         cl = pytest.importorskip("pyopencl")
@@ -294,7 +294,7 @@ def gather_mixed_rows(
 @pytest.mark.parametrize("storage", ["box", "packed"])
 @pytest.mark.parametrize("target", ["native", "interpreter", "c", "opencl"])
 def test_indirect_fiber_of_a_heterogeneous_union(storage, target):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     if target == "opencl":
         cl = pytest.importorskip("pyopencl")
@@ -338,7 +338,7 @@ def test_same_isl_coordinates_with_different_piece_arities_are_distinct():
 
 @pytest.mark.parametrize("target", ["native", "c"])
 def test_check_between_calls_visits_cells_of_each_piece_arity(target):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     @kernel
     def write(a: Arr[MIXED_RANK, Fin[2]]):
@@ -384,7 +384,7 @@ def test_an_array_over_a_union_is_indexed_by_piece_then_point() -> None:
 
 
 def test_membership_and_interval_fibers_do_not_enumerate_the_domain(monkeypatch):
-    import loopty.domain as domains
+    import loopty.ir.domain as domains
 
     def enumerated(*args, **kwargs):
         pytest.fail("membership or an interval fiber enumerated logical points")
@@ -609,7 +609,7 @@ def test_a_fiber_selected_by_a_nonintegral_array_is_refused() -> None:
 
 
 def test_an_argument_over_other_points_is_refused_natively_and_compiled() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     x = Arr.from_numpy(np.arange(5.0))
     e = Arr.zeros(Fin[5])
@@ -673,7 +673,7 @@ def test_a_native_run_is_over_the_declared_domain_whatever_the_spelling() -> Non
     ``Sigma[a: Fin[n], Fin[a]]``. Either argument runs as the declared domain
     does, natively and compiled, and gets the writes back in its own layout.
     """
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     a, b = Var("a"), Var("b")
     strict = Where[a : Fin[n], b : Fin[n], b < a]
@@ -765,7 +765,7 @@ RUNS = [
 def test_each_kind_runs_on_the_c_target_and_agrees_with_the_native_run(
     name: str, packable: tuple[str, ...], storage: str, pack: bool
 ) -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     kernel = getattr(K, name)
     schedule = Schedule(kernel)
@@ -784,7 +784,7 @@ def test_an_argument_in_another_box_runs_compiled_in_the_declared_one() -> None:
     A compiled run addresses the declared domain's box, so the argument is
     copied into it and back, in either layout.
     """
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     a, b = Var("a"), Var("b")
     x = Arr.from_numpy(np.arange(1.0, 5.0))
@@ -812,7 +812,7 @@ def test_an_argument_in_another_box_runs_compiled_in_the_declared_one() -> None:
 
 
 def test_the_run_writes_back_into_the_callers_layout_and_answers_cells() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     x = Arr.from_numpy(np.arange(1.0, 5.0))
     f = Arr.zeros(TRIANGLE, n=4)
@@ -823,7 +823,7 @@ def test_the_run_writes_back_into_the_callers_layout_and_answers_cells() -> None
 
 
 def test_the_packed_triangle_is_read_through_its_table_of_row_starts() -> None:
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     boxed = emit_code(Schedule(K.pairs))
     packed = emit_code(Schedule(K.pairs).pack(K.pairs.f))
@@ -855,7 +855,7 @@ def test_a_piece_after_an_empty_one_starts_where_the_domain_says(
     table, away from where the argument has it: past the end of the buffer
     for its last cell.
     """
-    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.backends.executor import LoopyExecutor, emit_code
 
     kernel = K.after_a_short_piece
     schedule = Schedule(kernel).pack(kernel.u) if pack else Schedule(kernel)
@@ -873,7 +873,7 @@ def test_a_box_whose_extent_can_be_negative_is_a_flat_buffer(
     size: int, storage: str, pack: bool
 ) -> None:
     """``Sigma[i: Fin[n], Fin[i - 1]]`` spans ``n x (n - 2)``, no shape at ``n = 1``."""
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     kernel = K.far_pairs
     schedule = Schedule(kernel).pack(kernel.t) if pack else Schedule(kernel)
@@ -923,7 +923,7 @@ def test_pack_is_a_step_of_the_schedule() -> None:
 
 
 def test_packing_a_domain_whose_rows_skip_columns_is_refused_when_lowered() -> None:
-    from loopty.lower import LoweringError, lower_generic
+    from loopty.backends.lower import LoweringError, lower_generic
 
     with pytest.raises(LoweringError, match="not an interval"):
         Schedule(K.even_columns).pack(K.even_columns.s)
@@ -937,7 +937,7 @@ def test_packing_a_domain_whose_rows_skip_columns_is_refused_when_lowered() -> N
 def test_a_size_of_the_declared_domain_is_read_off_the_arguments_binders() -> None:
     # The triangle built over names of its own: the call fixes the kernel's
     # n through the bound of the argument's first binder, as a kernel called
-    # inside another one is given its caller's triangle (loopty.calls).
+    # inside another one is given its caller's triangle (loopty.ir.calls).
     theirs = Where[j : Fin[m], i : Fin[m], i < j]
     f = Arr.from_cells(theirs, np.arange(6.0), m=4)
     out = Arr.zeros(1)

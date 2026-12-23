@@ -1,4 +1,5 @@
-"""A compiled call: built once, called on arrays where they are (``loopty.compiled``).
+"""A compiled call: built once, called on arrays where they are
+(``loopty.backends.compiled``).
 
 The first part runs on the C target, as CI does: a compiled call computes what
 ``LoopyExecutor.run`` computes on the examples, keeps its build between calls,
@@ -21,7 +22,7 @@ from lanky.ledger import Status
 from lanky.prelude import Bool, Int, Nat, Real
 
 from loopty import Arr, Distinct, Fin, Rows, Schedule, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 pytest.importorskip("loopy")
 
@@ -238,7 +239,7 @@ def test_a_compiled_c_call_computes_what_run_computes(case) -> None:
 def test_a_compiled_call_is_built_once(case, monkeypatch) -> None:
     import loopy as lp
 
-    import loopty.executor as executor_module
+    import loopty.backends.executor as executor_module
 
     schedule, inputs = C_CASES[case]()
     call = schedule.compiled()
@@ -304,7 +305,7 @@ def test_a_compiled_c_call_checks_the_contract_in_the_hosts_words() -> None:
 
 
 def test_a_compiled_c_call_makes_the_hosts_shape_checks(monkeypatch) -> None:
-    import loopty.contract as contract
+    import loopty.ir.contract as contract
 
     # an off of one cell for Fin[n + 2] would make n -1
     host = refusal(
@@ -393,7 +394,7 @@ def test_a_child_made_by_fork_makes_its_own_queue(monkeypatch) -> None:
     import types
     import warnings
 
-    import loopty.executor as executor_module
+    import loopty.backends.executor as executor_module
 
     if not hasattr(os, "fork"):
         pytest.skip("no fork on this platform")
@@ -487,7 +488,7 @@ def test_device_arrays_in_outputs_written_in_place(
     import pyopencl as cl
     import pyopencl.array as cla
 
-    import loopty.executor as executor_module
+    import loopty.backends.executor as executor_module
 
     native = copies(P2P.scene())
     P2P.p2p(**native)
@@ -536,7 +537,7 @@ def test_run_uses_the_executors_queue(queue, monkeypatch) -> None:
 def test_runs_without_a_queue_share_one_context(queue, monkeypatch) -> None:
     import pyopencl as cl
 
-    import loopty.executor as executor_module
+    import loopty.backends.executor as executor_module
 
     made = []
 
@@ -576,10 +577,10 @@ def test_the_device_refuses_a_float_index_array_by_its_dtype(
     message = refusal(p2p_on_device, **dict(args, lst=floats))
     assert "lst holds float64" in message and "whole numbers" in message
     # the contract refuses it too, where an array of floats reaches it
-    from loopty.device_contract import CallContract
+    from loopty.backends.device_contract import CallContract
 
     contract = CallContract(dict(P2P.p2p.term.params), queue)
-    from loopty.contract import check_arguments
+    from loopty.ir.contract import check_arguments
 
     with pytest.raises(ValueError, match="lst holds float64.*whole numbers"):
         check_arguments(
@@ -664,8 +665,8 @@ def test_the_device_refuses_two_layouts_of_one_family_in_the_hosts_words(
     rows (the contract's ``deferred_counts``), and the two layouts are then
     compared with each other.
     """
-    from loopty.contract import check_arguments
-    from loopty.device_contract import CallContract
+    from loopty.backends.device_contract import CallContract
+    from loopty.ir.contract import check_arguments
 
     scene = P2P.scene()
     lengths = np.diff(scene["lst"].offsets)
@@ -730,8 +731,8 @@ def test_the_device_refuses_an_index_wider_than_32_bits(queue) -> None:
     """
     import pyopencl.array as cla
 
-    from loopty.contract import check_arguments
-    from loopty.device_contract import CallContract
+    from loopty.backends.device_contract import CallContract
+    from loopty.ir.contract import check_arguments
 
     p = np.array([0, 2**31 + 5, 1])
     types = relabel.arg_types
@@ -751,7 +752,7 @@ def test_the_device_makes_the_hosts_shape_checks(
 ) -> None:
     import pyopencl.array as cla
 
-    import loopty.contract as contract
+    import loopty.ir.contract as contract
 
     call = Schedule(seed_last, target="opencl").compiled(queue)
     host = refusal(
@@ -951,7 +952,7 @@ def test_pocl_7x_cpu_guard_matches_72_and_skips_gpus() -> None:
     cl = pytest.importorskip("pyopencl")
     from types import SimpleNamespace
 
-    from loopty.executor import _LOSES_GUARDED_LOOPS, _loses_guarded_loops
+    from loopty.backends.executor import _LOSES_GUARDED_LOOPS, _loses_guarded_loops
 
     def fake_dev(dev_type: int, version: str, ptr: int) -> SimpleNamespace:
         return SimpleNamespace(

@@ -15,8 +15,8 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, dims, kernel, reduce_sum
-from loopty._schedule.algebraic import join_complex_outputs, split_complex_args
 from loopty.schedule import IllegalCast
+from loopty.schedule.algebraic import join_complex_outputs, split_complex_args
 
 pytest.importorskip("loopy")
 

@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from loopty.effects import Event, Sync, barrier, check
+from loopty.pipeline.effects import Event, Sync, barrier, check
 
 group = ("a", "b")
 write = Event("fill", "a", writes=("tile",))

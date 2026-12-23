@@ -22,8 +22,8 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.storage import UnsupportedStoragePlan
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.schedule.storage import UnsupportedStoragePlan
 
 T = DType("T", default=Real, kind="inexact")
 

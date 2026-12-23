@@ -32,8 +32,8 @@ from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
-from loopty._schedule.batch_lift import TermKernel
-from loopty.library import library
+from loopty.ir.library import library
+from loopty.schedule.batch_lift import TermKernel
 
 __all__ = [
     "DERIVE_METHODS",
@@ -129,7 +129,7 @@ class TransformEvidence:
 
 
 class DerivedKernel(TermKernel):
-    """Verified :class:`~loopty.term.Term`-backed kernel from ``loopty.derive``."""
+    """Verified :class:`~loopty.ir.term.Term`-backed kernel from ``loopty.derive``."""
 
     def __init__(
         self,
@@ -154,8 +154,8 @@ class DerivedKernel(TermKernel):
 
     def facts(self) -> tuple[Any, ...]:
         """Return ISL verification facts plus the derivation ledger facts."""
-        from loopty.oracle import IslOracle
-        from loopty.typing import facts_for
+        from loopty.verify.oracle import IslOracle
+        from loopty.verify.typing import facts_for
 
         isl_facts = tuple(facts_for(self._term, IslOracle()))
         return (*isl_facts, *self.evidence.ledger_facts)
@@ -192,7 +192,7 @@ def _is_symbolic(val: Any) -> bool:
 
 def _resolve_term(kernel_or_term: Any) -> tuple[Any, Any]:
     """Extract ``(Term, origin)`` from a Kernel, TermKernel, DerivedResult, or Term."""
-    from loopty.term import Term
+    from loopty.ir.term import Term
 
     if isinstance(kernel_or_term, DerivedResult):
         kernel_or_term = kernel_or_term.kernel
@@ -208,7 +208,7 @@ def _resolve_term(kernel_or_term: Any) -> tuple[Any, Any]:
 
 def _dtype_info(dtype: Any) -> tuple[float, str, Any]:
     """Return ``(unit_roundoff, label, zero_literal)`` for an element dtype/sort."""
-    from loopty.contract import native_storage
+    from loopty.ir.contract import native_storage
 
     storage = native_storage(dtype)
     if storage == np.float32:
@@ -220,7 +220,7 @@ def _dtype_info(dtype: Any) -> tuple[float, str, Any]:
 
 def _typed_const(val: float, dtype: Any) -> Any:
     """Build a numeric literal matching ``dtype`` (float32 if single, else float)."""
-    from loopty.contract import native_storage
+    from loopty.ir.contract import native_storage
 
     storage = native_storage(dtype)
     if storage == np.float32:
@@ -276,7 +276,7 @@ def _domain_iname_extent(dom: Any, iname: str) -> Any:
     import islpy as isl
     import pymbolic.primitives as prim
 
-    from loopty._isl_bridge import find_dim_by_name, pw_aff_to_expr
+    from loopty.verify.isl_bridge import find_dim_by_name, pw_aff_to_expr
 
     pos = find_dim_by_name(dom, isl.dim_type.set, iname)
     if pos < 0:
@@ -307,7 +307,7 @@ def _outer_temp_spec(
     """Compute ``(ArrType, indices_tuple, subscript_index)`` scoped to ``stmt``."""
     from lanky.terms import Var
 
-    from loopty.term import ArrType
+    from loopty.ir.term import ArrType
 
     if not stmt.inames:
         arr_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
@@ -357,7 +357,7 @@ def _make_add(a: Any, b: Any) -> Any:
 def _make_sub_expr(a: Any, b: Any) -> Any:
     from lanky.terms import Product
 
-    from loopty.term import Difference
+    from loopty.ir.term import Difference
 
     if isinstance(b, int | float | np.integer | np.floating):
         return Difference((a, -b))
@@ -401,7 +401,7 @@ def _rebuild_children(node: Any, map_fn: Callable[[Any], Any]) -> Any:
     import pymbolic.primitives as prim
     from lanky.terms import Abs, Add, Call, Comparison, Product, Quotient
 
-    from loopty.term import Difference, ExplicitProduct, FiberSelector, Reduction
+    from loopty.ir.term import Difference, ExplicitProduct, FiberSelector, Reduction
 
     if node is None or isinstance(
         node, bool | int | float | complex | str | np.generic
@@ -524,7 +524,7 @@ def _split_signed_sum_terms(node: Any) -> list[tuple[int, Any]]:
     """Split an ``Add``/``Sum``/``Difference`` into ``[(+1|-1, term), ...]``."""
     import pymbolic.primitives as prim
 
-    from loopty.term import subtracted
+    from loopty.ir.term import subtracted
 
     if not isinstance(node, prim.Sum):
         return [(1, node)]
@@ -597,8 +597,8 @@ def _verify_and_wrap(
     """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result."""
     from lanky.ledger import Fact, Status
 
-    from loopty.oracle import IslOracle
-    from loopty.typing import facts_for
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.typing import facts_for
 
     checked = tuple(facts_for(new_term, IslOracle()))
     refuted = [f for f in checked if f.status == Status.REFUTED]
@@ -649,8 +649,8 @@ def _rebuild_term(
     extra_sizes: Sequence[str] = (),
     params: Sequence[tuple[str, Any]] | None = None,
 ) -> Any:
-    """Construct a clean derived :class:`~loopty.term.Term` preserving metadata."""
-    from loopty.term import Term
+    """Construct a clean derived :class:`~loopty.ir.term.Term` preserving metadata."""
+    from loopty.ir.term import Term
 
     all_sizes = tuple(dict.fromkeys((*term.sizes, *extra_sizes)))
     all_temps = (*term.temporaries, *extra_temporaries)
@@ -680,7 +680,7 @@ def _rebuild_term(
 
 def _find_reduction_in_expr(expr: Any, op: str = "sum") -> Any | None:
     """Return the first ``Reduction(op=op)`` node inside ``expr``, or ``None``."""
-    from loopty.term import Reduction
+    from loopty.ir.term import Reduction
 
     if isinstance(expr, Reduction) and expr.op == op:
         return expr
@@ -831,7 +831,7 @@ def compensated_sum(
 
     from lanky.terms import Comparison
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1279,7 +1279,7 @@ def compensated_dot(
     Achieves ``|fl(x^T y) - x^T y| <= u |x^T y| + gamma_n^2 (|x|^T |y|)``,
     yielding effectively double working precision (FP64-grade accuracy in FP32).
     """
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1563,7 +1563,7 @@ def kahan_diff_of_products(
     product feeds both FMA instructions:
     ``fma(a, b, -cd) + fma(-c, d, cd)``.
     """
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2141,7 +2141,7 @@ def cody_waite(
     ``r2 = fma(-k, C2, r1)``
     ``r3 = fma(-k, C3, r2)``  (when ``parts == 3``)
     """
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     inv_p, chunks, tail_err = _split_period_fma(period, parts)
     term, origin = _resolve_term(kernel)
@@ -2322,7 +2322,7 @@ def double_double(
     Uses exact Knuth ``TwoSum`` + FMA ``TwoProd`` + Dekker renormalization to
     deliver ~106-bit mantissa accuracy from FP64 FMAs (~48-bit from FP32).
     """
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     used = _all_term_names(term)
@@ -2650,7 +2650,7 @@ def ozaki_slice(
 
     from lanky.terms import Comparison, Quotient, Var
 
-    from loopty.term import Access, ArrType, Stmt
+    from loopty.ir.term import Access, ArrType, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2696,7 +2696,7 @@ def ozaki_slice(
     # Determine inner reduction extents for slice buffers over loop_inames
     import islpy as isl
 
-    from loopty._isl_bridge import find_dim_by_name
+    from loopty.verify.isl_bridge import find_dim_by_name
 
     red_axes: list[Any] = [_domain_iname_extent(loop_dom, r) for r in red.inames]
 
@@ -2752,7 +2752,7 @@ def ozaki_slice(
 
     # Helper to clone loop_dom with fresh reduction inames for each sequential pass
     # (prevents Loopy loop-nesting CycleError when outer statements sit between passes).
-    from loopty.term import Binder
+    from loopty.ir.term import Binder
 
     extra_binders: list[Binder] = []
 

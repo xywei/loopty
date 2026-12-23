@@ -3,7 +3,7 @@
 import loopy as lp
 import numpy as np
 
-from loopty.lower import _ProcessCTarget
+from loopty.backends.lower import _ProcessCTarget
 
 
 def compiler_flags(*, contract: bool = False, native: bool = False) -> tuple[str, ...]:

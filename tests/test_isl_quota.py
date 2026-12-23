@@ -22,9 +22,9 @@ from loopty import (
     isl_quota,
     kernel,
 )
-from loopty._isl_quota import DEFAULT_ISL_MAX_OPS, ENV_ISL_MAX_OPS, QUOTA_FIX_HINT
-from loopty.domain import Where, declare_domain, same_points
-from loopty.oracle import (
+from loopty.ir.domain import Where, declare_domain, same_points
+from loopty.verify.isl_quota import DEFAULT_ISL_MAX_OPS, ENV_ISL_MAX_OPS, QUOTA_FIX_HINT
+from loopty.verify.oracle import (
     Empty,
     IslOracle,
     Monotone,

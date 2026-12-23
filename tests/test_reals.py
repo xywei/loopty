@@ -20,7 +20,7 @@ from lanky.ledger import Status
 from lanky.plugins import registry
 from lanky.terms import render
 
-from loopty.reals import AtTheClass, at_the_class, comparison_class
+from loopty.verify.reals import AtTheClass, at_the_class, comparison_class
 
 ROOT = Path(__file__).resolve().parent.parent
 

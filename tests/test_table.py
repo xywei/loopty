@@ -27,9 +27,9 @@ from loopty import (
     reduce_sum,
 )
 from loopty import table as make_table
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.faithful import KIND
-from loopty.oracle import IslOracle
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.verify.faithful import KIND
+from loopty.verify.oracle import IslOracle
 
 pytest.importorskip("loopy")
 
@@ -85,7 +85,7 @@ def test_immutable_index_sort_is_checked_and_keeps_its_storage_type() -> None:
 
 @pytest.mark.parametrize("kern", [wrong_table, wrong_table_program])
 def test_a_symbolic_table_read_only_in_a_postcondition_reaches_the_checker(kern):
-    from loopty.faithful import postcondition_fact
+    from loopty.verify.faithful import postcondition_fact
 
     assert dict(kern.term.tables)["PERMUTATION"] is PERMUTATION
     assert kern.term.post.body.right.aggregate.name == "PERMUTATION"
@@ -286,7 +286,7 @@ def test_a_table_is_a_read_only_copy_of_its_values() -> None:
         weights.numpy()[0] = 2.0
     with pytest.raises(TypeError, match="is a constant table"):
         weights[0] = 2.0
-    # A row is read as an array a called kernel takes (loopty.calls), and
+    # A row is read as an array a called kernel takes (loopty.ir.calls), and
     # nothing writes it; a slice is still refused.
     row = PHI[0]
     assert isinstance(row, Arr) and row.numpy().tolist() == [2 / 3, 1 / 6, 1 / 6]
@@ -312,7 +312,7 @@ def test_a_table_holds_numbers_along_an_axis(values, error: type, message: str) 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 @pytest.mark.parametrize("target", ["c", "opencl"])
 def test_nonfinite_tables_keep_component_bits_and_nan_payloads(dtype, target) -> None:
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     if target == "opencl":
         cl = pytest.importorskip("pyopencl")
@@ -469,7 +469,7 @@ def test_a_table_named_like_a_parameter_is_named_apart() -> None:
 
 
 def test_opencl_code_holds_a_table_in_constant_memory(plain_opencl) -> None:
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     lp = plain_opencl
     with lp.CacheMode(False), declining():
@@ -520,7 +520,7 @@ def test_a_table_is_no_argument() -> None:
 
 @pytest.mark.parametrize("target", ["c", "opencl"])
 def test_table_and_argument_bounds_are_computed_inside_their_outer_loop(target) -> None:
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     if target == "opencl":
         cl = pytest.importorskip("pyopencl")
@@ -579,7 +579,7 @@ def test_a_complex_table_on_opencl_is_the_kernels_own() -> None:
     # Generating the code needs neither pyopencl nor a device (#291).
     import loopy as lp
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     with lp.CacheMode(False), declining():
         code = lp.generate_code_v2(

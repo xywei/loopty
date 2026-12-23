@@ -43,7 +43,7 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty._schedule.batch_lift import TermKernel
+from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt
 from loopty.math import (
     abs as l_abs,
 )
@@ -56,7 +56,7 @@ from loopty.math import (
 from loopty.math import (
     pow as l_pow,
 )
-from loopty.term import Access, ArrType, Difference, Reduction, Stmt
+from loopty.schedule.batch_lift import TermKernel
 
 __all__ = [
     "DERIVE_METHODS",

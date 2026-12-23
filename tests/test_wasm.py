@@ -26,13 +26,13 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.math import cos, exp, log, sin, sqrt, tanh
-from loopty.wasm import (
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.wasm import (
     detect_wasm_runtime,
     detect_wasm_toolchain,
     inspect_wasm_binary,
 )
+from loopty.math import cos, exp, log, sin, sqrt, tanh
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_RUNTIME = detect_wasm_runtime() is not None
@@ -720,7 +720,7 @@ def test_wasm_gen45_relaxed_dot_i32_entry_glue_and_prefill(tmp_path: Path) -> No
     """Gen-4/5: 0x113 relaxed_dot_add, entry_glue, fused RMSNorm+Quant, B=4 prefill."""
     from examples import wasm_edge_llm as llm
 
-    from loopty.wasm import compile_wasm, emit_wasm_c, inspect_wasm_binary
+    from loopty.backends.wasm import compile_wasm, emit_wasm_c, inspect_wasm_binary
 
     # 1. Verify relaxed_dot_mode="i32x4" emits 0x113 for 32-element Q4 blocks
     mod_i32 = compile_wasm(

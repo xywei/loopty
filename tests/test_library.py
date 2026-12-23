@@ -23,9 +23,9 @@ from lanky.ledger import Status
 from lanky.prelude import Complex, Int, Real
 
 from loopty import Arr, Fin, Schedule, TraceError, kernel, library
-from loopty.executor import LoopyExecutor, emit_code, exactness_of_output
-from loopty.faithful import KIND
-from loopty.library import (
+from loopty.backends.executor import LoopyExecutor, emit_code, exactness_of_output
+from loopty.backends.lower import LoweringError
+from loopty.ir.library import (
     _REGISTRY,
     _VERSION,
     WIDEST,
@@ -34,9 +34,9 @@ from loopty.library import (
     refuse_in_array_function,
     registered,
 )
-from loopty.lower import LoweringError
 from loopty.math import bessel_j, bessel_y, expm1, log1p
-from loopty.tolerance import TOLERANCE
+from loopty.verify.faithful import KIND
+from loopty.verify.tolerance import TOLERANCE
 
 pytest.importorskip("loopy")
 
@@ -72,7 +72,7 @@ def opencl_context():
 def agreement(got, want, within):
     """The worst ratio of a difference to its allowance, loopty's measure.
 
-    ``|a - b| <= within * (|b| + 1)`` per value (:mod:`loopty.tolerance`), a
+    ``|a - b| <= within * (|b| + 1)`` per value (:mod:`loopty.verify.tolerance`), a
     value both sides match, an infinity included, agreeing.
     """
     got = np.asarray(got)
@@ -234,7 +234,7 @@ def test_library_is_the_decorator_at_the_top_level() -> None:
     import loopty
 
     assert loopty.library is library and callable(library)
-    assert sys.modules["loopty.library"].bessel_j is bessel_j
+    assert sys.modules["loopty.ir.library"].bessel_j is bessel_j
 
 
 def test_the_widest_agreement_is_the_approx_class() -> None:
@@ -658,7 +658,7 @@ def test_single_precision_without_its_symbol_is_refused() -> None:
 def test_the_code_cache_key_changes_with_the_registration() -> None:
     from loopy.tools import LoopyKeyBuilder
 
-    from loopty.lower import lower
+    from loopty.backends.lower import lower
 
     def declare(symbol):
         @library(c=symbol, within=1e-14)

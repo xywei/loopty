@@ -8,7 +8,7 @@ run and what other ordering guarantees survive.
 
 ```python
 from dataclasses import replace
-from loopty.effects import Event, Sync, barrier, check
+from loopty.pipeline.effects import Event, Sync, barrier, check
 
 fill = Event("fill", "a", writes=("tile",))
 ready = Event("ready", "b")
@@ -84,7 +84,7 @@ The caller supplies the effects and synchronization guarantees. The check
 does not establish that participants reach a barrier at runtime or that an
 instruction implements a declared guarantee. See the [cooperative launch
 checks](cooperative.md) for a backend example and the [pipeline
-checker](../src/loopty/pipeline.py) for symbolic iteration spaces.
+checker](../src/loopty/pipeline/__init__.py) for symbolic iteration spaces.
 
 ## Edit guarantees as a recipe
 
@@ -94,8 +94,8 @@ participants. `substitute` replaces a group of edges together or removes
 them when the replacement is empty.
 
 ```python
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.synchronization import coalesce, narrow, substitute
 
 a = Event("fill", "A", writes=("tile",))

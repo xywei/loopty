@@ -1,4 +1,5 @@
-"""What a body's bytecode says about the statement running it (:mod:`loopty.bytecode`).
+"""What a body's bytecode says about the statement running it
+(:mod:`loopty.ir.bytecode`).
 
 The reading has to hold on every CPython loopty runs on, 3.12 to 3.14, whose
 instruction layouts differ. A layout this interpreter does not make is pinned
@@ -13,8 +14,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from loopty import Arr, bytecode
-from loopty.bytecode import UNKNOWN_CALL, called_function, for_targets, loops_back
+from loopty import Arr
+from loopty.ir import bytecode
+from loopty.ir.bytecode import UNKNOWN_CALL, called_function, for_targets, loops_back
 
 #: Statements enough that a ``for``'s body is longer than 255 instructions.
 LONG = 40

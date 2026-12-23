@@ -31,11 +31,11 @@ from lanky.prelude import Nat, Real
 import hand_terms as ht
 from lines import where
 from loopty import Arr, Fin, kernel, program, reduce_sum
-from loopty.handles import scope
-from loopty.isl_reading import declining
-from loopty.named import NAMEDISL
+from loopty.ir.handles import scope
+from loopty.ir.term import Access, Stmt, Term
 from loopty.schedule import IllegalCast, Schedule
-from loopty.term import Access, Stmt, Term
+from loopty.verify.isl_reading import declining
+from loopty.verify.named import NAMEDISL
 
 pytest.importorskip("loopy")
 
@@ -480,7 +480,7 @@ def staged_fiber_sums(
 def mapped_fiber_sums(
     first=0, mapping="{ [r, j] -> [q, k] : q = r + 3 and k = r + j }"
 ):
-    from loopty.flow import domain_set
+    from loopty.ir.flow import domain_set
 
     term = Schedule(staged_fiber_sums).term
     if first:
@@ -1049,7 +1049,7 @@ def read_local_result_at_zero(
 
 
 def test_the_realized_transfer_and_result_use_the_first_item(plain_opencl) -> None:
-    from loopty.reduction_endpoints import BodyAxis, local_reduction_endpoints
+    from loopty.verify.reduction_endpoints import BodyAxis, local_reduction_endpoints
 
     source = Schedule(sum_the_previous_row, target="opencl")
     tagged = plain_opencl.tag_inames(source.kernel, {"k": "l.0"})
@@ -1071,7 +1071,7 @@ def test_the_realized_transfer_and_result_use_the_first_item(plain_opencl) -> No
 
 
 def test_a_reduction_writer_and_body_are_validated_separately(plain_opencl) -> None:
-    from loopty.reduction_endpoints import inspect_reductions
+    from loopty.verify.reduction_endpoints import inspect_reductions
 
     source = Schedule(sum_the_previous_row, target="opencl")
     tagged = plain_opencl.tag_inames(source.kernel, {"k": "l.0"})

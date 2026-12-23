@@ -9,8 +9,8 @@ from lanky.ledger import Ledger, Status
 from loopy.kernel.instruction import HappensAfter
 from loopy.schedule import CallKernel, EnterLoop, RunInstruction
 
-from loopty.execution_evidence import SequentialScheduleCheck
-from loopty.storage_evidence import StorageOracle
+from loopty.verify.execution_evidence import SequentialScheduleCheck
+from loopty.verify.storage_evidence import StorageOracle
 from test_window import WINDOWS
 
 
@@ -184,7 +184,7 @@ def test_backend_verification_error_reaches_the_ledger(monkeypatch, c_check):
     def raises(unit):
         raise RuntimeError("planted scheduling failure")
 
-    monkeypatch.setattr("loopty.execution_evidence._linearized", raises)
+    monkeypatch.setattr("loopty.verify.execution_evidence._linearized", raises)
     (result,) = c_check.schedule.scheduled_facts()
     assert result.status is Status.ASSUMED
     assert "planted scheduling failure" in str(result.provenance["raised"])

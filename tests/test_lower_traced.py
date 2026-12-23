@@ -17,8 +17,8 @@ from lanky.prelude import Bool, Nat, Real
 
 from loopty import Arr, Fin, kernel
 from loopty import sum as reduce_sum
-from loopty.isl_reading import declining
-from loopty.named import as_isl_set, domains_of
+from loopty.verify.isl_reading import declining
+from loopty.verify.named import as_isl_set, domains_of
 
 pytest.importorskip("loopy")
 
@@ -39,7 +39,7 @@ def traced(name: str, module: str):
 
 
 def run(obj, **arguments):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     try:
         return LoopyExecutor().run(obj, **arguments)
@@ -50,8 +50,8 @@ def run(obj, **arguments):
 
 
 def test_a_traced_dense_kernel_lowers_runs_and_agrees() -> None:
-    from loopty.arr import Arr
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.ir.arr import Arr
     from loopty.schedule import Schedule
 
     axpy = traced("axpy", "axpy")
@@ -84,7 +84,7 @@ def test_a_traced_ragged_kernel_computes_the_sparse_product() -> None:
 
 
 def test_a_traced_reduction_is_split_tagged_and_reassociated() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule, UnbuildableSchedule
 
     spmv = traced("spmv", "spmv_min")
@@ -154,7 +154,7 @@ def test_two_reductions_over_one_binder_keep_their_own_domains() -> None:
     # points, reading two cells past the end of a two-cell array. A statement in
     # that position gets its own domain back as a predicate, which a reduction
     # cannot carry, so the second binder becomes an iname of its own instead.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     term = two_sums.trace()
     lowering = lower_generic(term, "c")
@@ -182,7 +182,7 @@ def test_a_reduction_whose_binder_is_unambiguous_keeps_the_name() -> None:
     # same name is already bound to a different domain.
     spmv = traced("spmv", "spmv_min")
     lowering = __import__(
-        "loopty.lower", fromlist=["lower_generic"]
+        "loopty.backends.lower", fromlist=["lower_generic"]
     ).lower_generic(spmv.trace(), "c")
     assert "j" in lowering.kernel.default_entrypoint.inames
 
@@ -210,14 +210,14 @@ def test_a_shadowed_reflected_bound_still_lowers_as_a_ragged_bound() -> None:
     # already is. Lowering has to follow the name the trace actually allocated:
     # recognizing ragged bounds by their spelling alone would declare this one
     # as a size argument nobody passes.
-    from loopty.arr import Arr as RuntimeArr
+    from loopty.ir.arr import Arr as RuntimeArr
 
     term = shadowed_bound.trace()
     (name,) = [symbol for symbol, _ in term.reflected]
     assert name != "nl_cnt_r"
 
     lowering = __import__(
-        "loopty.lower", fromlist=["lower_generic"]
+        "loopty.backends.lower", fromlist=["lower_generic"]
     ).lower_generic(term, "c")
     assert name not in lowering.value_args, lowering.value_args
     assert lowering.ragged == {"val": "off_cnt"}
@@ -281,8 +281,8 @@ def test_reading_through_offsets_is_ordered_against_writing_them(which) -> None:
     # instruction's dependences final the edge has to come from the access
     # collector, which lists that read, or loopy refuses the kernel with
     # VariableAccessNotOrdered; it now follows the body in both kernels.
-    from loopty.arr import Arr as RuntimeArr
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
+    from loopty.ir.arr import Arr as RuntimeArr
 
     term = which.trace()
     lowering = lower_generic(term, "c")
@@ -397,7 +397,7 @@ def test_two_statements_with_the_same_nested_binders_lower_and_run() -> None:
     # finish before it starts, and loopy stopped with a CycleError. The second
     # statement's binders get inames of their own, and the inner domain names
     # the renamed outer binder, not the first statement's ``i``.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     a = np.arange(12.0).reshape(3, 4)
     out = run(two_totals_one_spelling.trace(), a=a, b=2.0 * a, s=np.zeros(2))
@@ -491,7 +491,7 @@ def test_a_renamed_ragged_reduction_nests_under_its_own_row_loop() -> None:
     # over ``p``; its domain has to follow that loop's, as the first one's
     # follows ``q``'s, or loopy fixes the nesting up through a call islpy
     # deprecates.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     counts = [2, 0, 3]
     values = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
@@ -519,7 +519,7 @@ def test_a_renamed_ragged_reduction_is_still_a_ragged_fiber() -> None:
     # just as the first one's is. A hardware axis on it is the ragged-fiber case
     # under the name the step used; if the renamed sum were looked up under its
     # written name, ``j_0`` would pass for a loop with a known extent.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
     from loopty.schedule import Schedule, data_dependent_inames
 
     term = ragged_row_sums_twice.trace()
@@ -582,7 +582,7 @@ def test_a_ragged_bound_over_an_outer_reduction_binder_is_refused_by_name() -> N
     # reduction binder has no loop another instruction can run in. It used to
     # get as far as the run and fail there with loopy's "value argument
     # 'nl_cnt_q' was not given".
-    from loopty.lower import LoweringError
+    from loopty.backends.lower import LoweringError
 
     counts = [2, 0, 3]
     with pytest.raises(LoweringError, match=r"bounded by cnt\[q\].*binder of the"):
@@ -620,7 +620,7 @@ def test_a_ragged_domain_follows_the_loop_it_is_nested_in() -> None:
     # of ``j`` used to come after the domain of the second loop, ``p``, so
     # loopy made it a root and fixed the loop up through a call islpy
     # deprecates, and the run failed on that DeprecationWarning.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     counts = [2, 0, 3]
     out = run(
@@ -777,7 +777,7 @@ def test_a_guard_inside_the_inner_loop_narrows_only_its_statement() -> None:
 
 
 def test_statements_at_two_depths_agree_with_the_body_under_a_schedule() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     square = Arr.from_numpy(np.arange(12.0).reshape(3, 4))
@@ -789,7 +789,7 @@ def test_statements_at_two_depths_agree_with_the_body_under_a_schedule() -> None
 
 
 def test_the_inner_loop_is_its_own_domain_nested_in_the_outer_one() -> None:
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     domains = domains_of(
         lower_generic(after_inner.trace(), "c").kernel.default_entrypoint
@@ -978,7 +978,7 @@ def test_a_fiber_beside_a_statement_in_a_loop_of_its_row_lowers_and_runs() -> No
     # length is assigned, and the one beside the fiber was not, so ``r`` came
     # out in ``{ [r] }`` and in ``{ [r, i] }``, and lowering refused the kernel
     # for using ``r`` for two loops, which it does not (#53).
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     fn = fiber_then_other_in_a_loop_of_the_row
@@ -997,7 +997,7 @@ def test_a_fiber_beside_a_statement_in_a_loop_of_its_row_lowers_and_runs() -> No
 
 
 def test_every_statement_sharing_a_cut_loop_is_cut_alike() -> None:
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     domains = domains_of(
         lower_generic(
@@ -1021,7 +1021,7 @@ def test_a_loop_the_lowering_cannot_define_once_is_not_blamed_on_its_name(
     # Were a nest ever cut unalike again, the refusal says so, rather than
     # asking for a rename that does not exist: every statement that has ``r``
     # has the same loops around it, so ``r`` is one loop.
-    from loopty import lower
+    from loopty.backends import lower
 
     monkeypatch.setattr(
         lower,
@@ -1044,8 +1044,8 @@ def test_one_name_for_two_different_loops_is_refused_by_name() -> None:
 
     import pymbolic.primitives as prim
 
-    from loopty.lower import LoweringError, lower_generic
-    from loopty.term import Access
+    from loopty.backends.lower import LoweringError, lower_generic
+    from loopty.ir.term import Access
 
     term = after_inner.trace()
     inner, after = term.stmts
@@ -1330,7 +1330,7 @@ def test_a_reduction_object_two_statements_share_is_planned_in_each() -> None:
     # stopped with a CycleError.
     import dataclasses
 
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     term = two_sums_of_one_array.trace()
     first, second = term.stmts
@@ -1366,7 +1366,7 @@ def along_rows(
 
 def _domain_of(term, iname: str) -> isl.Set:
     """The loopy domain that defines ``iname`` in the lowered ``term``."""
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     for domain in domains_of(lower_generic(term, "c").kernel.default_entrypoint):
         if iname in domain.get_var_names(isl.dim_type.set):
@@ -1396,7 +1396,7 @@ def test_an_ilp_split_runs_its_lanes_in_one_loop_of_the_sum() -> None:
     # the three are updated in one loop over b, which is the instruction-level
     # parallelism the tag asks for. With b's domain nested in q, loopy opened
     # a loop over b per lane and ran the lanes one after another.
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
     from loopty.schedule import Schedule
 
     schedule = (
@@ -1432,7 +1432,7 @@ def test_a_sum_bounded_by_a_scalar_or_under_a_guard_names_no_loop() -> None:
     # A scalar is fixed for the call, as a size is; the guard's i < 3 is the
     # statement's own domain, which the sum's update runs within. So both
     # sums' loops hold every lane of an ilp split.
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
     from loopty.schedule import Schedule
 
     for each in (added_up, first_rows):
@@ -1528,14 +1528,14 @@ def keyword_parameter(long: Arr[Fin[n], Real]):  # noqa: F821
 def test_a_size_spelled_like_a_keyword_is_refused() -> None:
     # Only parameters used to be checked, so this reached the C compiler and
     # failed there, about generated code the user never wrote.
-    from loopty.lower import LoweringError, lower_generic
+    from loopty.backends.lower import LoweringError, lower_generic
 
     with pytest.raises(LoweringError, match=r"sizes long\b"):
         lower_generic(long_extent.trace(), "c")
 
 
 def test_a_loop_or_reduction_variable_spelled_like_a_keyword_is_refused() -> None:
-    from loopty.lower import LoweringError, lower_generic
+    from loopty.backends.lower import LoweringError, lower_generic
 
     with pytest.raises(LoweringError, match=r"loop variables double\b"):
         lower_generic(double_counter.trace(), "c")
@@ -1544,7 +1544,7 @@ def test_a_loop_or_reduction_variable_spelled_like_a_keyword_is_refused() -> Non
 
 
 def test_a_parameter_spelled_like_a_keyword_is_still_refused() -> None:
-    from loopty.lower import LoweringError, lower_generic
+    from loopty.backends.lower import LoweringError, lower_generic
 
     with pytest.raises(LoweringError, match=r"parameters long\b"):
         lower_generic(keyword_parameter.trace(), "c")
@@ -1570,7 +1570,7 @@ def test_names_c_reserves_by_their_spelling_are_refused() -> None:
     # ``_Generic`` live, and OpenCL C's ``__global``. Only the unprefixed
     # spellings were listed, so these passed the check and failed in the
     # compiler.
-    from loopty.lower import LoweringError, is_reserved, lower_generic
+    from loopty.backends.lower import LoweringError, is_reserved, lower_generic
 
     refused = r"sizes _Complex\b.*loop variables _Bool\b"
     with pytest.raises(LoweringError, match=refused):
@@ -1584,7 +1584,7 @@ def test_names_c_reserves_by_their_spelling_are_refused() -> None:
 
 
 def test_a_kernel_named_like_an_underscored_keyword_is_renamed_with_a_prefix() -> None:
-    from loopty.lower import _kernel_name
+    from loopty.backends.lower import _kernel_name
 
     # A suffix leaves ``_Generic_knl`` in the reserved space; a prefix does not.
     assert _kernel_name("_Generic", []) == "k_Generic"
@@ -1599,7 +1599,7 @@ def test_a_kernel_named_like_an_underscored_keyword_is_renamed_with_a_prefix() -
 
 
 def test_buffers_supply_strides_for_sizes_that_only_shapes_name():
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     @kernel
     def first_column(A: Arr[Fin[m], Fin[n], Real], y: Arr[Fin[m], Real]):  # noqa: F821
@@ -1631,7 +1631,7 @@ def test_buffers_supply_strides_for_sizes_that_only_shapes_name():
 
 
 def test_an_affine_index_into_a_product_extent_builds_for_both_targets():
-    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.backends.executor import LoopyExecutor, emit_code
 
     @kernel
     def inside(
@@ -1675,8 +1675,8 @@ def int_elements(c: Arr[Fin[n], int], y: Arr[Fin[n], Real]):  # noqa: F821
 def test_a_sort_that_is_a_free_name_is_refused_with_the_sort_to_write() -> None:
     # The sort used to reach the lowering as ``Var("float")``: no numpy dtype,
     # not an integral sort, and read as an ``exact`` index type by the ledger.
-    from loopty.lower import LoweringError, lower_generic
-    from loopty.trace import TraceError
+    from loopty.backends.lower import LoweringError, lower_generic
+    from loopty.ir.trace import TraceError
 
     with pytest.raises(TraceError, match=r"a: float.*write Real.*np\.float64"):
         scaled_by_float.trace()
@@ -1689,7 +1689,7 @@ def test_a_sort_that_is_a_free_name_is_refused_with_the_sort_to_write() -> None:
     # A hand-built term with such a sort is refused by the lowering, by name.
     from lanky.terms import Var
 
-    from loopty.term import Term
+    from loopty.ir.term import Term
 
     term = Term(
         name="bad", params=(("a", Var("float")),), sizes=(), stmts=(), post=None
@@ -1721,7 +1721,7 @@ def test_an_equality_guard_and_an_equality_condition_lower_and_run() -> None:
     # isl spells equality with one '='. The guard used to be handed to it as
     # 'i == 0' and tracing stopped on isl's syntax error, for a statement guard
     # and a reduction condition alike.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     @kernel
@@ -1753,7 +1753,7 @@ def test_a_guard_against_a_real_scalar_agrees_on_the_c_target() -> None:
     # The guard used to be a domain constraint, with a an integer parameter of
     # the compiled kernel, and at a = 2.5 the compiled run disagreed with the
     # native one by 1.0 at a cell. It is now a predicate on the real a.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     @kernel
@@ -1796,7 +1796,7 @@ def test_a_guard_that_reads_only_scalars_is_kept_in_the_compiled_kernel() -> Non
     # naming no iname out of the device function, into host code that
     # lp.ExecutableCTarget generates and never runs, so every one of these
     # wrote its cells whatever the scalar said.
-    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.backends.executor import LoopyExecutor, emit_code
     from loopty.schedule import Schedule
 
     @kernel

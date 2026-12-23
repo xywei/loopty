@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from loopty.handles import Handle
+from loopty.ir.handles import Handle
 from loopty.stdlib._common import check_int, check_ints
 from loopty.stdlib.contracts import Trial, _trial
 from loopty.stdlib.observations import Report, Result, compare
@@ -133,7 +133,7 @@ def compare_transforms(
 ) -> Interaction:
     """Attempt both orders and compare endpoints when both routes finish."""
     from loopty import IllegalCast
-    from loopty.rewriting import IllegalRewrite
+    from loopty.verify.rewriting import IllegalRewrite
 
     if not checks:
         raise ValueError("supply at least one comparison")
@@ -153,7 +153,7 @@ def record(name: str, schedule: Schedule) -> dict:
     """Describe one named recipe's result as JSON-compatible observations."""
     from hashlib import sha256
 
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     if type(name) is not str or not name:
         raise ValueError("choose a nonempty recipe name")

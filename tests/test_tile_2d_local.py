@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Fin, Real, Schedule, kernel, reduce_sum
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
+from loopty.perf.tools import analyze_schedule, assert_perf_budget
 from loopty.stdlib.transforms import tile_2d_local
-from loopty.tools import analyze_schedule, assert_perf_budget
 
 
 def _opencl_queue():

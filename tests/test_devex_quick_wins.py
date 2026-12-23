@@ -34,8 +34,8 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.compiled import PerformanceWarning
-from loopty.tools import check_against_native, inspect
+from loopty.backends.compiled import PerformanceWarning
+from loopty.perf.tools import check_against_native, inspect
 
 pytest.importorskip("loopy")
 
@@ -413,8 +413,8 @@ def test_core_reexports_match_canonical_objects() -> None:
     from lanky.prelude import Nat as LNat
     from lanky.prelude import Real as LReal
 
-    from loopty.launches import LaunchPlan as LLaunchPlan
-    from loopty.launches import launch_plan as l_launch_plan
+    from loopty.pipeline.launches import LaunchPlan as LLaunchPlan
+    from loopty.pipeline.launches import launch_plan as l_launch_plan
 
     assert Real is LReal
     assert Nat is LNat

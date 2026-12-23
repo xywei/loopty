@@ -8,7 +8,7 @@ from lanky.prelude import Int, Real
 from lanky.terms import render
 
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 
 @kernel

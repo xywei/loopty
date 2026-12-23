@@ -4,8 +4,8 @@ from pathlib import Path
 
 from examples.execution.exchange import direct, scratchpad
 
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
 
 BLOCK = Group("block", tuple(map(str, range(128))))
 WARPS = tuple(

@@ -15,10 +15,11 @@ import pymbolic.primitives as p
 from lanky.terms import structurally_equal
 
 from loopty import Schedule
-from loopty.contract import check_arguments, compiled_storage, resolve_sizes
-from loopty.instructions import Group
-from loopty.kernel import Kernel
-from loopty.lower import expr_children
+from loopty.backends.lower import expr_children
+from loopty.ir.contract import check_arguments, compiled_storage, resolve_sizes
+from loopty.ir.kernel import Kernel
+from loopty.ir.term import ArrType, Reduction
+from loopty.pipeline.instructions import Group
 from loopty.stdlib._common import (
     check_bool,
     check_direct_indices,
@@ -27,7 +28,6 @@ from loopty.stdlib._common import (
 )
 from loopty.stdlib.placement import _fixed, _slice, strips
 from loopty.stdlib.workers import serve
-from loopty.term import ArrType, Reduction
 
 
 def _formula(expr, axes, names, *, projections=None):

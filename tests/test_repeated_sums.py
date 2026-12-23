@@ -18,8 +18,8 @@ import pytest
 from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor
-from loopty.lower import _shared_sums, lower_generic, walk
+from loopty.backends.executor import LoopyExecutor
+from loopty.backends.lower import _shared_sums, lower_generic, walk
 from loopty.math import sqrt, where
 
 pytest.importorskip("loopy")
@@ -140,7 +140,7 @@ def _instructions(kern):
 
 
 def test_each_distinct_sum_is_one_instruction() -> None:
-    from loopty.lower import reductions_of
+    from loopty.backends.lower import reductions_of
 
     (stmt,) = blended.term.stmts
     occurrences = reductions_of(stmt.expr)
@@ -269,7 +269,7 @@ def test_sums_that_differ_in_a_literals_type_are_two_sums() -> None:
 
 
 def test_two_sums_alike_but_for_a_literals_type_keep_their_types() -> None:
-    from loopty.operations import ScalarLiteral
+    from loopty.ir.operations import ScalarLiteral
 
     _lowering, _statement, held = _instructions(two_precisions)
     assert len(held) == 3
@@ -313,7 +313,7 @@ def test_a_sum_chosen_by_a_sum_stays_in_the_statement() -> None:
 
 
 def test_a_message_names_the_statement_a_sum_is_computed_for(plain_opencl) -> None:
-    from loopty.handles import scope
+    from loopty.ir.handles import scope
 
     names = scope(apart)
     schedule = Schedule(apart, target="opencl").tag({names.i: "g.0"})

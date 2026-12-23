@@ -7,7 +7,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import LoopyExecutor, emit_code, exactness_of_output
+from loopty.backends.executor import LoopyExecutor, emit_code, exactness_of_output
 from loopty.math import abs, asinh, hypot
 
 

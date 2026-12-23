@@ -15,7 +15,7 @@ The [flux example](../examples/fusion.py) computes an intermediate array, then r
 ```python
 from examples.fusion import burgers_rhs as p
 from loopty import Schedule
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 s = Schedule(p, target="opencl")
 one = launch_plan(s)
@@ -42,7 +42,7 @@ One launch can still have several loops, and independent calls can run [side by 
 from __future__ import annotations
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 @kernel
 def chain(x: Arr[Fin[n], Real], a: Arr[Fin[n], Real],
@@ -63,10 +63,10 @@ Here `a` and `b` are caller-provided output buffers. A cut after a single-writer
 
 ## Compilation stages
 
-1. **Trace.** Loopty runs the Python body on symbolic arguments. [Program composition](../src/loopty/compose.py) gives the calls a common term with typed arrays, loop domains and guarded statements.
-2. **Schedule.** Loopty builds a [Loopy translation unit](../src/loopty/lower.py). Expression transforms can change the term and rebuild the lowering. Loop and storage transforms update the implementation alongside dependency checks and evidence.
-3. **Partition.** Optional boundaries separate complete phases. [The launch planner](../src/loopty/launches.py) inserts global barriers, then reads the ordered calls, instruction identifiers and local barriers from Loopy’s linearization. It checks that the requested instruction groups appear in the expected launches and that each launch has a generated program.
-4. **Build and execute.** Loopy generates code. The [compiled call](../src/loopty/compiled.py) binds concrete arrays, checks contracts, and submits work to the device. The launch list describes the computation. Runtime validation may enqueue additional work.
+1. **Trace.** Loopty runs the Python body on symbolic arguments. [Program composition](../src/loopty/ir/compose.py) gives the calls a common term with typed arrays, loop domains and guarded statements.
+2. **Schedule.** Loopty builds a [Loopy translation unit](../src/loopty/backends/lower.py). Expression transforms can change the term and rebuild the lowering. Loop and storage transforms update the implementation alongside dependency checks and evidence.
+3. **Partition.** Optional boundaries separate complete phases. [The launch planner](../src/loopty/pipeline/launches.py) inserts global barriers, then reads the ordered calls, instruction identifiers and local barriers from Loopy’s linearization. It checks that the requested instruction groups appear in the expected launches and that each launch has a generated program.
+4. **Build and execute.** Loopy generates code. The [compiled call](../src/loopty/backends/compiled.py) binds concrete arrays, checks contracts, and submits work to the device. The launch list describes the computation. Runtime validation may enqueue additional work.
 
 ## Current limits
 

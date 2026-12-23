@@ -7,8 +7,8 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, IllegalCast, Schedule, kernel
-from loopty.executor import emit_code
-from loopty.trace import TraceError
+from loopty.backends.executor import emit_code
+from loopty.ir.trace import TraceError
 
 
 @kernel

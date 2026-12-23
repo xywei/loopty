@@ -182,17 +182,21 @@ gemm_sched = (
 soa_sched = Schedule(cmatvec, target="c").split_complex()
 sym_sched = Schedule(matvec, target="c").fold_symmetric(matvec.j, parity="even_odd")
 
-# Derive recurrences / Clenshaw / Horner from textbook closed-form @kernels,
-# then compact recurrence history into shift registers with Schedule.ring_buffer:
+# Derive recurrences / Clenshaw / Horner / EFTs / minimax / Clifford from textbook
+# @kernels via the 9-verb loopty.derive API or pipeable rules, then compact
+# recurrence history into shift registers with Schedule.ring_buffer + compile_c():
 from loopty import derive
-from loopty.derive import FourierCosSin
+from loopty.derive import FourierCosSin, rules
 
-az_sched = (
-    derive(azimuthal_t2e)
-    .clenshaw("out", "m", family=FourierCosSin)
-    .schedule(target="c")
+az_recipe = rules.clenshaw("out", axis="m", family=FourierCosSin)
+d = derive(azimuthal_t2e) | az_recipe
+d.audit()  # asserts 0 REFUTED and every BOUNDED_APPROX certified <= tol
+
+az_fn = (
+    d.schedule(target="c")
     .ring_buffer("u", "t", mode="registers")
     .ring_buffer("v", "t", mode="registers")
+    .compile_c()
 )
 ```
 
@@ -352,7 +356,7 @@ error-prone and breaks parity with the full specification.
 **Do (The Loopty Way):**
 
 ```python
-from loopty.blocks import encoder_stack
+from loopty.pipeline.blocks import encoder_stack
 
 stack = encoder_stack(
     "encoder",
@@ -410,7 +414,7 @@ def scale_bad(x: Arr[Fin[N], np.float32], a: np.float32, y: Arr[Fin[N], np.float
 ```python
 import numpy as np
 from loopty import Arr, Fin, Schedule, dims, kernel
-from loopty.guards import All, Divisible, RangeBound
+from loopty.schedule.guards import All, Divisible, RangeBound
 
 N = dims("N")
 
@@ -463,8 +467,8 @@ Then model the entire multi-stage solver against the calibrated profile before
 tuning a single loop:
 
 ```python
-from loopty.profiler import calibrate_device
-from loopty.roofline import SolverStage, analyze_solver_roofline
+from loopty.perf.profiler import calibrate_device
+from loopty.perf.roofline import SolverStage, analyze_solver_roofline
 
 dev = calibrate_device("c")  # Reads cached calibration or measures live (< 1 s)
 
@@ -510,12 +514,12 @@ silently regress coalescing, vector width, or register spills.
 ```python
 from lanky.ledger import Status
 from loopty import IslOracle, Schedule, facts_for
-from loopty.contracts import (
+from loopty.verify.contracts import (
     assert_max_barriers,
     assert_tiled,
     assert_zero_spills,
 )
-from loopty.tcb_gate import verify_template_domain_contract
+from loopty.verify.tcb_gate import verify_template_domain_contract
 
 # 1. Verify kernel obligations statically (0 REFUTED) before scheduling.
 facts = facts_for(gemm.term, IslOracle())
@@ -613,6 +617,8 @@ accumulation over long reductions `K` where `K * eps_fp16` exceeds `tol` — are
 
 ## Where to go next
 
+- **Mathematical derivations (9 verbs, pipeable rules, Clifford):** [Mathematical derivations (`loopty.derive`)](derive.md)
+- **9-package architecture & boundaries:** [Where a change belongs](layers.md)
 - **Coding agent & developer playbook:** [skills/idiomatic-loopty/SKILL.md](../skills/idiomatic-loopty/SKILL.md)
 - **One-page syntax cheat sheet:** [Canonical recipes](idioms.md)
 - **GPU mapping & offline cost model:** [Coming from CUDA, OpenCL, or Loopy](for-gpu-experts.md)

@@ -15,7 +15,7 @@ from lanky.check import import_path
 from loopy.kernel.data import GroupInameTag
 from loopy.schedule import Barrier
 
-from loopty.isl_reading import declining
+from loopty.verify.isl_reading import declining
 
 
 @pytest.fixture(scope="module")
@@ -207,7 +207,7 @@ def test_private_stage_schedule_and_native_output(staged, rs_source):
 
 def test_reject_stale_route_wrong_owner_and_overwritten_source(rs_source):
     from loopty import Arr, Schedule, program
-    from loopty.storage import UnsupportedStoragePlan
+    from loopty.schedule.storage import UnsupportedStoragePlan
 
     demo, s = rs_source
 

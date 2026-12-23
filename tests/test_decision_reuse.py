@@ -8,7 +8,8 @@ import islpy as isl
 import pytest
 from examples.reshape_layouts import transpose as k
 
-from loopty import Schedule, oracle
+from loopty import Schedule
+from loopty.verify import oracle
 
 
 def test_reuse_page():

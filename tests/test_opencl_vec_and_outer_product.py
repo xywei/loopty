@@ -11,12 +11,12 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Fin, Nat, Schedule, Scratch, emit_code, kernel, reduce_sum
-from loopty.bytecode import for_targets, normalize_offset, overwritten_before_read
-from loopty.contracts import assert_zero_spills, enforce_contracts
-from loopty.cost_model import analyze_schedule
-from loopty.executor import LoopyExecutor
-from loopty.roofline import analyze_roofline
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.bytecode import for_targets, normalize_offset, overwritten_before_read
+from loopty.perf.cost_model import analyze_schedule
+from loopty.perf.roofline import analyze_roofline
 from loopty.stdlib.transforms import outer_product_tile
+from loopty.verify.contracts import assert_zero_spills, enforce_contracts
 
 # {{{ 1. CPython 3.12 PEP 659 FOR_ITER_GEN +2 f_lasti normalization
 
@@ -92,7 +92,7 @@ def test_py312_for_iter_gen_branched_fin_loop_no_trace_error():
 
 def test_site_key_invariant_under_simulated_for_iter_cache_shift(monkeypatch):
     """Tracer.site produces identical keys even if f_lasti shifts +2 between runs."""
-    import loopty.bytecode as bc
+    import loopty.ir.bytecode as bc
 
     # Verify normalize_offset collapses every inline CACHE slot in a real kernel
     # body back to its owning instruction's start offset.
@@ -121,7 +121,7 @@ def test_site_key_invariant_under_simulated_for_iter_cache_shift(monkeypatch):
     # both to the exact same site key (zero TraceError, zero c0_0 renaming).
     import importlib
 
-    trace_mod = importlib.import_module("loopty.trace")
+    trace_mod = importlib.import_module("loopty.ir.trace")
     for_offs = {ins.offset for ins in insns if ins.opname == "FOR_ITER"}
     seen_for_calls = {"n": 0, "shifted": 0}
     real_norm = bc.normalize_offset

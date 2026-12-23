@@ -234,8 +234,8 @@ def loopy_same_kernel(tile: str) -> Any:
     import loopy as lp
     from loopy.symbolic import IdentityMapper
 
-    from loopty.isl_reading import declining
-    from loopty.lower import _natural_power
+    from loopty.backends.lower import _natural_power
+    from loopty.verify.isl_reading import declining
 
     class Products(IdentityMapper):
         def map_power(self, expr: Any, *args: Any) -> Any:
@@ -485,7 +485,7 @@ def run_time(options: Any) -> int:
         if options.impl == "loopty":
             # loopty's targets generate their code with loopty's readings of
             # loopy's isl, which loopy has only inside this.
-            from loopty.isl_reading import declining
+            from loopty.verify.isl_reading import declining
 
             stack.enter_context(declining())
         timing = time_kernel(queue, knl, args, options.runs)
@@ -699,7 +699,7 @@ def run_record(options: Any) -> int:
 def run_agree(options: Any) -> int:
     """``agree``: loopty's kernels on what pytential gave sumpy, against its result."""
     from loopty import Arr
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     ex = example()
     data = np.load(options.reference)

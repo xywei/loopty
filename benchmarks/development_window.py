@@ -46,7 +46,7 @@ def describe_window(unit, storage, *, domain_of=None):
             "compiler flags or custom code require a separate comparison"
         )
     if domain_of is None:
-        from loopty.named import guarded_domain
+        from loopty.verify.named import guarded_domain
 
         def domain_of(kernel, instruction):
             dom = guarded_domain(
@@ -216,10 +216,10 @@ def compare_backend_window(schedule, lower):
     import islpy as isl
     from loopy.tools import LoopyKeyBuilder
 
-    from loopty.backend_evidence import InvalidStorageEvidence
-    from loopty.execution_evidence import _linearized
-    from loopty.materialization import Residence, check_residence
-    from loopty.storage_input import UnsupportedInput
+    from loopty.verify.backend_evidence import InvalidStorageEvidence
+    from loopty.verify.execution_evidence import _linearized
+    from loopty.verify.materialization import Residence, check_residence
+    from loopty.verify.storage_input import UnsupportedInput
 
     if schedule.target != "opencl":
         raise UnsupportedWindow("the development comparison supports the OpenCL target")

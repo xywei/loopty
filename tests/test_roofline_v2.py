@@ -10,14 +10,8 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Const, DType, Fin, Schedule, kernel, reduce_sum, scratch
-from loopty.contracts import (
-    PerformanceContractError,
-    assert_min_roofline_fraction,
-    check_contracts,
-    enforce_contracts,
-)
-from loopty.cost_model import DeviceProfile, analyze_schedule
-from loopty.roofline import (
+from loopty.perf.cost_model import DeviceProfile, analyze_schedule
+from loopty.perf.roofline import (
     HARDWARE_PROFILES,
     SolverRooflineReport,
     SolverStage,
@@ -25,6 +19,12 @@ from loopty.roofline import (
     analyze_solver_roofline,
     resolve_hardware_profile,
     suggest_optimizations,
+)
+from loopty.verify.contracts import (
+    PerformanceContractError,
+    assert_min_roofline_fraction,
+    check_contracts,
+    enforce_contracts,
 )
 
 F = DType("F", default=np.float64)
@@ -148,10 +148,10 @@ def test_lazy_import_hygiene_for_solver_roofline() -> None:
     """New solver roofline exports must not eagerly import loopy/islpy/pyopencl."""
     probe = """import sys
 import loopty
-import loopty.roofline
+import loopty.perf.roofline
 for name in ('SolverStage', 'SolverRooflineReport', 'analyze_solver_roofline'):
-    assert name in loopty.roofline.__all__, name
-    getattr(loopty.roofline, name)
+    assert name in loopty.perf.roofline.__all__, name
+    getattr(loopty.perf.roofline, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """
@@ -419,8 +419,8 @@ def test_reuse_tiling_skips_int32_index_arrays_and_small_tables() -> None:
 
 def test_unified_hopper_and_h200_bandwidth_constants() -> None:
     """roofline, cost_model, budget, and profiler must share one preset table."""
-    from loopty.budget import ROOFLINE_PROFILES
-    from loopty.profiler import _measurement_from_hardware_profile
+    from loopty.perf.budget import ROOFLINE_PROFILES
+    from loopty.perf.profiler import _measurement_from_hardware_profile
 
     for preset, expected_bw in (
         ("hopper_gpu", 3350.0),

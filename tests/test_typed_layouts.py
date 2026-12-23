@@ -12,8 +12,8 @@ from lanky.prelude import Real
 from lanky.terms import Var
 
 from loopty import Arr, Fin, IslOracle, Schedule, Where, kernel, layout
-from loopty.executor import LoopyExecutor
-from loopty.layout import LayoutError
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.layout import LayoutError
 from test_layout_buffers import carried, dof_rows
 
 storage_index = import_path(
@@ -173,7 +173,7 @@ def bad_coordinates(x: Arr[DOFS, Real, carried]):
 
 
 def test_bad_typed_coordinates_and_explicit_schedule_overrides_fail_before_writes():
-    from loopty.lower import LoweringError
+    from loopty.backends.lower import LoweringError
 
     with pytest.raises(LayoutError, match="outside"):
         _ = bad_coordinates.arg_types

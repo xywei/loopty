@@ -15,8 +15,8 @@ from lanky.prelude import Real
 from loopy.kernel.array import FixedStrideArrayDimTag
 
 from loopty import Schedule
-from loopty.named import as_isl_set
 from loopty.stdlib._common import check_real, is_dense_arr
+from loopty.verify.named import as_isl_set
 
 __all__ = ["Permutation", "Reflection", "permute", "reflect"]
 

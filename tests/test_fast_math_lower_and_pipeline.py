@@ -25,11 +25,11 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.fast_math import c_compiler_flags
-from loopty.isl_reading import declining
-from loopty.lower import _CudaFastExp2, _RealExp2, lower_generic
+from loopty.backends.fast_math import c_compiler_flags
+from loopty.backends.lower import _CudaFastExp2, _RealExp2, lower_generic
 from loopty.math import exp, exp2
 from loopty.pipeline import BufferSpec, _host_c_math_flags
+from loopty.verify.isl_reading import declining
 
 lp = pytest.importorskip("loopy")
 
@@ -192,7 +192,7 @@ def test_cuda_fast_math_respects_effective_fast_math_gating() -> None:
 # }}}
 
 
-# {{{ 2. Host C compile_pipeline uses loopty.fast_math.c_compiler_flags(...)
+# {{{ 2. Host C compile_pipeline uses loopty.backends.fast_math.c_compiler_flags(...)
 
 
 def _make_softmax_pipeline(name: str = "softmax_pipe") -> Pipeline:
@@ -242,7 +242,7 @@ def test_compile_pipeline_host_c_passes_c_compiler_flags(
     """Verify the exact cc invocation uses c_compiler_flags (never raw -ffast-math)."""
     import tempfile
 
-    import loopty._pipeline.arena as arena_mod
+    import loopty.pipeline.arena as arena_mod
 
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path / "loopty_cache"))
@@ -334,12 +334,12 @@ def test_compile_pipeline_host_c_fast_math_preserves_inf_and_nan(
 
 
 def test_pipeline_modularization_and_facade_identity() -> None:
-    import loopty._pipeline.arena as arena_mod
-    import loopty._pipeline.native_drivers as native_drivers_mod
-    import loopty._pipeline.protocol as protocol_mod
-    import loopty._pipeline.slicing as slicing_mod
-    import loopty._pipeline.wasm_driver as wasm_driver_mod
     import loopty.pipeline as facade
+    import loopty.pipeline.arena as arena_mod
+    import loopty.pipeline.native_drivers as native_drivers_mod
+    import loopty.pipeline.protocol as protocol_mod
+    import loopty.pipeline.slicing as slicing_mod
+    import loopty.pipeline.wasm_driver as wasm_driver_mod
 
     # Clean subsystem split: all facade __all__ symbols come from protocol,
     # arena, slicing, wasm_driver, or native_drivers
@@ -409,9 +409,9 @@ def test_import_loopty_remains_lazy_after_pipeline_split() -> None:
 import loopty
 forbidden = (
     "loopty.pipeline",
-    "loopty._pipeline",
-    "loopty._pipeline.protocol",
-    "loopty._pipeline.arena",
+    "loopty.pipeline",
+    "loopty.pipeline.protocol",
+    "loopty.pipeline.arena",
     "islpy",
     "loopy",
     "pyopencl",

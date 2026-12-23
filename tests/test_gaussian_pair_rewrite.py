@@ -7,7 +7,7 @@ import pytest
 from lanky.check import import_path
 
 from loopty import Schedule
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 
 @pytest.fixture(scope="module")

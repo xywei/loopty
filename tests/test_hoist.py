@@ -20,9 +20,9 @@ import pytest
 from lanky.prelude import Nat, Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.isl_reading import declining
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.math import ipow
+from loopty.verify.isl_reading import declining
 
 lp = pytest.importorskip("loopy")
 
@@ -201,8 +201,8 @@ def test_a_local_the_sum_reads_is_computed_once_per_point() -> None:
 
 
 def test_the_compiled_sum_adds_the_same_bits_as_before_and_as_numpy() -> None:
-    from loopty.hoist import hoist_invariants
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
+    from loopty.schedule.hoist import hoist_invariants
 
     # x is read twice in each term, and one temporary holds it for both
     code = body(emit_code(squares), "squares")

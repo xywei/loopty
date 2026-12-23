@@ -22,10 +22,10 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty._isl_quota import ENV_ISL_MAX_OPS
-from loopty.executor import emit_code
-from loopty.lower import _Keys, _ReplaceExprByKey
+from loopty.backends.executor import emit_code
+from loopty.backends.lower import _Keys, _ReplaceExprByKey
 from loopty.math import where
+from loopty.verify.isl_quota import ENV_ISL_MAX_OPS
 
 pytest.importorskip("loopy")
 

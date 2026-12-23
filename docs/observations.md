@@ -16,8 +16,8 @@ source schedule in a development checkout.
 from functools import partial
 from examples.fusion import burgers_rhs as p
 from loopty import Schedule
-from loopty.order import compare_order
-from loopty.slots import compare_slots
+from loopty.schedule.order import compare_order
+from loopty.schedule.slots import compare_slots
 from loopty.stdlib.observations import compare
 
 def fuse(s):
@@ -121,7 +121,7 @@ assert (failure.left, failure.right) == (1.0, 0.0)
 | `compare_rational` | Evaluates exact scalar functions at a **finite, nonempty** collection of supplied points. Each argument is passed as a `Fraction`. Inputs and outputs must be Python integers or `Fraction` values. Authors must keep intermediate operations exact. An internal conversion to float and back cannot be detected. |
 | `compare_outputs` | Compares actual arrays with the same shape and dtype. A difference identifies the first disagreeing cell or a shape or dtype mismatch. The second argument is the reference for tolerances. |
 
-The [numerical policy](../src/loopty/tolerance.py) compares floating-point
+The [numerical policy](../src/loopty/verify/tolerance.py) compares floating-point
 bits for `exact`, distinguishing signed zeros and accepting matching NaNs.
 `reassoc` and `approx` use the reference magnitude plus one, scaled by
 `1e-12` or `1e-6` respectively, for finite floating-point values. Tolerance

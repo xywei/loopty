@@ -7,7 +7,7 @@ from pathlib import Path
 from examples.execution.exchange import direct, scratchpad, simulate
 from scripts.graph_report import export_graphs, graph_report
 
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.contracts import compare_orders
 from loopty.stdlib.synchronization import substitute
 

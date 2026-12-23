@@ -20,11 +20,11 @@ from lanky.prelude import Int, Real
 
 from lines import where
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.flow import dependences
-from loopty.interpret import interpret
-from loopty.oracle import IslOracle
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.ir.flow import dependences
+from loopty.ir.interpret import interpret
 from loopty.schedule import IllegalCast
+from loopty.verify.oracle import IslOracle
 
 pytest.importorskip("loopy")
 
@@ -423,7 +423,7 @@ def test_a_write_through_a_map_that_keeps_rows_apart_is_tested() -> None:
 
 
 def test_the_interpreter_logs_the_cells_each_instance_touches() -> None:
-    from loopty.interpret import Touch
+    from loopty.ir.interpret import Touch
 
     log: list[Touch] = []
     interpret(scatter.term, inputs("scatter"), log=log)
@@ -986,7 +986,7 @@ def test_a_substitution_follows_the_producer_to_the_callers_conflicting_cell():
 
 
 def test_an_updates_own_reads_do_not_supply_a_carried_collision(monkeypatch):
-    from loopty import faithful
+    from loopty.verify import faithful
 
     monkeypatch.setattr(faithful, "SAMPLES", 0)
     schedule = Schedule(twice_and_added_back, sizes={"n": 4}).example(

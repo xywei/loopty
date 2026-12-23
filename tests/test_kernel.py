@@ -15,9 +15,9 @@ from lanky.terms import render
 
 import loopty
 from loopty import Arr, Fin, kernel, program
-from loopty.faithful import KIND
-from loopty.kernel import Kernel, KernelTheory, Program
-from loopty.trace import TraceError
+from loopty.ir.kernel import Kernel, KernelTheory, Program
+from loopty.ir.trace import TraceError
+from loopty.verify.faithful import KIND
 
 KERNELS = Path(__file__).parent / "kernels"
 

@@ -10,8 +10,8 @@ from benchmarks.development_window import (
 )
 from loopy.schedule import EnterLoop, LeaveLoop, RunInstruction
 
-from loopty.backend_evidence import InvalidStorageEvidence
-from loopty.execution_evidence import _linearized
+from loopty.verify.backend_evidence import InvalidStorageEvidence
+from loopty.verify.execution_evidence import _linearized
 from test_window import WINDOWS
 
 

@@ -1,6 +1,6 @@
 # Loopty
 
-[Documentation](https://xywei.github.io/loopty/) · [The Zen of Loopty](docs/zen.md) · [Agent skill](skills/idiomatic-loopty/SKILL.md) · [For GPU experts](docs/for-gpu-experts.md) · [Verified migration](docs/migrate.md) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
+[Documentation](https://xywei.github.io/loopty/) · [The Zen of Loopty](docs/zen.md) · [Mathematical derivations](docs/derive.md) · [Agent skill](skills/idiomatic-loopty/SKILL.md) · [For GPU experts](docs/for-gpu-experts.md) · [Verified migration](docs/migrate.md) · [Canonical recipes](docs/idioms.md) · [Loopty ❤️ Loopy](https://xywei.github.io/loopty/loopy.html) · [Elements](https://xywei.github.io/loopty/elements.html) · [Schedule inspector](https://xywei.github.io/loopty/inspect.html) · [Coming from Loopy or Triton](https://xywei.github.io/loopty/coming-from.html)
 
 **Pythonic HPC**
 
@@ -17,12 +17,45 @@
 
 [Run your first kernel](https://xywei.github.io/loopty/quickstart.html) · [Steps](https://xywei.github.io/loopty/steps.html) · [Step 7: Wasm Transformer](https://xywei.github.io/loopty/step-7.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
 
-Write numerical kernels in typed Python. Compose schedules, explore implementations, and check transformations against their mathematical specifications.
+Write numerical kernels in typed Python. Derive faster and numerically safer algorithms with proofs, compose hardware schedules, and check every transformation against the mathematical specification.
 
-| | Mathematical specification | Checked execution & memory plan |
-| :--- | :--- | :--- |
-| **Single kernel** | `@kernel` (index-space math; runs on NumPy) | `Schedule` (tiling, fusion, vectorization, GPU/Wasm mapping) |
-| **Multi-kernel** | `@program` (multi-kernel call graph) | `Pipeline` (liveness-colored arena, ISL demand slicing, single C/Wasm binary) |
+```text
+Textbook @kernel  ──▶  derive() (9 verified math verbs)  ──▶  Schedule / Pipeline (ISL + hardware)  ──▶  Compiled
+```
+
+| | Mathematical specification | Mathematical derivation ([`loopty.derive`](docs/derive.md)) | Checked execution & memory plan |
+| :--- | :--- | :--- | :--- |
+| **Single kernel** | `@kernel` (index-space math; runs on NumPy) | `derive(knl)` — 9 orthogonal verbs & pipeable `rules` across 3 soundness tiers (`EXACT`, `ACCURACY_RESCUE`, `BOUNDED_APPROX`), plus `dim_generic` & `clifford` | `Schedule` — tiling, `ring_buffer`, fusion, vectorization, precision/quantization, `compile_c`, OpenCL/CUDA/Wasm |
+| **Multi-kernel** | `@program` (multi-kernel call graph) | Compose derived kernels with `.explain()` / `.audit()` proof ledgers (`0 REFUTED`) | `Pipeline` — liveness-colored arena, ISL demand slicing, single zero-glue C/OpenCL/CUDA/Wasm binary |
+
+### The 3-Layer Zen in Action
+
+Start from a textbook `@kernel`, derive a faster/safer formulation via `loopty.derive` (e.g., Goertzel–Clenshaw recurrence elimination, Shewchuk exact geometric predicates, Ozaki INT8-to-FP64 exact splitting, or compile-time blade-pruned Clifford algebra `Cl(p, q, r)`), then lower straight to hardware with `Schedule.ring_buffer` and `Schedule.compile_c()`:
+
+```python
+from loopty import derive
+from loopty.derive import FourierCosSin, rules
+
+# Eliminate cos(m*phi)/sin(m*phi) via Goertzel-Clenshaw (EXACT), then compact
+# recurrence history into two scalar shift registers -> 4.47x native-C speedup, 0 REFUTED:
+d = (
+    derive(azimuthal_t2e)
+    .evaluate("out", axis="m", method="clenshaw", family=FourierCosSin)
+)
+d.audit()  # asserts 0 REFUTED and every BOUNDED_APPROX certified <= tol
+
+fn = (
+    d.schedule(target="c")
+    .ring_buffer("u", "t", mode="registers")
+    .ring_buffer("v", "t", mode="registers")
+    .compile_c()  # zero-copy native host C shared library
+)
+
+# Composable pipeable recipes work the same way:
+recipe = rules.clenshaw("out", axis="m", family=FourierCosSin) | rules.compensated_sum("out")
+```
+
+Read the full 9-verb & 3-soundness-tier guide in [Mathematical Derivations (`loopty.derive`)](docs/derive.md).
 
 Run a kernel on NumPy or compile it with Loopy for C, OpenCL, CUDA, or [standalone WebAssembly + SIMD128](docs/wasm.md). If a transformation would make a read run before its write, the diagnostic identifies the two iterations involved.
 
@@ -40,10 +73,9 @@ New to parallel computing? [Move six numbers](https://xywei.github.io/loopty/fir
 
 ```python
 import numpy as np
-from loopty import Arr, Schedule, dims, kernel, reduce_sum
-from loopty.executor import emit_code
+from loopty import Arr, Schedule, dims, emit_code, kernel, reduce_sum
+from loopty.perf.tools import analyze_schedule
 from loopty.stdlib.transforms import tile_2d_local
-from loopty.tools import analyze_schedule
 
 M, K, N = dims("M K N")
 
@@ -133,20 +165,39 @@ CostModelReport(gemm, target=opencl, device=generic_gpu)
     - [MEDIUM] EXCESSIVE_BARRIERS: High barrier overhead (2 total, 2 inside sequential loops) — Found 2 work-group barrier(s) with 2 inside sequential loop nest(s). Suggestion: Fuse consecutive local-memory stages, increase work per barrier via tiling/coarsening, or avoid unnecessary loop-carried __local synchronization.
 ```
 
-| CUDA / OpenCL | Loopty `Schedule` / `loopty.tools` |
+| CUDA / OpenCL | Loopty `Schedule` / `loopty.perf.tools` |
 | --- | --- |
 | `blockIdx` / `threadIdx` (`get_group_id` / `get_local_id`) | `.on_groups(loop, axis=...)` / `.on_items(loop, axis=...)` (or `.parallel_for(..., device="auto")`) |
 | `__shared__` + `__syncthreads()` (`__local` + `barrier`) | `.cache_local(k.A, at=..., pad=(0, 1))` or `tile_2d_local(...)` (barriers verified statically) |
 | Bank-conflict padding (`[16][17]`) | `pad=1` or `pad=(0, 1)` on `.cache_local` / `tile_2d_local` |
 | `#pragma unroll` | `.unroll(loop)` or `.unroll(loop, factor=4)` |
 | Vectorization (`vec` / SIMD) | `.vectorize(loop, width=4)` (`"vec"` on OpenCL, `#pragma omp simd` on C) |
-| Per-thread registers & register blocking | `.contract(acc, memory="private")` + strided `.split` + `.unroll` |
+| Per-thread registers & register blocking | `.contract(acc, memory="private")` + `.ring_buffer(..., mode="registers")` + `.unroll` |
 | Split-K & async H2D double buffering | `.split_reduce(..., parts=4)` + `stream_batches(..., slots=2, pinned=True)` |
 | Static occupancy & coalescing gates | `analyze_schedule(sched, device="generic_gpu")` / `assert_perf_budget(...)` |
-| Inspect device code & barriers | `loopty.tools.inspect(sched)` / `loopty.executor.emit_code(sched)` |
+| Inspect device code & barriers | `loopty.perf.tools.inspect(sched)` / `loopty.emit_code(sched)` |
 | Drop-in Loopy / PyOpenCL interop | `sched.kernel` (`loopy.TranslationUnit`) / `sched.launch(queue, ...)` |
 
-Adopt one kernel at a time in an existing PyOpenCL or Loopy codebase (zero framework rewrite), or trace NumPy-style expressions into a verified Loopty program with [`loopty.xp`](docs/array-expressions.md) when you prefer array syntax over explicit loops. Read the full hardware-control cookbook in [Coming from CUDA, OpenCL, or Loopy](docs/for-gpu-experts.md).
+Adopt one kernel at a time in an existing PyOpenCL or Loopy codebase (zero framework rewrite), or trace NumPy-style expressions into a verified Loopty program with [`loopty.ir.xp`](docs/array-expressions.md) when you prefer array syntax over explicit loops. Read the full hardware-control cookbook in [Coming from CUDA, OpenCL, or Loopy](docs/for-gpu-experts.md).
+
+## 9-Package Architecture
+
+`src/loopty/` is organized into **9 clean, acyclic packages** (enforced by `tests/test_package_boundary.py`, with a lazy `< 50 ms` root `import loopty`):
+
+```text
+src/loopty/
+├── __init__.py       # Minimal lazy public API (0 eager heavy imports)
+├── cli.py / math.py  # CLI (check, run, calibrate, cache, skill) & kernel math
+├── ir/               # Language, types, domains, Term IR, tracing, dim_generic, xp
+├── verify/           # ISL bridge, oracle, obligations, precision, roundoff, proof/TCB gates, contracts
+├── backends/         # Lowering, compiled, disk/build caches, native_c, SIMD, CUDA, OpenCL, Wasm
+├── schedule/         # Schedule transforms, ring_buffer, pack, batch, guards, fusion, quantize
+├── derive/           # 9-verb mathematical derivations (Waves A–F + clifford + rules)
+├── pipeline/         # Multi-kernel programs, blocks, arenas, slicing, launches, out-of-core
+├── perf/             # Roofline, cost model, calibration, autotile, autotune, evolve, tools/
+├── migrate/          # C / Python / Julia / Loopy lifters
+└── stdlib/           # Reusable standard library kernels, devices, identities, recipes
+```
 
 ## Computations and schedules
 
@@ -162,9 +213,9 @@ groups operations by purpose and links each one to its implementation.
 
 Reusable recipes live in `loopty.stdlib`. Benchmarking, device-keyed
 autotuning, code/occupancy inspection, parity verification, and launch tracing
-live in `loopty.tools` (`inspect`, `check_against_native`, `bench`,
+live in `loopty.perf.tools` (`inspect`, `check_against_native`, `bench`,
 `compare_schedules`, `tune`, `trace_launches`), strictly above the
-[core package](docs/layers.md).
+[core packages](docs/layers.md).
 
 For the philosophy and "Don't / Do" patterns behind idiomatic Loopty code (for
 both humans and coding agents), read [The Zen of Loopty](docs/zen.md) and the

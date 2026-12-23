@@ -87,6 +87,7 @@ GROUPS = {
         "laws": "Order laws",
     },
     "Transform": {
+        "derive": "Mathematical derivations",
         "array-expressions": "Array expressions",
         "selection": "Select expressions",
         "movement": "Move data",

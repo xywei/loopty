@@ -2,7 +2,7 @@
 
 ``@program`` used to run natively and restate its callees' postconditions,
 with no term and no lowering. Its term is now what its body does against
-placeholders (:mod:`loopty.compose`): the callees' statements in call order,
+placeholders (:mod:`loopty.ir.compose`): the callees' statements in call order,
 in the program's names, with an array the body makes as a temporary. That
 term lowers into one loopy kernel, and the compiled program is compared with
 the native one, as a kernel is.
@@ -27,10 +27,10 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.flow import dependences
-from loopty.lower import lower_generic
-from loopty.term import declared_layout
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.lower import lower_generic
+from loopty.ir.flow import dependences
+from loopty.ir.term import declared_layout
 
 # {{{ the kernels
 
@@ -547,7 +547,7 @@ def test_the_interpreter_runs_a_programs_term() -> None:
     # a temporary allocated at the arguments' sizes, it computes what the
     # program computes natively. solve's rows are read through their own
     # offsets, as spmv reads them, and not through the zeroed off.
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     for prog, make in ((burgers, burgers_inputs), (solve, csr_inputs)):
         native, interpreted = make(), make()
@@ -561,7 +561,7 @@ def test_the_interpreter_runs_a_programs_term() -> None:
 def test_the_interpreter_stores_a_temporary_as_both_runs_do() -> None:
     # f is float32 natively and compiled, so 1e8 + 1 is rounded to 1e8 in it,
     # and y comes out u. A float64 f in the interpreter kept the 1.
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     @program
     def round_trip(u, y):
@@ -1032,7 +1032,7 @@ def test_a_count_written_before_a_ragged_call_is_checked_at_that_call(target) ->
 
     native = arguments([2, 0, 3])
     changed(**native)
-    from loopty.interpret import CheckFailed, interpret
+    from loopty.ir.interpret import CheckFailed, interpret
 
     replayed = interpret(term, arguments([2, 0, 3]))
     np.testing.assert_array_equal(replayed["y"], native["y"].numpy())
@@ -1321,7 +1321,7 @@ def test_a_temporary_of_reals_is_stored_as_the_compiled_one_is() -> None:
 def test_every_sort_has_a_native_storage(sort, storage, holds, refused) -> None:
     # What a native array has to be stored as to hold what the compiled
     # temporary of the sort holds.
-    from loopty.contract import holds_natively, native_storage
+    from loopty.ir.contract import holds_natively, native_storage
 
     assert native_storage(sort) == np.dtype(storage)
     for dtype in holds:
@@ -1353,8 +1353,8 @@ def test_every_sort_that_lowers_has_a_native_storage(sort) -> None:
     # The lowering and the storage check know the same sorts, so no temporary
     # lowers unchecked. The compiled storage holds what the native one does,
     # but for Bool, whose compiled byte holds a truth value as a bool does.
-    from loopty.contract import holds_natively, native_storage
-    from loopty.lower import numpy_dtype
+    from loopty.backends.lower import numpy_dtype
+    from loopty.ir.contract import holds_natively, native_storage
 
     compiled = numpy_dtype(sort)
     assert native_storage(sort) is not None
@@ -1563,7 +1563,7 @@ def test_a_temporary_of_naturals_is_an_integer_natively() -> None:
 def test_the_interpreter_stores_a_temporary_of_any_sort_as_natively() -> None:
     # A complex temporary allocated as reals dropped rotate's quarter turn, and
     # a Bool one as reals refused ~.
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     @program
     def rotated(u, g):
@@ -1654,7 +1654,7 @@ def test_a_program_that_writes_no_parameter_is_refused() -> None:
 def test_a_program_restates_the_postconditions_of_a_program_it_calls() -> None:
     # wraps_clears's term is clear's statements, recorded in place through
     # clears, and so is its restatement of clear's postcondition.
-    from loopty.typing import postcondition_id
+    from loopty.verify.typing import postcondition_id
 
     assert [stmt.id for stmt in wraps_clears.term.stmts] == ["clear.S0"]
     assert wraps_clears.callees() == (clear,)
@@ -1846,7 +1846,7 @@ def test_a_faithful_program_is_tested_on_every_sample(prog) -> None:
     # parameters, which are its callees'; a temporary is the program's own.
     from lanky.ledger import Status
 
-    from loopty.faithful import SAMPLES
+    from loopty.verify.faithful import SAMPLES
 
     fact = faithful_of(prog)
     assert fact.status is Status.TESTED, fact.provenance
@@ -1937,7 +1937,7 @@ def test_a_sums_domain_before_its_clause_is_renamed_with_its_domain() -> None:
     # The clause narrows the sum's domain to t = 0, so the sum keeps the
     # domain it reads its bounds over beside it (#111). A program renames the
     # second call's sizes and bounds apart, in both.
-    from loopty.trace import reductions_in
+    from loopty.ir.trace import reductions_in
 
     sums = [
         reduction

@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Real
 
-import loopty.compiled as compiled_module
+import loopty.backends.compiled as compiled_module
 from loopty import Arr, Fin, Schedule, kernel
 
 pytest.importorskip("loopy")
@@ -47,7 +47,7 @@ def gather_wider(
 
 @pytest.fixture
 def counted(monkeypatch):
-    import loopty.contract as contract
+    import loopty.ir.contract as contract
 
     calls = []
     real = contract.check_arguments

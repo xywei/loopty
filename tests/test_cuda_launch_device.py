@@ -40,8 +40,8 @@ def test_an_argument_the_body_does_not_read_shifts_nothing() -> None:
     import loopy as lp
     from cuda.core import Device
 
-    import loopty.cuda
-    from loopty.cuda import CudaTarget
+    import loopty.backends.cuda
+    from loopty.backends.cuda import CudaTarget
 
     major, minor = Device(0).compute_capability
     knl = lp.make_kernel(
@@ -54,7 +54,7 @@ def test_an_argument_the_body_does_not_read_shifts_nothing() -> None:
          lp.GlobalArg("y", np.float64, shape=("n",))],
         target=CudaTarget(f"sm_{major}{minor}"), lang_version=(2018, 2))
     knl = lp.split_iname(knl, "i", 128, outer_tag="g.0", inner_tag="l.0")
-    kernel = loopty.cuda.compiled(knl)
+    kernel = loopty.backends.cuda.compiled(knl)
     assert kernel.signature == ("x", "n", "y")
     n = 1 << 12
     x = cp.arange(n, dtype=np.float64)

@@ -36,7 +36,7 @@ What links the layers:
 - ``reconstruct`` is the kernel. Its postcondition is what it stores: the
   copies, and the recurrence. That is decided from its term, since every
   cell of ``R`` is stored once and read only after its store
-  (``loopty.dataflow``), and with Lean, proved.
+  (``loopty.verify.dataflow``), and with Lean, proved.
 - ``@kernel(uses=[on_the_triangle])`` applies the claim to the
   postcondition: its copies and recurrence are two of the claim's
   hypotheses, so ``R[a, b] == D(a)(b)`` on the triangle for every ``D``
@@ -196,7 +196,7 @@ def rejected_interchange() -> Schedule:
 
 def main() -> int:
     """Reconstruct natively, compare with the derivatives, and run compiled."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
     from loopty.schedule import IllegalCast
 
     data = example_inputs()

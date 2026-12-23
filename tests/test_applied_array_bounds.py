@@ -7,7 +7,7 @@ from lanky import Fn, Nat, Real, claim
 from lanky.ledger import Status
 
 from loopty import Arr, Fin, Where, kernel
-from loopty.dataflow import APPLIED
+from loopty.verify.dataflow import APPLIED
 
 
 @claim
@@ -92,8 +92,8 @@ def test_the_same_claim_cannot_bind_its_two_index_family_to_one_axis():
 
     from lanky.terms import conjuncts
 
-    from loopty.dataflow import theorem_instances
-    from loopty.hypotheses import Hypothesis
+    from loopty.verify.dataflow import theorem_instances
+    from loopty.verify.hypotheses import Hypothesis
 
     term = copy_along_rows.term
     one_axis = tuple(

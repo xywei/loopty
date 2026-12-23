@@ -1,7 +1,7 @@
 """A postcondition decided from what the statements store (#113), and cited theorems.
 
 Where no cell of an array is stored twice, or read before its store, what each
-statement stores is what the kernel leaves (:mod:`loopty.dataflow`): its value
+statement stores is what the kernel leaves (:mod:`loopty.verify.dataflow`): its value
 equation. The postcondition is decided under them, a claim about reals with
 each equation an atom, and a theorem the kernel cites is applied to it. The
 first half needs no Lean; the second runs it, and skips without it.
@@ -25,8 +25,8 @@ from lanky.terms import render
 from conftest import close_lean
 from lines import named, where
 from loopty import Arr, Fin, kernel
-from loopty.dataflow import APPLIED, KIND, stores
 from loopty.schedule import IllegalCast
+from loopty.verify.dataflow import APPLIED, KIND, stores
 
 pytest.importorskip("loopy")
 
@@ -125,7 +125,7 @@ def test_the_value_equations_are_what_each_statement_stores_where_it_runs() -> N
 
 
 def test_the_isl_oracle_decides_the_postcondition_again() -> None:
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     (post,) = facts(kernels.scan, "postcondition")
     (single,) = facts(kernels.scan, KIND)
@@ -204,7 +204,7 @@ def test_a_cell_the_storing_instance_reads_first_is_read_before_its_store(
 
 def test_a_cell_no_statement_stores_leaves_the_claim_about_it_undecided() -> None:
     """``y[i] == 1`` past ``i = 3`` is what ``y`` held, which no equation says."""
-    from loopty.dataflow import decide_postcondition
+    from loopty.verify.dataflow import decide_postcondition
 
     (post,) = facts(kernels.first_three, "postcondition")
     assert post.status is not Status.DECIDED
@@ -226,7 +226,7 @@ def test_a_recurrence_with_its_sign_lost_is_no_atom_it_stores() -> None:
     """Refuted by the native runs, never decided: another equation than the stored."""
     (post,) = facts(kernels.lost_sign, "postcondition")
     assert post.status is Status.REFUTED
-    from loopty.dataflow import decide_postcondition
+    from loopty.verify.dataflow import decide_postcondition
 
     term = kernels.lost_sign.term
     found = stores(term, "lost_sign")
@@ -379,7 +379,7 @@ def test_a_kernel_computing_another_recurrence_gets_nothing_from_its_theorem() -
         "the postcondition of wrong_coefficient is refuted, and a claim is applied "
         "to one that holds"
     )
-    from loopty.dataflow import decide_postcondition
+    from loopty.verify.dataflow import decide_postcondition
 
     term = kernels.wrong_coefficient.term
     found = stores(term, "wrong_coefficient")
@@ -440,7 +440,7 @@ def test_a_conjunct_that_rounds_is_no_hypothesis_of_a_theorem_about_reals(
 def test_a_conjunct_reads_the_same_as_reals_where_nothing_in_it_rounds() -> None:
     from lanky.terms import conjuncts
 
-    from loopty.dataflow import exact
+    from loopty.verify.dataflow import exact
 
     assert all(
         exact(part, {"c", "R"}) for part in conjuncts(kernels.triangle.term.post)
@@ -531,8 +531,8 @@ def test_a_theorem_that_does_not_apply_gives_nothing() -> None:
 def test_a_matcher_that_raises_says_so_in_the_theorems_row(monkeypatch) -> None:
     # #234: an exception of the matcher was taken for a theorem that does not
     # apply, and said nothing
-    from loopty import dataflow
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
+    from loopty.verify import dataflow
 
     def broken(*args: Any, **kwargs: Any) -> list[Any]:
         raise RuntimeError("the matcher broke")
@@ -945,9 +945,9 @@ def test_lean_does_not_prove_a_read_by_the_storing_instance_is_after_its_store(
     import islpy as isl
     from lanky.ledger import Fact
 
-    from loopty import flow
-    from loopty.obligations import Stated, single_assignment_obligation
-    from loopty.oracle import Empty
+    from loopty.ir import flow
+    from loopty.verify.obligations import Stated, single_assignment_obligation
+    from loopty.verify.oracle import Empty
 
     term = kernels.in_place.term
     writers = tuple(stmt for stmt in term.stmts if stmt.assignee.array == "x")
@@ -1046,7 +1046,7 @@ def test_a_wrong_application_is_no_proof(lean: Any) -> None:
     """The claim turned round is no consequence of the theorem, and is not proved."""
     import dataclasses
 
-    from loopty.dataflow import Applied
+    from loopty.verify.dataflow import Applied
 
     (applied,) = facts(kernels.scan_cited, APPLIED)
     # the claim with its order turned round, which the theorem does not give

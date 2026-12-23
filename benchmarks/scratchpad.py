@@ -36,7 +36,7 @@ def emit():
     from lanky.prelude import Real
 
     from loopty import Arr, Fin, Schedule, kernel, program
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     @kernel
     def scale(
@@ -114,7 +114,7 @@ def emit():
 
 def _transpose():
     from loopty import Schedule, kernel, program
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     @kernel
     def direct(x: Arr[Fin[N], Fin[N], Real], y: Arr[Fin[N], Fin[N], Real]):

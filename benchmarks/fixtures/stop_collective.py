@@ -16,7 +16,7 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.collectives import reduce
 from loopty.stdlib.host_vectors import vectorize
 

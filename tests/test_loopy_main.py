@@ -1,15 +1,15 @@
 """loopty on loopy main, whose domains are namedisl sets (loopy #1023).
 
 loopy's main branch keeps a kernel's domains and assumptions as namedisl
-objects, and loopty keeps its own on islpy; :mod:`loopty.named` is where the
+objects, and loopty keeps its own on islpy; :mod:`loopty.verify.named` is where the
 two meet. These tests pin that crossing (nothing is lost either way), that
-loopy main still calls every name :mod:`loopty.isl_reading` puts a reading in
+loopy main still calls every name :mod:`loopty.verify.isl_reading` puts a reading in
 the place of, and the two things loopy main has to be told that loopy 2025.2
 did not. ``docs/loopy-main.md`` has the long form.
 
 They run where the installed loopy keeps its domains as namedisl sets
-(:data:`loopty.named.NAMEDISL`), and are skipped on loopy 2025.2, whose side
-of :mod:`loopty.named` ``tests/test_backend_pair.py`` pins.
+(:data:`loopty.verify.named.NAMEDISL`), and are skipped on loopy 2025.2, whose side
+of :mod:`loopty.verify.named` ``tests/test_backend_pair.py`` pins.
 """
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ import pymbolic.primitives as prim
 import pytest
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Schedule, isl_reading, kernel
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.lower import lower
-from loopty.named import (
+from loopty import Arr, Fin, Schedule, kernel
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.lower import lower
+from loopty.verify import isl_reading
+from loopty.verify.named import (
     NAMEDISL,
     aff_from_expr,
     as_isl,
@@ -123,7 +124,7 @@ def test_a_map_crosses_and_comes_back_with_every_name_and_constraint(text) -> No
 
 def test_an_object_namedisl_cannot_hold_is_refused_and_not_renamed() -> None:
     # Two dimensions of one name, or a loop named like a size: namedisl
-    # refuses both, which loopty's own objects never are (loopty.names), and
+    # refuses both, which loopty's own objects never are (loopty.ir.names), and
     # renames neither.
     twice = isl.Set("{ [i, j] : 0 <= i < j < 4 }").set_dim_name(
         isl.dim_type.set, 1, "i"
@@ -192,7 +193,7 @@ def squared_index(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
 
 
 def test_loopy_main_calls_every_reading_loopty_puts_in_its_place(monkeypatch) -> None:
-    # Each reading of loopty.isl_reading takes the place of a name of loopy's
+    # Each reading of loopty.verify.isl_reading takes the place of a name of loopy's
     # and applies only where loopy calls that name: a method of its reader,
     # get_insn_domain as the bounds check imports it, the guard as its module
     # finds it. A name loopy stopped calling, renamed or imported elsewhere,

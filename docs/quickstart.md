@@ -702,7 +702,7 @@ and `expm1` and `log1p`, and `loopty.library` has `hankel1`, written in
 Python as `bessel_j + 1j * bessel_y`:
 
 ```python
-from loopty.library import hankel1
+from loopty.ir.library import hankel1
 from loopty.math import bessel_j
 
 @kernel
@@ -824,24 +824,24 @@ def gamma(x: Real) -> Real:
 
 | what | where |
 |---|---|
-| index types, layouts, isl sets | `src/loopty/idx.py` |
-| runtime arrays, dense and ragged | `src/loopty/arr.py` |
-| polyhedral domains, their layouts | `src/loopty/domain.py` |
-| the Term IR | `src/loopty/term.py` |
-| tracing a body | `src/loopty/trace.py` |
+| index types, layouts, isl sets | `src/loopty/ir/idx.py` |
+| runtime arrays, dense and ragged | `src/loopty/ir/arr.py` |
+| polyhedral domains, their layouts | `src/loopty/ir/domain.py` |
+| the Term IR | `src/loopty/ir/term.py` |
+| tracing a body | `src/loopty/ir/trace/__init__.py` |
 | elementary functions, numpy's in both runs | `src/loopty/math.py` |
-| functions of a target's library, with a Python reference | `src/loopty/library.py` |
-| constant tables a kernel reads | `src/loopty/table.py` |
-| a program's term, composed from its calls | `src/loopty/compose.py` |
-| a kernel called in a kernel's loop, inlined | `src/loopty/calls.py` |
-| facts that travel: hypotheses decided by isl | `src/loopty/hypotheses.py` |
-| footprints and dependences | `src/loopty/flow.py` |
-| typing rules, the facts | `src/loopty/typing.py` |
-| the isl oracle and its witnesses | `src/loopty/oracle.py` |
-| lowering to loopy | `src/loopty/lower.py` |
-| transformations as casts | `src/loopty/schedule.py` |
-| a sum split, kept running and offset: streaming, derived | `src/loopty/streaming.py` |
-| running and differential testing | `src/loopty/executor.py` |
+| functions of a target's library, with a Python reference | `src/loopty/ir/library.py` |
+| constant tables a kernel reads | `src/loopty/ir/table.py` |
+| a program's term, composed from its calls | `src/loopty/ir/compose.py` |
+| a kernel called in a kernel's loop, inlined | `src/loopty/ir/calls.py` |
+| facts that travel: hypotheses decided by isl | `src/loopty/verify/hypotheses.py` |
+| footprints and dependences | `src/loopty/ir/flow.py` |
+| typing rules, the facts | `src/loopty/verify/typing.py` |
+| the isl oracle and its witnesses | `src/loopty/verify/oracle.py` |
+| lowering to loopy | `src/loopty/backends/lower.py` |
+| transformations as casts | `src/loopty/schedule/schedule.py` |
+| a sum split, kept running and offset: streaming, derived | `src/loopty/schedule/streaming.py` |
+| running and differential testing | `src/loopty/backends/executor.py` |
 
 Everything above runs on the C target, which is what a laptop has. The same
 kernels and the same schedules on real OpenCL devices, with the commands and the
