@@ -70,7 +70,6 @@ from loopty.schedule.helpers import (
     _prev_pow2,
     _replaying,
     _resolve_device_object,
-    _set_over,
     _sizes_text,
     _slot_pair_text,
     _steps_text,
@@ -187,6 +186,7 @@ from loopty.schedule.dependences import (  # noqa: F401
     _zeros_ids,
     _zeros_tags,
 )
+from loopty.schedule.nest import nest_of
 from loopty.schedule.records import (  # noqa: F401
     _C_TARGETS,
     _GPU_TARGETS,
@@ -230,7 +230,6 @@ from loopty.schedule.space import (
     _codegen_nests,
     _coefficients,
     _embed,
-    _instances,
     _Layout,
     _nests,
     _step_map,
@@ -317,44 +316,16 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._code_origin = self._code
         self._strides: dict[str, str] = {}
 
-        stmt_ids = tuple(stmt.id for stmt in self._term.stmts)
-        self._layout = _Layout(
-            stmt_ids=stmt_ids,
-            coords={stmt.id: tuple(stmt.inames) for stmt in self._term.stmts},
-        )
-        self._domains = {stmt.id: _set_over(stmt) for stmt in self._term.stmts}
-        self._instances = _instances(self._term, self._layout, self._domains)
+        #: The term's instances, their order and their dependences
+        nest = nest_of(self._term)
+        if kept is not None:
+            nest.keep(kept)
+        self._layout = nest.layout
+        self._domains = dict(nest.domains)
+        self._instances = nest.instances
         self._origin = self._instances
         self._origin_layout = self._layout
-
-        seen_order: list[str] = []
-        edges: dict[str, set[str]] = {}
-        indeg: dict[str, int] = {}
-        for stmt in self._term.stmts:
-            for iname in stmt.inames:
-                if iname not in indeg:
-                    seen_order.append(iname)
-                    edges[iname] = set()
-                    indeg[iname] = 0
-            for prev_name, next_name in zip(
-                stmt.inames, stmt.inames[1:], strict=False
-            ):
-                if next_name not in edges[prev_name]:
-                    edges[prev_name].add(next_name)
-                    indeg[next_name] += 1
-        # Topological order with first-seen tie-breaking so every statement's
-        order: list[str] = []
-        remaining = list(seen_order)
-        while remaining:
-            ready = next((n for n in remaining if indeg[n] == 0), None)
-            if ready is None:
-                order.extend(remaining)
-                break
-            order.append(ready)
-            remaining.remove(ready)
-            for nxt in edges[ready]:
-                indeg[nxt] -= 1
-        self._order = order
+        order = self._order = list(nest.order)
         #: The loop order the term was written in, which the source order of
         self._origin_order = tuple(order)
         self._records: tuple[Step, ...] = ()
@@ -415,59 +386,37 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._buildable_pending: tuple[Any, ...] | None = None
         self._examples: dict[str, Any] | None = None
 
-        params = set()
-        for domain in self._domains.values():
-            params |= set(domain.get_var_names(isl.dim_type.param))
-        self._params = params
+        self._params = set(nest.params)
 
         self._before_cache: isl.Map | None = None
-        if kept is None:
-            before = self._before
         #: The arrays :meth:`substitute` computed where they are read, and
         self._substituted: tuple[str, ...] = ()
         self._substitution_input: Schedule | None = None
         self._gone: frozenset[str] = frozenset()
         #: The arrays :meth:`contract` keeps in a window, and each window.
         self._windows: dict[str, Window] = {}
-        self._deps = (
-            kept["deps"]
-            if kept is not None
-            else _dependences(self._term, self._layout, self._instances, before, params)
-        )
+        self._deps = nest.deps
         #: The pairs of updates of one cell, which need no order but may not
-        self._updates = (
-            kept["updates"]
-            if kept is not None
-            else _updates(self._term, self._layout, self._instances, before, params)
-        )
+        self._updates = nest.updates
         #: The arrays whose updates :meth:`atomic` made atomic.
         self._atomic: frozenset[str] = frozenset()
         #: What the term touched on each example input, logged once and
         self._logged: dict[str, Any] = {}
         #: Pairs that only work items can separate (see :func:`_work_items`).
-        self._within = (
-            kept["within"]
-            if kept is not None
-            else _within_instances(self._term, self._layout, self._instances, params)
-        )
-        if kept is not None:
-            self._deps_total, self._flow_note = kept["checked"]
-        else:
-            self._deps_total, self._flow_note = _cross_check(
-                self._term, _union(dep.relation for dep in self._deps)
+        self._within = nest.within
+        self._deps_total, self._flow_note = nest.checked
+        if kept is None and entry is not None:
+            build_cache.write(
+                entry,
+                self._term,
+                {
+                    "lowering": self._lowering,
+                    "deps": self._deps,
+                    "updates": self._updates,
+                    "within": self._within,
+                    "checked": (self._deps_total, self._flow_note),
+                },
             )
-            if entry is not None:
-                build_cache.write(
-                    entry,
-                    self._term,
-                    {
-                        "lowering": self._lowering,
-                        "deps": self._deps,
-                        "updates": self._updates,
-                        "within": self._within,
-                        "checked": (self._deps_total, self._flow_note),
-                    },
-                )
         self._reindex = isl.Map.identity(
             self._instances.get_space().map_from_set()
         ).intersect_domain(self._instances)
@@ -541,6 +490,10 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def _before(self) -> isl.Map:
         cached = self.__dict__.get("_before_cache")
         if cached is None:
+            nest = nest_of(self._term)
+            if self._layout is nest.layout and self._order == nest.order:
+                self._before_cache = nest.before
+                return nest.before
             time = _time_map(self._layout, self._order, {})
             lex = isl.Map.lex_lt(time.get_space().range())
             cached = (

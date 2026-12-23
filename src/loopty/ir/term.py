@@ -855,6 +855,8 @@ class ExpandedReduction:
     exactness: str
     is_integer: bool
     reassociates: bool
+    #: The binders of the sum that became loops, and the names they got.
+    binders: tuple[str, ...]
     expanded_binders: tuple[str, ...]
     outer_loops: tuple[str, ...]
     inner_loops: tuple[str, ...]
@@ -1274,6 +1276,7 @@ def expand_reduction_term(
             unnarrowed=red.unnarrowed,
             clause=red.clause,
             outer=None,
+            dtype=red.dtype,
         )
         acc_expr = Add((lhs, inner_red))
         acc_unnarrowed = stmt.unnarrowed
@@ -1643,6 +1646,7 @@ def expand_reduction_term(
         exactness=red.exactness,
         is_integer=is_integer,
         reassociates=reassociates,
+        binders=tuple(expanded_binders),
         expanded_binders=promoted_binders,
         outer_loops=outer,
         inner_loops=acc_inner,
