@@ -344,10 +344,10 @@ _ROUNDS = "its result is approximate; test_approximate_steps compares within a b
 NOT_TRIED: dict[str, str] = {
     **dict.fromkeys(
         (
-            "artifact_facts", "check_contracts", "enforce_contracts", "example",
-            "explain", "fact_id", "facts", "listing", "precision_report", "profile",
-            "require_buildable", "roofline", "scheduled_facts", "storage_facts",
-            "suggest_optimizations",
+            "artifact_facts", "certify", "check_contracts", "enforce_contracts",
+            "example", "explain", "fact_id", "facts", "listing", "precision_report",
+            "profile", "require_buildable", "roofline", "scheduled_facts",
+            "storage_facts", "suggest_optimizations",
         ),
         _READS,
     ),
