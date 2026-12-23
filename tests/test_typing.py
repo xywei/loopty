@@ -13,6 +13,7 @@ from lines import said
 from loopty import Arr, Fin, reduce_sum
 from loopty.ir.trace import trace
 from loopty.verify import typing as rules
+from loopty.verify.decided import Claim
 from loopty.verify.oracle import IslOracle, Monotone, Subset
 
 KERNELS = Path(__file__).parent / "kernels"
@@ -57,7 +58,7 @@ def test_an_affine_access_states_a_subset_obligation() -> None:
     in_bounds = [f for f in facts if f.kind == "in-bounds"]
     assert len(in_bounds) == 2
     assert all(isinstance(f.term, Subset) for f in in_bounds)
-    assert all(f.status is Status.ASSUMED for f in in_bounds)
+    assert all(isinstance(f, Claim) for f in in_bounds)
 
 
 def test_isl_decides_the_affine_obligations() -> None:
@@ -844,7 +845,7 @@ def test_a_write_into_a_fin_array_is_refuted_where_it_leaves_the_sort() -> None:
     from lanky.ledger import Ledger
 
     _, facts = facts_of(self_perm)
-    sort, read = gathered(facts)
+    sort, read = gathered(settled(facts))
     assert sort.id == "element-sort:self_perm:S0:perm[i]"
     # the statement's text says the value, since it is not shortened
     written = said(self_perm, "perm[i] = i + 1")
@@ -870,7 +871,7 @@ def test_a_write_that_keeps_the_sort_is_decided_and_so_is_the_read() -> None:
     from lanky.ledger import Ledger
 
     _, facts = facts_of(reversed_perm)
-    sort, read = gathered(facts)
+    sort, read = gathered(settled(facts))
     ledger = Ledger(settled(facts))
     assert ledger[sort.id].status is Status.DECIDED
     assert ledger[sort.id].decided_by == "isl"
@@ -880,7 +881,7 @@ def test_a_write_that_keeps_the_sort_is_decided_and_so_is_the_read() -> None:
 
 def test_a_value_read_from_an_array_of_the_sort_is_a_point_of_it_by_type() -> None:
     _, facts = facts_of(copied_perm)
-    sort, read = gathered(facts)
+    sort, read = gathered(settled(facts))
     assert sort.status is Status.DECIDED
     assert sort.decided_by == "type"
     assert sort.statement.endswith("by type (other[i] : Fin(n))")
@@ -892,7 +893,7 @@ def test_a_value_isl_cannot_state_leaves_the_read_assumed() -> None:
     from lanky.ledger import Ledger
 
     _, facts = facts_of(squared_perm)
-    sort, read = gathered(facts)
+    sort, read = gathered(settled(facts))
     assert sort.status is Status.ASSUMED
     assert sort.term is None
     assert "not quasi-affine" in sort.provenance["reason"]

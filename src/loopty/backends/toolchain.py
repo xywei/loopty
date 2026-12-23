@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.metadata
 import platform as _stdlib_platform
+import re
 
 #: The packages whose versions are part of a platform's identity.
 _PACKAGES = ("loopty", "loopy", "islpy", "pymbolic", "numpy", "lanky", "codepy")
@@ -18,6 +19,31 @@ def compiler_kind(version: str) -> str:
     if "gcc" in text or "free software foundation" in text or "(gcc)" in text:
         return "gcc"
     return "cc"
+
+
+#: The name, packager and version a GCC of any name prints first, as in
+#: ``cc (Debian 14.2.0-19) 14.2.0``.
+_GCC_VERSION = re.compile(r"\S+ \((?!ICC\)).*?\) (\d+)\.\d")
+
+
+def workaround_flags(version: str) -> tuple[str, ...]:
+    """The flags that keep a compiler from miscompiling loopty's C.
+
+    GCC 14, 15 and 16 split a loop whose first two iterations are special, as
+    ``if (j == 0) ... else if (j == 1) ... else ...``, and at ``-O3`` can compute
+    an iteration wrongly. No GCC without the fault is known after 13, so every
+    later one is built without the pass. ``version`` is the first line of the
+    compiler's ``--version``.
+    """
+    gcc = None if compiler_kind(version) == "clang" else _GCC_VERSION.match(version)
+    return ("-fno-split-loops",) if gcc and int(gcc[1]) >= 14 else ()
+
+
+def compiler_workarounds(cc: str) -> tuple[str, ...]:
+    """:func:`workaround_flags` of the compiler that ``cc`` runs, asked once."""
+    from loopty.backends.disk_cache import compiler_identity
+
+    return workaround_flags(compiler_identity(cc)[1])
 
 
 def libm() -> str:

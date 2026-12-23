@@ -1313,6 +1313,7 @@ class Compiled:
         )
         from loopty.backends.names import executor as safe_executor
         from loopty.pipeline.launches import LaunchPlan
+        from loopty.verify.decided import basis_of
         from loopty.verify.isl_reading import declining
 
         plan = obj if isinstance(obj, LaunchPlan) else None
@@ -1334,6 +1335,8 @@ class Compiled:
                 "OpenCL call keeps for the command queue. Rename the parameter"
             )
         self._source = obj
+        #: What the build rests on that is not proved, and what was waived.
+        self.basis = basis_of(obj, checked_by_calls=True)
         self._term = term
         self._lowering = lowering
         self._target = target
@@ -2867,7 +2870,12 @@ class PolymorphicCompiled:
         _once_all: bool = False,
         _static_inputs: tuple[str, ...] = (),
         _auto_once: bool = False,
+        _waivers: Mapping[str, str] | None = None,
     ) -> None:
+        from loopty.verify.decided import held_waivers
+
+        # A specialization is built when it is first called.
+        self._waivers = held_waivers() if _waivers is None else _waivers
         self._schedule = schedule
         self._source = schedule._source
         self._target = schedule.target
@@ -2964,6 +2972,11 @@ class PolymorphicCompiled:
         return self._require_representative(".offsets_dtypes").offsets_dtypes
 
     @property
+    def basis(self) -> Any:
+        """What the active/default specialization rests on that is not proved."""
+        return self._require_representative(".basis").basis
+
+    @property
     def contract(self) -> tuple[str, ...]:
         """Argument contract lines of the active/default specialization."""
         return self._require_representative(".contract").contract
@@ -3001,6 +3014,7 @@ class PolymorphicCompiled:
                 _once_all=True,
                 _static_inputs=self._static_inputs,
                 _auto_once=self._auto_once,
+                _waivers=self._waivers,
             )
         merged = tuple(dict.fromkeys((*self._once, *names)))
         return PolymorphicCompiled(
@@ -3010,6 +3024,7 @@ class PolymorphicCompiled:
             _once_all=self._once_all,
             _static_inputs=self._static_inputs,
             _auto_once=self._auto_once,
+            _waivers=self._waivers,
         )
 
     def with_static_inputs(self, *names: str) -> PolymorphicCompiled:
@@ -3030,6 +3045,7 @@ class PolymorphicCompiled:
             _once_all=self._once_all,
             _static_inputs=merged,
             _auto_once=self._auto_once,
+            _waivers=self._waivers,
         )
 
     def auto_checking_once(self) -> PolymorphicCompiled:
@@ -3041,6 +3057,7 @@ class PolymorphicCompiled:
             _once_all=self._once_all,
             _static_inputs=self._static_inputs,
             _auto_once=True,
+            _waivers=self._waivers,
         )
 
     def _apply_policies(self, compiled: Any) -> Any:
@@ -3058,12 +3075,17 @@ class PolymorphicCompiled:
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Compiled | PolymorphicCompiled:
         """Bind some or all ``DType`` / ``Const`` parameters and compile."""
+        from loopty.verify.decided import under_waivers
+
         spec_sched = self._schedule.specialize(mapping, **bindings)
-        return self._apply_policies(spec_sched.compiled(self._ctx_or_queue))
+        with under_waivers(self._waivers):
+            return self._apply_policies(spec_sched.compiled(self._ctx_or_queue))
 
     def _get_compiled(
         self, type_bindings: Mapping[Any, Any], const_values: Mapping[str, Any]
     ) -> Compiled:
+        from loopty.verify.decided import under_waivers
+
         key = (
             tuple(sorted((dt.name, val) for dt, val in type_bindings.items())),
             tuple(sorted(const_values.items())),
@@ -3074,7 +3096,10 @@ class PolymorphicCompiled:
                 self._cache.move_to_end(key)
                 return found
             spec_sched = self._schedule.specialize(type_bindings, **const_values)
-            compiled = self._apply_policies(spec_sched.compiled(self._ctx_or_queue))
+            with under_waivers(self._waivers):
+                compiled = self._apply_policies(
+                    spec_sched.compiled(self._ctx_or_queue)
+                )
             self._cache[key] = compiled
             self._cache.move_to_end(key)
             while len(self._cache) > self._cache_max:
@@ -3286,6 +3311,7 @@ class AdaptiveCompiled:
         from loopty.backends.device_contract import CallContract
         from loopty.backends.executor import ArgumentPlan, _entry_offsets
         from loopty.schedule import _resolve_device_object
+        from loopty.verify.decided import check_basis, held_waivers
 
         plan = getattr(schedule, "_workgroup_plan", None)
         if plan is None:
@@ -3298,6 +3324,9 @@ class AdaptiveCompiled:
                 "AdaptiveCompiled requires target='opencl'"
             )
         schedule.require_buildable()
+        #: What the build rests on that is not proved, and what was waived.
+        self.basis = check_basis(schedule, checked_by_calls=True)
+        self._waivers = held_waivers()
         if ctx_or_queue is None:
             raise TypeError(
                 f"{schedule!r} runs on an OpenCL device, and a compiled "
@@ -3638,6 +3667,8 @@ class AdaptiveCompiled:
         return result
 
     def _get_variant(self, tile: tuple[int, int]) -> Compiled:
+        from loopty.verify.decided import under_waivers
+
         """Build or fetch the cached :class:`Compiled` variant for ``tile``."""
         from loopty.schedule import _apply_wg_tile
 
@@ -3659,7 +3690,8 @@ class AdaptiveCompiled:
                     if self._queue is not None
                     else _inner_context(self._context)
                 )
-                base_compiled = Compiled(sched, binding)
+                with under_waivers(self._waivers):
+                    base_compiled = Compiled(sched, binding)
                 self._variants[tile] = base_compiled
             if self._once_all:
                 variant = base_compiled.checking_once()

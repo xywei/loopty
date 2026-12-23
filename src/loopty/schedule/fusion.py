@@ -1106,24 +1106,15 @@ def _compile_kernel_from_source(
     return k
 
 
-_OBLIGATIONS_CACHE: dict[int, tuple[Any, tuple[Fact, ...]]] = {}
 _FUSE_CACHE: dict[tuple[Any, ...], tuple[Any, Any, FusedKernelResult]] = {}
 _MAX_FUSE_CACHE = 128
 
 
 def _discharge_obligations(term: Any) -> tuple[Fact, ...]:
     """Generate and discharge all Loopty obligations for ``term`` via ``IslOracle``."""
-    tid = id(term)
-    cached = _OBLIGATIONS_CACHE.get(tid)
-    if cached is not None and cached[0] is term:
-        return cached[1]
-    from loopty.verify.typing import decided_facts
+    from loopty.verify.decided import known_facts
 
-    res = tuple(decided_facts(term))
-    if len(_OBLIGATIONS_CACHE) >= _MAX_FUSE_CACHE:
-        _OBLIGATIONS_CACHE.clear()
-    _OBLIGATIONS_CACHE[tid] = (term, res)
-    return res
+    return known_facts(term)
 
 
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends.compiled import SlowCall
 from loopty.verify import refusal as refusal_module
-from loopty.verify.typing import facts_for
+from loopty.verify.typing import decided_facts
 
 pytest.importorskip("loopy")
 
@@ -82,7 +82,7 @@ def copy_into_wider(
 def _in_bounds(term, text: str):
     found = [
         fact
-        for fact in facts_for(term, owner=term.name)
+        for fact in decided_facts(term, owner=term.name)
         if fact.kind == "in-bounds" and fact.id.endswith(f":read:{text}")
     ]
     assert found, text
@@ -119,7 +119,7 @@ def test_a_longer_sort_is_not_decided_by_type() -> None:
 def test_a_point_of_a_shorter_sort_is_a_point_of_the_longer_one() -> None:
     sorts = [
         fact
-        for fact in facts_for(copy_into_wider.term, owner="copy_into_wider")
+        for fact in decided_facts(copy_into_wider.term, owner="copy_into_wider")
         if fact.kind == "element-sort"
     ]
     assert sorts and all(fact.status is Status.DECIDED for fact in sorts), sorts

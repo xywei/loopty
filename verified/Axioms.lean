@@ -1,4 +1,5 @@
 import Examples
+import Storage
 
 /-!
 What the theorems rest on. `tests/test_lean_program.py` reads these lines and
@@ -21,3 +22,17 @@ open Loopty
 #print axioms Examples.taylor_accepted
 #print axioms Examples.taylor_same
 #print axioms Examples.waves_legal
+#print axioms Storage.shared_eq_apart
+#print axioms Storage.arena_reads
+#print axioms Storage.arena_reads_in_order
+#print axioms Storage.ring_reads
+#print axioms Storage.ring_too_short
+#print axioms Storage.registers_read
+#print axioms Storage.one_chunk
+#print axioms Storage.halo_holds
+#print axioms Storage.halo_too_short
+#print axioms Storage.slot_is_free
+#print axioms Storage.no_cycle
+#print axioms Storage.some_step_is_ready
+#print axioms Storage.exchange_reads
+#print axioms Storage.exchange_goes_on

@@ -68,6 +68,34 @@ Here `a` and `b` are caller-provided output buffers. A cut after a single-writer
 3. **Partition.** Optional boundaries separate complete phases. [The launch planner](../src/loopty/pipeline/launches.py) inserts global barriers, then reads the ordered calls, instruction identifiers and local barriers from Loopy’s linearization. It checks that the requested instruction groups appear in the expected launches and that each launch has a generated program.
 4. **Build and execute.** Loopy generates code. The [compiled call](../src/loopty/backends/compiled.py) binds concrete arrays, checks contracts, and submits work to the device. The launch list describes the computation. Runtime validation may enqueue additional work.
 
+## What a build rests on
+
+isl decides most of what a kernel owes: every access in bounds, every read of its
+own arrays after a write. A fact isl cannot decide is *undecided*, and it keeps the
+reason: not affine, a time limit, an exception and its message, or no solver.
+
+A build that rests on an undecided fact says so once, as a warning with the source
+line. loopty 0.17 refuses the build instead. Turn that on now with
+`LOOPTY_STRICT=1`, or for a block of code:
+
+```python
+from loopty import strict, waive
+
+with strict():
+    with waive("definedness:gather:t", reason="idx is a permutation"):
+        call = Schedule(gather).compiled()
+print(call.basis)  # the facts nobody proved, and why each was accepted
+```
+
+`waive` accepts one fact, by the name the warning gives. A fact that is only
+information is never warned of. An access that a compiled call checks on its
+arguments is one of these. Code handed out as text makes no such check, so there the
+build rests on it.
+
+`loopty.verify.decided.basis_of(kernel)` answers without a
+build. `python scripts/undecided_facts.py library` lists the undecided facts of the
+library, and `examples` those of the examples.
+
 ## Current limits
 
 Inspection supports C and OpenCL schedules. Explicit cuts support an original OpenCL schedule, at a call or a single-writer array. The planner refuses a cut through a shared loop, an empty phase, or a temporary that cannot survive the boundary. It also refuses conditional host launches and dynamic host loops. The plan records static program structure. It supplies neither an equivalence proof for arbitrary partitions nor a performance prediction.

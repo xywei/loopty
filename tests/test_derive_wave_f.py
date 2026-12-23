@@ -802,6 +802,29 @@ def test_regge_racah_fold_wigner3j() -> None:
 # =========================================================================
 
 
+@pytest.mark.parametrize("system", ["harmonic", "kepler"])
+@pytest.mark.parametrize("scheme", ["verlet", "strang", "yoshida4"])
+def test_symplectic_split_takes_exactly_n_steps(scheme: str, system: str) -> None:
+    """No steps give the start values back, and n steps are n times one step."""
+    knl = symplectic_split(scheme=scheme, system=system).kernel
+    run = Schedule(knl, target="c").compiled()
+    shape = (3, 2) if system == "kepler" else (3,)
+    rng = np.random.default_rng(791)
+    q0, p0 = 1.0 + rng.random(shape), rng.random(shape)
+    force = {"mu" if system == "kepler" else "omega2": 2.5}
+
+    def state(q: np.ndarray, p: np.ndarray, n_steps: int) -> list[np.ndarray]:
+        out = [np.full(shape, np.nan), np.full(shape, np.nan)]
+        run(q0=q, p0=p, dt=0.1, n_steps=n_steps, q_out=out[0], p_out=out[1], **force)
+        return out
+
+    np.testing.assert_array_equal(state(q0, p0, 0), [q0, p0])
+    one_by_one = [q0, p0]
+    for n_steps in range(1, 5):
+        one_by_one = state(*one_by_one, 1)
+        np.testing.assert_allclose(state(q0, p0, n_steps), one_by_one, rtol=1e-13)
+
+
 def test_symplectic_split_verlet_yoshida4_and_adi() -> None:
     # 10,000 Kepler orbits with Yoshida 4th-order: zero secular energy drift!
     ecc = 0.5

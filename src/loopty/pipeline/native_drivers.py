@@ -870,6 +870,7 @@ def emit_cuda_driver(
         _resolve_binding_c_offset,
     )
     from loopty.schedule import Schedule
+    from loopty.verify.decided import check_basis
     from loopty.verify.isl_reading import declining
 
     fn_entry = entry_name or pipeline.name
@@ -901,6 +902,7 @@ def emit_cuda_driver(
                 sched = obj if obj.target == "cuda" else obj.retarget("cuda")
             else:
                 sched = Schedule(obj, target="cuda")
+            check_basis(sched, checked_by_calls=False)
             t_unit = sched.kernel
             knl = t_unit.default_entrypoint
             raw_cu = lp.generate_code_v2(t_unit).device_code()
