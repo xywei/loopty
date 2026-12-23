@@ -1060,7 +1060,10 @@ def _resolve_native_axis(axis: Any, *, caller: str = "local()") -> int:
     if isinstance(size, int | np.integer):
         ival = int(size)
         if ival < 0:
-            raise ValueError(f"{caller} dimension must be non-negative, got {ival}")
+            raise ValueError(
+                f"{caller}: negative dimensions are not allowed "
+                f"(must be non-negative, got {ival})"
+            )
         return ival
     import pymbolic.primitives as prim
 
@@ -1088,7 +1091,8 @@ def _resolve_native_axis(axis: Any, *, caller: str = "local()") -> int:
         ival = int(evaluate(size, dict(call_sizes)))
         if ival < 0:
             raise ValueError(
-                f"{caller} dimension {axis!r} evaluated to negative size {ival}"
+                f"{caller}: negative dimensions are not allowed "
+                f"({axis!r} evaluated to {ival})"
             )
         return ival
     raise TypeError(
