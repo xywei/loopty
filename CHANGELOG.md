@@ -66,6 +66,14 @@ the right numbers or refuses with the reason.
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
 
+- **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
+  `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so
+  the kernel read or wrote another cell, or crashed. Sizes, offsets and strides are
+  now 64 bits wide in the C, and so is the product of a stride with an index read from
+  32-bit data. OpenCL and WebAssembly count cells in 32 bits, and a call now refuses a
+  larger array. So does a call with row offsets, or positions in another array, that do
+  not fit in the `int32` the kernel reads (#810).
+
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,
 but a kernel that 0.15.0 accepted may now be refused, with a counterexample. For
@@ -99,8 +107,8 @@ since 0.15.0.
 - **`loopty.verify.read_back.read_back(kernel)` reads the generated C and compares it
   with the schedule** (#753):
   - It refuses C with another loop bound, stride, order of statements, operation or
-    type, and a subscript that may leave its integer type. `.needs` lists what the
-    sizes have to fit in.
+    type, and a subscript that may leave its integer type. `.needs` lists the
+    integer arithmetic that nothing keeps in range.
   - It takes plain C. OpenMP, OpenCL, CUDA, WebAssembly, vector intrinsics and BLAS
     calls are `not read back`, with the reason.
   - `python scripts/read_back.py` does it for every kernel in the repository.

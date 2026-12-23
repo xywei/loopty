@@ -1229,14 +1229,23 @@ def _coerce_scalar(value: Any, dtype: np.dtype) -> int | float:
     return float(value) if dtype.kind == "f" else int(value)
 
 
+def _plain_array(value: Any) -> np.ndarray:
+    return np.asarray(value.numpy() if hasattr(value, "numpy") else value)
+
+
 def _bind_wasm_arguments(
     sig: WasmKernelSig, term: Any, lowering: Any, supplied: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Bind caller arrays/scalars + inferred dimension sizes + scratch buffers."""
     from pymbolic import evaluate
 
+    from loopty.backends.executor import require_cells, require_int32
     from loopty.ir.contract import resolve_sizes
 
+    for p in sig.params:
+        if p.is_pointer and p.name in supplied:
+            cells = np.size(_plain_array(supplied[p.name]))
+            require_cells(p.name, cells, "WebAssembly")
     bound: dict[str, Any] = {}
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}
@@ -1262,9 +1271,8 @@ def _bind_wasm_arguments(
         if not p.is_pointer:
             continue
         if p.name in supplied:
-            raw = supplied[p.name]
-            if hasattr(raw, "numpy"):
-                raw = raw.numpy()
+            raw = _plain_array(supplied[p.name])
+            require_int32(p.name, raw, p.dtype)
             bound[p.name] = np.ascontiguousarray(np.asarray(raw, dtype=p.dtype))
         elif p.is_temporary or p.is_output:
             if not p.shape_exprs:

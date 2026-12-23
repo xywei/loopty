@@ -1522,6 +1522,8 @@ class NativeCKernel:
         keepalive: list[Any] = []
         bound_arrays: dict[str, Any] = {}
         bound_buffers: list[tuple[Any, ...]] = []
+        from loopty.backends.executor import require_int32
+
         new_cached_scalars: dict[str, Any] | None = (
             {} if (shape_sig is not None and cached_scalars is None) else None
         )
@@ -1544,6 +1546,8 @@ class NativeCKernel:
                             f"writeable {expected_dt} ndarray, got "
                             f"{type(arr).__name__}"
                         )
+                    arr = np.asarray(arr)
+                    require_int32(src_name, arr, expected_dt)
                     arr = np.ascontiguousarray(arr, dtype=expected_dt)
                     keepalive.append(arr)
                 else:
@@ -1563,6 +1567,7 @@ class NativeCKernel:
                                 f"with strided=True), got dtype={arr.dtype} "
                                 f"c_contiguous={arr.flags.c_contiguous}"
                             )
+                        require_int32(src_name, arr, expected_dt)
                         arr = np.ascontiguousarray(arr, dtype=expected_dt)
                         keepalive.append(arr)
                 bound_arrays[src_name] = arr
@@ -1598,6 +1603,8 @@ class NativeCKernel:
                     or off_arr.dtype != expected_dt
                     or not off_arr.flags.c_contiguous
                 ):
+                    off_arr = np.asarray(off_arr)
+                    require_int32(f"the offsets of {src_name}", off_arr, expected_dt)
                     off_arr = np.ascontiguousarray(off_arr, dtype=expected_dt)
                     keepalive.append(off_arr)
                 if for_bind and off_arr.size > 0:

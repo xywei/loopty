@@ -239,7 +239,7 @@ def run_by_hand(source: str, name: str, tmp_path, flags: list[str]) -> np.ndarra
     if gcc is None:  # pragma: no cover - depends on the local toolchain
         pytest.skip("no gcc here to compile the emitted source with")
     # The argument order the call below relies on.
-    assert f"void {name}(int32_t const n, double const *__restrict__ a," in source
+    assert f"void {name}(int64_t const n, double const *__restrict__ a," in source
     path = tmp_path / f"{name}.c"
     library = tmp_path / f"{name}.so"
     path.write_text(source, encoding="utf-8")

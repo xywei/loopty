@@ -100,10 +100,12 @@ from loopty.backends.targets import (  # noqa: F401
     OPENMP_FLAG,
     OPENMP_SIMD_FLAG,
     ExecutableCCode,
+    HostExecutor,
     HostLanes,
     HostThreads,
     InKernelCudaTarget,
     LoweringError,
+    ScalarArg,
     _c_direct_atomic_op,
     _CCode,
     _CExpressions,
@@ -204,6 +206,7 @@ __all__ = [
     "LoweringError",
     "Lowering",
     "SourceCTarget",
+    "WasmCTarget",
     "StackLimitWarning",
     "allows_contraction",
     "array_dtype",
@@ -303,12 +306,16 @@ class InProcessCTarget(SafeNames, _ReadDeclining, _ProcessCTarget):
 
     hash_fields = (*lp.ExecutableCTarget.hash_fields, "arithmetic")
     arithmetic = CODE_DIGEST
+    wide_sizes = True
 
     def get_host_ast_builder(self) -> Any:
         return _HostCodeWithoutConditionals(self)
 
     def get_device_ast_builder(self) -> Any:
         return _ExecutableCCode(self)
+
+    def get_kernel_executor(self, t_unit: Any, *args: Any, **kwargs: Any) -> Any:
+        return HostExecutor(t_unit, kwargs["entrypoint"], self.compiler)
 
 
 class SourceCTarget(SafeNames, _ReadDeclining, lp.CTarget):
@@ -317,9 +324,18 @@ class SourceCTarget(SafeNames, _ReadDeclining, lp.CTarget):
     hash_fields = (*lp.CTarget.hash_fields, "arithmetic")
     language = "wasm"
     arithmetic = CODE_DIGEST
+    #: Whether sizes, offsets and strides are declared in 64 bits.
+    wide_sizes = True
 
     def get_device_ast_builder(self) -> Any:
         return _CCode(self)
+
+
+class WasmCTarget(SourceCTarget):
+    """The C a WebAssembly compiler reads, for a memory addressed in 32 bits."""
+
+    hash_fields = (*SourceCTarget.hash_fields, "wide_sizes")
+    wide_sizes = False
 
 
 class _LaunchWithoutConditionals(PyOpenCLPythonASTBuilder):
@@ -677,8 +693,10 @@ def target_for(target: str = "c") -> Any:
     """The loopy target named by ``target``."""
     if target in ("c", None):
         return InProcessCTarget()
-    if target in ("c-source", "wasm"):
+    if target == "c-source":
         return SourceCTarget()
+    if target == "wasm":
+        return WasmCTarget()
     if target == "opencl":
         if not pyopencl_installed():
             return CheckedOpenCLTarget()
@@ -1079,7 +1097,7 @@ class _Builder:
             value = prim.Subscript(offsets, (row + 1,)) - prim.Subscript(
                 offsets, (row,)
             )
-        return _converted(value, np.dtype(np.int32))
+        return _converted(value, _count_dtype(self.target))
 
     def offsets_for(self, name: str) -> str:
         """The offsets argument that flattens array ``name``."""
@@ -2323,6 +2341,11 @@ def _refuse_redefined_inames(domains: Sequence[isl.Set], term: Term) -> None:
             )
 
 
+def _count_dtype(target: str) -> np.dtype:
+    """The type a row's length is kept in: a size's, as the target declares it."""
+    return np.dtype(np.int64 if target in (None, "c", "c-source") else np.int32)
+
+
 def _count_inits(
     term: Term, builder: _Builder, domains: Sequence[isl.Set]
 ) -> tuple[list[Any], dict[str, str], dict[str, frozenset[str]]]:
@@ -2371,7 +2394,7 @@ def _count_inits(
                         within_inames=frozenset(enclosing),
                         # The row loop and the loops around it, and none that
                         within_inames_is_final=True,
-                        temp_var_type=lp.Optional(np.dtype(np.int32)),
+                        temp_var_type=lp.Optional(_count_dtype(builder.target)),
                     )
                 )
                 ids[param] = insn_id
@@ -3458,10 +3481,10 @@ def _arguments(
     outputs: list[str] = []
     declared: set[str] = set()
 
-    def declare_value(name: str, dtype: np.dtype) -> None:
+    def declare_value(name: str, dtype: np.dtype, kind: Any = lp.ValueArg) -> None:
         if name in declared:
             return
-        args.append(lp.ValueArg(name, dtype))
+        args.append(kind(name, dtype))
         value_args.append(name)
         declared.add(name)
 
@@ -3527,7 +3550,7 @@ def _arguments(
 
     for name, typ in term.params:
         if not isinstance(typ, ArrType):
-            declare_value(name, numpy_dtype(typ))
+            declare_value(name, numpy_dtype(typ), ScalarArg)
             continue
         if name in aside and name not in used:
             continue

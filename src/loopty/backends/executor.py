@@ -157,7 +157,39 @@ def _off_the_stack(
     return heap_temporaries(kernel, term, sizes)
 
 
-def _as_numpy(value: Any, dtype: np.dtype | None = None) -> np.ndarray:
+def require_int32(name: str, array: np.ndarray, dtype: np.dtype) -> None:
+    """Refuse to cut wider whole numbers to the ``int32`` a kernel reads them as.
+
+    A row's offset, or a position in another array, past ``2**31 - 1`` would become
+    the address of another cell.
+    """
+    if dtype != np.int32 or array.dtype not in (np.int64, np.uint32, np.uint64):
+        return
+    if not array.size:
+        return
+    limits = np.iinfo(np.int32)
+    least, most = int(array.min()), int(array.max())
+    if least < limits.min or most > limits.max:
+        worst = most if most > limits.max else least
+        raise ValueError(
+            f"{worst} in {name} does not fit in int32, which the kernel reads "
+            f"{name} as. Pass fewer cells at a time"
+        )
+
+
+def require_cells(name: str, cells: int, where: str) -> None:
+    """Refuse an array with more cells than a kernel counts in 32 bits."""
+    if cells > np.iinfo(np.int32).max:
+        raise ValueError(
+            f"{name} spans {cells} cells, and {where} counts them in 32 bits, up to "
+            f"{np.iinfo(np.int32).max}. Pass fewer cells at a time, or use the C "
+            "target, which counts them in 64"
+        )
+
+
+def _as_numpy(
+    value: Any, dtype: np.dtype | None = None, name: str = "the argument"
+) -> np.ndarray:
     """A numpy view of an argument, unwrapping a runtime :class:`~loopty.ir.arr.Arr`."""
     from loopty.ir.arr import Arr
 
@@ -167,6 +199,7 @@ def _as_numpy(value: Any, dtype: np.dtype | None = None) -> np.ndarray:
     if dtype is not None and array.dtype != dtype:
         if array.dtype.kind == "c" and np.dtype(dtype).kind != "c":
             array = array.real
+        require_int32(name, array, np.dtype(dtype))
         array = array.astype(dtype)
     return np.ascontiguousarray(array)
 
@@ -295,7 +328,9 @@ class ArgumentPlan:
         for name, table in lowering.tables.items():
             layout = layouts.get(name)
             if layout is not None and table in self.declared:
-                fixed[table] = _as_numpy(layout.table(), self.dtypes.get(table))
+                fixed[table] = _as_numpy(
+                    layout.table(), self.dtypes.get(table), f"the row starts {table}"
+                )
         for name, length in lowering.temporary_sizes.items():
             shape = layouts[name].storage_shape(lowering.storage[name])
             # An empty logical domain visits no cells. One inert physical slot
@@ -336,14 +371,16 @@ class ArgumentPlan:
                 buffer = value.stored(storage, layouts[name])
                 if name in self.shapeless and isinstance(storage, str):
                     buffer = buffer.reshape(-1)
-                out[name] = _as_numpy(buffer, dtypes.get(name))
+                out[name] = _as_numpy(buffer, dtypes.get(name), name)
                 continue
             if isinstance(value, Arr) and value.is_ragged:
                 offsets = lowering.ragged.get(name)
                 if offsets is not None and offsets not in supplied:
-                    out[offsets] = _as_numpy(value.offsets, dtypes.get(offsets))
+                    out[offsets] = _as_numpy(
+                        value.offsets, dtypes.get(offsets), f"the offsets of {name}"
+                    )
             if isinstance(value, np.ndarray | Arr):
-                out[name] = _as_numpy(value, dtypes.get(name))
+                out[name] = _as_numpy(value, dtypes.get(name), name)
             else:
                 out[name] = _as_scalar(value, dtypes.get(name))
         sizes = resolve_sizes(self.types, supplied) if lowering.storage or aside else {}
@@ -353,12 +390,15 @@ class ArgumentPlan:
             if name not in self.declared:
                 continue
             physical = stored_row_counts(owner, supplied, lowering.results)
-            out[name] = _as_numpy(physical, dtypes.get(name))
+            out[name] = _as_numpy(physical, dtypes.get(name), name)
         for flag in lowering.checks:
             # A checked point's flag starts clear; see loopty.ir.compose.
             out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
         for name, value in values.items():
             out.setdefault(name, value)
+        if lowering.target == "opencl":
+            for name, value in out.items():
+                require_cells(name, np.size(value), "an OpenCL kernel")
         return out
 
 
