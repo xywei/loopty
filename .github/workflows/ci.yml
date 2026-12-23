@@ -377,3 +377,18 @@ jobs:
       - name: Check the kernel semantics and the reordering checker in Lean
         working-directory: loopty
         run: uv run --no-sync pytest -q tests/test_lean_program.py
+
+      # The TLA+ models of barriers, arenas, streams and rings, made from the
+      # plans here. The runner image has Java. The digest is of release 1.7.4.
+      - name: Check the models of shared memory with TLC
+        working-directory: loopty
+        env:
+          LOOPTY_TLC_REQUIRED: "1"
+          TLC_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+        run: |
+          set -euo pipefail
+          export LOOPTY_TLC_JAR="${RUNNER_TEMP}/tla2tools.jar"
+          curl -sSfL --retry 3 -o "${LOOPTY_TLC_JAR}" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "${TLC_SHA256}  ${LOOPTY_TLC_JAR}" | sha256sum -c -
+          uv run --no-sync pytest -q tests/test_plan_models.py
