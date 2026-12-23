@@ -135,6 +135,61 @@ writes must come in the same order, and every bit of the result must agree. The 
 overwritten, nested sums, `float32` updates, a choice between two values and integer
 guards, at sizes 0, 1 and larger.
 
+## The generated C, read back
+
+The program that runs is not the scheduled kernel but C text printed from it.
+[`read_back`](../src/loopty/verify/read_back.py) reads that text and compares it with
+the schedule:
+
+```python
+from loopty.verify.read_back import read_back
+
+result = read_back(matvec)     # a kernel, or a Schedule for the C target
+result.verdict                 # "accepted", "refused" or "not read back"
+result.reason                  # why, where it is not accepted
+result.needs                   # what the sizes have to fit in
+```
+
+The [reader](../src/loopty/verify/c_reader.py) shares no code with what printed the
+text. It knows loops, guards, integer subscripts, reads, scalar arithmetic and the
+functions of `math.h`. Everything else is refused with its line, for example OpenMP
+pragmas, vector intrinsics, calls into BLAS, `while`, `else` and `+=`.
+
+The comparison is in Python, with isl for the integers, and holds for every size. It
+is not a Lean proof. It accepts when:
+
+- the statements come in the order of the schedule, share the same loops, and run at
+  the same points;
+- each writes the same cell and applies the same operations to the same cells, in the
+  same types. Every conversion C makes silently counts as an operation. `a + b` for
+  `b + a`, `0.1f` for `0.1` and a missing `fp-contract=off` are all refused;
+- no counter, bound or subscript that depends on a loop leaves its C type. With
+  `int32_t i`, the subscript `n * i + j` is refused.
+
+Arithmetic on sizes alone, such as `n * n` in `int32_t`, fits for some sizes and not for
+others. `result.needs` lists it, and an acceptance holds only where it fits.
+C's `/` and `%` cut toward zero, and Loopty's `//` and `%` round down. The reader keeps
+the two apart, and C that differs from the kernel at a negative number is refused.
+
+`result.lean("matvec", {"m": 2, "n": 3})` writes the schedule and the C that was read as
+two programs for the Lean checker above, at the sizes given.
+
+`scripts/read_back.py` runs the comparison over every kernel of the standard library, the
+examples and the test kernels, and CI fails when one is refused or plain C is not read.
+
+You still trust:
+
+- **the reader**, and the comparison with isl. They are tested on planted changes and
+  not proved;
+- **the C compiler and its flags**, on a machine where `int` has 32 bits and `long` 64
+  and where a `float` operation is rounded to `float`;
+- **loopy's steps before the text**: its preprocessing and its scheduler give the
+  schedule that the C is compared with;
+- **the call**: that the arrays passed do not overlap, and that sizes and strides fit
+  the types of the parameters.
+
+How C rounds `x ** n` is not compared: loopy prints a call of `pow` or a loop of products.
+
 ## What is outside
 
 - **Subscripts, bounds and guards that read data**, such as `x[col[i]]` or a loop as
@@ -153,5 +208,6 @@ guards, at sizes 0, 1 and larger.
   to race on. This last step is an argument, not a proof.
 - **Barriers, messages and caches of a device.** A parallel loop that something else
   waits for needs a barrier in the generated code, and nothing here looks for it.
-- **The generated code, the compiler and the hardware.**
+- **The generated OpenCL, CUDA and WebAssembly, the compilers and the hardware.** For
+  plain C, see above.
 - **Whether the kernel is the formula you meant.**
