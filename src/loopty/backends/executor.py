@@ -18,6 +18,7 @@ from loopty.ir.contract import (
     check_arguments,
     checked_storage,
     inherited_storage,
+    stored_array,
     stored_row_counts,
     writeable_outputs,
 )
@@ -157,7 +158,19 @@ def _off_the_stack(
     return heap_temporaries(kernel, term, sizes)
 
 
-def _as_numpy(value: Any, dtype: np.dtype | None = None) -> np.ndarray:
+def require_cells(name: str, cells: int, where: str) -> None:
+    """Refuse an array with more cells than a kernel counts in 32 bits."""
+    if cells > np.iinfo(np.int32).max:
+        raise ValueError(
+            f"{name} spans {cells} cells, and {where} counts them in 32 bits, up to "
+            f"{np.iinfo(np.int32).max}. Pass fewer cells at a time, or use the C "
+            "target, which counts them in 64"
+        )
+
+
+def _as_numpy(
+    value: Any, dtype: np.dtype | None = None, name: str = "array"
+) -> np.ndarray:
     """A numpy view of an argument, unwrapping a runtime :class:`~loopty.ir.arr.Arr`."""
     from loopty.ir.arr import Arr
 
@@ -167,7 +180,7 @@ def _as_numpy(value: Any, dtype: np.dtype | None = None) -> np.ndarray:
     if dtype is not None and array.dtype != dtype:
         if array.dtype.kind == "c" and np.dtype(dtype).kind != "c":
             array = array.real
-        array = array.astype(dtype)
+        return stored_array(name, array, dtype)
     return np.ascontiguousarray(array)
 
 
@@ -295,7 +308,9 @@ class ArgumentPlan:
         for name, table in lowering.tables.items():
             layout = layouts.get(name)
             if layout is not None and table in self.declared:
-                fixed[table] = _as_numpy(layout.table(), self.dtypes.get(table))
+                fixed[table] = _as_numpy(
+                    layout.table(), self.dtypes.get(table), table
+                )
         for name, length in lowering.temporary_sizes.items():
             shape = layouts[name].storage_shape(lowering.storage[name])
             # An empty logical domain visits no cells. One inert physical slot
@@ -336,14 +351,16 @@ class ArgumentPlan:
                 buffer = value.stored(storage, layouts[name])
                 if name in self.shapeless and isinstance(storage, str):
                     buffer = buffer.reshape(-1)
-                out[name] = _as_numpy(buffer, dtypes.get(name))
+                out[name] = _as_numpy(buffer, dtypes.get(name), name)
                 continue
             if isinstance(value, Arr) and value.is_ragged:
                 offsets = lowering.ragged.get(name)
                 if offsets is not None and offsets not in supplied:
-                    out[offsets] = _as_numpy(value.offsets, dtypes.get(offsets))
+                    out[offsets] = _as_numpy(
+                        value.offsets, dtypes.get(offsets), f"{name}.offsets"
+                    )
             if isinstance(value, np.ndarray | Arr):
-                out[name] = _as_numpy(value, dtypes.get(name))
+                out[name] = _as_numpy(value, dtypes.get(name), name)
             else:
                 out[name] = _as_scalar(value, dtypes.get(name))
         sizes = resolve_sizes(self.types, supplied) if lowering.storage or aside else {}
@@ -353,12 +370,15 @@ class ArgumentPlan:
             if name not in self.declared:
                 continue
             physical = stored_row_counts(owner, supplied, lowering.results)
-            out[name] = _as_numpy(physical, dtypes.get(name))
+            out[name] = _as_numpy(physical, dtypes.get(name), name)
         for flag in lowering.checks:
             # A checked point's flag starts clear; see loopty.ir.compose.
             out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
         for name, value in values.items():
             out.setdefault(name, value)
+        if lowering.target == "opencl":
+            for name, value in out.items():
+                require_cells(name, np.size(value), "an OpenCL kernel")
         return out
 
 
@@ -1265,6 +1285,19 @@ def emit_code(obj: Any, target: str | None = None) -> str:
             from loopty.backends.c_isa_simd import emit_c_bf16_linear_source
 
             return emit_c_bf16_linear_source(c_bf16)
+        if eff_target in ("c", "c-source") and hasattr(
+            obj, "_resolve_c_ozaki_lowering"
+        ):
+            c_ozaki = obj._resolve_c_ozaki_lowering()
+            if c_ozaki is not None:
+                from loopty.backends.c_isa_simd import emit_c_ozaki_fp64_gemm_source
+
+                return emit_c_ozaki_fp64_gemm_source(
+                    fn_name=c_ozaki.fn_name,
+                    slices=c_ozaki.slices,
+                    truncate_triangular=c_ozaki.truncate_triangular,
+                    trans_b=c_ozaki.trans_b,
+                )
         obj.require_buildable()
         # said here too, since kept code is returned before _resolve is asked
         check_basis(obj, checked_by_calls=False)

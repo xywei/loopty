@@ -41,7 +41,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1456,6 +1456,8 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
+        from loopty.ir.contract import argument_array, stored_array, stored_number
+
         if self._has_contract_checks:
             self._validate_contract(kwargs)
 
@@ -1537,34 +1539,19 @@ class NativeCKernel:
         ) in self._dispatch:
             if kind == 0:
                 arr, _off = unwrapped[src_name]
-                if not isinstance(arr, np.ndarray):
-                    if not is_const:
-                        raise ValueError(
-                            f"output argument {src_name!r} of {self.name} must be a "
-                            f"writeable {expected_dt} ndarray, got "
-                            f"{type(arr).__name__}"
-                        )
-                    arr = np.ascontiguousarray(arr, dtype=expected_dt)
+                axes = self._stride_axes_by_array.get(src_name, {})
+                if not (
+                    isinstance(arr, np.ndarray)
+                    and arr.dtype == expected_dt
+                    and (is_const or arr.flags.writeable)
+                    and _strides_compatible(arr, axes)
+                ):
+                    arr = argument_array(
+                        self.name, src_name, arr, expected_dt,
+                        written=not is_const,
+                        in_place=partial(_strides_compatible, stride_axes=axes),
+                    )
                     keepalive.append(arr)
-                else:
-                    stride_axes = self._stride_axes_by_array.get(src_name, {})
-                    if not is_const and not arr.flags.writeable:
-                        raise ValueError(
-                            f"output argument {src_name!r} of {self.name} must be "
-                            "writeable"
-                        )
-                    if arr.dtype != expected_dt or not _strides_compatible(
-                        arr, stride_axes
-                    ):
-                        if not is_const:
-                            raise ValueError(
-                                f"output argument {src_name!r} of {self.name} must be "
-                                f"a C-contiguous {expected_dt} ndarray (or compiled "
-                                f"with strided=True), got dtype={arr.dtype} "
-                                f"c_contiguous={arr.flags.c_contiguous}"
-                            )
-                        arr = np.ascontiguousarray(arr, dtype=expected_dt)
-                        keepalive.append(arr)
                 bound_arrays[src_name] = arr
                 if for_bind and arr.size > 0:
                     keepalive.append(arr)
@@ -1598,7 +1585,7 @@ class NativeCKernel:
                     or off_arr.dtype != expected_dt
                     or not off_arr.flags.c_contiguous
                 ):
-                    off_arr = np.ascontiguousarray(off_arr, dtype=expected_dt)
+                    off_arr = stored_array(cname, off_arr, expected_dt)
                     keepalive.append(off_arr)
                 if for_bind and off_arr.size > 0:
                     keepalive.append(off_arr)
@@ -1699,7 +1686,8 @@ class NativeCKernel:
                     )
                 scalar_val = kwargs[src_name]
                 if expected_dt.kind in ("i", "u"):
-                    c_args.append(ctype(int(scalar_val)))
+                    whole = stored_number(src_name, scalar_val, expected_dt)
+                    c_args.append(ctype(whole))
                 elif expected_dt.kind == "b":
                     c_args.append(ctype(bool(scalar_val)))
                 else:
@@ -1802,7 +1790,7 @@ def _resolve_compile_flags(
     """Compute validated C99 compiler flags honoring exactness and host capabilities."""
     from loopty.backends.fast_math import MathPolicy, c_compiler_flags, math_policy_for
     from loopty.backends.lower import allows_contraction
-    from loopty.backends.toolchain import C_FLAGS, workaround_flags
+    from loopty.backends.toolchain import build_flags
 
     entry = getattr(getattr(sched, "kernel", None), "default_entrypoint", None)
     sched_opts = tuple(
@@ -1822,11 +1810,10 @@ def _resolve_compile_flags(
     flags: list[str] = [
         "-std=c99",
         f"-O{int(opt_level)}",
-        *C_FLAGS,
+        *build_flags(caps.compiler),
         "-fno-trapping-math",
         "-shared",
         "-fPIC",
-        *workaround_flags(caps.version_tag),
     ]
     if want_native and caps.supports_march_native:
         flags.append("-march=native")

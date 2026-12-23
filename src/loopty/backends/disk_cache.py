@@ -1,6 +1,6 @@
 """Content-addressed persistent on-disk cache for Loopty.
 
-Caches four cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
+Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
 ``$XDG_CACHE_HOME/loopty``, defaulting to ``~/.cache/loopty``), alongside
 :mod:`loopty.backends.build_cache` (``builds/``):
 
@@ -18,6 +18,8 @@ Caches four cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
    needs to call a kernel's shared library, keyed before tracing
    (:mod:`loopty.backends.kernel_key`), so that a later process neither traces the
    kernel nor checks its schedule.
+5. **Tier 5 (``compiler_checks/``)** — Which known faults each compiler has
+   (:mod:`loopty.backends.known_faults`), so that it is tried only once.
 
 Design invariants:
 - Zero heavy top-level imports (stdlib only) to preserve ``loopty``'s lazy
@@ -96,7 +98,14 @@ ENV_CACHE_MAX_MB = "LOOPTY_CACHE_MAX_MB"
 DEFAULT_MAX_MB = 512.0
 
 #: All subdirectories managed under :func:`cache_root`.
-TIERS = ("builds", "native_libs", "emitted_code", "isl_verdicts", "checked_kernels")
+TIERS = (
+    "builds",
+    "native_libs",
+    "emitted_code",
+    "isl_verdicts",
+    "checked_kernels",
+    "compiler_checks",
+)
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
 _OFF_TOKENS = frozenset({"0", "false", "no", "off", "none", "unlimited"})
@@ -345,6 +354,24 @@ def python_abi_fingerprint() -> tuple[str, str, str, str]:
     )
 
 
+def _starts_another(path: str) -> bool:
+    """Whether a compiler's file stays the same when the compiler is updated.
+
+    A script, ``ccache`` and the like, and the compilers in ``/usr/bin`` on macOS
+    start another program, which can be replaced behind them.
+    """
+    real = os.path.realpath(path)
+    if os.path.basename(real).startswith(("ccache", "sccache", "distcc", "icecc")):
+        return True
+    if sys.platform == "darwin" and real.startswith("/usr/bin/"):
+        return True
+    try:
+        with open(real, "rb") as file:
+            return file.read(2) == b"#!"
+    except OSError:
+        return False
+
+
 def compiler_identity(cc: str) -> tuple[str, str, int, int]:
     """Return ``(resolved_path, version_line, binary_size, binary_mtime_ns)``."""
     resolved = shutil.which(cc) or cc
@@ -365,7 +392,8 @@ def compiler_identity(cc: str) -> tuple[str, str, int, int]:
     # Fast on-disk lookup keyed by exact binary (path, size, mtime_ns) to avoid
     # spawning ``cc --version`` on every warm process startup.
     disk_key = f"{resolved}|{size}|{mtime_ns}"
-    tier_dir = _safe_tier_dir("native_libs", create=False)
+    changes_unseen = _starts_another(resolved)
+    tier_dir = None if changes_unseen else _safe_tier_dir("native_libs", create=False)
     comp_file = (tier_dir / ".compilers.json") if tier_dir is not None else None
     if comp_file is not None and size > 0:
         try:
@@ -401,7 +429,7 @@ def compiler_identity(cc: str) -> tuple[str, str, int, int]:
         if len(_COMPILER_ID_CACHE) >= 64:
             _COMPILER_ID_CACHE.clear()
         _COMPILER_ID_CACHE[cache_key] = ident
-    if version_line and size > 0:
+    if version_line and size > 0 and not changes_unseen:
         out_dir = _safe_tier_dir("native_libs", create=True)
         if out_dir is not None:
             cpath = out_dir / ".compilers.json"

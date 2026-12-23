@@ -420,7 +420,8 @@ def test_a_relaxed_module_adds_the_product_to_the_sum(
 def test_contraction_is_off_only_where_the_compiler_gets_it_wrong(
     wrongly: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(wasm_backend, "_contracts_wrongly", lambda tc: wrongly)
+    flags = ("-ffp-contract=off",) if wrongly else ()
+    monkeypatch.setattr(wasm_backend, "_contraction_flags", lambda tc: flags)
     monkeypatch.setenv("LOOPTY_NO_DISK_CACHE", "1")
     commands, run = [], subprocess.run
 

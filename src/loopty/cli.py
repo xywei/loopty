@@ -772,7 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         choices=(
             "builds", "native_libs", "emitted_code", "isl_verdicts",
-            "checked_kernels",
+            "checked_kernels", "compiler_checks",
         ),
         default=None,
         help="specific tier(s) to clear (repeatable; default: all tiers)",
