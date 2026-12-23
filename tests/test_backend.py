@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from loopy.tools import LoopyKeyBuilder
 
-from loopty.backend import WindowRequest, lower_window
-from loopty.backend_evidence import InvalidStorageEvidence, _request_key
-from loopty.window import placement_of
+from loopty.backends.backend import WindowRequest, lower_window
+from loopty.verify.backend_evidence import InvalidStorageEvidence, _request_key
+from loopty.verify.window import placement_of
 
 
 def request():

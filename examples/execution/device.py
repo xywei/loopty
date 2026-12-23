@@ -8,8 +8,8 @@ import numpy as np
 from examples.execution.mixed import square
 
 from loopty import Schedule
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.execution import call_event
 
 schedule = Schedule(square, target="opencl").on_groups(square.i)

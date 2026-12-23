@@ -3,9 +3,9 @@ from operator import add, sub
 import pytest
 from benchmarks.fixtures import stop_collective
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.collectives import broadcast, reduce
 from loopty.stdlib.progress import Credits, Protocol
 

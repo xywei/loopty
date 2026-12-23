@@ -22,7 +22,7 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 T = DType("T", default=Real, kind="inexact")
 
@@ -239,8 +239,8 @@ def test_context_scoped_compiled_cache_multi_queue_and_weakref(cl_ctx) -> None:
     import pyopencl as cl
     import pyopencl.array as cla
 
-    from loopty.compiled import _CONTEXT_CACHE
-    from loopty.device_contract import _Kernels
+    from loopty.backends.compiled import _CONTEXT_CACHE
+    from loopty.backends.device_contract import _Kernels
 
     spec = scale_1d.specialize(T=np.float64, accumulate=False)
     sched = Schedule(spec, target="opencl").on_groups(spec.i)
@@ -485,7 +485,7 @@ def test_work_group_size_safeguard_on_opencl(cl_ctx, monkeypatch) -> None:
     import pyopencl as cl
     import pyopencl.array as cla
 
-    import loopty.compiled as compiled_mod
+    import loopty.backends.compiled as compiled_mod
 
     q = cl.CommandQueue(cl_ctx)
     spec = scale_1d.specialize(T=np.float64, accumulate=False)

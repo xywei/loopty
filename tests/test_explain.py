@@ -11,7 +11,7 @@ from examples.steps.step_6 import dense, panels, two_passes
 from examples.typed_gemm import matmul
 
 from loopty import Schedule
-from loopty.explain import explain
+from loopty.schedule.explain import explain
 from loopty.stdlib.coordinates import correspondence
 
 

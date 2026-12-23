@@ -22,13 +22,13 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.blocks import encoder_stack
+from loopty.backends.wasm import detect_wasm_toolchain
 from loopty.pipeline import (
     BufferSpec,
     emit_wasm_pipeline_driver,
     plan_wasm_arena,
 )
-from loopty.wasm import detect_wasm_toolchain
+from loopty.pipeline.blocks import encoder_stack
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_NODE = shutil.which("node") is not None

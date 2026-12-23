@@ -13,7 +13,7 @@ from benchmarks.fixtures.sensor_calibration import (
 from lanky.ledger import Status
 
 from loopty import Schedule
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 
 def test_sensor_calibration_including_short_final_group():

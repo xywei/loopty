@@ -3,9 +3,9 @@ from dataclasses import replace
 import pytest
 from examples.execution.exchange import direct, scratchpad, simulate
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group, Instruction
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group, Instruction
 
 row = Group("row", ("a", "b", "c", "d"))
 

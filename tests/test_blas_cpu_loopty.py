@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from lanky.check import import_path
 
-from loopty.executor import LoopyExecutor, emit_code
+from loopty.backends.executor import LoopyExecutor, emit_code
 
 pytest.importorskip("egglog")
 known = pytest.importorskip("lanky.known")

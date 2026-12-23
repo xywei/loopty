@@ -3,9 +3,9 @@
 loopty builds its isl objects mostly from text, and isl's reader breaks a name
 silently: a tuple variable spelled like a parameter is read as that parameter
 and comes back unnamed, as a map's dimension named like a declared size did
-(#110). :func:`loopty.names.check_names` checks namedisl's invariants where
+(#110). :func:`loopty.ir.names.check_names` checks namedisl's invariants where
 loopty makes such an object (every dimension named, no two alike, none named
-like a parameter), and :func:`loopty.names.rename` is the one way loopty
+like a parameter), and :func:`loopty.ir.names.rename` is the one way loopty
 renames dimensions and replaces parameters, all at once, which composing,
 lowering and the native run share.
 """
@@ -18,12 +18,12 @@ import pymbolic.primitives as prim
 import pytest
 
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.compose import rename_set
-from loopty.flow import domain_set
-from loopty.idx import Layout, to_set
-from loopty.names import NamingError, check_names, rename
-from loopty.term import Access, Reduction, Stmt
-from loopty.trace import TraceError
+from loopty.ir.compose import rename_set
+from loopty.ir.flow import domain_set
+from loopty.ir.idx import Layout, to_set
+from loopty.ir.names import NamingError, check_names, rename
+from loopty.ir.term import Access, Reduction, Stmt
+from loopty.ir.trace import TraceError
 
 V = prim.Variable
 
@@ -195,7 +195,7 @@ def test_a_kernel_with_nested_sums_keeps_every_name_apart() -> None:
     # kernel, q_0 and c_0 (note 8), and the inner sum's domain, whose
     # parameter q is the outer binder, follows it through the same rename,
     # which checks what it returns.
-    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.backends.executor import LoopyExecutor, emit_code
 
     term = nested_totals.trace()
     for stmt in term.stmts:
@@ -271,7 +271,7 @@ def test_a_sum_by_a_binder_named_like_a_size_is_refused() -> None:
             kern.trace()
         assert str(caught.value).endswith("Rename the binder")
     # A binder may take the name of a loop that has ended.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     x = np.arange(4.0)
     out = LoopyExecutor().run(summed_after_a_loop, x=x, y=np.zeros(4), s=np.zeros(1))
@@ -286,12 +286,12 @@ def test_a_sum_by_a_binder_named_like_a_size_is_refused() -> None:
 
 
 def test_the_points_a_refusal_asks_about_are_checked() -> None:
-    # loopty.refusal states to isl the points of a statement's loops where
+    # loopty.verify.refusal states to isl the points of a statement's loops where
     # loop arithmetic leaves a numpy integer's type, reading the sizes the
     # arithmetic names as parameters. A loop named like one of them would
     # take it for itself, as j did over Fin[j], and the size would be gone:
     # n - 3 over a loop n would be asked at the loop's n.
-    from loopty.refusal import _leaves
+    from loopty.verify.refusal import _leaves
 
     term = summed_after_a_loop.trace()
     uint32 = np.dtype(np.uint32)

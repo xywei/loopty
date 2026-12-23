@@ -20,7 +20,7 @@ from lanky.plugins import registry
 from lanky.terms import render
 
 from lines import said
-from loopty.summands import KIND, series_applications
+from loopty.verify.summands import KIND, series_applications
 
 ROOT = Path(__file__).resolve().parent.parent
 

@@ -234,7 +234,7 @@ def c_toolchain(kernel: Any) -> dict[str, str]:
 
     loopy's C target compiles with its toolchain's flags and then the
     kernel's own build options, which loopty sets on every kernel it lowers
-    (``-fwrapv -fno-math-errno``, :data:`loopty.lower.C_FLAGS`, and
+    (``-fwrapv -fno-math-errno``, :data:`loopty.backends.lower.C_FLAGS`, and
     ``-ffp-contract=off`` for an ``exact`` output); both are recorded, so
     that two runs are compared at the flags they had.
     """
@@ -502,7 +502,7 @@ def plain_loopy_kernel(
     box, the Taylor sum over the triangle. On a device the boxes are work
     groups, as sumpy's own schedule has them (``itgt_box`` on ``g.0``). On
     C, ``wrap`` builds it with ``-fwrapv`` and ``-fno-math-errno``, as loopty
-    builds every kernel (``loopty.lower.C_FLAGS``), which changes the code GCC
+    builds every kernel (``loopty.backends.lower.C_FLAGS``), which changes the code GCC
     makes of the subscripts' arithmetic.
     """
     import loopy as lp
@@ -621,7 +621,7 @@ def plain_loopy_kernel(
     else:
         knl = lp.register_preamble_generators(knl, [_c_headers])
         if wrap:
-            from loopty.lower import C_FLAGS
+            from loopty.backends.lower import C_FLAGS
 
             knl = lp.set_options(knl, build_options=[*C_FLAGS])
     return knl
@@ -866,9 +866,9 @@ def run_loopty(inputs: dict, args: argparse.Namespace) -> tuple[dict, np.ndarray
     }
     import loopy  # noqa: F401 - imported before anything is timed
 
-    import loopty.kernel  # noqa: F401 - and loopty's tracer
-    from loopty.executor import emit_code
-    from loopty.isl_reading import declining
+    import loopty.ir.kernel  # noqa: F401 - and loopty's tracer
+    from loopty.backends.executor import emit_code
+    from loopty.verify.isl_reading import declining
 
     queue = opencl_queue() if args.target == "opencl" else None
     start = time.perf_counter()

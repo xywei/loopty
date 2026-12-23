@@ -5,7 +5,7 @@ import sys
 
 from examples.distributed.exchange import MATCHES, exchange
 
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.progress import check_progress
 
 

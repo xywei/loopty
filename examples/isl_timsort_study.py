@@ -31,7 +31,7 @@ import islpy as isl
 from lanky.ledger import Status
 
 from loopty import Arr, Fin, Real, Schedule, kernel
-from loopty.oracle import (
+from loopty.verify.oracle import (
     ENV_ISL_FASTPATHS,
     clear_oracle_fastpath_cache,
     is_bijection_on,

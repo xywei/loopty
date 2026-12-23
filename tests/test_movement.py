@@ -9,7 +9,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.schedule import IllegalCast
-from loopty.storage import UnsupportedStoragePlan
+from loopty.schedule.storage import UnsupportedStoragePlan
 
 
 @kernel
@@ -101,7 +101,7 @@ def test_copy_checks_window_slots_and_snapshot():
 
 
 def test_copy_requires_bounds_for_whole_fill():
-    from loopty.precompute import IllegalPrecompute
+    from loopty.schedule.precompute import IllegalPrecompute
 
     @kernel
     def previous(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821

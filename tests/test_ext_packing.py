@@ -6,7 +6,7 @@ import numpy as np
 import pymbolic as p
 import pytest
 
-from loopty.named import as_isl
+from loopty.verify.named import as_isl
 
 
 def _packed(n):

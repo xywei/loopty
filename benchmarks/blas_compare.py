@@ -84,7 +84,7 @@ def checked_error(y, ref):
 
 
 def loopty_c(schedule, n):
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     code = emit_code(schedule)
     signature = re.search(r"void dense\(([^)]+)\)", code)

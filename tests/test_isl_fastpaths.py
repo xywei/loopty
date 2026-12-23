@@ -10,9 +10,9 @@ import islpy as isl
 import pytest
 from lanky.ledger import Status
 
-import loopty._isl_fastpaths as fp
+import loopty.verify.isl_fastpaths as fp
 from loopty import Arr, Fin, Real, Schedule, kernel
-from loopty.oracle import (
+from loopty.verify.oracle import (
     ENV_ISL_FASTPATHS,
     Empty,
     Subset,
@@ -70,9 +70,10 @@ def _point_in_set(a_set: isl.Set, point: tuple[int, ...]) -> bool:
 
 
 def test_fastpaths_module_is_strictly_lazy_import_friendly() -> None:
-    """Importing ``loopty._isl_fastpaths`` must not pull in islpy/loopy/lanky/numpy."""
+    """Importing ``loopty.verify.isl_fastpaths`` must not pull in
+    islpy/loopy/lanky/numpy."""
     probe = """import sys
-import loopty._isl_fastpaths as fp
+import loopty.verify.isl_fastpaths as fp
 assert fp.fastpaths_enabled() is True
 stats = fp.oracle_fastpath_stats()
 assert stats["total"] == 0

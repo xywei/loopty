@@ -22,15 +22,15 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.blocks import (
+from loopty.perf.budget import BudgetPlan, fit_budget
+from loopty.pipeline import BufferSpec, SliceRef
+from loopty.pipeline.blocks import (
     attention_block,
     encoder_stack,
     linear_block,
     mlp_block,
     residual_norm_block,
 )
-from loopty.budget import BudgetPlan, fit_budget
-from loopty.pipeline import BufferSpec, SliceRef
 
 T, D, D_OUT = Dim("T"), Dim("D"), Dim("D_OUT")
 
@@ -225,8 +225,8 @@ def _make_encoder_weights(
 
 
 def test_lazy_exports_stay_lightweight() -> None:
-    import loopty.blocks as blocks_mod
-    import loopty.budget as budget_mod
+    import loopty.perf.budget as budget_mod
+    import loopty.pipeline.blocks as blocks_mod
 
     assert loopty.SliceReport is SliceReport
     assert budget_mod.BudgetPlan is BudgetPlan
@@ -239,15 +239,15 @@ def test_lazy_exports_stay_lightweight() -> None:
 
     probe = """import sys
 import loopty
-import loopty.blocks
-import loopty.budget
+import loopty.pipeline.blocks
+import loopty.perf.budget
 for name in ('BudgetPlan', 'fit_budget'):
-    getattr(loopty.budget, name)
+    getattr(loopty.perf.budget, name)
 for name in (
     'encoder_stack', 'linear_block', 'mlp_block',
     'residual_norm_block', 'attention_block',
 ):
-    getattr(loopty.blocks, name)
+    getattr(loopty.pipeline.blocks, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """
@@ -729,9 +729,9 @@ def test_fit_budget_discovers_w7a8_on_t30_wasm_relaxed_simd() -> None:
     assert "W7A8" in plan_auto.summary()
 
     # Budget module must not define a duplicate colliding PrecisionSpec class
-    import loopty.budget as budget_mod
-    from loopty.precision import PRECISION_SPECS
-    from loopty.quantize import BlockQuant
+    import loopty.perf.budget as budget_mod
+    from loopty.schedule.quantize import BlockQuant
+    from loopty.verify.precision import PRECISION_SPECS
 
     assert "PrecisionSpec" not in budget_mod.__all__
     assert budget_mod._BUDGET_FORMATS["FP32"].bytes_per_elem == pytest.approx(

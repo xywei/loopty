@@ -61,7 +61,7 @@ For a direct call on writable, C-contiguous buffers, Loopty chooses the
 address lookup when preparing the call. The shape, strides and dtype
 checks ensure that the same lookup still applies. A simple kernel with
 no heap or program checks can skip the empty passes through that
-bookkeeping. The [binding code](../src/loopty/compiled.py) still checks
+bookkeeping. The [binding code](../src/loopty/backends/compiled.py) still checks
 each buffer. More complicated invocations, including empty arrays,
 may use Loopy's normal executor.
 

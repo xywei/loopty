@@ -157,7 +157,7 @@ an intermediate array. We will use the resulting handle `plan.V` to
 schedule its production.
 
 ```python
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 plan = original.rewrite(dense.Y, by=two_passes, keep=("V",))
 y.fill(np.nan)

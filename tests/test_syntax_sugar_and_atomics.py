@@ -39,9 +39,9 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.arr import ArrSpec
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.interpret import interpret
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.ir.arr import ArrSpec
+from loopty.ir.interpret import interpret
 from loopty.schedule import IllegalCast
 
 pytest.importorskip("loopy")

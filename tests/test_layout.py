@@ -1,7 +1,7 @@
 """Checked layout maps: a declared storage index, and loopy's dim_tags.
 
 A layout is a Python function from a cell's indices to its address, with
-annotations that say which cells and which buffer (:mod:`loopty.layout`).
+annotations that say which cells and which buffer (:mod:`loopty.ir.layout`).
 Each claims three facts, decided by isl here: every cell inside the buffer,
 no two at one address, a cell at every address; and two layouts of the same
 cells may be claimed to be one. ``tests/test_lean_checks.py`` proves them
@@ -20,7 +20,7 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, IslOracle, Where, kernel, layout
-from loopty.layout import LayoutError
+from loopty.ir.layout import LayoutError
 
 ROOT = Path(__file__).resolve().parent.parent
 

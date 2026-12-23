@@ -8,11 +8,11 @@ from lanky.prelude import Real
 from scripts.graphs import graph_report
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.instructions import Group
-from loopty.launches import launch_plan
+from loopty.pipeline.instructions import Group
+from loopty.pipeline.launches import launch_plan
+from loopty.pipeline.transfers import Space
 from loopty.stdlib.placement import Cell, partition
 from loopty.stdlib.topology import Topology
-from loopty.transfers import Space
 
 
 @pytest.mark.parametrize(

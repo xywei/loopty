@@ -2,7 +2,7 @@
 
 What a call asks of its sizes is found when the call is compiled, as far as
 it is the same at every size: the walk that refuses where the native run
-does types every operation once (:func:`loopty.refusal.walk_of`), the
+does types every operation once (:func:`loopty.verify.refusal.walk_of`), the
 in-bounds facts the sizes leave open are found once, and a program's
 executor with its arrays on the heap is built once for each set of arrays
 moved. A call at a new size asks only what the sizes decide, and answers as
@@ -15,10 +15,10 @@ import numpy as np
 import pytest
 from lanky.prelude import Nat, Real
 
-import loopty.compiled as compiled_module
+import loopty.backends.compiled as compiled_module
 from loopty import Arr, Fin, Schedule, Where, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor
-from loopty.refusal import RefusedNatively
+from loopty.backends.executor import LoopyExecutor
+from loopty.verify.refusal import RefusedNatively
 
 pytest.importorskip("loopy")
 
@@ -115,7 +115,7 @@ def _smoothed(u: np.ndarray) -> np.ndarray:
 @pytest.fixture
 def promotions(monkeypatch):
     """Count the term typings made: one per walk of the refusal, before."""
-    import loopty.promotion as promotion
+    import loopty.ir.promotion as promotion
 
     made = []
     real = promotion.Promotion.__init__

@@ -6,9 +6,10 @@ import islpy as isl
 from lanky.prelude import Int, Nat, Real
 from lanky.terms import evaluate_annotations
 
-from loopty import Arr, Fin, flow, reduce_sum
-from loopty.trace import trace
-from loopty.typing import facts_for
+from loopty import Arr, Fin, reduce_sum
+from loopty.ir import flow
+from loopty.ir.trace import trace
+from loopty.verify.typing import facts_for
 
 
 def term_of(fn):
@@ -214,7 +215,7 @@ def test_a_guard_read_carries_a_dependence_from_the_statement_that_writes_it() -
 def test_the_schedule_and_the_lowering_see_the_guard_read_as_well() -> None:
     # The four collectors are one function now; this is the check that the
     # other three really route through it.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
     from loopty.schedule import _accesses
 
     term = term_of(gated)

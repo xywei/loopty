@@ -21,7 +21,7 @@ from lanky.ledger import Status
 
 from benchmarks.experiments.egraphs import ContractionSearch, propose
 from loopty import Schedule
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 demo = import_path(str(Path(__file__).with_name("sum_factorization.py")))
 dense = demo.dense

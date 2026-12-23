@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from benchmarks.fixtures import ray_batch as rays
 
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Batch, Link, Profile
 
 

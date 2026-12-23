@@ -24,9 +24,9 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 
-from loopty.handles import scope
+from loopty.ir.handles import scope
 from loopty.schedule import Schedule
-from loopty.term import Access, ArrType, Stmt, Term
+from loopty.ir.term import Access, ArrType, Stmt, Term
 
 V = prim.Variable
 
@@ -125,7 +125,7 @@ def test_run_writes_the_ledger_as_json(tmp_path) -> None:
 def test_run_reports_an_oracle_error_on_an_otherwise_settled_cast(
     tmp_path, capsys, monkeypatch
 ) -> None:
-    from loopty import obligations
+    from loopty.verify import obligations
 
     def record_error(fact):
         return fact.with_status(
@@ -389,7 +389,7 @@ def test_a_files_device_schedule_is_checked_where_pyopencl_is_not_installed(
     is not installed it is checked on loopy's plain OpenCL target, and its
     run is left to a machine that has pyopencl, which is not a failure.
     """
-    from loopty import lower
+    from loopty.backends import lower
 
     monkeypatch.setattr(lower, "pyopencl_installed", lambda: False)
     path = write_fixture(tmp_path, DEVICE)
@@ -416,7 +416,7 @@ def test_emit_code_prints_a_device_schedules_code_where_pyopencl_is_not_installe
     The code needs neither pyopencl nor a device; the run does, and is left
     to a machine with both, as without the flag.
     """
-    from loopty import lower
+    from loopty.backends import lower
 
     monkeypatch.setattr(lower, "pyopencl_installed", lambda: False)
     path = write_fixture(tmp_path, DEVICE)

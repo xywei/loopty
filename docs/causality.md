@@ -51,8 +51,8 @@ A programmer describes which boxes each step reads and writes. Loopty calls a st
 
 ```python
 from dataclasses import replace
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 
 x = Event("write x", "A", writes=("x",))
 y = Event("write y", "B", writes=("y",))

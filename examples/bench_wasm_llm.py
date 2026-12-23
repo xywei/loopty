@@ -385,7 +385,7 @@ def layer_weight_bytes(cfg: ModelConfig) -> int:
 
 def bench_v8_bandwidth_roofline() -> dict[str, float] | None:
     """Measure raw single-core V8 ``v128.load`` L3 and DRAM memory bandwidth (GB/s)."""
-    from loopty.wasm import _compile_c_to_wasm, detect_wasm_toolchain
+    from loopty.backends.wasm import _compile_c_to_wasm, detect_wasm_toolchain
 
     node = shutil.which("node")
     if node is None or detect_wasm_toolchain() is None:
@@ -1282,7 +1282,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    from loopty.wasm import detect_wasm_toolchain
+    from loopty.backends.wasm import detect_wasm_toolchain
 
     if detect_wasm_toolchain() is None or shutil.which("node") is None:
         print(

@@ -186,7 +186,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run the near field natively, then compiled, and compare both."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     data = scene()
     counts = data["cnt"].numpy()

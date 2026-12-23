@@ -1,6 +1,6 @@
 import pytest
 
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Batch
 from loopty.stdlib.calibration import Timings
 from loopty.stdlib.placement import RowCopy, redistribute

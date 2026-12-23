@@ -9,9 +9,9 @@ from types import MappingProxyType
 
 import numpy as np
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
 from loopty.stdlib._common import check_int, check_name, check_real
 from loopty.stdlib.progress import Protocol, handoff
 

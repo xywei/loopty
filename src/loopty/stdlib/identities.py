@@ -8,7 +8,7 @@ one in a schedule, write::
     fast = Schedule(softmax).rewrite(softmax.p, by=exp_as_exp2)
 
 The ledger records what changed and what the statement means over the
-reals (:mod:`loopty.rewriting`). Lean proves the claim where Mathlib is
+reals (:mod:`loopty.verify.rewriting`). Lean proves the claim where Mathlib is
 installed, and the property tester tests it without.
 """
 

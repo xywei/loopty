@@ -216,7 +216,7 @@ All diagnostic and tuning utilities live in `loopty.tools` (kept strictly
 separate from core so `import loopty` stays lightweight):
 
 ```python
-from loopty.tools import (
+from loopty.perf.tools import (
     bench,
     check_against_native,
     compare_schedules,

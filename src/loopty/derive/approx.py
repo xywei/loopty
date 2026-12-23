@@ -796,7 +796,7 @@ def newton_refine(
 
     from lanky.terms import Quotient
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     scalar_fn, exact_dual = _builtin_dual(op)
     seed_coeffs, shift = _chebyshev_poly_fit(scalar_fn, (lo, hi), seed_degree)
@@ -1194,7 +1194,7 @@ def minimax_approx(
             f"on {chosen_worst}); increase max_degree or narrow domain"
         )
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1515,7 +1515,7 @@ def pade_approx(
 
     from lanky.terms import Quotient
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1907,7 +1907,7 @@ def _is_unsigned_32_expr(expr: Any, term: Any) -> bool:
     """Return True if ``expr`` reads a ``uint32`` array or scalar parameter."""
     import pymbolic.primitives as prim
 
-    from loopty.contract import native_storage
+    from loopty.ir.contract import native_storage
 
     if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
         typ = term.array_types.get(expr.aggregate.name)
@@ -1937,7 +1937,7 @@ def strength_reduce(
     """
     import pymbolic.primitives as prim
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)

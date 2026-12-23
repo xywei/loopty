@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from benchmarks.fixtures import color_planes, resident_steps
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.workers import (
     Worker,
     _array,

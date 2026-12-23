@@ -20,7 +20,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.math import sqrt, where
 
 pytest.importorskip("loopy")

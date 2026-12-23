@@ -6,6 +6,12 @@ import numpy as np
 import pytest
 
 from loopty import Schedule
+from loopty.backends.wasm import (
+    _expr_contains_tanh,
+    detect_wasm_toolchain,
+    emit_wasm_c,
+    inspect_wasm_binary,
+)
 from loopty.pipeline import (
     BufferSpec,
     IndexView,
@@ -16,12 +22,6 @@ from loopty.pipeline import (
     SubView,
 )
 from loopty.stdlib import ml
-from loopty.wasm import (
-    _expr_contains_tanh,
-    detect_wasm_toolchain,
-    emit_wasm_c,
-    inspect_wasm_binary,
-)
 
 
 def test_expr_contains_tanh_handles_numpy_scalars_without_cycle() -> None:

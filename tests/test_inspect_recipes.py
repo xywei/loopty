@@ -69,8 +69,8 @@ def test_execution_report_preserves_reference_across_reordering():
 
     from scripts.inspect_recipes import execution_report
 
-    from loopty.effects import Event
-    from loopty.execution import ExecutionPlan
+    from loopty.pipeline.effects import Event
+    from loopty.pipeline.execution import ExecutionPlan
 
     write = Event("write", "cpu", writes=("x",))
     read = Event("read", "cpu", reads=("x",))

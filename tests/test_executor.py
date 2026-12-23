@@ -19,7 +19,7 @@ from lanky.prelude import Bool, Nat, Real
 import hand_terms as ht
 from loopty import Arr, Fin, kernel
 from loopty import sum as reduce_sum
-from loopty.executor import (
+from loopty.backends.executor import (
     TOLERANCE,
     TOLERANCE_FLOOR,
     LoopyExecutor,
@@ -28,8 +28,8 @@ from loopty.executor import (
     emit_code,
     exactness_of_output,
 )
-from loopty.handles import scope
-from loopty.lower import pyopencl_installed
+from loopty.backends.lower import pyopencl_installed
+from loopty.ir.handles import scope
 from loopty.math import conj, log, real, sqrt
 from loopty.schedule import Schedule
 
@@ -73,7 +73,7 @@ def test_a_device_schedule_is_checked_without_pyopencl_and_not_run(
     # loopy's plain OpenCL target: its facts are its own, its code is the
     # code a device runs (#291), and running it, pyopencl's, is refused with
     # the reason.
-    from loopty import lower
+    from loopty.backends import lower
 
     installed = lower.pyopencl_installed()
     monkeypatch.setattr(lower, "pyopencl_installed", lambda: False)
@@ -129,7 +129,7 @@ def test_a_device_schedules_code_is_the_same_where_pyopencl_is_not_installed(
     # a device runs where it is (#291): numpy's arithmetic, pyopencl's complex
     # numbers and functions, a program's own arrays, tables and atomics.
     pytest.importorskip("pyopencl")
-    from loopty import lower
+    from loopty.backends import lower
 
     schedule = _device_schedule(name)
     assert isinstance(schedule.kernel.target, lower.InKernelOpenCLTarget)
@@ -201,7 +201,7 @@ def test_a_strided_or_differently_typed_output_is_updated_in_place() -> None:
 
 
 def test_a_ragged_array_supplies_its_own_offsets() -> None:
-    from loopty.arr import Arr
+    from loopty.ir.arr import Arr
 
     counts = [2, 0, 3]
     col = Arr.ragged(counts, values=[0, 1, 0, 2, 3], dtype=np.int64)
@@ -463,7 +463,7 @@ def test_a_reference_covering_every_output_is_accepted() -> None:
 
 def test_a_difference_is_said_in_words_every_machine_prints_alike() -> None:
     """0, at roundoff, or none: the figure of roundoff is the processor's."""
-    from loopty.tolerance import ROUNDOFF, described
+    from loopty.verify.tolerance import ROUNDOFF, described
 
     assert ROUNDOFF == TOLERANCE["reassoc"]
     assert described(0.0) == "0"
@@ -1075,7 +1075,7 @@ def test_a_float_stored_count_outside_the_int64_range_is_refused() -> None:
     # A whole float inside the int64 range is a whole number, and a Nat, which
     # both runs hold in 64 bits (#101): the largest float below 2**63 converts
     # exactly into both, and 2**63 itself into neither.
-    from loopty.contract import element_types
+    from loopty.ir.contract import element_types
 
     types = scale_counts.arg_types
     edge = np.nextafter(2.0**63, 0.0)

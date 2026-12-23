@@ -22,11 +22,11 @@ from lanky.terms import evaluate_annotations
 
 from lines import named
 from loopty import Arr, Fin, reduce_sum
-from loopty.faithful import KIND, SAMPLES, sample_arguments
-from loopty.handles import scope
-from loopty.interpret import interpret
-from loopty.kernel import Kernel
-from loopty.trace import mask_writes, trace
+from loopty.ir.handles import scope
+from loopty.ir.interpret import interpret
+from loopty.ir.kernel import Kernel
+from loopty.ir.trace import mask_writes, trace
+from loopty.verify.faithful import KIND, SAMPLES, sample_arguments
 
 
 def row_sums_then_next_offset(
@@ -136,7 +136,7 @@ def test_a_row_off_the_buffer_names_the_array_it_is_read_as() -> None:
     # A read the layout puts off the buffer is a LayoutError, an IndexError
     # that says which parameter was read, so that a native run that raises it
     # refutes that family's layout fact (#103); a column past its row is not.
-    from loopty.arr import LayoutError
+    from loopty.ir.arr import LayoutError
 
     val = Arr.ragged(COUNTS, values=np.arange(1.0, 7.0))
     view = val.through(np.array(COUNTS), np.array([0, 2, 5, 6]), "val")
@@ -166,7 +166,7 @@ def test_the_masking_view_keeps_the_layout() -> None:
 
 
 def test_the_declared_layout_names_the_counts_and_the_offsets() -> None:
-    from loopty.term import declared_layout
+    from loopty.ir.term import declared_layout
 
     term = term_of(row_sums_then_next_offset)
     assert declared_layout(term.params) == {"val": ("cnt", "off")}
@@ -237,7 +237,7 @@ def test_the_compiled_and_the_native_run_give_one_meaning(fn, ends) -> None:
     pytest.importorskip("loopy")
     from lanky.ledger import Status
 
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     arguments = issue_input(ends or [2, 3, 6])
     if fn is row_sums_then_next_count:
@@ -346,7 +346,7 @@ def test_a_length_rewritten_in_a_loop_of_its_row_is_not_lowered(
     # left loopy with an order it could not schedule, and the loop over the
     # fiber inside ``i`` was refused for an unrelated reason (#53).
     pytest.importorskip("loopy")
-    from loopty.lower import LoweringError, lower_generic
+    from loopty.backends.lower import LoweringError, lower_generic
 
     arguments = row_loop_input()
     Kernel(fn)(**arguments)
@@ -370,7 +370,7 @@ def test_the_next_row_s_length_rewritten_in_a_loop_of_the_row_is_lowered() -> No
     pytest.importorskip("loopy")
     from lanky.ledger import Status
 
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     kernel = Kernel(sums_then_next_count_in_a_loop_of_the_row)
     arguments = row_loop_input()
@@ -391,7 +391,7 @@ def test_a_length_rewritten_inside_the_loop_it_bounds_is_read_once() -> None:
     pytest.importorskip("loopy")
     from lanky.ledger import Status
 
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     arguments = row_loop_input()
     del arguments["x"]
@@ -670,7 +670,7 @@ def test_a_length_rewritten_around_an_inner_loop_it_bounds_is_not_lowered(fn) ->
     # [1, 3, 4]); and for the first, the loop over ``k`` was not in the
     # narrowed domain at all (#111).
     pytest.importorskip("loopy")
-    from loopty.lower import LoweringError, lower_generic
+    from loopty.backends.lower import LoweringError, lower_generic
 
     term = term_of(fn)
     with pytest.raises(LoweringError) as caught:
@@ -757,8 +757,8 @@ def layout_of(fn):
     """The term of ``fn``, its facts settled by isl, and its layout facts."""
     from lanky.ledger import Ledger
 
-    from loopty import typing as rules
-    from loopty.oracle import IslOracle
+    from loopty.verify import typing as rules
+    from loopty.verify.oracle import IslOracle
 
     term = term_of(fn)
     oracle = IslOracle()
@@ -1086,8 +1086,8 @@ def test_only_a_parameters_type_is_a_hypothesis_of_the_induction() -> None:
     # left assumed.
     from lanky.ledger import Status
 
-    from loopty import typing as rules
-    from loopty.oracle import IslOracle
+    from loopty.verify import typing as rules
+    from loopty.verify.oracle import IslOracle
 
     term, _ledger, (layout,) = layout_of(start_moved_by_a_bit)
     assert layout.status is Status.DECIDED, layout.provenance
@@ -1115,9 +1115,9 @@ def test_offsets_with_no_counts_are_kept_in_order_by_induction() -> None:
     from lanky.ledger import Status
 
     import hand_terms as ht
-    from loopty import typing as rules
-    from loopty.oracle import IslOracle
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
+    from loopty.verify import typing as rules
+    from loopty.verify.oracle import IslOracle
 
     base = ht.spmv_term()
     oracle = IslOracle()
@@ -1166,7 +1166,7 @@ def test_a_two_axis_family_is_refused_before_any_layout_fact() -> None:
     # the last start and the fact was decided; then left assumed. Nothing
     # builds such an array, and lowering indexes none, so tracing refuses the
     # type before any fact is stated about its layout (#112).
-    from loopty.trace import TraceError
+    from loopty.ir.trace import TraceError
 
     with pytest.raises(TraceError, match="is ragged in axis 2 of 3"):
         term_of(second_block_moved)

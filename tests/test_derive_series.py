@@ -17,6 +17,7 @@ import pytest
 sp = pytest.importorskip("scipy.special")
 
 from loopty import Arr, Schedule  # noqa: E402
+from loopty.backends.executor import LoopyExecutor, emit_code  # noqa: E402
 from loopty.derive.series import (  # noqa: E402
     DERIVE_METHODS,
     IntervalGuard,
@@ -44,7 +45,6 @@ from loopty.derive.series import (  # noqa: E402
     stitch_regimes,
     two_real_fft,
 )
-from loopty.executor import LoopyExecutor, emit_code  # noqa: E402
 
 pytest.importorskip("loopy")
 

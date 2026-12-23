@@ -25,7 +25,7 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty._lower.c_isa_simd import (
+from loopty.backends.c_isa_simd import (
     CCompiledBF16Linear,
     CCompiledQuantized,
     HostCIsa,
@@ -37,10 +37,10 @@ from loopty._lower.c_isa_simd import (
     preferred_c_bf16_isa,
     preferred_c_vnni_isa,
 )
-from loopty._pipeline.arena import _find_c_compiler
 from loopty.math import where
-from loopty.precision import _round_bf16_f32
+from loopty.pipeline.arena import _find_c_compiler
 from loopty.stdlib import ml
+from loopty.verify.precision import _round_bf16_f32
 
 _IS_X86_64 = platform.machine().lower() in ("x86_64", "amd64")
 
@@ -121,7 +121,7 @@ def _compile_asm(c_source: str, isa_flags: list[str]) -> str:
 def test_c_isa_simd_lazy_import_and_host_isa_detection() -> None:
     probe = """import sys
 import loopty
-import loopty._lower.c_isa_simd as m
+import loopty.backends.c_isa_simd as m
 for mod in ("loopy", "islpy", "pyopencl"):
     assert mod not in sys.modules, f"{mod} eagerly imported"
 isa = m.detect_host_c_isa()

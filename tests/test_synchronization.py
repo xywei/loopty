@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.synchronization import coalesce, narrow, substitute
 
 

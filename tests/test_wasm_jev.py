@@ -7,7 +7,7 @@ import shutil
 import numpy as np
 import pytest
 
-from loopty.wasm import detect_wasm_toolchain, inspect_wasm_binary
+from loopty.backends.wasm import detect_wasm_toolchain, inspect_wasm_binary
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_NODE = shutil.which("node") is not None

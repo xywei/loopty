@@ -27,22 +27,22 @@ from loopty import (
     reduce_sum,
     scratch,
 )
-from loopty.fast_math import (
+from loopty.backends.fast_math import (
     c_compiler_flags,
     fast_math_facts,
     fp_contract_pragma,
     opencl_fp_pragma,
 )
-from loopty.isl_reading import declining
-from loopty.lower import lower, lower_generic
+from loopty.backends.lower import lower, lower_generic
 from loopty.math import cos, exp, exp2, sin, tanh
-from loopty.tools import (
+from loopty.perf.tools import (
     CostModelReport,
     DeviceProfile,
     analyze_schedule,
     assert_perf_budget,
     rank_schedules,
 )
+from loopty.verify.isl_reading import declining
 
 lp = pytest.importorskip("loopy")
 

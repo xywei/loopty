@@ -33,8 +33,8 @@ step's equality worth less than ``decided`` in the ledger
 (:meth:`lanky.ledger.Ledger.support`, never the bare status), a tabulation
 bound below ``tested`` or reaching no point, and an ``assumed`` fact the
 kernel as written does not have. The compiled artifact
-(:mod:`loopty.artifact`): ``refuted`` drops it, ``assumed`` passes, marked.
-Accuracy: against the high-precision reference (:mod:`loopty.reference`) on
+(:mod:`loopty.verify.artifact`): ``refuted`` drops it, ``assumed`` passes, marked.
+Accuracy: against the high-precision reference (:mod:`loopty.verify.reference`) on
 the accuracy inputs, the largest relative error above ``within`` drops it,
 with its error. Then the wall.
 
@@ -70,11 +70,11 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from benchmarks.experiments.egraphs import ContractionSearch, RewriteSearch
-    from loopty.precompute import Table
+    from loopty.schedule.precompute import Table
 
 import numpy as np
 
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 __all__ = ["Dropped", "Frontier", "Point", "search", "spearman"]
 
@@ -439,7 +439,7 @@ def recipe_of(schedule: Any) -> str:
 
 
 def _floating(term: Any, stmt: Any) -> bool:
-    from loopty.promotion import Promotion
+    from loopty.ir.promotion import Promotion
 
     try:
         dtype = Promotion(term).types(stmt.expr)[1]
@@ -453,9 +453,9 @@ def _index_arrays(term: Any, stmt: Any) -> list[str]:
     import pymbolic.primitives as prim
     from lanky.prelude import FinType
 
-    from loopty.lower import walk
-    from loopty.rewriting import _base
-    from loopty.term import ArrType
+    from loopty.backends.lower import walk
+    from loopty.ir.term import ArrType
+    from loopty.verify.rewriting import _base
 
     written = {other.assignee.array for other in term.stmts}
     params = dict(term.params)
@@ -489,8 +489,8 @@ def _evaluations(
     term: Any, stmt: Any, sizes: Mapping[str, int], *, include_sums: bool = True
 ) -> int | None:
     """About how many times ``stmt``'s summand is evaluated: its box times its sums'."""
-    from loopty.rewriting import _bound_of, _extent
-    from loopty.trace import reductions_in
+    from loopty.ir.trace import reductions_in
+    from loopty.verify.rewriting import _bound_of, _extent
 
     total = 1
     for iname in stmt.inames:
@@ -513,7 +513,7 @@ def _evaluations(
 
 def _handles(schedule: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """The loop handles by term name, and the array handles, of a schedule's kernel."""
-    from loopty.handles import Array, Loop, binders_of
+    from loopty.ir.handles import Array, Loop, binders_of
 
     index = schedule._handles
     loops = {}
@@ -545,13 +545,13 @@ def precompute_options(
     ``sizes``; two options with the same parts over the same domain are
     one.
     """
-    from loopty.precompute import (
+    from loopty.ir.trace import reductions_in
+    from loopty.schedule.precompute import (
         IllegalPrecompute,
         count_parts,
         fresh_names,
         precompute_term,
     )
-    from loopty.trace import reductions_in
 
     term = base.term
     loops, arrays = _handles(base)
@@ -620,7 +620,7 @@ def precompute_options(
 
 
 def _key(expr: Any) -> Any:
-    from loopty.hypotheses import structural_key
+    from loopty.verify.hypotheses import structural_key
 
     return structural_key(expr)
 
@@ -639,8 +639,8 @@ def tabulate_options(
     any kernel is built.
     """
 
-    from loopty.lower import allows_contraction
-    from loopty.tabulate import (
+    from loopty.backends.lower import allows_contraction
+    from loopty.schedule.tabulate import (
         IllegalTabulate,
         coefficients,
         function_name,
@@ -672,7 +672,7 @@ def _calling(term: Any, name: str) -> list[str]:
     """The arrays whose statement calls the function ``name``, sorted."""
     import pymbolic.primitives as prim
 
-    from loopty.lower import walk
+    from loopty.backends.lower import walk
 
     return sorted(
         {
@@ -702,7 +702,7 @@ def _tabulate_where_called(
     it was precomputed from, so the arrays are looked up in the schedule's
     term, and a table's handle is the schedule's own (``fast.G``).
     """
-    from loopty.tabulate import IllegalTabulate
+    from loopty.schedule.tabulate import IllegalTabulate
 
     found = _calling(schedule.term, function)
     if not found:
@@ -878,7 +878,7 @@ def _op_cost(node: Any, platform: Any) -> float:
     """The predicted nanoseconds of one evaluation of ``node``, operands included."""
     import pymbolic.primitives as prim
 
-    from loopty.term import Reduction
+    from loopty.ir.term import Reduction
 
     def ns(key: str, fallback: float) -> float:
         value = platform.ns(key) if platform is not None else None
@@ -930,7 +930,7 @@ def _reads(node: Any) -> list[str]:
     """
     import pymbolic.primitives as prim
 
-    from loopty.lower import _children
+    from loopty.backends.lower import _children
 
     out: list[str] = []
     seen: set[Any] = set()
@@ -963,8 +963,8 @@ def _work(schedule: Any, sizes: Mapping[str, int]) -> float | None:
     Decline sums with ambiguous multiplicities instead of treating an
     entire expression as though it ran inside its innermost loop.
     """
-    from loopty.term import Reduction
-    from loopty.trace import reductions_in
+    from loopty.ir.term import Reduction
+    from loopty.ir.trace import reductions_in
 
     term = schedule.term
     total = 0.0
@@ -1033,8 +1033,8 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
     charge the first scan at the whole-footprint stream rate and subsequent
     scans at the table's stream rate, still charging every load.
     """
-    from loopty.rewriting import _bound_of, _extent
-    from loopty.trace import reductions_in
+    from loopty.ir.trace import reductions_in
+    from loopty.verify.rewriting import _bound_of, _extent
 
     if platform is None:
         return None
@@ -1131,8 +1131,8 @@ def predict(schedule: Any, platform: Any, sizes: Mapping[str, int]) -> float | N
 
 def accuracy(schedule: Any, arguments: Mapping[str, Any], ref: Any) -> dict[str, Any]:
     """The largest error of ``schedule``'s compiled outputs against the reference."""
-    from loopty.executor import LoopyExecutor, _copy
-    from loopty.reference import relative_errors
+    from loopty.backends.executor import LoopyExecutor, _copy
+    from loopty.verify.reference import relative_errors
 
     copies = {name: _copy(value) for name, value in arguments.items()}
     out = LoopyExecutor().run(schedule, **copies)
@@ -1232,8 +1232,8 @@ def search(
     checks evidence, artifacts and accuracy again on its own inputs.
     """
     from benchmarks.experiments.timing import machine_state, prepare, timed
-    from loopty.reference import reference
-    from loopty.rewriting import examples_of
+    from loopty.verify.reference import reference
+    from loopty.verify.rewriting import examples_of
 
     if rewrite is not None and minimum_rewrite is None:
         minimum_rewrite = "tested"
@@ -1252,7 +1252,7 @@ def search(
             "search() measures on inputs: give inputs= (and accuracy_inputs=), or "
             "example inputs on the schedule or in its file"
         )
-    from loopty.contract import resolve_sizes
+    from loopty.ir.contract import resolve_sizes
 
     sizes = resolve_sizes(dict(base.term.params), inputs)
     frontier = Frontier(
@@ -1305,7 +1305,7 @@ def search(
             )
         built = [baseline, *keep]
     say("checking the ledgers")
-    from loopty.oracle import settle
+    from loopty.verify.oracle import settle
 
     base_facts = [settle(fact) for fact in baseline.schedule.facts()]
     passed: list[Candidate] = []

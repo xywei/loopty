@@ -6,8 +6,8 @@ from lanky.prelude import Fin, Real
 from lanky.terms import Var, render
 
 from loopty import Arr, Schedule, Sigma, Where, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor
-from loopty.interpret import interpret
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.interpret import interpret
 
 i, j, n, m = (Var(name) for name in ("i", "j", "n", "m"))
 TRIANGLE = Where[i : Fin[n], j : Fin[n], j < i]
@@ -96,8 +96,8 @@ def different(L: Arr[TRIANGLE, Real], p: Arr[Fin[m], np.int32], y: Arr[Fin[m], R
 def test_same_selected_row_is_proved_but_another_row_is_checked():
     from lanky.ledger import Status
 
-    from loopty.oracle import IslOracle
-    from loopty.typing import in_bounds_facts
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.typing import in_bounds_facts
 
     for body, proven in [(gather, True), (fill, True), (different, False)]:
         facts = [
@@ -133,7 +133,7 @@ def test_source_row_is_taken_before_the_body_changes_its_selector(target):
     p = Arr.from_numpy(np.array([3], dtype=np.int32))
     y = Arr.from_numpy(np.array([-1.0]))
     if target == "c":
-        from loopty.lower import LoweringError
+        from loopty.backends.lower import LoweringError
 
         with pytest.raises(LoweringError, match="rewrites p"):
             Schedule(changed, target=target)
@@ -209,9 +209,9 @@ def crossing(L: Arr[DIAGONAL, Real], p: Arr[Fin[n], Fin[n]], y: Arr[Fin[2 * n], 
 def test_different_iterations_can_select_different_rows_of_one_expression():
     from lanky.ledger import Status
 
-    from loopty import flow
-    from loopty.oracle import IslOracle
-    from loopty.typing import write_disjointness_facts
+    from loopty.ir import flow
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.typing import write_disjointness_facts
 
     # k=0 selects j=1; k=1 selects j=0. Both write cell 1.
     (fact,) = write_disjointness_facts(crossing.term, "crossing")
@@ -219,8 +219,8 @@ def test_different_iterations_can_select_different_rows_of_one_expression():
     assert checked is None or checked.status is not Status.DECIDED
     assert not flow.dependences(crossing.term).is_empty()
 
-    from loopty.dataflow import stores
     from loopty.schedule import IllegalCast
+    from loopty.verify.dataflow import stores
 
     assert "y" not in stores(crossing.term, "crossing").facts
     with pytest.raises(IllegalCast):

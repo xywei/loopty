@@ -28,8 +28,8 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, IslOracle, Schedule, facts_for, kernel, reduce_sum
+from loopty.backends.executor import emit_code
 from loopty.derive import predicates as P
-from loopty.executor import emit_code
 
 # ---------------------------------------------------------------------------
 # Helpers

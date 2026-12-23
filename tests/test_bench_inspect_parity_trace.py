@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Int, Nat, Real
 
-import loopty.tools
+import loopty.perf.tools
 from loopty import (
     Arr,
     Const,
@@ -22,9 +22,8 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.executor import LoopyExecutor, _compare, agreement, differences
-from loopty.launches import launch_plan
-from loopty.tools import (
+from loopty.backends.executor import LoopyExecutor, _compare, agreement, differences
+from loopty.perf.tools import (
     BenchResult,
     CompareReport,
     InspectReport,
@@ -38,7 +37,8 @@ from loopty.tools import (
     inspect,
     trace_launches,
 )
-from loopty.tools.inspect_tools import compare_arrays
+from loopty.perf.tools.inspect_tools import compare_arrays
+from loopty.pipeline.launches import launch_plan
 
 T = DType("T", default=Real, kind="inexact")
 
@@ -235,12 +235,12 @@ def test_lazy_exports_present() -> None:
         "device_fingerprint",
         "clear_tune_cache",
     ):
-        assert name in loopty.tools.__all__
-        assert getattr(loopty.tools, name) is not None
-    assert callable(loopty.tools.bench)
-    assert callable(loopty.tools.tune)
-    assert callable(loopty.tools.inspect)
-    assert callable(loopty.tools.check_against_native)
+        assert name in loopty.perf.tools.__all__
+        assert getattr(loopty.perf.tools, name) is not None
+    assert callable(loopty.perf.tools.bench)
+    assert callable(loopty.perf.tools.tune)
+    assert callable(loopty.perf.tools.inspect)
+    assert callable(loopty.perf.tools.check_against_native)
 
 
 def test_parity_report_worst_index_and_nan_detection() -> None:
@@ -390,7 +390,7 @@ def test_inspect_host_and_static_local_memory() -> None:
 
 
 def test_trace_launches_host_summary_chrome_json_and_contract_warning(tmp_path) -> None:
-    from loopty.tools.launch_trace import _ACTIVE_TRACER
+    from loopty.perf.tools.launch_trace import _ACTIVE_TRACER
 
     assert _ACTIVE_TRACER.get() is None
 

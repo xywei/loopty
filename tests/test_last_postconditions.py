@@ -8,7 +8,7 @@ from lanky.ledger import Status
 from lanky.prelude import Int, Nat
 
 from loopty import Arr, Fin, kernel
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 
 @kernel
@@ -82,7 +82,7 @@ def test_piecewise_and_repeated_instances_select_the_actual_source_order():
 
 
 def test_an_intermediate_read_never_acquires_the_written_arrays_final_value():
-    from loopty.dataflow import decide_postcondition, stores
+    from loopty.verify.dataflow import decide_postcondition, stores
 
     term = read_an_earlier_value.term
     equations = stores(term, "historical").equations
@@ -94,7 +94,7 @@ def test_an_intermediate_read_never_acquires_the_written_arrays_final_value():
 def test_a_collision_in_the_source_time_cannot_authorize_a_final_value():
     from dataclasses import replace
 
-    from loopty.dataflow import _last_writes
+    from loopty.verify.dataflow import _last_writes
     from test_dataflow import kernels
 
     term = kernels.twice.term
@@ -104,7 +104,7 @@ def test_a_collision_in_the_source_time_cannot_authorize_a_final_value():
 
 
 def test_a_row_bound_can_change_between_two_writers_of_the_same_cell():
-    from loopty.dataflow import stores
+    from loopty.verify.dataflow import stores
 
     flow = stores(final_nonempty_row.term, "final_nonempty_row")
     assert set(flow.facts) == {"y"}

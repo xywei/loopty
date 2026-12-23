@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from loopty.arr import Arr, ArrSpec
-from loopty.idx import Fin
+from loopty.ir.arr import Arr, ArrSpec
+from loopty.ir.idx import Fin
 
 
 def test_zeros_from_index_types() -> None:

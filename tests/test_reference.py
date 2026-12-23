@@ -11,7 +11,7 @@ from loopty.math import bessel_j, exp, expm1
 
 mpmath = pytest.importorskip("mpmath")
 
-from loopty.reference import reference, relative_errors  # noqa: E402
+from loopty.verify.reference import reference, relative_errors  # noqa: E402
 
 
 @kernel

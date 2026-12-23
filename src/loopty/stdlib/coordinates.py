@@ -6,13 +6,13 @@ from dataclasses import dataclass
 
 import islpy as isl
 
-from loopty import window
-from loopty.affine_handles import statements
-from loopty.explain import traversal
-from loopty.footprints import exact_access, points_at
-from loopty.handles import Array, Call, Statement
-from loopty.order import common_domain
+from loopty.ir.handles import Array, Call, Statement
 from loopty.schedule import Schedule
+from loopty.schedule.affine_handles import statements
+from loopty.schedule.explain import traversal
+from loopty.schedule.footprints import exact_access, points_at
+from loopty.schedule.order import common_domain
+from loopty.verify import window
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def _uses(before: Schedule, after: Schedule, producer: str, reader: str) -> isl.
     if term.evaluations or term.reflected:
         raise ValueError("correspondence needs exact affine accesses")
     if through := tuple(a for a in after.substituted if a != name):
-        from loopty.storage_input import composed_source
+        from loopty.verify.storage_input import composed_source
 
         term = composed_source(term, through)
     writes = reads = None

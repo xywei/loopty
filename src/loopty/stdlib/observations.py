@@ -12,7 +12,7 @@ from typing import Protocol
 import numpy as np
 from lanky.ledger import Fact, Ledger, Support
 
-from loopty.tolerance import TOLERANCE, disagreement
+from loopty.verify.tolerance import TOLERANCE, disagreement
 
 
 @dataclass(frozen=True)

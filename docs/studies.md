@@ -21,7 +21,7 @@ input rows together so the inner loop writes pairs of adjacent cells.
 ```python
 from examples.reshape_layouts import transpose as k
 from loopty import Schedule
-from loopty.order import compare_order
+from loopty.schedule.order import compare_order
 
 base = Schedule(k)
 pairs = base.split(k.i, 2)

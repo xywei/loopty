@@ -8,8 +8,8 @@ import pytest
 from lanky.prelude import Complex, Fin, Nat, Real
 
 from loopty import Arr, Distinct, Rows, Schedule, kernel, program, reduce_sum
-from loopty.oracle import IslOracle
-from loopty.typing import facts_for
+from loopty.verify.oracle import IslOracle
+from loopty.verify.typing import facts_for
 
 
 @pytest.fixture(scope="module")
@@ -785,7 +785,7 @@ def test_volumential_tensor_contract_1d_on_opencl(queue) -> None:
 def test_opencl_multi_launch_plan_supports_nonzero_offset_slices(queue) -> None:
     import pyopencl.array as cla
 
-    from loopty.launches import launch_plan
+    from loopty.pipeline.launches import launch_plan
 
     @kernel
     def step1(x: Arr[Fin[n], Real], mid: Arr[Fin[n], Real]):
@@ -859,7 +859,7 @@ def test_same_expr_avoids_pymbolic_getinitargs_deprecation() -> None:
 
     import pymbolic.primitives as prim
 
-    from loopty.term import _same_expr
+    from loopty.ir.term import _same_expr
 
     a = prim.Sum((prim.Variable("i"), 1))
     b = prim.Sum((prim.Variable("i"), 1))

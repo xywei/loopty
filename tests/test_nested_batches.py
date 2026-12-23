@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from benchmarks.fixtures import batch_recovery, nested_placement, strip_stream
 
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Batch
 from loopty.stdlib.staging import Rotation
 from loopty.stdlib.workers import Worker

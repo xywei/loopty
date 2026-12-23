@@ -7,7 +7,7 @@ import pytest
 from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, kernel
-from loopty.executor import LoopyExecutor, emit_code
+from loopty.backends.executor import LoopyExecutor, emit_code
 
 
 @pytest.mark.parametrize("unsigned_first", [False, True])

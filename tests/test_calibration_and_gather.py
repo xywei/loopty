@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from benchmarks.fixtures import force_sum, offload
 
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Profile
 from loopty.stdlib.calibration import Sample, fit, measure
 from loopty.stdlib.collectives import broadcast, reduce

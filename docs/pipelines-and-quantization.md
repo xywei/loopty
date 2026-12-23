@@ -125,8 +125,8 @@ print(wf.facts)  # ISL partition & coverage proofs
   and 128 MB memory limits).
 
 ```python
-from loopty.blocks import encoder_stack
-from loopty.budget import fit_budget
+from loopty.pipeline.blocks import encoder_stack
+from loopty.perf.budget import fit_budget
 
 pipe = encoder_stack("encoder", n_layers=6, d_model=384, d_ff=1536, seq_len=64)
 plan = fit_budget(pipe, max_ms=10.0, max_mem_mb=64.0, device="wasm_relaxed_simd")

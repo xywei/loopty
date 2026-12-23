@@ -38,7 +38,7 @@ writer and reader to the same local axis.
 from __future__ import annotations
 from lanky.prelude import Real
 from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 @kernel
 def fill(x: Arr[Fin[n], Fin[8], Real], buf: Arr[Fin[n], Fin[8], Real]):
@@ -90,7 +90,7 @@ do not include loop trip counts or the number of groups.
 The assertion checks that the latest order decision cites the
 `local-barriers` check on the linearized launch. The ledger also retains
 facts for earlier steps. Inspect the latest applicable fact after each
-change. The [backend checker](../src/loopty/cooperative.py) supports a
+change. The [backend checker](../src/loopty/verify/cooperative.py) supports a
 single full local axis with an unconditional producer and consumer.
 
 ## Reproduce two rejected mappings

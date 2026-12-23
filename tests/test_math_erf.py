@@ -17,9 +17,9 @@ from lanky.ledger import Status
 from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, TraceError, kernel
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.faithful import KIND
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.math import erf, erfc, real, sqrt
+from loopty.verify.faithful import KIND
 
 pytest.importorskip("loopy")
 
@@ -147,8 +147,8 @@ def test_in_a_guard_on_data() -> None:
 
 @pytest.mark.parametrize("name", ["erf", "erfc"])
 def test_the_interpreter_and_the_trace_know_them(name) -> None:
-    from loopty.interpret import _FUNCTIONS
-    from loopty.promotion import MATH_FUNCTIONS
+    from loopty.ir.interpret import _FUNCTIONS
+    from loopty.ir.promotion import MATH_FUNCTIONS
 
     assert name in _FUNCTIONS and name in MATH_FUNCTIONS
     values = _FUNCTIONS[name](POINTS)

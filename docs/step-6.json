@@ -1402,7 +1402,7 @@
     "Operand reuse": "Each left value feeds 2 instructions and each right value feeds 1.",
     "Output fragment": "16 rows by 16 columns per group of workers."
   },
-  "sha256": "115a33892d08474cb93f895be0512e5c490189d8bdccbac0f1b2e21e9736545d",
+  "sha256": "9083cf2252bbdab8424debabc6e5bba5f5abffd1210262715625fc4f8b5d6e45",
   "traces": [
     {
       "array": "V",

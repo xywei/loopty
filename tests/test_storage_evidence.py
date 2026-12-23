@@ -6,7 +6,7 @@ import pytest
 from lanky.ledger import Fact, Ledger, Status
 from lanky.plugins import registry
 
-from loopty.storage_evidence import StorageOracle
+from loopty.verify.storage_evidence import StorageOracle
 from test_window import WINDOWS
 
 
@@ -100,7 +100,7 @@ def test_tampered_retained_output_and_snapshot_cannot_inherit_success():
 
 
 def test_unexpected_checker_failure_is_an_error_not_a_refutation(monkeypatch):
-    from loopty.backend_evidence import WindowEvidence
+    from loopty.verify.backend_evidence import WindowEvidence
 
     def broken(*args):
         raise TimeoutError("checker budget exhausted")
