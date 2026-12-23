@@ -26,7 +26,7 @@ from lanky.ledger import Status
 from lanky.prelude import Int, Nat, Real
 
 from lines import named, where
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, Scratch, kernel, program, reduce_sum
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.schedule import IllegalCast
 from loopty.verify.named import NAMEDISL, domains_of
@@ -1463,6 +1463,102 @@ def test_a_substitution_drops_the_dependences_through_the_array() -> None:
     assert "within one work item" in monotone.statement
     # The target is the C target, which has no hardware axes.
     assert not tagged.buildable[0]
+
+
+@kernel
+def overwritten_rows(
+    x: Arr[Fin[n], Fin[4], Real],  # noqa: F821
+    y: Arr[Fin[n], Fin[4], Real],  # noqa: F821
+    f: Scratch[Fin[n], Fin[4], Real],  # noqa: F821
+    z: Arr[Fin[n], Fin[4], Real],  # noqa: F821
+):
+    """f keeps the y of before, and the second loop overwrites every row but one."""
+    for i, a in f.dom:
+        f[i, a] = 2 * y[i, a]
+    for j, b in y.dom:
+        if j > 0:
+            y[j, b] = 3 * x[j, b]
+    for k, c in z.dom:
+        z[k, c] = f[k, c] + x[k, c] * y[k, c]
+
+
+@kernel
+def kept_rows(
+    x: Arr[Fin[n], Fin[4], Real],  # noqa: F821
+    y: Arr[Fin[n], Fin[4], Real],  # noqa: F821
+    f: Scratch[Fin[n], Fin[4], Real],  # noqa: F821
+    z: Arr[Fin[n], Fin[4], Real],  # noqa: F821
+):
+    """The same without the second loop."""
+    for i, a in f.dom:
+        f[i, a] = 2 * y[i, a]
+    for k, c in z.dom:
+        z[k, c] = f[k, c] + x[k, c] * y[k, c]
+
+
+#: Steps that change the loops of a nest, given its outer and its inner loop.
+LOOP_STEPS = {
+    "nothing": lambda schedule, outer, inner: schedule,
+    "skew": lambda schedule, outer, inner: schedule.skew(inner, outer, 4),
+    "split": lambda schedule, outer, inner: schedule.split(inner, 2),
+    "interchange": lambda schedule, outer, inner: schedule.interchange(outer, inner),
+    "reorder": lambda schedule, outer, inner: schedule.reorder(inner, outer),
+}
+
+
+@pytest.mark.parametrize("name", ["f", "y", "z"])
+@pytest.mark.parametrize("step", LOOP_STEPS)
+def test_a_storage_step_is_checked_in_the_order_of_the_program(step, name) -> None:
+    """Whatever the steps before it did to the loops, and for every schedule of the
+    kernel: the later ones have their dependences from the cache."""
+    rows = overwritten_rows
+    outer, inner = {
+        "f": (rows.f.i, rows.f.a),
+        "y": (rows.y.j, rows.y.b),
+        "z": (rows.z.k, rows.z.c),
+    }[name]
+    for _ in range(2):
+        schedule = LOOP_STEPS[step](Schedule(rows), outer, inner)
+        with pytest.raises(IllegalCast, match=r"reads y\[.*overwritten by") as caught:
+            schedule.substitute(rows.f)
+        stated = caught.value.fact.term.lean_obligation()
+        assert stated.counterexample.part.startswith("carried_")
+        with pytest.raises(IllegalCast, match="illegal"):  # one row for all of them
+            schedule.contract(rows.f, lambda i, a: (i % 1, a))
+
+
+@pytest.mark.parametrize("name", ["f", "z"])
+@pytest.mark.parametrize("step", LOOP_STEPS)
+def test_a_storage_step_after_loop_steps_gives_the_numbers(step, name) -> None:
+    rows = kept_rows
+    outer, inner = {
+        "f": (rows.f.i, rows.f.a),
+        "z": (rows.z.k, rows.z.c),
+    }[name]
+    x = np.arange(12.0).reshape(3, 4)
+    for _ in range(2):
+        schedule = LOOP_STEPS[step](
+            Schedule(rows, target="c").assume(rows.n <= 3), outer, inner
+        )
+        built = 0
+        for stored in (
+            schedule.substitute(rows.f),
+            schedule.contract(rows.f, lambda i, a: (i % 3, a)),
+        ):
+            if stored.buildable[0]:
+                built += 1
+                z = np.zeros((3, 4))
+                stored.compiled()(x=x, y=x + 1, z=z)
+                np.testing.assert_array_equal(z, 2 * (x + 1) + x * (x + 1))
+        assert built or (step, name) == ("skew", "f")
+
+
+def test_the_order_of_the_program_is_not_made_from_changed_loops() -> None:
+    schedule = Schedule(kept_rows).split(kept_rows.f.a, 2)
+    assert schedule._before.is_equal(Schedule(kept_rows)._before)
+    schedule._before_cache, schedule._origin_layout = None, schedule._layout
+    with pytest.raises(RuntimeError, match="changed the instances"):
+        _ = schedule._before
 
 
 def test_a_read_of_a_cell_the_producer_does_not_store_is_refused() -> None:
