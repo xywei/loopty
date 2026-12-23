@@ -182,8 +182,16 @@ class Evidence:
     record: Rewrite | None
     derived_from: str = ""
     by: str = ""
-    #: The facts of the new term, none of them refuted.
+    #: The decided facts of the new term. None is refuted, and one that isl left
+    #: undecided says so (``fact.outcome``): a build that rests on it warns.
     facts: tuple[Any, ...] = ()
+
+    @property
+    def proved(self) -> int:
+        """How many of the facts are proved."""
+        from loopty.verify.decided import Outcome
+
+        return sum(fact.outcome is Outcome.PROVED for fact in self.facts)
 
 
 def evidence_of(term: Term) -> Evidence | None:
@@ -332,14 +340,13 @@ def _refuse(step: str, why: str) -> IllegalCast:
 
 
 def _undisputed(term: Term, step: str) -> tuple[Any, ...]:
-    """The facts of ``term``, none of which may be refuted."""
-    from lanky.ledger import Status
-
+    """The decided facts of ``term``, none of which may be refuted."""
+    from loopty.verify.decided import Outcome, require_decided
     from loopty.verify.typing import decided_facts, refuted_text
 
     validate(term)
-    facts = tuple(decided_facts(term))
-    wrong = [fact for fact in facts if fact.status is Status.REFUTED]
+    facts = tuple(require_decided(decided_facts(term)))
+    wrong = [fact for fact in facts if fact.outcome is Outcome.REFUTED]
     if wrong:
         raise Refuted(step, wrong, refuted_text(wrong))
     return facts

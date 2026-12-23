@@ -618,12 +618,11 @@ def _verify_and_wrap(
             derived(new_term, statement if origin is None else origin, by=name)
     except IllegalCast as exc:
         raise DerivationError(str(exc)) from exc
-    checked = evidence_of(new_term).facts
 
     prov = {
         "transform": name,
         "tier": tier,
-        "verified_isl_obligations": len(checked),
+        "verified_isl_obligations": evidence_of(new_term).proved,
         **(dict(provenance) if provenance else {}),
     }
     fact = Fact(

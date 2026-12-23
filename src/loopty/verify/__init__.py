@@ -15,6 +15,7 @@ _SUBMODULES = frozenset(
         "contracts",
         "cooperative",
         "dataflow",
+        "decided",
         "execution_evidence",
         "faithful",
         "hypotheses",

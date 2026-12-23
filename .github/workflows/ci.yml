@@ -173,6 +173,24 @@ jobs:
         working-directory: loopty
         run: uv run --no-sync pytest -q
 
+      # A build of the library that rests on a fact nobody proved is refused
+      # in strict mode, which loopty 0.17 makes the default.
+      - name: Build the library in strict mode
+        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+        working-directory: loopty
+        env:
+          LOOPTY_STRICT: "1"
+        run: |
+          uv run --no-sync python scripts/undecided_facts.py library --strict
+          uv run --no-sync pytest -q tests/test_derive_*.py tests/test_library.py tests/test_stdlib_ml_primitives.py
+
+      - name: Check that a claim is not a decided fact for a type checker
+        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+        working-directory: loopty
+        run: |
+          uv pip install mypy==1.18.2
+          uv run --no-sync pytest -q tests/test_undecided_facts.py -k type_checker
+
       - name: Smoke the crossing
         if: ${{ matrix.smoke }}
         working-directory: loopty
@@ -377,3 +395,18 @@ jobs:
       - name: Check the kernel semantics and the reordering checker in Lean
         working-directory: loopty
         run: uv run --no-sync pytest -q tests/test_lean_program.py
+
+      # The TLA+ models of barriers, arenas, streams and rings, made from the
+      # plans here. The runner image has Java. The digest is of release 1.7.4.
+      - name: Check the models of shared memory with TLC
+        working-directory: loopty
+        env:
+          LOOPTY_TLC_REQUIRED: "1"
+          TLC_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+        run: |
+          set -euo pipefail
+          export LOOPTY_TLC_JAR="${RUNNER_TEMP}/tla2tools.jar"
+          curl -sSfL --retry 3 -o "${LOOPTY_TLC_JAR}" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "${TLC_SHA256}  ${LOOPTY_TLC_JAR}" | sha256sum -c -
+          uv run --no-sync pytest -q tests/test_plan_models.py

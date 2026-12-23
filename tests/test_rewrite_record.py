@@ -39,6 +39,7 @@ from loopty.schedule.rewrites import (
     reassociated,
     rewritten,
 )
+from loopty.verify.decided import Outcome
 
 n, m = dims("n m")
 Var = prim.Variable
@@ -421,6 +422,23 @@ def test_a_term_with_a_refuted_fact_is_refused():
     assert caught.value.fact in caught.value.facts
     with pytest.raises(Refuted, match="failed ISL verification"):
         derived(new, scaled, "a shift")
+
+
+def test_an_undecided_fact_is_kept_as_undecided():
+    @kernel
+    def scattered(
+        x: Arr[Fin[n], np.float64], p: Arr[Fin[n], Int], y: Arr[Fin[n], np.float64]
+    ):
+        for i in x.dom:
+            y[p[i] * p[i]] = 2.0 * x[i]
+
+    term = scattered.term
+    (stmt,) = term.stmts
+    new = with_stmts(term, replace(stmt, text="again"))
+    rewritten(term, new, kept(term, new, "again()"))
+    outcomes = {fact.outcome for fact in evidence_of(new).facts}
+    assert Outcome.UNDECIDED in outcomes
+    assert Outcome.REFUTED not in outcomes
 
 
 def test_both_constructors_ask_whether_the_term_is_well_formed():

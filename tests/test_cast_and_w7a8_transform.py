@@ -12,11 +12,10 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Schedule,
     Where,
+    decided_facts,
     dims,
-    facts_for,
     fuse_kernels,
     kernel,
     reduce_max,
@@ -71,13 +70,7 @@ def _ref_gelu(x: np.ndarray) -> np.ndarray:
 
 
 def _discharge_all(term) -> list:
-    oracle = IslOracle()
-    out = []
-    for fact in facts_for(term):
-        if fact.status is Status.ASSUMED and oracle.can_establish(fact):
-            fact = oracle.establish(fact)
-        out.append(fact)
-    return out
+    return decided_facts(term)
 
 
 # {{{ 1. First-class loopty.math.cast(expr, dtype)

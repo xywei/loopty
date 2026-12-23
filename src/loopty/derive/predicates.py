@@ -57,6 +57,7 @@ from loopty.math import (
 )
 from loopty.schedule.batch_lift import TermKernel
 from loopty.schedule.rewrites import Refuted, derived, evidence_of, kernel_of
+from loopty.verify.decided import DecidedFact, known_facts
 from loopty.verify.typing import decided_facts, refuted_text
 
 __all__ = [
@@ -102,9 +103,6 @@ _ICCERRBOUND_A: float = (10.0 + 96.0 * _EPS64) * _EPS64
 _ISPERRBOUND_A: float = (16.0 + 224.0 * _EPS64) * _EPS64
 
 _NEG_INF_FLOOR: float = -1.0e300
-
-#: Memoized ISL facts per module-level kernel so repeated derive calls are fast.
-_ISL_FACT_CACHE: dict[int, tuple[Fact, ...]] = {}
 
 
 class SoundnessTier(StrEnum):
@@ -230,19 +228,17 @@ def _make_fact(
 
 def _isl_facts_checked(
     knl: Kernel | TermKernel, *, cache: bool = True
-) -> tuple[Fact, ...]:
-    """The decided facts of ``knl``, which is refused when one is refuted."""
-    key = id(knl)
-    if cache and key in _ISL_FACT_CACHE:
-        return _ISL_FACT_CACHE[key]
-    facts = tuple(decided_facts(knl.term))
+) -> tuple[DecidedFact, ...]:
+    """The decided facts of ``knl``, which is refused when one is refuted.
+
+    With ``cache`` they are kept by the content of the kernel's term.
+    """
+    facts = known_facts(knl.term) if cache else tuple(decided_facts(knl.term))
     details = refuted_text(facts)
     if details:
         raise DerivationRefusal(
             f"the derived kernel {knl.term.name!r} failed ISL verification: {details}"
         )
-    if cache:
-        _ISL_FACT_CACHE[key] = facts
     return facts
 
 

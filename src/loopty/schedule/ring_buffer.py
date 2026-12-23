@@ -65,6 +65,7 @@ class RingBufferAnalysis:
     chosen_window: int
     contracted_outer_axes: tuple[int, ...]
     contracted_outer_inames: tuple[str, ...]
+    around: tuple[str, ...]
     remaining_axes: tuple[int, ...]
     writer_ids: tuple[str, ...]
     pre_writer_ids: tuple[str, ...]
@@ -495,6 +496,16 @@ def analyze_ring_buffer(
             common_outer_prefix = prefix
         else:
             common_outer_prefix = [n for n in common_outer_prefix if n in prefix]
+    # A base case stored once in front of a loop around the axis loop is lost to
+    # the window by the second iteration of that loop.
+    for pw in pre_writers:
+        missing = [name for name in common_outer_prefix if name not in pw.inames]
+        if missing:
+            raise IllegalCast(
+                f"ring_buffer({buf!r}, {axis!r}): {pw.id!r} writes {buf!r} once, "
+                f"outside loop {missing[0]!r}, which runs loop {axis!r} again; "
+                f"write it inside loop {missing[0]!r}"
+            )
     # Filter to inames present in EVERY touching statement (writers & readers)
     # before `axis` (or anywhere in non-axis statements).
     shared_outer_set = {
@@ -729,6 +740,7 @@ def analyze_ring_buffer(
         chosen_window=chosen_window,
         contracted_outer_axes=tuple(contracted_outer_axes),
         contracted_outer_inames=tuple(contracted_outer_inames),
+        around=tuple(common_outer_prefix),
         remaining_axes=remaining_axes,
         writer_ids=tuple(s.id for s in axis_writers),
         pre_writer_ids=tuple(s.id for s in pre_writers),
@@ -1058,8 +1070,14 @@ def _lower_registers_term(
 
     stmt_by_id = {s.id: s for s in term.stmts}
     axis_writers = [stmt_by_id[sid] for sid in analysis.writer_ids]
-    outer_inames = analysis.contracted_outer_inames
-    outer_dom, loop_dom = _extract_outer_domain(axis_writers, outer_inames, axis)
+    # The registers move on in every iteration of the axis loop, so with every
+    # loop around it, also those the buffer keeps no axis for. They start over in
+    # the innermost loop the buffer had an axis for, inside the loops around it.
+    around = analysis.around
+    kept = [around.index(name) for name in analysis.contracted_outer_inames]
+    outer_inames = around[: max(kept, default=-1) + 1]
+    outer_dom, _ = _extract_outer_domain(axis_writers, outer_inames, axis)
+    _, loop_dom = _extract_outer_domain(axis_writers, around, axis)
 
     # Compute order prefixes so:
     #   1. zero-init statements run BEFORE any pre-writers & BEFORE the axis loop,
@@ -1121,7 +1139,7 @@ def _lower_registers_term(
             shift_stmts.append(
                 Stmt(
                     id=_fresh_sid(f"{buf}_shift_{d}_{c_idx}"),
-                    inames=(*outer_inames, axis),
+                    inames=(*around, axis),
                     domain=loop_dom,
                     assignee=Access(dst, coord),
                     expr=prim.Subscript(Var(src), sub_idx),
@@ -1250,16 +1268,17 @@ def _lower_registers_term(
     if all(len(s.order) == len(s.inames) + 1 for s in term.stmts):
         # the registers start in front of all else in the outer loops' body, and
         # shift in front of all else in the axis loop's
-        around: list[tuple[float, ...]] = [
-            (at,) for at in first_axis_ord[: len(outer_inames) + 1]
+        slots: list[tuple[float, ...]] = [
+            (at,) for at in first_axis_ord[: len(around) + 1]
         ]
         first = -math.inf
         places = {
             **{s.id: own_places(s) for s in term.stmts},
             **{
-                s.id: [*around[:-1], (first, k)] for k, s in enumerate(init_stmts)
+                s.id: [*slots[: len(outer_inames)], (first, k)]
+                for k, s in enumerate(init_stmts)
             },
-            **{s.id: [*around, (first, k)] for k, s in enumerate(shift_stmts)},
+            **{s.id: [*slots, (first, k)] for k, s in enumerate(shift_stmts)},
         }
         all_stmts = numbered(all_stmts, [places[s.id] for s in all_stmts])
 
@@ -1405,7 +1424,7 @@ def ring_buffer_schedule(
             "ring_buffer_name": ring_name,
             "contracted_outer_axes": analysis.contracted_outer_axes,
             "no_clobber_verified": True,
-            "verified_obligations": len(checked),
+            "verified_obligations": rewrites.evidence_of(new_term).proved,
         },
         where=_called_at() or schedule._term.where or "<ring_buffer>",
         owner=new_term.name,

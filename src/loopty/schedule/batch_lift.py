@@ -1048,7 +1048,6 @@ def _lift_term(
         widened=tuple(sorted(batched_arrays)),
     )
     rewrites.rewritten(term, batched_term, record, schedule=schedule)
-    checked = rewrites.evidence_of(batched_term).facts
 
     lift_fact = Fact(
         id=f"batch-lift:{term.name}:{axis_name}:{size_key}:{layout}",
@@ -1068,7 +1067,7 @@ def _lift_term(
             "layout": layout,
             "shared_arrays": sorted(inferred_shared),
             "batched_arrays": sorted(batched_arrays),
-            "verified_obligations": len(checked),
+            "verified_obligations": rewrites.evidence_of(batched_term).proved,
         },
         where=term.where or "<batch>",
         owner=new_name,

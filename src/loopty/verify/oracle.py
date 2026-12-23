@@ -15,6 +15,14 @@ from typing import Any
 import islpy as isl
 from lanky.ledger import Fact, Status
 
+from loopty.verify.decided import (
+    CAUSE,
+    Cause,
+    Claim,
+    DecidedFact,
+    as_decided,
+    why_not,
+)
 from loopty.verify.isl_fastpaths import (
     ENV_ISL_FASTPATHS,
     cache_tier4_result,
@@ -811,13 +819,17 @@ class IslOracle:
         return TRUST_CLASS
 
     def can_establish(self, fact: Any) -> bool:
-        """Can this oracle decide ``fact``?"""
+        """Can this oracle decide ``fact``? It settles any claim, one way or another."""
+        if isinstance(fact, Claim):
+            return True
         if isinstance(getattr(fact, "term", None), IslQuestion):
             return True
         return getattr(fact, "kind", None) in self.KINDS
 
     def establish(self, fact: Any) -> Any:
         """Decide ``fact``; a refuted one comes back with a witness and a reason."""
+        if isinstance(fact, Claim):
+            return settle(fact)
         question = getattr(fact, "term", None)
         if not isinstance(question, IslQuestion):
             return None
@@ -832,6 +844,7 @@ class IslOracle:
                 question=type(question).__name__.lower(),
                 unproved=True,
                 quota_exceeded=True,
+                **{CAUSE: Cause.TIME_LIMIT.value},
             )
         if verdict.ok and isinstance(question, AtSizes):
             # decided at a few sizes is tested at every size
@@ -876,12 +889,13 @@ class IslOracle:
     decide = staticmethod(decide)
 
 
-def settle(fact: Fact) -> Fact:
-    """``fact`` decided by isl where isl decides it, as it stands otherwise."""
-    oracle = IslOracle()
-    try:
-        if fact.status is Status.ASSUMED and oracle.can_establish(fact):
-            return oracle.establish(fact) or fact
-    except Exception:  # noqa: BLE001 - a fact isl cannot answer stays as it is
-        pass
-    return fact
+def settle(fact: Fact | Claim) -> DecidedFact:
+    """``fact`` as isl leaves it: proved, refuted, or undecided with the reason."""
+    if isinstance(fact, Claim):
+        fact = fact.row
+    if fact.status is Status.ASSUMED and isinstance(fact.term, IslQuestion):
+        try:
+            fact = IslOracle().establish(fact) or fact
+        except Exception as exc:  # noqa: BLE001 - undecided, and said why
+            fact = fact.with_status(Status.ASSUMED, **why_not(exc))
+    return as_decided(fact)

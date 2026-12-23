@@ -4,15 +4,20 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from lanky.ledger import Fact
+
+    from loopty.verify.decided import DecidedFact
 
 #: The rows of a derivation step (:mod:`loopty.schedule.streaming`), which the gate
 _DERIVATION_KINDS = ("derivation", "derivation-decided")
 
 
 def proof_gate(
-    schedule: Any, baseline: Sequence[Any], *, minimum: str | None = None
-) -> tuple[str | None, str, list[Any]]:
+    schedule: Any, baseline: Sequence[Fact], *, minimum: str | None = None
+) -> tuple[str | None, str, list[DecidedFact]]:
     """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts."""
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
@@ -39,11 +44,15 @@ def proof_gate(
         for claim in claims:
             if claim.fact_id not in known_ids:
                 reading = claim.faithful_fact()
-                facts.extend((reading, establish(claim.fact(reading))))
+                facts.extend(
+                    (settle(reading), settle(establish(claim.fact(reading))))
+                )
                 known_ids.add(claim.fact_id)
         if minimum != "tested":
             facts = [
-                establish(f) if f.kind == "rewrite" and f.status is Status.TESTED else f
+                settle(establish(f))
+                if f.kind == "rewrite" and f.status is Status.TESTED
+                else f
                 for f in facts
             ]
     ledger = Ledger(facts)
