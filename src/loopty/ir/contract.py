@@ -20,6 +20,7 @@ __all__ = [
     "INT64_RANGE",
     "INTEGRAL_RANGE",
     "INTEGRAL_STORAGE",
+    "argument_array",
     "array_storage",
     "axis_extents",
     "check_arguments",
@@ -57,6 +58,8 @@ __all__ = [
     "sizes_not_negative",
     "sort_bound",
     "storage_wanted",
+    "stored_array",
+    "stored_number",
     "truth_message",
     "truth_sort",
     "written_storage",
@@ -597,6 +600,95 @@ def compiled_storage(sort: Any) -> np.dtype | None:
     if hasattr(sort, "bound") or hasattr(sort, "size"):  # an index type Fin[m]
         return INDEX_STORAGE
     return None
+
+
+def stored_array(name: str, values: Any, dtype: Any) -> np.ndarray:
+    """``values`` as a contiguous array of ``dtype``, the one compiled code reads.
+
+    A copy where they are stored otherwise. Whole numbers that ``dtype`` does not
+    hold are refused, and so are other numbers where it holds whole ones.
+    """
+    array = np.asarray(values)
+    want = np.dtype(dtype)
+    if array.dtype.kind == "c" and want.kind != "c":
+        if np.any(array.imag != 0):
+            raise TypeError(
+                f"the argument {name} holds complex numbers ({array.dtype}), and "
+                f"compiled code reads it as {want}"
+            )
+        array = array.real
+    if want.kind in "iu" and array.dtype != want and array.size:
+        kind = array.dtype.kind
+        whole = (
+            kind in "iub"
+            or (kind == "f" and np.all(np.isfinite(array) & (array == np.floor(array))))
+            # numbers past 64 bits
+            or (kind == "O" and all(isinstance(v, int) for v in array.flat))
+        )
+        if not whole:
+            raise TypeError(
+                f"the argument {name} holds values of {array.dtype} that are not "
+                f"whole numbers, and compiled code reads it as {want}"
+            )
+        limits = np.iinfo(want)
+        for value in (int(array.min()), int(array.max())):
+            if not limits.min <= value <= limits.max:
+                raise ValueError(
+                    f"the argument {name} holds {value}, and compiled code stores "
+                    f"its elements as {want}, from {limits.min} to {limits.max}"
+                )
+    return np.ascontiguousarray(array, dtype=want)
+
+
+def stored_number(name: str, value: Any, dtype: Any) -> Any:
+    """:func:`stored_array` for a scalar argument, as a Python number."""
+    return stored_array(name, value, dtype).item()
+
+
+def argument_array(
+    kernel: str,
+    name: str,
+    value: Any,
+    dtype: Any,
+    *,
+    written: bool,
+    copied_back: bool = False,
+    in_place: Callable[[np.ndarray], bool] | None = None,
+) -> np.ndarray:
+    """The array that compiled code gets for the argument ``name`` of ``kernel``.
+
+    Every call of compiled code on host arrays takes its arrays from here, since
+    the code reads the bytes at an address as ``dtype`` whatever is there. An
+    input is the caller's array, or a converted copy (:func:`stored_array`). An
+    array that is ``written`` has to be of ``dtype``, and is never a copy, except
+    where the caller of this function copies the result back (``copied_back``).
+    ``in_place`` says whether the code can read an array with its strides; the
+    default is that it has to be contiguous.
+    """
+    want = np.dtype(dtype)
+    if hasattr(value, "numpy"):
+        value = value.numpy()
+    if not isinstance(value, np.ndarray):
+        if written:
+            raise ValueError(
+                f"output argument {name!r} of {kernel} must be a writeable {want} "
+                f"ndarray, got {type(value).__name__}"
+            )
+        return stored_array(name, value, want)
+    if written and not value.flags.writeable:
+        raise ValueError(f"output argument {name!r} of {kernel} must be writeable")
+    fits = value.flags.c_contiguous if in_place is None else in_place(value)
+    if value.dtype == want and fits:
+        return value
+    if not written:
+        return stored_array(name, value, want)
+    if value.dtype == want and copied_back:
+        return np.ascontiguousarray(value)
+    raise ValueError(
+        f"output argument {name!r} of {kernel} must be a C-contiguous {want} ndarray"
+        + (" (or compiled with strided=True)" if in_place is not None else "")
+        + f", got dtype={value.dtype} c_contiguous={value.flags.c_contiguous}"
+    )
 
 
 #: The dtype an integral array that a program's checked point reads is stored

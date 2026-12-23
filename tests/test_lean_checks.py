@@ -2352,7 +2352,8 @@ def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -
     The statements of integer arithmetic go to core Lean sessions, in
     commands of :data:`VACUITY_CHUNK` theorems, several at once, and a
     command Lean does not close is asked again a theorem at a time, to name
-    the one that fails. A part about reals goes to the oracle's own session.
+    the one that fails. A part about reals goes to the oracle's own session, and
+    is left out where Mathlib is not there: core Lean has no real numbers.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2392,6 +2393,8 @@ def test_every_hypothesis_set_isl_can_sample_is_not_vacuous_in_lean(lean: Any) -
                 )
                 label = f"{path.name}: {fact.statement}: {part.name}"
                 about_reals = bool(getattr(part, "mathlib", False))
+                if about_reals and not os.environ.get("LANKY_LEAN_MATHLIB"):
+                    continue
                 (reals if about_reals else integer).append((label, source))
                 checked += 1
                 arrays += bool(tables)
