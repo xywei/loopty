@@ -175,7 +175,7 @@ the two apart, and C that differs from the kernel at a negative number is refuse
 two programs for the Lean checker above, at the sizes given.
 
 `scripts/read_back.py` runs the comparison over every kernel of the standard library, the
-examples and the test kernels, and CI fails when one is refused.
+examples and the test kernels, and CI fails when one is refused or plain C is not read.
 
 You still trust:
 

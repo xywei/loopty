@@ -49,7 +49,7 @@ def library() -> Iterator[tuple[str, Any]]:
     from loopty.cli import collect
     from loopty.ir.kernel import Kernel, Program
 
-    sys.path.insert(0, str(ROOT))
+    sys.path[:0] = [str(ROOT), str(ROOT / "verified")]
     paths = [
         *ROOT.glob("src/loopty/stdlib/*.py"),
         *ROOT.glob("examples/**/*.py"),

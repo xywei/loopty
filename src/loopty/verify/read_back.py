@@ -979,13 +979,15 @@ class _Comparison:
                     continue
                 low, high = fitting.check(step.low), fitting.check(step.high)
                 least, most = c.RANGES[step.type]
+                first = ints.whole(ints.of(step.low, places))
+                last = ints.whole(ints.of(step.high, places))
+                if high[1] >= most and self.stays_under(last, most, ints):
+                    high = high[0], most - 1
                 if low[0] < least or high[1] >= most:
                     raise _Differs(
                         f"the counter {step.var} is an {step.type}, and may "
                         f"reach {max(high[1] + 1, low[1])}"
                     )
-                first = ints.whole(ints.of(step.low, places))
-                last = ints.whole(ints.of(step.high, places))
                 place = ints.named(f"L{len(places)}")
                 ints.keep(place.ge_set(first) & place.le_set(last))
                 fitting.ranges[step.var] = low[0], max(high[1], low[0])
@@ -996,6 +998,19 @@ class _Comparison:
             except _Differs as exc:
                 raise _Differs(f"{where}: {exc}") from None
         return ints, fitting, guards
+
+    def stays_under(self, value: isl.PwAff, most: int, ints: _Integers) -> bool:
+        """Whether ``value < most`` for sizes of their types, asked of isl.
+
+        A choice between two bounds is the smaller one, which its range alone does
+        not show.
+        """
+        past = value.ge_set(ints.constant(most)).intersect(ints.points)
+        for name, (least, greatest) in self.sizes.items():
+            size = ints.named(name)
+            past &= size.ge_set(ints.constant(least))
+            past &= size.le_set(ints.constant(greatest))
+        return past.is_empty()
 
     def wanted(self, statement: _Statement) -> tuple[isl.Set, list[c.Expr]]:
         """Where the schedule runs an instruction, and its conditions on data."""

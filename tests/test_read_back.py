@@ -15,9 +15,9 @@ from typing import Any
 
 import numpy as np
 import pytest
-from lanky.prelude import Real
+from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.ir.lean_program import NotExpressible
 from loopty.verify import c_reader as c
 from loopty.verify.c_reader import NotRead, read_c
@@ -50,6 +50,20 @@ def bytes_of(y: Arr[Fin[n], np.int8]):
     """A counter cut to eight bits, as the kernel asks."""
     for i in y.dom:
         y[i] = i
+
+
+@kernel
+def up_to(x: Arr[Fin[n], Real], y: Arr[Fin[m], Real], last: Nat):
+    """A loop that ends at the smaller of a size and an ``int64``."""
+    for i in y.dom:
+        y[i] = reduce_sum(x[k] for k in x.dom if k <= last)
+
+
+@kernel
+def cubes(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    """A power, which C has no operator for."""
+    for i in y.dom:
+        y[i] = x[i] ** 3
 
 
 # {{{ accepted
@@ -199,6 +213,16 @@ def test_the_quotient_of_c_is_not_the_floor() -> None:
 def test_a_narrow_counter_that_fits_is_accepted() -> None:
     code = emit_code(two, "c").replace("int64_t i", "int32_t i")
     assert read_back(two, code).accepted
+
+
+def test_the_smaller_of_two_bounds_keeps_a_counter_in_its_type() -> None:
+    code = emit_code(up_to, "c")
+    assert "? last :" in code, code
+    assert read_back(up_to, code).accepted
+    result = read_back(up_to, code.replace("int64_t k", "int32_t k"))
+    assert result.accepted, result.reason
+    result = read_back(up_to, code.replace("int64_t k", "int16_t k"))
+    assert "is an int16" in result.reason
 
 
 def test_a_store_that_cuts_a_counter_is_the_kernels() -> None:
@@ -387,12 +411,14 @@ def test_a_literal_is_rounded_once() -> None:
 @pytest.mark.parametrize(
     ("name", "sizes"),
     [("matvec", {"m": 2, "n": 3}), ("waves", {"n": 5, "t": 3}), ("nested", None),
-     ("triangle", {"n": 3}), ("every_other", {"n": 5}), ("mixed", {"n": 3})],
+     ("triangle", {"n": 3}), ("every_other", {"n": 5}), ("mixed", {"n": 3}),
+     ("cubes", {"n": 2})],
 )
 def test_lean_accepts_what_was_read(
     lean: Any, name: str, sizes: dict[str, int] | None  # noqa: F811
 ) -> None:
-    program = read_back(getattr(kernels, name)).lean("p", sizes or {"m": 2, "n": 2})
+    source = cubes if name == "cubes" else getattr(kernels, name)
+    program = read_back(source).lean("p", sizes or {"m": 2, "n": 2})
     lean("--stdin", text=(
         f"import Reorder\nopen Loopty\n{program}\n"
         "example : check p_kernel p_c [] = true := by decide +kernel\n"

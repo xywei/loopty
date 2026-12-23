@@ -165,12 +165,12 @@ class _Writer:
             name, args = "?:", (node.test, node.then, node.other)
         elif isinstance(node, c.Call):
             name, args = "**" if node.name == "pow" else node.name, node.args
-            if name == "**":
-                args = (args[0], _whole(args[1]))
         else:
             name, args = node.op, node.args
             if name in c.TESTS:
                 name = f"{name} of {args[0].type}"
+        if name == "**":
+            args = (args[0], _whole(args[1]))
         literal = _negated(node)
         if literal is not None:
             return self.value(literal, places)
