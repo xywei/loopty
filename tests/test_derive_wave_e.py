@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import ast
 import math
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -27,9 +30,10 @@ from lanky.induction import Case
 from lanky.ledger import Status
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, decided_facts, kernel, reduce_sum
+from loopty import Arr, Fin, Schedule, decided_facts, kernel, reduce_sum, waive
 from loopty.backends.executor import emit_code
 from loopty.derive import predicates as P
+from loopty.verify.decided import basis_of
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -922,6 +926,23 @@ def test_singularity_subtract_log_and_inv_sqrt_accuracy() -> None:
 # ---------------------------------------------------------------------------
 
 
+@contextmanager
+def _bsearch_reads_accepted(derived: Any) -> Iterator[None]:
+    """Accept the two table reads isl cannot decide, for a text that checks none.
+
+    Both indices are clamped into the table by a conditional, which is not
+    affine. A compiled call checks them on its arguments; the C text does not.
+    """
+    owed = basis_of(derived.schedule(), checked_by_calls=False).open
+    assert {fact.kind for fact in owed} <= {"in-bounds"}
+    with ExitStack() as accepted:
+        for fact in owed:
+            accepted.enter_context(
+                waive(fact.id, reason="the index is clamped into the table")
+            )
+        yield
+
+
 @pytest.mark.parametrize("size", [1, 7, 16, 100, 1024, 1337])
 @pytest.mark.parametrize("side", ["right", "left"])
 def test_branchless_bsearch_exact_parity_and_branchless_c(
@@ -960,6 +981,7 @@ def test_branchless_bsearch_exact_parity_and_branchless_c(
     np.testing.assert_array_equal(out, expected)
 
     # Confirm emitted C has a fixed-depth loop and zero data-dependent while/break
-    c_code = emit_code(derived.schedule())
+    with _bsearch_reads_accepted(derived):
+        c_code = emit_code(derived.schedule())
     assert "while" not in c_code
     assert "?" in c_code  # branchless conditional select (cmov)

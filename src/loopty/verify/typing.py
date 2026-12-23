@@ -2848,19 +2848,12 @@ def nonempty_fact(
     identifier = fact_id(
         "nonempty", owner, module=module, line=line, detail=f"{stmt.id}:{position}"
     )
-    outer = reduction.outer
-    if outer is None:
-        return Fact(
-            id=identifier,
-            kind="nonempty",
-            statement=statement,
-            term=None,
-            status=Status.ASSUMED,
-            decided_by=None,
-            provenance={"reason": "the term records no instances to ask isl about"},
-            where=stmt.where,
-            owner=owner,
-        )
+    # A rewrite that makes a maximum of a sum has no instances to record. The
+    # statement's own then stand in: the reduction runs at no others, so a term
+    # at each of them proves the fact, and an instance without one refutes
+    # nothing, since the reduction may not run there.
+    recorded = reduction.outer is not None
+    outer = reduction.outer if recorded else stmt.domain
     count = outer.dim(isl.dim_type.set)
     reached = reduction.domain.project_out(
         isl.dim_type.set, count, reduction.domain.dim(isl.dim_type.set) - count
@@ -2890,6 +2883,24 @@ def nonempty_fact(
             owner=owner,
         )
     point = empty.sample_point()
+    if not recorded:
+        return Fact(
+            id=identifier,
+            kind="nonempty",
+            statement=statement,
+            term=None,
+            status=Status.ASSUMED,
+            decided_by=None,
+            provenance={
+                **provenance,
+                "reason": (
+                    f"the domain of the {word} is empty at {point}, and the term "
+                    "does not record whether the reduction runs there"
+                ),
+            },
+            where=stmt.where,
+            owner=owner,
+        )
     return Fact(
         id=identifier,
         kind="nonempty",

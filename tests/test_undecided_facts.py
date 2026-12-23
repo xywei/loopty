@@ -17,6 +17,7 @@ from lanky.ledger import Fact, Status
 
 from loopty import Arr, Fin, Schedule, decided_facts, dims, facts_for, kernel, program
 from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.ir import flow
 from loopty.verify import decided, oracle, typing
 from loopty.verify.decided import (
     Cause,
@@ -546,6 +547,39 @@ def test_a_read_of_any_cell_is_defined_where_all_are_written():
 
     assert outcome(whole) is Outcome.PROVED
     assert outcome(part) is Outcome.UNDECIDED
+
+
+def test_a_statement_order_longer_than_its_loops_still_orders():
+    """A phase cut from a deeper term keeps the orders the term gave its statements."""
+    from loopty.verify.typing import build_facts
+
+    term = scattered_defined.term
+    store, read = term.stmts
+    deep = dataclasses.replace(
+        term,
+        stmts=(
+            dataclasses.replace(store, order=(0, 0, 0)),
+            dataclasses.replace(read, order=(0, 0, 1)),
+        ),
+    )
+    assert not flow.dependences(deep).is_empty()
+    (fact,) = [fact for fact in build_facts(deep) if fact.kind == "definedness"]
+    assert fact.outcome is Outcome.PROVED
+
+
+def test_a_maximum_a_rewrite_makes_is_proved_to_have_a_term():
+    from loopty.derive import predicates
+
+    derived = predicates.log_semiring(
+        predicates._hmm_forward_prob_kernel, mode="logsumexp"
+    )
+    made = [
+        fact
+        for fact in known_facts(derived.kernel.term)
+        if fact.kind == "nonempty" and "_lse_max" in fact.id
+    ]
+    assert made
+    assert {fact.outcome for fact in made} == {Outcome.PROVED}
 
 
 # }}}

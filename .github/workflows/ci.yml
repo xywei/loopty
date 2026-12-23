@@ -182,7 +182,7 @@ jobs:
           LOOPTY_STRICT: "1"
         run: |
           uv run --no-sync python scripts/undecided_facts.py library --strict
-          uv run --no-sync pytest -q STRICT_TESTS
+          uv run --no-sync pytest -q tests/test_derive_*.py tests/test_library.py tests/test_stdlib_ml_primitives.py
 
       - name: Check that a claim is not a decided fact for a type checker
         if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
