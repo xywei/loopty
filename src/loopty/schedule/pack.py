@@ -29,6 +29,7 @@ import numpy as np
 import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
 
+from loopty.backends.exprs import _reduction_nesting
 from loopty.verify.tcb_gate import verify_template_domain_contract
 
 if TYPE_CHECKING:
@@ -401,6 +402,8 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
     from loopy.library.reduction import SumReductionOperation
     from loopy.symbolic import Reduction as LpReduction
 
+    from loopty.schedule.helpers import runs_over
+
     term = schedule.term
     if len(term.stmts) != 1:
         return None
@@ -461,6 +464,8 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
         if scale_expr is not None or len(scalars) > 1:
             return None
         scale_expr = str(scalars[0])
+    if scale_expr in entry.all_inames():
+        return None
 
     out_name = insn.assignee.aggregate.name
     out_arg = entry.arg_dict.get(out_name)
@@ -512,6 +517,19 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
             or getattr(pt, "domain", None) is not None
         ):
             return None
+
+    # the nest below runs over whole matrices
+    (stmt,) = term.stmts
+    (red,) = (red for red, _enclosing in _reduction_nesting(stmt.expr))
+    row, column = (index.name for index in stmt.assignee.indices)
+    a_type = param_types[a_sub[0]]
+    extents = dict(zip((row, column), param_types[out_name].axes, strict=True))
+    extents[red.inames[0]] = a_type.axes[0 if a_sub[1] else 1]
+    if not (
+        runs_over(term, stmt.domain, stmt.inames, extents)
+        and runs_over(term, red.domain, (*stmt.inames, *red.inames), extents)
+    ):
+        return None
 
     a_name, a_trans = a_sub
     b_name, b_trans = b_sub
