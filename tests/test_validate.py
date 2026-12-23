@@ -11,6 +11,7 @@ import pytest
 
 import hand_terms
 from loopty import Arr, Fin, Schedule, kernel, let, program, reduce_sum, scratch, table
+from loopty.derive import derive
 from loopty.ir.interpret import interpret
 from loopty.ir.term import Access, ArrType, ScopedTemp, sequenced
 from loopty.ir.trace import TraceError
@@ -275,3 +276,18 @@ def test_a_let_inside_a_sum_may_use_what_the_sum_binds():
 
     assert squares.trace().stmts[-1].lets
     validate(squares.trace())
+
+
+def test_a_derived_recurrence_stays_in_one_loop():
+    # The derivation writes (nest, position) for the statements of its scan.
+    @kernel
+    def variance(x: Arr[Fin[n], Fin[m], np.float64], var: Arr[Fin[n], np.float64]):  # noqa: F821
+        for i in var.dom:
+            var[i] = reduce_sum(x[i, k] * x[i, k] for k in x.dom[i])
+
+    derived = derive(variance).stabilize("var", method="welford").kernel.term
+    validate(derived)
+    x = np.random.default_rng(0).normal(size=(3, 8))
+    args = {"x": x, "var": np.zeros(3)}
+    interpret(derived, args)
+    np.testing.assert_allclose(args["var"], x.var(axis=1), rtol=1e-13)

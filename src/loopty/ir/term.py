@@ -246,9 +246,16 @@ def numbered(
 
 
 def own_places(stmt: Stmt) -> list[tuple[float, ...]]:
-    """The positions of ``stmt`` as it has them, for :func:`numbered`."""
+    """The positions of ``stmt`` as it has them, for :func:`numbered`.
+
+    A transform may write fewer numbers than there are depths: the place of a
+    nest, and then the place of the statement in the innermost loop. The depths
+    between them hold one loop each, and are zeros here.
+    """
     depth = len(stmt.inames) + 1
-    return [(at,) for at in (*stmt.order, *(0,) * depth)[:depth]]
+    outer, inner = stmt.order[:1], stmt.order[1:]
+    zeros = (0,) * (depth - len(stmt.order))
+    return [(at,) for at in (*outer, *zeros, *inner)[:depth]]
 
 
 def placed(stmts: Iterable[Stmt], replaced: Iterable[Stmt]) -> tuple[Stmt, ...]:
@@ -286,8 +293,8 @@ def sequenced(stmts: Iterable[Stmt]) -> tuple[Stmt, ...]:
     """``stmts`` with one position per loop depth, whatever a transform wrote.
 
     :func:`placed` for a transform that replaces a whole loop nest: the numbers
-    past a statement's own depth say which statement of the nest comes first, and
-    the numbers it leaves out are zeros.
+    past a statement's own depth say which statement of the nest comes first.
+    :func:`own_places` says what an order that is too short means.
     """
     stmts = tuple(stmts)
     nests: dict[Any, list[int]] = {}
@@ -307,10 +314,10 @@ def sequenced(stmts: Iterable[Stmt]) -> tuple[Stmt, ...]:
 
 
 def _filled(stmts: tuple[Stmt, ...]) -> tuple[Stmt, ...]:
-    """``stmts`` with the numbers a transform left out, which are read as zeros."""
+    """``stmts``, those with a number for some depths given one for each."""
     return tuple(
-        replace(stmt, order=(*stmt.order, *(0,) * short))
-        if (short := len(stmt.inames) + 1 - len(stmt.order)) > 0 and stmt.order
+        replace(stmt, order=tuple(at for (at,) in own_places(stmt)))
+        if stmt.order and len(stmt.order) <= len(stmt.inames)
         else stmt
         for stmt in stmts
     )
@@ -1323,7 +1330,7 @@ def expand_reduction_term(
         acc_expr = Add((lhs, inner_red))
         acc_unnarrowed = stmt.unnarrowed
 
-    # Compute statement orders cleanly at depth k = len(outer).
+    # The statement moves at depth k = len(outer).
     k = len(outer)
     orig_order = stmt.order or (0,) * (len(stmt.inames) + 1)
     prefix = orig_order[:k]
@@ -1386,8 +1393,6 @@ def expand_reduction_term(
             for cond, pdom in stmt.path
         )
         zero_id = _fresh_term_name(f"{stmt.id}_zero", taken)
-        zero_order = (*prefix, slot, *(0,) * len(inner))
-        acc_order = (*prefix, slot + 1, *(0,) * (len(expanded_binders) + len(inner)))
         zero_expr = (
             0 if init_expr == 0 else rename_expr(init_expr, {}, sub_map)
         )
@@ -1400,7 +1405,6 @@ def expand_reduction_term(
             kind="assign",
             guard=zero_guard,
             where=stmt.where,
-            order=zero_order,
             loop_domain=zero_loop_domain,
             unnarrowed=stmt.unnarrowed,
             exactness=None,
@@ -1409,8 +1413,6 @@ def expand_reduction_term(
             path=zero_path,
             role="expanded reduction zero",
         )
-    else:
-        acc_order = (*prefix, slot, *(0,) * (len(expanded_binders) + len(inner)))
 
     # Map original spelled names onto acc_inames.
     spelled_map = dict(zip(stmt.inames, stmt.spelled or stmt.inames, strict=False))
@@ -1448,7 +1450,6 @@ def expand_reduction_term(
         kind="accumulate",
         guard=acc_guard,
         where=stmt.where,
-        order=acc_order,
         loop_domain=acc_loop_domain,
         unnarrowed=acc_unnarrowed,
         exactness=red.exactness,
@@ -1475,7 +1476,6 @@ def expand_reduction_term(
             pre_rename[loop] = _fresh_term_name(f"{loop}_pre", taken)
     pre_sub = {old: prim.Variable(new) for old, new in pre_rename.items()}
 
-    # Rebuild stmts list, shifting any sibling orders at depth k after slot.
     new_stmts: list[Stmt] = []
     for idx_other, other in enumerate(term.stmts):
         if other.id == stmt.id:
@@ -1529,22 +1529,20 @@ def expand_reduction_term(
                     guard=other_guard,
                     path=other_path,
                 )
-            if s_zero is not None:
-                other_order = other.order or (0,) * (len(other.inames) + 1)
-                if (
-                    len(other_order) > k
-                    and other_order[:k] == prefix
-                    and other_order[k] > slot
-                ):
-                    other = replace(
-                        other,
-                        order=(
-                            *other_order[:k],
-                            other_order[k] + 1,
-                            *other_order[k + 1 :],
-                        ),
-                    )
             new_stmts.append(other)
+
+    # The statement leaves its loops for a nest of its own, or two: what stood
+    # before it in them stays before, and what stood after it runs after.
+    places = {other.id: own_places(other) for other in new_stmts}
+    for other in term.stmts:
+        at = other.order or (0,) * (len(other.inames) + 1)
+        if other.id != stmt.id and at[: k + 1] == (*prefix, slot):
+            places[other.id][k] = (slot, -1 if at < orig_order else 2)
+    for made, position in ((s_zero, 0), (s_acc, 1)):
+        if made is not None:
+            places[made.id] = [*((n,) for n in prefix), (slot, position)]
+            places[made.id] += [(0,)] * (len(made.inames) - k)
+    new_stmts = list(numbered(new_stmts, [places[other.id] for other in new_stmts]))
 
     # Update binders: flip expanded sum binders from sum=True -> sum=False and
     # record the original sum=True Binder so existing loop handles keep working.
