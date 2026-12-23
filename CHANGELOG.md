@@ -75,6 +75,11 @@ All notable changes to loopty are recorded here. The format follows
   cache directory writable by the group and then refused to use it, so every
   process compiled again. The directory is now made for its owner alone. An
   existing one is still refused, with the `chmod` to run.
+- On the OpenCL target, an array named `M` was read at a wrong index when the
+  kernel was run with `schedule.compiled(queue)`, because loopy took its offset
+  `M_offset` for a constant like `M_PI` (#733). A name the kernel declares now
+  has the type the kernel gives it. The prefixes `FLT_`, `DBL_`, `INT_` and
+  `LONG_` had the same problem.
 
 ## [0.15.0] - 2026-12-22
 
