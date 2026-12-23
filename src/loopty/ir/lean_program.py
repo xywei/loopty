@@ -174,11 +174,15 @@ def _in_scope(name: str, scope: _Scope, what: str) -> int:
 
 
 def _constraints(domain: isl.Set, scope: _Scope, what: str) -> list[list[str]]:
-    """The conditions of each piece of ``domain``, a point being in one of them."""
+    """The conditions of each piece of ``domain``, a point being in one of them.
+
+    isl keeps a condition that follows from the others, or not, by how the set was
+    made. They are left out, so that equal domains give equal text.
+    """
     pieces = []
     for basic in domain.compute_divs().get_basic_sets():
         conditions = []
-        for constraint in basic.get_constraints():
+        for constraint in basic.remove_redundancies().get_constraints():
             affine = _of_aff(constraint.get_aff(), scope, what)
             if constraint.is_equality():
                 conditions.append(f"(.eq {_ix(affine)} (.const 0))")

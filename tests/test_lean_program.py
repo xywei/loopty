@@ -9,6 +9,7 @@ has to be the interpreter's, bit for bit.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import importlib.util
 import json
@@ -22,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import islpy as isl
 import numpy as np
 import pytest
 
@@ -71,6 +73,19 @@ def test_the_exporter_names_what_it_cannot_say(name: str, reason: str) -> None:
 def test_the_committed_kernels_are_the_exported_ones() -> None:
     pytest.importorskip("loopy")
     assert VERIFIED.joinpath("Kernels.lean").read_text() == exported.text()
+
+
+def test_a_condition_that_follows_from_the_others_is_left_out() -> None:
+    term = kernels.triangle.term
+    more = tuple(
+        dataclasses.replace(
+            stmt, domain=stmt.domain.intersect_params(isl.Set("[n] -> { : n >= 0 }"))
+        )
+        for stmt in term.stmts
+    )
+    program = export(dataclasses.replace(term, stmts=more))
+    assert program.text == export(term).text
+    assert "(.le (.const 0) (.var 0))" not in program.text
 
 
 def test_an_accumulator_belongs_to_the_loops_around_it() -> None:
