@@ -116,6 +116,7 @@ _EXPORTS = {
     "reduce_max": "loopty.reduction",
     "reduce_min": "loopty.reduction",
     "reduce_sum": "loopty.reduction",
+    # Importable, and not in __all__, which is held to its present size.
     "require": "loopty.size_conditions",
     "running_max": "loopty.streaming",
     "scope": "loopty.handles",
@@ -230,7 +231,6 @@ __all__ = [
     "reduce_max",
     "reduce_min",
     "reduce_sum",
-    "require",
     "running_max",
     "scope",
     "scratch",
@@ -377,7 +377,7 @@ if TYPE_CHECKING:
     from loopty.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
-    from loopty.size_conditions import require
+    from loopty.size_conditions import require as require
     from loopty.specialize import DType
     from loopty.streaming import IllegalStreaming, running_max
     from loopty.table import Table, table
