@@ -476,6 +476,16 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._precision_report: Any = None
         self._precision_facts: tuple[Any, ...] = ()
         self._precision_runtime: Any = None
+        self._derivation_facts: tuple[Any, ...] = tuple(
+            getattr(kernel, "_derivation_facts", ())
+        )
+        self._derivation_report: Any = getattr(kernel, "_derivation_report", None)
+        self._ring_buffers: dict[str, Any] = dict(
+            getattr(kernel, "_baked_ring_buffers", {})
+        )
+        baked_facts = tuple(getattr(kernel, "_baked_facts", ()))
+        if baked_facts:
+            self._facts = (*baked_facts, *self._facts)
         self._drop_unseen_zeros()
         if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             self._kernel = _materialize_scoped_temps(
@@ -5536,7 +5546,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         rows = tuple(fact for step in steps for fact in step.facts(self))
         prec_facts = self.__dict__.get("_precision_facts", ())
         pack_facts = self.__dict__.get("_pack_facts", ())
-        return (*rows, *self._facts, *prec_facts, *pack_facts)
+        deriv_facts = self.__dict__.get("_derivation_facts", ())
+        return (*deriv_facts, *rows, *self._facts, *prec_facts, *pack_facts)
 
     @property
     def tile_plan(self) -> Any:
@@ -5723,6 +5734,42 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             rtol=rtol,
             atol=atol,
         )
+
+    def ring_buffer(
+        self,
+        buf: str | Any,
+        axis: str | Any,
+        *,
+        window: int | None = None,
+        mode: str = "registers",
+    ) -> Schedule:
+        """Compact a recurrence/sliding-window temporary ``buf`` along ``axis``.
+
+        Uses ISL to infer the exact read-after-write lookback distance (setting
+        ``window = max_distance + 1`` when ``window is None``), proves no live
+        slot is clobbered (``0 REFUTED``), and lowers into either explicit
+        shift-register temporaries (``mode="registers"``, ``window <= 4``) or a
+        modulo ring buffer ``scratch[k % window, ...]`` (``mode="modulo"``).
+        """
+        from loopty._schedule.ring_buffer import ring_buffer_schedule
+
+        return ring_buffer_schedule(
+            self,
+            buf,
+            axis,
+            window=window,
+            mode=mode,  # type: ignore[arg-type]
+        )
+
+    @property
+    def derivation_report(self) -> Any:
+        """Return the :class:`~loopty.derive.DerivationReport` if derived."""
+        return self.__dict__.get("_derivation_report")
+
+    @property
+    def ring_buffers(self) -> dict[str, Any]:
+        """Return metadata for buffers compacted by :meth:`ring_buffer`."""
+        return dict(self.__dict__.get("_ring_buffers", {}))
 
     def precision_report(self) -> Any:
         """Return the :class:`~loopty.precision.PrecisionReport` for this schedule."""

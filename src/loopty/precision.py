@@ -4043,6 +4043,10 @@ def transform_schedule_precision(
 
     out._precision_report = report
     out._precision_facts = stage_report.facts
+    if "_derivation_facts" in schedule.__dict__:
+        out._derivation_facts = schedule.__dict__["_derivation_facts"]
+    if "_derivation_report" in schedule.__dict__:
+        out._derivation_report = schedule.__dict__["_derivation_report"]
     out._c_bf16_lowering = None
     if target in ("c", "c-source") and not resolved_scale:
         from loopty._lower.c_isa_simd import detect_c_bf16_linear

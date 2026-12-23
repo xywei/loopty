@@ -107,9 +107,10 @@ def condition_to_set(domain: Any, expr: Any) -> Any:
 
 def aff_from_expr(space: Any, expr: Any, *, guarded: bool = False) -> Any:
     """Convert a pymbolic expression to an ``islpy.Aff`` over ``space``."""
+    from loopty.lower import _plain
     from loopty.named import aff_from_expr as _aff_from_expr
 
-    return _aff_from_expr(space, expr, guarded=guarded)
+    return _aff_from_expr(space, _plain(expr), guarded=guarded)
 
 
 def find_dim_by_name(obj: Any, dim_type: Any, name: str) -> int:

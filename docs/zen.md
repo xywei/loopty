@@ -4,6 +4,7 @@
 
 ```text
 Write the math, not the machine.
+Derive the algorithm with a proof; schedule the hardware with ISL.
 Parameters are the contract; body locals are yours.
 Transform to go fast; never hand-roll what a schedule can prove.
 Fuse by composition, not by copy-paste.
@@ -180,6 +181,19 @@ gemm_sched = (
 # centrosymmetric 1D/ND contractions to halve FLOPs per folded axis (2x/4x/8x):
 soa_sched = Schedule(cmatvec, target="c").split_complex()
 sym_sched = Schedule(matvec, target="c").fold_symmetric(matvec.j, parity="even_odd")
+
+# Derive recurrences / Clenshaw / Horner from textbook closed-form @kernels,
+# then compact recurrence history into shift registers with Schedule.ring_buffer:
+from loopty import derive
+from loopty.derive import FourierCosSin
+
+az_sched = (
+    derive(azimuthal_t2e)
+    .clenshaw("out", "m", family=FourierCosSin)
+    .schedule(target="c")
+    .ring_buffer("u", "t", mode="registers")
+    .ring_buffer("v", "t", mode="registers")
+)
 ```
 
 One 3-line `@kernel` serves as your NumPy reference, your quantized Wasm
