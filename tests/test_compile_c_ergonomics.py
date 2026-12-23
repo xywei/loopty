@@ -17,7 +17,7 @@ import pytest
 from loopty import (
     Arr,
     Fin,
-    Int,
+    Nat,
     NotKept,
     Real,
     Schedule,
@@ -436,10 +436,11 @@ def test_negative_slope_sole_source_and_scalar_param_in_extent(cache: Path) -> N
     @kernel
     def with_offset(
         x: Arr[Fin[n], Real],
-        offset: Int,
+        offset: Nat,
         buf: Arr[Fin[n + offset + K], Real],  # noqa: F821
         out: Arr[Fin[n], Real],
     ) -> None:
+        require(offset >= 0)
         for i in Fin[n]:
             out[i] = x[i] + reduce_sum(buf[i] for _ in Fin[K])
 
