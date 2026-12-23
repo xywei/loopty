@@ -124,7 +124,8 @@ def main() -> int:
                 else:
                     print(f"{verdict}: {name}: {step}: {reason[:300]}", flush=True)
     failed = False
-    for step, verdicts in sorted(count.items()):
+    for step in sorted({*count, *(() if args.only else FLOOR)}):
+        verdicts = count.get(step, Counter())
         print(f"{step}: " + ", ".join(f"{v} {n}" for v, n in verdicts.most_common()))
         failed |= bool(set(verdicts) - {"certified", "not certified"})
         if not args.only and verdicts["certified"] < FLOOR.get(step, 0):
