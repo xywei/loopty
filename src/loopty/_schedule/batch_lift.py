@@ -773,9 +773,8 @@ def _lift_term(
     from lanky.terms import Var
 
     from loopty._schedule.helpers import IllegalCast
-    from loopty.oracle import IslOracle
     from loopty.term import Access, ArrType, Binder, ScopedTemp, Stmt, Term
-    from loopty.typing import facts_for
+    from loopty.typing import decided_facts, refuted_text
 
     if layout not in ("trailing", "leading"):
         raise ValueError(f"layout must be 'trailing' or 'leading', got {layout!r}")
@@ -1029,10 +1028,9 @@ def _lift_term(
     )
 
     # Full ISL verification: 0 REFUTED obligations on the lifted Term.
-    checked = facts_for(batched_term, IslOracle())
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+    checked = decided_facts(batched_term)
+    details = refuted_text(checked)
+    if details:
         raise IllegalCast(
             f"batch({axis_name!r}, {size_sym!r}) failed ISL verification: {details}"
         )

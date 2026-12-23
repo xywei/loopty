@@ -728,6 +728,7 @@ def chan_parallel_merge(kernel: Any = None) -> DerivedResult:
         stmts=stmts,
         post=None,
         temporaries=temps,
+        scratch=tuple(made for made, _ in temps),
         where="<derive:chan_parallel_merge>",
         binders=(Binder(name="i", binder="i", where="<derive:chan_parallel_merge>"),),
     )
@@ -2653,9 +2654,12 @@ def decasteljau(
     ``b_i^(r) = (1 - t) * b_i^(r-1) + t * b_{i+1}^(r-1)`` for convex-hull
     numerical stability on ``t in [0, 1]``.
     """
-    from lanky.terms import Var
+    import islpy as isl
+    from lanky.terms import Comparison, Var
 
+    from loopty.size_conditions import SizeCondition
     from loopty.term import Access, Stmt
+    from loopty.trace import accesses_in
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2695,9 +2699,25 @@ def decasteljau(
         else:
             t_nm = nm
     if ctrl_nm is None or t_nm is None:
-        t_nm, ctrl_nm = inputs[0][0], inputs[1][0]
+        # no array of a fixed length: the statement says which is which, since
+        # it reads the evaluation points in its own loops alone
+        t_nm = ctrl_nm = None
+        names = {nm for nm, _ in inputs}
+        for read in accesses_in(out_stmt.expr):
+            if read.array in names:
+                if [str(index) for index in read.indices] == list(out_stmt.inames):
+                    t_nm = read.array
+                else:
+                    ctrl_nm = read.array
+        if ctrl_nm is None or t_nm is None:
+            raise DerivationError(
+                "decasteljau: cannot tell the evaluation points from the control "
+                "points. Give the control points a fixed length, such as "
+                "Arr[Fin[4], Real]"
+            )
     if degree is None or degree < 1 or degree > 16:
         raise DerivationError(f"decasteljau requires 1 <= degree <= 16, got {degree}")
+    length = term.array_types[ctrl_nm].axes[0]
 
     idx_sub: Any = (
         tuple(Var(v) for v in out_stmt.inames)
@@ -2813,6 +2833,21 @@ def decasteljau(
         stmts=stmts,
         extra_temporaries=extra_temps,
     )
+    if not isinstance(length, int):
+        # the polynomial is of this degree at one length of its coefficients
+        fits = SizeCondition.of(
+            Comparison(length, "==", degree + 1), out_stmt.where
+        )
+        sizes = ", ".join(sorted(fits.names))
+        at = isl.Set(f"[{sizes}] -> {{ : {fits.constraint()} }}")
+        new_term = dataclasses.replace(
+            new_term,
+            stmts=tuple(
+                dataclasses.replace(s, domain=s.domain.intersect_params(at))
+                for s in new_term.stmts
+            ),
+            size_conditions=(*new_term.size_conditions, fits),
+        )
     higham = {
         "algorithm": f"De Casteljau degree-{degree} Bernstein-Bezier evaluation",
         "degree": degree,

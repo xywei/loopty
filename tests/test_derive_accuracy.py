@@ -12,7 +12,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.terms import Var
 
-from loopty import Arr, Fin, IslOracle, Real, Schedule, facts_for, kernel, reduce_sum
+from loopty import Arr, Fin, Real, Schedule, decided_facts, kernel, reduce_sum
 from loopty.derive.accuracy import (
     DERIVE_METHODS,
     DerivationError,
@@ -157,7 +157,7 @@ def _assert_verified(dk, ev: TransformEvidence, *, expected_tier: str) -> None:
     assert ev.tier == expected_tier
     assert len(ev.ledger_facts) >= 1
     assert all(f.status == Status.DECIDED for f in ev.ledger_facts)
-    isl_facts = facts_for(dk.term, IslOracle())
+    isl_facts = decided_facts(dk.term)
     refuted = [f for f in isl_facts if f.status == Status.REFUTED]
     assert not refuted, f"ISL refuted obligations: {refuted}"
     all_facts = dk.facts()

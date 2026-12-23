@@ -12,7 +12,6 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     LoopStage,
     Pipeline,
     PrecisionBudgetError,
@@ -21,9 +20,9 @@ from loopty import (
     Schedule,
     Stage,
     StagePrecisionReport,
+    decided_facts,
     dims,
     emit_code,
-    facts_for,
     kernel,
     reduce_sum,
     trace_precision,
@@ -65,7 +64,7 @@ def test_bare_real_kernel_runs_natively_on_fp64_fp32_fp16(dtype) -> None:
 
 
 def test_bare_real_kernel_traces_cleanly_and_refines_across_targets() -> None:
-    facts = facts_for(_bare_real_affine.term, IslOracle())
+    facts = decided_facts(_bare_real_affine.term)
     assert facts and all(f.status is not Status.REFUTED for f in facts)
 
     # Uniform fp32 lowering on C emits float-only code with zero double promotions

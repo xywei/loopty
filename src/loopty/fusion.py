@@ -1117,16 +1117,9 @@ def _discharge_obligations(term: Any) -> tuple[Fact, ...]:
     cached = _OBLIGATIONS_CACHE.get(tid)
     if cached is not None and cached[0] is term:
         return cached[1]
-    from loopty.oracle import IslOracle
-    from loopty.typing import facts_for
+    from loopty.typing import decided_facts
 
-    oracle = IslOracle()
-    decided: list[Fact] = []
-    for fact in facts_for(term):
-        if fact.status == Status.ASSUMED and oracle.can_establish(fact):
-            fact = oracle.establish(fact)
-        decided.append(fact)
-    res = tuple(decided)
+    res = tuple(decided_facts(term))
     if len(_OBLIGATIONS_CACHE) >= _MAX_FUSE_CACHE:
         _OBLIGATIONS_CACHE.clear()
     _OBLIGATIONS_CACHE[tid] = (term, res)

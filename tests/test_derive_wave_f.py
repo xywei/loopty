@@ -38,7 +38,7 @@ from scipy import fft as sfft  # noqa: E402
 from scipy import linalg as sla  # noqa: E402
 from scipy import special  # noqa: E402
 
-from loopty import IslOracle, Schedule, emit_code, facts_for  # noqa: E402
+from loopty import Schedule, decided_facts, emit_code  # noqa: E402
 from loopty.derive import dynamics, spectral, structured  # noqa: E402
 from loopty.derive.dynamics import (  # noqa: E402
     SORTING_NETWORKS,
@@ -93,7 +93,7 @@ def _assert_valid_evidence(
         if getattr(getattr(f, "status", None), "value", None) == "refuted"
     ]
     assert not refuted, refuted
-    checked = facts_for(kern.term, IslOracle())
+    checked = decided_facts(kern.term)
     assert not [f for f in checked if f.status == Status.REFUTED]
 
 

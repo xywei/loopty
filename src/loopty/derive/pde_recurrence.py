@@ -2823,10 +2823,9 @@ def derive_pde_taylor_recurrence(
     # 2. ISL static verification of the synthesized Loopty @kernel
     from lanky.ledger import Status
 
-    from loopty import IslOracle, facts_for
+    from loopty.typing import decided_facts
 
-    oracle = IslOracle()
-    facts = [oracle.establish(f) for f in facts_for(knl.term)]
+    facts = decided_facts(knl.term)
     isl_total = len(facts)
     isl_decided = sum(1 for f in facts if f.status is Status.DECIDED)
     isl_refuted = sum(1 for f in facts if f.status is Status.REFUTED)

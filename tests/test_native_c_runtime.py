@@ -18,14 +18,13 @@ from loopty import (
     Arr,
     DType,
     Fin,
-    IslOracle,
     Ragged,
     Real,
     Rows,
     Schedule,
     _disk_cache,
+    decided_facts,
     dims,
-    facts_for,
     invalidate_checked,
     kernel,
     reduce_sum,
@@ -169,7 +168,7 @@ def _assert_zero_refuted(obj) -> None:
     if isinstance(obj, Schedule):
         facts = obj.facts()
     else:
-        facts = facts_for(obj.term, IslOracle())
+        facts = decided_facts(obj.term)
     refuted = [f for f in facts if f.status is Status.REFUTED]
     assert refuted == [], f"unexpected REFUTED facts: {refuted}"
 

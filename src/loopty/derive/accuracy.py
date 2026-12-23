@@ -154,11 +154,9 @@ class DerivedKernel(TermKernel):
 
     def facts(self) -> tuple[Any, ...]:
         """Return ISL verification facts plus the derivation ledger facts."""
-        from loopty.oracle import IslOracle
-        from loopty.typing import facts_for
+        from loopty.typing import decided_facts
 
-        isl_facts = tuple(facts_for(self._term, IslOracle()))
-        return (*isl_facts, *self.evidence.ledger_facts)
+        return (*decided_facts(self._term), *self.evidence.ledger_facts)
 
     def compile_c(self) -> Any:
         """Compile this derived kernel directly to Native C."""
@@ -597,15 +595,14 @@ def _verify_and_wrap(
     """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result."""
     from lanky.ledger import Fact, Status
 
-    from loopty.oracle import IslOracle
-    from loopty.typing import facts_for
+    from loopty.typing import decided_facts, refuted_text
 
-    checked = tuple(facts_for(new_term, IslOracle()))
+    checked = decided_facts(new_term)
     refuted = [f for f in checked if f.status == Status.REFUTED]
     if refuted:
-        details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
         raise DerivationError(
-            f"{name} failed ISL verification ({len(refuted)} REFUTED): {details}"
+            f"{name} failed ISL verification ({len(refuted)} REFUTED): "
+            f"{refuted_text(refuted)}"
         )
 
     prov = {
@@ -650,7 +647,7 @@ def _rebuild_term(
     params: Sequence[tuple[str, Any]] | None = None,
 ) -> Any:
     """Construct a clean derived :class:`~loopty.term.Term` preserving metadata."""
-    from loopty.term import Term
+    from loopty.term import Term, placed
 
     all_sizes = tuple(dict.fromkeys((*term.sizes, *extra_sizes)))
     all_temps = (*term.temporaries, *extra_temporaries)
@@ -659,11 +656,12 @@ def _rebuild_term(
         name=name,
         params=tuple(params) if params is not None else term.params,
         sizes=all_sizes,
-        stmts=tuple(stmts),
+        stmts=placed(stmts, term.stmts),
         post=None,
         reflected=term.reflected,
         temporaries=all_temps,
-        scratch=term.scratch,
+        # the new ones are the kernel's own arrays, as those of its body are
+        scratch=(*term.scratch, *(made for made, _ in extra_temporaries)),
         scoped_temporaries=term.scoped_temporaries,
         offsets=term.offsets,
         where=term.where,

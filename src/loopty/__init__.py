@@ -90,6 +90,8 @@ _EXPORTS = {
     "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.wasm",
     "compile_wasm_module": "loopty.wasm",
+    # Importable, and not in __all__, which is held to its present size.
+    "decided_facts": "loopty.typing",
     "declare_domain": "loopty.domain",
     "default_isl_max_ops": "loopty._isl_quota",
     "derive": "loopty.derive",
@@ -384,6 +386,7 @@ if TYPE_CHECKING:
     from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.tested import tested
     from loopty.trace import TraceError, trace
+    from loopty.typing import decided_facts as decided_facts
     from loopty.typing import facts_for
     from loopty.upstream import upstream
     from loopty.wasm import (

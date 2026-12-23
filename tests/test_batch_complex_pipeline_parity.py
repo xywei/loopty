@@ -14,13 +14,12 @@ from loopty import (
     Arr,
     Complex,
     Fin,
-    IslOracle,
     Pipeline,
     Schedule,
     Stage,
+    decided_facts,
     dims,
     emit_code,
-    facts_for,
     kernel,
     reduce_sum,
 )
@@ -79,7 +78,7 @@ def _assert_zero_refuted(sched_or_term) -> None:
         term = sched_or_term.term
     else:
         term = sched_or_term
-    checked = facts_for(term, IslOracle())
+    checked = decided_facts(term)
     refuted_isl = [f for f in checked if f.status == Status.REFUTED]
     assert not refuted_isl, refuted_isl
 

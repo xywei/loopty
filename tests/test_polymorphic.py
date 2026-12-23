@@ -18,7 +18,7 @@ from loopty import (
     Fin,
     Schedule,
     build_cache,
-    facts_for,
+    decided_facts,
     kernel,
     program,
 )
@@ -153,7 +153,7 @@ def test_kernel_type_params_const_params_and_default_facts() -> None:
     assert "accumulate" not in dict(term.params)
     assert [name for name, _ in term.params] == ["x", "y", "a"]
 
-    facts = facts_for(term)
+    facts = decided_facts(term)
     assert facts
     assert all(f.status is not Status.REFUTED for f in facts)
     kfacts = poly_axpy.facts()

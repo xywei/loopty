@@ -20,7 +20,7 @@ from lanky.ledger import Status
 from lanky.prelude import Nat, Real
 
 import hand_terms as ht
-from loopty import Arr, Fin, facts_for, kernel
+from loopty import Arr, Fin, decided_facts, facts_for, kernel
 from loopty import sum as reduce_sum
 from loopty.executor import LoopyExecutor
 from loopty.handles import scope
@@ -236,7 +236,7 @@ def test_an_empty_row_leaves_the_term_and_the_lowering_intact() -> None:
     assert "val" in lowering.array_args and "off_cnt" in lowering.array_args
     assert lowering.outputs == ("y",)
 
-    facts = facts_for(term, owner="rowsums")
+    facts = decided_facts(term, owner="rowsums")
     assert facts
     assert not [fact for fact in facts if fact.status is Status.REFUTED]
 

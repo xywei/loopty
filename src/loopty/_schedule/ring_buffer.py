@@ -19,6 +19,7 @@ boundary.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -985,7 +986,15 @@ def _lower_registers_term(
 
     from loopty._isl_bridge import aff_from_expr, as_isl_set
     from loopty._schedule.helpers import IllegalCast
-    from loopty.term import Access, ArrType, ScopedTemp, Stmt, Term
+    from loopty.term import (
+        Access,
+        ArrType,
+        ScopedTemp,
+        Stmt,
+        Term,
+        numbered,
+        own_places,
+    )
 
     buf = analysis.buffer
     axis = analysis.axis
@@ -1238,6 +1247,21 @@ def _lower_registers_term(
     ]
 
     all_stmts = (*init_stmts, *pre_stmts, *shift_stmts, *in_axis_stmts, *post_stmts)
+    if all(len(s.order) == len(s.inames) + 1 for s in term.stmts):
+        # the registers start in front of all else in the outer loops' body, and
+        # shift in front of all else in the axis loop's
+        around: list[tuple[float, ...]] = [
+            (at,) for at in first_axis_ord[: len(outer_inames) + 1]
+        ]
+        first = -math.inf
+        places = {
+            **{s.id: own_places(s) for s in term.stmts},
+            **{
+                s.id: [*around[:-1], (first, k)] for k, s in enumerate(init_stmts)
+            },
+            **{s.id: [*around, (first, k)] for k, s in enumerate(shift_stmts)},
+        }
+        all_stmts = numbered(all_stmts, [places[s.id] for s in all_stmts])
 
     # Update temporaries & scoped_temporaries: replace `buf` with `reg_names`.
     new_temps_list: list[tuple[str, ArrType]] = []
@@ -1301,9 +1325,8 @@ def ring_buffer_schedule(
 
     from loopty._schedule.batch_lift import TermKernel
     from loopty._schedule.helpers import IllegalCast, _called_at
-    from loopty.oracle import IslOracle
     from loopty.schedule import Schedule as ScheduleCls
-    from loopty.typing import facts_for
+    from loopty.typing import decided_facts, refuted_text
 
     if mode not in ("registers", "modulo"):
         raise ValueError(
@@ -1333,10 +1356,9 @@ def ring_buffer_schedule(
         new_term, ring_name = _lower_modulo_term(schedule._term, analysis)
         reg_names = ()
 
-    checked = facts_for(new_term, IslOracle())
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+    checked = decided_facts(new_term)
+    details = refuted_text(checked)
+    if details:
         raise IllegalCast(
             f"ring_buffer({buf_name!r}, {axis_name!r}) failed ISL verification: "
             f"{details}"

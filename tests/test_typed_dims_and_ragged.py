@@ -30,8 +30,8 @@ from loopty import (
     Schedule,
     Scratch,
     TraceError,
+    decided_facts,
     dims,
-    facts_for,
     kernel,
     reduce_sum,
 )
@@ -221,7 +221,7 @@ def test_explicit_vs_count_free_family_soundness() -> None:
     assert param_named_like_count_free_family.term.offsets == ()
     assert all(
         f.status is not Status.REFUTED
-        for f in facts_for(param_named_like_count_free_family.term)
+        for f in decided_facts(param_named_like_count_free_family.term)
     )
 
     starts = np.array([0, 2, 2, 4], dtype=np.int64)
@@ -375,7 +375,7 @@ def make_local_eager():
 
     eager_spmv = ns["eager_spmv"]
     assert not isinstance(eager_spmv.fn.__annotations__["col"], str)
-    assert all(f.status is not Status.REFUTED for f in facts_for(eager_spmv.term))
+    assert all(f.status is not Status.REFUTED for f in decided_facts(eager_spmv.term))
 
     starts = np.array([0, 2, 2, 5], dtype=np.int64)
     col_vals = np.array([0, 2, 1, 2, 3], dtype=np.int32)
@@ -401,7 +401,7 @@ def make_local_eager():
 
     # Eager Fin[n + 1] + Scratch[Fin[n], T]
     eager_diff = ns["eager_diff_and_scratch"]
-    assert all(f.status is not Status.REFUTED for f in facts_for(eager_diff.term))
+    assert all(f.status is not Status.REFUTED for f in decided_facts(eager_diff.term))
     pref = np.array([1.0, 4.0, 9.0, 16.0], dtype=np.float64)
     out = np.zeros(3, dtype=np.float64)
     eager_diff(pref, out)
@@ -409,7 +409,7 @@ def make_local_eager():
 
     # Eager Distinct[Fin[m]]
     eager_dist = ns["eager_distinct"]
-    assert all(f.status is not Status.REFUTED for f in facts_for(eager_dist.term))
+    assert all(f.status is not Status.REFUTED for f in decided_facts(eager_dist.term))
     dst = np.zeros(4, dtype=np.float64)
     eager_dist(np.array([3, 1, 0], dtype=np.int32), np.array([5.0, 6.0, 7.0]), dst)
     np.testing.assert_allclose(dst, [7.0, 6.0, 0.0, 5.0])
@@ -417,7 +417,7 @@ def make_local_eager():
     # Local eager Dim + Ragged("lf")
     local_eager = ns["make_local_eager"]()
     assert not isinstance(local_eager.fn.__annotations__["col"], str)
-    assert all(f.status is not Status.REFUTED for f in facts_for(local_eager.term))
+    assert all(f.status is not Status.REFUTED for f in decided_facts(local_eager.term))
     y_loc = np.zeros(3, dtype=np.float64)
     Schedule(local_eager, target="c").compiled()(
         col=Rows(col_vals, offsets=starts),
@@ -437,7 +437,7 @@ def test_native_and_c_execution_for_all_typed_forms() -> None:
         scratch_scale_and_add,
         explicit_offsets_row_sum,
     ):
-        term_facts = facts_for(kern.term)
+        term_facts = decided_facts(kern.term)
         assert all(f.status is not Status.REFUTED for f in term_facts), kern.qualname
         sched = Schedule(kern, target="c")
         assert sched.buildable == (True, ""), kern.qualname

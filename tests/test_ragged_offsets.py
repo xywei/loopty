@@ -15,7 +15,7 @@ from loopty import (
     Rows,
     Schedule,
     TraceError,
-    facts_for,
+    decided_facts,
     kernel,
     program,
     reduce_sum,
@@ -109,7 +109,7 @@ def test_count_free_ragged_facts_and_native_runs() -> None:
         csr_explicit_starts,
         csr_scale_in_place_no_dense,
     ):
-        term_facts = facts_for(kern.term)
+        term_facts = decided_facts(kern.term)
         assert all(f.status is not Status.REFUTED for f in term_facts)
         kern_facts = kern.facts()
         assert all(f.status is not Status.REFUTED for f in kern_facts)

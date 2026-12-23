@@ -14,12 +14,11 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Schedule,
+    decided_facts,
     dims,
     emit_code,
     emit_wasm_c,
-    facts_for,
     kernel,
 )
 from loopty.schedule import IllegalCast
@@ -31,7 +30,7 @@ def _assert_zero_refuted(sched: Schedule) -> None:
     facts = sched.facts()
     refuted = [f for f in facts if f.status == Status.REFUTED]
     assert not refuted, refuted
-    isl_facts = facts_for(sched.term, IslOracle())
+    isl_facts = decided_facts(sched.term)
     refuted_isl = [f for f in isl_facts if f.status == Status.REFUTED]
     assert not refuted_isl, refuted_isl
 

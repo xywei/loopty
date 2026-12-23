@@ -27,7 +27,7 @@ from lanky.induction import Case
 from lanky.ledger import Status
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, IslOracle, Schedule, facts_for, kernel, reduce_sum
+from loopty import Arr, Fin, Schedule, decided_facts, kernel, reduce_sum
 from loopty.derive import predicates as P
 from loopty.executor import emit_code
 
@@ -47,7 +47,7 @@ def _sign(val: float) -> int:
 def _assert_zero_refuted(derived: P.DerivedKernel) -> None:
     assert derived.evidence.verified is True
     assert derived.evidence.refuted_count == 0
-    isl_facts = facts_for(derived.kernel.term, IslOracle())
+    isl_facts = decided_facts(derived.kernel.term)
     refuted = [f for f in isl_facts if f.status is Status.REFUTED]
     assert refuted == [], f"Found REFUTED ISL facts: {refuted}"
 

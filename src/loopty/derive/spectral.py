@@ -50,6 +50,7 @@ from loopty import (
     dims,
     kernel,
     reduce_sum,
+    require,
 )
 from loopty.derive.structured import (
     DerivedKernel,
@@ -803,8 +804,9 @@ def _makhoul_dct2_kernel(
 
     # 1. Makhoul even/odd permutation: v[k] = x[2k], v[N-1-k] = x[2k+1]
     for i in Fin[N]:
-        if 2 * i + 1 < N:
+        if 2 * i < N:
             v[i] = x[2 * i]
+        if 2 * i + 1 < N:
             v[N - 1 - i] = x[2 * i + 1]
 
     # 2. Bit-reversal load into FFT buffers
@@ -863,8 +865,9 @@ def _makhoul_dst2_kernel(
     half_buf: Arr[Fin[1], Int]
 
     for i in Fin[N]:
-        if 2 * i + 1 < N:
+        if 2 * i < N:
             v[i] = x[2 * i]
+        if 2 * i + 1 < N:
             v[N - 1 - i] = -x[2 * i + 1]
 
     shift_amt = np.uint32(32) - cast(log2_n, np.uint32)
@@ -2040,9 +2043,8 @@ def _levin_collocation_kernel(
 
     for t in Fin[M2]:
         r = M2 - 1 - t
-        acc = reduce_sum(
-            where(c_i > r, A[r, c_i] * sol[c_i], 0.0) for c_i in Fin[M2]
-        )
+        # the columns after r, which are the entries of sol stored so far
+        acc = reduce_sum(A[r, r + 1 + s] * sol[r + 1 + s] for s in Fin[t])
         sol[r] = (rhs[r] - acc) / A[r, r]
 
     out_re[0] = 0.0
@@ -2286,6 +2288,7 @@ def _graf_2d_multipole_kernel(
     Evaluates ``phi[i] = sum_j J_0(k ||x[i] - y[j]||) q[j]`` using backward
     Miller recurrence for ``J_m(k r)`` (pure C, zero external Bessel library).
     """
+    require(m_start >= 0)
     M_re: Arr[Fin[p_dim], Real]
     M_im: Arr[Fin[p_dim], Real]
     jm_buf: Arr[Fin[m_start + 2], Real]
@@ -2691,7 +2694,10 @@ def _schulten_gordon_wigner3j_kernel(
             )
 
     for k in Fin[N]:
-        out[k] = where(k < mid, up[k] * ratio[0], dn[k])
+        if k < mid:
+            out[k] = up[k] * ratio[0]
+        else:
+            out[k] = dn[k]
 
     norm2[0] = reduce_sum(
         (2 * (j_min + k) + 1) * out[k] * out[k] for k in Fin[N]
