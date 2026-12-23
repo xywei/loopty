@@ -26,6 +26,7 @@ from lanky.terms import (
     SymbolicBoolError,
     SymbolicMixin,
     Var,
+    _untraced,
     render,
     structurally_equal,
 )
@@ -203,6 +204,7 @@ from loopty.ir.trace.state import (  # noqa: F401
 )
 from loopty.ir.trace.unrolling import Unrolled
 from loopty.ir.trace.unrolling import report as report_unrolled
+from loopty.ir.validate import validate
 
 # {{{ the tracer
 
@@ -3429,7 +3431,9 @@ def trace(
     _TRACERS.append(tracer)
     watching = _CallWatch.start()
     try:
-        with _writing_differences(), _answering_branches(), body_ctx:
+        # A kernel called in a sum of another is traced on its own: its loops
+        # are its own, and not binders of that sum.
+        with _untraced(), _writing_differences(), _answering_branches(), body_ctx:
             tracer.root = sys._getframe()
             _run_every_path(
                 tracer, name, exec_fn, arguments, result, post_annotation, kwarguments
@@ -3519,6 +3523,8 @@ def trace(
             "or make the calls separately so the contract checks each input"
         )
     _refuse_written_lengths(term)
+    # A read of an array the kernel never wrote is a refuted fact, with the cell.
+    validate(term, written=False)
     report_unrolled(name, tracer.most_unrolled, len(term.stmts))
     return term
 

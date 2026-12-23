@@ -276,18 +276,63 @@ def placed(stmts: Iterable[Stmt], replaced: Iterable[Stmt]) -> tuple[Stmt, ...]:
         group.sort(key=lambda k: stmts[k].order)
         # the loops every one of them is in; the others are loops they add
         outer = min(_shared(stmts[k].inames, old.inames) for k in group)
-        at: list[int] = []
-        before: tuple[str, ...] = ()
-        for k in group:
-            inames = stmts[k].inames
-            if at:
-                same = _shared(before, inames) - outer
-                at = [*at[:same], at[same] + 1, *(0,) * (len(inames) - outer - same)]
-            else:
-                at = [0] * (len(inames) - outer + 1)
-            before = inames
+        follow = _followed([stmts[k] for k in group], outer)
+        for k, at in zip(group, follow, strict=True):
             places[k][outer:] = [(base[outer], at[0]), *((here,) for here in at[1:])]
-    return numbered(stmts, places) if changed else stmts
+    return numbered(stmts, places) if changed else _filled(stmts)
+
+
+def sequenced(stmts: Iterable[Stmt]) -> tuple[Stmt, ...]:
+    """``stmts`` with one position per loop depth, whatever a transform wrote.
+
+    :func:`placed` for a transform that replaces a whole loop nest: the numbers
+    past a statement's own depth say which statement of the nest comes first, and
+    the numbers it leaves out are zeros.
+    """
+    stmts = tuple(stmts)
+    nests: dict[Any, list[int]] = {}
+    for k, stmt in enumerate(stmts):
+        nests.setdefault(stmt.order[:1], []).append(k)
+    places = [own_places(stmt) for stmt in stmts]
+    changed = False
+    for first, group in nests.items():
+        if all(len(stmts[k].order) <= len(stmts[k].inames) + 1 for k in group):
+            continue
+        changed = True
+        group.sort(key=lambda k: stmts[k].order)
+        follow = _followed([stmts[k] for k in group], 0)
+        for k, at in zip(group, follow, strict=True):
+            places[k] = [(*first, at[0]), *((here,) for here in at[1:])]
+    return numbered(stmts, places) if changed else _filled(stmts)
+
+
+def _filled(stmts: tuple[Stmt, ...]) -> tuple[Stmt, ...]:
+    """``stmts`` with the numbers a transform left out, which are read as zeros."""
+    return tuple(
+        replace(stmt, order=(*stmt.order, *(0,) * short))
+        if (short := len(stmt.inames) + 1 - len(stmt.order)) > 0 and stmt.order
+        else stmt
+        for stmt in stmts
+    )
+
+
+def _followed(stmts: Sequence[Stmt], outer: int) -> list[list[int]]:
+    """The positions, from depth ``outer`` in, of statements that follow each other.
+
+    Two of them are in one loop where they name one loop, as loopy reads them.
+    """
+    out: list[list[int]] = []
+    before: tuple[str, ...] = ()
+    for stmt in stmts:
+        depth = len(stmt.inames) - outer
+        if out:
+            same = _shared(before, stmt.inames) - outer
+            at = [*out[-1][:same], out[-1][same] + 1, *(0,) * (depth - same)]
+        else:
+            at = [0] * (depth + 1)
+        out.append(at)
+        before = stmt.inames
+    return out
 
 
 def _shared(some: Sequence[str], others: Sequence[str]) -> int:
