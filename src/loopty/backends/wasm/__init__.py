@@ -970,8 +970,19 @@ def _contraction_flags(toolchain: WasmToolchain) -> tuple[str, ...]:
     clang 21 makes ``relaxed_madd(acc, x, w)``, which is ``acc * x + w``, of
     ``acc + x * w`` there (:mod:`loopty.backends.known_faults`).
     """
+    from loopty.backends.known_faults import flags_that_avoid
+
+    name, found = examine_wasm_toolchain(toolchain)
+    return flags_that_avoid(found, name)
+
+
+def examine_wasm_toolchain(
+    toolchain: WasmToolchain, *, again: bool = False
+) -> tuple[str, tuple[Any, ...]]:
+    """What a message calls ``toolchain``, and the known faults tried on it."""
     from loopty.backends import known_faults as known
     from loopty.backends.disk_cache import compiler_identity
+    from loopty.backends.toolchain import compiler_kind
 
     path, version, *stat = compiler_identity(toolchain.compiler)
 
@@ -999,13 +1010,12 @@ def _contraction_flags(toolchain: WasmToolchain) -> tuple[str, ...]:
         return outcome
 
     if toolchain.kind == "zig":
-        name = version = "zig"
+        name, kind = "zig", "clang"
     else:
         name = f"{path} ({version})" if version else path
+        kind = compiler_kind(version)
     identity = (toolchain.kind, toolchain.linker, path, version, *stat)
-    return known.flags_that_avoid(
-        known.examine("wasm", name, version, identity, run), name
-    )
+    return name, known.examine("wasm", name, kind, identity, run, again=again)
 
 
 _CHECK_MJS = """
