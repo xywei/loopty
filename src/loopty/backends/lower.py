@@ -482,8 +482,27 @@ def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
         )
 
 
+def _unless_declared(mangler: Any) -> Any:
+    """A loopy symbol mangler that leaves the names a kernel declares alone.
+
+    loopy reads every OpenCL name that starts with ``M_`` as a constant such as
+    ``M_PI``, before it looks at the kernel's own names. The offset of an array
+    ``M`` is the integer argument ``M_offset``, and was typed as a double.
+    """
+
+    def declined(kernel: Any, name: str) -> Any:
+        if name in kernel.arg_dict or name in kernel.temporary_variables:
+            return None
+        return mangler(kernel, name)
+
+    return declined
+
+
 class _OpenCLCode(PyOpenCLCASTBuilder):
     """The kernel code of :class:`InKernelOpenCLTarget`; see :class:`_CCode`."""
+
+    def symbol_manglers(self) -> Any:
+        return [_unless_declared(each) for each in super().symbol_manglers()]
 
     @property
     def known_callables(self) -> Any:
