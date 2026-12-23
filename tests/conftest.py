@@ -51,6 +51,29 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     _MADE.clear()
 
 
+def _skip_what_a_faulty_compiler_refuses() -> Iterator[None]:
+    from loopty.backends.known_faults import FaultyCompilerError
+
+    try:
+        return (yield)
+    except FaultyCompilerError as refusal:
+        pytest.skip(str(refusal))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup() -> Iterator[None]:
+    return (yield from _skip_what_a_faulty_compiler_refuses())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call() -> Iterator[None]:
+    """Skip a test whose kernel loopty refuses because of the compiler here (#824).
+
+    PoCL 7.0 is one. CI has a version that gets every kernel right.
+    """
+    return (yield from _skip_what_a_faulty_compiler_refuses())
+
+
 #: The build directory this run made, which it removes.
 _MADE: list[str] = []
 
