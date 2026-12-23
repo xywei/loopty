@@ -33,23 +33,6 @@ class Known:
 
 
 KNOWN: tuple[Known, ...] = (
-    Known(758, r"\.batch\(.*leading", "s.batch('copy', 3, layout='leading')", """\
-@kernel
-def f(y: Arr[Fin[n], np.int64]):
-    for p in Fin[n]:
-        y[n - 1 - p] = 1
-        y[p] = p
-"""),
-    Known(758, r"^(?!.*split_reduce).*\.running\(",
-          "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')", """\
-@kernel
-def f(a: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):
-    s: Arr[Fin[n], Fin[m], Real]
-    for i in Fin[n]:
-        for j in Fin[m]:
-            s[i, j] = a[i, j]
-        y[i] = reduce_sum(s[i, j] for j in Fin[m])
-"""),
     Known(778, r"\.split_reduce\(",
           "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')"
           ".split_reduce(k.y.j.outer, parts=2)", """\
@@ -59,18 +42,6 @@ def f(W: Arr[Fin[n], Fin[n], Real], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
         y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[n])
         x[i] = 0.5
 """),
-    Known(779, r"\.expand_reduction\(|accumulate=True", "s.expand_reduction(k.r)", """\
-@kernel
-def f(b: Arr[Fin[m], Real], y: Arr[Fin[m], Fin[n], Real]):
-    for k in Fin[m]:
-        for p in Fin[n]:
-            if 1 < m:
-                y[k, p] = reduce_sum(b[1] for q in Fin[n])
-            else:
-                y[k, p] += 1.0
-            y[k, p] += reduce_sum(1.0 for r in Fin[n])
-            y[k, p] += 1.0
-""", text=r"(?s)reduce_sum.*reduce_sum"),
     Known(777, r"\.(compile_c|with_host_isa)\(", "s.compile_c()", """\
 @kernel
 def f(x: Arr[Fin[n], Real], z: Arr[Fin[m], Real]):
