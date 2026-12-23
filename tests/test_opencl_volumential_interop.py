@@ -8,8 +8,8 @@ import pytest
 from lanky.prelude import Complex, Fin, Nat, Real
 
 from loopty import Arr, Distinct, Rows, Schedule, kernel, program, reduce_sum
-from loopty.verify.oracle import IslOracle
-from loopty.verify.typing import facts_for
+from loopty.verify.decided import Outcome
+from loopty.verify.typing import decided_facts
 
 
 @pytest.fixture(scope="module")
@@ -27,13 +27,8 @@ def queue():
 
 def _all_decided(kern) -> None:
     """Assert every obligation of ``kern`` is decided by type or by isl."""
-    oracle = IslOracle()
-    for fact in facts_for(kern.term):
-        if fact.status.value == "decided":
-            continue
-        assert fact.status.value == "assumed", fact
-        verdict = oracle.decide(fact.term)
-        assert verdict.ok, f"{fact.kind}: {fact.statement} -> {verdict}"
+    for fact in decided_facts(kern.term):
+        assert fact.outcome is Outcome.PROVED, f"{fact.kind}: {fact.statement}"
 
 
 # {{{ representative Volumential kernels

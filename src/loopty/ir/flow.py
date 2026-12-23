@@ -562,8 +562,15 @@ def cell_set(
 
 
 def instance_space_depth(term: Term) -> int:
-    """How many loop dimensions the padded instance space needs."""
-    return max((len(stmt.inames) for stmt in term.stmts), default=0)
+    """How many loop dimensions the padded instance space needs.
+
+    A statement's ``order`` can be longer than its loops ask, in a phase cut from a
+    deeper term. Its last entries still say which of two statements runs first.
+    """
+    return max(
+        (max(len(stmt.inames), len(stmt.order) - 1) for stmt in term.stmts),
+        default=0,
+    )
 
 
 def _instance_dims(depth: int) -> list[str]:

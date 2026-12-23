@@ -163,6 +163,7 @@ consumer                 read slot ────┘
 | Relation, map | A relation pairs inputs with outputs. A placement map can pair each logical index with its physical slot. |
 | isl, Lean | isl is a library for reasoning about sets and relations of integer points. Lean is a proof assistant that checks formal proofs. See [Lean checks](lean-checks.md). |
 | Decided, proved, tested, assumed | A decision procedure answered a question, a proof was checked, examples passed, or a premise was accepted. Inspect which property each label applies to. |
+| Claim, undecided, waiver | A claim is generated and has no status. A decided fact is proved, refuted or undecided with a reason. A waiver accepts one undecided fact by name for one build. See [what a build rests on](compilation.md#what-a-build-rests-on). |
 | Counterexample, witness | A counterexample is a concrete case violating a claim. A failure witness can name the operations and resource that expose a conflict. |
 | Tolerance, roundoff | Finite precision can round arithmetic results. A tolerance states how much numerical difference a comparison accepts. |
 

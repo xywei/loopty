@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
     from loopty.backends.device_contract import CallContract
     from loopty.schedule import Schedule
+    from loopty.verify.decided import Basis
 
 __all__ = [
     "BoundNativeCKernel",
@@ -976,6 +977,9 @@ class NativeCKernel:
         #: Whether this process checked the kernel or loaded a kept check, and
         #: why (:meth:`loopty.Kernel.compile_c`).
         self.startup: str = "checked and compiled by this process"
+        #: The facts the kernel rests on that are not proved, and those a waiver
+        #: accepted (:mod:`loopty.verify.decided`); ``None`` where nobody asked.
+        self.basis: Basis | None = None
 
         # Whether any parameter has runtime value checks (Fin, Distinct, Ragged, Bool).
         self._checked_params: tuple[str, ...] = (
@@ -1149,7 +1153,7 @@ class NativeCKernel:
         *,
         check_contract: bool | None = None,
     ) -> NativeCKernel:
-        return NativeCKernel(
+        clone = NativeCKernel(
             name=self.name,
             c_source=self.c_source,
             so_path=self.so_path,
@@ -1176,6 +1180,8 @@ class NativeCKernel:
             affine_extents=self._affine_extents,
             size_expr_refs=self._size_expr_refs,
         )
+        clone.basis = self.basis
+        return clone
 
     def checking_once(self, *names: str) -> NativeCKernel:
         """Return a view checking ``names`` once per live buffer (weakref-backed)."""
@@ -2157,8 +2163,9 @@ def compile_native_c(
     )
 
     from loopty.ir.size_conditions import assumed
+    from loopty.verify.decided import basis_of
 
-    return NativeCKernel(
+    made = NativeCKernel(
         name=func_name,
         c_source=c_source,
         so_path=so_path,
@@ -2180,6 +2187,8 @@ def compile_native_c(
         affine_extents=affine_extents,
         size_expr_refs=size_expr_refs,
     )
+    made.basis = basis_of(sched)
+    return made
 
 
 def cached_native_c_kernel(
@@ -2203,6 +2212,7 @@ def cached_native_c_kernel(
     with _CACHE_LOCK:
         existing = _SCHEDULE_KERNEL_CACHE.get(cache_key)
     if existing is not None:
+        _check_basis_again(existing)
         return existing
     sched = schedule_builder()
     compiled = compile_native_c(
@@ -2267,6 +2277,7 @@ def compile_kernel(
     if entry is not None:
         kept = _load_kept(entry)
         if kept is not None:
+            kept.basis = _check_basis_again(kept)
             return kept
     if kept_only:
         raise NotKept(why)
@@ -2317,10 +2328,20 @@ def _part(kernel: NativeCKernel, name: str) -> Any:
     return getattr(kernel, held if hasattr(kernel, held) else name)
 
 
+def _check_basis_again(kernel: NativeCKernel) -> Basis | None:
+    """What a kernel checked earlier rests on, said or refused as a build would."""
+    if kernel.basis is None:
+        return None
+    from loopty.verify.decided import check_kept_basis
+
+    return check_kept_basis(kernel.basis)
+
+
 def _keep(entry: str, kernel: NativeCKernel) -> bool:
     """Keep what a later process needs to call ``kernel``; whether it was kept."""
     from loopty.backends import build_cache
     from loopty.backends.disk_cache import get_native_lib, put_checked_kernel
+    from loopty.verify.decided import kept_basis
 
     library = kernel.so_path
     contract = kernel._contract
@@ -2337,6 +2358,7 @@ def _keep(entry: str, kernel: NativeCKernel) -> bool:
             if contract is None
             else (contract.types, tuple(sorted(contract.once))),
             "library": (library.stem, _digest_of(library)),
+            "basis": None if kernel.basis is None else kept_basis(kernel.basis),
         }
         data = _pickled(values)
         # A type that does not come back as it was is not kept.
@@ -2379,6 +2401,7 @@ def _load_kept(entry: str) -> NativeCKernel | None:
         values = pickle.loads(data)
         stem, digest = values.pop("library")
         types_and_once = values.pop("contract")
+        basis = values.pop("basis")
         library = get_native_lib(stem, suffix=_SHARED_LIB_SUFFIX)
         if library is None:
             return None
@@ -2409,6 +2432,7 @@ def _load_kept(entry: str) -> NativeCKernel | None:
     except Exception:  # noqa: BLE001 - an entry not read back is checked again
         return None
     kernel.startup = "loaded: an earlier process checked and compiled it"
+    kernel.basis = basis
     return kernel
 
 

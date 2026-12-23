@@ -3507,7 +3507,7 @@ def kept_facts(rewritten: Rewritten, owner: str, identifier: Any) -> list[Fact]:
     """The kept arrays' facts: in bounds, distinct writes, and stored before read."""
     if not rewritten.kept:
         return []
-    from loopty.verify.oracle import IslOracle
+    from loopty.verify.oracle import settle
     from loopty.verify.typing import (
         in_bounds_facts,
         kernel_definedness_facts,
@@ -3535,14 +3535,7 @@ def kept_facts(rewritten: Rewritten, owner: str, identifier: Any) -> list[Fact]:
     for fact in kernel_definedness_facts(view, owner):
         if fact.provenance.get("array") in arrays:
             found.append(fact)
-    oracle = IslOracle()
-    out = []
-    for k, fact in enumerate(found):
-        fact = dataclasses.replace(fact, id=identifier(f"kept:{fact.kind}:{k}"))
-        try:
-            if oracle.can_establish(fact):
-                fact = oracle.establish(fact) or fact
-        except Exception:  # noqa: BLE001 - a fact isl cannot answer stays assumed
-            pass
-        out.append(fact)
-    return out
+    return [
+        settle(dataclasses.replace(fact, id=identifier(f"kept:{fact.kind}:{k}")))
+        for k, fact in enumerate(found)
+    ]
