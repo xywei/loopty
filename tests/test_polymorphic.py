@@ -17,11 +17,11 @@ from loopty import (
     DType,
     Fin,
     Schedule,
-    build_cache,
     decided_facts,
     kernel,
     program,
 )
+from loopty.backends import build_cache
 
 T = DType("T", default=Real, kind="inexact")
 U = DType("U", default=Real, kind="floating")

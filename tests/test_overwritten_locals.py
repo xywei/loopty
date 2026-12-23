@@ -15,9 +15,9 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, dims, kernel, program, reduce_sum, scratch
-from loopty.oracle import settle
 from loopty.schedule import IllegalCast, UnbuildableSchedule
-from loopty.typing import facts_for
+from loopty.verify.oracle import settle
+from loopty.verify.typing import facts_for
 
 pytest.importorskip("loopy")
 

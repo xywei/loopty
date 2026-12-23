@@ -23,11 +23,11 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty._schedule.pack import verify_packing_map, verify_panel_packing_isl
-from loopty.autotile import TilePlan, derive_tile_plan
-from loopty.evolve import legal_moves
-from loopty.guards import All, Divisible
-from loopty.profiler import CalibratedDevice
+from loopty.perf.autotile import TilePlan, derive_tile_plan
+from loopty.perf.evolve import legal_moves
+from loopty.perf.profiler import CalibratedDevice
+from loopty.schedule.guards import All, Divisible
+from loopty.schedule.pack import verify_packing_map, verify_panel_packing_isl
 
 m_d, k_d, n_d = dims("m k n")
 T_f = DType("T", default=Real, kind="floating")
@@ -480,12 +480,12 @@ def test_evolve_legal_moves_guided_by_calibrated_device() -> None:
 
 
 def test_autotile_preserves_lazy_import_boundary() -> None:
-    """Importing loopty.autotile and auto_tile skips loopy/islpy/pyopencl."""
+    """Importing loopty.perf.autotile and auto_tile skips loopy/islpy/pyopencl."""
     probe = """
 import sys
 import loopty
 from loopty import auto_tile
-from loopty.autotile import derive_tile_plan, TilePlan
+from loopty.perf.autotile import derive_tile_plan, TilePlan
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 plan = derive_tile_plan('avx512_cpu')

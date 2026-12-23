@@ -17,122 +17,122 @@ __version__ = "0.15.0"
 
 #: When this process imported loopty, on the clock file times are kept in.
 #: A source file changed after it may not be the code the process runs,
-#: which the build cache asks (:mod:`loopty.build_cache`).
+#: which the build cache asks (:mod:`loopty.backends.build_cache`).
 _IMPORTED_NS = time.time_ns()
 
 #: The module each top-level name is defined in, imported on first use.
 _EXPORTS = {
-    "Access": "loopty.term",
-    "Arr": "loopty.arr",
-    "ArrType": "loopty.term",
+    "Access": "loopty.ir.term",
+    "Arr": "loopty.ir.arr",
+    "ArrType": "loopty.ir.term",
     "Bool": "lanky.prelude",
     "BufferSpec": "loopty.pipeline",
     "Complex": "lanky.prelude",
-    "Const": "loopty.specialize",
-    "DType": "loopty.specialize",
+    "Const": "loopty.ir.specialize",
+    "DType": "loopty.ir.specialize",
     "Derivation": "loopty.derive",
     "Dim": "lanky.terms",
-    "Distinct": "loopty.idx",
-    "DoubleBufferedStream": "loopty.launches",
-    "Fin": "loopty.idx",
-    "FusedKernelResult": "loopty.fusion",
-    "FusionError": "loopty.fusion",
+    "Distinct": "loopty.ir.idx",
+    "DoubleBufferedStream": "loopty.pipeline.launches",
+    "Fin": "loopty.ir.idx",
+    "FusedKernelResult": "loopty.schedule.fusion",
+    "FusionError": "loopty.schedule.fusion",
     "IllegalCast": "loopty.schedule",
-    "IllegalRewrite": "loopty.rewriting",
-    "IllegalStreaming": "loopty.streaming",
+    "IllegalRewrite": "loopty.verify.rewriting",
+    "IllegalStreaming": "loopty.schedule.streaming",
     "Int": "lanky.prelude",
-    "Int4": "loopty.layout",
-    "IslOracle": "loopty.oracle",
-    "IslQuotaExceeded": "loopty._isl_quota",
-    "Kernel": "loopty.kernel",
-    "LaunchPlan": "loopty.launches",
-    "LayoutTransform": "loopty.layout",
+    "Int4": "loopty.ir.layout",
+    "IslOracle": "loopty.verify.oracle",
+    "IslQuotaExceeded": "loopty.verify.isl_quota",
+    "Kernel": "loopty.ir.kernel",
+    "LaunchPlan": "loopty.pipeline.launches",
+    "LayoutTransform": "loopty.ir.layout",
     "LoopStage": "loopty.pipeline",
-    "MathPolicy": "loopty.fast_math",
+    "MathPolicy": "loopty.backends.fast_math",
     "Nat": "lanky.prelude",
-    "PerformanceWarning": "loopty.cost_model",
+    "PerformanceWarning": "loopty.perf.cost_model",
     "Pipeline": "loopty.pipeline",
-    "PrecisionBudgetError": "loopty.precision",
-    "PrecisionReport": "loopty.precision",
-    "Program": "loopty.kernel",
-    "QuantBlockLayout": "loopty.layout",
-    "Ragged": "loopty.arr",
+    "PrecisionBudgetError": "loopty.verify.precision",
+    "PrecisionReport": "loopty.verify.precision",
+    "Program": "loopty.ir.kernel",
+    "QuantBlockLayout": "loopty.ir.layout",
+    "Ragged": "loopty.ir.arr",
     "Real": "lanky.prelude",
-    "Reduction": "loopty.term",
-    "RowBlockLayout": "loopty.layout",
-    "Rows": "loopty.compiled",
+    "Reduction": "loopty.ir.term",
+    "RowBlockLayout": "loopty.ir.layout",
+    "Rows": "loopty.backends.compiled",
     "Schedule": "loopty.schedule",
-    "ScopedTemp": "loopty.term",
+    "ScopedTemp": "loopty.ir.term",
     # Deprecated in 0.15: kept importable for downstream callers until removal,
     # omitted from __all__. Use body-level `name: Arr[...]` local declarations.
-    "Scratch": "loopty.arr",
-    "Sigma": "loopty.domain",
+    "Scratch": "loopty.ir.arr",
+    "Sigma": "loopty.ir.domain",
     "SliceReport": "loopty.pipeline",
     "Stage": "loopty.pipeline",
-    "StagePrecisionReport": "loopty.precision",
-    "Stmt": "loopty.term",
-    "Table": "loopty.table",
-    "Term": "loopty.term",
-    "TilePackLayout": "loopty.layout",
-    "TraceError": "loopty.trace",
-    "UInt4": "loopty.layout",
+    "StagePrecisionReport": "loopty.verify.precision",
+    "Stmt": "loopty.ir.term",
+    "Table": "loopty.ir.table",
+    "Term": "loopty.ir.term",
+    "TilePackLayout": "loopty.ir.layout",
+    "TraceError": "loopty.ir.trace",
+    "UInt4": "loopty.ir.layout",
     "UnbuildableSchedule": "loopty.schedule",
-    "WasmCompiled": "loopty.wasm",
-    "WasmModule": "loopty.wasm",
-    "Where": "loopty.domain",
-    "argmax": "loopty.reduction",
-    "argmin": "loopty.reduction",
-    "atomic_max": "loopty.arr",
-    "atomic_min": "loopty.arr",
-    "atomic_or": "loopty.arr",
-    "auto_tile": "loopty.autotile",
-    "clear_disk_cache": "loopty._disk_cache",
+    "WasmCompiled": "loopty.backends.wasm",
+    "WasmModule": "loopty.backends.wasm",
+    "Where": "loopty.ir.domain",
+    "argmax": "loopty.ir.reduction",
+    "argmin": "loopty.ir.reduction",
+    "atomic_max": "loopty.ir.arr",
+    "atomic_min": "loopty.ir.arr",
+    "atomic_or": "loopty.ir.arr",
+    "auto_tile": "loopty.perf.autotile",
+    "clear_disk_cache": "loopty.backends.disk_cache",
     "compile_pipeline": "loopty.pipeline",
-    "compile_wasm": "loopty.wasm",
-    "compile_wasm_module": "loopty.wasm",
+    "compile_wasm": "loopty.backends.wasm",
+    "compile_wasm_module": "loopty.backends.wasm",
     # Importable, and not in __all__, which is held to its present size.
-    "decided_facts": "loopty.typing",
-    "declare_domain": "loopty.domain",
-    "default_isl_max_ops": "loopty._isl_quota",
+    "decided_facts": "loopty.verify.typing",
+    "declare_domain": "loopty.ir.domain",
+    "default_isl_max_ops": "loopty.verify.isl_quota",
     "derive": "loopty.derive",
     "dims": "lanky.terms",
-    "disk_cache_stats": "loopty._disk_cache",
-    "domain_product": "loopty.domain",
-    "emit_code": "loopty.executor",
+    "disk_cache_stats": "loopty.backends.disk_cache",
+    "domain_product": "loopty.ir.domain",
+    "emit_code": "loopty.backends.executor",
     "emit_pipeline_c": "loopty.pipeline",
-    "emit_wasm_c": "loopty.wasm",
-    "facts_for": "loopty.typing",
-    "freestanding_math_preamble": "loopty.fast_math",
-    "fuse_chain": "loopty.fusion",
-    "fuse_kernels": "loopty.fusion",
-    "invalidate_checked": "loopty.device_contract",
-    "isl_quota": "loopty._isl_quota",
-    "kernel": "loopty.kernel",
-    "launch_plan": "loopty.launches",
-    "layout": "loopty.layout",
+    "emit_wasm_c": "loopty.backends.wasm",
+    "facts_for": "loopty.verify.typing",
+    "freestanding_math_preamble": "loopty.backends.fast_math",
+    "fuse_chain": "loopty.schedule.fusion",
+    "fuse_kernels": "loopty.schedule.fusion",
+    "invalidate_checked": "loopty.backends.device_contract",
+    "isl_quota": "loopty.verify.isl_quota",
+    "kernel": "loopty.ir.kernel",
+    "launch_plan": "loopty.pipeline.launches",
+    "layout": "loopty.ir.layout",
     "let": "loopty.math",
-    "library": "loopty.library",
-    "math_policy_for": "loopty.fast_math",
+    "library": "loopty.ir.library",
+    "math_policy_for": "loopty.backends.fast_math",
     "pipeline_from_program": "loopty.pipeline",
-    "program": "loopty.kernel",
-    "reduce_max": "loopty.reduction",
-    "reduce_min": "loopty.reduction",
-    "reduce_sum": "loopty.reduction",
+    "program": "loopty.ir.kernel",
+    "reduce_max": "loopty.ir.reduction",
+    "reduce_min": "loopty.ir.reduction",
+    "reduce_sum": "loopty.ir.reduction",
     # Importable, and not in __all__, which is held to its present size.
-    "require": "loopty.size_conditions",
-    "running_max": "loopty.streaming",
-    "scope": "loopty.handles",
-    "scratch": "loopty.arr",
+    "require": "loopty.ir.size_conditions",
+    "running_max": "loopty.schedule.streaming",
+    "scope": "loopty.ir.handles",
+    "scratch": "loopty.ir.arr",
     "skill_path": "loopty._skill",
-    "stream_batches": "loopty.launches",
-    "table": "loopty.table",
-    "tested": "loopty.tested",
-    "trace": "loopty.trace",
-    "trace_precision": "loopty.precision",
-    "upstream": "loopty.upstream",
+    "stream_batches": "loopty.pipeline.launches",
+    "table": "loopty.ir.table",
+    "tested": "loopty.verify.tested",
+    "trace": "loopty.ir.trace",
+    "trace_precision": "loopty.verify.precision",
+    "upstream": "loopty.verify.upstream",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when), but omitted from __all__.
-    "when": "loopty.trace",
+    "when": "loopty.ir.trace",
 }
 
 #: Compatibility aliases, each to the exported name it stands for. ``sum`` is
@@ -314,47 +314,40 @@ if TYPE_CHECKING:
     from lanky.prelude import Bool, Complex, Int, Nat, Real
     from lanky.terms import Dim, dims
 
-    from loopty._disk_cache import (
+    from loopty._skill import skill_path
+    from loopty.backends.compiled import Rows
+    from loopty.backends.device_contract import invalidate_checked
+    from loopty.backends.disk_cache import (
         clear_disk_cache as clear_disk_cache,
     )
-    from loopty._disk_cache import (
+    from loopty.backends.disk_cache import (
         disk_cache_stats as disk_cache_stats,
     )
-    from loopty._isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
-    from loopty._skill import skill_path
-    from loopty.arr import (
+    from loopty.backends.executor import emit_code
+    from loopty.backends.fast_math import (
+        MathPolicy,
+        freestanding_math_preamble,
+        math_policy_for,
+    )
+    from loopty.backends.wasm import (
+        WasmCompiled,
+        WasmModule,
+        compile_wasm,
+        compile_wasm_module,
+        emit_wasm_c,
+    )
+    from loopty.derive import Derivation, derive
+    from loopty.ir.arr import (
         Ragged,
         atomic_max,
         atomic_min,
         atomic_or,
         scratch,
     )
-    from loopty.compiled import Rows
-    from loopty.cost_model import PerformanceWarning
-    from loopty.derive import Derivation, derive
-    from loopty.device_contract import invalidate_checked
-    from loopty.domain import Sigma, Where, declare_domain, domain_product
-    from loopty.executor import emit_code
-    from loopty.fast_math import (
-        MathPolicy,
-        freestanding_math_preamble,
-        math_policy_for,
-    )
-    from loopty.fusion import (
-        FusedKernelResult,
-        FusionError,
-        fuse_chain,
-        fuse_kernels,
-    )
-    from loopty.handles import scope
-    from loopty.kernel import Kernel, Program, kernel, program
-    from loopty.launches import (
-        DoubleBufferedStream,
-        LaunchPlan,
-        launch_plan,
-        stream_batches,
-    )
-    from loopty.layout import (
+    from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
+    from loopty.ir.handles import scope
+    from loopty.ir.kernel import Kernel, Program, kernel, program
+    from loopty.ir.layout import (
         Int4,
         LayoutTransform,
         QuantBlockLayout,
@@ -363,9 +356,15 @@ if TYPE_CHECKING:
         UInt4,
         layout,
     )
-    from loopty.library import library
+    from loopty.ir.library import library
+    from loopty.ir.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
+    from loopty.ir.size_conditions import require as require
+    from loopty.ir.specialize import DType
+    from loopty.ir.table import Table, table
+    from loopty.ir.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
+    from loopty.ir.trace import TraceError, trace
     from loopty.math import let
-    from loopty.oracle import IslOracle
+    from loopty.perf.cost_model import PerformanceWarning
     from loopty.pipeline import (
         BufferSpec,
         LoopStage,
@@ -376,26 +375,27 @@ if TYPE_CHECKING:
         emit_pipeline_c,
         pipeline_from_program,
     )
-    from loopty.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
-    from loopty.rewriting import IllegalRewrite
-    from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
-    from loopty.size_conditions import require as require
-    from loopty.specialize import DType
-    from loopty.streaming import IllegalStreaming, running_max
-    from loopty.table import Table, table
-    from loopty.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
-    from loopty.tested import tested
-    from loopty.trace import TraceError, trace
-    from loopty.typing import decided_facts as decided_facts
-    from loopty.typing import facts_for
-    from loopty.upstream import upstream
-    from loopty.wasm import (
-        WasmCompiled,
-        WasmModule,
-        compile_wasm,
-        compile_wasm_module,
-        emit_wasm_c,
+    from loopty.pipeline.launches import (
+        DoubleBufferedStream,
+        LaunchPlan,
+        launch_plan,
+        stream_batches,
     )
+    from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
+    from loopty.schedule.fusion import (
+        FusedKernelResult,
+        FusionError,
+        fuse_chain,
+        fuse_kernels,
+    )
+    from loopty.schedule.streaming import IllegalStreaming, running_max
+    from loopty.verify.isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.rewriting import IllegalRewrite
+    from loopty.verify.tested import tested
+    from loopty.verify.typing import decided_facts as decided_facts
+    from loopty.verify.typing import facts_for
+    from loopty.verify.upstream import upstream
 
     _ConstT = TypeVar("_ConstT")
     Const = Annotated[_ConstT, "Const"]

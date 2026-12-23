@@ -45,7 +45,7 @@ from loopty.derive import (
     SphericalBesselI,
     rules,
 )
-from loopty.library import library
+from loopty.ir.library import library
 from loopty.math import arccos, cos, erfc, exp, ipow, sin, sqrt
 
 N, K, M, D, B = dims("N K M D B")
@@ -1015,8 +1015,8 @@ def test_end_to_end_derive_clenshaw_compile_c() -> None:
 
 
 def test_dim_generic_and_clifford_coexist_with_derive() -> None:
-    from loopty import dim_generic
     from loopty.derive import clifford
+    from loopty.ir import dim_generic
 
     # 2D hypercube butterfly + Clifford Cl(3,0,0) reflection
     x = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64)

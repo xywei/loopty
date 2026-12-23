@@ -13,8 +13,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from typing import Any
 
+    from loopty.ir.term import Term
     from loopty.schedule import Schedule
-    from loopty.term import Term
 
     from .execution import ExecutionPlan
     from .tuning import Selection
@@ -195,8 +195,8 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
     from lanky.terms import Product as Multiply
     from pymbolic.primitives import Subscript
 
-    from loopty.term import Reduction
-    from loopty.trace import Chosen
+    from loopty.ir.term import Reduction
+    from loopty.ir.trace import Chosen
 
     if set(sizes) != set(term.sizes) or any(
         type(v) is not int or v <= 0 for v in sizes.values()
@@ -384,7 +384,7 @@ def gemms(
     ):
         raise ValueError("GEMM pass order would violate a dependence")
     if schedule.rewrites:
-        from loopty.proof_gate import proof_gate
+        from loopty.verify.proof_gate import proof_gate
 
         reason, _, _ = proof_gate(schedule, (), minimum=minimum_rewrite)
         if reason:

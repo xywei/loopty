@@ -14,9 +14,9 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.autotune import AutotuneSpace, autotune
 from loopty.cli import build_parser, main
-from loopty.profiler import CalibratedDevice, calibrate_device
+from loopty.perf.autotune import AutotuneSpace, autotune
+from loopty.perf.profiler import CalibratedDevice, calibrate_device
 
 
 @kernel
@@ -315,7 +315,7 @@ def test_autotune_disk_cache_persists_reloads_and_stays_neutral(
     """cache_dir persists neutral JSON and reloads without re-benchmarking."""
     import importlib
 
-    at_mod = importlib.import_module("loopty.autotune")
+    at_mod = importlib.import_module("loopty.perf.autotune")
 
     cache_dir = tmp_path / "autotune_cache"
     dev = calibrate_device("c", cache=True, cache_dir=tmp_path / "profiles")
@@ -719,7 +719,7 @@ def test_cli_roofline_and_autotune_lazy_import_hygiene() -> None:
 
     probe = """import sys
 import loopty
-import loopty.autotune
+import loopty.perf.autotune
 import loopty.cli
 loopty.cli.build_parser().parse_args(
     ["roofline", "f.py", "--profile", "cpu", "--shapes", "M=64", "--suggest"]

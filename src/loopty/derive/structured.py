@@ -51,7 +51,7 @@ from loopty import (
     reduce_sum,
 )
 from loopty.math import cast, sqrt, where
-from loopty.typing import decided_facts, refuted_text
+from loopty.verify.typing import decided_facts, refuted_text
 
 __all__ = [
     "DERIVE_METHODS",
@@ -139,7 +139,7 @@ class DerivedKernel:
         return self.schedule().compiled(*args, **kwargs)
 
     def verify_isl(self) -> tuple[Any, ...]:
-        """Re-run :class:`~loopty.oracle.IslOracle` and assert ``0 REFUTED``."""
+        """Re-run :class:`~loopty.verify.oracle.IslOracle` and assert ``0 REFUTED``."""
         checked = tuple(decided_facts(self.kernel.term))
         details = refuted_text(checked)
         if details:

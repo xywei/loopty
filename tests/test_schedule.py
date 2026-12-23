@@ -23,12 +23,12 @@ from lanky.prelude import Nat, Real
 import hand_terms as ht
 from lines import where
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.executor import emit_code
-from loopty.handles import scope
-from loopty.isl_reading import declining
-from loopty.lower import reductions_of
-from loopty.named import NAMEDISL, as_isl_set, domains_of
+from loopty.backends.executor import emit_code
+from loopty.backends.lower import reductions_of
+from loopty.ir.handles import scope
 from loopty.schedule import IllegalCast, Schedule, parallel_tag
+from loopty.verify.isl_reading import declining
+from loopty.verify.named import NAMEDISL, as_isl_set, domains_of
 
 #: The handles of the hand-built terms (tests/hand_terms.py).
 JACOBI = scope(ht.jacobi_term())
@@ -43,7 +43,7 @@ pytest.importorskip("loopy")
 
 def run(schedule, **arguments):
     """Run a schedule on the C target, or skip if the toolchain is unusable."""
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     try:
         return LoopyExecutor().run(schedule, **arguments)
@@ -168,7 +168,7 @@ def test_a_vectorized_loop_that_carries_a_dependence_is_rejected() -> None:
     # disagreed with the body's (#57).
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(
         carried_across_statements, evaluate_annotations(carried_across_statements)
@@ -213,7 +213,7 @@ def test_a_parallel_tag_that_would_reorder_a_guard_read_is_rejected() -> None:
     # checker saw no dependence here at all and accepted the tag.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(gated_by_the_next, evaluate_annotations(gated_by_the_next))
     schedule = Schedule(term)
@@ -250,7 +250,7 @@ def test_a_parallel_tag_that_would_read_through_stale_offsets_is_rejected() -> N
     # the two statements and accepted the tag.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(
         row_sums_then_next_offset, evaluate_annotations(row_sums_then_next_offset)
@@ -313,7 +313,7 @@ def test_a_parallel_tag_that_would_read_a_stale_row_length_is_rejected(fn) -> No
     # statements and accepted the tag.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(fn, evaluate_annotations(fn))
     schedule = Schedule(term, sizes={"n": 4})
@@ -359,7 +359,7 @@ def test_a_tag_that_would_read_a_sums_bound_before_it_is_written_is_rejected() -
     # domain before the clause narrowed it.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(
         sums_at_i_then_next_count, evaluate_annotations(sums_at_i_then_next_count)
@@ -408,7 +408,7 @@ def test_a_row_that_stores_its_own_start_first_can_still_run_in_parallel() -> No
     # tag was refused with "S1[r=2] reads off[3] overwritten by S0[r=3]".
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(
         offsets_stored_then_row_sums,
@@ -446,7 +446,7 @@ def test_the_rows_read_after_the_scan_are_ordered_and_not_on_one_work_item() -> 
     # recurrence and is refused by the order, as it always was.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(scan_then_row_sums, evaluate_annotations(scan_then_row_sums))
     schedule = Schedule(term, sizes={"n": 6})
@@ -909,7 +909,7 @@ def test_two_accumulations_one_step_reassociates_keep_two_facts() -> None:
     from lanky.ledger import Ledger
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(two_accumulations, evaluate_annotations(two_accumulations))
     tagged = Schedule(term).tag({scope(term).j: "l.0", scope(term).k: "l.0"})
@@ -998,11 +998,11 @@ def test_unknown_loops_are_refused_before_loopy_sees_them() -> None:
 def test_the_dependences_are_reconciled_with_the_flow_module() -> None:
     # Two independent computations of the same relation: this module's, which
     # keeps each dependence separately so that a rejection can name the array
-    # cell, and ``loopty.flow``'s, which is the definition. A schedule is checked
+    # cell, and ``loopty.ir.flow``'s, which is the definition. A schedule is checked
     # against the union, and every cast fact carries the comparison.
     schedule = Schedule(ht.jacobi_term()).skew(JACOBI.i, by=JACOBI.t)
     notes = {fact.provenance["dependences"] for fact in schedule.facts()}
-    assert notes == {"agree with loopty.flow"}
+    assert notes == {"agree with loopty.ir.flow"}
 
 
 def test_a_term_with_no_dependences_says_so_on_both_sides() -> None:
@@ -1275,7 +1275,7 @@ def ragged_row_sums(
 def test_a_triangular_map_rewrites_the_row_bound_and_its_fiber() -> None:
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     scheduled = Schedule(term, sizes={"n": 4}).affine(
@@ -1292,7 +1292,7 @@ def test_a_triangular_map_rewrites_the_row_bound_and_its_fiber() -> None:
 def test_a_triangular_map_moves_a_ragged_fiber_and_its_length_lookup() -> None:
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     # Both guards hold on the actual backend domains; the new fiber keeps
@@ -1319,9 +1319,9 @@ def test_a_map_the_kernel_rewrite_cannot_write_is_reported_not_thrown() -> None:
     # the schedule has no kernel from then on.
     from lanky.terms import evaluate_annotations
 
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.ir.trace import trace
     from loopty.schedule import UnbuildableSchedule
-    from loopty.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     schedule = Schedule(term, sizes={"n": 4}).affine(ht.RAGGED_FIBER_WITH_GAP)
@@ -1351,7 +1351,7 @@ def test_a_tag_names_a_loop_with_or_without_a_kernel() -> None:
     # was accepted, with a decided bijective and monotone fact (#43).
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     unbuildable = Schedule(term, sizes={"n": 4}).affine(ht.RAGGED_FIBER_WITH_GAP)
@@ -1379,7 +1379,7 @@ def test_a_tagged_loop_is_not_split_or_tiled_with_or_without_a_kernel(tag) -> No
     # item" (#93). Refused before loopy is asked, any tag, either way.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     with pytest.raises(ValueError) as caught:
@@ -1447,7 +1447,7 @@ def test_only_the_loops_a_ragged_loop_becomes_keep_its_extent_from_data() -> Non
     # fiber by the row leaves the row alone.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_sums, evaluate_annotations(ragged_row_sums))
     schedule = Schedule(term, sizes={"n": 4})
@@ -1472,7 +1472,7 @@ def ragged_row_totals(
 
 
 def _row_totals_run(schedule: Schedule) -> np.ndarray:
-    from loopty.arr import Arr as RuntimeArr
+    from loopty.ir.arr import Arr as RuntimeArr
 
     counts = [2, 0, 3, 1, 4]
     out = run(
@@ -1485,7 +1485,7 @@ def _row_totals_run(schedule: Schedule) -> np.ndarray:
 
 
 def test_a_projected_map_keeps_its_original_bounds_and_bindings() -> None:
-    from loopty.description import MapText, map_text_of
+    from loopty.ir.description import MapText, map_text_of
     from loopty.schedule import _part, _reindexing
 
     values = ["a0 = 2 * b0 + b1", "0 <= b1 < 2", "a1 = 5 * b2 + b3", "0 <= b3 < 5"]
@@ -1507,7 +1507,7 @@ def test_a_statement_in_one_of_two_tiled_loops_is_split_by_its_own_loop() -> Non
     # instructions.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_totals, evaluate_annotations(ragged_row_totals))
     want = np.array([3.0, 0.0, 3.0 + 4.0 + 5.0, 6.0, 7.0 + 8.0 + 9.0 + 10.0])
@@ -1577,7 +1577,7 @@ SHIFT_COUNTS = np.array([2, 1, 3, 1, 2, 2])
 
 
 def _shift_inputs() -> dict:
-    from loopty.arr import Arr as RuntimeArr
+    from loopty.ir.arr import Arr as RuntimeArr
 
     counts = SHIFT_COUNTS
     w = np.zeros((len(counts) + 1, 3))
@@ -1605,7 +1605,7 @@ def _shift_reference() -> np.ndarray:
 def _shift_term():
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     return trace(ragged_shift, evaluate_annotations(ragged_shift))
 
@@ -1635,7 +1635,7 @@ def test_a_tile_that_orders_a_fiber_outside_its_row_is_not_buildable() -> None:
     # forward. loopy cannot run it, because the fiber's domain is nested in
     # the row's: it ran r_inner outside r_outer and the fiber's halves the
     # other way round, and the compiled w disagreed with the body's.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import UnbuildableSchedule
 
     tiled = Schedule(_shift_term(), sizes={"n": 6, "q": 3}).tile(
@@ -1709,7 +1709,7 @@ def test_a_dense_loop_below_another_statement_is_nested_in_its_row_too() -> None
     # nests the inner loop in r for it, dense as the loop is.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(rows_then_totals, evaluate_annotations(rows_then_totals))
     swapped = Schedule(term).interchange(scope(term).j, scope(term).r)
@@ -1757,7 +1757,7 @@ def test_a_loop_nested_in_its_row_by_instructions_alone_stays_inside() -> None:
     # outside r_outer, and the compiled w disagreed with the body's.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_scan, evaluate_annotations(ragged_scan))
     base = Schedule(term, sizes={"n": 6, "q": 3})
@@ -1803,7 +1803,7 @@ def test_a_new_loop_cannot_take_a_name_the_lowering_added() -> None:
     # of the term's names; a loop called that would be one name for two things.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_totals, evaluate_annotations(ragged_row_totals))
     schedule = Schedule(term, sizes={"n": 5})
@@ -1887,7 +1887,7 @@ def test_a_loop_a_guard_narrows_to_a_congruence_steps_over_it_too() -> None:
     # schedule leaves loopy its own nest, so it is left alone.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(every_other, evaluate_annotations(every_other))
     assert Schedule(term).strides == {}
@@ -1996,7 +1996,7 @@ def test_a_congruence_cut_by_an_odd_factor_steps_from_its_outer_loop() -> None:
     # so the counted loop starts from a remainder of the loop outside it.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(every_other, evaluate_annotations(every_other))
     split = Schedule(term, sizes={"n": 10}).split(scope(term).i, 3)
@@ -2140,7 +2140,7 @@ def test_a_row_statement_moves_apart_from_its_fiber_statement() -> None:
     # statement owns; it moves with the statement whose fiber it bounds.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_totals, evaluate_annotations(ragged_row_totals))
     apart = Schedule(term, sizes={"n": 5}).affine(
@@ -2174,7 +2174,7 @@ def test_a_statement_s_guard_is_read_only_at_its_own_points() -> None:
     import pymbolic.primitives as prim
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(masked_then_shifted, evaluate_annotations(masked_then_shifted))
     schedule = Schedule(term).affine(
@@ -2211,7 +2211,7 @@ def test_a_reduction_nested_in_the_loop_moves_with_its_statement() -> None:
     # moves along the map of the statement it belongs to, S0's, and not S1's.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(triangle_then_scaled, evaluate_annotations(triangle_then_scaled))
     schedule = Schedule(term).affine(
@@ -2245,7 +2245,7 @@ def test_two_statements_of_one_fiber_cannot_move_by_different_maps() -> None:
     # is out of reach, and says why.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_two_in_fiber, evaluate_annotations(ragged_two_in_fiber))
     schedule = Schedule(term).affine(
@@ -2282,8 +2282,8 @@ def test_two_fibers_of_one_row_cannot_move_by_different_maps() -> None:
     # two maps. Moved alike, the two are one map, and the kernel computes.
     from lanky.terms import evaluate_annotations
 
-    from loopty.arr import Arr as RuntimeArr
-    from loopty.trace import trace
+    from loopty.ir.arr import Arr as RuntimeArr
+    from loopty.ir.trace import trace
 
     term = trace(ragged_two_fibers, evaluate_annotations(ragged_two_fibers))
     apart = Schedule(term).affine(
@@ -2347,7 +2347,7 @@ def test_maps_per_statement_have_to_cover_the_loop_alike(
 def test_maps_per_statement_move_statements_that_run_in_all_their_loops() -> None:
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(ragged_row_totals, evaluate_annotations(ragged_row_totals))
     # a map per statement names it by its id, and the message by both
@@ -2456,7 +2456,7 @@ def test_a_schedule_of_a_schedule_starts_from_its_steps_and_target() -> None:
 
 
 def test_a_hardware_axis_inside_a_ragged_fiber_is_reported_not_thrown() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import UnbuildableSchedule
 
     schedule = (
@@ -2652,7 +2652,7 @@ def test_a_schedule_of_an_access_indexed_by_a_size_is_built() -> None:
     # map did not declare, and isl read the text as a syntax error (#110).
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(last_then_all, evaluate_annotations(last_then_all))
     schedule = Schedule(term, sizes={"n": 6}).split(scope(term).i, 2)
@@ -2668,7 +2668,7 @@ def test_a_dependence_through_a_cell_a_size_names_is_found() -> None:
     # them on two work items, with the fix.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(into_the_last, evaluate_annotations(into_the_last))
     schedule = Schedule(term, sizes={"n": 4})
@@ -2693,7 +2693,7 @@ def test_a_write_of_the_last_offset_beside_a_ragged_read_is_scheduled() -> None:
     # over them is parallel; the map of the write named n, as above.
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(last_offset_beside_rows, evaluate_annotations(last_offset_beside_rows))
     schedule = Schedule(term, sizes={"n": 3}).tag(scope(term).r, "g.0")
@@ -2751,7 +2751,7 @@ def test_a_size_named_like_a_dimension_keeps_its_dependences(
     # primed now, which no size can be (#110).
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     term = trace(fn, evaluate_annotations(fn))
     schedule = Schedule(term, sizes={size: 4})

@@ -8,11 +8,11 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, program
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
+from loopty.ir.trace import TraceError
 from loopty.math import cosh, sinh
-from loopty.oracle import IslOracle
-from loopty.trace import TraceError
-from loopty.typing import facts_for
+from loopty.verify.oracle import IslOracle
+from loopty.verify.typing import facts_for
 
 
 @kernel

@@ -24,7 +24,7 @@ from lanky import claim
 from lanky.prelude import Fin, Fn, Nat, Real
 
 from loopty import Arr, Schedule, kernel, reduce_sum
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 
 @claim

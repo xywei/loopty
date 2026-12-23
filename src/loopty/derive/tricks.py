@@ -125,7 +125,7 @@ def online_softmax(
     import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient, Var
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -188,7 +188,7 @@ def online_softmax(
 
     import islpy as isl
 
-    from loopty._isl_bridge import find_dim_by_name
+    from loopty.verify.isl_bridge import find_dim_by_name
 
     if outer_inames:
         pos = find_dim_by_name(loop_dom, isl.dim_type.set, red_iname)
@@ -202,7 +202,7 @@ def online_softmax(
         state_type, state_indices, state_sub = _outer_temp_spec(term, fake_outer, dtype)
     else:
         outer_dom = loop_dom.project_out(isl.dim_type.set, 0, len(out_stmt.inames))
-        from loopty.term import ArrType
+        from loopty.ir.term import ArrType
 
         state_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
         state_indices = (0,)
@@ -210,7 +210,7 @@ def online_softmax(
 
     # Use a distinct iname for the reduction pass so pass 1 (monoid scan) and
     # pass 2 (normalization) never share an iname in Loopy's dependency graph.
-    from loopty.term import Binder
+    from loopty.ir.term import Binder
 
     scan_iname = _fresh_name(used, f"{red_iname}_scan")
     used.add(scan_iname)
@@ -388,7 +388,7 @@ def welford_variance(
     import pymbolic.primitives as prim
     from lanky.terms import Quotient, Var
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     if ddof < 0:
         raise DerivationError(f"ddof must be >= 0, got {ddof}")
@@ -629,7 +629,7 @@ def chan_parallel_merge(kernel: Any = None) -> DerivedResult:
     from lanky.prelude import Real
     from lanky.terms import Quotient, Var
 
-    from loopty.term import Access, ArrType, Binder, Stmt, Term
+    from loopty.ir.term import Access, ArrType, Binder, Stmt, Term
 
     m_var = Var("m")
     dom = isl.Set("[m] -> { [i] : m >= 0 and 0 <= i < m }")
@@ -775,7 +775,7 @@ def gauss_3m(
     import pymbolic.primitives as prim
 
     from loopty.derive.accuracy import _match_diff_of_products, _split_dot_factors
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     used = _all_term_names(term)
@@ -1004,7 +1004,7 @@ def winograd_conv1d(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
-    from loopty.term import Access, ArrType, Binder, Stmt
+    from loopty.ir.term import Access, ArrType, Binder, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1363,7 +1363,7 @@ def karatsuba_poly(
     """
     import islpy as isl
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1470,7 +1470,7 @@ def factor_butterfly(
     """
     import islpy as isl
 
-    from loopty.term import Access, ArrType, Stmt
+    from loopty.ir.term import Access, ArrType, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1614,7 +1614,7 @@ def kahan_vector_angle(
     """
     from lanky.terms import Var
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -1874,7 +1874,7 @@ def kahan_vector_angle(
         ),
     ]
 
-    from loopty.term import Binder
+    from loopty.ir.term import Binder
 
     new_term = _rebuild_term(
         term,
@@ -1921,7 +1921,7 @@ def kahan_heron_area(
     """
     from lanky.terms import Var
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2201,7 +2201,7 @@ def stable_givens(
     """
     from lanky.terms import Comparison, LogicalAnd, Quotient, Var
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     used = _all_term_names(term)
@@ -2458,7 +2458,7 @@ def morton_encode(
 
     from lanky.terms import Var
 
-    from loopty.term import Stmt
+    from loopty.ir.term import Stmt
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2563,7 +2563,7 @@ def morton_decode(
 
     from lanky.terms import Var
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
     used = _all_term_names(term)
@@ -2657,9 +2657,9 @@ def decasteljau(
     import islpy as isl
     from lanky.terms import Comparison, Var
 
-    from loopty.size_conditions import SizeCondition
-    from loopty.term import Access, Stmt
-    from loopty.trace import accesses_in
+    from loopty.ir.size_conditions import SizeCondition
+    from loopty.ir.term import Access, Stmt
+    from loopty.ir.trace import accesses_in
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2892,7 +2892,7 @@ def erfcx_tail_safe(
     import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient
 
-    from loopty.term import Access, Stmt
+    from loopty.ir.term import Access, Stmt
 
     if crossover < 2.0 or crossover > 20.0:
         raise DerivationError(f"crossover must be in [2.0, 20.0], got {crossover}")

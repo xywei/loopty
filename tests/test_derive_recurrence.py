@@ -45,7 +45,7 @@ from loopty.derive import (
     SphericalBesselK,
     register_derivation_method,
 )
-from loopty.library import library
+from loopty.ir.library import library
 from loopty.math import arccos, cos, ipow, sin
 
 n, p, M, N = dims("n p M N")

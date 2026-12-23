@@ -676,7 +676,7 @@ def from_loopy(
     import loopy as lp
     import pymbolic.primitives as prim
 
-    from loopty.named import domains_of
+    from loopty.verify.named import domains_of
 
     if isinstance(tunit, lp.TranslationUnit):
         knl = tunit[kernel_name] if kernel_name else tunit.default_entrypoint

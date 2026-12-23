@@ -3,8 +3,8 @@ from dataclasses import replace
 import pytest
 from examples.execution.diamond import competing_removals, swap
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.contracts import Condition, Contract, Evidence, compare_orders
 
 base = ExecutionPlan(tuple(Event(x, "worker", writes=(x,)) for x in "abcd"))

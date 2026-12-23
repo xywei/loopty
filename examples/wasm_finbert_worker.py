@@ -12,7 +12,8 @@ Three general-purpose, zero-accuracy-loss optimizations bring full 12-layer
 CPU cap:
 
 1. **Single-weight-pass arbitrary-``T`` quantized GEMM** (``q4_q8_gemm_dyn_bias``
-   and ``q8_q8_gemm_dyn_bias``): ``loopty.wasm`` automatically hoists 4-row weight
+   and ``q8_q8_gemm_dyn_bias``): ``loopty.backends.wasm`` automatically hoists 4-row
+   weight
    loads and nibble unpacking across the inner token loop
    (``loopty_wasm_dot4_u4_i8_32_batch`` / ``loopty_wasm_dot4_i8_32_batch``),
    streaming weights from DRAM exactly ONCE per layer with zero token padding.
@@ -56,9 +57,9 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.blocks import encoder_stack
 from loopty.math import bit_and, exp, rshift, tanh
-from loopty.quantize import BlockQuant, pack_weights, quantize_activations_q8
+from loopty.pipeline.blocks import encoder_stack
+from loopty.schedule.quantize import BlockQuant, pack_weights, quantize_activations_q8
 
 try:
     from examples.wasm_jev_decision import (
@@ -1496,7 +1497,7 @@ def main() -> None:
 
     import shutil
 
-    from loopty.wasm import detect_wasm_toolchain
+    from loopty.backends.wasm import detect_wasm_toolchain
 
     if detect_wasm_toolchain() is None or shutil.which("node") is None:
         print(

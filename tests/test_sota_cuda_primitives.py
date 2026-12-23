@@ -4,7 +4,7 @@
 Covers:
 1. Lazy-import boundary (zero heavy top-level imports for all new CUDA modules).
 2. Checked CuTe XOR swizzle layouts (exact involution/bijection + 32-bank
-   conflict checking + CUDA helper emission + ``loopty.cuda.hw_layout`` proof).
+   conflict checking + CUDA helper emission + ``loopty.backends.cuda.hw_layout`` proof).
 3. Bit-exact Python hardware simulation against FP64 NumPy references (< 1e-4):
    - Multi-warp ``mma.sync.m16n8k16`` + ``ldmatrix.x4`` + XOR-swizzled SMEM +
      warp-quad online softmax + in-register ``P``-pack + ``ldmatrix.x4.trans``
@@ -35,7 +35,7 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Dim, Fin, Scratch, Sigma, Where, kernel, reduce_sum
-from loopty.cuda import (
+from loopty.backends.cuda import (
     SwizzleLayout,
     cp_async_swizzle_preamble,
     decode_smem_desc,
@@ -57,7 +57,7 @@ from loopty.cuda import (
     wgmma_ptx_preamble,
 )
 from loopty.math import exp
-from loopty.tcb_gate import UnsupportedTemplateLowering
+from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
 N = Dim("N")
 M = Dim("M")
@@ -195,11 +195,11 @@ def _bad_red_guard(
 def test_sota_cuda_modules_zero_heavy_top_level_imports() -> None:
     """Importing the new CUDA modules must never pull in heavy dependencies."""
     probe = """import sys
-import loopty.cuda
-import loopty.cuda.swizzle
-import loopty.cuda.mma_ptx
-import loopty.cuda.tma_wgmma
-import loopty.cuda.decode_fp16
+import loopty.backends.cuda
+import loopty.backends.cuda.swizzle
+import loopty.backends.cuda.mma_ptx
+import loopty.backends.cuda.tma_wgmma
+import loopty.backends.cuda.decode_fp16
 bad = [m for m in ("numpy", "islpy", "loopy", "pyopencl", "lanky") if m in sys.modules]
 assert not bad, bad
 for sym in (
@@ -211,7 +211,7 @@ for sym in (
     "encode_smem_desc",
     "verify_mbarrier_ring_protocol",
 ):
-    assert hasattr(loopty.cuda, sym), sym
+    assert hasattr(loopty.backends.cuda, sym), sym
 bad2 = [m for m in ("numpy", "islpy", "loopy", "pyopencl", "lanky") if m in sys.modules]
 assert not bad2, bad2
 """

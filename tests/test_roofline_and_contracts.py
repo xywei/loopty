@@ -22,7 +22,16 @@ from loopty import (
     reduce_sum,
     scratch,
 )
-from loopty.contracts import (
+from loopty.perf.roofline import (
+    HARDWARE_PROFILES,
+    LittlesLawAnalysis,
+    OptimizationOpportunity,
+    RooflineReport,
+    analyze_roofline,
+    resolve_hardware_profile,
+    suggest_optimizations,
+)
+from loopty.verify.contracts import (
     ContractReport,
     ContractViolation,
     PerformanceContract,
@@ -35,15 +44,6 @@ from loopty.contracts import (
     assert_zero_spills,
     check_contracts,
     enforce_contracts,
-)
-from loopty.roofline import (
-    HARDWARE_PROFILES,
-    LittlesLawAnalysis,
-    OptimizationOpportunity,
-    RooflineReport,
-    analyze_roofline,
-    resolve_hardware_profile,
-    suggest_optimizations,
 )
 
 F32 = DType("F32", default=np.float32)
@@ -173,22 +173,22 @@ def test_lazy_import_hygiene_for_roofline_and_contracts() -> None:
     """Importing roofline and contracts submodules imports no loopy/islpy/pyopencl."""
     probe = """import sys
 import loopty
-import loopty.contracts
-import loopty.roofline
+import loopty.verify.contracts
+import loopty.perf.roofline
 for name in (
     'RooflineReport', 'LittlesLawAnalysis', 'OptimizationOpportunity',
     'analyze_roofline', 'suggest_optimizations',
 ):
-    assert name in loopty.roofline.__all__, name
-    getattr(loopty.roofline, name)
+    assert name in loopty.perf.roofline.__all__, name
+    getattr(loopty.perf.roofline, name)
 for name in (
     'PerformanceContract', 'PerformanceContractError', 'ContractReport',
     'ContractViolation', 'check_contracts', 'enforce_contracts',
     'assert_tiled', 'assert_vector_width', 'assert_isa',
     'assert_zero_spills', 'assert_max_barriers', 'assert_min_roofline_fraction',
 ):
-    assert name in loopty.contracts.__all__, name
-    getattr(loopty.contracts, name)
+    assert name in loopty.verify.contracts.__all__, name
+    getattr(loopty.verify.contracts, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """
@@ -647,7 +647,7 @@ def test_custom_performance_contract_predicate() -> None:
 
 def test_schedule_convenience_methods_end_to_end() -> None:
     """Verify all 5 Schedule.* Roofline Navigator convenience forwarders."""
-    from loopty.profiler import CalibratedDevice, ProfileReport
+    from loopty.perf.profiler import CalibratedDevice, ProfileReport
 
     spec_gemm = _gemm_f32.specialize(F32=np.float16)
     sched_gemm = (

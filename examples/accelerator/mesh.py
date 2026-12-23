@@ -9,12 +9,12 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group, Instruction
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group, Instruction
+from loopty.pipeline.transfers import Space
 from loopty.stdlib.physical import View
 from loopty.stdlib.topology import Topology
-from loopty.transfers import Space
 
 
 @kernel

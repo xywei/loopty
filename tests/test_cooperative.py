@@ -10,11 +10,12 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 from loopy.schedule import Barrier
 
-from loopty import Arr, Fin, IllegalCast, Schedule, cooperative, kernel, program
-from loopty.cooperative import _verify_order
-from loopty.executor import emit_code
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
+from loopty.backends.executor import emit_code
+from loopty.schedule.storage import UnsupportedStoragePlan
 from loopty.stdlib.transforms import compose
-from loopty.storage import UnsupportedStoragePlan
+from loopty.verify import cooperative
+from loopty.verify.cooperative import _verify_order
 
 
 @kernel

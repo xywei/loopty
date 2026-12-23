@@ -7,7 +7,7 @@ import numpy as np
 from lanky import Real
 
 from loopty import Arr, Fin, kernel
-from loopty.faithful import _at_class, _near
+from loopty.verify.faithful import _at_class, _near
 
 
 @kernel

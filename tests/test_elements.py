@@ -24,8 +24,16 @@ def test_elements_are_unique_linked_and_importable():
             path = item["path"]
             assert (ROOT / "docs" / (item["guide"] + ".md")).exists()
             parts = path.split(".")
-            end = 2 if parts[0] in ("cuda", "stdlib") else 1
-            obj = importlib.import_module("loopty." + ".".join(parts[:end]))
+            # Resolve longest importable module prefix under loopty.
+            obj = None
+            end = len(parts)
+            while end >= 1:
+                try:
+                    obj = importlib.import_module("loopty." + ".".join(parts[:end]))
+                    break
+                except ModuleNotFoundError:
+                    end -= 1
+            assert obj is not None, f"Cannot import module for {path}"
             for part in parts[end:]:
                 obj = getattr(obj, part)
             name = item["name"]

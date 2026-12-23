@@ -11,7 +11,7 @@ Sizes are symbolic pymbolic variables, as they are in a real trace; the test
 supplies concrete values only when it runs the compiled code.
 
 Each fixture is made once per set of arguments and kept: a schedule names a
-loop by a handle from what it schedules (:mod:`loopty.handles`), and
+loop by a handle from what it schedules (:mod:`loopty.ir.handles`), and
 ``scope(jacobi_term()).t`` names the loop of the same term as
 ``Schedule(jacobi_term())`` schedules. A term is a value, so sharing one is
 safe.
@@ -27,7 +27,7 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 
-from loopty.term import Access, ArrType, Reduction, Stmt, Term
+from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term
 
 V = prim.Variable
 
@@ -52,7 +52,7 @@ def _kept(fixture):
 def S(name: str, *indices: object) -> prim.Subscript:
     """``name[indices]``: an array reference inside a statement's expression.
 
-    :class:`~loopty.term.Access` is the dataclass a statement's *assignee* is,
+    :class:`~loopty.ir.term.Access` is the dataclass a statement's *assignee* is,
     and a pymbolic ``Subscript`` is what the same reference looks like inside an
     expression tree, where it has to take part in arithmetic. Lowering accepts
     either.
@@ -257,7 +257,7 @@ def spmv_accumulate_term() -> Term:
     accumulation is marked ``reassoc``.
 
     ``expr`` is the whole right-hand side, ``y[r] + ...``, which is what
-    ``kind="accumulate"`` means in :class:`~loopty.term.Stmt`; lowering refuses
+    ``kind="accumulate"`` means in :class:`~loopty.ir.term.Stmt`; lowering refuses
     a term that records the increment alone.
     """
     domain = isl.Set("[n, cnt_r] -> { [r, j] : 0 <= r < n and 0 <= j < cnt_r }")

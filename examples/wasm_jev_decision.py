@@ -48,10 +48,10 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.blocks import encoder_stack
 from loopty.math import abs as l_abs
 from loopty.math import bit_and, exp, fmax, rint, rshift, sqrt, tanh
-from loopty.quantize import BlockQuant, pack_weights, quantize_activations_q8
+from loopty.pipeline.blocks import encoder_stack
+from loopty.schedule.quantize import BlockQuant, pack_weights, quantize_activations_q8
 
 #: Quantization block size (GGML Q4_0 / Q8_0).
 QBLOCK = 32
@@ -1358,7 +1358,7 @@ def main() -> None:
 
     import shutil
 
-    from loopty.wasm import detect_wasm_toolchain
+    from loopty.backends.wasm import detect_wasm_toolchain
 
     if detect_wasm_toolchain() is None or shutil.which("node") is None:
         print(

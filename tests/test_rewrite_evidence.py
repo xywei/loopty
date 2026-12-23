@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from lanky.ledger import Fact, Status
 
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 
 def _fact(name, kind, status, *, rests_on=(), **details):

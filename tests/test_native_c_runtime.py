@@ -22,15 +22,15 @@ from loopty import (
     Real,
     Rows,
     Schedule,
-    _disk_cache,
     decided_facts,
     dims,
     invalidate_checked,
     kernel,
     reduce_sum,
 )
-from loopty.fast_math import MathPolicy
-from loopty.native_c import (
+from loopty.backends import disk_cache as _disk_cache
+from loopty.backends.fast_math import MathPolicy
+from loopty.backends.native_c import (
     BoundNativeCKernel,
     CompilerCapabilities,
     HostScratchPool,
@@ -148,7 +148,7 @@ def _body_temp_scale(
 
 @pytest.fixture
 def isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from loopty import native_c as _nc
+    from loopty.backends import native_c as _nc
 
     root = tmp_path / "loopty_nc_cache"
     monkeypatch.setenv("LOOPTY_CACHE_DIR", str(root))
@@ -179,11 +179,11 @@ def _assert_zero_refuted(obj) -> None:
 
 
 def test_lazy_import_boundary_preserved() -> None:
-    """Importing loopty.native_c imports no heavy backends or NumPy."""
+    """Importing loopty.backends.native_c imports no heavy backends or NumPy."""
     probe = textwrap.dedent(
         """
         import json, sys
-        import loopty.native_c as nc
+        import loopty.backends.native_c as nc
         heavy = ("loopy", "islpy", "numpy", "pyopencl")
         loaded = [m for m in heavy if m in sys.modules]
         print(json.dumps({
@@ -225,7 +225,9 @@ def test_compiler_probing_and_capabilities() -> None:
 
 def test_missing_compiler_raises_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_native_c_cache()
-    monkeypatch.setattr("loopty.native_c.find_c_compiler", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "loopty.backends.native_c.find_c_compiler", lambda *a, **kw: None
+    )
     assert native_c_available() is False
     sched = Schedule(_add2d_f64, target="c")
     with pytest.raises(NativeCUnavailableError):
@@ -706,7 +708,8 @@ def test_cross_process_disk_cache_hit_and_disabled_mode(tmp_path: Path) -> None:
     script = textwrap.dedent(
         """
         import json, numpy as np
-        from loopty import Arr, Fin, Schedule, _disk_cache, dims, kernel
+        from loopty import Arr, Fin, Schedule, dims, kernel
+        from loopty.backends import disk_cache as _disk_cache
 
         (n,) = dims("n")
 

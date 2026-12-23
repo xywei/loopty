@@ -8,8 +8,8 @@ from dataclasses import asdict, dataclass, field, replace
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib._common import check_int, check_name
 
 

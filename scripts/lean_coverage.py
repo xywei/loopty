@@ -3,7 +3,7 @@
 
 Every example (``examples/*.py``) and every test kernel (``tests/kernels/*.py``)
 is imported, and every fact isl decides about it is offered to lanky's Lean
-oracle as loopty states it (:mod:`loopty.obligations`): the facts of each
+oracle as loopty states it (:mod:`loopty.verify.obligations`): the facts of each
 kernel and program, the casts of each schedule the file defines, and the casts
 it refuses, which the file's ``rejected*`` functions ask for (and, in a file
 with none, its ``main``). The report counts, file by file and kind by kind,
@@ -105,8 +105,8 @@ def _refusals(module: Any) -> list[Any]:
 def _facts(path: Path) -> list[Any]:
     """Every fact of a file: its kernels', programs', schedules', and refused casts."""
     from loopty.cli import collect
-    from loopty.kernel import Kernel, Program
-    from loopty.layout import Layout, SameLayout
+    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.layout import Layout, SameLayout
 
     module = _load(path)
     facts: list[Any] = []
@@ -130,7 +130,7 @@ def _isls(fact: Any) -> bool:
     (``by-theorem``, decided by ``claim``), is counted with them: it is
     stated for Lean the same way, and what it applies to is isl's.
     """
-    from loopty.oracle import IslQuestion
+    from loopty.verify.oracle import IslQuestion
 
     return isinstance(fact.term, IslQuestion) or (
         callable(getattr(fact.term, "lean_obligation", None))
@@ -145,8 +145,8 @@ def check(paths: list[Path]) -> list[dict[str, Any]]:
     from lanky.oracles.lean import LeanOracle, ProofCache
     from lanky.plugins import registry
 
-    from loopty.oracle import IslOracle
-    from loopty.unfolding import Unfolded
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.unfolding import Unfolded
 
     lean = LeanOracle()
     available, reason = lean.availability()

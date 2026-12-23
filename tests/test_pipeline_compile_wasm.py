@@ -21,7 +21,7 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.blocks import encoder_stack
+from loopty.backends.wasm import detect_wasm_toolchain
 from loopty.pipeline import (
     BufferSpec,
     DynamicDimHook,
@@ -35,7 +35,7 @@ from loopty.pipeline import (
     emit_wasm_pipeline_driver,
     plan_wasm_arena,
 )
-from loopty.wasm import detect_wasm_toolchain
+from loopty.pipeline.blocks import encoder_stack
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_NODE = shutil.which("node") is not None
@@ -388,9 +388,9 @@ const layout = meta.layout;
 
 
 def test_wasm_driver_lazy_import_boundary() -> None:
-    """Importing ``loopty._pipeline.wasm_driver`` loads zero heavy dependencies."""
+    """Importing ``loopty.pipeline.wasm_driver`` loads zero heavy dependencies."""
     probe = """import sys
-import loopty._pipeline.wasm_driver as wd
+import loopty.pipeline.wasm_driver as wd
 heavy = ('loopy', 'islpy', 'numpy', 'pyopencl', 'lanky', 'wasmtime', 'ziglang')
 loaded = [m for m in heavy if m in sys.modules]
 assert not loaded, f"unexpected eager imports: {loaded}"

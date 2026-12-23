@@ -48,8 +48,8 @@ from loopty import (
     running_max,
 )
 from loopty.math import exp
+from loopty.perf.tools import inspect
 from loopty.stdlib.identities import exp_as_exp2
-from loopty.tools import inspect
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -170,8 +170,13 @@ def test_cuda_target_basic_and_fast_math():
 
 def test_cuda_float_scalar_marshaling():
     """CudaKernel.pack accepts float32/float64 scalars alongside int sizes."""
-    from loopty.cuda.executor import ArrayView, CudaKernel, _arguments, _signature
-    from loopty.isl_reading import declining
+    from loopty.backends.cuda.executor import (
+        ArrayView,
+        CudaKernel,
+        _arguments,
+        _signature,
+    )
+    from loopty.verify.isl_reading import declining
 
     @kernel
     def _scaled_copy(
@@ -227,8 +232,8 @@ def test_cuda_multiphase_launchplan_promoted_shapes():
     """_CudaMultiPhaseCompiled unpacks (name, ArrType, needs_zero) and pools bufs."""
     from examples.attention import decode, flash_decoding_splitk
 
-    from loopty.cuda.executor import _arguments
-    from loopty.launches import _CudaMultiPhaseCompiled
+    from loopty.backends.cuda.executor import _arguments
+    from loopty.pipeline.launches import _CudaMultiPhaseCompiled
 
     _sr, plan = flash_decoding_splitk(
         decode, B_c=4, parts=4, d=32, gqa_share=True, par_j=True, target="cuda"
@@ -284,8 +289,8 @@ def test_cuda_multiphase_launchplan_promoted_shapes():
 
 def test_cuda_arch_detection_and_override(monkeypatch: pytest.MonkeyPatch):
     """cuda_arch_of respects explicit suffix, LOOPTY_CUDA_ARCH, and live GPU cap."""
-    from loopty.cuda.target import _format_compute_cap, detect_cuda_arch
-    from loopty.lower import cuda_arch_of
+    from loopty.backends.cuda.target import _format_compute_cap, detect_cuda_arch
+    from loopty.backends.lower import cuda_arch_of
 
     assert _format_compute_cap(9, 0) == "sm_90a"
     assert _format_compute_cap(10, 0) == "sm_100a"
@@ -730,7 +735,7 @@ def test_cuda_multiphase_forwards_array_derived_size_symbols_to_later_phases():
 
     import pymbolic.primitives as prim
 
-    from loopty.launches import _CudaMultiPhaseCompiled
+    from loopty.pipeline.launches import _CudaMultiPhaseCompiled
 
     @dataclass(frozen=True)
     class _FakeArg:

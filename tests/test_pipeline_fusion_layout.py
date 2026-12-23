@@ -47,10 +47,10 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
+from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
 from loopty.math import exp, sqrt
 from loopty.pipeline import SliceRef
-from loopty.wasm import detect_wasm_runtime, detect_wasm_toolchain
 
 HAS_WASM = detect_wasm_toolchain() is not None and detect_wasm_runtime() is not None
 

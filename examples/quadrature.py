@@ -146,7 +146,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run on both meshes natively, then show the tables and the compiled run."""
-    from loopty.executor import LoopyExecutor, differences, emit_code
+    from loopty.backends.executor import LoopyExecutor, differences, emit_code
 
     ok = True
     for label, mesh in (

@@ -2,7 +2,7 @@
 
 What a wall time of a kernel measures here is the compiled code: the
 schedule is lowered, its arguments laid out and its arrays allocated once,
-as :meth:`loopty.executor.LoopyExecutor.run` does on every call, and then
+as :meth:`loopty.backends.executor.LoopyExecutor.run` does on every call, and then
 loopy's executor is called with them, as ``benchmarks/l2p.py`` calls it. The
 checks the executor makes of a call (storage, contracts, sizes) and the
 conversions of its arguments happen outside the timer, once.
@@ -98,8 +98,8 @@ def prepare(
     schedule through it once first; then laid out as the executor lays
     them out, and the compiled code is called with them.
     """
-    from loopty import executor as ex
-    from loopty.isl_reading import declining
+    from loopty.backends import executor as ex
+    from loopty.verify.isl_reading import declining
 
     if schedule.target != "c":
         raise ValueError(
@@ -116,7 +116,7 @@ def prepare(
         term, kernel, lowering, _target = ex._resolve(schedule)
         supplied = dict(copies)
         if term.result is not None and term.result not in supplied:
-            from loopty.faithful import with_result
+            from loopty.verify.faithful import with_result
 
             supplied[term.result] = with_result(term, {})[term.result]
         layouts = ex._declared_layouts(term, lowering, supplied)
@@ -137,7 +137,7 @@ def prepare(
         else:
             # Cache only the executor of the final translation unit. The call,
             # temporary buffers, outputs and contract checks are always fresh.
-            from loopty.contract import resolve_sizes
+            from loopty.ir.contract import resolve_sizes
 
             sizes = resolve_sizes(dict(term.params), arguments)
             token = (

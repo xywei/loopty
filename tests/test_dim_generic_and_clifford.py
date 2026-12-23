@@ -1,4 +1,4 @@
-"""Tests for dimension-independent primitives (``loopty.dim_generic``) and
+"""Tests for dimension-independent primitives (``loopty.ir.dim_generic``) and
 compile-time-pruned Geometric / Clifford Algebra (``loopty.derive.clifford``).
 """
 
@@ -22,7 +22,6 @@ from loopty import (
     emit_code,
     kernel,
 )
-from loopty import dim_generic as dg_mod
 from loopty.derive import clifford as cl_mod
 from loopty.derive.clifford import (
     CliffordAlgebra,
@@ -35,7 +34,8 @@ from loopty.derive.clifford import (
     rotor_from_plane,
     verify_clifford_identities,
 )
-from loopty.dim_generic import (
+from loopty.ir import dim_generic as dg_mod
+from loopty.ir.dim_generic import (
     DimSpec,
     MultiIndex,
     cone_partition,
@@ -83,7 +83,7 @@ def test_lazy_import_boundary_and_derive_methods() -> None:
     src_dir = str(Path(__file__).resolve().parents[1] / "src")
     probe = f"""import sys
 sys.path.insert(0, {src_dir!r})
-import loopty.dim_generic
+import loopty.ir.dim_generic
 import loopty.derive.clifford
 heavy = ('loopy', 'islpy', 'numpy', 'pyopencl', 'lanky', 'pymbolic')
 loaded = [m for m in heavy if m in sys.modules]

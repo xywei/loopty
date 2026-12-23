@@ -3631,7 +3631,7 @@ def main() -> None:
     )
     assert refuted == 0, f"Unexpected REFUTED obligations: {v_counts}"
 
-    from loopty.wasm import detect_wasm_toolchain
+    from loopty.backends.wasm import detect_wasm_toolchain
 
     if detect_wasm_toolchain() is None or (
         shutil.which("node") is None and shutil.which("bun") is None

@@ -15,9 +15,9 @@ from loopy.library.reduction import SumReductionOperation
 from loopy.symbolic import Reduction
 
 from loopty import Schedule
-from loopty.executor import emit_code
-from loopty.named import as_isl_set
+from loopty.backends.executor import emit_code
 from loopty.stdlib._common import c_float_hex, check_int, is_dense_arr
+from loopty.verify.named import as_isl_set
 
 __all__ = ["register_tile"]
 

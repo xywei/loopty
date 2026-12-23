@@ -23,7 +23,6 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty._schedule.algebraic import join_complex_outputs, split_complex_args
 from loopty.pipeline import (
     BufferSpec,
     CompiledCPipeline,
@@ -34,6 +33,7 @@ from loopty.pipeline import (
     SubView,
 )
 from loopty.schedule import IllegalCast
+from loopty.schedule.algebraic import join_complex_outputs, split_complex_args
 
 M, N, K, D = dims("M N K D")
 M0, M1, N0, N1 = dims("M0 M1 N0 N1")
@@ -237,9 +237,9 @@ def test_new_modules_preserve_lazy_import_boundary() -> None:
     src_dir = str(Path(__file__).resolve().parents[1] / "src")
     probe = f"""import sys
 sys.path.insert(0, {src_dir!r})
-import loopty._schedule.batch_lift
-import loopty._schedule.algebraic
-import loopty._pipeline.native_drivers
+import loopty.schedule.batch_lift
+import loopty.schedule.algebraic
+import loopty.pipeline.native_drivers
 heavy = ('loopy', 'islpy', 'numpy', 'pyopencl', 'lanky')
 loaded = [m for m in heavy if m in sys.modules]
 assert not loaded, f"unexpected eager imports: {{loaded}}"

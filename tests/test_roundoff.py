@@ -11,8 +11,8 @@ from lanky.ledger import Status
 from lanky.plugins import registry
 from lanky.terms import Abs, Subscript, Var
 
-from loopty.dataflow import stores
-from loopty.roundoff import _ETA, _Enclosure, bounded_postcondition
+from loopty.verify.dataflow import stores
+from loopty.verify.roundoff import _ETA, _Enclosure, bounded_postcondition
 from test_reals import ROOT, kernels, load, post
 
 

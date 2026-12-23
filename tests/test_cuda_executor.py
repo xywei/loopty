@@ -1,6 +1,6 @@
 """A CUDA call's checks on the arrays it is given, without a device.
 
-What a call reads of an array (:class:`~loopty.cuda.executor.ArrayView`: its
+What a call reads of an array (:class:`~loopty.backends.cuda.executor.ArrayView`: its
 address, shape, strides, element size, whether it may be written and on
 which device) is made here by hand, and the build is a stand-in, so these
 tests need neither nvcc, ``cuda.core`` nor a GPU. They hold the sizes read
@@ -14,18 +14,18 @@ import numpy as np
 import pytest
 from examples.cuda import gemm_bf16
 
-from loopty.cuda import executor
-from loopty.cuda.build import Build
-from loopty.cuda.executor import ArrayView, CudaKernel
+from loopty.backends.cuda import executor
+from loopty.backends.cuda.build import Build
+from loopty.backends.cuda.executor import ArrayView, CudaKernel
 
 
 @pytest.fixture
 def gemm(monkeypatch: pytest.MonkeyPatch) -> CudaKernel:
-    import loopty.cuda.build
+    import loopty.backends.cuda.build
 
     fake = Build("k", None, b"cubin bytes", (), "", "", cached=False)
     monkeypatch.setattr(
-        loopty.cuda.build, "build_kernel", lambda t_unit, **kwargs: fake)
+        loopty.backends.cuda.build, "build_kernel", lambda t_unit, **kwargs: fake)
     return CudaKernel(gemm_bf16.gemm_kernel())
 
 
@@ -131,7 +131,7 @@ def _kernel_with_an_unread_argument() -> object:
     """``y = 2 x``, declared ``(nout, x, unused, n, y)``; the body reads x, n, y."""
     import loopy as lp
 
-    from loopty.cuda import CudaTarget
+    from loopty.backends.cuda import CudaTarget
 
     knl = lp.make_kernel(
         "{[i]: 0 <= i < n}",
@@ -146,11 +146,11 @@ def _kernel_with_an_unread_argument() -> object:
 
 
 def _fake_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    import loopty.cuda.build
+    import loopty.backends.cuda.build
 
     fake = Build("k", None, b"cubin bytes", (), "", "", cached=False)
     monkeypatch.setattr(
-        loopty.cuda.build, "build_kernel", lambda t_unit, **kwargs: fake)
+        loopty.backends.cuda.build, "build_kernel", lambda t_unit, **kwargs: fake)
 
 
 def test_the_launch_values_follow_the_generated_signature(
@@ -183,7 +183,7 @@ def test_a_parameter_no_argument_fills_is_refused_when_built(
     # that its caller allocates; a call of loopty's has nothing to pass there.
     import loopy as lp
 
-    from loopty.cuda import CudaTarget
+    from loopty.backends.cuda import CudaTarget
 
     knl = lp.make_kernel(
         "{[i]: 0 <= i < n}",

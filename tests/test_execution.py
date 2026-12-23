@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 from examples.execution.mixed import bindings, broken, plan, schedule, square
 
-from loopty.execution import ExecutionPlan
-from loopty.launches import launch_plan
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.launches import launch_plan
 
 
 def test_reassignment_makes_handoff_redundant():

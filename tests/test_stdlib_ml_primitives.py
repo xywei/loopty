@@ -23,10 +23,10 @@ import numpy as np
 import pytest
 
 from loopty import Schedule, decided_facts
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
+from loopty.backends.wasm import emit_wasm_c
 from loopty.pipeline import Pipeline, Stage
 from loopty.stdlib import ml
-from loopty.wasm import emit_wasm_c
 
 ALL_ML_KERNELS = (
     "linear",

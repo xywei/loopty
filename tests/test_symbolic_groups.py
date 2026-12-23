@@ -6,9 +6,9 @@ import islpy as isl
 import pytest
 from examples.execution.exchange import direct, scratchpad
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.physical import View
 from loopty.stdlib.symbolic_groups import check_repeated
 

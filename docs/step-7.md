@@ -75,7 +75,7 @@ import numpy as np
 from lanky.ledger import Status
 
 from loopty import Pipeline, Schedule, decided_facts
-from loopty.blocks import encoder_stack
+from loopty.pipeline.blocks import encoder_stack
 from loopty.pipeline import (
     BufferSpec,
     IndexView,
@@ -85,7 +85,7 @@ from loopty.pipeline import (
     emit_wasm_pipeline_driver,
 )
 from loopty.stdlib import ml
-from loopty.wasm import detect_wasm_runtime, detect_wasm_toolchain
+from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
 
 N_HEADS = 2
 HEAD_DIM = 8

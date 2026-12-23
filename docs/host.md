@@ -21,7 +21,7 @@ from __future__ import annotations
 import numpy as np
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.artifact import vectorization_report
+from loopty.verify.artifact import vectorization_report
 
 @kernel
 def scale(x: Arr[Fin[n], Fin[r], Real],
@@ -76,7 +76,7 @@ results across math libraries or reduction orders.
 from __future__ import annotations
 import numpy as np
 from loopty import Arr, Fin, Real, dims, kernel
-from loopty.tools import check_rounding
+from loopty.perf.tools import check_rounding
 
 n, = dims("n")
 

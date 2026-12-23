@@ -11,10 +11,10 @@ import loopy as lp
 from loopy.library.reduction import SumReductionOperation
 
 from loopty import Schedule
-from loopty.explain import specialize_domain
-from loopty.named import as_isl_set
+from loopty.schedule.explain import specialize_domain
 from loopty.stdlib._common import check_int, check_ints, check_sizes, isl_box
 from loopty.stdlib.coordinates import Correspondence
+from loopty.verify.named import as_isl_set
 
 __all__ = ["fragment", "split_sum"]
 

@@ -6,7 +6,7 @@ from examples.accelerator.mesh import blocking, mesh, queued, simulator, stencil
 from examples.execution.exchange import direct, scratchpad
 
 from loopty import Arr
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.topology import Topology
 
 

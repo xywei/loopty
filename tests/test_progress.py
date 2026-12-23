@@ -5,8 +5,8 @@ import pytest
 from examples.distributed.exchange import MATCHES, exchange, walkthrough
 from scripts.export_tla import model
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.progress import check_progress, prerequisites
 
 

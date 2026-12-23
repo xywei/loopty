@@ -18,8 +18,8 @@ import pytest
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.cli import build_parser, main
-from loopty.profiler import CalibratedDevice, calibrate_device
-from loopty.roofline import HardwareProfile, analyze_roofline
+from loopty.perf.profiler import CalibratedDevice, calibrate_device
+from loopty.perf.roofline import HardwareProfile, analyze_roofline
 
 
 def _assert_neutral_json_text(raw: str, *forbidden_paths: Path | str) -> None:
@@ -147,7 +147,7 @@ def test_cpu_numpy_fallback_full_suite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When no C compiler is on PATH, NumPy fallback still populates full metrics."""
-    import loopty.profiler as prof_mod
+    import loopty.perf.profiler as prof_mod
 
     monkeypatch.setattr(prof_mod.shutil, "which", lambda _name: None)
     dev = calibrate_device("c", suite="full", cache=False, cache_dir=tmp_path)
@@ -261,7 +261,7 @@ def test_calibrated_device_save_load_roundtrip_and_backcompat(
 
 def test_l3_detection_and_dram_probe_sizing(tmp_path: Path) -> None:
     """LLC detection deduplicates unique L3 instances and sizes DRAM probe >= 4x L3."""
-    from loopty.profiler import (
+    from loopty.perf.profiler import (
         _apply_cache_sweep,
         _compute_dram_probe_bytes,
         _detect_available_ram_bytes,
@@ -625,7 +625,7 @@ def test_calibrate_cli_parser_and_lazy_import_hygiene() -> None:
     probe = """import sys
 import loopty
 import loopty.cli
-import loopty.profiler
+import loopty.perf.profiler
 loopty.cli.build_parser().parse_args(
     ["calibrate", "--target", "wasm", "--suite", "full", "--json"]
 )
@@ -635,8 +635,8 @@ forbidden = (
     "pyopencl",
     "wasmtime",
     "torch",
-    "loopty.wasm",
-    "loopty.tools",
+    "loopty.backends.wasm",
+    "loopty.perf.tools",
     "loopty.stdlib",
 )
 loaded = [m for m in forbidden if m in sys.modules]

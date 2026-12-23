@@ -13,7 +13,7 @@ from lanky.ledger import Fact, Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 

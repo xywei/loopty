@@ -1,7 +1,7 @@
 """Claims settled by running them: ``@tested`` rows in the ledger.
 
 A claim no oracle reads, an accuracy that converges at its order, is a
-function that says whether it held (:mod:`loopty.tested`). Its row is
+function that says whether it held (:mod:`loopty.verify.tested`). Its row is
 ``tested`` by ``run`` when it did and ``refuted`` with the reason when it did
 not, raised, or answered with something that is not a verdict; and nothing
 here ever reads more than ``tested``.
@@ -17,7 +17,7 @@ from lanky.ledger import Status
 
 import loopty
 from loopty import tested
-from loopty.tested import Tested
+from loopty.verify.tested import Tested
 
 # ``from loopty import tested`` puts a function whose name starts with
 # ``test`` in this module, and the class ``Tested`` a class named ``Test...``:
@@ -174,7 +174,7 @@ def test_pytest_collects_neither_the_decorator_nor_the_class(tmp_path: Path) -> 
     module = tmp_path / "test_downstream.py"
     module.write_text(
         "from loopty import tested\n"
-        "from loopty.tested import Tested\n"
+        "from loopty.verify.tested import Tested\n"
         "\n"
         "\n"
         "def test_nothing():\n"

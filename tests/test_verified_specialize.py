@@ -7,7 +7,7 @@ Covers:
 2. Static soundness verification & ``UnsoundSpecialization`` refusals with exact
    ISL counterexamples (unjustified assumptions, overlapping branches under
    ``require_disjoint=True``, and mismatched kernel terms).
-3. First-class ``Schedule.fast_path`` / ``loopty.specialize`` / top-level lazy
+3. First-class ``Schedule.fast_path`` / ``loopty.ir.specialize`` / top-level lazy
    exports with strict lazy-import boundary preservation.
 4. Branch-hoisted codegen (``emit_code`` for C, Wasm, OpenCL) and zero-Python
    ``DispatchSchedule.compile_c()`` (``NativeCDispatch``) bit-for-bit parity.
@@ -36,7 +36,7 @@ from loopty import (
     emit_code,
     kernel,
 )
-from loopty.evolve import (
+from loopty.perf.evolve import (
     EvolutionResult,
     WorkloadCase,
     WorkloadFitness,
@@ -47,7 +47,7 @@ from loopty.evolve import (
     mutate_dispatch,
     score_dispatch_on_suite,
 )
-from loopty.guards import (
+from loopty.schedule.guards import (
     Aligned,
     All,
     Compare,
@@ -63,7 +63,7 @@ from loopty.guards import (
     disjoint_witness,
     fast_path,
 )
-from loopty.oracle import (
+from loopty.verify.oracle import (
     ENV_ISL_FASTPATHS,
     is_subset,
     oracle_fastpath_stats,
@@ -111,9 +111,9 @@ def _gather_monotone(
 def test_lazy_import_boundary_preserved_for_new_exports() -> None:
     probe = """import sys
 import loopty
-import loopty.guards
-import loopty.evolve
-from loopty.guards import (
+import loopty.schedule.guards
+import loopty.perf.evolve
+from loopty.schedule.guards import (
     Aligned,
     Compare,
     DispatchSchedule,
@@ -124,7 +124,7 @@ from loopty.guards import (
     fast_path,
     specialize_when,
 )
-from loopty.evolve import (
+from loopty.perf.evolve import (
     EvolutionResult,
     WorkloadFitness,
     crossover_dispatch,

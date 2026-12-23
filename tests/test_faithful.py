@@ -21,9 +21,9 @@ from lanky.ledger import Status
 from lanky.prelude import Bool, Nat, Real
 
 from loopty import Arr, Fin, reduce_sum
-from loopty.faithful import KIND, SIZES, sample_arguments
-from loopty.kernel import Kernel
-from loopty.tolerance import disagreement
+from loopty.ir.kernel import Kernel
+from loopty.verify.faithful import KIND, SIZES, sample_arguments
+from loopty.verify.tolerance import disagreement
 
 
 def faithful(fn):
@@ -409,7 +409,7 @@ def test_an_input_too_large_to_interpret_is_not_run_natively_either(
 ) -> None:
     # The interpreter's work is bounded and the body's is not, so the bound is
     # asked first: a benchmark-sized example costs neither run.
-    import loopty.faithful as faithful_module
+    import loopty.verify.faithful as faithful_module
 
     monkeypatch.setattr(faithful_module, "MAX_INSTANCES", 5)
     calls: list[dict] = []
@@ -432,7 +432,7 @@ def test_an_input_too_large_to_interpret_is_not_run_natively_either(
 def test_an_input_the_body_refuses_is_skipped_whatever_the_term_raised() -> None:
     # The term reads past the end of ``x`` on this input and so does the body:
     # the input says nothing about whether the term is the body.
-    import loopty.faithful as faithful_module
+    import loopty.verify.faithful as faithful_module
 
     def shift(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):  # noqa: F821
         for i in u.dom:

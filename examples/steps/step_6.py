@@ -34,11 +34,11 @@ from lanky import claim
 from lanky.prelude import Fin, Fn, Nat, Real
 
 from loopty import Arr, Schedule, kernel, reduce_sum
-from loopty.execution import ExecutionPlan
-from loopty.executor import emit_code
-from loopty.proof_gate import proof_gate
+from loopty.backends.executor import emit_code
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.fragments import fragment, split_sum
 from loopty.stdlib.warp import WarpSum, address, exchange
+from loopty.verify.proof_gate import proof_gate
 
 
 # 1. Define the double sum. Fin[n] names the integers 0 through n-1.

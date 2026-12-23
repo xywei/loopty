@@ -11,7 +11,7 @@ import pytest
 from benchmarks.fixtures import camera_filter, heat_pulse
 from lanky.prelude import Real
 
-import loopty.compiled as compiled_module
+import loopty.backends.compiled as compiled_module
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.stdlib.execution import sequence
 

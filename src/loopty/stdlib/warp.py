@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 import islpy as isl
 
-from loopty.effects import Event, barrier
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, barrier
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib._common import check_name
 from loopty.stdlib.fragments import _Fragment, _Split
 

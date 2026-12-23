@@ -7,7 +7,7 @@ import pytest
 from lanky.ledger import Status
 
 from loopty import Fin, IslOracle, layout
-from loopty.layout import LayoutError
+from loopty.ir.layout import LayoutError
 
 
 @layout

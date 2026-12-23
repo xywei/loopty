@@ -494,9 +494,9 @@ def main() -> int:
     And list the facts of sumpy's schedule for a GPU, ``on_a_gpu``, whose run
     is ``loopty run``'s, where pyopencl is installed.
     """
-    from loopty.executor import LoopyExecutor, differences
-    from loopty.obligations import prove, verdict_summary
+    from loopty.backends.executor import LoopyExecutor, differences
     from loopty.schedule import IllegalCast
+    from loopty.verify.obligations import prove, verdict_summary
 
     data = example_inputs()["l2p"]
     l2p(**data)

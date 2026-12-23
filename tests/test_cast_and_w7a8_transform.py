@@ -22,23 +22,23 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.math import cast, fmax, fmin, rint, tanh
-from loopty.quantize import (
-    BlockQuant,
-    QuantizedSchedule,
-    pack_w7a8_r4k16,
-    unpack_w7a8_r4k16,
-)
-from loopty.tcb_gate import UnsupportedTemplateLowering
-from loopty.trace import TraceError
-from loopty.wasm import (
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.wasm import (
     compile_wasm_module,
     detect_wasm_toolchain,
     emit_wasm_c,
     inspect_wasm_binary,
     postprocess_wasm_c,
 )
+from loopty.ir.trace import TraceError
+from loopty.math import cast, fmax, fmin, rint, tanh
+from loopty.schedule.quantize import (
+    BlockQuant,
+    QuantizedSchedule,
+    pack_w7a8_r4k16,
+    unpack_w7a8_r4k16,
+)
+from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_NODE = shutil.which("node") is not None

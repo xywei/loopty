@@ -22,11 +22,11 @@ Five-act flagship showcase:
   lemmas ``merged_parts`` and ``sink_merge``), and the intentionally buggy
   ``one_slot()`` schedule is refused statically with a concrete read/write
   witness before any kernel compiles or launches.
-* **Act 4 — Static cost-model inspection.** ``loopty.tools.inspect`` reports
+* **Act 4 — Static cost-model inspection.** ``loopty.perf.tools.inspect`` reports
   occupancy, register pressure, ``__local`` SRAM with bank-conflict padding,
   coalescing, barriers, and verifies zero high-severity ``PerformanceWarning``s
   on the flagship GPU schedule.
-* **Act 5 — Cost-model-guided verified autotuning.** ``loopty.tools.tune``
+* **Act 5 — Cost-model-guided verified autotuning.** ``loopty.perf.tools.tune``
   (with ``use_cost_model=True``) ranks, verifies, and benchmarks candidate tile
   schedules with no dependency on legacy benchmark helpers.
 
@@ -741,7 +741,10 @@ def flash_decoding_splitk_gen8(
     using :func:`recommended_splitk_parts` (if ``batch``/``n_kv_heads``/``n_kv``
     are supplied) or ``4 * gqa_tile`` otherwise so Hopper stays saturated.
     """
-    from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
+    from loopty.backends.backend import (
+        lower_cuda_cp_async,
+        lower_vectorized_global_loads,
+    )
 
     if vec_width not in (4, 8) or d % vec_width != 0:
         raise ValueError(f"d={d} must be divisible by vec_width={vec_width}")
@@ -875,7 +878,7 @@ def flash_attention_2_wmma_cuda(
     ``float4`` loads, and guarded ``sm_80+`` ``cp.async.cg.shared.global``
     double-buffered KV staging.
     """
-    from loopty.backend import (
+    from loopty.backends.backend import (
         _classify_fused_attention_domain,
         lower_cuda_fused_wmma_stages,
     )
@@ -930,10 +933,10 @@ def flash_attention_gen9_fa2_cuda(
     Unconditionally verifies the kernel's ISL domain contract through Loopty's
     TCB gate (supporting ``dense``, ``causal``, and ``sliding_window``; refusing
     unsupported ``Where`` predicates loudly), checks the XOR swizzle layout,
-    and returns a :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    and returns a :class:`~loopty.backends.cuda.launcher.CompiledCudaKernel`.
     """
-    from loopty.cuda.launcher import CompiledCudaKernel
-    from loopty.cuda.mma_ptx import emit_fa2_mma_sync_cuda
+    from loopty.backends.cuda.launcher import CompiledCudaKernel
+    from loopty.backends.cuda.mma_ptx import emit_fa2_mma_sync_cuda
 
     emitted = emit_fa2_mma_sync_cuda(
         attention_kernel,
@@ -969,10 +972,10 @@ def flash_attention_gen10_fa3_wgmma_cuda(
     Verifies the circular ``mbarrier`` producer-consumer ring protocol and TCB
     domain contract, emits a ``sm_90a`` ``wgmma.mma_async.m64n64k16`` kernel
     (automatically falling back to Gen-9 FA2 ``mma.sync`` on non-``sm_90a``
-    targets), and returns a :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    targets), and returns a :class:`~loopty.backends.cuda.launcher.CompiledCudaKernel`.
     """
-    from loopty.cuda.launcher import CompiledCudaKernel
-    from loopty.cuda.tma_wgmma import emit_fa3_wgmma_cuda
+    from loopty.backends.cuda.launcher import CompiledCudaKernel
+    from loopty.backends.cuda.tma_wgmma import emit_fa3_wgmma_cuda
 
     emitted = emit_fa3_wgmma_cuda(
         attention_kernel,
@@ -1007,10 +1010,10 @@ def flash_decoding_gen9_fp16_gqa_cuda(
     Streams each ``K`` and ``V`` token once per KV head group across all
     ``group_size`` query heads held in registers, combines ``parts`` Split-K
     partitions with NaN-safe ``sink[h]`` LogSumExp, and returns a
-    :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    :class:`~loopty.backends.cuda.launcher.CompiledCudaKernel`.
     """
-    from loopty.cuda.decode_fp16 import emit_decode_fp16_gqa_cuda
-    from loopty.cuda.launcher import CompiledCudaKernel
+    from loopty.backends.cuda.decode_fp16 import emit_decode_fp16_gqa_cuda
+    from loopty.backends.cuda.launcher import CompiledCudaKernel
 
     emitted = emit_decode_fp16_gqa_cuda(
         decode_kernel,
@@ -1045,10 +1048,10 @@ def dmma_gen9_multiwarp_cuda(
 
     Verifies the dense domain contract via Loopty's TCB gate, emits a
     ``cp.async`` multi-stage ``+2``-padded multi-warp FP64 DMMA kernel, and
-    returns a :class:`~loopty.cuda.launcher.CompiledCudaKernel`.
+    returns a :class:`~loopty.backends.cuda.launcher.CompiledCudaKernel`.
     """
-    from loopty.cuda.launcher import CompiledCudaKernel
-    from loopty.cuda.mma_ptx import emit_dmma_multiwarp_cuda
+    from loopty.backends.cuda.launcher import CompiledCudaKernel
+    from loopty.backends.cuda.mma_ptx import emit_dmma_multiwarp_cuda
 
     emitted = emit_dmma_multiwarp_cuda(
         gemm_kernel,
@@ -1073,13 +1076,13 @@ def tune_tiles(
     use_cost_model: bool = True,
     use_cache: bool = False,
 ):
-    """Act 5: Cost-model-guided verified autotuning via ``loopty.tools.tune``.
+    """Act 5: Cost-model-guided verified autotuning via ``loopty.perf.tools.tune``.
 
     Ranks candidate tile schedules statically with ``use_cost_model=True``,
     checks every candidate's numerical outputs against the baseline, and
-    returns a :class:`~loopty.tools.TuneResult`.
+    returns a :class:`~loopty.perf.tools.TuneResult`.
     """
-    from loopty.tools import tune
+    from loopty.perf.tools import tune
 
     data = make_inputs() if inputs is None else inputs
     candidates: list[tuple[str, Schedule]] = [
@@ -1240,8 +1243,8 @@ def _ledger_summary(schedule: Schedule) -> tuple[Counter[str], list[str], int]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the 5-act FlashAttention-2 & Split-K FlashDecoding showcase."""
-    from loopty.executor import LoopyExecutor, differences
-    from loopty.tools import inspect
+    from loopty.backends.executor import LoopyExecutor, differences
+    from loopty.perf.tools import inspect
 
     parser = argparse.ArgumentParser(
         description="Loopty 5-act FlashAttention-2 & Split-K FlashDecoding showcase."
@@ -1353,7 +1356,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # ---- Act 4: Static Cost-Model Inspection --------------------------------
     print("=" * 72)
-    print("ACT 4 — loopty.tools.inspect Static Cost-Model Summary")
+    print("ACT 4 — loopty.perf.tools.inspect Static Cost-Model Summary")
     print("=" * 72)
     report = inspect(fa2_gpu)
     cm = report.cost_model
@@ -1385,7 +1388,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # ---- Act 5: Cost-Model-Guided Verified Autotuning -----------------------
     print("=" * 72)
-    print("ACT 5 — loopty.tools.tune(..., use_cost_model=True) Verified Autotuning")
+    print(
+        "ACT 5 — loopty.perf.tools.tune(..., use_cost_model=True) "
+        "Verified Autotuning"
+    )
     print("=" * 72)
     tile_choices = (2, 4) if args.quick else TILES
     tune_res = tune_tiles(

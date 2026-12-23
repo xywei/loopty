@@ -1,4 +1,4 @@
-"""Kernels that call kernels inside their loops (loopty.calls).
+"""Kernels that call kernels inside their loops (loopty.ir.calls).
 
 A rule (``dot``) returns its value, and its call is that value; a kernel that
 writes its parameters (``symmetric``) is called as a statement and writes

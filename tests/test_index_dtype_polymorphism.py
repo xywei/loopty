@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Int, Nat, Real
 
-import loopty.compiled as compiled_mod
+import loopty.backends.compiled as compiled_mod
 from loopty import (
     Arr,
     Const,
@@ -28,7 +28,7 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 pytest.importorskip("loopy")
 
@@ -254,7 +254,7 @@ def test_c_csr_spmv_all_four_col_and_offset_combinations() -> None:
 def test_c_wide_int64_values_past_32bit_and_codegen() -> None:
     import loopy as lp
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     call = Schedule(relabel_wide, target="c").compiled()
     big = np.array([0, 2**31 + 5, 2**40 + 7], dtype=np.int64)
@@ -463,7 +463,7 @@ def test_opencl_csr_spmv_all_four_combinations_and_wide_values(queue) -> None:
     import loopy as lp
     import pyopencl.array as cla
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     sched = Schedule(csr_spmv, target="opencl").on_groups(csr_spmv.r)
     call = sched.compiled(queue)

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from benchmarks.kernels.cpu import compiler_flags, gemm
 
-from loopty.lower import _process_compiler
+from loopty.backends.lower import _process_compiler
 
 
 @pytest.mark.parametrize("pack", [False, True])

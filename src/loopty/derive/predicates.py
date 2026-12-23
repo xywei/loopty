@@ -41,8 +41,8 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty._schedule.batch_lift import TermKernel
 from loopty.derive._core import DerivationRefusal
+from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt, placed
 from loopty.math import (
     abs as l_abs,
 )
@@ -55,8 +55,8 @@ from loopty.math import (
 from loopty.math import (
     pow as l_pow,
 )
-from loopty.term import Access, ArrType, Difference, Reduction, Stmt, placed
-from loopty.typing import decided_facts, refuted_text
+from loopty.schedule.batch_lift import TermKernel
+from loopty.verify.typing import decided_facts, refuted_text
 
 __all__ = [
     "DERIVE_METHODS",

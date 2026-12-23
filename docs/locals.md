@@ -10,7 +10,7 @@ Name a value in Python and use it wherever you need it in the loop. Run this exa
 from __future__ import annotations
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.math import cosh, sinh
 
 @kernel

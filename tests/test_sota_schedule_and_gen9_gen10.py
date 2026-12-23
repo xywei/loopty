@@ -2,11 +2,13 @@
 """Tests for Stage 3: Idiomatic checked Schedule API + Gen-9/Gen-10 CUDA launchers.
 
 Covers:
-1. Lazy-import boundary for ``loopty.cuda.launcher`` and ``loopty.cuda`` exports.
+1. Lazy-import boundary for ``loopty.backends.cuda.launcher`` and
+``loopty.backends.cuda`` exports.
 2. ``Schedule.swizzle_local`` (valid 128B/FP64 swizzles, ``DECIDED`` fact,
-   ``loopty.cuda.hw_layout`` proof, and loud refusal on bank-conflicting layouts).
+   ``loopty.backends.cuda.hw_layout`` proof, and loud refusal on bank-conflicting
+   layouts).
 3. ``Schedule.warp_specialize`` (valid 2/3-stage producer-consumer rings,
-   ``DECIDED`` fact, ``loopty.cuda.hw_layout`` BFS proof, and loud refusal with
+   ``DECIDED`` fact, ``loopty.backends.cuda.hw_layout`` BFS proof, and loud refusal with
    counterexamples on deadlocking/aliasing rings).
 4. ``Schedule.mma_tile(..., level="wmma" | "mma_sync" | "wgmma")`` across FP16
    and FP64, backwards compatibility, sub-``sm_90a`` refusal for ``wgmma``,
@@ -42,14 +44,14 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.cuda.launcher import (
+from loopty.backends.cuda.launcher import (
     CompiledCudaKernel,
     PtxasStats,
     parse_cubin_ptxas_stats,
 )
 from loopty.math import exp
-from loopty.storage import UnsupportedStoragePlan
-from loopty.tcb_gate import UnsupportedTemplateLowering
+from loopty.schedule.storage import UnsupportedStoragePlan
+from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
 M = Dim("M")
 N = Dim("N")
@@ -166,7 +168,7 @@ def test_launcher_lazy_import_boundary():
     """Importing CompiledCudaKernel must pull in zero heavy runtime packages."""
     code = (
         "import sys; "
-        "from loopty.cuda import CompiledCudaKernel, PtxasStats, "
+        "from loopty.backends.cuda import CompiledCudaKernel, PtxasStats, "
         "compile_emitted_cuda, parse_cubin_ptxas_stats; "
         "heavy = {'numpy', 'loopy', 'islpy', 'pyopencl', 'torch', 'cupy'}; "
         "loaded = sorted(heavy & set(sys.modules)); "
@@ -224,17 +226,19 @@ def test_schedule_swizzle_local_refuses_conflicts_and_unknown_arrays():
 
 
 def test_schedule_swizzle_local_verifies_with_hw_layout(monkeypatch):
-    """swizzle_local verifies via loopty.cuda.hw_layout and propagates refusals."""
-    from loopty.cuda import hw_layout
+    """swizzle_local verifies via loopty.backends.cuda.hw_layout and propagates
+    refusals."""
+    from loopty.backends.cuda import hw_layout
 
     s = Schedule(_gemm_f16_acc_f32, target="cuda:sm_90a").swizzle_local(
         _gemm_f16_acc_f32.a, bits=3, base=3, shift=3, cols=64, elem_bytes=2
     )
     assert "a" in s.swizzle_layouts
     swz_facts = [f for f in s.facts() if f.kind == "swizzle-layout"]
-    assert swz_facts and swz_facts[0].decided_by == "loopty.cuda.hw_layout"
+    assert swz_facts and swz_facts[0].decided_by == "loopty.backends.cuda.hw_layout"
 
-    # Inject a bank-conflict refutation from loopty.cuda.hw_layout and confirm refusal.
+    # Inject a bank-conflict refutation from loopty.backends.cuda.hw_layout and confirm
+    # refusal.
     orig_analyze = hw_layout.analyze_bank_conflicts
     monkeypatch.setattr(
         hw_layout,
@@ -243,7 +247,9 @@ def test_schedule_swizzle_local_verifies_with_hw_layout(monkeypatch):
             max_ways=4, fact=orig_analyze(spec, **kw).fact
         ),
     )
-    with pytest.raises((IllegalCast, ValueError), match="loopty.cuda.hw_layout"):
+    with pytest.raises(
+        (IllegalCast, ValueError), match="loopty.backends.cuda.hw_layout"
+    ):
         Schedule(_gemm_f16_acc_f32, target="cuda:sm_90a").swizzle_local(
             _gemm_f16_acc_f32.a, bits=3, base=3, shift=3, cols=64, elem_bytes=2
         )
@@ -294,8 +300,9 @@ def test_schedule_warp_specialize_valid_and_refusals():
 
 
 def test_schedule_warp_specialize_verifies_with_hw_layout(monkeypatch):
-    """warp_specialize verifies via loopty.cuda.hw_layout BFS and refutes bugs."""
-    from loopty.cuda import hw_layout
+    """warp_specialize verifies via loopty.backends.cuda.hw_layout BFS and refutes bugs.
+    """
+    from loopty.backends.cuda import hw_layout
 
     s = Schedule(_gemm_f16_acc_f32, target="cuda:sm_90a").warp_specialize(
         producer_warps=1, consumer_warpgroups=2, stages=3, pending_wgmma=1
@@ -303,9 +310,9 @@ def test_schedule_warp_specialize_verifies_with_hw_layout(monkeypatch):
     assert s.warp_specialization is not None
     assert s.warp_specialization["hw_ring_states"] > 0
     ws_facts = [f for f in s.facts() if f.kind == "warp-specialize"]
-    assert ws_facts and ws_facts[0].decided_by == "loopty.cuda.hw_layout"
+    assert ws_facts and ws_facts[0].decided_by == "loopty.backends.cuda.hw_layout"
 
-    # Counterexample propagation from loopty.cuda.hw_layout
+    # Counterexample propagation from loopty.backends.cuda.hw_layout
     monkeypatch.setattr(
         hw_layout,
         "verify_tma_ring_protocol",
@@ -494,7 +501,7 @@ def _has_working_nvcc() -> bool:
     """True when nvcc is on PATH and can compile a trivial sm_80 cubin."""
     if shutil.which("nvcc") is None:
         return False
-    from loopty.cuda.launcher import _discover_cuda_include_dirs
+    from loopty.backends.cuda.launcher import _discover_cuda_include_dirs
 
     nvcc = shutil.which("nvcc")
     assert nvcc is not None

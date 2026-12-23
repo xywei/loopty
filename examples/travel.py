@@ -254,7 +254,7 @@ def main() -> int:
     """Run each program natively, say how its requirements were met, compare."""
     from lanky.terms import render
 
-    from loopty.executor import LoopyExecutor, differences, emit_code
+    from loopty.backends.executor import LoopyExecutor, differences, emit_code
 
     ok = True
     for prog in (permuted, through, checked, flat):

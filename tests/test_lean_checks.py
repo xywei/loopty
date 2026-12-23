@@ -1,9 +1,9 @@
 """isl decides, Lean checks: loopty's facts stated for Lean from its own description.
 
 Every set loopty builds keeps the text it was written from
-(:mod:`loopty.description`), and every schedule step a record of its maps as
+(:mod:`loopty.ir.description`), and every schedule step a record of its maps as
 written; the statements Lean proves are built from those
-(:mod:`loopty.obligations`). The first half of this module needs no Lean:
+(:mod:`loopty.verify.obligations`). The first half of this module needs no Lean:
 the text is kept and read back as isl reads it (a differential against isl's
 membership at points), the statements say what they should, the facts this
 track adds are there (mixed subscripts, definedness inside one kernel, a
@@ -45,22 +45,22 @@ from lanky.terms import Var, evaluate, render  # noqa: E402
 from conftest import close_lean  # noqa: E402
 from lines import named, said, where  # noqa: E402
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum  # noqa: E402
-from loopty.array_witness import sample_tables  # noqa: E402
-from loopty.description import (  # noqa: E402
+from loopty.ir.description import (  # noqa: E402
     Unstatable,
     description_of,
     map_text,
     map_text_of,
     parse,
 )
-from loopty.handles import scope  # noqa: E402
-from loopty.obligations import (  # noqa: E402
+from loopty.ir.handles import scope  # noqa: E402
+from loopty.schedule import IllegalCast  # noqa: E402
+from loopty.verify.array_witness import sample_tables  # noqa: E402
+from loopty.verify.obligations import (  # noqa: E402
     cast_obligation,
     lexicographically_before,
 )
-from loopty.oracle import decide  # noqa: E402
-from loopty.schedule import IllegalCast  # noqa: E402
-from loopty.typing import RestatedPostcondition  # noqa: E402
+from loopty.verify.oracle import decide  # noqa: E402
+from loopty.verify.typing import RestatedPostcondition  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
@@ -88,7 +88,7 @@ def path(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
     if source != EXAMPLES / "array_weak_gradient.py":
         return source
     pytest.importorskip("pytato.transform.lower_to_index_lambda")
-    from loopty.xp import program_source
+    from loopty.ir.xp import program_source
 
     example = load(source).weak_gradient
     factor = np.ones((3, 1, 1))
@@ -146,7 +146,7 @@ def load(path: Path) -> Any:
 
 def kernels_of(module: Any) -> list[Any]:
     """The kernels a module defines, in the order it defines them."""
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     return [value for value in vars(module).values() if isinstance(value, Kernel)]
 
@@ -245,8 +245,8 @@ def _domains(path: Path) -> Iterator[tuple[str, Any, Any]]:
     Each with the term it belongs to, whose reflections say what a parameter
     a call renamed stands for.
     """
-    from loopty.kernel import Program
-    from loopty.trace import reductions_in
+    from loopty.ir.kernel import Program
+    from loopty.ir.trace import reductions_in
 
     module = load(path)
     # a program's, for the examples: tracing the test kernels' many programs
@@ -266,7 +266,7 @@ def _domains(path: Path) -> Iterator[tuple[str, Any, Any]]:
                 yield f"{found.__name__}.{stmt.id} sum", reduction.domain, term
         for call in term.calls:
             # the points a call of another kernel is made at, which its
-            # arguments' facts are stated over (loopty.calls)
+            # arguments' facts are stated over (loopty.ir.calls)
             yield f"{found.__name__} call {call.label}", call.domain, term
             if call.loop_domain is not None:
                 label = f"{found.__name__} call {call.label} loops"
@@ -338,7 +338,7 @@ def test_the_description_reads_back_as_isl_reads_it(path: Path) -> None:
 
 
 def test_an_in_bounds_fact_is_stated_from_the_kernels_text() -> None:
-    from loopty.typing import in_bounds_facts
+    from loopty.verify.typing import in_bounds_facts
 
     term = stencil().jacobi.term
     facts = in_bounds_facts(term, "jacobi")
@@ -364,7 +364,7 @@ def test_an_in_bounds_fact_is_stated_from_the_kernels_text() -> None:
 
 
 def test_a_question_isl_alone_is_given_says_so() -> None:
-    from loopty.oracle import Empty
+    from loopty.verify.oracle import Empty
 
     obligation = Empty(isl.Set("{ [i] : 0 <= i < 3 }")).lean_obligation()
     said = "loopty states this kind of fact for isl only"
@@ -372,10 +372,10 @@ def test_a_question_isl_alone_is_given_says_so() -> None:
 
 
 def test_a_set_isl_computed_is_not_stated() -> None:
-    from loopty.obligations import in_bounds_obligation
+    from loopty.verify.obligations import in_bounds_obligation
 
     (stmt,) = stencil().jacobi.term.stmts
-    from loopty import flow
+    from loopty.ir import flow
 
     term = stencil().jacobi.term
     cells = flow.cell_set(term.array_types["u"], stmt.assignee.indices)
@@ -386,7 +386,7 @@ def test_a_set_isl_computed_is_not_stated() -> None:
 
 
 def _trivial() -> Any:
-    from loopty.oracle import Empty
+    from loopty.verify.oracle import Empty
 
     return Empty(isl.Set("{ [i] : 1 = 0 }"))
 
@@ -436,7 +436,7 @@ def test_an_affine_map_given_as_text_keeps_its_pieces() -> None:
 def test_a_size_called_like_a_coordinate_stays_a_size() -> None:
     # Codex: a size a0 read as the map's first input, and a size called like
     # the reader's placeholder read as the coordinate it stands for
-    from loopty.description import Description, Disjunct
+    from loopty.ir.description import Description, Disjunct
 
     found = map_text("[a0] -> { [i] -> [j] : j = a0 - i }")[None]
     assert found.stems == ("a_", "b")
@@ -511,7 +511,7 @@ def test_a_bound_stated_twice_is_one_hypothesis() -> None:
     """``x >= 0`` beside ``0 <= x`` is one hypothesis, kept as first written."""
     from lanky.terms import Comparison, conjuncts
 
-    from loopty.obligations import Claim
+    from loopty.verify.obligations import Claim
 
     claim = Claim(None)
     (x,) = claim.coordinates(["x"])
@@ -679,7 +679,7 @@ def test_a_refused_cast_with_no_pair_is_not_offered_to_lean_as_a_claim() -> None
     # not offered as a claim, which would read proved where isl refused.
     from dataclasses import replace
 
-    from loopty.obligations import REFUTED_UNSTATED
+    from loopty.verify.obligations import REFUTED_UNSTATED
 
     with pytest.raises(IllegalCast) as refused:
         Schedule(stencil().jacobi, sizes={"nt": 8, "nx": 8}).affine(
@@ -784,7 +784,7 @@ def test_isl_splits_a_part_by_the_rational_bounds_of_a_variable() -> None:
     The split is on the variable the rational relaxation confines to the
     fewest integers, read off isl's set scaled by 64 and rounded outward.
     """
-    from loopty.obligations import shadow_hints
+    from loopty.verify.obligations import shadow_hints
 
     (split,) = shadow_hints(_pugh()).splits
     text = render(split)
@@ -796,7 +796,7 @@ def test_isl_splits_a_disjunctive_hypothesis_on_the_disjuncts_it_allows() -> Non
     from lanky.prelude import Int
     from lanky.terms import Forall, LogicalAnd, LogicalOr
 
-    from loopty.obligations import shadow_hints
+    from loopty.verify.obligations import shadow_hints
 
     a, b = Var("a"), Var("b")
     source = LogicalOr((a < b, LogicalAnd((a == b, a + 1 < b))))
@@ -830,7 +830,7 @@ def test_a_mixed_subscript_is_in_bounds_by_type_and_isl() -> None:
     It used to be ``assumed``: the by-type rule wanted every axis typed, and
     isl was not asked of an index that is not affine.
     """
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     fact = next(
         f for f in gather.facts() if f.statement.startswith("X[cell[c, k], d]")
@@ -863,7 +863,7 @@ def shifted_gather(
 def test_lean_confirms_isls_counterexample_to_a_mixed_gather(lean: Any) -> None:
     from lanky.obligations import Counterexample
 
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     if "tables" not in Counterexample.__dataclass_fields__:
         pytest.skip("this lanky does not accept array-valued counterexamples")
@@ -911,7 +911,7 @@ def test_a_mixed_subscript_read_twice_in_a_statement_is_one_place() -> None:
     mixed subscripts took only an access made once, and a flux reads the
     value inside the element twice, in its average and in its jump.
     """
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     (fact,) = [f for f in gather_twice.facts() if f.statement.startswith("u[")]
     assert fact.statement == (
@@ -947,7 +947,7 @@ def test_a_mixed_subscript_a_statement_reads_twice_is_one_place() -> None:
     statement read it once, and an inlined element kernel reads a corner for
     two entries of its Jacobian.
     """
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     statement = (
         "X[cell[c, 0], 0] is in bounds for every instance of "
@@ -1017,9 +1017,9 @@ def test_a_ragged_rows_bound_reads_back_whatever_the_loops_are_called() -> None:
     # dimension, which stated cnt[a0 + 2] for Lean where isl had cnt[a0 + 1].
     import pymbolic.primitives as prim
 
-    from loopty import flow
-    from loopty.idx import Reflections
-    from loopty.term import ArrType
+    from loopty.ir import flow
+    from loopty.ir.idx import Reflections
+    from loopty.ir.term import ArrType
 
     arrtype = ArrType(
         axes=(prim.Variable("n"), prim.Variable("cnt")),
@@ -1065,7 +1065,7 @@ def test_the_cells_an_access_is_checked_against_read_back_as_isl_reads_them(
     array a bound reads given values of its own, the predicate holds exactly
     where isl's set does.
     """
-    from loopty.obligations import _names
+    from loopty.verify.obligations import _names
 
     rng = np.random.default_rng(0)
     checked = 0
@@ -1157,7 +1157,7 @@ def test_an_assumption_is_of_the_kernels_sizes_written_with_their_handles() -> N
 
 
 def test_a_call_that_breaks_the_assumption_is_refused() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     schedule = Schedule(axpy).assume(axpy.n % 4 == 0).split(axpy.i, 4)
     run = LoopyExecutor().run
@@ -1215,8 +1215,8 @@ def _isl_facts(path: Path) -> list[Any]:
 def _collect_isl_facts(path: Path) -> list[Any]:
     """:func:`_isl_facts`, collected afresh."""
     from loopty.cli import collect
-    from loopty.kernel import Program
-    from loopty.layout import Layout, SameLayout
+    from loopty.ir.kernel import Program
+    from loopty.ir.layout import Layout, SameLayout
 
     module = load(path)
     facts = []
@@ -1622,7 +1622,7 @@ def test_the_last_pieces_are_checked_against_independent_source_order(lean):
     from dataclasses import replace
     from functools import partial
 
-    from loopty.obligations import Stated, last_write_obligation
+    from loopty.verify.obligations import Stated, last_write_obligation
     from test_dataflow import kernels
     from test_last_postconditions import copy_to_even_cells, parity, repeated_instances
 
@@ -1634,7 +1634,7 @@ def test_the_last_pieces_are_checked_against_independent_source_order(lean):
 
     k = kernels.twice
     (last,) = (f for f in k.facts() if f.kind == "last-writer")
-    from loopty.dataflow import _final_pieces
+    from loopty.verify.dataflow import _final_pieces
 
     first = k.term.stmts[0]
     wrong = _final_pieces(k.term, first, first.domain)
@@ -2083,9 +2083,9 @@ def test_lean_fails_on_exactly_the_classes_isl_finds_reversed(
     """
     from dataclasses import replace
 
-    from loopty import oracle as isl_oracle
-    from loopty.obligations import _classes, cast_obligation
     from loopty.schedule import Schedule as Scheduled
+    from loopty.verify import oracle as isl_oracle
+    from loopty.verify.obligations import _classes, cast_obligation
 
     reversed_by_isl: dict[str, list] = {}
     first_violation = Scheduled._first_violation
@@ -2254,7 +2254,7 @@ def test_isls_split_closes_what_omega_cannot(lean: Any) -> None:
     """The fallback of every part loopty states: asked once omega has failed."""
     from lanky.obligations import Obligation
 
-    from loopty.obligations import _obligation
+    from loopty.verify.obligations import _obligation
 
     (part,) = _obligation(
         [lanky_obligations.Part("pugh", "Pugh's example", _pugh())]
@@ -2440,7 +2440,7 @@ def test_the_printed_predicates_hold_where_isl_says_in_lean(lean: Any) -> None:
         coords = [t, i]
         predicate = described.predicate(coords)
         sizes = {"nt": 4, "nx": 5}
-        from loopty.description import substitute
+        from loopty.ir.description import substitute
 
         closed = substitute(predicate, sizes)
         expected = _member(stmt.domain, {"t": t, "i": i}, sizes)

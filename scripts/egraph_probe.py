@@ -46,8 +46,8 @@ if __name__ == "__main__":
     import numpy as np
     from benchmarks.experiments.search import accuracy
 
-    from loopty.proof_gate import proof_gate
-    from loopty.reference import reference
+    from loopty.verify.proof_gate import proof_gate
+    from loopty.verify.reference import reference
 
     proposed = propose()
     print(proposed.history)

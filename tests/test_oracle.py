@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import islpy as isl
 
-from loopty.oracle import (
+from loopty.verify.oracle import (
     TRUST_CLASS,
     IslOracle,
     is_bijection_on,
@@ -167,7 +167,7 @@ def test_the_primitives_are_reachable_from_the_oracle_object() -> None:
 
 
 def test_the_oracle_answers_the_four_questions() -> None:
-    from loopty.oracle import Bijective, Empty, Monotone, Subset, decide
+    from loopty.verify.oracle import Bijective, Empty, Monotone, Subset, decide
 
     assert decide(Empty(isl.Set("{ [i] : 1 = 0 }")))
     assert not decide(Empty(isl.Set("{ [i] : i = 3 }")))
@@ -182,7 +182,7 @@ def test_the_oracle_answers_the_four_questions() -> None:
 def test_a_refuted_fact_carries_a_labelled_witness() -> None:
     from lanky.ledger import Fact, Status
 
-    from loopty.oracle import Empty
+    from loopty.verify.oracle import Empty
 
     fact = Fact(
         id="x",
@@ -203,7 +203,7 @@ def test_a_refuted_fact_says_what_refutes_it_as_its_reason() -> None:
     from lanky.cli import refutation_lines
     from lanky.ledger import Fact, Status
 
-    from loopty.oracle import Empty, Monotone, Subset
+    from loopty.verify.oracle import Empty, Monotone, Subset
 
     def refuted(term):
         fact = Fact(id="x", kind="k", statement="s", term=term)
@@ -255,7 +255,7 @@ def test_a_refutation_over_a_wide_domain_names_what_was_left_out() -> None:
     from lanky.cli import refutation_lines
     from lanky.ledger import Fact, Status
 
-    from loopty.oracle import Empty, Subset
+    from loopty.verify.oracle import Empty, Subset
 
     escapes = Subset(
         isl.Set("[n] -> { [a] : a = n and n = 3 }"),
@@ -302,7 +302,7 @@ def test_a_refutation_over_a_wide_domain_names_what_was_left_out() -> None:
 def test_a_fact_isl_decides_has_no_reason() -> None:
     from lanky.ledger import Fact, Status
 
-    from loopty.oracle import Empty
+    from loopty.verify.oracle import Empty
 
     empty = Empty(isl.Set("{ [i] : 1 = 0 }"))
     fact = Fact(id="x", kind="k", statement="s", term=empty)
@@ -317,8 +317,8 @@ def test_a_witness_and_its_sizes_come_from_one_sample(monkeypatch) -> None:
     # points: the reported cell need not be outside the array at the reported
     # size. isl happens to answer the same way twice, so a stand-in that answers
     # differently every time it is asked is what makes the difference visible.
-    import loopty.oracle as oracle
-    from loopty.oracle import Empty, decide
+    import loopty.verify.oracle as oracle
+    from loopty.verify.oracle import Empty, decide
 
     calls: list[int] = []
 

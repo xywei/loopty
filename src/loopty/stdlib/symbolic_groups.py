@@ -7,10 +7,10 @@ from itertools import combinations_with_replacement
 
 import islpy as isl
 
-from loopty import oracle
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.physical import View
+from loopty.verify import oracle
 
 
 def _addresses(instances, view, offsets):

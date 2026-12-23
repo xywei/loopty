@@ -14,7 +14,7 @@ One recipe splits rows and then columns. A second recipe reverses the two steps.
 ```python
 from examples.reshape_layouts import transpose as k
 from loopty import Schedule
-from loopty.order import compare_order
+from loopty.schedule.order import compare_order
 from loopty.stdlib.transforms import compose
 
 s = Schedule(k)
@@ -38,7 +38,7 @@ The last comparison finds two iterations whose order changes. The witness names 
 
 ### What the order check establishes
 
-[The checker](../src/loopty/order.py) maps original statement instances to each plan's logical time. It asks isl whether either strict precedence relation contains a pair missing from the other. Two empty differences establish equality over the represented domain, including symbolic sizes and partial tiles.
+[The checker](../src/loopty/schedule/order.py) maps original statement instances to each plan's logical time. It asks isl whether either strict precedence relation contains a pair missing from the other. Two empty differences establish equality over the represented domain, including symbolic sizes and partial tiles.
 
 Use a common source term and domain with serial, untagged schedules. The checker refuses unsupported cases such as interleaved reductions. It makes no claim about reduction term order, floating-point equivalence, memory use, generated instructions or runtime. Each recipe still has its [own obligations](inspect.md).
 
@@ -50,8 +50,8 @@ In the [fused flux example](../examples/fusion.py), each flux value lives for th
 from functools import partial
 from examples.fusion import burgers_rhs as p
 from loopty import Schedule
-from loopty.order import compare_order
-from loopty.slots import compare_slots
+from loopty.schedule.order import compare_order
+from loopty.schedule.slots import compare_slots
 from loopty.stdlib.transforms import law
 
 base = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)
@@ -72,7 +72,7 @@ assert same_slots(base.assume(p.n <= 3)).equal
 
 At `j = 3`, the first recipe writes slot 0 and the second writes slot 3. The witness may show any differing access. It includes the instance, cell, both slots and a set of sizes that exhibits the difference. Under `n <= 3`, only indices 0 through 2 can occur. Both placements agree on those cells.
 
-[The slot check](../src/loopty/slots.py) compares the logical coordinates of each active access to a windowed array on the same source term and domain. It requires exact affine accesses and refuses schedules with substituted arrays. Ownership, byte addresses, allocation size and timing are separate questions. To compare complete buffer layouts, use [`Layout.same_as`](../examples/storage_layouts.py).
+[The slot check](../src/loopty/schedule/slots.py) compares the logical coordinates of each active access to a windowed array on the same source term and domain. It requires exact affine accesses and refuses schedules with substituted arrays. Ownership, byte addresses, allocation size and timing are separate questions. To compare complete buffer layouts, use [`Layout.same_as`](../examples/storage_layouts.py).
 
 ## Reusing a check
 

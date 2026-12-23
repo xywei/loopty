@@ -95,7 +95,7 @@ def transpose(a: Arr[Fin[n], Fin[m], Real], b: Arr[Fin[m], Fin[n], Real]):
 
 def layout_maps() -> tuple:
     """The two dense layouts of a ``ROWS`` by ``COLS`` matrix, as isl maps."""
-    from loopty.idx import Layout
+    from loopty.ir.idx import Layout
 
     shape = (Fin[ROWS], Fin[COLS])
     return Layout(shape, "C").to_map(), Layout(shape, "F").to_map()
@@ -104,13 +104,13 @@ def layout_maps() -> tuple:
 def delinearization() -> object:
     """The isl map taking a flat address back to an index pair, row-major.
 
-    It is built from :func:`loopty.idx.delinearize`'s own terms, floor division
+    It is built from :func:`loopty.ir.idx.delinearize`'s own terms, floor division
     and remainder, so what isl is asked about is what the library computes.
     """
     import islpy as isl
     from pymbolic.primitives import Variable
 
-    from loopty.idx import delinearize, isl_expr
+    from loopty.ir.idx import delinearize, isl_expr
 
     row, column = delinearize(Variable("a"), (Fin[ROWS], Fin[COLS]), "C")
     return isl.Map(
@@ -130,8 +130,8 @@ def layout_ledger() -> object:
     import islpy as isl
     from lanky.ledger import Fact, Ledger, Status
 
-    from loopty.idx import Layout
-    from loopty.oracle import Bijective, IslOracle, Subset
+    from loopty.ir.idx import Layout
+    from loopty.verify.oracle import Bijective, IslOracle, Subset
 
     c_order, f_order = layout_maps()
     delin = delinearization()
@@ -221,8 +221,8 @@ def main() -> int:
     """Print the normalization, the layouts, the views, and the transpose."""
     from pymbolic.primitives import Variable
 
-    from loopty.executor import LoopyExecutor, differences
-    from loopty.idx import normalize
+    from loopty.backends.executor import LoopyExecutor, differences
+    from loopty.ir.idx import normalize
 
     product = Fin[Variable("n") * Variable("m")]
     print(f"normalize(Fin[n * m]) = {normalize((product,))}")

@@ -22,12 +22,12 @@ from loopty import (
     reduce_sum,
     scratch,
 )
-from loopty.compiled import Compiled
-from loopty.cost_model import (
+from loopty.backends.compiled import Compiled
+from loopty.perf.cost_model import (
     PERF_WARNINGS_ENV,
     emit_perf_warnings_for_kernel,
 )
-from loopty.tools import (
+from loopty.perf.tools import (
     CostModelReport,
     DeviceProfile,
     PerfDiagnostic,
@@ -187,15 +187,15 @@ def _vec_c_tune(
 
 
 def test_device_profiles_and_exports() -> None:
-    import loopty.compiled
-    import loopty.cost_model
-    import loopty.device_contract
+    import loopty.backends.compiled
+    import loopty.backends.device_contract
+    import loopty.perf.cost_model
 
     assert loopty.PerformanceWarning is PerformanceWarning
-    assert loopty.tools.PerformanceWarning is PerformanceWarning
-    assert loopty.compiled.PerformanceWarning is PerformanceWarning
-    assert loopty.device_contract.PerformanceWarning is PerformanceWarning
-    assert loopty.cost_model.PerformanceWarning is PerformanceWarning
+    assert loopty.perf.tools.PerformanceWarning is PerformanceWarning
+    assert loopty.backends.compiled.PerformanceWarning is PerformanceWarning
+    assert loopty.backends.device_contract.PerformanceWarning is PerformanceWarning
+    assert loopty.perf.cost_model.PerformanceWarning is PerformanceWarning
 
     gpu = DeviceProfile.preset("generic_gpu")
     assert gpu.kind == "gpu"
@@ -716,8 +716,8 @@ def test_compiled_init_emits_perf_warning_once_per_core(monkeypatch) -> None:
     fake_executor = SimpleNamespace()
     monkeypatch.setattr(Compiled, "_build", lambda self, ex: None)
 
-    import loopty.executor as exec_mod
-    import loopty.lower as lower_mod
+    import loopty.backends.executor as exec_mod
+    import loopty.backends.lower as lower_mod
 
     monkeypatch.setattr(lower_mod, "require_pyopencl", lambda knl: None)
 
@@ -755,7 +755,7 @@ def test_compiled_init_emits_perf_warning_once_per_core(monkeypatch) -> None:
 # }}}
 
 
-# {{{ 8. Integration with loopty.tools.inspect & loopty.tools.tune
+# {{{ 8. Integration with loopty.perf.tools.inspect & loopty.perf.tools.tune
 
 
 def test_inspect_includes_cost_model_and_formatted_summary() -> None:

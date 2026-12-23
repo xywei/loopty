@@ -14,7 +14,7 @@ from lanky.check import import_path
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 
 @kernel
@@ -102,7 +102,7 @@ def _cooperative(schedule, n, variant):
     """
     import loopy as lp
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     _, lanes, _, side = _plans[variant]
     tile = lanes * side
@@ -155,7 +155,7 @@ def _source(fn, variant, n):
 def evidence():
     """Check the algebraic proposal and the individual launch schedules."""
     from benchmarks.experiments.egraphs import ContractionSearch, propose
-    from loopty.proof_gate import proof_gate
+    from loopty.verify.proof_gate import proof_gate
 
     bench = import_path(str(Path(__file__).with_name("sum_factorization.py")))
     base = Schedule(bench.dense, target="c")

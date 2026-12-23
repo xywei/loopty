@@ -19,8 +19,8 @@ from examples.cuda.hopper.mma import mma_bf16_64x128
 from loopy.diagnostic import LoopyError
 from loopy.target.cuda import vec
 
-from loopty.cuda import CudaTarget
-from loopty.cuda.collectives import CollectiveCallable, Operand
+from loopty.backends.cuda import CudaTarget
+from loopty.backends.cuda.collectives import CollectiveCallable, Operand
 
 
 def _tile_kernel(
@@ -193,7 +193,7 @@ def test_a_target_without_the_architecture_is_refused_in_words() -> None:
 
 
 def test_the_build_takes_the_architecture_from_the_target() -> None:
-    from loopty.cuda.build import build_kernel
+    from loopty.backends.cuda.build import build_kernel
 
     with pytest.raises(ValueError, match="names no architecture"):
         build_kernel(_tile_kernel(target=lp.CudaTarget()))
@@ -269,7 +269,7 @@ def test_the_group_index_must_be_passed_as_it_is(group: str) -> None:
 
 
 def test_collective_reads_its_contract_from_the_keywords() -> None:
-    from loopty.cuda import collective, group_index, registers, shared
+    from loopty.backends.cuda import collective, group_index, registers, shared
 
     @collective("ns::f", header="h.cuh", threads=128, archs=("sm_80",),
                 acc=registers("float32", 4, written=True),
@@ -287,7 +287,7 @@ def test_collective_reads_its_contract_from_the_keywords() -> None:
 
 
 def test_collective_refuses_operands_that_do_not_name_the_arguments() -> None:
-    from loopty.cuda import collective, registers
+    from loopty.backends.cuda import collective, registers
 
     with pytest.raises(TypeError, match="Name each argument once"):
         @collective("ns::f", header="h.cuh", threads=128, archs=("sm_80",),

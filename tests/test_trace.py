@@ -9,8 +9,8 @@ from lanky.prelude import Nat, Real
 from lanky.terms import evaluate_annotations, render
 
 from loopty import Arr, Fin, reduce_sum
-from loopty.term import Reduction
-from loopty.trace import TraceError, accesses_in, reductions_in, trace
+from loopty.ir.term import Reduction
+from loopty.ir.trace import TraceError, accesses_in, reductions_in, trace
 
 
 def term_of(fn):
@@ -283,7 +283,7 @@ def test_statements_are_recorded_in_source_order_with_their_position() -> None:
 
 
 def test_an_if_skips_the_out_of_range_read_under_plain_python() -> None:
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     values = Arr.from_numpy([1.0, 2.0, 3.0])
     out = Arr.zeros(3)
@@ -775,7 +775,7 @@ def test_what_branches_and_reductions_bind_is_not_state() -> None:
 
 def test_plain_python_runs_the_carried_sum_as_written() -> None:
     # Both checks are trace-time only; the native run is the reference.
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     x = Arr.from_numpy([0.0, 1.0, 2.0, 3.0])
     y = Arr.zeros(1)
@@ -1088,7 +1088,7 @@ def test_a_list_holding_a_closed_loops_values_is_not_state() -> None:
 
 def test_plain_python_runs_the_list_counter_as_written() -> None:
     # The refusal is trace-time only; the native run is the reference.
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     def counted(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         state = [0]
@@ -1137,7 +1137,7 @@ def test_a_whole_array_stored_into_a_cell_is_refused() -> None:
     # The statement's right-hand side used to be the symbolic array itself,
     # SymArr(u: ...), where natively numpy refuses to store a sequence in a
     # cell. A domain and a list of values were recorded the same way.
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     def whole(u: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         for i in u.dom:
@@ -1187,7 +1187,7 @@ def test_an_array_held_a_generator_or_a_dict_stored_into_a_cell_is_refused() -> 
     # Each traced, with the object itself as the statement's right-hand side,
     # and the trace-faithful fact was left assumed; natively numpy refuses
     # each of them for a cell of Real.
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     held = Arr.from_numpy(np.ones(2))
 
@@ -1225,7 +1225,7 @@ def test_a_sequence_stored_into_a_cell_of_bool_is_refused_for_what_it_does() -> 
     # one cell either.
     from lanky.prelude import Bool
 
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     def boxed(u: Arr[Fin[n], Real], b: Arr[Fin[n], Bool]):  # noqa: F821
         for i in u.dom:
@@ -1317,7 +1317,7 @@ def test_a_reduction_condition_that_reads_data_masks_the_term() -> None:
     # The condition used to be dropped from the domain without a word, and the
     # term summed every x[j] where the body sums the positive ones; then it
     # was refused. It masks the term now (tests/test_sum_conditions.py).
-    from loopty.trace import Masked
+    from loopty.ir.trace import Masked
 
     def positive(x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):  # noqa: F821
         y[0] = reduce_sum(x[j] for j in x.dom if x[j] > 0)
@@ -1640,7 +1640,7 @@ def test_a_random_draw_is_refused() -> None:
 def test_the_call_watch_is_off_once_a_trace_ends() -> None:
     import sys
 
-    from loopty.trace import _CallWatch
+    from loopty.ir.trace import _CallWatch
 
     term_of(axpy)
     if _CallWatch.tool is not None:
@@ -1763,7 +1763,7 @@ def test_a_condition_the_trace_can_evaluate_is_pythons_own() -> None:
 def test_a_reduction_condition_against_a_real_scalar_masks_the_term() -> None:
     # isl would read a as an integer, so the condition is no constraint of
     # the domain; it stays in the term rather than being dropped.
-    from loopty.trace import Masked
+    from loopty.ir.trace import Masked
 
     def partial(a: Real, x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):  # noqa: F821
         y[0] = reduce_sum(x[j] for j in x.dom if j < a)
@@ -1832,7 +1832,7 @@ def test_a_guard_that_is_a_bool_runs_natively() -> None:
             if ~(x[i] > 0.0) & (i + 1 < y.dom.size):
                 y[i] = 1.0
 
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     y = Arr.zeros(4)
     Kernel(complement)(Arr.from_numpy(np.array([1.0, -1.0, 0.0, -2.0])), y)
@@ -1843,7 +1843,7 @@ def test_a_guard_under_a_false_guard_is_not_asked_natively() -> None:
     # At i = n - 1 the outer guard is false and the read of w[i + 1] is out of
     # range, which a masked read answers with the integer 0: nothing under the
     # outer guard is written there, whatever the inner one says.
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     def weighted(w: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         for i in y.dom:
@@ -2045,7 +2045,7 @@ def site_packages(tmp_path, monkeypatch, request):
     import textwrap
 
     # The module, not the function loopty exports under the same name.
-    tracing = importlib.import_module("loopty.trace")
+    tracing = importlib.import_module("loopty.ir.trace")
     site = tmp_path / "site-packages"
     site.mkdir()
     roots = tracing._library_roots()
@@ -2098,7 +2098,7 @@ def test_a_print_in_an_installed_kernel_is_refused(site_packages) -> None:
     """,
         }
     )
-    from loopty.trace import _library_file
+    from loopty.ir.trace import _library_file
 
     module = load("installed_chatty.kernels")
     assert _library_file(module.__file__)
@@ -2219,7 +2219,7 @@ def test_a_namespace_package_is_not_all_the_kernels(site_packages) -> None:
     """,
         }
     )
-    from loopty.trace import _own_of
+    from loopty.ir.trace import _own_of
 
     module = load("installed_ns.alpha.kernels")
     assert _own_of(module.relayed).package == "installed_ns.alpha"
@@ -2239,7 +2239,7 @@ def test_an_installed_kernel_file_checked_by_path_keeps_its_package(
 
     from lanky.check import import_path
 
-    from loopty.trace import _own_of
+    from loopty.ir.trace import _own_of
 
     load = site_packages(
         {
@@ -2290,7 +2290,7 @@ def test_an_installed_kernel_file_checked_by_path_keeps_its_package(
 def test_library_code_is_decided_by_module() -> None:
     import logging
 
-    from loopty.trace import _library, _Own
+    from loopty.ir.trace import _library, _Own
 
     own = _Own("mykernels.stencil", "mykernels")
     site = "/opt/site-packages"
@@ -2302,7 +2302,7 @@ def test_library_code_is_decided_by_module() -> None:
     # A kernel defined in a module of loopty's own is only that module.
     inside = _Own("loopty.examples", None)
     assert not _library("loopty.examples", "/src/loopty/examples.py", inside)
-    assert _library("loopty.trace", "/src/loopty/trace.py", inside)
+    assert _library("loopty.ir.trace", "/src/loopty/trace.py", inside)
 
 
 # }}}
@@ -2423,7 +2423,7 @@ def test_a_ragged_type_no_array_is_built_as_is_refused_where_it_is_traced(
 def test_a_ragged_type_no_array_is_built_as_is_refused_by_a_native_call() -> None:
     # The native call reads the same types, and refuses the annotation alike,
     # before its contract would look for the counts' one axis.
-    from loopty.kernel import Kernel
+    from loopty.ir.kernel import Kernel
 
     with pytest.raises(TraceError, match="is ragged in axis 2 of 3"):
         Kernel(two_axis_reads)(

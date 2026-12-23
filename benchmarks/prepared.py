@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import loopty.compiled as current
+import loopty.backends.compiled as current
 from benchmarks.fixtures.packed_product import packed_product
 
 

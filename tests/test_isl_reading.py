@@ -6,7 +6,7 @@ scalars for its bounds check. Its reader raised on a conversion, which kept
 every subscript in 32 bits (#129) and refused a substitution that carried a
 store's conversion into a subscript (#145, in ``test_fusion.py``), and it read
 a constant by its integer part, and a real scalar as an integer, which made
-its bounds check of a guarded access wrong (#137). :mod:`loopty.isl_reading`
+its bounds check of a guarded access wrong (#137). :mod:`loopty.verify.isl_reading`
 makes it decline all three, and the lowering widens a subscript loopy does
 not read as affine with no division as it widens any other integer
 arithmetic.
@@ -36,16 +36,17 @@ from loopy.diagnostic import ExpressionToAffineConversionError, LoopyIndexError
 from loopy.symbolic import PwAffEvaluationMapper, TypeCast, guarded_aff_from_expr
 from pymbolic.mapper import UnsupportedExpressionError
 
-from loopty import Arr, Fin, Schedule, isl_reading, kernel
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.isl_reading import (
+from loopty import Arr, Fin, Schedule, kernel
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.verify import isl_reading
+from loopty.verify.isl_reading import (
     ReadingsInactive,
     active,
     affine_form,
     declining,
     read_as_affine,
 )
-from loopty.named import NAMEDISL, as_isl, reads_over
+from loopty.verify.named import NAMEDISL, as_isl, reads_over
 
 
 def agrees(kern, make) -> None:
@@ -65,7 +66,7 @@ def over(*names: str):
     """What loopy's reader reads over, for a space of ``names``.
 
     The space itself on loopy 2025.2; on loopy main, a mapping from each name
-    to its affine expression, namedisl's (:func:`loopty.named.reads_over`).
+    to its affine expression, namedisl's (:func:`loopty.verify.named.reads_over`).
     """
     return reads_over(isl.Space.create_from_names(isl.DEFAULT_CONTEXT, set=list(names)))
 
@@ -151,11 +152,11 @@ def loopys_own_reading_of(space, i: prim.Variable) -> None:
 
 
 def test_running_a_kernel_leaves_loopys_own_readings_in_place() -> None:
-    # Importing loopty and loopty.lower installed the readings in loopy for
+    # Importing loopty and loopty.backends.lower installed the readings in loopy for
     # the whole process, so every other loopy user in it (sumpy, pytential,
     # Volumential) had its kernels read with them, and loopy's bounds check
     # could refuse a kernel of theirs it accepted without loopty.
-    import loopty.lower  # noqa: F401
+    import loopty.backends.lower  # noqa: F401
 
     loopys_own()
     agrees(
@@ -169,7 +170,7 @@ def test_running_a_kernel_leaves_loopys_own_readings_in_place() -> None:
 
 def test_importing_loopty_and_running_a_kernel_installs_nothing(tmp_path) -> None:
     # In a fresh process, so that what loopy had is known before loopty is
-    # imported: the same objects are in place after loopty, loopty.lower and
+    # imported: the same objects are in place after loopty, loopty.backends.lower and
     # a run of a kernel through the executor, and a kernel of loopy's own
     # with a guard loopy reads still generates.
     script = tmp_path / "fresh.py"
@@ -193,12 +194,12 @@ def test_importing_loopty_and_running_a_kernel_installs_nothing(tmp_path) -> Non
 
             before = own()
             import loopty
-            import loopty.lower
+            import loopty.backends.lower
             assert own() == before, "importing loopty changed loopy"
 
             from lanky.prelude import Real
             from loopty import Arr, Fin, kernel
-            from loopty.executor import LoopyExecutor
+            from loopty.backends.executor import LoopyExecutor
 
             @kernel
             def index_square(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
@@ -683,7 +684,7 @@ def test_an_index_sum_loopy_reads_with_a_division_runs_past_2_to_the_31(
             from lanky.prelude import Real
 
             from loopty import Arr, Fin, kernel
-            from loopty.executor import LoopyExecutor
+            from loopty.backends.executor import LoopyExecutor
 
             @kernel
             def half_on(
@@ -908,7 +909,7 @@ def test_loopys_refusal_under_a_guard_it_does_not_read_names_the_fix() -> None:
     # instruction 'S0', with neither the guard nor a fix named. The refusal
     # names both, and the guard over integers that keeps the access in
     # bounds, which loopy reads; it is loopy's LoopyIndexError still.
-    from loopty.refusal import GuardNotRead
+    from loopty.verify.refusal import GuardNotRead
 
     for kern, guard, fix in (
         (half_guard, "'i*0.5 < 2'", "'if i <= y.dom.size - 5:'"),

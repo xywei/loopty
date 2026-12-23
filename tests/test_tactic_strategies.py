@@ -7,7 +7,7 @@ import subprocess
 import sys
 import types
 
-from loopty.tactic_strategies import (
+from loopty.verify.tactic_strategies import (
     IdentitySumStrategy,
     RadixTacticStrategy,
     bounds_proof,
@@ -19,9 +19,10 @@ from loopty.tactic_strategies import (
 
 
 def test_tactic_strategies_zero_heavy_top_level_imports() -> None:
-    """Importing ``loopty.tactic_strategies`` must not load heavy dependencies."""
+    """Importing ``loopty.verify.tactic_strategies`` must not load heavy dependencies.
+    """
     probe = (
-        "import sys; import loopty.tactic_strategies; "
+        "import sys; import loopty.verify.tactic_strategies; "
         "heavy = {'numpy', 'islpy', 'loopy', 'pyopencl', 'pymbolic', 'lanky'}; "
         "loaded = sorted(heavy & set(sys.modules)); "
         "assert not loaded, f'heavy imports loaded: {loaded}'"
@@ -208,7 +209,7 @@ def test_compose_theorem_standing_uses_fact_is_cited() -> None:
     """compose._theorem_standing detects cited claims via Fact.is_cited."""
     from lanky.ledger import Fact, Status
 
-    from loopty.compose import _theorem_standing
+    from loopty.ir.compose import _theorem_standing
 
     cited_fact = Fact(
         id="cited-demo",

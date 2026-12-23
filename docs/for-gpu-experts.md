@@ -42,7 +42,7 @@ Map `g.0` and `l.0` explicitly when you want exact control over work-group dimen
 ```python
 import numpy as np
 from loopty import Arr, Dim, Schedule, kernel
-from loopty.tools import analyze_schedule
+from loopty.perf.tools import analyze_schedule
 
 N = Dim("N")
 
@@ -84,9 +84,9 @@ Start from a 6-line mathematical GEMM:
 ```python
 import numpy as np
 from loopty import Arr, Schedule, dims, kernel, reduce_sum
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.stdlib.transforms import tile_2d_local
-from loopty.tools import analyze_schedule
+from loopty.perf.tools import analyze_schedule
 
 M, K, N = dims("M K N")
 
@@ -265,7 +265,7 @@ Slot reuse is synchronized strictly with OpenCL events (`copy_evt -> compute_evt
 Turn occupancy, scratchpad, register, and coalescing targets into unit tests that run on any CPU CI runner:
 
 ```python
-from loopty.tools import assert_perf_budget, inspect
+from loopty.perf.tools import assert_perf_budget, inspect
 
 # Full inspection report (static __local/__private bytes, barrier sites, cost model, code):
 print(inspect(sched))

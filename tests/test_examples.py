@@ -364,7 +364,7 @@ def test_the_device_schedule_of_spmv_is_legal_and_not_buildable() -> None:
     # Every cast is decided: the transformation preserves the meaning of the
     # program. What it does not survive is code generation, on a device as much
     # as on C, which the schedule now reports instead of leaving to loopy.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import UnbuildableSchedule
 
     module = _module("spmv")
@@ -391,7 +391,7 @@ def test_one_row_per_group_is_the_schedule_that_does_build(plain_opencl) -> None
     # sequential, so nothing asks for a hardware axis inside it. It builds for
     # a device (loopy's plain OpenCL target stands in for one here), and not
     # for C, which has no hardware axes at all (#47).
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     module = _module("spmv")
     schedule = module.rows_parallel()
@@ -481,7 +481,7 @@ def test_the_stencil_in_diamond_coordinates_agrees_with_the_native_run() -> None
     # body rather than a numpy reference: the diamond, and rectangles in it,
     # which are the diamonds of diamond tiling. The approx tolerance allows
     # rounding; the difference is none.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     module = _module("stencil_skew")
@@ -585,7 +585,7 @@ def test_the_wave_schedules_emit_one_text_whatever_the_hash_seed(tmp_path) -> No
     # runs in a process of its own with no code cache to serve another's.
     script = (
         "from lanky.check import import_path\n"
-        "from loopty.executor import emit_code\n"
+        "from loopty.backends.executor import emit_code\n"
         f"module = import_path({str(_path('wavefront_acoustic'))!r})\n"
         "for make in (module.wavefront_schedule, module.diamond_schedule,\n"
         "             module.offset_diamond_schedule):\n"
@@ -677,7 +677,7 @@ def test_the_time_first_diamond_is_accepted_and_agrees_bit_for_bit() -> None:
     # generates code that computes what the native body computes. The
     # differential compares at the approx tolerance; the hand recurrence is
     # compared exactly, at sizes of both parities.
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     module = _module("wavefront_acoustic")
     schedule = module.diamond_schedule()
@@ -705,8 +705,8 @@ def test_the_wave_diamond_compiles_to_loops_with_no_parity_test() -> None:
     # nothing. The kernel now counts b's steps, b = 2*b_step - a: its domain
     # has no holes, the code has no parity test, and it still agrees with the
     # hand recurrence bit for bit, at sizes of both parities (the test above).
-    from loopty.executor import emit_code
-    from loopty.named import as_isl_set, domains_of
+    from loopty.backends.executor import emit_code
+    from loopty.verify.named import as_isl_set, domains_of
 
     module = _module("wavefront_acoustic")
     for nt, nx in [(3, 4), (5, 7), (16, 32)]:
@@ -738,9 +738,9 @@ def test_the_offset_diamond_tiles_the_pair_and_agrees_bit_for_bit() -> None:
     # sits half a step after S0 along the diamond, every dependence becomes
     # (0, 1), (1, 0) or (1, 1) in (a, b), and the rectangles are legal. affine
     # refused a map per statement before (#46).
-    from loopty.executor import LoopyExecutor
-    from loopty.named import as_isl_set, domains_of
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
+    from loopty.verify.named import as_isl_set, domains_of
 
     module = _module("wavefront_acoustic")
     schedule = module.offset_diamond_schedule()
@@ -781,7 +781,7 @@ def test_the_offset_diamond_tiles_the_pair_and_agrees_bit_for_bit() -> None:
 
 @pytest.mark.parametrize(("nt", "nx", "side"), ((5, 8, 4), (6, 9, 7)))
 def test_acoustic_source_order_diamond_preserves_both_fields(nt, nx, side):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     wave = _module("wavefront_acoustic")
     tiled = wave.source_order_diamond_schedule(nt, nx, side)
@@ -813,7 +813,7 @@ def test_the_layout_questions_are_all_decided_by_isl() -> None:
 def test_the_product_index_type_normalizes_into_two_axes() -> None:
     from pymbolic.primitives import Variable
 
-    from loopty.idx import Fin, normalize
+    from loopty.ir.idx import Fin, normalize
 
     axes = normalize((Fin[Variable("n") * Variable("m")],))
     assert [str(axis) for axis in axes] == ["Fin(n)", "Fin(m)"]

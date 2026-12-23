@@ -28,9 +28,9 @@ from loopty import (
 )
 from loopty.derive import accuracy, predicates, series, structured
 from loopty.derive._core import DerivationRefusal
+from loopty.ir.term import placed
 from loopty.migrate.verify import _check_formal_obligations
 from loopty.schedule import IllegalCast
-from loopty.term import placed
 
 n, p = dims("n p")
 

@@ -1988,7 +1988,7 @@ def _compile_loopty_kernel(source: str, kernel_name: str) -> Any:
     import islpy  # noqa: F401 - ensure C extensions load before kernel tracing
     import loopy  # noqa: F401
 
-    import loopty.trace  # noqa: F401
+    import loopty.ir.trace  # noqa: F401
     from loopty import Arr, Fin, Real, Schedule, kernel  # noqa: F401
     from loopty.math import bessel_j, bessel_y, cos, exp, expm1, log, sin, sqrt
 
@@ -2661,7 +2661,7 @@ class TaylorRecurrenceResult:
         (indexed as ``D[n, b]`` with ``a = n - b``).
         """
         from loopty import Arr
-        from loopty.executor import LoopyExecutor
+        from loopty.backends.executor import LoopyExecutor
 
         p_val = self.order if order is None else order
         if len(point) != self.dim:
@@ -2823,7 +2823,7 @@ def derive_pde_taylor_recurrence(
     # 2. ISL static verification of the synthesized Loopty @kernel
     from lanky.ledger import Status
 
-    from loopty.typing import decided_facts
+    from loopty.verify.typing import decided_facts
 
     facts = decided_facts(knl.term)
     isl_total = len(facts)

@@ -1,8 +1,8 @@
 import pytest
 
 from loopty import Schedule
-from loopty.storage import UnsupportedStoragePlan
-from loopty.transfers import Space, transfers
+from loopty.pipeline.transfers import Space, transfers
+from loopty.schedule.storage import UnsupportedStoragePlan
 from test_movement import scale as k
 
 

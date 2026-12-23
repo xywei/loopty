@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Schedule
-from loopty.executor import LoopyExecutor
-from loopty.xp import program_source
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.xp import program_source
 
 pytest.importorskip("pytato.transform.lower_to_index_lambda")
 

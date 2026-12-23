@@ -1,4 +1,4 @@
-"""Tests for ``loopty.out_of_core`` 3-queue triple-buffered ring streaming."""
+"""Tests for ``loopty.pipeline.out_of_core`` 3-queue triple-buffered ring streaming."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import pytest
 from lanky.ledger import Status
 
 from loopty import Arr, Fin, Nat, Real, Schedule, kernel
-from loopty.out_of_core import (
+from loopty.pipeline.out_of_core import (
     ChunkPartition,
     ChunkSpec,
     OutOfCoreStats,
@@ -82,11 +82,12 @@ def _ref_stencil_3pt(x: np.ndarray) -> np.ndarray:
 
 
 def test_importing_out_of_core_is_completely_lazy() -> None:
-    """``import loopty.out_of_core`` pulls in no heavy solver/backend modules."""
+    """``import loopty.pipeline.out_of_core`` pulls in no heavy solver/backend modules.
+    """
     probe = (
         "import sys\n"
         "import loopty\n"
-        "import loopty.out_of_core\n"
+        "import loopty.pipeline.out_of_core\n"
         "heavy = ('loopy', 'islpy', 'pyopencl', 'lanky', 'numpy', 'cupy', 'cuda')\n"
         "loaded = [m for m in heavy if m in sys.modules]\n"
         "assert not loaded, loaded\n"

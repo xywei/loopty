@@ -4,8 +4,8 @@ from dataclasses import replace
 
 from examples.accelerator import adapter
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 
 
 def ordering(program: adapter.Program) -> ExecutionPlan:

@@ -108,7 +108,7 @@ class SeriesDerivationResult:
 
     def run(self, **kwargs: Any) -> dict[str, Any]:
         """Compile and run :attr:`kernel` via Loopty's native C executor."""
-        from loopty.executor import LoopyExecutor
+        from loopty.backends.executor import LoopyExecutor
 
         return LoopyExecutor().run(self.kernel, **kwargs)
 
@@ -124,7 +124,7 @@ def _verify_kernel_isl(
     """
     from lanky.ledger import Status
 
-    from loopty.typing import decided_facts, refuted_text
+    from loopty.verify.typing import decided_facts, refuted_text
 
     isl_facts = decided_facts(knl.term)
     details = refuted_text(isl_facts)
@@ -492,7 +492,7 @@ def continued_fraction(
     loop_steps = n_steps - 1 if first_step is not None else n_steps
 
     def cf_expr(xv: Any) -> Any:
-        from loopty.trace import current_tracer
+        from loopty.ir.trace import current_tracer
 
         if current_tracer() is not None:
             f_s = scratch((1,), dtype=T)
@@ -1324,7 +1324,7 @@ class RegimeSpec:
 
 def _make_interval_guard_class() -> type:
     """Lazily construct ``IntervalGuard`` compatible with ``Schedule.fast_path``."""
-    from loopty.guards import Aligned
+    from loopty.schedule.guards import Aligned
 
     @dataclass(frozen=True, init=False)
     class _IntervalGuard(Aligned):
@@ -1383,7 +1383,8 @@ def _make_interval_guard_class() -> type:
 
 
 def IntervalGuard(array_name: str, lo: float, hi: float) -> Any:
-    """Create a ``loopty.guards.Guard`` checking ``lo <= arr <= hi`` at runtime."""
+    """Create a ``loopty.schedule.guards.Guard`` checking ``lo <= arr <= hi`` at
+    runtime."""
     cls = _make_interval_guard_class()
     return cls(array_name=array_name, lo=float(lo), hi=float(hi))
 
@@ -1587,7 +1588,7 @@ def stitch_regimes(
     fast_path_meta: dict[str, Any] = {}
     if mode == "fast_path":
         from loopty import Schedule
-        from loopty.guards import DispatchBranch, DispatchSchedule
+        from loopty.schedule.guards import DispatchBranch, DispatchSchedule
 
         guards: list[Any] = []
         regime_kernels: dict[str, Any] = {}
@@ -2639,7 +2640,7 @@ def de_quadrature(
     def _run_helper(params: Any = None) -> Any:
         import numpy as np
 
-        from loopty.executor import LoopyExecutor
+        from loopty.backends.executor import LoopyExecutor
 
         if pass_distances:
             kwargs: dict[str, Any] = {

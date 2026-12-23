@@ -11,9 +11,9 @@ from lanky.terms import evaluate_annotations
 
 from lines import said
 from loopty import Arr, Fin, reduce_sum
-from loopty import typing as rules
-from loopty.oracle import IslOracle, Monotone, Subset
-from loopty.trace import trace
+from loopty.ir.trace import trace
+from loopty.verify import typing as rules
+from loopty.verify.oracle import IslOracle, Monotone, Subset
 
 KERNELS = Path(__file__).parent / "kernels"
 
@@ -917,7 +917,7 @@ def test_a_size_only_an_element_sort_names_is_not_negative() -> None:
     # at nnz = -1, where Fin(nnz + 1) has no points at all.
     from lanky.ledger import Ledger
 
-    from loopty.flow import size_names
+    from loopty.ir.flow import size_names
 
     term, facts = facts_of(offsets_into)
     assert "nnz" in size_names(term)

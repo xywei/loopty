@@ -13,8 +13,8 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, program
-from loopty.executor import emit_code
-from loopty.launches import launch_plan
+from loopty.backends.executor import emit_code
+from loopty.pipeline.launches import launch_plan
 from loopty.stdlib.transforms import compose
 
 

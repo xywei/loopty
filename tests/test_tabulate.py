@@ -11,7 +11,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.math import exp, log
-from loopty.tabulate import (
+from loopty.schedule.tabulate import (
     IllegalTabulate,
     coefficients,
     evaluate,
@@ -206,7 +206,7 @@ def test_panels_and_within_are_one_or_the_other() -> None:
 
 
 def _run(schedule: Schedule, x: np.ndarray) -> np.ndarray:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     out = LoopyExecutor().run(
         schedule, x=Arr.from_numpy(x.copy()), y=Arr.zeros(x.shape)
@@ -232,7 +232,7 @@ def test_inside_the_domain_the_compiled_table_is_the_binary64_evaluation() -> No
 
 
 def test_the_table_agrees_with_the_native_run_at_approx() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     rng = np.random.default_rng(0)
     data = {

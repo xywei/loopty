@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import argparse
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.progress import check_progress
 
 MATCHES = (("send0", "receive1"), ("send1", "receive0"))

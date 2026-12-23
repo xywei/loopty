@@ -1,6 +1,6 @@
 """A kernel called inside another kernel's loop: inlined, with binders of its own.
 
-A kernel body calls a kernel as it calls a function (:mod:`loopty.calls`). A
+A kernel body calls a kernel as it calls a function (:mod:`loopty.ir.calls`). A
 rule, whose return annotation is a sort, returns a value and its call is that
 value; a kernel that writes its parameters is called as a statement and writes
 through what it was given. Traced, the callee's body runs again in the
@@ -38,11 +38,11 @@ from loopty import (
     reduce_sum,
     table,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.faithful import KIND
-from loopty.refusal import RefusedNatively
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.ir.term import Reduction
 from loopty.schedule import IllegalCast
-from loopty.term import Reduction
+from loopty.verify.faithful import KIND
+from loopty.verify.refusal import RefusedNatively
 
 calls = importlib.import_module("kernels.calls")
 
@@ -55,7 +55,7 @@ def _facts(found, kind=None):
 
 
 def _decided(fact):
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     return IslOracle().establish(fact) or fact
 
@@ -514,7 +514,7 @@ def test_a_rule_that_takes_a_function_is_checked_on_drawn_tables() -> None:
 
 
 def test_loopty_run_compiles_a_rule_that_takes_a_function_where_it_is_called() -> None:
-    from loopty.calls import takes_a_function
+    from loopty.ir.calls import takes_a_function
 
     assert takes_a_function(calls.integrate) == "f"
     assert takes_a_function(calls.dot) is None
@@ -1061,7 +1061,7 @@ def test_a_rule_under_a_false_guard_is_not_called_natively() -> None:
 
 
 def test_a_call_on_two_paths_proves_its_row_and_scalar_on_the_union() -> None:
-    from loopty.description import description_of
+    from loopty.ir.description import description_of
 
     @kernel
     def entry(row: Arr[Fin[n], Real], index: Fin[n]) -> Real:  # noqa: F821
@@ -1101,7 +1101,7 @@ def test_a_call_on_two_paths_proves_its_row_and_scalar_on_the_union() -> None:
 
 def _three_runs(caller, inputs, output):
     """``output`` after the native, interpreted and compiled runs of ``caller``."""
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     runs = []
     for run in (
@@ -1847,7 +1847,7 @@ def test_a_callee_reads_through_a_declared_layout() -> None:
 
 def test_a_layout_changed_after_it_was_declared_is_refused_through_a_call() -> None:
     from loopty import layout
-    from loopty.layout import LayoutError
+    from loopty.ir.layout import LayoutError
 
     width = [3]
 
