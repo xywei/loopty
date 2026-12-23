@@ -350,6 +350,14 @@ def test_the_code_that_the_second_fault_needs(body: str, answer: bool) -> None:
     assert HELD_LOOP.can_hit(signature + _LOOP.replace("BODY", body)) is answer
 
 
+def test_a_group_of_open_size_can_hit_the_first_fault() -> None:
+    fixed = "__kernel void __attribute__ ((reqd_work_group_size(8, 1, 1))) f(int n)\n"
+    body = "{\n  y[lid(0)] = 1;\n}"
+    assert not TWICE.can_hit(fixed + body)
+    assert TWICE.can_hit("__kernel void f(int n)\n" + body)
+    assert TWICE.can_hit(fixed + "{\n  if (n > 0)\n    y[lid(0)] = 1;\n}")
+
+
 def test_the_programs_have_what_their_fault_needs() -> None:
     assert TWICE.can_hit(TWICE.code)
     assert HELD_LOOP.can_hit(HELD_LOOP.code)

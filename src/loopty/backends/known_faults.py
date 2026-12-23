@@ -95,7 +95,11 @@ class KnownFault:
 
 
 def _has_a_condition(code: str) -> bool:
-    return re.search(r"\bif \(", code) is not None
+    """Whether there is an ``if``, or a work-group whose size the kernel leaves open.
+
+    PoCL makes a loop with conditions of its own for such a group.
+    """
+    return " if (" in code or "reqd_work_group_size" not in code
 
 
 @dataclass
