@@ -22,6 +22,16 @@ All notable changes to loopty are recorded here. The format follows
   of what checks it. What cannot be read for its content is checked in every
   process, and `startup` on the compiled kernel says why.
 
+### Changed
+
+- **A kernel may write a cell of its own array more than once** (part of #727).
+  For an array declared in the kernel's body, or made with `scratch(...)`, such
+  a statement was reported as refuted under `disjoint-writes`. It now gets an
+  `overwrites` fact, decided by isl: the writes to one cell run one after
+  another in the source order. Parameters, `scratch(..., memory="local")`
+  arrays, a program's buffers and the locals of a kernel that calls another are
+  as strict as before. `scratch(...)` arrays also get a `definedness` fact now.
+
 ### Fixed
 
 - **Four steps could reorder reads and writes of one cell and return wrong
