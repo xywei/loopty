@@ -1456,7 +1456,7 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
-        from loopty.ir.contract import argument_array, stored_array, stored_number
+        from loopty.ir.contract import argument_array, stored_number
 
         if self._has_contract_checks:
             self._validate_contract(kwargs)
@@ -1550,6 +1550,7 @@ class NativeCKernel:
                         self.name, src_name, arr, expected_dt,
                         written=not is_const,
                         in_place=partial(_strides_compatible, stride_axes=axes),
+                        held=for_bind,
                     )
                     keepalive.append(arr)
                 bound_arrays[src_name] = arr
@@ -1585,7 +1586,11 @@ class NativeCKernel:
                     or off_arr.dtype != expected_dt
                     or not off_arr.flags.c_contiguous
                 ):
-                    off_arr = stored_array(cname, off_arr, expected_dt)
+                    label = cname if cname in kwargs else f"{src_name}.offsets"
+                    off_arr = argument_array(
+                        self.name, label, off_arr, expected_dt,
+                        written=False, held=for_bind,
+                    )
                     keepalive.append(off_arr)
                 if for_bind and off_arr.size > 0:
                     keepalive.append(off_arr)
@@ -1699,7 +1704,12 @@ class NativeCKernel:
         return c_args, keepalive, bound_buffers
 
     def bind(self, *args: Any, **kwargs: Any) -> BoundNativeCKernel:
-        """Bind fixed host arrays once and return a zero-overhead callable."""
+        """Bind fixed host arrays once and return a zero-overhead callable.
+
+        The callable reads and writes the arrays where they are, so it sees what is
+        written into them later. An input that a call would convert, because its
+        type or its strides are not the kernel's, is refused.
+        """
         merged = self._normalize_call_kwargs(args, kwargs)
         c_args, keepalive, bound_buffers = self._prepare_invocation(
             merged, for_bind=True
