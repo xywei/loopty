@@ -2564,11 +2564,16 @@ def _schulten_gordon_wigner3j_kernel(
     """Schulten--Gordon midpoint-matched bidirectional 3-term recurrence for
     Wigner ``3j`` symbols ``(j1, j2, j3; -(m2+m3), m2, m3)`` for
     ``j1 = j_min .. j_min + N - 1`` (DLMF §34.19, Schulten & Gordon 1975).
+
+    The range must be the whole one: ``j_min = max(|j2 - j3|, |m2 + m3|)`` and
+    ``j_min + N - 1 = j2 + j3``.
     """
     up: Arr[Fin[N], Real]
     dn: Arr[Fin[N], Real]
     norm2: Arr[Fin[1], Real]
     ratio: Arr[Fin[1], Real]
+    both: Arr[Fin[1], Real]
+    size: Arr[Fin[1], Real]
 
     m1 = -(m2 + m3)
     mid = N // 2
@@ -2592,7 +2597,7 @@ def _schulten_gordon_wigner3j_kernel(
                     - j3 * (j3 + 1) * m1
                     - j_prev * (j_prev + 1) * (m3 - m2)
                 )
-                denom_0 = where(j2 == 0, 1.0, sqrt(1.0 * j2 * (j2 + 1)))
+                denom_0 = where(j2 == 0, 1.0, 2.0 * sqrt(1.0 * j2 * (j2 + 1)))
                 denom_1 = j_prev * a_p1
                 up[1] = where(
                     j_prev == 0,
@@ -2631,10 +2636,10 @@ def _schulten_gordon_wigner3j_kernel(
                     0.0,
                 )
 
-    # Downward pass: k = N-1 down to mid
+    # Downward pass: k = N-1 down to mid - 1
     for t in Fin[N]:
         k = N - 1 - t
-        if k >= mid:
+        if k + 1 >= mid:
             if t == 0:
                 dn[k] = 1.0
             elif t == 1:
@@ -2684,14 +2689,18 @@ def _schulten_gordon_wigner3j_kernel(
                     0.0,
                 )
 
-    ratio[0] = 1.0
+    # Match the passes on two neighbours. One of the two values may be zero,
+    # for instance by parity when m1 = m2 = m3 = 0, but never both.
+    both[0] = 0.0
+    size[0] = 0.0
     for k in Fin[N]:
         if k == mid:
-            ratio[0] = where(
-                abs(up[k]) > 1e-30,
-                dn[k] / where(abs(up[k]) > 1e-30, up[k], 1.0),
-                1.0,
-            )
+            both[0] = both[0] + up[k] * dn[k]
+            size[0] = size[0] + up[k] * up[k]
+        elif k + 1 == mid:
+            both[0] = both[0] + up[k] * dn[k]
+            size[0] = size[0] + up[k] * up[k]
+    ratio[0] = both[0] / where(size[0] > 0.0, size[0], 1.0)
 
     for k in Fin[N]:
         if k < mid:

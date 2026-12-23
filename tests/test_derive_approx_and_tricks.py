@@ -702,7 +702,7 @@ def power_sum(
     c: Arr[Fin[K], np.float64], x: Arr[Fin[N], np.float64], out: Arr[Fin[N], np.float64]
 ):
     for i in out.dom:
-        out[i] = reduce_sum(c[k] * x[i] ** k for k in Fin[K])
+        out[i] = reduce_sum(c[k] * x[i] ** k for k in c.dom)
 
 
 def test_decasteljau_tells_the_points_from_the_coefficients() -> None:

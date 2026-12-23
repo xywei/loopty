@@ -27,6 +27,7 @@ Covers all three Wave F modules:
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -533,6 +534,13 @@ def test_dct_dst_and_bluestein_prime_n() -> None:
     out_dct = np.zeros(16)
     res_dct.compile()(x=x16, log2_n=4, out=out_dct)
     assert np.max(np.abs(out_dct - sfft.dct(x16, type=2))) < 1e-13
+    # The same kernel on one value: the halves of the reordering share a cell.
+    for mode, reference in (("dct2", sfft.dct), ("dst2", sfft.dst)):
+        one = np.zeros(1)
+        dct_bluestein_reduce(mode=mode, n=16).compile()(
+            x=np.array([0.7]), log2_n=0, out=one
+        )
+        assert abs(one[0] - reference(np.array([0.7]), type=2)[0]) < 1e-15
 
     res_dst = dct_bluestein_reduce(mode="dst2", n=16)
     _assert_valid_evidence(
@@ -738,15 +746,7 @@ def test_regge_racah_fold_wigner3j() -> None:
     _assert_valid_evidence(
         res_w, expected_name="regge_racah_fold", expected_tier="AccuracyRescue"
     )
-    j2, j3, m2, m3 = 4, 5, -2, 1
-    m1 = -(m2 + m3)
-    j_min = max(abs(j2 - j3), abs(m1))
-    j_max = j2 + j3
-    n_j = j_max - j_min + 1
-    w3j = np.zeros(n_j)
-    res_w.compile()(j2=j2, j3=j3, m2=m2, m3=m3, j_min=j_min, out=w3j)
-
-    def exact_w3j(j1: int) -> float:
+    def exact_w3j(j1: int, j2: int, j3: int, m1: int, m2: int, m3: int) -> float:
         tri = math.sqrt(
             math.factorial(j1 + j2 - j3)
             * math.factorial(j1 - j2 + j3)
@@ -779,11 +779,22 @@ def test_regge_racah_fold_wigner3j() -> None:
             )
         return pref * total
 
-    ref_w3j = np.array([exact_w3j(j_min + k) for k in range(n_j)])
-    assert np.max(np.abs(w3j - ref_w3j)) < 1e-13
-    # Orthogonality sum_{j1} (2*j1 + 1) * W3j^2 == 1
-    weights = 2 * np.arange(j_min, j_max + 1) + 1
-    assert abs(float(np.sum(weights * w3j**2)) - 1.0) < 1e-14
+    # Every case with j2, j3 <= 4. It has the ones whose middle value is zero
+    # by parity, and the ones whose range starts at j1 = 0.
+    run = res_w.compile()
+    for j2, j3 in itertools.product(range(5), repeat=2):
+        for m2 in range(-j2, j2 + 1):
+            for m3 in range(-j3, j3 + 1):
+                m1 = -(m2 + m3)
+                j_min = max(abs(j2 - j3), abs(m1))
+                js = range(j_min, j2 + j3 + 1)
+                w3j = np.zeros(len(js))
+                run(j2=j2, j3=j3, m2=m2, m3=m3, j_min=j_min, out=w3j)
+                ref = np.array([exact_w3j(j1, j2, j3, m1, m2, m3) for j1 in js])
+                assert np.max(np.abs(w3j - ref)) < 1e-13, (j2, j3, m2, m3)
+                # Orthogonality sum_{j1} (2*j1 + 1) * W3j^2 == 1
+                weights = 2 * np.array(js) + 1
+                assert abs(float(np.sum(weights * w3j**2)) - 1.0) < 1e-13
 
 
 # =========================================================================

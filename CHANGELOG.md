@@ -24,6 +24,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **Transforms now refuse a result that isl refutes** (#727). `batch`,
+  `split_complex`, `fold_symmetric`, `ring_buffer`, fusion, every
+  `derive(...)` step and the migration check looked for refuted facts among
+  facts nobody had decided, so they could not refuse. `IslOracle()` was passed
+  to `facts_for` as the owner's name. They now call
+  **`loopty.decided_facts(term)`**, which generates the facts and decides them,
+  and the refusal has isl's counterexample. `facts_for` refuses an oracle and
+  names the function to call.
 - **A kernel may write a cell of its own array more than once** (part of #727).
   For an array declared in the kernel's body, or made with `scratch(...)`, such
   a statement was reported as refuted under `disjoint-writes`. It now gets an
@@ -34,6 +42,20 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Kernels of the library that the check above refuted, or that a comparison
+  then showed to be wrong**:
+  - `regge_racah_fold` gave wrong Wigner 3j symbols where the middle one is zero
+    and where the range starts at `j1 = 0` (#739).
+  - The DCT-II and DST-II kernels of `dct_bluestein_reduce` gave a wrong value
+    when called with an array of one element.
+  - `decasteljau` could take the coefficients for the points when they come
+    first in the signature. It now goes by how the statement reads them.
+  - The Levin, Woodbury and iterative refinement kernels read cells they had not
+    written, and dropped the values. They no longer read them. The same goes for
+    the Graf kernel's reads outside an array for a negative `m_start`, which it
+    now refuses, and for Horner with derivatives.
+  - Steps that put several statements in one loop body gave them no order that
+    isl could read. The generated code was in the right order.
 - **Four steps could reorder reads and writes of one cell and return wrong
   numbers.** Each now refuses the kernel with the two instances that share the
   cell, or keeps their order:
