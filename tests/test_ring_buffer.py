@@ -21,6 +21,7 @@ from loopty import (
     emit_wasm_c,
     kernel,
 )
+from loopty.ir.interpret import interpret
 from loopty.schedule import IllegalCast
 
 n, p, m = dims("n p m")
@@ -390,3 +391,97 @@ def test_ring_buffer_refuses_caller_output_parameter() -> None:
 def test_ring_buffer_refuses_symbolic_slice_in_registers_mode() -> None:
     with pytest.raises(IllegalCast, match="mode='modulo'"):
         Schedule(plane_3d_rec, target="c").ring_buffer("u", "k", mode="registers")
+
+
+# ---------------------------------------------------------------------------
+# Loops around the axis loop that the buffer keeps no axis for (#762)
+# ---------------------------------------------------------------------------
+
+
+@kernel
+def line_for_all(c: Arr[Fin[m], np.float64], y: Arr[Fin[n], np.float64]):
+    u: Arr[Fin[m], np.float64]
+    for i in Fin[n]:
+        for j in Fin[m]:
+            if j == 0:
+                u[j] = 1.0
+            else:
+                u[j] = u[j - 1] + c[j]
+        if m > 0:
+            y[i] = u[m - 1]
+
+
+@kernel
+def line_per_outer(c: Arr[Fin[m], np.float64], y: Arr[Fin[n], Fin[p], np.float64]):
+    u: Arr[Fin[n], Fin[m], np.float64]
+    for h in Fin[n]:
+        for i in Fin[p]:
+            for j in Fin[m]:
+                if j == 0:
+                    u[h, j] = 1.0 + i
+                else:
+                    u[h, j] = u[h, j - 1] + c[j]
+            if m > 0:
+                y[h, i] = u[h, m - 1]
+
+
+@kernel
+def line_per_inner(c: Arr[Fin[m], np.float64], y: Arr[Fin[n], Fin[p], np.float64]):
+    u: Arr[Fin[p], Fin[m], np.float64]
+    for h in Fin[n]:
+        for i in Fin[p]:
+            for j in Fin[m]:
+                if j == 0:
+                    u[i, j] = 1.0 + h
+                elif j == 1:
+                    u[i, j] = c[j]
+                else:
+                    u[i, j] = u[i, j - 1] + u[i, j - 2]
+            if m > 0:
+                y[h, i] = u[i, m - 1]
+
+
+@kernel
+def base_inside(c: Arr[Fin[m], np.float64], y: Arr[Fin[n], np.float64]):
+    u: Arr[Fin[m + 1], np.float64]
+    for i in Fin[n]:
+        u[0] = 1.0
+        for j in Fin[m]:
+            u[j + 1] = u[j] + c[j]
+            y[i] += u[j + 1]
+
+
+@kernel
+def base_outside(c: Arr[Fin[m], np.float64], y: Arr[Fin[n], np.float64]):
+    u: Arr[Fin[m + 1], np.float64]
+    u[0] = 1.0
+    for i in Fin[n]:
+        for j in Fin[m]:
+            u[j + 1] = u[j] + c[j]
+            y[i] += u[j + 1]
+
+
+@pytest.mark.parametrize("mode", ["registers", "modulo"])
+@pytest.mark.parametrize(
+    "fn", [line_for_all, line_per_outer, line_per_inner, base_inside]
+)
+def test_the_window_moves_on_in_every_loop_around_the_axis(fn, mode: str) -> None:
+    sched = Schedule(fn, target="c").ring_buffer("u", "j", mode=mode)
+    _assert_zero_refuted(sched)
+    run = sched.compiled()
+    for size in ((1, 1, 1), (2, 1, 1), (2, 3, 2), (3, 2, 5)):
+        rows, columns, length = size
+        shape = (rows, columns) if fn in (line_per_outer, line_per_inner) else rows
+        c = np.random.default_rng(762).integers(-4, 5, length).astype(float)
+        want, read, ran = (np.zeros(shape) for _ in range(3))
+        interpret(fn.trace(), {"c": c, "y": want})
+        interpret(sched.term, {"c": c, "y": read})
+        run(c=c, y=ran)
+        np.testing.assert_array_equal(read, want, err_msg=f"interpreted at {size}")
+        np.testing.assert_array_equal(ran, want, err_msg=f"compiled at {size}")
+
+
+@pytest.mark.parametrize("mode", ["registers", "modulo"])
+def test_a_base_case_stored_once_for_a_repeated_axis_loop_is_refused(mode: str) -> None:
+    with pytest.raises(IllegalCast, match="writes 'u' once, outside loop 'i'"):
+        Schedule(base_outside, target="c").ring_buffer("u", "j", mode=mode)
