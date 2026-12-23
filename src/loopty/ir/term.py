@@ -227,7 +227,7 @@ def numbered(
     for depth in range(max(map(len, left), default=0)):
         bodies: dict[tuple, set[tuple[float, ...]]] = {}
         keys = [
-            (tuple(own), stmt.inames[:depth])
+            (tuple(own), tuple(stmt.inames[:depth]))
             for own, stmt in zip(done, stmts, strict=True)
         ]
         for key, place in zip(keys, left, strict=True):
