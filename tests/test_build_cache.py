@@ -1,7 +1,7 @@
-"""Builds kept across processes (:mod:`loopty.build_cache`).
+"""Builds kept across processes (:mod:`loopty.backends.build_cache`).
 
 A schedule's start (the lowering of its term, the dependences and their
-cross-check with loopty.flow) is written to the build cache under a digest
+cross-check with loopty.ir.flow) is written to the build cache under a digest
 of the term's content, the target, the layouts, the library functions and
 the versions, and a schedule of the same term in another process reads it
 back: the same kernel, the same facts.
@@ -23,7 +23,8 @@ import numpy as np
 import pytest
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, build_cache, kernel, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.backends import build_cache
 
 pytest.importorskip("loopy")
 
@@ -62,7 +63,7 @@ posix_owners = pytest.mark.skipif(
 def _code(schedule: Schedule) -> str:
     import loopy as lp
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     with declining():
         return lp.generate_code_v2(schedule.kernel).device_code()
@@ -109,7 +110,7 @@ def test_another_loopy_target_is_another_build(cache, monkeypatch) -> None:
     # keeps the target it was made with, so another target is another build.
     import loopy as lp
 
-    from loopty import lower
+    from loopty.backends import lower
 
     term = gathered.term
     monkeypatch.setattr(lower, "pyopencl_installed", lambda: False)
@@ -247,8 +248,9 @@ def _in_a_process(directory: Path, source: str, cache: Path, seed: str) -> dict:
         import json, sys
         sys.path.insert(0, {str(directory)!r})
         import loopy as lp
-        from loopty import Schedule, build_cache
-        from loopty.isl_reading import declining
+        from loopty import Schedule
+        from loopty.backends import build_cache
+        from loopty.verify.isl_reading import declining
         import kernels_for_the_cache as k
         s = Schedule(k.scaled)
         with declining():
@@ -316,7 +318,7 @@ def _key_in_a_process(
         f"""
         import json, sys
         sys.path.insert(0, {str(directory)!r})
-        from loopty import build_cache
+        from loopty.backends import build_cache
         import kernels_for_the_cache as k
         import lanky
         print(json.dumps([build_cache.key(k.scaled.term, "c", {{}}), lanky.__file__]))

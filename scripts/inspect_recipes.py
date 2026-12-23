@@ -11,13 +11,13 @@ from lanky.ledger import Ledger
 from loopy.diagnostic import LoopyError
 
 from loopty import IllegalCast
-from loopty.implementation import IllegalImplementation
-from loopty.launches import launch_plan
-from loopty.proof_gate import proof_gate
-from loopty.rewriting import IllegalRewrite
+from loopty.pipeline.launches import launch_plan
 from loopty.schedule import UnbuildableSchedule
+from loopty.schedule.implementation import IllegalImplementation
+from loopty.schedule.storage import UnsupportedStoragePlan
 from loopty.stdlib.transforms import variants
-from loopty.storage import UnsupportedStoragePlan
+from loopty.verify.proof_gate import proof_gate
+from loopty.verify.rewriting import IllegalRewrite
 
 
 def evidence(facts):

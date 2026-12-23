@@ -20,7 +20,7 @@ release), and finds the headers in one of two ways:
   code; one that was changed, or that others can write, is refused.
 
 Which CUTLASS a build used is part of the build's key
-(:mod:`loopty.cuda.build`), and it is read from the headers, not taken on
+(:mod:`loopty.backends.cuda.build`), and it is read from the headers, not taken on
 trust: :func:`checkout` hashes every file under ``include/``, and names the
 commit only where it can show it. The headers are the pinned commit's when
 their digest is :data:`INCLUDE_SHA256`; a git checkout's commit is what git
@@ -45,7 +45,7 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-from loopty.cuda.build import include_digest
+from loopty.backends.cuda.build import include_digest
 
 __all__ = [
     "ARCHIVE_SHA256",
@@ -201,12 +201,12 @@ def _kept_copy() -> Checkout | None:
     Its headers are compiled into device code, so loopty uses the copy only
     where it is what :func:`fetch` made: the directory, the one above it and
     everything inside are the user's alone (owned by the user, written by no
-    one else; the same rule as the build cache's, :mod:`loopty.build_cache`),
+    one else; the same rule as the build cache's, :mod:`loopty.backends.build_cache`),
     and the headers are the pinned commit's, byte for byte. A copy that is
     not is refused in words, with how to get a good one. ``None`` where
     nothing was fetched.
     """
-    from loopty.build_cache import _not_alone
+    from loopty.backends.build_cache import _not_alone
 
     kept = _fetched_directory()
     if not (kept / "include" / "cute" / "tensor.hpp").is_file():

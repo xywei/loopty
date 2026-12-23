@@ -199,7 +199,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run both kernels natively, then every schedule compiled, and compare."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     data = make_inputs()
     pairs(**data)

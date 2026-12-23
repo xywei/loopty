@@ -213,7 +213,7 @@ def nested(t_unit, iname: str = "c"):
 
     loopy main keeps a kernel's domains as namedisl sets (loopy #1023,
     ``docs/loopy-main.md``): they are joined here as islpy sets and given
-    back as namedisl ones. Not through :mod:`loopty.named`, which would
+    back as namedisl ones. Not through :mod:`loopty.verify.named`, which would
     import loopty, as ``--baseline-only`` does not.
     """
     from functools import reduce
@@ -389,7 +389,7 @@ def readings(side: str):
     """loopty's readings of loopy's subscripts for its own kernels, nothing else."""
     if side != "loopty":
         return contextlib.nullcontext()
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     return declining()
 
@@ -521,7 +521,7 @@ def main() -> int:
     for side, kernels in sides.items():
         for schedule, t_unit in kernels.items():
             # loopty's kernels are checked and generated inside its readings
-            # of loopy's subscripts (loopty.isl_reading), the baseline's not
+            # of loopy's subscripts (loopty.verify.isl_reading), the baseline's not
             with readings(side):
                 if args.target == "c":
                     call, outputs, device = prepare_c(t_unit, args.flags, data)

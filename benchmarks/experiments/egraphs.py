@@ -151,9 +151,9 @@ def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=
         structurally_equal,
     )
 
-    from loopty.flow import access_relation, cell_set
-    from loopty.rewriting import IllegalRewrite, identity_of
-    from loopty.term import ArrType, Difference, ExplicitProduct, Reduction
+    from loopty.ir.flow import access_relation, cell_set
+    from loopty.ir.term import ArrType, Difference, ExplicitProduct, Reduction
+    from loopty.verify.rewriting import IllegalRewrite, identity_of
 
     class Scalar(Expr):
         def __init__(self, name: String) -> None: ...
@@ -285,7 +285,7 @@ def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=
             return Scalar(str(leaves.setdefault(key, len(leaves))))
         read = read_key(e)
         if guarded and read not in leaves:
-            from loopty.read_equivalence import compare_reads
+            from loopty.verify.read_equivalence import compare_reads
 
             for previous, cell in representatives.items():
                 if previous[0] == read[0] and compare_reads(term, stmt, cell, e).equal:

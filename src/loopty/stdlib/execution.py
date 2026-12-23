@@ -6,10 +6,10 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
-from loopty.flow import statement_accesses
-from loopty.launches import LaunchPlan
+from loopty.ir.flow import statement_accesses
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.launches import LaunchPlan
 from loopty.schedule import Schedule
 from loopty.stdlib._common import is_dense_arr
 
@@ -85,8 +85,8 @@ def sequence(*calls):
     """Bind a fixed series of prepared C calls for one native dispatch."""
     import ctypes as ct
 
-    from loopty.compiled import Prepared, check_buffers
-    from loopty.lower import process_compiler
+    from loopty.backends.compiled import Prepared, check_buffers
+    from loopty.backends.lower import process_compiler
 
     if not calls or any(not isinstance(c, Prepared) for c in calls):
         raise TypeError("supply one or more prepared host calls")
@@ -182,7 +182,7 @@ def evaluate(computation, /, **inputs) -> np.ndarray:
     from lanky.terms import evaluate as extent
     from lanky.terms import free_variables
 
-    from loopty.contract import resolve_sizes
+    from loopty.ir.contract import resolve_sizes
 
     s = computation if isinstance(computation, Schedule) else Schedule(computation)
     if "workers" in inputs and "workers" not in dict(s.term.params):

@@ -16,7 +16,7 @@ the other worker's slot.
 
 ```python
 from examples.execution.exchange import scratchpad
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 
 pair = Group("pair", ("a", "b"))
 plan = scratchpad(pair)
@@ -74,8 +74,8 @@ elements in one of two banks. Any two consecutive groups select opposite
 banks. Group 2 reuses group 0's bank.
 
 ```python
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 
 fill = ExecutionPlan((Event("fill", "a", writes=("tile",)),))
 bank = isl.Map("{ [g] -> [i] : 8*(g % 2) <= i < 8*(g % 2) + 8 }")

@@ -13,7 +13,7 @@ import pymbolic.primitives as prim
 from lanky import terms
 from lanky.terms import Call, Elementary, Product, Quotient, Var, init_args
 
-from loopty.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
+from loopty.ir.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
 
 __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
@@ -249,7 +249,8 @@ _PUBLIC_NAME = {
 
 
 def _holds_cells(operand: Any) -> bool:
-    """Whether ``operand`` is an array of cells, an :class:`~loopty.arr.Arr` or a numpy
+    """Whether ``operand`` is an array of cells, an :class:`~loopty.ir.arr.Arr` or a
+    numpy
     array of one dimension or more, where a function of this module takes one value."""
     return hasattr(type(operand), "dom") or (
         isinstance(operand, np.ndarray) and operand.ndim > 0
@@ -365,7 +366,7 @@ def _mapped(expr: Any, leaf: Callable[[Any], Any]) -> Any:
     """``expr`` with each node ``leaf`` rewrites rewritten, and the rest as it was."""
     import dataclasses
 
-    from loopty.term import Reduction
+    from loopty.ir.term import Reduction
 
     found = leaf(expr)
     if found is not None:
@@ -561,7 +562,7 @@ def conj(x: Any) -> Any:
 
 def ipow(x: Any, n: Any) -> Any:
     """``x`` to the integer power ``n``, multiplied out as loopy does it."""
-    from loopty.arr import Arr
+    from loopty.ir.arr import Arr
 
     for value, what in ((x, "x"), (n, "n")):
         if isinstance(value, Arr) or isinstance(value, np.ndarray) and value.ndim:
@@ -590,7 +591,7 @@ def ipow(x: Any, n: Any) -> Any:
 
 def where(condition: Any, then: Any, otherwise: Any) -> Any:
     """``then`` where ``condition`` holds and ``otherwise`` where it does not."""
-    from loopty.arr import Arr
+    from loopty.ir.arr import Arr
 
     named = ((condition, "condition"), (then, "then"), (otherwise, "otherwise"))
     for value, what in named:
@@ -601,7 +602,7 @@ def where(condition: Any, then: Any, otherwise: Any) -> Any:
                 "computes cell by cell"
             )
     if isinstance(condition, prim.ExpressionNode):
-        from loopty.trace import Chosen
+        from loopty.ir.trace import Chosen
 
         return Chosen(condition, then, otherwise)
     return then if condition else otherwise
@@ -675,7 +676,7 @@ def exp1(x: Any) -> Any:
 
 def _normalize_cast_dtype(dtype: Any) -> np.dtype:
     """Resolve ``dtype`` for :func:`cast` into a compiled :class:`numpy.dtype`."""
-    from loopty.contract import CONVERSIONS, conversion_name
+    from loopty.ir.contract import CONVERSIONS, conversion_name
 
     if isinstance(dtype, np.generic):
         resolved = dtype.dtype
@@ -706,7 +707,7 @@ def _normalize_cast_dtype(dtype: Any) -> np.dtype:
 
 def cast(x: Any, dtype: Any) -> Any:
     """Explicitly cast one scalar value or traced expression to ``dtype``."""
-    from loopty.contract import convert_scalar
+    from loopty.ir.contract import convert_scalar
 
     if _holds_cells(x):
         raise TypeError(
@@ -741,7 +742,7 @@ def let(x: Any) -> Any:
             "or let(x[i] * y[i]), and not an array: a kernel computes cell by cell"
         )
     if isinstance(x, prim.ExpressionNode):
-        from loopty.trace import current_tracer
+        from loopty.ir.trace import current_tracer
 
         tracer = current_tracer()
         if tracer is not None:

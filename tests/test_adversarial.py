@@ -22,11 +22,11 @@ from lanky.prelude import Nat, Real
 import hand_terms as ht
 from loopty import Arr, Fin, facts_for, kernel
 from loopty import sum as reduce_sum
-from loopty.executor import LoopyExecutor
-from loopty.handles import scope
-from loopty.lower import lower_generic
-from loopty.oracle import IslOracle
+from loopty.backends.executor import LoopyExecutor
+from loopty.backends.lower import lower_generic
+from loopty.ir.handles import scope
 from loopty.schedule import IllegalCast, Schedule
+from loopty.verify.oracle import IslOracle
 
 #: The handles of the hand-built terms (tests/hand_terms.py).
 JACOBI = scope(ht.jacobi_term())
@@ -304,7 +304,7 @@ def test_the_flat_csr_access_is_assumed_and_not_decided() -> None:
     """``val[off[r]]`` is honestly unknown, and says so rather than passing.
 
     Deciding it needs the scan's postcondition, and no oracle here can take a
-    hypothesis; see :mod:`loopty.flow`. The rule therefore states the obligation
+    hypothesis; see :mod:`loopty.ir.flow`. The rule therefore states the obligation
     and leaves it ``ASSUMED`` with a reason. This test exists so that a future
     widening of the reflected parameter, which would make isl *able* to answer,
     cannot turn "nobody knows" into "decided" without someone noticing.

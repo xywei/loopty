@@ -17,7 +17,7 @@ from pathlib import Path
 from lanky.check import import_path
 from scripts.graph_report import graph_report
 
-from loopty.explain import Explanation
+from loopty.schedule.explain import Explanation
 from loopty.stdlib.placement import Placement
 
 ROOT = Path(__file__).resolve().parents[1]

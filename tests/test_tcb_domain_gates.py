@@ -2,7 +2,7 @@
 """Comprehensive tests for the permanent TCB default-deny domain-contract gate.
 
 Covers:
-1. Zero heavy top-level imports in :mod:`loopty.tcb_gate` (lazy-import friendly).
+1. Zero heavy top-level imports in :mod:`loopty.verify.tcb_gate` (lazy-import friendly).
 2. Exact ISL set equality classification of ``"dense"``, ``"causal"``, and
    ``"sliding_window"`` (constant and symbolic window widths) — never loose
    regex or name matching.
@@ -41,15 +41,15 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.cuda.dmma import fp64_dmma_gemm_schedule
-from loopty.dot_isa import detect_widening_dots, lower_widening_dot
+from loopty.backends.cuda.dmma import fp64_dmma_gemm_schedule
+from loopty.backends.dot_isa import detect_widening_dots, lower_widening_dot
+from loopty.backends.wasm import postprocess_wasm_c
 from loopty.math import bit_and, exp, rshift
-from loopty.tcb_gate import (
+from loopty.verify.tcb_gate import (
     DomainContractCertificate,
     UnsupportedTemplateLowering,
     verify_template_domain_contract,
 )
-from loopty.wasm import postprocess_wasm_c
 
 M = Dim("M")
 NB = Dim("NB")
@@ -274,9 +274,10 @@ def _guard_even(
 
 
 def test_tcb_gate_zero_heavy_top_level_imports() -> None:
-    """Importing loopty.tcb_gate must never pull in islpy/loopy/pyopencl/numpy."""
+    """Importing loopty.verify.tcb_gate must never pull in islpy/loopy/pyopencl/numpy.
+    """
     probe = """import sys
-import loopty.tcb_gate as tg
+import loopty.verify.tcb_gate as tg
 assert hasattr(tg, "UnsupportedTemplateLowering")
 assert hasattr(tg, "DomainContractCertificate")
 assert hasattr(tg, "verify_template_domain_contract")

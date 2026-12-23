@@ -77,7 +77,7 @@ NumPy arrays, then build a schedule from the same function.
 ```python
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 @kernel
 def scale(x: "Arr[Fin[n], Real]", y: "Arr[Fin[n], Real]"):

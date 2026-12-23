@@ -26,7 +26,7 @@ if _HERE not in sys.path:
 def pytest_configure(config: pytest.Config) -> None:
     """Keep the run's builds in a directory of its own, unless one is named.
 
-    The build cache (:mod:`loopty.build_cache`) is on by default and kept in
+    The build cache (:mod:`loopty.backends.build_cache`) is on by default and kept in
     the user's cache directory; a test run starts from an empty one, so that
     it does not read what another run, of other sources, wrote. Name one in
     ``LOOPTY_BUILD_CACHE`` to run against it, or ``off``.
@@ -134,10 +134,10 @@ def without_pyopencl(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     something else where it is installed (#179). A ``None`` in
     ``sys.modules`` makes ``import pyopencl`` fail and
     ``importlib.util.find_spec`` find nothing, and
-    :func:`loopty.lower.pyopencl_installed`, which keeps its answer, is asked
+    :func:`loopty.backends.lower.pyopencl_installed`, which keeps its answer, is asked
     again here and after the test.
     """
-    from loopty import lower
+    from loopty.backends import lower
 
     monkeypatch.setitem(sys.modules, "pyopencl", None)
     lower.pyopencl_installed.cache_clear()
@@ -155,7 +155,7 @@ def plain_opencl(monkeypatch):
     and the plain one generates the same OpenCL C.
     """
     lp = pytest.importorskip("loopy")
-    from loopty import lower
+    from loopty.backends import lower
 
     plain = lower.target_for
     monkeypatch.setattr(

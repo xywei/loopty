@@ -18,7 +18,7 @@ from loopty import (
     program,
     require,
 )
-from loopty.trace import TraceError
+from loopty.ir.trace import TraceError
 
 n, m = dims("n m")
 
@@ -123,7 +123,7 @@ def test_it_is_checked_before_a_local_array_is_made(how):
 
 
 def test_the_executor_checks_it():
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     run = LoopyExecutor("c").run
     run(rows, x=np.ones(2), y=np.zeros(2))
@@ -145,7 +145,7 @@ def test_a_schedule_starts_from_it_and_keeps_it():
 
 
 def test_the_generated_code_has_no_test_of_it():
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     assert "if (" not in emit_code(Schedule(rows))
 

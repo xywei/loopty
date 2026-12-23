@@ -215,7 +215,7 @@ def rejected_size() -> None:
 
 def main() -> int:
     """Run natively, then show the inlined term, its code, a refusal, a schedule."""
-    from loopty.executor import LoopyExecutor, differences, emit_code
+    from loopty.backends.executor import LoopyExecutor, differences, emit_code
 
     inputs = example_inputs()
     ok = True

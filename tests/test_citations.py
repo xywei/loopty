@@ -2,10 +2,10 @@
 
 loopty states three kinds of fact for Lean with a cited theorem as a
 hypothesis of the part: a theorem applied to a kernel's postcondition
-(:class:`loopty.dataflow.Applied`), the series a kernel adds
-(:class:`loopty.summands.SeriesTerms`), and a program's postcondition
-unfolded through a theorem (:class:`loopty.unfolding.Unfolded`). Each part
-names those hypotheses as citations (:func:`loopty.obligations.cited`), and
+(:class:`loopty.verify.dataflow.Applied`), the series a kernel adds
+(:class:`loopty.verify.summands.SeriesTerms`), and a program's postcondition
+unfolded through a theorem (:class:`loopty.verify.unfolding.Unfolded`). Each part
+names those hypotheses as citations (:func:`loopty.verify.obligations.cited`), and
 lanky's Lean oracle restates each from the text the theorem's command proved,
 never by printing the theorem again. The design's T4 is the reason: a
 citation restated without one of its conditions proves anything, here that
@@ -28,8 +28,8 @@ from lanky.plugins import registry
 from lanky.terms import Forall, conjuncts, structurally_equal
 
 from conftest import close_lean
-from loopty.dataflow import APPLIED
-from loopty.summands import KIND as SERIES
+from loopty.verify.dataflow import APPLIED
+from loopty.verify.summands import KIND as SERIES
 
 pytest.importorskip("loopy")
 lanky_citations = pytest.importorskip("lanky.citations")
@@ -122,7 +122,7 @@ def test_an_unfolded_postcondition_cites_the_theorems_its_steps_take() -> None:
 
 def test_a_lanky_without_citations_is_handed_no_keyword(monkeypatch) -> None:
     """lanky 0.4.0 prints the statement as it always did, and loopty runs against it."""
-    import loopty.obligations as obligations
+    import loopty.verify.obligations as obligations
 
     class Part:
         __dataclass_fields__ = {"name": None, "mathlib": None}
@@ -158,7 +158,7 @@ def _misrestated(part: Any) -> Any:
     theorem = guards[citation.hypothesis]
     first, _recurrence = conjuncts(theorem.guard)
     guards[citation.hypothesis] = Forall(theorem.binders, theorem.body, first)
-    from loopty.description import conjunction
+    from loopty.ir.description import conjunction
 
     return replace(
         part, term=Forall(part.term.binders, part.term.body, conjunction(guards))

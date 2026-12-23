@@ -16,12 +16,9 @@ from lanky.prelude import Real
 from lanky.terms import Var, evaluate_annotations, structurally_equal
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.faithful import KIND
-from loopty.interpret import interpret
-from loopty.math import exp, fmax, sqrt, where
-from loopty.stdlib.activations import relu
-from loopty.trace import (
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.ir.interpret import interpret
+from loopty.ir.trace import (
     Chosen,
     Masked,
     TraceError,
@@ -30,6 +27,9 @@ from loopty.trace import (
     reductions_in,
     trace,
 )
+from loopty.math import exp, fmax, sqrt, where
+from loopty.stdlib.activations import relu
+from loopty.verify.faithful import KIND
 
 pytest.importorskip("loopy")
 

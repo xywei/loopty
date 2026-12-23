@@ -117,9 +117,9 @@ def schedules_from_report(report: dict) -> tuple[Simd | Mma, ...]:
                 if not isinstance(params["movement"], dict):
                     raise ValueError("expected an async copy recipe in report")
                 movement = dict(params["movement"])
-                for field in ("padding", "swizzle"):
-                    if isinstance(movement.get(field), list):
-                        movement[field] = tuple(movement[field])
+                for field_name in ("padding", "swizzle"):
+                    if isinstance(movement.get(field_name), list):
+                        movement[field_name] = tuple(movement[field_name])
                 params["movement"] = AsyncCopy(**movement)
             seeds.append(Mma(**params))
         elif row["kind"] == "Simd":

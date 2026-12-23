@@ -67,7 +67,7 @@ def check_sizes(sizes: Mapping[str, Any], expected: Any) -> None:
 
 
 def is_dense_arr(typ: Any, *, no_layout: bool = False) -> bool:
-    from loopty.term import ArrType
+    from loopty.ir.term import ArrType
 
     return (
         isinstance(typ, ArrType)

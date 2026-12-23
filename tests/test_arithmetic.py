@@ -3,8 +3,8 @@
 The native run computes with numpy's arithmetic and the compiled run with C's,
 and the two type an operation differently: numpy by NEP 50, where a Python
 number takes the dtype of what stands beside it, C by its usual arithmetic
-conversions (:mod:`loopty.promotion`), and C leaves arithmetic undefined that
-numpy defines (:mod:`loopty.operations`). The ways the runs disagreed: an
+conversions (:mod:`loopty.ir.promotion`), and C leaves arithmetic undefined that
+numpy defines (:mod:`loopty.ir.operations`). The ways the runs disagreed: an
 integer quotient (#82), a connective of integers (#83), a power (#84), a
 literal beside a ``float32`` (#91), an integral value outside 32 bits (#92),
 an integer result outside 32 bits (#101), a scalar weak or strong by the call
@@ -30,15 +30,15 @@ import pytest
 from lanky.prelude import Bool, Int, Nat, Real
 
 from loopty import Arr, Fin, Schedule, TraceError, kernel, program, reduce_sum
-from loopty.contract import (
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.lower import LoweringError, numpy_dtype
+from loopty.ir.contract import (
     INDEX_RANGE,
     INTEGRAL_RANGE,
     element_types,
     integral_range,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.lower import LoweringError, numpy_dtype
-from loopty.term import ArrType, Difference
+from loopty.ir.term import ArrType, Difference
 
 
 def agrees(kern, make) -> None:
@@ -136,7 +136,7 @@ def test_correlated_indices_can_cancel_in_an_integer_overflow_check():
     import islpy as isl
     from lanky.terms import Var
 
-    from loopty.refusal import _integer_overflow
+    from loopty.verify.refusal import _integer_overflow
 
     i, j = Var("i"), Var("j")
     points = isl.Set("{ [i,j] : 0 <= i < 2000000000 and j = i }")
@@ -848,7 +848,7 @@ def test_a_signed_overflow_wraps_round_as_numpy_wraps_it():
     # numpy wraps 2**63 - 1 + 1 round to the smallest int64, so x + 1 > x is
     # false there. C leaves the overflow undefined, and GCC at -O3 folded the
     # comparison to true; the C target builds every kernel with -fwrapv.
-    from loopty.lower import WRAP_FLAG, lower_generic
+    from loopty.backends.lower import WRAP_FLAG, lower_generic
 
     def make() -> dict:
         return {
@@ -1070,7 +1070,7 @@ def test_the_opencl_definitions_call_one_overload():
     from loopy.target.c import CTarget
     from loopy.target.opencl import OpenCLTarget
 
-    from loopty.operations import definition
+    from loopty.ir.operations import definition
 
     code = definition("loopty_mod", np.dtype(np.float32), OpenCLTarget())
     assert "inline float loopty_mod_float32(float a, float b)" in code
@@ -1663,7 +1663,7 @@ def test_a_kernel_named_like_a_library_function_is_renamed():
     # define, and the helpers of loopy and loopty, which a suffix ends.
     from loopy.target.c import CTarget
 
-    from loopty.lower import _kernel_name, is_library_name
+    from loopty.backends.lower import _kernel_name, is_library_name
 
     known = sorted(CTarget().get_device_ast_builder().known_callables)
     assert "floor" in known and "make_tuple" not in known
@@ -1685,7 +1685,7 @@ def test_a_name_of_a_helper_is_refused_in_a_kernel():
     # The parameter shadowed the helper in the kernel's body, and the call of
     # it failed to compile. A parameter is not renamed, since a caller passes
     # it by name, so it is refused, as a C keyword is.
-    from loopty.lower import LoweringError
+    from loopty.backends.lower import LoweringError
 
     with pytest.raises(LoweringError, match="parameters loopty_mod_int64") as refused:
         emit_code(shadowed)
@@ -1840,7 +1840,7 @@ def test_a_written_int32_index_array_is_computed_with_in_64_bits():
     # p[i] * p[i] wrapped round at 46341, where the compiled run computes in
     # 64 bits. Its elements are read as int64 now; the array is written as
     # the caller gave it.
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     rows = 46_342
 
@@ -2280,7 +2280,7 @@ def test_the_smallest_int64_is_written_as_c_writes_it():
 
 
 def test_the_smallest_int32_is_added_modulo_its_width_on_opencl():
-    from loopty.lower import _CExpressions, _OpenCLExpressions
+    from loopty.backends.lower import _CExpressions, _OpenCLExpressions
 
     assert _CExpressions.wraps and _OpenCLExpressions.wraps
     code = emit_code(plus_negations, target="opencl")
@@ -2505,7 +2505,7 @@ def test_a_difference_is_marked_only_in_a_body_being_traced():
 
     from lanky.terms import Add, SymbolicMixin, Var
 
-    from loopty.trace import _writing_differences
+    from loopty.ir.trace import _writing_differences
 
     def wrapped() -> tuple:
         return tuple(vars(SymbolicMixin).get(name) for name in (
@@ -3195,7 +3195,7 @@ def _with_parameter(name: str):
 def test_a_name_a_header_defines_or_a_called_function_is_refused():
     # complex.h defines I as a macro, which gcc expanded in the declaration
     # of the parameter I; a parameter pow hid the pow its power calls.
-    from loopty.lower import LoweringError
+    from loopty.backends.lower import LoweringError
 
     with pytest.raises(LoweringError, match=r"parameters I \(a macro or type complex"):
         emit_code(kernel(_cubed_complex))
@@ -3576,7 +3576,7 @@ def test_a_guard_on_the_loops_past_64_bits_is_left_to_the_predicate():
     # isl states i < 2**70 exactly, and generated a loop bound from it that
     # loopy failed to type (integer constant too large). Such a conjunct does
     # not narrow the domain, and the predicate compares it as numpy does.
-    from loopty.trace import constraints_of
+    from loopty.ir.trace import constraints_of
 
     def make(m: int) -> dict:
         return {"m": m, "y": np.zeros(3, np.int64), "z": np.zeros(3, np.int64)}
@@ -3618,7 +3618,7 @@ def test_a_literal_is_written_in_the_type_numpy_computes_with_it():
     # c - -32768 as c + 32768, which numpy refuses beside an int16, and was
     # computed in int; and the interpreter read a + -128 of an int8 as
     # a - 128, which numpy refuses.
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     def make() -> dict:
         return {
@@ -3914,7 +3914,7 @@ def ragged_unsigned(
 
 
 def test_conversions_depending_on_a_product_or_an_array_value():
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     def square(size):
         return {"a": np.ones(size, np.int16), "y": np.zeros(size, np.int64)}
@@ -3941,7 +3941,7 @@ def test_conversions_depending_on_a_product_or_an_array_value():
 
 
 def test_ragged_conversions_use_the_actual_row_lengths():
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     def rows(counts):
         return {
@@ -4006,7 +4006,7 @@ def checked_then_unsigned(x, before, u, y):
 
 @pytest.mark.parametrize("first", [-1.0, 2.0])
 def test_a_data_dependent_refusal_preserves_an_earlier_checkpoint(first):
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     data = {
         "x": Arr.from_numpy(np.array([first])),
@@ -4104,7 +4104,7 @@ def test_loop_arithmetic_a_numpy_integer_does_not_hold_is_refused_compiled_too()
     # compiled run computed u[i] + (i - 3) at i = 0, and a[i] * (i * 100)
     # wrapped round in int8 from i = 2. The point is known once the sizes
     # are, and the compiled run is refused there, before it starts.
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     def unsigned(size: int) -> dict:
         return {"u": np.arange(size, dtype=np.uint32), "y": np.zeros(size, np.int64)}
@@ -4238,7 +4238,7 @@ def test_a_refused_call_after_a_checked_point_keeps_what_ran_before_it() -> None
     # v written by the call before and y and z as they were. The compiled
     # program ran every call, the refused one and the one after it too, and
     # wrote y (wrapped round) and z back before it raised the refusal.
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     def make(first: float = 1.0) -> dict:
         return {
@@ -4282,7 +4282,7 @@ def test_a_refused_call_after_a_checked_point_keeps_what_ran_before_it() -> None
 
 
 def test_a_data_dependent_conversion_keeps_earlier_unconditional_writes() -> None:
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     @program
     def fill_then_convert(x, prior, large, result):
@@ -4304,7 +4304,7 @@ def test_a_data_dependent_conversion_keeps_earlier_unconditional_writes() -> Non
 
 
 def test_unconditional_refusal_preserves_earlier_calls() -> None:
-    from loopty.refusal import RefusedNatively
+    from loopty.verify.refusal import RefusedNatively
 
     @program
     def shifted_then_refused(u, v, w, y, z):

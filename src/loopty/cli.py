@@ -54,8 +54,8 @@ def collect(module: Any, new_objects: list) -> tuple[list, list]:
     import inspect
     import types
 
+    from loopty.ir.term import Term
     from loopty.schedule import Schedule
-    from loopty.term import Term
 
     schedules: list = []
     kernels: list = []
@@ -114,7 +114,7 @@ def _name_of(obj: Any) -> str:
 def _function_parameter(kernel: Any) -> str | None:
     if not hasattr(kernel, "arg_types"):
         return None
-    from loopty.calls import takes_a_function
+    from loopty.ir.calls import takes_a_function
 
     try:
         return takes_a_function(kernel)
@@ -124,7 +124,7 @@ def _function_parameter(kernel: Any) -> str | None:
 
 def _retargeted(schedules: list, target: str) -> tuple[list, int]:
     """Rebuild every schedule for ``target``, keeping the ones that survive."""
-    from loopty.lower import pyopencl_installed
+    from loopty.backends.lower import pyopencl_installed
     from loopty.schedule import IllegalCast, UnbuildableSchedule
 
     out: list = []
@@ -351,14 +351,14 @@ class RunVerb:
         from lanky.ledger import Ledger, Status
         from lanky.plugins import registry
 
-        from loopty.executor import LoopyExecutor, differences, emit_code
-        from loopty.lower import pyopencl_installed
-        from loopty.obligations import prove
-        from loopty.oracle import IslOracle
-        from loopty.rewriting import KIND as REWRITE
+        from loopty.backends.executor import LoopyExecutor, differences, emit_code
+        from loopty.backends.lower import pyopencl_installed
+        from loopty.ir.trace import TraceError
         from loopty.schedule import Schedule, definition_of
-        from loopty.trace import TraceError
-        from loopty.typing import layout_facts
+        from loopty.verify.obligations import prove
+        from loopty.verify.oracle import IslOracle
+        from loopty.verify.rewriting import KIND as REWRITE
+        from loopty.verify.typing import layout_facts
 
         target = getattr(args, "target", None)
         before = len(registry.objects)
@@ -896,7 +896,7 @@ def check(args: Any) -> int:
 def version_line() -> str:
     """What ``loopty --version`` prints: loopty's version and the loopy it runs on."""
     try:
-        from loopty.named import describe
+        from loopty.verify.named import describe
     except ImportError as exc:
         return f"loopty {__version__}\n{exc}"
     return f"loopty {__version__} on {describe()}"
@@ -1104,8 +1104,8 @@ def roofline(args: Any) -> int:
     from lanky.check import import_path
     from lanky.plugins import registry
 
-    from loopty.autotune import _json_safe
-    from loopty.roofline import (
+    from loopty.perf.autotune import _json_safe
+    from loopty.perf.roofline import (
         analyze_roofline,
         resolve_hardware_profile,
         suggest_optimizations,
@@ -1136,7 +1136,7 @@ def roofline(args: Any) -> int:
                 print(f"error: calibrated profile file not found: {profile_arg}")
                 return 1
             try:
-                from loopty.profiler import CalibratedDevice
+                from loopty.perf.profiler import CalibratedDevice
 
                 resolved_profile = CalibratedDevice.load(p_path).to_hardware_profile()
                 profile_label = resolved_profile.name
@@ -1268,7 +1268,7 @@ def calibrate(args: Any) -> int:
     """Run ``loopty calibrate`` portable hardware microbench probes."""
     import json
 
-    from loopty.profiler import calibrate_device
+    from loopty.perf.profiler import calibrate_device
 
     target = getattr(args, "target", "c")
     try:
@@ -1334,7 +1334,7 @@ def cache(args: Any) -> int:
     """Inspect or clear Loopty's persistent on-disk cache (``loopty cache``)."""
     import json
 
-    from loopty._disk_cache import clear_disk_cache, disk_cache_stats
+    from loopty.backends.disk_cache import clear_disk_cache, disk_cache_stats
 
     action = getattr(args, "cache_action", None) or "stats"
     as_json = bool(getattr(args, "json", False))

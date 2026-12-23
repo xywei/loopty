@@ -10,7 +10,7 @@ The same checked schedule that runs on NumPy, C, and OpenCL compiles into a sing
 from __future__ import annotations
 import numpy as np
 from loopty import Arr, Fin, Schedule, compile_wasm, kernel
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 @kernel
 def axpy(

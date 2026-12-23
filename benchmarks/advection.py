@@ -1086,7 +1086,7 @@ def matching_faces(data: dict[str, np.ndarray], host: dict[str, np.ndarray]) -> 
 def mode_agree(options: argparse.Namespace) -> None:
     """loopty's programs and launches on grudge's fields, against grudge's."""
     from loopty import Arr
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     data = dict(np.load(options.npz))
     order = int(data["order"])

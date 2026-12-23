@@ -38,8 +38,8 @@ name the actual storage touched. A borrower may read a source while another
 reader uses it. A destination under construction needs exclusive access.
 
 ```python
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.progress import Protocol, handoff
 from loopty.stdlib.synchronization import delay
 

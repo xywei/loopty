@@ -9,7 +9,7 @@ from lanky import claim
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, IllegalRewrite, Schedule, kernel
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 
 @claim

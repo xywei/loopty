@@ -71,7 +71,7 @@ existing search. A cheaper expression can still lose on a particular machine.
    Storage and loop costs enter after replay. Check the 10,000-row limit between rounds. A single round may
    temporarily exceed it, in which case the proposal is discarded.
    Lanky searches breadth first for a sequence of directed
-   [`Schedule.rewrite` steps](../src/loopty/rewriting.py) that produces that
+   [`Schedule.rewrite` steps](../src/loopty/verify/rewriting.py) that produces that
    exact syntax. The defaults allow `depth=3` steps per path and
    `attempts=64` rule applications across paths, including refusals.
    A schedule step can rewrite several occurrences while the graph changes
@@ -102,7 +102,7 @@ factor x out. Its recipe records the permission explicitly.
 Schedule(diagonal).rewrite(diagonal.y, by=collect, equal_reads=True)
 ```
 
-[The read checker](../src/loopty/read_equivalence.py) requires a dense
+[The read checker](../src/loopty/verify/read_equivalence.py) requires a dense
 input with no writer. It checks access bounds and subtracts the two access
 maps on the active domain. If the guard changes to `i <= j`, the difference
 contains off-diagonal instances and the checker can return a witness.

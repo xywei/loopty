@@ -51,7 +51,7 @@ from typing import Any
 
 import numpy as np
 
-from loopty.toolchain import libm, versions
+from loopty.backends.toolchain import libm, versions
 
 __all__ = [
     "SCHEMA",
@@ -219,7 +219,7 @@ def _run(command: Sequence[str]) -> str:
 
 
 def _toolchain() -> Any:
-    from loopty.lower import _process_compiler
+    from loopty.backends.lower import _process_compiler
 
     return _process_compiler().toolchain
 
@@ -323,7 +323,7 @@ def identity(target: str = "c", threads: int = 1) -> dict[str, Any]:
         raise ValueError("a platform is measured on the C target in this pass")
     toolchain = c_toolchain()
     cc = toolchain["cc"].split()
-    from loopty.lower import C_FLAGS
+    from loopty.backends.lower import C_FLAGS
 
     flags = [*toolchain["cflags"], *C_FLAGS]
     return {

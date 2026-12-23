@@ -20,7 +20,7 @@ from loopty import (
     kernel,
     program,
 )
-from loopty.compiled import (
+from loopty.backends.compiled import (
     AdaptiveCompiled,
     Compiled,
     PolymorphicCompiled,
@@ -530,7 +530,7 @@ def test_opencl_2d_resplit_schedule_for_wg(cl_ctx, monkeypatch) -> None:
     import pyopencl as cl
     import pyopencl.array as cla
 
-    import loopty.compiled as compiled_mod
+    import loopty.backends.compiled as compiled_mod
 
     q = cl.CommandQueue(cl_ctx)
     s_8x8 = Schedule(mat_affine, target="opencl").parallel_for(

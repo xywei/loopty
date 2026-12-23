@@ -8,7 +8,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.lower import _OpenCLCode, target_for
+from loopty.backends.lower import _OpenCLCode, target_for
 
 lp = pytest.importorskip("loopy")
 

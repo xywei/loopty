@@ -27,8 +27,8 @@ architecture string such as `target="cuda:sm_80"` or `target="cuda:sm_90a"`:
 ```python
 import numpy as np
 from loopty import Arr, Schedule, dims, kernel, reduce_sum
-from loopty.cuda import detect_cuda_arch
-from loopty.executor import emit_code
+from loopty.backends.cuda import detect_cuda_arch
+from loopty.backends.executor import emit_code
 
 M, K, N = dims("M K N")
 
@@ -102,7 +102,7 @@ arrays.
 
 ```python
 import numpy as np
-from loopty.cuda import collective, group_index, registers
+from loopty.backends.cuda import collective, group_index, registers
 
 @collective("warp::exchange", header="exchange.cuh", threads=32,
             thread_order="linear", archs=("sm_80", "sm_90a"),
@@ -212,12 +212,12 @@ From the repository root, build and call it with host arrays `a_host` and
 
 ```python
 import cupy
-import loopty.cuda
+import loopty.backends.cuda
 from examples.cuda.gemm_bf16 import gemm_kernel
 from examples.cuda.hopper import cutlass
 from examples.cuda.hopper.mma import bfloat16_bits
 
-gemm = loopty.cuda.compiled(gemm_kernel(), include_dirs=cutlass.include_dirs())
+gemm = loopty.backends.cuda.compiled(gemm_kernel(), include_dirs=cutlass.include_dirs())
 a = cupy.asarray(bfloat16_bits(a_host))           # (m, k) bfloat16 bits
 b = cupy.asarray(bfloat16_bits(b_host))           # (n, k)
 c = cupy.empty((m, n), dtype=cupy.float32)
@@ -232,7 +232,7 @@ accumulator spread over their registers, each thread calling it at the same
 point with the same tiles. It is declared with `@collective`, in three parts:
 
 ```python
-from loopty.cuda import collective, group_index, registers, shared
+from loopty.backends.cuda import collective, group_index, registers, shared
 
 @collective(
     "loopty::sm90::mma_bf16_64x128", header="loopty/cuda/sm90.cuh",

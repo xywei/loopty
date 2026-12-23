@@ -66,7 +66,7 @@ offset per lane. The simulator checks the following conditions.
 
 The [ordering example](../examples/accelerator/ordering.py) compares the
 emitted instruction stream with a serial traversal of the logical tiles.
-It builds an [execution plan](../src/loopty/execution.py) with two agents,
+It builds an [execution plan](../src/loopty/pipeline/execution.py) with two agents,
 `dma` and `consumer`. Each `wait` completes one asynchronous copy. Each
 `load_release` lets the DMA agent reuse the same physical bank two tiles
 later. All tiles share one register vector.
@@ -102,7 +102,7 @@ The simulator still checks lane addresses, tile counters and phase bits.
 
 ## Scope of the checks
 
-`program.report.ledger()` shows [the pipeline checker’s](../src/loopty/pipeline.py)
+`program.report.ledger()` shows [the pipeline checker’s](../src/loopty/pipeline/__init__.py)
 results. It checks the abstract producer and consumer for arbitrary tile
 counts, including the slot and phase formulas used by the adapter. The
 ledger retains the model's assumptions about completion and visibility.

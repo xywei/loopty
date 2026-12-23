@@ -165,7 +165,7 @@ def test_draws_keep_the_tables_at_hand() -> None:
 
 
 def test_sample_arguments_takes_fixed_arrays_and_their_sizes() -> None:
-    from loopty.faithful import sample_arguments
+    from loopty.verify.faithful import sample_arguments
 
     given = {name: weak_inputs()[name] for name in ("Mi", "M")}
     drawn, sizes = sample_arguments(weak.term, seed=0, given=given)
@@ -227,7 +227,7 @@ def derived() -> Schedule:
 
 
 def test_keep_computes_a_sum_of_tables_once_outside_the_elements() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     schedule = derived()
     (rewritten,) = schedule.rewrites
@@ -245,7 +245,7 @@ def test_keep_computes_a_sum_of_tables_once_outside_the_elements() -> None:
 
 def test_the_mass_the_rewrite_cancels_is_set_aside() -> None:
     """``M`` is read nowhere once it cancels: taken, and not passed to the code."""
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     schedule = derived()
     assert schedule.term.set_aside == ("M",)
@@ -264,7 +264,7 @@ def test_an_array_set_aside_stays_aside_through_the_next_rewrite() -> None:
     the step read, which no longer names ``M``, and the next lowering took
     ``M`` for an argument the code needs.
     """
-    from loopty.rewriting import set_aside
+    from loopty.verify.rewriting import set_aside
 
     term = derived().term
     assert set_aside(term, term).set_aside == ("M",)
@@ -325,7 +325,7 @@ def test_a_table_taken_as_it_is_fixes_the_size_its_axis_solves_for() -> None:
     at a size of their own, and the draws compared the rewrite on inputs of
     two shapes, or none.
     """
-    from loopty.faithful import sample_arguments
+    from loopty.verify.faithful import sample_arguments
 
     table = Arr.from_numpy(np.arange(6.0))
     arguments, sizes = sample_arguments(shifted_rows.term, given={"T": table})
@@ -346,8 +346,8 @@ def sliding(
 
 def test_a_sum_mixing_its_binder_with_a_loop_in_one_index_is_not_a_table() -> None:
     """``T[q + i]`` names ``i``, which no parameter of a kept table is (Codex, #348)."""
-    from loopty.rewriting import _templated
-    from loopty.trace import reductions_in
+    from loopty.ir.trace import reductions_in
+    from loopty.verify.rewriting import _templated
 
     term = sliding.term
     (stmt,) = term.stmts
@@ -373,9 +373,9 @@ def test_kept_type_includes_the_whole_reduction(left, right, literal, expected):
 
     from lanky.terms import Subscript, Var
 
-    from loopty.contract import compiled_storage
-    from loopty.rewriting import _kept_dtype
-    from loopty.term import ArrType, Reduction
+    from loopty.ir.contract import compiled_storage
+    from loopty.ir.term import ArrType, Reduction
+    from loopty.verify.rewriting import _kept_dtype
 
     term = dataclasses.replace(
         weak.term,
@@ -392,8 +392,8 @@ def test_kept_type_includes_the_whole_reduction(left, right, literal, expected):
 def test_keep_refuses_an_unknown_computed_type():
     from lanky.terms import Var
 
-    from loopty.rewriting import IllegalRewrite, _kept_dtype
-    from loopty.term import Reduction
+    from loopty.ir.term import Reduction
+    from loopty.verify.rewriting import IllegalRewrite, _kept_dtype
 
     reduction = Reduction(
         "sum", ("q",), weak.term.stmts[0].domain, Var("unknown")(1), "approx"
@@ -409,8 +409,8 @@ def test_a_sum_reading_one_index_on_axes_of_two_extents_is_not_a_table() -> None
     the sum was a table over ``A``'s axis alone. It is none now, and a
     rewrite keeps no such sum.
     """
-    from loopty.rewriting import _templated
-    from loopty.trace import reductions_in
+    from loopty.ir.trace import reductions_in
+    from loopty.verify.rewriting import _templated
 
     term = two_extents.term
     (stmt,) = term.stmts
@@ -524,7 +524,7 @@ def test_a_right_side_is_compared_by_algebra_not_at_draws() -> None:
     """
     from lanky.terms import Abs, Subscript, Var
 
-    from loopty.reals import _one_value
+    from loopty.verify.reals import _one_value
 
     x, y, z = Subscript(Var("x"), 0), Subscript(Var("x"), 1), Subscript(Var("z"), 0)
     J = Var("J")
@@ -563,9 +563,9 @@ def test_storing_an_integer_tables_real_sum_does_not_round_before_subtraction():
     """#349: 16777216.5 must survive storage before the subtraction leaves 0.5."""
     import dataclasses
 
-    from loopty.executor import LoopyExecutor
-    from loopty.interpret import interpret
-    from loopty.rewriting import Rewritten, _keep_sums, _table_sums, _taken
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.ir.interpret import interpret
+    from loopty.verify.rewriting import Rewritten, _keep_sums, _table_sums, _taken
 
     term = integer_half_sum.term
     (stmt,) = term.stmts

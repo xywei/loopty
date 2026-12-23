@@ -46,8 +46,9 @@ def load(name: str):
 
 def main() -> int:
     warnings.simplefilter("ignore")
-    from loopty import Schedule
     from loopty.executor import LoopyExecutor, emit_code
+
+    from loopty import Schedule
 
     executor = LoopyExecutor(target="opencl")
     ok = True

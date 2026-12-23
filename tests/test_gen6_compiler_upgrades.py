@@ -32,10 +32,10 @@ from loopty import (
     reduce_sum,
     running_max,
 )
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.math import exp
+from loopty.perf.tools import inspect
 from loopty.stdlib.identities import exp_as_exp2
-from loopty.tools import inspect
 
 GROUP = 2
 WINDOW = 6

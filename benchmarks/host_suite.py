@@ -18,8 +18,8 @@ from lanky.prelude import Nat, Real
 
 from benchmarks.kernels.tuning import warm_samples
 from loopty import Arr, Fin, Rows, Schedule, kernel, reduce_sum
-from loopty.executor import emit_code
-from loopty.toolchain import versions
+from loopty.backends.executor import emit_code
+from loopty.backends.toolchain import versions
 
 
 @kernel

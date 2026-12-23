@@ -5,7 +5,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.math import abs, cosh, sqrt
 from loopty.schedule import IllegalCast
 from loopty.stdlib.host_vectors import vectorize

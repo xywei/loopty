@@ -1070,8 +1070,8 @@ def _settled(facts: list) -> str:
 
 def main() -> int:
     """Natively against grudge's dense operators, the fusion and window, the device."""
-    from loopty.executor import LoopyExecutor, differences
-    from loopty.obligations import prove
+    from loopty.backends.executor import LoopyExecutor, differences
+    from loopty.verify.obligations import prove
 
     _, mass = factors()
     inverse = bool(np.allclose(np.linalg.inv(mass) @ mass, np.eye(N), atol=1e-13))

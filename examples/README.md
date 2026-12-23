@@ -4083,7 +4083,7 @@ ACT 3 — Live lanky Proof Ledger & Static Bug Witness Before Launch
   CAUGHT BEFORE LAUNCH: contract(streamed.m, lambda b, h, i, t: h) illegal: O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:191) at b=0, h=0, i=12, t=1, e=1 reads m[0, 0, 12, 1], which m[b, h, i, t] = sink[h] (attention.py:192, the cell before the row's first block) at b=0, h=0, i=12, t=1, e=0 stored in slot 0, after m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:192) at b=0, h=0, i=12, t=1, e=0 stored m[0, 0, 12, 2] there (at d=3, n=17, nb=2, nkv=1, isl's choice); contract(streamed.m) finds the smallest window that keeps every read, lambda b, h, i, t: t % 2
 
 ========================================================================
-ACT 4 — loopty.tools.inspect Static Cost-Model Summary
+ACT 4 — loopty.perf.tools.inspect Static Cost-Model Summary
 ========================================================================
   Static memory: __local=400 B (bank-conflict padded), __private=40 B, barriers=3
   Cost model (generic_gpu): wg=32, occupancy=50.0%, est_regs=55/item, score=47.7
@@ -4091,7 +4091,7 @@ ACT 4 — loopty.tools.inspect Static Cost-Model Summary
   High-severity PerformanceWarnings: 0
 
 ========================================================================
-ACT 5 — loopty.tools.tune(..., use_cost_model=True) Verified Autotuning
+ACT 5 — loopty.perf.tools.tune(..., use_cost_model=True) Verified Autotuning
 ========================================================================
 ...
 ```

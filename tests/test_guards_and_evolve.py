@@ -2,7 +2,8 @@
 """Comprehensive tests for checked specialization guards and agent-evolution primitives.
 
 Covers:
-1. Strict lazy-import boundary for ``loopty.guards``, ``loopty.evolve``, and
+1. Strict lazy-import boundary for ``loopty.schedule.guards``, ``loopty.perf.evolve``,
+and
    new top-level ``loopty`` lazy exports (zero eager ``loopy``/``islpy``/
    ``pyopencl``/``lanky`` imports).
 2. Typed guards (``Divisible``, ``RangeBound``, ``Eq``, ``StrideOne``, ``All``,
@@ -40,7 +41,8 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.evolve import (
+from loopty.math import exp
+from loopty.perf.evolve import (
     EvolutionEntry,
     EvolutionLedger,
     RooflineDelta,
@@ -50,7 +52,7 @@ from loopty.evolve import (
     legal_moves,
     verify_parity,
 )
-from loopty.guards import (
+from loopty.schedule.guards import (
     All,
     Any,
     DispatchBranch,
@@ -63,8 +65,7 @@ from loopty.guards import (
     covers_all,
     disjoint,
 )
-from loopty.math import exp
-from loopty.tcb_gate import UnsupportedTemplateLowering
+from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
 # {{{ Test kernels
 
@@ -109,10 +110,10 @@ def test_guards_evolve_and_top_level_lazy_exports() -> None:
     """Importing guards, evolve, and specialized submodules loads zero heavy deps."""
     probe = """import sys
 import loopty
-import loopty.guards
-import loopty.evolve
+import loopty.schedule.guards
+import loopty.perf.evolve
 
-from loopty.guards import (
+from loopty.schedule.guards import (
     Guard,
     Divisible,
     RangeBound,
@@ -128,7 +129,7 @@ from loopty.guards import (
     CompiledDispatch,
     specialize_when,
 )
-from loopty.evolve import (
+from loopty.perf.evolve import (
     WorkloadCase,
     WorkloadSuite,
     RooflineDelta,
@@ -140,12 +141,12 @@ from loopty.evolve import (
     EvolutionEntry,
     EvolutionLedger,
 )
-from loopty.tcb_gate import (
+from loopty.verify.tcb_gate import (
     DomainContractCertificate,
     UnsupportedTemplateLowering,
     verify_template_domain_contract,
 )
-from loopty.out_of_core import (
+from loopty.pipeline.out_of_core import (
     ChunkSpec,
     ChunkPartition,
     OutOfCoreStream,
@@ -154,14 +155,14 @@ from loopty.out_of_core import (
     stream_out_of_core,
     verify_partition,
 )
-from loopty.precision import (
+from loopty.verify.precision import (
     PrecisionSpec,
     PrecisionPlan,
     recommend_precision,
     trace_precision,
 )
 
-assert Any is loopty.guards.Any
+assert Any is loopty.schedule.guards.Any
 assert issubclass(Any, Guard)
 
 bad = [m for m in ("loopy", "islpy", "pyopencl", "lanky") if m in sys.modules]
@@ -670,7 +671,7 @@ def test_evolution_ledger_end_to_end_compile_dispatcher() -> None:
 
 def test_backend_fused_wmma_delegates_to_tcb_gate() -> None:
     """lower_cuda_fused_wmma_stages raises UnsupportedTemplateLowering via tcb_gate."""
-    from loopty.backend import lower_cuda_fused_wmma_stages
+    from loopty.backends.backend import lower_cuda_fused_wmma_stages
 
     @kernel
     def _odd_mask_attn(

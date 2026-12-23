@@ -21,9 +21,9 @@ from lanky.ledger import Status
 from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, TraceError, kernel, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.faithful import KIND
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.math import conj, cos, exp, imag, ipow, log, real, sin, sqrt
+from loopty.verify.faithful import KIND
 
 pytest.importorskip("loopy")
 
@@ -301,7 +301,7 @@ def test_a_function_numpy_computes_in_half_precision_is_refused() -> None:
 
 def test_opencl_code_converts_an_integer_before_the_call(plain_opencl) -> None:
     # loopy's OpenCL target takes sqrt of an integer for a float.
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     lp = plain_opencl
     with lp.CacheMode(False), declining():
@@ -317,7 +317,7 @@ def test_opencl_code_calls_pyopencls_complex_functions() -> None:
     # generating the code needs neither pyopencl nor a device (#291).
     import loopy as lp
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     with lp.CacheMode(False), declining():
         code = lp.generate_code_v2(
@@ -333,7 +333,7 @@ def test_a_complex_power_by_a_natural_number_is_numpys_products(exponent) -> Non
     # arithmetic, are numpy's own power by an integer, to the bit.
     from pymbolic import evaluate
 
-    from loopty.lower import _natural_power
+    from loopty.backends.lower import _natural_power
 
     rng = np.random.default_rng(exponent)
     for value in rng.normal(size=8) + 1j * rng.normal(size=8):
@@ -347,7 +347,7 @@ def test_opencl_code_writes_a_complex_power_as_products() -> None:
     # and only 2 to 4 as products; loopty writes every natural one as products.
     import loopy as lp
 
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     with lp.CacheMode(False), declining():
         code = lp.generate_code_v2(
@@ -553,7 +553,7 @@ def test_numpy_methods_are_only_visible_inside_a_tracing_thread():
 
     from lanky.terms import Var
 
-    from loopty.trace import _writing_differences
+    from loopty.ir.trace import _writing_differences
 
     value = Var("value")
     with _writing_differences():

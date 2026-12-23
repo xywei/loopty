@@ -21,10 +21,8 @@ from pathlib import Path
 import pytest
 
 import loopty
-from loopty import (
-    _disk_cache,
-    build_cache,
-)
+from loopty.backends import build_cache
+from loopty.backends import disk_cache as _disk_cache
 from loopty.cli import main as cli_main
 
 pytest.importorskip("loopy")
@@ -166,7 +164,7 @@ def test_invalidation_on_body_schedule_flags_and_disable(tmp_path: Path) -> None
         from __future__ import annotations
         import json, numpy as np
         from loopty import Arr, Fin, Real, Schedule, disk_cache_stats, emit_code, kernel
-        from loopty.guards import DispatchSchedule
+        from loopty.schedule.guards import DispatchSchedule
 
         @kernel
         def axpy(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
@@ -311,7 +309,7 @@ def test_isl_verdict_disk_cache_preserves_proved_and_refuted_soundness(
     import islpy as isl
     from lanky.ledger import Fact, Status
     from loopty import IslOracle, disk_cache_stats
-    from loopty.oracle import (
+    from loopty.verify.oracle import (
         Empty,
         Monotone,
         Subset,
@@ -490,8 +488,8 @@ def test_isl_unproved_quota_verdict_is_never_cached(
     isolated_cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An UNPROVED (quota-exceeded) verdict must never be persisted on disk."""
-    from loopty._isl_quota import ENV_ISL_MAX_OPS
-    from loopty.oracle import is_subset, reset_oracle_fastpath_stats
+    from loopty.verify.isl_quota import ENV_ISL_MAX_OPS
+    from loopty.verify.oracle import is_subset, reset_oracle_fastpath_stats
 
     reset_oracle_fastpath_stats(clear_cache=True)
     ctx = isl.Context()
@@ -532,8 +530,8 @@ def test_concurrent_multiprocess_writers_produce_no_corruption(
     import json, numpy as np
     import islpy as isl
     from loopty import Arr, Fin, Real, Schedule, emit_code, kernel, reduce_sum
-    from loopty.guards import DispatchSchedule
-    from loopty.oracle import is_subset
+    from loopty.schedule.guards import DispatchSchedule
+    from loopty.verify.oracle import is_subset
 
     @kernel
     def gemm_small(
@@ -683,8 +681,8 @@ def test_cross_process_cold_vs_warm_speedup_real_kernels(tmp_path: Path) -> None
         kernel,
         reduce_sum,
     )
-    from loopty.guards import DispatchSchedule
-    from loopty.oracle import is_monotone, is_subset
+    from loopty.schedule.guards import DispatchSchedule
+    from loopty.verify.oracle import is_monotone, is_subset
     from loopty.stdlib import ml
 
     @kernel

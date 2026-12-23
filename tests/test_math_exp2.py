@@ -20,7 +20,7 @@ from lanky.prelude import Int, Real
 
 from conftest import close_lean
 from loopty import Arr, Fin, Schedule, TraceError, kernel
-from loopty.executor import LoopyExecutor, emit_code
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.math import as_stated, as_traced, exp, exp2
 from loopty.stdlib.identities import exp_as_exp2
 
@@ -124,8 +124,8 @@ def test_a_complex_operand_is_refused_with_the_fix() -> None:
 
 
 def test_the_interpreter_knows_it() -> None:
-    from loopty.interpret import _FUNCTIONS
-    from loopty.promotion import MATH_FUNCTIONS
+    from loopty.ir.interpret import _FUNCTIONS
+    from loopty.ir.promotion import MATH_FUNCTIONS
 
     assert "exp2" in _FUNCTIONS and "exp2" in MATH_FUNCTIONS
     fact = LoopyExecutor().differential(

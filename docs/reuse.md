@@ -10,7 +10,7 @@ From a [development checkout](setup.md), try repeating the split.
 ```python
 from examples.reshape_layouts import transpose as k
 from loopty import Schedule
-from loopty.oracle import reuse_decisions
+from loopty.verify.oracle import reuse_decisions
 
 base = Schedule(k)
 with reuse_decisions(capacity=64) as stats:

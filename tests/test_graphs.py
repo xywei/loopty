@@ -45,8 +45,8 @@ def test_execution_parallel_branches_and_check_failure():
     import pytest
     from scripts.graphs import graph_report
 
-    from loopty.effects import Event, Sync
-    from loopty.execution import ExecutionPlan
+    from loopty.pipeline.effects import Event, Sync
+    from loopty.pipeline.execution import ExecutionPlan
 
     source = ExecutionPlan(
         (
@@ -78,8 +78,8 @@ def test_execution_parallel_branches_and_check_failure():
 def test_portable_graph_export(tmp_path):
     from scripts.graphs import export_graphs, graph_report
 
-    from loopty.effects import Event
-    from loopty.execution import ExecutionPlan
+    from loopty.pipeline.effects import Event
+    from loopty.pipeline.execution import ExecutionPlan
 
     name = "x</script> <note>"
     plan = ExecutionPlan((Event(name, "worker", reads=(name,), writes=(name,)),))

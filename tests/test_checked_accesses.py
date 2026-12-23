@@ -8,7 +8,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 
 @kernel
@@ -70,7 +70,7 @@ def test_bound_violations_on_reads_and_writes_stop_before_launch(
 
 
 def test_affine_access_proved_at_this_shape_keeps_the_compiled_run(monkeypatch):
-    from loopty import refusal
+    from loopty.verify import refusal
 
     def unexpected_check(*args):
         pytest.fail("isl's size proof suffices for these accesses")

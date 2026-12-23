@@ -8,7 +8,7 @@ from lanky.prelude import Fin, Int, Nat
 from lanky.terms import Var, render
 
 from loopty import Arr, Sigma, Where, kernel, program
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 i, j, n = Var("i"), Var("j"), Var("n")
 TRIANGLE = Where[i : Fin[n], j : Fin[n], j < i]

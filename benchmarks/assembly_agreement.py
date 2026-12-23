@@ -169,7 +169,7 @@ def compare(path: str) -> int:
 
     warnings.simplefilter("ignore")
     from loopty import Arr, Schedule
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     assembly = example()
     kept = np.load(path)

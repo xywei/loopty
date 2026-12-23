@@ -1,4 +1,4 @@
-"""Tests for the portable autotuner (``loopty.tools.tune``) and cache bounds."""
+"""Tests for the portable autotuner (``loopty.perf.tools.tune``) and cache bounds."""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Const, DType, Fin, Schedule, kernel
-from loopty.compiled import (
+from loopty.backends.compiled import (
     _DEVICE_PREFERRED_WG_MULTIPLE,
     PolymorphicCompiled,
     _device_cache_key,
     _preferred_wg_multiple,
 )
-from loopty.tools import (
+from loopty.perf.tools import (
     TuneCandidate,
     TuneResult,
     clear_tune_cache,
@@ -29,7 +29,7 @@ from loopty.tools import (
     tune,
 )
 
-tune_mod = importlib.import_module("loopty.tools.tune")
+tune_mod = importlib.import_module("loopty.perf.tools.tune")
 
 
 @pytest.fixture(scope="module")
@@ -51,9 +51,9 @@ def ocl_prof_queue():
 
 
 def test_lazy_import_hygiene_for_tune() -> None:
-    """Importing loopty and loopty.tools.tune imports no loopy/islpy/pyopencl."""
+    """Importing loopty and loopty.perf.tools.tune imports no loopy/islpy/pyopencl."""
     probe = (
-        "import sys, loopty, loopty.tools, loopty.tools.tune; "
+        "import sys, loopty, loopty.perf.tools, loopty.perf.tools.tune; "
         "bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]; "
         "print(bad)"
     )
@@ -139,7 +139,7 @@ def test_device_fingerprint_real_opencl(ocl_prof_queue) -> None:
 # }}}
 
 
-# {{{ 2. Autotuner: loopty.tools.tune(...)
+# {{{ 2. Autotuner: loopty.perf.tools.tune(...)
 
 
 @kernel

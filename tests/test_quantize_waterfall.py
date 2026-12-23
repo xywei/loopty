@@ -28,7 +28,7 @@ import pytest
 from lanky.ledger import Status
 
 from loopty import Arr, Fin, IllegalCast, Real, Schedule, kernel, reduce_sum
-from loopty.quantize import (
+from loopty.schedule.quantize import (
     BlockQuant,
     PackedWeights,
     QuantizedSchedule,
@@ -37,7 +37,7 @@ from loopty.quantize import (
     quantize_kernel,
     quantize_layer_map,
 )
-from loopty.waterfall import WaterfallSchedule, tile_waterfall
+from loopty.schedule.waterfall import WaterfallSchedule, tile_waterfall
 
 # ---------------------------------------------------------------------------
 # Shared pure floating-point test kernels
@@ -112,17 +112,17 @@ def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 def test_lazy_quantize_and_waterfall_exports() -> None:
     probe = """import sys
 import loopty
-import loopty.quantize
-import loopty.waterfall
+import loopty.schedule.quantize
+import loopty.schedule.waterfall
 for mod in ("loopy", "islpy", "pyopencl"):
     assert mod not in sys.modules, f"{mod} eagerly imported"
 for name in (
     "BlockQuant", "PackedWeights", "QuantizedSchedule",
     "quantize_kernel", "quantize_layer_map",
 ):
-    getattr(loopty.quantize, name)
+    getattr(loopty.schedule.quantize, name)
 for name in ("WaterfallSchedule", "tile_waterfall"):
-    getattr(loopty.waterfall, name)
+    getattr(loopty.schedule.waterfall, name)
 for mod in ("loopy", "islpy", "pyopencl"):
     assert mod not in sys.modules, f"{mod} imported on attribute access"
 """

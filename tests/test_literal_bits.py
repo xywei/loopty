@@ -1,7 +1,8 @@
 """A literal kept by its bits reaches loopy as integers loopy can type.
 
 Two literals that pymbolic finds equal, ``1.0`` in ``(k - 1.0)`` and ``1`` in
-``p[k - 1]``, are kept apart by their bits (:class:`loopty.operations.ScalarLiteral`).
+``p[k - 1]``, are kept apart by their bits
+(:class:`loopty.ir.operations.ScalarLiteral`).
 loopy types those bits as an integer constant and refuses one past ``int64``,
 so a kernel with a negative real literal kept so, such as the ``-1.0`` of
 ``k - 1.0``, stopped in loopy's type inference ("integer constant
@@ -16,8 +17,8 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import LoopyExecutor
-from loopty.operations import ScalarLiteral
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.operations import ScalarLiteral
 
 pytest.importorskip("loopy")
 

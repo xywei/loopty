@@ -17,14 +17,14 @@ from loopty import (
     Fin,
     IllegalCast,
     Schedule,
-    cooperative,
     kernel,
     program,
     reduce_sum,
 )
-from loopty.cooperative import _bind_exchange, _verify_order
-from loopty.executor import emit_code
-from loopty.storage import UnsupportedStoragePlan
+from loopty.backends.executor import emit_code
+from loopty.schedule.storage import UnsupportedStoragePlan
+from loopty.verify import cooperative
+from loopty.verify.cooperative import _bind_exchange, _verify_order
 
 T = DType("T", default=Real, kind="inexact")
 

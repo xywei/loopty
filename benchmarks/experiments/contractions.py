@@ -23,14 +23,14 @@ def propose_contraction(base: Schedule, target: Any) -> Schedule | None:
     from lanky.prelude import Real
     from lanky.terms import Product, Subscript, Sum, Var, structurally_equal
 
-    from loopty.description import Unstatable
-    from loopty.rewriting import (
+    from loopty.ir.description import Unstatable
+    from loopty.ir.term import ArrType, Reduction
+    from loopty.verify.rewriting import (
         IllegalRewrite,
         _fresh_name,
         _stated_statement,
         _taken,
     )
-    from loopty.term import ArrType, Reduction
 
     term = base.term
     name = base._array(target, "contraction search")

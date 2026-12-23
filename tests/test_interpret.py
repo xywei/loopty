@@ -18,8 +18,8 @@ import pytest
 from lanky.prelude import Nat, Real
 
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.interpret import InterpretError, TooLarge, interpret
-from loopty.term import Access, ArrType, Stmt, Term
+from loopty.ir.interpret import InterpretError, TooLarge, interpret
+from loopty.ir.term import Access, ArrType, Stmt, Term
 
 
 def _copies(arguments: dict) -> dict:
@@ -146,7 +146,7 @@ def lower(a: Arr[Fin[n], Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
 
 def _counting_enumerations(monkeypatch) -> list:
     """Each enumeration of a domain's points the interpreter asks isl for, from now."""
-    import loopty.interpret as interpret_module
+    import loopty.ir.interpret as interpret_module
 
     calls: list = []
     real = interpret_module._enumerate
@@ -302,7 +302,7 @@ def test_a_domain_past_the_limit_is_refused_before_a_point_is_visited(
 ) -> None:
     # Collecting a domain's points is itself the work: a million by a million
     # is refused by its bounding box, not after a trillion points were visited.
-    import loopty.interpret as interpret_module
+    import loopty.ir.interpret as interpret_module
 
     def visited(*_args):
         raise AssertionError("a point of the domain was visited")

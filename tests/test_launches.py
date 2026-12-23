@@ -10,7 +10,7 @@ from examples.fusion import burgers_rhs as p
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 
 @kernel
@@ -57,7 +57,7 @@ def test_cut_kernel_and_refuse_bad_cuts():
 
 
 def test_launch_plan_cannot_rebind_its_schedule_or_inspection():
-    from loopty.execution import ExecutionPlan
+    from loopty.pipeline.execution import ExecutionPlan
     from loopty.stdlib.execution import call_event, host
 
     source = Schedule(chain)

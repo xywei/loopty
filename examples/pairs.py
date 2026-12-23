@@ -11,7 +11,7 @@ leaves every access to be trusted. Here the triangle is the type:
     f: Arr[Where[i: Fin[n], j: Fin[n], j < i], Real]
 
 ``Where`` takes binders and the constraints that cut their box (see
-:mod:`loopty.domain`); ``f.dom`` runs over ``i`` and ``f.dom[i]`` over the
+:mod:`loopty.ir.domain`); ``f.dom`` runs over ``i`` and ``f.dom[i]`` over the
 ``j`` below it. One statement writes the interaction of every pair, once, over
 the triangle, and a second sums for every particle the pairs it is in: its row
 of the triangle, ``f[p, j]`` for ``j < p``, and its column, ``f[k, p]`` for
@@ -118,7 +118,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run natively on both layouts, then compiled on both, and compare."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     count = PARTICLES * (PARTICLES - 1) // 2
     print(f"{PARTICLES} particles, {count} pairs")

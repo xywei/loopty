@@ -6,7 +6,7 @@ import islpy as isl
 import pymbolic.primitives as prim
 import pytest
 
-from loopty.idx import (
+from loopty.ir.idx import (
     Fin,
     Layout,
     NonAffineLayout,

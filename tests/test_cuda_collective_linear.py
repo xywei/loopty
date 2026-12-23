@@ -6,7 +6,7 @@ import pytest
 from examples.cuda.warp_exchange import exchange, kernel
 from loopy.diagnostic import LoopyError
 
-from loopty.cuda import CudaTarget, collective
+from loopty.backends.cuda import CudaTarget, collective
 
 
 def test_one_register_per_lane_across_rows():

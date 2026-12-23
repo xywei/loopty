@@ -28,8 +28,8 @@ from loopty import (
     reduce_sum,
     trace_precision,
 )
+from loopty.backends.wasm import emit_wasm_c
 from loopty.stdlib import ml
-from loopty.wasm import emit_wasm_c
 
 # ---------------------------------------------------------------------------
 # 1. Bare Real @kernel polymorphism (params, scalar Real, body-local Real)

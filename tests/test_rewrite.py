@@ -17,7 +17,7 @@ from lanky.terms import render
 
 from loopty import Arr, Fin, IllegalRewrite, Schedule, kernel, program, reduce_sum
 from loopty.math import conj, log, real
-from loopty.rewriting import cited, identity_of
+from loopty.verify.rewriting import cited, identity_of
 
 pytest.importorskip("loopy")
 
@@ -117,13 +117,13 @@ def rows(schedule: Schedule) -> dict[str, list]:
 
 
 def test_lankys_complex_is_an_element_type_stored_as_complex128() -> None:
-    from loopty.contract import compiled_storage, native_storage
+    from loopty.ir.contract import compiled_storage, native_storage
 
     assert compiled_storage(Complex) == np.dtype(np.complex128)
     assert native_storage(Complex) == np.dtype(np.complex128)
     args = inputs()
     layer(**args)
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     fact = LoopyExecutor().differential(layer, Schedule(layer), inputs())
     assert fact.status.value == "tested", fact.provenance
@@ -167,7 +167,7 @@ def test_theorems_apply_in_order_each_to_what_the_one_before_left() -> None:
 
 
 def test_the_compiled_rewrite_computes_what_the_native_kernel_does() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     fact = LoopyExecutor().differential(layer, as_sumpy_computes(), inputs())
     assert fact.status.value == "tested", fact.provenance
@@ -471,7 +471,7 @@ def test_index_conditions_under_different_sums_are_rows_of_their_own() -> None:
     """
     from pymbolic.primitives import Comparison, Variable
 
-    from loopty.rewriting import Condition, Match, Rewritten, Step
+    from loopty.verify.rewriting import Condition, Match, Rewritten, Step
 
     def condition(claim, over):
         return Condition("t", "h", claim, "index", over, "S0")
@@ -704,7 +704,7 @@ def test_keep_and_into_refuse_a_guarded_statement() -> None:
 
 
 def test_keep_stores_the_inner_sum_and_the_statement_reads_it() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     factored = Schedule(kron).rewrite(kron.out, by=two_passes, keep=("v",))
     (rewritten,) = factored.rewrites
@@ -763,7 +763,7 @@ def test_keep_refuses_more_names_than_sums_to_store() -> None:
 
 
 def test_into_compiles_the_program_and_proves_it_leaves_the_kernels_statement() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     into = Schedule(kron).rewrite(kron.out, by=two_passes, into=kron_passes)
     assert into.term is kron_passes.term
@@ -828,7 +828,7 @@ def test_a_claim_cited_into_a_program_says_it_is_not_checked_against_it() -> Non
 def test_the_search_gate_does_not_count_a_cited_claim_as_support() -> None:
     """A claim that is false is cited the same way and the gate neither counts it nor
     refutes the row for it: the row is as strong as its runs."""
-    from loopty.proof_gate import proof_gate
+    from loopty.verify.proof_gate import proof_gate
 
     for cited_claim in _decoys():
         schedule = Schedule(kron).rewrite(kron.out, by=cited_claim, into=plain_passes)
@@ -866,7 +866,7 @@ def test_a_size_only_a_set_aside_array_carries_is_passed() -> None:
     The compiled code takes no ``x``, so loopy has no shape to read ``m``
     off; the call passes it, as it does for a kernel over a domain.
     """
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     schedule = Schedule(padded).rewrite(padded.out, by=times_nothing)
     assert schedule.term.set_aside == ("x",)

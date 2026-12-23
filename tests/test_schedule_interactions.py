@@ -6,7 +6,7 @@ from examples.stencil_skew import jacobi
 from lanky.ledger import Fact, Ledger, Status
 
 from loopty import IllegalCast, Schedule
-from loopty.order import compare_order
+from loopty.schedule.order import compare_order
 from loopty.stdlib.observations import SupportIndex
 from loopty.stdlib.transforms import (
     Changed,
@@ -119,7 +119,7 @@ def test_unified_shrink_private_axes_hw_and_local_modes():
     import loopy as lp
     import numpy as np
 
-    from loopty._schedule.private_axes import (
+    from loopty.schedule.private_axes import (
         _collapse_private_hw_axes,
         _shrink_private_local_axes,
         shrink_private_axes,

@@ -7,9 +7,9 @@ used to replay the body in Python on its arguments at every call for any
 such subscript, about 30 us per loop point. Now each operation of a
 subscript, and of a condition that narrows its loops, is bounded at the
 call's sizes and scalars in the dtypes numpy computes it in
-(:func:`loopty.refusal.subscript_spans`); where every one fits, the facts
+(:func:`loopty.verify.refusal.subscript_spans`); where every one fits, the facts
 apply and nothing is replayed, and where one may not, the call replays and
-says which and why (:class:`loopty.compiled.SlowCall`).
+says which and why (:class:`loopty.backends.compiled.SlowCall`).
 """
 
 from __future__ import annotations
@@ -24,10 +24,10 @@ from lanky.prelude import Int, Nat, Real
 from lanky.terms import Abs
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty import refusal as refusal_module
-from loopty.compiled import SlowCall
-from loopty.executor import LoopyExecutor
+from loopty.backends.compiled import SlowCall
+from loopty.backends.executor import LoopyExecutor
 from loopty.math import where
+from loopty.verify import refusal as refusal_module
 
 pytest.importorskip("loopy")
 
@@ -242,8 +242,8 @@ def test_index_arithmetic_on_scalars_and_index_cells_is_not_replayed(kern):
 def test_an_index_cell_plus_one_inside_a_longer_axis_is_in_bounds():
     from lanky.ledger import Status
 
-    from loopty.oracle import IslOracle
-    from loopty.typing import in_bounds_facts
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.typing import in_bounds_facts
 
     (fact,) = [
         fact
@@ -308,7 +308,7 @@ def test_an_integer_scalar_is_read_at_each_call():
     schedule = Schedule(shift_k_int)
     # On an empty shifted domain loopy could start at -k and end at n-1.
     # Check this before trying the huge shift so a regression fails promptly.
-    from loopty.named import param_names
+    from loopty.verify.named import param_names
 
     (domain,) = schedule.kernel.default_entrypoint.domains
     assert "k" not in param_names(domain)
@@ -338,8 +338,8 @@ def test_a_scalar_near_the_int64_limit_still_replays():
 
 
 def test_disagreeing_samples_are_checked_against_every_dtype():
-    from loopty.contract import resolve_sizes
-    from loopty.refusal import Span, _span_fault
+    from loopty.ir.contract import resolve_sizes
+    from loopty.verify.refusal import Span, _span_fault
 
     term = larger_of.term
     span = next(span for span in term.subscript_spans if "t" in str(span.expr))
@@ -414,8 +414,8 @@ def test_abs_in_a_subscript_is_bounded_in_its_dtype():
 def test_a_call_to_abs_reads_its_argument_not_its_name():
     # The trace writes abs as lanky's Abs; a term built by hand may write the
     # call, whose function is not a value the arithmetic reads.
-    from loopty.contract import resolve_sizes
-    from loopty.refusal import Span, _span_fault
+    from loopty.ir.contract import resolve_sizes
+    from loopty.verify.refusal import Span, _span_fault
 
     term = absolute.term
     span = next(span for span in term.subscript_spans if isinstance(span.expr, Abs))
@@ -496,7 +496,7 @@ def test_count_subscript_is_checked_before_an_empty_reduction(kern):
     (reason,) = refusal_module.wrapping_spans(term, sizes)
     assert "s + 1" in reason and "int8" in reason
 
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     counts = np.zeros(129, dtype=np.int64)
     args = dict(s=np.int8(127), cnt=counts, y=np.zeros(1))
