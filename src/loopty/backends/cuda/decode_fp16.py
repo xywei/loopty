@@ -14,6 +14,7 @@ from loopty.backends.cuda._ptx_common import (
     resolve_out_dtype,
     validate_in,
 )
+from loopty.backends.cuda._template_match import match_attention
 from loopty.backends.cuda.build import parse_cuda_sm as _parse_sm
 from loopty.backends.cuda.mma_ptx import EmittedCudaKernel
 from loopty.verify.tcb_gate import verify_template_domain_contract
@@ -45,6 +46,15 @@ def emit_decode_fp16_gqa_cuda(
     )
     eff_mask, eff_window = reconcile_mask_and_window(
         cert, template_name="decode_fp16_gqa", mask=mask, window=window
+    )
+    # The template computes one row of the kernel: the last one under a window.
+    given = match_attention(
+        term_or_sched,
+        template_name="decode_fp16_gqa",
+        mask=eff_mask,
+        window=eff_window,
+        head_dim=head_dim,
+        group=group_size,
     )
 
     in_spec = resolve_half_dtype(dtype, context="decode")
@@ -265,6 +275,7 @@ extern "C" __global__ __launch_bounds__({head_dim}) void {stage2_name}(
         smem_bytes=smem_bytes,
         metadata={
             "template": "decode_fp16_gqa",
+            "sink": given.sink is not None,
             "stage1_name": stage1_name,
             "stage2_name": stage2_name,
             "stage2_block_dim": (head_dim, 1, 1),

@@ -626,16 +626,28 @@ def runs_over(
     ``Fin[n - 1]`` or ``Fin[i]`` reads the same arrays as one over ``Fin[n]``.
     """
     from loopty.ir.flow import NonAffine, expr_text
-    from loopty.verify.window import _aligned
 
-    known = domain.get_var_names(isl.dim_type.param)
-    names = dict.fromkeys((*term.sizes, *known))
     try:
         rules = [f"0 <= {loop} < {expr_text(extents[loop])}" for loop in loops]
     except (KeyError, NonAffine):
         return False
+    return domain_is(term, domain, loops, rules)
+
+
+def domain_is(
+    term: Term, domain: isl.Set, loops: Sequence[str], rules: Sequence[str]
+) -> bool:
+    """Whether ``domain`` holds exactly the ``loops`` that obey ``rules``.
+
+    The rules are isl text. Sizes are those the kernel accepts.
+    """
+    from loopty.verify.window import _aligned
+
+    known = domain.get_var_names(isl.dim_type.param)
+    names = dict.fromkeys((*term.sizes, *known))
     prefix = f"[{', '.join(names)}] -> " if names else ""
-    box = isl.Set(f"{prefix}{{ [{', '.join(loops)}] : {' and '.join(rules)} }}")
+    wanted = " and ".join(rules) or "true"
+    box = isl.Set(f"{prefix}{{ [{', '.join(loops)}] : {wanted} }}")
     required = [f"{size} >= 0" for size in term.sizes] + [
         condition.constraint()
         for condition in term.size_conditions
