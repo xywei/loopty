@@ -49,6 +49,13 @@ Each case below returned wrong numbers in 0.15.0 without an error. Earlier
 releases were not checked. If you used one of these, run it again: it now gives
 the right numbers or refuses with the reason.
 
+- **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
+  `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so
+  the kernel read or wrote another cell, or crashed. Sizes, offsets and strides are
+  now 64 bits wide in the C, and so is the product of a stride with an index read from
+  32-bit data. OpenCL and WebAssembly count cells in 32 bits, and a call now refuses a
+  larger array. So does a call with row offsets, or positions in another array, that do
+  not fit in the `int32` the kernel reads (#810).
 - **`Schedule.expand_reduction` and `interchange(..., accumulate=True)`**, on a
   kernel where a cell the sum reads or stores is written again in each round of the
   loop. With a scratch value `t[0]` set per row, every row but the last was wrong
@@ -68,6 +75,10 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+- **`Schedule.alias_scratchpads`**, on two `__local` windows that a loop inside the
+  group uses in turn, where a round reads the first window as an earlier round left
+  it. The two got the same cells, and the second overwrote the first. Without the
+  step, or with windows used one after the other, it was right (#772).
 - **A compiled `Pipeline`** (`compile_c`, `compile_opencl`, the Wasm and CUDA
   drivers, and `pipeline_from_program`), where two buffers got the same memory
   while one was in use. This could happen with a buffer that starts as zeros,
@@ -97,7 +108,8 @@ that check, a kernel that overwrites a cell of its own array is no longer called
 wrong (#736).
 
 The wrong Wigner 3j symbols of #739 were never in a release: `loopty.derive` is new
-since 0.15.0.
+since 0.15.0. The same goes for the shift registers of #762: `Schedule.ring_buffer`
+is new too.
 
 ### Added
 
@@ -123,8 +135,8 @@ since 0.15.0.
 - **`loopty.verify.read_back.read_back(kernel)` reads the generated C and compares it
   with the schedule** (#753):
   - It refuses C with another loop bound, stride, order of statements, operation or
-    type, and a subscript that may leave its integer type. `.needs` lists what the
-    sizes have to fit in.
+    type, and a subscript that may leave its integer type. `.needs` lists the
+    integer arithmetic that nothing keeps in range.
   - It takes plain C. OpenMP, OpenCL, CUDA, WebAssembly, vector intrinsics and BLAS
     calls are `not read back`, with the reason.
   - `python scripts/read_back.py` does it for every kernel in the repository.
@@ -204,6 +216,9 @@ since 0.15.0.
     convert it back.
   - A dispatch also checks shapes, index values and `require(...)` conditions, as
     `compile_c` on a plain schedule does.
+- `bind` on a `compile_c()` kernel refuses an input that it would have to convert, by
+  name. It kept the converted copy, so a bound call did not see later changes to the
+  array (#831). A plain call still converts.
 - `CompiledCudaKernel`, which runs the CUDA templates, refuses a device array whose
   type is not the template's, or that is not contiguous. It passed the address of
   any array (#818).

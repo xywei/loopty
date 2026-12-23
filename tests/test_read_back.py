@@ -53,10 +53,18 @@ def bytes_of(y: Arr[Fin[n], np.int8]):
 
 
 @kernel
-def up_to(x: Arr[Fin[n], Real], y: Arr[Fin[m], Real], last: Nat):
+def up_to(x: Arr[Fin[40000], Real], y: Arr[Fin[m], Real], last: Nat):
     """A loop that ends at the smaller of a size and an ``int64``."""
     for i in y.dom:
         y[i] = reduce_sum(x[k] for k in x.dom if k <= last)
+
+
+@kernel
+def before(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], last: np.int32):
+    """A guard on a number the caller passes in 32 bits."""
+    for i in y.dom:
+        if i < last - 1:
+            y[i] = x[i]
 
 
 @kernel
@@ -90,10 +98,14 @@ def test_schedules_are_accepted_in_their_own_order() -> None:
     assert not read_back(tiled, emit_code(first)).accepted
 
 
+@pytest.mark.parametrize("source", [two, kernels.rows, kernels.largest])
+def test_sizes_need_nothing(source: Any) -> None:
+    """Sizes, strides and the lengths of rows are in 64 bits."""
+    assert read_back(source).needs == ()
+
+
 def test_the_needs_name_what_has_to_fit() -> None:
-    assert read_back(two).needs == ()
-    assert "-1 + nl_cnt_r in int32" in read_back(kernels.rows).needs
-    assert "n + 1 in int32" in read_back(kernels.largest).needs
+    assert read_back(before).needs == ("last + -1 in int32",)
 
 
 def test_another_target_is_not_read_back() -> None:
@@ -123,11 +135,11 @@ PLANTED = {
     "a transposed access": (
         kernels.matvec, "A[n * i + j]", "A[n * j + i]", r"A\[.*in the C"),
     "a counter of 32 bits": (
-        kernels.matvec, "int64_t i", "int32_t i", r"n \* i in int32 may reach"),
+        kernels.matvec, "int64_t i", "int32_t i", "i is an int32, and may reach"),
     "a counter of 16 bits": (
         two, "int64_t i", "int16_t i", "the counter i is an int16"),
     "a parameter of 16 bits": (
-        two, "int32_t const n", "int16_t const n", "the parameters differ"),
+        two, "int64_t const n", "int16_t const n", "the parameters differ"),
     "an address cut to 32 bits": (
         kernels.matvec, "A[n * i + j]", "A[(int32_t) (n * i + j)]", "in int32 may"),
     "a statement twice": (
@@ -211,13 +223,16 @@ def test_the_quotient_of_c_is_not_the_floor() -> None:
 
 
 def test_a_narrow_counter_that_fits_is_accepted() -> None:
-    code = emit_code(two, "c").replace("int64_t i", "int32_t i")
-    assert read_back(two, code).accepted
+    schedule = Schedule(two).split(two.i, 4)
+    code = emit_code(schedule)
+    assert "int64_t i_inner" in code, code
+    narrow = code.replace("int64_t i_inner", "int32_t i_inner")
+    assert read_back(schedule, narrow).accepted
 
 
 def test_the_smaller_of_two_bounds_keeps_a_counter_in_its_type() -> None:
     code = emit_code(up_to, "c")
-    assert "? last :" in code, code
+    assert ": last)" in code, code
     assert read_back(up_to, code).accepted
     result = read_back(up_to, code.replace("int64_t k", "int32_t k"))
     assert result.accepted, result.reason

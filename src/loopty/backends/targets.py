@@ -13,9 +13,12 @@ from typing import Any
 import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
+from loopy.kernel.array import ArrayBase
 from loopy.library.reduction import MaxReductionOperation, MinReductionOperation
+from loopy.schedule.tools import get_kernel_arg_info
+from loopy.symbolic import TypeCast, get_dependencies
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
-from loopy.target.c.c_execution import CCompiler
+from loopy.target.c.c_execution import CCompiler, CExecutor
 from loopy.target.c.codegen.expression import (
     CExpressionToCodeMapper,
     ExpressionToCExpressionMapper,
@@ -23,6 +26,7 @@ from loopy.target.c.codegen.expression import (
 from loopy.target.cuda import ExpressionToCudaCExpressionMapper
 from loopy.types import NumpyType
 from pymbolic.mapper.stringifier import PREC_COMPARISON, PREC_PRODUCT, PREC_SUM
+from pytools import memoize_method
 from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.backends.cuda.target import CudaTarget as _BaseCudaTarget
@@ -39,6 +43,27 @@ from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
 
 C_COUNTER_DTYPE = np.dtype(np.int64)
+
+
+class ScalarArg(lp.ValueArg):
+    """A number the kernel's author declared, which the C keeps in its own type.
+
+    Every other integer a kernel is passed is a size, an offset or a stride. The
+    C target declares those in 64 bits, like its loop counters, so that a product
+    of them is an address in an array of any length (:func:`argument_dtype`).
+    """
+
+    def update_persistent_hash(self, key_hash: Any, key_builder: Any) -> None:
+        super().update_persistent_hash(key_hash, key_builder)
+        key_builder.rec(key_hash, type(self).__name__)
+
+
+def argument_dtype(arg: Any) -> np.dtype:
+    """The type the C target declares a scalar argument in."""
+    dtype = arg.dtype.numpy_dtype
+    if dtype == np.int32 and not isinstance(arg, ScalarArg):
+        return C_COUNTER_DTYPE
+    return dtype
 
 
 class LoweringError(TypeError):
@@ -71,6 +96,52 @@ class _HostCodeWithoutConditionals(CFamilyASTBuilder):
 
 class _CExpressions(NumpyArithmetic, ExpressionToCExpressionMapper):
     """loopy's C expressions, with ``//``, ``%``, ``<<`` and ``>>`` numpy's."""
+
+    def map_subscript(self, expr: Any, type_context: Any) -> Any:
+        """A subscript, whose address is computed in 64 bits.
+
+        ``x[cell[c], 1]`` of an ``x`` with rows of 2 is ``x[2 * cell[c] + 1]``. The
+        product leaves the 32 bits of ``cell`` before the row does.
+        """
+        if isinstance(expr.aggregate, prim.Variable):
+            tags = getattr(self.find_array(expr), "dim_tags", None) or ()
+            index = expr.index_tuple
+            if len(tags) == len(index) > 1:
+                wide = tuple(
+                    self._widened(each)
+                    if type(getattr(tag, "stride", 1)) is int and tag.stride != 1
+                    else each
+                    for each, tag in zip(index, tags, strict=True)
+                )
+                if any(a is not b for a, b in zip(index, wide, strict=True)):
+                    expr = prim.Subscript(expr.aggregate, wide)
+        return super().map_subscript(expr, type_context)
+
+    def _map_integer_div_operator(self, name: str, *rest: Any) -> Any:
+        """loopy's rounding quotient, whose function took a counter as an ``int``.
+
+        loopy defines the function for every width once one of them is called.
+        """
+        out = super()._map_integer_div_operator(name, *rest)
+        target = self.codegen_state.ast_builder.target
+        if target.wide_sizes and isinstance(out, prim.Call):
+            called = out.function.name
+            if called.startswith(name) and called.endswith("_int32"):
+                wide = prim.Variable(called.removesuffix("32") + "64")
+                return prim.Call(wide, out.parameters)
+        return out
+
+    def _widened(self, index: Any) -> Any:
+        """``index`` converted to 64 bits, where it reads something narrower."""
+        reads = get_dependencies(index) - self.kernel.all_inames()
+        narrow = any(
+            name in self.kernel.temporary_variables
+            or isinstance(self.kernel.arg_dict.get(name), ArrayBase | ScalarArg)
+            for name in reads
+        )
+        if not narrow or self.infer_type(index).numpy_dtype.itemsize == 8:
+            return index
+        return TypeCast(np.dtype(np.int64), index)
 
 
 #: The operations C binds more loosely than a comparison, or than ``<`` where
@@ -546,8 +617,29 @@ class _CCode(CASTBuilder):
             codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
         )
 
+    def emit_initializer(
+        self, codegen_state: Any, dtype: Any, name: str, val_str: Any, is_const: bool
+    ) -> Any:
+        """The one value of a loop that runs once, wide where a size enters it."""
+        literal = str(val_str).removeprefix("-").isdigit()
+        if self.target.wide_sizes and not literal and dtype.numpy_dtype == np.int32:
+            dtype = NumpyType(C_COUNTER_DTYPE)
+        return super().emit_initializer(codegen_state, dtype, name, val_str, is_const)
+
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CExpressions(codegen_state)
+
+    def arg_to_cgen_declarator(
+        self, kernel: Any, passed_name: str, is_written: bool
+    ) -> Any:
+        arg = kernel.arg_dict.get(passed_name)
+        if isinstance(arg, lp.ValueArg):
+            if not self.target.wide_sizes:
+                return super().arg_to_cgen_declarator(kernel, passed_name, is_written)
+            return self.get_value_arg_declarator(
+                arg.name, NumpyType(argument_dtype(arg)), is_written
+            )
+        return super().arg_to_cgen_declarator(kernel, passed_name, is_written)
 
     def get_c_expression_to_code_mapper(self) -> Any:
         return _CText()
@@ -790,6 +882,25 @@ class _ReadDeclining:
     def pre_codegen_entrypoint_check(self, kernel: Any, callables_table: Any) -> None:
         require_active(repr(kernel.name))
         super().pre_codegen_entrypoint_check(kernel, callables_table)
+
+
+class HostExecutor(CExecutor):
+    """loopy's C executor, passing each scalar in the type the C declares it in."""
+
+    @memoize_method
+    def translation_unit_info(self, arg_to_dtype: Any = None) -> Any:
+        info = super().translation_unit_info(arg_to_dtype)
+        kernel = info.t_unit[self.entrypoint]
+        names = get_kernel_arg_info(kernel).passed_names
+        for built in info.c_kernels:
+            built._fn.argtypes = [
+                np.ctypeslib.as_ctypes_type(argument_dtype(kernel.arg_dict[name]))
+                if isinstance(kernel.arg_dict[name], lp.ValueArg)
+                and kernel.arg_dict[name].dtype.numpy_dtype == np.int32
+                else kind
+                for name, kind in zip(names, built._fn.argtypes, strict=True)
+            ]
+        return info
 
 
 class _ProcessCompiler(CCompiler):
