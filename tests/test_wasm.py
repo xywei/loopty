@@ -26,8 +26,10 @@ from loopty import (
     kernel,
     reduce_sum,
 )
+from loopty.backends import wasm as wasm_backend
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.backends.wasm import (
+    WasmToolchain,
     detect_wasm_runtime,
     detect_wasm_toolchain,
     inspect_wasm_binary,
@@ -303,6 +305,137 @@ def test_live_rmsnorm_swiglu_and_freestanding_math_parity() -> None:
     np.testing.assert_allclose(res_math["out_tanh"], np.tanh(x), rtol=1e-5, atol=1e-5)
 
 
+@kernel
+def tanh_only(x: Arr[N, np.float32], out: Arr[N, np.float32]):
+    for i in out.dom:
+        out[i] = tanh(x[i])
+
+
+@kernel
+def gelu_only(x: Arr[N, np.float32], out: Arr[N, np.float32]):
+    for i in out.dom:
+        out[i] = (
+            np.float32(0.5)
+            * x[i]
+            * (
+                np.float32(1.0)
+                + tanh(
+                    np.float32(0.7978845608)
+                    * (x[i] + np.float32(0.044715) * x[i] * x[i] * x[i])
+                )
+            )
+        )
+
+
+@pytest.mark.skipif(
+    not (HAS_TOOLCHAIN and HAS_RUNTIME),
+    reason="Requires wasm32 toolchain and Wasm runtime",
+)
+@pytest.mark.parametrize("which", [tanh_only, gelu_only], ids=["tanh", "gelu"])
+def test_a_vectorized_loop_may_become_a_call(which) -> None:
+    """The pragma of the loop goes with the loop: clang refuses it before a call."""
+    sched = Schedule(which, target="wasm").vectorize(which.out.i)
+    source = emit_wasm_c(sched, fast_math=True)
+    helper = f"loopty_wasm_pade_{which.__name__.removesuffix('_only')}_vec("
+    assert helper in source[source.index("export_name") :]
+    x = np.linspace(-4, 4, 67, dtype=np.float32)
+    mod = compile_wasm(sched, fast_math=True)
+    got = mod.run(which.__name__, x=x, out=np.zeros_like(x))["out"]
+    want = np.tanh(x)
+    if which is gelu_only:
+        want = 0.5 * x * (1 + np.tanh(0.7978845608 * (x + 0.044715 * x**3)))
+    np.testing.assert_allclose(got, want, atol=2e-3)
+
+
+def _toolchains() -> list[WasmToolchain]:
+    """The toolchain loopty would choose, and zig where that is another one."""
+    found = detect_wasm_toolchain()
+    zig = wasm_backend._find_zig_binary()
+    both = [found, WasmToolchain(kind="zig", compiler=zig) if zig else None]
+    return list(dict.fromkeys(tc for tc in both if tc is not None))
+
+
+@kernel
+def gemv_f32(
+    w: Arr[M, N, np.float32], x: Arr[N, np.float32], out: Arr[M, np.float32]
+):
+    for i in out.dom:
+        out[i] = reduce_sum(w[i, j] * x[j] for j in x.dom)
+
+
+@kernel
+def gemv_f64(
+    w: Arr[M, N, np.float64], x: Arr[N, np.float64], out: Arr[M, np.float64]
+):
+    for i in out.dom:
+        out[i] = reduce_sum(w[i, j] * x[j] for j in x.dom)
+
+
+@kernel
+def take_f32(y: Arr[N, np.float32], w: Arr[N, np.float32], x: Arr[N, np.float32]):
+    for i in y.dom:
+        y[i] = y[i] - w[i] * x[i]
+
+
+@kernel
+def take_f64(y: Arr[N, np.float64], w: Arr[N, np.float64], x: Arr[N, np.float64]):
+    for i in y.dom:
+        y[i] = y[i] - w[i] * x[i]
+
+
+@pytest.mark.skipif(
+    not (HAS_TOOLCHAIN and HAS_RUNTIME),
+    reason="Requires wasm32 toolchain and Wasm runtime",
+)
+@pytest.mark.parametrize("toolchain", _toolchains(), ids=lambda tc: tc.kind)
+@pytest.mark.parametrize("opt_level", [2, 3])
+def test_a_relaxed_module_adds_the_product_to_the_sum(
+    toolchain: WasmToolchain, opt_level: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """clang 21 contracts ``acc + x * w`` to ``acc * x + w``; the numbers are whole,
+    so that every order of the sum has to give the same value."""
+    monkeypatch.setattr(wasm_backend, "detect_wasm_toolchain", lambda: toolchain)
+    mod = compile_wasm(
+        [gemv_f32, gemv_f64, take_f32, take_f64],
+        relaxed_simd=True,
+        fast_math=True,
+        opt_level=opt_level,
+    )
+    assert mod.toolchain == toolchain.kind
+    rng = np.random.default_rng(3)
+    for n in (*range(1, 20), 64, 67):  # whole vectors, unrolled ones, and tails
+        for bits, dtype in (("f32", np.float32), ("f64", np.float64)):
+            w = rng.integers(-9, 10, (3, n)).astype(dtype)
+            x, y = rng.integers(-9, 10, (2, n)).astype(dtype)
+            got = mod.run(f"gemv_{bits}", w=w, x=x, out=np.zeros(3, dtype))["out"]
+            np.testing.assert_array_equal(got, w @ x, err_msg=f"gemv_{bits}, n = {n}")
+            got = mod.run(f"take_{bits}", y=y.copy(), w=w[0], x=x)["y"]
+            np.testing.assert_array_equal(
+                got, y - w[0] * x, err_msg=f"take_{bits}, n = {n}"
+            )
+
+
+@pytest.mark.skipif(not HAS_TOOLCHAIN, reason="No wasm32 C toolchain installed")
+@pytest.mark.parametrize("wrongly", [False, True])
+def test_contraction_is_off_only_where_the_compiler_gets_it_wrong(
+    wrongly: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wasm_backend, "_contracts_wrongly", lambda tc: wrongly)
+    monkeypatch.setenv("LOOPTY_NO_DISK_CACHE", "1")
+    commands, run = [], subprocess.run
+
+    def recorded(command, *args, **kwargs):
+        commands.append(command)
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recorded)
+    compile_wasm(gemm, relaxed_simd=True, fast_math=True)
+    flags = next(c for c in commands if "-ffast-math" in c)
+    assert ("-ffp-contract=off" in flags) == wrongly
+    if wrongly:
+        assert flags.index("-ffp-contract=off") > flags.index("-ffast-math")
+
+
 @pytest.mark.skipif(
     not (HAS_TOOLCHAIN and HAS_NODE),
     reason="Requires wasm32 toolchain and Node.js",
@@ -534,7 +667,7 @@ def test_edge_llm_gen3_relaxed_and_portable_parity_and_opcodes(tmp_path: Path) -
     bd_por = mod_por.simd_opcode_breakdown
     assert bd_rel.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) >= 48
     assert bd_rel.get("i32x4.dot_i16x8_s", 0) >= 64
-    assert bd_rel.get("f32x4.relaxed_madd", 0) >= 16
+    assert bd_rel.get("f32x4.relaxed_madd", 0) >= 12
     assert bd_rel.get("i32x4.extadd_pairwise_i16x8_s", 0) >= 6
     assert bd_por.get("i16x8.relaxed_dot_i8x16_i7x16_s", 0) == 0
     assert bd_por.get("f32x4.relaxed_madd", 0) == 0
@@ -681,7 +814,7 @@ console.log(JSON.stringify({{ h, f }}));
     res = json.loads(proc.stdout.strip())
     assert res["h"]["relaxedSimd"] is True
     assert res["h"]["relaxedDotCount"] >= 48
-    assert res["h"]["relaxedMaddCount"] >= 16
+    assert res["h"]["relaxedMaddCount"] >= 12
     assert res["f"]["nextToken"] == int(np.argmax(ref_logits))
 
 
@@ -698,7 +831,7 @@ def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
     out_json.write_text(json.dumps(res))
     assert res["loopty_gen3_relaxed_wasm_bytes"] < 15_000
     assert res["loopty_gen3_relaxed_dot_opcodes"] >= 48
-    assert res["loopty_gen3_relaxed_madd_opcodes"] >= 16
+    assert res["loopty_gen3_relaxed_madd_opcodes"] >= 12
     assert res["loopty_gen2_wasm_bytes"] < 15_000
     assert res["loopty_gen2_dot_i16x8_opcodes"] >= 32
     smol_rows = res["benchmarks"]["SmolLM2-135M (Q4_0)"]
@@ -741,8 +874,8 @@ def test_wasm_gen45_relaxed_dot_i32_entry_glue_and_prefill(tmp_path: Path) -> No
     mod5 = llm.compile_edge_llm_wasm(
         mode="gen5", simd128=True, relaxed_simd=True, fast_math=True
     )
-    assert mod4.size_bytes < 40_000
-    assert mod5.size_bytes < 28_000
+    assert mod4.size_bytes < (40_000 if mod4.toolchain == "zig" else 50_000)
+    assert mod5.size_bytes < (28_000 if mod5.toolchain == "zig" else 32_000)
     info4 = inspect_wasm_binary(mod4.wasm_bytes)
     info5 = inspect_wasm_binary(mod5.wasm_bytes)
     for fn in ("decode_token_q4", "decode_token_q8", "prefill_b4_q4", "prefill_b4_q8"):

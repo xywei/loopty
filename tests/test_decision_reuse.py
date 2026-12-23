@@ -71,6 +71,15 @@ def test_refutations_keep_fresh_witnesses_and_labels():
         assert stats.hits == 0 and stats.misses == 2
 
 
+def test_a_cached_refutation_is_the_callers_to_change(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path))
+    points = isl.Set("[n] -> {[i]: n=3 and i=n}")
+    for _ in range(3):  # decided, then twice from the cache
+        verdict = oracle.decide(oracle.Empty(points))
+        assert verdict.parameters == {"n": 3}
+        verdict.parameters["n"] = 17
+
+
 def test_lru_and_scope_lifetime():
     a, b, c = [isl.Set(f"{{[i]: i={i}}}") for i in range(3)]
 

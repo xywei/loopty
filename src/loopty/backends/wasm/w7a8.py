@@ -854,13 +854,17 @@ _EMBED_LAYERNORM_QUANT_ROW_RE = re.compile(
     rf"\[(?P<posidx>[^\]]+)\]\s*\+\s*(?P<tt>{_ID})\[(?P=i0)\];\n"
     + _LN_BODY
 )
+#: A pragma for the loop below it, which goes with the loop when a call replaces it.
+_LOOP_PRAGMA = r"(?:[ \t]*#pragma clang loop[^\n]*\n)?"
 _PADE_GELU_LOOP_RE = re.compile(
-    rf"(?m)^{_for_hdr('i0', f'(?P<n_hi>{_DIM_HI})', r'(?P<indent>[ \t]*)')}"
+    rf"(?m)^{_LOOP_PRAGMA}"
+    rf"{_for_hdr('i0', f'(?P<n_hi>{_DIM_HI})', r'(?P<indent>[ \t]*)')}"
     rf"[ \t]*(?P<out>{_ID})\[(?P<oidx>[^\]]+)"
     rf"\]\s*=\s*{_GELU_RHS.format(x='x', xi='xidx')};"
 )
 _PADE_TANH_LOOP_RE = re.compile(
-    rf"(?m)^{_for_hdr('i0', f'(?P<n_hi>{_DIM_HI})', r'(?P<indent>[ \t]*)')}"
+    rf"(?m)^{_LOOP_PRAGMA}"
+    rf"{_for_hdr('i0', f'(?P<n_hi>{_DIM_HI})', r'(?P<indent>[ \t]*)')}"
     rf"[ \t]*(?P<out>{_ID})\[(?P<oidx>[^\]]+)\]\s*=\s*tanhf\((?P<x>{_ID})"
     r"\[(?P<xidx>[^\]]+)\]\);"
 )

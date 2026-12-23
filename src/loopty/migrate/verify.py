@@ -1076,7 +1076,7 @@ def _try_prepare_opencl_c_cpu_runner(
     import tempfile
     from pathlib import Path
 
-    from loopty.backends.toolchain import compiler_workarounds
+    from loopty.backends.toolchain import build_flags
 
     if _OPENCL_WG_RE.search(source):
         return None
@@ -1127,7 +1127,7 @@ def _try_prepare_opencl_c_cpu_runner(
     src_path = Path(tmp_dir.name) / "kernel.c"
     so_path = Path(tmp_dir.name) / "kernel.so"
     src_path.write_text(c_code, encoding="utf-8")
-    flags = ["-shared", "-fPIC", "-O2", *compiler_workarounds(cc)]
+    flags = ["-shared", "-fPIC", "-O2", *build_flags(cc)]
     proc = subprocess.run(
         [cc, *flags, str(src_path), "-o", str(so_path), "-lm"],
         capture_output=True,

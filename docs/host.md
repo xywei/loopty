@@ -51,13 +51,14 @@ separately. A silent compiler leaves the question open.
 
 ## Flags every C build has
 
-Every kernel the C target builds has `-fwrapv`, so signed integers wrap round
-as numpy's do, and `-fno-math-errno`, so a math call such as `sinh` or
-`sqrt` sets no `errno`. The second lets the compiler make a call whose inputs
-do not change in a loop once before the loop, and make `sqrt` a vector
-instruction. Neither changes a value. Both are `loopty.lower.C_FLAGS`, part
-of the build command and of the build cache's key. `with_host_isa()` adds
-`-march=native`, `-fno-trapping-math` and the contraction choice below.
+Every C build of loopty, WebAssembly included, has `-fwrapv`, so signed
+integers wrap round as numpy's do, and `-fno-math-errno`, so a math call such
+as `sinh` or `sqrt` sets no `errno`. The second lets the compiler make a call
+whose inputs do not change in a loop once before the loop, and make `sqrt` a
+vector instruction. Neither changes a value. Both are in
+`loopty.backends.toolchain.C_FLAGS`, part of the build command and of the
+build cache's key. `with_host_isa()` adds `-march=native`,
+`-fno-trapping-math` and the contraction choice below.
 
 GCC 14 and later get `-fno-split-loops` as well, wherever loopty builds C. That
 pass of theirs miscompiles a loop whose first two iterations are special, at
