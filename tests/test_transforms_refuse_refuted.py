@@ -213,7 +213,9 @@ def test_decided_facts_decides_what_facts_for_generates() -> None:
     generated = facts_for(past_the_end.term)
     decided = decided_facts(past_the_end.term)
     assert [fact.id for fact in decided] == [fact.id for fact in generated]
-    assert {fact.status for fact in generated} == {Status.ASSUMED}
+    for claim in generated:
+        with pytest.raises(TypeError, match="no status until it is decided"):
+            claim.status  # noqa: B018
     assert [fact.kind for fact in decided if fact.status is Status.REFUTED] == [
         "in-bounds"
     ]

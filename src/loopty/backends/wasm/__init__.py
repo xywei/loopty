@@ -551,6 +551,7 @@ def _resolve_stage_for_target(obj: Any, target: str) -> tuple[Any, Any, Any]:
     """Resolve and cache ``(term, lp_kernel, lowering)`` for ``obj`` on ``target``."""
     from loopty.backends.executor import _off_the_stack, _resolve
     from loopty.schedule import Schedule
+    from loopty.verify.decided import check_basis
 
     obj = _unwrap_sched_or_kernel(obj)
     is_sched = isinstance(obj, Schedule)
@@ -561,6 +562,7 @@ def _resolve_stage_for_target(obj: Any, target: str) -> tuple[Any, Any, Any]:
         else:
             by_tgt = _SCHED_STAGE_CACHE.get(obj)
             if by_tgt is not None and target in by_tgt:
+                check_basis(obj, checked_by_calls=False)
                 return by_tgt[target]
     elif hasattr(obj, "term"):
         identity_term = obj.term
@@ -569,6 +571,7 @@ def _resolve_stage_for_target(obj: Any, target: str) -> tuple[Any, Any, Any]:
         tkey = (id(identity_term), target)
         cached = _TERM_STAGE_CACHE.get(tkey)
         if cached is not None and cached[0] is identity_term:
+            check_basis(identity_term, checked_by_calls=False)
             return cached
 
     if is_sched:

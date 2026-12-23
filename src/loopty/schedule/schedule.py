@@ -701,11 +701,13 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         if self._target == "cuda":
             from loopty.backends.cuda import compiled as cuda_compiled
             from loopty.backends.executor import _resolve
+            from loopty.verify.decided import basis_of
 
             self.require_buildable()
             device_ord = queue if isinstance(queue, int) else 0
             _, unit, _, _ = _resolve(self, running=False)
             inner: Any = cuda_compiled(unit, device=device_ord)
+            inner.basis = basis_of(self)
         elif getattr(self._source, "is_generic", False):
             inner = PolymorphicCompiled(self, queue)
         elif self._workgroup_plan is not None and self._target == "opencl":

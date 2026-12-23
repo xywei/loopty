@@ -137,10 +137,13 @@ def test_the_second_process_neither_traces_nor_checks(
     print(json.dumps([fast.startup, "loopy" in sys.modules, out.tolist()]))
     """
 
+    # loopty may be on the path of this process only, and not installed
+    path = os.pathsep.join([str(tmp_path), *filter(None, sys.path)])
+
     def process():
         done = subprocess.run(
             [sys.executable, "-c", textwrap.dedent(probe)],
-            env={**os.environ, "PYTHONPATH": str(tmp_path)},
+            env={**os.environ, "PYTHONPATH": path},
             capture_output=True, text=True, timeout=180, check=False,
         )
         assert done.returncode == 0, done.stderr

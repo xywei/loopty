@@ -30,6 +30,7 @@ from loopty.backends.lower import (
 from loopty.ir.handles import Array, Call, _call_statements
 from loopty.ir.term import ArrType, Reduction, Term
 from loopty.schedule import Schedule
+from loopty.verify.decided import held_waivers, under_waivers
 from loopty.verify.isl_reading import declining
 
 __all__ = [
@@ -910,8 +911,12 @@ class _PolymorphicMultiPhaseCompiled:
         *,
         _once: tuple[str, ...] = (),
         _once_all: bool = False,
+        _waivers: Mapping[str, str] | None = None,
     ) -> None:
         from loopty.backends.compiled import _positional_names, _resolve_opencl_binding
+
+        # A specialization is built when it is first called.
+        self._waivers = held_waivers() if _waivers is None else _waivers
 
         if ctx_or_queue is None:
             raise TypeError(
@@ -978,10 +983,11 @@ class _PolymorphicMultiPhaseCompiled:
         with self._lock:
             runner = self._cache.get(key)
             if runner is None:
-                spec_plan = self._plan.specialize(type_bindings, **const_vals)
-                runner = _MultiPhaseCompiled(
-                    spec_plan, self._ctx_or_queue, _once=self._once
-                )
+                with under_waivers(self._waivers):
+                    spec_plan = self._plan.specialize(type_bindings, **const_vals)
+                    runner = _MultiPhaseCompiled(
+                        spec_plan, self._ctx_or_queue, _once=self._once
+                    )
                 if self._once_all:
                     runner = runner.checking_once()
                 self._cache[key] = runner
@@ -1018,6 +1024,7 @@ class _PolymorphicMultiPhaseCompiled:
                 self._ctx_or_queue,
                 _once=self._once,
                 _once_all=True,
+                _waivers=self._waivers,
             )
         merged = tuple(dict.fromkeys((*self._once, *names)))
         return _PolymorphicMultiPhaseCompiled(
@@ -1025,13 +1032,15 @@ class _PolymorphicMultiPhaseCompiled:
             self._ctx_or_queue,
             _once=merged,
             _once_all=self._once_all,
+            _waivers=self._waivers,
         )
 
     def specialize(
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Any:
-        spec_plan = self._plan.specialize(mapping, **bindings)
-        compiled = spec_plan.compiled(self._ctx_or_queue)
+        with under_waivers(self._waivers):
+            spec_plan = self._plan.specialize(mapping, **bindings)
+            compiled = spec_plan.compiled(self._ctx_or_queue)
         if self._once_all:
             compiled = compiled.checking_once()
         elif self._once:
@@ -1067,10 +1076,11 @@ class _PolymorphicMultiPhaseCompiled:
         with self._lock:
             runner = self._cache.get(key)
             if runner is None:
-                spec_plan = self._plan.specialize(type_bindings, **const_vals)
-                runner = _MultiPhaseCompiled(
-                    spec_plan, self._ctx_or_queue, _once=self._once
-                )
+                with under_waivers(self._waivers):
+                    spec_plan = self._plan.specialize(type_bindings, **const_vals)
+                    runner = _MultiPhaseCompiled(
+                        spec_plan, self._ctx_or_queue, _once=self._once
+                    )
                 if self._once_all:
                     runner = runner.checking_once()
                 self._cache[key] = runner
@@ -1486,7 +1496,11 @@ def _build_scheduled_plan(
         raise ValueError(
             "cut an original OpenCL or CUDA schedule before loop transforms"
         )
-    _term, original, _lowering, _target = _resolve(schedule, running=False)
+    # The calls of a plan are compiled calls, except on CUDA.
+    checked = schedule.target != "cuda"
+    _term, original, _lowering, _target = _resolve(
+        schedule, running=False, checked_by_calls=checked
+    )
     # Validate cuts with _partition first
     unit, _expected = _partition(schedule, original, cuts)
     p_terms, promoted = _phase_terms(schedule, cuts)
@@ -1513,7 +1527,9 @@ def _build_scheduled_plan(
                     f"got {type(ps).__name__}"
                 )
         phase_schedules.append(ps)
-        _pt, punit, plowering, _ptarget = _resolve(ps, running=False)
+        _pt, punit, plowering, _ptarget = _resolve(
+            ps, running=False, checked_by_calls=checked
+        )
         with naming_the_fix(plowering):
             linear = _linearized(punit)
             p_launches = tuple(_launches(linear.default_entrypoint))
@@ -1597,7 +1613,12 @@ def launch_plan(
                 )
         return _build_scheduled_plan(schedule, cuts, tuple(fns))
 
-    term, unit, lowering, target = _resolve(schedule, running=False)
+    term, unit, lowering, target = _resolve(
+        schedule,
+        running=False,
+        # The calls of a plan are compiled calls, except on CUDA.
+        checked_by_calls=schedule.target != "cuda",
+    )
     original = unit
     expected = None
     if cuts:

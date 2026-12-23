@@ -77,6 +77,12 @@ since 0.15.0.
 
 ### Added
 
+- **Models of the plans that use memory again** (#754, `docs/plan-models.md`).
+  `verified/plan_models.py` writes a small TLA+ model from a work group with
+  barriers, the arena of a pipeline, an out-of-core stream or a ring buffer. TLC
+  checks in CI that every read finds the right value and that all steps finish, at
+  the sizes the page lists. `verified/Storage.lean` proves the arguments behind
+  them for all sizes.
 - **`loopty.perf.tools.check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
 - **`require(n >= 1)` at the top of a kernel states what it needs of its sizes** (#718):
   - The kernel's facts, its schedules and its generated code use the condition, and every call from Python checks it first, with a message such as `rows needs n >= 1 (kernels.py:12), and this call has n = 0`.

@@ -213,8 +213,10 @@ def _compile_shared_c(
     prefix: str,
     flags: Sequence[str],
 ) -> tuple[ctypes.CDLL, tuple[str, ...], Path]:
+    from loopty.backends.toolchain import compiler_workarounds
+
     cc = _find_host_cc()
-    used_flags = tuple(flags)
+    used_flags = (*flags, *compiler_workarounds(cc))
     payload = f"{cc}\n{' '.join(used_flags)}\n{source}"
     key = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
     cache_dir = Path(tempfile.gettempdir()) / "loopty_c_isa_simd"
