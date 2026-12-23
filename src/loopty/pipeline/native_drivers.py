@@ -533,7 +533,7 @@ class CompiledOpenCLPipeline:
         import pyopencl.array as cla
 
         from loopty.backends.compiled import on_a_device
-        from loopty.ir.contract import stored_array
+        from loopty.ir.contract import argument_array
         from loopty.ir.term import ArrType
         from loopty.pipeline.arena import LoopStage, _validate_views
 
@@ -573,12 +573,9 @@ class CompiledOpenCLPipeline:
                 dev_bufs[name] = val
             else:
                 any_host_input = True
-                raw = val.numpy() if hasattr(val, "numpy") else val
-                dt = self.pipeline._buffer_dtypes.get(name)
-                arr = (
-                    stored_array(name, raw, dt)
-                    if dt is not None
-                    else np.ascontiguousarray(raw)
+                arr = argument_array(
+                    self.pipeline.name, name, val, self.pipeline._buffer_dtypes[name],
+                    written=name in self.pipeline._output_specs, copied_back=True,
                 )
                 dev_arr = cla.to_device(self.queue, arr)
                 dev_bufs[name] = dev_arr
@@ -594,12 +591,10 @@ class CompiledOpenCLPipeline:
                     dev_bufs[name] = val
                 else:
                     any_host_input = True
-                    raw = val.numpy() if hasattr(val, "numpy") else val
-                    dt = self.pipeline._buffer_dtypes.get(name)
-                    arr = (
-                        stored_array(name, raw, dt)
-                        if dt is not None
-                        else np.ascontiguousarray(raw)
+                    arr = argument_array(
+                        self.pipeline.name, name, val,
+                        self.pipeline._buffer_dtypes[name],
+                        written=True, copied_back=True,
                     )
                     dev_arr = cla.to_device(self.queue, arr)
                     dev_bufs[name] = dev_arr
