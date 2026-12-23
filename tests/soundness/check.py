@@ -258,6 +258,23 @@ def _differs(want: dict, got: dict) -> str:
     return ""
 
 
+def _falsely_refuted(knl: Any) -> str:
+    """A fact loopty calls false of a kernel plain Python has shown to be right.
+
+    A cell of a parameter written twice is refuted on purpose, whatever comes out.
+    """
+    from lanky.ledger import Status
+
+    from loopty.verify.typing import decided_facts
+
+    given = {name for name, _type in knl.term.params}
+    for fact in decided_facts(knl.term):
+        twice = fact.kind == "disjoint-writes" and fact.provenance["array"] in given
+        if fact.status is Status.REFUTED and not twice:
+            return f"the kernel is right, and this is refuted: {fact.statement}"
+    return ""
+
+
 def check(
     source: str,
     step: str = "s",
@@ -269,7 +286,8 @@ def check(
     """Compare a kernel after ``step`` with plain Python at every size.
 
     The interpreter runs the term the step leaves, where the step keeps the
-    arguments; the compiled kernel runs for C, or for OpenCL on ``queue``.
+    arguments; the compiled kernel runs for C, or for OpenCL on ``queue``. The
+    facts of the kernel as it stands may not say that it is wrong.
     """
     from loopty import Schedule
     from loopty.ir.interpret import interpret
@@ -331,6 +349,8 @@ def check(
             return built
         if not compared:
             return Outcome("refused", refusal, stopped=stopped)
+        if step == "s" and (denied := _falsely_refuted(knl)):
+            return Outcome("wrong", denied)
         return Outcome("agrees", compared=compared, stopped=stopped)
 
 
