@@ -124,11 +124,11 @@ dot, at n = 0, 1, 2, 3, 4 and 17:
   plain Python                 right
   the interpreter              right
   gcc 16.2.0                   right
-  zig 0.16.0 for WebAssembly   wrong: y[0] = 8, and it has to be 3
+  zig 0.16.0 for WebAssembly   wrong: y[0] = -5, and it has to be 4
   PoCL 7.2, CPU                right
 Nothing rounds on these numbers, so all results have to be equal to the last digit.
 
-zig 0.16.0 for WebAssembly computes dot wrongly at -O3 -ffast-math -mrelaxed-simd. Loopty's C is right: the same C gives y[0] = 3 at -O0 and 8 at -O3.
+zig 0.16.0 for WebAssembly computes dot wrongly at -O3 -ffast-math -mrelaxed-simd. Loopty's C is right: the same C gives y[0] = 4 at -O0 and -5 at -O3.
 What to do: compile_wasm(sched, relaxed_simd=False) avoids it. So does the flag -ffp-contract=off.
 Example without loopty: ./fault_zig_0.16.0_dot.c
 Please report it, so that loopty avoids it for everyone: https://github.com/xywei/loopty/issues/new (add the file)
