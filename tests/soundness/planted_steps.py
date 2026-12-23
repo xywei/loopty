@@ -69,7 +69,7 @@ PRODUCT = _kernel(
 )
 #: A factor of a sum that is one number, or a new one in each round.
 FACTOR = _kernel(
-    "t: Arr[Fin[1], Real]", "t[0] = 2.0", "for i in Fin[n]:", "    @@[0] = x[i]",
+    "t: Arr[Fin[1], Real]", "t[0] = 2.0", "for i in Fin[n]:", "    @@ = x[i]",
     "    y[i] = reduce_sum(t[0] * x[j] for j in Fin[n])",
 )
 #: A sum over stored values, exact or not.
@@ -80,7 +80,7 @@ BOUND = _kernel("for i in Fin[n]:", "    y[i] = 2.0 * x[@@]")
 #: ``exp`` of a table the loop leaves alone, or changes.
 TABLE = _kernel(
     "for i in Fin[n]:", "    for j in Fin[n]:",
-    "        Y[i, j] = (2.0 * x[i] + 1.0) * W[i, j]", "    @@[0] = 1.0",
+    "        Y[i, j] = (2.0 * x[i] + 1.0) * W[i, j]", "    @@[n - 1 - i] = 1.0",
 )
 
 _REVERSE = "s.affine({k.i: k.sizes.n - 1 - k.i})"
@@ -162,7 +162,7 @@ PLANTED: dict[str, Pair] = {
         ), "s.contract(k.t, lambda i: i % 2, memory='private')", "",
     ),
     "expand_reduction": Pair(
-        "z", "t", FACTOR, "s.expand_reduction(k.y.j)", "illegal",
+        "z[i]", "t[0]", FACTOR, "s.expand_reduction(k.y.j)", "illegal",
     ),
     "fast_path": Pair(
         *_ORDER, f"s.fast_path(Divisible('n', 2), lambda s: {_INSIDE_OUT})", "illegal",
@@ -188,7 +188,7 @@ PLANTED: dict[str, Pair] = {
     ),
     "interchange": Pair(*_SWAP, "s.interchange(k.j, k.i)", "illegal"),
     "interchange, accumulate": Pair(
-        "z", "t", FACTOR, "s.interchange(k.j, k.i, accumulate=True)", "illegal",
+        "z[i]", "t[0]", FACTOR, "s.interchange(k.j, k.i, accumulate=True)", "illegal",
     ),
     "materialize": Pair("z", "x", TABLE, _STAGED, "nothing writes"),
     "mma_tile": Pair(
