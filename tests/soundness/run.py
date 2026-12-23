@@ -25,17 +25,11 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path[:0] = [str(up) for up in Path(__file__).resolve().parents[1:3]]
 
-from soundness.check import check, report, smallest
+from soundness.check import check, open_queue, report, smallest
 from soundness.families import FITS, family_of, kernel_of
 from soundness.kernels import parts
 from soundness.known import known
 from soundness.transforms import DEVICE, STEPS, steps_for
-
-
-def _queue():
-    import pyopencl as cl
-
-    return cl.CommandQueue(cl.create_some_context(interactive=False))
 
 
 def trials(seed: int, methods: list[str], each: int, target: str):
@@ -55,7 +49,7 @@ def trials(seed: int, methods: list[str], each: int, target: str):
 
 def _work(options: argparse.Namespace) -> None:
     """One worker: a line of JSON before and after each trial."""
-    queue = _queue() if options.opencl else None
+    queue = open_queue() if options.opencl else None
     first, last, stride = options.work
     end = time.monotonic() + options.seconds
     for seed in range(first, last, stride):
@@ -76,7 +70,7 @@ def _work(options: argparse.Namespace) -> None:
                 print(json.dumps({"seed": seed, "step": step}), flush=True)
                 outcome = check(source, step, queue)
             text, kind = "", outcome.kind
-            if kind == "wrong" and known(step):
+            if kind == "wrong" and known(step, source):
                 kind = "known"
             if kind == "wrong" or options.broken and kind == "broken":
                 small = smallest(source, step, queue, kind)

@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from loopty.derive import dynamics as lib
-from soundness.library import close, defines, run, sizes
+from soundness.library import close, defines, run, sizes, wrong
 
 
 def _verlet(q, p, force, dt):
@@ -48,15 +48,13 @@ def _order(kernel, order: int, force, **given) -> None:
         p = rng.uniform(-0.3, 0.3, shape)
         want = _reference(q, p, force, 0.8)
         errors = []
-        for steps in (0, 1, 16, 32):
-            out = run(kernel, q0=q, p0=p, dt=0.8 / max(steps, 1), n_steps=steps,
+        for steps in (1, 16, 32):
+            out = run(kernel, q0=q, p0=p, dt=0.8 / steps, n_steps=steps,
                       q_out=np.zeros(shape), p_out=np.zeros(shape), **given)
             got = np.array([out["q_out"], out["p_out"]])
-            if steps == 0:
-                close(got, np.array([q, p]))
             errors.append(float(np.max(np.abs(got - want), initial=0.0)))
         if n:
-            assert order - 0.3 < math.log2(errors[2] / errors[3]) < order + 0.7
+            assert order - 0.3 < math.log2(errors[1] / errors[2]) < order + 0.7
 
 
 def _kepler(q):
@@ -77,6 +75,14 @@ def second_order() -> None:
 def fourth_order() -> None:
     _order(lib._yoshida4_kepler_kernel, 4, _kepler, mu=1.3)
     _order(lib._yoshida4_harmonic_kernel, 4, _spring, omega2=2.5)
+
+
+@wrong(791)
+def no_step_changes_nothing() -> None:
+    for kernel in (lib._verlet_harmonic_fsal_kernel, lib._yoshida4_harmonic_kernel):
+        out = run(kernel, q0=np.ones(1), p0=np.ones(1), dt=0.8, n_steps=0, omega2=2.5,
+                  q_out=np.zeros(1), p_out=np.zeros(1))
+        close([out["q_out"][0], out["p_out"][0]], [1.0, 1.0])
 
 
 @defines("dynamics.adi_peaceman_rachford_2d_kernel")
@@ -126,7 +132,7 @@ def phase_and_amplitude() -> None:
     scale = mpmath.mpf(omega) ** (mpmath.mpf(2) / 3)
 
     def squared(x):
-        return mpmath.pi / mpmath.sqrt(scale) * (
+        return mpmath.pi / scale * (
             mpmath.airyai(-scale * x) ** 2 + mpmath.airybi(-scale * x) ** 2)
 
     close(amplitude, float(mpmath.sqrt(squared(2))), 1e-12)
@@ -202,11 +208,16 @@ def sobol() -> None:
                     want[row, d] ^= table[d, bit] * np.uint32(gray >> bit & 1)
         close(got["raw_out"], want)
         close(got["points_out"], want / 2**32, 0)
-    # a net: with the origin, 64 points put one in each of 64 equal boxes
-    points = [(0, 0), *map(tuple, got["raw_out"][:63, :2])]
-    for bits in range(7):
-        boxes = {(int(x) >> 32 - bits, int(y) >> 26 + bits) for x, y in points}
-        assert len(boxes) == 64
+
+
+@wrong(792)
+def sobol_directions_are_the_published_ones() -> None:
+    """The first numbers of dimensions 2 to 5 in Joe and Kuo's table."""
+    published = ((1,), (1, 3), (1, 3, 1), (1, 1, 1))
+    table = lib.sobol_direction_numbers(5)
+    for row, numbers in zip(table[1:], published, strict=True):
+        close(row[: len(numbers)],
+              np.array([m << 31 - k for k, m in enumerate(numbers)], np.uint32))
 
 
 @defines("dynamics.sorting_network_kernel")

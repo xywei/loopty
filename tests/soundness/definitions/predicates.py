@@ -195,7 +195,8 @@ def least_squares() -> None:
 
 @defines("predicates.singular_sub_log_kernel",
          "predicates.singular_sub_inv_sqrt_kernel",
-         "predicates.singular_sub_power_kernel", "predicates.singular_sub_custom_kernel")
+         "predicates.singular_sub_power_kernel",
+         "predicates.singular_sub_custom_kernel")
 def singular_integrals() -> None:
     kinds = {"log": mpmath.log, "inv_sqrt": lambda r: 1 / mpmath.sqrt(r),
              "power": lambda r: r ** mpmath.mpf(-0.3)}
@@ -204,8 +205,8 @@ def singular_integrals() -> None:
         made = lib.singularity_subtract(
             kernel_kind=kind, interval=(low, high), power_alpha=0.3)
         for n, _rng in sizes(5):
-            nodes, weights = np.polynomial.legendre.leggauss(n) if n else np.zeros((2, 0))
-            x, w = 0.5 + nodes, weights
+            x, w = np.polynomial.legendre.leggauss(n) if n else np.zeros((2, 0))
+            x = 0.5 + x
             # with u constant only the integral of the singular function is left
             whole = [
                 float(mpmath.quad(lambda t: function(t), [0, at - low])  # noqa: B023

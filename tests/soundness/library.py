@@ -16,10 +16,15 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["DEFINED", "close", "defines", "library_kernels", "ran", "run", "sizes"]
+__all__ = [
+    "DEFINED", "WRONG", "close", "defines", "library_kernels", "ran", "run", "sizes",
+    "wrong",
+]
 
 #: The definitions by the kernels they are about.
 DEFINED: dict[tuple[str, ...], Callable[[], None]] = {}
+#: What a kernel gets wrong, with the issue: strict expected failures.
+WRONG: list[tuple[int, Callable[[], None]]] = []
 #: The kernels :func:`run` was given since it was last emptied.
 ran: set[str] = set()
 
@@ -65,6 +70,16 @@ def defines(*names: str) -> Callable:
     return keep
 
 
+def wrong(issue: int) -> Callable:
+    """The function fails until ``issue`` is fixed."""
+
+    def keep(check: Callable[[], None]) -> Callable[[], None]:
+        WRONG.append((issue, check))
+        return check
+
+    return keep
+
+
 def _name_of(knl: Any) -> str:
     code = knl.fn.__code__
     path = Path(code.co_filename).relative_to(_root())
@@ -76,8 +91,11 @@ SMALL = 100
 _COMPILED: dict[Any, Any] = {}
 
 
-def run(knl: Any, **given: Any) -> dict[str, np.ndarray]:
-    """The arrays after a compiled call, which the interpreter agrees with."""
+def run(knl: Any, interpreted: bool = True, **given: Any) -> dict[str, np.ndarray]:
+    """The arrays after a compiled call, which the interpreter agrees with.
+
+    ``interpreted=False`` is for a kernel that does much on few cells.
+    """
     from loopty import Schedule
     from loopty.ir.interpret import interpret
 
@@ -86,7 +104,7 @@ def run(knl: Any, **given: Any) -> dict[str, np.ndarray]:
         _COMPILED[knl] = Schedule(knl, target="c").compiled()
     here = {name: np.array(value) for name, value in given.items() if np.ndim(value)}
     read = {}
-    if sum(value.size for value in here.values()) < SMALL:
+    if interpreted and sum(value.size for value in here.values()) < SMALL:
         read = {name: value.copy() for name, value in here.items()}
         with np.errstate(all="ignore"):
             interpret(knl.term, {**given, **read})

@@ -17,6 +17,15 @@ def test_a_kernel_is_what_it_is_defined_to_be(names) -> None:
     assert library.ran == set(names), "the check runs other kernels than it names"
 
 
+@pytest.mark.parametrize("check", [
+    pytest.param(check, id=f"{check.__name__}, issue {issue}", marks=pytest.mark.xfail(
+        strict=True, reason=f"issue {issue}"))
+    for issue, check in library.WRONG
+])
+def test_a_known_wrong_result(check) -> None:
+    check()
+
+
 def test_every_kernel_has_a_definition() -> None:
     shipped = set(library.library_kernels().values())
     defined = [name for names in library.DEFINED for name in names]

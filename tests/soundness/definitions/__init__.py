@@ -2,5 +2,9 @@
 
 from soundness.definitions import (  # noqa: F401
     dynamics,
+    networks,
+    predicates,
+    series,
+    spectral,
     structured,
 )
