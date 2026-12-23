@@ -812,8 +812,27 @@ def reorders (source target : Code) : List Obligation :=
   each.flatMap (fun j => (List.range (j + 1)).flatMap fun i => c.runsOnce new i j) ++
   each.flatMap (fun i => each.map fun j => c.inOrder old new i j)
 
-/-- Statements are left out: they store in scratch arrays only, before any other statement
-    stores in the cell, and what reads the cell sees such another statement. -/
+/-- One of the images named for read `n` of old statement `k`, whose loops come after the
+    sizes, wrote the cell before, and `more` holds of it. -/
+def stored (old : List Site) (k n : Nat) (more : Site → Place → Cond) : Cond :=
+  let s := old.getD k default
+  let p := first (c.sizes + s.depth)
+  let a := s.stmt.value.reads.getD n default
+  any <| (c.seen.filter fun x => x.site = k ∧ x.read = n).flatMap fun x =>
+    x.images.map fun x =>
+      let t := old.getD x.site default
+      let q : Place := fun k => bif Nat.blt k c.sizes then .var k
+        else (x.loops.getD (k - c.sizes) (.const 0)).at p
+      if x.site < old.length ∧ ¬ c.gone.contains t.stmt.label ∧ x.loops.length = t.depth ∧
+          t.stmt.write.array = a.array ∧
+          t.stmt.write.index.length = a.index.length then
+        all (x.when.at p :: t.conds.map (·.at q) ++
+          equal (t.stmt.write.index.map (·.at q)) (a.index.map (·.at p)) ++
+          [any ((cases (t.time.map (·.at q)) (s.time.map (·.at p))).map all), more t q])
+      else .no
+
+/-- Statements are left out: they store in scratch arrays only, and what reads such a cell
+    sees a value that another statement stored after them. -/
 def leavesOut (source : Code) : List Obligation :=
   let old := source.sites c.sizes
   let each := List.range old.length
@@ -822,39 +841,28 @@ def leavesOut (source : Code) : List Obligation :=
     (source.scoped c.sizes && c.given.scoped c.sizes) ++
   plain "a statement that is left out stores in an array that is kept"
     (each.all fun k => !out k || c.fills.contains (old.getD k default).stmt.write.array) ++
-  each.flatMap (fun k => each.flatMap fun j =>
-    let s := old.getD k default
-    let t := old.getD j default
-    let p := first (c.sizes + s.depth)
-    let q := second c.sizes s.depth
-    if out k ∧ ¬ out j ∧ s.stmt.write.array = t.stmt.write.array ∧
-        s.stmt.write.index.length = t.stmt.write.index.length then
-      [⟨c.sizes + s.depth + t.depth,
-        c.given :: s.conds.map (·.at p) ++ t.conds.map (·.at q),
-        [⟨told j (told k "stored later, old statements"),
-          equal (s.stmt.write.index.map (·.at p)) (t.stmt.write.index.map (·.at q)),
-          any ((cases (s.time.map (·.at p)) (t.time.map (·.at q))).map all)⟩]⟩]
-    else []) ++
   each.flatMap (fun k => if out k then [] else
     let s := old.getD k default
     let p := first (c.sizes + s.depth)
     (List.range s.stmt.value.reads.length).flatMap fun n =>
       let a := s.stmt.value.reads.getD n default
       if c.fills.contains a.array then
-        [⟨c.sizes + s.depth, c.given :: s.conds.map (·.at p),
+        ⟨c.sizes + s.depth, c.given :: s.conds.map (·.at p),
           [⟨told k s!"every value of {a.array} is stored before it is read by old statement",
-            [], any <| (c.seen.filter fun x => x.site = k ∧ x.read = n).flatMap fun x =>
-            x.images.map fun x =>
-              let t := old.getD x.site default
-              let q : Place := fun k => bif Nat.blt k c.sizes then .var k
-                else (x.loops.getD (k - c.sizes) (.const 0)).at p
-              if x.site < old.length ∧ ¬ out x.site ∧ x.loops.length = t.depth ∧
-                  t.stmt.write.array = a.array ∧
-                  t.stmt.write.index.length = a.index.length then
-                all (x.when.at p :: t.conds.map (·.at q) ++
-                  equal (t.stmt.write.index.map (·.at q)) (a.index.map (·.at p)) ++
-                  [any ((cases (t.time.map (·.at q)) (s.time.map (·.at p))).map all)])
-              else .no⟩]⟩]
+            [], c.stored old k n fun _ _ => .yes⟩]⟩ ::
+        each.flatMap fun j =>
+          let t := old.getD j default
+          let q := second c.sizes s.depth
+          if out j ∧ t.stmt.write.array = a.array ∧
+              t.stmt.write.index.length = a.index.length then
+            [⟨c.sizes + s.depth + t.depth,
+              c.given :: s.conds.map (·.at p) ++ t.conds.map (·.at q),
+              (cases (t.time.map (·.at q)) (s.time.map (·.at p))).map fun was =>
+                ⟨told k (told j s!"{a.array} is stored again between old statements"),
+                  equal (t.stmt.write.index.map (·.at q)) (a.index.map (·.at p)) ++ was,
+                  c.stored old k n fun x r =>
+                    any ((cases (t.time.map (·.at q)) (x.time.map (·.at r))).map all)⟩⟩]
+          else []
       else [])
 
 /-- The moves can be made one after another, `n` variables being known. -/
@@ -1207,7 +1215,7 @@ theorem leavesOut_sound (h : ∀ o ∈ c.leavesOut source, o.Holds)
     (m : Mem V) :
     Mem.Same c.fills (source.exec I e m) ((source.without c.gone).exec I e m) := by
   simp only [leavesOut, List.mem_append, or_imp, forall_and] at h
-  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+  obtain ⟨⟨h1, h2⟩, h3⟩ := h
   have around := plain_holds h1
   simp only [Bool.and_eq_true] at around
   have hg'' : ∀ w, c.given.Holds (e ++ w) := fun w => by
@@ -1236,6 +1244,46 @@ theorem leavesOut_sound (h : ∀ o ∈ c.leavesOut source, o.Holds)
     obtain ⟨cs, hcs, rfl⟩ := List.mem_map.mp hx
     have := cases_earlier ⟨cs, hcs, all_holds.mp h⟩
     rwa [marks _ _ _ _ hp, marks _ _ _ _ hq] at this
+  have reads : ∀ {r : Time × Event} {cell : Cell}, r ∈ source.trace e →
+      cell ∈ r.2.value.reads → ∃ k < S.length, ∃ v : Env,
+        v.length = (S.getD k default).depth ∧
+        (∀ x ∈ (S.getD k default).conds, x.eval (e ++ v) = true) ∧
+        ∃ (n : Nat) (hn : n < (S.getD k default).stmt.value.reads.length),
+          (S.getD k default).stmt.value.reads.getD n default =
+            (S.getD k default).stmt.value.reads[n] ∧
+          (S.getD k default).stmt.value.reads[n].eval (e ++ v) = cell ∧
+          (S.getD k default).run (e ++ v) = r := by
+    intro r cell hr hcell
+    obtain ⟨s, hs, v, hv, hc, rfl⟩ := memS.mp hr
+    obtain ⟨k, hk, rfl⟩ := getS s hs
+    simp only [Site.run, Stmt.event, Expr.reads_map, List.mem_map] at hcell
+    obtain ⟨a, ha, rfl⟩ := hcell
+    obtain ⟨n, hn, rfl⟩ := List.mem_iff_getElem.mp ha
+    exact ⟨k, hk, v, hv, hc, n, hn, (List.getElem_eq_getD default).symm, rfl, rfl⟩
+  have wrote : ∀ {k n : Nat} {v u : Env} {a : Access} {more : Site → Place → Cond},
+      (first (c.sizes + (S.getD k default).depth)).Gives (e ++ u) (e ++ v) →
+      (S.getD k default).stmt.value.reads.getD n default = a →
+      (c.stored S k n more).Holds (e ++ u) →
+      ∃ (t : Site) (q : Place) (g : Env), q.Gives (e ++ u) g ∧ t.run g ∈ source.trace e ∧
+        c.gone.contains (t.run g).2.label = false ∧ (t.run g).2.write = a.eval (e ++ v) ∧
+        earlier (t.run g).1 ((S.getD k default).run (e ++ v)).1 = true ∧
+        (more t q).Holds (e ++ u) := by
+    intro k n v u a more hp hget h
+    simp only [stored, hget, any_holds, List.mem_flatMap, List.mem_map] at h
+    obtain ⟨_, ⟨_, _, x, _, rfl⟩, h⟩ := h
+    split at h
+    · rename_i hx
+      obtain ⟨hx1, hx2, hx3, hx4, hx5⟩ := hx
+      simp only [all_holds, List.mem_append, List.mem_cons, or_imp, forall_and,
+        forall_eq, List.not_mem_nil, false_imp_iff, and_true] at h
+      have hq := mapped_gives (ls := x.loops) he hp
+      refine ⟨S.getD x.site default, _, e ++ x.loops.map (·.eval (e ++ v)), hq,
+        memS.mpr ⟨_, inS _ hx1, _, by simpa using hx3, (conds_at hq).mp h.1.1.2, rfl⟩,
+        by simpa [Site.run, Stmt.event] using hx2, ?_, sooner hq hp h.2.1, h.2.2⟩
+      have := (equal_holds (by simpa using hx5)).mp h.1.2
+      rw [at_eval hq, at_eval hp] at this
+      simp only [Site.run, Stmt.event, Access.eval, hx4, this]
+    · exact (Cond.not_no h).elim
   rw [Code.exec_eq, Code.exec_eq, Code.trace_without]
   refine runAll_without I c.fills (fun x => c.gone.contains x.label) _
     (source.trace_earlier e) ?_ ?_ ?_ m
@@ -1246,38 +1294,12 @@ theorem leavesOut_sound (h : ∀ o ∈ c.leavesOut source, o.Holds)
     · simp only [Site.run, Stmt.event] at hgone
       rw [h] at hgone; cases hgone
     · simpa [Site.run, Stmt.event, Access.eval] using h
-  · intro p hp hgone q hq hstay hw
-    obtain ⟨s, hs, v, hv, hc, rfl⟩ := memS.mp hp
-    obtain ⟨t, ht, w, hw', hd, rfl⟩ := memS.mp hq
-    obtain ⟨k, hk, rfl⟩ := getS s hs
-    obtain ⟨j, hj, rfl⟩ := getS t ht
-    simp only [Site.run, Stmt.event, Access.eval, Cell.mk.injEq] at hgone hstay hw
-    have hlen : (S.getD k default).stmt.write.index.length =
-        (S.getD j default).stmt.write.index.length := by
-      simpa using congrArg List.length hw.2
-    have hP : (first (c.sizes + (S.getD k default).depth)).Gives (e ++ (v ++ w)) (e ++ v) := by
-      simpa using first_gives (e := e ++ v) (v := w) (by simp [he, hv])
-    have hQ := second_gives (w := w) he hv
-    have := h3 _ (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, List.mem_flatMap.mpr
-      ⟨j, List.mem_range.mpr hj, by
-        rw [if_pos ⟨hgone, ne_true_of_eq_false hstay, hw.1, hlen⟩]; exact List.mem_cons_self⟩⟩)
-      (e ++ (v ++ w)) (by simp [he, hv, hw', Nat.add_assoc]) (by
-        simp only [List.mem_cons, List.mem_append, or_imp, forall_and, forall_eq]
-        exact ⟨⟨hg'' _, (conds_at hP).mpr hc⟩, (conds_at hQ).mpr hd⟩) _ List.mem_cons_self
-      (by rw [equal_holds (by simpa using hlen), at_eval hP, at_eval hQ]; exact hw.2)
-    exact sooner hP hQ this
   · intro r hr hstay cell hcell hfill
-    obtain ⟨s, hs, v, hv, hc, rfl⟩ := memS.mp hr
-    obtain ⟨k, hk, rfl⟩ := getS s hs
-    have hstay' : c.gone.contains (S.getD k default).stmt.label = false := hstay
-    simp only [Site.run, Stmt.event, Expr.reads_map, List.mem_map] at hcell
-    obtain ⟨a, ha, rfl⟩ := hcell
-    obtain ⟨n, hn, rfl⟩ := List.mem_iff_getElem.mp ha
+    obtain ⟨k, hk, v, hv, hc, n, hn, hget, rfl, rfl⟩ := reads hr hcell
     have hp : (first (c.sizes + (S.getD k default).depth)).Gives (e ++ v) (e ++ v) := by
       simpa using first_gives (e := e ++ v) (v := []) (by simp [he, hv])
-    have hget : (S.getD k default).stmt.value.reads.getD n default =
-        (S.getD k default).stmt.value.reads[n] := (List.getElem_eq_getD default).symm
-    have := h4 _ (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, by
+    have hstay' : c.gone.contains (S.getD k default).stmt.label = false := hstay
+    have := h3 _ (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, by
       rw [if_neg (by simp only [hstay']; exact Bool.false_ne_true)]
       exact List.mem_flatMap.mpr ⟨n, List.mem_range.mpr hn, by
         rw [hget, if_pos (by simpa [Access.eval] using hfill)]
@@ -1285,22 +1307,43 @@ theorem leavesOut_sound (h : ∀ o ∈ c.leavesOut source, o.Holds)
       (e ++ v) (by simp [he, hv]) (by
         simp only [List.mem_cons, forall_eq_or_imp]
         exact ⟨hg'' _, (conds_at hp).mpr hc⟩) _ List.mem_cons_self (by simp)
-    simp only [any_holds, List.mem_flatMap, List.mem_map] at this
-    obtain ⟨_, ⟨_, _, x, _, rfl⟩, h⟩ := this
-    split at h
-    · rename_i hx
-      obtain ⟨hx1, hx2, hx3, hx4, hx5⟩ := hx
-      simp only [all_holds, List.mem_append, List.mem_cons, or_imp, forall_and,
-        forall_eq, List.not_mem_nil, false_imp_iff,
-        and_true] at h
-      have hq := mapped_gives (ls := x.loops) he hp
-      refine ⟨(S.getD x.site default).run (e ++ x.loops.map (·.eval (e ++ v))),
-        memS.mpr ⟨_, inS _ hx1, _, by simpa using hx3, (conds_at hq).mp h.1.1.2, rfl⟩,
-        by simpa [Site.run, Stmt.event] using hx2, ?_, sooner hq hp h.2⟩
-      have := (equal_holds (by simpa using hx5)).mp h.1.2
-      rw [at_eval hq, at_eval hp] at this
-      simp only [Site.run, Stmt.event, Access.eval, hx4, this]
-    · exact (Cond.not_no h).elim
+    obtain ⟨t, q, g, hq, ht, h1, h2, h3, _⟩ := wrote (more := fun _ _ => .yes) hp hget this
+    exact ⟨_, ht, h1, h2, h3⟩
+  · intro r hr hstay cell hcell hfill g hg' hgone hw hlt
+    obtain ⟨k, hk, v, hv, hc, n, hn, hget, rfl, rfl⟩ := reads hr hcell
+    have hstay' : c.gone.contains (S.getD k default).stmt.label = false := hstay
+    obtain ⟨t, ht, w, hw', hd, rfl⟩ := memS.mp hg'
+    obtain ⟨j, hj, rfl⟩ := getS t ht
+    simp only [Site.run, Stmt.event, Access.eval, Cell.mk.injEq] at hgone hw
+    have hlen : (S.getD j default).stmt.write.index.length =
+        (S.getD k default).stmt.value.reads[n].index.length := by
+      simpa using congrArg List.length hw.2
+    have hP : (first (c.sizes + (S.getD k default).depth)).Gives (e ++ (v ++ w)) (e ++ v) := by
+      simpa using first_gives (e := e ++ v) (v := w) (by simp [he, hv])
+    have hQ := second_gives (w := w) he hv
+    have hlt' : earlier ((S.getD j default).run (e ++ w)).1
+        ((S.getD k default).run (e ++ v)).1 = true := hlt
+    simp only [Site.run, Site.time_at] at hlt'
+    rw [← marks _ _ _ _ hQ, ← marks _ _ _ _ hP] at hlt'
+    obtain ⟨was, hwas, hcase⟩ := cases_holds hlt'
+    have holds := h3 _ (List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, by
+      rw [if_neg (by simp only [hstay']; exact Bool.false_ne_true)]
+      exact List.mem_flatMap.mpr ⟨n, List.mem_range.mpr hn, by
+        rw [hget, if_pos (by simpa [Access.eval] using hfill)]
+        exact List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨j, List.mem_range.mpr hj, by
+          rw [if_pos ⟨hgone, hw.1, hlen⟩]; exact List.mem_cons_self⟩)⟩⟩)
+      (e ++ (v ++ w)) (by simp [he, hv, hw', Nat.add_assoc]) (by
+        simp only [List.mem_cons, List.mem_append, or_imp, forall_and, forall_eq]
+        exact ⟨⟨hg'' _, (conds_at hP).mpr hc⟩, (conds_at hQ).mpr hd⟩)
+    have := holds _ (List.mem_map.mpr ⟨was, hwas, rfl⟩) (by
+        simp only [List.mem_append, or_imp, forall_and]
+        refine ⟨?_, hcase⟩
+        rw [equal_holds (by simpa using hlen), at_eval hP, at_eval hQ]
+        exact hw.2)
+    dsimp only at this
+    obtain ⟨t, q, g, hq, ht, h1, h2, h3, h4⟩ :=
+      wrote (k := k) (n := n) (v := v) (u := v ++ w) hP hget this
+    exact ⟨_, ht, h1, h2, h3, sooner hQ hq h4⟩
 
 theorem moved_same {V : Type} (I : Interp V) (xs : List Move)
     (allowed : ∀ x ∈ xs, Moves I x.name x.array x.exact) (code : Code) (n : Nat)

@@ -547,37 +547,53 @@ class _Writer:
         for k, reader in enumerate(self.first):
             if reader.label in gone:
                 continue
-            a = self.names("a", reader)
-            before = [*self.sizes, *a]
             for n, (array, cell) in enumerate(reader.reads):
                 if array not in fills:
                     continue
-                left = self.set(a, self.conds(reader, a))
+                # Each store into the cell before the read, as a map from the read.
+                stores = {
+                    j: self.later(site, reader, site.write[1], cell).reverse()
+                    for j, site in enumerate(self.first)
+                    if site.write[0] == array and len(site.write[1]) == len(cell)
+                }
+                loops = self.names("b", reader)
+                left = self.set(loops, self.conds(reader, loops))
                 images: list[Image] = []
-                for j, writer in enumerate(self.first):
-                    name, at = writer.write
-                    if name != array or len(at) != len(cell) or writer.label in gone:
+                for j, found in stores.items():
+                    if self.first[j].label in gone:
                         continue
-                    b = self.names("b", writer)
-                    after = [*self.sizes, *b]
-                    found = self.map(a, b, [
-                        *self.conds(writer, b),
-                        *(f"{_said(x, after)} = {_said(y, before)}"
-                          for x, y in zip(at, cell, strict=True)),
-                        _any(_earlier(
-                            [_said(x, after) for _, x in writer.time],
-                            [_said(x, before) for _, x in reader.time],
-                        )),
-                    ]).intersect_domain(left)
+                    for i, lost in stores.items():
+                        if self.first[i].label in gone:
+                            before = self.later(self.first[j], self.first[i]).reverse()
+                            found = found.subtract(lost.apply_range(before))
+                    found = found.intersect_domain(left)
                     if found.is_empty():
                         continue
                     if not found.is_single_valued():
                         found = found.lexmax()
-                    images += self.cases(found, a, left, j)
+                    images += self.cases(found, loops, left, j)
                     left = left.subtract(found.domain())
                 if not left.is_empty():
                     raise NoRule(f"a read of {_name(array)} may see what is left out")
                 yield Seen(k, n, tuple(images))
+
+    def later(
+        self, first: _Site, second: _Site,
+        cell: Sequence[_Node] = (), other: Sequence[_Node] = (),
+    ) -> isl.Map:
+        """The instances of ``first`` to the later ones of ``second`` with ``cell`` of
+        the one equal to ``other`` of the other."""
+        x, y = self.names("a", first), self.names("b", second)
+        before, after = [*self.sizes, *x], [*self.sizes, *y]
+        return self.map(x, y, [
+            *self.conds(first, x), *self.conds(second, y),
+            *(f"{_said(p, before)} = {_said(q, after)}"
+              for p, q in zip(cell, other, strict=True)),
+            _any(_earlier(
+                [_said(value, before) for _, value in first.time],
+                [_said(value, after) for _, value in second.time],
+            )),
+        ])
 
     def cases(
         self, found: isl.Map, loops: Sequence[str], known: isl.Set, site: int
@@ -886,6 +902,14 @@ def written(
     source = export(old)
     moves = [_move(source, stmt) for stmt in old.stmts if stmt.id in expanded]
     target = export(new, source, placed, parallel)
+    if moves:
+        before = {site[0]: site[2] for site in _assigns(_read(source.code))}
+        for label, _, value, (array, _) in _assigns(_read(target.code)):
+            role = source.statements[label][1]
+            if role == "add" and _chooses(value) and not _chooses(before[label]):
+                raise NoRule(
+                    f"a term that the sum in {_name(array)} skips is added as zero"
+                )
     sizes = {name: k for k, name in enumerate(old.sizes)}
     given = [f"(.le (.const 0) (.var {k}))" for k in sizes.values()]
     writer = _Export(old)
@@ -900,6 +924,11 @@ def written(
         record.step, source, target, _joined("and", given or [_ALWAYS]), gone,
         sorted(fills), moves,
     ).run()
+
+
+def _chooses(value: _Node) -> bool:
+    """Whether what is added to a sum is a value or another, by a condition."""
+    return value[0] == "bin" and value[3][:2] == ("tern", _quoted("?:"))
 
 
 def _binders(stmt: Stmt) -> list[str]:

@@ -163,18 +163,22 @@ theorem Code.trace_without (gone : List Nat) (code : Code) (e : Env) :
     · simp only [Code.trace, Stmt.event, List.filter, eq_false_of_ne_true h, Bool.not_false]
 
 /-- Leaving out the instances in `gone` changes only the arrays in `but`, when these
-    instances write only there, no other instance writes such a cell before them, and
-    what reads such a cell comes after another instance that wrote it. -/
+    instances write only there, and what reads such a cell comes after another instance
+    that wrote it, and that also ran after each of `gone` that wrote it before. -/
 theorem runAll_without (I : Interp V) (but : List String) (gone : Event → Bool)
     (l : List (Time × Event)) (sorted : l.Pairwise fun p q => earlier p.1 q.1 = true)
     (written : ∀ p ∈ l, gone p.2 = true → p.2.write.array ∈ but)
-    (first : ∀ p ∈ l, gone p.2 = true → ∀ q ∈ l, gone q.2 = false →
-      p.2.write = q.2.write → earlier p.1 q.1 = true)
     (seen : ∀ r ∈ l, gone r.2 = false → ∀ c ∈ r.2.value.reads, c.array ∈ but →
-      ∃ w ∈ l, gone w.2 = false ∧ w.2.write = c ∧ earlier w.1 r.1 = true) (m : Mem V) :
+      ∃ w ∈ l, gone w.2 = false ∧ w.2.write = c ∧ earlier w.1 r.1 = true)
+    (last : ∀ r ∈ l, gone r.2 = false → ∀ c ∈ r.2.value.reads, c.array ∈ but →
+      ∀ g ∈ l, gone g.2 = true → g.2.write = c → earlier g.1 r.1 = true →
+      ∃ w ∈ l, gone w.2 = false ∧ w.2.write = c ∧ earlier w.1 r.1 = true ∧
+        earlier g.1 w.1 = true) (m : Mem V) :
     Mem.Same but (runAll I l m) (runAll I (l.filter fun p => !gone p.2) m) := by
   suffices h : ∀ (post pre : List (Time × Event)) (m₁ m₂ : Mem V), l = pre ++ post →
-      (∀ c : Cell, c.array ∉ but ∨ (∃ w ∈ pre, gone w.2 = false ∧ w.2.write = c) →
+      (∀ c : Cell, c.array ∉ but ∨ ((∃ w ∈ pre, gone w.2 = false ∧ w.2.write = c) ∧
+          ∀ g ∈ pre, gone g.2 = true → g.2.write = c →
+            ∃ w ∈ pre, gone w.2 = false ∧ w.2.write = c ∧ earlier g.1 w.1 = true) →
         m₁ c = m₂ c) →
       Mem.Same but (runAll I post m₁) (runAll I (post.filter fun p => !gone p.2) m₂) from
     h l [] m m rfl fun _ _ => rfl
@@ -200,17 +204,25 @@ theorem runAll_without (I : Interp V) (but : List String) (gone : Event → Bool
     by_cases hg : gone r.2 = true
     · rw [List.filter_cons_of_neg (by simp [hg])]
       refine ih (pre ++ [r]) (r.2.run I m₁) m₂ hl' fun c hc => ?_
-      have hc' : c.array ∉ but ∨ ∃ w ∈ pre, gone w.2 = false ∧ w.2.write = c := by
-        refine hc.imp_right fun ⟨w, hw, h1, h2⟩ => ?_
+      have old : ∀ w ∈ pre ++ [r], gone w.2 = false → w ∈ pre := by
+        intro w hw h1
         rcases List.mem_append.mp hw with hw | hw
-        · exact ⟨w, hw, h1, h2⟩
+        · exact hw
         · simp only [List.mem_singleton] at hw
           subst hw; simp [hg] at h1
+      have hc' : c.array ∉ but ∨ ((∃ w ∈ pre, gone w.2 = false ∧ w.2.write = c) ∧
+          ∀ g ∈ pre, gone g.2 = true → g.2.write = c →
+            ∃ w ∈ pre, gone w.2 = false ∧ w.2.write = c ∧ earlier g.1 w.1 = true) := by
+        refine hc.imp_right fun ⟨⟨w, hw, h1, h2⟩, h3⟩ => ⟨⟨w, old w hw h1, h1, h2⟩, ?_⟩
+        intro g hg' h4 h5
+        obtain ⟨w, hw, h6, h7⟩ := h3 g (List.mem_append_left _ hg') h4 h5
+        exact ⟨w, old w hw h6, h6, h7⟩
       have hne : c ≠ r.2.write := by
         rintro rfl
-        rcases hc' with hc | ⟨w, hw, h1, h2⟩
+        rcases hc with hc | ⟨_, h3⟩
         · exact hc (written r hr hg)
-        · exact earlier_asymm (first r hr hg w (by simp [hl, hw]) h1 h2.symm) (after w hw)
+        · obtain ⟨w, hw, h1, h2, h4⟩ := h3 r (by simp) hg rfl
+          exact earlier_asymm h4 (after w (old w hw h1))
       simp only [Event.run, hne, if_false]
       exact h c hc'
     · have hg' : gone r.2 = false := by simpa using hg
@@ -220,16 +232,24 @@ theorem runAll_without (I : Interp V) (but : List String) (gone : Event → Bool
         Expr.eval_congr I _ _ _ fun c hc => h c <| by
           by_cases hb : c.array ∈ but
           · obtain ⟨w, hw, h1, h2, h3⟩ := seen r hr hg' c hc hb
-            exact .inr ⟨w, before w hw h3, h1, h2⟩
+            refine .inr ⟨⟨w, before w hw h3, h1, h2⟩, fun g hgp h4 h5 => ?_⟩
+            obtain ⟨w, hw, h1, h2, h3, h6⟩ :=
+              last r hr hg' c hc hb g (by simp [hl, hgp]) h4 h5 (after g hgp)
+            exact ⟨w, before w hw h3, h1, h2, h6⟩
           · exact .inl hb
       by_cases hw : c = r.2.write
       · simp [Event.run, hw, hv]
       · simp only [Event.run, hw, if_false]
-        refine h c (hc.imp_right fun ⟨w, hw', h1, h2⟩ => ?_)
-        rcases List.mem_append.mp hw' with hw' | hw'
-        · exact ⟨w, hw', h1, h2⟩
-        · simp only [List.mem_singleton] at hw'
-          subst hw'; exact (hw h2.symm).elim
+        have old : ∀ w ∈ pre ++ [r], w.2.write = c → w ∈ pre := by
+          intro w hw' h2
+          rcases List.mem_append.mp hw' with hw' | hw'
+          · exact hw'
+          · simp only [List.mem_singleton] at hw'
+            subst hw'; exact (hw h2.symm).elim
+        refine h c (hc.imp_right fun ⟨⟨w, hw', h1, h2⟩, h3⟩ =>
+          ⟨⟨w, old w hw' h2, h1, h2⟩, fun g hg' h4 h5 => ?_⟩)
+        obtain ⟨w, hw', h6, h7, h8⟩ := h3 g (List.mem_append_left _ hg') h4 h5
+        exact ⟨w, old w hw' h7, h6, h7, h8⟩
 
 /-! ## A sum in the cell where it is stored -/
 

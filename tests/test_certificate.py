@@ -190,6 +190,9 @@ CERTIFIED = {
         certificates.matmul.loops.j, 4
     ),
     "a zero that no read sees": lambda: Schedule(certificates.stages),
+    "a scratch cell filled again in every iteration": lambda: Schedule(
+        certificates.refilled
+    ).split(certificates.refilled.loops.j, 4),
     "fuse": lambda: _fused(),
     "fuse one step behind, and split": lambda: _behind().split(
         certificates.staggered.twice.i, 8
@@ -399,6 +402,24 @@ def test_lean_refuses_a_zero_that_is_read(lean: None) -> None:
     wrong = dataclasses.replace(seen, images=(ahead,))
     refused(dataclasses.replace(found, seen=(wrong,)), unseen)
     refused(dataclasses.replace(found, fills=()), "stores in an array that is kept")
+    # A value of the iteration before: the zero stored since then is lost.
+    k = certificates.refilled
+    found = of(Schedule(k).split(k.loops.j, 4))
+    seen = found.seen[0]
+    (image,) = seen.images
+    (row,) = image.loops
+    stale = (
+        dataclasses.replace(image, when=f"(.le {row} (.const 0))"),
+        dataclasses.replace(
+            image,
+            when=f"(.le (.const 1) {row})",
+            loops=(f"(.add {row} (.const (-1)))",),
+        ),
+    )
+    refused(
+        changed(found, "seen", 0, dataclasses.replace(seen, images=stale)),
+        "total is stored again between",
+    )
 
 
 @pytest.mark.lean
@@ -473,6 +494,13 @@ def test_a_step_without_a_rule_is_not_certified_by_name() -> None:
     split = Schedule(k).split(k.loops.j, 4).certify().steps[-1]
     assert (split.verdict, split.reason) == (
         "not certified", "it changes the loop of a sum"
+    )
+
+
+def test_a_term_added_as_zero_is_not_certified() -> None:
+    step = _expanded(certificates.off_diagonal).certify().steps[-1]
+    assert (step.verdict, step.reason) == (
+        "not certified", "a term that the sum in y skips is added as zero"
     )
 
 

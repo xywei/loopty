@@ -183,8 +183,8 @@ Two kinds of steps do more than reorder, and have a weaker theorem,
   Two additions to one cell still run one after the other, in either order. Lean proves
   that too, so none of them is lost.
 - **Zeros left out.** `Arr.zeros_like` fills an array of a program, and Loopty drops the
-  fill where no read sees a zero. The certificate names, for each read, the store whose
-  value it gets.
+  fill where no read sees a zero. The certificate names, for each read, a store that ran
+  after the last fill before the read.
 
 The result is then compared in every array but the ones named here: the accumulators of
 the sums, and the arrays that lost their zeros. No caller sees either.
@@ -200,9 +200,9 @@ Each step has one of four verdicts:
 
 [The table below](#every-transform) says which steps have a rule. A parallel loop has to
 be right without barriers. Also not certified are a step that changes the loop of a sum
-that is not written out, a sum in another type than Lean's `0 + a + b`, and a fusion of
-kernels or another step that makes a kernel which computes something else. Such a kernel
-says what it is derived from, not which instances it runs.
+that is not written out, a sum whose skipped terms `expand_reduction` adds as zeros, and
+a fusion of kernels or another step that makes a kernel which computes something else.
+Such a kernel says what it is derived from, not which instances it runs.
 
 Lean takes a few seconds for a kernel with one or two statements, and up to a minute or
 more for ten. Only `certify()` starts it, so a build takes as long as before. The first

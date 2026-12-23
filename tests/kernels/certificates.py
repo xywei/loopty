@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel, program, reduce_sum
+from loopty import Arr, Fin, kernel, program, reduce_sum, scratch
 
 
 @kernel
@@ -62,3 +63,21 @@ def residual(
     """A sum that is added to what is there."""
     for i in r.dom:
         r[i] += reduce_sum(A[i, j] * x[j] for j in x.dom)
+
+
+@kernel
+def refilled(A: Arr[Fin[m], Fin[n], Real], y: Arr[Fin[m], Real]):
+    """A scratch cell for each row, whose own zero is stored over at once."""
+    for i in y.dom:
+        total = scratch((1,), dtype=np.float64)
+        total[0] = 1.0
+        for j in A.dom[i]:
+            total[0] += A[i, j]
+        y[i] = total[0]
+
+
+@kernel
+def off_diagonal(A: Arr[Fin[n], Fin[n], Real], y: Arr[Fin[n], Real]):
+    """A sum that skips a term in the middle."""
+    for i in y.dom:
+        y[i] = reduce_sum(A[i, j] for j in y.dom if j != i)
