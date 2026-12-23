@@ -20,6 +20,9 @@ the source order encoded by the `2d+1` vectors in `loopty.flow`, and
 the maps for each schedule step. Lean can therefore check the same
 question independently of how isl computed or simplified the answer.
 
+These are facts about one kernel or one schedule step. That a reordering leaves the
+same memory is a theorem of its own, on [the Lean checker's page](lean-meaning.md).
+
 ## What it looks like
 
 With Lean installed, run the following command to inspect the ledger

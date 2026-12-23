@@ -21,6 +21,7 @@ _SUBMODULES = frozenset(
         "interpret",
         "kernel",
         "layout",
+        "lean_program",
         "library",
         "names",
         "operations",
