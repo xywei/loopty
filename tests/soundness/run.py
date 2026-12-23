@@ -43,7 +43,8 @@ def trials(seed: int, methods: list[str], each: int, target: str):
         if method not in fits:
             continue
         steps = steps_for(method, names, rng, target)
-        found += [(method, step) for step in rng.sample(steps, min(each, len(steps)))]
+        most = 4 * each if method.endswith(" loops") else each
+        found += [(method, step) for step in rng.sample(steps, min(most, len(steps)))]
     return source, found
 
 

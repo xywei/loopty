@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
+import pytest
 from lanky.prelude import Real
 
 from loopty import library
@@ -275,15 +277,38 @@ def _falsely_refuted(knl: Any) -> str:
     return ""
 
 
-def check(
-    source: str,
-    step: str = "s",
-    queue: Any = None,
-    *,
-    seed: int = 0,
-    sizes: tuple[tuple[int, int], ...] = SIZES,
-) -> Outcome:
+#: Steps that ask for the stores between two others after a step has moved them.
+#: What they ask is computed when a schedule starts, or read from the build cache.
+_AGAIN = re.compile(r"\)\.(substitute|contract)\(|\.ring_buffer\(.*\)\.")
+
+
+def check(source: str, step: str = "s", queue: Any = None) -> Outcome:
     """Compare a kernel after ``step`` with plain Python at every size.
+
+    A step that depends on what the build cache keeps is taken twice: by the
+    first schedule of the kernel, and by one that starts from the cache, as every
+    later process does. Both have to end in the same way.
+    """
+    if not _AGAIN.search(step):
+        return _compare(source, step, queue)
+    with tempfile.TemporaryDirectory() as empty, pytest.MonkeyPatch.context() as patch:
+        patch.setenv("LOOPTY_BUILD_CACHE", empty)
+        first = _compare(source, step, queue, "<soundness-again>")
+        if first.kind == "wrong":
+            return first
+        second = _compare(source, step, queue, "<soundness-again>", kept=True)
+    if second.kind == "wrong":
+        return replace(second, detail=f"from the build cache: {second.detail}")
+    if first.kind != second.kind:
+        return Outcome("wrong", f"{first.kind}, and from the build cache "
+                       f"{second.kind}: {first.detail or second.detail}")
+    return first
+
+
+def _compare(
+    source: str, step: str, queue: Any, filename: str = "", kept: bool = False
+) -> Outcome:
+    """One such comparison, by a schedule read from the build cache if ``kept``.
 
     The interpreter runs the term the step leaves, where the step keeps the
     arguments; the compiled kernel runs for C, or for OpenCL on ``queue``. The
@@ -296,10 +321,14 @@ def check(
         warnings.simplefilter("ignore")
         target = "c" if queue is None else "opencl"
         try:
-            knl = load(source)
+            knl = load(source, filename)
             schedule = Schedule(knl, target=target)
+            if kept and not schedule.cached:  # the first trace of a text can have
+                knl = load(source, filename)  # a key of its own; later ones share one
+                schedule = Schedule(knl, target=target)
         except Exception as error:  # noqa: BLE001 - every one is an answer
             return _failed("trace", error)
+        assert not kept or schedule.cached, "the build cache kept nothing"
         scope = names(schedule, knl, queue)
         try:
             result = eval(step, scope)  # noqa: S307 - our own text
@@ -321,9 +350,9 @@ def check(
             built = None
         compared = stopped = 0
         refusal = ""
-        for n, m in sizes:
+        for n, m in SIZES:
             shape = {"n": n, "m": m}
-            given, want, back = _adapted(source, shape, seed, result, step)
+            given, want, back = _adapted(source, shape, 0, result, step)
             wrong = []
             for way, run in ways:
                 device = queue if way == "the compiled kernel" else None
