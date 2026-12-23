@@ -15,7 +15,7 @@ import textwrap
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import FunctionType, ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, overload
 
 from loopty import _lazy_module
 from loopty.ir.size_conditions import check_size_conditions, sizes_of_call
@@ -61,28 +61,50 @@ __all__ = [
 
 def _annotations(fn: Any) -> dict[str, Any]:
     """Retain finite binders in the postcondition when reading annotations."""
-    if "quantified" in inspect.signature(_lanky_terms.evaluate_annotations).parameters:
-        return _lanky_terms.evaluate_annotations(fn, quantified=("return",))
-    # The 0.6 reader binds literal domains through a context manager.
-    # Give each annotation to that reader once and keep the author's globals.
-    from lanky.terms import _binding_literals
+    with warnings.catch_warnings():
+        # typing.Annotated caches arguments via hash(), which triggers a
+        # third-party pymbolic 2025.1 DeprecationWarning on lanky Dim/Var.
+        warnings.filterwarnings(
+            "ignore",
+            message=r"Attribute 'init_arg_names' of .* is deprecated",
+            category=DeprecationWarning,
+        )
+        if (
+            "quantified"
+            in inspect.signature(_lanky_terms.evaluate_annotations).parameters
+        ):
+            found = _lanky_terms.evaluate_annotations(fn, quantified=("return",))
+        else:
+            # The 0.6 reader binds literal domains through a context manager.
+            # Give each annotation to that reader once and keep the author's globals.
+            from lanky.terms import _binding_literals
 
-    annotations = inspect.get_annotations(fn, eval_str=False)
-    if "return" not in annotations or not isinstance(annotations["return"], str):
-        return _lanky_terms.evaluate_annotations(fn)
-    view = FunctionType(
-        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
-    )
-    view.__qualname__ = fn.__qualname__
-    view.__kwdefaults__ = fn.__kwdefaults__
-    view.__annotations__ = {
-        name: a for name, a in annotations.items() if name != "return"
+            annotations = inspect.get_annotations(fn, eval_str=False)
+            if "return" not in annotations or not isinstance(
+                annotations["return"], str
+            ):
+                found = _lanky_terms.evaluate_annotations(fn)
+            else:
+                view = FunctionType(
+                    fn.__code__,
+                    fn.__globals__,
+                    fn.__name__,
+                    fn.__defaults__,
+                    fn.__closure__,
+                )
+                view.__qualname__ = fn.__qualname__
+                view.__kwdefaults__ = fn.__kwdefaults__
+                view.__annotations__ = {
+                    name: a for name, a in annotations.items() if name != "return"
+                }
+                found = _lanky_terms.evaluate_annotations(view)
+                view.__annotations__ = {"return": annotations["return"]}
+                with _binding_literals():
+                    found.update(_lanky_terms.evaluate_annotations(view))
+    return {
+        k: (v if k == "return" else _arr.normalize_annotation(v))
+        for k, v in found.items()
     }
-    found = _lanky_terms.evaluate_annotations(view)
-    view.__annotations__ = {"return": annotations["return"]}
-    with _binding_literals():
-        found.update(_lanky_terms.evaluate_annotations(view))
-    return found
 
 
 def _is_annotation_token(value: Any) -> bool:
@@ -97,6 +119,7 @@ def _is_annotation_token(value: Any) -> bool:
     from loopty.ir.specialize import Const
 
     tokens = (
+        Annotated,
         _arr.Arr,
         _arr.Scratch,
         Fin,
@@ -293,7 +316,13 @@ def _eval_body_arr_specs(
         probe.__kwdefaults__ = eval_fn.__kwdefaults__
         probe.__annotations__ = {name: expr_str}
         try:
-            evaluated = _lanky_terms.evaluate_annotations(probe)
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r"Attribute 'init_arg_names' of .* is deprecated",
+                    category=DeprecationWarning,
+                )
+                evaluated = _lanky_terms.evaluate_annotations(probe)
         except AttributeError as exc:
             if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
                 raise _trace.TraceError(
@@ -305,7 +334,7 @@ def _eval_body_arr_specs(
             if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
                 raise
             continue
-        val = evaluated.get(name)
+        val = _arr.normalize_annotation(evaluated.get(name))
         if not isinstance(val, _arr.ArrSpec):
             if (
                 isinstance(val, prim.Subscript)
@@ -2316,7 +2345,54 @@ class Kernel(_Decorated):
         """The kernel's local/scratch arrays (body ``x: Arr[...]`` and ``Scratch``)."""
         return (*self._param_scratch, *self.body_annotations)
 
-    def _with_scratch(self, args: tuple, kwargs: dict) -> dict:
+    def _extract_extra_size_kwargs(
+        self, kwargs: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, int]]:
+        """Split extra local-only size kwargs (e.g. ``D=4``) from call kwargs."""
+        if not kwargs:
+            return kwargs, {}
+        sig_params = set(inspect.signature(self.fn).parameters)
+        extra_keys = [k for k in kwargs if k not in sig_params]
+        if not extra_keys:
+            return kwargs, {}
+        known_sizes: set[str] = set()
+        for typ in (*self.arg_types.values(), *self.local_types.values()):
+            if isinstance(typ, _term.ArrType):
+                known_sizes |= _trace._free_size_names(typ.shape_terms)
+        if any(k not in known_sizes for k in extra_keys):
+            try:
+                known_sizes |= set(self.term.sizes)
+            except Exception:  # noqa: BLE001 - untraceable body falls back to Python
+                pass
+        matched = [k for k in extra_keys if k in known_sizes]
+        if not matched:
+            return kwargs, {}
+        cleaned = dict(kwargs)
+        extra_sizes: dict[str, int] = {}
+        for k in matched:
+            val = cleaned.pop(k)
+            if isinstance(val, bool | np.bool_) or not isinstance(
+                val, int | np.integer
+            ):
+                raise TypeError(
+                    f"{self.qualname}: size argument {k!r} must be an integer, "
+                    f"got {type(val).__name__}"
+                )
+            ival = int(val)
+            if ival < 0:
+                raise ValueError(
+                    f"{self.qualname}: size argument {k!r} must be non-negative, "
+                    f"got {ival}"
+                )
+            extra_sizes[k] = ival
+        return cleaned, extra_sizes
+
+    def _with_scratch(
+        self,
+        args: tuple,
+        kwargs: dict,
+        extra_sizes: Mapping[str, int] = (),  # type: ignore[assignment]
+    ) -> dict:
         """``kwargs`` with an array made for each scratch parameter not given."""
         scratch = self._param_scratch
         if not scratch:
@@ -2329,6 +2405,8 @@ class Kernel(_Decorated):
 
         param_types = {k: v for k, v in self.arg_types.items() if k not in missing}
         sizes = resolve_sizes(param_types, bound)
+        if extra_sizes:
+            sizes.update(extra_sizes)
         explicit_offsets = _trace.explicit_ragged_offsets(self.annotations)
         out = dict(kwargs)
         for name in missing:
@@ -2340,7 +2418,8 @@ class Kernel(_Decorated):
 
     def _native(self, args: tuple, kwargs: dict) -> Any:
         """The native run of the body: the contract, the copies, the call."""
-        kwargs = self._with_scratch(args, kwargs)
+        kwargs, extra_sizes = self._extract_extra_size_kwargs(kwargs)
+        kwargs = self._with_scratch(args, kwargs, extra_sizes)
         if self.const_params:
             bound, passed_consts = self._split_call_args(args, kwargs)
             const_vals = {**self._effective_const_values(), **passed_consts}
@@ -2357,7 +2436,15 @@ class Kernel(_Decorated):
         )
 
         def call_sizes() -> dict[str, int]:
-            return _contract.resolve_sizes(self.arg_types, bound)
+            resolved = _contract.resolve_sizes(self.arg_types, bound)
+            for sname, sval in extra_sizes.items():
+                if sname in resolved and resolved[sname] != sval:
+                    raise ValueError(
+                        f"{self.qualname}: size {sname}={sval} disagrees with "
+                        f"argument-inferred {sname}={resolved[sname]}"
+                    )
+                resolved[sname] = sval
+            return resolved
 
         if "require" in self.fn.__code__.co_names:
             # Before any array is made at these sizes.
@@ -2430,9 +2517,7 @@ class Kernel(_Decorated):
         body_locals: dict[str, Any] = {}
         local_types = self.local_types
         if local_types:
-            from loopty.ir.contract import resolve_sizes
-
-            sizes = resolve_sizes(self.arg_types, bound)
+            sizes = call_sizes()
             for sname in self._bare_size_symbols:
                 if sname in sizes:
                     body_locals[f"__size__:{sname}"] = int(sizes[sname])
@@ -3504,6 +3589,16 @@ def ensure_registered() -> KernelTheory:
     if not any(theory is kernel_theory for theory in _lanky_plugins.registry.theories):
         _lanky_plugins.registry.register_theory(kernel_theory)
     return kernel_theory
+
+
+@overload
+def kernel(fn: Callable[..., Any], /, *, uses: Any = ()) -> Kernel: ...
+
+
+@overload
+def kernel(
+    fn: None = None, /, *, uses: Any = ()
+) -> Callable[[Callable[..., Any]], Kernel]: ...
 
 
 def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:

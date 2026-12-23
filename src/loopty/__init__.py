@@ -110,6 +110,8 @@ _EXPORTS = {
     "layout": "loopty.ir.layout",
     "let": "loopty.math",
     "library": "loopty.ir.library",
+    # Importable, and not in __all__, which is held to its present size.
+    "local": "loopty.ir.arr",
     "math_policy_for": "loopty.backends.fast_math",
     "pipeline_from_program": "loopty.pipeline",
     "program": "loopty.ir.kernel",
@@ -309,8 +311,17 @@ sys.modules[__name__].__class__ = _Package
 if TYPE_CHECKING:
     from typing import Annotated, TypeVar
 
-    from lanky.prelude import Bool, Complex, Int, Nat, Real
     from lanky.terms import Dim, dims
+
+    # Expose lanky scalar sorts as standard Python type aliases so kernel
+    # annotations (`a: Nat`, `c: Real`, `Annotated[Arr, Fin[n], Real]`) and
+    # value-level calls (`local(Fin[n], Real)`) type-check cleanly under both
+    # basedpyright/pyright and mypy without config overrides.
+    type Bool = bool
+    type Complex = complex
+    type Int = int
+    type Nat = int
+    type Real = float
 
     from loopty._skill import skill_path
     from loopty.backends.compiled import Rows
@@ -336,14 +347,18 @@ if TYPE_CHECKING:
     )
     from loopty.derive import Derivation, derive
     from loopty.ir.arr import (
+        Arr,
         Ragged,
         atomic_max,
         atomic_min,
         atomic_or,
         scratch,
     )
+    from loopty.ir.arr import Scratch as Scratch
+    from loopty.ir.arr import local as local
     from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
     from loopty.ir.handles import scope
+    from loopty.ir.idx import Distinct, Fin
     from loopty.ir.kernel import Kernel, Program, kernel, program
     from loopty.ir.layout import (
         Int4,
@@ -396,13 +411,5 @@ if TYPE_CHECKING:
 
     _ConstT = TypeVar("_ConstT")
     Const = Annotated[_ConstT, "Const"]
-    # Dependent index/array annotation constructors accept symbolic value
-    # expressions (Dim, Fin[n + 1], RaggedSpec, DType) inside [...]; exposing
-    # them as Any keeps downstream kernel signatures clean under mypy/pyright
-    # while runtime constructors (Arr.zeros, Arr.ragged, Fin.loop) remain usable.
-    Arr: _TypingAny
-    Scratch: _TypingAny
-    Fin: _TypingAny
-    Distinct: _TypingAny
 
     sum = reduce_sum
