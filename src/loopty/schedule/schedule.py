@@ -5884,6 +5884,16 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             require_disjoint=require_disjoint,
         )
 
+    def certify(self, *, timeout: float = 600) -> Any:
+        """What Lean proves of this schedule for all sizes, one verdict a step.
+
+        Nothing else calls this, so a build does not wait for Lean. See
+        :mod:`loopty.verify.certificate`.
+        """
+        from loopty.verify.certificate import certify
+
+        return certify(self, timeout=timeout)
+
     def roofline(
         self,
         profile: Any = None,

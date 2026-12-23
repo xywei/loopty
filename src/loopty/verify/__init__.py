@@ -11,6 +11,7 @@ _SUBMODULES = frozenset(
         "array_witness",
         "artifact",
         "backend_evidence",
+        "certificate",
         "claim_bounds",
         "contracts",
         "cooperative",

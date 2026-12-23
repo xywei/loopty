@@ -10,6 +10,8 @@ memory](../docs/plan-models.md).
 | --- | --- |
 | `Program.lean` | The syntax and its meaning. Only definitions. |
 | `Reorder.lean` | The theorems, and `check` with `check_sound`. |
+| `Certificate.lean` | Reorderings for all sizes: what a certificate has to prove, and that it is enough. |
+| `Certify.lean` | The tactic that proves it, with `omega`. `schedule.certify()` uses it. |
 | `Kernels.lean` | Four Loopty kernels and one scheduled kernel, written by `export.py`. |
 | `Examples.lean` | Reorderings that are accepted, and wrong ones that are refused. |
 | `Axioms.lean` | Prints what each theorem rests on. |
@@ -22,7 +24,7 @@ To check everything, install Lean 4.29.1 and run from this directory:
 ```sh
 out=$(mktemp -d)
 export LEAN_PATH="$out"
-for file in Program Reorder Kernels Examples Storage Axioms; do
+for file in Program Reorder Certificate Certify Kernels Examples Storage Axioms; do
   lean +leanprover/lean4:v4.29.1 -o "$out/$file.olean" "$file.lean"
 done
 ```

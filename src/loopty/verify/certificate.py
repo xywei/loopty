@@ -1,0 +1,872 @@
+"""A schedule as a statement about every size, which Lean checks.
+
+A step of a schedule says where each new instance comes from
+(:class:`~loopty.schedule.rewrites.Rewrite`). From that record alone,
+:func:`written` makes a :class:`Certificate`: both programs in the syntax of
+``verified/Program.lean``, the map from new to old instances and back, and for
+each pair of statements that share an array the loops that keep its order. isl
+finds the maps and the loops. ``verified/Certificate.lean`` turns all of it into
+linear statements about integers with the sizes left open, and proves that they
+are enough. Lean's ``omega`` has to prove each one, so a wrong proposal of isl is
+refused, not believed.
+
+:func:`certify` does this for a schedule, one step after another. A step no rule
+covers is *not certified*, by name. ``docs/lean-meaning.md`` says what this rests
+on: that the programs written here are the kernel and its schedule, and that the
+generated code runs the schedule.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import islpy as isl
+
+from loopty.ir.lean_program import (
+    LeanProgram,
+    NotExpressible,
+    Placed,
+    _constraints,
+    _Export,
+    _ix,
+    _joined,
+    _membership,
+    _of_aff,
+    _quoted,
+    export,
+)
+from loopty.schedule.rewrites import Added, Origin, Rewrite, evidence_of
+
+if TYPE_CHECKING:
+    from loopty.ir.term import Term
+    from loopty.schedule import Schedule
+
+__all__ = [
+    "Certificate",
+    "Certified",
+    "Image",
+    "NoRule",
+    "Place",
+    "Reason",
+    "Verdict",
+    "certify",
+    "check",
+    "written",
+]
+
+
+class NoRule(ValueError):
+    """A step that no theorem covers yet, with the part that stops it."""
+
+
+# {{{ the certificate
+
+
+@dataclass(frozen=True)
+class Place:
+    """The old assignment that a new one runs, and the old loops there.
+
+    ``site`` counts the assignments of the old program as they are written, and
+    ``loops`` has Lean expressions in the sizes and the new loops.
+    """
+
+    site: int
+    loops: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Image:
+    """Where the instances of an old assignment run now, where ``when`` holds."""
+
+    when: str
+    site: int
+    loops: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Reason:
+    """Why two new assignments keep the order of their uses of ``array``.
+
+    One of ``levels`` decides it, counted in the time of an instance: a position
+    in a sequence, or the value of a loop. With none, the two never need an order.
+    """
+
+    first: int
+    second: int
+    array: str
+    levels: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Certificate:
+    """What one step says of two programs, for every size that ``given`` allows.
+
+    The maps are quasi-affine: ``places`` has the old instance of each new
+    assignment, and ``images`` the new instances of each old one, a case for each
+    piece. ``reasons`` has every pair of assignments with a cell in common.
+    """
+
+    step: str
+    source: LeanProgram
+    target: LeanProgram
+    given: str
+    places: tuple[Place, ...]
+    images: tuple[tuple[Image, ...], ...]
+    reasons: tuple[Reason, ...]
+
+    def lean(self) -> str:
+        """The programs, the certificate and the theorem, as a Lean file."""
+        places = [f"⟨{p.site}, [{', '.join(p.loops)}]⟩" for p in self.places]
+        images = [
+            "[" + ", ".join(
+                f"⟨{x.when}, {x.site}, [{', '.join(x.loops)}]⟩" for x in cases
+            ) + "]"
+            for cases in self.images
+        ]
+        reasons = [
+            f"⟨{r.first}, {r.second}, {_quoted(r.array)}, {list(r.levels)}⟩"
+            for r in self.reasons
+        ]
+        n = len(self.source.sizes)
+        return "\n".join([
+            "import Certify",
+            "open Loopty",
+            "set_option maxHeartbeats 0",
+            f"/-- Sizes: {', '.join(self.source.sizes)}. -/",
+            f"def source : Code :=\n{self.source.code}",
+            f"def target : Code :=\n{self.target.code}",
+            "def certificate : Certificate where",
+            f"  sizes := {n}",
+            f"  given := {self.given}",
+            f"  origins := [{_lines(places)}]",
+            f"  images := [{_lines(images)}]",
+            f"  reasons := [{_lines(reasons)}]",
+            "theorem proved : AllOpen (certificate.obligations source target) := by",
+            "  certify",
+            "theorem same_memory {e : Env} (sizes : e.length = certificate.sizes)",
+            "    (given : certificate.given.eval e = true) {V : Type} (I : Interp V)",
+            "    {l : List (Time × Event)} (runs : Linearisation target e l)",
+            "    (m : Mem V) : runAll I l m = source.exec I e m :=",
+            "  Certificate.same_memory (holds_of_open proved) sizes given I runs m",
+            "#print axioms same_memory",
+            "",
+        ])
+
+    def __str__(self) -> str:
+        """The maps and the reasons, in words."""
+        sizes = self.source.sizes
+        old, new = dict(self.source.loops), dict(self.target.loops)
+        sites = _sites(self.target)
+        said = [self.step]
+
+        def name(k: int) -> str:
+            label = sites[k].label
+            stmt, role = self.source.statements[label]
+            return stmt if role == "store" else f"{stmt} ({role})"
+
+        for k, place in enumerate(self.places):
+            label = sites[k].label
+            names = (*sizes, *new[label])
+            at = ", ".join(
+                f"{loop} = {_said(_read(value), names)}"
+                for loop, value in zip(old[label], place.loops, strict=True)
+            )
+            said.append(f"  {name(k)} at {at or 'its one instance'}")
+        for reason in self.reasons:
+            pair = f"{name(reason.first)}, then {name(reason.second)}"
+            by = [
+                _said(time[1], (*sizes, *new[sites[reason.first].label]))
+                if time[1][0] == "var" else "their place in the text"
+                for time in (sites[reason.first].time[k] for k in reason.levels)
+            ]
+            said.append(f"  {reason.array}: {pair}: " + (
+                f"kept by {', '.join(by)}" if by else "never the same cell"
+            ))
+        return "\n".join(said)
+
+
+def _lines(parts: Sequence[str]) -> str:
+    return "" if not parts else "\n    " + ",\n    ".join(parts)
+
+
+# }}}
+
+
+# {{{ reading a program
+
+
+#: A Lean term: a constructor with its arguments, a list, a string or an integer.
+_Node = Any
+
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()\[\]⟨⟩,]|[^\s()\[\]⟨⟩,"]+')
+
+
+def _read(text: str) -> _Node:
+    """The Lean text of a program or an expression, as nested tuples and lists."""
+    tokens = _TOKEN.findall(text)
+    at = 0
+
+    def node() -> _Node:
+        nonlocal at
+        token = tokens[at]
+        at += 1
+        if token in ("[", "⟨"):
+            close = "]" if token == "[" else "⟩"
+            out = []
+            while tokens[at] != close:
+                if tokens[at] == ",":
+                    at += 1
+                out.append(node())
+            at += 1
+            return out
+        if token == "(":
+            parts = []
+            while tokens[at] != ")":
+                parts.append(node())
+            at += 1
+            return parts[0] if len(parts) == 1 else tuple(parts)
+        if token[0] == '"':
+            return token
+        if token[0] == ".":
+            return token[1:]
+        if token in ("true", "false"):
+            return token == "true"
+        return int(token)
+
+    return node()
+
+
+@dataclass(frozen=True)
+class _Site:
+    """An assignment with everything around it: ``Site`` of ``Certificate.lean``."""
+
+    depth: int
+    conds: tuple[_Node, ...]
+    time: tuple[tuple[bool, _Node], ...]
+    label: int
+    point: tuple[_Node, ...]
+    reads: tuple[tuple[str, tuple[_Node, ...]], ...]
+    write: tuple[str, tuple[_Node, ...]]
+
+
+def _sites(program: LeanProgram) -> list[_Site]:
+    def access(node: _Node) -> tuple[str, tuple[_Node, ...]]:
+        return node[0], tuple(node[1])
+
+    def reads(node: _Node) -> Iterator[tuple[str, tuple[_Node, ...]]]:
+        if node[0] == "read":
+            yield access(node[1])
+        elif node[0] in ("un", "bin", "tern"):
+            for child in node[2:]:
+                yield from reads(child)
+
+    def walk(node: _Node, n: int, depth: int, conds: tuple, time: tuple) -> Iterator:
+        if node == "skip":
+            return
+        kind = node[0]
+        if kind == "seq":
+            for k in (0, 1):
+                step = (False, ("const", k))
+                yield from walk(node[1 + k], n, depth, conds, (*time, step))
+        elif kind == "loop":
+            _, parallel, low, high, body = node
+            var = ("var", n)
+            inside = (("le", low, var), ("le", ("add", var, ("const", 1)), high))
+            yield from walk(
+                body, n + 1, depth + 1, (*conds, *inside), (*time, (parallel, var))
+            )
+        elif kind == "guard":
+            yield from walk(node[2], n, depth, (*conds, node[1]), time)
+        else:
+            label, point, value, write = node[1]
+            yield _Site(
+                depth, conds, time, label, tuple(point), tuple(reads(value)),
+                access(write),
+            )
+
+    return list(walk(_read(program.code), len(program.sizes), 0, (), ()))
+
+
+def _said(node: _Node, names: Sequence[str]) -> str:
+    """An integer expression or a condition, in isl's syntax."""
+
+    def said(child: _Node) -> str:
+        return _said(child, names)
+
+    kind, *rest = node
+    if kind == "var":
+        return names[rest[0]]
+    if kind == "const":
+        return str(rest[0])
+    if kind == "mul":
+        inside = said(rest[1])
+        if rest[1][0] == "add" or inside[0] == "-":
+            inside = f"({inside})"
+        return f"-{inside}" if rest[0] == -1 else f"{rest[0]}*{inside}"
+    if kind == "div":
+        return f"floor(({said(rest[0])})/{rest[1]})"
+    if kind == "mod":
+        return f"(({said(rest[0])}) mod {rest[1]})"
+    if kind == "not":
+        return f"not ({said(rest[0])})"
+    left, right = map(said, rest)
+    if kind in ("min", "max"):
+        return f"{kind}({left}, {right})"
+    if kind == "add":
+        return f"{left} - {right[1:]}" if right[0] == "-" else f"{left} + {right}"
+    op = {"le": "<=", "eq": "="}.get(kind, kind)
+    return f"({left} {op} {right})"
+
+
+# }}}
+
+
+# {{{ writing a certificate
+
+
+class _Writer:
+    """What isl proposes for two programs that share their labels."""
+
+    def __init__(
+        self, step: str, source: LeanProgram, target: LeanProgram, given: str
+    ) -> None:
+        self.step = step
+        self.source = source
+        self.target = target
+        self.given = given
+        self.old = _sites(source)
+        self.new = _sites(target)
+        self.sizes = [f"n{k}" for k in range(len(source.sizes))]
+        labels = {site.label: k for k, site in enumerate(self.old)}
+        self.places = [labels[site.label] for site in self.new]
+
+    def run(self) -> Certificate:
+        places = tuple(
+            Place(self.places[k], tuple(_text(value) for value in site.point))
+            for k, site in enumerate(self.new)
+        )
+        return Certificate(
+            self.step, self.source, self.target, self.given, places,
+            tuple(self.images(k) for k in range(len(self.old))),
+            tuple(self.reasons()),
+        )
+
+    def names(self, letter: str, site: _Site) -> list[str]:
+        return [f"{letter}{k}" for k in range(site.depth)]
+
+    def conds(self, site: _Site, loops: Sequence[str]) -> list[str]:
+        names = [*self.sizes, *loops]
+        return [_said(cond, names) for cond in (_read(self.given), *site.conds)]
+
+    def images(self, k: int) -> tuple[Image, ...]:
+        """The new instances of an old assignment, by the inverse of the map."""
+        old = self.old[k]
+        v = self.names("v", old)
+        runs = self.set(v, self.conds(old, v))
+        out = []
+        for i, new in enumerate(self.new):
+            if self.places[i] != k:
+                continue
+            w = self.names("w", new)
+            at = [
+                f"{name} = {_said(value, [*self.sizes, *w])}"
+                for name, value in zip(v, new.point, strict=True)
+            ]
+            inverse = isl.Map(
+                f"[{', '.join(self.sizes)}] -> {{ [{', '.join(v)}] -> "
+                f"[{', '.join(w)}] : {_all([*at, *self.conds(new, w)])} }}"
+            ).intersect_domain(runs)
+            if inverse.is_empty():
+                continue
+            if not inverse.is_single_valued():
+                raise NoRule("an instance of the old kernel runs more than once")
+            scope = {name: n for n, name in enumerate([*self.sizes, *v])}
+            for piece, values in _pieces(inverse):
+                pieces = _constraints(piece.gist(runs), scope, "a piece of the map")
+                loops = [
+                    _ix(_of_aff(values.get_aff(n), scope, "the map"))
+                    for n in range(new.depth)
+                ]
+                when = _membership(pieces, frozenset()) or _ALWAYS
+                out.append(Image(when, i, tuple(loops)))
+        return tuple(out)
+
+    def set(self, names: Sequence[str], conds: Sequence[str]) -> isl.Set:
+        return isl.Set(
+            f"[{', '.join(self.sizes)}] -> {{ [{', '.join(names)}] : {_all(conds)} }}"
+        )
+
+    def reasons(self) -> Iterator[Reason]:
+        """For each two assignments with an array in common, what keeps them."""
+        for i, first in enumerate(self.new):
+            for j, second in enumerate(self.new):
+                shared: dict[str, list[str]] = {}
+                a, b = self.names("a", first), self.names("b", second)
+                before, after = [*self.sizes, *a], [*self.sizes, *b]
+                pairs = [(first.write, second.write)]
+                pairs += [(first.write, read) for read in second.reads]
+                pairs += [(read, second.write) for read in first.reads]
+                for (array, left), (other, right) in dict.fromkeys(pairs):
+                    if array == other and len(left) == len(right):
+                        shared.setdefault(array, []).append(_all([
+                            f"{_said(x, before)} = {_said(y, after)}"
+                            for x, y in zip(left, right, strict=True)
+                        ]))
+                for array, cells in shared.items():
+                    levels = self.levels(i, j, array, cells)
+                    yield Reason(i, j, _name(array), levels)
+
+    def levels(
+        self, i: int, j: int, array: str, cells: Sequence[str]
+    ) -> tuple[int, ...]:
+        """The levels that decide the order of the pairs which had one."""
+        first, second = self.new[i], self.new[j]
+        a, b = self.names("a", first), self.names("b", second)
+        before, after = [*self.sizes, *a], [*self.sizes, *b]
+        left = self.time(self.old[self.places[i]], first.point, before)
+        right = self.time(self.old[self.places[j]], second.point, after)
+        order = [
+            _all([f"{x} = {y}" for x, y in zip(left[:k], right, strict=False)]
+                 + [f"{left[k]} < {right[k]}"])
+            for k in range(min(len(left), len(right)))
+        ]
+        rest = self.set([*a, *b], [
+            *self.conds(first, a), *self.conds(second, b),
+            _any(cells), _any(order),
+        ])
+        levels = []
+        for k, ((parallel, x), (other, y)) in enumerate(
+            zip(first.time, second.time, strict=False)
+        ):
+            if rest.is_empty():
+                break
+            x, y = _said(x, before), _said(y, after)
+            lost = f"{x} != {y}" if parallel or other else f"{x} > {y}"
+            if not rest.intersect(self.set([*a, *b], [lost])).is_empty():
+                break
+            if not parallel and not rest.intersect(
+                self.set([*a, *b], [f"{x} < {y}"])
+            ).is_empty():
+                levels.append(k)
+            rest = rest.intersect(self.set([*a, *b], [f"{x} = {y}"]))
+        if not rest.is_empty():
+            statements = " and ".join(dict.fromkeys(
+                self.source.statements[site.label][0] for site in (first, second)
+            ))
+            raise NoRule(
+                f"the loops alone do not keep the order of {statements} at "
+                f"{_name(array)}"
+            )
+        return tuple(levels)
+
+    def time(
+        self, site: _Site, loops: Sequence[_Node], names: Sequence[str]
+    ) -> list[str]:
+        """The time of the old instance whose loops are ``loops``, in ``names``."""
+        at = [f"({_said(value, names)})" for value in loops]
+        return [_said(value, [*self.sizes, *at]) for _, value in site.time]
+
+
+_ALWAYS = "(.le (.const 0) (.const 0))"
+
+
+def _pieces(mapping: isl.Map) -> list[tuple[isl.Set, isl.MultiAff]]:
+    """The cases of a single-valued map: where each holds, and the values there."""
+    out: list[tuple[isl.Set, isl.MultiAff]] = []
+    isl.PwMultiAff.from_map(mapping).foreach_piece(
+        lambda where, values: out.append((where, values))
+    )
+    return out
+
+
+def _all(conds: Sequence[str]) -> str:
+    return " and ".join(f"({cond})" for cond in conds) or "0 = 0"
+
+
+def _any(conds: Sequence[str]) -> str:
+    return " or ".join(f"({cond})" for cond in conds) or "0 = 1"
+
+
+def _text(node: _Node) -> str:
+    """An integer expression as Lean text again."""
+    if isinstance(node, int):
+        return str(node) if node >= 0 else f"({node})"
+    return f"(.{node[0]} {' '.join(map(_text, node[1:]))})"
+
+
+def _name(quoted: str) -> str:
+    return json.loads(quoted)
+
+
+def written(
+    old: Term,
+    new: Term,
+    record: Rewrite,
+    *,
+    parallel: frozenset[str] = frozenset(),
+    unchanged: bool = False,
+    assumptions: Sequence[Any] = (),
+) -> Certificate:
+    """The certificate of a step that only reorders, from its record.
+
+    ``unchanged`` says that the statements of ``new`` have the domains of the new
+    loops and still the expressions of the old ones, and ``parallel`` has the
+    loops that promise no order. :class:`NoRule` or
+    :class:`~loopty.ir.lean_program.NotExpressible` says what has no place in one.
+    """
+    placed = {}
+    for name, said in record.stmts:
+        if isinstance(said, Added):
+            raise NoRule(f"it adds {name}: {said.why}")
+        for origin in said:
+            if origin.part != "whole":
+                raise NoRule("it writes a sum out as updates")
+            if origin.law.kind != "same":
+                by = f" by {origin.law.by}" if origin.law.by else ""
+                raise NoRule(f"it changes what {name} computes, {origin.law.kind}{by}")
+        if len(said) != 1:
+            raise NoRule(f"{name} runs {len(said)} statements of the old kernel")
+        inames = next(stmt.inames for stmt in old.stmts if stmt.id == said[0].stmt)
+        at = dict(said[0].at)
+        missing = [iname for iname in inames if iname not in at]
+        if missing:
+            raise NoRule(f"the record leaves out {', '.join(missing)} of {name}")
+        placed[name] = Placed(
+            said[0].stmt, tuple((iname, at[iname]) for iname in inames), unchanged
+        )
+    for field, what in (
+        ("removed", "removes"), ("arrays", "makes the array"),
+        ("dropped", "drops the array"), ("split", "splits the array"),
+        ("contracted", "contracts the array"), ("lanes", "batches"),
+        ("retyped", "changes the type of"),
+    ):
+        for entry in getattr(record, field):
+            name = entry if isinstance(entry, str) else entry[0]
+            raise NoRule(f"it {what} {name}")
+    if old.sizes != new.sizes:
+        raise NoRule("the two kernels have other sizes")
+    source = export(old)
+    target = export(new, source, placed, parallel)
+    sizes = {name: k for k, name in enumerate(old.sizes)}
+    given = [f"(.le (.const 0) (.var {k}))" for k in sizes.values()]
+    writer = _Export(old)
+    given += [
+        writer.condition(condition, sizes, old.stmts[0])
+        for condition in dict.fromkeys((*old.size_conditions, *assumptions))
+    ]
+    return _Writer(
+        record.step, source, target, _joined("and", given or [_ALWAYS])
+    ).run()
+
+
+# }}}
+
+
+# {{{ the steps of a schedule
+
+
+#: The steps that only choose loops and their order.
+_LOOP_STEPS = frozenset({
+    "affine", "assume", "interchange", "prioritize", "reorder", "skew", "split",
+    "tag", "tile", "tile_image",
+})
+
+
+def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
+    """The loops of a schedule as a term, the record of them, and the parallel ones.
+
+    The statements keep the expressions in the old loops: the record has those in
+    the new ones.
+    """
+    from loopty.schedule.helpers import parallel_tag
+    from loopty.schedule.space import _coefficients
+    from loopty.verify.isl_bridge import aff_to_expr
+
+    first = schedule._first()
+    if schedule._outside:
+        raise NoRule("a sum runs outside the loops of its statement")
+    if schedule._sums != first._sums:
+        raise NoRule("it changes the loop of a sum")
+    if schedule._reassoc != first._reassoc:
+        raise NoRule("it adds the terms of a sum in another order")
+    tagged = sorted(set(schedule._tags) & set(schedule._reductions))
+    if tagged:
+        raise NoRule(f"the loop {tagged[0]} of a sum is tagged")
+    layout, before = schedule._layout, schedule._origin_layout
+    nests = {
+        name: tuple(iname for iname in schedule._order if iname in coords)
+        for name, coords in layout.coords.items()
+    }
+    order = _coefficients(layout.ordered_stmt_ids, nests)
+    stmts, said = [], []
+    for stmt in schedule._term.stmts:
+        old, new = before.coords[stmt.id], layout.coords[stmt.id]
+        moved = _own_map(schedule._reindex, layout.index(stmt.id), old, new)
+        back = _pieces(moved.reverse())
+        if len(back) != 1:
+            raise NoRule(f"the map of {stmt.id} has {len(back)} pieces")
+        (_, values), = back
+        at = tuple(
+            (iname, aff_to_expr(values.get_aff(k))) for k, iname in enumerate(old)
+        )
+        said.append((stmt.id, (Origin(stmt.id, at),)))
+        nest = nests[stmt.id]
+        domain = _named(moved.range(), new, nest)
+        stmts.append(dataclasses.replace(
+            stmt, inames=nest, domain=domain, loop_domain=None, order=order[stmt.id],
+        ))
+    parallel = frozenset(
+        iname for iname, tag in schedule._tags.items() if parallel_tag(tag)
+    )
+    term = dataclasses.replace(schedule._term, stmts=tuple(stmts))
+    return term, Rewrite(_loop_text(schedule), tuple(said)), parallel
+
+
+def _loop_steps(schedule: Schedule) -> tuple[str, ...]:
+    """The names of the steps taken since the term was made."""
+    return tuple(step[0] for step in schedule._steps[schedule._term_steps:])
+
+
+def _loop_text(schedule: Schedule) -> str:
+    count = len(_loop_steps(schedule))
+    return ".".join(schedule._history[-count:]) if count else schedule._term.name
+
+
+def _own_map(
+    reindex: isl.Map, index: int, old: Sequence[str], new: Sequence[str]
+) -> isl.Map:
+    """The old loops of one statement to its new ones, out of the map of all."""
+    for kind, names in ((isl.dim_type.in_, old), (isl.dim_type.out, new)):
+        reindex = reindex.fix_val(kind, 0, isl.Val(index))
+        count = reindex.dim(kind) - 1 - len(names)
+        reindex = reindex.project_out(kind, 1 + len(names), count)
+        reindex = reindex.project_out(kind, 0, 1)
+        for k, name in enumerate(names):
+            reindex = reindex.set_dim_name(kind, k, name)
+    return reindex
+
+
+def _named(domain: isl.Set, names: Sequence[str], wanted: Sequence[str]) -> isl.Set:
+    """``domain``, whose loops are ``names``, over them in the order ``wanted``."""
+    at = [f"d{k}" for k in range(len(names))]
+    picked = [at[names.index(name)] for name in wanted]
+    domain = domain.apply(isl.Map(f"{{ [{', '.join(at)}] -> [{', '.join(picked)}] }}"))
+    for k, name in enumerate(wanted):
+        domain = domain.set_dim_name(isl.dim_type.set, k, name)
+    return domain
+
+
+# }}}
+
+
+# {{{ Lean
+
+
+#: Lean's own axioms, the only ones a proof here may rest on.
+AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+
+_MODULES = ("Program", "Reorder", "Certificate", "Certify")
+
+
+def _theorems() -> Path:
+    """The directory of the Lean files, in an install or in a checkout."""
+    here = Path(__file__).resolve()
+    for place in (here.parents[1] / "_verified", here.parents[3] / "verified"):
+        if place.joinpath("Certify.lean").is_file():
+            return place
+    raise FileNotFoundError("the Lean files of loopty are not installed")
+
+
+def _run(command: Sequence[str], path: Path, cwd: Path, timeout: float) -> Any:
+    return subprocess.run(
+        command, cwd=cwd, env={**os.environ, "LEAN_PATH": str(path)},
+        capture_output=True, text=True, timeout=timeout,
+    )
+
+
+def _compiled(lean: str, timeout: float) -> Path:
+    """The compiled theorems, made once for each version of Lean."""
+    from loopty.backends.disk_cache import cache_root
+
+    source = _theorems()
+    version = subprocess.run(
+        [lean, "--version"], capture_output=True, text=True, timeout=60, check=True
+    ).stdout
+    digest = hashlib.sha256(version.encode())
+    for name in _MODULES:
+        digest.update(source.joinpath(f"{name}.lean").read_bytes())
+    root = cache_root() or Path(tempfile.gettempdir()) / f"loopty-{os.getuid()}"
+    done = root / "lean" / digest.hexdigest()[:24]
+    if done.is_dir():
+        return done
+    done.parent.mkdir(parents=True, exist_ok=True)
+    made = Path(tempfile.mkdtemp(dir=done.parent))
+    try:
+        for name in _MODULES:
+            out = _run(
+                [lean, "-o", str(made / f"{name}.olean"), f"{name}.lean"],
+                made, source, timeout,
+            )
+            if out.returncode:
+                raise RuntimeError(f"{name}.lean: {out.stdout}{out.stderr}")
+        try:
+            made.rename(done)
+        except OSError:  # another process was first
+            if not done.is_dir():
+                raise
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
+    return done
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What Lean says of one step.
+
+    ``verdict`` is ``"certified"``, ``"refused"`` where Lean did not prove the
+    certificate, ``"not certified"`` where no rule covers the step, or
+    ``"not checked"`` where there is no Lean, or it did not finish. ``reason`` says
+    why it is not certified, and ``seconds`` is the time Lean took.
+    """
+
+    step: str
+    verdict: str
+    reason: str = ""
+    certificate: Certificate | None = None
+    seconds: float = 0.0
+
+    @property
+    def certified(self) -> bool:
+        return self.verdict == "certified"
+
+    def __str__(self) -> str:
+        return f"{self.step}: {self.verdict}" + (
+            f", {self.reason}" if self.reason else ""
+        )
+
+
+def check(certificate: Certificate, *, timeout: float = 600) -> Verdict:
+    """Lean's verdict on ``certificate``."""
+
+    def said(verdict: str, reason: str = "", seconds: float = 0.0) -> Verdict:
+        return Verdict(certificate.step, verdict, reason, certificate, seconds)
+
+    lean = shutil.which("lean")
+    if lean is None or os.environ.get("LANKY_LEAN_DISABLE"):
+        return said("not checked", "Lean is disabled" if lean else "no lean on PATH")
+    compiled = _compiled(lean, timeout)
+    with tempfile.TemporaryDirectory() as directory:
+        place = Path(directory)
+        place.joinpath("Step.lean").write_text(certificate.lean(), encoding="utf-8")
+        start = time.perf_counter()
+        try:
+            out = _run([lean, "Step.lean"], compiled, place, timeout)
+        except subprocess.TimeoutExpired:
+            return said("not checked", f"Lean did not finish in {timeout:g} s", timeout)
+        seconds = time.perf_counter() - start
+    text = out.stdout + out.stderr
+    if out.returncode:
+        found = re.search(r"not proved:\n((?:(?!\S+:\d+:\d+: |').+\n?)*)", text)
+        lines = found[1].splitlines() if found else text.strip().splitlines()[:3]
+        return said("refused", "; ".join(dict.fromkeys(lines)), seconds)
+    axioms = re.search(r"'same_memory' depends on axioms: \[([^\]]*)\]", text)
+    if axioms is None or not set(re.split(r",\s*", axioms[1])) <= AXIOMS:
+        return said("refused", f"the proof rests on more than Lean: {text}", seconds)
+    return said("certified", "", seconds)
+
+
+#: What a certificate does not cover.
+TRUSTED = (
+    "the Lean programs say what the kernel and its schedule mean, and the "
+    "generated code runs the schedule"
+)
+
+
+@dataclass(frozen=True)
+class Certified:
+    """The verdicts on a schedule: one for each step that made a new kernel, and one
+    for all the steps on the loops of the last."""
+
+    name: str
+    sizes: tuple[str, ...]
+    steps: tuple[Verdict, ...]
+
+    @property
+    def certified(self) -> bool:
+        """Whether Lean proved every step."""
+        return all(step.certified for step in self.steps)
+
+    @property
+    def certificate(self) -> Certificate | None:
+        """The certificate of the last step."""
+        return self.steps[-1].certificate if self.steps else None
+
+    def __str__(self) -> str:
+        sizes = ", ".join(self.sizes)
+        said = [f"{self.name}, for all sizes" + (f" {sizes}" if sizes else "")]
+        said += [f"  {step}" for step in self.steps]
+        if not self.steps:
+            said.append("  no step was taken")
+        elif self.certified:
+            said.append(f"  Not proved, but trusted: {TRUSTED}.")
+        return "\n".join(said)
+
+
+def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
+    """The certificate of each step of ``schedule``, and what Lean says of it."""
+    verdicts: list[Verdict] = []
+
+    def one(step: str, write: Any) -> None:
+        try:
+            certificate = write()
+        except (NoRule, NotExpressible) as exc:
+            verdicts.append(Verdict(step, "not certified", str(exc)))
+        else:
+            verdicts.append(check(certificate, timeout=timeout))
+
+    made = []
+    term: Term | None = schedule._term
+    while term is not None and (evidence := evidence_of(term)) is not None:
+        made.append((term, evidence))
+        term = evidence.source
+    for new, evidence in reversed(made):
+        if evidence.record is None:
+            verdicts.append(Verdict(
+                evidence.by, "not certified",
+                f"it makes another kernel, derived from {evidence.derived_from}",
+            ))
+            continue
+        old, record = evidence.source, evidence.record
+        one(record.step, lambda: written(old, new, record))  # noqa: B023
+    steps = _loop_steps(schedule)
+    unknown = [name for name in dict.fromkeys(steps) if name not in _LOOP_STEPS]
+    if unknown:
+        verdicts.append(Verdict(
+            _loop_text(schedule), "not certified",
+            f"no rule covers {', '.join(unknown)}",
+        ))
+    elif steps:
+        def write() -> Certificate:
+            term, record, parallel = _loops_moved(schedule)
+            return written(
+                schedule._term, term, record, parallel=parallel, unchanged=True,
+                assumptions=schedule._assumptions,
+            )
+
+        one(_loop_text(schedule), write)
+    return Certified(schedule._term.name, tuple(schedule._term.sizes), tuple(verdicts))
+
+
+# }}}
