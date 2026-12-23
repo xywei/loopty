@@ -8,6 +8,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **`loopty.tools.check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
 - **`require(n >= 1)` at the top of a kernel states what it needs of its sizes** (#718):
   - The kernel's facts, its schedules and its generated code use the condition, and every call from Python checks it first, with a message such as `rows needs n >= 1 (kernels.py:12), and this call has n = 0`.
   - A kernel that calls another has to guarantee the other's conditions. A program takes them on.
