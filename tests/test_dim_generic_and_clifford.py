@@ -16,11 +16,10 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Real,
     Schedule,
+    decided_facts,
     emit_code,
-    facts_for,
     kernel,
 )
 from loopty.derive import clifford as cl_mod
@@ -60,7 +59,7 @@ def _assert_zero_refuted(sched_or_knl) -> None:
         term = sched_or_knl.term
     else:
         term = sched_or_knl
-    checked = facts_for(term, IslOracle())
+    checked = decided_facts(term)
     refuted_isl = [f for f in checked if f.status == Status.REFUTED]
     assert not refuted_isl, f"Refuted ISL facts: {refuted_isl}"
 

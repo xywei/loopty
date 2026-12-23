@@ -60,6 +60,8 @@ def adjacent_typed(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
 
 Body-level `name: Arr[...]` declarations keep the function signature I/O-only and support the full `Arr[...]` type language (`Fin[...]`, `Where[...]` polyhedral domains, ragged `Fin[cnt]` axes, `Layout`, and `DType` polymorphism). Calling `adjacent_typed(x, y)` natively in Python allocates `squares` automatically from the argument sizes, while tracing registers it as a kernel temporary exposed on `adjacent_typed.squares` for `Schedule.contract`, `Schedule.cache_local`, and `Schedule.fuse` (with definedness checking that every read follows a write).
 
+A kernel may write a cell of its own array more than once, as a running value or a row that is filled again does. Such a statement gets an `overwrites` fact: the writes to one cell run one after another in the source order. A statement that writes each cell once gets `disjoint-writes`, as a parameter's does. Every read must still follow a write (`definedness`), and a cast that would change which write a read sees is refused. The same holds for `scratch(...)` arrays. Parameters stay strict, and so do `scratch(..., memory="local")` arrays, which a work group shares, a program's buffers, and the locals of a kernel that calls another: writing one of their cells twice is refuted.
+
 You can also allocate a zero-initialized dense temporary with the ordinary `Arr` constructors. This kernel makes a row of squares, then adds each entry to its left neighbour.
 
 ```python

@@ -42,7 +42,7 @@ from loopty import (
     Scratch,
     WasmModule,
     compile_wasm_module,
-    facts_for,
+    decided_facts,
     kernel,
     reduce_max,
     reduce_sum,
@@ -3244,7 +3244,7 @@ def verification_summary() -> dict[str, int]:
     """Count lanky/Loopty obligation statuses across all 10 kernels & schedules."""
     counts: Counter[str] = Counter()
     for fn in ALL_KERNELS:
-        for fact in facts_for(fn.term):
+        for fact in decided_facts(fn.term):
             counts[str(fact.status.value).upper()] += 1
     for sched in ALL_SCHEDULES:
         for fact in sched.facts():

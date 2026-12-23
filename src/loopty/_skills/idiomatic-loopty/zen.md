@@ -504,7 +504,7 @@ silently regress coalescing, vector width, or register spills.
 **Don't:**
 
 ```python
-# Swallowing IllegalCast, skipping facts_for(..., IslOracle()), or dropping
+# Swallowing IllegalCast, skipping decided_facts(...), or dropping
 # into raw C intrinsics without checking whether the kernel has a Where[...]
 # mask or ragged domain that the fast template would silently ignore.
 ```
@@ -513,7 +513,7 @@ silently regress coalescing, vector width, or register spills.
 
 ```python
 from lanky.ledger import Status
-from loopty import IslOracle, Schedule, facts_for
+from loopty import Schedule, decided_facts
 from loopty.verify.contracts import (
     assert_max_barriers,
     assert_tiled,
@@ -522,7 +522,7 @@ from loopty.verify.contracts import (
 from loopty.verify.tcb_gate import verify_template_domain_contract
 
 # 1. Verify kernel obligations statically (0 REFUTED) before scheduling.
-facts = facts_for(gemm.term, IslOracle())
+facts = decided_facts(gemm.term)
 refuted = [f for f in facts if f.status is Status.REFUTED]
 assert not refuted, refuted
 

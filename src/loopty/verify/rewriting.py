@@ -2782,6 +2782,21 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
     return dataclasses.replace(rewritten, after=after, kept=tuple(kept))
 
 
+def kept_reads(term: Term, rewritten: Rewritten) -> dict[str, set[str]]:
+    """What the sums ``keep=`` stores read, by the statement they stand before."""
+    from loopty.ir.trace import accesses_in
+
+    ours = {stmt.id for stmt in term.stmts}
+    out: dict[str, set[str]] = {}
+    reads: set[str] = set()
+    for stmt in rewritten.after.stmts:
+        if stmt.id not in ours:
+            reads |= {access.array for access in accesses_in(stmt.expr)}
+        elif reads:
+            out[stmt.id], reads = reads, set()
+    return out
+
+
 def _one_chain(stmt: Stmt, matches: Sequence[Match], kept: int) -> bool:
     """Whether the matches are one theorem's nest of sums, as ``keep=`` stores pas..."""
     if len({id(match.identity) for match in matches}) != 1:

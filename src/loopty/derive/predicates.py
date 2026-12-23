@@ -35,15 +35,14 @@ from lanky.terms import init_args as lanky_init_args
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Kernel,
     Schedule,
-    facts_for,
     kernel,
     reduce_max,
     reduce_sum,
 )
-from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt
+from loopty.derive._core import DerivationRefusal
+from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt, placed
 from loopty.math import (
     abs as l_abs,
 )
@@ -57,6 +56,7 @@ from loopty.math import (
     pow as l_pow,
 )
 from loopty.schedule.batch_lift import TermKernel
+from loopty.verify.typing import decided_facts, refuted_text
 
 __all__ = [
     "DERIVE_METHODS",
@@ -103,7 +103,7 @@ _ISPERRBOUND_A: float = (16.0 + 224.0 * _EPS64) * _EPS64
 _NEG_INF_FLOOR: float = -1.0e300
 
 #: Memoized ISL facts per module-level kernel so repeated derive calls are fast.
-_ISL_FACT_CACHE: dict[int, tuple[tuple[Fact, ...], bool]] = {}
+_ISL_FACT_CACHE: dict[int, tuple[Fact, ...]] = {}
 
 
 class SoundnessTier(StrEnum):
@@ -187,9 +187,9 @@ class DerivedKernel:
             return _BoundCompiled(compiled, self.bound_args, self.post_hook)
         return compiled
 
-    def facts(self, oracle: Any = None) -> list[Fact]:
-        """Discharge ISL obligations on the derived kernel."""
-        return facts_for(self.kernel.term, oracle or IslOracle())
+    def facts(self) -> list[Fact]:
+        """The derived kernel's obligations, decided by isl where isl can."""
+        return decided_facts(self.kernel.term)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         merged = {**self.bound_args, **kwargs}
@@ -229,17 +229,20 @@ def _make_fact(
 
 def _isl_facts_checked(
     knl: Kernel | TermKernel, *, cache: bool = True
-) -> tuple[tuple[Fact, ...], bool]:
-    """Run ``IslOracle`` on ``knl`` and confirm zero refuted obligations."""
+) -> tuple[Fact, ...]:
+    """The decided facts of ``knl``, which is refused when one is refuted."""
     key = id(knl)
     if cache and key in _ISL_FACT_CACHE:
         return _ISL_FACT_CACHE[key]
-    facts = tuple(facts_for(knl.term, IslOracle()))
-    ok = all(f.status is not Status.REFUTED for f in facts)
-    res = (facts, ok)
+    facts = tuple(decided_facts(knl.term))
+    details = refuted_text(facts)
+    if details:
+        raise DerivationRefusal(
+            f"the derived kernel {knl.term.name!r} failed ISL verification: {details}"
+        )
     if cache:
-        _ISL_FACT_CACHE[key] = res
-    return res
+        _ISL_FACT_CACHE[key] = facts
+    return facts
 
 
 # ---------------------------------------------------------------------------
@@ -1214,7 +1217,7 @@ def shewchuk_predicate(
             f"shewchuk_predicate(predicate='det') supports dim in (2, 3); got dim={dim}"
         )
 
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     eft_fact = _make_fact(
         "shewchuk-eft-sign",
         f"shewchuk_{kind}_exact_sign",
@@ -1229,7 +1232,7 @@ def shewchuk_predicate(
     evidence = TransformEvidence(
         name="shewchuk_predicate",
         tier=SoundnessTier.ACCURACY_RESCUE.value,
-        verified=isl_ok,
+        verified=True,
         max_error_bound=0.0,
         ledger_facts=(*isl_facts, eft_fact),
         summary=(
@@ -1690,7 +1693,7 @@ def christoffel_darboux(
         )
 
     ind_ok, favard_err, cert_info = _verify_cd_induction(fam, n_deg)
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     ind_fact = _make_fact(
         "christoffel-darboux-induction",
         f"cd_{fam.name}_deg{n_deg}",
@@ -1707,7 +1710,7 @@ def christoffel_darboux(
     evidence = TransformEvidence(
         name="christoffel_darboux",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
-        verified=bool(isl_ok and ind_ok),
+        verified=bool(ind_ok),
         max_error_bound=max(favard_err, 1e-14),
         ledger_facts=(*isl_facts, ind_fact),
         summary=(
@@ -2053,11 +2056,12 @@ def log_semiring(
     new_term = dataclasses.replace(
         term,
         name=f"{term.name}_{mode}",
-        stmts=tuple(new_stmts),
+        stmts=placed(new_stmts, term.stmts),
         temporaries=(*term.temporaries, *extra_temps),
+        scratch=(*term.scratch, *(made for made, _ in extra_temps)),
     )
     derived_knl = TermKernel(new_term, origin=src_kernel)
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl, cache=False)
+    isl_facts = _isl_facts_checked(derived_knl, cache=False)
 
     homo_fact = _make_fact(
         "semiring-homomorphism",
@@ -2077,7 +2081,7 @@ def log_semiring(
     evidence = TransformEvidence(
         name="log_semiring",
         tier=SoundnessTier.ACCURACY_RESCUE.value,
-        verified=isl_ok,
+        verified=True,
         max_error_bound=0.0 if mode == "logsumexp" else None,
         ledger_facts=(*isl_facts, homo_fact),
         summary=(
@@ -2291,7 +2295,7 @@ def barycentric_interp(
         bound_args = {"nodes": nd, "weights": wt}
 
     derived_knl = _barycentric_eval_kernel
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     bary_fact = _make_fact(
         "barycentric-higham-stability",
         f"barycentric_{weights}_d{order}",
@@ -2306,7 +2310,7 @@ def barycentric_interp(
     evidence = TransformEvidence(
         name="barycentric_interp",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
-        verified=isl_ok,
+        verified=True,
         max_error_bound=1e-14,
         ledger_facts=(*isl_facts, bary_fact),
         summary=(
@@ -2513,7 +2517,7 @@ def qr_least_squares(
     derived_knl = (
         _tikhonov_qr_lsq_kernel if tikhonov else _householder_qr_lsq_kernel
     )
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     cond_fact = _make_fact(
         "qr-conditioning-rescue",
         f"householder_qr_{'tikhonov' if tikhonov else 'standard'}",
@@ -2530,7 +2534,7 @@ def qr_least_squares(
     evidence = TransformEvidence(
         name="qr_least_squares",
         tier=SoundnessTier.ACCURACY_RESCUE.value,
-        verified=isl_ok,
+        verified=True,
         max_error_bound=None,
         ledger_facts=(*isl_facts, cond_fact),
         summary=(
@@ -2624,7 +2628,7 @@ def golub_welsch(
 
     moment_err = abs(float(np.sum(weights)) - mu0) / max(1.0, abs(mu0))
     derived_knl = _golub_welsch_quad_kernel
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     gw_fact = _make_fact(
         "golub-welsch-gauss-rule",
         f"golub_welsch_{fam.name}_n{n}",
@@ -2640,7 +2644,7 @@ def golub_welsch(
     evidence = TransformEvidence(
         name="golub_welsch",
         tier=SoundnessTier.EXACT.value,
-        verified=bool(isl_ok and moment_err <= 1e-13),
+        verified=bool(moment_err <= 1e-13),
         max_error_bound=max(moment_err, 1e-14),
         ledger_facts=(*isl_facts, gw_fact),
         summary=(
@@ -2837,7 +2841,7 @@ def singularity_subtract(
             "expected 'log', 'inv_sqrt', 'power', or 'custom'."
         )
 
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     sub_fact = _make_fact(
         "singularity-subtraction-identity",
         f"singularity_subtract_{kind}",
@@ -2858,7 +2862,7 @@ def singularity_subtract(
     evidence = TransformEvidence(
         name="singularity_subtract",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
-        verified=isl_ok,
+        verified=True,
         max_error_bound=0.0,
         ledger_facts=(*isl_facts, sub_fact),
         summary=f"Exact singularity subtraction for {kind} kernel on [{a_lo}, {b_hi}]",
@@ -2973,7 +2977,7 @@ def branchless_bsearch(
         if side == "right"
         else _branchless_bsearch_lt_kernel
     )
-    isl_facts, isl_ok = _isl_facts_checked(derived_knl)
+    isl_facts = _isl_facts_checked(derived_knl)
     total_steps = depth + (1 if rem > 0 else 0)
     bs_fact = _make_fact(
         "branchless-bsearch-depth",
@@ -2991,7 +2995,7 @@ def branchless_bsearch(
     evidence = TransformEvidence(
         name="branchless_bsearch",
         tier=SoundnessTier.EXACT.value,
-        verified=isl_ok,
+        verified=True,
         max_error_bound=0.0,
         ledger_facts=(*isl_facts, bs_fact),
         summary=(

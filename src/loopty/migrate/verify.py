@@ -117,10 +117,10 @@ def _check_formal_obligations(kern: Any, sched: Any) -> dict[str, int]:
     from lanky.ledger import Status
 
     from loopty.verify.oracle import settle
-    from loopty.verify.typing import facts_for
+    from loopty.verify.typing import decided_facts
 
     summary = {"decided": 0, "tested": 0, "assumed": 0, "refuted": 0, "open": 0}
-    all_facts = [settle(f) for f in facts_for(kern.term)]
+    all_facts = decided_facts(kern.term)
     if sched is not None:
         all_facts.extend(settle(f) for f in sched.facts())
         if getattr(sched, "buildable", True) is False and not any(

@@ -13,10 +13,9 @@ from lanky.terms import Var
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Real,
     Schedule,
-    facts_for,
+    decided_facts,
     kernel,
     reduce_max,
     reduce_sum,
@@ -343,7 +342,7 @@ def _assert_verified(dk, ev: TransformEvidence, *, expected_tier: str) -> None:
     assert ev.tier == expected_tier
     assert len(ev.ledger_facts) >= 1
     assert all(f.status == Status.DECIDED for f in ev.ledger_facts)
-    isl_facts = facts_for(dk.term, IslOracle())
+    isl_facts = decided_facts(dk.term)
     refuted = [f for f in isl_facts if f.status == Status.REFUTED]
     assert not refuted, f"ISL refuted obligations: {refuted}"
 
@@ -696,6 +695,28 @@ def test_kahan_vector_angle_and_heron_and_stable_givens() -> None:
     assert np.all(np.abs(-gs * ga + gc * gb) <= 1e-14 * np.abs(gr) + 1e-300)
     assert np.all(np.isfinite(gr))
     np.testing.assert_allclose(np.abs(gr), [5e250, 5e-250, 0.0, 5.0], rtol=1e-14)
+
+
+@kernel
+def power_sum(
+    c: Arr[Fin[K], np.float64], x: Arr[Fin[N], np.float64], out: Arr[Fin[N], np.float64]
+):
+    for i in out.dom:
+        out[i] = reduce_sum(c[k] * x[i] ** k for k in c.dom)
+
+
+def test_decasteljau_tells_the_points_from_the_coefficients() -> None:
+    """The coefficients come first here, and were taken for the points."""
+    derived, _ = decasteljau(power_sum, degree=4, from_monomial=True)
+    assert not [f for f in derived.facts() if f.status is Status.REFUTED]
+    c = np.array([1.0, -2.5, 3.0, -1.25, 0.5])
+    x = np.linspace(0.0, 1.0, 9)
+    out = np.zeros_like(x)
+    derived.compile_c()(c=c, x=x, out=out)
+    np.testing.assert_allclose(out, np.polyval(c[::-1], x), rtol=1e-13)
+    # another length is another degree
+    with pytest.raises(ValueError, match="needs K == 5"):
+        derived.compile_c()(c=c[:4], x=x, out=out)
 
 
 def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:

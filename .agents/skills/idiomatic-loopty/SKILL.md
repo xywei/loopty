@@ -70,7 +70,7 @@ to hand-tuning or benchmarking.
   (including `size == 0`, odd tails, negative values, and `NaN`-filled outputs
   to prove every output cell is written) and check against an independent NumPy
   expression.
-- Run `facts = facts_for(knl.term, IslOracle())` and assert **0 `Status.REFUTED`**.
+- Run `facts = decided_facts(knl.term)` and assert **0 `Status.REFUTED`**.
 - For kernels with residual non-Presburger claims, run `lanky check <file.py>`.
 - Fix any refuted bound or domain guard *now*, before touching a schedule.
 

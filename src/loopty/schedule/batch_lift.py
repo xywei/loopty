@@ -774,8 +774,7 @@ def _lift_term(
 
     from loopty.ir.term import Access, ArrType, Binder, ScopedTemp, Stmt, Term
     from loopty.schedule.helpers import IllegalCast
-    from loopty.verify.oracle import IslOracle
-    from loopty.verify.typing import facts_for
+    from loopty.verify.typing import decided_facts, refuted_text
 
     if layout not in ("trailing", "leading"):
         raise ValueError(f"layout must be 'trailing' or 'leading', got {layout!r}")
@@ -839,14 +838,12 @@ def _lift_term(
         ScopedTemp(
             name=st.name,
             typ=_lift_arrtype(st.name, st.typ) if st.name in batched_arrays else st.typ,
+            # In the trailing layout each nest has a batch loop of its own, and
+            # the array has an axis for it, so its scope stays what it was.
             scope=(
-                (
-                    (*st.scope, axis_name)
-                    if layout == "trailing"
-                    else (axis_name, *st.scope)
-                )
-                if st.scope
-                else ()
+                (axis_name, *st.scope)
+                if st.scope and layout == "leading"
+                else st.scope
             ),
             memory=st.memory,
         )
@@ -1029,10 +1026,9 @@ def _lift_term(
     )
 
     # Full ISL verification: 0 REFUTED obligations on the lifted Term.
-    checked = facts_for(batched_term, IslOracle())
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+    checked = decided_facts(batched_term)
+    details = refuted_text(checked)
+    if details:
         raise IllegalCast(
             f"batch({axis_name!r}, {size_sym!r}) failed ISL verification: {details}"
         )

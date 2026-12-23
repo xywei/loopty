@@ -50,6 +50,7 @@ from loopty import (
     dims,
     kernel,
     reduce_sum,
+    require,
 )
 from loopty.derive.structured import (
     DerivedKernel,
@@ -803,8 +804,9 @@ def _makhoul_dct2_kernel(
 
     # 1. Makhoul even/odd permutation: v[k] = x[2k], v[N-1-k] = x[2k+1]
     for i in Fin[N]:
-        if 2 * i + 1 < N:
+        if 2 * i < N:
             v[i] = x[2 * i]
+        if 2 * i + 1 < N:
             v[N - 1 - i] = x[2 * i + 1]
 
     # 2. Bit-reversal load into FFT buffers
@@ -863,8 +865,9 @@ def _makhoul_dst2_kernel(
     half_buf: Arr[Fin[1], Int]
 
     for i in Fin[N]:
-        if 2 * i + 1 < N:
+        if 2 * i < N:
             v[i] = x[2 * i]
+        if 2 * i + 1 < N:
             v[N - 1 - i] = -x[2 * i + 1]
 
     shift_amt = np.uint32(32) - cast(log2_n, np.uint32)
@@ -2040,9 +2043,8 @@ def _levin_collocation_kernel(
 
     for t in Fin[M2]:
         r = M2 - 1 - t
-        acc = reduce_sum(
-            where(c_i > r, A[r, c_i] * sol[c_i], 0.0) for c_i in Fin[M2]
-        )
+        # the columns after r, which are the entries of sol stored so far
+        acc = reduce_sum(A[r, r + 1 + s] * sol[r + 1 + s] for s in Fin[t])
         sol[r] = (rhs[r] - acc) / A[r, r]
 
     out_re[0] = 0.0
@@ -2286,6 +2288,7 @@ def _graf_2d_multipole_kernel(
     Evaluates ``phi[i] = sum_j J_0(k ||x[i] - y[j]||) q[j]`` using backward
     Miller recurrence for ``J_m(k r)`` (pure C, zero external Bessel library).
     """
+    require(m_start >= 0)
     M_re: Arr[Fin[p_dim], Real]
     M_im: Arr[Fin[p_dim], Real]
     jm_buf: Arr[Fin[m_start + 2], Real]
@@ -2561,80 +2564,82 @@ def _schulten_gordon_wigner3j_kernel(
     """Schulten--Gordon midpoint-matched bidirectional 3-term recurrence for
     Wigner ``3j`` symbols ``(j1, j2, j3; -(m2+m3), m2, m3)`` for
     ``j1 = j_min .. j_min + N - 1`` (DLMF §34.19, Schulten & Gordon 1975).
+
+    The range must be the whole one: ``j_min = max(|j2 - j3|, |m2 + m3|)`` and
+    ``j_min + N - 1 = j2 + j3``.
     """
     up: Arr[Fin[N], Real]
     dn: Arr[Fin[N], Real]
     norm2: Arr[Fin[1], Real]
     ratio: Arr[Fin[1], Real]
 
+    require(N >= 1)
     m1 = -(m2 + m3)
     mid = N // 2
 
     # Upward pass: k = 0 .. mid
-    for k in Fin[N]:
-        if k <= mid:
-            if k == 0:
-                up[0] = 1.0
-            elif k == 1:
-                j_prev = j_min
-                j_cur = j_min + 1
-                a_p1 = sqrt(
-                    1.0
-                    * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
-                    * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
-                    * (j_cur * j_cur - m1 * m1)
-                )
-                b_prev = -(2 * j_prev + 1) * (
-                    j2 * (j2 + 1) * m1
-                    - j3 * (j3 + 1) * m1
-                    - j_prev * (j_prev + 1) * (m3 - m2)
-                )
-                denom_0 = where(j2 == 0, 1.0, sqrt(1.0 * j2 * (j2 + 1)))
-                denom_1 = j_prev * a_p1
-                up[1] = where(
-                    j_prev == 0,
-                    where(j2 > 0, -(m3 - m2) * up[0] / denom_0, 0.0),
-                    where(
-                        denom_1 > 0.0,
-                        -b_prev * up[0] / where(denom_1 > 0.0, denom_1, 1.0),
-                        0.0,
-                    ),
-                )
-            else:
-                j_prev = j_min + k - 1
-                j_cur = j_min + k
-                a_p1 = sqrt(
-                    1.0
-                    * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
-                    * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
-                    * (j_cur * j_cur - m1 * m1)
-                )
-                a_p0 = sqrt(
-                    1.0
-                    * (j_prev * j_prev - (j2 - j3) * (j2 - j3))
-                    * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_prev * j_prev)
-                    * (j_prev * j_prev - m1 * m1)
-                )
-                b_p = -(2 * j_prev + 1) * (
-                    j2 * (j2 + 1) * m1
-                    - j3 * (j3 + 1) * m1
-                    - j_prev * (j_prev + 1) * (m3 - m2)
-                )
-                denom_u = j_prev * a_p1
-                up[k] = where(
-                    denom_u > 0.0,
-                    -(b_p * up[k - 1] + (j_prev + 1) * a_p0 * up[k - 2])
-                    / where(denom_u > 0.0, denom_u, 1.0),
+    up[0] = 1.0
+    for q in Fin[mid]:
+        k = q + 1
+        if k == 1:
+            j_prev = j_min
+            j_cur = j_min + 1
+            a_p1 = sqrt(
+                1.0
+                * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
+                * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
+                * (j_cur * j_cur - m1 * m1)
+            )
+            b_prev = -(2 * j_prev + 1) * (
+                j2 * (j2 + 1) * m1
+                - j3 * (j3 + 1) * m1
+                - j_prev * (j_prev + 1) * (m3 - m2)
+            )
+            denom_0 = where(j2 == 0, 1.0, 2.0 * sqrt(1.0 * j2 * (j2 + 1)))
+            denom_1 = j_prev * a_p1
+            up[1] = where(
+                j_prev == 0,
+                where(j2 > 0, -(m3 - m2) * up[0] / denom_0, 0.0),
+                where(
+                    denom_1 > 0.0,
+                    -b_prev * up[0] / where(denom_1 > 0.0, denom_1, 1.0),
                     0.0,
-                )
+                ),
+            )
+        else:
+            j_prev = j_min + k - 1
+            j_cur = j_min + k
+            a_p1 = sqrt(
+                1.0
+                * (j_cur * j_cur - (j2 - j3) * (j2 - j3))
+                * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_cur * j_cur)
+                * (j_cur * j_cur - m1 * m1)
+            )
+            a_p0 = sqrt(
+                1.0
+                * (j_prev * j_prev - (j2 - j3) * (j2 - j3))
+                * ((j2 + j3 + 1) * (j2 + j3 + 1) - j_prev * j_prev)
+                * (j_prev * j_prev - m1 * m1)
+            )
+            b_p = -(2 * j_prev + 1) * (
+                j2 * (j2 + 1) * m1
+                - j3 * (j3 + 1) * m1
+                - j_prev * (j_prev + 1) * (m3 - m2)
+            )
+            denom_u = j_prev * a_p1
+            up[k] = where(
+                denom_u > 0.0,
+                -(b_p * up[k - 1] + (j_prev + 1) * a_p0 * up[k - 2])
+                / where(denom_u > 0.0, denom_u, 1.0),
+                0.0,
+            )
 
-    # Downward pass: k = N-1 down to mid
-    for t in Fin[N]:
-        k = N - 1 - t
-        if k >= mid:
+    # Downward pass: k = N-1 .. mid - 1, or .. 0 when there is one value
+    dn[N - 1] = 1.0
+    for t in Fin[N - mid]:
+        k = N - 2 - t
+        if k >= 0:
             if t == 0:
-                dn[k] = 1.0
-            elif t == 1:
                 j_hi = j_min + N - 1
                 a_hi = sqrt(
                     1.0
@@ -2681,17 +2686,17 @@ def _schulten_gordon_wigner3j_kernel(
                     0.0,
                 )
 
-    ratio[0] = 1.0
-    for k in Fin[N]:
-        if k == mid:
-            ratio[0] = where(
-                abs(up[k]) > 1e-30,
-                dn[k] / where(abs(up[k]) > 1e-30, up[k], 1.0),
-                1.0,
-            )
+    # Match the passes on two neighbours. One of the two values may be zero,
+    # for instance by parity when m1 = m2 = m3 = 0, but never both.
+    if N >= 2:
+        ratio[0] = (up[mid] * dn[mid] + up[mid - 1] * dn[mid - 1]) / (
+            up[mid] * up[mid] + up[mid - 1] * up[mid - 1]
+        )
 
-    for k in Fin[N]:
-        out[k] = where(k < mid, up[k] * ratio[0], dn[k])
+    for k in Fin[mid]:
+        out[k] = up[k] * ratio[0]
+    for t in Fin[N - mid]:
+        out[mid + t] = dn[mid + t]
 
     norm2[0] = reduce_sum(
         (2 * (j_min + k) + 1) * out[k] * out[k] for k in Fin[N]
@@ -2702,9 +2707,7 @@ def _schulten_gordon_wigner3j_kernel(
         0.0,
     )
     target_sgn = where(((j2 - j3 - m1) % 2) == 0, 1.0, -1.0)
-    for k in Fin[N]:
-        if k == N - 1:
-            ratio[0] = where(out[k] * target_sgn < 0.0, -inv_norm, inv_norm)
+    ratio[0] = where(out[N - 1] * target_sgn < 0.0, -inv_norm, inv_norm)
     for k in Fin[N]:
         out[k] = out[k] * ratio[0]
 

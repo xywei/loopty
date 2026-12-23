@@ -22,13 +22,66 @@ All notable changes to loopty are recorded here. The format follows
   of what checks it. What cannot be read for its content is checked in every
   process, and `startup` on the compiled kernel says why.
 
+### Changed
+
+- **Transforms now refuse a result that isl refutes** (#727). `batch`,
+  `split_complex`, `fold_symmetric`, `ring_buffer`, the `derive(...)` steps
+  that rebuild a kernel and the migration check looked for refuted facts among
+  facts nobody had decided, so they could not refuse. `IslOracle()` was passed
+  to `facts_for` as the owner's name. They now call
+  **`loopty.decided_facts(term)`**, which generates the facts and decides them,
+  and the refusal has isl's counterexample. `facts_for` refuses an oracle and
+  names the function to call.
+- **A kernel may write a cell of its own array more than once** (part of #727).
+  For an array declared in the kernel's body, or made with `scratch(...)`, such
+  a statement was reported as refuted under `disjoint-writes`. It now gets an
+  `overwrites` fact, decided by isl: the writes to one cell run one after
+  another in the source order. Parameters, `scratch(..., memory="local")`
+  arrays, a program's buffers and the locals of a kernel that calls another are
+  as strict as before. `scratch(...)` arrays also get a `definedness` fact now.
+
 ### Fixed
 
+- **Kernels of the library that the check above refuted, or that a comparison
+  then showed to be wrong**:
+  - `regge_racah_fold` gave wrong Wigner 3j symbols where the middle one is zero
+    and where the range starts at `j1 = 0` (#739).
+  - The DCT-II and DST-II kernels of `dct_bluestein_reduce` gave a wrong value
+    when called with an array of one element.
+  - `decasteljau` could take the coefficients for the points when they come
+    first in the signature. It now goes by how the statement reads them.
+  - The Levin, Woodbury and iterative refinement kernels read cells they had not
+    written, and dropped the values. They no longer read them. The same goes for
+    the Graf kernel's reads outside an array for a negative `m_start`, which it
+    now refuses, and for Horner with derivatives.
+  - `batch` put a loop into the scope of a `scratch(...)` array that only one of
+    the kernel's loop nests has. The generated code was right.
+  - Steps that put several statements in one loop body gave them no order that
+    isl could read. The generated code was in the right order.
+- **Four steps could reorder reads and writes of one cell and return wrong
+  numbers.** Each now refuses the kernel with the two instances that share the
+  cell, or keeps their order:
+  - `expand_reduction`, and `interchange(..., accumulate=True)`, moved a sum out
+    of its loop past a statement that overwrites a cell the sum reads or stores
+    (#729). It is refused.
+  - `fold_symmetric` read its input once, before statements that change it (#730).
+    It now reads the input again after such a statement, and is refused where the
+    change is in the same nest or where a fold of the rows would reorder them. A
+    matrix the kernel itself writes is refused too.
+  - `split_complex` stored the new real part before the imaginary part had read
+    the old one, in statements such as `x[i] = x[i] * a[i]` (#731).
+  - `rewrite(..., keep=...)` computed the kept sum before a nest that changes
+    what the sum reads (#732). It is refused.
 - `Schedule.compile_c` kernels now check the conditions given to `Schedule.assume` at each call, as `Schedule.compiled` kernels already did.
 - With the umask 002, which Debian and Ubuntu give their users, loopty made its
   cache directory writable by the group and then refused to use it, so every
   process compiled again. The directory is now made for its owner alone. An
   existing one is still refused, with the `chmod` to run.
+- On the OpenCL target, an array named `M` was read at a wrong index when the
+  kernel was run with `schedule.compiled(queue)`, because loopy took its offset
+  `M_offset` for a constant like `M_PI` (#733). A name the kernel declares now
+  has the type the kernel gives it. The prefixes `FLT_`, `DBL_`, `INT_` and
+  `LONG_` had the same problem.
 
 ## [0.15.0] - 2026-12-22
 
