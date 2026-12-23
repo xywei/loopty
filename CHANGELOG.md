@@ -224,6 +224,10 @@ is new too.
   any array (#818).
 - `verify_migration` gives a C kernel its arrays in the types the C declares, so
   that a `long` index array no longer reads `int` data.
+- Two OpenCL schedules are refused with a reason, where the compiler or loopy
+  stopped with an error of its own: `vectorize` on a loop with a guard that has to
+  hold for each lane of a full vector, and `atomic` on a `scratch(...)` array that
+  is private to a work item.
 - A slice from `Pipeline.prune_dead_slices` compiles if a stage takes the variable
   of a `LoopStage` as a number (#819).
 
