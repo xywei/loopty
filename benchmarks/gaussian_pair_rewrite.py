@@ -30,7 +30,7 @@ from benchmarks.experiments.search import recipe_of
 from benchmarks.experiments.timing import timed
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.math import exp
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 
 @claim

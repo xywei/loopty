@@ -1,6 +1,6 @@
 """De-risking the executor: does a loopy kernel compile and run locally?
 
-Wave 2 builds ``loopty.executor`` on top of ``lp.ExecutableCTarget``, which
+Wave 2 builds ``loopty.backends.executor`` on top of ``lp.ExecutableCTarget``, which
 compiles generated C with the system toolchain through codepy and calls it from
 Python. That is the only target the laptop and CI ever run (the OpenCL target
 needs a device and belongs on a remote host), so it is worth knowing early, and
@@ -31,7 +31,7 @@ def test_a_tiny_loopy_kernel_runs_on_the_c_target() -> None:
     try:
         # Through the executor rather than by calling the translation unit:
         # the direct call recompiles every time and loopy warns that it does,
-        # and the executor is what `loopty.executor` uses in earnest.
+        # and the executor is what `loopty.backends.executor` uses in earnest.
         _evt, (out,) = knl.executor()(a=a)
     except Exception as exc:  # pragma: no cover - depends on the local toolchain
         pytest.skip(

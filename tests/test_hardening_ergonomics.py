@@ -1,7 +1,7 @@
 # ruff: noqa: F821
 """Tests for Track L2 hardening & ergonomics:
 
-1. Centralized ``loopty._isl_bridge`` adapter layer + AST guardrail forbidding
+1. Centralized ``loopty.verify.isl_bridge`` adapter layer + AST guardrail forbidding
    raw ``loopy.symbolic`` / ``loopy.isl_helpers`` crossing calls outside it.
 2. Body-computed affine/quasi-affine extents in ``name: Arr[Fin[n_bt], ...]``.
 3. ABA-safe weakref-evicted array cache (``_WeakKeyArrayCache``) and
@@ -35,9 +35,9 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.compiled import _WeakKeyArrayCache
-from loopty.executor import emit_code
-from loopty.trace import TraceError
+from loopty.backends.compiled import _WeakKeyArrayCache
+from loopty.backends.executor import emit_code
+from loopty.ir.trace import TraceError
 
 # {{{ 1. Centralized _isl_bridge adapter layer + AST guardrail
 
@@ -61,14 +61,14 @@ _FORBIDDEN_LOOPY_ISL_HELPERS = frozenset(
 
 
 def test_ast_guardrail_no_raw_loopy_symbolic_crossing_calls_outside_bridge() -> None:
-    """No module under ``src/loopty/`` except ``_isl_bridge.py`` may import or
+    """No module under ``src/loopty/`` except ``verify/isl_bridge.py`` may import or
     call raw ``loopy.symbolic``/``loopy.isl_helpers`` ISL conversion helpers.
     """
     root = Path(loopty.__file__).parent
     violations: list[str] = []
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root)
-        if rel.as_posix() == "_isl_bridge.py":
+        if rel.as_posix() == "verify/isl_bridge.py":
             continue
         tree = ast.parse(path.read_bytes(), filename=str(rel))
         symbolic_aliases: set[str] = set()
@@ -82,7 +82,7 @@ def test_ast_guardrail_no_raw_loopy_symbolic_crossing_calls_outside_bridge() -> 
                             violations.append(
                                 f"{rel}:{node.lineno}: raw import "
                                 f"`from loopy.symbolic import {alias.name}` "
-                                "(use loopty._isl_bridge)"
+                                "(use loopty.verify.isl_bridge)"
                             )
                 elif mod == "loopy.isl_helpers":
                     for alias in node.names:
@@ -90,7 +90,7 @@ def test_ast_guardrail_no_raw_loopy_symbolic_crossing_calls_outside_bridge() -> 
                             violations.append(
                                 f"{rel}:{node.lineno}: raw import "
                                 f"`from loopy.isl_helpers import {alias.name}` "
-                                "(use loopty._isl_bridge)"
+                                "(use loopty.verify.isl_bridge)"
                             )
                 elif mod == "loopy":
                     for alias in node.names:
@@ -112,7 +112,7 @@ def test_ast_guardrail_no_raw_loopy_symbolic_crossing_calls_outside_bridge() -> 
                 ):
                     violations.append(
                         f"{rel}:{node.lineno}: raw `{node.value.id}.{node.attr}` "
-                        "(use loopty._isl_bridge)"
+                        "(use loopty.verify.isl_bridge)"
                     )
                 if (
                     node.value.id in isl_helper_aliases
@@ -120,7 +120,7 @@ def test_ast_guardrail_no_raw_loopy_symbolic_crossing_calls_outside_bridge() -> 
                 ):
                     violations.append(
                         f"{rel}:{node.lineno}: raw `{node.value.id}.{node.attr}` "
-                        "(use loopty._isl_bridge)"
+                        "(use loopty.verify.isl_bridge)"
                     )
     assert not violations, "\n".join(violations)
 
@@ -129,7 +129,7 @@ def test_isl_bridge_helpers_zero_deprecation_warnings() -> None:
     """Every ``_isl_bridge`` helper works cleanly with DeprecationWarning as error."""
     import pymbolic.primitives as prim
 
-    from loopty import _isl_bridge as bridge
+    from loopty.verify import isl_bridge as bridge
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
@@ -183,10 +183,11 @@ def test_isl_bridge_helpers_zero_deprecation_warnings() -> None:
 
 
 def test_isl_bridge_preserves_lazy_import_boundary() -> None:
-    """Importing ``loopty`` and ``loopty._isl_bridge`` does not load heavy deps."""
+    """Importing ``loopty`` and ``loopty.verify.isl_bridge`` does not load heavy deps.
+    """
     probe = """import sys
 import loopty
-import loopty._isl_bridge
+import loopty.verify.isl_bridge
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """
@@ -626,8 +627,8 @@ def _poly_gather(
 
 def test_schedule_compile_static_inputs_and_auto_check_once(monkeypatch) -> None:
     """``static_inputs`` and ``auto_check_once`` eliminate per-launch boilerplate."""
-    import loopty.contract as contract_mod
-    import loopty.device_contract as dc
+    import loopty.backends.device_contract as dc
+    import loopty.ir.contract as contract_mod
 
     checks = 0
     orig_element_types = contract_mod.element_types

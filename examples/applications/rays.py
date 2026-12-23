@@ -7,8 +7,8 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.artifact import vectorization_report
 from loopty.math import cosh, sinh, sqrt
+from loopty.verify.artifact import vectorization_report
 
 
 @kernel

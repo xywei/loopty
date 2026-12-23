@@ -685,8 +685,8 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Natively against the dense operators, the fusions and windows, and the device."""
-    from loopty.executor import LoopyExecutor, differences
-    from loopty.obligations import prove, verdict_summary
+    from loopty.backends.executor import LoopyExecutor, differences
+    from loopty.verify.obligations import prove, verdict_summary
 
     data = inputs()
     passes(**data["passes"])

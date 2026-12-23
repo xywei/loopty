@@ -21,7 +21,7 @@ from loopty import (
     reduce_max,
     reduce_min,
 )
-from loopty.executor import LoopyExecutor, emit_code
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.math import (
     bit_and,
     bit_or,

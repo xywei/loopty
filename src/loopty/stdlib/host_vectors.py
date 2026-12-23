@@ -17,11 +17,11 @@ from pymbolic.mapper.dependency import DependencyMapper
 from pymbolic.mapper.stringifier import PREC_NONE
 
 from loopty import Schedule
-from loopty.executor import emit_code
-from loopty.lower import ExecutableCCode, InProcessCTarget
-from loopty.named import as_isl_set
+from loopty.backends.executor import emit_code
+from loopty.backends.lower import ExecutableCCode, InProcessCTarget
+from loopty.ir.term import ArrType
 from loopty.stdlib._common import c_float_hex, check_bool
-from loopty.term import ArrType
+from loopty.verify.named import as_isl_set
 
 __all__ = ["HostVectors", "vectorize"]
 

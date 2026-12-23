@@ -11,7 +11,7 @@ import pymbolic.primitives as p
 from loopy.kernel.data import GroupInameTag, LocalInameTag
 from loopy.library.reduction import SumReductionOperation
 
-from loopty.named import as_isl
+from loopty.verify.named import as_isl
 
 from .coverage import _access, _expect, _unconditional
 

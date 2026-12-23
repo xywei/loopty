@@ -23,8 +23,8 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.executor import emit_code
-from loopty.lower import lower_generic, walk
+from loopty.backends.executor import emit_code
+from loopty.backends.lower import lower_generic, walk
 from loopty.math import conj, imag, real, where
 
 pytest.importorskip("loopy")

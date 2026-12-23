@@ -12,7 +12,7 @@ and an order to a set of agents. A target can use groups for lanes, queues
 or any other participants. A subgroup keeps the same agent identities.
 
 ```python
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 
 row = Group("row", ("a", "b", "c", "d"))
 pair = row.subgroup("pair", ("a", "b"))
@@ -30,9 +30,9 @@ builder returns a fragment of an [execution plan](execution.md). Here is an
 instruction that writes one resource on the first member of a group.
 
 ```python
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Instruction
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Instruction
 
 def write(group, resource, *, name):
     event = Event(name, group.members[0], writes=(resource,))

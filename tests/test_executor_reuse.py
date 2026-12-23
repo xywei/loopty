@@ -18,8 +18,8 @@ import pytest
 from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, kernel, library
-from loopty import executor as executor_module
-from loopty.executor import LoopyExecutor
+from loopty.backends import executor as executor_module
+from loopty.backends.executor import LoopyExecutor
 
 pytest.importorskip("loopy")
 
@@ -31,7 +31,7 @@ def axpy(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):  # n
 
 
 def test_a_kernel_is_lowered_once(monkeypatch) -> None:
-    import loopty.lower as lower_module
+    import loopty.backends.lower as lower_module
 
     calls = []
     real = lower_module.lower_generic
@@ -73,7 +73,7 @@ def counter(y: Arr[Fin[n], np.int8]):  # noqa: F821
 
 
 def test_the_refusal_walk_is_remembered_where_it_refused_nothing(monkeypatch) -> None:
-    import loopty.refusal as refusal
+    import loopty.verify.refusal as refusal
 
     calls = []
     real = refusal.refuse_where_native_does
@@ -101,7 +101,7 @@ def test_the_refusal_walk_is_remembered_where_it_refused_nothing(monkeypatch) ->
 @pytest.fixture
 def registrations():
     """A library function a test declares is gone after it, as if never declared."""
-    from loopty.library import _REGISTRY, _VERSION
+    from loopty.ir.library import _REGISTRY, _VERSION
 
     saved = dict(_REGISTRY)
     yield
@@ -113,7 +113,7 @@ def registrations():
 def test_a_library_function_declared_again_between_two_runs_is_lowered_again(
     registrations, monkeypatch
 ) -> None:
-    import loopty.lower as lower_module
+    import loopty.backends.lower as lower_module
 
     calls = []
     real = lower_module.lower_generic

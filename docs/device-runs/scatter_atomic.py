@@ -58,9 +58,9 @@ def racing(assembly, mesh) -> tuple[float, float]:
     """
     import loopy as lp
     import pyopencl as cl
+    from loopty.isl_reading import declining
 
     from loopty import Schedule
-    from loopty.isl_reading import declining
 
     kernel = Schedule(assembly.mass_action, target="opencl").kernel
     kernel = lp.split_iname(kernel, "c", 32, outer_tag="g.0", inner_tag="l.0")
@@ -81,6 +81,7 @@ def racing(assembly, mesh) -> tuple[float, float]:
 def main() -> int:
     warnings.simplefilter("ignore")
     from loopty.executor import LoopyExecutor, emit_code
+
     from loopty.schedule import IllegalCast
 
     assembly = load("assembly")

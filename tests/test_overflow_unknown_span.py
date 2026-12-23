@@ -19,9 +19,9 @@ from lanky.prelude import Nat, Real
 from lanky.terms import Var
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.compiled import Rows
-from loopty.executor import LoopyExecutor
-from loopty.refusal import _integer_overflow
+from loopty.backends.compiled import Rows
+from loopty.backends.executor import LoopyExecutor
+from loopty.verify.refusal import _integer_overflow
 
 
 @kernel

@@ -4,8 +4,8 @@ import pytest
 from examples.accelerator import adapter
 from scripts.export_tla import protocol_model
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.physical import View, transfer_event
 from loopty.stdlib.progress import Credits, Protocol, handoff
 from loopty.stdlib.synchronization import delay

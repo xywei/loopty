@@ -10,7 +10,7 @@ guard lets through was read out of bounds, silently, where the native run
 raises. At sizes where a guard may wrap the call now walks those statements
 over their loops with the guard computed natively, raising what the native
 run raises, and refuses in words where numpy would run an instance the
-kernel leaves out (:class:`loopty.refusal.WrappedCondition`). A sum's ``if``
+kernel leaves out (:class:`loopty.verify.refusal.WrappedCondition`). A sum's ``if``
 clause is kept in the term and bounded the same way; the kernel sums over
 isl's points, so a clause that may wrap is refused in words.
 ``numpy.maximum(s, t)`` of an ``int8`` and an ``int16`` is computed by numpy
@@ -27,12 +27,12 @@ import pytest
 from lanky.prelude import Int, Nat, Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty import refusal as refusal_module
-from loopty.compiled import SlowCall
-from loopty.executor import LoopyExecutor
+from loopty.backends.compiled import SlowCall
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.trace import TraceError
 from loopty.math import fmax, where
-from loopty.refusal import WrappedCondition
-from loopty.trace import TraceError
+from loopty.verify import refusal as refusal_module
+from loopty.verify.refusal import WrappedCondition
 
 pytest.importorskip("loopy")
 

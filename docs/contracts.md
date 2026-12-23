@@ -78,8 +78,8 @@ For example, the last worker assignment wins.
 
 ```python
 from dataclasses import replace
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 
 one = ExecutionPlan((Event("fill", "p", writes=("x",)),))
 

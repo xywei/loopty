@@ -261,7 +261,7 @@ def example_inputs() -> dict:
 def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5, side: int = 32) -> int:
     """Time untiled, wavefront, and both inner traversals of equal diamond tiles.
 
-    Only the compiled call is timed. :meth:`~loopty.executor.LoopyExecutor.run`
+    Only the compiled call is timed. :meth:`~loopty.backends.executor.LoopyExecutor.run`
     also builds loopy's executor, finds the compiled code in loopy's cache and
     checks the arguments against the term, and at a size like this one that can
     cost as much as the kernel does, which would make the ratio a measurement of
@@ -269,9 +269,9 @@ def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5, side: int = 32) -
     fresh arrays are made outside the timed region. loopy is called directly
     here, so inside ``declining()``, where loopty's own runs call it: the
     kernel is written for how loopty has loopy read its subscripts and guards
-    (:mod:`loopty.isl_reading`).
+    (:mod:`loopty.verify.isl_reading`).
     """
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     if nt < 2 or nx < 3 or repeats < 1 or side < 1:
         raise ValueError("need nt >= 2, nx >= 3, repeats >= 1 and tile side >= 1")
@@ -324,7 +324,7 @@ def benchmark(nt: int = 128, nx: int = 8192, repeats: int = 5, side: int = 32) -
 
 def main() -> int:
     """Run the demo: each rejection with its witness, and each accepted run."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     data = initial()
     pressure0 = data["pressure"].numpy().copy()

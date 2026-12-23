@@ -12,7 +12,7 @@ import loopy as lp
 import pymbolic.primitives as p
 from loopy.symbolic import get_access_map
 
-from loopty.named import as_isl, guarded_domain
+from loopty.verify.named import as_isl, guarded_domain
 
 
 def _entry(unit, m, n, k, transpose_a, transpose_b):

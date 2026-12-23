@@ -39,13 +39,13 @@ from loopty import (
     reduce_sum,
     running_max,
 )
-from loopty.executor import emit_code
-from loopty.isl_reading import declining
-from loopty.lower import lower
+from loopty.backends.executor import emit_code
+from loopty.backends.lower import lower
 from loopty.math import exp, exp2
+from loopty.schedule.streaming import _offset_parts
 from loopty.stdlib.identities import exp_as_exp2
-from loopty.streaming import _offset_parts
-from loopty.window import WindowError, normalize_pad, placement_of
+from loopty.verify.isl_reading import declining
+from loopty.verify.window import WindowError, normalize_pad, placement_of
 
 GROUP = 2
 WINDOW = 6
@@ -300,7 +300,7 @@ def test_offset_parts_emits_weights_and_rescale_hypotheses(monkeypatch):
     """_offset_parts binds h_P and h_alpha and simplifies with them in Lean script."""
     from types import SimpleNamespace
 
-    from loopty import streaming as streaming_mod
+    from loopty.schedule import streaming as streaming_mod
 
     before = (
         Schedule(dense_attn, target="c")

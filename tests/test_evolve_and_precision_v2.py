@@ -1,5 +1,5 @@
 # ruff: noqa: F821
-"""Tests for loopty.evolve & loopty.precision v2 upgrades.
+"""Tests for loopty.perf.evolve & loopty.verify.precision v2 upgrades.
 
 Covers:
 1. ``diff_roofline`` distinct-shape support (``shapes_a`` / ``shapes_b``) for
@@ -33,8 +33,8 @@ import pytest
 from lanky.ledger import Status
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.evolve import RooflineDelta, diff_roofline, legal_moves
-from loopty.precision import (
+from loopty.perf.evolve import RooflineDelta, diff_roofline, legal_moves
+from loopty.verify.precision import (
     PRECISION_SPECS,
     PrecisionPlan,
     per_box_rescale,
@@ -422,11 +422,12 @@ def test_recommend_precision_rms_error_model_and_opencl_multipliers() -> None:
 
 
 def test_evolve_and_precision_v2_preserve_lazy_import_boundary() -> None:
-    """Importing loopty.evolve and loopty.precision loads zero heavy deps."""
+    """Importing loopty.perf.evolve and loopty.verify.precision loads zero heavy deps.
+    """
     probe = """import sys
 import loopty
-import loopty.evolve
-import loopty.precision
+import loopty.perf.evolve
+import loopty.verify.precision
 
 bad = [m for m in ("loopy", "islpy", "pyopencl", "lanky") if m in sys.modules]
 assert not bad, f"eager heavy imports detected: {bad}"

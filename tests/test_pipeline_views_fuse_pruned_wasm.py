@@ -17,7 +17,7 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.fusion import FusionError
+from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
 from loopty.math import abs as l_abs
 from loopty.math import exp as l_exp
 from loopty.math import fmax as l_fmax
@@ -25,7 +25,6 @@ from loopty.math import fmin as l_fmin
 from loopty.math import rint as l_rint
 from loopty.math import sqrt as l_sqrt
 from loopty.math import tanh as l_tanh
-from loopty.oracle import IslOracle
 from loopty.pipeline import (
     BufferSpec,
     IndexView,
@@ -37,8 +36,9 @@ from loopty.pipeline import (
     compile_pipeline,
     emit_pipeline_c,
 )
-from loopty.typing import facts_for
-from loopty.wasm import detect_wasm_runtime, detect_wasm_toolchain
+from loopty.schedule.fusion import FusionError
+from loopty.verify.oracle import IslOracle
+from loopty.verify.typing import facts_for
 
 HAS_WASM_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_WASM_RUNTIME = detect_wasm_runtime() is not None

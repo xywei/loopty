@@ -6,9 +6,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from loopty.effects import Event, validate_name
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group
+from loopty.pipeline.effects import Event, validate_name
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
 from loopty.stdlib._common import check_bool
 from loopty.stdlib.observations import ErrorBudget
 from loopty.stdlib.progress import Protocol, handoff

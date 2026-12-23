@@ -39,7 +39,7 @@ print(dma.writes)  # (1, 0, 3, 2, 5, 4, 7, 6)
 assert put.writes == take.reads == View("cluster0/sram").resources(range(8))
 ```
 
-The [transfer records](../src/loopty/transfers.py) already include the
+The [transfer records](../src/loopty/pipeline/transfers.py) already include the
 placement and layout. Swapping adjacent lanes changes their address order.
 The set of elements touched stays the same.
 
@@ -49,8 +49,8 @@ For this first check each event represents a completed operation. The
 worker can take the first tile after the DMA agent publishes its writes.
 
 ```python
-from loopty.effects import Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Sync
+from loopty.pipeline.execution import ExecutionPlan
 
 agents = ("dma", "worker")
 publish = Sync("put", "take", participants=agents, resources=put.writes)

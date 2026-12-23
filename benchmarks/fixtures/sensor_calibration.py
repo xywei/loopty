@@ -16,7 +16,7 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, library
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 
 # 1. Start with ordinary array arithmetic. Rows are times, columns are
@@ -112,7 +112,7 @@ def trace(data):
     # belongs to the one-assignment version and remains an independent test.
     from lanky.check import import_path
 
-    from loopty.xp import program_source
+    from loopty.ir.xp import program_source
 
     code = program_source(volts, **data)
     print(code)

@@ -2,9 +2,9 @@
 
 loopy 2025.2's ``CCompiler`` makes a ``tmp_loopy*`` directory in ``$TMPDIR``
 with each C target and never removes it, and loopty made a target with each
-kernel it lowers. Every :class:`loopty.lower.InProcessCTarget` of a process
+kernel it lowers. Every :class:`loopty.backends.lower.InProcessCTarget` of a process
 builds with one compiler now, whose directory the process removes when it
-exits (:class:`loopty.lower._ProcessCompiler`, note 34 in
+exits (:class:`loopty.backends.lower._ProcessCompiler`, note 34 in
 ``docs/loopy-notes.md``).
 """
 
@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from loopy.target.c.c_execution import CCompiler
 
-from loopty.lower import (
+from loopty.backends.lower import (
     InProcessCTarget,
     _process_compiler,
     _ProcessCompiler,
@@ -112,7 +112,7 @@ _FORKED = """
 import os
 import sys
 
-from loopty.lower import InProcessCTarget
+from loopty.backends.lower import InProcessCTarget
 
 compiler = InProcessCTarget().compiler
 parents = compiler.tempdir
@@ -137,7 +137,7 @@ def test_only_the_process_that_made_the_directory_removes_it(tmp_path: Path) -> 
 def test_an_application_exit_handler_can_still_build_and_cleans_up(tmp_path: Path):
     script = """
 import atexit
-from loopty.lower import InProcessCTarget
+from loopty.backends.lower import InProcessCTarget
 
 @atexit.register
 def last():

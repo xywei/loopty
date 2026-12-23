@@ -21,8 +21,7 @@ from lanky.terms import min_ as minimum
 
 import hand_terms as ht
 from loopty import Arr, Fin, kernel
-from loopty.isl_reading import declining
-from loopty.lower import (
+from loopty.backends.lower import (
     InKernelOpenCLTarget,
     InProcessCTarget,
     LoweringError,
@@ -33,7 +32,8 @@ from loopty.lower import (
     pyopencl_installed,
     target_for,
 )
-from loopty.named import NAMEDISL
+from loopty.verify.isl_reading import declining
+from loopty.verify.named import NAMEDISL
 
 lp = pytest.importorskip("loopy")
 
@@ -51,7 +51,7 @@ def code_for(term) -> str:
 
 def run(term, **arguments):
     """Run a term on the C target, or skip if the toolchain is unusable."""
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     try:
         return LoopyExecutor().run(term, **arguments)
@@ -85,7 +85,7 @@ def clipped_extent(
 
 
 def test_the_c_signature_keeps_unused_scalars_in_their_abi_positions() -> None:
-    from loopty.executor import LoopyExecutor, emit_code
+    from loopty.backends.executor import LoopyExecutor, emit_code
 
     @kernel
     def copy_with_metadata(
@@ -109,7 +109,7 @@ def test_the_c_signature_keeps_unused_scalars_in_their_abi_positions() -> None:
 def test_symbolic_min_and_max_size_the_loops_and_storage() -> None:
     from lanky.ledger import Status
 
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     for fact in clipped_extent.facts():
         if fact.kind == "in-bounds":
@@ -164,7 +164,7 @@ def cell_extrema(
 
 
 def test_extrema_keep_pythons_nan_and_signed_zero_order() -> None:
-    from loopty.interpret import interpret
+    from loopty.ir.interpret import interpret
 
     a = np.array([np.nan, 3, -0.0, +0.0, 1])
     b = np.array([2, np.nan, +0.0, -0.0, 3])
@@ -310,7 +310,7 @@ def test_an_accumulation_whose_expression_is_complete_is_not_doubled() -> None:
     import islpy as isl
     import pymbolic.primitives as prim
 
-    from loopty.term import Access, Stmt, Term
+    from loopty.ir.term import Access, Stmt, Term
 
     domain = isl.Set("[n] -> { [i] : 0 <= i < n }")
     written = Stmt(
@@ -447,7 +447,7 @@ def test_the_outer_part_of_a_domain_keeps_nothing_of_the_inner_loop() -> None:
     # union that is not convex (see the traced test of two inner loops).
     import islpy as isl
 
-    from loopty.lower import _outer_part
+    from loopty.backends.lower import _outer_part
 
     dense = isl.Set("[n, m] -> { [r, j] : m >= 0 and 0 <= r < n and 0 <= j < m }")
     rows = isl.Set("[n, m] -> { [r] : 0 <= r < n }")
@@ -461,7 +461,7 @@ def test_a_loop_bounded_only_through_an_inner_one_keeps_its_projection() -> None
     # Dropping ``r <= j < n`` would leave ``r`` unbounded, which no loop is.
     import islpy as isl
 
-    from loopty.lower import _outer_part
+    from loopty.backends.lower import _outer_part
 
     through = isl.Set("[n] -> { [r, j] : 0 <= r <= j < n }")
     assert _outer_part(through, 1).is_equal(isl.Set("[n] -> { [r] : 0 <= r < n }"))
@@ -478,7 +478,7 @@ def _through_temporary(temporaries, params=None):
     import islpy as isl
     import pymbolic.primitives as prim
 
-    from loopty.term import Access, ArrType, Stmt, Term
+    from loopty.ir.term import Access, ArrType, Stmt, Term
 
     V = prim.Variable
     vector = ArrType(axes=(V("n"),), dtype=np.dtype(np.float64), ragged=(False,))
@@ -511,7 +511,7 @@ def _through_temporary(temporaries, params=None):
 def _vector(size="n"):
     import pymbolic.primitives as prim
 
-    from loopty.term import ArrType
+    from loopty.ir.term import ArrType
 
     return ArrType(
         axes=(prim.Variable(size),), dtype=np.dtype(np.float64), ragged=(False,)
@@ -539,7 +539,7 @@ def test_a_temporary_lives_in_global_memory_on_opencl() -> None:
     # Built without lowering for the device, which would import pyopencl: the
     # C target's host code never allocates a global temporary, and the
     # PyOpenCL host code does (docs/loopy-notes.md, note 16).
-    from loopty.lower import _temporary
+    from loopty.backends.lower import _temporary
 
     term = _through_temporary((("t", _vector()),))
     temporary = _temporary(term, "t", _vector(), "opencl", {"n"})
@@ -552,8 +552,8 @@ def test_a_temporary_lives_in_global_memory_on_opencl() -> None:
 def test_a_ragged_temporary_is_refused() -> None:
     import pymbolic.primitives as prim
 
-    from loopty.lower import _temporary
-    from loopty.term import ArrType
+    from loopty.backends.lower import _temporary
+    from loopty.ir.term import ArrType
 
     ragged = ArrType(
         axes=(prim.Variable("n"), prim.Variable("x")),
@@ -570,8 +570,8 @@ def test_a_programs_array_is_an_argument_the_executor_allocates_on_c() -> None:
     # so the stack bounded how large a program's intermediate could be (#62).
     # The executor takes it off the stack: an argument it allocates zeroed,
     # after the program's own, where it has a cell at the call's sizes.
-    from loopty.executor import emit_code
-    from loopty.lower import heap_temporaries
+    from loopty.backends.executor import emit_code
+    from loopty.backends.lower import heap_temporaries
 
     term = _through_temporary((("t", _vector()),))
     kernel = lower_generic(term).kernel
@@ -608,7 +608,7 @@ def test_a_program_whose_intermediate_is_larger_than_the_stack_runs(tmp_path):
             from lanky.prelude import Real
 
             from loopty import Arr, Fin, kernel, program
-            from loopty.executor import LoopyExecutor
+            from loopty.backends.executor import LoopyExecutor
 
             @kernel
             def flux(u: Arr[Fin[n], Real], f: Arr[Fin[n], Real]):
@@ -663,8 +663,8 @@ def test_a_temporary_sized_by_nothing_else_is_refused() -> None:
 def test_an_exact_temporary_pins_contraction_off() -> None:
     from lanky.prelude import Real
 
-    from loopty.term import ArrType
-    from loopty.tolerance import output_class
+    from loopty.ir.term import ArrType
+    from loopty.verify.tolerance import output_class
 
     exact = ArrType(axes=_vector().axes, dtype=Real.exact, ragged=(False,))
     term = _through_temporary((("t", exact),))
@@ -676,7 +676,7 @@ def test_offsets_stated_as_none_are_an_argument_of_a_fresh_name() -> None:
     import islpy as isl
     import pymbolic.primitives as prim
 
-    from loopty.term import Access, ArrType, Stmt, Term
+    from loopty.ir.term import Access, ArrType, Stmt, Term
 
     V = prim.Variable
     real = np.dtype(np.float64)
@@ -709,7 +709,7 @@ def test_offsets_stated_as_none_are_an_argument_of_a_fresh_name() -> None:
 
 
 def test_a_kernels_term_still_finds_its_offsets_by_name() -> None:
-    from loopty.term import Term
+    from loopty.ir.term import Term
 
     counts = _vector()
     term = Term(

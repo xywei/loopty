@@ -3,8 +3,8 @@ from dataclasses import replace
 import pytest
 from benchmarks.fixtures.halo_exchange import check, schedules
 
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.progress import Credits, Rendezvous
 from loopty.stdlib.synchronization import delay
 

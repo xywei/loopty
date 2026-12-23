@@ -9,7 +9,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.schedule import IllegalCast
-from loopty.storage import UnsupportedStoragePlan
+from loopty.schedule.storage import UnsupportedStoragePlan
 from test_window import WINDOWS
 
 

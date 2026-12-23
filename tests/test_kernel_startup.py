@@ -19,8 +19,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import _kernel_key, build_cache
-from loopty.native_c import native_c_available
+from loopty.backends import build_cache
+from loopty.backends import kernel_key as _kernel_key
+from loopty.backends.native_c import native_c_available
 
 pytest.importorskip("loopy")
 pytestmark = pytest.mark.skipif(
@@ -478,7 +479,7 @@ def test_a_damaged_entry_is_checked_again(
 def test_a_damaged_library_is_built_again(
     files: Files, cache: Path, tmp_path: Path, damage: str
 ) -> None:
-    from loopty.native_c import _load_kept
+    from loopty.backends.native_c import _load_kept
 
     files.load(helpers=HELPERS, written=SOURCE).build()
     entry = _kept(cache)

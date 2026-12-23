@@ -116,8 +116,8 @@ def _default_tolerances(dtype: np.dtype) -> tuple[float, float]:
 def _check_formal_obligations(kern: Any, sched: Any) -> dict[str, int]:
     from lanky.ledger import Status
 
-    from loopty.oracle import settle
-    from loopty.typing import facts_for
+    from loopty.verify.oracle import settle
+    from loopty.verify.typing import facts_for
 
     summary = {"decided": 0, "tested": 0, "assumed": 0, "refuted": 0, "open": 0}
     all_facts = [settle(f) for f in facts_for(kern.term)]
@@ -387,7 +387,7 @@ def _check_symbolic_equivalence_loopy(
     import loopy as lp
     import pymbolic.primitives as prim
 
-    from loopty.lower import lower
+    from loopty.backends.lower import lower
     from loopty.migrate.loopy_lifter import (
         _as_isl_set,
         _collect_reductions,
@@ -397,7 +397,7 @@ def _check_symbolic_equivalence_loopy(
         _toposort_instructions,
         _unsplit_expr,
     )
-    from loopty.named import domains_of
+    from loopty.verify.named import domains_of
 
     leg_knl = (
         (legacy_tunit[kernel_name] if kernel_name else legacy_tunit.default_entrypoint)
@@ -698,7 +698,7 @@ def _eval_axis_size(axis: Any, sizes: Mapping[str, int]) -> int:
         return int(axis)
     if isinstance(axis, prim.Variable):
         return int(sizes[axis.name])
-    from loopty.cost_model import _eval_int_expr
+    from loopty.perf.cost_model import _eval_int_expr
 
     val = _eval_int_expr(axis, sizes)
     if val is None:
@@ -726,8 +726,8 @@ def _has_extreme_reduction(term: Any) -> bool:
 def _make_inputs(
     term: Any, sizes: Mapping[str, int], rng: np.random.Generator, *, positive: bool
 ) -> dict[str, Any]:
-    from loopty.contract import compiled_storage
-    from loopty.term import ArrType
+    from loopty.ir.contract import compiled_storage
+    from loopty.ir.term import ArrType
 
     inputs: dict[str, Any] = {}
     for name, typ in term.params:
@@ -1413,7 +1413,7 @@ def _compare_outputs(
 def _run_cost_gate(sched: Any, *, device: str) -> dict[str, Any] | None:
     if sched is None or getattr(sched, "target", None) != "opencl":
         return None
-    from loopty.cost_model import analyze_schedule
+    from loopty.perf.cost_model import analyze_schedule
 
     rep = analyze_schedule(sched, device=device)
     return {

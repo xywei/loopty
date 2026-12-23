@@ -3,8 +3,12 @@ from dataclasses import replace
 import islpy as isl
 import pytest
 
-from loopty.backend_evidence import InvalidStorageEvidence
-from loopty.materialization import Residence, check_residence, compare_sequential_window
+from loopty.verify.backend_evidence import InvalidStorageEvidence
+from loopty.verify.materialization import (
+    Residence,
+    check_residence,
+    compare_sequential_window,
+)
 from test_window import WINDOWS
 
 

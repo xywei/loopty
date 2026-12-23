@@ -5,8 +5,8 @@ from dataclasses import replace
 import pytest
 from examples.accelerator import adapter
 
-from loopty.effects import Event, Sync, check
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync, check
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.physical import View, transfer_event
 
 

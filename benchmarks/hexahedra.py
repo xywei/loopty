@@ -286,7 +286,7 @@ class Launch:
     ``kernel`` is a loopy translation unit with every size fixed; ``args``
     maps the kernel's argument names to the names of the arrays a variant
     passes (:func:`buffers`). ``loopty`` says whether loopy must generate it
-    inside :func:`loopty.isl_reading.declining`, as loopty's kernels need.
+    inside :func:`loopty.verify.isl_reading.declining`, as loopty's kernels need.
     """
 
     kernel: Any
@@ -301,7 +301,7 @@ class Launch:
             return lambda queue, arrays: run(
                 queue, **{a: arrays[b] for a, b in self.args.items()}
             )
-        from loopty.isl_reading import declining
+        from loopty.verify.isl_reading import declining
 
         with declining():
             run = self.kernel.executor(context)
@@ -326,7 +326,7 @@ def fixed(kernel: Any, loopty: bool, **sizes: int) -> Any:
     given = {name: value for name, value in sizes.items() if name in names}
     if not loopty:
         return lp.fix_parameters(kernel, **given)
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     with declining():
         return lp.fix_parameters(kernel, **given)
@@ -911,7 +911,7 @@ def mode_workgroup(options: argparse.Namespace) -> None:
     from lanky.ledger import Ledger
 
     from loopty import Arr
-    from loopty.isl_reading import declining
+    from loopty.verify.isl_reading import declining
 
     context, queue = queue_and_context()
     demo = load_demo()
@@ -1169,15 +1169,15 @@ def c_call(
 
     Returns the call, which takes the arrays by name, the arrays the program
     makes, which a call on the C target is passed (see
-    :func:`loopty.lower.heap_temporaries`) and which are allocated once, as a
+    :func:`loopty.backends.lower.heap_temporaries`) and which are allocated once, as a
     code that calls the program again and again keeps them, and the flags it
     is built with: loopty's for the program, then ``flags``, after loopy's
     own ``-std=c99 -O3 -fPIC``.
     """
     import loopy as lp
 
-    from loopty.isl_reading import declining
-    from loopty.lower import heap_temporaries
+    from loopty.backends.lower import heap_temporaries
+    from loopty.verify.isl_reading import declining
 
     sizes = {"n": order + 1, "ne": ne}
     kernel, made = heap_temporaries(schedule.kernel, schedule.term, sizes)
@@ -1540,7 +1540,7 @@ def mode_fields(options: argparse.Namespace) -> None:
 def mode_agree(options: argparse.Namespace) -> None:
     """loopty's programs and launches on grudge's fields, against grudge's results."""
     from loopty import Arr
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     data = dict(np.load(options.npz))
     order = int(data["order"])

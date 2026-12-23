@@ -14,10 +14,10 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.artifact import loaded_build
-from loopty.executor import emit_code
-from loopty.lower import C_FLAGS, MATH_ERRNO_FLAG, WRAP_FLAG
+from loopty.backends.executor import emit_code
+from loopty.backends.lower import C_FLAGS, MATH_ERRNO_FLAG, WRAP_FLAG
 from loopty.math import cosh, sinh, sqrt
+from loopty.verify.artifact import loaded_build
 from test_wide_counters import vectorizer_report
 
 pytest.importorskip("loopy")

@@ -23,7 +23,7 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.precision import (
+from loopty.verify.precision import (
     PRECISION_SPECS,
     FP8ScaledBlock,
     MixedPrecisionSchedule,
@@ -112,10 +112,11 @@ def fixed_shift(
 
 
 def test_precision_module_is_lazy_import_friendly() -> None:
-    """Importing ``loopty.precision`` pulls in no loopy, islpy, pyopencl, or lanky."""
+    """Importing ``loopty.verify.precision`` pulls in no loopy, islpy, pyopencl, or
+    lanky."""
     probe = """import sys
 import loopty
-import loopty.precision
+import loopty.verify.precision
 heavy = [m for m in ('loopy', 'islpy', 'pyopencl', 'lanky') if m in sys.modules]
 assert not heavy, heavy
 """
@@ -754,7 +755,7 @@ def test_exact_fraction_roundoff_and_dot_error_bound() -> None:
     """Exact Fraction unit_roundoff, gamma_n, and mixed vs homogeneous dot bounds."""
     from fractions import Fraction
 
-    from loopty.precision import dot_error_bound, gamma_n
+    from loopty.verify.precision import dot_error_bound, gamma_n
 
     fp64 = PRECISION_SPECS["fp64"]
     fp32 = PRECISION_SPECS["fp32"]
@@ -790,7 +791,7 @@ def test_dynamic_range_safe_decided_refuted_and_suggested_scale() -> None:
     """dynamic_range_safe emits exact DECIDED/REFUTED Facts and rescale factors."""
     from fractions import Fraction
 
-    from loopty.precision import dynamic_range_safe
+    from loopty.verify.precision import dynamic_range_safe
 
     # Safe FP16 range
     f_ok = dynamic_range_safe(1024, Fraction(1, 1024), "fp16", name="qk_scores")
@@ -829,7 +830,7 @@ def test_check_precision_budget_and_select_minimal_precision() -> None:
     """check_precision_budget & select_minimal_precision certify Fraction pairs."""
     from fractions import Fraction
 
-    from loopty.precision import check_precision_budget, select_minimal_precision
+    from loopty.verify.precision import check_precision_budget, select_minimal_precision
 
     # Mixed FP16->FP32 passes 1e-3 at n=128; homogeneous FP16->FP16 fails
     f_pass = check_precision_budget(1e-3, n=128, fmt_in="fp16", fmt_acc="fp32")

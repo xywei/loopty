@@ -10,7 +10,7 @@ from lanky.ledger import Ledger, Status
 from lanky.prelude import Int, Real
 
 from loopty import Arr, Fin, Schedule, kernel, program
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 from loopty.schedule import IllegalCast
 
 
@@ -108,7 +108,7 @@ def test_reader_before_a_later_write_sees_the_earlier_version(target):
 
 
 def test_an_actual_selected_writer_of_the_wrong_value_fails_the_input_chain():
-    from loopty.backend import lower_window
+    from loopty.backends.backend import lower_window
 
     schedule = compact().contract(repeated.f, registers=False)
     (checkpoint,) = schedule._storage_checkpoints
@@ -144,7 +144,7 @@ def test_an_actual_selected_writer_of_the_wrong_value_fails_the_input_chain():
 def test_last_writer_selection_is_per_reduction_cell_and_uses_source_time():
     import islpy as isl
 
-    from loopty import window
+    from loopty.verify import window
 
     reader = isl.Map("{[2,0] -> [c] : 0 <= c < 3}")
     writers = isl.Map("{[0,i] -> [i] : 0 <= i < 3; [1,1] -> [1]}")
@@ -218,7 +218,7 @@ def test_initialized_add_observes_positive_zero_and_reuses_one_slot(target):
 
 @pytest.mark.parametrize("damage", ["zero", "update", "remove"])
 def test_a_changed_zero_or_add_cannot_keep_the_source_witness(damage):
-    from loopty.backend import lower_window
+    from loopty.backends.backend import lower_window
 
     schedule = initialized()
     (cp,) = schedule._storage_checkpoints

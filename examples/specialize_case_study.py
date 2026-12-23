@@ -32,13 +32,13 @@ from loopty import (
     emit_code,
     kernel,
 )
-from loopty.evolve import (
+from loopty.perf.evolve import (
     WorkloadCase,
     WorkloadSuite,
     evolve_fast_paths,
     score_dispatch_on_suite,
 )
-from loopty.guards import (
+from loopty.schedule.guards import (
     Aligned,
     All,
     Compare,
@@ -48,7 +48,7 @@ from loopty.guards import (
     StrideOne,
     UnsoundSpecialization,
 )
-from loopty.oracle import (
+from loopty.verify.oracle import (
     ENV_ISL_FASTPATHS,
     clear_oracle_fastpath_cache,
     oracle_fastpath_stats,

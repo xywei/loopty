@@ -8,9 +8,9 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, library
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.math import exp
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 pytest.importorskip("loopy")
 

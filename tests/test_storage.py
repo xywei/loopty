@@ -1,7 +1,7 @@
 """What a cell is stored as, in both runs: literals, arguments and truth values.
 
 The compiled run stores every element sort in the dtype the lowering gives it
-(:func:`loopty.lower.numpy_dtype`) and the native run in the dtype numpy gives
+(:func:`loopty.backends.lower.numpy_dtype`) and the native run in the dtype numpy gives
 it, and the two have to hold the same values or the contract has to refuse the
 call. Three ways they did not: a real literal lowered in the integer type of
 the cell it is stored into (#73), an argument whose dtype does not hold its
@@ -18,8 +18,8 @@ import pytest
 from lanky.prelude import Bool, Int, Nat, Real
 
 from loopty import Arr, Fin, Schedule, TraceError, Where, kernel, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.interpret import interpret
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.ir.interpret import interpret
 
 
 def agrees(kern, make) -> None:

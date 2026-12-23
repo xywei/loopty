@@ -7,8 +7,8 @@ import pytest
 
 from loopty import Arr, Fin, Schedule, TraceError, kernel
 from loopty import math as lm
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.lower import LoweringError
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.lower import LoweringError
 
 NAMES = (
     "tan", "sinh", "cosh", "tanh", "arcsin", "arccos", "arctan", "arctan2",

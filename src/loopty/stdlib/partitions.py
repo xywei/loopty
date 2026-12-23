@@ -14,9 +14,9 @@ import pymbolic.primitives as p
 from lanky.terms import structurally_equal
 
 from loopty import Schedule
-from loopty.contract import compiled_storage
-from loopty.kernel import Kernel
-from loopty.named import as_isl_set
+from loopty.ir.contract import compiled_storage
+from loopty.ir.kernel import Kernel
+from loopty.ir.term import Reduction
 from loopty.stdlib._common import (
     check_bool,
     check_direct_indices,
@@ -25,7 +25,7 @@ from loopty.stdlib._common import (
 )
 from loopty.stdlib.distributed import _formula
 from loopty.stdlib.workers import serve
-from loopty.term import Reduction
+from loopty.verify.named import as_isl_set
 
 
 def blocks(shape, block):

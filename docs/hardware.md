@@ -26,7 +26,7 @@ Consider an input used once per output along `j`. Each work item keeps its own s
 from __future__ import annotations
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 @kernel
 def scale(x: Arr[Fin[m], Fin[n], Real], w: Arr[Fin[k], Real],
@@ -58,7 +58,7 @@ The allocation needs constant bounds. Apply local-axis mappings after contractio
 Suppose a device has one DRAM pool, a small SRAM per cluster and a register file per lane. The following adapter describes one live tile for one instance of each owner. Capacity and addresses count elements of the selected value. Continue from `s` and `value` above.
 
 ```python
-from loopty.transfers import Space, transfers
+from loopty.pipeline.transfers import Space, transfers
 
 p = s.storage(value)
 a = p.stage(name="input", memory=Space("dram", "device", 32))
@@ -77,7 +77,7 @@ moves = transfers(p, cells, layouts=layouts)
 assert moves[0].writes == moves[1].reads == (1, 0, 3, 2, 5, 4, 7, 6)
 ```
 
-The logical placement takes `t` modulo eight. The physical layout swaps adjacent offsets in SRAM. Change just `layouts[b]` to try another mapping. [The transfer check](../src/loopty/transfers.py) validates capacity and rejects overlapping live addresses across the supplied stages.
+The logical placement takes `t` modulo eight. The physical layout swaps adjacent offsets in SRAM. Change just `layouts[b]` to try another mapping. [The transfer check](../src/loopty/pipeline/transfers.py) validates capacity and rejects overlapping live addresses across the supplied stages.
 
 ## Supply an instruction mapping
 

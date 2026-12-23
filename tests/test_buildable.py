@@ -25,10 +25,10 @@ from lanky.prelude import Nat, Real
 
 from loopty import Arr, Fin, kernel
 from loopty import sum as reduce_sum
-from loopty.handles import scope
-from loopty.isl_reading import declining
-from loopty.named import NAMEDISL
+from loopty.ir.handles import scope
 from loopty.schedule import Schedule
+from loopty.verify.isl_reading import declining
+from loopty.verify.named import NAMEDISL
 
 pytest.importorskip("loopy")
 
@@ -205,7 +205,7 @@ def loopy_says(lp, schedule) -> str | None:
     and is silenced here only.
 
     Inside loopty's readings, as loopty asks loopy for code
-    (:mod:`loopty.isl_reading`).
+    (:mod:`loopty.verify.isl_reading`).
     """
     import warnings
 
@@ -602,7 +602,7 @@ def test_dense_axis_next_to_a_fiber_reads_a_private_count(plain_opencl, axis):
     assert sched.buildable == (True, "")
     entry = sched.kernel.default_entrypoint
     count = next(iter(sched._lowering.row_length_inits))
-    from loopty.named import domains_of
+    from loopty.verify.named import domains_of
 
     domains = domains_of(entry)
     dense = domains[entry.get_home_domain_index("i")]
@@ -758,7 +758,7 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
     import numpy as np
     from loopy.kernel.data import parse_tag
 
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import _full_simd_lanes, parallel_tag
 
     assert all(parallel_tag(tag) for tag in ("c_vec", "omp_simd"))
@@ -791,7 +791,7 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
 
 @pytest.mark.parametrize("target", ["c", "c-source"])
 def test_omp_simd_uses_the_host_lane_lowering(target):
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     s = Schedule(copy_n, target=target).assume(copy_n.n % 4 == 0)
     tagged = s.split(copy_n.i, 4).tag(copy_n.i.inner, "omp_simd")

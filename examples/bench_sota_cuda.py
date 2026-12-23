@@ -2,7 +2,7 @@
 """Hopper / Ampere SOTA CUDA evolution & benchmark harness (Gen-8 / Gen-9 / Gen-10).
 
 Evolves and verifies Loopty's TCB-gated SOTA CUDA emitters using
-:class:`loopty.evolve.EvolutionLedger`:
+:class:`loopty.perf.evolve.EvolutionLedger`:
 
 1. **Prefill** (``B=8, H=16, G=4, N in {4096, 8192}, D=128`` across ``dense``,
    ``causal``, and ``gpt_oss W=128``):
@@ -41,12 +41,15 @@ from typing import Any
 import numpy as np
 
 from loopty import Arr, Fin, Where, kernel, reduce_sum
-from loopty.cuda.decode_fp16 import emit_decode_fp16_gqa_cuda
-from loopty.cuda.launcher import CompiledCudaKernel
-from loopty.cuda.mma_ptx import emit_dmma_multiwarp_cuda, emit_fa2_mma_sync_cuda
-from loopty.cuda.tma_wgmma import emit_fa3_wgmma_cuda
-from loopty.evolve import EvolutionLedger
+from loopty.backends.cuda.decode_fp16 import emit_decode_fp16_gqa_cuda
+from loopty.backends.cuda.launcher import CompiledCudaKernel
+from loopty.backends.cuda.mma_ptx import (
+    emit_dmma_multiwarp_cuda,
+    emit_fa2_mma_sync_cuda,
+)
+from loopty.backends.cuda.tma_wgmma import emit_fa3_wgmma_cuda
 from loopty.math import exp
+from loopty.perf.evolve import EvolutionLedger
 
 # {{{ Self-contained Loopty specifications (TCB-verified domains)
 

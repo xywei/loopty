@@ -20,7 +20,7 @@ from lanky.prelude import Real
 from lanky.terms import evaluate_annotations, render
 
 from loopty import Arr, Fin, Where, kernel, reduce_sum
-from loopty.trace import MAX_RUNS, Select, TraceError, trace
+from loopty.ir.trace import MAX_RUNS, Select, TraceError, trace
 
 pytest.importorskip("loopy")
 
@@ -31,11 +31,11 @@ Q = P + 1
 def test_discarded_condition_reads_in_source_order_and_refutes_the_bad_cell():
     from lanky.ledger import Status
 
-    from loopty.executor import LoopyExecutor
-    from loopty.interpret import interpret
-    from loopty.lower import LoweringError
-    from loopty.oracle import IslOracle
-    from loopty.typing import evaluation_bounds
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.backends.lower import LoweringError
+    from loopty.ir.interpret import interpret
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.typing import evaluation_bounds
 
     @kernel
     def seen(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
@@ -66,8 +66,8 @@ def test_short_circuit_keeps_a_discarded_read_in_bounds_through_a_program():
     from lanky.ledger import Status
 
     from loopty import program
-    from loopty.oracle import IslOracle
-    from loopty.typing import evaluation_bounds
+    from loopty.verify.oracle import IslOracle
+    from loopty.verify.typing import evaluation_bounds
 
     @kernel
     def seen(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
@@ -96,8 +96,8 @@ def term_of(fn):
 
 def three_runs(caller, inputs, output):
     """``output`` after the native, interpreted and compiled runs of ``caller``."""
-    from loopty.executor import LoopyExecutor
-    from loopty.interpret import interpret
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.ir.interpret import interpret
 
     runs = []
     for run in (
@@ -396,7 +396,7 @@ def test_a_reduction_in_a_branch_names_its_source_and_rewrite(nested):
 
 
 def test_a_guard_can_read_a_sum_stored_in_a_preceding_statement():
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     @kernel
     def stored(
@@ -438,7 +438,7 @@ def test_a_branch_that_raises_is_refused_with_its_path() -> None:
 def test_an_unbounded_run_reports_the_count_and_the_last_condition(monkeypatch) -> None:
     from importlib import import_module
 
-    monkeypatch.setattr(import_module("loopty.trace"), "MAX_ASKS", 6)
+    monkeypatch.setattr(import_module("loopty.ir.trace"), "MAX_ASKS", 6)
 
     def looping(u: Arr[Fin[n], Real]):  # noqa: F821
         for i in u.dom:
@@ -559,8 +559,8 @@ def test_a_branch_whose_one_statement_writes_its_condition_is_one_statement() ->
 
     (stmt,) = term_of(clamped).stmts
     assert render(stmt.guard) == "x[i] > 1.0"
-    from loopty.executor import emit_code
-    from loopty.lower import LoweringError
+    from loopty.backends.executor import emit_code
+    from loopty.backends.lower import LoweringError
 
     for target in ("c", "opencl"):
         with pytest.raises(LoweringError) as caught:

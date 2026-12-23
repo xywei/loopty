@@ -21,8 +21,8 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.guards import All, Divisible
 from loopty.pipeline import BufferSpec
+from loopty.schedule.guards import All, Divisible
 
 m_d, k_d, n_d = dims("m k n")
 T_f = DType("T", default=Real, kind="floating")
@@ -224,7 +224,7 @@ def test_multi_axis_ilp_privatization_is_deterministic_in_schedule_order() -> No
     probe = """
 import numpy as np
 from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel, reduce_sum
-from loopty.guards import All, Divisible
+from loopty.schedule.guards import All, Divisible
 
 m_d, k_d, n_d = dims("m k n")
 T_f = DType("T", default=Real, kind="floating")

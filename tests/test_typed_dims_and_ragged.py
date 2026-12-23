@@ -35,9 +35,9 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.arr import ArrSpec, RaggedSpec
-from loopty.idx import delinearize, linearize, strides_of
-from loopty.trace import explicit_ragged_offsets
+from loopty.ir.arr import ArrSpec, RaggedSpec
+from loopty.ir.idx import delinearize, linearize, strides_of
+from loopty.ir.trace import explicit_ragged_offsets
 
 n, m, row_starts = dims("n m row_starts")
 pairs = Ragged("pairs")

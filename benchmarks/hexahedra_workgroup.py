@@ -31,8 +31,8 @@ from loopy.tools import LoopyKeyBuilder
 from pymbolic import var
 from pymbolic.primitives import Subscript
 
-from loopty.isl_reading import declining
-from loopty.named import as_isl, as_isl_set, to_named_set
+from loopty.verify.isl_reading import declining
+from loopty.verify.named import as_isl, as_isl_set, to_named_set
 
 _GROUP = {"e": GroupInameTag(0), "q": GroupInameTag(1), "k": GroupInameTag(2)}
 _LANES = {"i": LocalInameTag(0), "j": LocalInameTag(1)}
@@ -242,7 +242,7 @@ def _instructions(kernel, sizes, fragment=False):
 
 def _reduction_dependencies(sources, kernel, phases):
     """Compare logical and physical pairs at reduction-body and writer endpoints."""
-    from loopty.window import _walk
+    from loopty.verify.window import _walk
 
     outer = (q, e, k, j, i)
     owner = (q, e, k)
@@ -597,7 +597,7 @@ def _build_passes(along_r, along_s, *, n, ne, nq, stages):
 def materialize_rs(schedule, plan, along_r, along_s, *, n, ne, nq):
     """Lower a scoped local plane feeding a private scalar in the two-pass operator."""
     from loopty import Arr, Schedule, program
-    from loopty.storage import StoragePlan, UnsupportedStoragePlan
+    from loopty.schedule.storage import StoragePlan, UnsupportedStoragePlan
 
     if not isinstance(plan, StoragePlan) or plan._schedule is not schedule:
         raise ValueError("storage stages belong to a different schedule snapshot")

@@ -6,7 +6,7 @@ from pathlib import Path
 from scripts.inspect_recipes import evidence
 
 from loopty import Schedule
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib.placement import Placement
 from loopty.stdlib.progress import Protocol
 

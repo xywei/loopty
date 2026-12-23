@@ -9,7 +9,7 @@ from benchmarks.fixtures.symbolic_strip import blur, large, plan
 from examples.typed_gemm import matmul
 
 from loopty import Schedule
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib import placement
 from loopty.stdlib.placement import partition, regions, strips
 

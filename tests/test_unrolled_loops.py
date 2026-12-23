@@ -9,7 +9,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, dims, kernel
-from loopty.cost_model import PerformanceWarning
+from loopty.perf.cost_model import PerformanceWarning
 
 (n,) = dims("n")
 

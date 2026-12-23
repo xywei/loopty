@@ -1,0 +1,900 @@
+"""Internal loopy operations, with explicit requests and support limits."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import islpy as isl
+import loopy as lp
+import pymbolic.primitives as p
+
+from loopty.verify import window as win
+from loopty.verify.named import as_isl, as_isl_set, domains_of, with_domains
+
+
+@dataclass(frozen=True)
+class WindowRequest:
+    """An already checked source window to realize on the supported backend."""
+
+    kernel: Any
+    array: str
+    removed: tuple[str, ...]
+    placement: win.Placement
+    extents: tuple[Any, ...]
+    private: bool
+    target: str
+    registers: bool | None
+    producers: tuple[str, ...]
+    shown: Mapping[str, str]
+    strides: frozenset[str]
+    nest: tuple[str, ...]
+    description: str
+    scratchpad: bool = False
+    pad: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class StorageResult:
+    kernel: Any
+    reason: str | None = None
+    evidence: Any = None
+    evidence_limit: str | None = None
+
+
+def bounded_extents(
+    assumptions: Any, extents: Sequence[Any]
+) -> tuple[int, ...] | None:
+    """Resolve finite constant upper bounds for ``extents`` under ``assumptions``."""
+    from loopty.ir.flow import NonAffine, expr_text, free_names
+
+    assumed = as_isl_set(assumptions)
+    shape: list[int] = []
+    for extent in extents:
+        if isinstance(extent, int):
+            # OpenCL C has no zero-sized array, including an always-empty row.
+            shape.append(max(1, extent))
+            continue
+        if isinstance(extent, p.Variable):
+            axis = assumed.find_dim_by_name(isl.dim_type.param, extent.name)
+            if axis < 0:
+                return None
+            values = assumed.move_dims(isl.dim_type.set, 0, isl.dim_type.param, axis, 1)
+            largest = values.dim_max_val(0)
+            if not largest.is_int():
+                return None
+            shape.append(max(1, int(largest.to_python())))
+            continue
+        try:
+            text = expr_text(extent, None, None)
+        except (NonAffine, TypeError, ValueError):
+            return None
+        params = sorted(free_names(text))
+        if not params or any(
+            assumed.find_dim_by_name(isl.dim_type.param, name) < 0 for name in params
+        ):
+            return None
+        head = f"[{', '.join(params)}] -> "
+        bound_set = isl.Set(f"{head}{{ [v_] : v_ = {text} }}")
+        bound_set = bound_set.align_params(assumed.get_space())
+        bound_set = bound_set.intersect_params(
+            assumed.align_params(bound_set.get_space())
+        )
+        largest = bound_set.dim_max_val(0)
+        if not largest.is_int():
+            return None
+        shape.append(max(1, int(largest.to_python())))
+    return tuple(shape)
+
+
+def _bounded_shape(request: WindowRequest) -> tuple[int, ...] | None:
+    """OpenCL private and local arrays need a constant allocation bound."""
+    return bounded_extents(
+        request.kernel.default_entrypoint.assumptions, request.extents
+    )
+
+
+def lower_window(request: WindowRequest) -> StorageResult:
+    """Realize a window using the existing released-loopy implementation."""
+    entry = request.kernel.default_entrypoint
+    name = win.window_name(request.array, set(entry.all_variable_names()))
+    is_gpu = request.target in ("opencl", "cuda")
+    space = (
+        lp.AddressSpace.GLOBAL
+        if is_gpu and not request.private
+        else lp.AddressSpace.PRIVATE
+    )
+    if request.scratchpad:
+        if not is_gpu or request.private or request.registers:
+            raise ValueError("invalid scratchpad address space or owner")
+        space = lp.AddressSpace.LOCAL
+    shape = request.extents
+    if is_gpu and (request.private or request.scratchpad):
+        shape = _bounded_shape(request)
+        if shape is None:
+            return StorageResult(
+                None,
+                f"{request.description}: {request.target.upper()} "
+                f"{'local' if request.scratchpad else 'private'} storage needs a "
+                "finite constant bound per symbolic extent; "
+                "use a checked size assumption",
+            )
+    if request.pad and any(request.pad):
+        shape = tuple(
+            ext + p_val if p_val else ext
+            for ext, p_val in zip(shape, request.pad, strict=True)
+        )
+    register = None
+    if request.registers or (
+        request.registers is None
+        and is_gpu
+        and not request.scratchpad
+        and not any(request.pad)
+    ):
+        plan = win.register_plan(
+            request.kernel,
+            request.array,
+            request.producers,
+            request.placement,
+            request.removed,
+            request.shown,
+        )
+        if not isinstance(plan, str) and plan[0] in request.strides:
+            plan = (
+                f"the loop {plan[0]} steps over a lattice, and a shift "
+                "register shifts once per step of a loop over every value"
+            )
+        if isinstance(plan, str):
+            if request.registers:
+                raise ValueError(f"{request.description}: {plan}")
+        else:
+            register = plan
+    outer = (
+        request.nest[: request.nest.index(register[0])]
+        if register is not None and register[0] in request.nest
+        else ()
+    )
+    kernel, reason = win.windowed_kernel(
+        request.kernel,
+        request.array,
+        request.removed,
+        request.placement,
+        shape,
+        name,
+        space,
+        register,
+        outer,
+    )
+    if reason is not None:
+        return StorageResult(kernel, reason)
+    if register is not None:
+        return StorageResult(
+            kernel,
+            evidence_limit="register-shift correspondence is not checked",
+        )
+    from loopty.verify.backend_evidence import check_modulo_window
+
+    evidence = check_modulo_window(request, kernel, name, space)
+    return StorageResult(kernel, evidence=evidence)
+
+
+@dataclass(frozen=True)
+class ParallelReduceRequest:
+    """A checked reduction binder to lower into a two-phase work-group tree."""
+
+    kernel: Any
+    iname: str
+    width: int
+    axis: int
+    reuse_tid: str | None = None
+    row_length_inits: Mapping[str, str] = field(default_factory=dict)
+    warp_shuffle: bool = False
+
+
+@dataclass(frozen=True)
+class ParallelReduceResult:
+    """The lowered two-phase parallel reduction kernel and its new names."""
+
+    kernel: Any
+    tid_iname: str
+    counter_iname: str
+    partial_name: str
+    stmt_insn_id: str
+
+
+def _ensure_param(
+    dom: isl.Set,
+    name: str,
+    lower: int | None = None,
+    upper: int | None = None,
+) -> tuple[isl.Set, int]:
+    idx = dom.find_dim_by_name(isl.dim_type.param, name)
+    if idx < 0:
+        idx = dom.dim(isl.dim_type.param)
+        dom = dom.insert_dims(isl.dim_type.param, idx, 1).set_dim_name(
+            isl.dim_type.param, idx, name
+        )
+    if lower is not None:
+        dom = dom.lower_bound_val(isl.dim_type.param, idx, lower)
+    if upper is not None:
+        dom = dom.upper_bound_val(isl.dim_type.param, idx, upper)
+    return dom, idx
+
+
+def _substitute_iname_in_domain(
+    dom: Any,
+    old_name: str,
+    bk_name: str,
+    tid_name: str,
+    width: int,
+) -> Any:
+    """Rewrite ``old_name = width * bk_name + tid_name`` in one ISL domain."""
+    d = as_isl(dom)
+    if isinstance(d, isl.BasicSet):
+        d = d.to_set()
+    set_idx = d.find_dim_by_name(isl.dim_type.set, old_name)
+    param_idx = d.find_dim_by_name(isl.dim_type.param, old_name)
+    if set_idx < 0 and param_idx < 0:
+        return dom
+    if set_idx >= 0:
+        d, p_tid = _ensure_param(d, tid_name, 0, width - 1)
+        s_bk = d.dim(isl.dim_type.set)
+        d = d.insert_dims(isl.dim_type.set, s_bk, 1).set_dim_name(
+            isl.dim_type.set, s_bk, bk_name
+        )
+        ls = isl.LocalSpace.from_space(d.get_space())
+        c = isl.Constraint.equality_alloc(ls)
+        c = c.set_coefficient_val(isl.dim_type.set, set_idx, -1)
+        c = c.set_coefficient_val(isl.dim_type.set, s_bk, width)
+        c = c.set_coefficient_val(isl.dim_type.param, p_tid, 1)
+        d = d.add_constraint(c).project_out(isl.dim_type.set, set_idx, 1).coalesce()
+    else:
+        d, p_tid = _ensure_param(d, tid_name, 0, width - 1)
+        d, p_bk = _ensure_param(d, bk_name)
+        ls = isl.LocalSpace.from_space(d.get_space())
+        c = isl.Constraint.equality_alloc(ls)
+        c = c.set_coefficient_val(isl.dim_type.param, param_idx, -1)
+        c = c.set_coefficient_val(isl.dim_type.param, p_bk, width)
+        c = c.set_coefficient_val(isl.dim_type.param, p_tid, 1)
+        d = d.add_constraint(c).project_out(isl.dim_type.param, param_idx, 1).coalesce()
+    bsets = d.get_basic_sets()
+    if len(bsets) == 1:
+        return bsets[0]
+    if not bsets:
+        return isl.BasicSet.empty(d.get_space())
+    return d.convex_hull()
+
+
+def _find_target_reduction(expr: Any, iname: str) -> Any:
+    """Return the unique non-nested ``SumReductionOperation`` containing ``iname``."""
+    from loopy.library.reduction import SumReductionOperation
+    from loopy.symbolic import WalkMapper
+
+    found: list[tuple[Any, int]] = []
+
+    class _Finder(WalkMapper):
+        def __init__(self) -> None:
+            super().__init__()
+            self.depth = 0
+
+        def map_reduction(self, node: Any) -> None:
+            if iname in node.inames:
+                found.append((node, self.depth))
+            self.depth += 1
+            try:
+                self.rec(node.expr)
+            finally:
+                self.depth -= 1
+
+    _Finder()(expr)
+    if len(found) != 1:
+        raise ValueError(
+            f"expected one reduction over {iname!r}, found {len(found)}"
+        )
+    node, depth = found[0]
+    if depth > 0:
+        raise ValueError(
+            f"cannot parallel_reduce nested reduction binder {iname!r}"
+        )
+    if not isinstance(node.operation, SumReductionOperation):
+        raise ValueError(
+            f"parallel_reduce supports reduce_sum only, not {node.operation}"
+        )
+    return node
+
+
+def _replace_reduction(expr: Any, target: Any, replacement: Any) -> Any:
+    """Replace one ``LoopyReduction`` node inside ``expr`` with ``replacement``."""
+    from loopy.symbolic import IdentityMapper
+
+    class _Replacer(IdentityMapper):
+        def __init__(self) -> None:
+            super().__init__()
+            self.replaced = False
+
+        def map_reduction(self, node: Any) -> Any:
+            if not self.replaced and (node is target or node == target):
+                self.replaced = True
+                return replacement
+            return super().map_reduction(node)
+
+    replacer = _Replacer()
+    result = replacer(expr)
+    if not replacer.replaced:
+        raise ValueError("failed to replace reduction node in expression")
+    return result
+
+
+def _enclosing_local_axes(
+    entry: Any, insn: Any, axis: int, reuse_tid: str | None
+) -> list[tuple[int, str, int, int]]:
+    """Sorted ``(axis_num, iname, max_extent, base)`` for enclosing ``l.*`` loops."""
+    from loopy.diagnostic import StaticValueFindingError
+    from loopy.kernel.data import LocalInameTag
+    from loopy.kernel.tools import get_hw_axis_base_for_codegen
+
+    from loopty.verify.isl_bridge import static_max_of_pw_aff
+
+    locals_found: list[tuple[int, str, int, int]] = []
+    for name in sorted(insn.within_inames):
+        if name == reuse_tid:
+            continue
+        ltags = entry.iname_tags_of_type(name, LocalInameTag)
+        if not ltags:
+            continue
+        (ltag,) = ltags
+        if ltag.axis == axis:
+            raise ValueError(
+                f"local axis l.{axis} is already used by enclosing loop {name}"
+            )
+        size = entry.get_iname_bounds(name).size
+        try:
+            max_aff = static_max_of_pw_aff(size, constants_only=True)
+            max_val = max_aff.get_constant_val()
+            if not max_val.is_int():
+                raise StaticValueFindingError("non-integer constant upper bound")
+            extent = max(1, int(max_val.to_python()))
+        except StaticValueFindingError as exc:
+            raise ValueError(
+                f"enclosing local axis loop {name} (l.{ltag.axis}) must have a "
+                "constant upper bound for __local parallel reduction"
+            ) from exc
+        base = 0
+        try:
+            raw_base = as_isl(get_hw_axis_base_for_codegen(entry, name))
+            if isinstance(raw_base, isl.Aff) and raw_base.is_cst():
+                val = raw_base.get_constant_val()
+                if val.is_int():
+                    base = int(val.to_python())
+        except Exception:  # noqa: BLE001 - fall back to zero base
+            base = 0
+        locals_found.append((ltag.axis, name, extent, base))
+    locals_found.sort(key=lambda item: item[0])
+    return locals_found
+
+
+def lower_parallel_reduce(request: ParallelReduceRequest) -> ParallelReduceResult:
+    """Lower one reduction binder into a two-phase work-group tree reduction."""
+    from loopy.symbolic import Reduction as LoopyReduction
+    from loopy.symbolic import SubstitutionMapper
+    from pymbolic.mapper.substitutor import make_subst_func
+
+    entry = request.kernel.default_entrypoint
+    matching = [
+        insn
+        for insn in entry.instructions
+        if request.iname in insn.reduction_inames()
+    ]
+    if len(matching) != 1 or not isinstance(matching[0], lp.Assignment):
+        raise ValueError(
+            f"expected one assignment reducing over {request.iname!r}, "
+            f"found {len(matching)}"
+        )
+    target_insn = matching[0]
+    target_red = _find_target_reduction(target_insn.expression, request.iname)
+
+    enclosing_locals = _enclosing_local_axes(
+        entry, target_insn, request.axis, request.reuse_tid
+    )
+    enclosing_shape = tuple(extent for _, _, extent, _ in enclosing_locals)
+    enclosing_indices = tuple(
+        p.Sum((p.Variable(name), -base)) if base else p.Variable(name)
+        for _, name, _, base in enclosing_locals
+    )
+
+    fresh_var = entry.get_var_name_generator()
+    fresh_id = entry.get_instruction_id_generator()
+    tid = (
+        request.reuse_tid
+        if request.reuse_tid is not None
+        else fresh_var(f"{request.iname}_tid")
+    )
+    bk = fresh_var(f"{request.iname}_k")
+    partial_name = fresh_var(f"_pr_{request.iname}")
+    partial_shape = (*enclosing_shape, request.width)
+
+    orig_domains = domains_of(entry)
+    orig_parents = entry.parents_per_domain()
+    tid_dom = (
+        isl.BasicSet(f"{{ [{tid}] : 0 <= {tid} < {request.width} }}")
+        if request.reuse_tid is None
+        else None
+    )
+    new_domains: list[Any] = []
+    tid_inserted = tid_dom is None
+    for dom_idx, dom in enumerate(orig_domains):
+        d_set = as_isl(dom)
+        if isinstance(d_set, isl.BasicSet):
+            d_set = d_set.to_set()
+        has_iname = d_set.find_dim_by_name(isl.dim_type.set, request.iname) >= 0
+        if not tid_inserted and has_iname and orig_parents[dom_idx] is None:
+            new_domains.append(tid_dom)
+            tid_inserted = True
+        new_domains.append(
+            _substitute_iname_in_domain(dom, request.iname, bk, tid, request.width)
+        )
+    if not tid_inserted:
+        new_domains.insert(0, tid_dom)
+
+    tid_var = p.Variable(tid)
+    bk_var = p.Variable(bk)
+    subst = SubstitutionMapper(
+        make_subst_func({request.iname: request.width * bk_var + tid_var})
+    )
+    new_body = subst(target_red.expr)
+    new_red_inames = tuple(
+        bk if name == request.iname else name for name in target_red.inames
+    )
+
+    partial_var = p.Variable(partial_name)
+    partial_at_tid = p.Subscript(partial_var, (*enclosing_indices, tid_var))
+    partial_at_zero = p.Subscript(partial_var, (*enclosing_indices, 0))
+
+    lane_zero_pred = p.Comparison(tid_var, "==", 0)
+    if request.reuse_tid is not None:
+        base_predicates = frozenset(
+            pred for pred in target_insn.predicates if pred != lane_zero_pred
+        )
+    else:
+        base_predicates = target_insn.predicates
+
+    all_within = target_insn.within_inames | frozenset({tid})
+    temps = dict(entry.temporary_variables)
+    stage_insns: list[Any] = []
+    use_shfl = request.warp_shuffle and request.axis == 0
+
+    if use_shfl:
+        val_name = fresh_var(f"_pr_shfl_{request.iname}")
+        val_var = p.Variable(val_name)
+        temps[val_name] = lp.TemporaryVariable(
+            val_name,
+            dtype=None,
+            shape=(),
+            address_space=lp.AddressSpace.PRIVATE,
+        )
+        p1_id = fresh_id(f"{target_insn.id}_pr_part")
+        p1 = lp.Assignment(
+            id=p1_id,
+            assignee=val_var,
+            expression=LoopyReduction(
+                target_red.operation,
+                new_red_inames,
+                new_body,
+                allow_simultaneous=target_red.allow_simultaneous,
+            ),
+            within_inames=all_within,
+            depends_on=target_insn.depends_on,
+            predicates=base_predicates,
+            within_inames_is_final=True,
+            depends_on_is_final=True,
+        )
+        prev_id = p1_id
+        shfl_width = min(request.width, 32)
+        offset = shfl_width // 2
+        stage = 0
+        while offset >= 1:
+            st_id = fresh_id(f"{target_insn.id}_pr_shfl{stage}")
+            shfl_call = p.Call(p.Variable("_loopty_shfl_xor"), (val_var, offset))
+            stage_insns.append(
+                lp.Assignment(
+                    id=st_id,
+                    assignee=val_var,
+                    expression=p.Sum((val_var, shfl_call)),
+                    within_inames=all_within,
+                    depends_on=frozenset({prev_id}),
+                    predicates=base_predicates,
+                    within_inames_is_final=True,
+                    depends_on_is_final=True,
+                )
+            )
+            prev_id = st_id
+            offset //= 2
+            stage += 1
+
+        if request.width <= 32:
+            final_val_expr: Any = val_var
+            emitted_partial_name = ""
+        else:
+            n_warps = request.width // 32
+            warp_shape = (*enclosing_shape, n_warps)
+            temps[partial_name] = lp.TemporaryVariable(
+                partial_name,
+                dtype=None,
+                shape=warp_shape,
+                address_space=lp.AddressSpace.LOCAL,
+            )
+            warp_idx = p.FloorDiv(tid_var, 32)
+            lane_in_warp = p.Remainder(tid_var, 32)
+            ws_id = fresh_id(f"{target_insn.id}_pr_wstore")
+            stage_insns.append(
+                lp.Assignment(
+                    id=ws_id,
+                    assignee=p.Subscript(partial_var, (*enclosing_indices, warp_idx)),
+                    expression=val_var,
+                    within_inames=all_within,
+                    depends_on=frozenset({prev_id}),
+                    predicates=base_predicates
+                    | frozenset({p.Comparison(lane_in_warp, "==", 0)}),
+                    within_inames_is_final=True,
+                    depends_on_is_final=True,
+                )
+            )
+            prev_id = ws_id
+            final_val_expr = p.Sum(
+                tuple(
+                    p.Subscript(partial_var, (*enclosing_indices, w))
+                    for w in range(n_warps)
+                )
+            )
+            emitted_partial_name = partial_name
+
+        wb_expr = _replace_reduction(
+            target_insn.expression, target_red, final_val_expr
+        )
+        wb = target_insn.copy(
+            expression=wb_expr,
+            within_inames=all_within,
+            depends_on=target_insn.depends_on | frozenset({prev_id}),
+            predicates=base_predicates | frozenset({lane_zero_pred}),
+        )
+    else:
+        p1_id = fresh_id(f"{target_insn.id}_pr_part")
+        p1 = lp.Assignment(
+            id=p1_id,
+            assignee=partial_at_tid,
+            expression=LoopyReduction(
+                target_red.operation,
+                new_red_inames,
+                new_body,
+                allow_simultaneous=target_red.allow_simultaneous,
+            ),
+            within_inames=all_within,
+            depends_on=target_insn.depends_on,
+            predicates=base_predicates,
+            within_inames_is_final=True,
+            depends_on_is_final=True,
+        )
+
+        prev_id = p1_id
+        stride = request.width // 2
+        stage = 0
+        while stride >= 1:
+            st_id = fresh_id(f"{target_insn.id}_pr_s{stage}")
+            partner = p.Subscript(
+                partial_var,
+                (*enclosing_indices, p.Sum((tid_var, stride))),
+            )
+            stage_insns.append(
+                lp.Assignment(
+                    id=st_id,
+                    assignee=partial_at_tid,
+                    expression=p.Sum((partial_at_tid, partner)),
+                    within_inames=all_within,
+                    depends_on=frozenset({prev_id}),
+                    predicates=base_predicates
+                    | frozenset({p.Comparison(tid_var, "<", stride)}),
+                    within_inames_is_final=True,
+                    depends_on_is_final=True,
+                )
+            )
+            prev_id = st_id
+            stride //= 2
+            stage += 1
+
+        wb_expr = _replace_reduction(
+            target_insn.expression, target_red, partial_at_zero
+        )
+        wb = target_insn.copy(
+            expression=wb_expr,
+            within_inames=all_within,
+            depends_on=target_insn.depends_on | frozenset({prev_id}),
+            predicates=base_predicates | frozenset({lane_zero_pred}),
+        )
+        temps[partial_name] = lp.TemporaryVariable(
+            partial_name,
+            dtype=None,
+            shape=partial_shape,
+            address_space=lp.AddressSpace.LOCAL,
+        )
+        emitted_partial_name = partial_name
+
+    new_insns: list[Any] = []
+    for insn in entry.instructions:
+        if insn.id == target_insn.id:
+            new_insns.append(p1)
+            new_insns.extend(stage_insns)
+            new_insns.append(wb)
+        else:
+            new_insns.append(insn)
+
+    new_prios = frozenset(
+        tuple(bk if name == request.iname else name for name in prio)
+        for prio in entry.loop_priority
+    )
+    silenced = entry.silenced_warnings | frozenset({f"write_race({wb.id})"})
+
+    preambles = list(entry.preambles)
+    if use_shfl and not any(tag == "02_loopty_cuda_shfl_xor" for tag, _ in preambles):
+        preambles.append(
+            (
+                "02_loopty_cuda_shfl_xor",
+                "__device__ __forceinline__ float "
+                "_loopty_shfl_xor(float v, int offset)\n"
+                "{ return __shfl_xor_sync(0xffffffffu, v, offset); }\n"
+                "__device__ __forceinline__ double "
+                "_loopty_shfl_xor(double v, int offset)\n"
+                "{ return __shfl_xor_sync(0xffffffffu, v, offset); }",
+            )
+        )
+    new_entry = with_domains(
+        entry,
+        new_domains,
+        instructions=new_insns,
+        temporary_variables=temps,
+        loop_priority=new_prios,
+        silenced_warnings=silenced,
+        preambles=tuple(preambles),
+    )
+    new_knl = request.kernel.with_kernel(new_entry)
+    if use_shfl:
+        from loopty.backends.cuda.target import _ShflXorCallable
+
+        new_knl = lp.register_callable(
+            new_knl, "_loopty_shfl_xor", _ShflXorCallable("_loopty_shfl_xor")
+        )
+    if request.reuse_tid is None:
+        new_knl = lp.tag_inames(new_knl, {tid: f"l.{request.axis}"})
+
+    if request.row_length_inits:
+        from loopty.schedule import _replicate_row_lengths
+
+        new_knl = _replicate_row_lengths(new_knl, request.row_length_inits)
+
+    return ParallelReduceResult(
+        kernel=new_knl,
+        tid_iname=tid,
+        counter_iname=bk,
+        partial_name=emitted_partial_name,
+        stmt_insn_id=wb.id,
+    )
+
+
+def privatize_parallel_reduce_temps(
+    kernel: Any, iname: str, temp_names: Collection[str]
+) -> Any:
+    """Privatize ``__local`` parallel-reduce buffers along a newly-local loop."""
+    if kernel is None or not temp_names:
+        return kernel
+    entry = kernel.default_entrypoint
+    to_privatize: set[str] = set()
+    for tname in temp_names:
+        if tname not in entry.temporary_variables:
+            continue
+        for insn in entry.instructions:
+            if iname not in insn.within_inames:
+                continue
+            if tname in insn.assignee_var_names():
+                to_privatize.add(tname)
+                break
+    if not to_privatize:
+        return kernel
+    return lp.privatize_temporaries_with_inames(
+        kernel, iname, only_var_names=to_privatize
+    )
+
+
+def lower_native_exp2(
+    kernel: Any,
+    insn_ids: Collection[str] | None = None,
+    *,
+    target: str = "opencl",
+) -> Any:
+    """Rewrite single-precision ``exp2``/``exp2f`` calls to GPU SFU intrinsics."""
+    import numpy as np
+    from loopy.symbolic import IdentityMapper, ResolvedFunction
+    from loopy.type_inference import CallablesInferenceContext, TypeInferenceMapper
+    from pytools import UniqueNameGenerator
+
+    from loopty.backends.lower import _CudaFastExp2, _NativeExp2
+    from loopty.verify.isl_reading import declining
+
+    if kernel is None:
+        return kernel
+    intrinsic = "exp2f" if target == "cuda" else "native_exp2"
+    callable_cls = _CudaFastExp2 if target == "cuda" else _NativeExp2
+    entry = kernel.default_entrypoint
+    selected = None if insn_ids is None else set(insn_ids)
+    with declining():
+        typed = lp.infer_unknown_types(kernel, expect_completion=False)
+    typed_entry = typed.default_entrypoint
+    clbl_ctx = CallablesInferenceContext(
+        typed.callables_table, UniqueNameGenerator(set(typed.callables_table))
+    )
+    type_infer = TypeInferenceMapper(typed_entry, clbl_ctx)
+    changed = False
+
+    class _Exp2ToNative(IdentityMapper):
+        def map_call(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal changed
+            params = tuple(self.rec(par, *args, **kwargs) for par in expr.parameters)
+            fn = expr.function
+            fn_name = (
+                fn.name
+                if isinstance(fn, p.Variable | ResolvedFunction)
+                else None
+            )
+            if fn_name in ("exp2", "exp2f") and len(params) == 1:
+                if fn_name == "exp2f":
+                    is_f32 = True
+                else:
+                    try:
+                        is_f32 = (
+                            type_infer(expr.parameters[0]).numpy_dtype == np.float32
+                        )
+                    except Exception:  # noqa: BLE001 - fall back conservatively
+                        is_f32 = False
+                if is_f32:
+                    changed = True
+                    new_fn: Any = (
+                        ResolvedFunction(p.Variable(intrinsic))
+                        if isinstance(fn, ResolvedFunction)
+                        else p.Variable(intrinsic)
+                    )
+                    return p.Call(new_fn, params)
+            return type(expr)(self.rec(expr.function, *args, **kwargs), params)
+
+    mapper = _Exp2ToNative()
+    new_insns = []
+    for insn in entry.instructions:
+        if selected is None or insn.id in selected:
+            new_insns.append(insn.with_transformed_expressions(mapper))
+        else:
+            new_insns.append(insn)
+    if not changed:
+        return kernel
+    out = kernel.with_kernel(entry.copy(instructions=new_insns))
+    if intrinsic not in out.callables_table:
+        out = lp.register_callable(out, intrinsic, callable_cls(intrinsic))
+    return out
+
+
+def _attach_preamble(t_unit: Any, preamble: tuple[str, str]) -> Any:
+    """Attach a ``(key, source)`` preamble to ``t_unit`` if not already present."""
+    entry = t_unit.default_entrypoint
+    existing = list(entry.preambles)
+    if not any(k == preamble[0] for k, _ in existing):
+        existing.append(preamble)
+        return t_unit.with_kernel(entry.copy(preambles=tuple(existing)))
+    return t_unit
+
+
+def _clone_schedule_with_code(
+    sched: Any, new_code: Any, *, preamble: tuple[str, str] | None = None
+) -> Any:
+    """Return a shallow clone of a ``Schedule`` carrying ``new_code``."""
+    import copy
+
+    clone = copy.copy(sched)
+    clone._code = new_code
+    clone._kernel = new_code
+    clone._buildable = (True, "")
+    if preamble is not None:
+        hoisted = sched.__dict__.get("_hoisted")
+        if isinstance(hoisted, tuple) and len(hoisted) == 2:
+            new_hoisted_unit = _attach_preamble(hoisted[1], preamble)
+            clone._hoisted = (new_code, new_hoisted_unit)
+            bound = sched.__dict__.get("_checked_exchange")
+            if bound is not None:
+                import dataclasses
+
+                clone._checked_exchange = dataclasses.replace(
+                    bound, unit=new_hoisted_unit
+                )
+    return clone
+
+
+def lower_vectorized_global_loads(
+    sched_or_tunit: Any,
+    *,
+    width: int = 4,
+    target: str | None = None,
+) -> Any:
+    """Enable 128-bit aligned global vector loads (``float4`` / ``vload4``)."""
+    if width not in (2, 4, 8):
+        raise ValueError(f"vector load width must be 2, 4, or 8, got {width}")
+    is_sched = hasattr(sched_or_tunit, "_code")
+    t_unit = sched_or_tunit._code if is_sched else sched_or_tunit
+    eff_target = target or getattr(sched_or_tunit, "target", "cuda")
+    if eff_target == "cuda" or eff_target.startswith("cuda:"):
+        from loopty.backends.cuda.target import vector_load_preamble
+
+        preamble = vector_load_preamble()
+        new_unit = _attach_preamble(t_unit, preamble)
+    elif eff_target == "opencl":
+        if width == 2:
+            preamble = (
+                "03_loopty_ocl_vec_load_d2",
+                "static inline double2 _loopty_ldg_d2(const __global double *p)\n"
+                "{ return vload2(0, p); }\n"
+                "static inline void _loopty_stg_d2(double2 v, __global double *p)\n"
+                "{ vstore2(v, 0, p); }",
+            )
+        else:
+            preamble = (
+                "03_loopty_ocl_vec_load",
+                "static inline float4 _loopty_ldg_f4(const __global float *p)\n"
+                "{ return vload4(0, p); }\n"
+                "static inline void _loopty_stg_f4(float4 v, __global float *p)\n"
+                "{ vstore4(v, 0, p); }",
+            )
+        new_unit = _attach_preamble(t_unit, preamble)
+    else:
+        return sched_or_tunit
+    return (
+        _clone_schedule_with_code(sched_or_tunit, new_unit, preamble=preamble)
+        if is_sched
+        else new_unit
+    )
+
+
+def lower_cuda_cp_async(
+    sched_or_tunit: Any,
+    *,
+    stages: int = 2,
+) -> Any:
+    """Attach guarded ``sm_80+`` ``cp.async.cg.shared.global`` prefetch helpers."""
+    if stages < 1:
+        raise ValueError(f"cp.async stages must be >= 1, got {stages}")
+    from loopty.backends.cuda.target import cp_async_preamble
+
+    is_sched = hasattr(sched_or_tunit, "_code")
+    t_unit = sched_or_tunit._code if is_sched else sched_or_tunit
+    preamble = cp_async_preamble()
+    new_unit = _attach_preamble(t_unit, preamble)
+    return (
+        _clone_schedule_with_code(sched_or_tunit, new_unit, preamble=preamble)
+        if is_sched
+        else new_unit
+    )
+
+
+def _infer_gqa_group_from_isl(*args: Any, **kwargs: Any) -> int:
+    """Thin re-export; implementation lives in :mod:`loopty.backends.cuda.attention`."""
+    from loopty.backends.cuda.attention import _infer_gqa_group_from_isl as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def _classify_fused_attention_domain(*args: Any, **kwargs: Any) -> Any:
+    """Thin re-export; implementation lives in :mod:`loopty.backends.cuda.attention`."""
+    from loopty.backends.cuda.attention import _classify_fused_attention_domain as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def lower_cuda_fused_wmma_stages(*args: Any, **kwargs: Any) -> Any:
+    """Thin re-export; implementation lives in :mod:`loopty.backends.cuda.attention`."""
+    from loopty.backends.cuda.attention import lower_cuda_fused_wmma_stages as _impl
+
+    return _impl(*args, **kwargs)

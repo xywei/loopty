@@ -9,7 +9,7 @@ from __future__ import annotations
 import loopy as lp
 import numpy as np
 
-from loopty.cuda import CudaTarget, collective, group_index, registers
+from loopty.backends.cuda import CudaTarget, collective, group_index, registers
 
 
 @collective(

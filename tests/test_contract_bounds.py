@@ -1,6 +1,6 @@
 """The edges of the argument contract: booleans, non-numbers, affine bounds, complex.
 
-Each of these is a value that used to slip past :mod:`loopty.contract` and
+Each of these is a value that used to slip past :mod:`loopty.ir.contract` and
 reach the compiled kernel as an index nobody declared.
 """
 
@@ -12,13 +12,13 @@ from lanky.prelude import Nat, Real
 from lanky.terms import Var
 
 from loopty import Arr, Fin, kernel
-from loopty.contract import (
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.contract import (
     element_types,
     resolve_sizes,
     scalar_parameters,
     sort_bound,
 )
-from loopty.executor import LoopyExecutor
 
 
 @kernel
@@ -109,7 +109,7 @@ def test_an_unused_array_parameter_is_refused() -> None:
     # an array the body never reads or writes shifts every later argument into
     # the wrong register: the run above returned zeros and corrupted the heap.
     # Refusing the term is the honest answer until loopy changes.
-    from loopty.lower import LoweringError, lower
+    from loopty.backends.lower import LoweringError, lower
 
     with pytest.raises(LoweringError, match=r"x.*never (read|written|touched)"):
         lower(never_reads_x.trace())
@@ -192,7 +192,7 @@ def test_a_size_under_a_non_linear_axis_is_not_solved_for() -> None:
 def test_a_floor_divided_axis_is_not_solved_for() -> None:
     # ``(n + 1) // 2`` is affine to isl, but three cells are ``n = 5`` or
     # ``n = 6``; the two-point slope used to answer 3, whose axis has two.
-    from loopty.term import ArrType
+    from loopty.ir.term import ArrType
 
     halves = (Var("n") + 1) // 2
     types = {"y": ArrType(axes=(halves,), dtype=Real, ragged=(False,))}
@@ -206,7 +206,7 @@ def test_an_axis_too_short_for_any_size_is_refused() -> None:
     # An ``off`` of no cells for ``Fin[n + 1]`` stands for ``n = -1``. Every
     # fact about the kernel has its sizes non-negative, and so does what the
     # lowering tells loopy, which then writes ``off[n]`` as ``off[-1]``.
-    from loopty.contract import check_arguments
+    from loopty.ir.contract import check_arguments
 
     @kernel
     def seed_last(a: Nat, off: Arr[Fin[n + 1], Nat]):  # noqa: F821

@@ -146,7 +146,8 @@ illegal or low-scoring schedules:
    `min_improvement`.
 
 ```python
-from loopty import AutotuneSpace, autotune
+from loopty import AutotuneSpace
+from loopty.perf import autotune
 
 space = AutotuneSpace(tile=(8, 16, 32), simd=(False, True))
 result = autotune(

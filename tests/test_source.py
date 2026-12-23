@@ -10,10 +10,10 @@ from lanky.terms import evaluate_annotations
 
 from lines import where
 from loopty import Arr, Fin, Schedule, reduce_sum
-from loopty.handles import scope
+from loopty.ir.handles import scope
+from loopty.ir.source import LIMIT, instances_text
+from loopty.ir.trace import trace
 from loopty.schedule import IllegalCast
-from loopty.source import LIMIT, instances_text
-from loopty.trace import trace
 
 
 def term_of(fn):

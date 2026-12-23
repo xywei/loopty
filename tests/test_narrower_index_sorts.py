@@ -5,7 +5,7 @@ on that axis: every point of ``Fin[120]`` is a point of ``Fin[240]``. The
 by-type rule asked for the same sort, so the fact was left to the values,
 and every compiled call replayed the body in Python on its arguments to
 check it, thousands of times the kernel's own cost. A call that still does
-so says it once (:class:`loopty.compiled.SlowCall`).
+so says it once (:class:`loopty.backends.compiled.SlowCall`).
 """
 
 from __future__ import annotations
@@ -18,9 +18,9 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty import refusal as refusal_module
-from loopty.compiled import SlowCall
-from loopty.typing import facts_for
+from loopty.backends.compiled import SlowCall
+from loopty.verify import refusal as refusal_module
+from loopty.verify.typing import facts_for
 
 pytest.importorskip("loopy")
 

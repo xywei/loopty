@@ -53,7 +53,7 @@ row. In this schedule a single group processes every row.
 ## Give each row its own group
 
 ```python
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 parallel = exchange.on_groups(k.fill.i)
 for plan in (exchange, parallel):
@@ -93,7 +93,7 @@ that loses a required fence fails without changing the input schedule.
 
 ## What gets checked
 
-The [checker](../src/loopty/cooperative.py) examines Loopy's linearized launch
+The [checker](../src/loopty/verify/cooperative.py) examines Loopy's linearized launch
 and keeps that verified order for code generation. The `local-barriers` fact
 records the check and the scheduling decision cites it as a prerequisite.
 The ordinary slot and dependence checks still apply. The proof obligations

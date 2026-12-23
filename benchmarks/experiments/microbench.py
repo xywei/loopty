@@ -16,7 +16,7 @@ kernel. Each is a loop over ``i`` of one statement:
   is what reading a precomputed table costs.
 
 The functions here are not decorated: :func:`kernels` makes each a
-:class:`loopty.kernel.Kernel` when it is asked, which registers nothing, so
+:class:`loopty.ir.kernel.Kernel` when it is asked, which registers nothing, so
 that importing this module adds nothing to a file's ledger.
 """
 
@@ -29,8 +29,8 @@ from typing import Any
 from lanky.prelude import Real
 
 from loopty import math as lm
-from loopty.arr import Arr
-from loopty.idx import Fin
+from loopty.ir.arr import Arr
+from loopty.ir.idx import Fin
 
 __all__ = ["CHAIN", "Operator", "functions", "kernels", "operators"]
 
@@ -213,7 +213,8 @@ def operators() -> tuple[Operator, ...]:
 
 
 def kernels(bodies: Any) -> dict[str, Any]:
-    """Each function a :class:`~loopty.kernel.Kernel`, registered nowhere, by name."""
-    from loopty.kernel import Kernel
+    """Each function a :class:`~loopty.ir.kernel.Kernel`, registered nowhere, by name.
+    """
+    from loopty.ir.kernel import Kernel
 
     return {body.__name__: Kernel(body) for body in bodies}

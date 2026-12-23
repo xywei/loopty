@@ -54,7 +54,7 @@ def test_the_gemm_keeps_the_warpgroup_mma_asynchronous() -> None:
     from examples.cuda.hopper import cutlass
     from examples.cuda.hopper.diagnostics import ptxas_findings
 
-    from loopty.cuda.build import build_kernel
+    from loopty.backends.cuda.build import build_kernel
 
     built = build_kernel(gemm_bf16.gemm_kernel(), include_dirs=cutlass.include_dirs())
     findings = ptxas_findings(built)
@@ -70,7 +70,7 @@ def _one_block():  # noqa: ANN202
     from examples.cuda.hopper.mma import mma_bf16_64x128
     from loopy.target.cuda import vec
 
-    from loopty.cuda import CudaTarget
+    from loopty.backends.cuda import CudaTarget
 
     knl = lp.make_kernel(
         "{ [tid, z, r, r2, k1, m1, k2, m2, v]: 0 <= tid < 256 and 0 <= z, r, r2 < 64 "
@@ -133,7 +133,7 @@ def test_the_collective_matches_its_reference_body(inputs: str) -> None:
     from examples.cuda.hopper import cutlass
     from examples.cuda.hopper.mma import accumulation_error_bound, mma_bf16_64x128
 
-    from loopty.cuda import compiled
+    from loopty.backends.cuda import compiled
 
     rng = np.random.default_rng(20261211)
     if inputs == "integers":

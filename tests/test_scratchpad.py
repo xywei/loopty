@@ -7,9 +7,9 @@ import pytest
 from lanky.ledger import Status
 
 from loopty import IllegalCast, Schedule
-from loopty.backend_evidence import InvalidStorageEvidence
-from loopty.executor import emit_code
-from loopty.storage import UnsupportedStoragePlan
+from loopty.backends.executor import emit_code
+from loopty.schedule.storage import UnsupportedStoragePlan
+from loopty.verify.backend_evidence import InvalidStorageEvidence
 from test_movement import scale as k
 
 

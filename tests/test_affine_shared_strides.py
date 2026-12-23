@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 
 from loopty import Schedule
-from loopty.executor import LoopyExecutor
-from loopty.named import as_isl_set, domains_of
+from loopty.backends.executor import LoopyExecutor
 from loopty.schedule import _common_strides
+from loopty.verify.named import as_isl_set, domains_of
 from test_examples import _module
 
 

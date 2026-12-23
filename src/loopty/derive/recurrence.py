@@ -32,7 +32,7 @@ from loopty.derive._core import (
 )
 
 if TYPE_CHECKING:
-    from loopty.term import Stmt, Term
+    from loopty.ir.term import Stmt, Term
 
 __all__ = [
     "AssocLegendreP",
@@ -121,7 +121,7 @@ def _add(*parts: Any) -> Any:
 def _sub(a: Any, b: Any) -> Any:
     from lanky.terms import Product
 
-    from loopty.term import Difference
+    from loopty.ir.term import Difference
 
     return Difference((a, Product((-1, b))))
 
@@ -1377,7 +1377,7 @@ def _substitute_var(expr: Any, var_name: str, replacement: Any) -> Any:
     import pymbolic.primitives as prim
     from lanky.terms import init_args
 
-    from loopty.term import Reduction
+    from loopty.ir.term import Reduction
 
     def _walk(node: Any) -> Any:
         if node is None or isinstance(node, bool | int | float | complex | str | bytes):
@@ -1405,7 +1405,7 @@ def _flatten_product(expr: Any) -> list[Any]:
     import pymbolic.primitives as prim
     from lanky.terms import Product
 
-    from loopty.term import ExplicitProduct
+    from loopty.ir.term import ExplicitProduct
 
     if isinstance(expr, prim.Product | Product | ExplicitProduct):
         out: list[Any] = []
@@ -1419,7 +1419,7 @@ def _flatten_sum(expr: Any) -> list[Any]:
     import pymbolic.primitives as prim
     from lanky.terms import Add
 
-    from loopty.term import Difference
+    from loopty.ir.term import Difference
 
     if isinstance(expr, Difference):
         out: list[Any] = []
@@ -1680,7 +1680,7 @@ def _extract_basis_product(
 
 
 # ---------------------------------------------------------------------------
-# ISL domain helpers (strictly via islpy + loopty._isl_bridge)
+# ISL domain helpers (strictly via islpy + loopty.verify.isl_bridge)
 # ---------------------------------------------------------------------------
 
 
@@ -1689,7 +1689,7 @@ def _extract_axis_bound(domain: Any, axis: str) -> tuple[Any, int | None]:
     import islpy as isl
     import pymbolic.primitives as prim
 
-    from loopty._isl_bridge import aff_to_expr, as_isl_set, find_dim_by_name
+    from loopty.verify.isl_bridge import aff_to_expr, as_isl_set, find_dim_by_name
 
     dom = as_isl_set(domain).coalesce()
     pos = find_dim_by_name(dom, isl.dim_type.set, axis)
@@ -1743,7 +1743,7 @@ def _extend_domain_with_axis(
     import islpy as isl
     import pymbolic.primitives as prim
 
-    from loopty._isl_bridge import aff_from_expr, as_isl_set, find_dim_by_name
+    from loopty.verify.isl_bridge import aff_from_expr, as_isl_set, find_dim_by_name
 
     dom = as_isl_set(outer_dom)
     # Ensure any free parameter in lo_expr / hi_excl_expr exists in dom's params
@@ -1781,7 +1781,7 @@ def _constrain_domain(
     """Intersect ``dom`` with affine constraint ``lhs_expr <op> rhs_expr``."""
     import islpy as isl
 
-    from loopty._isl_bridge import aff_from_expr, as_isl_set, find_dim_by_name
+    from loopty.verify.isl_bridge import aff_from_expr, as_isl_set, find_dim_by_name
 
     d = as_isl_set(dom)
     for expr in (lhs_expr, rhs_expr):
@@ -1818,7 +1818,7 @@ def _find_target_stmt_and_reduction(
     require_reduction: bool,
 ) -> tuple[int, Stmt, Any | None]:
     """Locate the statement writing ``target`` and (optionally) its sum."""
-    from loopty.term import Reduction
+    from loopty.ir.term import Reduction
 
     matches = [
         (idx, s) for idx, s in enumerate(term.stmts) if s.assignee.array == target
@@ -1877,7 +1877,7 @@ def _build_derived_term(
     extra_temps: Sequence[tuple[str, Any]] = (),
     extra_scoped: Sequence[Any] = (),
 ) -> Term:
-    from loopty.term import Term as TermCls
+    from loopty.ir.term import Term as TermCls
 
     before = term.stmts[:replace_idx]
     after = term.stmts[replace_idx + 1 :]
@@ -1946,7 +1946,7 @@ def apply_horner(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
-    from loopty.term import Access, ArrType, ScopedTemp, Stmt
+    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
 
     target_name = _resolve_name(target)
     axis_name = _resolve_name(axis)
@@ -2081,7 +2081,7 @@ def apply_estrin(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
-    from loopty.term import Access, ArrType, ScopedTemp, Stmt
+    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
 
     target_name = _resolve_name(target)
     axis_name = _resolve_name(axis)
@@ -2372,7 +2372,7 @@ def apply_paterson_stockmeyer(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
-    from loopty.term import Access, ArrType, ScopedTemp, Stmt
+    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
 
     target_name = _resolve_name(target)
     axis_name = _resolve_name(axis)
@@ -2637,7 +2637,7 @@ def apply_clenshaw(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
-    from loopty.term import Access, ArrType, ScopedTemp, Stmt
+    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
 
     if not isinstance(family, RecurrenceFamily):
         raise TypeError(
@@ -3145,7 +3145,7 @@ def apply_to_recurrence(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
-    from loopty.term import Access, ArrType, ScopedTemp, Stmt
+    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
 
     if direction not in ("up", "down", "auto"):
         raise ValueError(
@@ -3298,7 +3298,7 @@ def apply_to_recurrence(
         outer_inames = tuple(n for n in write_inames if n != axis_name)
         import islpy as isl
 
-        from loopty._isl_bridge import as_isl_set, find_dim_by_name
+        from loopty.verify.isl_bridge import as_isl_set, find_dim_by_name
 
         ld = as_isl_set(loop_dom)
         pos_a = find_dim_by_name(ld, isl.dim_type.set, axis_name)

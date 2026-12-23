@@ -1,4 +1,4 @@
-"""Unit and formal-verification tests for ``loopty.cuda.hw_layout``."""
+"""Unit and formal-verification tests for ``loopty.backends.cuda.hw_layout``."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from lanky.ledger import Ledger, Status
 
-from loopty.cuda.hw_layout import (
+from loopty.backends.cuda.hw_layout import (
     DECIDED_BY,
     DMMA_M8N8K4_F64,
     MMA_LAYOUTS,
@@ -36,9 +36,14 @@ from loopty.cuda.hw_layout import (
 
 
 def test_hw_layout_pure_stdlib_and_ledger_only() -> None:
-    """``src/loopty/cuda/hw_layout.py`` has zero forbidden heavy imports."""
+    """``src/loopty/backends/cuda/hw_layout.py`` has zero forbidden heavy imports."""
     hw_path = (
-        Path(__file__).resolve().parents[1] / "src" / "loopty" / "cuda" / "hw_layout.py"
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "loopty"
+        / "backends"
+        / "cuda"
+        / "hw_layout.py"
     )
     tree = ast.parse(hw_path.read_text(encoding="utf-8"), filename=str(hw_path))
     forbidden_roots = {"numpy", "islpy", "loopy", "pyopencl", "sympy", "pymbolic"}

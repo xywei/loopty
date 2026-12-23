@@ -1,0 +1,2051 @@
+# SPDX-License-Identifier: MIT
+"""Zero-copy native host C execution runtime for Loopty ``target="c"`` schedules.
+
+Compiles verified Loopty :class:`~loopty.schedule.Schedule` objects into
+content-addressed native shared libraries cached via :mod:`loopty.backends.disk_cache`
+and invokes them directly over host NumPy buffers with zero-copy :mod:`ctypes`
+pointer passing — eliminating Python/C-extension marshaling and device copy
+overhead.
+
+Design invariants:
+- Imports only the Python standard library at module load time (preserving
+  Loopty's zero-heavy-import startup boundary).
+- Reuses :mod:`loopty.backends.disk_cache` (Tier 1 ``native_libs/``) and
+  :mod:`loopty.backends.toolchain` for cross-process persistent caching and compiler
+  fingerprinting.
+- Supports real, integer, boolean, and complex (``complex64``/``complex128``)
+  arrays and scalars (via an ISO C99 complex-scalar ABI shim when needed),
+  strided NumPy views (``<arr>_stride<ax>``), ragged CSR :class:`~loopty.Rows`
+  buffers, zero-length safe dummy pointers, promoted body-local heap
+  temporaries backed by :class:`HostScratchPool`, automatic
+  :meth:`~NativeCKernel.checking_once`, and shape-binding fast paths.
+"""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import ctypes
+import hashlib
+import inspect
+import json
+import math
+import os
+import pickle
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields, is_dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from loopty.backends.device_contract import CallContract
+    from loopty.schedule import Schedule
+
+__all__ = [
+    "BoundNativeCKernel",
+    "CParamSpec",
+    "CompilerCapabilities",
+    "HostScratchPool",
+    "NativeCKernel",
+    "NativeCUnavailableError",
+    "cached_native_c_kernel",
+    "clear_native_c_cache",
+    "compile_kernel",
+    "compile_native_c",
+    "find_c_compiler",
+    "host_cpu_fingerprint",
+    "native_c_available",
+    "parse_c_entrypoint",
+    "probe_c_compiler",
+]
+
+#: Platform shared library filename suffix.
+_SHARED_LIB_SUFFIX: str = (
+    ".dylib"
+    if sys.platform == "darwin"
+    else (".dll" if sys.platform == "win32" else ".so")
+)
+
+#: C99 base type tokens mapped to canonical NumPy dtype names.
+_C_TYPE_TO_DTYPE_NAME: dict[str, str] = {
+    "double": "float64",
+    "float": "float32",
+    "double complex": "complex128",
+    "double _Complex": "complex128",
+    "_Complex double": "complex128",
+    "float complex": "complex64",
+    "float _Complex": "complex64",
+    "_Complex float": "complex64",
+    "int8_t": "int8",
+    "signed char": "int8",
+    "uint8_t": "uint8",
+    "unsigned char": "uint8",
+    "int16_t": "int16",
+    "short": "int16",
+    "uint16_t": "uint16",
+    "unsigned short": "uint16",
+    "int32_t": "int32",
+    "int": "int32",
+    "uint32_t": "uint32",
+    "unsigned int": "uint32",
+    "int64_t": "int64",
+    "long": "int64",
+    "long long": "int64",
+    "ptrdiff_t": "int64",
+    "uint64_t": "uint64",
+    "unsigned long": "uint64",
+    "unsigned long long": "uint64",
+    "size_t": "uint64",
+    "bool": "bool",
+    "_Bool": "bool",
+}
+
+#: Canonical NumPy dtype names mapped to scalar ctypes types.
+_DTYPE_NAME_TO_CTYPES: dict[str, Any] = {
+    "float64": ctypes.c_double,
+    "float32": ctypes.c_float,
+    "int8": ctypes.c_int8,
+    "uint8": ctypes.c_uint8,
+    "int16": ctypes.c_int16,
+    "uint16": ctypes.c_uint16,
+    "int32": ctypes.c_int32,
+    "uint32": ctypes.c_uint32,
+    "int64": ctypes.c_int64,
+    "uint64": ctypes.c_uint64,
+    "bool": ctypes.c_bool,
+}
+
+#: Regex matching a top-level non-static ``void func_name(params)`` C99 header.
+_C_ENTRY_RE = re.compile(
+    r"(?m)^void\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?:\{|$)",
+)
+
+#: Regex matching Loopty-emitted element stride parameters ``<arr>_stride<ax>``.
+_STRIDE_PARAM_RE = re.compile(r"^(.+)_stride(\d+)$")
+
+_CACHE_LOCK = threading.Lock()
+_COMPILER_PROBE_CACHE: dict[str, CompilerCapabilities | None] = {}
+_LOADED_LIB_CACHE: dict[tuple[Any, ...], tuple[Any, Any, Path, tuple[str, ...]]] = {}
+_SCHEDULE_KERNEL_CACHE: dict[tuple[Any, ...], NativeCKernel] = {}
+_DUMMY_BUF_LOCK = threading.Lock()
+_DUMMY_BUFS: dict[str, Any] = {}
+_EPHEMERAL_DIR: Path | None = None
+
+
+class NativeCUnavailableError(RuntimeError):
+    """Raised when no working C99 compiler toolchain is available on the host."""
+
+
+@dataclass(frozen=True)
+class CompilerCapabilities:
+    """Detected C99 compiler toolchain and host ISA capabilities."""
+
+    compiler: str
+    version_tag: str
+    supports_openmp: bool
+    supports_march_native: bool
+    supports_fp_contract: bool
+    machine: str
+    supports_cx_limited_range: bool = False
+    supports_openmp_simd: bool = False
+    kind: str = "cc"
+
+
+@dataclass(frozen=True)
+class CParamSpec:
+    """One parsed C99 parameter of a Loopty-emitted kernel entrypoint."""
+
+    name: str
+    dtype: Any
+    is_pointer: bool
+    is_const: bool
+
+
+def _ephemeral_build_dir() -> Path:
+    """Return a process-scoped temporary directory used when disk cache is off."""
+    global _EPHEMERAL_DIR
+    with _CACHE_LOCK:
+        if _EPHEMERAL_DIR is None or not _EPHEMERAL_DIR.is_dir():
+            tmp = Path(tempfile.mkdtemp(prefix="loopty_native_c_ephemeral_"))
+            _EPHEMERAL_DIR = tmp
+
+            def _cleanup(path: Path = tmp) -> None:
+                shutil.rmtree(path, ignore_errors=True)
+
+            atexit.register(_cleanup)
+        return _EPHEMERAL_DIR
+
+
+def _dummy_ptr(dtype: Any) -> int:
+    """Return a valid non-null address of a 1-element zero array for *dtype*."""
+    import numpy as np
+
+    dt = np.dtype(dtype)
+    key = dt.str
+    buf = _DUMMY_BUFS.get(key)
+    if buf is None:
+        with _DUMMY_BUF_LOCK:
+            buf = _DUMMY_BUFS.get(key)
+            if buf is None:
+                buf = np.zeros(1, dtype=dt)
+                _DUMMY_BUFS[key] = buf
+    return int(buf.ctypes.data)
+
+
+# {{{ Compiler discovery, probing & CPU fingerprinting
+
+
+def find_c_compiler(
+    explicit: str | None = None,
+    *,
+    env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+) -> str | None:
+    """Locate a C99 compiler executable on the host, or return ``None``."""
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    for env_key in env_vars:
+        val = os.environ.get(env_key)
+        if val:
+            candidates.append(val)
+    candidates.extend(("gcc", "clang", "cc"))
+    for cand in candidates:
+        path = shutil.which(cand)
+        if path is not None:
+            return path
+    return None
+
+
+def _run_probe_compile(cc: str, code: str, extra_flags: Sequence[str]) -> bool:
+    """Return ``True`` if *cc* builds *code* into a shared lib with *extra_flags*."""
+    with tempfile.TemporaryDirectory(prefix="loopty_nc_probe_") as tmpdir:
+        c_path = Path(tmpdir) / "probe.c"
+        so_path = Path(tmpdir) / f"probe{_SHARED_LIB_SUFFIX}"
+        c_path.write_text(code, encoding="utf-8")
+        cmd = [
+            cc,
+            "-std=c99",
+            "-O2",
+            "-shared",
+            "-fPIC",
+            *extra_flags,
+            str(c_path),
+            "-o",
+            str(so_path),
+            "-lm",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return proc.returncode == 0 and so_path.exists()
+
+
+def probe_c_compiler(
+    explicit: str | None = None,
+    *,
+    env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+) -> CompilerCapabilities | None:
+    """Probe and cache the active C99 compiler's OpenMP and host ISA flags."""
+    cc = find_c_compiler(explicit, env_vars=env_vars)
+    if cc is None:
+        return None
+    with _CACHE_LOCK:
+        if cc in _COMPILER_PROBE_CACHE:
+            return _COMPILER_PROBE_CACHE[cc]
+
+    from loopty.backends.disk_cache import compiler_identity
+    from loopty.backends.toolchain import compiler_kind
+
+    _resolved, version_line, _size, _mtime = compiler_identity(cc)
+    version_tag = version_line or Path(cc).name
+    kind = compiler_kind(version_tag)
+
+    base_code = (
+        "void _loopty_probe(int n, double *x) { "
+        "for (int i = 0; i < n; ++i) x[i] += 1.0; }\n"
+    )
+    if not _run_probe_compile(cc, base_code, ()):
+        with _CACHE_LOCK:
+            _COMPILER_PROBE_CACHE[cc] = None
+        return None
+
+    omp_code = (
+        "void _loopty_probe_omp(int n, double *x) {\n"
+        "  #pragma omp parallel for\n"
+        "  for (int i = 0; i < n; ++i) x[i] += 1.0;\n"
+        "}\n"
+    )
+    omp_simd_code = (
+        "void _loopty_probe_simd(int n, double *x) {\n"
+        "  #pragma omp simd\n"
+        "  for (int i = 0; i < n; ++i) x[i] += 1.0;\n"
+        "}\n"
+    )
+    supports_omp = _run_probe_compile(cc, omp_code, ("-fopenmp",))
+    supports_omp_simd = _run_probe_compile(cc, omp_simd_code, ("-fopenmp-simd",))
+    supports_native = _run_probe_compile(cc, base_code, ("-march=native",))
+    supports_contract = _run_probe_compile(cc, base_code, ("-ffp-contract=fast",))
+    supports_cx_limited = _run_probe_compile(cc, base_code, ("-fcx-limited-range",))
+
+    caps = CompilerCapabilities(
+        compiler=cc,
+        version_tag=version_tag,
+        supports_openmp=supports_omp,
+        supports_march_native=supports_native,
+        supports_fp_contract=supports_contract,
+        machine=platform.machine() or "unknown",
+        supports_cx_limited_range=supports_cx_limited,
+        supports_openmp_simd=supports_omp_simd,
+        kind=kind,
+    )
+    with _CACHE_LOCK:
+        _COMPILER_PROBE_CACHE[cc] = caps
+    return caps
+
+
+def native_c_available(
+    explicit_cc: str | None = None,
+    *,
+    env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+) -> bool:
+    """Return ``True`` when a working C99 compiler is available on the host."""
+    return probe_c_compiler(explicit_cc, env_vars=env_vars) is not None
+
+
+@lru_cache(maxsize=1)
+def host_cpu_fingerprint() -> str:
+    """Return a short hash of host CPU ISA features for ``-march=native`` isolation."""
+    parts: list[str] = [platform.machine() or "unknown"]
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.exists():
+        with contextlib.suppress(OSError):
+            raw = cpuinfo.read_text(encoding="utf-8", errors="ignore")
+            for line in raw.splitlines():
+                lower = line.lower()
+                if lower.startswith(("flags", "features")):
+                    _, _, vals = line.partition(":")
+                    parts.append(" ".join(sorted(vals.split())))
+                    break
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def clear_native_c_cache(*, remove_disk: bool = False) -> None:
+    """Clear in-memory Native-C caches (and optionally persistent ``native_libs``)."""
+    with _CACHE_LOCK:
+        _LOADED_LIB_CACHE.clear()
+        _SCHEDULE_KERNEL_CACHE.clear()
+        _COMPILER_PROBE_CACHE.clear()
+    if remove_disk:
+        from loopty.backends.disk_cache import clear_disk_cache
+
+        clear_disk_cache(tiers=("native_libs",))
+
+
+# }}}
+
+
+# {{{ C99 entrypoint parser & complex-scalar ABI shim
+
+
+def _parse_c_param(raw: str) -> CParamSpec:
+    """Parse one C99 function parameter emitted by :func:`loopty.emit_code`."""
+    import numpy as np
+
+    text = " ".join(raw.strip().split())
+    is_pointer = "*" in text
+    if is_pointer:
+        left, right = text.rsplit("*", 1)
+        rhs_tokens = [
+            tok
+            for tok in right.replace("__restrict__", " ")
+            .replace("restrict", " ")
+            .split()
+            if tok and tok != "const"
+        ]
+        if not rhs_tokens:
+            raise ValueError(f"cannot parse C pointer parameter name from {raw!r}")
+        name = rhs_tokens[-1]
+        lhs_tokens = [tok for tok in left.split() if tok]
+        is_const = "const" in lhs_tokens
+        type_str = " ".join(tok for tok in lhs_tokens if tok != "const")
+    else:
+        tokens = [tok for tok in text.split() if tok]
+        if len(tokens) < 2:
+            raise ValueError(f"cannot parse C scalar parameter from {raw!r}")
+        name = tokens[-1]
+        type_tokens = tokens[:-1]
+        is_const = "const" in type_tokens
+        type_str = " ".join(tok for tok in type_tokens if tok != "const")
+    dtype_name = _C_TYPE_TO_DTYPE_NAME.get(type_str)
+    if dtype_name is None:
+        raise ValueError(f"unsupported C parameter type {type_str!r} in {raw!r}")
+    return CParamSpec(
+        name=name,
+        dtype=np.dtype(dtype_name),
+        is_pointer=is_pointer,
+        is_const=is_const,
+    )
+
+
+def parse_c_entrypoint(c_source: str) -> tuple[str, tuple[CParamSpec, ...]]:
+    """Extract the exported C99 entrypoint name and parameter specs from *c_source*."""
+    matches = list(_C_ENTRY_RE.finditer(c_source))
+    if not matches:
+        raise ValueError(
+            "could not locate C99 void entrypoint in Loopty emitted code"
+        )
+    match = matches[-1]
+    func_name = match.group(1)
+    param_blob = match.group(2).strip()
+    if not param_blob or param_blob == "void":
+        return func_name, ()
+    params = tuple(_parse_c_param(part) for part in param_blob.split(","))
+    return func_name, params
+
+
+def _dtype_to_c_decl(spec: CParamSpec) -> str:
+    """Render a C99 parameter declaration for *spec* (used in ABI shims)."""
+    name_map = {
+        "float64": "double",
+        "float32": "float",
+        "complex128": "double _Complex",
+        "complex64": "float _Complex",
+        "int8": "int8_t",
+        "uint8": "uint8_t",
+        "int16": "int16_t",
+        "uint16": "uint16_t",
+        "int32": "int32_t",
+        "uint32": "uint32_t",
+        "int64": "int64_t",
+        "uint64": "uint64_t",
+        "bool": "bool",
+    }
+    base = name_map[spec.dtype.name]
+    if spec.is_pointer:
+        qual = " const" if spec.is_const else ""
+        return f"{base}{qual} *__restrict__ {spec.name}"
+    return f"{base} const {spec.name}"
+
+
+def _build_complex_scalar_shim(
+    func_name: str,
+    c_params: Sequence[CParamSpec],
+) -> tuple[str, str, list[Any]] | None:
+    """Return ``(abi_fn_name, shim_c_code, argtypes)`` when any scalar is complex.
+
+    Python's :mod:`ctypes` lacks portable value-passing support for ISO C99
+    ``float _Complex`` / ``double _Complex`` scalars across Python versions and
+    CPU ABIs. Passing ``(real, imag)`` real scalars into a tiny ISO C99 union
+    shim is 100% standard-conforming (§6.2.5p13), zero-allocation, and portable.
+    """
+    has_complex_scalar = any(
+        (not p.is_pointer) and p.dtype.kind == "c" for p in c_params
+    )
+    if not has_complex_scalar:
+        return None
+
+    abi_name = f"__loopty_abi_{func_name}"
+    shim_params: list[str] = []
+    argtypes: list[Any] = []
+    decls: list[str] = []
+    call_args: list[str] = []
+
+    for p in c_params:
+        if (not p.is_pointer) and p.dtype.kind == "c":
+            is_f32 = p.dtype.name == "complex64"
+            real_c = "float" if is_f32 else "double"
+            cpx_c = "float _Complex" if is_f32 else "double _Complex"
+            ctype = ctypes.c_float if is_f32 else ctypes.c_double
+            re_name = f"__loopty_re_{p.name}"
+            im_name = f"__loopty_im_{p.name}"
+            u_name = f"__loopty_u_{p.name}"
+            shim_params.append(f"{real_c} const {re_name}")
+            shim_params.append(f"{real_c} const {im_name}")
+            argtypes.extend((ctype, ctype))
+            decls.append(
+                f"  union {{ {real_c} _p[2]; {cpx_c} _z; }} {u_name} = "
+                f"{{{{ {re_name}, {im_name} }}}};"
+            )
+            call_args.append(f"{u_name}._z")
+        elif p.is_pointer:
+            shim_params.append(_dtype_to_c_decl(p))
+            argtypes.append(ctypes.c_void_p)
+            call_args.append(p.name)
+        else:
+            shim_params.append(_dtype_to_c_decl(p))
+            argtypes.append(_DTYPE_NAME_TO_CTYPES[p.dtype.name])
+            call_args.append(p.name)
+
+    shim_code = (
+        f"\nvoid {abi_name}({', '.join(shim_params)})\n{{\n"
+        + "\n".join(decls)
+        + f"\n  {func_name}({', '.join(call_args)});\n}}\n"
+    )
+    return abi_name, shim_code, argtypes
+
+
+# }}}
+
+
+# {{{ HostScratchPool
+
+
+class HostScratchPool:
+    """Reusable aligned host scratch buffer pool avoiding ``mmap``/page-fault churn.
+
+    Each named *slot* owns a byte buffer aligned to *alignment* bytes (default
+    64 bytes for AVX-512 cache-line alignment) that grows monotonically on
+    demand and is re-viewed as any contiguous shape/dtype on subsequent calls.
+    """
+
+    def __init__(self, *, alignment: int = 64) -> None:
+        if alignment <= 0 or (alignment & (alignment - 1)) != 0:
+            raise ValueError(
+                f"alignment must be a positive power of two, got {alignment}"
+            )
+        self._alignment = int(alignment)
+        self._bufs: dict[str, Any] = {}
+
+    @property
+    def alignment(self) -> int:
+        """Byte alignment guaranteed for every non-empty buffer view."""
+        return self._alignment
+
+    @property
+    def slots(self) -> tuple[str, ...]:
+        """Names of currently allocated scratch slots."""
+        return tuple(self._bufs.keys())
+
+    @property
+    def total_bytes(self) -> int:
+        """Total live byte capacity retained across all slots."""
+        return sum(int(buf.nbytes) for buf in self._bufs.values())
+
+    def __len__(self) -> int:
+        return len(self._bufs)
+
+    def __contains__(self, slot: object) -> bool:
+        return slot in self._bufs
+
+    def clear(self, slot: str | None = None) -> None:
+        """Release *slot*, or release all scratch slots when *slot* is ``None``."""
+        if slot is None:
+            self._bufs.clear()
+        else:
+            self._bufs.pop(slot, None)
+
+    def get(
+        self,
+        slot: str,
+        shape: tuple[int, ...] | int,
+        dtype: Any,
+        *,
+        zero: bool = False,
+    ) -> np.ndarray:
+        """Return an aligned C-contiguous view of *slot* with *shape* and *dtype*."""
+        import numpy as np
+
+        norm_shape = (int(shape),) if isinstance(shape, int) else tuple(
+            int(d) for d in shape
+        )
+        dt = np.dtype(dtype)
+        n_elems = int(math.prod(norm_shape))
+        nbytes = n_elems * dt.itemsize
+        if nbytes == 0:
+            return np.empty(norm_shape, dtype=dt)
+        raw = self._bufs.get(slot)
+        if raw is None or raw.nbytes < nbytes:
+            align = self._alignment
+            backing = np.empty(nbytes + align, dtype=np.uint8)
+            offset = (-int(backing.ctypes.data)) & (align - 1)
+            raw = backing[offset : offset + nbytes]
+            self._bufs[slot] = raw
+        view = raw[:nbytes].view(dt).reshape(norm_shape)
+        if zero:
+            view.fill(0)
+        return view
+
+
+# }}}
+
+
+# {{{ Metadata extraction from Schedule
+
+
+def _build_schedule_binding_metadata(
+    sched: Schedule,
+    c_params: Sequence[CParamSpec],
+) -> tuple[
+    dict[str, tuple[str, int]],
+    dict[str, tuple[tuple[str, int], ...]],
+    dict[str, str],
+    tuple[str, ...],
+    dict[str, tuple[tuple[Any, ...], Any]],
+    frozenset[str],
+]:
+    """Extract symbolic size sources, ragged maps, and heap temporaries from *sched*."""
+    c_param_names = {p.name for p in c_params}
+    term_param_names = tuple(name for name, _ in sched.term.params)
+    term_param_set = set(term_param_names)
+    written_set = frozenset(getattr(sched.lowering, "results", ()) or ())
+
+    ragged_map: dict[str, str] = dict(getattr(sched.lowering, "ragged", {}) or {})
+    offset_to_ragged: dict[str, str] = {}
+    for arr_name, off_name in ragged_map.items():
+        if off_name in c_param_names and off_name not in offset_to_ragged:
+            offset_to_ragged[off_name] = arr_name
+
+    # Map symbolic dimension names -> primary (param_name, axis_idx) AND all
+    # (param_name, axis_idx) occurrences for shape consistency verification.
+    # axis_idx == -1 means read len(offsets) - 1 from a ragged Rows/Arr argument.
+    size_sources: dict[str, tuple[str, int]] = {}
+    all_size_occ: dict[str, list[tuple[str, int]]] = {}
+    fallback_ragged_sources: dict[str, tuple[str, int]] = {}
+
+    for pname, ptype in sched.term.params:
+        axes = getattr(ptype, "axes", None)
+        ragged_flags = getattr(ptype, "ragged", None)
+        if axes is None:
+            continue
+        is_ragged_arr = bool(ragged_flags and any(ragged_flags))
+        for ax_idx, ax in enumerate(axes):
+            dim_name = getattr(ax, "name", None)
+            if not dim_name or dim_name in term_param_set:
+                continue
+            if ragged_flags and ragged_flags[ax_idx]:
+                continue
+            src = (pname, -1) if (is_ragged_arr and ax_idx == 0) else (pname, ax_idx)
+            if not is_ragged_arr or ax_idx == 0:
+                all_size_occ.setdefault(dim_name, []).append(src)
+            if dim_name not in c_param_names:
+                continue
+            if is_ragged_arr:
+                if ax_idx == 0 and dim_name not in fallback_ragged_sources:
+                    fallback_ragged_sources[dim_name] = (pname, -1)
+            elif dim_name not in size_sources:
+                size_sources[dim_name] = (pname, ax_idx)
+
+    for dim_name, src in fallback_ragged_sources.items():
+        size_sources.setdefault(dim_name, src)
+
+    # Also record dimensions that appear on multiple arrays even if specialized
+    # out of C params, so mismatched array shapes are always rejected.
+    size_checks: dict[str, tuple[tuple[str, int], ...]] = {
+        d: tuple(occ) for d, occ in all_size_occ.items() if len(occ) >= 2
+    }
+
+    # Promoted body-local temporaries (_off_the_stack adds them as pointer C args).
+    heap_temps: dict[str, tuple[tuple[Any, ...], Any]] = {}
+    for tname, ttype in getattr(sched.term, "temporaries", ()) or ():
+        if tname in c_param_names and tname not in term_param_set:
+            axes = tuple(getattr(ttype, "axes", ()) or ())
+            heap_temps[tname] = (axes, getattr(ttype, "dtype", None))
+
+    return (
+        size_sources,
+        size_checks,
+        offset_to_ragged,
+        term_param_names,
+        heap_temps,
+        written_set,
+    )
+
+
+def _eval_axis_extent(axis_expr: Any, sizes: Mapping[str, int]) -> int:
+    """Evaluate a symbolic temporary axis extent against *sizes*."""
+    if isinstance(axis_expr, int):
+        return int(axis_expr)
+    name = getattr(axis_expr, "name", None)
+    if isinstance(name, str) and name in sizes:
+        return int(sizes[name])
+    from pymbolic import evaluate
+
+    return int(evaluate(axis_expr, dict(sizes)))
+
+
+def _strides_compatible(
+    arr: Any,
+    stride_axes: Mapping[int, Any],
+) -> bool:
+    """Return ``True`` if *arr*'s memory layout can be passed zero-copy to C."""
+    if arr.size == 0 or arr.flags.c_contiguous:
+        return True
+    itemsize = int(arr.itemsize)
+    if itemsize <= 0:
+        return False
+    ndim = arr.ndim
+    running = 1
+    for ax in range(ndim - 1, -1, -1):
+        byte_stride = int(arr.strides[ax])
+        if byte_stride % itemsize != 0:
+            return False
+        elem_stride = byte_stride // itemsize
+        st_dt = stride_axes.get(ax)
+        if st_dt is not None:
+            if elem_stride < 0 and st_dt.kind != "i":
+                return False
+        elif int(arr.shape[ax]) > 1 and elem_stride != running:
+            return False
+        running *= int(arr.shape[ax])
+    return True
+
+
+def _unwrap_host_array(val: Any) -> tuple[Any, Any | None]:
+    """Unwrap a host array, :class:`~loopty.Rows`, or :class:`~loopty.Arr`.
+
+    Returns ``(values_array, offsets_or_None)``.
+    """
+    from loopty.backends.compiled import Rows
+
+    if isinstance(val, Rows):
+        return val.values, val.offsets
+    if hasattr(val, "is_ragged") and hasattr(val, "numpy"):
+        if val.is_ragged:
+            return val.numpy(), val.offsets
+        return val.numpy(), None
+    return val, None
+
+
+# }}}
+
+
+# {{{ BoundNativeCKernel & NativeCKernel
+
+
+class BoundNativeCKernel:
+    """Zero-overhead bound :class:`NativeCKernel` invocation over fixed buffers.
+
+    Verifies live buffer addresses, shapes, strides, dtypes, and writeability
+    via :func:`loopty.backends.compiled.check_buffers` before invoking the compiled C
+    function pointer directly.
+    """
+
+    __slots__ = ("_buffers", "_c_args", "_c_fn", "_kernel", "_lib", "_keepalive")
+
+    def __init__(
+        self,
+        kernel: NativeCKernel,
+        c_args: tuple[Any, ...],
+        buffers: list[tuple[Any, ...]],
+        keepalive: tuple[Any, ...],
+    ) -> None:
+        self._kernel = kernel
+        self._lib = kernel._lib
+        self._c_fn = kernel._c_fn
+        self._c_args = c_args
+        self._buffers = buffers
+        self._keepalive = keepalive
+
+    @property
+    def name(self) -> str:
+        return self._kernel.name
+
+    def __call__(self) -> None:
+        from loopty.backends.compiled import check_buffers
+
+        check_buffers(self._buffers)
+        self._c_fn(*self._c_args)
+        self._kernel.call_count += 1
+
+    def __repr__(self) -> str:
+        return f"<BoundNativeCKernel {self._kernel.name!r}>"
+
+
+class NativeCKernel:
+    """Zero-copy compiled Loopty ``target='c'`` kernel bound via :mod:`ctypes`.
+
+    Accepts host :class:`numpy.ndarray` objects, :class:`loopty.Rows` /
+    :class:`loopty.Arr` wrappers, and scalar values (including complex64 and
+    complex128 scalars). C-contiguous and stride-compatible inputs/outputs are
+    passed by raw pointer with zero copies; outputs are modified in place.
+    """
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        c_source: str,
+        so_path: Path,
+        compile_flags: tuple[str, ...],
+        c_params: tuple[CParamSpec, ...],
+        size_sources: Mapping[str, tuple[str, int]],
+        size_checks: Mapping[str, tuple[tuple[str, int], ...]],
+        offset_to_ragged_param: Mapping[str, str],
+        term_param_names: tuple[str, ...],
+        term_params: Mapping[str, Any],
+        ragged_map: Mapping[str, str],
+        written_names: frozenset[str],
+        heap_temps: Mapping[str, tuple[tuple[Any, ...], Any]],
+        lib: ctypes.CDLL,
+        c_fn: Any,
+        contract: CallContract | None = None,
+        check_contract: bool = True,
+        scratch_pool: HostScratchPool | None = None,
+        size_conditions: tuple[Any, ...],
+    ) -> None:
+        #: What the kernel requires of its sizes, and what its schedule assumed;
+        #: no default, so that no way of making a kernel can leave it out.
+        self._size_conditions = size_conditions
+        self.name = name
+        self.c_source = c_source
+        self.so_path = so_path
+        self.compile_flags = compile_flags
+        self.c_params = c_params
+        self._size_sources = dict(size_sources)
+        self._size_checks = tuple(size_checks.items())
+        self._offset_to_ragged = dict(offset_to_ragged_param)
+        self._term_param_names = term_param_names
+        self._term_params = dict(term_params)
+        self._ragged_map = dict(ragged_map)
+        self._written_names = written_names
+        self._heap_temps = dict(heap_temps)
+        # Keep the CDLL reference alive for the lifetime of this kernel.
+        self._lib = lib
+        self._c_fn = c_fn
+        self._contract = contract
+        self._check_contract = bool(check_contract)
+        self._scratch_pool = (
+            scratch_pool if scratch_pool is not None else HostScratchPool()
+        )
+        self.call_count: int = 0
+        #: Whether this process checked the kernel or loaded a kept check, and
+        #: why (:meth:`loopty.Kernel.compile_c`).
+        self.startup: str = "checked and compiled by this process"
+
+        # Whether any parameter has runtime value checks (Fin, Distinct, Ragged, Bool).
+        self._checked_params: tuple[str, ...] = (
+            tuple(
+                pname
+                for pname in term_param_names
+                if contract is not None and contract.properties(pname)
+            )
+            if contract is not None
+            else ()
+        )
+        self._has_contract_checks = bool(
+            self._check_contract and contract is not None and self._checked_params
+        )
+
+        # Map each pointer arg name -> {axis_idx: stride_dtype} for explicit strides.
+        pointer_names = {p.name for p in c_params if p.is_pointer}
+        stride_axes_by_array: dict[str, dict[int, Any]] = {}
+        for spec in c_params:
+            if not spec.is_pointer and spec.name not in self._size_sources:
+                sm = _STRIDE_PARAM_RE.match(spec.name)
+                if sm is not None and sm.group(1) in pointer_names:
+                    stride_axes_by_array.setdefault(sm.group(1), {})[
+                        int(sm.group(2))
+                    ] = spec.dtype
+        self._stride_axes_by_array = stride_axes_by_array
+
+        # Precompute per-C-arg dispatch descriptors for ultra-fast invocation.
+        # Kind codes:
+        #   0 = pointer array (dense or Rows.values)
+        #   1 = ragged offsets pointer (off_*)
+        #   2 = inferred size scalar from (param_name, axis_idx)
+        #   3 = explicit scalar argument (real/int/bool)
+        #   4 = element stride scalar (<arr>_stride<ax>)
+        #   5 = complex scalar argument (expanded to (re, im) via C99 ABI shim)
+        #   6 = promoted body-local heap temporary pointer (backed by HostScratchPool)
+        dispatch: list[tuple[int, str, Any, bool, str, int, Any]] = []
+        array_param_order: list[str] = []
+        explicit_override_names: set[str] = set()
+        for spec in c_params:
+            if spec.is_pointer:
+                if spec.name in self._offset_to_ragged:
+                    explicit_override_names.add(spec.name)
+                    dispatch.append(
+                        (
+                            1,
+                            spec.name,
+                            spec.dtype,
+                            True,
+                            self._offset_to_ragged[spec.name],
+                            0,
+                            ctypes.c_void_p,
+                        )
+                    )
+                elif spec.name in self._heap_temps:
+                    explicit_override_names.add(spec.name)
+                    dispatch.append(
+                        (
+                            6,
+                            spec.name,
+                            spec.dtype,
+                            False,
+                            spec.name,
+                            0,
+                            ctypes.c_void_p,
+                        )
+                    )
+                else:
+                    is_const = spec.is_const and (spec.name not in self._written_names)
+                    array_param_order.append(spec.name)
+                    dispatch.append(
+                        (
+                            0,
+                            spec.name,
+                            spec.dtype,
+                            is_const,
+                            spec.name,
+                            0,
+                            ctypes.c_void_p,
+                        )
+                    )
+            elif spec.name in self._size_sources:
+                explicit_override_names.add(spec.name)
+                src_param, ax_idx = self._size_sources[spec.name]
+                ctype = _DTYPE_NAME_TO_CTYPES[spec.dtype.name]
+                dispatch.append(
+                    (2, spec.name, spec.dtype, True, src_param, ax_idx, ctype)
+                )
+            else:
+                sm = _STRIDE_PARAM_RE.match(spec.name)
+                if sm is not None and sm.group(1) in pointer_names:
+                    explicit_override_names.add(spec.name)
+                    ctype = _DTYPE_NAME_TO_CTYPES[spec.dtype.name]
+                    dispatch.append(
+                        (
+                            4,
+                            spec.name,
+                            spec.dtype,
+                            True,
+                            sm.group(1),
+                            int(sm.group(2)),
+                            ctype,
+                        )
+                    )
+                elif spec.dtype.kind == "c":
+                    ctype = (
+                        ctypes.c_float
+                        if spec.dtype.name == "complex64"
+                        else ctypes.c_double
+                    )
+                    dispatch.append(
+                        (5, spec.name, spec.dtype, True, spec.name, 0, ctype)
+                    )
+                else:
+                    ctype = _DTYPE_NAME_TO_CTYPES[spec.dtype.name]
+                    dispatch.append(
+                        (3, spec.name, spec.dtype, True, spec.name, 0, ctype)
+                    )
+
+        self._dispatch = tuple(dispatch)
+        self._array_param_order = tuple(array_param_order)
+        self._explicit_override_names = frozenset(explicit_override_names)
+        # Single-slot shape-binding fast-path cache: (shape_sig, cached_scalars_map)
+        self._last_shape_plan: tuple[Any, dict[str, Any], dict[str, int]] | None = None
+
+    @property
+    def contract(self) -> CallContract | None:
+        """Runtime :class:`~loopty.backends.device_contract.CallContract` (if attached).
+        """
+        return self._contract
+
+    @property
+    def scratch_pool(self) -> HostScratchPool:
+        """Internal aligned :class:`HostScratchPool` backing body-local temps."""
+        return self._scratch_pool
+
+    def _clone_with_contract(
+        self,
+        contract: CallContract | None,
+        *,
+        check_contract: bool | None = None,
+    ) -> NativeCKernel:
+        return NativeCKernel(
+            name=self.name,
+            c_source=self.c_source,
+            so_path=self.so_path,
+            compile_flags=self.compile_flags,
+            c_params=self.c_params,
+            size_sources=self._size_sources,
+            size_checks=dict(self._size_checks),
+            offset_to_ragged_param=self._offset_to_ragged,
+            term_param_names=self._term_param_names,
+            term_params=self._term_params,
+            ragged_map=self._ragged_map,
+            written_names=self._written_names,
+            heap_temps=self._heap_temps,
+            lib=self._lib,
+            c_fn=self._c_fn,
+            contract=contract,
+            check_contract=(
+                self._check_contract
+                if check_contract is None
+                else bool(check_contract)
+            ),
+            scratch_pool=self._scratch_pool,
+            size_conditions=self._size_conditions,
+        )
+
+    def checking_once(self, *names: str) -> NativeCKernel:
+        """Return a view checking ``names`` once per live buffer (weakref-backed)."""
+        if self._contract is None:
+            return self
+        known = list(self._checked_params)
+        target_names = names or tuple(known)
+        unknown = [n for n in target_names if n not in known]
+        if unknown:
+            raise ValueError(
+                f"{unknown[0]} is not an argument of {self.name} whose values "
+                "a call checks; those are " + (", ".join(known) if known else "none")
+            )
+        return self._clone_with_contract(self._contract.checking_once(target_names))
+
+    def auto_checking_once(self) -> NativeCKernel:
+        """Return a view memoizing value checks for all read-only checked inputs."""
+        if self._contract is None:
+            return self
+        ro_checked = tuple(
+            n for n in self._checked_params if n not in self._written_names
+        )
+        if not ro_checked:
+            return self
+        return self._clone_with_contract(self._contract.checking_once(ro_checked))
+
+    def _normalize_call_kwargs(
+        self,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not args:
+            return kwargs
+        if len(args) > len(self._term_param_names):
+            raise TypeError(
+                f"{self.name} accepts at most {len(self._term_param_names)} "
+                f"positional arguments, got {len(args)}"
+            )
+        merged = dict(kwargs)
+        for pname, val in zip(self._term_param_names, args, strict=False):
+            if pname in merged:
+                raise TypeError(
+                    f"{self.name} received duplicate argument {pname!r}"
+                )
+            merged[pname] = val
+        return merged
+
+    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
+        assert self._contract is not None
+        from loopty.backends.compiled import Rows
+
+        supplied: dict[str, Any] = {}
+        for pname in self._term_param_names:
+            if pname not in kwargs:
+                continue
+            val = kwargs[pname]
+            if pname in self._ragged_map and not isinstance(val, Rows):
+                off_name = self._ragged_map[pname]
+                if off_name in kwargs and not (
+                    hasattr(val, "is_ragged") and val.is_ragged
+                ):
+                    val = Rows(val, offsets=kwargs[off_name])
+            supplied[pname] = val
+        self._contract.check(
+            self._term_params,
+            supplied,
+            self._ragged_map,
+            self._written_names,
+        )
+
+    def _resolve_inferred_sizes(
+        self,
+        kwargs: Mapping[str, Any],
+        unwrapped: Mapping[str, tuple[Any, Any | None]],
+    ) -> dict[str, int]:
+        sizes: dict[str, int] = {}
+        for dim_name, (src_param, ax_idx) in self._size_sources.items():
+            if dim_name in kwargs:
+                sizes[dim_name] = int(kwargs[dim_name])
+                continue
+            arr, off = unwrapped[src_param]
+            if ax_idx < 0:
+                if off is not None:
+                    sizes[dim_name] = max(0, int(off.shape[0]) - 1)
+                else:
+                    sizes[dim_name] = int(arr.shape[0])
+            else:
+                sizes[dim_name] = int(arr.shape[ax_idx])
+        return sizes
+
+    def _verify_size_consistency(
+        self,
+        unwrapped: Mapping[str, tuple[Any, Any | None]],
+    ) -> None:
+        for dim_name, occs in self._size_checks:
+            expected: int | None = None
+            first_label = ""
+            for pname, ax_idx in occs:
+                if pname not in unwrapped:
+                    continue
+                arr, off = unwrapped[pname]
+                if ax_idx < 0:
+                    if off is not None:
+                        ext = max(0, int(off.shape[0]) - 1)
+                    else:
+                        ext = int(arr.shape[0])
+                else:
+                    if ax_idx >= len(arr.shape):
+                        raise ValueError(
+                            f"argument {pname!r} of {self.name} has ndim="
+                            f"{len(arr.shape)}, expected at least {ax_idx + 1}"
+                        )
+                    ext = int(arr.shape[ax_idx])
+                if expected is None:
+                    expected = ext
+                    first_label = f"{pname}.shape[{ax_idx}]"
+                elif ext != expected:
+                    raise ValueError(
+                        f"dimension {dim_name!r} mismatch in {self.name}: "
+                        f"{first_label}={expected} != "
+                        f"{pname}.shape[{ax_idx}]={ext}"
+                    )
+
+    def _prepare_invocation(
+        self,
+        kwargs: Mapping[str, Any],
+        *,
+        for_bind: bool = False,
+    ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
+        import numpy as np
+
+        if self._size_conditions:
+            from loopty.ir.contract import resolve_sizes
+            from loopty.ir.size_conditions import check_size_conditions
+
+            check_size_conditions(
+                self.name,
+                self._size_conditions,
+                resolve_sizes(self._term_params, kwargs),
+            )
+        if self._has_contract_checks:
+            self._validate_contract(kwargs)
+
+        # Unwrap host array / Rows / Arr arguments once.
+        unwrapped: dict[str, tuple[Any, Any | None]] = {}
+        has_overrides = bool(self._explicit_override_names.intersection(kwargs))
+        shape_sig_parts: list[Any] | None = [] if not has_overrides else None
+
+        for pname in self._array_param_order:
+            val = kwargs[pname]
+            arr, off = _unwrap_host_array(val)
+            unwrapped[pname] = (arr, off)
+            if shape_sig_parts is not None:
+                if isinstance(arr, np.ndarray):
+                    off_shape = off.shape if isinstance(off, np.ndarray) else None
+                    shape_sig_parts.append(
+                        (
+                            arr.shape,
+                            arr.strides,
+                            arr.dtype,
+                            arr.flags.writeable,
+                            off_shape,
+                        )
+                    )
+                else:
+                    shape_sig_parts = None
+
+        # Shape-binding fast path: reuse precomputed ctypes size & stride objects
+        # whenever array shapes/strides/dtypes match the previous call.
+        cached_scalars: dict[str, Any] | None = None
+        sizes_map: dict[str, int] | None = None
+        shape_sig = tuple(shape_sig_parts) if shape_sig_parts is not None else None
+        plan = self._last_shape_plan
+        if shape_sig is not None and plan is not None and plan[0] == shape_sig:
+            cached_scalars = plan[1]
+            sizes_map = plan[2]
+        else:
+            if not has_overrides:
+                self._verify_size_consistency(unwrapped)
+            sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
+
+        c_args: list[Any] = []
+        keepalive: list[Any] = []
+        bound_arrays: dict[str, Any] = {}
+        bound_buffers: list[tuple[Any, ...]] = []
+        new_cached_scalars: dict[str, Any] | None = (
+            {} if (shape_sig is not None and cached_scalars is None) else None
+        )
+
+        for (
+            kind,
+            cname,
+            expected_dt,
+            is_const,
+            src_name,
+            ax_idx,
+            ctype,
+        ) in self._dispatch:
+            if kind == 0:
+                arr, _off = unwrapped[src_name]
+                if not isinstance(arr, np.ndarray):
+                    if not is_const:
+                        raise ValueError(
+                            f"output argument {src_name!r} of {self.name} must be a "
+                            f"writeable {expected_dt} ndarray, got "
+                            f"{type(arr).__name__}"
+                        )
+                    arr = np.ascontiguousarray(arr, dtype=expected_dt)
+                    keepalive.append(arr)
+                else:
+                    stride_axes = self._stride_axes_by_array.get(src_name, {})
+                    if not is_const and not arr.flags.writeable:
+                        raise ValueError(
+                            f"output argument {src_name!r} of {self.name} must be "
+                            "writeable"
+                        )
+                    if arr.dtype != expected_dt or not _strides_compatible(
+                        arr, stride_axes
+                    ):
+                        if not is_const:
+                            raise ValueError(
+                                f"output argument {src_name!r} of {self.name} must be "
+                                f"a C-contiguous {expected_dt} ndarray (or compiled "
+                                f"with strided=True), got dtype={arr.dtype} "
+                                f"c_contiguous={arr.flags.c_contiguous}"
+                            )
+                        arr = np.ascontiguousarray(arr, dtype=expected_dt)
+                        keepalive.append(arr)
+                bound_arrays[src_name] = arr
+                if for_bind and arr.size > 0:
+                    keepalive.append(arr)
+                    bound_buffers.append(
+                        (
+                            arr,
+                            int(arr.ctypes.data),
+                            arr.shape,
+                            arr.strides,
+                            arr.dtype,
+                            bool(arr.flags.writeable),
+                            bool(arr.flags.writeable and arr.flags.c_contiguous),
+                        )
+                    )
+                ptr = (
+                    _dummy_ptr(expected_dt) if arr.size == 0 else int(arr.ctypes.data)
+                )
+                c_args.append(ptr)
+            elif kind == 1:
+                if cname in kwargs:
+                    off_arr = kwargs[cname]
+                else:
+                    _vals, off_arr = unwrapped[src_name]
+                    if off_arr is None:
+                        raise TypeError(
+                            f"ragged parameter {src_name!r} of {self.name} expects "
+                            f"loopty.Rows/Arr or explicit {cname!r}"
+                        )
+                if (
+                    not isinstance(off_arr, np.ndarray)
+                    or off_arr.dtype != expected_dt
+                    or not off_arr.flags.c_contiguous
+                ):
+                    off_arr = np.ascontiguousarray(off_arr, dtype=expected_dt)
+                    keepalive.append(off_arr)
+                if for_bind and off_arr.size > 0:
+                    keepalive.append(off_arr)
+                    bound_buffers.append(
+                        (
+                            off_arr,
+                            int(off_arr.ctypes.data),
+                            off_arr.shape,
+                            off_arr.strides,
+                            off_arr.dtype,
+                            bool(off_arr.flags.writeable),
+                            bool(
+                                off_arr.flags.writeable and off_arr.flags.c_contiguous
+                            ),
+                        )
+                    )
+                ptr = (
+                    _dummy_ptr(expected_dt)
+                    if off_arr.size == 0
+                    else int(off_arr.ctypes.data)
+                )
+                c_args.append(ptr)
+            elif kind == 2:
+                if cached_scalars is not None and cname in cached_scalars:
+                    c_args.append(cached_scalars[cname])
+                else:
+                    sz = sizes_map[cname]
+                    cval = ctype(sz)
+                    if new_cached_scalars is not None:
+                        new_cached_scalars[cname] = cval
+                    c_args.append(cval)
+            elif kind == 4:
+                if cached_scalars is not None and cname in cached_scalars:
+                    c_args.append(cached_scalars[cname])
+                else:
+                    if cname in kwargs:
+                        st_val = int(kwargs[cname])
+                    else:
+                        arr_s = bound_arrays[src_name]
+                        if arr_s.size == 0 or arr_s.flags.c_contiguous:
+                            st_val = int(math.prod(arr_s.shape[ax_idx + 1 :]))
+                        else:
+                            st_val = int(arr_s.strides[ax_idx]) // int(arr_s.itemsize)
+                    cval = ctype(st_val)
+                    if new_cached_scalars is not None:
+                        new_cached_scalars[cname] = cval
+                    c_args.append(cval)
+            elif kind == 5:
+                cpx_val = complex(kwargs[src_name])
+                c_args.append(ctype(cpx_val.real))
+                c_args.append(ctype(cpx_val.imag))
+            elif kind == 6:
+                if cname in kwargs:
+                    tmp_arr = kwargs[cname]
+                    if (
+                        not isinstance(tmp_arr, np.ndarray)
+                        or tmp_arr.dtype != expected_dt
+                        or not tmp_arr.flags.c_contiguous
+                    ):
+                        raise ValueError(
+                            f"temporary buffer {cname!r} of {self.name} must be a "
+                            f"C-contiguous {expected_dt} ndarray"
+                        )
+                else:
+                    axis_exprs, _tdt = self._heap_temps[cname]
+                    tshape = tuple(
+                        _eval_axis_extent(ax, sizes_map) for ax in axis_exprs
+                    )
+                    tmp_arr = self._scratch_pool.get(cname, tshape, expected_dt)
+                bound_arrays[cname] = tmp_arr
+                keepalive.append(tmp_arr)
+                ptr = (
+                    _dummy_ptr(expected_dt)
+                    if tmp_arr.size == 0
+                    else int(tmp_arr.ctypes.data)
+                )
+                c_args.append(ptr)
+            else:
+                scalar_val = kwargs[src_name]
+                if expected_dt.kind in ("i", "u"):
+                    c_args.append(ctype(int(scalar_val)))
+                elif expected_dt.kind == "b":
+                    c_args.append(ctype(bool(scalar_val)))
+                else:
+                    c_args.append(ctype(float(scalar_val)))
+
+        if new_cached_scalars is not None and shape_sig is not None:
+            self._last_shape_plan = (shape_sig, new_cached_scalars, sizes_map)
+
+        return c_args, keepalive, bound_buffers
+
+    def bind(self, *args: Any, **kwargs: Any) -> BoundNativeCKernel:
+        """Bind fixed host arrays once and return a zero-overhead callable."""
+        merged = self._normalize_call_kwargs(args, kwargs)
+        c_args, keepalive, bound_buffers = self._prepare_invocation(
+            merged, for_bind=True
+        )
+        return BoundNativeCKernel(
+            self,
+            tuple(c_args),
+            bound_buffers,
+            tuple(keepalive),
+        )
+
+    def __call__(self, *args: Any, **kwargs: Any) -> None:
+        """Invoke the compiled native-C kernel in place on host NumPy buffers."""
+        merged = self._normalize_call_kwargs(args, kwargs)
+        c_args, _keepalive, _buffers = self._prepare_invocation(merged, for_bind=False)
+        self._c_fn(*c_args)
+        self.call_count += 1
+
+    def __repr__(self) -> str:
+        return f"<NativeCKernel {self.name!r} flags={list(self.compile_flags)!r}>"
+
+
+# }}}
+
+
+# {{{ Compilation & persistent disk caching
+
+
+def _emit_schedule_c_source(
+    sched: Schedule,
+    *,
+    strided: bool | Sequence[str] = False,
+) -> str:
+    """Emit C99 source for *sched*, optionally promoting selected args to strided."""
+    if not strided:
+        from loopty.backends.executor import emit_code
+
+        return emit_code(sched)
+
+    import loopy as lp
+
+    from loopty.backends.executor import _off_the_stack, _resolve
+    from loopty.verify.isl_reading import declining
+    from loopty.verify.refusal import naming_the_fix
+
+    sched.require_buildable()
+    term, kernel, lowering, _target = _resolve(sched, "c", running=False)
+    kernel, _heap = _off_the_stack(kernel, term)
+
+    ragged_names = set(getattr(lowering, "ragged", {}) or {})
+    if strided is True:
+        target_names: set[str] | None = None
+    elif isinstance(strided, str):
+        target_names = {strided}
+    else:
+        target_names = set(strided)
+
+    entry = kernel.default_entrypoint
+    new_args = []
+    for arg in entry.args:
+        if (
+            isinstance(arg, lp.ArrayArg)
+            and arg.name not in ragged_names
+            and (target_names is None or arg.name in target_names)
+        ):
+            ndim = len(arg.shape) if isinstance(arg.shape, tuple) else 1
+            if ndim >= 1:
+                arg = arg.copy(dim_tags=tuple("stride:auto" for _ in range(ndim)))
+        new_args.append(arg)
+    kernel = kernel.with_kernel(entry.copy(args=new_args))
+    with declining(), naming_the_fix(lowering):
+        return lp.generate_code_v2(kernel).device_code()
+
+
+def _resolve_compile_flags(
+    sched: Schedule,
+    c_source: str,
+    caps: CompilerCapabilities,
+    *,
+    native: bool | None,
+    openmp: bool,
+    contract: bool | None,
+    opt_level: int,
+    fast_math: bool | None,
+    math_policy: Any,
+    extra_flags: Sequence[str],
+) -> tuple[str, ...]:
+    """Compute validated C99 compiler flags honoring exactness and host capabilities."""
+    from loopty.backends.fast_math import MathPolicy, c_compiler_flags, math_policy_for
+    from loopty.backends.lower import allows_contraction
+
+    entry = getattr(getattr(sched, "kernel", None), "default_entrypoint", None)
+    sched_opts = tuple(
+        getattr(getattr(entry, "options", None), "build_options", ()) or ()
+    )
+    is_exact = ("-ffp-contract=off" in sched_opts) or (
+        not allows_contraction(sched.term)
+    )
+
+    if math_policy is not None and not isinstance(math_policy, MathPolicy):
+        raise TypeError(
+            "math_policy must be a MathPolicy or None, "
+            f"got {type(math_policy).__name__}"
+        )
+
+    want_native = ("-march=native" in sched_opts) if native is None else bool(native)
+    flags: list[str] = [
+        "-std=c99",
+        f"-O{int(opt_level)}",
+        "-fno-math-errno",
+        "-fno-trapping-math",
+        "-shared",
+        "-fPIC",
+    ]
+    if want_native and caps.supports_march_native:
+        flags.append("-march=native")
+
+    if openmp:
+        has_parallel_omp = any(
+            tok in c_source
+            for tok in (
+                "#pragma omp parallel",
+                "#pragma omp for",
+                "#pragma omp atomic",
+            )
+        )
+        if has_parallel_omp and caps.supports_openmp:
+            flags.append("-fopenmp")
+        elif "#pragma omp simd" in c_source:
+            if caps.supports_openmp_simd:
+                flags.append("-fopenmp-simd")
+            elif caps.supports_openmp:
+                flags.append("-fopenmp")
+        elif "#pragma omp" in c_source and caps.supports_openmp:
+            flags.append("-fopenmp")
+
+    if math_policy is not None:
+        eff_policy = math_policy_for(
+            sched, target="c", exactness=math_policy.exactness
+        )
+        for flag in c_compiler_flags(eff_policy):
+            if flag not in flags:
+                flags.append(flag)
+    elif fast_math is True:
+        eff_policy = math_policy_for(sched, target="c", exactness="approx")
+        for flag in c_compiler_flags(eff_policy):
+            if flag not in flags:
+                flags.append(flag)
+        if contract is False and caps.supports_fp_contract:
+            flags.append("-ffp-contract=off")
+    else:
+        if contract is True and is_exact:
+            raise ValueError("an exact output forbids floating-point contraction")
+        allow_contract = (not is_exact) if contract is None else bool(contract)
+        if is_exact and "-fno-fast-math" not in flags:
+            flags.append("-fno-fast-math")
+        if caps.supports_fp_contract:
+            flags.append(
+                "-ffp-contract=fast" if allow_contract else "-ffp-contract=off"
+            )
+
+    if caps.supports_cx_limited_range and not is_exact:
+        if "-fcx-limited-range" not in flags:
+            flags.append("-fcx-limited-range")
+
+    for flag in extra_flags:
+        s = str(flag)
+        if s and s not in flags:
+            flags.append(s)
+
+    return tuple(flags)
+
+
+def _build_contract(
+    sched: Schedule,
+    *,
+    checking_once: Any,
+    check_contract: bool,
+) -> CallContract | None:
+    if not check_contract:
+        return None
+    from loopty.backends.compiled import _normalize_checking_once
+    from loopty.backends.device_contract import CallContract
+
+    term_types = dict(sched.term.params)
+    written = frozenset(getattr(sched.lowering, "results", ()) or ())
+    base = CallContract(term_types, queue=None)
+    once_key = _normalize_checking_once(checking_once)
+    if once_key is True:
+        ro_checked = tuple(
+            name for name in term_types if name not in written and base.properties(name)
+        )
+        return base.checking_once(ro_checked) if ro_checked else base
+    if once_key:
+        return base.checking_once(once_key)
+    return base
+
+
+def compile_native_c(
+    sched: Schedule,
+    *,
+    native: bool | None = True,
+    openmp: bool = True,
+    contract: bool | None = None,
+    opt_level: int = 3,
+    fast_math: bool | None = None,
+    math_policy: Any = None,
+    checking_once: Any = True,
+    check_contract: bool = True,
+    strided: bool | Sequence[str] = False,
+    extra_flags: Sequence[str] = (),
+    explicit_cc: str | None = None,
+    env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+) -> NativeCKernel:
+    """Compile a checked Loopty ``target='c'`` :class:`~loopty.Schedule` to native C.
+
+    Reuses :mod:`loopty.backends.disk_cache` (Tier 1 ``native_libs/``) for instant
+    cross-process cold starts and invokes compiled kernels zero-copy via
+    :mod:`ctypes`.
+
+    Parameters
+    ----------
+    sched:
+        A buildable :class:`~loopty.Schedule` targeting ``'c'`` (retargeted
+        automatically if currently on another target).
+    native:
+        Pass ``-march=native`` when supported by the host compiler (default
+        ``True``). Pass ``False`` for a portable binary, or ``None`` to inherit
+        from :meth:`~loopty.Schedule.with_host_isa`.
+    openmp:
+        Pass ``-fopenmp`` / ``-fopenmp-simd`` when emitted C contains OpenMP
+        pragmas and the compiler supports them (default ``True``).
+    contract:
+        Floating-point FMA contraction override (``True`` / ``False`` / ``None``).
+        Refused if ``True`` on an ``exact`` kernel.
+    opt_level:
+        C compiler optimization level (default ``3`` for ``-O3``).
+    fast_math:
+        Optional fast-math override (refused on ``exact`` kernels).
+    math_policy:
+        Optional :class:`~loopty.backends.fast_math.MathPolicy`.
+    checking_once:
+        Controls weakref-backed once-per-buffer contract validation: ``True``
+        (default) automatically checks read-only checked inputs once per live
+        buffer; ``False`` re-checks on every call; a parameter name or sequence
+        of names checks those specific parameters once.
+    check_contract:
+        When ``True`` (default), enforce Loopty runtime contracts (index bounds,
+        CSR offset monotonicity) on checked parameters.
+    strided:
+        ``False`` (default) compiles with the schedule's native layouts. Pass
+        ``True`` or a sequence of array parameter names to emit runtime
+        ``<arr>_stride<ax>`` parameters for zero-copy strided NumPy views.
+    extra_flags:
+        Additional C compiler flags appended to the compile command.
+    explicit_cc:
+        Optional explicit C compiler executable path.
+    env_vars:
+        Environment variable names checked for compiler discovery.
+    """
+    if sched.target != "c":
+        sched = sched.retarget("c")
+    ok, reason = sched.buildable
+    if not ok:
+        raise RuntimeError(f"Loopty C schedule is not buildable: {reason}")
+
+    caps = probe_c_compiler(explicit_cc, env_vars=env_vars)
+    if caps is None:
+        raise NativeCUnavailableError(
+            "No working C99 compiler found for native C execution; "
+            "install gcc or clang, or set LOOPTY_CC/CC."
+        )
+
+    c_source = _emit_schedule_c_source(sched, strided=strided)
+    func_name, c_params = parse_c_entrypoint(c_source)
+
+    flags_tuple = _resolve_compile_flags(
+        sched,
+        c_source,
+        caps,
+        native=native,
+        openmp=openmp,
+        contract=contract,
+        opt_level=opt_level,
+        fast_math=fast_math,
+        math_policy=math_policy,
+        extra_flags=extra_flags,
+    )
+
+    shim_info = _build_complex_scalar_shim(func_name, c_params)
+    if shim_info is not None:
+        abi_fn_name, shim_code, argtypes = shim_info
+        compile_source = c_source + shim_code
+    else:
+        abi_fn_name = func_name
+        compile_source = c_source
+        argtypes = [
+            ctypes.c_void_p if p.is_pointer else _DTYPE_NAME_TO_CTYPES[p.dtype.name]
+            for p in c_params
+        ]
+
+    from loopty.backends.disk_cache import (
+        cache_root,
+        get_native_lib,
+        native_lib_key,
+        put_native_lib,
+    )
+
+    cpu_tag = host_cpu_fingerprint() if ("-march=native" in flags_tuple) else "generic"
+    disk_key = native_lib_key(
+        cc=caps.compiler,
+        c_source=compile_source,
+        cflags=flags_tuple,
+        libraries=("m",),
+        fn_name=abi_fn_name,
+        kind="native_c_so",
+        extra={"cpu": cpu_tag},
+    )
+    root = cache_root()
+    mem_key = (str(root) if root is not None else None, disk_key, abi_fn_name)
+
+    with _CACHE_LOCK:
+        loaded = _LOADED_LIB_CACHE.get(mem_key)
+
+    if loaded is not None:
+        lib, c_fn, so_path, eff_flags = loaded
+    else:
+        eff_flags = flags_tuple
+        so_path_opt: Path | None = (
+            get_native_lib(disk_key, suffix=_SHARED_LIB_SUFFIX)
+            if root is not None
+            else None
+        )
+        lib = None
+        if so_path_opt is not None:
+            try:
+                lib = ctypes.CDLL(str(so_path_opt))
+                meta_path = so_path_opt.with_suffix(".meta.json")
+                if meta_path.is_file():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta.get("effective_flags"), list):
+                        eff_flags = tuple(str(f) for f in meta["effective_flags"])
+            except OSError:
+                with contextlib.suppress(OSError):
+                    so_path_opt.unlink(missing_ok=True)
+                so_path_opt = None
+                lib = None
+
+        if lib is None:
+            with tempfile.TemporaryDirectory(prefix="loopty_native_c_") as build_dir:
+                bdir = Path(build_dir)
+                safe_prefix = re.sub(r"[^A-Za-z0-9_]+", "_", func_name)[:48] or "kernel"
+                c_tmp = bdir / f"{safe_prefix}.c"
+                so_tmp = bdir / f"{safe_prefix}{_SHARED_LIB_SUFFIX}"
+                c_tmp.write_text(compile_source, encoding="utf-8")
+
+                cmd = [
+                    caps.compiler,
+                    *eff_flags,
+                    str(c_tmp),
+                    "-o",
+                    str(so_tmp),
+                    "-lm",
+                ]
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=120,
+                )
+                if proc.returncode != 0 and "-fopenmp-simd" in eff_flags:
+                    fallback_flags = tuple(
+                        "-fopenmp" if f == "-fopenmp-simd" else f for f in eff_flags
+                    )
+                    if caps.supports_openmp:
+                        cmd = [
+                            caps.compiler,
+                            *fallback_flags,
+                            str(c_tmp),
+                            "-o",
+                            str(so_tmp),
+                            "-lm",
+                        ]
+                        proc = subprocess.run(
+                            cmd,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=120,
+                        )
+                        if proc.returncode == 0:
+                            eff_flags = fallback_flags
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"Native-C compilation failed for {func_name!r} "
+                        f"with {' '.join(cmd)}:\n{proc.stderr}"
+                    )
+
+                stored = (
+                    put_native_lib(
+                        disk_key,
+                        so_tmp,
+                        suffix=_SHARED_LIB_SUFFIX,
+                        meta={
+                            "fn_name": abi_fn_name,
+                            "cc": caps.compiler,
+                            "effective_flags": list(eff_flags),
+                        },
+                    )
+                    if root is not None
+                    else None
+                )
+                if stored is not None:
+                    so_path_opt = stored
+                else:
+                    eph_dir = _ephemeral_build_dir()
+                    so_path_opt = (
+                        eph_dir / f"{safe_prefix}_{disk_key[:16]}{_SHARED_LIB_SUFFIX}"
+                    )
+                    shutil.copy2(so_tmp, so_path_opt)
+                lib = ctypes.CDLL(str(so_path_opt))
+
+        assert so_path_opt is not None
+        so_path = so_path_opt
+        c_fn = getattr(lib, abi_fn_name)
+        c_fn.restype = None
+        c_fn.argtypes = argtypes
+        with _CACHE_LOCK:
+            _LOADED_LIB_CACHE[mem_key] = (lib, c_fn, so_path, eff_flags)
+
+    (
+        size_sources,
+        size_checks,
+        offset_to_ragged,
+        term_param_names,
+        heap_temps,
+        written_names,
+    ) = _build_schedule_binding_metadata(sched, c_params)
+
+    call_contract = _build_contract(
+        sched,
+        checking_once=checking_once,
+        check_contract=check_contract,
+    )
+
+    from loopty.ir.size_conditions import assumed
+
+    return NativeCKernel(
+        name=func_name,
+        c_source=c_source,
+        so_path=so_path,
+        compile_flags=eff_flags,
+        c_params=c_params,
+        size_sources=size_sources,
+        size_checks=size_checks,
+        offset_to_ragged_param=offset_to_ragged,
+        term_param_names=term_param_names,
+        term_params=dict(sched.term.params),
+        ragged_map=dict(getattr(sched.lowering, "ragged", {}) or {}),
+        written_names=written_names,
+        heap_temps=heap_temps,
+        lib=lib,
+        c_fn=c_fn,
+        contract=call_contract,
+        check_contract=check_contract,
+        size_conditions=assumed(sched.term, sched.assumptions),
+    )
+
+
+def cached_native_c_kernel(
+    cache_key: tuple[Any, ...],
+    schedule_builder: Callable[[], Schedule],
+    *,
+    native: bool | None = True,
+    openmp: bool = True,
+    contract: bool | None = None,
+    opt_level: int = 3,
+    fast_math: bool | None = None,
+    math_policy: Any = None,
+    checking_once: Any = True,
+    check_contract: bool = True,
+    strided: bool | Sequence[str] = False,
+    extra_flags: Sequence[str] = (),
+    explicit_cc: str | None = None,
+    env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+) -> NativeCKernel:
+    """Look up or compile a :class:`NativeCKernel` keyed by *cache_key*."""
+    with _CACHE_LOCK:
+        existing = _SCHEDULE_KERNEL_CACHE.get(cache_key)
+    if existing is not None:
+        return existing
+    sched = schedule_builder()
+    compiled = compile_native_c(
+        sched,
+        native=native,
+        openmp=openmp,
+        contract=contract,
+        opt_level=opt_level,
+        fast_math=fast_math,
+        math_policy=math_policy,
+        checking_once=checking_once,
+        check_contract=check_contract,
+        strided=strided,
+        extra_flags=extra_flags,
+        explicit_cc=explicit_cc,
+        env_vars=env_vars,
+    )
+    with _CACHE_LOCK:
+        _SCHEDULE_KERNEL_CACHE[cache_key] = compiled
+    return compiled
+
+
+# {{{ one kernel, checked once for every process
+
+
+def compile_kernel(
+    kernel: Any, schedule: Any, options: Mapping[str, Any]
+) -> NativeCKernel:
+    """:meth:`loopty.Kernel.compile_c`: the kept kernel, or a new check and build."""
+    from loopty.backends.disk_cache import cache_root
+    from loopty.backends.kernel_key import NoKey, kernel_key
+
+    if schedule is not None and not callable(schedule):
+        raise TypeError(
+            f"compile_c takes a function that is given the schedule and returns the "
+            f"one to build, as in compile_c(lambda s: s.tile(...)), and was given "
+            f"{schedule!r}. A schedule that is already made has its own "
+            "compile_c(): my_schedule.compile_c()"
+        )
+    cc = find_c_compiler(
+        options.get("explicit_cc"),
+        env_vars=options.get("env_vars", ("LOOPTY_CC", "CC")),
+    )
+
+    def key() -> str:
+        if cache_root() is None:
+            raise NoKey("the disk cache is off")
+        if cc is None:
+            raise NoKey("there is no C compiler")
+        return kernel_key(kernel, schedule, options, cc)
+
+    why = "nothing was kept for it yet"
+    entry: str | None = None
+    try:
+        entry = key()
+    except NoKey as exc:
+        why = f"its check cannot be kept: {exc}"
+    if entry is not None:
+        kept = _load_kept(entry)
+        if kept is not None:
+            return kept
+
+    from loopty.schedule import Schedule
+
+    made = Schedule(kernel, target="c")
+    if schedule is not None:
+        made = schedule(made)
+        if not isinstance(made, Schedule):
+            raise TypeError(
+                "the function given to compile_c returns the schedule to build, and "
+                f"returned {made!r}. End it with the schedule, as in "
+                "lambda s: s.tile(...)"
+            )
+    compiled = compile_native_c(made, **options)
+    if entry is not None:
+        # Read again: a check that changed what it was made from is not kept.
+        try:
+            if key() != entry:
+                why = (
+                    "its check cannot be kept: something the kernel uses changed "
+                    "while it was checked"
+                )
+            elif not _keep(entry, compiled):
+                why = "its check could not be written to the disk cache"
+        except NoKey as exc:
+            why = f"its check cannot be kept: {exc}"
+    compiled.startup = f"checked and compiled by this process: {why}"
+    return compiled
+
+
+#: What a later process finds for itself: the library, its function, and the
+#: contract, which is kept by its types.
+_FOUND_AGAIN = frozenset({"so_path", "lib", "c_fn", "contract", "scratch_pool"})
+
+
+def _part(kernel: NativeCKernel, name: str) -> Any:
+    """What ``kernel`` was made with as its argument ``name``.
+
+    An argument that is not found raises, so that a kernel is not kept without it.
+    """
+    if name == "offset_to_ragged_param":
+        return kernel._offset_to_ragged
+    if name == "size_checks":
+        return dict(kernel._size_checks)
+    held = f"_{name}"
+    return getattr(kernel, held if hasattr(kernel, held) else name)
+
+
+def _keep(entry: str, kernel: NativeCKernel) -> bool:
+    """Keep what a later process needs to call ``kernel``; whether it was kept."""
+    from loopty.backends import build_cache
+    from loopty.backends.disk_cache import get_native_lib, put_checked_kernel
+
+    library = kernel.so_path
+    contract = kernel._contract
+    try:
+        if get_native_lib(library.stem, suffix=_SHARED_LIB_SUFFIX) != library:
+            return False  # built in a directory that goes with the process
+        values = {
+            name: _part(kernel, name)
+            for name in inspect.signature(NativeCKernel).parameters
+            if name not in _FOUND_AGAIN
+        }
+        values |= {
+            "contract": None
+            if contract is None
+            else (contract.types, tuple(sorted(contract.once))),
+            "library": (library.stem, _digest_of(library)),
+        }
+        data = _pickled(values)
+        # A type that does not come back as it was is not kept.
+        before = build_cache.digest(values)
+        if before is None or build_cache.digest(pickle.loads(data)) != before:
+            return False
+    except Exception:  # noqa: BLE001 - what cannot be kept is checked next time
+        return False
+    return put_checked_kernel(entry, data)
+
+
+def _pickled(values: Any) -> bytes:
+    """``values`` pickled, with expressions by their fields.
+
+    pymbolic's own reduction of an expression warns that it is deprecated.
+    """
+    import io
+
+    import pymbolic.primitives as prim
+
+    class Pickler(pickle.Pickler):
+        def reducer_override(self, obj: Any) -> Any:
+            if isinstance(obj, prim.ExpressionNode) and is_dataclass(obj):
+                return type(obj), tuple(getattr(obj, f.name) for f in fields(obj))
+            return NotImplemented
+
+    out = io.BytesIO()
+    Pickler(out, protocol=pickle.HIGHEST_PROTOCOL).dump(values)
+    return out.getvalue()
+
+
+def _load_kept(entry: str) -> NativeCKernel | None:
+    """The kernel kept under ``entry``, or ``None`` when any part of it is not whole."""
+    from loopty.backends.disk_cache import get_checked_kernel, get_native_lib
+
+    data = get_checked_kernel(entry)
+    if data is None:
+        return None
+    try:
+        values = pickle.loads(data)
+        stem, digest = values.pop("library")
+        types_and_once = values.pop("contract")
+        library = get_native_lib(stem, suffix=_SHARED_LIB_SUFFIX)
+        if library is None:
+            return None
+        if _digest_of(library) != digest:
+            library.unlink(missing_ok=True)  # damaged, and no use to a build either
+            return None
+        shim = _build_complex_scalar_shim(values["name"], values["c_params"])
+        if shim is None:
+            symbol = values["name"]
+            argtypes = [
+                ctypes.c_void_p if p.is_pointer else _DTYPE_NAME_TO_CTYPES[p.dtype.name]
+                for p in values["c_params"]
+            ]
+        else:
+            symbol, _code, argtypes = shim
+        lib = ctypes.CDLL(str(library))
+        c_fn = getattr(lib, symbol)
+        c_fn.restype = None
+        c_fn.argtypes = argtypes
+        contract = None
+        if types_and_once is not None:
+            from loopty.backends.device_contract import CallContract
+
+            contract = CallContract(types_and_once[0], once=types_and_once[1])
+        kernel = NativeCKernel(
+            **values, so_path=library, lib=lib, c_fn=c_fn, contract=contract
+        )
+    except Exception:  # noqa: BLE001 - an entry not read back is checked again
+        return None
+    kernel.startup = "loaded: an earlier process checked and compiled it"
+    return kernel
+
+
+def _digest_of(path: Path) -> str:
+    return hashlib.blake2b(path.read_bytes(), digest_size=24).hexdigest()
+
+
+# }}}

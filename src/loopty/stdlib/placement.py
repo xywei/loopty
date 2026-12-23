@@ -10,19 +10,20 @@ from types import MappingProxyType
 import islpy as isl
 from pymbolic import evaluate
 
-from loopty import Schedule, window
-from loopty.effects import Event
-from loopty.execution import ExecutionPlan
-from loopty.footprints import grouped, points_at
-from loopty.handles import Array, Loop
-from loopty.instructions import Group
+from loopty import Schedule
+from loopty.ir.handles import Array, Loop
+from loopty.ir.term import ArrType
+from loopty.pipeline.effects import Event
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group
+from loopty.pipeline.transfers import Space
+from loopty.schedule.footprints import grouped, points_at
 from loopty.stdlib._common import check_int, check_name, check_sizes, isl_val
 from loopty.stdlib.batches import Batch
 from loopty.stdlib.physical import View
 from loopty.stdlib.progress import Protocol, handoff
 from loopty.stdlib.topology import Topology
-from loopty.term import ArrType
-from loopty.transfers import Space
+from loopty.verify import window
 
 
 @dataclass(frozen=True)

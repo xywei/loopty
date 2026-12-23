@@ -15,7 +15,7 @@ import pytest
 from lanky.prelude import Fin
 from lanky.terms import Sum, Var, render
 
-from loopty.hypotheses import _apply, _Matcher
+from loopty.verify.hypotheses import _apply, _Matcher
 
 FamilyValue = pytest.importorskip(
     "lanky.matching", reason="the higher-order rule is lanky.matching's"

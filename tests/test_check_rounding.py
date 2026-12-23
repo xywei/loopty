@@ -10,7 +10,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, dims, kernel
 from loopty.math import where
-from loopty.tools import check_rounding
+from loopty.perf.tools import check_rounding
 
 pytest.importorskip("mpmath")
 
