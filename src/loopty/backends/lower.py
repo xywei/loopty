@@ -385,7 +385,7 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         if not children:
             return identity
         if len(children) == 1 and self.infer_type(children[0]).numpy_dtype == dtype:
-            return self.rec(children[0], type_context)
+            return self.rec(children[0], "i")
         if all(isinstance(child, int | np.integer) for child in children):
             # OpenCL array dimensions at file scope must be integer constant
             combine = sum if isinstance(expr, prim.Sum) else math.prod
@@ -397,9 +397,10 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         name = self.kernel.target.dtype_to_typename(lp.types.NumpyType(dtype))
         work = "ulong" if dtype.itemsize == 8 else "uint"
         convert = prim.Variable(f"convert_{work}")
-        operands = tuple(
-            convert(self.rec(child, type_context)) for child in children
-        )
+        # The operands are integers, also inside a floating-point expression.
+        # Its context would write -1 as -1.0, and OpenCL does not define what
+        # convert_uint gives for a negative number that is not an integer type.
+        operands = tuple(convert(self.rec(child, "i")) for child in children)
         total = type(expr)(operands)
         if dtype.itemsize < 4:
             total = prim.Variable(f"convert_u{name}")(total)
@@ -448,7 +449,7 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
                 SeenFunction("loopty_signed_pow", name, (dtype, power_type), (dtype,))
             )
             return prim.Variable(name)(
-                self.rec(expr.base, type_context), self.rec(exponent, type_context)
+                self.rec(expr.base, "i"), self.rec(exponent, "i")
             )
         if isinstance(exponent, ScalarLiteral):
             exponent = exponent.value

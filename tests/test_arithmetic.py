@@ -22,6 +22,7 @@ refused, by the trace or the contract, with the fix named.
 
 from __future__ import annotations
 
+import re
 import types
 
 import numpy as np
@@ -4350,3 +4351,81 @@ def test_an_earlier_checked_point_wins_over_a_failed_allocation() -> None:
         LoopyExecutor().run(checked_before_short, u, v, z, later)
     np.testing.assert_array_equal(v.numpy(), [0, 3, 4])
     np.testing.assert_array_equal(z.numpy(), 0)
+
+
+@kernel
+def integers_in_a_float(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    f: Arr[Fin[n], np.float32],  # noqa: F821
+    a: Arr[Fin[n], Int],  # noqa: F821
+    b: Arr[Fin[n], np.int32],  # noqa: F821
+    y: Arr[Fin[n], Fin[18], Real],  # noqa: F821
+    z: Arr[Fin[n], Fin[3], np.float32],  # noqa: F821
+):
+    from loopty.math import cast, sqrt, where
+
+    for i in x.dom:
+        y[i, 0] = x[i] * (1 - i)
+        y[i, 1] = 0.5 * (3.0 - i) + x[i]
+        y[i, 2] = x[i] * (a[i] - (2**53 + 1))
+        y[i, 3] = x[i] * (b[i] * -3)
+        y[i, 4] = x[i] + -b[i]
+        y[i, 5] = x[i] * ((1 - i) // 2)
+        y[i, 6] = x[i] * ((a[i] - 7) % 5)
+        y[i, 7] = x[i] * ((1 - i) << 1)
+        y[i, 8] = x[i] * ((a[i] - 9) >> 1)
+        y[i, 9] = x[i] * (2 - i) ** 3
+        y[i, 10] = x[i] ** (1 - i)
+        y[i, 11] = x[i] * max(1 - i, b[i] - 2)
+        y[i, 12] = x[i] * abs(b[i] - 3)
+        y[i, 13] = where(1 - i < 0, x[i], 2.5)
+        y[i, 14] = x[i] * where(x[i] < 3 - i, 1 - i, a[i] - 4)
+        y[i, 15] = x[i] * cast(1 - i, np.float64) + (1 - i) / 4
+        y[i, 16] = x[i] * (a[i] + (b[i] - 1))
+        y[i, 17] = sqrt(abs(1 - i)) + reduce_sum(x[j] * (2 - j) for j in x.dom)
+        z[i, 0] = f[i] * (1 - i)
+        z[i, 1] = f[i] * (b[i] - (2**24 + 1))
+        z[i, 2] = f[i] * (3 - 2 * i)
+
+
+def _integers_in_a_float() -> dict:
+    return {
+        "x": np.arange(1.0, 7.0),
+        "f": np.arange(1, 7, dtype=np.float32),
+        "a": np.array([-3, 0, 2, 5, 2**53, -8]),
+        "b": np.array([-3, 0, 2, 5, 2**24, -8], dtype=np.int32),
+        "y": np.zeros((6, 18)),
+        "z": np.zeros((6, 3), dtype=np.float32),
+    }
+
+
+def test_an_integer_inside_a_float_expression_is_computed_in_integers():
+    agrees(integers_in_a_float, _integers_in_a_float)
+
+
+@pytest.mark.parametrize("target", ["c", "opencl", "cuda", "wasm"])
+def test_a_signed_operation_has_no_literal_of_a_real(target):
+    # OpenCL does not define convert_uint(-1.0): PoCL makes it 0, so that
+    # x[i] * (1 - i) was x[i] * as_int(1 + 0 * i) there.
+    code = emit_code(integers_in_a_float, target=target)
+    assert "9007199254740993" in code and "16777217" in code
+    assert not re.search(r"(convert_\w+|loopty_\w+)\(\(?-?\d+\.", code)
+
+
+def test_an_integer_inside_a_float_expression_is_right_on_a_device():
+    cl = pytest.importorskip("pyopencl")
+    cla = pytest.importorskip("pyopencl.array")
+    try:
+        queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+    except cl.Error as error:
+        pytest.skip(f"no OpenCL device: {error}")
+    native = _integers_in_a_float()
+    integers_in_a_float(**native)
+    given = {
+        name: cla.to_device(queue, value)
+        for name, value in _integers_in_a_float().items()
+    }
+    Schedule(integers_in_a_float, target="opencl").compiled(queue)(**given)
+    queue.finish()
+    np.testing.assert_allclose(given["y"].get(), native["y"], rtol=1e-14)
+    np.testing.assert_allclose(given["z"].get(), native["z"], rtol=1e-6)
