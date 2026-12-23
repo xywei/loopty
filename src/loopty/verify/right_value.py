@@ -407,12 +407,12 @@ class Judgement:
     """What the right value says about a result.
 
     ``verdict`` is ``"right"``, ``"wrong"`` or ``"unknown"``. ``wrong`` lists the
-    cells that are wrong, each with what was returned and what is right.
+    cells that are wrong, each with what was returned.
     """
 
     verdict: str
     text: str
-    wrong: tuple[tuple[Cell, Any, Fraction], ...] = ()
+    wrong: tuple[tuple[Cell, Any], ...] = ()
 
     def __str__(self) -> str:
         return self.text
@@ -539,7 +539,7 @@ class RightValue:
             returned = np.asarray(_buffer(results[name]))[index]
             found.append((cell, returned, value))
         wrong = tuple(
-            (cell, returned, value) for cell, returned, value in found
+            (cell, returned) for cell, returned, value in found
             if not np.isfinite(returned) or _fraction(returned) != value
         )
         alone = len(found) == 1
@@ -556,11 +556,11 @@ class RightValue:
             return Judgement("unknown", text)
         note = "" if self.proved else " The right value is computed, not proved."
         if wrong:
-            cell, returned, value = wrong[0]
+            cell, returned = wrong[0]
             many = f" {len(wrong)} of {len(found)} cells are wrong." * (not alone)
             text = (
                 f"{by} returned {said(cell, returned)}. That is wrong: it has to be "
-                f"{_shown(value)}.{many}{note}"
+                f"{_shown(self.cells[cell])}.{many}{note}"
             )
             return Judgement("wrong", text, wrong)
         what = said(*found[0][:2]) if alone else f"all {len(found)} cells exactly"
