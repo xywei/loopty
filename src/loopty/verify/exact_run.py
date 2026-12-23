@@ -2,13 +2,15 @@
 
 :func:`read` reads the text that :mod:`loopty.ir.lean_program` writes, and
 :func:`run` does with it what ``verified/Value.lean`` and ``verified/Rounding.lean``
-say. The numbers found here are what Lean is asked to prove. Without Lean they are
+say. With ``digits`` it also does what ``verified/Within.lean`` does for steps that
+round. The numbers found here are what Lean is asked to prove. Without Lean they are
 all there is, so the tests compare the two.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -17,7 +19,16 @@ from typing import Any
 
 from loopty.ir.lean_program import LeanProgram
 
-__all__ = ["Cell", "Tally", "TooManySteps", "Undefined", "Value", "read", "run"]
+__all__ = [
+    "Around",
+    "Cell",
+    "Tally",
+    "TooManySteps",
+    "Undefined",
+    "Value",
+    "read",
+    "run",
+]
 
 #: One element of one array: its name and its subscript.
 Cell = tuple[str, tuple[int, ...]]
@@ -72,19 +83,119 @@ class Tally:
 
 
 @dataclass(frozen=True)
+class Around:
+    """A center and a shape, as ``Around`` in ``verified/Within.lean``.
+
+    ``kind`` is ``"zero"``, ``"one"``, ``"leaf"``, ``"sum"`` or ``"prod"``. Every run,
+    in any order, returns a number at most :attr:`radius` away from ``center``, if each
+    step returns the nearest number with ``digits`` binary digits.
+    """
+
+    digits: int
+    center: Fraction
+    kind: str
+    size: Fraction
+    steps: int
+    reach: Fraction
+
+    @property
+    def total(self) -> Fraction:
+        unit = 2**self.digits
+        return self.reach * Fraction((unit + 1) ** self.steps, unit**self.steps)
+
+    @property
+    def radius(self) -> Fraction:
+        return self.total - self.size
+
+    @property
+    def unit(self) -> Fraction:
+        return Fraction(1, 2**self.digits)
+
+    def _leaf(self, center: Fraction, radius: Fraction) -> Around:
+        size = abs(center)
+        return Around(self.digits, center, "leaf", size, 0, size + radius)
+
+    @classmethod
+    def number(cls, digits: int, n: int, e: int) -> Around:
+        value = Fraction(n) * Fraction(2) ** e
+        kind = "zero" if n == 0 else "one" if (n, e) == (1, 0) else "leaf"
+        extra = max(abs(n).bit_length() - digits, 0)
+        held = abs(n) % 2**extra == 0
+        size = abs(value)
+        reach = size if held else size + size / 2**digits
+        return cls(digits, value, kind, size, 0, reach)
+
+    def _as(self, kind: str) -> tuple[int, Fraction]:
+        return (self.steps, self.reach) if self.kind == kind else (0, self.total)
+
+    def __neg__(self) -> Around:
+        return Around(
+            self.digits, -self.center, self.kind, self.size, self.steps, self.reach
+        )
+
+    def _with(self, other: Around, kind: str, center: Fraction) -> Around:
+        nothing = "zero" if kind == "sum" else "one"
+        if nothing in (self.kind, other.kind):
+            kept = other if self.kind == nothing else self
+            return Around(
+                self.digits, center, kept.kind, kept.size, kept.steps, kept.reach
+            )
+        (n, a), (m, b) = self._as(kind), other._as(kind)
+        sizes = self.size, other.size
+        size, reach = (
+            (sum(sizes), a + b) if kind == "sum" else (math.prod(sizes), a * b)
+        )
+        return Around(self.digits, center, kind, size, n + m + 1, reach)
+
+    def __add__(self, other: Around) -> Around:
+        return self._with(other, "sum", self.center + other.center)
+
+    def __mul__(self, other: Around) -> Around:
+        return self._with(other, "prod", self.center * other.center)
+
+    def __truediv__(self, other: Around) -> Around | Undefined:
+        size = abs(other.center)
+        least = size - other.radius
+        if least <= 0:
+            return Undefined("it divides by a number that may be zero")
+        center = self.center / other.center
+        error = (self.radius * size + abs(self.center) * other.radius) / (least * size)
+        return self._leaf(center, error + self.unit * (abs(center) + error))
+
+    def sqrt(self) -> Around | Undefined:
+        low, high = self.center - self.radius, self.center + self.radius
+        if low < 0:
+            return Undefined("it takes the square root of a number that may be negative")
+        log = [max(part.bit_length() - 1, 0) for part in (high.numerator, high.denominator)]
+        k = self.digits + 8 - (log[0] - log[1]) // 2
+        scale = Fraction(4) ** k
+        below = math.isqrt(math.floor(low * scale)) / Fraction(2) ** k
+        above = (math.isqrt(math.floor(high * scale)) + 1) / Fraction(2) ** k
+        return self._leaf((below + above) / 2, (above - below) / 2 + self.unit * above)
+
+
+@dataclass(frozen=True)
 class Value:
-    """The exact value of a cell, and its tally where it is a sum of products."""
+    """The exact value of a cell, its tally where it is a sum of products, and what
+    rounding may make of it where that was asked."""
 
     exact: Fraction | Undefined
     tally: Tally | Undefined
+    around: Around | Undefined
 
     @classmethod
     def undefined(cls, reason: str) -> Value:
-        return cls(Undefined(reason), Undefined(reason))
+        return cls(Undefined(reason), Undefined(reason), Undefined(reason))
 
     @classmethod
-    def number(cls, n: int, e: int) -> Value:
-        return cls(Fraction(n) * Fraction(2) ** e, Tally.number(n, e))
+    def number(cls, n: int, e: int, digits: int | None) -> Value:
+        return cls(
+            Fraction(n) * Fraction(2) ** e, Tally.number(n, e),
+            _NOT_ASKED if digits is None else Around.number(digits, n, e),
+        )
+
+
+_NOT_ASKED = Undefined("nobody asked how it rounds")
 
 
 # {{{ reading
@@ -159,13 +270,21 @@ def _exact(op: str, *args: Fraction) -> Fraction | Undefined:
     return Undefined(f"{op} is not computed with fractions")
 
 
-def _tally(op: str, *args: Tally) -> Tally | Undefined:
+def _tally(op: str, *args: Any) -> Any:
     if len(args) == 1:
         return -args[0] if op == "-" else Undefined(f"it uses {op}")
     a, b = args
     if op in ("+", "*"):
         return a + b if op == "+" else a * b
     return a + -b if op == "-" else Undefined(f"it uses {_NAMED.get(op, op)}")
+
+
+def _around(op: str, *args: Around) -> Around | Undefined:
+    if op == "sqrt":
+        return args[0].sqrt()
+    if op == "/":
+        return args[0] / args[1]
+    return _tally(op, *args)
 
 
 _NAMED = {
@@ -178,8 +297,12 @@ class _Run:
     def __init__(
         self, memory: Mapping[Cell, tuple[int, int]],
         literals: Mapping[str, tuple[int, int] | None], limit: int,
+        digits: int | None,
     ) -> None:
-        self.memory = {cell: Value.number(*number) for cell, number in memory.items()}
+        self.memory = {
+            cell: Value.number(*number, digits) for cell, number in memory.items()
+        }
+        self.digits = digits
         self.literals = literals
         self.limit = limit
         self.steps = 0
@@ -225,12 +348,12 @@ class _Run:
                 return Value.undefined(f"it reads {said}, which has no value yet")
             return self.memory[cell]
         if word == ".index":
-            return Value.number(self.ix(rest[0], env), 0)
+            return Value.number(self.ix(rest[0], env), 0, self.digits)
         if word == ".lit":
             number = self.literals.get(rest[0])
             if number is None:
                 return Value.undefined(f"it uses {rest[0]}, which is not a fraction")
-            return Value.number(*number)
+            return Value.number(*number, self.digits)
         op, *args = rest
         values = [self.value(arg, env) for arg in args]
         if op == "cast":
@@ -245,10 +368,12 @@ class _Run:
                     chosen.reason if op == "?:" else f"{op} is not computed"
                 )
             exact = values[1 if chosen else 2].exact
-            return Value(exact, Undefined("it chooses between two values"))
+            chooses = Undefined("it chooses between two values")
+            return Value(exact, chooses, chooses)
         return Value(
             _of(_exact, op, [value.exact for value in values]),
             _of(_tally, op, [value.tally for value in values]),
+            _of(_around, op, [value.around for value in values]),
         )
 
     def code(self, node: Any, env: tuple[int, ...]) -> None:
@@ -306,9 +431,14 @@ def run(
     memory: Mapping[Cell, tuple[int, int]],
     literals: Mapping[str, tuple[int, int] | None],
     limit: int = 200_000,
+    digits: int | None = None,
 ) -> Ran:
-    """Run ``program`` from ``memory``, whose numbers ``(n, e)`` are ``n * 2**e``."""
-    this = _Run(memory, literals, limit)
+    """Run ``program`` from ``memory``, whose numbers ``(n, e)`` are ``n * 2**e``.
+
+    With ``digits``, each value also gets the interval that rounding to so many
+    binary digits leaves it, in any order of the sums.
+    """
+    this = _Run(memory, literals, limit, digits)
     this.code(read(program), tuple(sizes[name] for name in program.sizes))
     kept = {
         cell: this.memory[cell] for cell in this.written
