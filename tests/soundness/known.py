@@ -54,34 +54,6 @@ def f(W: Arr[Fin[n], Fin[n], Real], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
         y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[n])
         x[i] = 0.5
 """),
-    Known(777, r"\.(compile_c|with_host_isa)\(", "s.compile_c()", """\
-@kernel
-def f(x: Arr[Fin[n], Real], z: Arr[Fin[m], Real]):
-    u: Arr[Fin[m], Real]
-    for i in Fin[n]:
-        for j in Fin[m]:
-            if j == 0:
-                u[j] = 1.0
-            elif j == 1:
-                u[j] = x[i]
-            else:
-                u[j] = u[j - 1]
-            z[j] = u[j]
-""", text=r"elif \w+ == 1:", everywhere=False),
-    Known(762, r"\.ring_buffer\(.*registers",
-          "s.ring_buffer('u', 'j', mode='registers')", """\
-@kernel
-def f(c: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):
-    u: Arr[Fin[m], Real]
-    for i in Fin[n]:
-        for j in Fin[m]:
-            if j == 0:
-                u[j] = 1.0
-            else:
-                u[j] = u[j - 1] + c[j]
-        if m > 0:
-            y[i] = u[m - 1]
-"""),
     Known(772, r"\.alias_scratchpads\(",
           "s.contract(k.s, lambda i, j: (0, 0), memory='local')"
           ".contract(k.t, lambda i, j: (0, 0), memory='local')"

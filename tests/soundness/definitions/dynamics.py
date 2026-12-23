@@ -41,20 +41,22 @@ def _reference(q, p, force, time):
 
 
 def _order(kernel, order: int, force, **given) -> None:
-    """The error of the whole interval falls as ``dt**order``."""
+    """No step changes nothing, and the error of 0.8 falls as ``dt**order``."""
     for n, rng in sizes(4):
         shape = (n, 2) if "mu" in given else (n,)
         q = rng.uniform(1, 1.5, shape)
         p = rng.uniform(-0.3, 0.3, shape)
         want = _reference(q, p, force, 0.8)
         errors = []
-        for steps in (1, 16, 32):
-            out = run(kernel, q0=q, p0=p, dt=0.8 / steps, n_steps=steps,
+        for steps in (0, 1, 16, 32):
+            out = run(kernel, q0=q, p0=p, dt=0.8 / max(steps, 1), n_steps=steps,
                       q_out=np.zeros(shape), p_out=np.zeros(shape), **given)
             got = np.array([out["q_out"], out["p_out"]])
+            if steps == 0:
+                close(got, [q, p])
             errors.append(float(np.max(np.abs(got - want), initial=0.0)))
         if n:
-            assert order - 0.3 < math.log2(errors[1] / errors[2]) < order + 0.7
+            assert order - 0.3 < math.log2(errors[2] / errors[3]) < order + 0.7
 
 
 def _kepler(q):
@@ -75,14 +77,6 @@ def second_order() -> None:
 def fourth_order() -> None:
     _order(lib._yoshida4_kepler_kernel, 4, _kepler, mu=1.3)
     _order(lib._yoshida4_harmonic_kernel, 4, _spring, omega2=2.5)
-
-
-@wrong(791)
-def no_step_changes_nothing() -> None:
-    for kernel in (lib._verlet_harmonic_fsal_kernel, lib._yoshida4_harmonic_kernel):
-        out = run(kernel, q0=np.ones(1), p0=np.ones(1), dt=0.8, n_steps=0, omega2=2.5,
-                  q_out=np.zeros(1), p_out=np.zeros(1))
-        close([out["q_out"][0], out["p_out"][0]], [1.0, 1.0])
 
 
 @defines("dynamics.adi_peaceman_rachford_2d_kernel")
