@@ -305,6 +305,48 @@ def test_live_rmsnorm_swiglu_and_freestanding_math_parity() -> None:
     np.testing.assert_allclose(res_math["out_tanh"], np.tanh(x), rtol=1e-5, atol=1e-5)
 
 
+@kernel
+def tanh_only(x: Arr[N, np.float32], out: Arr[N, np.float32]):
+    for i in out.dom:
+        out[i] = tanh(x[i])
+
+
+@kernel
+def gelu_only(x: Arr[N, np.float32], out: Arr[N, np.float32]):
+    for i in out.dom:
+        out[i] = (
+            np.float32(0.5)
+            * x[i]
+            * (
+                np.float32(1.0)
+                + tanh(
+                    np.float32(0.7978845608)
+                    * (x[i] + np.float32(0.044715) * x[i] * x[i] * x[i])
+                )
+            )
+        )
+
+
+@pytest.mark.skipif(
+    not (HAS_TOOLCHAIN and HAS_RUNTIME),
+    reason="Requires wasm32 toolchain and Wasm runtime",
+)
+@pytest.mark.parametrize("which", [tanh_only, gelu_only], ids=["tanh", "gelu"])
+def test_a_vectorized_loop_may_become_a_call(which) -> None:
+    """The pragma of the loop goes with the loop: clang refuses it before a call."""
+    sched = Schedule(which, target="wasm").vectorize(which.out.i)
+    source = emit_wasm_c(sched, fast_math=True)
+    helper = f"loopty_wasm_pade_{which.__name__.removesuffix('_only')}_vec("
+    assert helper in source[source.index("export_name") :]
+    x = np.linspace(-4, 4, 67, dtype=np.float32)
+    mod = compile_wasm(sched, fast_math=True)
+    got = mod.run(which.__name__, x=x, out=np.zeros_like(x))["out"]
+    want = np.tanh(x)
+    if which is gelu_only:
+        want = 0.5 * x * (1 + np.tanh(0.7978845608 * (x + 0.044715 * x**3)))
+    np.testing.assert_allclose(got, want, atol=2e-3)
+
+
 def _toolchains() -> list[WasmToolchain]:
     """The toolchain loopty would choose, and zig where that is another one."""
     found = detect_wasm_toolchain()
