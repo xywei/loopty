@@ -65,6 +65,9 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+- **WebAssembly, where a signed integer overflows.** `x[i] + 1 > x[i]` was true at the
+  largest integer, and is false in numpy. The C target was right in 0.15.0. Between
+  0.15.0 and this release, `Schedule.compile_c()` had the same fault (#811).
 
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,

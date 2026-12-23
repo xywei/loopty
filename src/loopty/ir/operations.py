@@ -578,7 +578,7 @@ class NumpyArithmetic:
     """
 
     #: Whether the target's signed arithmetic wraps round, as C's does under
-    #: ``-fwrapv`` (``lower.WRAP_FLAG``); OpenCL C has no such option.
+    #: ``-fwrapv`` (``toolchain.WRAP_FLAG``); OpenCL C has no such option.
     wraps = True
     compare_complex_equality_by_parts = False
 

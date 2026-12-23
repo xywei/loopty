@@ -1898,12 +1898,9 @@ def _collect_dispatch_c_flags(
         if flag not in flags:
             flags.append(flag)
     if want_native:
-        for flag in ("-march=native", "-fno-math-errno", "-fno-trapping-math"):
-            if flag not in flags:
-                flags.append(flag)
-    for flag in ("-fwrapv", "-fno-math-errno", "-fno-trapping-math"):
-        if flag in sched_opts and flag not in flags:
-            flags.append(flag)
+        flags += ["-march=native", "-fno-trapping-math"]
+    if "-fno-trapping-math" in sched_opts and "-fno-trapping-math" not in flags:
+        flags.append("-fno-trapping-math")
     for flag in c_compiler_flags(policy):
         if flag not in flags:
             flags.append(flag)
@@ -1973,11 +1970,11 @@ class NativeCDispatch:
                     size_extractors[ax_name] = (pname, ax_idx)
         self._size_extractors = size_extractors
 
-        from loopty.backends.toolchain import compiler_workarounds
+        from loopty.backends.toolchain import build_flags
 
         cc = _find_c_compiler()
         compile_flags = (
-            *compiler_workarounds(cc),
+            *build_flags(cc),
             *_collect_dispatch_c_flags(
                 dispatch,
                 self._c_source,

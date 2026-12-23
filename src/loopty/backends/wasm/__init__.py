@@ -981,9 +981,11 @@ def _compile_c_to_wasm(
         raise ValueError(f"opt_level must be 0, 1, 2, or 3, got {opt_level!r}")
 
     from loopty.backends.fast_math import MathPolicy, c_compiler_flags
+    from loopty.backends.toolchain import C_FLAGS
 
-    math_flags = list(
-        c_compiler_flags(
+    math_flags = [
+        *C_FLAGS,
+        *c_compiler_flags(
             MathPolicy(
                 exactness="approx" if fast_math else "exact",
                 target="wasm",
@@ -991,8 +993,8 @@ def _compile_c_to_wasm(
                 fast_transcendentals=fast_math,
                 max_ulp_bound=4.0 if fast_math else 0.5,
             )
-        )
-    )
+        ),
+    ]
     clang_feats = (
         [
             "-msimd128",
