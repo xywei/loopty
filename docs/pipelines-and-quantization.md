@@ -16,7 +16,11 @@ per-stage heap allocations:
   `buffers=` overrides via `BufferSpec` for custom alignment or zero-init),
   computes exact stage liveness intervals, assigns non-overlapping byte offsets
   with configurable alignment, and proves disjointness via
-  `plan.verify_disjoint()`.
+  `plan.verify_disjoint()`. The intervals come from the cells that the stages
+  read and write. A buffer that starts as zeros is in use from the start if a
+  stage may read one of the zeros. A buffer that a round of a `LoopStage` reads
+  as an earlier round left it is in use for the whole loop. Where isl cannot tell
+  that a read finds something written, a buffer without zeros shares with no other.
 - **ISL demand slicing (`Pipeline.prune_dead_slices`):** Given a requested
   output slice (for example, the last token of a sequence or a subset of output
   channels), propagates demand backward through every stage's ISL access

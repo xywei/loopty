@@ -314,6 +314,8 @@ def _loop_trip_count(loop: Any, hints: Mapping[str, int]) -> int:
                 return int(node.value)
             if isinstance(node, ast.Name):
                 return env.get(node.id, 4)
+            if isinstance(node, ast.Compare) and isinstance(node.ops[0], ast.Gt):
+                return int(_ev(node.left) > _ev(node.comparators[0]))
             if isinstance(node, ast.BinOp):
                 a, b = _ev(node.left), _ev(node.right)
                 if isinstance(node.op, ast.Add):
