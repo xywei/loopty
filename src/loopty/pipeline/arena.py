@@ -2523,14 +2523,19 @@ def compile_pipeline(
             _wasm_module=wmod,
         )
 
-    extra_flags = _pipeline_host_c_flags(
-        pipeline,
-        c_source,
-        native=native,
-        fast_math=fast_math,
-        math_policy=math_policy,
-    )
+    from loopty.backends.toolchain import compiler_workarounds
+
     cc = _find_c_compiler()
+    extra_flags = (
+        *compiler_workarounds(cc),
+        *_pipeline_host_c_flags(
+            pipeline,
+            c_source,
+            native=native,
+            fast_math=fast_math,
+            math_policy=math_policy,
+        ),
+    )
     from loopty.backends.disk_cache import (
         cache_root,
         get_native_lib,

@@ -1796,6 +1796,7 @@ def _resolve_compile_flags(
     """Compute validated C99 compiler flags honoring exactness and host capabilities."""
     from loopty.backends.fast_math import MathPolicy, c_compiler_flags, math_policy_for
     from loopty.backends.lower import allows_contraction
+    from loopty.backends.toolchain import workaround_flags
 
     entry = getattr(getattr(sched, "kernel", None), "default_entrypoint", None)
     sched_opts = tuple(
@@ -1819,6 +1820,7 @@ def _resolve_compile_flags(
         "-fno-trapping-math",
         "-shared",
         "-fPIC",
+        *workaround_flags(caps.version_tag),
     ]
     if want_native and caps.supports_march_native:
         flags.append("-march=native")

@@ -27,6 +27,7 @@ from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.backends.cuda.target import CudaTarget as _BaseCudaTarget
 from loopty.backends.cuda.target import _CudaCode as _BaseCudaCode
+from loopty.backends.toolchain import compiler_workarounds
 from loopty.ir.contract import array_storage, compiled_storage
 from loopty.ir.operations import (
     CODE_DIGEST,
@@ -799,7 +800,9 @@ class _ProcessCompiler(CCompiler):
     """
 
     def __init__(self) -> None:
-        super().__init__()
+        # The compiler and flags of loopy's own C compiler, and the workarounds.
+        flags = ["-std=c99", "-O3", "-fPIC", *compiler_workarounds("gcc")]
+        super().__init__(cc="gcc", cflags=flags)
         self._owner = os.getpid()
         self._removed = False
         atexit.register(self._remove)
