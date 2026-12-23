@@ -1,7 +1,8 @@
 """Multi-warp PTX ``mma.sync`` + ``ldmatrix`` FA2 & FP64 DMMA emitters.
 
 All emitters unconditionally enforce
-:func:`loopty.verify.tcb_gate.verify_template_domain_contract`.
+:func:`loopty.verify.tcb_gate.verify_template_domain_contract` and compare the
+statements of the kernel with the ones their template computes.
 Zero heavy top-level imports.
 """
 
@@ -23,6 +24,7 @@ from loopty.backends.cuda._ptx_common import (
 from loopty.backends.cuda._ptx_common import (
     reconcile_mask_and_window as _reconcile_mask_and_window,
 )
+from loopty.backends.cuda._template_match import match_attention, match_gemm
 from loopty.backends.cuda.build import parse_cuda_sm as _parse_sm
 from loopty.backends.cuda.swizzle import SwizzleLayout, cp_async_swizzle_preamble
 from loopty.verify.tcb_gate import (
@@ -158,6 +160,13 @@ def emit_fa2_mma_sync_cuda(
     )
     eff_mask, eff_window = _reconcile_mask_and_window(
         cert, template_name="fa2_mma_sync", mask=mask, window=window
+    )
+    given = match_attention(
+        term_or_sched,
+        template_name="fa2_mma_sync",
+        mask=eff_mask,
+        window=eff_window,
+        head_dim=head_dim,
     )
 
     if _parse_sm(arch) < 80:
@@ -486,6 +495,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
         smem_bytes=smem_bytes,
         metadata={
             "template": "fa2_mma_sync",
+            "sink": given.sink is not None,
             "dtype": in_spec.name,
             "out_dtype": out_spec.name,
             "head_dim": head_dim,
@@ -571,6 +581,12 @@ def emit_dmma_multiwarp_cuda(
         template_name="dmma_multiwarp",
         supported_masks=("dense",),
         allow_guards=False,
+    )
+    match_gemm(
+        term_or_sched,
+        template_name="dmma_multiwarp",
+        trans_b=trans_b,
+        batched=batched,
     )
 
     if _parse_sm(arch) < 80:
