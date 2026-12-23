@@ -1058,13 +1058,19 @@ def _record(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def sample_arguments(
-    term: Term, seed: Any = SEED, given: Mapping[str, Any] | None = None
+    term: Term,
+    seed: Any = SEED,
+    given: Mapping[str, Any] | None = None,
+    at: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
-    """Arguments for ``term`` drawn from its declared types, with their sizes."""
+    """Arguments for ``term`` drawn from its declared types, with their sizes.
+
+    ``at`` holds sizes that are not drawn, by name.
+    """
     rng = np.random.default_rng(seed)
     types = dict(term.params)
-    names = sorted((_size_names(term) - set(types)) | _integral_scalars(term))
-    held: dict[str, int] = {}
+    names = drawn_size_names(term)
+    held: dict[str, int] = dict(at or {})
     kept_types = {
         name: typ
         for name, typ in types.items()
@@ -1078,7 +1084,7 @@ def sample_arguments(
 
         # every size an axis of a table taken as it is determines, a bare
         # Fin[n] or one solved from Fin[n + 1] or Fin[2 * n], as a call does
-        held = resolve_sizes(kept_types, {name: given[name] for name in kept_types})
+        held |= resolve_sizes(kept_types, {name: given[name] for name in kept_types})
     sizes = _drawn_sizes(term, names, held, rng)
     arguments: dict[str, Any] = {}
     ragged: list[tuple[str, ArrType]] = []
@@ -1141,6 +1147,12 @@ def sample_arguments(
     return ordered, sizes
 
 
+def drawn_size_names(term: Term) -> list[str]:
+    """The sizes that :func:`sample_arguments` draws."""
+    types = dict(term.params)
+    return sorted((_size_names(term) - set(types)) | _integral_scalars(term))
+
+
 def _drawn_sizes(
     term: Term, names: list[str], held: Mapping[str, int], rng: Any
 ) -> dict[str, int]:
@@ -1148,7 +1160,8 @@ def _drawn_sizes(
     from loopty.ir.size_conditions import check_size_conditions
 
     low, high = SIZES
-    for attempt in range(1 if not term.size_conditions else 400):
+    fixed = not term.size_conditions or held.keys() >= set(names)
+    for attempt in range(1 if fixed else 400):
         # Small sizes first: a condition such as n % 16 == 0 needs larger ones.
         top = high if attempt < 40 else 65
         sizes = {

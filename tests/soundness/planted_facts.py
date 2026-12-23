@@ -16,8 +16,8 @@ from typing import Any
 
 from lanky.prelude import Fin
 
+from loopty.verify.random_kernels.kernels import load
 from soundness.check import names
-from soundness.kernels import load
 from soundness.planted_steps import MATMUL
 from soundness.planted_steps import PLANTED as STEPS
 

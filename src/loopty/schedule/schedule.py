@@ -5614,6 +5614,20 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
 
         return right_value(self, inputs)
 
+    def cross_check(self, /, **inputs: Any) -> Any:
+        """Compare what every compiler and device here makes of the schedule.
+
+        ``print(sched.cross_check())`` chooses small whole numbers that fit the types
+        of the kernel, runs plain Python, loopty's interpreter, and every C compiler,
+        WebAssembly toolchain and OpenCL device here, and compares the results. If one
+        is wrong it says whether the compiler or loopty is at fault and what avoids it,
+        and writes a small file that shows the fault without loopty. The answer is true
+        if no result is wrong. See :mod:`loopty.verify.cross_check`.
+        """
+        from loopty.verify.cross_check import cross_check
+
+        return cross_check(self, inputs)
+
     @property
     def tile_plan(self) -> Any:
         """Return the :class:`~loopty.perf.autotile.TilePlan` from :meth:`auto_tile`."""

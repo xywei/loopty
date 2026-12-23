@@ -14,7 +14,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from soundness.kernels import Parts
+from loopty.verify.random_kernels.kernels import Parts
 
 __all__ = ["DEVICE", "NOT_TRIED", "STEPS", "Shape", "public_methods", "steps_for"]
 

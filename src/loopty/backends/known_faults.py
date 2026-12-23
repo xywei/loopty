@@ -689,6 +689,23 @@ class OpenCLDevice:
         return f"{runtime}, {'CPU' if self.is_cpu else self.name.strip()}"
 
 
+def device_of(device: Any) -> OpenCLDevice:
+    """The same for a device that pyopencl has here."""
+    import pyopencl as cl  # noqa: PLC0415 - deliberately local
+
+    platform = device.platform
+    return OpenCLDevice(
+        platform=cl.get_platforms().index(platform),
+        index=platform.get_devices().index(device),
+        runtime=platform.name,
+        version=platform.version,
+        name=device.name,
+        driver=device.driver_version,
+        is_cpu=bool(device.type & cl.device_type.CPU),
+        has_doubles="cl_khr_fp64" in device.extensions,
+    )
+
+
 def _ask_opencl(*words: str) -> tuple[list[Any], str]:
     """The answers that ``_opencl_check.py`` prints, and how it ended."""
     # ``-P``: this folder has modules named like those of the standard library's

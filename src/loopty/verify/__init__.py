@@ -14,6 +14,7 @@ _SUBMODULES = frozenset(
         "claim_bounds",
         "contracts",
         "cooperative",
+        "cross_check",
         "dataflow",
         "decided",
         "exact_run",
@@ -32,6 +33,7 @@ _SUBMODULES = frozenset(
         "precision",
         "proof_gate",
         "proofs",
+        "random_kernels",
         "read_equivalence",
         "read_versions",
         "reals",
@@ -52,6 +54,7 @@ _SUBMODULES = frozenset(
         "typing",
         "unfolding",
         "upstream",
+        "who_is_at_fault",
         "window",
     }
 )

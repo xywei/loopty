@@ -13,7 +13,14 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 
-from soundness.kernels import AWKWARD, Invalid, meaningful, parts, tidy, write
+from loopty.verify.random_kernels.kernels import (
+    AWKWARD,
+    Invalid,
+    meaningful,
+    parts,
+    tidy,
+    write,
+)
 
 __all__ = ["FAMILIES", "FITS", "family_of", "kernel_of"]
 

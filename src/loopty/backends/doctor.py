@@ -2,19 +2,20 @@
 
 It tries every program of :data:`~loopty.backends.known_faults.KNOWN_FAULTS` on every
 C compiler, WebAssembly toolchain and OpenCL device that loopty can use. It always
-tries again, and a build uses what it finds.
+tries again, and a build uses what it finds. ``--minutes`` adds random kernels.
 """
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import re
 import shutil
 import subprocess
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from loopty import __version__
@@ -37,6 +38,8 @@ class Tool:
     found: tuple[Finding, ...] = ()
     #: Why there is nothing to say about it, or what else to know.
     note: str = ""
+    #: What runs programs on it: a WebAssembly toolchain or an OpenCL device.
+    runs: Any = None
 
     @property
     def wrong(self) -> list[Finding]:
@@ -104,8 +107,7 @@ def _c_compilers() -> Iterator[Tool]:
         version = compiler_identity(path)[1]
         kind = compiler_kind(version)
         name = f"{kind} {_version_number(version)}".strip()
-        found = known_faults.examine_c_compiler(path, again=True)
-        yield Tool("c", f"{name}, {path}", kind, path, found)
+        yield Tool("c", f"{name}, {path}", kind, path)
     if not seen:
         yield Tool(
             "c", "C compiler", note="none here. Install gcc or clang for target='c'."
@@ -119,7 +121,6 @@ def _wasm_toolchain() -> Tool | None:
     here = wasm.detect_wasm_toolchain()
     if here is None:
         return None
-    _, found = wasm.examine_wasm_toolchain(here, again=True)
     if here.kind == "zig":
         name = "zig"
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
@@ -128,10 +129,8 @@ def _wasm_toolchain() -> Tool | None:
     else:
         program = here.kind.partition("+")[0]
         name = f"{program} {_version_number(compiler_identity(here.compiler)[1])}"
-    runtime = wasm.detect_wasm_runtime()
-    note = "" if runtime else "Nothing here runs a module, so loopty read it."
     title = f"{name.strip()} for WebAssembly"
-    return Tool("wasm", title, "clang", here.compiler, found, note)
+    return Tool("wasm", title, "clang", here.compiler, runs=here)
 
 
 def _opencl_devices() -> Iterator[Tool]:
@@ -143,10 +142,9 @@ def _opencl_devices() -> Iterator[Tool]:
     for device in devices:
         if not device.has_doubles:
             note = "it has no double precision, which the checks need."
-            yield Tool("opencl", device.title, device.kind, note=note)
+            yield Tool("opencl", device.title, device.kind, note=note, runs=device)
             continue
-        found = known_faults.examine_opencl_device(device, again=True)
-        yield Tool("opencl", device.title, device.kind, found=found)
+        yield Tool("opencl", device.title, device.kind, runs=device)
     if state != "done":
         how = "does not answer" if state == "timed out" else "crashes"
         yield Tool(
@@ -163,8 +161,8 @@ def _opencl_devices() -> Iterator[Tool]:
         )
 
 
-def tools() -> Iterator[Tool]:
-    """Each compiler and device that loopty can use here, as soon as it is tried."""
+def found_here() -> Iterator[Tool]:
+    """Each compiler and device that loopty can use here, not tried yet."""
     yield from _c_compilers()
     if (wasm := _wasm_toolchain()) is not None:
         yield wasm
@@ -174,7 +172,47 @@ def tools() -> Iterator[Tool]:
         yield Tool("cuda", f"nvcc, {nvcc}", path=nvcc, note=note)
 
 
+def tools() -> Iterator[Tool]:
+    """Each compiler and device that loopty can use here, as soon as it is tried."""
+    from loopty.backends import wasm
+
+    for tool in found_here():
+        note = tool.note
+        if tool.target == "c" and tool.path:
+            found = known_faults.examine_c_compiler(tool.path, again=True)
+        elif tool.target == "wasm":
+            _, found = wasm.examine_wasm_toolchain(tool.runs, again=True)
+            if wasm.detect_wasm_runtime() is None:
+                note = "Nothing here runs a module, so loopty read it."
+        elif tool.target == "opencl" and tool.runs is not None and not note:
+            found = known_faults.examine_opencl_device(tool.runs, again=True)
+        else:
+            found = ()
+        yield replace(tool, found=found, note=note)
+
+
 # }}}
+
+
+def runner(tool: Tool) -> Any:
+    """What runs a kernel on ``tool``, or ``None``."""
+    from loopty.backends.standalone import CTool, OpenCLTool, WasmTool
+
+    if tool.target == "c" and tool.path:
+        return CTool(tool.name.partition(",")[0], tool.kind, tool.path)
+    if tool.target == "wasm" and tool.runs is not None:
+        return WasmTool(tool.name, tool.kind, tool.runs)
+    if tool.target == "opencl" and tool.runs is not None and tool.runs.has_doubles:
+        return OpenCLTool(tool.runs)
+    return None
+
+
+def try_random_kernels(found: Sequence[Tool], seconds: float, say: Any) -> Any:
+    """Random kernels on every tool that is not wrong already."""
+    from loopty.verify.random_kernels import trial
+
+    good = [runner(tool) for tool in found if tool.verdict in ("good", "workaround")]
+    return trial.run([tool for tool in good if tool is not None], seconds, say=say)
 
 
 # {{{ what it says
@@ -243,7 +281,7 @@ def footer() -> str:
     )
 
 
-def as_json(found: Sequence[Tool]) -> str:
+def as_json(found: Sequence[Tool], trial: Any = None) -> str:
     def one(finding: Finding) -> dict[str, Any]:
         return {
             "name": finding.fault.name,
@@ -256,7 +294,7 @@ def as_json(found: Sequence[Tool]) -> str:
             "with_workaround": finding.avoided and finding.avoided.state,
         }
 
-    record = {
+    record: dict[str, Any] = {
         "loopty": __version__,
         "ok": is_ok(found),
         "tools": [
@@ -271,6 +309,16 @@ def as_json(found: Sequence[Tool]) -> str:
             for tool in found
         ],
     }
+    if trial is not None:
+        record["random_kernels"] = {
+            "kernels": trial.kernels,
+            "results": trial.results,
+            "faults": [
+                {**dataclasses.asdict(fault), "says": str(fault)}
+                for fault in trial.faults
+            ],
+        }
+        record["ok"] = record["ok"] and not trial.faults
     return json.dumps(record, indent=2)
 
 

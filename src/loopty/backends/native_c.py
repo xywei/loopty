@@ -980,6 +980,8 @@ class NativeCKernel:
         #: The facts the kernel rests on that are not proved, and those a waiver
         #: accepted (:mod:`loopty.verify.decided`); ``None`` where nobody asked.
         self.basis: Basis | None = None
+        #: What ``LOOPTY_CROSS_CHECK=1`` runs before the first call.
+        self._before_first: Callable[[], None] | None = None
 
         # Whether any parameter has runtime value checks (Fin, Distinct, Ragged, Bool).
         self._checked_params: tuple[str, ...] = (
@@ -1458,6 +1460,9 @@ class NativeCKernel:
 
         from loopty.ir.contract import argument_array, stored_number
 
+        if self._before_first is not None:
+            before, self._before_first = self._before_first, None
+            before()
         if self._has_contract_checks:
             self._validate_contract(kwargs)
 
@@ -2185,6 +2190,11 @@ def compile_native_c(
         size_expr_refs=size_expr_refs,
     )
     made.basis = basis_of(sched)
+    if os.environ.get("LOOPTY_CROSS_CHECK"):
+        from loopty.verify.cross_check import InUse, at_first_call
+
+        flags = tuple(flag for flag in eff_flags if flag != "-shared")
+        made._before_first = at_first_call(sched, InUse("c", caps.compiler, flags))
     return made
 
 
@@ -2271,7 +2281,8 @@ def compile_kernel(
         entry = key()
     except NoKey as exc:
         why = f"its check cannot be kept: {exc}"
-    if entry is not None:
+    # The cross-check needs the schedule, which a kept kernel has not.
+    if entry is not None and (kept_only or not os.environ.get("LOOPTY_CROSS_CHECK")):
         kept = _load_kept(entry)
         if kept is not None:
             kept.basis = _check_basis_again(kept)

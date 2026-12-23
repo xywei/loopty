@@ -716,10 +716,16 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Tries small programs with known answers on each C compiler, WebAssembly "
             "toolchain and OpenCL device here. The exit code is 1 if one gives wrong "
-            "numbers and loopty cannot avoid it."
+            "numbers and loopty cannot avoid it, or a random kernel comes out wrong."
         ),
     )
     doctor_p.add_argument("--json", action="store_true", help="print JSON")
+    doctor_p.add_argument(
+        "--minutes",
+        type=float,
+        default=0.0,
+        help="also compare random kernels on all of them for this long",
+    )
 
     skill_p = verbs.add_parser(
         "skill",
@@ -1352,8 +1358,22 @@ def doctor(args: Any) -> int:
         found.append(tool)
         if not args.json:
             print(checks.line(tool), flush=True)
-    print(checks.as_json(found) if args.json else f"\n{checks.footer()}")
-    return 0 if checks.is_ok(found) else 1
+    trial = None
+    if args.minutes > 0:
+        if not args.json:
+            where = "on all that are good"
+            print(f"\nRandom kernels {where}, for {args.minutes:g} min ...", flush=True)
+        say = (lambda fault: None) if args.json else (
+            lambda fault: print(f"\n{fault}\n", flush=True)
+        )
+        trial = checks.try_random_kernels(found, 60 * args.minutes, say)
+        if not args.json:
+            print(trial)
+    if args.json:
+        print(checks.as_json(found, trial))
+    else:
+        print(f"\n{checks.footer()}")
+    return 0 if checks.is_ok(found) and not (trial and trial.faults) else 1
 
 
 def cache(args: Any) -> int:
