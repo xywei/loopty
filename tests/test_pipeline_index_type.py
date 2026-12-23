@@ -169,11 +169,11 @@ def test_an_index_array_that_a_stage_makes() -> None:
     np.testing.assert_array_equal(out["y"], [3, 2, 1])
 
 
-def test_an_index_output_in_64_bits() -> None:
-    pipe = Pipeline("f", [Stage(mirror)], outputs={"order": ((3,), np.int64)})
-    order = np.zeros(3, dtype=np.int64)
-    pipe.compile_c().run(order=order)
-    assert order.tolist() == [2, 1, 0]
+def test_an_index_output() -> None:
+    call = Pipeline("f", [Stage(mirror)], outputs={"order": ((3,), None)}).compile_c()
+    assert call.run()["order"].tolist() == [2, 1, 0]
+    with pytest.raises(ValueError, match="'order' of f must be .* int32"):
+        call.run(order=np.zeros(3, dtype=np.int64))
 
 
 def test_a_program_with_an_index_array() -> None:

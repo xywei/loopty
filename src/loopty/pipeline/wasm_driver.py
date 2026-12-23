@@ -369,20 +369,19 @@ class WasmPipelineModule:
         return saved
 
     def _coerce_slot_array(self, slot: WasmBufferSlot, raw: Any) -> Any:
-        import numpy as np
+        from loopty.ir.contract import argument_array
 
-        from loopty.ir.contract import stored_array
-
-        if hasattr(raw, "numpy"):
-            raw = raw.numpy()
-        return stored_array(slot.name, raw, np.dtype(slot.dtype))
+        return argument_array(
+            self.entry_name, slot.name, raw, slot.dtype,
+            written=slot in self.arena_layout.output_slots, copied_back=True,
+        )
 
     def _collect_scalars_and_sizes(
         self, kwargs: Mapping[str, Any]
     ) -> list[tuple[str, int | float, str]]:
         import numpy as np
 
-        from loopty.ir.contract import stored_array
+        from loopty.ir.contract import stored_number
 
         inferred = dict(self._size_hints)
         for sname in (*self.size_params, *self.loop_count_params):
@@ -396,7 +395,7 @@ class WasmPipelineModule:
                 )
             val = kwargs[pname]
             if np.dtype(dt_name).kind in "iu":
-                val = stored_array(pname, val, dt_name).item()
+                val = stored_number(pname, val, dt_name)
             wtype = "i64" if dt_name in ("int64", "uint64") else "num"
             cval = float(val) if np.dtype(dt_name).kind == "f" else int(val)
             items.append((pname, cval, wtype))
