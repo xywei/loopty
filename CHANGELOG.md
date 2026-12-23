@@ -78,6 +78,12 @@ the right numbers or refuses with the reason.
   pipeline with a `LoopStage` that reads a buffer row by row: only the row of the
   last round was computed before the loop. With a loop count given at the call, a
   count of zero could still run one round (#814).
+- **`compile_wasm` and `compile_c` on a `Pipeline` with an index array**, that is an
+  argument of type `Arr[Fin[n], Fin[m]]`. The pipeline kept the indices in 64 bits
+  and the kernel read them in 32, so only the first index was read right.
+  `Pipeline.compile_wasm` gave wrong numbers without a message. `compile_c` did so
+  only with a compiler that warns about the pointer type, such as gcc before 14. gcc
+  14 and later refuse the C. OpenCL was right (#815).
 
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,
@@ -179,6 +185,13 @@ since 0.15.0.
   `M_offset` for a constant like `M_PI` (#733). A name the kernel declares now
   has the type the kernel gives it. The prefixes `FLT_`, `DBL_`, `INT_` and
   `LONG_` had the same problem.
+- A compiled `Pipeline` keeps an index array in the type its kernels read, `int32`,
+  on every target (#815). An array given in another integer type is converted.
+  A value that does not fit is refused, as in `the argument at holds 4294967296,
+  and compiled code stores its elements as int32`, and so is a number that is not
+  whole. The same goes for a scalar argument, which was cut to 32 bits.
+- A slice from `Pipeline.prune_dead_slices` compiles if a stage takes the variable
+  of a `LoopStage` as a number (#819).
 
 ## [0.15.0] - 2026-12-22
 

@@ -57,6 +57,7 @@ __all__ = [
     "sizes_not_negative",
     "sort_bound",
     "storage_wanted",
+    "stored_array",
     "truth_message",
     "truth_sort",
     "written_storage",
@@ -597,6 +598,33 @@ def compiled_storage(sort: Any) -> np.dtype | None:
     if hasattr(sort, "bound") or hasattr(sort, "size"):  # an index type Fin[m]
         return INDEX_STORAGE
     return None
+
+
+def stored_array(name: str, values: Any, dtype: Any) -> np.ndarray:
+    """``values`` as a contiguous array of ``dtype``, the one compiled code reads.
+
+    A copy where they are stored otherwise. Whole numbers that ``dtype`` does not
+    hold are refused, and so are other numbers where it holds whole ones.
+    """
+    array = np.asarray(values)
+    want = np.dtype(dtype)
+    if want.kind in "iu" and array.dtype != want and array.size:
+        whole = array.dtype.kind in "iub" or (
+            array.dtype.kind == "f" and bool(np.all(array == np.floor(array)))
+        )
+        if not whole or not np.all(np.isfinite(array)):
+            raise TypeError(
+                f"the argument {name} holds values of {array.dtype} that are not "
+                f"whole numbers, and compiled code reads it as {want}"
+            )
+        limits = np.iinfo(want)
+        for value in (int(array.min()), int(array.max())):
+            if not limits.min <= value <= limits.max:
+                raise ValueError(
+                    f"the argument {name} holds {value}, and compiled code stores "
+                    f"its elements as {want}, from {limits.min} to {limits.max}"
+                )
+    return np.ascontiguousarray(array, dtype=want)
 
 
 #: The dtype an integral array that a program's checked point reads is stored

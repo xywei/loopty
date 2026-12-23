@@ -533,6 +533,7 @@ class CompiledOpenCLPipeline:
         import pyopencl.array as cla
 
         from loopty.backends.compiled import on_a_device
+        from loopty.ir.contract import stored_array
         from loopty.ir.term import ArrType
         from loopty.pipeline.arena import LoopStage, _validate_views
 
@@ -575,7 +576,7 @@ class CompiledOpenCLPipeline:
                 raw = val.numpy() if hasattr(val, "numpy") else val
                 dt = self.pipeline._buffer_dtypes.get(name)
                 arr = (
-                    np.ascontiguousarray(raw, dtype=dt)
+                    stored_array(name, raw, dt)
                     if dt is not None
                     else np.ascontiguousarray(raw)
                 )
@@ -596,7 +597,7 @@ class CompiledOpenCLPipeline:
                     raw = val.numpy() if hasattr(val, "numpy") else val
                     dt = self.pipeline._buffer_dtypes.get(name)
                     arr = (
-                        np.ascontiguousarray(raw, dtype=dt)
+                        stored_array(name, raw, dt)
                         if dt is not None
                         else np.ascontiguousarray(raw)
                     )
@@ -644,6 +645,8 @@ class CompiledOpenCLPipeline:
                             call_args[pname] = dev_bufs[binding]
                         elif isinstance(binding, str) and binding in loop_env:
                             call_args[pname] = loop_env[binding]
+                        elif isinstance(binding, str):
+                            call_args[pname] = _eval_int_expr(binding, loop_env)
                         else:
                             call_args[pname] = binding
 
@@ -865,6 +868,7 @@ def emit_cuda_driver(
     from loopty.backends.cuda.target import detect_cuda_arch
     from loopty.pipeline.arena import (
         LoopStage,
+        _check_pointer,
         _format_c_literal,
         _numpy_dtype_to_c,
         _resolve_binding_c_offset,
@@ -1063,6 +1067,8 @@ def emit_cuda_driver(
                     target, off, lit = _resolve_binding_c_offset(
                         flat.resolved_args[aname], pipeline._buffer_shapes, stage_smap
                     )
+                    if is_ptr and target is not None:
+                        _check_pointer(pipeline, target, lp_arg, flat.stage)
                     if target is None and lit is not None:
                         call_args.append(
                             _format_c_literal(lit, lp_arg.dtype.numpy_dtype)
