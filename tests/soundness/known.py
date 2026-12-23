@@ -35,6 +35,16 @@ def f(y: Arr[Fin[n], np.int64]):
         y[n - 1 - p] = 1
         y[p] = p
 """),
+    Known(758, r"\.split\(.*\.running\(",
+          "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')", """\
+@kernel
+def f(a: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):
+    s: Arr[Fin[n], Fin[m], Real]
+    for i in Fin[n]:
+        for j in Fin[m]:
+            s[i, j] = a[i, j]
+        y[i] = reduce_sum(s[i, j] for j in Fin[m])
+"""),
     Known(761, r"\.tile_waterfall\(", "s.tile_waterfall('i', widths=(4, 2, 1))", """\
 @kernel
 def f(b: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):

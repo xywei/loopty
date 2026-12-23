@@ -52,6 +52,10 @@ def _matrix(rng: random.Random) -> str:
         factors.insert(rng.randrange(3), cell)
     elif rng.random() < 0.3:
         factors.insert(rng.randrange(3), rng.choice(("b[i]", "0.5")))
+    if rng.random() < 0.25:
+        own.append("u: Arr[Fin[n], Fin[n], Real]")
+        body += ["    for r in Fin[n]:", "        u[i, r] = 2.0 * W[i, r]"]
+        factors[factors.index("W[i, j]")] = "u[i, j]"
     store = rng.choice(("y[i] =", "y[i] =", "y[i] +="))
     body.append(f"    {store} reduce_sum({' * '.join(factors)} for j in Fin[n])")
     body += _maybe(rng, 0.35, "    x[i] = 0.5 * y[i]", "    y[i] += b[i]",
