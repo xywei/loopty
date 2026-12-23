@@ -158,11 +158,33 @@ class DerivedKernel(TermKernel):
 
         return (*decided_facts(self._term), *self.evidence.ledger_facts)
 
-    def compile_c(self) -> Any:
-        """Compile this derived kernel directly to Native C."""
+    def compile_c(
+        self,
+        *,
+        vnni: bool = True,
+        native: bool = True,
+        openmp: bool = True,
+        extra_flags: Sequence[str] = (),
+    ) -> Any:
+        """Compile this derived kernel directly to Native C.
+
+        For dense 2D or 3D-batched FP64 GEMM kernels derived via
+        ``ozaki_slice(..., slice_dtype="int8")``, ``Schedule(self,
+        target="c").compile_c()`` automatically lowers through the verified
+        AVX-512 VNNI / AVX2 / ARM64 SDOT Ozaki FP64 GEMM backend when
+        ``vnni=True`` (pass ``vnni=False`` to compile the explicit Loopy IR).
+        """
         from loopty.schedule import Schedule
 
-        return Schedule(self, target="c").compiled()
+        sched = Schedule(self, target="c")
+        if not vnni:
+            sched._disable_ozaki_vnni = True
+            return sched.compiled()
+        if sched._resolve_c_ozaki_lowering() is not None:
+            return sched.compile_c(
+                native=native, openmp=openmp, extra_flags=extra_flags
+            )
+        return sched.compiled()
 
 
 class DerivedResult(NamedTuple):
@@ -2624,6 +2646,7 @@ def ozaki_slice(
     *,
     slices: int = 4,
     slice_dtype: Literal["int8", "fp16"] = "int8",
+    triangular: bool | None = None,
     truncate_triangular: bool = False,
 ) -> DerivedResult:
     """Ozaki mantissa slicing transform for dot-product / GEMM contractions.
@@ -2634,11 +2657,17 @@ def ozaki_slice(
     accumulated in ``fp32``), reconstructing the inner product from smallest
     scale to largest scale.
 
+    Pass ``triangular=True`` (or ``truncate_triangular=True``) to restrict the
+    slice contraction to upper-triangular pairs ``p + q < slices``
+    (``slices*(slices+1)//2`` exact products instead of ``slices**2``).
+
     With ``slices=8, slice_dtype="int8"`` (``8 * 7 = 56 > 53`` bits), every
     FP64 operand is represented **bit-exactly** across the 8 ``int8`` slices
     and accumulated via exact ``int32`` dot products — delivering FP64-grade
     (or better!) accuracy on INT8 hardware.
     """
+    if triangular is not None:
+        truncate_triangular = bool(triangular)
     if slices < 1 or slices > 12:
         raise DerivationError(f"ozaki_slice requires 1 <= slices <= 12, got {slices}")
     if slice_dtype not in ("int8", "fp16"):
@@ -2928,9 +2957,11 @@ def ozaki_slice(
         c_hi = isl.Constraint.ineq_from_names(ls, {dim_name: -1, 1: bound - 1})
         return d_new.add_constraint(c_lo).add_constraint(c_hi)
 
-    def _prepend_dim_to_dom(dom: Any, dim_name: str, bound: int) -> Any:
-        d_new = dom.insert_dims(isl.dim_type.set, 0, 1)
-        d_new = d_new.set_dim_name(isl.dim_type.set, 0, dim_name)
+    def _insert_dim_to_dom(
+        dom: Any, pos: int, dim_name: str, bound: int
+    ) -> Any:
+        d_new = dom.insert_dims(isl.dim_type.set, pos, 1)
+        d_new = d_new.set_dim_name(isl.dim_type.set, pos, dim_name)
         ls = isl.LocalSpace.from_space(d_new.get_space())
         c_lo = isl.Constraint.ineq_from_names(ls, {dim_name: 1})
         c_hi = isl.Constraint.ineq_from_names(ls, {dim_name: -1, 1: bound - 1})
@@ -2984,12 +3015,14 @@ def ozaki_slice(
     used.add(m_sl)
     extra_binders.append(Binder(name=m_sl, binder=m_sl, where=stmt.where))
     sl_base_inames, sl_base_dom, (sl_idx, sl_sub), _ = _fresh_loop_pass("slice")
-    # Order: (outer..., m_sl, k_slice) so slice m=0..S-1 updates residual sequentially
-    sl_dom = _prepend_dim_to_dom(sl_base_dom, m_sl, slices)
-    sl_inames = (m_sl, *sl_base_inames)
+    n_outer = len(stmt.inames)
+    # Order: (outer..., m_sl, k_slice) so outer loops share a single Loopy domain
+    # and slice m=0..S-1 updates residual sequentially inside each outer iteration.
+    sl_dom = _insert_dim_to_dom(sl_base_dom, n_outer, m_sl, slices)
+    sl_inames = (*stmt.inames, m_sl, *sl_base_inames[n_outer:])
 
     m_sl_var = Var(m_sl)
-    sl_red_vars = tuple(Var(r) for r in sl_base_inames[len(stmt.inames) :])
+    sl_red_vars = tuple(Var(r) for r in sl_base_inames[n_outer:])
     qa_sl_idx = (
         (*outer_indices, m_sl_var, *sl_red_vars)
         if stmt.inames
@@ -3089,10 +3122,10 @@ def ozaki_slice(
     )
 
     dot_base_inames, dot_base_dom, _, _ = _fresh_loop_pass("dot")
-    dot_dom = _prepend_dim_to_dom(
-        _prepend_dim_to_dom(dot_base_dom, p_d, slices), m_d, slices
+    dot_dom = _insert_dim_to_dom(
+        _insert_dim_to_dom(dot_base_dom, n_outer, p_d, slices), n_outer, m_d, slices
     )
-    dot_inames = (m_d, p_d, *dot_base_inames)
+    dot_inames = (*stmt.inames, m_d, p_d, *dot_base_inames[n_outer:])
     dot_red_vars = tuple(Var(r) for r in dot_base_inames[len(stmt.inames) :])
     qa_d_idx = (
         (*outer_indices, Var(m_d), *dot_red_vars)
@@ -3110,6 +3143,19 @@ def ozaki_slice(
 
     # Step 4: Reconstruct from smallest scale (m=S-1, p=S-1) to largest (0, 0)
     rec_dom = _add_dim_to_dom(_add_dim_to_dom(stmt.domain, m_r, slices), p_r, slices)
+    if truncate_triangular:
+        ls_z = isl.LocalSpace.from_space(zero_dom.get_space())
+        zero_dom = zero_dom.add_constraint(
+            isl.Constraint.ineq_from_names(ls_z, {m_z: -1, p_z: -1, 1: slices - 1})
+        )
+        ls_d = isl.LocalSpace.from_space(dot_dom.get_space())
+        dot_dom = dot_dom.add_constraint(
+            isl.Constraint.ineq_from_names(ls_d, {m_d: -1, p_d: -1, 1: slices - 1})
+        )
+        ls_r = isl.LocalSpace.from_space(rec_dom.get_space())
+        rec_dom = rec_dom.add_constraint(
+            isl.Constraint.ineq_from_names(ls_r, {m_r: 1, p_r: 1, 1: -(slices - 1)})
+        )
     rec_inames = (*stmt.inames, m_r, p_r)
     m_rev = _make_sub_expr(slices - 1, Var(m_r))
     p_rev = _make_sub_expr(slices - 1, Var(p_r))
@@ -3216,7 +3262,9 @@ def ozaki_slice(
         extra_temporaries=extra_temps,
         extra_binders=extra_binders,
     )
-    n_pairs = slices * slices
+    n_pairs = (
+        slices * (slices + 1) // 2 if truncate_triangular else slices * slices
+    )
     covered_bits = slices * beta
     trunc_err = 2.0 ** (-covered_bits) if covered_bits < 53 else u
     higham = {
@@ -3225,6 +3273,7 @@ def ozaki_slice(
         "bits_per_slice": beta,
         "covered_mantissa_bits": covered_bits,
         "exact_reconstruction": covered_bits >= (53 if dtype_label == "fp64" else 24),
+        "truncate_triangular": bool(truncate_triangular),
         "slice_products_computed": n_pairs,
         "inv_step": inv_step,
         "dtype": dtype_label,
@@ -3249,6 +3298,8 @@ def ozaki_slice(
             "slice_dtype": slice_dtype,
             "bits_per_slice": beta,
             "covered_bits": covered_bits,
+            "truncate_triangular": bool(truncate_triangular),
+            "slice_products_computed": n_pairs,
         },
     )
 

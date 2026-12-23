@@ -1265,6 +1265,19 @@ def emit_code(obj: Any, target: str | None = None) -> str:
             from loopty.backends.c_isa_simd import emit_c_bf16_linear_source
 
             return emit_c_bf16_linear_source(c_bf16)
+        if eff_target in ("c", "c-source") and hasattr(
+            obj, "_resolve_c_ozaki_lowering"
+        ):
+            c_ozaki = obj._resolve_c_ozaki_lowering()
+            if c_ozaki is not None:
+                from loopty.backends.c_isa_simd import emit_c_ozaki_fp64_gemm_source
+
+                return emit_c_ozaki_fp64_gemm_source(
+                    fn_name=c_ozaki.fn_name,
+                    slices=c_ozaki.slices,
+                    truncate_triangular=c_ozaki.truncate_triangular,
+                    trans_b=c_ozaki.trans_b,
+                )
         obj.require_buildable()
         # said here too, since kept code is returned before _resolve is asked
         check_basis(obj, checked_by_calls=False)
