@@ -2158,9 +2158,19 @@ def _layout_by_induction(
 
 
 def write_disjointness_facts(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term,
+    owner: str,
+    *,
+    module: str | None = None,
+    line: int | None = None,
+    private: Collection[str] = (),
 ) -> list[Fact]:
-    """One fact per writing statement: distinct instances write distinct cells."""
+    """One fact per writing statement: distinct instances write distinct cells.
+
+    ``private`` names arrays nothing outside one run of the kernel sees. A
+    statement that writes a cell of one again does not owe distinct cells. It
+    gets an ``overwrites`` fact instead (:func:`_overwrites_fact`).
+    """
     labels = instance_labels(term)
     sizes = flow.size_names(term)
     layouts = layout_fact_ids(
@@ -2251,6 +2261,14 @@ def write_disjointness_facts(
                 rests_on=layouts.get(footprint.array, ()),
             ))
             continue
+        if footprint.array in private and not collisions.is_empty():
+            facts.append(
+                _overwrites_fact(
+                    term, stmt, footprint, collisions, owner,
+                    module=module, line=line,
+                )
+            )
+            continue
         facts.append(
             Fact(
                 id=identifier,
@@ -2288,6 +2306,82 @@ def write_disjointness_facts(
     return facts
 
 
+def _overwrites_fact(
+    term: Term,
+    stmt: Any,
+    footprint: Any,
+    collisions: isl.Map,
+    owner: str,
+    **key: Any,
+) -> Fact:
+    """A statement writes cells of the kernel's own array more than once, in order.
+
+    That is how a kernel keeps a running value or reuses a buffer, and it is
+    safe while the writes to one cell run one after another: every read then
+    sees the last write before it, which the ``definedness`` fact shows to
+    exist. ``isl`` is asked for a pair of writes to one cell that the source
+    order leaves unordered. A cast that changes the order is checked against
+    the dependences of these writes, and one that runs them side by side
+    against the writes that share a cell.
+    """
+    order = flow.program_order(term)
+    ordered = order.union(order.reverse())
+    collisions, ordered = _align_both(collisions, ordered)
+    name = _names(term)(stmt.id)
+    return Fact(
+        id=fact_id(
+            "overwrites", owner, detail=f"{stmt.id}:{footprint.array}", **key
+        ),
+        kind="overwrites",
+        statement=(
+            f"{name} writes some cells of {footprint.array} more than once, and "
+            "the writes to one cell run one after another in the source order"
+        ),
+        term=Empty(
+            collisions.subtract(ordered),
+            description=(
+                f"pairs of instances of {name} writing the same cell in no order"
+            ),
+            labels=instance_labels(term),
+        ),
+        status=Status.ASSUMED,
+        provenance={
+            "statement": stmt.id,
+            "array": footprint.array,
+            "kind": footprint.kind,
+            **_unnarrowed(stmt),
+        },
+        where=stmt.where,
+        owner=owner,
+    )
+
+
+def _own_arrays(term: Term) -> frozenset[str]:
+    """The arrays a kernel makes for itself, or none where it has others too.
+
+    They are those its body declares, ``s: Arr[...]``, and its ``scratch(...)``
+    ones, except where a work group shares them (``memory="local"``).
+    """
+    own = {
+        *term.scratch,
+        *(made.name for made in term.scoped_temporaries if made.memory != "local"),
+    }
+    if term.scopes or set(dict(term.temporaries)) - own:
+        return frozenset()
+    return frozenset(own)
+
+
+def _private_arrays(term: Term) -> frozenset[str]:
+    """The kernel's own arrays that only one run of it sees.
+
+    Empty where that cannot be told: a kernel that calls another may pass its
+    array on, and storage chosen by a program can outlive a run.
+    """
+    if term.calls or term.callsites or term.fibers or term.temporary_storage:
+        return frozenset()
+    return _own_arrays(term)
+
+
 def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
     """The updates whose instances may add to one cell, and the loops they sum over."""
     sizes = flow.size_names(term)
@@ -2323,7 +2417,8 @@ def kernel_definedness_facts(
     term: Term, owner: str, *, module: str | None = None, line: int | None = None
 ) -> list[Fact]:
     """One fact per array a kernel reads only where it wrote it before."""
-    if term.scopes or set(dict(term.temporaries)) - set(term.scratch):
+    owed = _own_arrays(term)
+    if term.scopes or (term.temporaries and not owed):
         return []
     if term.temporaries:
         import dataclasses
@@ -2359,7 +2454,7 @@ def kernel_definedness_facts(
             continue
         try:
             found = written_before(
-                term, array, writers, places, owed=array in term.scratch
+                term, array, writers, places, owed=array in owed
             )
         except Exception:  # noqa: BLE001 - a question isl cannot be asked owes nothing
             found = None
@@ -3786,11 +3881,10 @@ def facts_for(
     """Every obligation ``term`` owes, in the order the rules generate them."""
     owner = owner or term.name
     key = {"module": module, "line": line}
-    if term.scratch and not term.scopes and not (
-        set(dict(term.temporaries)) - set(term.scratch)
-    ):
+    private = _private_arrays(term)
+    if _own_arrays(term):
         # a kernel's scratch owes what an array of its own owes: its accesses
-        # in bounds, its writes distinct, and every read written before
+        # in bounds, its writes distinct or in order, and every read written before
         import dataclasses
 
         term = dataclasses.replace(
@@ -3808,7 +3902,7 @@ def facts_for(
         *evaluation_bounds(term, owner, **key),
         *_published_stores(term, owner, **key),
         *layout_facts(term, owner, **key),
-        *write_disjointness_facts(term, owner, **key),
+        *write_disjointness_facts(term, owner, private=private, **key),
         *kernel_definedness_facts(term, owner, **key),
         *ordering_facts(term, owner, where, **key),
         *reduction_facts(term, owner, **key),
