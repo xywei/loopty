@@ -8,6 +8,7 @@ any grouping does.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import itertools
 import random
@@ -363,7 +364,7 @@ def test_a_disagreement_is_loud(lean: None, monkeypatch: pytest.MonkeyPatch) -> 
     def off_by_one(*args: Any, **kwargs: Any) -> Any:
         ran = run(*args, **kwargs)
         for cell, value in ran.cells.items():
-            ran.cells[cell] = right_value.replace(value, exact=value.exact + 1)
+            ran.cells[cell] = dataclasses.replace(value, exact=value.exact + 1)
         return ran
 
     monkeypatch.setattr(right_value, "run", off_by_one)
