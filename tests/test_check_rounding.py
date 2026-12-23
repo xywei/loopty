@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, check_rounding, dims, kernel
+from loopty import Arr, Fin, Schedule, dims, kernel
 from loopty.math import where
+from loopty.tools import check_rounding
 
 pytest.importorskip("mpmath")
 

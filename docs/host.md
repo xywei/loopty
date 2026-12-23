@@ -75,7 +75,8 @@ results across math libraries or reduction orders.
 ```python
 from __future__ import annotations
 import numpy as np
-from loopty import Arr, Fin, Real, check_rounding, dims, kernel
+from loopty import Arr, Fin, Real, dims, kernel
+from loopty.tools import check_rounding
 
 n, = dims("n")
 

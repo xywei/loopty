@@ -8,7 +8,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
-- **`check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
+- **`loopty.tools.check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
 
 ## [0.15.0] - 2026-12-22
 

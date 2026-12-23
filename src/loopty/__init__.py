@@ -88,7 +88,6 @@ _EXPORTS = {
     "auto_tile": "loopty.autotile",
     "clear_disk_cache": "loopty._disk_cache",
     "compile_pipeline": "loopty.pipeline",
-    "check_rounding": "loopty.rounding",
     "compile_wasm": "loopty.wasm",
     "compile_wasm_module": "loopty.wasm",
     "declare_domain": "loopty.domain",
@@ -203,7 +202,6 @@ __all__ = [
     "atomic_or",
     "auto_tile",
     "compile_pipeline",
-    "check_rounding",
     "compile_wasm",
     "compile_wasm_module",
     "declare_domain",
@@ -376,7 +374,6 @@ if TYPE_CHECKING:
     )
     from loopty.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
     from loopty.rewriting import IllegalRewrite
-    from loopty.rounding import check_rounding
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.specialize import DType
     from loopty.streaming import IllegalStreaming, running_max

@@ -25,12 +25,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "PerfDiagnostic": ("loopty.cost_model", "PerfDiagnostic"),
     "PerformanceWarning": ("loopty.cost_model", "PerformanceWarning"),
     "RooflineEstimate": ("loopty.tools.bench", "RooflineEstimate"),
+    "RoundingReport": ("loopty.tools.rounding", "RoundingReport"),
     "TuneCandidate": ("loopty.tools.tune", "TuneCandidate"),
     "TuneResult": ("loopty.tools.tune", "TuneResult"),
     "analyze_schedule": ("loopty.cost_model", "analyze_schedule"),
     "assert_perf_budget": ("loopty.cost_model", "assert_perf_budget"),
     "bench": ("loopty.tools.bench", "bench"),
     "check_against_native": ("loopty.tools.inspect_tools", "check_against_native"),
+    "check_rounding": ("loopty.tools.rounding", "check_rounding"),
     "clear_tune_cache": ("loopty.tools.tune", "clear_tune_cache"),
     "compare_schedules": ("loopty.tools.bench", "compare_schedules"),
     "device_fingerprint": ("loopty.tools.tune", "device_fingerprint"),
@@ -53,12 +55,14 @@ __all__ = [
     "PerfDiagnostic",
     "PerformanceWarning",
     "RooflineEstimate",
+    "RoundingReport",
     "TuneCandidate",
     "TuneResult",
     "analyze_schedule",
     "assert_perf_budget",
     "bench",
     "check_against_native",
+    "check_rounding",
     "clear_tune_cache",
     "compare_schedules",
     "device_fingerprint",
@@ -132,6 +136,7 @@ if TYPE_CHECKING:
         inspect,
     )
     from loopty.tools.launch_trace import LaunchRecord, LaunchTracer, trace_launches
+    from loopty.tools.rounding import RoundingReport, check_rounding
     from loopty.tools.tune import (
         TuneCandidate,
         TuneResult,
