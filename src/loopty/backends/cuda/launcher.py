@@ -90,7 +90,49 @@ def _extract_device_ptr(obj: Any) -> int:
     )
 
 
-def _cptr(obj: Any) -> ctypes.c_void_p:
+def _type_and_contiguity(obj: Any) -> tuple[str, bool]:
+    """The element type of a device array, by name, and whether it is contiguous."""
+    import numpy as np
+
+    contiguous = getattr(obj, "is_contiguous", None)
+    if callable(contiguous):  # torch
+        return str(obj.dtype).removeprefix("torch."), bool(contiguous())
+    iface = getattr(obj, "__cuda_array_interface__", None)
+    if isinstance(iface, dict):
+        dtype, strides = np.dtype(iface["typestr"]), iface.get("strides")
+        shape = tuple(iface["shape"])
+    else:
+        dtype, strides = np.dtype(obj.dtype), getattr(obj, "strides", None)
+        shape = tuple(obj.shape)
+    if strides is None or 0 in shape:
+        return dtype.name, True
+    step = dtype.itemsize
+    for extent, stride in zip(reversed(shape), reversed(strides), strict=True):
+        if extent != 1 and stride != step:
+            return dtype.name, False
+        step *= extent
+    return dtype.name, True
+
+
+def _cptr(kernel: str, name: str, obj: Any, dtype: str) -> ctypes.c_void_p:
+    """The address of ``obj``, which ``kernel`` reads as contiguous ``dtype``.
+
+    ``None`` and an address given as an integer have no type to check.
+    """
+    if obj is not None and not isinstance(obj, int):
+        have, contiguous = _type_and_contiguity(obj)
+        # numpy has no bfloat16; its 16 bits are passed as uint16 or as raw bytes.
+        bits = dtype == "bfloat16" and have in ("uint16", "void16")
+        if have != dtype and not bits:
+            raise ValueError(
+                f"{kernel} reads {name} as {dtype}; the array passed has elements of "
+                f"{have}. Pass it as the type the kernel reads: nothing is converted"
+            )
+        if not contiguous:
+            raise ValueError(
+                f"{kernel} reads {name} as a C-contiguous array; the array passed has "
+                "other strides. Pass a contiguous copy"
+            )
     return ctypes.c_void_p(_extract_device_ptr(obj))
 
 
@@ -400,11 +442,11 @@ class CompiledCudaKernel:
         eff_scale = (1.0 / math.sqrt(head_dim)) if scale is None else float(scale)
         block_r = int(meta["block_r"])
         c_args = (
-            _cptr(out),
-            _cptr(Q),
-            _cptr(K),
-            _cptr(V),
-            _cptr(sink),
+            _cptr(self.name, "out", out, meta.get("out_dtype", "float32")),
+            _cptr(self.name, "Q", Q, meta["dtype"]),
+            _cptr(self.name, "K", K, meta["dtype"]),
+            _cptr(self.name, "V", V, meta["dtype"]),
+            _cptr(self.name, "sink", sink, "float32"),
             ctypes.c_float(eff_scale),
             ctypes.c_int(n_q_heads),
             ctypes.c_int(n_q_heads // n_kv_heads),
@@ -468,17 +510,22 @@ class CompiledCudaKernel:
             pm, pl, po = partial_bufs
 
         eff_scale = (1.0 / math.sqrt(head_dim)) if scale is None else float(scale)
+        partial = tuple(
+            _cptr(self.name, f"partial_bufs[{i}]", buf, "float32")
+            for i, buf in enumerate((pm, pl, po))
+        )
+        # Every array is checked before the first of the two launches.
+        out_ptr = _cptr(self.name, "out", out, meta.get("out_dtype", "float32"))
+        sink_ptr = _cptr(self.name, "sink", sink, "float32")
         self.launch_raw(
             str(meta["stage1_name"]),
             (splits, n_kv_heads, batch),
             self.emitted.block_dim,
             (
-                _cptr(pm),
-                _cptr(pl),
-                _cptr(po),
-                _cptr(Q),
-                _cptr(K),
-                _cptr(V),
+                *partial,
+                _cptr(self.name, "Q", Q, meta["dtype"]),
+                _cptr(self.name, "K", K, meta["dtype"]),
+                _cptr(self.name, "V", V, meta["dtype"]),
                 ctypes.c_float(eff_scale),
                 ctypes.c_int(n_kv_heads),
                 ctypes.c_int(n_kv),
@@ -493,11 +540,9 @@ class CompiledCudaKernel:
             (n_q_heads, batch, 1),
             (s2_block[0], s2_block[1], s2_block[2]),
             (
-                _cptr(out),
-                _cptr(pm),
-                _cptr(pl),
-                _cptr(po),
-                _cptr(sink),
+                out_ptr,
+                *partial,
+                sink_ptr,
                 ctypes.c_int(n_q_heads),
                 ctypes.c_int(splits),
             ),
@@ -534,9 +579,9 @@ class CompiledCudaKernel:
             C = _alloc_like(A, c_shape, "float64")
         block_m, block_n = int(meta["block_m"]), int(meta["block_n"])
         args: list[Any] = [
-            _cptr(C),
-            _cptr(A),
-            _cptr(B),
+            _cptr(self.name, "C", C, "float64"),
+            _cptr(self.name, "A", A, "float64"),
+            _cptr(self.name, "B", B, "float64"),
             ctypes.c_int(M),
             ctypes.c_int(N),
             ctypes.c_int(K),

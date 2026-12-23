@@ -190,6 +190,7 @@ select = ["E", "F", "I", "UP", "W"]
 "examples/*.py" = ["F821"]
 "tests/test_arena_lifetimes.py" = ["F821"]
 "tests/test_pipeline_index_type.py" = ["F821"]
+"tests/test_argument_storage.py" = ["F821"]
 # Claims are statements too, and FlashAttention names its running sum and
 # weighted sum l and O: the readable names, kept.
 "src/loopty/stdlib/attention.py" = ["F821", "E741"]

@@ -1287,7 +1287,7 @@ def _bind_wasm_arguments(
     """Bind caller arrays/scalars + inferred dimension sizes + scratch buffers."""
     from pymbolic import evaluate
 
-    from loopty.ir.contract import resolve_sizes, stored_array
+    from loopty.ir.contract import argument_array, resolve_sizes, stored_number
 
     bound: dict[str, Any] = {}
     sizes: dict[str, int] = (
@@ -1301,7 +1301,7 @@ def _bind_wasm_arguments(
         if not p.is_pointer and p.name in supplied:
             val = supplied[p.name]
             if p.dtype.kind in "iu":
-                val = stored_array(p.name, val, p.dtype).item()
+                val = stored_number(p.name, val, p.dtype)
             bound[p.name] = _coerce_scalar(val, p.dtype)
             if p.dtype.kind in "iu":
                 sizes[p.name] = int(val)
@@ -1316,10 +1316,10 @@ def _bind_wasm_arguments(
         if not p.is_pointer:
             continue
         if p.name in supplied:
-            raw = supplied[p.name]
-            if hasattr(raw, "numpy"):
-                raw = raw.numpy()
-            bound[p.name] = stored_array(p.name, raw, p.dtype)
+            bound[p.name] = argument_array(
+                sig.name, p.name, supplied[p.name], p.dtype,
+                written=p.is_output, copied_back=True,
+            )
         elif p.is_temporary or p.is_output:
             if not p.shape_exprs:
                 raise KeyError(f"kernel {sig.name!r} missing array argument {p.name!r}")
