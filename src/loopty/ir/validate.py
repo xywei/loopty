@@ -243,7 +243,7 @@ class _Check:
                 stmt,
             )
         for name in domain.get_var_names(isl.dim_type.param):
-            if not self.known(name, bound):
+            if name in names or not self.known(name, bound):
                 self.refuse(
                     "domain",
                     f"the domain {domain} depends on {name}, which is no size, no "
@@ -314,7 +314,8 @@ class _Check:
                     node.inames
                     if domain.dim(isl.dim_type.set) == len(node.inames)
                     else (*stmt.inames, *node.inames),
-                    bound,
+                    # The bound of one binder can be read with the one before it.
+                    inside,
                     stmt,
                     "the sum",
                 )
