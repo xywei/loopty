@@ -1,7 +1,8 @@
 name: Soundness
 
-# More random kernels than the test suite runs (tests/soundness), and the only
-# place in CI that runs generated OpenCL. A pull request gets the same seeds
+# The library kernels against their definitions, and more random kernels than
+# the test suite runs (tests/soundness): the only place in CI that runs these
+# definitions, or generated OpenCL. A pull request gets the same seeds
 # every time; the weekly run gets new ones, and so does a run started by hand.
 on:
   push:
@@ -55,3 +56,20 @@ jobs:
         run: >-
           uv run --no-sync python tests/soundness/run.py ${{ matrix.options }}
           --seeds "${SEEDS}" --jobs 4 --seconds 1500
+
+  library-kernels:
+    name: library kernels
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LANKY_LEAN_DISABLE: "1"
+      OMP_NUM_THREADS: "2"
+      SOUNDNESS_LIBRARY: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --group dev --python 3.13
+      - name: Compare each kernel with its definition
+        run: uv run --no-sync pytest -q tests/soundness/test_library_kernels.py

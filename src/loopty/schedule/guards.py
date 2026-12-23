@@ -1844,6 +1844,22 @@ def _c_type_to_ctypes(ctype: str) -> tuple[TypingAny, bool]:
     return mapping[base], False
 
 
+def _pointee(ctype: str, param: tuple[TypingAny, str, TypingAny] | None) -> TypingAny:
+    """The dtype that C code reads the array argument of type ``ctype`` in."""
+    import numpy as np
+
+    from loopty.ir.contract import array_storage
+
+    words = [w for w in ctype.replace("*", " ").split() if "restrict" not in w]
+    try:
+        return np.dtype(_c_type_to_ctypes(" ".join(words))[0])
+    except TypeError:
+        stored = None if param is None else array_storage(*param)
+        if stored is None:
+            raise
+        return stored
+
+
 def _dispatch_schedule_build_options(dispatch: DispatchSchedule) -> tuple[str, ...]:
     """Collect unique host C ``build_options`` from all branches and fallback."""
     seen: list[str] = []
@@ -1950,12 +1966,25 @@ class NativeCDispatch:
         self._sig_params = _parse_c_param_names(sig)
 
         argtypes: list[TypingAny] = []
-        param_meta: list[tuple[str, TypingAny, bool]] = []
+        param_meta: list[tuple[str, TypingAny, TypingAny]] = []
         for ctype, pname in self._sig_params:
             ct, is_ptr = _c_type_to_ctypes(ctype)
             argtypes.append(ct)
-            param_meta.append((pname, ct, is_ptr))
+            typ = self._param_types.get(pname)
+            sort = getattr(typ, "dtype", None)
+            param = None if sort is None else (self._term, pname, sort)
+            param_meta.append((pname, ct, _pointee(ctype, param) if is_ptr else None))
         self._param_meta = tuple(param_meta)
+        from loopty.backends.device_contract import CallContract
+        from loopty.ir.size_conditions import assumed
+
+        self._size_conditions = assumed(self._term, dispatch.fallback.assumptions)
+        contract = CallContract(self._param_types, queue=None)
+        self._contract = contract.checking_once(
+            name
+            for name in self._param_types
+            if name not in self._written and contract.properties(name)
+        )
 
         # Precompute fast size-parameter extraction from array arguments:
         # map each size parameter name -> (array_param_name, axis_index) when direct.
@@ -2111,21 +2140,37 @@ class NativeCDispatch:
             merged.update(arguments)
             arguments = merged
 
-        # Unwrap Arr arguments once
+        from loopty.ir.contract import (
+            argument_array,
+            resolve_sizes,
+            stored_number,
+        )
+        from loopty.ir.size_conditions import check_size_conditions
+
+        self._contract.check(self._param_types, arguments, {}, self._written)
+        if self._size_conditions:
+            sizes = resolve_sizes(self._param_types, arguments)
+            check_size_conditions(self._term.name, self._size_conditions, sizes)
+
+        # The arrays the code reads: the caller's, or a converted copy of an input
         raw_arrays: dict[str, TypingAny] = {}
         c_args: list[TypingAny] = []
         resolved_sizes: dict[str, int] | None = None
 
-        for pname, ct, is_ptr in self._param_meta:
-            if is_ptr:
-                val = arguments[pname]
-                np_arr = raw_arrays.get(pname)
-                if np_arr is None:
-                    np_arr = val.numpy() if hasattr(val, "numpy") else val
-                    raw_arrays[pname] = np_arr
+        for pname, ct, dtype in self._param_meta:
+            if dtype is not None:
+                np_arr = argument_array(
+                    self._term.name, pname, arguments[pname], dtype,
+                    written=pname in self._written,
+                )
+                raw_arrays[pname] = np_arr
                 c_args.append(ctypes.c_void_p(int(np_arr.ctypes.data)))
             elif pname in arguments:
-                c_args.append(ct(arguments[pname]))
+                value = arguments[pname]
+                kind = getattr(ct, "_type_", "d")
+                if kind not in "fd?":
+                    value = stored_number(pname, value, ct)
+                c_args.append(ct(value))
             elif pname in self._size_extractors:
                 arr_name, ax_idx = self._size_extractors[pname]
                 np_arr = raw_arrays.get(arr_name)
@@ -2136,8 +2181,6 @@ class NativeCDispatch:
                 c_args.append(ct(int(np_arr.shape[ax_idx])))
             else:
                 if resolved_sizes is None:
-                    from loopty.ir.contract import resolve_sizes
-
                     resolved_sizes = resolve_sizes(self._param_types, arguments)
                 c_args.append(ct(int(resolved_sizes[pname])))
 
