@@ -1078,10 +1078,7 @@ def sample_arguments(
         # every size an axis of a table taken as it is determines, a bare
         # Fin[n] or one solved from Fin[n + 1] or Fin[2 * n], as a call does
         held = resolve_sizes(kept_types, {name: given[name] for name in kept_types})
-    sizes = {
-        name: held[name] if name in held else int(rng.integers(*SIZES))
-        for name in names
-    }
+    sizes = _drawn_sizes(term, names, held, rng)
     arguments: dict[str, Any] = {}
     ragged: list[tuple[str, ArrType]] = []
     for name, typ in term.params:
@@ -1141,6 +1138,29 @@ def sample_arguments(
             )
     ordered = {name: arguments[name] for name, _typ in term.params}
     return ordered, sizes
+
+
+def _drawn_sizes(
+    term: Term, names: list[str], held: Mapping[str, int], rng: Any
+) -> dict[str, int]:
+    """A value for each size, drawn again until the kernel's conditions hold."""
+    from loopty.size_conditions import check_size_conditions
+
+    low, high = SIZES
+    for attempt in range(1 if not term.size_conditions else 400):
+        # Small sizes first: a condition such as n % 16 == 0 needs larger ones.
+        top = high if attempt < 40 else 65
+        sizes = {
+            name: held[name] if name in held else int(rng.integers(low, top))
+            for name in names
+        }
+        try:
+            check_size_conditions(term.name, term.size_conditions, sizes)
+        except ValueError:
+            continue
+        return sizes
+    needed = " and ".join(c.text for c in term.size_conditions)
+    raise _NoSample(f"no sizes from {low} to 64 were found with {needed}")
 
 
 class DrawnFunction:

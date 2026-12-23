@@ -52,6 +52,7 @@ from loopty.hypotheses import (
 )
 from loopty.idx import Reflections
 from loopty.names import rename
+from loopty.size_conditions import SizeCondition, check_size_conditions
 from loopty.table import Table, passed_message
 from loopty.term import (
     Access,
@@ -1038,6 +1039,8 @@ class _Composer:
         self.labels: set[str] = set()
         self.calls: dict[str, int] = {}
         self.tables: dict[str, Any] = {}
+        #: What each kernel called requires, in the program's sizes.
+        self.size_conditions: list[tuple[Any, str]] = []
 
     def fresh(self, stem: str) -> str:
         name, suffix = stem, 0
@@ -1365,6 +1368,11 @@ class _Composer:
             renamed_e = rename_expr(expr, names, exprs)
             names[symbol] = self.fresh(_reflected_spelling(renamed_e) or symbol)
             self.reflected.append((names[symbol], renamed_e))
+
+        for condition in term.size_conditions:
+            self.size_conditions.append(
+                (rename_expr(condition.expr, names, exprs), condition.where)
+            )
 
         start = self.blocks
         stmts: list[Stmt] = []
@@ -2116,10 +2124,22 @@ class _Composer:
             tables=tuple(self.tables.items()),
             binders=tuple(b for s in done_slots for b in s.binders),
             callsites=tuple(c for s in done_slots for c in s.callsites),
+            size_conditions=self.required(),
         )
         for name in term.checked_arrays & self.made.keys():
             self.stored_wide(name, self.made[name])
         return term
+
+    def required(self) -> tuple[SizeCondition, ...]:
+        """What the kernels called require of the program's sizes, each once."""
+        out: list[SizeCondition] = []
+        for expr, where in self.size_conditions:
+            condition = SizeCondition.of(self.resolve(expr), where)
+            if not condition.names:
+                check_size_conditions(self.program, [condition], {})
+            elif condition not in out:
+                out.append(condition)
+        return tuple(out)
 
     def table_name(self, name: str, values: Any) -> str:
         for known, held in self.tables.items():

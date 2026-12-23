@@ -1025,6 +1025,7 @@ def _lift_term(
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
 
     # Full ISL verification: 0 REFUTED obligations on the lifted Term.

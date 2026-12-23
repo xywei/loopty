@@ -359,7 +359,10 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._origin_order = tuple(order)
         self._records: tuple[Step, ...] = ()
         #: What :meth:`assume` was told of the sizes, as terms, and the ids
-        self._assumptions: tuple[Any, ...] = ()
+        #: after what the kernel itself requires of them (``require``).
+        self._assumptions: tuple[Any, ...] = tuple(
+            condition.expr for condition in self._term.size_conditions
+        )
         self._assumption_ids: tuple[str, ...] = ()
         self._tags: dict[str, str] = {}
         # A reduction iname is not a coordinate of the instance space: a whole
@@ -3685,7 +3688,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
 
     @property
     def assumptions(self) -> tuple[Any, ...]:
-        """What :meth:`assume` was told of the sizes, as terms."""
+        """What the kernel requires of its sizes, then what :meth:`assume` was told."""
         return self._assumptions
 
     def realize(

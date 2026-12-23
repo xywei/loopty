@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any, NoReturn
 
+import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 from lanky.prelude import FinType, FnType, Refined
@@ -145,6 +146,7 @@ class _Inlining:
                 )
         self.refuse_shared(arguments, written)
         self.refuse_by_name(arguments, written)
+        self.refuse_sizes(term, values, points)
         before = len(tracer.stmts)
         tracer.inlining.append((label, key))
         try:
@@ -271,6 +273,28 @@ class _Inlining:
     # }}}
 
     # {{{ where the call is made
+
+    def refuse_sizes(self, term: Any, values: dict[str, Any], points: Any) -> None:
+        """Refuse a call that may break what the callee requires of its sizes."""
+        for condition in term.size_conditions:
+            here = _tidy(rename_expr(condition.expr, {}, values))
+            loose = _unknown(here, values, self.sizes())
+            guard = self.tracer.path_guard()
+            both = here if guard is None else prim.LogicalAnd((guard, here))
+            if not loose and not _unstated(here, self.tracer, self._binders()):
+                now, then = isl.align_two(points(guard)[0], points(both)[0])
+                if now.is_subset(then):
+                    continue
+            told = _shown(here)
+            self.refuse(
+                f"{self.callee} needs {condition.text} ({condition.where}), which "
+                f"is {told} here, and nothing in {self.caller} says so. Write "
+                f"require({told}) at the top of {self.caller}, or make the call "
+                f"under an if"
+            )
+
+    def _binders(self) -> tuple[str, ...]:
+        return tuple(var.name for _it, var, _dom, _tr in self.tracer.open_binders)
 
     def points(self) -> tuple[tuple[str, ...], Callable[[Any], _Points]]:
         """The caller's loops and binders around the call, and the points of them."""

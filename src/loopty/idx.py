@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from numbers import Integral
@@ -67,11 +68,15 @@ Expression = Any
 Axis = Any
 
 
+def _open_tracer() -> Any:
+    """The trace being run, or ``None``, without importing the tracer to ask."""
+    trace = sys.modules.get("loopty.trace")
+    return None if trace is None else trace.current_tracer()
+
+
 class _TracedFin(FinType):
     def __iter__(self):
         """Select the reduction binder or the statement loop at the first point."""
-        import sys
-
         from loopty.trace import _loop_targets, current_tracer
 
         tracer = current_tracer()
@@ -83,8 +88,6 @@ class _TracedFin(FinType):
         return self._iter_traced(tracer, iter_names)
 
     def _iter_traced(self, tracer: Any, iter_names: tuple[str, ...] | None):
-        import sys
-
         from lanky.terms import current_trace
 
         from loopty.trace import _location, _loop_targets
@@ -112,6 +115,26 @@ class _TracedFin(FinType):
             tracer.leave_loop(owner, frame)
 
 
+class _UnrolledFin(FinType):
+    """``Fin[4]`` written in a kernel body: Python walks its points.
+
+    The points and what they record are those of lanky's ``Fin``. Walking them
+    in a ``for`` statement also tells the trace how many statements the loop
+    recorded, for :func:`loopty._trace.unrolling.report`.
+    """
+
+    def __iter__(self):
+        from lanky.terms import current_trace
+
+        tracer = _open_tracer()
+        points = super().__iter__()
+        if tracer is None or tracer.inlining or current_trace() is not None:
+            return points
+        from loopty._trace.unrolling import walk
+
+        return walk(tracer, self.bound, points, sys._getframe(1))
+
+
 class Fin:
     """Build lanky's finite sort, adding statement loops inside a kernel trace."""
 
@@ -126,9 +149,27 @@ class Fin:
             return Fin[bound]
         raise TypeError("Fin.loop needs an integer or symbolic count")
 
+    @staticmethod
+    def unrolled(count: Any) -> FinType:
+        """Visit each point of a fixed count, writing the body out ``count`` times.
+
+        This is what ``for s in Fin[4]`` does in a kernel. The spelling says
+        that the copies are wanted, so a long unrolling is not reported.
+        """
+        if not isinstance(count, Integral) or isinstance(count, bool):
+            raise TypeError(
+                "Fin.unrolled needs a fixed integer count, such as "
+                "Fin.unrolled(4). A size known only when the kernel is called "
+                "stays a loop: write Fin[n]"
+            )
+        if count < 0:
+            raise ValueError("Fin.unrolled needs a nonnegative count")
+        return LankyFin[int(count)]
+
     def __class_getitem__(cls, bound: Any) -> FinType:
         if isinstance(bound, Integral):
-            return LankyFin[int(bound)]
+            plain = LankyFin[int(bound)]
+            return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
         from loopty.trace import current_tracer
 
         if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):

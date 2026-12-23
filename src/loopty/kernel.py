@@ -13,11 +13,12 @@ import os
 import sys
 import textwrap
 import warnings
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from loopty import _lazy_module
+from loopty.size_conditions import check_size_conditions, sizes_of_call
 
 if TYPE_CHECKING:
     import numpy as np
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
     from lanky.ledger import Fact
 
     from loopty.arr import Arr, ArrSpec
+    from loopty.native_c import NativeCKernel
+    from loopty.schedule import Schedule
     from loopty.specialize import ConstSpec, DType
     from loopty.term import ArrType, Term
 else:
@@ -1199,6 +1202,11 @@ class _Decorated:
         )
         self._annotation_locals: dict[str, Any] = dict(_annotation_locals or {})
         self._raw_annotations_cache: dict[str, Any] | None = None
+        #: The digest of what the object was first read from (:meth:`_first_read`).
+        self._seen_as: str | None = None
+
+    def _first_read(self) -> None:
+        """Note what the source is made of before anything read from it is kept."""
 
     # {{{ handles
 
@@ -1261,6 +1269,7 @@ class _Decorated:
         """The raw evaluated annotations before ``DType`` / ``Const`` resolution."""
         if self._raw_annotations_cache is not None:
             return dict(self._raw_annotations_cache)
+        self._first_read()
         from loopty.math import as_traced
         from loopty.table import annotation_tables
 
@@ -1802,6 +1811,12 @@ class Kernel(_Decorated):
                 self._scratch_warned = True
             _warn_shadowed(self)
 
+    def _first_read(self) -> None:
+        if self._seen_as is None:
+            from loopty._kernel_key import seen_as
+
+            self._seen_as = seen_as(self)
+
     # {{{ body-level local array declarations
 
     @property
@@ -1810,6 +1825,7 @@ class Kernel(_Decorated):
         if self._origin is not None:
             return self._origin._raw_body_annotations
         if self._raw_body_annotations_cache is None:
+            self._first_read()
             specs, parsed = _eval_body_arr_specs(
                 self.fn, self._annotation_locals, self.qualname
             )
@@ -2338,6 +2354,15 @@ class Kernel(_Decorated):
             {name: offsets for name, (_, offsets) in layout.items() if offsets},
             writes=self._written_parameters,
         )
+
+        def call_sizes() -> dict[str, int]:
+            return _contract.resolve_sizes(self.arg_types, bound)
+
+        if "require" in self.fn.__code__.co_names:
+            # Before any array is made at these sizes.
+            check_size_conditions(
+                self.__name__, self._size_conditions(), call_sizes()
+            )
         stored, widened = self._storage_copies(bound)
         declared = self._over_declared_domains(bound, stored)
         written = self._written_parameters() if declared else set()
@@ -2445,6 +2470,7 @@ class Kernel(_Decorated):
             with (
                 _specialize.push_specialization(self._type_bindings, const_vals),
                 _push_body_locals(body_locals),
+                sizes_of_call(call_sizes),
             ):
                 return exec_fn(*positional, **keywords)
         finally:
@@ -2457,6 +2483,13 @@ class Kernel(_Decorated):
                     bound[name].load(
                         arr_copy.storage, arr_copy.numpy(), arr_copy.domain
                     )
+
+    def _size_conditions(self) -> tuple[Any, ...]:
+        """What the body requires of its sizes, or nothing where it has no term."""
+        try:
+            return self.term.size_conditions
+        except Exception:  # noqa: BLE001 - the body's own require() checks it
+            return ()
 
     def _written_parameters(self) -> set[str] | None:
         """The parameters the body writes, from its term, or ``None``."""
@@ -2551,10 +2584,36 @@ class Kernel(_Decorated):
 
     # }}}
 
+    def compile_c(
+        self, schedule: Callable[[Schedule], Schedule] | None = None, **options: Any
+    ) -> NativeCKernel:
+        """Compile the kernel for the host's processor, starting fast the next time.
+
+        ``schedule`` is a function that takes the kernel's schedule and returns
+        the one to build; without it the loops run as written::
+
+            fast = smooth.compile_c()
+            fast = smooth.compile_c(lambda s: s.tile(smooth.i, smooth.j, 64, 64))
+
+        The first process checks and compiles. A later process that gives the
+        same kernel and the same schedule loads the result, and neither traces
+        nor checks again. The key covers the kernel's source, the functions and
+        constants it uses, the schedule's function, the options, and the
+        versions of loopty and its dependencies; when any of them changes, or
+        when one cannot be read, the kernel is checked again. ``fast.startup``
+        says which of the two happened, and why.
+
+        ``options`` are those of :meth:`loopty.Schedule.compile_c`.
+        """
+        from loopty.native_c import compile_kernel
+
+        return compile_kernel(self, schedule, options)
+
     # {{{ the term
 
     def trace(self) -> Term:
         """Trace the body against a generic point and return its term."""
+        self._first_read()
         params = (*self.arg_types.items(), *self.local_types.items())
         found = _term.free_name_sorts(params)
         if found:

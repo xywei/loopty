@@ -1238,6 +1238,10 @@ def _bind_wasm_arguments(
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}
     )
+    if term is not None and term.size_conditions:
+        from loopty.size_conditions import check_size_conditions
+
+        check_size_conditions(term.name, term.size_conditions, sizes)
     for p in sig.params:
         if not p.is_pointer and p.name in supplied:
             val = supplied[p.name]

@@ -1,6 +1,6 @@
 """Content-addressed persistent on-disk cache for Loopty.
 
-Caches three cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
+Caches four cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
 ``$XDG_CACHE_HOME/loopty``, defaulting to ``~/.cache/loopty``), alongside
 :mod:`loopty.build_cache` (``builds/``):
 
@@ -14,6 +14,10 @@ Caches three cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
    verdicts (exact discharged or refuted answers with witnesses) keyed by
    ``islpy`` version, ``oracle.py`` digest, query kind, and canonical ISL
    operand strings.
+4. **Tier 4 (``checked_kernels/``)** — What :meth:`loopty.Kernel.compile_c`
+   needs to call a kernel's shared library, keyed before tracing
+   (:mod:`loopty._kernel_key`), so that a later process neither traces the
+   kernel nor checks its schedule.
 
 Design invariants:
 - Zero heavy top-level imports (stdlib only) to preserve ``loopty``'s lazy
@@ -59,6 +63,7 @@ __all__ = [
     "disk_cache_stats",
     "emitted_code_key",
     "evict_lru",
+    "get_checked_kernel",
     "get_emitted_code",
     "get_isl_verdict",
     "get_native_lib",
@@ -67,6 +72,7 @@ __all__ = [
     "isl_verdict_key",
     "max_cache_bytes",
     "native_lib_key",
+    "put_checked_kernel",
     "put_emitted_code",
     "put_isl_verdict",
     "put_native_lib",
@@ -90,7 +96,7 @@ ENV_CACHE_MAX_MB = "LOOPTY_CACHE_MAX_MB"
 DEFAULT_MAX_MB = 512.0
 
 #: All subdirectories managed under :func:`cache_root`.
-TIERS = ("builds", "native_libs", "emitted_code", "isl_verdicts")
+TIERS = ("builds", "native_libs", "emitted_code", "isl_verdicts", "checked_kernels")
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
 _OFF_TOKENS = frozenset({"0", "false", "no", "off", "none", "unlimited"})
@@ -115,6 +121,7 @@ _SESSION_STATS: dict[str, dict[str, int]] = {
     "native_libs": {"hits": 0, "misses": 0, "writes": 0},
     "emitted_code": {"hits": 0, "misses": 0, "writes": 0},
     "isl_verdicts": {"hits": 0, "misses": 0, "writes": 0},
+    "checked_kernels": {"hits": 0, "misses": 0, "writes": 0},
 }
 
 
@@ -960,6 +967,51 @@ def put_isl_verdict(
         _SESSION_STATS["isl_verdicts"]["writes"] += 1
     _maybe_evict_after_write(len(raw))
     return True
+
+
+# }}}
+
+
+# {{{ Tier 4: Checked kernels
+
+
+def get_checked_kernel(key: str) -> bytes | None:
+    """The bytes kept for ``key``, whole and by this user alone; or ``None``."""
+    tier_dir = _safe_tier_dir("checked_kernels", create=False)
+    data = None
+    if tier_dir is not None:
+        path = tier_dir / f"{key}.kernel"
+        try:
+            with path.open("rb") as handle:
+                st = os.fstat(handle.fileno())
+                if _owner_problem(st) is None:
+                    head, _, data = handle.read().partition(b"\n")
+                    if head != _checked_kernel_head(key, data):
+                        data = None
+        except OSError:
+            data = None
+        if data is not None:
+            _touch_lazy(path, st)
+    _record_stat("checked_kernels", "misses" if data is None else "hits")
+    return data
+
+
+def put_checked_kernel(key: str, data: bytes) -> bool:
+    """Keep ``data`` for ``key``, with a digest that shows a damaged file."""
+    tier_dir = _safe_tier_dir("checked_kernels", create=True)
+    if tier_dir is None:
+        return False
+    whole = _checked_kernel_head(key, data) + b"\n" + data
+    if not _atomic_write_bytes(tier_dir / f"{key}.kernel", whole, mode=0o600):
+        return False
+    _record_stat("checked_kernels", "writes")
+    _maybe_evict_after_write(len(whole))
+    return True
+
+
+def _checked_kernel_head(key: str, data: bytes) -> bytes:
+    digest = hashlib.blake2b(data, digest_size=24).hexdigest()
+    return f"loopty kernel {CACHE_FORMAT_VERSION} {key} {digest}".encode()
 
 
 # }}}
