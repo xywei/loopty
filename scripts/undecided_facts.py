@@ -2,7 +2,7 @@
 
 ``python scripts/undecided_facts.py library`` looks at every kernel and program a
 module of loopty holds. ``examples`` runs each example in a process of its own and
-looks at every kernel it makes. A path runs one file.
+looks at every kernel it makes or builds. A path runs one file.
 
 A fact is listed under what rests on it: ``every build``, ``emitted code`` (a
 compiled call checks it on its arguments, code handed out as text does not), or
@@ -19,6 +19,7 @@ import io
 import json
 import pkgutil
 import runpy
+import signal
 import subprocess
 import sys
 import warnings
@@ -33,14 +34,15 @@ EVERY, EMITTED, NOTHING = "every build", "emitted code", "nothing"
 MARK = "undecided-facts:"
 
 
-def rows_of(term: Any) -> list[dict[str, str]]:
-    """The facts of ``term`` that are not proved, one row each."""
+def rows_of(obj: Any) -> list[dict[str, str]]:
+    """The facts of ``obj`` that are not proved, one row each."""
     from loopty.verify.decided import Outcome, basis_of, known_facts
 
-    every = {f.id for f in basis_of(term, checked_by_calls=True).open}
-    emitted = {f.id for f in basis_of(term).open}
+    every = {f.id for f in basis_of(obj, checked_by_calls=True).open}
+    emitted = {f.id for f in basis_of(obj).open}
+    term = getattr(obj, "term", obj)
     rows = []
-    for fact in known_facts(term):
+    for fact in known_facts(term, tuple(getattr(obj, "_assumptions", ()))):
         if fact.outcome is Outcome.PROVED:
             continue
         why = fact.undecided
@@ -87,11 +89,24 @@ def library_terms() -> Iterator[tuple[str, Any]]:
             yield found.name, value.term
 
 
-def file_terms(path: Path) -> list[Any]:
-    """The terms of the kernels a run of ``path`` makes."""
+class _TimeUp(BaseException):
+    """The run of a file is over its time, whatever it catches."""
+
+
+def file_terms(path: Path, timeout: float) -> list[Any]:
+    """The kernels ``path`` makes and builds in ``timeout`` seconds of running."""
     from loopty.ir.kernel import Kernel, Program
+    from loopty.verify import decided
 
     made: list[Any] = []
+    checking = decided.check_basis
+
+    def checked(obj: Any, **kwargs: Any) -> Any:
+        made.append(obj)
+        return checking(obj, **kwargs)
+
+    # what is built, which a schedule may have rewritten, and what is only written
+    decided.check_basis = checked
 
     def recorded(cls: type) -> None:
         plain = cls.__init__
@@ -108,39 +123,55 @@ def file_terms(path: Path) -> list[Any]:
     sys.path[:0] = [str(path.parent), str(root)]
     sys.argv = [str(path)]
     stopped = ""
+
+    def time_up(*_args: Any) -> None:
+        raise _TimeUp
+
+    signal.signal(signal.SIGALRM, time_up)
+    signal.setitimer(signal.ITIMER_REAL, timeout)
     with contextlib.redirect_stdout(io.StringIO()):
         try:
             runpy.run_path(str(path), run_name="__main__")
         except SystemExit as exc:
             stopped = f"exit {exc.code}" if exc.code else ""
+        except _TimeUp:
+            stopped = f"after {timeout:g} s"
         except Exception as exc:  # noqa: BLE001 - the kernels made so far still count
             stopped = f"{type(exc).__name__}: {exc}"
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     if stopped:
         print(f"stopped: {path}: {stopped}", file=sys.stderr)
-    terms = []
+    found = []
     for kernel in made:
         if getattr(kernel, "is_generic", False):
             continue
         try:
-            terms.append(kernel.term)
+            getattr(kernel, "term", None)
+            found.append(kernel)
         except Exception as exc:  # noqa: BLE001 - an example of a refused kernel
             print(
                 f"no term: {path}: {kernel.qualname}: {type(exc).__name__}",
                 file=sys.stderr,
             )
-    return terms
+    return found
 
 
 def surveyed(pairs: Iterator[tuple[str, Any]]) -> tuple[int, list[dict[str, str]]]:
     """How many different terms there are, and their rows."""
-    seen: set[int] = set()
+    from loopty.backends.build_cache import _term_digest_bytes
+
+    seen: set[Any] = set()
     count, rows = 0, []
-    for source, term in pairs:
-        if id(term) in seen:
+    for source, obj in pairs:
+        term = getattr(obj, "term", obj)
+        assumed = tuple(map(str, getattr(obj, "_assumptions", ())))
+        key = (_term_digest_bytes(term) or id(term), assumed)
+        if key in seen:
             continue
-        seen.add(id(term))
+        seen.add(key)
         count += 1
-        rows += [{"source": source, **row} for row in rows_of(term)]
+        rows += [{"source": source, **row} for row in rows_of(obj)]
     return count, rows
 
 
@@ -149,10 +180,12 @@ def examples(root: Path, timeout: float) -> tuple[int, list[dict[str, str]]]:
     count, rows = 0, []
     for path in sorted((root / "examples").rglob("*.py")):
         name = path.relative_to(root)
-        command = [sys.executable, __file__, "--rows", str(name)]
+        command = [
+            sys.executable, __file__, "--rows", "--timeout", str(timeout), str(name)
+        ]
         try:
             done = subprocess.run(
-                command, cwd=root, capture_output=True, text=True, timeout=timeout
+                command, cwd=root, capture_output=True, text=True, timeout=3 * timeout
             )
         except subprocess.TimeoutExpired:
             print(f"timed out: {name}", file=sys.stderr)
@@ -195,7 +228,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("what", help="library, examples, or a Python file")
     parser.add_argument("--strict", action="store_true", help="fail on an open fact")
     parser.add_argument("--json", type=Path, help="write every row here")
-    parser.add_argument("--timeout", type=float, default=600.0, help="per example")
+    parser.add_argument(
+        "--timeout", type=float, default=300.0, help="seconds an example runs"
+    )
     parser.add_argument("--rows", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     warnings.simplefilter("ignore")
@@ -206,7 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         count, rows = examples(root, options.timeout)
     else:
         path = Path(options.what)
-        count, rows = surveyed((options.what, term) for term in file_terms(path))
+        terms = file_terms(path, options.timeout)
+        count, rows = surveyed((options.what, term) for term in terms)
     if options.rows:
         print(MARK + json.dumps([count, rows]))
         return 0

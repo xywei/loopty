@@ -483,7 +483,16 @@ def test_a_read_outside_the_guard_of_its_write_is_undecided():
                 y[i] = t[i]
                 t[i] = x[i]
 
-    for made in (after, otherwise, before):
+    @kernel
+    def asked(c: Arr[Fin[n], np.int64], x: Arr[Fin[n], F], y: Arr[Fin[n], F]):
+        t: Arr[Fin[n], F]
+        for i in y.dom:
+            if c[i] == 0:
+                t[i] = x[i]
+                if t[i] > 0.0:
+                    y[i] = 1.0
+
+    for made in (after, otherwise, before, asked):
         assert outcome(made) is Outcome.UNDECIDED
 
 

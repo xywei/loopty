@@ -1021,10 +1021,12 @@ def surely_written(
 
     * A write under a guard isl cannot state counts for a read under the same
       guard, at the loop values the guard names, where nothing writes what the
-      guard reads between the two.
+      guard reads between the two. A read the guard itself makes is not under it.
     * A write through a subscript isl cannot follow counts for nothing.
     * A read through one is a read of any cell the array has.
     """
+    from loopty.ir.trace.reductions import accesses_in
+
     arrtype = term.array_types[array]
     if any(arrtype.ragged):
         return None
@@ -1041,11 +1043,18 @@ def surely_written(
             reads, cells = _both(reads, cells)
             reads = reads.intersect_range(cells)
         missing = reads
+        in_guard = any(
+            access.array == array and tuple(access.indices) == tuple(indices)
+            for condition, _domain in stmt.path
+            for access in accesses_in(condition)
+        )
         reading = _time_map(stmt, inames, depth)
         for writer in writers:
             if not all(map(_affine, writer.assignee.indices)):
                 continue
             if flow.fiber_parameters(term, writer.domain):
+                continue
+            if in_guard and not stated_writers(term, [writer]):
                 continue
             before = _under_one_guard(term, writer, stmt, inames)
             if before is None:
