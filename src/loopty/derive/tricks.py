@@ -386,6 +386,7 @@ def welford_variance(
     Eliminates catastrophic cancellation when ``mean >> std`` (where naive
     ``sum(x^2)/n - (sum(x)/n)^2`` loses all digits or produces negative values).
     """
+    import islpy as isl
     import pymbolic.primitives as prim
     from lanky.terms import Quotient, Var
 
@@ -452,6 +453,19 @@ def welford_variance(
     state_type, state_indices, state_sub = _outer_temp_spec(term, out_stmt, dtype)
     loop_inames = (*out_stmt.inames, red_iname)
     loop_dom = red_node.domain
+    # A mean written inside the sum of squares has the binder of that sum in its
+    # domain. The steps are not inside it, so their domain may not depend on it.
+    for name in loop_dom.get_var_names(isl.dim_type.param):
+        if name in term.sizes or name in dict(term.params):
+            continue
+        at = loop_dom.find_dim_by_name(isl.dim_type.param, name)
+        without = loop_dom.project_out(isl.dim_type.param, at, 1)
+        if not without.intersect_params(loop_dom.params()).is_equal(loop_dom):
+            raise DerivationError(
+                f"welford_variance: the terms of the sum over {red_iname} depend on "
+                f"{name}, the binder of the sum around it"
+            )
+        loop_dom = without
 
     # Extract reduction length expression (n)
     n_expr = _domain_iname_extent(loop_dom, red_iname)
