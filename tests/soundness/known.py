@@ -33,6 +33,18 @@ class Known:
 
 
 KNOWN: tuple[Known, ...] = (
+    Known(808, r"^(?!.*split_reduce).*\.running\(", "s.running(k.y.j, keep='R')", """\
+@kernel
+def f(y: Arr[Fin[n], Real]):
+    t: Arr[Fin[1], Real]
+    u: Arr[Fin[n], Fin[n], Real]
+    for i in Fin[n]:
+        t[0] = 1.0
+        for r in Fin[n]:
+            u[i, r] = 2.0
+        y[i] = reduce_sum(u[i, j] for j in Fin[n])
+""", text=r"\n        \w.* = .*\n        for .*(\n         .*)+"
+           r"\n        \w.*reduce_sum"),
     Known(778, r"\.split_reduce\(",
           "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')"
           ".split_reduce(k.y.j.outer, parts=2)", """\
