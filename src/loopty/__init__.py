@@ -142,6 +142,46 @@ _EXPORTS = {
 #: ``sum`` alone.
 _ALIASES = {"sum": "reduce_sum"}
 
+#: The modules 0.15.0 had at the top of the package, by the package each is in
+#: now, under the same name. Importing one by its old path still works and warns.
+#: Remove this table, _MovedModules and tests/test_moved_modules.py together
+#: in the release named below (#741).
+_MOVED_UNTIL = "0.17.0"
+_MOVED = {
+    name: f"loopty.{package}.{name}"
+    for package, names in {
+        "ir": """
+            arr bytecode calls compose contract description domain flow handles
+            idx interpret kernel layout library names operations promotion
+            reduction source specialize table term trace xp
+        """,
+        "verify": """
+            array_witness artifact backend_evidence claim_bounds contracts
+            cooperative dataflow execution_evidence faithful hypotheses
+            isl_reading materialization named obligations oracle precision
+            proof_gate proofs read_equivalence read_versions reals
+            reduction_endpoints reference refusal rewriting roundoff selection
+            storage_evidence storage_input summands tactic_strategies tcb_gate
+            tested tolerance typing unfolding upstream window
+        """,
+        "backends": """
+            backend build_cache compiled cuda device_contract dot_isa executor
+            fast_math hooks lower toolchain wasm
+        """,
+        "schedule": """
+            affine_handles explain footprints fusion guards hoist implementation
+            order precompute quantize slots storage streaming tabulate waterfall
+        """,
+        "pipeline": """
+            blocks effects execution instructions launches out_of_core transfers
+        """,
+        "perf": """
+            autotile autotune budget cost_model evolve profiler roofline tools
+        """,
+    }.items()
+    for name in names.split()
+}
+
 __all__ = [
     "Access",
     "Arr",
@@ -250,6 +290,8 @@ def __getattr__(name: str) -> _TypingAny:
     """Import a top-level name from its module the first time it is asked for."""
     exported = _ALIASES.get(name, name)
     module = _EXPORTS.get(exported)
+    if module is None and name in _MOVED:
+        return importlib.import_module(f"{__name__}.{name}")
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     mod = importlib.import_module(module)
@@ -300,13 +342,72 @@ class _Package(ModuleType):
         if (
             name in _EXPORTS
             and isinstance(value, ModuleType)
-            and value.__name__ == f"{__name__}.{name}"
+            and value.__name__ in (f"{__name__}.{name}", _MOVED.get(name))
         ):
             return
         super().__setattr__(name, value)
 
 
 sys.modules[__name__].__class__ = _Package
+
+
+class _MovedModules:
+    """Import a module of _MOVED by its old path: the same module, and a warning.
+
+    It stands first in sys.meta_path. A moved package has the __path__ of
+    its new place, where the usual finder would load loopty.tools.bench as a
+    second copy of loopty.perf.tools.bench.
+    """
+
+    @staticmethod
+    def find_spec(fullname: str, path: _TypingAny = None, target: _TypingAny = None):
+        if not fullname.startswith("loopty."):
+            return None
+        _, top, *rest = fullname.split(".")
+        if top not in _MOVED:
+            return None
+        from importlib.machinery import ModuleSpec
+        from importlib.util import find_spec
+
+        new = find_spec(".".join([_MOVED[top], *rest]))
+        if new is None:
+            return None
+        spec = ModuleSpec(
+            fullname, _MovedModules, origin=new.origin, loader_state=new.name
+        )
+        spec.submodule_search_locations = new.submodule_search_locations
+        return spec
+
+    @staticmethod
+    def create_module(spec: _TypingAny) -> None:
+        return None
+
+    @staticmethod
+    def exec_module(module: ModuleType) -> None:
+        import warnings
+
+        old, new = module.__name__, module.__spec__.loader_state
+        # The line that imports it. warnings.warn(skip_file_prefixes=...) stops at
+        # importlib.import_module on Python 3.12.
+        frame = sys._getframe(1)
+        between = ("<frozen importlib", importlib.__file__, __file__)
+        while frame.f_back and frame.f_code.co_filename.startswith(between):
+            frame = frame.f_back
+        warnings.warn_explicit(
+            f"{old} is now {new}; the old path stops working in loopty {_MOVED_UNTIL}",
+            DeprecationWarning,
+            frame.f_code.co_filename,
+            frame.f_lineno,
+            module=frame.f_globals.get("__name__"),
+            registry=frame.f_globals.setdefault("__warningregistry__", {}),
+        )
+        # The import system returns what sys.modules holds after this.
+        sys.modules[old] = importlib.import_module(new)
+
+
+# Not a second time when this file is run again (importlib.reload).
+if not any(getattr(f, "__name__", "") == "_MovedModules" for f in sys.meta_path):
+    sys.meta_path.insert(0, _MovedModules)
 
 if TYPE_CHECKING:
     from typing import Annotated, TypeVar

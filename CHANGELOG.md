@@ -6,9 +6,78 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+The next release is 0.16.0. It has a breaking change to imports, and it corrects
+wrong numbers of 0.15.0. Read these two sections before you upgrade.
+
+### Breaking
+
+- **Most modules of `loopty` have a new path** (#723, #741). `loopty.executor` is
+  now `loopty.backends.executor`, for example. What you import from `loopty`
+  itself, such as `from loopty import Schedule, emit_code`, has not changed, and
+  neither have `loopty.math`, `loopty.schedule`, `loopty.pipeline`,
+  `loopty.stdlib`, `loopty.migrate`, `loopty.plugin` and `loopty.cli`.
+- **The old paths work in 0.16 and stop working in 0.17.0.** An old path gives the
+  same module as the new one, and a `DeprecationWarning` at the line that imports
+  it, with the new path. Type checkers do not know the old paths.
+- Each module kept its name. Put the package in front of it:
+
+  | Now in | Modules that were directly in `loopty` |
+  | --- | --- |
+  | `loopty.ir` | `arr`, `bytecode`, `calls`, `compose`, `contract`, `description`, `domain`, `flow`, `handles`, `idx`, `interpret`, `kernel`, `layout`, `library`, `names`, `operations`, `promotion`, `reduction`, `source`, `specialize`, `table`, `term`, `trace`, `xp` |
+  | `loopty.verify` | `array_witness`, `artifact`, `backend_evidence`, `claim_bounds`, `contracts`, `cooperative`, `dataflow`, `execution_evidence`, `faithful`, `hypotheses`, `isl_reading`, `materialization`, `named`, `obligations`, `oracle`, `precision`, `proof_gate`, `proofs`, `read_equivalence`, `read_versions`, `reals`, `reduction_endpoints`, `reference`, `refusal`, `rewriting`, `roundoff`, `selection`, `storage_evidence`, `storage_input`, `summands`, `tactic_strategies`, `tcb_gate`, `tested`, `tolerance`, `typing`, `unfolding`, `upstream`, `window` |
+  | `loopty.backends` | `backend`, `build_cache`, `compiled`, `cuda`, `device_contract`, `dot_isa`, `executor`, `fast_math`, `hooks`, `lower`, `toolchain`, `wasm` |
+  | `loopty.schedule` | `affine_handles`, `explain`, `footprints`, `fusion`, `guards`, `hoist`, `implementation`, `order`, `precompute`, `quantize`, `slots`, `storage`, `streaming`, `tabulate`, `waterfall` |
+  | `loopty.pipeline` | `blocks`, `effects`, `execution`, `instructions`, `launches`, `out_of_core`, `transfers` |
+  | `loopty.perf` | `autotile`, `autotune`, `budget`, `cost_model`, `evolve`, `profiler`, `roofline`, `tools` |
+
+  The modules inside `loopty.cuda`, `loopty.tools` and `loopty.proofs` moved with
+  them: `loopty.tools.bench` is now `loopty.perf.tools.bench`.
+- **Seven names left `loopty.specialize`, and no old path covers them.** They are in
+  `loopty.schedule.guards`, where they were defined before too: `CompiledDispatch`,
+  `DispatchBranch`, `DispatchSchedule`, `NativeCDispatch`, `UnsoundSpecialization`,
+  `fast_path` and `specialize_when`. In 0.15.0 they are in `loopty.guards`, whose
+  old path does work.
+- Modules whose name starts with an underscore, such as `loopty._schedule`, moved
+  or went away without an old path.
+- **`facts_for(term, IslOracle())` raises a `TypeError`** (#727, #740). Call
+  `loopty.decided_facts(term)`. The guide bundled with 0.15.0 recommended the old
+  call, which decided nothing.
+
+### Wrong numbers in 0.15.0, now corrected
+
+Each case below returned wrong numbers in 0.15.0 without an error. Earlier
+releases were not checked. If you used one of these, run it again: it now gives
+the right numbers or refuses with the reason.
+
+- **`Schedule.expand_reduction` and `interchange(..., accumulate=True)`**, on a
+  kernel where a cell the sum reads or stores is written again in each round of the
+  loop. With a scratch value `t[0]` set per row, every row but the last was wrong
+  (#729, #734).
+- **`Schedule.fold_symmetric`**, on a kernel that changes the input vector or the
+  matrix, or that sets a scratch value per row. A single product `y = A x` with
+  separate `x` and `y` was right (#730, #734).
+- **`Schedule.split_complex`**, on a statement that multiplies a complex array in
+  place, such as `x[i] = x[i] * a[i]`. The imaginary part was wrong. A result
+  stored in another array was right (#731, #734).
+- **`Schedule.rewrite(..., keep=...)`**, on a loop nest that changes what the kept
+  sum reads. Without `keep=` it was right (#732, #734).
+- **Arrays with certain names on OpenCL**, run with `schedule.compiled(queue)`:
+  an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
+  with one of these and an underscore. Such an array could be read at a wrong
+  index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+
+`batch`, `split_complex` and `fold_symmetric` also had a check of their result that
+could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,
+but a kernel that 0.15.0 accepted may now be refused, with a counterexample. For
+that check, a kernel that overwrites a cell of its own array is no longer called
+wrong (#736).
+
+The wrong Wigner 3j symbols of #739 were never in a release: `loopty.derive` is new
+since 0.15.0.
+
 ### Added
 
-- **`loopty.tools.check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
+- **`loopty.perf.tools.check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
 - **`require(n >= 1)` at the top of a kernel states what it needs of its sizes** (#718):
   - The kernel's facts, its schedules and its generated code use the condition, and every call from Python checks it first, with a message such as `rows needs n >= 1 (kernels.py:12), and this call has n = 0`.
   - A kernel that calls another has to guarantee the other's conditions. A program takes them on.
