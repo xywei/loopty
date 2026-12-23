@@ -97,7 +97,7 @@ def test_a_transform_keeps_what_the_kernel_computes_on_a_device(method, queue) -
 
 def test_every_public_method_is_tried_or_says_why_not() -> None:
     methods = set(transforms.public_methods())
-    tried = set(transforms.STEPS) | set(transforms.DEVICE)
+    tried = {name.partition(" ")[0] for name in transforms.STEPS | transforms.DEVICE}
     excused = set(transforms.NOT_TRIED)
     assert not methods - tried - excused, "no generated case, and no reason given"
     assert not (tried | excused) - methods, "no such method of Schedule"

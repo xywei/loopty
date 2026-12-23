@@ -3,8 +3,9 @@
 A step is the text of an expression over ``s``, the schedule, and ``k``, the
 kernel: ``s.split(k.i, 2)``. Text is what a failure prints, and what the
 shrinker tries again on a smaller kernel. :data:`STEPS` has one function for
-each method, which reads the names of a kernel and returns steps to try;
-:data:`NOT_TRIED` says of every other method why it has none.
+each method, which reads the names of a kernel and returns steps to try, and
+one for each storage step among loop steps. :data:`NOT_TRIED` says of every other
+method why it has none.
 """
 
 from __future__ import annotations
@@ -185,6 +186,51 @@ def _rings(x: Shape) -> list[str]:
     ]
 
 
+def _loop_steps(x: Shape) -> str:
+    """One to three steps on the loops; a loop that is split is left alone after."""
+    chain, whole = "", set(x.loops)
+    for _ in range(x.rng.choice((1, 1, 2, 3))):
+        moves = []
+        if whole:
+            loop, w = x.rng.choice(sorted(whole)), x.width()
+            moves = [(f".split(k.{loop}, {w})", {loop})]
+        nested = [pair for pair in x.pairs if set(pair) <= whole]
+        if nested:
+            a, b = x.rng.choice(nested)
+            factor = x.rng.choice((-1, 1, x.width()))
+            moves += 2 * [(f".skew(k.{b}, by=k.{a}, factor={factor})", set())]
+            moves += [
+                (f".interchange(k.{b}, k.{a})", set()),
+                (f".reorder(k.{b}, k.{a})", set()),
+                (f".tile(k.{a}, k.{b}, {x.width()}, {x.width()})", {a, b}),
+            ]
+        tops = zip(x.outer, x.outer[1:], strict=False)
+        next_to = [pair for pair in tops if set(pair) <= whole]
+        if next_to:
+            a, b = x.rng.choice(next_to)
+            moves.append((f".fuse(k.{a}, k.{b})", {b}))
+        if moves:
+            move, spent = x.rng.choice(moves)
+            chain, whole = chain + move, whole - spent
+    return chain
+
+
+def _with_loop_steps(text: str) -> Step:
+    """A step on the cells of a local, ``text``, with loop steps at its ``{moves}``."""
+
+    def steps(x: Shape) -> list[str]:
+        if not x.parts.locals or not x.loops:
+            return []
+        # a window follows the innermost loop of the nest that fills the local
+        loop = x.pairs[0][1] if x.pairs else x.loops[0]
+        return list(dict.fromkeys(
+            text.format(moves=_loop_steps(x), a=x.rng.choice(x.parts.locals), loop=loop)
+            for _ in range(12)
+        ))
+
+    return steps
+
+
 #: The steps each method is tried with. Every accepted one is run and compared.
 STEPS: dict[str, Step] = {
     "affine": lambda x: [
@@ -200,6 +246,12 @@ STEPS: dict[str, Step] = {
     "compile": lambda x: ["s.compile()"],
     "compile_c": lambda x: ["s.compile_c()", "s.compile_c(openmp=False, opt_level=1)"],
     "compiled": lambda x: ["s"],
+    "contract after loops": _with_loop_steps("s{moves}.contract(k.{a})"),
+    # after a loop step it is refused, whatever the kernel: see planted_steps.py
+    "ring_buffer before loops": _with_loop_steps(
+        "s.ring_buffer({a!r}, {loop!r}, mode='registers'){moves}"
+    ),
+    "substitute after loops": _with_loop_steps("s{moves}.substitute(k.{a})"),
     "contract": lambda x: [
         *_own("s.contract({a})")(x),
         *_own("s.contract({a}, memory='private')")(x),
