@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from kernels import certificates
+from kernels import certificates, dataflow
 from kernels import lean_programs as kernels
 from loopty import Schedule
 from loopty.schedule import certificate as cert
@@ -150,6 +150,9 @@ CERTIFIED = {
     ),
     "a tile of a split loop": lambda: _split().tile(
         kernels.matvec.loops.i.outer, kernels.matvec.loops.i.inner, 8, 4
+    ),
+    "a tile of a loop split twice": lambda: dataflow.split_twice.tile(
+        dataflow.scan.loops.r.outer.outer, dataflow.scan.loops.r.outer.inner, 8, 4
     ),
     "interchange": lambda: Schedule(certificates.matmul).interchange(
         *(getattr(certificates.matmul.loops, name) for name in "jki")

@@ -401,11 +401,16 @@ class _Writer:
                 *(_said(cond, [*self.sizes, *w]) for cond in _conjuncts(new.conds)
                   if not _uses_below(cond, len(self.sizes))),
             ])
-            if (
-                len(own) > 1
-                or not inverse.is_single_valued()
-                or not runs.is_subset(inverse.domain())
-            ):
+            simple = (
+                len(own) == 1
+                and inverse.is_single_valued()
+                and runs.is_subset(inverse.domain())
+            )
+            if simple and len(_pieces(inverse)) > 1:
+                loops = self.one_by_one(inverse, v, w)
+                if loops:
+                    return (Image(_ALWAYS, i, loops),)
+            if not simple:
                 inverse = self.map(v, w, [*at, *self.conds(new, w)])
                 inverse = inverse.intersect_domain(runs)
             if inverse.is_empty():
@@ -424,6 +429,24 @@ class _Writer:
                 when = _membership(pieces, frozenset()) or _ALWAYS
                 out.append(Image(when, i, tuple(loops)))
         return tuple(out)
+
+    def one_by_one(
+        self, inverse: isl.Map, v: Sequence[str], w: Sequence[str]
+    ) -> tuple[str, ...] | None:
+        """The new loops at an old instance, each found with those outside it known:
+        ``a = i // 32``, then ``b = (i - 32*a) // 4``. isl has many cases for all at
+        once. None where one loop still has more than one."""
+        scope = {name: n for n, name in enumerate([*self.sizes, *v, *w])}
+        known: list[_Node] = []
+        for n in range(len(w)):
+            one = inverse.project_out(isl.dim_type.out, n + 1, len(w) - n - 1)
+            one = one.move_dims(isl.dim_type.in_, len(v), isl.dim_type.out, 0, n)
+            pieces = _pieces(one) if one.is_single_valued() else []
+            if len(pieces) != 1:
+                return None
+            loop = _read(_ix(_of_aff(pieces[0][1].get_aff(0), scope, "the map")))
+            known.append(_put(loop, len(self.sizes) + len(v), known))
+        return tuple(map(_text, known))
 
     def map(
         self, before: Sequence[str], after: Sequence[str], conds: Sequence[str]
@@ -527,6 +550,15 @@ def _uses_below(node: _Node, n: int) -> bool:
     if node[0] == "var":
         return node[1] < n
     return any(_uses_below(child, n) for child in node[1:])
+
+
+def _put(node: _Node, n: int, values: Sequence[_Node]) -> _Node:
+    """``node`` with ``values`` in place of the variables from ``n`` on."""
+    if not isinstance(node, tuple):
+        return node
+    if node[0] == "var":
+        return values[node[1] - n] if node[1] >= n else node
+    return (node[0], *(_put(child, n, values) for child in node[1:]))
 
 
 def _pieces(mapping: isl.Map) -> list[tuple[isl.Set, isl.MultiAff]]:
