@@ -49,6 +49,13 @@ Each case below returned wrong numbers in 0.15.0 without an error. Earlier
 releases were not checked. If you used one of these, run it again: it now gives
 the right numbers or refuses with the reason.
 
+- **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
+  `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so
+  the kernel read or wrote another cell, or crashed. Sizes, offsets and strides are
+  now 64 bits wide in the C, and so is the product of a stride with an index read from
+  32-bit data. OpenCL and WebAssembly count cells in 32 bits, and a call now refuses a
+  larger array. So does a call with row offsets, or positions in another array, that do
+  not fit in the `int32` the kernel reads (#810).
 - **`Schedule.expand_reduction` and `interchange(..., accumulate=True)`**, on a
   kernel where a cell the sum reads or stores is written again in each round of the
   loop. With a scratch value `t[0]` set per row, every row but the last was wrong
@@ -75,14 +82,6 @@ the right numbers or refuses with the reason.
   pipeline with a `LoopStage` that reads a buffer row by row: only the row of the
   last round was computed before the loop. With a loop count given at the call, a
   count of zero could still run one round (#814).
-
-- **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
-  `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so
-  the kernel read or wrote another cell, or crashed. Sizes, offsets and strides are
-  now 64 bits wide in the C, and so is the product of a stride with an index read from
-  32-bit data. OpenCL and WebAssembly count cells in 32 bits, and a call now refuses a
-  larger array. So does a call with row offsets, or positions in another array, that do
-  not fit in the `int32` the kernel reads (#810).
 
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,
