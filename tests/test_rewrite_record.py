@@ -527,3 +527,19 @@ def test_a_sum_is_not_written_out_into_a_narrower_cell():
     schedule = Schedule(wide_sum, target="c")
     with pytest.raises(IllegalCast, match="adds in float64"):
         schedule.expand_reduction(wide_sum.y)
+
+
+def test_a_derivation_on_the_same_loops_is_checked_against_the_old_kernel():
+    @kernel
+    def polynomial(
+        c: Arr[Fin[m], np.float64],
+        x: Arr[Fin[n], np.float64],
+        out: Arr[Fin[n], np.float64],
+    ):
+        for i in out.dom:
+            out[i] = reduce_sum(c[k] * x[i] ** k for k in c.dom)
+
+    term = loopty.derive(polynomial).horner("out", "k").term
+    evidence = evidence_of(term)
+    assert evidence.source is polynomial.term
+    assert evidence.record is not None

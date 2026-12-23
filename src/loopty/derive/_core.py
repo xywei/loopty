@@ -334,21 +334,32 @@ class Derivation:
         *,
         qualname_suffix: str,
         extra_metadata: Mapping[str, Any] | None = None,
+        same_loops: bool = False,
     ) -> Derivation:
-        """Return a new :class:`Derivation` after verifying ``new_term``."""
+        """Return a new :class:`Derivation` after verifying ``new_term``.
+
+        With ``same_loops`` each statement stores what an old one stored, at the
+        same loops, and is checked against it. A term that was checked against
+        the one it comes from is not checked again.
+        """
+        from loopty.schedule.helpers import IllegalCast
         from loopty.schedule.rewrites import (
-            Refuted,
             derived,
             evidence_of,
             made_kernel,
+            replaced,
+            rewritten,
         )
 
         if evidence_of(new_term) is None:
-            # The step says why the new kernel computes the old value; a term
-            # with a record already was checked against the old one.
+            old = self._term
             try:
-                derived(new_term, self._term, by=step.name)
-            except Refuted as exc:
+                if same_loops:
+                    record = replaced(old, new_term, step.name, step.summary)
+                    rewritten(old, new_term, record)
+                else:
+                    derived(new_term, old, by=step.name)
+            except IllegalCast as exc:
                 raise DerivationRefusal(str(exc), fact=exc.fact) from exc
 
         origin_qual = getattr(

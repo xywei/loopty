@@ -2063,6 +2063,7 @@ def apply_horner(
     return deriv._with_step(
         new_term,
         step,
+        same_loops=True,
         qualname_suffix=f"horner({target_name}, {axis_name})",
         extra_metadata={"horner_loop": t_name},
     )
@@ -2354,6 +2355,7 @@ def apply_estrin(
     return deriv._with_step(
         new_term,
         step,
+        same_loops=True,
         qualname_suffix=f"estrin({target_name}, {axis_name})",
     )
 
@@ -2612,6 +2614,7 @@ def apply_paterson_stockmeyer(
     return deriv._with_step(
         new_term,
         step,
+        same_loops=True,
         qualname_suffix=f"paterson_stockmeyer({target_name}, {axis_name}, m={m})",
     )
 
@@ -3121,6 +3124,7 @@ def apply_clenshaw(
     return deriv._with_step(
         new_term,
         step,
+        same_loops=True,
         qualname_suffix=f"clenshaw({target_name}, {axis_name}, {family.name})",
         extra_metadata={
             "recurrence_buffers": tuple(rec_buffers),
@@ -3760,6 +3764,7 @@ def apply_to_recurrence(
     return deriv._with_step(
         new_term,
         step,
+        same_loops=True,
         qualname_suffix=f"to_recurrence({target_name}, {axis_name}, {family.name})",
         extra_metadata={
             "recurrence_buffer": rec_buf_name,

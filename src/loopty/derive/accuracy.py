@@ -591,15 +591,32 @@ def _verify_and_wrap(
     provenance: Mapping[str, Any] | None = None,
     domain: tuple[float, float] | None = None,
     notes: str = "",
+    same_loops: bool = True,
 ) -> DerivedResult:
-    """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result."""
+    """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result.
+
+    With ``same_loops`` each statement stores what one of ``origin`` stored, at
+    the same loops, and is checked against it. Another algorithm for the result,
+    with loops of its own, is only checked itself.
+    """
     from lanky.ledger import Fact, Status
 
-    from loopty.schedule.rewrites import Refuted, derived, evidence_of, kernel_of
+    from loopty.schedule.helpers import IllegalCast
+    from loopty.schedule.rewrites import (
+        derived,
+        evidence_of,
+        kernel_of,
+        replaced,
+        rewritten,
+    )
 
     try:
-        derived(new_term, origin, by=name)
-    except Refuted as exc:
+        if same_loops:
+            old = origin.term
+            rewritten(old, new_term, replaced(old, new_term, name, decided_by))
+        else:
+            derived(new_term, statement if origin is None else origin, by=name)
+    except IllegalCast as exc:
         raise DerivationError(str(exc)) from exc
     checked = evidence_of(new_term).facts
 

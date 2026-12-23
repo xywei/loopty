@@ -943,12 +943,20 @@ class _Check:
                 raise self.refuse(f"instances of {source.text or name} do not run")
 
     def sized(self, points: isl.Set) -> isl.Set:
-        """``points`` for the sizes a kernel can have, none of them negative."""
-        sizes = dict.fromkeys((*self.old.sizes, *self.new.sizes))
-        if not sizes:
+        """``points`` for the sizes the new kernel takes, none of them negative.
+
+        A call with sizes that break a condition of it is refused, so there is
+        nothing it has to run for them.
+        """
+        needs = self.new.size_conditions
+        names = {*self.old.sizes, *self.new.sizes}
+        if not names:
             return points
-        said = " and ".join(f"{name} >= 0" for name in sizes)
-        context = isl.Set(f"[{', '.join(sizes)}] -> {{ : {said} }}")
+        said = [f"{name} >= 0" for name in sorted(names)]
+        said += [f"({need.constraint()})" for need in needs]
+        names.update(name for need in needs for name in need.names)
+        sizes = ", ".join(sorted(names))
+        context = isl.Set(f"[{sizes}] -> {{ : {' and '.join(said)} }}")
         return points.intersect_params(context.params())
 
     def in_one_lane(self, made: str, mapping: isl.Map) -> isl.Map:
@@ -1477,8 +1485,9 @@ def rewritten(
 def derived(new: Term, source: Any, by: str) -> Term:
     """``new``, a kernel that computes something else than ``source``.
 
-    ``source`` is the kernel or term it is derived from, and ``by`` names what
-    says how the two are related. Only the new term itself is checked.
+    ``source`` is the kernel or term it is derived from, or words for something
+    that is no kernel, and ``by`` names what says how the two are related. Only
+    the new term itself is checked.
     """
     if source is None or not by:
         raise IllegalCast(
@@ -1486,7 +1495,7 @@ def derived(new: Term, source: Any, by: str) -> Term:
         )
     facts = _undisputed(new, by)
     old = source if isinstance(source, Term) else getattr(source, "term", None)
-    name = getattr(source, "name", None) or getattr(source, "__name__", "")
+    name = getattr(source, "name", None) or getattr(source, "__name__", source)
     return _stamped(
         new,
         Evidence(old if isinstance(old, Term) else None, None, str(name), by, facts),
