@@ -65,11 +65,14 @@ def test_one_more_than_the_largest_integer_is_the_smallest(build: str) -> None:
 
 
 @pytest.mark.parametrize("commands", ["13.3.0"], indirect=True)
-@pytest.mark.parametrize("build", [
-    *BUILDS,
-    # the flags of loopy's executor come with the kernel, as in "compiled"
-    *(name for name in OTHER_BUILDS if name != "loopy's executor"),
-])
+@pytest.mark.parametrize(
+    "build",
+    [
+        *BUILDS,
+        # the flags of loopy's executor come with the kernel, as in "compiled"
+        *(name for name in OTHER_BUILDS if name != "loopy's executor"),
+    ],
+)
 def test_every_c_build_has_the_flags(commands, build: str) -> None:  # noqa: F811
     builds = {**BUILDS, **OTHER_BUILDS}
     builds[build]()
