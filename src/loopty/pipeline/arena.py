@@ -1934,6 +1934,7 @@ def _emit_pipeline_c_bundle(
     import loopy as lp
     import numpy as np
 
+    from loopty.backends.targets import argument_dtype
     from loopty.backends.wasm import (
         _build_math_preamble,
         _cached_loopy_device_code,
@@ -2039,11 +2040,14 @@ def _emit_pipeline_c_bundle(
     c_params.append("uint8_t *__restrict__ arena")
     sig_params.append(("arena", "arena", True, np.dtype(np.uint8)))
 
+    # as the stages declare them; WebAssembly addresses 32 bits
+    wide_sizes = target == "c"
     for sname in pipeline.size_params:
         if sname not in seen_param_names:
             seen_param_names.add(sname)
-            c_params.append(f"int32_t const {sname}")
-            sig_params.append((sname, "size", False, np.dtype(np.int32)))
+            size_type = np.dtype(np.int64 if wide_sizes else np.int32)
+            c_params.append(f"{size_type.name}_t const {sname}")
+            sig_params.append((sname, "size", False, size_type))
 
     for lname in pipeline.loop_count_params:
         if lname not in seen_param_names:
@@ -2177,7 +2181,10 @@ def _emit_pipeline_c_bundle(
                     call_args.append(tmp_local)
                 else:
                     mapped = stage_smap.get(aname, aname)
-                    ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
+                    ctype = _numpy_dtype_to_c(
+                        argument_dtype(lp_arg)
+                        if wide_sizes else lp_arg.dtype.numpy_dtype
+                    )
                     call_args.append(f"({ctype})({mapped})")
             body_lines.append(f"{indent}{inline_name}({', '.join(call_args)});")
 

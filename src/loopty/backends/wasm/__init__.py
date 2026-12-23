@@ -1347,8 +1347,14 @@ def _bind_wasm_arguments(
     """Bind caller arrays/scalars + inferred dimension sizes + scratch buffers."""
     from pymbolic import evaluate
 
+    from loopty.backends.executor import require_cells
     from loopty.ir.contract import argument_array, resolve_sizes, stored_number
 
+    for p in sig.params:
+        if p.is_pointer and p.name in supplied:
+            value = supplied[p.name]
+            array = value.numpy() if hasattr(value, "numpy") else value
+            require_cells(p.name, np.size(array), "WebAssembly")
     bound: dict[str, Any] = {}
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}

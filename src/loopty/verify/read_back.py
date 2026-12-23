@@ -18,7 +18,7 @@ checker proved there. ``docs/lean-meaning.md`` says what all of this rests on.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -127,8 +127,9 @@ class _Statement:
     fixed: Mapping[str, int]
 
 
-#: What 64-bit arithmetic needs. A machine's memory has far fewer cells.
-ADDRESSES = "every index computed in int64"
+#: More cells than any machine has bytes to address. No size of an array in memory,
+#: offset into one or stride of one is larger.
+CELLS = 2**57
 
 #: What loopy calls a function of C's library.
 _CALLED = {"abs": "fabs", "max": "fmax", "min": "fmin", "real": "creal",
@@ -142,6 +143,8 @@ class _Scheduled:
         import loopy as lp
 
         from loopty.backends.executor import _off_the_stack, _resolve
+        from loopty.backends.targets import ScalarArg, argument_dtype
+        from loopty.ir.flow import direct_bounds
         from loopty.verify.isl_reading import declining
 
         term, unit, lowering, _ = _resolve(obj, None, running=False)
@@ -153,8 +156,18 @@ class _Scheduled:
         self.contraction = lowering.contraction
         self.assumptions = isl.Set(str(self.kernel.assumptions))
         self.scalars = {
-            arg.name: arg.dtype.numpy_dtype.name
+            arg.name: argument_dtype(arg).name
             for arg in self.kernel.args if not hasattr(arg, "shape")
+        }
+        #: The scalars that come from the arrays passed, not from the caller.
+        self.of_arrays = {
+            arg.name for arg in self.kernel.args
+            if not hasattr(arg, "shape") and not isinstance(arg, ScalarArg)
+        }
+        #: The temporaries that hold how long a row is. ``Arr`` refuses a length
+        #: below zero, and the row's cells are in memory.
+        self.lengths = lowering.row_length_inits.keys() - {
+            site.name for stmt in term.stmts for site in direct_bounds(stmt, term)
         }
 
     def statements(self) -> list[_Statement]:
@@ -350,9 +363,9 @@ class _Scheduled:
             return c.Num("int32", fixed[name])
         if name in self.kernel.inames:
             return c.Var("int64", name)
+        if self.scalars.get(name) in c.RANGES:
+            return c.Var(self.scalars[name], name)
         kind = self.shape_of(name).dtype.numpy_dtype.name
-        if name in self.scalars and kind in c.RANGES:
-            return c.Var(kind, name)
         return c.Read(kind, name)
 
     def cell(self, node: Any, fixed: Mapping[str, int]) -> c.Read:
@@ -650,9 +663,10 @@ class _Fitting:
     """Whether C's integer arithmetic stays inside its types."""
 
     def __init__(
-        self, sizes: Mapping[str, tuple[int, int]], needs: dict[str, None]
+        self, sizes: Mapping[str, tuple[int, int]], lengths: Collection[str],
+        needs: dict[str, None],
     ) -> None:
-        self.ranges = dict(sizes)
+        self.ranges = dict(sizes) | dict.fromkeys(lengths, (0, CELLS))
         self.sizes = frozenset(sizes)
         self.needs = needs
 
@@ -662,11 +676,15 @@ class _Fitting:
             return node.name not in self.sizes
         return not isinstance(node, c.Read) and any(map(self.counts, _parts(node)))
 
-    def check(self, node: c.Expr) -> tuple[int, int]:
+    def check(self, node: c.Expr, *, address: bool = False) -> tuple[int, int]:
         """The least and the largest value of ``node``.
 
         What a loop counter takes part in has to fit. What only sizes and data
         enter is noted in :attr:`needs` where its own types do not bound it.
+
+        An ``address`` counts cells in ``int64``. Its sums and products wrap
+        (``-fwrapv``), so they are right whatever they pass through, since every
+        cell of an array is below :data:`CELLS`.
         """
         if isinstance(node, c.Num):
             return int(node.value), int(node.value)
@@ -674,15 +692,18 @@ class _Fitting:
             return self.ranges[node.name]
         if isinstance(node, c.Read):
             if node.index is not None:
-                self.check(node.index)
-            return c.RANGES[node.type]
+                self.check(node.index, address=True)
+                return c.RANGES[node.type]
+            return self.ranges.get(node.name, c.RANGES[node.type])
         if isinstance(node, c.Choice):
             self.check(node.test)
             (a, b), (x, y) = self.check(node.then), self.check(node.other)
             return min(a, x), max(b, y)
-        args = [self.check(arg) for arg in getattr(node, "args", ())]
+        address = address and node.type == "int64"
+        inside = address and getattr(node, "op", None) in ("+", "-", "*", "neg")
+        args = [self.check(arg, address=inside) for arg in getattr(node, "args", ())]
         if isinstance(node, c.Cast):
-            low, high = self.check(node.arg)
+            low, high = self.check(node.arg, address=address)
         elif node.op in c.TESTS:
             return 0, 1
         elif node.op == "neg":
@@ -693,11 +714,10 @@ class _Fitting:
         if least <= low and high <= most:
             return low, high
         said = f"{c.show(node)} in {node.type}"
-        if node.type == "int64":
-            said = ADDRESSES
-        elif self.counts(node):
+        if node.type != "int64" and self.counts(node):
             raise _Differs(f"{said} may reach {low} to {high}")
-        self.needs[said] = None
+        if not address:
+            self.needs[said] = None
         return max(least, low), min(most, high)
 
     @staticmethod
@@ -821,6 +841,8 @@ class _Comparison:
         for name, kind in kernel.scalars.items():
             if kind in c.RANGES:
                 least, most = c.RANGES[kind]
+                if name in kernel.of_arrays:
+                    least, most = max(least, -CELLS), min(most, CELLS)
                 at = kernel.assumptions.find_dim_by_name(isl.dim_type.param, name)
                 if at >= 0 and kernel.assumptions.upper_bound_val(
                     isl.dim_type.param, at, -1
@@ -829,6 +851,9 @@ class _Comparison:
                 self.sizes[name] = least, most
         #: The two parts that differ, found while two values were compared.
         self.unlike: tuple[c.Expr, c.Expr] | None = None
+
+    def fitting(self) -> _Fitting:
+        return _Fitting(self.sizes, self.kernel.lengths, self.needs)
 
     def run(self) -> list[_Pair]:
         self.declarations()
@@ -868,7 +893,11 @@ class _Comparison:
         if function.name != kernel.name:
             raise _Differs(f"the function is called {function.name}")
         wanted = [
-            (arg.name, arg.dtype.numpy_dtype.name, hasattr(arg, "shape"))
+            (
+                arg.name,
+                self.kernel.scalars.get(arg.name) or arg.dtype.numpy_dtype.name,
+                hasattr(arg, "shape"),
+            )
             for arg in kernel.args
         ]
         found = [(p.name, p.type, p.pointer) for p in function.params]
@@ -911,7 +940,7 @@ class _Comparison:
         cells: c.Expr = c.Num("int64", 1)
         for extent in shape:
             cells = c.binary("*", cells, self.kernel.value(extent, {}))
-        _Fitting(self.sizes, self.needs).check(local.size)
+        self.fitting().check(local.size)
         try:
             same = ints.is_zero(ints.plus(ints.of(local.size, {}),
                                           ints.of(cells, {}), -1))
@@ -962,7 +991,7 @@ class _Comparison:
     def around(self, leaf: _Leaf) -> tuple[_Integers, _Fitting, list[c.Expr]]:
         """Where a statement of the C runs, and the guards on data it is under."""
         ints = _Integers(len(leaf.loops), self.kernel.assumptions)
-        fitting = _Fitting(self.sizes, self.needs)
+        fitting = self.fitting()
         places: dict[str, int] = {}
         guards: list[c.Expr] = []
         for step in leaf.steps:
@@ -1095,7 +1124,7 @@ class _Comparison:
         """Every subscript in ``node`` is worked out inside its types."""
         for part in _inside(node):
             if isinstance(part, c.Read) and part.index is not None:
-                fitting.check(part.index)
+                fitting.check(part.index, address=True)
 
     def same(
         self, a: c.Expr, b: c.Expr, ints: _Integers, fitting: _Fitting,

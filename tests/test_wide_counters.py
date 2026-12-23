@@ -59,7 +59,7 @@ def test_the_c_target_counts_its_loops_in_64_bits() -> None:
     schedule = Schedule(update)
     code = emit_code(schedule)
     assert "for (int64_t t = 0;" in code and "for (int64_t i = 0;" in code
-    assert "int32_t const n," in code, code
+    assert "int64_t const n," in code, code
     assert "-fwrapv" in schedule.kernel.default_entrypoint.options.build_options
     # loopy still types a loop variable in its index type: only the
     # declaration is wider, and every operation it writes is the one it wrote.
