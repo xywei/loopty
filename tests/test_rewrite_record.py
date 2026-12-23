@@ -174,7 +174,7 @@ def test_a_lost_instance_is_refused():
 def test_an_instance_that_runs_twice_is_refused():
     term = scaled.term
     (stmt,) = term.stmts
-    again = replace(stmt, id="again")
+    again = replace(stmt, id="again", order=(1, 0))
     new = with_stmts(term, stmt, again)
     origins = {"again": Origin(stmt.id, (("i", Var("i")),))}
     refused(term, new, kept(term, new, "twice()", origins), "again runs .* again")
@@ -184,7 +184,7 @@ def test_two_parts_that_make_a_whole_are_accepted():
     term = scaled.term
     (stmt,) = term.stmts
     low = cut(stmt, "[n] -> { [i] : 2*i < n }")
-    high = replace(cut(stmt, "[n] -> { [i] : 2*i >= n }"), id="high")
+    high = replace(cut(stmt, "[n] -> { [i] : 2*i >= n }"), id="high", order=(1, 0))
     new = with_stmts(term, low, high)
     origins = {"high": Origin(stmt.id, (("i", Var("i")),))}
     rewritten(term, new, kept(term, new, "halves()", origins))
