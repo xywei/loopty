@@ -116,7 +116,8 @@ A proof is about definitions. These are in
 - **Memory** gives each cell a value. A cell is an array's name and a list of
   integers. Arrays with different names never overlap.
 - **An instance** makes all its reads and then its one write. The array may convert
-  the value it is given, as a `float32` array does.
+  the value it is given, as a `float32` array does. Of a choice `a if c else b`, both
+  branches count as read, which can only make the checker stricter.
 - **A loop** takes the values from its lower bound up to, not including, its upper
   bound. Integers have no largest value.
 - **A guard** is a condition on sizes and loop variables.
@@ -131,8 +132,8 @@ in Lean's syntax. Nothing proves that the Lean program means what the kernel mea
 test runs both: Lean runs the exported program on symbols, numpy puts in the numbers,
 and Loopty's interpreter runs the kernel. Each instance must read the same cells, the
 writes must come in the same order, and every bit of the result must agree. The kernels have triangular loops, scratch that is
-overwritten, nested sums, `float32` updates and integer guards, at sizes 0, 1 and
-larger.
+overwritten, nested sums, `float32` updates, a choice between two values and integer
+guards, at sizes 0, 1 and larger.
 
 ## What is outside
 

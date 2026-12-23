@@ -7,7 +7,9 @@ what a user of the Lean theorems trusts. It refuses what the Lean syntax cannot
 say, and names it: :class:`NotExpressible`.
 
 A reduction becomes an accumulator of its own, set once and updated once for
-each term, in the order the interpreter adds the terms.
+each term, in the order the interpreter adds the terms. A scalar argument is an
+array of one cell with no subscript. A condition that Python evaluated and no
+statement uses changes no memory, and is left out.
 """
 
 from __future__ import annotations

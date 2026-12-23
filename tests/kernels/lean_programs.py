@@ -10,6 +10,7 @@ import numpy as np
 from lanky.prelude import Int, Nat, Real
 
 from loopty import Arr, Fin, argmin, kernel, reduce_max, reduce_sum
+from loopty.math import sqrt, where
 
 
 @kernel
@@ -91,6 +92,16 @@ def every_other(x: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):
             y[i] = x[i // 2] * i - 3
         if i % 2 != 0:
             y[i] = -y[i - 1]
+
+
+@kernel
+def mixed(a: Real, w: Arr[Fin[n], np.float32], x: Arr[Fin[n], Real],
+          y: Arr[Fin[n], Real]):
+    """A scalar, a function, a choice, a power and a sum in ``float32``."""
+    for i in y.dom:
+        y[i] = where(x[i] > a, sqrt(abs(x[i])), x[i] ** 2 - a) + i * reduce_sum(
+            w[j] for j in w.dom if j >= i
+        )
 
 
 # {{{ what the Lean syntax cannot say

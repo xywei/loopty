@@ -194,6 +194,11 @@ def _taylor(p: int) -> dict[str, Arr]:
     return {"c": example.stored(p), "R": Arr.zeros(example.TRIANGLE, p=p)}
 
 
+def _mixed(n: int) -> dict[str, Any]:
+    arrays = {name: _random((n,)) for name in "xy"}
+    return {"a": 0.25, "w": _random((n,), np.float32), **arrays}
+
+
 def _cases() -> dict[str, tuple[Any, dict[str, int], Callable[[], dict[str, Arr]]]]:
     """Each kernel at a few sizes, with a function that makes its arguments anew."""
     out = {}
@@ -220,6 +225,7 @@ def _cases() -> dict[str, tuple[Any, dict[str, int], Callable[[], dict[str, Arr]
         add(kernels.triangle, size, arrays(a=(n, n), b=(n, n)))
         add(kernels.forward, size, arrays(L=(n, n), b=(n,), x=(n,)))
         add(kernels.running, size, arrays(x=(n,), y=(n,)))
+        add(kernels.mixed, size, functools.partial(_mixed, n))
         add(kernels.every_other, size, arrays(np.int64, x=(n,), y=(n,)))
     reconstruct = importlib.import_module("taylor_reconstruction").reconstruct
     for p in (1, 2, 5):
@@ -260,6 +266,10 @@ OPERATIONS = {
     ("*", 2): operator.mul,
     ("/", 2): operator.truediv,
     ("-", 1): operator.neg,
+    ("**", 2): operator.pow,
+    (">", 2): operator.gt,
+    ("abs", 1): abs,
+    ("sqrt", 1): np.sqrt,
     ("reduce_max", 2): np.fmax,
     ("cast", 2): lambda value, sort: convert_scalar(sort.dtype, value),
 }
@@ -280,6 +290,8 @@ class _Values:
             return eval(rest[0], {"__builtins__": {}}, named)  # noqa: S307
         if kind == "read":
             (array, index), = rest
+            if not index:
+                return np.float64(self.arguments[array])
             return self.arguments[array][index[0] if len(index) == 1 else tuple(index)]
         if kind == "store":
             array, value = rest
@@ -288,6 +300,9 @@ class _Values:
                 return value
             return self.arguments[array].numpy().dtype.type(value)
         op, *operands = rest
+        if op == "?:":
+            condition, then, otherwise = operands
+            return self.of(then if self.of(condition) else otherwise)
         return OPERATIONS[op, len(operands)](*map(self.of, operands))
 
 
@@ -315,9 +330,12 @@ def test_the_lean_meaning_is_the_interpreters(
         (program.statements[label][0], array, tuple(index))
         for label, _, cells in ran for array, index in cells if array in own
     )
-    assert reads == sorted(
-        (t.stmt, t.array, t.cell) for t in log if t.kind == "read"
-    )
+    logged = sorted((t.stmt, t.array, t.cell) for t in log if t.kind == "read")
+    if '"?:"' in program.text:
+        # Lean counts the reads of both branches of a choice.
+        assert set(logged) <= set(reads)
+    else:
+        assert logged == reads
 
     # The same values, and nothing else changed.
     values = _Values(arguments())
@@ -327,7 +345,8 @@ def test_the_lean_meaning_is_the_interpreters(
             (array, index), value = said[1:]
             key = index[0] if len(index) == 1 else tuple(index)
             expected[array][key] = values.of(value)
-    for name, value in expected.items():
+    for name in term.array_types.keys() & expected.keys():
+        value = expected[name]
         assert value.numpy().tobytes() == run[name].numpy().tobytes(), name
 
 
