@@ -36,7 +36,7 @@ try:
 except ImportError:  # lanky < 0.8.0
     _DIM_TYPE = None  # type: ignore[assignment,misc]
 
-from loopty.ir.arr import ArrSpec, Ragged, RaggedSpec
+from loopty.ir.arr import ArrSpec, Ragged, RaggedSpec, normalize_annotation
 from loopty.ir.bytecode import (
     UNKNOWN_CALL,
     called_function,
@@ -249,6 +249,7 @@ class Tracer:
         #: read off the exactness class of what it accumulates.
         self.array_types: dict[str, ArrType] = {}
         self.temporaries: dict[str, ArrType] = {}
+        self._uninitialized_temps: set[str] = set()
         self.scoped_temporaries: dict[str, ScopedTemp] = {}
         self._closed_scoped: dict[str, _Loop] = {}
         self.inherits: dict[str, str] = {}
@@ -463,10 +464,144 @@ class Tracer:
 
     # }}}
 
+    def _validate_local_axes(
+        self, axes: tuple[Any, ...], *, caller: str
+    ) -> tuple[Any, ...]:
+        """Validate dense local-array extents under one unified affine rule."""
+        if not axes:
+            raise TraceError(f"{caller} needs at least one dimension")
+        known_sizes: set[str] = set()
+        for typ in self.array_types.values():
+            for dim in typ.shape_terms:
+                known_sizes |= _free_size_names((dim,))
+        known_sizes |= {
+            pname
+            for pname, ptyp in self.params.items()
+            if not isinstance(ptyp, ArrType) and pname in self.integers
+        }
+        non_size_params = {
+            pname
+            for pname, ptyp in self.params.items()
+            if isinstance(ptyp, ArrType) or pname not in self.integers
+        }
+        dimensions = [
+            axis
+            for typ in self.array_types.values()
+            for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
+            if not ragged
+        ]
+        normalized_axes: list[Any] = []
+        for axis in axes:
+            if isinstance(axis, np.integer) and not isinstance(axis, bool | np.bool_):
+                axis = int(axis)
+            if type(axis) is int:
+                if axis < 0:
+                    raise TraceError(
+                        f"{caller} dimension must be non-negative, got {axis}"
+                    )
+                normalized_axes.append(axis)
+                continue
+            if accesses_in(axis) or _variable_names(axis) & self.lengths:
+                raise TraceError(
+                    f"{caller} dimension {_shown(axis)} is ragged or data-dependent; "
+                    "extents must be non-negative integers or affine expressions "
+                    "of dense argument extents or size symbols"
+                )
+            try:
+                text = expr_text(axis, None, None)
+            except (NonAffine, TypeError):
+                raise TraceError(
+                    f"{caller} dimension {_shown(axis)} must be a non-negative "
+                    "integer or affine expression of dense argument extents or "
+                    "size symbols"
+                ) from None
+            names = free_names(text)
+            loop_names = names & (self._inames | self.binders)
+            if loop_names:
+                raise TraceError(
+                    f"{caller} dimension {_shown(axis)} depends on loop variable "
+                    f"{', '.join(sorted(loop_names))}; local array extents must be "
+                    "loop-invariant"
+                )
+            bad_params = names & non_size_params
+            if bad_params:
+                raise TraceError(
+                    f"{caller} dimension {_shown(axis)} depends on non-integer "
+                    f"parameter {', '.join(sorted(bad_params))}"
+                )
+            explicit_dims = _explicit_dim_names(axis) - non_size_params
+            allowed = known_sizes | explicit_dims
+            if not (
+                any(structurally_equal(axis, known) for known in dimensions)
+                or names <= allowed
+            ):
+                raise TraceError(
+                    f"{caller} dimension {_shown(axis)} must be a non-negative "
+                    "integer or affine expression of dense argument extents or "
+                    "size symbols"
+                )
+            new_dims = names & explicit_dims
+            if new_dims:
+                self.reflections.reserve(new_dims)
+                self.integers |= new_dims
+            normalized_axes.append(_plain_size_expr(axis))
+        return tuple(normalized_axes)
+
+    def _record_local_init(
+        self,
+        name: str,
+        axes: tuple[Any, ...],
+        storage: np.dtype,
+        init: Any,
+        frame: Any,
+        *,
+        caller: str,
+    ) -> None:
+        """Record the initialization loop for a newly declared local array."""
+        if init is None:
+            self._uninitialized_temps.add(name)
+            return
+        if (
+            isinstance(init, int | float | complex | np.number)
+            and not isinstance(init, bool | np.bool_)
+            and init == 0
+        ):
+            init_val: Any = 0
+            hint_tag = "zero"
+        elif isinstance(init, bool | np.bool_):
+            if storage.type is not np.bool_:
+                raise TraceError(
+                    f"{caller} bool init {init!r} requires a Bool/bool_ array, "
+                    f"got {storage}"
+                )
+            init_val = bool(init)
+            hint_tag = "init"
+        elif isinstance(init, int | float | complex | np.number):
+            init_val = storage.type(init)
+            hint_tag = "init"
+        else:
+            raise TraceError(
+                f"{caller} init must be None or a scalar constant, got {init!r}"
+            )
+        indices = tuple(
+            self.enter_loop(bound, f"{name}_{hint_tag}_{i}")
+            for i, bound in enumerate(axes)
+        )
+        self.record(Access(name, indices), init_val, "assign", _location(frame))
+        for _ in indices:
+            self.leave_loop()
+
     def temporary(
-        self, axes: tuple[Any, ...], dtype: Any, frame: Any, like: SymArr | None = None
+        self,
+        axes: tuple[Any, ...],
+        dtype: Any,
+        frame: Any,
+        like: SymArr | None = None,
+        *,
+        init: Any = 0,
+        caller: str = "Arr.zeros()",
     ) -> SymArr:
-        """Allocate a dense array per invocation, recording ordinary zero writes."""
+        """Allocate a dense array per invocation, recording ordinary init writes."""
         from loopty.ir.compose import _stored_name
         from loopty.ir.contract import native_storage
 
@@ -475,25 +610,11 @@ class Tracer:
                 "declare kernel-local arrays at the top of the kernel, "
                 "outside loops, branches and inlined calls"
             )
-        dimensions = [
-            axis
-            for typ in self.array_types.values()
-            for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
-            if not ragged
-        ]
-        if not axes or any(
-            not (type(axis) is int and axis >= 0)
-            and not any(structurally_equal(axis, known) for known in dimensions)
-            for axis in axes
-        ):
-            raise TraceError(
-                "kernel-local dimensions must be nonnegative integers or "
-                "dense argument extents such as x.dom.size"
-            )
+        resolved_axes = self._validate_local_axes(axes, caller=caller)
         if like is not None and dtype is None:
             dtype = native_storage(like.type.dtype)
             if dtype is None:
-                raise TraceError("give Arr.zeros_like an explicit dtype")
+                raise TraceError(f"give {caller} an explicit dtype")
             inherited = self.inherits.get(
                 like.name, like.name if like.name in self.params else None
             )
@@ -501,7 +622,17 @@ class Tracer:
             inherited = None
         storage = np.dtype(dtype)
         if storage.type not in (
-            np.float32, np.float64, np.complex64, np.complex128, np.int32, np.int64
+            np.float32,
+            np.float64,
+            np.complex64,
+            np.complex128,
+            np.int32,
+            np.int64,
+            np.uint32,
+            np.uint64,
+            np.int8,
+            np.uint8,
+            np.bool_,
         ) or not storage.isnative:
             raise TraceError(f"unsupported kernel-local storage {storage}")
         place = self.site("temporary")
@@ -512,16 +643,13 @@ class Tracer:
             self._named[place] = name
             self.reflections.reserve((name,))
             self.temporaries[name] = self.array_types[name] = ArrType(
-                axes, storage.type, (False,) * len(axes)
+                resolved_axes, storage.type, (False,) * len(resolved_axes)
             )
             if inherited is not None:
                 self.inherits[name] = inherited
-        indices = tuple(
-            self.enter_loop(bound, f"{name}_zero_{i}") for i, bound in enumerate(axes)
+        self._record_local_init(
+            name, resolved_axes, storage, init, frame, caller=caller
         )
-        self.record(Access(name, indices), 0, "assign", _location(frame))
-        for _ in indices:
-            self.leave_loop()
         return SymArr(name, self.temporaries[name], self)
 
     def scoped_temporary(
@@ -532,6 +660,8 @@ class Tracer:
         *,
         like: SymArr | None = None,
         memory: str = "auto",
+        init: Any = 0,
+        caller: str = "scratch()",
     ) -> SymArr:
         """Allocate a loop-scoped (or top-level) dense scratch array."""
         from loopty.ir.compose import _stored_name
@@ -539,75 +669,18 @@ class Tracer:
 
         if self.open_binders:
             raise TraceError(
-                "scratch() cannot be declared inside a reduction expression "
+                f"{caller} cannot be declared inside a reduction expression "
                 "(reduce_sum / reduce_max / reduce_min)"
             )
         if memory not in ("auto", "private", "local"):
             raise TraceError(
                 f"scratch memory must be 'auto', 'private' or 'local', got {memory!r}"
             )
-        known_sizes: set[str] = set()
-        for typ in self.array_types.values():
-            for dim in typ.shape_terms:
-                known_sizes |= _free_size_names((dim,))
-        known_sizes |= {
-            pname
-            for pname, ptyp in self.params.items()
-            if not isinstance(ptyp, ArrType) and pname in self.integers
-        }
-        dimensions = [
-            axis
-            for typ in self.array_types.values()
-            for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
-            if not ragged
-        ]
-        if not axes:
-            raise TraceError("scratch() needs at least one dimension")
-        normalized_axes: list[Any] = []
-        for axis in axes:
-            if isinstance(axis, np.integer) and not isinstance(axis, bool | np.bool_):
-                axis = int(axis)
-            if type(axis) is int:
-                if axis < 0:
-                    raise TraceError(
-                        f"scratch() dimension must be non-negative, got {axis}"
-                    )
-                normalized_axes.append(axis)
-                continue
-            if accesses_in(axis) or _variable_names(axis) & self.lengths:
-                raise TraceError(
-                    f"scratch() dimension {_shown(axis)} is ragged or data-dependent; "
-                    "scratch extents must be constants or dense size expressions"
-                )
-            try:
-                text = expr_text(axis, None, None)
-            except (NonAffine, TypeError):
-                raise TraceError(
-                    f"scratch() dimension {_shown(axis)} must be a non-negative "
-                    "integer or affine dense extent such as out.dom[ti].size"
-                ) from None
-            names = free_names(text)
-            loop_names = names & (self._inames | self.binders)
-            if loop_names:
-                raise TraceError(
-                    f"scratch() dimension {_shown(axis)} depends on loop variable "
-                    f"{', '.join(sorted(loop_names))}; scratch extents must be "
-                    "loop-invariant"
-                )
-            if not (
-                any(structurally_equal(axis, known) for known in dimensions)
-                or names <= known_sizes
-            ):
-                raise TraceError(
-                    f"scratch() dimension {_shown(axis)} must be a non-negative "
-                    "integer or dense size expression such as out.dom[ti].size"
-                )
-            normalized_axes.append(axis)
-        resolved_axes = tuple(normalized_axes)
+        resolved_axes = self._validate_local_axes(axes, caller=caller)
         if like is not None and dtype is None:
             dtype = native_storage(like.type.dtype)
             if dtype is None:
-                raise TraceError("give scratch(like=...) an explicit dtype")
+                raise TraceError(f"give {caller} an explicit dtype")
             inherited = self.inherits.get(
                 like.name, like.name if like.name in self.params else None
             )
@@ -645,13 +718,9 @@ class Tracer:
                 self.inherits[name] = inherited
         # Re-entering a branch run makes this scratch live again for this scope.
         self._closed_scoped.pop(name, None)
-        indices = tuple(
-            self.enter_loop(bound, f"{name}_zero_{i}")
-            for i, bound in enumerate(resolved_axes)
+        self._record_local_init(
+            name, resolved_axes, storage, init, frame, caller=caller
         )
-        self.record(Access(name, indices), 0, "assign", _location(frame))
-        for _ in indices:
-            self.leave_loop()
         return SymArr(name, self.temporaries[name], self)
 
     def _check_scoped_live(self, name: str, where: str) -> None:
@@ -1437,7 +1506,7 @@ class Tracer:
         ids = {final: f"S{rank}" for rank, final in enumerate(ranked)}
         # A temporary's first writer is its generated initialization. Use
         # the same convention as a program so storage transforms recognize it.
-        pending = set(self.temporaries)
+        pending = set(self.temporaries) - self._uninitialized_temps
         for final in ranked:
             name = finals[final][0].stmt.assignee.array
             if name in pending:
@@ -3276,6 +3345,56 @@ def _returning(
     return value, line[0]
 
 
+def _explicit_dim_names(expr: Any) -> frozenset[str]:
+    """Return names of explicit ``Dim`` nodes appearing in ``expr``."""
+    if _DIM_TYPE is None:
+        return frozenset()
+    out: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, _DIM_TYPE):
+            out.add(node.name)
+        elif isinstance(node, FinType):
+            walk(node.bound)
+        elif isinstance(node, Polyhedron):
+            for _bname, bbound in node.binders:
+                walk(bbound)
+            for cond in node.constraints:
+                walk(cond)
+        elif isinstance(node, prim.ExpressionNode):
+            for arg in init_args(node):
+                walk(arg)
+        elif isinstance(node, tuple | list):
+            for item in node:
+                walk(item)
+
+    walk(expr)
+    return frozenset(out)
+
+
+def _plain_size_expr(expr: Any) -> Any:
+    """Rebuild an affine size expression out of plain pymbolic nodes."""
+    if isinstance(expr, int) and not isinstance(expr, bool):
+        return expr
+    if isinstance(expr, np.integer) and not isinstance(expr, bool | np.bool_):
+        return int(expr)
+    if isinstance(expr, prim.Variable):
+        return prim.Variable(expr.name)
+    if isinstance(expr, prim.Sum):
+        return prim.Sum(tuple(_plain_size_expr(c) for c in expr.children))
+    if isinstance(expr, prim.Product):
+        return prim.Product(tuple(_plain_size_expr(c) for c in expr.children))
+    if isinstance(expr, prim.FloorDiv):
+        return prim.FloorDiv(
+            _plain_size_expr(expr.numerator), _plain_size_expr(expr.denominator)
+        )
+    if isinstance(expr, prim.Remainder):
+        return prim.Remainder(
+            _plain_size_expr(expr.numerator), _plain_size_expr(expr.denominator)
+        )
+    return expr
+
+
 def _proposition_of(annotation: Any) -> Any:
     """The postcondition carried by a return annotation, or ``None``."""
     if annotation is None:
@@ -3302,7 +3421,10 @@ def trace(
     function = getattr(kernel, "fn", kernel)
     exec_fn = kernel._exec_function() if hasattr(kernel, "_exec_function") else function
     name = getattr(kernel, "__name__", getattr(function, "__name__", "kernel"))
-    types = dict(arg_types)
+    types = {
+        k: (v if k == "return" else normalize_annotation(v))
+        for k, v in dict(arg_types).items()
+    }
     post_annotation = types.pop("return", None)
     returns = returned_sort(post_annotation)
     consts = dict(const_values or {})
@@ -3357,9 +3479,10 @@ def trace(
             if sname in public_sizes:
                 body_sym[f"__size__:{sname}"] = Var(sname)
         for local_name, annotation in body_specs.items():
+            explicit_dims = _explicit_dim_names(annotation.axes)
             arrtype = array_type(annotation, all_specs, local_name)
             needed_sizes = _free_size_names(arrtype.shape_terms)
-            missing = sorted(needed_sizes - public_sizes)
+            missing = sorted(needed_sizes - public_sizes - explicit_dims)
             if missing:
                 for sym in missing:
                     reason = body_size_errors.get((local_name, sym))
@@ -3463,7 +3586,7 @@ def trace(
         raise TraceError(_outside_message(name, changes))
 
     sizes: set[str] = set()
-    for _, arrtype in (*params, *body_local_types):
+    for _, arrtype in (*params, *body_local_types, *tracer.temporaries.items()):
         if isinstance(arrtype, ArrType):
             sizes |= _free_size_names(arrtype.shape_terms)
     if returns is not None:

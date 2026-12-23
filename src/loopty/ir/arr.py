@@ -37,6 +37,8 @@ __all__ = [
     "atomic_max",
     "atomic_min",
     "atomic_or",
+    "local",
+    "normalize_annotation",
     "scratch",
 ]
 
@@ -255,11 +257,10 @@ def _user_warning_stacklevel() -> int:
     return 2
 
 
-class Scratch:
-    """Deprecated parameter-level scratch annotation: ``s: Scratch[Where[...], Real]``.
-    """
+class _ScratchMeta(type):
+    """Metaclass enabling typed value-level ``Scratch[...]`` indexing."""
 
-    def __class_getitem__(cls, item: Any) -> ArrSpec:
+    def __getitem__(cls, item: Any) -> ArrSpec:
         """``Scratch[Fin[n], ..., Real]``, as ``Arr[...]`` is written."""
         from dataclasses import replace
 
@@ -270,6 +271,58 @@ class Scratch:
                 stacklevel=_user_warning_stacklevel(),
             )
         return replace(Arr[item], scratch=True)
+
+
+class Scratch(metaclass=_ScratchMeta):
+    """Deprecated parameter-level scratch annotation: ``s: Scratch[Where[...], Real]``.
+    """
+
+
+class _ArrMeta(type):
+    """Metaclass enabling typed value-level ``Arr[Fin[n], ..., Real]`` indexing."""
+
+    def __getitem__(cls, item: Any) -> ArrSpec:
+        """``Arr[Fin[n], ..., Real]`` or ``Arr[n, m, Real]``: axes, then sort."""
+        from loopty.ir.layout import Layout
+
+        parts = item if isinstance(item, tuple) else (item,)
+        if parts and isinstance(parts[-1], Layout):
+            if len(parts) != 3 or _domain.index_domain(parts[0]) is None:
+                raise TypeError(
+                    "a declared layout is written Arr[domain, dtype, layout]"
+                )
+            return ArrSpec((parts[0],), parts[1], parts[2])
+        if len(parts) < 1:
+            raise TypeError("Arr[...] needs at least an element type")
+        axes = tuple(_normalize_axis(axis) for axis in parts[:-1])
+        return ArrSpec(axes=axes, dtype=parts[-1])
+
+
+def normalize_annotation(ann: Any) -> Any:
+    """Normalize ``typing.Annotated[Arr, ...]`` (and scalar ``Annotated``) forms."""
+    metadata = getattr(ann, "__metadata__", None)
+    if metadata is None:
+        return ann
+    origin = getattr(ann, "__origin__", None)
+    if origin is Arr:
+        if len(metadata) == 1 and isinstance(metadata[0], ArrSpec):
+            return metadata[0]
+        return Arr[metadata]
+    if origin is Scratch:
+        from dataclasses import replace
+
+        if len(metadata) == 1 and isinstance(metadata[0], ArrSpec):
+            return replace(metadata[0], scratch=True)
+        return Scratch[metadata]
+    if len(metadata) == 1:
+        meta = metadata[0]
+        from lanky.prelude import LankyType
+
+        from loopty.ir.specialize import DType
+
+        if isinstance(meta, LankyType | DType):
+            return meta
+    return ann
 
 
 class Dom:
@@ -355,7 +408,7 @@ class Dom:
         return f"Dom(axis={self.axis}, size={self.size})"
 
 
-class Arr:
+class Arr(metaclass=_ArrMeta):
     """A dense or ragged array over numpy."""
 
     __slots__ = ("_domain", "_layout", "_offsets", "_read_as", "_storage", "_values")
@@ -404,31 +457,44 @@ class Arr:
         """An array of zeros over ``shape``."""
         if dtype is None:
             dtype = np.float64
+        from loopty.ir.contract import native_storage
         from loopty.ir.specialize import DType, resolve_dtype
 
         if isinstance(dtype, DType):
-            from loopty.ir.contract import native_storage
-
-            resolved = resolve_dtype(dtype)
-            dtype = native_storage(resolved) or resolved
+            dtype = resolve_dtype(dtype)
+        resolved = native_storage(dtype)
+        if resolved is not None:
+            dtype = resolved
 
         from loopty.ir.compose import current_recorder
 
         recorder = current_recorder()
         if recorder is not None:
             return recorder.declare(shape, sys._getframe(1), dtype, storage, sizes)
-        from loopty.ir.trace import current_tracer
+        from loopty.ir.trace import SymDom, TraceError, current_tracer
 
         tracer = current_tracer()
         if tracer is not None:
             if sizes or storage != "box" or _domain.index_domain(shape) is not None:
-                from loopty.ir.trace import TraceError
-
                 raise TraceError("kernel-local Arr.zeros needs a dense shape")
-            axes = shape if isinstance(shape, tuple | list) else (shape,)
-            return tracer.temporary(
-                tuple(_idx.axis_size(axis) for axis in axes), dtype, sys._getframe(1)
-            )
+            if isinstance(shape, SymDom):
+                if shape.array.type.domain is not None:
+                    raise TraceError("kernel-local Arr.zeros needs a dense shape")
+                resolved_axes: tuple[Any, ...] = (shape.size,)
+            else:
+                axes = shape if isinstance(shape, tuple | list) else (shape,)
+                resolved_list: list[Any] = []
+                for axis in axes:
+                    if isinstance(axis, SymDom):
+                        if axis.array.type.domain is not None:
+                            raise TraceError(
+                                "kernel-local Arr.zeros needs a dense shape"
+                            )
+                        resolved_list.append(axis.size)
+                    else:
+                        resolved_list.append(_idx.axis_size(axis))
+                resolved_axes = tuple(resolved_list)
+            return tracer.temporary(resolved_axes, dtype, sys._getframe(1))
         domain = _domain.index_domain(shape)
         if domain is not None:
             fixed = domain.fixed(sizes)
@@ -571,36 +637,9 @@ class Arr:
         return cls(flat, row_offsets)
 
     @staticmethod
-    def _concrete_shape(shape: Any) -> tuple[int, ...]:
+    def _concrete_shape(shape: Any, *, caller: str = "Arr.zeros()") -> tuple[int, ...]:
         axes = shape if isinstance(shape, tuple | list) else (shape,)
-        sizes = []
-        for axis in axes:
-            size = _idx.axis_size(axis)
-            if not isinstance(size, int | np.integer):
-                raise TypeError(
-                    f"cannot allocate an array with symbolic axis {axis!r}; "
-                    "sizes come from data at run time"
-                )
-            sizes.append(int(size))
-        return tuple(sizes)
-
-    # -- the written type ------------------------------------------------
-
-    def __class_getitem__(cls, item: Any) -> ArrSpec:
-        """``Arr[Fin[n], ..., Real]`` or ``Arr[n, m, Real]``: axes, then sort."""
-        from loopty.ir.layout import Layout
-
-        parts = item if isinstance(item, tuple) else (item,)
-        if parts and isinstance(parts[-1], Layout):
-            if len(parts) != 3 or _domain.index_domain(parts[0]) is None:
-                raise TypeError(
-                    "a declared layout is written Arr[domain, dtype, layout]"
-                )
-            return ArrSpec((parts[0],), parts[1], parts[2])
-        if len(parts) < 1:
-            raise TypeError("Arr[...] needs at least an element type")
-        axes = tuple(_normalize_axis(axis) for axis in parts[:-1])
-        return ArrSpec(axes=axes, dtype=parts[-1])
+        return tuple(_resolve_native_axis(axis, caller=caller) for axis in axes)
 
     # -- the declared layout ------------------------------------------------
 
@@ -1009,6 +1048,244 @@ def _flat(value: Any) -> np.ndarray:
     return np.asarray(value).reshape(-1)
 
 
+def _resolve_native_axis(axis: Any, *, caller: str = "local()") -> int:
+    """Resolve one dense axis to a non-negative concrete integer at native run time."""
+    if isinstance(axis, Dom):
+        if axis.array.domain is not None:
+            raise TypeError(f"{caller} needs a dense shape")
+        return int(axis.size)
+    size = _idx.axis_size(axis)
+    if isinstance(size, bool | np.bool_):
+        raise TypeError(f"{caller} dimension must be an integer, got {axis!r}")
+    if isinstance(size, int | np.integer):
+        ival = int(size)
+        if ival < 0:
+            raise ValueError(
+                f"{caller}: negative dimensions are not allowed "
+                f"(must be non-negative, got {ival})"
+            )
+        return ival
+    import pymbolic.primitives as prim
+
+    if isinstance(size, prim.ExpressionNode):
+        from lanky.terms import evaluate, free_variables
+
+        from loopty.ir.size_conditions import _CALL_SIZES
+
+        find = _CALL_SIZES.get()
+        if find is None:
+            raise TypeError(
+                f"cannot allocate an array with symbolic axis {axis!r}; "
+                "sizes come from data at run time"
+            )
+        call_sizes = find()
+        missing = sorted(free_variables(size) - set(call_sizes))
+        if missing:
+            missing_str = ", ".join(missing)
+            hint = ", ".join(f"{sym}=..." for sym in missing)
+            raise TypeError(
+                f"{caller} uses unresolved size symbol"
+                f"{'s' if len(missing) > 1 else ''} {missing_str}; "
+                f"pass {hint} when calling the kernel"
+            )
+        ival = int(evaluate(size, dict(call_sizes)))
+        if ival < 0:
+            raise ValueError(
+                f"{caller}: negative dimensions are not allowed "
+                f"({axis!r} evaluated to {ival})"
+            )
+        return ival
+    raise TypeError(
+        f"cannot allocate an array with symbolic axis {axis!r}; "
+        "sizes come from data at run time"
+    )
+
+
+def _is_dtype_spec(value: Any) -> bool:
+    """Whether ``value`` is an element-type specifier rather than a dimension."""
+    if isinstance(value, np.dtype):
+        return True
+    if isinstance(value, type) and issubclass(
+        value, np.generic | int | float | complex | bool
+    ):
+        return True
+    from lanky.prelude import FinType, LankyType
+
+    if isinstance(value, LankyType) and not isinstance(value, FinType):
+        return True
+    from loopty.ir.specialize import DType
+
+    return isinstance(value, DType)
+
+
+def _resolve_local_dtype(dtype: Any) -> Any:
+    """Resolve ``DType`` / lanky sort / numpy dtype into a concrete storage dtype."""
+    if dtype is None:
+        return None
+    from loopty.ir.contract import native_storage
+    from loopty.ir.specialize import DType, resolve_dtype
+
+    if isinstance(dtype, DType):
+        dtype = resolve_dtype(dtype)
+    resolved = native_storage(dtype)
+    if resolved is not None:
+        return resolved
+    return dtype
+
+
+def local(
+    *dims_and_dtype: Any,
+    dtype: Any = None,
+    init: Any = 0.0,
+    like: Any = None,
+    memory: str = "auto",
+) -> Arr:
+    """Declare a kernel-local (or loop-scoped) dense array.
+
+    Examples::
+
+        work = local(Fin[m], Fin[n + D + 2], Real)
+        tmp = local(Fin[n + 1], np.float32)
+        acc = local(Fin[n], Real, init=0.0)
+        buf = local(like=x)
+
+    Top-level ``local(...)`` declarations are kernel-scoped and automatically
+    heap-backed on C targets. Declarations inside a loop are loop-scoped and
+    auto-promoted to heap when they exceed ``LOOPTY_MAX_STACK_BYTES``.
+    """
+    if memory not in ("auto", "private", "local"):
+        raise ValueError(
+            f"local memory must be 'auto', 'private' or 'local', got {memory!r}"
+        )
+    raw_axes: tuple[Any, ...] = ()
+    if len(dims_and_dtype) == 1 and isinstance(dims_and_dtype[0], ArrSpec):
+        spec = dims_and_dtype[0]
+        if dtype is not None:
+            raise TypeError("local() got multiple values for dtype")
+        if spec.layout is not None or any(
+            isinstance(ax, RaggedSpec) or ax is Ragged for ax in spec.axes
+        ):
+            raise TypeError("local() needs a dense shape")
+        raw_axes = spec.axes
+        dtype = spec.dtype
+    else:
+        axis_args = dims_and_dtype
+        if axis_args and _is_dtype_spec(axis_args[-1]):
+            if dtype is not None:
+                raise TypeError("local() got multiple values for dtype")
+            dtype = axis_args[-1]
+            axis_args = axis_args[:-1]
+        if len(axis_args) == 1 and isinstance(axis_args[0], tuple | list):
+            raw_axes = tuple(axis_args[0])
+        else:
+            raw_axes = tuple(axis_args)
+
+    if not raw_axes and like is None:
+        raise TypeError("local() requires at least one dimension or like=...")
+
+    dtype = _resolve_local_dtype(dtype)
+
+    from loopty.ir.compose import current_recorder
+
+    recorder = current_recorder()
+    if recorder is not None:
+        if like is not None and not raw_axes:
+            return Arr.zeros_like(like, dtype=dtype)
+        return recorder.declare(
+            raw_axes,
+            sys._getframe(1),
+            np.float64 if dtype is None else dtype,
+            "box",
+            {},
+        )
+
+    from loopty.ir.trace import SymArr, SymDom, TraceError, current_tracer
+
+    tracer = current_tracer()
+    if tracer is not None:
+        if not raw_axes:
+            if not isinstance(like, SymArr):
+                raise TraceError("local(like=...) expects a kernel array")
+            if like.type.domain is not None or any(like.type.ragged):
+                raise TraceError("local(like=...) needs a dense array")
+            axes = like.type.axes
+        else:
+            resolved_axes: list[Any] = []
+            for axis in raw_axes:
+                if _domain.index_domain(axis) is not None:
+                    raise TraceError("local() needs a dense shape")
+                if isinstance(axis, SymDom):
+                    if axis.array.type.domain is not None:
+                        raise TraceError("local() needs a dense shape")
+                    resolved_axes.append(axis.size)
+                else:
+                    resolved_axes.append(_idx.axis_size(axis))
+            axes = tuple(resolved_axes)
+        sym_like: SymArr | None = None
+        if like is not None:
+            if isinstance(like, SymArr):
+                sym_like = like
+            elif dtype is None:
+                dtype = (
+                    like.numpy().dtype
+                    if isinstance(like, Arr)
+                    else np.asarray(like).dtype
+                )
+        if dtype is None and sym_like is None:
+            dtype = np.float64
+        if tracer.loops or memory != "auto":
+            return tracer.scoped_temporary(
+                axes,
+                dtype,
+                sys._getframe(1),
+                like=sym_like,
+                memory=memory,
+                init=init,
+                caller="local()",
+            )
+        return tracer.temporary(
+            axes,
+            dtype,
+            sys._getframe(1),
+            like=sym_like,
+            init=init,
+            caller="local()",
+        )
+
+    if not raw_axes:
+        if isinstance(like, Arr):
+            if like.is_ragged or like.domain is not None:
+                raise TypeError("local(like=...) needs a dense array")
+            concrete_shape = like.numpy().shape
+        else:
+            concrete_shape = np.asarray(like).shape
+    else:
+        for axis in raw_axes:
+            if _domain.index_domain(axis) is not None:
+                raise TypeError("local() needs a dense shape")
+        concrete_shape = tuple(
+            _resolve_native_axis(axis, caller="local()") for axis in raw_axes
+        )
+
+    if dtype is None:
+        if like is not None:
+            dtype = (
+                like.numpy().dtype
+                if isinstance(like, Arr)
+                else np.asarray(like).dtype
+            )
+        else:
+            dtype = np.float64
+
+    if init is None or (
+        isinstance(init, int | float | complex | np.number)
+        and not isinstance(init, bool | np.bool_)
+        and init == 0
+    ):
+        return Arr(np.zeros(concrete_shape, dtype=dtype))
+    return Arr(np.full(concrete_shape, init, dtype=dtype))
+
+
 def scratch(
     shape: Any = None,
     dtype: Any = None,
@@ -1024,15 +1301,7 @@ def scratch(
     if shape is None and like is None:
         raise TypeError("scratch() requires shape or like")
 
-    from loopty.ir.contract import native_storage
-    from loopty.ir.specialize import DType, resolve_dtype
-
-    if isinstance(dtype, DType):
-        dtype = resolve_dtype(dtype)
-    if dtype is not None:
-        resolved = native_storage(dtype)
-        if resolved is not None:
-            dtype = resolved
+    dtype = _resolve_local_dtype(dtype)
 
     from loopty.ir.trace import SymArr, SymDom, TraceError, current_tracer
 
@@ -1101,7 +1370,7 @@ def scratch(
                         raise TypeError("scratch() needs a dense shape")
                     dims.append(int(axis.size))
                 else:
-                    dims.extend(Arr._concrete_shape(axis))
+                    dims.extend(Arr._concrete_shape(axis, caller="scratch()"))
             concrete_shape = tuple(dims)
 
     if dtype is None:

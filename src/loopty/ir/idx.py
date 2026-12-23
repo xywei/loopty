@@ -42,13 +42,17 @@ __all__ = [
 ]
 
 
-class Distinct(FinType):
-    """Finite index entries that occur at most once in their array."""
+class _DistinctMeta(type):
+    """Metaclass enabling typed value-level ``Distinct[Fin[n]]`` indexing."""
 
-    def __class_getitem__(cls, sort: Any) -> Distinct:
+    def __getitem__(cls, sort: Any) -> Distinct:
         if not isinstance(sort, FinType):
             raise TypeError("Distinct takes a finite index sort, such as Fin[n]")
         return cls(sort.bound)
+
+
+class Distinct(FinType, metaclass=_DistinctMeta):
+    """Finite index entries that occur at most once in their array."""
 
     def __str__(self) -> str:
         return f"Distinct[{super().__str__()}]"
@@ -135,7 +139,21 @@ class _UnrolledFin(FinType):
         return walk(tracer, self.bound, points, sys._getframe(1))
 
 
-class Fin:
+class _FinMeta(type):
+    """Metaclass enabling typed value-level ``Fin[n]`` / ``Fin[2]`` indexing."""
+
+    def __getitem__(cls, bound: Any) -> FinType:
+        if isinstance(bound, Integral):
+            plain = LankyFin[int(bound)]
+            return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
+        from loopty.ir.trace import current_tracer
+
+        if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
+            return _TracedFin(bound)
+        return LankyFin[bound]
+
+
+class Fin(metaclass=_FinMeta):
     """Build lanky's finite sort, adding statement loops inside a kernel trace."""
 
     @staticmethod
@@ -165,16 +183,6 @@ class Fin:
         if count < 0:
             raise ValueError("Fin.unrolled needs a nonnegative count")
         return LankyFin[int(count)]
-
-    def __class_getitem__(cls, bound: Any) -> FinType:
-        if isinstance(bound, Integral):
-            plain = LankyFin[int(bound)]
-            return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
-        from loopty.ir.trace import current_tracer
-
-        if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
-            return _TracedFin(bound)
-        return LankyFin[bound]
 
 
 def translation_offset(
