@@ -85,6 +85,7 @@ TABLE = _kernel(
 
 _REVERSE = "s.affine({k.i: k.sizes.n - 1 - k.i})"
 _INSIDE_OUT = "s.split(k.i, 2).interchange(k.i.inner, k.i.outer)"
+_RING = ".ring_buffer('u', 'j', mode='modulo')"
 _STAGED = "staged(s, s.part(k.Y.read(k.x), over=(k.i,)), at=(k.i,))"
 
 #: A matrix product, over exact elements or not.
@@ -160,6 +161,13 @@ PLANTED: dict[str, Pair] = {
             "t: Arr[Fin[n], Real]", "for i in Fin[n]:", "    t[i] = 2.0 * x[i]",
             "    if i > 0:", "        y[i] = @@",
         ), "s.contract(k.t, lambda i: i % 2, memory='private')", "",
+    ),
+    "contract, after a loop step": Pair(
+        ".skew(k.j, by=k.i)", ".interchange(k.j, k.i)", _kernel(
+            "t: Arr[Fin[n], Fin[n], Real]", "for i in Fin[n]:", "    for j in Fin[n]:",
+            "        t[i, j] = 2.0 * W[i, j]", "        if j > 0:",
+            "            Y[i, j] = t[i, j - 1]",
+        ), "s@@.contract(k.t, lambda i, j: (0, j % 2), memory='private')", "",
     ),
     "expand_reduction": Pair(
         "z[i]", "t[0]", FACTOR, "s.expand_reduction(k.y.j)", "illegal",
@@ -260,6 +268,13 @@ PLANTED: dict[str, Pair] = {
             "            u[j] = u[@@] + x[j]", "        y[j] = u[j]",
         ), "s.ring_buffer('u', 'j', mode='modulo')", "lookback",
     ),
+    "ring_buffer, after a loop step": Pair(
+        f"{_RING}.split(k.last, 2)", f".split(k.last, 2){_RING}", _kernel(
+            "u: Arr[Fin[n], Real]", "for i in Fin[1]:", "    for j in Fin[n]:",
+            "        if j == 0:", "            u[j] = 1.0", "        else:",
+            "            u[j] = u[j - 1] + x[j]", "        y[j] = u[j]",
+        ), "s@@", "comes after",
+    ),
     "running": Pair(
         "Real", "Real.exact", SUM,
         "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')", "exact",
@@ -299,6 +314,24 @@ PLANTED: dict[str, Pair] = {
             "t: Arr[Fin[n], Real]", "for i in Fin[n]:", "    t[i] = 2.0 * x[i]",
             "for j in Fin[n]:", "    @@[j] = 1.0", "    y[j] = t[j]",
         ), "s.substitute(k.t)", "illegal",
+    ),
+    "substitute, after a loop step": Pair(
+        "W", "Y", """\
+@kernel
+def f(W: Arr[Fin[n], Fin[4], Real], Y: Arr[Fin[n], Fin[4], Real],
+      Z: Arr[Fin[n], Fin[4], Real]):
+    t: Arr[Fin[n], Fin[4], Real]
+    for i in Z.dom:
+        for j in Z.dom[i]:
+            t[i, j] = 2.0 * Y[i, j]
+    for p in Z.dom:
+        for q in Z.dom[p]:
+            if p > 0:
+                @@[p, q] = 3.0
+    for r in Z.dom:
+        for s in Z.dom[r]:
+            Z[r, s] = t[r, s] + W[r, s] + Y[r, s]
+""", "s.skew(k.q, by=k.p, factor=4).substitute(k.t)", "illegal",
     ),
     "swizzle_local": Pair(
         "3", "0", MATMUL.replace("@@", "np.float16"),

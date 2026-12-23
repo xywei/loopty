@@ -36,25 +36,35 @@ def cases(table, open_issues) -> list:
 # {{{ transforms
 
 
-def take(pair: planted_steps.Pair, good: bool) -> None:
+@pytest.fixture(params=["first", "again"])
+def start(request, tmp_path, monkeypatch) -> str:
+    """The first schedule of a kernel, or one that starts from the build cache."""
+    monkeypatch.setenv("LOOPTY_BUILD_CACHE", str(tmp_path))
+    return request.param
+
+
+def take(pair: planted_steps.Pair, good: bool, start: str) -> None:
     from loopty import Schedule
 
     source, step = pair.version(good)
     knl = load(source)
     schedule = Schedule(knl, target=pair.target)
+    if start == "again":
+        schedule = Schedule(knl, target=pair.target)
+        assert schedule.cached
     eval(step, names(schedule, knl, None))  # noqa: S307 - our own text
 
 
 @pytest.mark.parametrize("method", planted_steps.PLANTED)
-def test_a_step_without_the_bug_is_taken(method) -> None:
-    take(planted_steps.PLANTED[method], good=True)
+def test_a_step_without_the_bug_is_taken(method, start) -> None:
+    take(planted_steps.PLANTED[method], True, start)
 
 
 @pytest.mark.parametrize("method", cases(planted_steps.PLANTED, planted_steps.OPEN))
-def test_a_step_with_the_bug_is_refused(method) -> None:
+def test_a_step_with_the_bug_is_refused(method, start) -> None:
     pair = planted_steps.PLANTED[method]
     with pytest.raises(Exception) as refusal:  # noqa: PT011 - says is the check
-        take(pair, good=False)
+        take(pair, False, start)
     assert pair.says in str(refusal.value)
 
 
