@@ -166,7 +166,8 @@ theorem mean_value :
 /-! ## Refused -/
 
 /-- The result of clang 21. -/
-example : ¬ dot.GivesInAnyOrder float32 dot_sizes [] dot_inputs values!["y"[0] = 326] := by
+example :
+    ¬ dot.GivesInAnyOrder float32 dot_sizes [] dot_inputs values!["y"[0] = 326] := by
   intro h
   obtain ⟨c, hc, hv, -⟩ := h _ (.head _)
   obtain ⟨c', hc', hv', -⟩ := dot_value _ (.head _)
@@ -176,14 +177,17 @@ example : ¬ dot.GivesInAnyOrder float32 dot_sizes [] dot_inputs values!["y"[0] 
 
 /-- The sum of sizes is 272. A format with 8 digits holds numbers below 256 only, and
     one with 9 is enough. -/
-example : givesInAnyOrder ⟨8, 0, 0⟩ dot dot_sizes [] dot_inputs values!["y"[0] = 272] = false := by
+example : givesInAnyOrder ⟨8, 0, 0⟩ dot dot_sizes [] dot_inputs
+    values!["y"[0] = 272] = false := by
   decide +kernel
-example : givesInAnyOrder ⟨9, 0, 0⟩ dot dot_sizes [] dot_inputs values!["y"[0] = 272] = true := by
+example : givesInAnyOrder ⟨9, 0, 0⟩ dot dot_sizes [] dot_inputs
+    values!["y"[0] = 272] = true := by
   decide +kernel
 
 /-- `y` is never read, so its value before the run is not known, and not needed. The
     value of a cell that nobody wrote is not claimed. -/
-example : gives dot dot_sizes [] dot_inputs values!["y"[1] = 0] = false := by decide +kernel
+example : gives dot dot_sizes [] dot_inputs values!["y"[1] = 0] = false := by
+  decide +kernel
 
 /-! ## Two lanes
 
@@ -196,7 +200,8 @@ example (a b c d : Calc) (h : ∀ t ∈ [a, b, c, d], t.grid = 0) :
   Sums.regroups
     (.add (.add (.add (.add .zero (.term a)) (.term b)) (.term c)) (.term d))
     (.perm (s := [a, c, b, d]) (.cons a (.swap b c [d]))
-      (.add (.add (.add .zero (.term a)) (.term c)) (.add (.add .zero (.term b)) (.term d))))
+      (.add (.add (.add .zero (.term a)) (.term c))
+        (.add (.add .zero (.term b)) (.term d))))
     h
 
 end Loopty.Values
