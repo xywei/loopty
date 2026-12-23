@@ -23,6 +23,8 @@ class Known:
     pattern: str
     step: str
     source: str
+    #: Which test runs it: on compiled C, on a device, or with a tolerance.
+    run: str = "c"
 
 
 KNOWN: tuple[Known, ...] = (
@@ -63,16 +65,31 @@ def f(
 ):
     for r in Fin[n]:
         y[r] = reduce_sum(W[r, j] * x[m - 1 - j] for j in Fin[m])
-"""),
+""", "approximate"),
+    Known(772, r"\.alias_scratchpads\(",
+          "s.contract(k.s, lambda i, j: (0, 0), memory='local')"
+          ".contract(k.t, lambda i, j: (0, 0), memory='local')"
+          ".alias_scratchpads(k.s, k.t).on_groups(k.i)", """\
+@kernel
+def f(a: Arr[Fin[n], Real], b: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):
+    s: Arr[Fin[n], Fin[1], Real]
+    t: Arr[Fin[n], Fin[m], Real]
+    for i in Fin[n]:
+        s[i, 0] = a[i]
+        for j in Fin[m]:
+            y[i] += s[i, 0] * b[j]
+            t[i, j] = y[i] + 1.0
+            y[i] = t[i, j]
+""", "opencl"),
 )
 
 
-def expected_failures(approximate: bool) -> list:
+def expected_failures(run: str) -> list:
     """The entries as parameters of a test, each a strict expected failure."""
     return [
         pytest.param(bug, id=f"issue {bug.issue}", marks=pytest.mark.xfail(
             strict=True, reason=f"issue {bug.issue}"))
-        for bug in KNOWN if (".quantize(" in bug.step) == approximate
+        for bug in KNOWN if bug.run == run
     ]
 
 

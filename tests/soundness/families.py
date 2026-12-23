@@ -201,19 +201,38 @@ def _pointwise(rng: random.Random) -> str:
     return _text(", ".join(f"{name}: {line}" for name in "abcyz"), [], body)
 
 
+def _windows(rng: random.Random) -> str:
+    """Two locals of each row, one after the other or alive together."""
+    extent = rng.choice(("1", "m"))
+    cell = "t[i, 0]" if extent == "1" else "t[i, j]"
+    first = f"s[i, 0] = {rng.choice(('a[i]', '2.0 * a[i]', 'y[i]'))}"
+    inside = rng.random() < 0.5
+    body = ["for i in Fin[n]:", *([] if inside else [f"    {first}"]),
+            "    for j in Fin[m]:", *([f"        {first}"] if inside else []),
+            f"        y[i] {rng.choice(('+=', '='))} s[i, 0] * b[j]",
+            f"        {cell} = {rng.choice(('y[i] + 1.0', 'b[j]'))}",
+            f"        y[i] = {rng.choice(('', 'y[i] + '))}{cell}"]
+    body += _maybe(rng, 0.3, "    y[i] += s[i, 0]" if not inside else "    y[i] += 1.0")
+    return _text(
+        "a: Arr[Fin[n], Real], b: Arr[Fin[m], Real], y: Arr[Fin[n], Real]",
+        ["s: Arr[Fin[n], Fin[1], Real]", f"t: Arr[Fin[n], Fin[{extent}], Real]"], body,
+    )
+
+
 FAMILIES: dict[str, Callable[[random.Random], str]] = {
     "general": _general, "calm": _calm, "general again": _general,
     "matrix": _matrix, "history": _history, "calls": _calls, "calm again": _calm,
     "complex": _complex, "tensor": _tensor, "walk": _walk, "product": _product,
     "typed": _typed, "scoped": _scoped, "pointwise": _pointwise,
+    "windows": _windows,
 }
 
 #: The methods a family is made for; without a line, every method is tried.
 FITS: dict[str, tuple[str, ...]] = {
     "complex": ("split_complex", "batch", "split", "interchange", "fuse", "vectorize"),
     "calls": (
-        "alias_scratchpads", "batch", "beside", "cache_private", "contract", "fuse",
-        "fuse_stages", "materialize", "on_groups", "on_items", "parallel", "precompute",
+        "batch", "beside", "cache_private", "contract", "fuse", "fuse_stages",
+        "materialize", "on_groups", "on_items", "parallel", "precompute",
         "split", "storage", "substitute", "vectorize",
     ),
 }

@@ -99,7 +99,13 @@ def test_every_public_method_is_tried_or_says_why_not() -> None:
     assert not tried & excused, "tried, and also listed as not tried"
 
 
-@pytest.mark.parametrize("bug", expected_failures(approximate=False))
+@pytest.mark.parametrize("bug", expected_failures("c"))
 def test_a_known_wrong_result(bug) -> None:
     outcome = check(bug.source, bug.step)
+    assert outcome.kind != "wrong", report(bug.source, bug.step, outcome)
+
+
+@pytest.mark.parametrize("bug", expected_failures("opencl"))
+def test_a_known_wrong_result_on_a_device(bug, queue) -> None:
+    outcome = check(bug.source, bug.step, queue)
     assert outcome.kind != "wrong", report(bug.source, bug.step, outcome)

@@ -292,6 +292,13 @@ STEPS: dict[str, Step] = {
 
 #: The steps that need an OpenCL queue: these methods' and more of the others'.
 DEVICE: dict[str, Step] = {
+    "alias_scratchpads": lambda x: [
+        f"s.contract(k.{a}, lambda i, j: (0, 0), memory='local')"
+        f".contract(k.{b}, lambda i, j: (0, 0), memory='local')"
+        f".alias_scratchpads(k.{a}, k.{b}).on_groups(k.{loop})"
+        for a, b in zip(x.parts.locals, x.parts.locals[1:], strict=False)
+        for loop in x.outer
+    ],
     "atomic": lambda x: [
         f"s.atomic(k.{name}).on_items(k.{loop})"
         for name in x.parts.written for loop in x.outer
@@ -346,7 +353,6 @@ NOT_TRIED: dict[str, str] = {
     ),
     **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
     **dict.fromkeys(("offset", "quantize", "tabulate"), _ROUNDS),
-    "alias_scratchpads": "no generated kernel has two __local windows to share cells",
 }
 
 

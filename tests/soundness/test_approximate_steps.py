@@ -222,6 +222,6 @@ def test_an_approximate_step_stays_within_its_bound(method) -> None:
     assert counts["agrees"] >= ACCEPTED, dict(counts)
 
 
-@pytest.mark.parametrize("bug", expected_failures(approximate=True))
+@pytest.mark.parametrize("bug", expected_failures("approximate"))
 def test_a_known_wrong_result(bug) -> None:
     assert not quantized(bug.source, bug.step)
