@@ -1,0 +1,123 @@
+# Local arrays and static type checking
+
+Loopty kernels are ordinary Python functions. Use `local(...)` for kernel-local
+arrays and `typing.Annotated[Arr, ...]` for parameter annotations so that
+`ruff`, `basedpyright`/`pyright`, and `mypy` check your kernel files with zero
+exclusions and zero `# noqa: F821` directives—while still catching real mistakes
+inside the kernel body.
+
+## One rule for local arrays
+
+Every local-array spelling (`local(...)`, `Arr.zeros(...)`, `scratch(...)`, and
+body-level `name: Arr[...]`) follows the same affine dimension rule: each extent
+may be a non-negative integer constant or a loop-invariant quasi-affine integer
+expression over parameter extents, integer parameters, and `dims(...)` size
+symbols—such as `Fin[n + 1]`, `Fin[n + D + 2]`, `Fin[2 * m + 1]`, or
+`(n + 15) // 16`.
+
+| Spelling | Where to use it | Lifetime & placement |
+| --- | --- | --- |
+| `work = local(Fin[m], Fin[n + D + 2], Real)` | **Recommended default** at kernel top-level or inside a loop | Top-level: kernel-scoped, heap-backed on C targets. Inside a loop: loop-scoped, auto-promoted to heap when over `LOOPTY_MAX_STACK_BYTES`. |
+| `work = Arr.zeros((Fin[n + 1],), Real)` | Top-level zero-initialized dense temporary | Kernel-scoped, heap-backed on C targets. |
+| `buf = scratch((Fin[n + 1],), Real, memory="auto")` | Loop-scoped temporary with explicit GPU memory-space hints (`"private"` / `"local"`) | Loop-scoped; stays on C stack while small, auto-promoted to heap when over `LOOPTY_MAX_STACK_BYTES` (or emits `StackLimitWarning` if inside an OpenMP-parallel loop). |
+| `work: Arr[Fin[n], Real]` | Polyhedral `Where[...]`, ragged `Fin[cnt]`, or custom `Layout` locals | Kernel-scoped, heap-backed on C targets (requires `# noqa: F821` / type-checker ignore on the bare annotation). |
+
+### Local-only size symbols in native Python
+
+When a size symbol such as `D = Dim("D")` (via `dims(...)`) appears only in a
+local array extent (for example `local(Fin[n + D + 2], Real)`), pass it by name
+when calling the kernel natively in Python, just as you do in compiled or
+interpreted runs:
+
+```python
+from __future__ import annotations
+
+from typing import Annotated
+
+import numpy as np
+from loopty import Arr, Fin, Real, dims, kernel, local
+
+n, m, D = dims("n m D")
+
+
+@kernel
+def padded_work(
+    x: Annotated[Arr, Fin[m], Fin[n], Real],
+    y: Annotated[Arr, Fin[m], Fin[n], Real],
+) -> None:
+    work = local(Fin[m], Fin[n + D + 2], Real)
+    for i, j in x.dom:
+        work[i, j + 1] = x[i, j] + 1.0
+    for i, j in y.dom:
+        y[i, j] = work[i, j] + work[i, j + 1] + work[i, j + 2]
+
+
+x = np.ones((4, 8))
+y = np.zeros_like(x)
+padded_work(x, y, D=4)  # native Python accepts D=4
+```
+
+### Protecting against C stack overflow (`LOOPTY_MAX_STACK_BYTES`)
+
+On CPU/C targets, Loopty tracks the static and runtime byte sizes of
+stack-allocated local arrays against `LOOPTY_MAX_STACK_BYTES` (default
+`262144` bytes = 256 KiB):
+
+- Top-level `local(...)`, `Arr.zeros(...)`, and body-level `name: Arr[...]`
+  arrays are always backed by heap/scratch-pool pointers in generated C.
+- Loop-scoped `local(...)` and `scratch(...)` arrays that exceed
+  `LOOPTY_MAX_STACK_BYTES`—either individually or cumulatively across multiple
+  arrays in the same kernel—are automatically promoted off the C stack into
+  heap-backed scratch pointers whenever their enclosing loops are sequential.
+- If a stack-resident local array is private to an OpenMP-parallel loop
+  (`.parallel(...)`) and cannot be safely shared as a single heap buffer,
+  Loopty keeps it thread-private and emits `StackLimitWarning` (a `UserWarning`
+  subclass) naming the offending arrays, total bytes, and remediation steps.
+
+## Clean `ruff`, `basedpyright`, and `mypy` setup
+
+Standard Python type checkers treat `x: Arr[Fin[n], Fin[2], Real]` as a PEP 484
+type expression, where runtime variables (`n`) and integer literals (`2`) are
+invalid type forms. Using PEP 593 `typing.Annotated[Arr, ...]` puts `Arr` in
+type position and `Fin[n]`, `Fin[2]`, `Fin[n + D + 2]`, `Real`, `Ragged`,
+`Distinct[Fin[m]]`, and `Where[...]` in standard value-expression position:
+
+```python
+from __future__ import annotations
+
+from typing import Annotated
+
+from loopty import Arr, Distinct, Fin, Nat, Real, dims, kernel, local
+
+n, m, D = dims("n m D")
+
+
+@kernel
+def typed_kernel(
+    k: Nat,
+    idx: Annotated[Arr, Fin[n], Distinct[Fin[m]]],
+    x: Annotated[Arr, Fin[n], Fin[2], Real],
+    y: Annotated[Arr, Fin[m], Real],
+) -> None:
+    work = local(Fin[m], Fin[n + D + 2], Real)
+    for i in x.dom:
+        work[idx[i], i + D] = x[i, 0] + x[i, 1] + k
+    for j in y.dom:
+        y[j] = work[j, D]
+```
+
+With this spelling:
+
+- **`ruff check`**: passes with zero `# noqa: F821` ignores.
+- **`basedpyright` / `pyright`** (including strict mode): passes with zero
+  errors and zero per-file exclusions; parameter `x` has type `Arr`, so typos
+  such as `x.typo()` are reported immediately.
+- **`mypy`**: passes with zero errors and no plugins required.
+- **`typing.get_type_hints(..., include_extras=True)`**: resolves cleanly at
+  runtime.
+
+If you prefer the shorter `x: Arr[Fin[n], Fin[2], Real]` parameter syntax
+alongside `work = local(...)`, `ruff check` still passes with zero `# noqa`
+when dimensions are bound via `dims(...)`, and you can limit pyright
+suppression to `# pyright: reportInvalidTypeForm=false, reportGeneralTypeIssues=false`
+rather than excluding the entire file.
