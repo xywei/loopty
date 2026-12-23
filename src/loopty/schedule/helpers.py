@@ -364,6 +364,11 @@ def _unbuildable_fix_hint(reason: str, target: str, step: str | None) -> str:
             "Keep the ragged loop sequential or use Schedule.parallel_reduce(...) "
             "on a reduction binder instead of tagging the ragged axis directly."
         )
+    if "an atomic update needs" in low:
+        return (
+            "Leave out atomic(...) for the scratch array, or move the array with "
+            "set_memory(..., 'local')."
+        )
     if "finite constant bound" in low or "scratch array" in low:
         return (
             "Bound the scratch extent with a Const[...] or finite size, add "
