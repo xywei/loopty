@@ -838,14 +838,12 @@ def _lift_term(
         ScopedTemp(
             name=st.name,
             typ=_lift_arrtype(st.name, st.typ) if st.name in batched_arrays else st.typ,
+            # In the trailing layout each nest has a batch loop of its own, and
+            # the array has an axis for it, so its scope stays what it was.
             scope=(
-                (
-                    (*st.scope, axis_name)
-                    if layout == "trailing"
-                    else (axis_name, *st.scope)
-                )
-                if st.scope
-                else ()
+                (axis_name, *st.scope)
+                if st.scope and layout == "leading"
+                else st.scope
             ),
             memory=st.memory,
         )

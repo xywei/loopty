@@ -54,6 +54,8 @@ All notable changes to loopty are recorded here. The format follows
     written, and dropped the values. They no longer read them. The same goes for
     the Graf kernel's reads outside an array for a negative `m_start`, which it
     now refuses, and for Horner with derivatives.
+  - `batch` put a loop into the scope of a `scratch(...)` array that only one of
+    the kernel's loop nests has. The generated code was right.
   - Steps that put several statements in one loop body gave them no order that
     isl could read. The generated code was in the right order.
 - **Four steps could reorder reads and writes of one cell and return wrong
