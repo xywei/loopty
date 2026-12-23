@@ -84,7 +84,7 @@ You see nothing and set nothing.
 | [#777](https://github.com/xywei/loopty/issues/777): a loop whose first two rounds are special | GCC 14, 15, 16 | `-fno-split-loops` |
 | [#821](https://github.com/xywei/loopty/pull/821): `acc + x * w` in relaxed WebAssembly with fast math | clang 21, also inside `ziglang` 0.16.0 | `-ffp-contract=off` |
 | [#764](https://github.com/xywei/loopty/issues/764): a store under a condition runs twice, or the program crashes or never ends | PoCL 7.0, 7.2 on a CPU | `-cl-opt-disable`, only for kernels with a condition |
-| [#764](https://github.com/xywei/loopty/issues/764): an update runs twice where a loop has other statements beside a condition that holds another loop | PoCL 7.0 on a CPU | none: loopty refuses such a kernel there |
+| [#764](https://github.com/xywei/loopty/issues/764): an update like `y[i] = y[i] + 1` runs twice in a loop that also has a condition with another loop in it | PoCL 7.0 on a CPU | none: loopty refuses such a kernel there |
 
 This takes less than a second for a compiler and a few seconds for PoCL, once. The
 answer is kept on disk, and a compiler that was updated is tried again. `loopty

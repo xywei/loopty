@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import itertools
 import json
 import math
 import os
@@ -27,7 +26,7 @@ import sys
 import tempfile
 import threading
 import warnings
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -99,33 +98,71 @@ def _has_a_condition(code: str) -> bool:
     return re.search(r"\bif \(", code) is not None
 
 
-def _has_a_loop_under_a_condition(code: str) -> bool:
-    """Whether a loop has a condition with another loop in it, and other statements.
+@dataclass
+class _Statement:
+    """A statement of generated C with those under it, read from the indentation."""
 
-    PoCL makes a loop of a work-group with more than one item. The code is read from
-    its indentation, which generated code always has.
-    """
-    alone = re.search(r"reqd_work_group_size\(1, 1, 1\)", code)
-    # for each open statement: its indentation, its kind, how many statements it has,
-    # and whether one of them is a condition with a loop
-    root: list[Any] = [-1, "for" if not alone else "", 0, False]
-    open_: list[list[Any]] = [root]
+    text: str
+    under: list[_Statement]
+
+    @property
+    def is_loop(self) -> bool:
+        return re.match(r"(for|while|do)\b", self.text) is not None
+
+    def walk(self) -> Iterator[_Statement]:
+        for statement in self.under:
+            yield statement
+            yield from statement.walk()
+
+
+def _statements(code: str) -> _Statement:
+    root = _Statement("", [])
+    open_ = [(-1, root)]
     for line in code.splitlines():
         text = line.lstrip()
-        if not text or text[0] in "{}#" or text.startswith("__kernel"):
+        if not text or text[0] in "{}#":
             continue
         indent = len(line) - len(text)
         while open_[-1][0] >= indent:
             open_.pop()
-        open_[-1][2] += 1
-        word = re.match(r"\w*", text)[0]
-        kind = {"while": "for", "do": "for", "else": "if"}.get(word, word)
-        open_.append([indent, kind, 0, False])
-        if kind == "for":
-            for up, inner in itertools.pairwise(open_[:-1]):
-                up[3] |= inner[1] == "if"
-        if any(up[1] == "for" and up[2] > 1 and up[3] for up in open_):
-            return True
+        statement = _Statement(text, [])
+        open_[-1][1].under.append(statement)
+        open_.append((indent, statement))
+    return root
+
+
+def _changes_what_it_reads(loop: _Statement) -> bool:
+    """Whether running a statement of ``loop`` twice can give another number."""
+    written, read = set(), set()
+    for statement in loop.walk():
+        arrays = re.findall(r"(\w+)\[", statement.text)
+        if arrays and statement.text.startswith(f"{arrays[0]}[") and (
+            " = " in statement.text
+        ):
+            written.add(arrays.pop(0))
+        read.update(arrays)
+    return bool(written & read)
+
+
+def _has_a_loop_under_a_condition(code: str) -> bool:
+    """Whether a loop holds a condition with another loop, and other statements.
+
+    It is no problem if the condition is of the sizes alone, like those that loopy puts
+    around loops, or if the outer loop reads nothing that it writes.
+    """
+    sizes = {*re.findall(r"\bconst (\w+)[,)]", code), "if"}
+    for loop in filter(lambda each: each.is_loop, _statements(code).walk()):
+        if len(loop.under) < 2 or not _changes_what_it_reads(loop):
+            continue
+        for held in loop.under:
+            # a name before a parenthesis is a function, and only these two differ
+            names = {*re.findall(r"\b[A-Za-z_]\w*\b(?!\()|\b[gl]id\b", held.text)}
+            if (
+                re.match(r"(if|else)\b", held.text)
+                and not names <= sizes
+                and any(inner.is_loop for inner in held.walk())
+            ):
+                return True
     return False
 
 
@@ -248,8 +285,8 @@ __kernel void check(int i, __global double *restrict y, __global double *restric
     KnownFault(
         name="a loop under a condition",
         issue=764,
-        summary="runs some updates twice where a loop has other statements beside a "
-        "condition that holds another loop",
+        summary="can run an update twice in a loop that also has a condition with "
+        "another loop in it",
         target="opencl",
         kinds=("pocl",),
         code="""\
@@ -261,7 +298,8 @@ __kernel void check(int n, __global double *restrict y, __global double *restric
     if (i == 0) {
       for (int j = 0; j < n; ++j)
         if (i % 2 == 0) s = s + 1;
-      if (i % 2 == 0) y[n - 1] = y[n - 1] + s;
+      if (i % 2 == 0)
+        y[n - 1] = y[n - 1] + s;
       if (i % 2 == 0) y[i] = 1;
     }
     if (i > 1 && i % 2 == 0) y[i] = 1;

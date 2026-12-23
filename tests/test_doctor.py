@@ -291,7 +291,7 @@ def test_a_device_that_hangs_is_said_once(monkeypatch, tmp_path: Path) -> None:
     texts = [str(entry.message) for entry in said]
     assert starts.read_text() == "x"
     assert "loopty builds with -cl-opt-disable" in texts[0]
-    assert "If it has the fault, it runs some updates twice" in texts[1]
+    assert "If it has the fault, it can run an update twice" in texts[1]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         examine_opencl_device(POCL)
@@ -315,7 +315,6 @@ def test_the_programs_are_right_on_every_device_here(monkeypatch) -> None:
 
 # {{{ builds for a device
 
-_ONE = "__kernel void __attribute__ ((reqd_work_group_size(1, 1, 1))) f(int n)\n"
 _LOOP = """{
   for (int i = 0; i < n; ++i)
   {
@@ -330,28 +329,25 @@ _HELD = "if (i > 0)\n      for (int j = 0; j < n; ++j)\n        y[i] = 1;"
     ("body", "answer"),
     [
         (_HELD, False),
-        (f"{_HELD}\n    y[i] = 2;", True),
-        (f"y[i] = 2;\n    {_HELD}", True),
-        ("y[i] = 2;\n    if (i > 0)\n      y[i] = 1;", False),
-        ("y[i] = 2;\n    for (int j = 0; j < n; ++j)\n      y[i] = 1;", False),
+        (f"{_HELD}\n    y[i] = y[i] + 2;", True),
+        (f"y[i] = y[i] + 2;\n    {_HELD}", True),
+        (f"x[i] = y[i];\n    {_HELD}", True),
+        # twice is as good as once
+        (f"{_HELD}\n    y[i] = 2;", False),
+        # the condition that loopy puts around a loop
+        (f"{_HELD}\n    y[i] = y[i] + 2;".replace("i > 0", "as_int(n) >= 0"), False),
+        ("y[i] = y[i] + 2;\n    if (i > 0)\n      y[i] = 1;", False),
+        ("y[i] = y[i] + 2;\n    for (int j = 0; j < n; ++j)\n      y[i] = 1;", False),
         (
-            "y[i] = 2;\n    if (i > 0)\n      y[i] = 1;\n    else\n"
-            "      for (int j = 0; j < n; ++j)\n        y[i] = 1;",
+            "y[i] = y[i] + 2;\n    if (n > 0)\n      y[i] = 1;\n    else\n"
+            "      for (int j = 0; j < i; ++j)\n        y[i] = 1;",
             True,
         ),
     ],
 )
 def test_the_code_that_the_second_fault_needs(body: str, answer: bool) -> None:
-    assert HELD_LOOP.can_hit(_ONE + _LOOP.replace("BODY", body)) is answer
-
-
-def test_a_group_of_several_items_is_a_loop() -> None:
-    body = (
-        "{\n  y[0] = 2;\n  if (n > 0)\n"
-        "    for (int j = 0; j < n; ++j)\n      y[j] = 1;\n}"
-    )
-    assert not HELD_LOOP.can_hit(_ONE + body)
-    assert HELD_LOOP.can_hit(_ONE.replace("size(1,", "size(8,") + body)
+    signature = "__kernel void f(int const n, __global double *x)\n"
+    assert HELD_LOOP.can_hit(signature + _LOOP.replace("BODY", body)) is answer
 
 
 def test_the_programs_have_what_their_fault_needs() -> None:
@@ -375,7 +371,7 @@ def guarded(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
 @kernel
 def loop_under_guard(a: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):
     for i in Fin[n]:
-        y[i] = 0
+        y[i] = 2 * y[i]
         if i > 0:
             for j in Fin[m]:
                 y[i] += a[i, j]
@@ -416,8 +412,8 @@ def test_only_a_loop_under_a_condition_is_refused(monkeypatch) -> None:
     with pytest.raises(FaultyCompilerError) as refusal:
         _options(POCL_70, loop_under_guard, monkeypatch)
     assert str(refusal.value) == (
-        "PoCL 7.0, CPU runs some updates twice where a loop has other statements "
-        "beside a condition that holds another loop, and no flag avoids it. "
+        "PoCL 7.0, CPU can run an update twice in a loop that also has a condition "
+        "with another loop in it, and no flag avoids it. "
         "loop_under_guard is such a kernel, so loopty does not build it there. "
         "Use target='c', another OpenCL device, or PoCL 7.2: pip install "
         "'pyopencl[pocl]'. The fault: https://github.com/xywei/loopty/issues/764"
