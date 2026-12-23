@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import islpy as isl
@@ -24,7 +24,6 @@ from loopty.ir.handles import (
     binders_of,
 )
 from loopty.ir.term import Stmt, Term
-from loopty.ir.validate import validate
 from loopty.schedule.helpers import (
     _REPLAYED_AT,
     IllegalCast,
@@ -62,6 +61,7 @@ from loopty.verify.obligations import IslOnly
 if TYPE_CHECKING:
     pass
 
+from loopty.schedule import rewrites
 from loopty.schedule.buildable import (
     _GPU_TARGETS,
     _sum_priorities,
@@ -69,7 +69,6 @@ from loopty.schedule.buildable import (
 from loopty.schedule.dependences import (
     _Dep,
     _grid_axis,
-    _origin_map,
 )
 from loopty.schedule.records import (
     Step,
@@ -91,6 +90,45 @@ from loopty.schedule.space import (
     _codegen_nests,
     _Layout,
 )
+
+
+def _theorem_names(by: Any) -> str:
+    """The claims ``by=`` names, as a record of the step names them."""
+    theorems = by if isinstance(by, tuple | list) else (by,)
+    return ", ".join(getattr(one, "__name__", str(one)) for one in theorems)
+
+
+def _expansion(term: Term, expanded: Any, step: str) -> rewrites.Rewrite:
+    """What ``expand_reduction`` made of ``term``: a start and the steps of a sum."""
+    old = {stmt.id: stmt for stmt in term.stmts}
+    if expanded.is_integer:
+        law = rewrites.INTEGER
+    elif expanded.reassociates:
+        law = rewrites.reassociated(f"the sum of {expanded.stmt_id}")
+    else:
+        law = rewrites.SAME
+    origins: dict[str, rewrites.Origin] = {}
+    for stmt, (source, places) in zip(
+        expanded.after.stmts, expanded.origins, strict=True
+    ):
+        at = tuple(
+            (loop, prim.Variable(stmt.inames[place]))
+            for loop, place in zip(old[source].inames, places, strict=True)
+        )
+        if stmt.id == expanded.zero_id:
+            origins[stmt.id] = rewrites.Origin(source, at, part="start")
+        elif stmt.id == expanded.stmt_id:
+            over = zip(expanded.binders, expanded.expanded_binders, strict=True)
+            origins[stmt.id] = rewrites.Origin(
+                source,
+                at,
+                law,
+                "step",
+                tuple((name, prim.Variable(made)) for name, made in over),
+            )
+        else:
+            origins[stmt.id] = rewrites.Origin(source, at)
+    return rewrites.kept(term, expanded.after, step, origins)
 
 
 @declining_methods
@@ -159,7 +197,7 @@ class _ScheduleTermMixin:
             cite=cite,
         )
         if keep is not None or into is not None:
-            from loopty.verify.rewriting import kept_reads, structural
+            from loopty.verify.rewriting import structural
 
             rewritten = structural(
                 rewritten,
@@ -170,45 +208,19 @@ class _ScheduleTermMixin:
                 shown=shown,
                 at=_called_at(),
             )
-            if rewritten.into is None:
-                self._refuse_early_reads(
-                    kept_reads(self._term, rewritten), text, recipe
-                )
         if rewritten.into is None:
             from loopty.verify.rewriting import set_aside
 
             rewritten = dataclasses.replace(
                 rewritten, after=set_aside(self._term, rewritten.after)
             )
-        out = type(self)(
-            self._source,
-            target=self._target,
-            sizes=dict(self._sizes),
-            _layouts=dict(self._layouts),
-            _term=rewritten.after,
-            _names_from=(
-                rewritten.into
-                if rewritten.into is not None
-                else self.__dict__.get("_names_from")
-            ),
+            self._checked_step(rewritten.after, text, recipe, by=_theorem_names(by))
+        else:
+            made_by = f"{text}, by {_theorem_names(by)}"
+            rewrites.derived(rewritten.after, self._term, made_by)
+        out = rewrites.rescheduled(
+            self, rewritten.after, text, recipe, names_from=rewritten.into
         )
-        out._traced = self.traced
-        out._made_at = self._made_at
-        out._examples = self._examples
-        out._history = (*self._history, text)
-        out._steps = (*self._steps, recipe)
-        at = _called_at()
-        out._steps_at = (*self._steps_at, at)
-        out._precomputes = self.__dict__.get("_precomputes", ())
-        out._tabulates = self.__dict__.get("_tabulates", ())
-        out._implementations = self.__dict__.get("_implementations", ())
-        out._term_steps = len(out._steps)
-        for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):
-            if name in self.__dict__:
-                out.__dict__[name] = self.__dict__[name]
-        for orig_binder, loop_name in out.__dict__.get("_expanded_aliases", ()):
-            if loop_name in out._order:
-                out._loops.setdefault((orig_binder, None, ()), (loop_name,))
         if out.__dict__.get("_blocks") is not None:
             out._sums_loops(out._blocks, out.__dict__.get("_walk"))
         steps = out._steps
@@ -220,7 +232,7 @@ class _ScheduleTermMixin:
             rewritten,
             out,
             self._source,
-            at or self._kernel_where(),
+            out._steps_at[-1] or self._kernel_where(),
             identifier,
             out._fact_id("math", steps, "compared"),
         )
@@ -252,95 +264,24 @@ class _ScheduleTermMixin:
 
         return implement(self, where, using, inputs)
 
-    def _from_term(
-        self, after: Term, text: str, recipe: tuple[str, tuple, dict]
-    ) -> Schedule:
-        """The schedule built again from the term a term step left, as :meth:`rewr..."""
-        validate(after)
-        out = type(self)(
-            self._source,
-            target=self.__dict__.get("_raw_target", self._target),
-            sizes=dict(self._sizes),
-            _layouts=dict(self._layouts),
-            _term=after,
-            _names_from=self.__dict__.get("_names_from"),
-        )
-        out._traced = self.traced
-        out._made_at = self._made_at
-        out._examples = self._examples
-        out._history = (*self._history, text)
-        out._steps = (*self._steps, recipe)
-        out._steps_at = (*self._steps_at, _called_at())
-        out._rewrites = self.__dict__.get("_rewrites", ())
-        out._precomputes = self.__dict__.get("_precomputes", ())
-        out._tabulates = self.__dict__.get("_tabulates", ())
-        out._implementations = self.__dict__.get("_implementations", ())
-        out._term_steps = len(out._steps)
-        out._reassoc = frozenset(self._reassoc)
-        out._facts = tuple(self._facts)
-        for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):
-            if name in self.__dict__:
-                out.__dict__[name] = self.__dict__[name]
-        for orig_binder, loop_name in out.__dict__.get("_expanded_aliases", ()):
-            if loop_name in out._order:
-                out._loops.setdefault((orig_binder, None, ()), (loop_name,))
-        return out
-
-    def _source_order_kept(
+    def _checked_step(
         self,
-        out: Schedule,
-        origins: Sequence[tuple[str, tuple[int, ...]]],
+        after: Term,
         text: str,
         recipe: tuple[str, tuple, dict],
-    ) -> Any:
-        """The fact that ``out``, made by splitting statements, keeps the order.
+        record: Any = None,
+        **said: Any,
+    ) -> Term:
+        """``after``, checked against this schedule's term as a step says it follows.
 
-        Two instances of ``out`` that touch one cell, one of them writing it,
-        have to run as the statements they came from did. Raises
-        :class:`IllegalCast` with the first pair that does not.
+        Without a ``record`` the step stores the same values from other
+        expressions, and ``said`` is what :func:`rewrites.replaced` asks of it.
         """
-        kept = self._before.union(
-            isl.Map.identity(self._instances.get_space().map_from_set())
+        if record is None:
+            record = rewrites.replaced(self._term, after, text, **said)
+        return rewrites.rewritten(
+            self._term, after, record, schedule=self, recipe=recipe
         )
-        origin = _origin_map(out._layout, self._layout, origins)
-
-        def backwards(relation: isl.Map) -> isl.Map:
-            """The pairs of ``relation`` as this schedule ran them, if it did."""
-            pairs = relation.apply_domain(origin).apply_range(origin)
-            return pairs.subtract(kept).reverse().coalesce()
-
-        kinds = {"raw": "war", "war": "raw", "waw": "waw", "update": "update"}
-        old = dict(zip(out._layout.stmt_ids, origins, strict=True))
-
-        def reordered() -> Iterator[tuple[_Dep, isl.Map]]:
-            for dep in out._deps:
-                pairs = backwards(dep.relation)
-                if pairs.is_empty():
-                    continue
-                for mine in self._deps:
-                    if (mine.array, mine.kind, mine.source, mine.sink) == (
-                        dep.array,
-                        kinds[dep.kind],
-                        old[dep.sink][0],
-                        old[dep.source][0],
-                    ):
-                        yield mine, mine.relation.intersect(pairs)
-
-        total = out._deps_total
-        wrong = None if total is None else backwards(total)
-        if wrong is not None and not wrong.is_empty():
-            self._refuse_reordered(reordered(), text, recipe)
-            # a pair the statements name no dependence for
-            witness = self._pair_in(wrong)
-            first, second = self._named(*witness[:2])
-            message = f"{text} illegal: it runs {second} before {first}"
-            raise IllegalCast(
-                message,
-                witness=witness,
-                fact=self._order_fact(text, recipe, message, witness),
-                instances=self._witnessed(witness),
-            )
-        return out._order_fact(text, recipe)
 
     def _order_fact(
         self,
@@ -364,58 +305,6 @@ class _ScheduleTermMixin:
             step=recipe,
             reason=message,
             term=IslOnly("statements of two terms"),
-        )
-
-    def _refuse_reordered(
-        self,
-        pairs: Iterable[tuple[_Dep, isl.Map]],
-        text: str,
-        recipe: tuple[str, tuple, dict],
-    ) -> None:
-        """Raise :class:`IllegalCast` if any of these ``pairs`` is one a step turns."""
-
-        def reordered() -> Iterator[tuple[_Dep, isl.Map, str]]:
-            for dep, relation in pairs:
-                same = isl.Map.identity(
-                    relation.get_space().domain().map_from_set()
-                )
-                relation = relation.subtract(same)
-                if not relation.is_empty():
-                    yield dep, relation, f"{dep.kind} on {dep.array}"
-
-        bad = self._first_named(reordered())
-        if bad is None:
-            return
-        message = self._render_violation(text, *bad, step=recipe[0])
-        raise IllegalCast(
-            message,
-            witness=bad[1],
-            fact=self._order_fact(text, recipe, message, bad[1]),
-            instances=self._witnessed(bad[1]),
-        )
-
-    def _refuse_early_reads(
-        self,
-        early: Mapping[str, Collection[str]],
-        text: str,
-        recipe: tuple[str, tuple, dict],
-    ) -> None:
-        """Refuse a step that reads arrays before a nest which writes them first.
-
-        ``early`` has the arrays the step reads before the nest of each
-        statement, by the statement's id.
-        """
-        nest = {stmt.id: stmt.order[:1] or stmt.id for stmt in self._term.stmts}
-        self._refuse_reordered(
-            (
-                (dep, dep.relation)
-                for dep in self._deps
-                if dep.kind == "raw"
-                and dep.array in early.get(dep.sink, ())
-                and nest[dep.source] == nest[dep.sink]
-            ),
-            text,
-            recipe,
         )
 
     def _axis_items(
@@ -495,12 +384,14 @@ class _ScheduleTermMixin:
         array: str,
         step: Any,
         kept: tuple[Any, ...] = (),
+        **said: Any,
     ) -> Schedule:
         """The schedule built again from the term a derivation step left, rows too."""
         from loopty.schedule.streaming import Derived
         from loopty.verify.rewriting import Rewritten
 
-        out = self._from_term(after, text, recipe)
+        self._checked_step(after, text, recipe, by=step.reason, **said)
+        out = rewrites.rescheduled(self, after, text, recipe)
         rewritten = Rewritten(
             array=array,
             shown=self._shown_array(array),
@@ -901,7 +792,10 @@ class _ScheduleTermMixin:
                 *walk2.stmts,
             ),
         )
-        out = self._derive(after, text, recipe, walk.array, step, kept)
+        states = {state.name for state in walk.states}
+        out = self._derive(
+            after, text, recipe, walk.array, step, kept, remade=states
+        )
         out._blocks = self.__dict__.get("_blocks")
         out._walk = walk2
         out._made_by = made
@@ -1066,7 +960,22 @@ class _ScheduleTermMixin:
             cited=cited,
             split_reduce=sr,
         )
-        out = self._derive(after, text, recipe, walk.array, step, kept)
+        states = {state.name for state in walk.states}
+        states |= {walk.offset.name} if walk.offset is not None else set()
+        states |= {name for name in (walk.weights, walk.rescale) if name is not None}
+        merged = zip(
+            (*sr.rows, *sr.rest), (*sr.stage2_rows, *sr.stage2_rest), strict=True
+        )
+        out = self._derive(
+            after,
+            text,
+            recipe,
+            walk.array,
+            step,
+            kept,
+            remade=states,
+            loops=dict(merged),
+        )
         out._blocks = self.__dict__.get("_blocks")
         out._walk = None
         out._split_reduce = sr
@@ -1241,25 +1150,20 @@ class _ScheduleTermMixin:
                     ),
                 )
 
-        out = self._from_term(expanded.after, text, recipe)
-        before = self
+        before = self._term
         if expanded.held is not None:
             # Two steps: the sum stored on its own, and then written out.
-            before = self._from_term(expanded.held, text, recipe)
-            self._source_order_kept(
-                before,
-                [
-                    (stmt_id if s.id == expanded.stmt_id else s.id,
-                     tuple(range(len(s.inames))))
-                    for s in expanded.held.stmts
-                ],
-                text,
-                recipe,
-            )
-        out._facts = (
-            *out._facts,
-            before._source_order_kept(out, expanded.origins, text, recipe),
+            by = "the sum in an array of its own, in the sort it adds in"
+            before = self._checked_step(expanded.held, text, recipe, by=by)
+        rewrites.rewritten(
+            before,
+            expanded.after,
+            _expansion(before, expanded, text),
+            schedule=self if before is self._term else None,
+            recipe=recipe,
         )
+        out = rewrites.rescheduled(self, expanded.after, text, recipe)
+        out._facts = (*out._facts, out._order_fact(text, recipe))
         valid_names = set(out._order) | set(out._reductions)
         for key, names in self._loops.items():
             if isinstance(names, tuple) and names and all(
@@ -2366,7 +2270,11 @@ class _ScheduleTermMixin:
         draft.kernel = new_kernel
 
         other = self._clone()
-        other._term = new_term
+        # Only names are new: the fill is in the lowered kernel, and the checks
+        # above are what is known of it.
+        other._term = rewrites.rewritten(
+            self._term, new_term, rewrites.kept(self._term, new_term, text)
+        )
         other._handles = new_handles
         other._loops = new_loops
         other._layout = new_layout
@@ -2489,7 +2397,10 @@ class _ScheduleTermMixin:
             selector=selector,
             allow_redundant=_allow_redundant,
         )
-        out = self._from_term(done.after, text, recipe)
+        self._checked_step(
+            done.after, text, recipe, by="reading the tables gives the statement back"
+        )
+        out = rewrites.rescheduled(self, done.after, text, recipe)
         steps = out._steps
 
         def identifier(detail: str) -> str:
@@ -2548,7 +2459,8 @@ class _ScheduleTermMixin:
         recipe = ("substitute", (handle,), {})
         self._term_step_refused(text, text)
         after = inline_term(self._term, (table,))
-        out = self._from_term(after, text, recipe)
+        self._checked_step(after, text, recipe, by=f"what fills {table.name}")
+        out = rewrites.rescheduled(self, after, text, recipe)
         steps = out._steps
 
         def identifier(detail: str) -> str:
@@ -2632,7 +2544,10 @@ class _ScheduleTermMixin:
             shown,
             contraction=allows_contraction(self._term),
         )
-        out = self._from_term(done.after, text, recipe)
+        self._checked_step(
+            done.after, text, recipe, by=f"the error bound of the table of {named}"
+        )
+        out = rewrites.rescheduled(self, done.after, text, recipe)
         steps = out._steps
 
         def identifier(detail: str) -> str:

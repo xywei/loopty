@@ -500,7 +500,7 @@ def _substitute_loop_var_in_stage(stage: Stage, var: str, replacement: str) -> S
         ):
             new_args[pname] = SubView(val.buffer, _sub_expr(val.offset), val.shape)
         elif isinstance(val, str) and pat.search(val):
-            new_args[pname] = pat.sub(f"({replacement})", val)
+            new_args[pname] = _sub_expr(val)
         else:
             new_args[pname] = val
     return Stage(stage.schedule, args=new_args, name=stage.name)
@@ -650,6 +650,10 @@ def _slice_single_stage(
                         )
             else:
                 written_buf_cells = w_range
+            if written_buf_cells is not None and not set(
+                written_buf_cells.get_var_names(isl.dim_type.param)
+            ) <= set(global_params):
+                written_buf_cells = None
             if written_buf_cells is not None and pipe_buf in new_demands:
                 a_p, a_w = _align_sets(new_demands[pipe_buf], written_buf_cells)
                 rem = a_p.subtract(a_w).coalesce()
@@ -716,6 +720,7 @@ def _slice_single_stage(
                     )
                 else:
                     r_buf_cells = r_cells
+                r_buf_cells = _stated_over(r_buf_cells, global_params)
                 if not r_buf_cells.is_empty():
                     new_demands[r_buf] = _union_demands(
                         new_demands.get(r_buf), r_buf_cells
@@ -745,6 +750,32 @@ def _demands_subset(sub: Mapping[str, isl.Set], sup: Mapping[str, isl.Set]) -> b
         if not a_s.is_subset(a_p):
             return False
     return True
+
+
+def _written_buffers(nodes: Sequence[Stage | LoopStage]) -> set[str]:
+    out: set[str] = set()
+    for node in nodes:
+        if isinstance(node, LoopStage):
+            out |= _written_buffers(node.stages)
+            continue
+        for pname in _stage_rw_params(_stage_term(node))[1]:
+            target, _, _ = _binding_target(node.args.get(pname, pname))
+            if target is not None:
+                out.add(target)
+    return out
+
+
+def _stated_over(cells: isl.Set, params: Sequence[str]) -> isl.Set:
+    """``cells`` for any value of its parameters outside ``params``.
+
+    A stage's own scalars are such parameters. Another stage may have a scalar of
+    the same name and another value.
+    """
+    for name in cells.get_var_names(isl.dim_type.param):
+        if name not in params:
+            at = cells.find_dim_by_name(isl.dim_type.param, name)
+            cells = cells.project_out(isl.dim_type.param, at, 1)
+    return cells.coalesce()
 
 
 def _prune_dead_slices(
@@ -808,6 +839,16 @@ def _prune_dead_slices(
         id(flat.stage): pipeline._stage_size_maps[flat.index]
         for flat in pipeline._flat_stages
     }
+
+    def _same_sizes(
+        nodes: Sequence[Stage | LoopStage], copies: Sequence[Stage | LoopStage]
+    ) -> None:
+        for one, other in zip(nodes, copies, strict=True):
+            if isinstance(one, LoopStage) and isinstance(other, LoopStage):
+                _same_sizes(one.stages, other.stages)
+            else:
+                stage_smap_by_id[id(other)] = stage_smap_by_id.get(id(one), {})
+
     pruned_stages: list[str] = []
     preserved_stages: list[str] = []
     peeled_loops: list[str] = []
@@ -815,6 +856,59 @@ def _prune_dead_slices(
     total_orig_work = total_new_work = 0.0
     all_verified = True
     slice_counter = [0]
+
+    def _round_needs(
+        nodes: Sequence[Stage | LoopStage], after: dict[str, isl.Set]
+    ) -> dict[str, isl.Set]:
+        """What ``nodes`` need for ``after``, at any value of the loop variables."""
+        for node in reversed(nodes):
+            if isinstance(node, LoopStage):
+                after = _loop_needs(node.stages, node.count, after)
+                continue
+            _, after, *_ = _slice_single_stage(
+                node, after, stage_size_map=stage_smap_by_id.get(id(node), {}),
+                buffer_shapes=pipeline._buffer_shapes, global_params=global_params,
+                hints=hints, slice_tag="needs",
+            )
+        return after
+
+    def _joined(
+        one: Mapping[str, isl.Set], other: Mapping[str, isl.Set]
+    ) -> dict[str, isl.Set]:
+        out = dict(one)
+        for name, cells in other.items():
+            out[name] = _union_demands(out.get(name), cells)
+        return out
+
+    def _loop_needs(
+        nodes: Sequence[Stage | LoopStage],
+        count: int | str,
+        after: dict[str, isl.Set],
+    ) -> dict[str, isl.Set]:
+        """What ``count`` rounds of ``nodes`` need for ``after``.
+
+        A round has to leave what the rounds after it need, so this is a set that
+        one more round does not make larger.
+        """
+        if isinstance(count, int) and count <= 0:
+            return after
+        needed = after
+        for attempt in range(6):
+            before = _round_needs(nodes, needed)
+            if _demands_subset(before, needed):
+                break
+            needed = _joined(needed, before)
+            if attempt == 4:
+                needed = {
+                    name: _full_buffer_isl_set(
+                        pipeline._buffer_shapes[name], global_params
+                    )
+                    for name in needed
+                }
+        else:
+            before = _round_needs(nodes, needed)
+        # a count that is not a number may be zero
+        return before if isinstance(count, int) else _joined(before, after)
 
     def _walk_seq(
         nodes: Sequence[Stage | LoopStage],
@@ -844,11 +938,7 @@ def _prune_dead_slices(
                 peeled_body = _substitute_loop_var_in_nodes(
                     node.stages, node.var, last_expr
                 )
-                for orig_s, peeled_s in zip(node.stages, peeled_body, strict=True):
-                    if isinstance(orig_s, Stage) and isinstance(peeled_s, Stage):
-                        stage_smap_by_id[id(peeled_s)] = stage_smap_by_id.get(
-                            id(orig_s), {}
-                        )
+                _same_sizes(node.stages, peeled_body)
                 snap_pruned, snap_orig, snap_new = (
                     len(pruned_stages), total_orig_work, total_new_work
                 )
@@ -861,23 +951,13 @@ def _prune_dead_slices(
                     total_orig_work += iter_work * rem
                     total_new_work += iter_work * rem
                     out_rev.append(node)
-                    d = d_before_last
+                    d = _loop_needs(node.stages, node.count, d)
                     continue
 
-                loop_written: set[str] = set()
-                lstack: list[Stage | LoopStage] = list(node.stages)
-                while lstack:
-                    ln = lstack.pop()
-                    if isinstance(ln, LoopStage):
-                        lstack.extend(ln.stages)
-                    else:
-                        _, lw = _stage_rw_params(_stage_term(ln))
-                        for wp in lw:
-                            bt, _, _ = _binding_target(ln.args.get(wp, wp))
-                            if bt is not None:
-                                loop_written.add(bt)
+                loop_written = _written_buffers(node.stages)
+                d_round = _round_needs(node.stages, d)
                 if _demands_subset(
-                    {b: s for b, s in d_before_last.items() if b in loop_written}, d
+                    {b: s for b, s in d_round.items() if b in loop_written}, d
                 ):
                     pruned_stages[snap_pruned:] = []
                     total_orig_work, total_new_work = snap_orig, snap_new
@@ -887,11 +967,21 @@ def _prune_dead_slices(
                     out_rev.append(
                         LoopStage(node.var, node.count, narrowed_body, name=node.name)
                     )
-                    d = d_all
+                    d = d_all if isinstance(node.count, int) else _joined(d_all, d)
                     continue
 
                 peeled_loops.append(node.name or f"loop:{node.var}")
-                out_rev.extend(reversed(peeled_nodes))
+                if isinstance(node.count, int):
+                    out_rev.extend(reversed(peeled_nodes))
+                else:
+                    # The last round exists only if there is a round at all.
+                    out_rev.append(
+                        LoopStage(
+                            f"{node.var}_last", f"({node.count} > 0)", peeled_nodes,
+                            name=node.name,
+                        )
+                    )
+                    d_before_last = _joined(d_before_last, d)
                 iter_orig = total_orig_work - snap_orig
                 if isinstance(node.count, int):
                     if node.count > 1:
@@ -912,21 +1002,12 @@ def _prune_dead_slices(
                     total_orig_work += iter_orig * rem
                     total_new_work += iter_orig * rem
 
-                d_prev = dict(d_before_last)
-                for st in reversed(node.stages):
-                    if isinstance(st, Stage):
-                        smap = stage_smap_by_id.get(id(st), {})
-                        r_p, _ = _stage_rw_params(_stage_term(st))
-                        for rp in r_p:
-                            bt, _, _ = _binding_target(st.args.get(rp, rp))
-                            if bt is not None and bt in pipeline._buffer_shapes:
-                                d_prev[bt] = _union_demands(
-                                    d_prev.get(bt),
-                                    _full_buffer_isl_set(
-                                        pipeline._buffer_shapes[bt], global_params, smap
-                                    ),
-                                )
-                d = d_prev
+                before_last = (
+                    node.count - 1
+                    if isinstance(node.count, int)
+                    else f"{node.count} - 1"
+                )
+                d = _loop_needs(node.stages, before_last, d_before_last)
                 continue
 
             tag = f"s{slice_counter[0]}"

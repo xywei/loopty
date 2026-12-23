@@ -11,12 +11,13 @@ import pytest
 from lanky.terms import Var
 
 import hand_terms
-from loopty import Arr, Fin, Schedule, kernel, let, program, reduce_sum, scratch, table
+from loopty import Arr, Fin, kernel, let, program, reduce_sum, scratch, table
 from loopty.derive import derive
 from loopty.ir.interpret import interpret
 from loopty.ir.term import Access, ArrType, ScopedTemp, sequenced
 from loopty.ir.trace import TraceError
 from loopty.ir.validate import RULES, IllFormed, validate
+from loopty.schedule import rewrites
 
 V = prim.Variable
 STEPS = table([1.0, 2.0, 4.0])
@@ -197,10 +198,9 @@ def test_the_hand_written_terms_are_well_formed():
 
 
 def test_a_step_that_leaves_a_term_ill_formed_is_refused():
-    schedule = Schedule(rows)
-    broken = with_stmt(schedule.term, 1, order=(0, 0, 0, 1))
+    broken = with_stmt(rows.term, 1, order=(0, 0, 0, 1))
     with pytest.raises(IllFormed, match="its order"):
-        schedule._from_term(broken, "a step", ("step", (), {}))
+        rewrites.derived(broken, rows, "a step")
 
 
 def test_a_program_is_checked():

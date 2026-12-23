@@ -489,188 +489,6 @@ def _hoists_reduction(stmt: Any, loop_var: str, hoist_filter: set[str] | None) -
     )
 
 
-def _sum_reads_own_cell(stmt: Any, term: Any) -> bool:
-    """Whether a sum of ``stmt`` may read the cell its own instance writes.
-
-    The dependences of an instance on itself leave out the bounds of the sum,
-    and ``x[r] = reduce_sum(x[k] for k in Fin[r])`` never reads ``x[r]``.
-    """
-    from loopty.ir.flow import statement_accesses
-    from loopty.verify.window import affine_indices, uniform_access
-
-    def cells(inames: Any, domain: Any, indices: Any) -> Any:
-        width = len(stmt.inames)
-        return uniform_access(stmt, 0, width, inames, domain, indices)
-
-    own = stmt.assignee
-    if not affine_indices(own.indices):
-        return True
-    written = cells(stmt.inames, stmt.domain, own.indices)
-    for array, indices, kind, inames, domain in statement_accesses(stmt, term):
-        if kind != "read" or array != own.array:
-            continue
-        if not affine_indices(indices):
-            return True
-        if not cells(inames, domain, indices).intersect(written).is_empty():
-            return True
-    return False
-
-
-def _strip_times(
-    stmt: Any,
-    layout: Any,
-    params: Sequence[str],
-    loop_var: str,
-    widths: tuple[int, ...],
-    extent: str,
-    hoist_filter: set[str] | None,
-) -> tuple[Any, Any]:
-    """When the emitted loops run each instance of ``stmt``, and its hoisted reads.
-
-    A time is the statement, its loops with the strip and the group of lanes in
-    place of ``loop_var``, and the lane. The lanes of a sum accumulate side by
-    side, so they all have one time. The hoisted reads of a group come before
-    its first lane.
-    """
-    import islpy as isl
-
-    index = layout.index(stmt.id)
-    pad = [f"_pad{k}" for k in range(layout.width - len(stmt.inames))]
-    instance = ", ".join(["_stmt", *stmt.inames, *pad])
-    prefix = f"[{', '.join(params)}] -> " if params else ""
-
-    def timed(loops: Sequence[str], lane: str, where: Sequence[str]) -> Any:
-        zeros = ["0"] * (layout.width + 1 - len(loops))
-        time = ", ".join([str(index), *loops, *zeros, lane])
-        rules = [f"_stmt = {index}", *(f"{name} = 0" for name in pad), *where]
-        return isl.Map(
-            f"{prefix}{{ [{instance}] -> [{time}] : {' and '.join(rules)} }}"
-        )
-
-    match = _stmt_loop_match(stmt, loop_var)
-    if match is None:
-        whole = timed(stmt.inames, "0", ())
-        return whole, whole
-    position, name = match
-    outer, inner = stmt.inames[:position], stmt.inames[position + 1 :]
-    side_by_side = _hoists_reduction(stmt, name, hoist_filter)
-    _strips, bounds = _build_strip_expressions("", f"({extent})", widths)
-    runs = reads = None
-    for number, (width, (start, end)) in enumerate(zip(widths, bounds, strict=True)):
-        group = f"floor(({name} - {start}) / {width})"
-        lane = f"{name} - {start} - {width} * {group}"
-        where = (f"{start} <= {name}", f"{name} < {end}")
-        if side_by_side:
-            loops = (str(number), *outer, *inner, group)
-            run = read = timed(loops, "0", where)
-        else:
-            loops = (*outer, str(number), group, *inner)
-            run = timed(loops, lane, where)
-            read = timed(loops, "-1", where) if width > 1 else run
-        runs = run if runs is None else runs.union(run)
-        reads = read if reads is None else reads.union(read)
-    return runs, reads
-
-
-def _refuse_reordered_strips(
-    kernel_or_sched: Any,
-    term: Any,
-    loop_var: str,
-    widths: tuple[int, ...],
-    extent: str,
-    hoist_filter: set[str] | None,
-) -> None:
-    """Raise :class:`IllegalCast` where the strips turn a dependence of ``term``.
-
-    The loops are written for one statement after the other, so each statement
-    runs all its instances before the next one starts.
-    """
-    import islpy as isl
-
-    from loopty.schedule import IllegalCast, Schedule
-    from loopty.schedule.batch_lift import TermKernel
-
-    text = f"tile_waterfall({loop_var!r}, widths={widths!r})"
-    recipe = ("tile_waterfall", (loop_var,), {"widths": widths})
-    scoped = [temp.name for temp in term.scoped_temporaries if temp.scope]
-    if scoped:
-        raise IllegalCast(
-            f"{text} illegal: {scoped[0]} is declared inside a loop, and the strips "
-            "of one statement run after all those of another. Declare it before "
-            "the loops, with a cell for each iteration"
-        )
-    # the strips are written from the term, in its own order
-    if (
-        isinstance(kernel_or_sched, Schedule)
-        and kernel_or_sched.term is term
-        and not kernel_or_sched._steps
-    ):
-        source = kernel_or_sched
-    else:
-        source = Schedule(TermKernel(term), target="c")
-    stmts = {stmt.id: stmt for stmt in term.stmts}
-    names = {}
-    runs = reads = None
-    for stmt in term.stmts:
-        match = _stmt_loop_match(stmt, loop_var)
-        names[stmt.id] = None if match is None else match[1]
-        run, read = _strip_times(
-            stmt,
-            source._layout,
-            sorted(source._params),
-            loop_var,
-            widths,
-            extent,
-            hoist_filter,
-        )
-        runs = run if runs is None else runs.union(run)
-        reads = read if reads is None else reads.union(read)
-
-    not_before = isl.Map.lex_ge(runs.get_space().range())
-    late = runs.apply_range(not_before).apply_range(runs.reverse())
-    late_reads = runs.apply_range(not_before).apply_range(reads.reverse())
-
-    def hoisted(dep: Any) -> bool:
-        """Whether the read of ``dep`` moves to before the lanes of its group."""
-        name = names[dep.sink]
-        return (
-            dep.kind == "raw"
-            and dep.source == dep.sink
-            and name is not None
-            and not any(_expr_uses_var(index, name) for index in dep.sink_indices)
-        )
-
-    source._refuse_reordered(
-        (
-            (dep, dep.relation.intersect(late_reads if hoisted(dep) else late))
-            for dep in source._deps
-        ),
-        text,
-        recipe,
-    )
-    for dep in source._within:
-        name = names[dep.source]
-        if name is None or not _hoists_reduction(
-            stmts[dep.source], name, hoist_filter
-        ):
-            continue
-        if not _sum_reads_own_cell(stmts[dep.source], term):
-            continue
-        witness = source._pair_in(dep.relation)
-        first, _second = source._named(*witness[:2])
-        cell, at, _note = source._cell_and_sizes(dep, witness[0][1], witness[2], None)
-        message = (
-            f"{text} illegal: {first} reads {cell} in its sum and stores the sum "
-            f"there, and the strips store the partial sums{at}"
-        )
-        raise IllegalCast(
-            message,
-            witness=witness,
-            fact=source._order_fact(text, recipe, message, witness),
-            instances=source._witnessed(witness),
-        )
-
-
 def _emit_waterfall_body(
     term: Any,
     loop_var: str,
@@ -678,8 +496,12 @@ def _emit_waterfall_body(
     dom_lookup: Mapping[str, str],
     size_lookup: Mapping[str, str],
     hoist_filter: set[str] | None,
-) -> tuple[list[str], tuple[str, ...]]:
-    """Synthesize zero-padding waterfall loop body for every statement in ``term``."""
+) -> tuple[list[str], tuple[str, ...], list[_Emitted]]:
+    """Synthesize zero-padding waterfall loop body for every statement in ``term``.
+
+    The last value has, for each statement of the body in order, the one of
+    ``term`` it runs, the strip and lane, and which part of it.
+    """
     import pymbolic.primitives as prim
 
     from loopty.schedule.fusion import (
@@ -694,6 +516,7 @@ def _emit_waterfall_body(
     all_types = {**params_map, **sc_map}
     body_lines: list[str] = []
     hoisted_arrays: list[str] = []
+    emitted: list[_Emitted] = []
 
     def _note_hoist(arr: str) -> None:
         if arr not in hoisted_arrays:
@@ -728,6 +551,7 @@ def _emit_waterfall_body(
                 stmt.expr, dom_lookup=dom_lookup, size_lookup=size_lookup
             )
             body_lines.append(f"{indent}{stmt.assignee.array}[{lhs_idx}] = {rhs_s}")
+            emitted.append((stmt, None, 0, "whole"))
             continue
 
         loop_pos, stmt_loop_var = match
@@ -799,6 +623,7 @@ def _emit_waterfall_body(
                         for idx_e in stmt.assignee.indices
                     )
                     body_lines.append(f"{indent}{out_arr}[{lhs_idx}] = {init_s}")
+                emitted += [(stmt, st_i, n, "start") for n in range(strip.width)]
 
                 # 2. Inner reduction loop: load hoisted W[r, k] ONCE for all `w` lanes!
                 body_lines.append(f"{indent}for {red_iname} in {red_it}:")
@@ -825,6 +650,7 @@ def _emit_waterfall_body(
                         inc_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
                     )
                     body_lines.append(f"{k_indent}{out_arr}[{lhs_idx}] += {inc_s}")
+                emitted += [(stmt, st_i, n, "step") for n in range(strip.width)]
             continue
 
         # Case B: General statement (elementwise map, init, or quantized GEMM accum)
@@ -943,8 +769,58 @@ def _emit_waterfall_body(
                 body_lines.append(
                     f"{cur_indent}{stmt.assignee.array}[{lhs_idx}] {op_s} {rhs_s}"
                 )
+                emitted.append((stmt, st_i, lane, "whole"))
 
-    return body_lines, tuple(hoisted_arrays)
+    return body_lines, tuple(hoisted_arrays), emitted
+
+
+#: A statement of the body: the one it runs, its strip and lane, and the part.
+_Emitted = tuple[Any, int | None, int, str]
+
+
+def _strip_record(
+    old: Any,
+    new: Any,
+    emitted: Sequence[_Emitted],
+    loop_var: str,
+    widths: Sequence[int],
+    extent: str,
+    step: str,
+) -> Any:
+    """What each statement of the waterfall kernel runs, for the checks of a step."""
+    from pymbolic import parse
+    from pymbolic.primitives import Variable
+
+    from loopty.schedule import IllegalCast, rewrites
+
+    if len(new.stmts) != len(emitted):
+        raise IllegalCast(
+            f"{step} wrote {len(emitted)} statements, and its kernel has "
+            f"{len(new.stmts)}: a statement with a condition has to be split first"
+        )
+    strips, _isl = _build_strip_expressions(f"({extent})", extent, tuple(widths))
+    origins = {}
+    for made, (stmt, strip, lane, part) in zip(new.stmts, emitted, strict=True):
+        loops = [Variable(name) for name in made.inames]
+        places = dict(zip(stmt.inames, loops, strict=False))
+        over = {}
+        if strip is not None:
+            pos, name = _stmt_loop_match(stmt, loop_var) or (0, "")
+            if part != "whole":  # the strip's loop is inside the others
+                others = [other for other in stmt.inames if other != name]
+                places = dict(zip(others, loops, strict=False))
+                pos = len(others)
+            if part == "step":
+                red, _init = _split_top_level_sum_reduction(stmt.expr)
+                over = {red.inames[0]: loops[-1]}
+            at = strips[strip]
+            places[name] = (
+                parse(at.start_py) + at.width * loops[pos] + lane
+            )
+        origins[made.id] = rewrites.Origin(
+            stmt.id, tuple(places.items()), part=part, over=tuple(over.items())
+        )
+    return rewrites.kept(old, new, step, origins)
 
 
 def _compile_waterfall_kernel(
@@ -987,6 +863,7 @@ def tile_waterfall(
         _isl_dim_bounds,
     )
     from loopty.schedule.quantize import QuantizedSchedule
+    from loopty.schedule.rewrites import rewritten
 
     quantized_src: QuantizedSchedule | None = None
     if isinstance(kernel_or_sched, QuantizedSchedule):
@@ -1066,12 +943,17 @@ def tile_waterfall(
     else:
         hoist_filter = {str(h) for h in hoist}
 
-    _refuse_reordered_strips(
-        kernel_or_sched, term, loop_var, tuple(widths), extent_str, hoist_filter
-    )
+    step = f"tile_waterfall({loop_var!r}, widths={tuple(widths)!r})"
+    scoped = [temp.name for temp in term.scoped_temporaries if temp.scope]
+    if scoped:
+        raise IllegalCast(
+            f"{step} illegal: {scoped[0]} is declared inside a loop, and the strips "
+            "of one statement run after all those of another. Declare it before "
+            "the loops, with a cell for each iteration"
+        )
 
     # 2. Synthesize waterfall @kernel body
-    body_lines, hoisted_arrays = _emit_waterfall_body(
+    body_lines, hoisted_arrays, emitted = _emit_waterfall_body(
         term, loop_var, strips, dom_lookup, size_lookup, hoist_filter
     )
     sig_str = _format_param_sig(term.params, scratch_list)
@@ -1099,6 +981,11 @@ def tile_waterfall(
         raise IllegalCast(
             f"waterfall kernel {wf_name!r} failed ISL obligations: {details}"
         )
+
+    # 4. The strips run what the loop ran, in an order its dependences allow
+    made = wf_kernel.term
+    record = _strip_record(term, made, emitted, loop_var, widths, extent_str, step)
+    rewritten(term, made, record)
 
     wf_sched = Schedule(wf_kernel, target=resolved_target)
     return WaterfallSchedule(

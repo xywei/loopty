@@ -339,6 +339,29 @@ def test_a_condition_two_statements_need_is_tested_over_each() -> None:
     assert {first.id, second.id} <= set(equality.rests_on)
 
 
+def test_each_branch_of_a_condition_on_the_values_is_rewritten() -> None:
+    """The two statements store the same cells as far as isl can tell."""
+
+    @kernel
+    def branches(
+        x: Arr[Fin[n], Real],  # noqa: F821
+        a: Arr[Fin[n], Real],  # noqa: F821
+        out: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in out.dom:
+            if x[i] < 0.5:
+                out[i] = x[i] / a[i]
+            else:
+                out[i] = 2.0 * x[i] / a[i]
+
+    schedule = Schedule(branches, target="c").rewrite(
+        branches.out, by=through_the_reciprocal
+    )
+    x, a, out = np.array([0.25, 3.0]), np.array([2.0, 4.0]), np.zeros(2)
+    schedule.compiled()(x=x, a=a, out=out)
+    np.testing.assert_allclose(out, [0.125, 1.5])
+
+
 def test_the_compared_row_is_measured_and_notes_the_extremes() -> None:
     """The float range moves, as sumpy's does: a note at the extremes, not a failure.
 
