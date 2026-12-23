@@ -131,13 +131,17 @@ def _batched(source: str, sizes: dict, seed: int, result: Any, step: str) -> tup
     }
     first = arguments(source, sizes, seed)
     axis = 0 if "leading" in step else -1
-    copies = []
-    for copy in range(3):
-        given = arguments(source, sizes, seed + copy)
+    copies = [(first, plain(source, first, sizes))]
+    for other in range(seed + 1, seed + 20):
+        given = arguments(source, sizes, other)
         for name, value in first.items():
             if ranks.get(name) == value.ndim:
                 given[name] = value  # one array for all copies
-        copies.append((given, plain(source, given, sizes)))
+        try:
+            copies.append((given, plain(source, given, sizes)))
+        except Invalid:  # a kernel is only known to have a meaning at ``seed``
+            continue
+    copies = (copies * 3)[:3]
 
     def together(at: int) -> dict:
         return {

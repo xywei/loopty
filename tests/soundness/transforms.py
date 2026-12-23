@@ -273,7 +273,7 @@ STEPS: dict[str, Step] = {
     "split_complex": lambda x: ["s.split_complex()"] * x.has("np.complex128"),
     "storage": _plans,
     "substitute": _own("s.substitute({a})"),
-    "tag": _each_loop("s.tag({loop}, 'ilp')"),
+    "tag": _each_loop("s.split({loop}, {w}).tag({loop}.inner, 'ilp')"),
     "tile": _each_pair("s.tile({a}, {b}, {v}, {w})"),
     "tile_image": _each_pair(
         "s.tile_image({{k.loops.u: {a} + {b}}}, {{k.loops.u: {w}}}, within=({a}, {b}))"
