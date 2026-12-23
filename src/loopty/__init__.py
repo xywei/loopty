@@ -50,6 +50,8 @@ _EXPORTS = {
     "LoopStage": "loopty.pipeline",
     "MathPolicy": "loopty.backends.fast_math",
     "Nat": "lanky.prelude",
+    # Importable, and not in __all__, which is held to its present size.
+    "NotKept": "loopty.backends.native_c",
     "PerformanceWarning": "loopty.perf.cost_model",
     "Pipeline": "loopty.pipeline",
     "PrecisionBudgetError": "loopty.verify.precision",
@@ -327,6 +329,7 @@ if TYPE_CHECKING:
         freestanding_math_preamble,
         math_policy_for,
     )
+    from loopty.backends.native_c import NotKept as NotKept
     from loopty.backends.wasm import (
         WasmCompiled,
         WasmModule,
