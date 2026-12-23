@@ -680,6 +680,13 @@ class _Check:
         if origin.law.kind == "decided":
             return
         reduction = _extracted(source, self)[0]
+        held = getattr(self.new.array_types.get(at.array), "dtype", None)
+        if reduction.dtype is not None and _another_dtype(reduction.dtype, held):
+            raise self.refuse(
+                f"{origin.stmt} adds in {np.dtype(reduction.dtype)}, and the steps "
+                f"would add in {at.array}, which is {np.dtype(held)}; store the sum "
+                "in an array of the sort it adds in"
+            )
         over = dict(origin.over)
         if not over or any(name not in reduction.inames for name in over):
             raise self.refuse(
@@ -1397,6 +1404,16 @@ def _integral(sort: Any) -> bool:
         return np.dtype(sort).kind in "iu"
     except TypeError:
         return bool(integral_sort(sort))
+
+
+def _another_dtype(left: Any, right: Any) -> bool:
+    """Whether two sorts are both numpy's, and not the same one."""
+    if left is None or right is None:
+        return False
+    try:
+        return np.dtype(left) != np.dtype(right)
+    except TypeError:
+        return False
 
 
 def _same_type(old: Any, new: Any) -> bool:

@@ -514,3 +514,16 @@ def test_an_accumulator_keeps_its_sort_when_a_loop_is_renamed():
     (stmt,) = summed.term.stmts
     wide = replace(stmt.expr, dtype=np.dtype(np.float64))
     assert rename_expr(wide, {"i": "k"}, {}).dtype == wide.dtype
+
+
+def test_a_sum_is_not_written_out_into_a_narrower_cell():
+    """The steps would add in ``y``, and lose what the wide accumulator keeps."""
+
+    @kernel
+    def wide_sum(A: Arr[Fin[n], Fin[m], np.float32], y: Arr[Fin[n], np.float32]):
+        for i in y.dom:
+            y[i] = reduce_sum((A[i, j] for j in A.dom[i]), dtype=np.float64)
+
+    schedule = Schedule(wide_sum, target="c")
+    with pytest.raises(IllegalCast, match="adds in float64"):
+        schedule.expand_reduction(wide_sum.y)
