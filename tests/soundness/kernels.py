@@ -186,12 +186,15 @@ _COUNT = itertools.count()
 ELEMENT = DType("T", kind="floating")
 
 
-def load(source: str) -> Any:
-    """The ``@kernel`` loopty makes of ``source``, through the real tracer."""
+def load(source: str, filename: str = "") -> Any:
+    """The ``@kernel`` loopty makes of ``source``, through the real tracer.
+
+    Two kernels with one text and one ``filename`` have one entry in the build cache.
+    """
     import loopty
     import loopty.math
 
-    filename = f"<soundness-{next(_COUNT)}>"
+    filename = filename or f"<soundness-{next(_COUNT)}>"
     linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
     n, m = loopty.dims("n m")
     scope = {
