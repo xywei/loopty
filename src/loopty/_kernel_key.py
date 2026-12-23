@@ -83,8 +83,8 @@ _KNOWN = ("loopty", "lanky", "pymbolic")
 #: one of the user's, which refuses those that measure the machine.
 _FUNCTIONS = frozenset(
     """loopty.arr loopty.domain loopty.fast_math loopty.layout loopty.library
-    loopty.math loopty.reduction loopty.table loopty.trace loopty.xp
-    lanky.prelude lanky.terms""".split()
+    loopty.math loopty.reduction loopty.size_conditions loopty.table loopty.trace
+    loopty.xp lanky.prelude lanky.terms""".split()
 )
 
 #: Settings that move or bound the cache and change nothing that is checked.

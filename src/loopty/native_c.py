@@ -27,6 +27,7 @@ import atexit
 import contextlib
 import ctypes
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -1912,6 +1913,24 @@ def compile_kernel(
     return compiled
 
 
+#: What a later process finds for itself: the library, its function, and the
+#: contract, which is kept by its types.
+_FOUND_AGAIN = frozenset({"so_path", "lib", "c_fn", "contract", "scratch_pool"})
+
+
+def _part(kernel: NativeCKernel, name: str) -> Any:
+    """What ``kernel`` was made with as its argument ``name``.
+
+    An argument that is not found raises, so that a kernel is not kept without it.
+    """
+    if name == "offset_to_ragged_param":
+        return kernel._offset_to_ragged
+    if name == "size_checks":
+        return dict(kernel._size_checks)
+    held = f"_{name}"
+    return getattr(kernel, held if hasattr(kernel, held) else name)
+
+
 def _keep(entry: str, kernel: NativeCKernel) -> bool:
     """Keep what a later process needs to call ``kernel``; whether it was kept."""
     from loopty import build_cache
@@ -1923,19 +1942,11 @@ def _keep(entry: str, kernel: NativeCKernel) -> bool:
         if get_native_lib(library.stem, suffix=_SHARED_LIB_SUFFIX) != library:
             return False  # built in a directory that goes with the process
         values = {
-            "name": kernel.name,
-            "c_source": kernel.c_source,
-            "compile_flags": kernel.compile_flags,
-            "c_params": kernel.c_params,
-            "size_sources": kernel._size_sources,
-            "size_checks": dict(kernel._size_checks),
-            "offset_to_ragged_param": kernel._offset_to_ragged,
-            "term_param_names": kernel._term_param_names,
-            "term_params": kernel._term_params,
-            "ragged_map": kernel._ragged_map,
-            "written_names": kernel._written_names,
-            "heap_temps": kernel._heap_temps,
-            "check_contract": kernel._check_contract,
+            name: _part(kernel, name)
+            for name in inspect.signature(NativeCKernel).parameters
+            if name not in _FOUND_AGAIN
+        }
+        values |= {
             "contract": None
             if contract is None
             else (contract.types, tuple(sorted(contract.once))),
