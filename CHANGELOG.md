@@ -25,8 +25,8 @@ All notable changes to loopty are recorded here. The format follows
 ### Changed
 
 - **Transforms now refuse a result that isl refutes** (#727). `batch`,
-  `split_complex`, `fold_symmetric`, `ring_buffer`, fusion, every
-  `derive(...)` step and the migration check looked for refuted facts among
+  `split_complex`, `fold_symmetric`, `ring_buffer`, the `derive(...)` steps
+  that rebuild a kernel and the migration check looked for refuted facts among
   facts nobody had decided, so they could not refuse. `IslOracle()` was passed
   to `facts_for` as the owner's name. They now call
   **`loopty.decided_facts(term)`**, which generates the facts and decides them,
