@@ -582,4 +582,30 @@ def test_a_maximum_a_rewrite_makes_is_proved_to_have_a_term():
     assert {fact.outcome for fact in made} == {Outcome.PROVED}
 
 
+def test_a_kernel_kept_for_later_processes_says_what_it_rests_on(
+    tmp_path, monkeypatch
+):
+    from loopty.backends.native_c import find_c_compiler
+
+    if find_c_compiler() is None:
+        pytest.skip("no C compiler")
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("LOOPTY_NO_DISK_CACHE", raising=False)
+    with pytest.warns(UndecidedFact, match="idx"):
+        built = gathered.compile_c()
+    (fact,) = built.basis.open
+
+    monkeypatch.setattr(decided, "_SAID", set())  # as in a later process
+    with pytest.warns(UndecidedFact, match="idx"):
+        loaded = gathered.compile_c()
+    assert loaded.startup.startswith("loaded")
+    assert str(loaded.basis) == str(built.basis)
+    with strict(), pytest.raises(UndecidedBuild):
+        gathered.compile_c()
+    with strict(), waive(fact.id, reason="idx < m"):
+        accepted = gathered.compile_c()
+    assert accepted.startup.startswith("loaded")
+    assert [reason for _, reason in accepted.basis.waived] == ["idx < m"]
+
+
 # }}}

@@ -16,6 +16,7 @@ way ``waive(name, reason=...)`` accepts one fact by its name.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import warnings
 from collections.abc import Iterable, Iterator, Mapping
@@ -397,14 +398,37 @@ def basis_of(obj: Any, *, checked_by_calls: bool = False) -> Basis:
                 owner=term.name,
             ),
         )
+    return _basis(term.name, _rested_on(facts, checked_by_calls=checked_by_calls))
+
+
+def _basis(name: str, unproved: Iterable[DecidedFact]) -> Basis:
+    """The facts ``unproved``, by whether a waiver in force accepts them."""
     waivers = _WAIVERS.get()
-    unproved = _rested_on(facts, checked_by_calls=checked_by_calls)
+    unproved = tuple(unproved)
     return Basis(
-        name=term.name,
+        name=name,
         open=tuple(fact for fact in unproved if fact.id not in waivers),
         waived=tuple(
             (fact, waivers[fact.id]) for fact in unproved if fact.id in waivers
         ),
+    )
+
+
+def kept_basis(basis: Basis) -> Basis:
+    """``basis`` as a file keeps it: what a message says of each fact, in words."""
+
+    def plain(fact: DecidedFact) -> DecidedFact:
+        said = {
+            name: str(fact.provenance[name])
+            for name in (CAUSE, "reason")
+            if name in fact.provenance
+        }
+        return dataclasses.replace(fact, term=None, provenance=said)
+
+    return Basis(
+        name=basis.name,
+        open=tuple(plain(fact) for fact in basis.open),
+        waived=tuple((plain(fact), reason) for fact, reason in basis.waived),
     )
 
 
@@ -452,7 +476,17 @@ def check_basis(obj: Any, *, checked_by_calls: bool) -> Basis:
 
     Each fact not said before is a warning. In strict mode the build is refused.
     """
-    basis = basis_of(obj, checked_by_calls=checked_by_calls)
+    return _say(basis_of(obj, checked_by_calls=checked_by_calls))
+
+
+def check_kept_basis(basis: Basis) -> Basis:
+    """:func:`check_basis` of code built earlier, under the waivers in force now."""
+    accepted = (fact for fact, _reason in basis.waived)
+    return _say(_basis(basis.name, (*basis.open, *accepted)))
+
+
+def _say(basis: Basis) -> Basis:
+    """Warn of each open fact not said before; in strict mode refuse them."""
     if not basis.open:
         return basis
     if strict_mode():
