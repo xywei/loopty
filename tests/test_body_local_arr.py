@@ -28,9 +28,9 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
+from loopty.ir.trace import TraceError
 from loopty.math import exp
-from loopty.trace import TraceError
 
 T_POLY = DType("T", default=np.float64, kind="inexact")
 
@@ -642,9 +642,9 @@ def test_nested_kernel_with_lazy_local_imports(tmp_path):
 def make_kernel():
     import numpy as local_np
     from lanky.terms import dims
-    from loopty.arr import Arr as LocalArr
-    from loopty.idx import Fin as LocalFin
-    from loopty.kernel import kernel as local_kernel
+    from loopty.ir.arr import Arr as LocalArr
+    from loopty.ir.idx import Fin as LocalFin
+    from loopty.ir.kernel import kernel as local_kernel
 
     (n,) = dims("n")
 

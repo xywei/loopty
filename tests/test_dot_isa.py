@@ -13,7 +13,7 @@ import pytest
 from lanky.ledger import Status
 
 from loopty import Arr, Dim, Fin, IllegalCast, Int4, Schedule, UInt4, kernel, reduce_sum
-from loopty.dot_isa import (
+from loopty.backends.dot_isa import (
     DetectedDot,
     DotSpec,
     WideningDotLowering,
@@ -124,7 +124,7 @@ def _batched_dot4_q4(
 
 
 def test_lazy_dot_isa_exports() -> None:
-    import loopty.dot_isa as dot_isa
+    import loopty.backends.dot_isa as dot_isa
 
     assert dot_isa.DotSpec is DotSpec
     assert dot_isa.DetectedDot is DetectedDot
@@ -136,13 +136,13 @@ def test_lazy_dot_isa_exports() -> None:
 
     probe = """import sys
 import loopty
-import loopty.dot_isa
+import loopty.backends.dot_isa
 for name in (
     'DotSpec', 'DetectedDot', 'WideningDotLowering',
     'check_dot_obligations', 'detect_widening_dots',
     'emit_isa_dot_helper', 'lower_widening_dot',
 ):
-    getattr(loopty.dot_isa, name)
+    getattr(loopty.backends.dot_isa, name)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad
 """

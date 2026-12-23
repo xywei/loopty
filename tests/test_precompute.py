@@ -12,7 +12,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.math import exp
-from loopty.precompute import (
+from loopty.schedule.precompute import (
     IllegalPrecompute,
     same_statements,
     structural_check,
@@ -196,7 +196,7 @@ def test_the_storage_plan_of_a_part_is_the_precompute() -> None:
 
 
 def test_a_part_kept_anywhere_but_global_memory_is_unsupported() -> None:
-    from loopty.storage import UnsupportedStoragePlan
+    from loopty.schedule.storage import UnsupportedStoragePlan
 
     schedule = Schedule(classes)
     part = schedule.part(classes.y, over=(classes.cls, classes.q, classes.s))
@@ -280,7 +280,7 @@ def test_the_equality_is_decided_by_the_structural_check() -> None:
 
 
 def test_the_equality_is_worth_decided_once_what_it_rests_on_is_counted() -> None:
-    from loopty.oracle import settle
+    from loopty.verify.oracle import settle
 
     fast = per_class().example(**inputs())
     facts = [settle(fact) for fact in fast.facts()]
@@ -424,14 +424,14 @@ def test_the_converse_row_is_decided_and_rests_on_the_tables() -> None:
 
 
 def test_the_compiled_precompute_agrees_with_the_native_run() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     fact = LoopyExecutor().differential(classes, per_class(), inputs())
     assert fact.status.value == "tested", fact.provenance
 
 
 def test_an_exact_output_reads_the_bits_it_computed_before() -> None:
-    from loopty.executor import LoopyExecutor, _copy
+    from loopty.backends.executor import LoopyExecutor, _copy
 
     data = inputs()
     before = LoopyExecutor().run(
@@ -463,7 +463,7 @@ def test_the_bits_row_where_contraction_is_allowed_is_tested() -> None:
 
 
 def test_the_round_trip_compiles_to_the_same_bits() -> None:
-    from loopty.executor import LoopyExecutor, _copy
+    from loopty.backends.executor import LoopyExecutor, _copy
 
     data = inputs()
     fast = per_class(classes_exact)

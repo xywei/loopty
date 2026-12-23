@@ -1,8 +1,8 @@
 """Two implementations of a neighbor exchange on a simulated group."""
 
-from loopty.effects import Event, Sync, barrier
-from loopty.execution import ExecutionPlan
-from loopty.instructions import Group, Instruction
+from loopty.pipeline.effects import Event, Sync, barrier
+from loopty.pipeline.execution import ExecutionPlan
+from loopty.pipeline.instructions import Group, Instruction
 
 
 def _copies(group: Group):

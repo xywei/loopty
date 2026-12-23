@@ -140,7 +140,7 @@ class DerivedKernel:
         return self.schedule().compiled(*args, **kwargs)
 
     def verify_isl(self) -> tuple[Any, ...]:
-        """Re-run :class:`~loopty.oracle.IslOracle` and assert ``0 REFUTED``."""
+        """Re-run :class:`~loopty.verify.oracle.IslOracle` and assert ``0 REFUTED``."""
         from lanky.ledger import Status
 
         checked = tuple(facts_for(self.kernel.term, IslOracle()))

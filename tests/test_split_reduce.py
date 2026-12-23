@@ -33,7 +33,7 @@ from loopty import (
     running_max,
 )
 from loopty.math import exp
-from loopty.streaming import cited_fact
+from loopty.schedule.streaming import cited_fact
 
 GROUP = 2
 WINDOW = 6

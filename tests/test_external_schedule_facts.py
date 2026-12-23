@@ -3,7 +3,7 @@ from textwrap import dedent
 from lanky import plugins
 from lanky.check import check_path, import_path
 
-from loopty.kernel import kernel_theory
+from loopty.ir.kernel import kernel_theory
 
 
 def test_schedules_of_an_imported_kernel_belong_to_the_file_that_makes_them(tmp_path):

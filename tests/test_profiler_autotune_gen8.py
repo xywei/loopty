@@ -9,7 +9,7 @@ Covers:
    and differential dtype-width ablation diagnosing latency/barrier/issue-bound
    vs bandwidth-bound kernels.
 4. Verified cost-guided ``autotune`` on CPU: rejects ``IllegalCast`` cleanly,
-   prunes via ``loopty.cost_model.analyze_schedule``, compiles only top-K, and
+   prunes via ``loopty.perf.cost_model.analyze_schedule``, compiles only top-K, and
    beats the unscheduled baseline with verified numerical parity.
 5. Gen-8 CUDA lowering primitives: 128-bit ``float4``/``uint4`` vector loads,
    guarded ``sm_80+`` ``cp.async.cg.shared.global``, Gen-8 Split-K FlashDecoding,
@@ -29,10 +29,10 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Fin, Schedule, Scratch, Where, emit_code, kernel, reduce_sum
-from loopty.autotune import AutotuneSpace, autotune
-from loopty.backend import lower_cuda_cp_async, lower_vectorized_global_loads
+from loopty.backends.backend import lower_cuda_cp_async, lower_vectorized_global_loads
 from loopty.math import exp
-from loopty.profiler import (
+from loopty.perf.autotune import AutotuneSpace, autotune
+from loopty.perf.profiler import (
     CalibratedDevice,
     calibrate_device,
     inspect_compiler_feedback,
@@ -539,7 +539,7 @@ def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
                 exp(s[b, h, i, j]) * v[b, h // 2, j, e] for j in s.dom[b, h, i]
             ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
-    from loopty.backend import lower_cuda_fused_wmma_stages
+    from loopty.backends.backend import lower_cuda_fused_wmma_stages
 
     for bad_kernel in (_upper_tri_attn, _even_keys_attn, _bidir_window_attn):
         with pytest.raises(ValueError, match="refusing unsupported score domain"):
@@ -558,7 +558,7 @@ def test_gen8_splitk_flashdecoding_cuda_codegen():
         recommended_splitk_parts,
     )
 
-    from loopty.cost_model import analyze_schedule
+    from loopty.perf.cost_model import analyze_schedule
 
     _sr, plan = flash_decoding_splitk_gen8(
         decode, B_c=8, parts=4, d=64, vec_width=4, k_unroll=4, target="cuda"
@@ -642,7 +642,7 @@ def test_lazy_top_level_exports_no_eager_loopy():
     """Importing profiler and autotune submodules loads zero loopy/islpy."""
     probe = """import sys
 import loopty
-from loopty.profiler import (
+from loopty.perf.profiler import (
     CalibratedDevice,
     CompilerFeedback,
     ProfileReport,
@@ -652,7 +652,7 @@ from loopty.profiler import (
     inspect_compiler_feedback,
     profile_kernel,
 )
-from loopty.autotune import (
+from loopty.perf.autotune import (
     AutotuneSpace,
     AutotuneTrial,
     AutotuneResult,

@@ -8,8 +8,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from itertools import chain
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 from loopty.stdlib._common import check_int, check_name
 from loopty.stdlib.opencl_staging import Pipeline as Pipeline
 from loopty.stdlib.physical import View

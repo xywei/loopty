@@ -1,6 +1,6 @@
 """Fusing a program's calls, and the storage of what passes between them (#13).
 
-A program's term runs its calls one after the other (:mod:`loopty.compose`),
+A program's term runs its calls one after the other (:mod:`loopty.ir.compose`),
 and lowers to one kernel whose loops follow one another. Three things are
 built on that here:
 
@@ -27,10 +27,10 @@ from lanky.prelude import Int, Nat, Real
 
 from lines import named, where
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.named import NAMEDISL, domains_of
-from loopty.oracle import IslOracle
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.schedule import IllegalCast
+from loopty.verify.named import NAMEDISL, domains_of
+from loopty.verify.oracle import IslOracle
 
 # {{{ the kernels and programs
 
@@ -836,7 +836,7 @@ def test_lanky_check_passes_a_program_that_reads_its_zero_padding(
 
 
 def test_the_cells_a_reason_lists_are_written_out() -> None:
-    from loopty.flow import cells_text
+    from loopty.ir.flow import cells_text
 
     within = isl.Set("[n] -> { [a0] : 0 <= a0 < n }")
     # f[n - 1] is f[0] at n = 1, so the condition n >= 2 says nothing more.
@@ -1699,8 +1699,8 @@ def test_two_substitutions_preserve_stored_rounding_and_reject_a_missing_cast(
 ):
     from loopy.symbolic import IdentityMapper
 
-    from loopty.backend_evidence import InvalidStorageEvidence
-    from loopty.storage_input import check_substituted_kernel
+    from loopty.verify.backend_evidence import InvalidStorageEvidence
+    from loopty.verify.storage_input import check_substituted_kernel
 
     k = two_single_intermediates
     first, second = (k.f, k.g) if producer_first else (k.g, k.f)

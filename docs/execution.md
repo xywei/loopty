@@ -57,7 +57,7 @@ To add a target, pass a function to `plan.lower`. It receives the checked plan a
 Use `then` to combine fragments that share resource names. Each event needs a unique name in the combined plan. The fragments retain their original dependence orders. Joining them adds no implicit barrier between agents.
 
 ```python
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.execution import ExecutionPlan
 
 upload = ExecutionPlan(plan.events[:1])
 work = ExecutionPlan(plan.events[1:])

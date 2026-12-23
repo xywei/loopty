@@ -8,7 +8,7 @@ import pymbolic.primitives as p
 import pytest
 from lanky.ledger import Ledger, Status
 
-from loopty.backend import lower_window
+from loopty.backends.backend import lower_window
 from test_window import ROOT, WINDOWS, load
 
 
@@ -39,7 +39,7 @@ def test_burgers_source_through_modulo_uses_real_phase_and_contract_facts(target
 
 
 def test_opencl_input_can_be_checked_without_the_python_device_bindings(monkeypatch):
-    from loopty import lower
+    from loopty.backends import lower
 
     monkeypatch.setattr(lower, "pyopencl_installed", lambda: False)
     schedule = windowed(WINDOWS.fused.retarget("opencl"))
@@ -57,7 +57,7 @@ def _insn(entry, name, **changes):
 
 
 def _mutate(entry, change):
-    from loopty.named import NAMEDISL, to_named_set, with_domains
+    from loopty.verify.named import NAMEDISL, to_named_set, with_domains
 
     producer, reader = entry.instructions
     if change == "omitted-read":
@@ -157,7 +157,7 @@ def test_changed_actual_input_with_rebound_identity_fails_correspondence(change)
 
 @pytest.mark.parametrize("damage", ["displacement", "value", "guard"])
 def test_composed_storage_checks_the_actual_substitution_rule_and_consumer(damage):
-    from loopty.backend_evidence import InvalidStorageEvidence
+    from loopty.verify.backend_evidence import InvalidStorageEvidence
     from test_window import fused_through_g, through_g
 
     logical = fused_through_g().substitute(through_g.g)
@@ -298,7 +298,7 @@ def test_changed_traced_arithmetic_is_read_from_the_source(supported):
 
 
 def test_input_checker_error_is_visible(monkeypatch):
-    from loopty.storage_input import InputEvidence
+    from loopty.verify.storage_input import InputEvidence
 
     schedule = windowed()
 

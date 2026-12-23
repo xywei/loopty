@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from examples.cuda.hopper import cutlass
 
-from loopty.cuda import build
+from loopty.backends.cuda import build
 
 
 def _program(path: Path, says: str) -> str:
@@ -73,9 +73,9 @@ def test_user_header_content_and_names_invalidate_kept_builds(parts: dict) -> No
 
 
 def test_no_example_dependencies_for_plain_cuda(tmp_path, parts, monkeypatch):
-    import loopty.cuda
+    import loopty.backends.cuda
 
-    assert not hasattr(loopty.cuda, "mma_bf16_64x128")
+    assert not hasattr(loopty.backends.cuda, "mma_bf16_64x128")
     monkeypatch.setenv("LOOPTY_BUILD_CACHE", "off")
     monkeypatch.setenv("LOOPTY_NVCC_CCBIN", parts["ccbin"])
     monkeypatch.setenv("LOOPTY_CUTLASS_DIR", str(tmp_path / "absent"))

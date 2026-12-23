@@ -10,7 +10,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty import pipeline as pl
-from loopty.transfers import Space, Transfer, transfers
+from loopty.pipeline.transfers import Space, Transfer, transfers
 
 LANES = 8
 SLOTS = 2

@@ -108,7 +108,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run the program natively, then show its term, its kernel and its run."""
-    from loopty.executor import LoopyExecutor, differences, emit_code
+    from loopty.backends.executor import LoopyExecutor, differences, emit_code
 
     u = velocity()
     rhs = Arr.zeros(N)

@@ -14,7 +14,7 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Batch
 
 

@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from loopty.cuda import collective, group_index, registers, shared
+from loopty.backends.cuda import collective, group_index, registers, shared
 
 # {{{ bfloat16 on the host
 

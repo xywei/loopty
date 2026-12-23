@@ -27,9 +27,9 @@ from loopty import (
     reduce_sum,
     scratch,
 )
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.oracle import IslOracle
-from loopty.typing import facts_for
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.verify.oracle import IslOracle
+from loopty.verify.typing import facts_for
 
 T_work = DType("T_work", default=Real, kind="inexact")
 
@@ -41,7 +41,7 @@ def opencl_queue():
     if not hasattr(cl, "create_some_context"):
         pytest.skip("pyopencl runtime not installed")
     try:
-        from loopty.executor import process_queue
+        from loopty.backends.executor import process_queue
 
         return process_queue()
     except Exception as exc:  # pragma: no cover - no OpenCL device

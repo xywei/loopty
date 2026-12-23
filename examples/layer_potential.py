@@ -522,7 +522,7 @@ def _layer(
     schedule: Schedule, curve: dict, side: str, values: np.ndarray
 ) -> np.ndarray:
     """One layer potential of ``values`` at the sources, compiled and run."""
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     args = arguments(curve, side, values, normals=schedule is tiled_double)
     return LoopyExecutor().run(schedule, **args)["out"]
@@ -606,9 +606,9 @@ def jump_D():
 
 def main() -> int:
     """Run both layers, show sumpy's tile, and measure the identity and the jumps."""
-    from loopty.executor import LoopyExecutor
-    from loopty.obligations import prove
-    from loopty.oracle import IslOracle
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.verify.obligations import prove
+    from loopty.verify.oracle import IslOracle
 
     curve = starfish(4)
     print(

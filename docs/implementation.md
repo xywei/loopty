@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel, library
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 
 
 @kernel

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from loopty.cuda.build import Build
+from loopty.backends.cuda.build import Build
 
 #: ptxas's words for a warpgroup MMA it could not keep asynchronous.
 _SERIALIZED = re.compile(

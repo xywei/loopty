@@ -23,10 +23,10 @@ from lanky.terms import evaluate_annotations
 
 import loopty.math
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
-from loopty.interpret import interpret
-from loopty.lower import lower_generic
-from loopty.trace import (
+from loopty.backends.executor import LoopyExecutor, emit_code
+from loopty.backends.lower import lower_generic
+from loopty.ir.interpret import interpret
+from loopty.ir.trace import (
     MAX_RUNS,
     Masked,
     Select,
@@ -302,7 +302,7 @@ def test_the_interpreter_evaluates_the_term_only_where_the_condition_holds() -> 
 def test_a_read_in_a_masked_term_says_the_domain_is_wider_than_its_reads() -> None:
     # The statement-level rule for a guard isl cannot state: a fact over the
     # sum's domain is about the masked points too, and says which conjunct.
-    from loopty.typing import in_bounds_facts
+    from loopty.verify.typing import in_bounds_facts
 
     bounds = {
         fact.provenance.get("access"): fact

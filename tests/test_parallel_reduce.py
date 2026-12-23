@@ -20,16 +20,16 @@ from loopty import (
     Ragged,
     Rows,
     Schedule,
-    cooperative,
     kernel,
     reduce_max,
     reduce_sum,
 )
-from loopty.cooperative import verify_local_barriers
-from loopty.executor import emit_code
-from loopty.handles import scope
+from loopty.backends.executor import emit_code
+from loopty.ir.handles import scope
 from loopty.math import real
-from loopty.storage import UnsupportedStoragePlan
+from loopty.schedule.storage import UnsupportedStoragePlan
+from loopty.verify import cooperative
+from loopty.verify.cooperative import verify_local_barriers
 
 T = DType("T", default=Real, kind="inexact")
 IT = DType("IT", default=Int, kind="integer")

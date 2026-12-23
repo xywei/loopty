@@ -38,7 +38,7 @@ Subcommands:
 
     ``sweep`` against ``revisit`` is what a new size costs; ``revisit``
     against ``fresh`` is what new arrays cost. ``--breakdown`` wraps the
-    phases of a call (``loopty.compiled.Compiled``'s checks, its per-size
+    phases of a call (``loopty.backends.compiled.Compiled``'s checks, its per-size
     record and its parts, the loopy executor's run) and sums the time inside
     each by stage. ``--profile DIR`` runs cProfile over each stage instead
     and writes one ``.prof`` file per kernel and stage, with a text summary.
@@ -385,11 +385,11 @@ class Phases:
     def install(self) -> None:
         import loopy
 
-        import loopty.compiled as compiled
-        import loopty.contract as contract
-        import loopty.executor as executor
-        import loopty.lower as lower
-        import loopty.refusal as refusal
+        import loopty.backends.compiled as compiled
+        import loopty.backends.executor as executor
+        import loopty.backends.lower as lower
+        import loopty.ir.contract as contract
+        import loopty.verify.refusal as refusal
 
         C = compiled.Compiled  # noqa: N806
         self.wrap(C, "__call__", "call (whole)")
@@ -495,7 +495,7 @@ def cmd_calls(a: argparse.Namespace) -> dict[str, Any]:
     imported = time.perf_counter()
     import loopy  # noqa: F401
 
-    import loopty.compiled  # noqa: F401
+    import loopty.backends.compiled  # noqa: F401
 
     defs = define()
     imports = time.perf_counter() - imported
@@ -592,10 +592,10 @@ def cmd_build(a: argparse.Namespace) -> dict[str, Any]:
 
     marks["loopy"] = time.perf_counter() - start
     start = time.perf_counter()
-    import loopty.compiled  # noqa: F401
+    import loopty.backends.compiled  # noqa: F401
     import loopty.schedule  # noqa: F401
 
-    marks["loopty.schedule and loopty.compiled"] = time.perf_counter() - start
+    marks["loopty.schedule and loopty.backends.compiled"] = time.perf_counter() - start
     start = time.perf_counter()
     defs = define()
     marks["define the kernels"] = time.perf_counter() - start

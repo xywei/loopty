@@ -87,6 +87,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Question | Start here |
 | --- | --- |
 | How do I write idiomatic Loopty? | [The Zen of Loopty](zen.md) & [idiomatic-loopty skill](../skills/idiomatic-loopty/SKILL.md) |
+| How do I derive recurrences, Clenshaw, EFTs, minimax, or Clifford kernels? | [Mathematical derivations (`loopty.derive`)](derive.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |
@@ -100,6 +101,6 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | How do I target NVIDIA CUDA or tensor cores? | [CUDA](cuda.md) |
 | How do I explore alternatives? | [Compose recipes](composing.md) and [use an external search](egraphs.md) |
 
-Loopty records the evidence for each step. A legality check answers whether a change respects the dependencies. Measure runtime separately on the intended hardware. See the [package guide](layers.md) for the boundary between the core, reusable recipes and external search tools.
+Loopty records the evidence for each step. A legality check answers whether a change respects the dependencies. Measure runtime separately on the intended hardware. See the [9-package design guide](layers.md) for the strict DAG across `ir`, `verify`, `backends`, `schedule`, `derive`, `pipeline`, `perf`, `migrate`, and `stdlib`.
 
 These pages follow **main**. Use the [checkout instructions](../README.md#run-it) for the newest examples. Start with the [quickstart](quickstart.md) for a first compiled kernel.

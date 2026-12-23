@@ -18,7 +18,7 @@ Covers:
      / runtime, callable + dtype-width ablation on Wasm ceilings, and graceful
      degradation when toolchain/runtime is absent).
 4. Strict lazy import hygiene (``import loopty`` loads no ``loopy``, ``islpy``,
-   ``pyopencl``, ``wasmtime``, ``ziglang``, or ``loopty.wasm``).
+   ``pyopencl``, ``wasmtime``, ``ziglang``, or ``loopty.backends.wasm``).
 """
 
 from __future__ import annotations
@@ -33,18 +33,14 @@ import numpy as np
 import pytest
 
 from loopty import Arr, DType, Fin, Schedule, kernel, reduce_sum
-from loopty.contracts import (
-    assert_min_roofline_fraction,
-    check_contracts,
-    enforce_contracts,
-)
-from loopty.profiler import (
+from loopty.backends.wasm import WasmKernelSig, WasmModule, WasmParam, WasmToolchain
+from loopty.perf.profiler import (
     CalibratedDevice,
     calibrate_device,
     inspect_compiler_feedback,
     profile_kernel,
 )
-from loopty.roofline import (
+from loopty.perf.roofline import (
     HARDWARE_PROFILES,
     HardwareProfile,
     RooflineReport,
@@ -52,7 +48,11 @@ from loopty.roofline import (
     resolve_hardware_profile,
     suggest_optimizations,
 )
-from loopty.wasm import WasmKernelSig, WasmModule, WasmParam, WasmToolchain
+from loopty.verify.contracts import (
+    assert_min_roofline_fraction,
+    check_contracts,
+    enforce_contracts,
+)
 
 F32 = DType("F32", default=np.float32)
 I8 = DType("I8", default=np.int8)
@@ -459,7 +459,7 @@ def test_calibrate_device_wasm_and_graceful_degradation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """calibrate_device('wasm') degrades cleanly when toolchain/runtime is absent."""
-    import loopty.wasm as wasm_mod
+    import loopty.backends.wasm as wasm_mod
 
     # Force offline preset path
     monkeypatch.setattr(wasm_mod, "detect_wasm_toolchain", lambda: None)
@@ -499,7 +499,7 @@ def test_calibrate_device_wasm_live_in_node(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Live Wasm calibration executes real WebAssembly in Node when toolchain exists."""
-    import loopty.wasm as wasm_mod
+    import loopty.backends.wasm as wasm_mod
 
     cal_wasm = _build_minimal_cal_wasm()
     fake_tc = WasmToolchain(kind="clang+wasm-ld", compiler="clang", linker="wasm-ld")
@@ -528,8 +528,8 @@ def test_inspect_compiler_feedback_wasm_real_and_graceful(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """inspect_compiler_feedback(..., target='wasm') runs clang -Rpass or degrades."""
-    import loopty.profiler as prof_mod
-    import loopty.wasm as wasm_mod
+    import loopty.backends.wasm as wasm_mod
+    import loopty.perf.profiler as prof_mod
 
     sched_wasm = Schedule(_vec_scale_add, target="wasm")
     fb = inspect_compiler_feedback(sched_wasm, target="wasm")
@@ -565,7 +565,7 @@ def test_profile_kernel_wasm_graceful_degradation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """profile_kernel(..., target='wasm') degrades cleanly when toolchain is absent."""
-    import loopty.wasm as wasm_mod
+    import loopty.backends.wasm as wasm_mod
 
     monkeypatch.setattr(wasm_mod, "detect_wasm_toolchain", lambda: None)
     monkeypatch.setattr(wasm_mod, "detect_wasm_runtime", lambda preferred=None: None)
@@ -623,7 +623,7 @@ def test_profile_kernel_wasm_live_module_in_node(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """profile_kernel runs real per-iteration Wasm timing in Node on a WasmModule."""
-    import loopty.wasm as wasm_mod
+    import loopty.backends.wasm as wasm_mod
 
     monkeypatch.setattr(
         wasm_mod, "detect_wasm_runtime", lambda preferred=None: "node"
@@ -679,13 +679,13 @@ def test_lazy_import_hygiene_bridge_and_wasm_profiler() -> None:
     """Importing roofline/profiler bridge keeps heavy dependencies unloaded."""
     probe = """import sys
 import loopty
-from loopty.profiler import (
+from loopty.perf.profiler import (
     CalibratedDevice,
     calibrate_device,
     inspect_compiler_feedback,
     profile_kernel,
 )
-from loopty.roofline import analyze_roofline, resolve_hardware_profile
+from loopty.perf.roofline import analyze_roofline, resolve_hardware_profile
 
 dev = CalibratedDevice(
     target="wasm",
@@ -708,8 +708,8 @@ forbidden = (
     "pyopencl",
     "wasmtime",
     "ziglang",
-    "loopty.wasm",
-    "loopty.tools",
+    "loopty.backends.wasm",
+    "loopty.perf.tools",
     "loopty.stdlib",
 )
 loaded = [m for m in forbidden if m in sys.modules]

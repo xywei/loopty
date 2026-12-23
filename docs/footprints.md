@@ -10,7 +10,7 @@ Each output in this stencil reads its left and right neighbours. The boundary po
 from __future__ import annotations
 from lanky.prelude import Real
 from loopty import Arr, Fin, Schedule, kernel, layout
-from loopty.footprints import footprint
+from loopty.schedule.footprints import footprint
 
 @kernel
 def blur(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
@@ -65,7 +65,7 @@ Try `tile.layout(lambda i: i % 5, capacity=5)`. Two cells in the same tile colli
 ## Pass the map to a transfer adapter
 
 ```python
-from loopty.transfers import Space, transfers
+from loopty.pipeline.transfers import Space, transfers
 
 plan = s.storage(blur.x)
 src = plan.stage(name="input", memory=Space("dram", "device", 11))
@@ -83,6 +83,6 @@ Here `address` already includes the modulo placement. Pass it directly to the de
 
 ## Scope
 
-The [footprint query](../src/loopty/footprints.py) covers logical accesses to a read-only input on exact affine domains. Each selected axis must belong to every reader. Pass `at=()` for the whole input footprint. Reads inside a reduction contribute every cell reached by the reduction. Indirect indices, widened guards, reflected bounds and substituted schedules are unsupported.
+The [footprint query](../src/loopty/schedule/footprints.py) covers logical accesses to a read-only input on exact affine domains. Each selected axis must belong to every reader. Pass `at=()` for the whole input footprint. Reads inside a reduction contribute every cell reached by the reduction. Indirect indices, widened guards, reflected bounds and substituted schedules are unsupported.
 
 The layout accepts static quasi-affine maps and fixed `@layout` definitions. It allows reuse between tiles. If tiles overlap in time, the adapter must also establish safe lifetimes and synchronization. The query leaves the schedule unchanged.

@@ -11,7 +11,7 @@ A handle identifies part of a computation. Pass it to an ordinary Python functio
 ```python
 from examples.reshape_layouts import transpose as k
 from loopty import Schedule
-from loopty.order import compare_order
+from loopty.schedule.order import compare_order
 from loopty.stdlib.transforms import at, compare_transforms, preserving
 
 base = Schedule(k)

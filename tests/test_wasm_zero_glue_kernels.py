@@ -24,7 +24,17 @@ from loopty import (
     kernel,
     reduce_sum,
 )
-from loopty.blocks import (
+from loopty.backends.wasm import (
+    compile_wasm,
+    compile_wasm_module,
+    detect_wasm_toolchain,
+    emit_wasm_c,
+    inspect_wasm_binary,
+    postprocess_wasm_c,
+)
+from loopty.math import abs as l_abs
+from loopty.math import fmax, fmin, rint, tanh
+from loopty.pipeline.blocks import (
     compact_rows_by_mask,
     embedding_lookup_i8_layernorm_quant,
     gelu_quant_row,
@@ -41,18 +51,8 @@ from loopty.blocks import (
     w7a8_linear,
     w7a8_linear_block,
 )
-from loopty.math import abs as l_abs
-from loopty.math import fmax, fmin, rint, tanh
-from loopty.quantize import BlockQuant
-from loopty.tcb_gate import UnsupportedTemplateLowering
-from loopty.wasm import (
-    compile_wasm,
-    compile_wasm_module,
-    detect_wasm_toolchain,
-    emit_wasm_c,
-    inspect_wasm_binary,
-    postprocess_wasm_c,
-)
+from loopty.schedule.quantize import BlockQuant
+from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None
 HAS_NODE = shutil.which("node") is not None
@@ -144,14 +144,15 @@ def _ref_top_k_indices(tok_imp: np.ndarray, keep_k: int) -> np.ndarray:
 
 
 def test_blocks_lazy_import_keeps_heavy_deps_out() -> None:
-    """Importing loopty.blocks and pack_w7a8_r4k16 does not load loopy/islpy/lanky."""
+    """Importing loopty.pipeline.blocks and pack_w7a8_r4k16 does not load
+    loopy/islpy/lanky."""
     subprocess.run(
         [
             sys.executable,
             "-c",
             (
-                "import sys, loopty.blocks; "
-                "from loopty.blocks import pack_w7a8_r4k16; "
+                "import sys, loopty.pipeline.blocks; "
+                "from loopty.pipeline.blocks import pack_w7a8_r4k16; "
                 "bad = [m for m in ('loopy', 'islpy', 'pyopencl', 'lanky') "
                 "if m in sys.modules]; "
                 "assert not bad, bad"
@@ -162,8 +163,10 @@ def test_blocks_lazy_import_keeps_heavy_deps_out() -> None:
 
 
 def test_blocks_zero_deprecation_warnings_and_clean_io_signatures() -> None:
-    """Import loopty.blocks and build all 11 kernels with 0 DeprecationWarnings."""
-    # Cold-interpreter check: `import loopty.blocks` + building & tracing all 11
+    """Import loopty.pipeline.blocks and build all 11 kernels with 0
+    DeprecationWarnings."""
+    # Cold-interpreter check: `import loopty.pipeline.blocks` + building & tracing all
+    # 11
     # zero-glue kernels under -Werror::DeprecationWarning.
     subprocess.run(
         [
@@ -171,7 +174,7 @@ def test_blocks_zero_deprecation_warnings_and_clean_io_signatures() -> None:
             "-Werror::DeprecationWarning",
             "-c",
             (
-                "import loopty.blocks as b; "
+                "import loopty.pipeline.blocks as b; "
                 "knls = b._wasm_zero_glue_kernels(); "
                 "assert len(knls) == 11, len(knls); "
                 "[k.term for k in knls.values()]"
@@ -182,7 +185,7 @@ def test_blocks_zero_deprecation_warnings_and_clean_io_signatures() -> None:
 
     # In-process check under warnings.simplefilter("error", DeprecationWarning)
     # plus verification that body locals are excluded from public signatures.
-    import loopty.blocks as blocks
+    import loopty.pipeline.blocks as blocks
 
     blocks._wasm_zero_glue_kernels.cache_clear()
     with warnings.catch_warnings():
@@ -201,7 +204,8 @@ def test_blocks_zero_deprecation_warnings_and_clean_io_signatures() -> None:
     "knl", ALL_ZERO_GLUE_KERNELS, ids=lambda k: k.term.name
 )
 def test_zero_glue_kernel_verifies_zero_refuted(knl) -> None:
-    """Every new kernel in loopty.blocks discharges with 0 REFUTED under IslOracle."""
+    """Every new kernel in loopty.pipeline.blocks discharges with 0 REFUTED under
+    IslOracle."""
     facts = facts_for(knl.term, IslOracle())
     refuted = [f for f in facts if f.status is Status.REFUTED]
     assert not refuted, [str(f) for f in refuted]
@@ -209,7 +213,7 @@ def test_zero_glue_kernel_verifies_zero_refuted(knl) -> None:
 
 
 def test_pack_unpack_w7a8_r4k16_roundtrip_and_shifted_identity() -> None:
-    import loopty.quantize as qmod
+    import loopty.schedule.quantize as qmod
 
     assert pack_w7a8_r4k16 is qmod.pack_w7a8_r4k16
     assert unpack_w7a8_r4k16 is qmod.unpack_w7a8_r4k16

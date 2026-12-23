@@ -15,9 +15,9 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.instructions import Group
+from loopty.pipeline.instructions import Group
+from loopty.pipeline.transfers import Space
 from loopty.stdlib.placement import partition
-from loopty.transfers import Space
 
 
 # 1. Each sensor gets half its own reading and a quarter of each neighbor's.

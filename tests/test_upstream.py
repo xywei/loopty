@@ -17,7 +17,7 @@ from lanky.check import check_path
 from lanky.ledger import Status
 
 from loopty import kernel, upstream
-from loopty.upstream import KIND, Upstream
+from loopty.verify.upstream import KIND, Upstream
 
 K = importlib.import_module("kernels.upstream")
 
@@ -118,7 +118,7 @@ def test_a_complex_nan_matches_only_part_by_part() -> None:
     """``nan + 1j`` and ``nan + 2j`` differ in a part both have (Codex)."""
     import numpy as np
 
-    from loopty.upstream import _beyond
+    from loopty.verify.upstream import _beyond
 
     got = np.array([complex(np.nan, 1.0), complex(np.nan, 1.0), 1.0 + 1j])
     want = np.array([complex(np.nan, 2.0), complex(np.nan, 1.0), 1.0 + 1j])

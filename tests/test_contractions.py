@@ -15,7 +15,7 @@ from lanky.check import import_path
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.proof_gate import proof_gate
+from loopty.verify.proof_gate import proof_gate
 
 pytest.importorskip("egglog")
 known = pytest.importorskip("lanky.known")

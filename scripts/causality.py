@@ -5,8 +5,8 @@ from dataclasses import asdict, replace
 from itertools import permutations
 from pathlib import Path
 
-from loopty.effects import Event, Sync
-from loopty.execution import ExecutionPlan
+from loopty.pipeline.effects import Event, Sync
+from loopty.pipeline.execution import ExecutionPlan
 
 
 def cases():

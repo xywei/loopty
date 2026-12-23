@@ -23,9 +23,9 @@ from lanky.prelude import Real
 
 from lines import where
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
+from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.schedule import IllegalCast
-from loopty.window import Placement, WindowError
+from loopty.verify.window import Placement, WindowError
 
 lp = pytest.importorskip("loopy")
 
@@ -309,7 +309,7 @@ def private_symbolic_row(target="opencl", bounded=True):
 
 
 def test_symbolic_private_owner_uses_checked_capacity_and_rechecks_new_hardware():
-    from loopty.storage_evidence import StorageOracle
+    from loopty.verify.storage_evidence import StorageOracle
 
     prog, windowed = private_symbolic_row()
     window = windowed.windows["v"]
@@ -332,7 +332,7 @@ def test_symbolic_private_owner_uses_checked_capacity_and_rechecks_new_hardware(
 
 
 def test_a_private_runtime_row_retargets_with_the_same_owner_policy():
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     prog, host = private_symbolic_row("c", bounded=False)
     assert host.buildable == (True, "") and "v_window[n]" in emit_code(host)
@@ -356,7 +356,10 @@ def test_a_private_runtime_row_retargets_with_the_same_owner_policy():
 
 @pytest.mark.parametrize("capacity", [3, 9])
 def test_symbolic_private_evidence_rejects_wrong_physical_capacity(capacity):
-    from loopty.backend_evidence import InvalidStorageEvidence, check_modulo_window
+    from loopty.verify.backend_evidence import (
+        InvalidStorageEvidence,
+        check_modulo_window,
+    )
 
     _, windowed = private_symbolic_row()
     checkpoint = windowed._storage_checkpoints[-1]
@@ -755,7 +758,7 @@ def test_a_window_one_short_is_refused_with_the_window_that_fits() -> None:
 
 
 def test_window_slot_witness_recovers_a_sum_coordinate_on_another_row():
-    from loopty.obligations import _cast_classes, _window_pair_point
+    from loopty.verify.obligations import _cast_classes, _window_pair_point
 
     example = load(ROOT / "examples" / "sum_factorization.py")
     schedule = example.contracted
@@ -911,8 +914,8 @@ def fused_through_g(target="c"):
 
 @pytest.mark.parametrize("target", ["c", "opencl"])
 def test_a_window_counts_the_actual_moved_read_in_either_order(target):
-    from loopty.executor import LoopyExecutor, emit_code
-    from loopty.storage_evidence import StorageOracle
+    from loopty.backends.executor import LoopyExecutor, emit_code
+    from loopty.verify.storage_evidence import StorageOracle
 
     fused = fused_through_g(target)
     f, g = through_g.f, through_g.g
@@ -1212,7 +1215,7 @@ def test_the_no_clobber_fact_is_stated_from_the_description() -> None:
 
 
 def test_the_casts_after_a_window_state_its_slots() -> None:
-    from loopty.obligations import cast_obligation
+    from loopty.verify.obligations import cast_obligation
 
     monotone = WINDOWS.split_after.facts()[-1]
     names = [part.name for part in cast_obligation(monotone.term).parts]
@@ -1224,7 +1227,7 @@ def test_the_casts_after_a_window_state_its_slots() -> None:
 
 
 def test_the_casts_after_a_window_read_by_updates_order_no_two_updates() -> None:
-    from loopty.obligations import cast_obligation
+    from loopty.verify.obligations import cast_obligation
 
     monotone = WINDOWS.assembled.facts()[-1]
     assert monotone.kind == "monotone"

@@ -3,7 +3,7 @@ from examples.reshape_layouts import transpose as k
 from examples.stencil_skew import jacobi
 
 from loopty import Schedule
-from loopty.order import compare_order
+from loopty.schedule.order import compare_order
 from loopty.stdlib.transforms import compose
 
 
@@ -47,7 +47,7 @@ def test_law_checks_exactly_the_selected_relation():
 
     from examples.fusion import burgers_rhs as p
 
-    from loopty.slots import compare_slots
+    from loopty.schedule.slots import compare_slots
     from loopty.stdlib.transforms import law
 
     base = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)
@@ -85,7 +85,7 @@ def test_slot_coordinates_include_rank_and_require_windows():
     from examples.fusion import burgers_rhs as p
     from examples.fusion import fused
 
-    from loopty.slots import compare_slots
+    from loopty.schedule.slots import compare_slots
 
     flat = fused.contract(p.f, lambda j: j % 3)
     shaped = fused.contract(p.f, lambda j: (j % 3, 0))

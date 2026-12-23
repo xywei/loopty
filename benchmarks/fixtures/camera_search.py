@@ -21,10 +21,10 @@ from lanky import claim
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
-from loopty.instructions import Group
-from loopty.proof_gate import proof_gate
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Batch, Link, Profile
 from loopty.stdlib.transforms import compose, record, replay, variants
+from loopty.verify.proof_gate import proof_gate
 
 
 # 1. A camera's response curve maps each 12-bit count to a corrected

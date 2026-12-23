@@ -53,8 +53,8 @@ def test_schedule_assumptions_and_independent_observations():
     from examples.fusion import burgers_rhs as p
 
     from loopty import Schedule
-    from loopty.order import compare_order
-    from loopty.slots import compare_slots
+    from loopty.schedule.order import compare_order
+    from loopty.schedule.slots import compare_slots
 
     base = Schedule(p)
 

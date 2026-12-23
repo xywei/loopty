@@ -7,8 +7,8 @@ from examples.typed_gemm import matmul
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, layout
-from loopty.footprints import footprint
-from loopty.transfers import Space, transfers
+from loopty.pipeline.transfers import Space, transfers
+from loopty.schedule.footprints import footprint
 
 
 @kernel

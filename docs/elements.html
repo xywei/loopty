@@ -187,7 +187,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Fin[4] gives 0, 1, 2, 3. Use it for a loop index or one axis of a table.",
         "check": "For four entries, the last valid index is 3. Reading index 4 goes past the end.",
         "guide": "glossary",
-        "path": "idx.Fin",
+        "path": "ir.idx.Fin",
         "use": "from loopty import Fin\nprint(list(Fin[4]))",
         "links": "Arr Sigma Where",
         "role": "Space"
@@ -198,7 +198,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A 2 × 3 table has two row positions, three column positions and six values. Arr describes the type. Supply data separately.",
         "check": "If two inputs use the same row count n, pass tables with the same number of rows.",
         "guide": "glossary",
-        "path": "arr.Arr",
+        "path": "ir.arr.Arr",
         "use": "from lanky.prelude import Real\nfrom loopty import Arr, Fin\nmatrix = Arr[Fin[2], Fin[3], Real]\ndata = Arr.zeros((2, 3))\nprint(matrix, data.numpy())",
         "links": "kernel layout Fin",
         "role": "Value"
@@ -209,7 +209,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "On a 3 × 3 grid, i ≤ j keeps six cells on or above the diagonal.",
         "check": "The index condition must translate to supported integer constraints.",
         "guide": "glossary",
-        "path": "domain.Where",
+        "path": "ir.domain.Where",
         "use": "from lanky.terms import Var\nfrom loopty import Fin, Where\ni, j = Var(\"i\"), Var(\"j\")\nupper = Where[i: Fin[3], j: Fin[3], i <= j]\nprint(upper.isl_set().count_val())",
         "links": "Sigma pack layout",
         "role": "Space"
@@ -220,7 +220,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "When row i has i + 1 entries, the first three rows have lengths 1, 2 and 3.",
         "check": "Later bounds may use earlier indices. A row cannot depend on its own unknown length.",
         "guide": "glossary",
-        "path": "domain.Sigma",
+        "path": "ir.domain.Sigma",
         "use": "from lanky.terms import Var\nfrom loopty import Fin, Sigma\ni = Var(\"i\")\nrows = Sigma[i: Fin[3], Fin[i + 1]]\nprint(rows.isl_set())",
         "links": "Where pack Arr",
         "role": "Space"
@@ -231,7 +231,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A scatter to indices [2, 0, 1] writes three different cells. [2, 0, 2] would overwrite cell 2.",
         "check": "The caller must supply unique indices. This annotation does not remove duplicates.",
         "guide": "glossary",
-        "path": "idx.Distinct",
+        "path": "ir.idx.Distinct",
         "use": "from loopty import Arr, Distinct, Fin\nindices = Arr[Fin[3], Distinct[Fin[3]]]\ndestinations = [2, 0, 1]\nassert sorted(destinations) == list(Fin[3])\nprint(indices)",
         "links": "Fin Arr atomic",
         "role": "Relation"
@@ -242,7 +242,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "In a row-major table with four columns, cell (2, 1) lives at offset 9. A different layout can put it elsewhere without changing its value.",
         "check": "Check bounds and whether distinct live cells share an address.",
         "guide": "hardware",
-        "path": "layout.layout",
+        "path": "ir.layout.layout",
         "use": "from loopty import Fin, layout\n@layout\ndef address(i: Fin[3], j: Fin[4]) -> Fin[12]:\n    return 4 * i + j\nprint(address(2, 1))",
         "links": "pack Arr facts",
         "role": "Relation"
@@ -253,7 +253,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Rows of lengths 2 and 3 can share five consecutive values. Row offsets tell the compiled call where to find them.",
         "check": "Keep values and offsets on the target device and satisfy the declared row lengths.",
         "guide": "device-runs",
-        "path": "compiled.Rows",
+        "path": "backends.compiled.Rows",
         "use": "import numpy as np\nfrom loopty import Rows\n\nrows = Rows(np.array([2., 3., 5.]), offsets=np.array([0, 2, 3]))\nfor i in range(rows.nrows):\n    print(rows.values[rows.offsets[i]:rows.offsets[i+1]])",
         "links": "layout Distinct",
         "role": "Value"
@@ -271,7 +271,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "To add one to every entry, state what happens at position i. Loopty can then examine the loop and try different ways to run it.",
         "check": "Use typed arguments and supported operations. Keep a native run as a reference.",
         "guide": "first",
-        "path": "kernel.kernel",
+        "path": "ir.kernel.kernel",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nimport numpy as np\n@kernel\ndef increment(x: Arr[Fin[n], Real]):\n    for i in x.dom:\n        x[i] = x[i] + 1\nx = np.array([2.0, 3.0])\nincrement(x)\nprint(x)",
         "links": "program Schedule reduce_sum",
         "role": "Computation"
@@ -282,7 +282,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Compute an intermediate table in one call, then use it in the next. The program records which call needs which values.",
         "check": "The number of Python calls can differ from the number of device launches.",
         "guide": "compilation",
-        "path": "kernel.program",
+        "path": "ir.kernel.program",
         "use": "from examples.fusion import burgers_rhs\nfrom loopty import Schedule\nprint(Schedule(burgers_rhs).nest)",
         "links": "kernel fuse substitute",
         "role": "Computation"
@@ -318,7 +318,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A device function can evaluate x × y + z in one fused instruction. Write the reference formula and name the external implementation.",
         "check": "The external code is trusted. Set an error policy that permits any rounding change.",
         "guide": "implementation",
-        "path": "library.library",
+        "path": "ir.library.library",
         "use": "from lanky.prelude import Real\nfrom loopty import library\n@library(c=\"fma\", within=1e-14)\ndef example_fma(x: Real, y: Real, z: Real) -> Real:\n    return x * y + z\nprint(example_fma(2.0, 3.0, 4.0))",
         "links": "trace relu scope",
         "role": "Implementation"
@@ -329,7 +329,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Symbolic inputs let Loopty record a loop such as y[i] = 2 × x[i] without filling a real array.",
         "check": "Supply the argument types in signature order. Unsupported Python operations may fail to trace.",
         "guide": "layers",
-        "path": "trace.trace",
+        "path": "ir.trace.trace",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\n@kernel\ndef twice(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n    for i in x.dom:\n        y[i] = 2 * x[i]\nprint(twice.trace().stmts[0].expr)",
         "links": "scope library relu",
         "role": "Observation"
@@ -340,7 +340,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A kernel exposes k.i directly. For a traced term, scope(term).i gives you a handle to its loop.",
         "check": "Use handles from the same computation as the schedule.",
         "guide": "selection",
-        "path": "handles.scope",
+        "path": "ir.handles.scope",
         "use": "from examples.reshape_layouts import transpose\nfrom loopty import scope\nk = scope(transpose.trace())\nprint(k.i, k.j)",
         "links": "trace library",
         "role": "Observation"
@@ -358,7 +358,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The sum of [2, 7, 4] is 13. Use a reduction when several inputs contribute to one result.",
         "check": "Changing the addition order may change floating-point rounding.",
         "guide": "lab",
-        "path": "reduction.reduce_sum",
+        "path": "ir.reduction.reduce_sum",
         "use": "from loopty import reduce_sum\nprint(reduce_sum(x for x in (2, 7, 4)))",
         "links": "reduce_max realize atomic",
         "role": "Computation"
@@ -369,7 +369,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The maximum of [2, 7, 4] is 7. Use this when you need the value itself.",
         "check": "Every sequence evaluated must contain at least one entry.",
         "guide": "lab",
-        "path": "reduction.reduce_max",
+        "path": "ir.reduction.reduce_max",
         "use": "from loopty import reduce_max\nprint(reduce_max(x for x in (2, 7, 4)))",
         "links": "reduce_min reduce_sum where",
         "role": "Computation"
@@ -380,7 +380,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The minimum of [2, 7, 4] is 2. Use it to keep the cheapest available value.",
         "check": "Every sequence evaluated must contain at least one entry.",
         "guide": "lab",
-        "path": "reduction.reduce_min",
+        "path": "ir.reduction.reduce_min",
         "use": "from loopty import reduce_min\nprint(reduce_min(x for x in (2, 7, 4)))",
         "links": "reduce_max reduce_sum where",
         "role": "Computation"
@@ -453,7 +453,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "When y contains exp(x) and exp(z), select the exponential that reads x. The other call stays untouched.",
         "check": "Narrow an ambiguous selection by the inputs it reads.",
         "guide": "selection",
-        "path": "handles.Array.call",
+        "path": "ir.handles.Array.call",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nfrom loopty.math import exp\n@kernel\ndef blend(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Fin[m], Real]):\n    for i, j in y.dom:\n        y[i, j] = exp(x[i]) + exp(z[i])\nprint(blend.y.call(exp, reading=blend.x))",
         "links": "Array.read part precompute",
         "role": "Observation"
@@ -464,7 +464,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "In y[i] = x[i] + z[i], select the read of x so a later storage step can stage just that value.",
         "check": "A selection names an expression. It issues no copy by itself.",
         "guide": "selection",
-        "path": "handles.Array.read",
+        "path": "ir.handles.Array.read",
         "use": "from examples.execution.mixed import square, schedule\n\nload = square.y.read(square.x)\npart = schedule.part(load, over=square.i)\nprint(schedule.storage(part).inspect()[\"value\"])",
         "links": "call part stage",
         "role": "Observation"
@@ -700,8 +700,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A compiler can reject an outer loop and still process several numbers at a time in the inner loop. Compare the line numbers.",
         "check": "Use GCC or Clang on a single C kernel. Inspect the generated source beside the diagnostic rebuild.",
         "guide": "host",
-        "path": "artifact.vectorization_report",
-        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.artifact import vectorization_report\nimport numpy as np\ns = schedule.simd(square.i)\nreport = vectorization_report(s, dict(\n    x=np.arange(16.), y=np.empty(16)))\nprint(report.source, report)",
+        "path": "verify.artifact.vectorization_report",
+        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.verify.artifact import vectorization_report\nimport numpy as np\ns = schedule.simd(square.i)\nreport = vectorization_report(s, dict(\n    x=np.arange(16.), y=np.empty(16)))\nprint(report.source, report)",
         "links": "simd with_host_isa artifact_facts",
         "role": "Observation"
       },
@@ -750,7 +750,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A warp of 32 threads can exchange values with a shuffle. Describe the external call and the reference result for the group.",
         "check": "Check architecture, layout, alignment and participation. Validate the trusted device implementation separately.",
         "guide": "cuda",
-        "path": "cuda.collectives.collective",
+        "path": "backends.cuda.collectives.collective",
         "use": "import numpy as np\nfrom examples.cuda.warp_exchange import exchange\nlanes = np.arange(32, dtype=np.float32).reshape(32, 1)\nprint(exchange(lanes, 0).ravel())",
         "links": "on_items tag facts",
         "role": "Implementation"
@@ -768,8 +768,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Four outputs in a row read their left and right neighbours. The middle tile needs six inputs, including one on either side.",
         "check": "Include the neighbouring cells when sizing storage. Check the last tile separately.",
         "guide": "footprints",
-        "path": "footprints.footprint",
-        "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel, layout\nfrom loopty.footprints import footprint\n\n@kernel\ndef blur(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n    for i in y.dom:\n        if i > 0 and i + 1 < y.dom.size:\n            y[i] = (x[i - 1] + x[i + 1]) / 2\n\ns = Schedule(blur).split(blur.i, 4)\ntile = footprint(s, blur.x, at=(blur.i.outer,))\nprint(tile.relation)\nprint(tile.cells(1, n=11))",
+        "path": "schedule.footprints.footprint",
+        "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel, layout\nfrom loopty.schedule.footprints import footprint\n\n@kernel\ndef blur(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n    for i in y.dom:\n        if i > 0 and i + 1 < y.dom.size:\n            y[i] = (x[i - 1] + x[i + 1]) / 2\n\ns = Schedule(blur).split(blur.i, 4)\ntile = footprint(s, blur.x, at=(blur.i.outer,))\nprint(tile.relation)\nprint(tile.cells(1, n=11))",
         "links": "layout transfers split",
         "role": "Relation"
       },
@@ -790,7 +790,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Putting entry j in slot j % 3 cycles through slots 0, 1 and 2. Entries 0 and 3 request the same slot.",
         "check": "Inspect the placement. Apply the plan to check whether the old entry survives until its last read.",
         "guide": "storage-plans",
-        "path": "storage.StoragePlan.stage",
+        "path": "schedule.storage.StoragePlan.stage",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nplan = fused.storage(k.f)\nplan.stage(name=\"window\", placement=lambda j: j % 3)\nprint(plan.inspect()[\"stages\"])",
         "links": "serve materialize contract",
         "role": "Transformation"
@@ -801,7 +801,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The divergence calculation needs the flux. Route its reads to the stage called tile.",
         "check": "Inspect the routes and check that the chosen stage supplies every required read.",
         "guide": "storage-plans",
-        "path": "storage.StoragePlan.serve",
+        "path": "schedule.storage.StoragePlan.serve",
         "use": "from examples.fusion import burgers_rhs as k, fused\n\nplan = fused.storage(k.f)\ntile = plan.stage(name=\"tile\", uses=k.divergence, placement=lambda j: j % 3)\nplan.serve(k.divergence, from_=tile)\nprint(plan.inspect()[\"routes\"])",
         "links": "stage materialize storage_facts",
         "role": "Transformation"
@@ -834,8 +834,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A cluster owns one scratchpad with room for 256 elements. Another cluster can have its own copy.",
         "check": "Count capacity in elements. Check that every physical offset fits and that live cells occupy distinct slots.",
         "guide": "hardware",
-        "path": "transfers.Space",
-        "use": "from loopty.transfers import Space\n\nsram = Space(\"sram\", \"cluster\", 256)\nprint(sram.capacity, \"elements per\", sram.scope)",
+        "path": "pipeline.transfers.Space",
+        "use": "from loopty.pipeline.transfers import Space\n\nsram = Space(\"sram\", \"cluster\", 256)\nprint(sram.capacity, \"elements per\", sram.scope)",
         "links": "stage transfers layout",
         "role": "Space"
       },
@@ -863,8 +863,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A reversed destination layout sends input positions 0 and 1 to offsets 7 and 6. Inspect both ends of the move before issuing it.",
         "check": "Include every cell that must fit at the same time when checking capacity and overlap.",
         "guide": "hardware",
-        "path": "transfers.transfers",
-        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.transfers import Space, transfers\n\nplan = schedule.storage(schedule.part(square.y.read(square.x), over=square.i))\nsrc = plan.stage(name=\"src\", memory=Space(\"dram\", \"device\", 8))\ndst = plan.stage(name=\"dst\", memory=Space(\"sram\", \"group\", 8), source=src)\nlayout = {src: lambda i: i, dst: lambda i: 7 - i}\nmove, = transfers(plan, [(0,), (1,)], layouts=layout)\nprint(move.reads, move.writes)",
+        "path": "pipeline.transfers.transfers",
+        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.pipeline.transfers import Space, transfers\n\nplan = schedule.storage(schedule.part(square.y.read(square.x), over=square.i))\nsrc = plan.stage(name=\"src\", memory=Space(\"dram\", \"device\", 8))\ndst = plan.stage(name=\"dst\", memory=Space(\"sram\", \"group\", 8), source=src)\nlayout = {src: lambda i: i, dst: lambda i: 7 - i}\nmove, = transfers(plan, [(0,), (1,)], layouts=layout)\nprint(move.reads, move.writes)",
         "links": "Space stage copy",
         "role": "Effect"
       },
@@ -980,8 +980,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The copy runs on the I/O worker. It reads input and writes tile. Other steps can now say which of those values they use.",
         "check": "Give overlapping storage the same resource name. Declare completion for an asynchronous operation.",
         "guide": "effects",
-        "path": "effects.Event",
-        "use": "from loopty.effects import Event\n\nload = Event(\"copy\", \"io\", reads=(\"input\",), writes=(\"tile\",))\nprint(load.agent, load.reads, load.writes)",
+        "path": "pipeline.effects.Event",
+        "use": "from loopty.pipeline.effects import Event\n\nload = Event(\"copy\", \"io\", reads=(\"input\",), writes=(\"tile\",))\nprint(load.agent, load.reads, load.writes)",
         "links": "Sync ExecutionPlan barrier",
         "role": "Effect"
       },
@@ -991,8 +991,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The copy must finish before the other worker reads tile. This handoff makes the write visible to that reader.",
         "check": "Include both workers and every required resource. Verify that the backend implements the handoff.",
         "guide": "causality",
-        "path": "effects.Sync",
-        "use": "from loopty.effects import Sync\n\nedge = Sync(\"copy\", \"read\", participants=(\"io\", \"worker\"), resources=(\"tile\",))\nprint(edge.before, edge.after, edge.resources)",
+        "path": "pipeline.effects.Sync",
+        "use": "from loopty.pipeline.effects import Sync\n\nedge = Sync(\"copy\", \"read\", participants=(\"io\", \"worker\"), resources=(\"tile\",))\nprint(edge.before, edge.after, edge.resources)",
         "links": "Event barrier ExecutionPlan",
         "role": "Effect"
       },
@@ -1002,8 +1002,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "With two workers, each arrival must precede both departures. This gives four ordering edges.",
         "check": "Supply one arrival and one departure per participant. Check that everyone reaches the barrier.",
         "guide": "effects",
-        "path": "effects.barrier",
-        "use": "from loopty.effects import Event, barrier\n\ngroup = (\"a\", \"b\")\nbefore = [Event(\"arrive/\" + name, name) for name in group]\nafter = [Event(\"resume/\" + name, name) for name in group]\nedges = barrier(before, after, participants=group)\nprint([(edge.before, edge.after) for edge in edges])",
+        "path": "pipeline.effects.barrier",
+        "use": "from loopty.pipeline.effects import Event, barrier\n\ngroup = (\"a\", \"b\")\nbefore = [Event(\"arrive/\" + name, name) for name in group]\nafter = [Event(\"resume/\" + name, name) for name in group]\nedges = barrier(before, after, participants=group)\nprint([(edge.before, edge.after) for edge in edges])",
         "links": "Sync Event ExecutionPlan",
         "role": "Effect"
       },
@@ -1013,8 +1013,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Worker a fills x and worker b uses it. Listing the fill first still allows b to read too early. The checker reports both steps.",
         "check": "Inspect the witness and add a handoff covering x before running the plan.",
         "guide": "execution",
-        "path": "execution.ExecutionPlan",
-        "use": "from loopty.effects import Event\nfrom loopty.execution import ExecutionPlan\n\nfill = Event(\"fill\", \"a\", writes=(\"x\",))\nuse = Event(\"use\", \"b\", reads=(\"x\",))\nprint(ExecutionPlan((fill, use)).check().witness)",
+        "path": "pipeline.execution.ExecutionPlan",
+        "use": "from loopty.pipeline.effects import Event\nfrom loopty.pipeline.execution import ExecutionPlan\n\nfill = Event(\"fill\", \"a\", writes=(\"x\",))\nuse = Event(\"use\", \"b\", reads=(\"x\",))\nprint(ExecutionPlan((fill, use)).check().witness)",
         "links": "Event Sync launch_plan",
         "role": "Transformation"
       },
@@ -1024,8 +1024,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A write and a read on the same worker run in that order when the two plans are joined.",
         "check": "Use unique event names. Supply explicit handoffs across workers and check the joined plan.",
         "guide": "execution",
-        "path": "execution.ExecutionPlan.then",
-        "use": "from loopty.effects import Event\nfrom loopty.execution import ExecutionPlan\n\na = ExecutionPlan((Event(\"write\", \"worker\", writes=(\"x\",)),))\nb = ExecutionPlan((Event(\"read\", \"worker\", reads=(\"x\",)),))\nprint(a.then(b).check().ok)",
+        "path": "pipeline.execution.ExecutionPlan.then",
+        "use": "from loopty.pipeline.effects import Event\nfrom loopty.pipeline.execution import ExecutionPlan\n\na = ExecutionPlan((Event(\"write\", \"worker\", writes=(\"x\",)),))\nb = ExecutionPlan((Event(\"read\", \"worker\", reads=(\"x\",)),))\nprint(a.then(b).check().ok)",
         "links": "lower ExecutionPlan launch_plan",
         "role": "Transformation"
       },
@@ -1035,7 +1035,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A small adapter can return just the event names. Here it receives copy, square and sum in submission order.",
         "check": "Have the adapter implement or reject each required ordering and visibility guarantee.",
         "guide": "execution",
-        "path": "execution.ExecutionPlan.lower",
+        "path": "pipeline.execution.ExecutionPlan.lower",
         "use": "from examples.execution.mixed import plan\n\ndef names(p):\n    return tuple(event.name for event in p.events)\n\nprint(plan.lower(names))",
         "links": "launch_plan then Group",
         "role": "Implementation"
@@ -1046,8 +1046,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Cut after the flux calculation to obtain two OpenCL launches. Inspect their names without running them.",
         "check": "Choose a cut between complete loops and keep any shared intermediate in global storage.",
         "guide": "compilation",
-        "path": "launches.launch_plan",
-        "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\nfrom loopty.launches import launch_plan\n\ns = Schedule(p, target=\"opencl\")\nplan = launch_plan(s, after=p.flux)\nprint([step.name for step in plan.launches])",
+        "path": "pipeline.launches.launch_plan",
+        "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\nfrom loopty.pipeline.launches import launch_plan\n\ns = Schedule(p, target=\"opencl\")\nplan = launch_plan(s, after=p.flux)\nprint([step.name for step in plan.launches])",
         "links": "program fuse scheduled_facts",
         "role": "Implementation"
       },
@@ -1057,8 +1057,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Start with four workers and select a and b as a pair. Both keep their identities when they join the smaller group.",
         "check": "Check membership and ordering separately. Naming a group adds no synchronization.",
         "guide": "instructions",
-        "path": "instructions.Group",
-        "use": "from loopty.instructions import Group\n\nrow = Group(\"row\", (\"a\", \"b\", \"c\", \"d\"))\nprint(row.subgroup(\"pair\", (\"a\", \"b\")).members)",
+        "path": "pipeline.instructions.Group",
+        "use": "from loopty.pipeline.instructions import Group\n\nrow = Group(\"row\", (\"a\", \"b\", \"c\", \"d\"))\nprint(row.subgroup(\"pair\", (\"a\", \"b\")).members)",
         "links": "Instruction Event launch_plan",
         "role": "Resource"
       },
@@ -1079,8 +1079,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Each worker writes a different cell named after itself. The instruction expands into one event per member.",
         "check": "Include every member of a collective. Check the assembled plan and validate the actual device operation.",
         "guide": "instructions",
-        "path": "instructions.Instruction",
-        "use": "from loopty.effects import Event\nfrom loopty.execution import ExecutionPlan\nfrom loopty.instructions import Group, Instruction\n\ndef writes(group):\n    return ExecutionPlan(tuple(Event(a, a, writes=(a,)) for a in group.members))\n\nfill = Instruction(\"fill\", writes, collective=True)\nprint(fill(Group(\"pair\", (\"a\", \"b\"))).check().ok)",
+        "path": "pipeline.instructions.Instruction",
+        "use": "from loopty.pipeline.effects import Event\nfrom loopty.pipeline.execution import ExecutionPlan\nfrom loopty.pipeline.instructions import Group, Instruction\n\ndef writes(group):\n    return ExecutionPlan(tuple(Event(a, a, writes=(a,)) for a in group.members))\n\nfill = Instruction(\"fill\", writes, collective=True)\nprint(fill(Group(\"pair\", (\"a\", \"b\"))).check().ok)",
         "links": "Group ExecutionPlan launch_plan",
         "role": "Implementation"
       }
@@ -1120,7 +1120,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "check": "Bind all resources to complete address ranges. Inspect conflicting group coordinates if the check fails.",
         "guide": "symbolic-groups",
         "path": "stdlib.symbolic_groups.check_repeated",
-        "use": "import islpy as isl\nfrom examples.execution.exchange import scratchpad\nfrom loopty.instructions import Group\nfrom loopty.stdlib.physical import View\nfrom loopty.stdlib.symbolic_groups import check_repeated\npair = Group(\"pair\", (\"a\", \"b\"))\ngroups = isl.Set(\"[n] -> { [g] : 0 <= g < n }\")\nstart = isl.Map(\"{ [g] -> [2g] }\")\nviews = {f\"{p}/{w}\": (View(p, base=i), start)\n         for p in (\"x\", \"slot\", \"y\") for i, w in enumerate(pair.members)}\nprint(check_repeated(pair, scratchpad(pair), groups, bindings=views).ok)",
+        "use": "import islpy as isl\nfrom examples.execution.exchange import scratchpad\nfrom loopty.pipeline.instructions import Group\nfrom loopty.stdlib.physical import View\nfrom loopty.stdlib.symbolic_groups import check_repeated\npair = Group(\"pair\", (\"a\", \"b\"))\ngroups = isl.Set(\"[n] -> { [g] : 0 <= g < n }\")\nstart = isl.Map(\"{ [g] -> [2g] }\")\nviews = {f\"{p}/{w}\": (View(p, base=i), start)\n         for p in (\"x\", \"slot\", \"y\") for i, w in enumerate(pair.members)}\nprint(check_repeated(pair, scratchpad(pair), groups, bindings=views).ok)",
         "links": "Group View transfer_event",
         "role": "Evidence"
       },
@@ -1214,8 +1214,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Find the assignment to y in the C code and see which entries of x it multiplies.",
         "check": "Check the indices in the assignment. Inspect compiler output separately for actual machine instructions.",
         "guide": "compilation",
-        "path": "executor.emit_code",
-        "use": "from examples.execution.mixed import schedule\nfrom loopty.executor import emit_code\n\nfor line in emit_code(schedule).splitlines():\n    if \"y[\" in line:\n        print(line.strip())",
+        "path": "backends.executor.emit_code",
+        "use": "from examples.execution.mixed import schedule\nfrom loopty.backends.executor import emit_code\n\nfor line in emit_code(schedule).splitlines():\n    if \"y[\" in line:\n        print(line.strip())",
         "links": "compiled buildable retarget",
         "role": "Implementation"
       },
@@ -1236,7 +1236,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Check the arrays and square their entries once. Refill the input in place and call the same function again.",
         "check": "Use fixed host buffers. Keep index arrays, sizes and offsets unchanged. Preparation itself runs the kernel.",
         "guide": "host",
-        "path": "compiled.Compiled.prepare",
+        "path": "backends.compiled.Compiled.prepare",
         "use": "from examples.execution.mixed import schedule\nimport numpy as np\nx = np.arange(4.0)\ny = np.empty_like(x)\nstep = schedule.compiled().prepare(x=x, y=y)\nx.fill(3)\nstep()\nprint(y)",
         "links": "compiled buildable example",
         "role": "Implementation",
@@ -1291,7 +1291,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "check": "Ask separately about memory and rounding if they matter.",
         "guide": "interactions",
         "path": "stdlib.transforms.preserving",
-        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import preserving\nfrom loopty.order import compare_order\nedit = preserving(lambda s: s.split(k.i, 4), order=compare_order)\nprint(edit(Schedule(k)).history)",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import preserving\nfrom loopty.schedule.order import compare_order\nedit = preserving(lambda s: s.split(k.i, 4), order=compare_order)\nprint(edit(Schedule(k)).history)",
         "links": "compare_order compare compose",
         "role": "Transformation",
         "parts": [
@@ -1331,7 +1331,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "check": "Choose the comparison explicitly. Equal visit order says nothing about storage size or runtime.",
         "guide": "laws",
         "path": "stdlib.transforms.law",
-        "use": "from examples.execution.mixed import square, schedule\nfrom loopty.order import compare_order\nfrom loopty.stdlib.transforms import compose, law\n\nsplit = lambda s: s.split(square.i, 4)\nresult = law(compose(), split, by=compare_order)(schedule)\nprint(result.equal)\nassert result.equal",
+        "use": "from examples.execution.mixed import square, schedule\nfrom loopty.schedule.order import compare_order\nfrom loopty.stdlib.transforms import compose, law\n\nsplit = lambda s: s.split(square.i, 4)\nresult = law(compose(), split, by=compare_order)(schedule)\nprint(result.equal)\nassert result.equal",
         "links": "compose compare_order compare_slots",
         "role": "Observation"
       },
@@ -1352,7 +1352,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "The square kernel must keep its reads of x and its write to y within bounds. Inspect the questions generated from the recorded term.",
         "check": "Read each statement and check the ledger for its status. Listing a question does not establish its answer.",
         "guide": "lean-checks",
-        "path": "typing.facts_for",
+        "path": "verify.typing.facts_for",
         "use": "from examples.execution.mixed import schedule\nfrom loopty import facts_for\n\nfor fact in facts_for(schedule.term):\n    print(fact.kind, fact.statement)",
         "links": "assume law",
         "role": "Evidence"
@@ -1370,7 +1370,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "A sender signals twice. Dropping the early signal leaves one way to order the write before the read. The original plan keeps both signals.",
         "check": "Check every intermediate result. Combine edits that must take effect together in one step.",
         "guide": "execution",
-        "path": "execution.ExecutionPlan.transform",
+        "path": "pipeline.execution.ExecutionPlan.transform",
         "use": "from examples.execution.diamond import competing_removals\n\nbase, drop_early, _ = competing_removals()\nedited = base.transform(drop_early)\nprint(len(base.syncs), len(edited.syncs))",
         "links": "narrow coalesce",
         "role": "Transformation"
@@ -1469,7 +1469,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "check": "Inspect the first failed step in each route. When both finish, agreement covers only your chosen comparisons.",
         "guide": "interactions",
         "path": "stdlib.transforms.compare_transforms",
-        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import compare_transforms\nfrom loopty.order import compare_order\npair = compare_transforms(Schedule(k),\n    lambda s: s.split(k.i, 4),\n    lambda s: s.split(k.j, 8),\n    order=compare_order)\nprint(pair.commutes)",
+        "use": "from examples.reshape_layouts import transpose as k\nfrom loopty import Schedule\nfrom loopty.stdlib.transforms import compare_transforms\nfrom loopty.schedule.order import compare_order\npair = compare_transforms(Schedule(k),\n    lambda s: s.split(k.i, 4),\n    lambda s: s.split(k.j, 8),\n    order=compare_order)\nprint(pair.commutes)",
         "links": "compare_orders preserving law",
         "role": "Observation",
         "parts": [
@@ -1501,8 +1501,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Compare the candidate’s evidence with the original schedule’s facts. A reason explains why a candidate falls short of the threshold.",
         "check": "Choose the threshold deliberately. Passing at the tested level can still leave untested inputs.",
         "guide": "inspect",
-        "path": "proof_gate.proof_gate",
-        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.proof_gate import proof_gate\n\ncandidate = schedule.split(square.i, 4)\nreason, _, facts = proof_gate(candidate, schedule.facts(), minimum=\"tested\")\nprint(reason, [f.kind for f in facts])",
+        "path": "verify.proof_gate.proof_gate",
+        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.verify.proof_gate import proof_gate\n\ncandidate = schedule.split(square.i, 4)\nreason, _, facts = proof_gate(candidate, schedule.facts(), minimum=\"tested\")\nprint(reason, [f.kind for f in facts])",
         "links": "rewrite facts tabulate",
         "role": "Evidence"
       },
@@ -1575,7 +1575,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "check": "Inspect each named result. Overall agreement covers only the checks you supplied.",
         "guide": "observations",
         "path": "stdlib.observations.compare",
-        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.order import compare_order\nfrom loopty.stdlib.observations import compare\n\nsplit = schedule.split(square.i, 4)\nprint(compare(schedule, split, order=compare_order).equal)",
+        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.schedule.order import compare_order\nfrom loopty.stdlib.observations import compare\n\nsplit = schedule.split(square.i, 4)\nprint(compare(schedule, split, order=compare_order).equal)",
         "links": "compare_order compare_slots",
         "role": "Observation"
       },
@@ -1585,8 +1585,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "Splitting a serial loop into chunks of four can preserve the original order of every iteration.",
         "check": "Start from the same domain. Check storage and numerical behavior separately.",
         "guide": "laws",
-        "path": "order.compare_order",
-        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.order import compare_order\n\nsplit = schedule.split(square.i, 4)\nprint(compare_order(schedule, split).equal)",
+        "path": "schedule.order.compare_order",
+        "use": "from examples.execution.mixed import schedule, square\nfrom loopty.schedule.order import compare_order\n\nsplit = schedule.split(square.i, 4)\nprint(compare_order(schedule, split).equal)",
         "links": "compose interchange facts",
         "role": "Observation"
       },
@@ -1596,8 +1596,8 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "example": "With three slots, logical position 3 wraps to slot 0. With four slots it uses slot 3. The checker can return any differing access.",
         "check": "Compare the same array in both schedules. Verify physical layouts separately.",
         "guide": "observations",
-        "path": "slots.compare_slots",
-        "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\ns = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)\nwindow = s.contract(p.f, lambda j: j % 3)\nfrom loopty.slots import compare_slots\n\nother = s.contract(p.f, lambda j: j % 4)\nprint(compare_slots(window, other, array=p.f).witness)",
+        "path": "schedule.slots.compare_slots",
+        "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\ns = Schedule(p).fuse(p.flux.j, p.divergence.i, shift=1)\nwindow = s.contract(p.f, lambda j: j % 3)\nfrom loopty.schedule.slots import compare_slots\n\nother = s.contract(p.f, lambda j: j % 4)\nprint(compare_slots(window, other, array=p.f).witness)",
         "links": "contract compare_order law",
         "role": "Observation"
       },
@@ -1629,87 +1629,107 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
 </script>
 <script id="recipes" type="application/json">
 [
-["One recipe, two kernels","The same two steps apply to unrelated computations. Each result records a tile followed by a tag.",[
-"from examples.typed_gemm import matmul",
-"from examples.reshape_layouts import transpose",
-"from loopty import Schedule",
-"from loopty.stdlib.transforms import compose",
-"",
-"def block(i, j):",
-"    return compose(",
-"        lambda s: s.tile(i, j, 2, 4),",
-"        lambda s: s.tag({i.inner: 'ilp', j.inner: 'ilp'}),",
-"    )",
-"",
-"for k in (transpose, matmul):",
-"    result = block(k.i, k.j)(Schedule(k))",
-"    assert len(result.history) == 2",
-"    print(result.history)"
-]],
-["Three variants","The alternatives share their original schedule. Their labels add no evidence and imply no ranking.",[
-"from examples.typed_gemm import matmul as k",
-"from loopty import Schedule",
-"from loopty.stdlib.transforms import compose, variants",
-"",
-"base = Schedule(k)",
-"options = {",
-"    'identity': compose(),",
-"    'tall': lambda s: s.tile(k.i, k.j, 8, 2),",
-"    'wide': lambda s: s.tile(k.i, k.j, 2, 8),",
-"}",
-"for name, result in variants(base, options):",
-"    print(name, result.history, [(f.kind, f.status.value) for f in result.facts()])",
-"assert base.history == ()"
-]],
-["A refusal and a repair","Tiling Jacobi directly breaks a read dependence. Skewing space by time first makes the same tile legal.",[
-"from examples.stencil_skew import jacobi as k",
-"from loopty import IllegalCast, Schedule",
-"from loopty.stdlib.transforms import compose",
-"",
-"base = Schedule(k, sizes={'nt': 16, 'nx': 16})",
-"def tile(s):",
-"    return s.tile(k.t, k.i, 8, 8)",
-"",
-"try:",
-"    tile(base)",
-"except IllegalCast as refusal:",
-"    print(refusal.instances)",
-"else:",
-"    raise AssertionError('expected an illegal tiling')",
-"fixed = compose(lambda s: s.skew(k.i, by=k.t), tile)(base)",
-"print(fixed.history)"
-]],
-["Compare orders","These splits commute on a symbolic domain. Interchange reverses at least one pair of iterations.",[
-"from examples.reshape_layouts import transpose as k",
-"from loopty import Schedule",
-"from loopty.order import compare_order",
-"",
-"s = Schedule(k)",
-"a = s.split(k.i, 4).split(k.j, 8)",
-"b = s.split(k.j, 8).split(k.i, 4)",
-"assert compare_order(a, b).equal",
-"print(compare_order(s, s.interchange(k.j, k.i)).witness)"
-]],
-["Scope a temporary","The shorter prefix keeps one row. The longer prefix reduces storage to a single element. Both recipes check the original expression, fill order and reuse.",[
-"from __future__ import annotations",
-"from lanky.prelude import Real",
-"from loopty import Arr, Fin, Schedule, kernel",
-"",
-"@kernel",
-"def weighted(x: Arr[Fin[m], Fin[n], Real], w: Arr[Fin[k], Real],",
-"             y: Arr[Fin[m], Fin[n], Fin[k], Real]):",
-"    for i, t, j in y.dom:",
-"        y[i, t, j] = (x[i, t] * x[i, t] + x[i, t]) * w[j]",
-"",
-"s = Schedule(weighted)",
-"axes = (weighted.i, weighted.t)",
-"value = s.part(weighted.y, over=axes)",
-"for prefix in (axes[:1], axes):",
-"    plan = s.storage(value)",
-"    plan.stage(name='T', at=prefix, memory='private')",
-"    result = s.materialize(plan)",
-"    print(result.windows['T'].extents, result.history)"
-]]
+  [
+    "One recipe, two kernels",
+    "The same two steps apply to unrelated computations. Each result records a tile followed by a tag.",
+    [
+      "from examples.typed_gemm import matmul",
+      "from examples.reshape_layouts import transpose",
+      "from loopty import Schedule",
+      "from loopty.stdlib.transforms import compose",
+      "",
+      "def block(i, j):",
+      "    return compose(",
+      "        lambda s: s.tile(i, j, 2, 4),",
+      "        lambda s: s.tag({i.inner: 'ilp', j.inner: 'ilp'}),",
+      "    )",
+      "",
+      "for k in (transpose, matmul):",
+      "    result = block(k.i, k.j)(Schedule(k))",
+      "    assert len(result.history) == 2",
+      "    print(result.history)"
+    ]
+  ],
+  [
+    "Three variants",
+    "The alternatives share their original schedule. Their labels add no evidence and imply no ranking.",
+    [
+      "from examples.typed_gemm import matmul as k",
+      "from loopty import Schedule",
+      "from loopty.stdlib.transforms import compose, variants",
+      "",
+      "base = Schedule(k)",
+      "options = {",
+      "    'identity': compose(),",
+      "    'tall': lambda s: s.tile(k.i, k.j, 8, 2),",
+      "    'wide': lambda s: s.tile(k.i, k.j, 2, 8),",
+      "}",
+      "for name, result in variants(base, options):",
+      "    print(name, result.history, [(f.kind, f.status.value) for f in result.facts()])",
+      "assert base.history == ()"
+    ]
+  ],
+  [
+    "A refusal and a repair",
+    "Tiling Jacobi directly breaks a read dependence. Skewing space by time first makes the same tile legal.",
+    [
+      "from examples.stencil_skew import jacobi as k",
+      "from loopty import IllegalCast, Schedule",
+      "from loopty.stdlib.transforms import compose",
+      "",
+      "base = Schedule(k, sizes={'nt': 16, 'nx': 16})",
+      "def tile(s):",
+      "    return s.tile(k.t, k.i, 8, 8)",
+      "",
+      "try:",
+      "    tile(base)",
+      "except IllegalCast as refusal:",
+      "    print(refusal.instances)",
+      "else:",
+      "    raise AssertionError('expected an illegal tiling')",
+      "fixed = compose(lambda s: s.skew(k.i, by=k.t), tile)(base)",
+      "print(fixed.history)"
+    ]
+  ],
+  [
+    "Compare orders",
+    "These splits commute on a symbolic domain. Interchange reverses at least one pair of iterations.",
+    [
+      "from examples.reshape_layouts import transpose as k",
+      "from loopty import Schedule",
+      "from loopty.schedule.order import compare_order",
+      "",
+      "s = Schedule(k)",
+      "a = s.split(k.i, 4).split(k.j, 8)",
+      "b = s.split(k.j, 8).split(k.i, 4)",
+      "assert compare_order(a, b).equal",
+      "print(compare_order(s, s.interchange(k.j, k.i)).witness)"
+    ]
+  ],
+  [
+    "Scope a temporary",
+    "The shorter prefix keeps one row. The longer prefix reduces storage to a single element. Both recipes check the original expression, fill order and reuse.",
+    [
+      "from __future__ import annotations",
+      "from lanky.prelude import Real",
+      "from loopty import Arr, Fin, Schedule, kernel",
+      "",
+      "@kernel",
+      "def weighted(x: Arr[Fin[m], Fin[n], Real], w: Arr[Fin[k], Real],",
+      "             y: Arr[Fin[m], Fin[n], Fin[k], Real]):",
+      "    for i, t, j in y.dom:",
+      "        y[i, t, j] = (x[i, t] * x[i, t] + x[i, t]) * w[j]",
+      "",
+      "s = Schedule(weighted)",
+      "axes = (weighted.i, weighted.t)",
+      "value = s.part(weighted.y, over=axes)",
+      "for prefix in (axes[:1], axes):",
+      "    plan = s.storage(value)",
+      "    plan.stage(name='T', at=prefix, memory='private')",
+      "    result = s.materialize(plan)",
+      "    print(result.windows['T'].extents, result.history)"
+    ]
+  ]
 ]
 </script>
 <script>
@@ -1806,12 +1826,17 @@ function select(name, reveal=false, link=false) {
   $('check').textContent=e.check;
   $('fragment').textContent='Copy';
   const parts=e.path.split('.');
-  const end=['cuda','stdlib'].includes(parts[0]) ? 2 : 1;
+  const end=(parts[0]==='backends'&&['cuda','wasm'].includes(parts[1])) ? 3
+    : (['schedule','pipeline'].includes(parts[0])&&/^[A-Z]/.test(parts[1]||'')) ? 1
+    : (parts[0]==='math') ? 1 : 2;
   $('example').textContent=e.example;
   const path=e.path.endsWith(name)?e.path.slice(0,-name.length):e.path+' · ';
   $('owner').textContent='loopty.'+path;
   pythonCode($('usage'),e.use);
-  $('source').href='https://github.com/xywei/loopty/blob/main/src/loopty/'+parts.slice(0,end).join('/')+'.py';
+  const srcRel=end===1&&['schedule','pipeline'].includes(parts[0])
+    ? (parts[0]==='schedule'?'schedule/schedule.py':'pipeline/__init__.py')
+    : parts.slice(0,end).join('/')+'.py';
+  $('source').href='https://github.com/xywei/loopty/blob/main/src/loopty/'+srcRel;
   const guide=e.guide;
   $('guide').href='https://xywei.github.io/loopty/'+guide+'.html';
   const partsList=$('components');

@@ -6,7 +6,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import emit_code
+from loopty.backends.executor import emit_code
 from loopty.stdlib.tiles import register_tile
 
 

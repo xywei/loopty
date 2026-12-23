@@ -58,7 +58,7 @@ import loopy as lp
 import numpy as np
 from loopy.target.cuda import vec
 
-from loopty.cuda import CudaTarget, compiled
+from loopty.backends.cuda import CudaTarget, compiled
 
 if __package__:
     from .hopper import cutlass, diagnostics, mma

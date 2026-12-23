@@ -11,7 +11,7 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.math import exp, sin
-from loopty.precompute import IllegalPrecompute
+from loopty.schedule.precompute import IllegalPrecompute
 
 
 @kernel

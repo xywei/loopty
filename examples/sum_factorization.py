@@ -164,7 +164,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run natively, the refused fusion, the accepted one, and its window."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     data = inputs()
     weak_derivative(**data)

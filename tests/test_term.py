@@ -11,7 +11,7 @@ import islpy as isl
 import pymbolic.primitives as prim
 import pytest
 
-from loopty.term import Access, ArrType, Reduction, Stmt, Term
+from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term
 
 r = prim.Variable("r")
 j = prim.Variable("j")
@@ -110,7 +110,7 @@ def test_a_hypothesis_prints_what_it_mentions_in_one_order() -> None:
     # seed and frozenset({'R', 'C'}) under another (#298). Each seed runs in
     # a process of its own.
     script = (
-        "from loopty.term import Hypothesis\n"
+        "from loopty.ir.term import Hypothesis\n"
         "names = frozenset({'R', 'C', 'coeffs', 'cnt', 'x', 'y'})\n"
         "print(repr(Hypothesis(True, 'a claim', mentions=names)))\n"
         "print(repr(Hypothesis(True, 'a claim')))\n"

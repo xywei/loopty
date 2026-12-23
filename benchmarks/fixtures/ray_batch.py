@@ -25,8 +25,8 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.instructions import Group
 from loopty.math import exp
+from loopty.pipeline.instructions import Group
 from loopty.stdlib.batches import Batch, Link, Profile
 from loopty.stdlib.workers import Worker, serve
 

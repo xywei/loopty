@@ -12,7 +12,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 pytest.importorskip("loopy")
 

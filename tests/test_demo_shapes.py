@@ -20,9 +20,9 @@ from lanky.ledger import Status
 from lanky.prelude import Nat, Real
 
 from loopty import Arr, Fin, Schedule, Where, kernel, reduce_sum
-from loopty.executor import LoopyExecutor
-from loopty.faithful import KIND
-from loopty.oracle import IslOracle
+from loopty.backends.executor import LoopyExecutor
+from loopty.verify.faithful import KIND
+from loopty.verify.oracle import IslOracle
 
 pytest.importorskip("loopy")
 
@@ -129,7 +129,7 @@ def agrees(kern, schedule, inputs: dict) -> None:
 
 
 def test_a_fixed_dot_product_has_a_schedulable_array_domain_spelling() -> None:
-    from loopty.lower import reductions_of
+    from loopty.backends.lower import reductions_of
 
     @kernel
     def straight(w: Arr[Fin[4], Real], x: Arr[Fin[4], Real], y: Arr[Fin[1], Real]):

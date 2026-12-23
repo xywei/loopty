@@ -5,7 +5,7 @@ what the consumer's argument types require: a bound off by one, a claim about
 another array, about some cells only, a disjunction, a non-affine value, a
 recurrence with the wrong step, or two claims that contradict each other. None
 of them may decide the requirement, so each program checks it between the
-calls (``loopty.compose``).
+calls (``loopty.ir.compose``).
 
 The programs at the end are decided, or would be, on the strength of
 something no run bears out: a postcondition its kernel's runs refute, one of

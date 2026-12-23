@@ -147,7 +147,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run the program natively, then the refused fusion and the two accepted."""
-    from loopty.executor import LoopyExecutor, differences, emit_code
+    from loopty.backends.executor import LoopyExecutor, differences, emit_code
 
     u = velocity()
     rhs = Arr.zeros(N)

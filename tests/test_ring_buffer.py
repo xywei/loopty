@@ -221,7 +221,7 @@ def test_ring_buffer_preserves_lazy_import_boundary() -> None:
     src_dir = str(Path(__file__).resolve().parents[1] / "src")
     probe = f"""import sys
 sys.path.insert(0, {src_dir!r})
-import loopty._schedule.ring_buffer
+import loopty.schedule.ring_buffer
 heavy = ('loopy', 'islpy', 'numpy', 'pyopencl', 'lanky', 'sympy')
 loaded = [m for m in heavy if m in sys.modules]
 assert not loaded, f"unexpected eager imports: {{loaded}}"

@@ -15,7 +15,7 @@ from lanky.ledger import Status
 from lanky.prelude import Nat, Real
 
 from loopty import Arr, Fin, IllegalCast, Schedule, kernel, reduce_sum
-from loopty.executor import LoopyExecutor, emit_code
+from loopty.backends.executor import LoopyExecutor, emit_code
 
 pytest.importorskip("loopy")
 
@@ -206,7 +206,7 @@ def test_host_rounding_choice_is_replayable_and_reversible():
 def test_report_uses_actual_host_flags_and_private_arguments():
     import warnings
 
-    from loopty.artifact import vectorization_report
+    from loopty.verify.artifact import vectorization_report
 
     s = Schedule(scaled_rows).simd(scaled_rows.j).with_host_isa(contract=False)
     args = dict(A=np.ones((3, 16)), s=np.ones(3), B=np.zeros((3, 16)))

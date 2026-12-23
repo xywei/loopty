@@ -43,14 +43,14 @@ from loopty import (
     reduce_sum,
     scratch,
 )
-from loopty.contracts import (
+from loopty.backends.cuda.dmma import fp64_dmma_gemm_schedule
+from loopty.perf.cost_model import analyze_schedule
+from loopty.verify.contracts import (
     PerformanceContractError,
     assert_isa,
     assert_zero_spills,
     enforce_contracts,
 )
-from loopty.cost_model import analyze_schedule
-from loopty.cuda.dmma import fp64_dmma_gemm_schedule
 
 
 @kernel
@@ -219,8 +219,13 @@ def test_fp64_dmma_batched_gemm_and_shared_operator():
 
 def test_fp64_dmma_contract_refusals_and_cuda_executor_pack():
     """FP64 DMMA refuses invalid SM/shape/acc/divisibility and packs float64."""
-    from loopty.cuda.executor import ArrayView, CudaKernel, _arguments, _signature
-    from loopty.isl_reading import declining
+    from loopty.backends.cuda.executor import (
+        ArrayView,
+        CudaKernel,
+        _arguments,
+        _signature,
+    )
+    from loopty.verify.isl_reading import declining
 
     # Pre-Ampere sm_70 lacks FP64 DMMA
     with pytest.raises(ValueError, match="sm_80"):
@@ -347,10 +352,11 @@ def test_dynamic_private_array_index_spill_warning_and_unroll_fix():
 
 
 def test_lazy_export_fp64_dmma_no_eager_loopy():
-    """Importing fp64_dmma_gemm_schedule from loopty.cuda.dmma loads no loopy/islpy."""
+    """Importing fp64_dmma_gemm_schedule from loopty.backends.cuda.dmma loads no
+    loopy/islpy."""
     probe = """import sys
 import loopty
-from loopty.cuda.dmma import fp64_dmma_gemm_schedule
+from loopty.backends.cuda.dmma import fp64_dmma_gemm_schedule
 assert callable(fp64_dmma_gemm_schedule)
 bad = [m for m in ('loopy', 'islpy', 'pyopencl') if m in sys.modules]
 assert not bad, bad

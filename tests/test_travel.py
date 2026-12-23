@@ -3,8 +3,8 @@
 #65 refused a program in which an earlier call writes an array whose cells a
 later call's contract checks. Those checks are the later call's requirements,
 and they are now decided under the hypotheses that hold at the call, or
-checked between the calls when nothing decides them (``loopty.compose``,
-``loopty.hypotheses``). The programs are in ``kernels/travel.py``.
+checked between the calls when nothing decides them (``loopty.ir.compose``,
+``loopty.verify.hypotheses``). The programs are in ``kernels/travel.py``.
 """
 
 from __future__ import annotations
@@ -33,15 +33,15 @@ from lanky.terms import (
 )
 
 from loopty import Arr, Schedule, kernel, program, reduce_sum
-from loopty.hypotheses import discharge, substitute, theorem_instances
-from loopty.interpret import CheckFailed, interpret
-from loopty.oracle import IslOracle
-from loopty.term import Hypothesis
-from loopty.trace import TraceError
+from loopty.ir.interpret import CheckFailed, interpret
+from loopty.ir.term import Hypothesis
+from loopty.ir.trace import TraceError
+from loopty.verify.hypotheses import discharge, substitute, theorem_instances
+from loopty.verify.oracle import IslOracle
 
 pytest.importorskip("loopy")
 
-from loopty.executor import LoopyExecutor, emit_code  # noqa: E402
+from loopty.backends.executor import LoopyExecutor, emit_code  # noqa: E402
 
 KERNELS = Path(__file__).parent / "kernels"
 
@@ -369,7 +369,7 @@ def test_a_postcondition_some_run_cannot_evaluate_is_not_tested() -> None:
     # reaches: held after that one alone, the claim is not borne out by the
     # run after which it could not be evaluated, and is no ground for a
     # program to skip a check on.
-    from loopty.faithful import postcondition_fact
+    from loopty.verify.faithful import postcondition_fact
 
     @kernel
     def from_the_end(perm: Arr[Fin[n], Fin[n]]) -> all(  # noqa: F821
@@ -429,7 +429,7 @@ def test_a_postcondition_is_not_tested_on_the_runs_before_a_crash(monkeypatch) -
     # An input that raises past what the comparison catches stops the runs;
     # the postcondition held after the ones before, and was never tried on
     # the rest, so it is not tested (Codex, on #118).
-    import loopty.faithful as faithful
+    import loopty.verify.faithful as faithful
 
     @kernel
     def reversed_(perm: Arr[Fin[n], Fin[n]]) -> all(  # noqa: F821
@@ -895,7 +895,7 @@ def test_the_bound_of_an_element_sort_is_unified_like_an_axis() -> None:
 
 
 def test_a_failed_check_in_the_term_is_a_disagreement_where_the_body_runs() -> None:
-    from loopty.faithful import _compare
+    from loopty.verify.faithful import _compare
 
     @kernel
     def keep(perm: Arr[Fin[n], Fin[n]]):  # noqa: F821
@@ -1391,8 +1391,8 @@ def test_a_checked_array_is_64_bits_whatever_its_sort_holds_natively(
 ) -> None:
     # Since #101 the compiled program stores Nat and Int in 64 bits anyway,
     # and Fin[m] in 32 but where a checked point reads it (#128).
-    from loopty import contract
-    from loopty.contract import array_storage, checked_storage, compiled_storage
+    from loopty.ir import contract
+    from loopty.ir.contract import array_storage, checked_storage, compiled_storage
 
     term = wrong.clamped.term
     assert term.checked_arrays == frozenset({"src"})
@@ -1470,7 +1470,7 @@ def test_a_requirement_decided_under_an_axiom_is_checked_all_the_same() -> None:
 def test_requirement_prerequisites_have_readable_labels_without_changing_identity():
     from lanky.ledger import Fact
 
-    from loopty.typing import requirement_facts
+    from loopty.verify.typing import requirement_facts
 
     requirements = requirement_facts(travel.flat.term, "flat")
     requirement = next(f for f in requirements if f.provenance["param"] == "off")

@@ -164,7 +164,7 @@ def test_a_sink_takes_weight_from_every_key(attention):
 
 
 def _compiled(schedule, data):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     return np.asarray(LoopyExecutor().run(schedule, **data)["o"])
 
@@ -217,7 +217,7 @@ def test_attention_without_a_sink_derives_by_the_same_three_steps(attention):
 def test_the_cpu_schedule_is_threads_and_the_host_isa(attention):
     """The heads on threads, built for the host; the score loop takes no lanes, since
     loopy will not privatize the row of scores the walk reads after it."""
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     code = emit_code(attention.cpu)
     # the heads on threads: each row's scores and its walk are one loop nest,
@@ -576,7 +576,7 @@ def test_a_set_isl_built_is_stated_only_as_loopty_reads_it_back(monkeypatch):
     the reason names the set."""
     import islpy as isl
 
-    import loopty.description as description
+    import loopty.ir.description as description
 
     triangle = isl.Set("[n] -> { [i, j] : 0 <= i < n and 0 <= j <= i }")
     assert description.described_by_isl(triangle).dims == ("i", "j")
@@ -593,7 +593,7 @@ def test_a_set_isl_built_is_stated_only_as_loopty_reads_it_back(monkeypatch):
 def test_a_row_over_a_set_loopty_misreads_stays_tested_saying_which_set(monkeypatch):
     """With a misreading of isl's text, the split row is not stated for Lean: it
     stays tested, and says which set it could not state."""
-    import loopty.description as description
+    import loopty.ir.description as description
     from loopty import Schedule
 
     if not _lanky_takes_scripts():
@@ -636,7 +636,7 @@ def test_a_row_with_two_first_blocks_or_none_is_found_by_isl():
     none, is a point of the set it returns."""
     import islpy as isl
 
-    from loopty.streaming import first_cells_refuting
+    from loopty.schedule.streaming import first_cells_refuting
 
     instances = isl.Set("[n] -> { [i] : 0 <= i < n }")
     one = isl.Set("[n] -> { [i, t] : 0 <= i < n and t = 0 }")
@@ -725,7 +725,7 @@ def test_a_kernels_scratch_is_no_argument(attention):
         data["o"].numpy() - attention.reference(data, "sliding_window")
     ).max()
     assert worst <= attention.tolerance(data)
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     fact = LoopyExecutor().differential(
         attention.sliding_window,
@@ -736,7 +736,7 @@ def test_a_kernels_scratch_is_no_argument(attention):
 
 
 def test_a_scratch_read_before_it_is_written_is_refuted_naming_the_read():
-    from loopty.oracle import IslOracle
+    from loopty.verify.oracle import IslOracle
 
     (fact,) = [fact for fact in stale.facts() if fact.kind == "definedness"]
     assert "every cell of t that y[i] = t[i] + x[i]" in " ".join(fact.statement.split())
@@ -752,7 +752,7 @@ def test_a_scratch_read_before_it_is_written_is_refuted_naming_the_read():
 def test_the_scores_are_kept_one_row_per_head(attention):
     """FlashAttention never holds the score matrix: each row's scores are computed
     beside its walk and kept in WINDOW cells per head, not nb * nh * n * n."""
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     code = emit_code(attention.two_slots)
     assert f"float s_window[2 * nkv * {attention.WINDOW}];" in code
@@ -1060,7 +1060,8 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
 
 
 def test_tune_tiles_uses_loopty_tools_tune_with_cost_model(attention):
-    """Act 5 tunes via ``loopty.tools.tune(..., use_cost_model=True)`` with no legacy
+    """Act 5 tunes via ``loopty.perf.tools.tune(..., use_cost_model=True)`` with no
+    legacy
     ``benchmarks.experiments.search`` dependency."""
     source = (EXAMPLES / "attention.py").read_text()
     assert "benchmarks.experiments.search" not in source

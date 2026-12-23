@@ -24,11 +24,11 @@ from lanky.terms import Var
 
 from lines import where
 from loopty import Arr, Schedule, Sigma, TraceError, kernel, program, reduce_sum
-from loopty.executor import LoopyExecutor
-from loopty.faithful import KIND
-from loopty.interpret import interpret
-from loopty.oracle import IslOracle
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.interpret import interpret
 from loopty.schedule import IllegalCast
+from loopty.verify.faithful import KIND
+from loopty.verify.oracle import IslOracle
 
 K = importlib.import_module("kernels.program_domains")
 TRIANGLE, fill, rowsum, diagonal = K.TRIANGLE, K.fill, K.rowsum, K.diagonal

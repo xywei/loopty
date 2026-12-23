@@ -10,7 +10,8 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
-from loopty.artifact import (
+from loopty.math import asinh, exp, expm1, hypot, log1p, sqrt
+from loopty.verify.artifact import (
     artifact_facts,
     bad_imports,
     gimple_function,
@@ -20,7 +21,6 @@ from loopty.artifact import (
     scan_machine_code,
     unsafe_flags,
 )
-from loopty.math import asinh, exp, expm1, hypot, log1p, sqrt
 
 
 @kernel
@@ -115,7 +115,7 @@ def axpy_inputs(n: int = 256) -> dict:
 def _compiler() -> str:
     from benchmarks.experiments.platform import c_toolchain
 
-    from loopty.toolchain import compiler_kind
+    from loopty.backends.toolchain import compiler_kind
 
     return compiler_kind(c_toolchain()["version"])
 
@@ -271,7 +271,7 @@ def test_a_multiply_add_the_compiler_fused_is_found_in_a_real_build(
 def test_the_dump_scan_alone_refutes_a_build_with_clean_flags(
     compiler: str, monkeypatch
 ) -> None:
-    import loopty.artifact as artifact
+    import loopty.verify.artifact as artifact
 
     real_gimple, real_llvm = artifact.gimple_function, artifact.llvm_function
 
@@ -346,7 +346,7 @@ def test_every_function_of_the_c_library_a_kernel_calls_is_named(
 
 
 def test_a_rebuild_that_does_not_match_declines(compiler: str, monkeypatch) -> None:
-    import loopty.artifact as artifact
+    import loopty.verify.artifact as artifact
 
     monkeypatch.setattr(artifact, "_REBUILD_EXTRA", ("-O0",))
     fact, _assumption = artifact_facts(Schedule(matvec), matvec_inputs())
@@ -370,8 +370,8 @@ def test_a_device_build_declines() -> None:
 
 
 def test_loaded_build_observes_one_checked_call_on_private_inputs(monkeypatch) -> None:
-    from loopty.artifact import loaded_build
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
+    from loopty.verify.artifact import loaded_build
 
     calls = []
     launch = LoopyExecutor._run_c

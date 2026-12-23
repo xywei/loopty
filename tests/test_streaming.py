@@ -203,7 +203,7 @@ def _derived(kernel_, out, keep, block=4):
 
 
 def _differential(kernel_, schedule, data):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     fact = LoopyExecutor().differential(kernel_, schedule, data)
     assert fact.status.value == "tested", fact.provenance
@@ -448,7 +448,7 @@ def test_offset_by_the_running_max_rescales_each_state_when_the_max_moves():
 def test_offset_keeps_large_scores_in_range():
     """With scores near float64's exponent limit the plain sum overflows; the
     offset keeps every weight at most one."""
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     data = _inputs(np.random.default_rng(3))
     data["s"] = Arr.from_numpy(data["s"].numpy() + 800.0)
@@ -595,7 +595,7 @@ def test_a_log_sum_exp_reads_its_offset_back_out_of_the_log(kernel_):
 def test_the_offset_keeps_large_scores_in_range_with_or_without_a_start(
     kernel_, out, keep
 ):
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
 
     data = _data(kernel_, np.random.default_rng(11))
     for name in ("s", "z"):

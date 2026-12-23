@@ -6,7 +6,7 @@ from lanky.prelude import Real
 from lanky.terms import Var
 
 from loopty import Arr, Fin, kernel
-from loopty.read_equivalence import compare_reads
+from loopty.verify.read_equivalence import compare_reads
 
 
 @kernel

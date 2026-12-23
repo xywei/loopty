@@ -32,7 +32,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel
-from loopty.isl_reading import declining
+from loopty.verify.isl_reading import declining
 
 lp = pytest.importorskip("loopy")
 
@@ -86,7 +86,7 @@ def compiled(
     false: once one build with them has succeeded, a second one that fails is a
     failure, not a property of the machine.
     """
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     translation_unit = lp.set_options(
         lower_generic(kernel_.trace(), "c").kernel, build_options=build_options
@@ -105,7 +105,7 @@ def compiled(
 
 
 def test_an_exact_output_pins_contraction_off() -> None:
-    from loopty.lower import NO_CONTRACTION_FLAG, lower_generic
+    from loopty.backends.lower import NO_CONTRACTION_FLAG, lower_generic
 
     lowering = lower_generic(fused_exact.trace(), "c")
     assert not lowering.contraction
@@ -127,7 +127,7 @@ def test_an_exact_output_pins_contraction_off() -> None:
 
 
 def test_an_approx_output_leaves_contraction_to_the_compiler() -> None:
-    from loopty.lower import NO_CONTRACTION_FLAG, lower_generic
+    from loopty.backends.lower import NO_CONTRACTION_FLAG, lower_generic
 
     lowering = lower_generic(fused_approx.trace(), "c")
     assert lowering.contraction
@@ -142,7 +142,7 @@ def test_the_opencl_source_carries_the_opencl_pragma(plain_opencl) -> None:
     # OpenCL C has no build option for contraction, so the source says it.
     # loopy's plain OpenCL target stands in for the pyopencl one, which cannot
     # be built without pyopencl and is never imported here.
-    from loopty import lower
+    from loopty.backends import lower
 
     lowering = lower.lower_generic(fused_exact.trace(), "opencl")
     with declining():
@@ -152,7 +152,7 @@ def test_the_opencl_source_carries_the_opencl_pragma(plain_opencl) -> None:
 
 
 def test_an_exact_kernel_agrees_with_its_native_run_bit_for_bit() -> None:
-    from loopty.executor import LoopyExecutor
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     arrays = inputs()
@@ -181,7 +181,7 @@ def test_on_hardware_with_fma_the_pin_is_what_keeps_the_bits() -> None:
 
     # The same compiler, handed the lowering's own options after its own, as
     # loopy appends them to the toolchain's flags: the pin has the last word.
-    from loopty.lower import lower_generic
+    from loopty.backends.lower import lower_generic
 
     lowering = lower_generic(fused_exact.trace(), "c")
     own = list(lowering.kernel.default_entrypoint.options.build_options or ())
@@ -219,8 +219,8 @@ def fused(code: str) -> bool:
 def test_the_emitted_source_of_an_exact_kernel_keeps_gcc_from_contracting(
     tmp_path,
 ) -> None:
-    from loopty.executor import emit_code
-    from loopty.lower import GCC_NO_CONTRACTION_PRAGMA
+    from loopty.backends.executor import emit_code
+    from loopty.backends.lower import GCC_NO_CONTRACTION_PRAGMA
 
     exact = emit_code(fused_exact)
     assert "#pragma STDC FP_CONTRACT OFF" in exact
@@ -265,7 +265,7 @@ def test_on_hardware_with_fma_the_emitted_source_keeps_the_bits(tmp_path) -> Non
     # The same source, built for this machine in a GNU dialect: on hardware
     # with FMA, GCC fuses the approx kernel and, told by the pragma, not the
     # exact one.
-    from loopty.executor import emit_code
+    from loopty.backends.executor import emit_code
 
     here = ["-std=gnu99", "-O2", "-march=native"]
     native = {name: value.copy() for name, value in inputs().items()}

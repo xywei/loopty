@@ -28,7 +28,7 @@ def said(fn: Any, text: str, line: str | None = None) -> str:
     """A statement of ``fn`` as a message names it: ``y[r] = ... (f.py:12)``.
 
     ``text`` is the statement's text, shortened as messages shorten it
-    (:mod:`loopty.source`), and ``line`` a piece of the one line it starts
+    (:mod:`loopty.ir.source`), and ``line`` a piece of the one line it starts
     on, ``text`` itself by default.
     """
     return f"{text} ({where(fn, text if line is None else line)})"

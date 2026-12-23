@@ -7,7 +7,7 @@ runs it eagerly. Pytato traces the same calls into an expression graph, and
 ```python
 from pathlib import Path
 import numpy as np
-from loopty.xp import program_source
+from loopty.ir.xp import program_source
 
 def heat(xp, u):
     return u[1:-1] + 0.1 * (u[2:] - 2 * u[1:-1] + u[:-2])
@@ -92,7 +92,7 @@ order-three element. It uses the same factor tables as the handwritten example.
 ```python
 from pathlib import Path
 from examples import array_weak_gradient, hexahedra
-from loopty.xp import program_source
+from loopty.ir.xp import program_source
 
 data = hexahedra.inputs(elements=1)["weak_grad"]
 arrays = {name: data[name].numpy() for name in ("G", "u", "Fr", "Fs", "Ft")}

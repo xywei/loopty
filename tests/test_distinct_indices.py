@@ -8,7 +8,7 @@ from lanky.ledger import Status
 from lanky.prelude import Int, Nat
 
 from loopty import Arr, Distinct, Fin, Schedule, TraceError, kernel, program
-from loopty.executor import LoopyExecutor
+from loopty.backends.executor import LoopyExecutor
 
 
 @kernel
@@ -67,7 +67,7 @@ def edited(p: Arr[Fin[n], Distinct[Fin[n]]], y: Arr[Fin[n], Int]):  # noqa: F821
 
 
 def test_distinctness_does_not_equate_a_permutation_with_the_identity():
-    from loopty.flow import dependences
+    from loopty.ir.flow import dependences
 
     assert not dependences(mixed.term).is_empty()
     assert not edited.term.distinct_inputs
@@ -77,7 +77,7 @@ def test_distinctness_does_not_equate_a_permutation_with_the_identity():
 
 
 def test_type_draws_give_distinct_indices_and_tolerate_zero_length():
-    from loopty.faithful import sample_arguments
+    from loopty.verify.faithful import sample_arguments
 
     rng = np.random.default_rng(123)
     for _ in range(3):

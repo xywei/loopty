@@ -76,7 +76,7 @@ def initial(nt: int = NT, nx: int = NX) -> Arr:
     """The same data as a loopty runtime array.
 
     The kernel iterates ``u.dom``, and a domain is what an
-    :class:`~loopty.arr.Arr` has. A bare numpy array works as well, natively and
+    :class:`~loopty.ir.arr.Arr` has. A bare numpy array works as well, natively and
     compiled: a native run wraps every argument in a view sharing its buffer.
     """
     return Arr.from_numpy(spike(nt, nx))
@@ -131,7 +131,7 @@ def example_inputs() -> dict:
 
 def main() -> int:
     """Run the demo: the rejection with its witness, then the skewed run."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     u = initial()
     jacobi(u)

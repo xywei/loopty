@@ -10,8 +10,8 @@ regimes:
 
 Every candidate MUST pass four strict gates before timing:
 1. ``isl`` + ``lanky`` static verification (buildable, 0 ``REFUTED`` facts).
-2. ``loopty.tools.rank_schedules`` cost-model pre-filtering.
-3. ``loopty.tools.check_against_native`` numerical parity check.
+2. ``loopty.perf.tools.rank_schedules`` cost-model pre-filtering.
+3. ``loopty.perf.tools.check_against_native`` numerical parity check.
 4. Warm median wall-clock timing on the target device.
 
 Saves the best verified schedule per regime (genes, cost-model summary, proof
@@ -53,13 +53,13 @@ from loopty import (
     running_max,
 )
 from loopty.math import exp
-from loopty.stdlib.identities import exp_as_exp2
-from loopty.tools import (
+from loopty.perf.tools import (
     PerformanceWarning,
     check_against_native,
     inspect,
     rank_schedules,
 )
+from loopty.stdlib.identities import exp_as_exp2
 
 GROUP = 2
 WINDOW = 6
@@ -927,7 +927,7 @@ def evolve_regime(
                     "genome": g.to_dict(),
                 }
 
-        # Cost-model pre-filtering via loopty.tools.rank_schedules
+        # Cost-model pre-filtering via loopty.perf.tools.rank_schedules
         if fresh_built:
             by_label = {
                 f"cand_{idx}": (g, sched, plan)

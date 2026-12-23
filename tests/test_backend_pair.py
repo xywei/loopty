@@ -2,7 +2,7 @@
 
 One release of loopty runs on loopy 2025.2, whose domains are islpy sets, and
 on loopy's main branch, whose domains are namedisl sets (loopy #1023).
-:mod:`loopty.named` decides which one this is once, and is the identity on
+:mod:`loopty.verify.named` decides which one this is once, and is the identity on
 loopy 2025.2. These tests pin that decision, the identity, and the refusal of
 loopy 2025.2 beside an islpy that removed a method it calls. The tests of the
 namedisl side are in ``tests/test_loopy_main.py``.
@@ -21,9 +21,10 @@ import pymbolic.primitives as prim
 import pytest
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel, named
+from loopty import Arr, Fin, kernel
+from loopty.backends.lower import lower
 from loopty.cli import version_line
-from loopty.lower import lower
+from loopty.verify import named
 
 #: A Python prelude that makes the installed loopy and islpy read as the
 #: given versions, as importlib.metadata reports them.
@@ -102,7 +103,8 @@ def test_importing_loopty_on_the_refused_pair_says_so_and_not_from_inside_loopy(
     assert result.returncode != 0, result.stdout
     last = result.stderr.strip().splitlines()[-1]
     assert last == (
-        "loopty.named.UnsupportedPair: " + named.pair_problem("2025.2", "2026.2.2")
+        "loopty.verify.named.UnsupportedPair: "
+        + named.pair_problem("2025.2", "2026.2.2")
     ), result.stderr
     assert f"{os.sep}loopy{os.sep}" not in result.stderr, result.stderr
 
@@ -151,10 +153,10 @@ def test_namedisl_is_imported_only_where_loopy_keeps_namedisl_sets() -> None:
         """
         import sys
 
-        import loopty.named
+        import loopty.verify.named
         from loopty import Schedule
 
-        print(loopty.named.NAMEDISL, "namedisl" in sys.modules)
+        print(loopty.verify.named.NAMEDISL, "namedisl" in sys.modules)
         """,
         {},
     )

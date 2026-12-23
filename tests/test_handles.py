@@ -1,7 +1,7 @@
 """Handles: a schedule names its loops and arrays by scope (loopty 0.4.0).
 
 A handle is a path from what is scheduled, ``l2p.reconstruct.i``, made from
-the traced kernel or program (:mod:`loopty.handles`). It is resolved through
+the traced kernel or program (:mod:`loopty.ir.handles`). It is resolved through
 what each step before it did to the loops, every step takes handles and
 refuses strings with the handle to write, and everything a schedule prints
 names loops and arrays by these paths.
@@ -18,8 +18,8 @@ from lanky.prelude import Real
 
 from lines import where
 from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum, scope
-from loopty.executor import LoopyExecutor
-from loopty.handles import Array, Call, Condition, Loop, ShadowedName, Size
+from loopty.backends.executor import LoopyExecutor
+from loopty.ir.handles import Array, Call, Condition, Loop, ShadowedName, Size
 from loopty.schedule import IllegalCast
 
 # {{{ the kernels and programs
@@ -293,7 +293,7 @@ def _loop_and_array():
     """A term whose loop and whose array are both called ``i``."""
     from lanky.terms import evaluate_annotations
 
-    from loopty.trace import trace
+    from loopty.ir.trace import trace
 
     def loop_and_array(
         i: Arr[Fin[n], Real],  # noqa: F821

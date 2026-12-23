@@ -71,7 +71,7 @@ from evolve_attention import (  # noqa: E402
 )
 
 from loopty import Arr  # noqa: E402
-from loopty.tools import PerformanceWarning  # noqa: E402
+from loopty.perf.tools import PerformanceWarning  # noqa: E402
 
 # {{{ Reference & workload metrics
 

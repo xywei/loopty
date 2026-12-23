@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from loopty.effects import Event
+from loopty.pipeline.effects import Event
+from loopty.pipeline.transfers import Space, Transfer
 from loopty.stdlib._common import check_int, check_ints, check_name
 from loopty.stdlib.progress import Protocol, handoff
 from loopty.stdlib.resources import Amount
-from loopty.transfers import Space, Transfer
 
 
 @dataclass(frozen=True)

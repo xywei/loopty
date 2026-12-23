@@ -18,8 +18,8 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from loopty.ir.term import Term
     from loopty.schedule import Schedule
-    from loopty.term import Term
 
 __all__ = [
     "Derivation",
@@ -269,7 +269,7 @@ class Derivation:
 
     @property
     def kernel(self) -> Any:
-        """The derived :class:`~loopty.kernel.Kernel` / :class:`TermKernel`."""
+        """The derived :class:`~loopty.ir.kernel.Kernel` / :class:`TermKernel`."""
         return self._kernel
 
     @property
@@ -279,7 +279,7 @@ class Derivation:
 
     @property
     def term(self) -> Term:
-        """The derived :class:`~loopty.term.Term` IR."""
+        """The derived :class:`~loopty.ir.term.Term` IR."""
         return self._term
 
     @property
@@ -338,9 +338,9 @@ class Derivation:
         """Return a new :class:`Derivation` after verifying ``new_term``."""
         from lanky.ledger import Status
 
-        from loopty._schedule.batch_lift import TermKernel
-        from loopty.oracle import IslOracle
-        from loopty.typing import facts_for
+        from loopty.schedule.batch_lift import TermKernel
+        from loopty.verify.oracle import IslOracle
+        from loopty.verify.typing import facts_for
 
         checked = facts_for(new_term, IslOracle())
         refuted = [f for f in checked if f.status == Status.REFUTED]
@@ -393,8 +393,8 @@ class Derivation:
         ``sched.facts()``, ``sched.derivation_report``, ``sched.precision(...)``,
         and ``trace_precision(sched, ...)`` all observe them.
         """
-        from loopty._schedule.batch_lift import TermKernel
         from loopty.schedule import Schedule as ScheduleCls
+        from loopty.schedule.batch_lift import TermKernel
 
         report = self.report()
         kern = self._kernel
@@ -428,7 +428,7 @@ class Derivation:
 
     def split_complex(self) -> Derivation:
         """Lower complex arrays and arithmetic into real-split SoA ``(re, im)``."""
-        from loopty._schedule.algebraic import _split_complex_term
+        from loopty.schedule.algebraic import _split_complex_term
 
         split_term, meta = _split_complex_term(self._term)
         step = DerivationStep(
@@ -462,8 +462,8 @@ class Derivation:
         atol: float | None = None,
     ) -> Derivation:
         """Fold a symmetric contraction along ``axis`` into even/odd halves."""
-        from loopty._schedule.algebraic import _fold_symmetric_term
-        from loopty.handles import Loop
+        from loopty.ir.handles import Loop
+        from loopty.schedule.algebraic import _fold_symmetric_term
 
         if isinstance(axis, str):
             axis_name = axis

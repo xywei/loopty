@@ -25,7 +25,7 @@ from loopty import (
     program,
     reduce_sum,
 )
-from loopty.launches import launch_plan
+from loopty.pipeline.launches import launch_plan
 
 T = DType("T", default=Real, kind="inexact")
 
@@ -117,8 +117,8 @@ def test_export_invalidate_checked() -> None:
 
 
 def test_host_buffer_keyed_checking_once_invalidate_and_gc(monkeypatch) -> None:
-    import loopty.contract as contract_mod
-    import loopty.device_contract as dc
+    import loopty.backends.device_contract as dc
+    import loopty.ir.contract as contract_mod
 
     calls = 0
     orig_element_types = contract_mod.element_types
@@ -379,7 +379,7 @@ def test_launch_auto_events_chaining_on_ooo_queue(cl_ctx) -> None:
         compiled._contract.for_call = orig_for_call
 
     # Verify _collect_arg_events handles sequences/tuples of device arrays
-    from loopty.compiled import _collect_arg_events
+    from loopty.backends.compiled import _collect_arg_events
 
     collected: list[object] = []
     _collect_arg_events({"seq": (x_d, [y_d, z_d])}, collected)
@@ -585,7 +585,7 @@ def test_device_buffer_keyed_checking_once_invalidate_and_gc(
     import pyopencl as cl
     import pyopencl.array as cla
 
-    import loopty.device_contract as dc
+    import loopty.backends.device_contract as dc
 
     q = cl.CommandQueue(cl_ctx)
     sched = Schedule(gather_vals, target="opencl").on_groups(gather_vals.i)

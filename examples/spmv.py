@@ -244,7 +244,7 @@ def rows_parallel(target: str = "opencl") -> Schedule:
 
 def main() -> int:
     """Run the demo: natively, then compiled, and print what agreed."""
-    from loopty.executor import LoopyExecutor, differences
+    from loopty.backends.executor import LoopyExecutor, differences
 
     data = random_csr()
     solve(data["cnt"], data["col"], data["val"], data["x"], data["y"], data["off"])
