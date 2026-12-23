@@ -13,10 +13,9 @@ def matvec : Kernel :=
         ⟨"S0.sum0", [(.var 2)]⟩⟩)
       (.seq
       (.loop false (.const 0) (.var 1)
-        (.guard (.and (.le (.const 0) (.var 0)) (.le (.const 0) (.var 1)))
-          (.assign ⟨1, [(.var 2), (.var 3)],
-            (.bin "+" (.read ⟨"S0.sum0", [(.var 2)]⟩) (.bin "*" (.read ⟨"A", [(.var 2), (.var 3)]⟩) (.read ⟨"x", [(.var 3)]⟩))),
-            ⟨"S0.sum0", [(.var 2)]⟩⟩)))
+        (.assign ⟨1, [(.var 2), (.var 3)],
+          (.bin "+" (.read ⟨"S0.sum0", [(.var 2)]⟩) (.bin "*" (.read ⟨"A", [(.var 2), (.var 3)]⟩) (.read ⟨"x", [(.var 3)]⟩))),
+          ⟨"S0.sum0", [(.var 2)]⟩⟩))
       (.assign ⟨2, [(.var 2)],
         (.read ⟨"S0.sum0", [(.var 2)]⟩),
         ⟨"y", [(.var 2)]⟩⟩)))) }
@@ -26,7 +25,7 @@ def waves : Kernel :=
   { scratch := [], code :=
     (.loop false (.const 1) (.var 1)
       (.loop false (.const 1) (.add (.var 0) (.const (-1)))
-        (.guard (.and (.and (.le (.const 0) (.var 0)) (.le (.const 0) (.var 1))) (.and (.and (.le (.const 1) (.var 2)) (.le (.const 1) (.var 3))) (.le (.add (.var 3) (.const 2)) (.var 0))))
+        (.guard (.and (.and (.le (.const 1) (.var 2)) (.le (.const 1) (.var 3))) (.le (.add (.var 3) (.const 2)) (.var 0)))
           (.assign ⟨0, [(.var 2), (.var 3)],
             (.bin "+" (.read ⟨"u", [(.add (.var 2) (.const (-1))), (.add (.var 3) (.const (-1)))]⟩) (.read ⟨"u", [(.add (.var 2) (.const (-1))), (.add (.var 3) (.const 1))]⟩)),
             ⟨"u", [(.var 2), (.var 3)]⟩⟩)))) }
@@ -37,12 +36,12 @@ def triangle : Kernel :=
     (.loop false (.const 0) (.var 0)
       (.seq
       (.loop false (.const 0) (.add (.var 1) (.const 1))
-        (.guard (.and (.and (.le (.const 0) (.add (.add (.var 0) (.mul (-1) (.var 2))) (.const (-1)))) (.le (.const 0) (.var 0))) (.le (.var 2) (.var 1)))
+        (.guard (.le (.var 2) (.var 1))
           (.assign ⟨0, [(.var 1), (.var 2)],
             (.bin "*" (.index (.const 2)) (.read ⟨"a", [(.var 1), (.var 2)]⟩)),
             ⟨"row", [(.var 2)]⟩⟩)))
       (.loop false (.const 0) (.add (.var 1) (.const 1))
-        (.guard (.and (.and (.le (.const 0) (.add (.add (.var 0) (.mul (-1) (.var 2))) (.const (-1)))) (.le (.const 0) (.var 0))) (.le (.var 2) (.var 1)))
+        (.guard (.le (.var 2) (.var 1))
           (.assign ⟨1, [(.var 1), (.var 2)],
             (.bin "-" (.read ⟨"row", [(.var 2)]⟩) (.read ⟨"a", [(.var 2), (.var 1)]⟩)),
             ⟨"b", [(.var 1), (.var 2)]⟩⟩))))) }
@@ -53,11 +52,11 @@ def taylor : Kernel :=
     (.loop false (.min (.const 0) (.const 2)) (.max (.add (.var 0) (.const 1)) (.const 2))
       (.loop false (.const 0) (.add (.add (.var 0) (.mul (-1) (.var 1))) (.const 1))
         (.seq
-        (.guard (.and (.and (.and (.and (.and (.le (.const 0) (.add (.mul (-1) (.var 1)) (.const 1))) (.le (.const 0) (.add (.var 0) (.mul (-1) (.var 1))))) (.le (.const 0) (.add (.var 0) (.mul (-1) (.var 2))))) (.le (.const 0) (.var 0))) (.le (.const 0) (.var 1))) (.le (.add (.var 1) (.const 1)) (.const 2)))
+        (.guard (.and (.and (.le (.const 0) (.add (.mul (-1) (.var 1)) (.const 1))) (.le (.const 0) (.var 1))) (.le (.add (.var 1) (.const 1)) (.const 2)))
           (.assign ⟨0, [(.var 1), (.var 2)],
             (.read ⟨"c", [(.var 1), (.var 2)]⟩),
             ⟨"R", [(.var 1), (.var 2)]⟩⟩))
-        (.guard (.and (.and (.and (.and (.le (.const 0) (.add (.var 0) (.mul (-1) (.var 1)))) (.le (.const 0) (.add (.var 0) (.mul (-1) (.var 2))))) (.le (.const 0) (.add (.var 1) (.const (-2))))) (.le (.const 0) (.var 0))) (.le (.const 2) (.var 1)))
+        (.guard (.and (.le (.const 0) (.add (.var 1) (.const (-2)))) (.le (.const 2) (.var 1)))
           (.assign ⟨1, [(.var 1), (.var 2)],
             (.un "-" (.read ⟨"R", [(.add (.var 1) (.const (-2))), (.add (.var 2) (.const 2))]⟩)),
             ⟨"R", [(.var 1), (.var 2)]⟩⟩))))) }
