@@ -10,6 +10,7 @@ has to satisfy, or a reference in high precision.
 from __future__ import annotations
 
 import ast
+import functools
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ def _root() -> Path:
     return Path(loopty.__file__).parent
 
 
+@functools.cache
 def library_kernels() -> dict[tuple[str, int], str]:
     """``{(file, line): name}`` of every ``@kernel`` in the package.
 

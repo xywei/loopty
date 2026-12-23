@@ -15,11 +15,11 @@ from soundness.library import close, defines, run, sizes
 mpmath.mp.dps = 40
 
 
-def _at(kernel, reference, xs, within=1e-12) -> None:
-    """The kernel of ``x`` against ``reference`` at 0, 1, 2 and all points."""
+def _at(kernel, reference, xs, within=1e-12, name="x") -> None:
+    """The kernel of ``name`` against ``reference`` at 0, 1, 2 and all points."""
     for count in (0, 1, 2, len(xs)):
         x = np.array(xs[:count], float)
-        got = run(kernel, x=x, out=np.zeros(count))["out"]
+        got = run(kernel, **{name: x}, out=np.zeros(count))["out"]
         want = np.array([float(reference(mpmath.mpf(v))) for v in x])
         close(got / np.where(want == 0, 1, want), np.where(want == 0, 0, 1), within)
 
@@ -41,9 +41,16 @@ def continued_fractions() -> None:
         lambda x: mpmath.betainc(2.5, 4, 0, x, regularized=True), [0.05, 0.4, 0.2])
     _at(lib.continued_fraction(lib.bessel_ratio_cf(5.0), steps=50).kernel,
         lambda x: mpmath.besselj(5, x) / mpmath.besselj(4, x), [0.5, 8.0, 1.5])
-    # one step only: E1(x) = exp(-x) / (x + 1 - ...)
+    for contraction in ("even", "odd"):
+        _at(lib.continued_fraction(lib.exp1_cf(), steps=50, contraction=contraction)
+            .kernel, mpmath.e1, far)
+    # two terms at once, and nothing after them
+    _at(lib.continued_fraction(lib.exp1_cf(), steps=1, contraction="even").kernel,
+        lambda x: mpmath.exp(-x) / (x + 1 - 1 / (x + 3 - 4 / (x + 5))),
+        [2.0, 7.0, 0.5])
+    # one step only: E1(x) = exp(-x) / (x + 1 - 1 / (x + 3 - ...))
     _at(lib.continued_fraction(lib.exp1_cf(), steps=1).kernel,
-        lambda x: mpmath.exp(-x) / x, [2.0, 7.0, 0.5])
+        lambda x: mpmath.exp(-x) / (x + 1 - 1 / (x + 3)), [2.0, 7.0, 0.5])
 
 
 def _values(coefficients, x, derivative: int = 0) -> Fraction:
@@ -131,7 +138,7 @@ def stitched() -> None:
 @defines("series.olver_kernel", "series.olver_kernel#2")
 def minimal_solutions() -> None:
     points = [2.404825557695773, 0.5, 1.0, 4.0]
-    for top in (0, 1, 2, 20):
+    for top in (1, 2, 20):  # an order of 0 is refused
         for made, reference in (
             (lib.bessel_j_olver(max_order=top, domain=(0.5, 5.0)), mpmath.besselj),
             (lib.spherical_bessel_i_olver(max_order=top, domain=(0.5, 5.0)),
@@ -147,7 +154,7 @@ def minimal_solutions() -> None:
 @defines("series.agm_kernel", "series.agm_kernel#2")
 def means() -> None:
     _at(lib.agm_reduce(steps=6, ellipk=True, max_ratio=1e3).kernel, mpmath.ellipk,
-        [0.0, 0.99, 0.5, 0.01, 0.9999])
+        [0.0, 0.99, 0.5, 0.01, 0.9999], name="m")
     knl = lib.agm_reduce(steps=6, ellipk=False).kernel
     a, b = np.array([1.0, 2.0, 5.0, 3.0]), np.array([2**0.5, 1.0, 0.5, 3.0])
     for n in (0, 1, 2, 4):

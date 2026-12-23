@@ -14,8 +14,10 @@ from soundness.library import close, defines, run, sizes
 
 
 def _pointwise(kernel, reference, within=1e-12, **given) -> None:
-    """Arrays of arguments, and scalars the reference does not see."""
-    arrays = {name: np.array(v, float) for name, v in given.items() if np.ndim(v)}
+    """Lists of arguments, and scalars and tables the reference does not see."""
+    arrays = {
+        name: np.array(v, float) for name, v in given.items() if isinstance(v, list)
+    }
     rest = {name: v for name, v in given.items() if name not in arrays}
     whole = len(next(iter(arrays.values())))
     for count in (0, 1, 2, whole):
@@ -114,9 +116,10 @@ def scaled() -> None:
     x = [0.5, 1000.0, 3.0, 10.0, 0.0, 4.0, 4.001, 15.0, 15.001]
     _pointwise(lib._erfcx_scaled_kernel,
                lambda x: mpmath.exp(x * x) * mpmath.erfc(x), x=x)
+    # just above 15 its asymptotic series ends at a term of 4e-12
     _pointwise(lib._bessel_i0e_scaled_kernel,
                lambda x: mpmath.exp(-abs(x)) * mpmath.besseli(0, x),
-               x=[*x, -3.0], series_terms=40)
+               x=[*x, -3.0], series_terms=40, within=1e-11)
 
 
 @defines("spectral.euler_maclaurin_zeta_kernel", "spectral.boole_alternating_kernel",

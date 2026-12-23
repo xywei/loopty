@@ -67,6 +67,11 @@ PRODUCT = _kernel(
     "for i in Fin[n]:", "    y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[n])",
     "    @@[i, i] = 2.0", also="B",
 )
+#: A factor of a sum that is one number, or a new one in each round.
+FACTOR = _kernel(
+    "t: Arr[Fin[1], Real]", "t[0] = 2.0", "for i in Fin[n]:", "    @@[0] = x[i]",
+    "    y[i] = reduce_sum(t[0] * x[j] for j in Fin[n])",
+)
 #: A sum over stored values, exact or not.
 SUM = "@kernel\ndef f(x: Arr[Fin[n], @@], y: Arr[Fin[n], @@]):\n" \
     "    for i in Fin[n]:\n        y[i] = reduce_sum(x[j] for j in Fin[n])\n"
@@ -115,6 +120,8 @@ def f(a: Arr[Fin[n], Fin[m], Real], v: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):
 """
 _WHOLE = "s" + "".join(f".assume(k.{size} % 16 == 0)" for size in "mnk")
 
+#: The pair of each method. A method with more than one says after a comma what
+#: the others are about.
 PLANTED: dict[str, Pair] = {
     "affine": Pair(*_ORDER, _REVERSE, "illegal"),
     "assume": Pair(
@@ -155,15 +162,19 @@ PLANTED: dict[str, Pair] = {
         ), "s.contract(k.t, lambda i: i % 2, memory='private')", "",
     ),
     "expand_reduction": Pair(
-        "j", "j + 1", _kernel(
-            "for i in Fin[n]:", "    y[i] = reduce_sum(x[@@] for j in Fin[n])",
-        ), "s.expand_reduction(k.y).compiled()", "out-of-bounds",
+        "z", "t", FACTOR, "s.expand_reduction(k.y.j)", "illegal",
     ),
     "fast_path": Pair(
         *_ORDER, f"s.fast_path(Divisible('n', 2), lambda s: {_INSIDE_OUT})", "illegal",
     ),
     "fold_symmetric": Pair(
         "B", "W", PRODUCT, "s.fold_symmetric('j', parity='even')", "W[",
+    ),
+    "fold_symmetric, input": Pair(
+        "z", "x", _kernel(
+            "for i in Fin[n]:", "    y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[n])",
+            "    @@[i] = y[i]",
+        ), "s.fold_symmetric('j', parity='even')", "illegal",
     ),
     "fuse": Pair("j", "n - 1 - j", STAGES, "s.fuse(k.i, k.j)", "illegal"),
     "fuse_stages": Pair(
@@ -176,6 +187,9 @@ PLANTED: dict[str, Pair] = {
         "s.implement(k.y, using=fused, inputs=(k.x, k.z, k.x))", "does not match",
     ),
     "interchange": Pair(*_SWAP, "s.interchange(k.j, k.i)", "illegal"),
+    "interchange, accumulate": Pair(
+        "z", "t", FACTOR, "s.interchange(k.j, k.i, accumulate=True)", "illegal",
+    ),
     "materialize": Pair("z", "x", TABLE, _STAGED, "nothing writes"),
     "mma_tile": Pair(
         "np.float16", "Real.exact", MATMUL,
@@ -230,6 +244,14 @@ PLANTED: dict[str, Pair] = {
             "        Y[i, j] = reduce_sum(A[i, r] * @@ * U[r, s] "
             "for r in Fin[n] for s in Fin[n])", also="B",
         ), "s.rewrite(k.Y, by=two_passes)", "nowhere",
+    ),
+    "rewrite, keep": Pair(
+        "B", "U", _kernel(
+            "for i in Fin[n]:", "    for j in Fin[n]:",
+            "        Y[i, j] = reduce_sum(A[i, r] * W[j, s] * U[r, s] "
+            "for r in Fin[n] for s in Fin[n])", "    @@[0, i] = 0.5 * Y[i, 0]",
+            also="B",
+        ), "s.rewrite(k.Y, by=two_passes, keep=('V',))", "illegal",
     ),
     "ring_buffer": Pair(
         "j - 1", "0", _kernel(

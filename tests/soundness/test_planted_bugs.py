@@ -60,7 +60,8 @@ def test_a_step_with_the_bug_is_refused(method) -> None:
 
 def test_every_public_method_has_a_planted_bug_or_a_reason() -> None:
     methods = set(public_methods())
-    planted, excused = set(planted_steps.PLANTED), set(planted_steps.NO_BUG_TO_PLANT)
+    planted = {name.partition(",")[0] for name in planted_steps.PLANTED}
+    excused = set(planted_steps.NO_BUG_TO_PLANT)
     assert not methods - planted - excused, "no planted bug, and no reason given"
     assert not (planted | excused) - methods, "no such method of Schedule"
     assert not planted & excused, "planted, and also excused"

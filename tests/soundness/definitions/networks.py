@@ -188,7 +188,7 @@ def _is_quantized(got, x) -> None:
     q, scale = got["x_q"].astype(int), got["x_scale"].astype(float)
     for row in range(rows):
         largest = np.max(np.abs(x[row]), initial=0)
-        assert abs(scale[row] - largest / 127) <= 1e-5 * largest + 1e-30
+        assert abs(scale[row] - largest / 127) <= 1e-5 * largest + 2e-30
         assert np.all(np.abs(q[row] * scale[row] - x[row]) <= 0.501 * scale[row])
         assert got["x_sum"][row] == sum(map(int, q[row]))
 

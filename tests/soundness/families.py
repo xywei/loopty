@@ -37,7 +37,19 @@ def _calm(rng: random.Random) -> str:
 
 
 def _complex(rng: random.Random) -> str:
-    return write(rng, "np.complex128", calm=rng.random() < 0.3)
+    """Any complex kernel, or one with products of a cell stored into itself."""
+    if rng.random() < 0.4:
+        return write(rng, "np.complex128", calm=rng.random() < 0.3)
+    body = ["for i in Fin[n]:"]
+    for _ in range(rng.choice((1, 1, 2))):
+        into, other = rng.choice(("xa", "ax", "xb", "yx"))
+        terms = [f"{into}[i]", f"{other}[i]"]
+        rng.shuffle(terms)
+        store = rng.choice(("=", "=", "+="))
+        more = rng.choice(("", "", " - b[i]", f" + 0.5 * {into}[i]"))
+        body.append(f"    {into}[i] {store} {' * '.join(terms)}{more}")
+    line = "Arr[Fin[n], np.complex128]"
+    return _text(", ".join(f"{name}: {line}" for name in "abxy"), [], body)
 
 
 def _matrix(rng: random.Random) -> str:
@@ -103,7 +115,7 @@ def _tensor(rng: random.Random) -> str:
     body += ["        Y[i, j] = reduce_sum(A[i, r] * B[j, s] * U[r, s] "
              "for r in Fin[n] for s in Fin[n])"]
     body += _maybe(rng, 0.2, "        U[0, j] = Y[i, j]", "        Z[i, j] = Y[i, j]")
-    body += _maybe(rng, 0.35, "    U[0, i] = 0.5 * Y[i, 0]", "    B[i, 0] = 1.0",
+    body += _maybe(rng, 0.5, "    U[0, i] = 0.5 * Y[i, 0]", "    B[i, 0] = 1.0",
                    "    Z[i, i] = Y[i, 0]")
     square = "Arr[Fin[n], Fin[n], Real]"
     return _text(", ".join(f"{name}: {square}" for name in "ABUYZ"), [], body)
