@@ -43,6 +43,9 @@ _KEYWORDS = (
     "opencl_include=", "opencl_source=", "within=",
 )
 
+#: What :attr:`LibraryFunction.loopy_name` puts before the function's name.
+_LOOPY_PREFIX = "loopty_library_"
+
 #: Every library function, by the name a term's call gives it.
 _REGISTRY: dict[str, LibraryFunction] = {}
 
@@ -228,7 +231,7 @@ class LibraryFunction:
     @property
     def loopy_name(self) -> str:
         """The name loopy resolves the call by: no name a target knows already."""
-        return f"loopty_library_{self.name}"
+        return f"{_LOOPY_PREFIX}{self.name}"
 
     def __repr__(self) -> str:
         named = [
@@ -638,8 +641,11 @@ def called_names(term: Any, guards: bool = True) -> frozenset[str]:
 
 
 def called_symbols(name: Any) -> frozenset[str]:
-    """The symbols a call of ``name`` may write, on any target, if a library one."""
-    entry = registered(name)
+    """The symbols a call of ``name`` may write, on any target, if a library one.
+
+    ``name`` is the function's in a term, or the one its lowered call has.
+    """
+    entry = registered(str(name).removeprefix(_LOOPY_PREFIX))
     if entry is None:
         return frozenset()
     return frozenset(

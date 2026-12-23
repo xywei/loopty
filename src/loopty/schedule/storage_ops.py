@@ -260,7 +260,13 @@ class _ScheduleStorageMixin:
             _REPLAYED_AT.reset(token)
 
     def alias_scratchpads(self, *handles: Any) -> Schedule:
-        """Alias strictly non-overlapping GPU ``__local``/``__shared__`` scratchpads."""
+        """Alias GPU ``__local``/``__shared__`` scratchpads never live together.
+
+        Two scratchpads share cells where the last statement that touches the
+        first comes before the first one that touches the second, and no loop
+        around both reads in a later iteration what an earlier one stored.
+        Scratchpads that are live together keep cells of their own.
+        """
         from loopty.schedule.storage import UnsupportedStoragePlan
 
         if self._target not in _GPU_TARGETS:
@@ -400,6 +406,25 @@ class _ScheduleStorageMixin:
             _InPlaceCheck()(insn.expression)
             return found_read and not mismatch
 
+        # The statement order says nothing about the next iteration of a loop
+        # around both scratchpads, so every pair is also checked over the time
+        # the schedule runs its instances at.
+        aliased: list[tuple[str, str, bool]] = list(self._aliased)
+
+        def apart(
+            members: Sequence[tuple[str, str]], arr: str, handed: str | None = None
+        ) -> bool:
+            """Whether no value of ``arr`` and of a member are live together.
+
+            A value handed over in place is followed slot by slot: ``arr`` may
+            overwrite the other slots of ``handed`` only once they are read.
+            """
+            pairs = [(member, arr, member == handed) for member, _ in members]
+            if self._live_together(pairs) is not None:
+                return False
+            aliased.extend(pairs)
+            return True
+
         # Greedy interval coloring: alias strictly disjoint intervals (last < first)
         # or verified in-place elementwise handoffs (last == first) of matching dtype.
         records_info.sort(key=lambda item: (item[2], item[3], item[0]))
@@ -409,13 +434,17 @@ class _ScheduleStorageMixin:
             for idx_g, (g_dtype, g_last, g_inplace, members) in enumerate(groups):
                 if g_dtype != dtype:
                     continue
-                if g_last < first:
+                if g_last < first and apart(members, arr):
                     members.append((arr, tname))
                     groups[idx_g] = (g_dtype, last, g_inplace, members)
                     placed = True
                     break
-                if g_last == first and _is_inplace_boundary(
-                    members[-1][0], members[-1][1], arr, tname, first
+                if (
+                    g_last == first
+                    and _is_inplace_boundary(
+                        members[-1][0], members[-1][1], arr, tname, first
+                    )
+                    and apart(members, arr, handed=members[-1][0])
                 ):
                     members.append((arr, tname))
                     groups[idx_g] = (g_dtype, last, True, members)
@@ -455,6 +484,8 @@ class _ScheduleStorageMixin:
         draft.kernel = draft.kernel.with_kernel(
             cur_entry.copy(temporary_variables=new_tvs)
         )
+        staged = self._clone()
+        staged._aliased = tuple(aliased)
         alloc_fn = getattr(lp, "allocate_temporaries_for_base_storage", None)
         if alloc_fn is None:
             import loopy.transform.data as lp_data
@@ -468,7 +499,104 @@ class _ScheduleStorageMixin:
                     draft.kernel, expect_completion=False
                 )
             draft.kernel = alloc_fn(inferred)
-        return self._commit_storage(draft, text, recipe, [])
+        return staged._commit_storage(draft, text, recipe, [])
+
+    def _check_aliased(self, text: str) -> None:
+        """Refuse ``text`` where it lets two scratchpads that share cells collide."""
+        found = self._live_together(self._aliased)
+        if found is None:
+            return
+        from loopty.schedule.storage import UnsupportedStoragePlan
+
+        kept, other = map(self._shown_array, found)
+        raise UnsupportedStoragePlan(
+            f"{text}: alias_scratchpads gave {kept} and {other} the same cells, and "
+            f"in this order {other} is stored before the last read of {kept}. Take "
+            "alias_scratchpads after this step, which then sees the order it makes"
+        )
+
+    def _live_together(
+        self, pairs: Sequence[tuple[str, str, bool]]
+    ) -> tuple[str, str] | None:
+        """The first scratchpad of ``pairs`` that loses a value, and to which one."""
+        if not pairs:
+            return None
+        from loopty.verify import window as win
+
+        unordered = frozenset().union(*self._outside.values())
+        time = _time_map(self._layout, self._order, self._tags, unordered)
+        schedule = self._reindex.apply_range(time).intersect_domain(self._origin)
+        before = win.earlier(schedule, self._origin)
+        lifetimes = functools.cache(self._scratchpad_lifetimes)
+        for first, second, slots in pairs:
+            for kept, other in ((first, second), (second, first)):
+                if self._overwrites(
+                    lifetimes(kept), lifetimes(other), before, slots=slots
+                ):
+                    return kept, other
+        return None
+
+    def _scratchpad_lifetimes(
+        self, array: str
+    ) -> tuple[isl.Map, isl.Map, isl.Map]:
+        """What stores ``array``, ``{ writer -> cell }``, for whom, and in which slot.
+
+        The second map takes a reader to the writers whose values it reads, the
+        third a cell to its slot in the window.
+        """
+        from loopty.ir.flow import schedule_of
+        from loopty.verify import window as win
+
+        window = self._windows[array]
+        layout = self._origin_layout
+        writes = self._stores(window.producers, array)
+        source = None
+        if window.versioned:
+            source, instances = win._aligned(schedule_of(self._term), self._origin)
+            source = source.intersect_domain(instances)
+        stored = isl.Map.empty(writes.apply_range(writes.reverse()).get_space())
+        # A statement that accumulates into the window reads it as well.
+        statements = {s.id: s for s in (*window.producers, *window.readers)}
+        for access in win.accesses(self._term, array, tuple(statements.values())):
+            if access.kind != "read":
+                continue
+            read = win.uniform_access(
+                access.stmt, layout.index(access.stmt.id), layout.width,
+                access.inames, access.domain, access.indices,
+            )
+            if source is None:
+                read, stores = win._aligned(read, writes)
+                last = read.apply_range(stores.reverse())
+            else:
+                last = win.last_writers(read, writes, source)
+            stored, last = win._aligned(stored, last)
+            stored = stored.union(last)
+        return writes, stored, window.placement.isl_map()
+
+    @staticmethod
+    def _overwrites(kept: tuple, other: tuple, before: isl.Map, *, slots: bool) -> bool:
+        """Whether ``other`` is stored between a store of ``kept`` and its read.
+
+        With ``slots``, only a store into the slot that ``kept`` is read from.
+        """
+        from loopty.verify import window as win
+
+        writes, stored, placement = kept
+        others, _, other_placement = other
+        writes, stored, others, before = win._aligned(writes, stored, others, before)
+        # w -> [r -> w'], where r reads what w stored and w' runs between them
+        between = before.intersect_range(others.domain())
+        if slots:
+            slot, writes_ = win._aligned(placement, writes)
+            other_slot, others_ = win._aligned(other_placement, others)
+            shared = writes_.apply_range(slot).apply_range(
+                others_.apply_range(other_slot).reverse()
+            )
+            between, shared = win._aligned(between, shared)
+            between = between.intersect(shared)
+        stored, between, later = win._aligned(stored, between, before.reverse())
+        triples = stored.reverse().range_product(between).intersect_range(later.wrap())
+        return not triples.is_empty()
 
     def _fuse_spelled(self, items: Sequence[Any], spelled: Mapping[str, Any]) -> str:
         """Why 0.3's ``fuse("unpack", "reconstruct", loops=1)`` is refused."""

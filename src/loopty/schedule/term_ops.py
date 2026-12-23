@@ -1242,9 +1242,23 @@ class _ScheduleTermMixin:
                 )
 
         out = self._from_term(expanded.after, text, recipe)
+        before = self
+        if expanded.held is not None:
+            # Two steps: the sum stored on its own, and then written out.
+            before = self._from_term(expanded.held, text, recipe)
+            self._source_order_kept(
+                before,
+                [
+                    (stmt_id if s.id == expanded.stmt_id else s.id,
+                     tuple(range(len(s.inames))))
+                    for s in expanded.held.stmts
+                ],
+                text,
+                recipe,
+            )
         out._facts = (
             *out._facts,
-            self._source_order_kept(out, expanded.origins, text, recipe),
+            before._source_order_kept(out, expanded.origins, text, recipe),
         )
         valid_names = set(out._order) | set(out._reductions)
         for key, names in self._loops.items():

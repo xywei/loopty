@@ -398,7 +398,7 @@ def _library_calls(term: Any) -> list[str]:
     """The C library's functions the term calls, by the names the C library has."""
     import pymbolic.primitives as prim
 
-    from loopty.backends.lower import _C_LIBRARY_FUNCTIONS, walk
+    from loopty.backends.lower import C_LIBRARY_FUNCTIONS, walk
     from loopty.ir.library import registered
 
     names = set()
@@ -409,7 +409,7 @@ def _library_calls(term: Any) -> list[str]:
                 entry = registered(name)
                 if entry is not None:
                     name = entry.symbol("c")
-                if name in _C_LIBRARY_FUNCTIONS:
+                if name in C_LIBRARY_FUNCTIONS:
                     names.add(name)
     return sorted(names)
 

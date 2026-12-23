@@ -301,6 +301,13 @@ def lower_reductions(
                     "reduction's domain is stated to isl as text, and failed "
                     "with a syntax error. Rename the binder"
                 )
+            if not var.name.isascii():
+                at = f" at {where}" if where else ""
+                raise TraceError(
+                    f"the reduction binder {var.name!r}{at} is outside ASCII, and "
+                    "isl, which reads the reduction's domain as text, takes ASCII "
+                    "letters, digits and underscores in a name. Rename the binder"
+                )
             if var.name in tracer.inames:
                 raise TraceError(
                     f"the reduction binder {var.name!r} shadows the enclosing "
