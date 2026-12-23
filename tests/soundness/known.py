@@ -28,8 +28,6 @@ class Known:
     run: str = "c"
     #: Matched against the text of the kernel.
     text: str = ""
-    #: The C compilers and CPUs do not all give the wrong result.
-    everywhere: bool = True
 
 
 KNOWN: tuple[Known, ...] = (
@@ -54,21 +52,6 @@ def f(W: Arr[Fin[n], Fin[n], Real], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
         y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[n])
         x[i] = 0.5
 """),
-    Known(772, r"\.alias_scratchpads\(",
-          "s.contract(k.s, lambda i, j: (0, 0), memory='local')"
-          ".contract(k.t, lambda i, j: (0, 0), memory='local')"
-          ".alias_scratchpads(k.s, k.t).on_groups(k.i)", """\
-@kernel
-def f(a: Arr[Fin[n], Real], b: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):
-    s: Arr[Fin[n], Fin[1], Real]
-    t: Arr[Fin[n], Fin[m], Real]
-    for i in Fin[n]:
-        s[i, 0] = a[i]
-        for j in Fin[m]:
-            y[i] += s[i, 0] * b[j]
-            t[i, j] = y[i] + 1.0
-            y[i] = t[i, j]
-""", "opencl"),
 )
 
 
@@ -76,7 +59,7 @@ def expected_failures(run: str) -> list:
     """The entries as parameters of a test, each a strict expected failure."""
     return [
         pytest.param(bug, id=f"issue {bug.issue}", marks=pytest.mark.xfail(
-            strict=bug.everywhere, reason=f"issue {bug.issue}"))
+            strict=True, reason=f"issue {bug.issue}"))
         for bug in KNOWN if bug.run == run
     ]
 

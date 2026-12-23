@@ -490,5 +490,6 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "verify/reals.py:cited_over_the_reals": (),
     "verify/reals.py:proved_over_the_reals": (),
     "verify/typing.py:_argument_fact": (),
+    "verify/typing.py:_settled_where": (),
     "verify/upstream.py:facts": ("upstream",),
 }
