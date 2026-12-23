@@ -25,7 +25,7 @@ from loopty import Schedule
 from loopty.ir.interpret import interpret
 from loopty.verify import lean_files, right_value
 from loopty.verify.exact_run import Around, Tally, Undefined
-from loopty.verify.right_value import NoRightValue, must_be_exact
+from loopty.verify.right_value import NoRightValue, judge_runs, must_be_exact
 from loopty.verify.right_value import right_value as value_of
 
 sys.path.append(str(Path(__file__).resolve().parent / "kernels"))
@@ -178,6 +178,52 @@ def test_a_value_without_an_interval_gives_no_verdict() -> None:
 def test_a_schedule_proves_its_value() -> None:
     right = Schedule(DOT).prove_value(**SIXTEEN)
     assert right.cells == {("y", (0,)): 272} and right.exact
+
+
+# }}}
+
+
+# {{{ several runs
+
+
+def test_several_runs_are_judged_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+    monkeypatch.setattr(
+        right_value, "right_value",
+        lambda *args, lean=True, **kwargs: (
+            asked.append(lean), value_of(*args, lean=False, **kwargs)
+        )[1],
+    )
+    good, bad = _y(272, np.float32), _y(326, np.float32)
+    agreed = judge_runs(DOT, SIXTEEN, {"gcc at -O3": good, "clang at -O0": good})
+    assert agreed.wrong == () and asked == [False]
+
+    both = judge_runs(DOT, SIXTEEN, {"gcc at -O3": good, "clang at -O3": bad})
+    # Lean is asked before a run is called wrong.
+    assert both.wrong == ("clang at -O3",) and asked == [False, False, True]
+    assert str(both) == (
+        "Computed, not proved: dot(x, w) = 272, exactly, in any order of the sum.\n"
+        "  gcc at -O3 returned 272. That is right. The right value is computed, not "
+        "proved.\n"
+        "  clang at -O3 returned 326. That is wrong: it has to be 272. The right value "
+        "is computed, not proved."
+    )
+
+
+def test_several_runs_with_flags_or_without_a_value() -> None:
+    kernel, inputs = CASES["mean"]
+    runs = {"gcc": _y(7 / 3), "clang": _y(2.0)}
+    loose = {"clang": ("-O3", "-ffast-math")}
+    found = judge_runs(kernel, inputs, runs, flags=loose, lean=False)
+    verdicts = {name: one.verdict for name, one in found.runs.items()}
+    assert verdicts == {"gcc": "possible", "clang": "unknown"} and not found.wrong
+
+    none = judge_runs(kernel, {"x": np.array([np.inf, 0, 0])}, runs)
+    assert none.right is None and not none.wrong
+    assert str(none) == (
+        "No right value: x[0] is inf, and infinities and NaN are outside the model.\n"
+        "  gcc: no verdict.\n  clang: no verdict."
+    )
 
 
 # }}}

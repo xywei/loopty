@@ -131,6 +131,25 @@ right_value(kernel, {"x": x, "w": w})       # what prove_value calls
 Small whole numbers do it for `+`, `-` and `*`. Arrays that the kernel only writes can be
 left out. `right_value` raises `NoRightValue` with the reason where it has no answer.
 
+## Several runs at once
+
+```python
+from loopty.verify.right_value import judge_runs
+
+print(judge_runs(kernel, inputs, {"gcc 16.2 at -O3": first, "clang 21.1.8 at -O3": second}))
+```
+
+```text
+Proved: dot(x, w) = 272, exactly, in any order of the sum.
+  gcc 16.2 at -O3 returned 272. That is right.
+  clang 21.1.8 at -O3 returned 326. That is wrong: it has to be 272.
+```
+
+`first` and `second` are the arrays that each run left, by name. Lean is asked only before
+a run is called wrong, so agreement costs no time. `.wrong` has the names of the wrong
+runs. Where the kernel has no right value, every verdict is `"unknown"` and the first line
+says why.
+
 ## What is outside
 
 - **Large cases.** Lean gets at most 2000 arithmetic operations. More are computed.

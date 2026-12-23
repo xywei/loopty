@@ -65,6 +65,8 @@ __all__ = [
     "LeanDisagrees",
     "NoRightValue",
     "RightValue",
+    "Verdicts",
+    "judge_runs",
     "must_be_exact",
     "right_value",
 ]
@@ -858,3 +860,74 @@ def right_value(
         seconds=checked.seconds if checked else 0.0,
         version=checked.version if checked else "",
     )
+
+
+# {{{ several runs
+
+
+@dataclass(frozen=True)
+class Verdicts:
+    """What the right value says about several runs, each by its name.
+
+    ``right`` is ``None`` where there is no right value, and ``why_not`` says why. All
+    verdicts are ``"unknown"`` then.
+    """
+
+    runs: Mapping[str, Judgement]
+    right: RightValue | None
+    why_not: str = ""
+
+    @property
+    def wrong(self) -> tuple[str, ...]:
+        """The names of the runs that are wrong."""
+        return tuple(name for name, one in self.runs.items() if one.verdict == "wrong")
+
+    def __str__(self) -> str:
+        first = (
+            self.right.summary if self.right else f"No right value: {self.why_not}."
+        )
+        return "\n".join([first, *(f"  {one}" for one in self.runs.values())])
+
+
+def judge_runs(
+    kernel: Any,
+    inputs: Mapping[str, Any],
+    runs: Mapping[str, Mapping[str, Any]],
+    *,
+    flags: Mapping[str, Sequence[str]] | None = None,
+    lean: bool | None = None,
+    timeout: float = 120,
+) -> Verdicts:
+    """Judge what several backends or compilers left in the arrays of ``kernel``.
+
+    ``runs`` has the arrays of each run by its name, such as ``"gcc 14.2 at -O3"``, and
+    ``flags`` the flags of a run where the name does not have them. A kernel without a
+    right value raises nothing: every verdict is ``"unknown"``, with the reason.
+
+    Lean takes a second or more, so by default it is asked only before a run is called
+    wrong. ``lean=True`` asks it always, and ``lean=False`` never.
+    """
+    flags = flags or {}
+
+    def judged(right: RightValue) -> Verdicts:
+        return Verdicts(
+            {
+                name: right.judge(left, by=name, flags=flags.get(name, ()))
+                for name, left in runs.items()
+            },
+            right,
+        )
+
+    try:
+        found = judged(right_value(kernel, inputs, lean=bool(lean), timeout=timeout))
+        if lean is None and found.wrong:
+            found = judged(right_value(kernel, inputs, timeout=timeout))
+        return found
+    except NoRightValue as exc:
+        unknown = {
+            name: Judgement("unknown", f"{name}: no verdict.") for name in runs
+        }
+        return Verdicts(unknown, None, str(exc))
+
+
+# }}}

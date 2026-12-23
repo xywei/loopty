@@ -118,7 +118,8 @@ is new too.
   `judge` of the result compares a compiled run with it, also one with `-ffast-math`:
   `clang returned 326. That is wrong: it has to be 272.` Where steps may round, it
   proves an interval for `+`, `-`, `*`, `/` and `sqrt`, and a result outside of it is
-  wrong. Without Lean the numbers are computed, and the message says so.
+  wrong. `loopty.verify.right_value.judge_runs` does it for several compilers and
+  backends at once. Without Lean the numbers are computed, and the message says so.
 - **Models of the plans that use memory again** (#754, `docs/plan-models.md`).
   `verified/plan_models.py` writes a small TLA+ model from a work group with
   barriers, the arena of a pipeline, an out-of-core stream or a ring buffer. TLC
