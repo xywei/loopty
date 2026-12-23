@@ -23,6 +23,7 @@ from loopty import (
 )
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.backends.wasm import (
+    _contracts_wrongly,
     compile_wasm_module,
     detect_wasm_toolchain,
     emit_wasm_c,
@@ -569,7 +570,8 @@ def test_cast_based_quant_row_and_general_pade_tanh_live_v8() -> None:
     )
     bd = inspect_wasm_binary(mod.wasm_bytes)["simd_opcode_breakdown"]
     assert bd.get("i8x16.narrow_i16x8_s", 0) > 0
-    assert bd.get("f32x4.relaxed_madd", 0) > 0
+    if not _contracts_wrongly(detect_wasm_toolchain()):
+        assert bd.get("f32x4.relaxed_madd", 0) > 0
     assert bd.get("f32x4.div", 0) > 0
 
     rng = np.random.default_rng(2027)

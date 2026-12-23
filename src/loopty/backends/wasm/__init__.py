@@ -959,6 +959,47 @@ def inspect_wasm_binary(wasm_bytes: bytes) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+#: Four products added to or taken from the first parameter, ``acc``.
+_CONTRACTION_PROBE = """
+typedef float f32x4 __attribute__((vector_size(16)));
+typedef double f64x2 __attribute__((vector_size(16)));
+#define PROBE(name, T, op) \\
+  __attribute__((export_name(#name))) T name(T acc, T x, T w) { return acc op x * w; }
+PROBE(add_f32, f32x4, +)
+PROBE(sub_f32, f32x4, -)
+PROBE(add_f64, f64x2, +)
+PROBE(sub_f64, f64x2, -)
+"""
+
+
+@functools.cache
+def _contracts_wrongly(toolchain: WasmToolchain) -> bool:
+    """Does the compiler swap the operands where it contracts ``acc + x * w``?
+
+    clang 21 does, with ``-ffast-math -mrelaxed-simd``: it makes
+    ``relaxed_madd(acc, x, w)`` of it, which is ``acc * x + w``.  So this loop
+    returned wrong sums::
+
+        float dot(int n, const float *x, const float *w) {
+          float acc = 0;
+          for (int i = 0; i < n; ++i) acc = acc + x[i] * w[i];
+          return acc;
+        }
+
+    The instruction adds its last operand, which has to be ``acc``, the first
+    parameter: ``local.get 0`` stands before every relaxed operation of the probe
+    when the compiler is right.
+    """
+    wasm, _ = _compile_c_to_wasm(
+        _CONTRACTION_PROBE, relaxed_simd=True, fast_math=True, toolchain=toolchain
+    )
+    # f32x4.relaxed_madd and nmadd, f64x2.relaxed_madd and nmadd
+    relaxed = rb"\xfd[\x85-\x88]\x02"
+    return len(re.findall(relaxed, wasm)) != len(
+        re.findall(rb"\x20\x00" + relaxed, wasm)
+    )
+
+
 def _compile_c_to_wasm(
     c_source: str,
     *,
@@ -993,6 +1034,15 @@ def _compile_c_to_wasm(
             )
         )
     )
+    if (
+        relaxed_simd
+        and fast_math
+        and c_source is not _CONTRACTION_PROBE
+        and _contracts_wrongly(tc)
+    ):
+        # After -ffast-math, which it overrides.  The relaxed operations that
+        # loopty writes itself stay as they are.
+        math_flags.append("-ffp-contract=off")
     clang_feats = (
         [
             "-msimd128",
