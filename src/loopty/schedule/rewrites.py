@@ -650,7 +650,10 @@ class _Check:
             raise self.refuse(f"{stmt.id} is no step of a sum to be reordered")
         elif stmt.kind != source.kind:
             raise self.refuse(f"{stmt.id} stores in another way than {origin.stmt}")
-        if not self.same(old, stmt.expr, env, stmt, stmt.inames):
+        if not (
+            self.same(old, stmt.expr, env, stmt, stmt.inames)
+            or _same_number(old, stmt.expr)
+        ):
             raise self.refuse(
                 f"{stmt.id} is said to compute what {origin.stmt} does, {old}, and it "
                 f"computes {stmt.expr}"
@@ -1044,7 +1047,7 @@ class _Check:
         wrong = backwards(total)
         if not wrong.is_empty():
             self.reordered_pairs(old, mine, wrong, backwards)
-        self.one_instance(deps, acts)
+        self.one_instance(deps, acts, old)
         self.inlined(old, new, total, acts)
 
     def filled(self, old: Nest, new: Nest) -> None:
@@ -1139,7 +1142,7 @@ class _Check:
         assert lane is not None
         return lane.apply_range(lane.reverse())
 
-    def one_instance(self, deps: Sequence[_Dep], acts: isl.Map) -> None:
+    def one_instance(self, deps: Sequence[_Dep], acts: isl.Map, old: Nest) -> None:
         """What was one instance reads before it writes, and writes a cell once."""
         shared = acts.apply_range(acts.reverse())
         for dep in deps:
@@ -1155,6 +1158,9 @@ class _Check:
                 continue
             if dep.relation.is_disjoint(shared):
                 continue
+            if dep.kind == "raw":
+                again = dep.relation.intersect(shared)
+                self.partial_sum(old, again.apply_domain(acts).apply_range(acts))
             how = (
                 f"{dep.sink} stores into it again"
                 if dep.kind == "waw"
@@ -1163,6 +1169,29 @@ class _Check:
             raise self.refuse(
                 f"{dep.source} stores into {dep.array} for an instance that is not "
                 f"done with it: {how}"
+            )
+
+    def partial_sum(self, old: Nest, again: isl.Map) -> None:
+        """Refuse a sum that reads the cell its steps now store into."""
+        for inner in old.within:
+            pairs = inner.relation.intersect(again)
+            if pairs.is_empty():
+                continue
+            plan = self.plan()
+            witness = plan._pair_in(pairs.wrap().lexmin().unwrap())
+            first, _second = plan._named(*witness[:2])
+            cell, at, _note = plan._cell_and_sizes(
+                inner, witness[0][1], witness[2], None
+            )
+            message = (
+                f"{self.step} illegal: {first} reads {cell} in its sum and stores "
+                f"the sum there, and the steps store the partial sums{at}"
+            )
+            raise IllegalCast(
+                message,
+                witness=witness,
+                fact=plan._order_fact(self.step, self.recipe, message, witness),
+                instances=plan._witnessed(witness),
             )
 
     def inlined(
@@ -1428,6 +1457,11 @@ def _both_nan(left: Any, right: Any) -> bool:
         return type(left) is type(right) and bool(np.isnan(left) and np.isnan(right))
     except TypeError:
         return False
+
+
+def _same_number(left: Any, right: Any) -> bool:
+    """Whether two constants, ``0`` and ``0.0`` say, are one value in a cell."""
+    return prim.is_constant(left) and prim.is_constant(right) and bool(left == right)
 
 
 def _integral(sort: Any) -> bool:

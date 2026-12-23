@@ -475,6 +475,20 @@ def _stmt_loop_match(stmt: Any, loop_var: str) -> tuple[int, str] | None:
     return None
 
 
+def _hoists_reduction(stmt: Any, loop_var: str, hoist_filter: set[str] | None) -> bool:
+    """Whether ``stmt`` is a sum its lanes accumulate side by side."""
+    red, init_expr = _split_top_level_sum_reduction(stmt.expr)
+    return (
+        stmt.kind == "assign"
+        and stmt.guard is None
+        and red is not None
+        and len(red.inames) == 1
+        and red.clause is None
+        and not _expr_uses_var(init_expr, loop_var)
+        and bool(_collect_hoistable_subscripts(red.body, loop_var, hoist_filter))
+    )
+
+
 def _emit_waterfall_body(
     term: Any,
     loop_var: str,
@@ -546,19 +560,7 @@ def _emit_waterfall_body(
         red, init_expr = _split_top_level_sum_reduction(stmt.expr)
 
         # Case A: Reduction with loop_var-invariant operands (e.g. GEMM)
-        can_hoist_reduction = (
-            stmt.kind == "assign"
-            and stmt.guard is None
-            and red is not None
-            and len(red.inames) == 1
-            and red.clause is None
-            and not _expr_uses_var(init_expr, stmt_loop_var)
-            and bool(
-                _collect_hoistable_subscripts(red.body, stmt_loop_var, hoist_filter)
-            )
-        )
-
-        if can_hoist_reduction:
+        if _hoists_reduction(stmt, stmt_loop_var, hoist_filter):
             assert red is not None
             red_iname = red.inames[0]
             hoist_subs = _collect_hoistable_subscripts(
@@ -941,6 +943,15 @@ def tile_waterfall(
     else:
         hoist_filter = {str(h) for h in hoist}
 
+    step = f"tile_waterfall({loop_var!r}, widths={tuple(widths)!r})"
+    scoped = [temp.name for temp in term.scoped_temporaries if temp.scope]
+    if scoped:
+        raise IllegalCast(
+            f"{step} illegal: {scoped[0]} is declared inside a loop, and the strips "
+            "of one statement run after all those of another. Declare it before "
+            "the loops, with a cell for each iteration"
+        )
+
     # 2. Synthesize waterfall @kernel body
     body_lines, hoisted_arrays, emitted = _emit_waterfall_body(
         term, loop_var, strips, dom_lookup, size_lookup, hoist_filter
@@ -972,7 +983,6 @@ def tile_waterfall(
         )
 
     # 4. The strips run what the loop ran, in an order its dependences allow
-    step = f"tile_waterfall({loop_var!r}, widths={tuple(widths)!r})"
     made = wf_kernel.term
     record = _strip_record(term, made, emitted, loop_var, widths, extent_str, step)
     rewritten(term, made, record)

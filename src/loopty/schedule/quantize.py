@@ -551,6 +551,7 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
     import pymbolic.primitives as prim
 
     from loopty.ir.term import ArrType
+    from loopty.schedule.helpers import runs_over
 
     params = dict(term.params)
     if weight_arg not in params or not isinstance(params[weight_arg], ArrType):
@@ -602,7 +603,30 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
             f"{weight_arg!r} in {term.name!r}"
         )
 
+    out_name = stmt.assignee.array
+    if stmt.kind != "assign" or stmt.guard is not None or red.clause is not None:
+        raise ValueError(
+            f"{term.name!r} is not a plain product: Schedule.quantize expects "
+            f"{out_name}[r] = reduce_sum(...), without a condition and without "
+            f"adding to {out_name}"
+        )
+    bias_name: str | None = None
+    if bias_sub is not None:
+        if not isinstance(bias_sub.aggregate, prim.Variable):
+            raise ValueError(f"the bias of {term.name!r} is not an array")
+        bias_name = bias_sub.aggregate.name
+    for name in filter(None, (out_name, bias_name)):
+        if not isinstance(params.get(name), ArrType):
+            raise ValueError(f"{name!r} is not an array parameter of {term.name!r}")
+    names = [name for name in (weight_arg, act_name, bias_name, out_name) if name]
+    if len(set(names)) != len(names):
+        raise ValueError(
+            f"Schedule.quantize expects the weight, the activation, the bias and "
+            f"the output of {term.name!r} to be different arrays, got {names}"
+        )
+
     w_idx, x_idx = _subscript_indices(w_sub), _subscript_indices(x_sub)
+    out_idx = stmt.assignee.indices
     if len(w_idx) != 2:
         raise ValueError(f"expected 2D subscript on {weight_arg!r}")
     w0_k = isinstance(w_idx[0], prim.Variable) and w_idx[0].name == red_iname
@@ -613,44 +637,77 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
         )
     weight_transposed = w0_k
     row_axis, k_axis = (1, 0) if weight_transposed else (0, 1)
-    row_node = w_idx[row_axis]
-    row_iname = row_node.name if isinstance(row_node, prim.Variable) else None
     m_size, k_size = str(w_type.axes[row_axis]), str(w_type.axes[k_axis])
 
-    out_name = stmt.assignee.array
     out_type, x_type = params[out_name], params[act_name]
-    bias_name: str | None = None
-    if bias_sub is not None and isinstance(bias_sub.aggregate, prim.Variable):
-        bias_name = bias_sub.aggregate.name
-        b_idx = _subscript_indices(bias_sub)
-        if len(b_idx) != 1 or (
-            row_iname is not None
-            and isinstance(b_idx[0], prim.Variable)
-            and b_idx[0].name != row_iname
+    if (x_type.ndim, out_type.ndim) not in ((1, 1), (2, 2)):
+        raise ValueError(
+            f"Schedule.quantize supports 1D GEMV and 2D batched GEMM, got "
+            f"{act_name}:{x_type.ndim}D -> {out_name}:{out_type.ndim}D"
+        )
+    is_batched = x_type.ndim == 2
+
+    # The kernel synthesized below is the plain product, so every index has to
+    # be the loop it is taken for, and every loop has to run over the whole axis
+    if len(stmt.inames) != x_type.ndim or not (
+        isinstance(out_idx[-1], prim.Variable) and out_idx[-1].name in stmt.inames
+    ):
+        raise ValueError(
+            f"{out_name!r} must be indexed by the {x_type.ndim} loop(s) of "
+            f"{term.name!r}, got {_access_text(out_name, out_idx)} in loops "
+            f"{stmt.inames}"
+        )
+    row = out_idx[-1].name
+    batch = tuple(name for name in stmt.inames if name != row)
+    wanted = [
+        ("output", out_name, out_idx, (*batch, row)),
+        ("activation", act_name, x_idx, (*batch, red_iname)),
+        (
+            "weight",
+            weight_arg,
+            w_idx,
+            (red_iname, row) if weight_transposed else (row, red_iname),
+        ),
+    ]
+    if bias_name is not None:
+        wanted.append(("bias", bias_name, _subscript_indices(bias_sub), (row,)))
+    for role, name, indices, loops in wanted:
+        plain = tuple(
+            index.name if isinstance(index, prim.Variable) else None
+            for index in indices
+        )
+        if plain != loops:
+            raise ValueError(
+                f"{role} {name!r} must be indexed as {name}[{', '.join(loops)}] in "
+                f"{term.name!r}, got {_access_text(name, indices)}"
+            )
+    extents: dict[str, Any] = {}
+    for role, name, _indices, loops in wanted:
+        typ = params[name]
+        axes = dict(zip(loops, typ.axes, strict=True))
+        extents = {**axes, **extents}
+        if any(typ.ragged) or typ.domain is not None or not all(
+            runs_over(term, domain, names, {**extents, **axes})
+            for domain, names in (
+                (stmt.domain, stmt.inames),
+                (red.domain, (*stmt.inames, *red.inames)),
+            )
+            if set(names) <= {*extents, *axes}
         ):
             raise ValueError(
-                f"bias {bias_name!r} must be indexed by output row {row_iname!r}"
+                f"the loops of {term.name!r} do not run over exactly the cells of "
+                f"{role} {name!r}"
             )
-
-    if x_type.ndim == 1 and out_type.ndim == 1:
-        return _LinearPattern(
-            weight_arg, act_name, out_name, bias_name,
-            False, m_size, k_size, None, weight_transposed,
-        )
-    if x_type.ndim == 2 and out_type.ndim == 2:
-        if not (isinstance(x_idx[1], prim.Variable) and x_idx[1].name == red_iname):
-            raise ValueError(
-                f"batched GEMM activation {act_name!r} must be indexed as "
-                f"{act_name}[t, {red_iname}]"
-            )
-        return _LinearPattern(
-            weight_arg, act_name, out_name, bias_name,
-            True, m_size, k_size, str(out_type.axes[0]), weight_transposed,
-        )
-    raise ValueError(
-        f"Schedule.quantize supports 1D GEMV and 2D batched GEMM, got "
-        f"{act_name}:{x_type.ndim}D -> {out_name}:{out_type.ndim}D"
+    return _LinearPattern(
+        weight_arg, act_name, out_name, bias_name, is_batched, m_size, k_size,
+        str(out_type.axes[0]) if is_batched else None, weight_transposed,
     )
+
+
+def _access_text(name: str, indices: Sequence[Any]) -> str:
+    from loopty.schedule.fusion import _render_expr
+
+    return f"{name}[{', '.join(_render_expr(index) for index in indices)}]"
 
 
 # ---------------------------------------------------------------------------

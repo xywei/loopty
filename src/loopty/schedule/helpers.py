@@ -617,6 +617,36 @@ def _set_over(stmt: Stmt) -> isl.Set:
     return domain
 
 
+def runs_over(
+    term: Term, domain: isl.Set, loops: Sequence[str], extents: Mapping[str, Any]
+) -> bool:
+    """Whether ``domain`` is ``0 <= loop < extents[loop]`` for all of its loops.
+
+    A step that writes its own loops asks this first: a sum over
+    ``Fin[n - 1]`` or ``Fin[i]`` reads the same arrays as one over ``Fin[n]``.
+    """
+    from loopty.ir.flow import NonAffine, expr_text
+    from loopty.verify.window import _aligned
+
+    known = domain.get_var_names(isl.dim_type.param)
+    names = dict.fromkeys((*term.sizes, *known))
+    try:
+        rules = [f"0 <= {loop} < {expr_text(extents[loop])}" for loop in loops]
+    except (KeyError, NonAffine):
+        return False
+    prefix = f"[{', '.join(names)}] -> " if names else ""
+    box = isl.Set(f"{prefix}{{ [{', '.join(loops)}] : {' and '.join(rules)} }}")
+    required = [f"{size} >= 0" for size in term.sizes] + [
+        condition.constraint()
+        for condition in term.size_conditions
+        if condition.names <= set(names)
+    ]
+    needed = isl.Set(f"{prefix}{{ : {' and '.join(required) or 'true'} }}")
+    box, domain, needed = _aligned(box, domain, needed)
+    given = needed.params()
+    return bool(box.intersect_params(given).is_equal(domain.intersect_params(given)))
+
+
 #: Exactness classes, strictest first. ``exact`` is a request for the bits;
 _EXACTNESS_ORDER = ("exact", "reassoc", "approx")
 
