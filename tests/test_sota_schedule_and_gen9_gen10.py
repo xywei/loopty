@@ -53,6 +53,8 @@ from loopty.math import exp
 from loopty.schedule.storage import UnsupportedStoragePlan
 from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
+B = Dim("B")
+H = Dim("H")
 M = Dim("M")
 N = Dim("N")
 K = Dim("K")
@@ -118,44 +120,75 @@ def _bad_even_attn(
 
 @kernel
 def _dense_attn_small(
-    q: Arr[Fin[N], Fin[D], np.float32],
-    k: Arr[Fin[N], Fin[D], np.float32],
-    v: Arr[Fin[N], Fin[D], np.float32],
-    o: Arr[Fin[N], Fin[D], np.float32],
+    q: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
+    k: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    v: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    sink: Arr[Fin[4 * H], np.float32],
+    scale: np.float32,
+    o: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
 ):
-    s: Arr[Fin[N], Fin[N], np.float32]
-    for i, j in s.dom:
-        s[i, j] = reduce_sum(q[i, e] * k[j, e] for e in q.dom[i])
-    for i, e in o.dom:
-        o[i, e] = reduce_sum(exp(s[i, j]) * v[j, e] for j in s.dom[i])
+    s: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[N], np.float32]
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
 @kernel
 def _causal_attn_small(
-    q: Arr[Fin[N], Fin[D], np.float32],
-    k: Arr[Fin[N], Fin[D], np.float32],
-    v: Arr[Fin[N], Fin[D], np.float32],
-    o: Arr[Fin[N], Fin[D], np.float32],
+    q: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
+    k: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    v: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    sink: Arr[Fin[4 * H], np.float32],
+    scale: np.float32,
+    o: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
 ):
-    s: Arr[Where[i : Fin[N], j : Fin[N], j <= i], np.float32]
-    for i, j in s.dom:
-        s[i, j] = reduce_sum(q[i, e] * k[j, e] for e in q.dom[i])
-    for i, e in o.dom:
-        o[i, e] = reduce_sum(exp(s[i, j]) * v[j, e] for j in s.dom[i])
+    s: Arr[
+        Where[b : Fin[B], h : Fin[4 * H], i : Fin[N], j : Fin[N], j <= i],
+        np.float32,
+    ]
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
 @kernel
 def _window_attn_small(
-    q: Arr[Fin[N], Fin[D], np.float32],
-    k: Arr[Fin[N], Fin[D], np.float32],
-    v: Arr[Fin[N], Fin[D], np.float32],
-    o: Arr[Fin[N], Fin[D], np.float32],
+    q: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
+    k: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    v: Arr[Fin[B], Fin[H], Fin[N], Fin[D], np.float32],
+    sink: Arr[Fin[4 * H], np.float32],
+    scale: np.float32,
+    o: Arr[Fin[B], Fin[4 * H], Fin[N], Fin[D], np.float32],
 ):
-    s: Arr[Where[i : Fin[N], j : Fin[N], i - 128 < j, j <= i], np.float32]
-    for i, j in s.dom:
-        s[i, j] = reduce_sum(q[i, e] * k[j, e] for e in q.dom[i])
-    for i, e in o.dom:
-        o[i, e] = reduce_sum(exp(s[i, j]) * v[j, e] for j in s.dom[i])
+    s: Arr[
+        Where[
+            b : Fin[B],
+            h : Fin[4 * H],
+            i : Fin[N],
+            j : Fin[N],
+            i - 128 < j,
+            j <= i,
+        ],
+        np.float32,
+    ]
+    for b, h, i, j in s.dom:
+        s[b, h, i, j] = scale * reduce_sum(
+            q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
+        )
+    for b, h, i, e in o.dom:
+        o[b, h, i, e] = reduce_sum(
+            exp(s[b, h, i, j]) * v[b, h // 4, j, e] for j in s.dom[b, h, i]
+        ) / (exp(sink[h]) + reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i]))
 
 
 # }}}
