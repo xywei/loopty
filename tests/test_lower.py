@@ -821,7 +821,7 @@ def test_an_array_read_only_through_an_index_array_keeps_its_rows() -> None:
     # a shape (_used_names); its strides need only the 2 after the first axis,
     # and without them loopy indexes it in one dimension and refuses the read.
     code = code_for(corners.term)
-    assert "coords[2 * cell[1 + 3 * c] + 1]" in code
+    assert "coords[2 * (int64_t) (cell[1 + 3 * c]) + 1]" in code
     coords = np.array([[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [0.0, 1.5]])
     cell = np.array([[0, 1, 3], [2, 3, 1]], dtype=np.int64)
     out = run(corners.term, cell=cell, coords=coords, J=np.zeros(2))

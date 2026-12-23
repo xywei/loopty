@@ -346,6 +346,7 @@ NOT_TRIED: dict[str, str] = {
         (
             "artifact_facts", "check_contracts", "enforce_contracts", "example",
             "explain", "fact_id", "facts", "listing", "precision_report", "profile",
+            "prove_value",
             "require_buildable", "roofline", "scheduled_facts", "storage_facts",
             "suggest_optimizations",
         ),

@@ -49,6 +49,13 @@ Each case below returned wrong numbers in 0.15.0 without an error. Earlier
 releases were not checked. If you used one of these, run it again: it now gives
 the right numbers or refuses with the reason.
 
+- **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
+  `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so
+  the kernel read or wrote another cell, or crashed. Sizes, offsets and strides are
+  now 64 bits wide in the C, and so is the product of a stride with an index read from
+  32-bit data. OpenCL and WebAssembly count cells in 32 bits, and a call now refuses a
+  larger array. So does a call with row offsets, or positions in another array, that do
+  not fit in the `int32` the kernel reads (#810).
 - **`Schedule.expand_reduction` and `interchange(..., accumulate=True)`**, on a
   kernel where a cell the sum reads or stores is written again in each round of the
   loop. With a scratch value `t[0]` set per row, every row but the last was wrong
@@ -68,6 +75,10 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+- **`Schedule.alias_scratchpads`**, on two `__local` windows that a loop inside the
+  group uses in turn, where a round reads the first window as an earlier round left
+  it. The two got the same cells, and the second overwrote the first. Without the
+  step, or with windows used one after the other, it was right (#772).
 - **A compiled `Pipeline`** (`compile_c`, `compile_opencl`, the Wasm and CUDA
   drivers, and `pipeline_from_program`), where two buffers got the same memory
   while one was in use. This could happen with a buffer that starts as zeros,
@@ -78,6 +89,17 @@ the right numbers or refuses with the reason.
   pipeline with a `LoopStage` that reads a buffer row by row: only the row of the
   last round was computed before the loop. With a loop count given at the call, a
   count of zero could still run one round (#814).
+- **`compile_wasm` and `compile_c` on a `Pipeline` with an index array**, that is an
+  argument of type `Arr[Fin[n], Fin[m]]`. The pipeline kept the indices in 64 bits
+  and the kernel read them in 32, so only the first index was read right.
+  `Pipeline.compile_wasm` gave wrong numbers without a message. `compile_c` did so
+  only with a compiler that warns about the pointer type, such as gcc before 14. gcc
+  14 and later refuse the C. OpenCL was right (#815).
+- **`compile_c()` on a schedule with a fast path** (`Schedule.fast_path` or
+  `specialize_when`), called with an array of another type than the kernel's, or
+  with one that is not contiguous, such as `x[::2]`. The code read its bytes as if
+  they were right, for an input and for an output. numpy's `int64` as an index
+  array is enough. `compiled()` on the same schedule was right (#818).
 
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,
@@ -86,7 +108,8 @@ that check, a kernel that overwrites a cell of its own array is no longer called
 wrong (#736).
 
 The wrong Wigner 3j symbols of #739 were never in a release: `loopty.derive` is new
-since 0.15.0.
+since 0.15.0. The same goes for the shift registers of #762: `Schedule.ring_buffer`
+is new too.
 
 ### Added
 
@@ -118,8 +141,8 @@ since 0.15.0.
 - **`loopty.verify.read_back.read_back(kernel)` reads the generated C and compares it
   with the schedule** (#753):
   - It refuses C with another loop bound, stride, order of statements, operation or
-    type, and a subscript that may leave its integer type. `.needs` lists what the
-    sizes have to fit in.
+    type, and a subscript that may leave its integer type. `.needs` lists the
+    integer arithmetic that nothing keeps in range.
   - It takes plain C. OpenMP, OpenCL, CUDA, WebAssembly, vector intrinsics and BLAS
     calls are `not read back`, with the reason.
   - `python scripts/read_back.py` does it for every kernel in the repository.
@@ -185,6 +208,30 @@ since 0.15.0.
   `M_offset` for a constant like `M_PI` (#733). A name the kernel declares now
   has the type the kernel gives it. The prefixes `FLT_`, `DBL_`, `INT_` and
   `LONG_` had the same problem.
+- A compiled `Pipeline` keeps an index array in the type its kernels read, `int32`,
+  on every target (#815). An array given in another integer type is converted.
+  A value that does not fit is refused, as in `the argument at holds 4294967296,
+  and compiled code stores its elements as int32`, and so is a number that is not
+  whole. The same goes for a scalar argument, which was cut to 32 bits.
+- One check, `loopty.ir.contract.argument_array`, now stands before every call of
+  compiled code on numpy arrays: `compile_c`, a dispatch, a pipeline on C or OpenCL,
+  and WebAssembly (#818).
+  - An input of another type is converted. A value that the kernel's integers do not
+    hold is refused, where `compile_c` and WebAssembly cut it off before.
+  - An output of another type is refused by name. Pipelines and WebAssembly used to
+    convert it back.
+  - A dispatch also checks shapes, index values and `require(...)` conditions, as
+    `compile_c` on a plain schedule does.
+- `bind` on a `compile_c()` kernel refuses an input that it would have to convert, by
+  name. It kept the converted copy, so a bound call did not see later changes to the
+  array (#831). A plain call still converts.
+- `CompiledCudaKernel`, which runs the CUDA templates, refuses a device array whose
+  type is not the template's, or that is not contiguous. It passed the address of
+  any array (#818).
+- `verify_migration` gives a C kernel its arrays in the types the C declares, so
+  that a `long` index array no longer reads `int` data.
+- A slice from `Pipeline.prune_dead_slices` compiles if a stage takes the variable
+  of a `LoopStage` as a number (#819).
 
 ## [0.15.0] - 2026-12-22
 

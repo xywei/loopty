@@ -2370,7 +2370,18 @@ class Compiled:
 
     @staticmethod
     def _require_device_offset(label: str, array: Any, dtype: np.dtype) -> None:
-        """Refuse an OpenCL array offset that cannot be passed as an element index."""
+        """Refuse an OpenCL array whose cells have no 32-bit element index."""
+        from loopty.backends.executor import require_cells
+
+        if array.size:
+            require_cells(
+                label,
+                1 + sum(
+                    (extent - 1) * abs(int(stride)) // dtype.itemsize
+                    for extent, stride in zip(array.shape, array.strides, strict=True)
+                ),
+                "an OpenCL kernel",
+            )
         offset = int(getattr(array, "offset", 0))
         if not offset:
             return
@@ -2431,6 +2442,10 @@ class Compiled:
         )
         if want is not None and got != want:
             if not (flex and got in (np.dtype(np.int32), np.dtype(np.int64))):
+                if self._context is None:
+                    from loopty.ir.contract import stored_array
+
+                    stored_array(f"{name}.offsets", offsets, want)
                 raise TypeError(
                     f"the offsets of {name} are {got}, and the kernel reads where a "
                     f"row of {name} starts as {want}. A compiled call does not convert "
@@ -3807,8 +3822,10 @@ def _bind_host(executor, call):
     """Freeze one Loopy C invocation after the checked run."""
     from loopy.target.c import c_execution as host
 
+    from loopty.backends.targets import HostExecutor
+
     try:
-        if type(executor) is not host.CExecutor or executor.packing_controller:
+        if type(executor) is not HostExecutor or executor.packing_controller:
             return None
         info = executor.translation_unit_info(executor.arg_to_dtype(call))
         if len(info.c_kernels) != 1:

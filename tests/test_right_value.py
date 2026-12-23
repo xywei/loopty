@@ -419,7 +419,7 @@ def test_the_fault_of_clang_21_is_found(monkeypatch: pytest.MonkeyPatch) -> None
     toolchain = wasm.detect_wasm_toolchain()
     if toolchain is None or wasm.detect_wasm_runtime() is None:
         pytest.skip("no WebAssembly toolchain")
-    if not wasm._contracts_wrongly(toolchain):
+    if not wasm._contraction_flags(toolchain):
         pytest.skip("this compiler contracts sums of products rightly")
     right = value_of(DOT, SIXTEEN, lean=False)
 
@@ -429,7 +429,7 @@ def test_the_fault_of_clang_21_is_found(monkeypatch: pytest.MonkeyPatch) -> None
         return right.judge(left, by="clang").text
 
     assert judged().startswith("clang returned 272. That is right.")
-    monkeypatch.setattr(wasm, "_contracts_wrongly", lambda toolchain: False)
+    monkeypatch.setattr(wasm, "_contraction_flags", lambda toolchain: ())
     assert judged().startswith("clang returned 326. That is wrong: it has to be 272.")
 
 

@@ -657,6 +657,21 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             _, unit, _, _ = _resolve(self, running=False)
             inner: Any = cuda_compiled(unit, device=device_ord)
             inner.basis = basis_of(self)
+        elif (
+            self._target == "c"
+            and queue is None
+            and not static_inputs
+            and not checking_once
+            and not auto_check_once
+            and self.__dict__.get("_precision_runtime") is None
+            and not self.__dict__.get("_symmetry_guards")
+            and self._resolve_c_ozaki_lowering() is not None
+        ):
+            from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
+
+            return compile_c_ozaki_fp64_gemm(
+                lowering=self._resolve_c_ozaki_lowering()
+            )
         elif getattr(self._source, "is_generic", False):
             inner = PolymorphicCompiled(self, queue)
         elif self._workgroup_plan is not None and self._target == "opencl":
@@ -702,6 +717,22 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             auto_check_once=auto_check_once,
         )
 
+    def _resolve_c_ozaki_lowering(self) -> Any:
+        """Lazily detect verified Ozaki INT8-VNNI FP64 GEMM lowering if eligible."""
+        if self.__dict__.get("_disable_ozaki_vnni", False):
+            return None
+        if self.__dict__.get("_step_texts"):
+            return None
+        if "_c_ozaki_lowering_cached" in self.__dict__:
+            return self.__dict__["_c_ozaki_lowering_cached"]
+        origin = getattr(self._source, "_origin", None)
+        origin_term = getattr(origin, "term", None) if origin is not None else None
+        from loopty.backends.c_isa_simd import detect_c_ozaki_sliced_term
+
+        low = detect_c_ozaki_sliced_term(self._term, origin_term=origin_term)
+        self.__dict__["_c_ozaki_lowering_cached"] = low
+        return low
+
     def compile_c(
         self,
         *,
@@ -721,8 +752,21 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
 
         Mirrors :meth:`~loopty.pipeline.Pipeline.compile_c` and
         :meth:`~loopty.schedule.guards.DispatchSchedule.compile_c`, delegating to
-        :func:`loopty.backends.native_c.compile_native_c`.
+        :func:`loopty.backends.native_c.compile_native_c` (or automatically to
+        the verified AVX-512 VNNI / AVX2 / ARM64 SDOT Ozaki backend for
+        ``ozaki_slice(..., slice_dtype="int8")`` FP64 GEMM schedules).
         """
+        if strided is False:
+            c_ozaki = self._resolve_c_ozaki_lowering()
+            if c_ozaki is not None:
+                from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
+
+                return compile_c_ozaki_fp64_gemm(
+                    lowering=c_ozaki,
+                    native=True if native is None else bool(native),
+                    openmp=openmp,
+                    extra_flags=extra_flags,
+                )
         from loopty.backends.native_c import compile_native_c
 
         return compile_native_c(

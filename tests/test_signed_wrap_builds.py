@@ -64,7 +64,7 @@ def test_one_more_than_the_largest_integer_is_the_smallest(build: str) -> None:
         np.testing.assert_array_equal(y, [1] * (size - 1) + [0])
 
 
-@pytest.mark.parametrize("commands", ["13.3.0"], indirect=True)
+@pytest.mark.parametrize("commands", ["good"], indirect=True)
 @pytest.mark.parametrize(
     "build",
     [

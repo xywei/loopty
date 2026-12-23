@@ -99,12 +99,41 @@ def _resolve_numpy_dtype(spec: Any) -> Any:
     if spec is bool:
         return np.dtype(np.bool_)
     try:
-        from loopty.ir.contract import native_storage
+        from loopty.ir.contract import compiled_storage
 
-        return np.dtype(native_storage(spec))
+        stored = compiled_storage(spec)
+        if stored is not None:
+            return stored
     except Exception:  # noqa: BLE001
         pass
     return np.dtype(spec)
+
+
+def _stage_array_dtype(term: Any, name: str, typ: Any) -> Any:
+    """The dtype the kernel ``term`` is compiled to read its array ``name`` in."""
+    from loopty.ir.contract import array_storage
+
+    stored = array_storage(term, name, typ.dtype)
+    return _resolve_numpy_dtype(typ.dtype if stored is None else stored)
+
+
+def _stored_as_sort(sort: Any) -> bool:
+    """Whether Loopty, and not the caller, chooses the integers ``sort`` is kept in."""
+    from loopty.ir.contract import _index_sort
+
+    return _index_sort(sort) or getattr(sort, "name", None) == "Bool"
+
+
+def _check_pointer(pipeline: Pipeline, buffer: str, lp_arg: Any, stage: Any) -> None:
+    """Refuse a stage whose code reads the bytes of ``buffer`` as another type."""
+    have = pipeline._buffer_dtypes.get(buffer)
+    want = lp_arg.dtype.numpy_dtype
+    if have is not None and have != want:
+        raise TypeError(
+            f"the pipeline stores the buffer {buffer!r} as {have}, and the stage "
+            f"{stage.name or _stage_term(stage).name!r} reads it as {want} through "
+            f"its argument {lp_arg.name!r}"
+        )
 
 
 def _check_view_buffer(cls_name: str, buf: Any) -> None:
@@ -824,7 +853,8 @@ class Pipeline:
                         if pname in writes:
                             write_bufs.add(target)
                     elif (
-                        target not in self._input_specs
+                        target.isidentifier()
+                        and target not in self._input_specs
                         and target not in self._output_specs
                         and target not in loop_vars
                     ):
@@ -877,7 +907,9 @@ class Pipeline:
                     continue
                 assert target is not None
                 if isinstance(ptype, ArrType):
-                    known_dtypes.setdefault(target, _resolve_numpy_dtype(ptype.dtype))
+                    known_dtypes.setdefault(
+                        target, _stage_array_dtype(flat.term, pname, ptype)
+                    )
 
         stage_replacements: dict[int, Stage] = {}
         for _ in range(max(2, len(self._flat_stages) + 1)):
@@ -928,7 +960,7 @@ class Pipeline:
                     assert target is not None
                     if isinstance(ptype, ArrType):
                         known_dtypes.setdefault(
-                            target, _resolve_numpy_dtype(ptype.dtype)
+                            target, _stage_array_dtype(new_term, pname, ptype)
                         )
                 progressed = True
             if not progressed:
@@ -966,7 +998,15 @@ class Pipeline:
                     continue
                 assert target is not None
                 if isinstance(ptype, ArrType):
-                    dt = _resolve_numpy_dtype(ptype.dtype)
+                    dt = _stage_array_dtype(term, pname, ptype)
+                    from_spec = dtype_source.get(target, "").endswith(" spec")
+                    if (
+                        from_spec
+                        and _stored_as_sort(ptype.dtype)
+                        and self._buffer_dtypes[target].kind in "iub"
+                    ):
+                        # The caller's integers are converted, with a range check.
+                        self._buffer_dtypes[target] = dt
                     if target in self._buffer_dtypes:
                         if self._buffer_dtypes[target] != dt:
                             raise ValueError(
@@ -977,7 +1017,7 @@ class Pipeline:
                             )
                     else:
                         self._buffer_dtypes[target] = dt
-                        dtype_source[target] = f"stage {stage_label!r} param {pname!r}"
+                    dtype_source[target] = f"stage {stage_label!r} param {pname!r}"
                     self._buffer_is_scalar[target] = False
                     if (
                         target not in self._input_specs
@@ -985,9 +1025,12 @@ class Pipeline:
                         and target not in self._scratch_specs
                     ):
                         self._scratch_specs[target] = BufferSpec(name=target, dtype=dt)
-                else:
+                elif target.isidentifier():
                     dt = _resolve_numpy_dtype(ptype)
-                    self._buffer_dtypes.setdefault(target, dt)
+                    have = self._buffer_dtypes.setdefault(target, dt)
+                    if have.kind == dt.kind == "i" and dt.itemsize < have.itemsize:
+                        # The range check of a call has to be the narrower one.
+                        self._buffer_dtypes[target] = dt
                     self._buffer_is_scalar.setdefault(target, True)
                     in_spec = self._input_specs.get(target)
                     if in_spec is not None and not in_spec.is_scalar:
@@ -1210,9 +1253,9 @@ class Pipeline:
                 name=name,
                 shape=self._buffer_shapes.get(name, sspec.shape) or sspec.shape,
                 dtype=(
-                    _resolve_numpy_dtype(sspec.dtype)
-                    if sspec.dtype is not None
-                    else self._buffer_dtypes.get(name)
+                    self._buffer_dtypes[name]
+                    if name in self._buffer_dtypes
+                    else sspec.dtype
                 ),
                 is_scalar=False, nbytes=sspec.nbytes,
                 alignment=sspec.alignment, zero_init=sspec.zero_init,
@@ -1891,6 +1934,7 @@ def _emit_pipeline_c_bundle(
     import loopy as lp
     import numpy as np
 
+    from loopty.backends.targets import argument_dtype
     from loopty.backends.wasm import (
         _build_math_preamble,
         _cached_loopy_device_code,
@@ -1996,11 +2040,14 @@ def _emit_pipeline_c_bundle(
     c_params.append("uint8_t *__restrict__ arena")
     sig_params.append(("arena", "arena", True, np.dtype(np.uint8)))
 
+    # as the stages declare them; WebAssembly addresses 32 bits
+    wide_sizes = target == "c"
     for sname in pipeline.size_params:
         if sname not in seen_param_names:
             seen_param_names.add(sname)
-            c_params.append(f"int32_t const {sname}")
-            sig_params.append((sname, "size", False, np.dtype(np.int32)))
+            size_type = np.dtype(np.int64 if wide_sizes else np.int32)
+            c_params.append(f"{size_type.name}_t const {sname}")
+            sig_params.append((sname, "size", False, size_type))
 
     for lname in pipeline.loop_count_params:
         if lname not in seen_param_names:
@@ -2090,6 +2137,8 @@ def _emit_pipeline_c_bundle(
                     target, off, lit = _resolve_binding_c_offset(
                         flat.resolved_args[aname], pipeline._buffer_shapes, stage_smap
                     )
+                    if is_ptr and target is not None:
+                        _check_pointer(pipeline, target, lp_arg, flat.stage)
                     if target is None and lit is not None:
                         call_args.append(
                             _format_c_literal(lit, lp_arg.dtype.numpy_dtype)
@@ -2132,7 +2181,10 @@ def _emit_pipeline_c_bundle(
                     call_args.append(tmp_local)
                 else:
                     mapped = stage_smap.get(aname, aname)
-                    ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
+                    ctype = _numpy_dtype_to_c(
+                        argument_dtype(lp_arg)
+                        if wide_sizes else lp_arg.dtype.numpy_dtype
+                    )
                     call_args.append(f"({ctype})({mapped})")
             body_lines.append(f"{indent}{inline_name}({', '.join(call_args)});")
 
@@ -2239,6 +2291,8 @@ class CompiledPipeline:
 
         import numpy as np
 
+        from loopty.ir.contract import argument_array, stored_number
+
         sizes = self._infer_sizes(kwargs)
         plan = (
             self.static_arena_plan
@@ -2295,7 +2349,10 @@ class CompiledPipeline:
                     )
                 raw = kwargs[pname]
                 orig = raw.numpy() if hasattr(raw, "numpy") else raw
-                arr = np.ascontiguousarray(orig, dtype=dt)
+                arr = argument_array(
+                    self.pipeline.name, pname, orig, dt,
+                    written=role == "output", copied_back=True,
+                )
                 if role == "output":
                     out_arrays[pname], orig_outputs[pname] = arr, orig
                 c_args.append(arr.ctypes.data_as(ctypes.c_void_p))
@@ -2307,6 +2364,8 @@ class CompiledPipeline:
                     )
                 ctype = _numpy_dtype_to_ctypes(dt)
                 val = kwargs[pname]
+                if dt.kind in "iu":
+                    val = stored_number(pname, val, dt)
                 c_args.append(
                     ctype(float(val))
                     if dt.kind == "f"

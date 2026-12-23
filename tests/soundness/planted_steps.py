@@ -337,7 +337,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     **dict.fromkeys(
         (
             "artifact_facts", "example", "explain", "fact_id", "facts", "listing",
-            "precision_report", "profile", "roofline", "scheduled_facts",
+            "precision_report", "profile", "prove_value", "roofline", "scheduled_facts",
             "storage_facts", "suggest_optimizations",
         ),
         _READS,
