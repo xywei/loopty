@@ -2586,7 +2586,11 @@ class Kernel(_Decorated):
     # }}}
 
     def compile_c(
-        self, schedule: Callable[[Schedule], Schedule] | None = None, **options: Any
+        self,
+        schedule: Callable[[Schedule], Schedule] | None = None,
+        *,
+        kept_only: bool = False,
+        **options: Any,
     ) -> NativeCKernel:
         """Compile the kernel for the host's processor, starting fast the next time.
 
@@ -2604,11 +2608,36 @@ class Kernel(_Decorated):
         when one cannot be read, the kernel is checked again. ``fast.startup``
         says which of the two happened, and why.
 
+        When ``kept_only=True``, only the kept kernel is loaded; if none is
+        available, :class:`~loopty.NotKept` is raised immediately with the
+        reason ``startup`` would have given, without tracing, checking, or
+        compiling anything.
+
         ``options`` are those of :meth:`loopty.Schedule.compile_c`.
         """
         from loopty.backends.native_c import compile_kernel
 
-        return compile_kernel(self, schedule, options)
+        return compile_kernel(self, schedule, options, kept_only=kept_only)
+
+    def kept_c(
+        self,
+        schedule: Callable[[Schedule], Schedule] | None = None,
+        **options: Any,
+    ) -> NativeCKernel | None:
+        """Return the kept compiled kernel if available, or ``None``.
+
+        Computes the exact same cache key as :meth:`compile_c` and loads the
+        kept shared library and checked metadata without tracing, checking, or
+        compiling. Returns ``None`` whenever
+        ``compile_c(schedule=schedule, kept_only=True, **options)`` would raise
+        :class:`~loopty.NotKept`.
+        """
+        from loopty.backends.native_c import NotKept
+
+        try:
+            return self.compile_c(schedule=schedule, kept_only=True, **options)
+        except NotKept:
+            return None
 
     # {{{ the term
 

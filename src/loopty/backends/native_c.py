@@ -58,6 +58,7 @@ __all__ = [
     "HostScratchPool",
     "NativeCKernel",
     "NativeCUnavailableError",
+    "NotKept",
     "cached_native_c_kernel",
     "clear_native_c_cache",
     "compile_kernel",
@@ -144,6 +145,14 @@ _EPHEMERAL_DIR: Path | None = None
 
 class NativeCUnavailableError(RuntimeError):
     """Raised when no working C99 compiler toolchain is available on the host."""
+
+
+class NotKept(LookupError):
+    """Raised by ``compile_c(..., kept_only=True)`` when no kept kernel is available."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
 
 
 @dataclass(frozen=True)
@@ -589,18 +598,124 @@ class HostScratchPool:
 # {{{ Metadata extraction from Schedule
 
 
+def _parse_affine_extent(
+    expr: Any,
+) -> tuple[tuple[tuple[str, int], ...], int] | None:
+    """Decompose an integer-linear extent expression into ``(coeffs, const)``.
+
+    Returns ``(((sym, coeff), ...), const)`` representing
+    ``sum(coeff * sym) + const``, or ``None`` if *expr* is not affine with
+    integer coefficients.
+    """
+    if isinstance(expr, bool):
+        return None
+    if isinstance(expr, int):
+        return (), int(expr)
+
+    import pymbolic.primitives as prim
+
+    def _walk(node: Any) -> tuple[dict[str, int], int] | None:
+        if isinstance(node, bool):
+            return None
+        if isinstance(node, int):
+            return {}, int(node)
+        if hasattr(node, "item") and type(node).__module__ == "numpy":
+            val = node.item()
+            if isinstance(val, int) and not isinstance(val, bool):
+                return {}, int(val)
+            return None
+        if isinstance(node, prim.Variable):
+            return {node.name: 1}, 0
+        if isinstance(node, prim.Sum):
+            coeffs: dict[str, int] = {}
+            const = 0
+            for child in node.children:
+                part = _walk(child)
+                if part is None:
+                    return None
+                c_map, c_const = part
+                const += c_const
+                for sym, coeff in c_map.items():
+                    new_val = coeffs.get(sym, 0) + coeff
+                    if new_val == 0:
+                        coeffs.pop(sym, None)
+                    else:
+                        coeffs[sym] = new_val
+            return coeffs, const
+        if isinstance(node, prim.Product):
+            coeffs = {}
+            const = 1
+            for child in node.children:
+                part = _walk(child)
+                if part is None:
+                    return None
+                c_map, c_const = part
+                if not c_map:
+                    if c_const == 0:
+                        return {}, 0
+                    const *= c_const
+                    for sym in list(coeffs):
+                        coeffs[sym] *= c_const
+                elif not coeffs:
+                    if const == 0:
+                        return {}, 0
+                    scale = const
+                    coeffs = {sym: coeff * scale for sym, coeff in c_map.items()}
+                    const = c_const * scale
+                else:
+                    return None
+            return coeffs, const
+        return None
+
+    parsed = _walk(expr)
+    if parsed is None:
+        return None
+    coeffs_map, const_val = parsed
+    sorted_coeffs = tuple(
+        (sym, coeff) for sym, coeff in sorted(coeffs_map.items()) if coeff != 0
+    )
+    return sorted_coeffs, const_val
+
+
+def _extent_free_names(expr: Any) -> tuple[str, ...]:
+    """Return sorted free variable names appearing in an axis extent expression."""
+    if isinstance(expr, int | bool):
+        return ()
+    name = getattr(expr, "name", None)
+    if isinstance(name, str):
+        return (name,)
+    try:
+        from lanky.terms import free_variables
+
+        return tuple(sorted(free_variables(expr)))
+    except Exception:  # noqa: BLE001
+        return ()
+
+
+def _render_extent(expr: Any) -> str:
+    """Render an axis extent expression cleanly for diagnostics."""
+    try:
+        from lanky.terms import render
+
+        return str(render(expr))
+    except Exception:  # noqa: BLE001
+        return str(expr)
+
+
 def _build_schedule_binding_metadata(
     sched: Schedule,
     c_params: Sequence[CParamSpec],
 ) -> tuple[
     dict[str, tuple[str, int]],
     dict[str, tuple[tuple[str, int], ...]],
+    tuple[tuple[str, int, tuple[tuple[str, int], ...], int, str], ...],
+    dict[str, tuple[tuple[str, int, str], ...]],
     dict[str, str],
     tuple[str, ...],
     dict[str, tuple[tuple[Any, ...], Any]],
     frozenset[str],
 ]:
-    """Extract symbolic size sources, ragged maps, and heap temporaries from *sched*."""
+    """Extract symbolic size sources, affine extents, ragged maps, and heap temps."""
     c_param_names = {p.name for p in c_params}
     term_param_names = tuple(name for name, _ in sched.term.params)
     term_param_set = set(term_param_names)
@@ -618,6 +733,8 @@ def _build_schedule_binding_metadata(
     size_sources: dict[str, tuple[str, int]] = {}
     all_size_occ: dict[str, list[tuple[str, int]]] = {}
     fallback_ragged_sources: dict[str, tuple[str, int]] = {}
+    affine_extents: list[tuple[str, int, tuple[tuple[str, int], ...], int, str]] = []
+    size_expr_refs_mut: dict[str, list[tuple[str, int, str]]] = {}
 
     for pname, ptype in sched.term.params:
         axes = getattr(ptype, "axes", None)
@@ -626,21 +743,39 @@ def _build_schedule_binding_metadata(
             continue
         is_ragged_arr = bool(ragged_flags and any(ragged_flags))
         for ax_idx, ax in enumerate(axes):
-            dim_name = getattr(ax, "name", None)
-            if not dim_name or dim_name in term_param_set:
-                continue
             if ragged_flags and ragged_flags[ax_idx]:
                 continue
-            src = (pname, -1) if (is_ragged_arr and ax_idx == 0) else (pname, ax_idx)
-            if not is_ragged_arr or ax_idx == 0:
-                all_size_occ.setdefault(dim_name, []).append(src)
-            if dim_name not in c_param_names:
+            if is_ragged_arr and ax_idx != 0:
                 continue
-            if is_ragged_arr:
-                if ax_idx == 0 and dim_name not in fallback_ragged_sources:
-                    fallback_ragged_sources[dim_name] = (pname, -1)
-            elif dim_name not in size_sources:
-                size_sources[dim_name] = (pname, ax_idx)
+            src_ax = -1 if (is_ragged_arr and ax_idx == 0) else ax_idx
+            dim_name = getattr(ax, "name", None)
+            if isinstance(dim_name, str) and dim_name:
+                if dim_name in term_param_set:
+                    continue
+                src = (pname, src_ax)
+                all_size_occ.setdefault(dim_name, []).append(src)
+                size_expr_refs_mut.setdefault(dim_name, []).append(
+                    (pname, src_ax, dim_name)
+                )
+                if is_ragged_arr:
+                    if dim_name not in fallback_ragged_sources:
+                        fallback_ragged_sources[dim_name] = src
+                elif dim_name not in size_sources:
+                    size_sources[dim_name] = src
+                continue
+            if isinstance(ax, int | bool):
+                continue
+            rendered = _render_extent(ax)
+            for sym in _extent_free_names(ax):
+                if sym not in term_param_set:
+                    size_expr_refs_mut.setdefault(sym, []).append(
+                        (pname, src_ax, rendered)
+                    )
+            parsed = _parse_affine_extent(ax)
+            if parsed is not None:
+                coeffs, const = parsed
+                if coeffs:
+                    affine_extents.append((pname, src_ax, coeffs, const, rendered))
 
     for dim_name, src in fallback_ragged_sources.items():
         size_sources.setdefault(dim_name, src)
@@ -649,6 +784,9 @@ def _build_schedule_binding_metadata(
     # out of C params, so mismatched array shapes are always rejected.
     size_checks: dict[str, tuple[tuple[str, int], ...]] = {
         d: tuple(occ) for d, occ in all_size_occ.items() if len(occ) >= 2
+    }
+    size_expr_refs: dict[str, tuple[tuple[str, int, str], ...]] = {
+        sym: tuple(refs) for sym, refs in size_expr_refs_mut.items()
     }
 
     # Promoted body-local temporaries (_off_the_stack adds them as pointer C args).
@@ -661,6 +799,8 @@ def _build_schedule_binding_metadata(
     return (
         size_sources,
         size_checks,
+        tuple(affine_extents),
+        size_expr_refs,
         offset_to_ragged,
         term_param_names,
         heap_temps,
@@ -799,6 +939,10 @@ class NativeCKernel:
         check_contract: bool = True,
         scratch_pool: HostScratchPool | None = None,
         size_conditions: tuple[Any, ...],
+        affine_extents: Sequence[
+            tuple[str, int, tuple[tuple[str, int], ...], int, str]
+        ] = (),
+        size_expr_refs: Mapping[str, tuple[tuple[str, int, str], ...]] | None = None,
     ) -> None:
         #: What the kernel requires of its sizes, and what its schedule assumed;
         #: no default, so that no way of making a kernel can leave it out.
@@ -810,6 +954,10 @@ class NativeCKernel:
         self.c_params = c_params
         self._size_sources = dict(size_sources)
         self._size_checks = tuple(size_checks.items())
+        self._affine_extents = tuple(affine_extents)
+        self._size_expr_refs = (
+            dict(size_expr_refs) if size_expr_refs is not None else {}
+        )
         self._offset_to_ragged = dict(offset_to_ragged_param)
         self._term_param_names = term_param_names
         self._term_params = dict(term_params)
@@ -845,9 +993,15 @@ class NativeCKernel:
 
         # Map each pointer arg name -> {axis_idx: stride_dtype} for explicit strides.
         pointer_names = {p.name for p in c_params if p.is_pointer}
+        term_param_set = set(term_param_names)
         stride_axes_by_array: dict[str, dict[int, Any]] = {}
         for spec in c_params:
-            if not spec.is_pointer and spec.name not in self._size_sources:
+            if (
+                not spec.is_pointer
+                and spec.name not in self._size_sources
+                and spec.name not in self._size_expr_refs
+                and spec.name not in term_param_set
+            ):
                 sm = _STRIDE_PARAM_RE.match(spec.name)
                 if sm is not None and sm.group(1) in pointer_names:
                     stride_axes_by_array.setdefault(sm.group(1), {})[
@@ -859,7 +1013,7 @@ class NativeCKernel:
         # Kind codes:
         #   0 = pointer array (dense or Rows.values)
         #   1 = ragged offsets pointer (off_*)
-        #   2 = inferred size scalar from (param_name, axis_idx)
+        #   2 = inferred/solved size scalar (direct, affine, or explicit kwarg)
         #   3 = explicit scalar argument (real/int/bool)
         #   4 = element stride scalar (<arr>_stride<ax>)
         #   5 = complex scalar argument (expanded to (re, im) via C99 ABI shim)
@@ -867,6 +1021,7 @@ class NativeCKernel:
         dispatch: list[tuple[int, str, Any, bool, str, int, Any]] = []
         array_param_order: list[str] = []
         explicit_override_names: set[str] = set()
+        required_size_params: list[str] = []
         for spec in c_params:
             if spec.is_pointer:
                 if spec.name in self._offset_to_ragged:
@@ -911,6 +1066,7 @@ class NativeCKernel:
                     )
             elif spec.name in self._size_sources:
                 explicit_override_names.add(spec.name)
+                required_size_params.append(spec.name)
                 src_param, ax_idx = self._size_sources[spec.name]
                 ctype = _DTYPE_NAME_TO_CTYPES[spec.dtype.name]
                 dispatch.append(
@@ -918,7 +1074,12 @@ class NativeCKernel:
                 )
             else:
                 sm = _STRIDE_PARAM_RE.match(spec.name)
-                if sm is not None and sm.group(1) in pointer_names:
+                if (
+                    sm is not None
+                    and sm.group(1) in pointer_names
+                    and spec.name not in self._size_expr_refs
+                    and spec.name not in term_param_set
+                ):
                     explicit_override_names.add(spec.name)
                     ctype = _DTYPE_NAME_TO_CTYPES[spec.dtype.name]
                     dispatch.append(
@@ -931,6 +1092,13 @@ class NativeCKernel:
                             int(sm.group(2)),
                             ctype,
                         )
+                    )
+                elif spec.name not in term_param_set:
+                    explicit_override_names.add(spec.name)
+                    required_size_params.append(spec.name)
+                    ctype = _DTYPE_NAME_TO_CTYPES[spec.dtype.name]
+                    dispatch.append(
+                        (2, spec.name, spec.dtype, True, spec.name, 0, ctype)
                     )
                 elif spec.dtype.kind == "c":
                     ctype = (
@@ -950,6 +1118,17 @@ class NativeCKernel:
         self._dispatch = tuple(dispatch)
         self._array_param_order = tuple(array_param_order)
         self._explicit_override_names = frozenset(explicit_override_names)
+        self._required_size_params = tuple(required_size_params)
+        self._affine_scalar_deps = tuple(
+            sorted(
+                {
+                    sym
+                    for _p, _ax, coeffs, _const, _expr in self._affine_extents
+                    for sym, _coeff in coeffs
+                    if sym in term_param_set
+                }
+            )
+        )
         # Single-slot shape-binding fast-path cache: (shape_sig, cached_scalars_map)
         self._last_shape_plan: tuple[Any, dict[str, Any], dict[str, int]] | None = None
 
@@ -994,6 +1173,8 @@ class NativeCKernel:
             ),
             scratch_pool=self._scratch_pool,
             size_conditions=self._size_conditions,
+            affine_extents=self._affine_extents,
+            size_expr_refs=self._size_expr_refs,
         )
 
     def checking_once(self, *names: str) -> NativeCKernel:
@@ -1065,24 +1246,167 @@ class NativeCKernel:
             self._written_names,
         )
 
+    def _actual_axis_extent(
+        self,
+        pname: str,
+        ax_idx: int,
+        kwargs: Mapping[str, Any],
+        unwrapped: Mapping[str, tuple[Any, Any | None]],
+    ) -> int | None:
+        if pname in unwrapped:
+            arr, off = unwrapped[pname]
+        elif pname in kwargs:
+            arr, off = _unwrap_host_array(kwargs[pname])
+        else:
+            return None
+        if ax_idx < 0:
+            if off is not None:
+                return max(0, int(off.shape[0]) - 1)
+            return int(arr.shape[0])
+        if ax_idx >= len(arr.shape):
+            raise ValueError(
+                f"argument {pname!r} of {self.name} has ndim="
+                f"{len(arr.shape)}, expected at least {ax_idx + 1}"
+            )
+        return int(arr.shape[ax_idx])
+
+    def _unresolved_sizes_message(self, missing: Sequence[str]) -> str:
+        details: list[str] = []
+        for sym in missing:
+            refs = self._size_expr_refs.get(sym, ())
+            if refs:
+                where = ", ".join(
+                    (
+                        f"{pname}.shape[{ax_idx}] (extent `{expr_str}`)"
+                        if ax_idx >= 0
+                        else f"len({pname}) (extent `{expr_str}`)"
+                    )
+                    for pname, ax_idx, expr_str in refs
+                )
+                details.append(f"{sym} appears in {where}")
+            else:
+                details.append(
+                    f"{sym} does not appear in any array parameter extent"
+                )
+        names_str = ", ".join(missing)
+        pass_hint = ", ".join(f"{sym}=..." for sym in missing)
+        plural = len(missing) > 1
+        noun = "sizes" if plural else "size"
+        pronoun = "them" if plural else "it"
+        kw_phrase = "keyword arguments" if plural else "a keyword argument"
+        return (
+            f"cannot infer {noun} {names_str} for {self.name} from array shapes: "
+            + "; ".join(details)
+            + f". Pass {pronoun} explicitly as {kw_phrase}, e.g. "
+            f"{self.name}(..., {pass_hint})."
+        )
+
     def _resolve_inferred_sizes(
         self,
         kwargs: Mapping[str, Any],
         unwrapped: Mapping[str, tuple[Any, Any | None]],
     ) -> dict[str, int]:
         sizes: dict[str, int] = {}
+
+        # 1. Bind explicit size kwargs and explicit integer scalar parameters.
+        for sname in self._required_size_params:
+            if sname in kwargs:
+                sizes[sname] = int(kwargs[sname])
+        for pname in self._term_param_names:
+            if pname in kwargs and pname not in unwrapped:
+                val = kwargs[pname]
+                if isinstance(val, int) and not isinstance(val, bool):
+                    sizes.setdefault(pname, int(val))
+                elif (
+                    hasattr(val, "item")
+                    and type(val).__module__ == "numpy"
+                    and getattr(val, "ndim", 0) == 0
+                ):
+                    item = val.item()
+                    if isinstance(item, int) and not isinstance(item, bool):
+                        sizes.setdefault(pname, int(item))
+
+        # 2. Bind direct symbolic extents (`Fin[n]` -> `n = x.shape[0]`).
         for dim_name, (src_param, ax_idx) in self._size_sources.items():
             if dim_name in kwargs:
                 sizes[dim_name] = int(kwargs[dim_name])
                 continue
-            arr, off = unwrapped[src_param]
-            if ax_idx < 0:
-                if off is not None:
-                    sizes[dim_name] = max(0, int(off.shape[0]) - 1)
-                else:
-                    sizes[dim_name] = int(arr.shape[0])
-            else:
-                sizes[dim_name] = int(arr.shape[ax_idx])
+            ext = self._actual_axis_extent(src_param, ax_idx, kwargs, unwrapped)
+            if ext is not None:
+                sizes.setdefault(dim_name, ext)
+
+        # 3. Iteratively solve affine extent equations `sum(c_i * S_i) + b == actual`.
+        if self._affine_extents:
+            eqs: list[
+                tuple[str, int, tuple[tuple[str, int], ...], int, str, int]
+            ] = []
+            for pname, ax_idx, coeffs, const, expr_str in self._affine_extents:
+                actual = self._actual_axis_extent(pname, ax_idx, kwargs, unwrapped)
+                if actual is not None:
+                    eqs.append((pname, ax_idx, coeffs, const, expr_str, actual))
+
+            progressed = True
+            while progressed:
+                progressed = False
+                for pname, ax_idx, coeffs, const, expr_str, actual in eqs:
+                    unknowns: list[tuple[str, int]] = []
+                    known_val = const
+                    for sym, coeff in coeffs:
+                        if sym in sizes:
+                            known_val += coeff * sizes[sym]
+                        else:
+                            unknowns.append((sym, coeff))
+                    if len(unknowns) == 1:
+                        sym, coeff = unknowns[0]
+                        rhs = actual - known_val
+                        axis_label = (
+                            f"{pname}.shape[{ax_idx}]"
+                            if ax_idx >= 0
+                            else f"len({pname})"
+                        )
+                        if rhs % coeff != 0:
+                            raise ValueError(
+                                f"cannot infer size {sym!r} in {self.name}: "
+                                f"{axis_label}={actual} has no integer solution "
+                                f"for extent {expr_str!r} "
+                                f"({coeff}*{sym} + {known_val} = {actual})"
+                            )
+                        solved = rhs // coeff
+                        if solved < 0:
+                            raise ValueError(
+                                f"cannot infer size {sym!r} in {self.name}: "
+                                f"{axis_label}={actual} implies negative size "
+                                f"{sym}={solved} for extent {expr_str!r}"
+                            )
+                        sizes[sym] = solved
+                        progressed = True
+
+            # 4. Verify all fully-determined affine extent equations are consistent.
+            for pname, ax_idx, coeffs, const, expr_str, actual in eqs:
+                if all(sym in sizes for sym, _coeff in coeffs):
+                    expected = const + sum(
+                        coeff * sizes[sym] for sym, coeff in coeffs
+                    )
+                    if expected != actual:
+                        axis_label = (
+                            f"{pname}.shape[{ax_idx}]"
+                            if ax_idx >= 0
+                            else f"len({pname})"
+                        )
+                        bound_desc = ", ".join(
+                            f"{sym}={sizes[sym]}" for sym, _coeff in coeffs
+                        )
+                        raise ValueError(
+                            f"extent mismatch in {self.name}: "
+                            f"{axis_label}={actual}, expected "
+                            f"{expr_str}={expected} ({bound_desc})"
+                        )
+
+        # 5. Any remaining unresolved required size symbol -> crisp TypeError.
+        missing = [s for s in self._required_size_params if s not in sizes]
+        if missing:
+            raise TypeError(self._unresolved_sizes_message(missing))
+
         return sizes
 
     def _verify_size_consistency(
@@ -1126,15 +1450,6 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
-        if self._size_conditions:
-            from loopty.ir.contract import resolve_sizes
-            from loopty.ir.size_conditions import check_size_conditions
-
-            check_size_conditions(
-                self.name,
-                self._size_conditions,
-                resolve_sizes(self._term_params, kwargs),
-            )
         if self._has_contract_checks:
             self._validate_contract(kwargs)
 
@@ -1144,6 +1459,10 @@ class NativeCKernel:
         shape_sig_parts: list[Any] | None = [] if not has_overrides else None
 
         for pname in self._array_param_order:
+            if pname not in kwargs:
+                raise TypeError(
+                    f"{self.name}() missing required argument {pname!r}"
+                )
             val = kwargs[pname]
             arr, off = _unwrap_host_array(val)
             unwrapped[pname] = (arr, off)
@@ -1162,6 +1481,11 @@ class NativeCKernel:
                 else:
                     shape_sig_parts = None
 
+        if shape_sig_parts is not None and self._affine_scalar_deps:
+            shape_sig_parts.append(
+                tuple(kwargs.get(s) for s in self._affine_scalar_deps)
+            )
+
         # Shape-binding fast path: reuse precomputed ctypes size & stride objects
         # whenever array shapes/strides/dtypes match the previous call.
         cached_scalars: dict[str, Any] | None = None
@@ -1175,6 +1499,18 @@ class NativeCKernel:
             if not has_overrides:
                 self._verify_size_consistency(unwrapped)
             sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
+
+        if self._size_conditions:
+            from loopty.ir.contract import resolve_sizes
+            from loopty.ir.size_conditions import check_size_conditions
+
+            cond_sizes = dict(resolve_sizes(self._term_params, kwargs))
+            cond_sizes.update(sizes_map)
+            check_size_conditions(
+                self.name,
+                self._size_conditions,
+                cond_sizes,
+            )
 
         c_args: list[Any] = []
         keepalive: list[Any] = []
@@ -1305,6 +1641,10 @@ class NativeCKernel:
                         new_cached_scalars[cname] = cval
                     c_args.append(cval)
             elif kind == 5:
+                if src_name not in kwargs:
+                    raise TypeError(
+                        f"{self.name}() missing required argument {src_name!r}"
+                    )
                 cpx_val = complex(kwargs[src_name])
                 c_args.append(ctype(cpx_val.real))
                 c_args.append(ctype(cpx_val.imag))
@@ -1322,6 +1662,18 @@ class NativeCKernel:
                         )
                 else:
                     axis_exprs, _tdt = self._heap_temps[cname]
+                    missing_temp = sorted(
+                        {
+                            sym
+                            for ax in axis_exprs
+                            for sym in _extent_free_names(ax)
+                            if sym not in sizes_map
+                        }
+                    )
+                    if missing_temp:
+                        raise TypeError(
+                            self._unresolved_sizes_message(missing_temp)
+                        )
                     tshape = tuple(
                         _eval_axis_extent(ax, sizes_map) for ax in axis_exprs
                     )
@@ -1335,6 +1687,10 @@ class NativeCKernel:
                 )
                 c_args.append(ptr)
             else:
+                if src_name not in kwargs:
+                    raise TypeError(
+                        f"{self.name}() missing required argument {src_name!r}"
+                    )
                 scalar_val = kwargs[src_name]
                 if expected_dt.kind in ("i", "u"):
                     c_args.append(ctype(int(scalar_val)))
@@ -1784,6 +2140,8 @@ def compile_native_c(
     (
         size_sources,
         size_checks,
+        affine_extents,
+        size_expr_refs,
         offset_to_ragged,
         term_param_names,
         heap_temps,
@@ -1817,6 +2175,8 @@ def compile_native_c(
         contract=call_contract,
         check_contract=check_contract,
         size_conditions=assumed(sched.term, sched.assumptions),
+        affine_extents=affine_extents,
+        size_expr_refs=size_expr_refs,
     )
 
 
@@ -1867,7 +2227,11 @@ def cached_native_c_kernel(
 
 
 def compile_kernel(
-    kernel: Any, schedule: Any, options: Mapping[str, Any]
+    kernel: Any,
+    schedule: Any,
+    options: Mapping[str, Any],
+    *,
+    kept_only: bool = False,
 ) -> NativeCKernel:
     """:meth:`loopty.Kernel.compile_c`: the kept kernel, or a new check and build."""
     from loopty.backends.disk_cache import cache_root
@@ -1902,6 +2266,8 @@ def compile_kernel(
         kept = _load_kept(entry)
         if kept is not None:
             return kept
+    if kept_only:
+        raise NotKept(why)
 
     from loopty.schedule import Schedule
 
