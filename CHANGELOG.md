@@ -4,10 +4,14 @@ All notable changes to loopty are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [PEP 440](https://peps.python.org/pep-0440/).
 
-## [Unreleased]
+## [0.16.0] - 2026-12-23
 
-The next release is 0.16.0. It has a breaking change to imports, and it corrects
-wrong numbers of 0.15.0. Read these two sections before you upgrade.
+This release introduces `loopty.derive` (including composable Ozaki I INT8-VNNI → FP64
+GEMM), dimension-independent primitives, ISL-verified `Schedule.ring_buffer`, the
+zero-copy Native-C host runtime, formal TLA+/Lean/read-back verification, and the
+9-package layout. It has a breaking change to module import paths (with `0.15.0`
+compatibility aliases kept through `0.16.x`), and it corrects wrong numbers of
+`0.15.0`. Read the first two sections before you upgrade.
 
 ### Breaking
 
@@ -113,27 +117,42 @@ is new too.
 
 ### Added
 
-- **Models of the plans that use memory again** (#754, `docs/plan-models.md`).
+- **`loopty.derive` mathematical derivation engine** (#709, #711, #745, #795):
+  - Unified 9-verb `derive(...)` API with pipeable `rules` across three soundness tiers and six algorithm waves (Waves A–F), documented in `docs/derive.md`.
+  - **Polynomials & recurrences**: Horner, Estrin, Paterson–Stockmeyer, Clenshaw, and Goertzel schemes; `LegendreQ`, per-point recurrence direction selection, and multi-index `growth()` analysis.
+  - **Floating-point accuracy & EFT**: error-free transformations (TwoSum/TwoProd), Kahan, Neumaier, Dot2, Cody–Waite range reduction, double-double arithmetic, and **composable Ozaki I INT8-VNNI → FP64 GEMM** with upper-triangular slicing and AVX-512 VNNI / AVX2 / portable C lowering (#795).
+  - **Interval-certified approximation**: minimax polynomials, Padé approximants, Newton/Halley refinement, Chebyshev economization (`economize`), and piecewise regime stitching (`stitch_regimes`).
+  - **Symbolic PDE recurrences & dispersion**: symbolic PDE Taylor recurrences and $2d$-cone dispersion analysis.
+  - **Series, predicates & interpolation**: Modified Lentz continued fractions, Olver's algorithm, convergence acceleration, Shewchuk exact geometric predicates, Christoffel–Darboux, log-semiring reductions, barycentric interpolation, and QR least squares.
+  - **Structured linear algebra, transforms & special sums**: Sherman–Morrison–Woodbury, cyclic tridiagonal solvers, L-BFGS, Levinson–Toeplitz, cyclic reduction, Poisson/Ewald/modular theta transforms, functional reductions, Makhoul DCT, Bluestein FFT, wavelet lifting, Filon–Levin oscillatory quadrature, addition theorems, and Regge–Racah Wigner 3j folding.
+  - **Dynamics, primitives & geometric algebra**: symplectic Verlet and Yoshida integrators, ADI splitting, counter-based RNG, Sobol Gray-code sequences, branchless sorting networks, Montgomery modular arithmetic, Morton Z-order curves, and compile-time blade-pruned Clifford algebra `Cl(p, q, r)`.
+- **Dimension-independent primitives (`loopty.ir.dim_generic`)** (#711) for authoring dimension-parametric kernels across $d$-dimensional grids and tensors.
+- **ISL-verified `Schedule.ring_buffer`** (#709, #806) with `mode="registers"` and `mode="modulo"` for streaming sliding-window storage reduction under formal dependence checking.
+- **Generic zero-copy Native-C host runtime** (#710, #722, #742):
+  - Added `loopty.backends.native_c` and `Schedule.compile_c(...)` for zero-copy host execution of compiled C kernels with affine/linear-extent size inference.
+  - Added `compile_c(kept_only=True)`, `kept_c()`, and `NotKept` to assert and enforce disk-cache-backed startup without re-tracing or re-proving.
+  - Added `Kernel.compile_c(schedule)` (#712, #722), compiling a kernel for the host and keeping the checked result on disk so a later process loads it without tracing or proving anything. The key covers the kernel's source, the functions and constants it uses, the schedule's function, the options, and the versions of what checks it; `startup` on the compiled kernel explains any miss.
+- **Unified local arrays, stack-overflow guard, & static-typing ergonomics** (#717, #720, #744):
+  - Added `loopty.local(...)` unified local-array declarations with automatic heap promotion when static stack usage exceeds 256 KiB.
+  - Added `Annotated[Arr, ...]` kernel annotation support and `docs/typing.md` for clean static checking under `ruff`, `basedpyright`, and `mypy` without config overrides.
+- **Models of the plans that use memory again** (#754, #809, `docs/plan-models.md`).
   `verified/plan_models.py` writes a small TLA+ model from a work group with
   barriers, the arena of a pipeline, an out-of-core stream or a ring buffer. TLC
   checks in CI that every read finds the right value and that all steps finish, at
   the sizes the page lists. `verified/Storage.lean` proves the arguments behind
   them for all sizes.
-- **`loopty.perf.tools.check_rounding(kernel, inputs, digits=40)`** (#713) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
-- **`require(n >= 1)` at the top of a kernel states what it needs of its sizes** (#718):
+- **Lean kernel semantics, IR validation, rewrite evidence, & distinct claim/fact types** (#751, #759, #760, #793, #798, #832):
+  - Stated kernel semantics in Lean and proved that legal reorderings preserve memory (#751, #760).
+  - Validated term well-formedness after tracing and after every transform (#759), checked every rewritten kernel (#798), separated claims from decided facts so undecided obligations are never silent (#793), and probed host C compilers for known codegen faults before the first build (#832).
+- **`loopty.perf.tools.check_rounding(kernel, inputs, digits=40)`** (#713, #726) runs a compiled kernel and the same formulas in high precision, and says where they are furthest apart: `newton: 3.1e-14 relative, in y[17]`. Needs `pip install 'loopty[precision]'`. Passing extended-precision arrays to a kernel is still refused.
+- **`require(n >= 1)` at the top of a kernel states what it needs of its sizes** (#718, #725):
   - The kernel's facts, its schedules and its generated code use the condition, and every call from Python checks it first, with a message such as `rows needs n >= 1 (kernels.py:12), and this call has n = 0`.
   - A kernel that calls another has to guarantee the other's conditions. A program takes them on.
-- **A message when a loop over a fixed count is written out many times, and `Fin.unrolled(4)`** (#716):
+- **A message when a loop over a fixed count is written out many times, and `Fin.unrolled(4)`** (#716, #724):
   - A `for s in Fin[4]` in a kernel body still records four copies of its statements. When the copies add 24 statements or more, a `PerformanceWarning` names the loop, its line, and the number of statements to check.
   - Write `Fin.loop(4)` to keep one loop, or the new `Fin.unrolled(4)` to say the copies are wanted. No existing kernel changes its meaning.
-- `Kernel.compile_c(schedule)` compiles a kernel for the host and keeps the
-  checked result on disk, so that a later process loads it without tracing or
-  proving anything (#712). The key covers the kernel's source, the functions
-  and constants it uses, the schedule's function, the options and the versions
-  of what checks it. What cannot be read for its content is checked in every
-  process, and `startup` on the compiled kernel says why.
 - **`loopty.verify.read_back.read_back(kernel)` reads the generated C and compares it
-  with the schedule** (#753):
+  with the schedule** (#753, #813):
   - It refuses C with another loop bound, stride, order of statements, operation or
     type, and a subscript that may leave its integer type. `.needs` lists the
     integer arithmetic that nothing keeps in range.
@@ -143,6 +162,9 @@ is new too.
     [What the Lean checker checks](docs/lean-meaning.md) says what is still trusted.
 
 ### Changed
+
+- **9-package architecture reorganization** (#723, #746): reorganized `src/loopty` into 9 acyclic packages (`ir`, `verify`, `backends`, `schedule`, `pipeline`, `perf`, `derive`, `stdlib`, `migrate`), reducing top-level root `.py` files from `116 → 5` (`95.7%` clutter reduction) with `11.6 ms` lazy import time and `0.15.0` compatibility aliases kept through `0.16.x`.
+- **Removed local `[tool.uv.sources]` path override for `lanky`** (#728, #743) so `pyproject.toml` resolves `lanky>=0.11.0` cleanly from PyPI out of the box.
 
 - **Transforms now refuse a result that isl refutes** (#727). `batch`,
   `split_complex`, `fold_symmetric`, `ring_buffer`, the `derive(...)` steps
@@ -184,14 +206,17 @@ is new too.
   - `expand_reduction`, and `interchange(..., accumulate=True)`, moved a sum out
     of its loop past a statement that overwrites a cell the sum reads or stores
     (#729). It is refused.
-  - `fold_symmetric` read its input once, before statements that change it (#730).
+  - `fold_symmetric` read its input once, before statements that change it (#730, #743).
     It now reads the input again after such a statement, and is refused where the
     change is in the same nest or where a fold of the rows would reorder them. A
     matrix the kernel itself writes is refused too.
   - `split_complex` stored the new real part before the imaginary part had read
-    the old one, in statements such as `x[i] = x[i] * a[i]` (#731).
+    the old one, in statements such as `x[i] = x[i] * a[i]` (#731, #743).
   - `rewrite(..., keep=...)` computed the kept sum before a nest that changes
     what the sum reads (#732). It is refused.
+- **Additional transform, template, pipeline, and backend soundness hardening** (#771, #776, #790, #799, #800, #803, #806, #807, #812, #816, #817, #821, #822, #823, #826, #833, #838, #845, #851):
+  - Checked dependences, indices, and enclosing loops before schedule steps synthesize rewritten kernels (#776), verified statements before CUDA attention templates replace a kernel (#799, #851), preserved original statement ordering across steps (#833), and renamed C/OpenCL identifiers that clash with reserved names (#790).
+  - Fixed `ring_buffer(mode="registers")` enclosing loops (#806), `alias_scratchpads` loop bounds (#807), `expand_reduction` sum sort (#812), `symplectic_split` for zero steps (#800), arena buffer lifetimes (#816), cached refutation parameters (#823), C 64-bit address arithmetic (#826), `bind` input-conversion refusal (#838), OpenCL unbuildable vectorize/atomic refusals (#845), C signed-overflow wrapping (`-fwrapv`, #817), GCC 14+ `-fsplit-loops` miscompilation (#803), and WebAssembly relaxed FMA contraction & pragma placement (#821, #822).
 - `Schedule.compile_c` kernels now check the conditions given to `Schedule.assume` at each call, as `Schedule.compiled` kernels already did.
 - With the umask 002, which Debian and Ubuntu give their users, loopty made its
   cache directory writable by the group and then refused to use it, so every
