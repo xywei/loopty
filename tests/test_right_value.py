@@ -76,7 +76,7 @@ def test_what_clang_21_returned_is_wrong() -> None:
         "clang 21.1.8 at -O3 -ffast-math returned 326. That is wrong: it has to be "
         "272. The right value is computed, not proved."
     )
-    assert judged.wrong == ((("y", (0,)), np.float32(326), Fraction(272)),)
+    assert judged.wrong == ((("y", (0,)), np.float32(326)),)
     good = right.judge({"y": np.array([272], np.float32)}, by="gcc 16.2")
     assert str(good).startswith("gcc 16.2 returned 272. That is right.")
     for bad in (np.nan, np.inf, np.nextafter(np.float32(272), np.float32(0))):
