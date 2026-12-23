@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 
-from soundness.kernels import Invalid, meaningful, parts, tidy, write
+from soundness.kernels import AWKWARD, Invalid, meaningful, parts, tidy, write
 
 __all__ = ["FAMILIES", "FITS", "family_of", "kernel_of"]
 
@@ -37,7 +37,19 @@ def _calm(rng: random.Random) -> str:
 
 
 def _complex(rng: random.Random) -> str:
-    return write(rng, "np.complex128", calm=rng.random() < 0.3)
+    """Any complex kernel, or one with products of a cell stored into itself."""
+    if rng.random() < 0.4:
+        return write(rng, "np.complex128", calm=rng.random() < 0.3)
+    body = ["for i in Fin[n]:"]
+    for _ in range(rng.choice((1, 1, 2))):
+        into, other = rng.choice(("xa", "ax", "xb", "yx"))
+        terms = [f"{into}[i]", f"{other}[i]"]
+        rng.shuffle(terms)
+        store = rng.choice(("=", "=", "+="))
+        more = rng.choice(("", "", " - b[i]", f" + 0.5 * {into}[i]"))
+        body.append(f"    {into}[i] {store} {' * '.join(terms)}{more}")
+    line = "Arr[Fin[n], np.complex128]"
+    return _text(", ".join(f"{name}: {line}" for name in "abxy"), [], body)
 
 
 def _matrix(rng: random.Random) -> str:
@@ -52,6 +64,10 @@ def _matrix(rng: random.Random) -> str:
         factors.insert(rng.randrange(3), cell)
     elif rng.random() < 0.3:
         factors.insert(rng.randrange(3), rng.choice(("b[i]", "0.5")))
+    if rng.random() < 0.25:
+        own.append("u: Arr[Fin[n], Fin[n], Real]")
+        body += ["    for r in Fin[n]:", "        u[i, r] = 2.0 * W[i, r]"]
+        factors[factors.index("W[i, j]")] = "u[i, j]"
     store = rng.choice(("y[i] =", "y[i] =", "y[i] +="))
     body.append(f"    {store} reduce_sum({' * '.join(factors)} for j in Fin[n])")
     body += _maybe(rng, 0.35, "    x[i] = 0.5 * y[i]", "    y[i] += b[i]",
@@ -99,7 +115,7 @@ def _tensor(rng: random.Random) -> str:
     body += ["        Y[i, j] = reduce_sum(A[i, r] * B[j, s] * U[r, s] "
              "for r in Fin[n] for s in Fin[n])"]
     body += _maybe(rng, 0.2, "        U[0, j] = Y[i, j]", "        Z[i, j] = Y[i, j]")
-    body += _maybe(rng, 0.35, "    U[0, i] = 0.5 * Y[i, 0]", "    B[i, 0] = 1.0",
+    body += _maybe(rng, 0.5, "    U[0, i] = 0.5 * Y[i, 0]", "    B[i, 0] = 1.0",
                    "    Z[i, i] = Y[i, 0]")
     square = "Arr[Fin[n], Fin[n], Real]"
     return _text(", ".join(f"{name}: {square}" for name in "ABUYZ"), [], body)
@@ -201,6 +217,22 @@ def _pointwise(rng: random.Random) -> str:
     return _text(", ".join(f"{name}: {line}" for name in "abcyz"), [], body)
 
 
+def _names(rng: random.Random) -> str:
+    """Arrays with names a backend uses itself, read forwards and backwards."""
+    first, second, out = rng.sample(AWKWARD, 3)
+    row = rng.choice(("", "i, "))
+    ahead = rng.choice(("m - 1 - j", "m - 1 - j", "j"))
+    loops = ["for i in Fin[n]:", "    for j in Fin[m]:"]
+    store = rng.choice(("=", "+=")) if row else "+="
+    body = [*loops, f"        {out}[{row}j] {store} "
+            f"0.5 * {first}[{row}{ahead}] + {second}[i]"]
+    body += _maybe(rng, 0.3, f"        {second}[i] = {out}[{row}j]")
+    wide = "Arr[Fin[n], Fin[m], Real]" if row else "Arr[Fin[m], Real]"
+    return _text(
+        f"{first}: {wide}, {second}: Arr[Fin[n], Real], {out}: {wide}", [], body,
+    )
+
+
 def _windows(rng: random.Random) -> str:
     """Two locals of each row, one after the other or alive together."""
     extent = rng.choice(("1", "m"))
@@ -220,7 +252,7 @@ def _windows(rng: random.Random) -> str:
 
 
 FAMILIES: dict[str, Callable[[random.Random], str]] = {
-    "general": _general, "calm": _calm, "general again": _general,
+    "general": _general, "calm": _calm, "names": _names,
     "matrix": _matrix, "history": _history, "calls": _calls, "calm again": _calm,
     "complex": _complex, "tensor": _tensor, "walk": _walk, "product": _product,
     "typed": _typed, "scoped": _scoped, "pointwise": _pointwise,

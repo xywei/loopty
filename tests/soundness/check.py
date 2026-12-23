@@ -28,7 +28,9 @@ from soundness.kernels import (
     shrink,
 )
 
-__all__ = ["Outcome", "check", "open_queue", "report", "smallest"]
+__all__ = [
+    "Outcome", "check", "is_refusal", "names", "open_queue", "report", "smallest",
+]
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,7 @@ class Outcome:
     stopped: int = 0
 
 
-def _is_refusal(error: BaseException) -> bool:
+def is_refusal(error: BaseException) -> bool:
     """Whether loopty said no, rather than fell over."""
     if type(error).__module__.partition(".")[0] in ("loopty", "lanky"):
         return True
@@ -71,7 +73,7 @@ def _raised_by_hand(frame: Any) -> bool:
 
 def _failed(stage: str, error: BaseException) -> Outcome:
     first = str(error).split("\n", 1)[0]
-    kind = "refused" if _is_refusal(error) else "broken"
+    kind = "refused" if is_refusal(error) else "broken"
     return Outcome(kind, f"{stage}: {type(error).__name__}: {first}")
 
 
@@ -218,12 +220,14 @@ def soundness_fma(x: Real, y: Real, z: Real) -> Real:
     return x * y + z
 
 
-def _names(s: Any, k: Any, queue: Any) -> dict[str, Any]:
+def names(s: Any, k: Any, queue: Any) -> dict[str, Any]:
     """What the text of a step may name."""
     from examples.steps.step_6 import two_passes
 
+    from loopty import running_max
+    from loopty.math import exp
     from loopty.perf.profiler import CalibratedDevice
-    from loopty.schedule.guards import Divisible
+    from loopty.schedule.guards import Divisible, RangeBound
 
     def staged(schedule: Any, value: Any, at: tuple) -> Any:
         plan = schedule.storage(value)
@@ -237,8 +241,9 @@ def _names(s: Any, k: Any, queue: Any) -> dict[str, Any]:
     )
     return {
         "s": s, "k": k, "np": np, "queue": queue, "T": ELEMENT, "small": small,
-        "Divisible": Divisible, "staged": staged, "fused": soundness_fma,
-        "two_passes": two_passes,
+        "Divisible": Divisible, "RangeBound": RangeBound, "staged": staged,
+        "fused": soundness_fma, "two_passes": two_passes, "exp": exp,
+        "running_max": running_max,
     }
 
 
@@ -253,6 +258,23 @@ def _differs(want: dict, got: dict) -> str:
     return ""
 
 
+def _falsely_refuted(knl: Any) -> str:
+    """A fact loopty calls false of a kernel plain Python has shown to be right.
+
+    A cell of a parameter written twice is refuted on purpose, whatever comes out.
+    """
+    from lanky.ledger import Status
+
+    from loopty.verify.typing import decided_facts
+
+    given = {name for name, _type in knl.term.params}
+    for fact in decided_facts(knl.term):
+        twice = fact.kind == "disjoint-writes" and fact.provenance["array"] in given
+        if fact.status is Status.REFUTED and not twice:
+            return f"the kernel is right, and this is refuted: {fact.statement}"
+    return ""
+
+
 def check(
     source: str,
     step: str = "s",
@@ -264,7 +286,8 @@ def check(
     """Compare a kernel after ``step`` with plain Python at every size.
 
     The interpreter runs the term the step leaves, where the step keeps the
-    arguments; the compiled kernel runs for C, or for OpenCL on ``queue``.
+    arguments; the compiled kernel runs for C, or for OpenCL on ``queue``. The
+    facts of the kernel as it stands may not say that it is wrong.
     """
     from loopty import Schedule
     from loopty.ir.interpret import interpret
@@ -277,9 +300,9 @@ def check(
             schedule = Schedule(knl, target=target)
         except Exception as error:  # noqa: BLE001 - every one is an answer
             return _failed("trace", error)
-        names = _names(schedule, knl, queue)
+        scope = names(schedule, knl, queue)
         try:
-            result = eval(step, names)  # noqa: S307 - our own text
+            result = eval(step, scope)  # noqa: S307 - our own text
             term = getattr(result, "term", None)
         except Exception as error:  # noqa: BLE001
             return _failed("step", error)
@@ -326,6 +349,8 @@ def check(
             return built
         if not compared:
             return Outcome("refused", refusal, stopped=stopped)
+        if step == "s" and (denied := _falsely_refuted(knl)):
+            return Outcome("wrong", denied)
         return Outcome("agrees", compared=compared, stopped=stopped)
 
 
