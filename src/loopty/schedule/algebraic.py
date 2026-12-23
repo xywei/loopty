@@ -581,6 +581,7 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
     import numpy as np
     import pymbolic.primitives as prim
     from lanky.ledger import Fact, Status
+    from lanky.terms import structurally_equal
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt, Term
     from loopty.ir.trace import accesses_in
@@ -715,11 +716,29 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
                     f"statement {stmt.id!r} (rel_err={err:.3e})"
                 )
             z = _real_zero(rdt)
+            re_rhs = re_expr if re_expr is not None else z
+            im_rhs = im_expr if im_expr is not None else z
+            re_reads_self = any(
+                read.array == f"{target_arr}_re"
+                and structurally_equal(read.indices, stmt.assignee.indices)
+                for read in accesses_in(re_rhs)
+            )
+            im_reads_self = any(
+                read.array == f"{target_arr}_im"
+                and structurally_equal(read.indices, stmt.assignee.indices)
+                for read in accesses_in(im_rhs)
+            )
+            re_kind = stmt.kind if re_reads_self else "assign"
+            re_exactness = stmt.exactness if re_reads_self else None
+            im_kind = stmt.kind if im_reads_self else "assign"
+            im_exactness = stmt.exactness if im_reads_self else None
             real_part = dataclasses.replace(
                 stmt,
                 id=f"{stmt.id}_re",
                 assignee=Access(f"{target_arr}_re", stmt.assignee.indices),
-                expr=re_expr if re_expr is not None else z,
+                expr=re_rhs,
+                kind=re_kind,
+                exactness=re_exactness,
                 order=(*stmt.order, 0),
             )
             last: tuple[Stmt, ...] = ()
@@ -764,7 +783,9 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
                     stmt,
                     id=f"{stmt.id}_im",
                     assignee=Access(f"{target_arr}_im", stmt.assignee.indices),
-                    expr=im_expr if im_expr is not None else z,
+                    expr=im_rhs,
+                    kind=im_kind,
+                    exactness=im_exactness,
                     order=(*stmt.order, 1),
                 )
             )
@@ -1555,6 +1576,12 @@ def _fold_symmetric_term(
     new_temporaries: list[tuple[str, ArrType]] = list(term.temporaries)
     new_binders: list[Binder] = list(term.binders)
     match_by_idx = {mc.stmt_index: mc for mc in matches}
+    unmatched_inames: set[str] = {
+        inm
+        for idx, st in enumerate(term.stmts)
+        if idx not in match_by_idx
+        for inm in st.inames
+    }
 
     # Cache folded inputs (X_name, x_j_ax) -> (u_e_name, u_o_name) and matrices
     folded_inputs: dict[tuple[str, int], tuple[str, str]] = {}
@@ -1821,13 +1848,37 @@ def _fold_symmetric_term(
                 mc,
                 {mc.k_name: H_k, mc.j_name: H_j},
             )
-            dom_out_half = _rect_isl_set(out_bounds_half, extra_params=term.sizes)
-            dom_red_half = _rect_isl_set(red_bounds_half, extra_params=term.sizes)
+            if mc.k_name in unmatched_inames:
+                ev_k = _fresh(f"{mc.k_name}_ev")
+                ev_inames = tuple(
+                    ev_k if nm == mc.k_name else nm for nm in stmt.inames
+                )
+                ev_out_bounds = [
+                    (ev_k if nm == mc.k_name else nm, ext)
+                    for nm, ext in out_bounds_half
+                ]
+                ev_red_bounds = [
+                    (ev_k if nm == mc.k_name else nm, ext)
+                    for nm, ext in red_bounds_half
+                ]
+                ev_y_idx = tuple(
+                    _replace_var_in_expr(ix, mc.k_name, Var(ev_k))
+                    for ix in mc.y_indices
+                )
+                ev_k_v = Var(ev_k)
+            else:
+                ev_inames = stmt.inames
+                ev_out_bounds = out_bounds_half
+                ev_red_bounds = red_bounds_half
+                ev_y_idx = mc.y_indices
+                ev_k_v = k_v
+            dom_out_half = _rect_isl_set(ev_out_bounds, extra_params=term.sizes)
+            dom_red_half = _rect_isl_set(ev_red_bounds, extra_params=term.sizes)
 
             u_e_sub = prim.Subscript(Var(u_e_name), mc.x_indices)
             u_o_sub = prim.Subscript(Var(u_o_name), mc.x_indices)
             e_body = _make_product(
-                (_m_sub(mp_name, k_v, j_v), *mc.other_factors, u_e_sub)
+                (_m_sub(mp_name, ev_k_v, j_v), *mc.other_factors, u_e_sub)
             )
             o_body = _make_product(
                 (_m_sub(mm_name, k_v, j_v), *mc.other_factors, u_o_sub)
@@ -1836,9 +1887,9 @@ def _fold_symmetric_term(
             new_stmts.append(
                 Stmt(
                     id=_fresh(f"{stmt.id}_even"),
-                    inames=stmt.inames,
+                    inames=ev_inames,
                     domain=dom_out_half,
-                    assignee=Access(e_name, mc.y_indices),
+                    assignee=Access(e_name, ev_y_idx),
                     expr=Reduction(
                         op="sum",
                         inames=mc.red.inames,
