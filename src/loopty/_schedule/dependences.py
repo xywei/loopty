@@ -517,6 +517,31 @@ def _cross_check(term: Term, mine: isl.Map | None) -> tuple[isl.Map | None, str]
     return mine.union(theirs), "differ from loopty.flow; checked against the union"
 
 
+def _origin_map(
+    new: _Layout, old: _Layout, origins: Sequence[tuple[str, tuple[int, ...]]]
+) -> isl.Map:
+    """Each instance of a rewritten term, to the instance it runs a part of.
+
+    ``origins`` gives, for each new statement, the old one and where the old
+    statement's loops are among the new one's.
+    """
+    pieces = []
+    for stmt_id, (old_id, places) in zip(new.stmt_ids, origins, strict=True):
+        own = len(new.coords[stmt_id])
+        rules = [f"s = {new.index(stmt_id)}", f"t = {old.index(old_id)}"]
+        rules += [f"x{k} = 0" for k in range(own, new.width)]
+        rules += [f"y{k} = x{place}" for k, place in enumerate(places)]
+        rules += [f"y{k} = 0" for k in range(len(places), old.width)]
+        source = ", ".join(["s", *(f"x{k}" for k in range(new.width))])
+        target = ", ".join(["t", *(f"y{k}" for k in range(old.width))])
+        pieces.append(
+            isl.Map(f"{{ [{source}] -> [{target}] : {' and '.join(rules)} }}")
+        )
+    mapping = _union(pieces)
+    assert mapping is not None  # a term has a statement
+    return mapping
+
+
 def _grid_axis(tag: Any, name: str) -> str | None:
     """The group or local axis a tag puts the loop ``name`` on, or ``None``."""
     from loopy.kernel.data import AutoLocalInameTagBase, GroupInameTag, LocalInameTag

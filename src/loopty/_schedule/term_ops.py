@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import islpy as isl
@@ -55,6 +55,7 @@ from loopty.lower import (
     _reduction_nesting,
 )
 from loopty.named import domains_of, with_domains
+from loopty.obligations import IslOnly
 from loopty.term import Stmt, Term
 
 if TYPE_CHECKING:
@@ -67,6 +68,7 @@ from loopty._schedule.buildable import (
 from loopty._schedule.dependences import (
     _Dep,
     _grid_axis,
+    _origin_map,
 )
 from loopty._schedule.records import (
     Step,
@@ -151,7 +153,7 @@ class _ScheduleTermMixin:
             cite=cite,
         )
         if keep is not None or into is not None:
-            from loopty.rewriting import structural
+            from loopty.rewriting import kept_reads, structural
 
             rewritten = structural(
                 rewritten,
@@ -162,6 +164,10 @@ class _ScheduleTermMixin:
                 shown=shown,
                 at=_called_at(),
             )
+            if rewritten.into is None:
+                self._refuse_early_reads(
+                    kept_reads(self._term, rewritten), text, recipe
+                )
         if rewritten.into is None:
             from loopty.rewriting import set_aside
 
@@ -272,6 +278,138 @@ class _ScheduleTermMixin:
             if loop_name in out._order:
                 out._loops.setdefault((orig_binder, None, ()), (loop_name,))
         return out
+
+    def _source_order_kept(
+        self,
+        out: Schedule,
+        origins: Sequence[tuple[str, tuple[int, ...]]],
+        text: str,
+        recipe: tuple[str, tuple, dict],
+    ) -> Any:
+        """The fact that ``out``, made by splitting statements, keeps the order.
+
+        Two instances of ``out`` that touch one cell, one of them writing it,
+        have to run as the statements they came from did. Raises
+        :class:`IllegalCast` with the first pair that does not.
+        """
+        kept = self._before.union(
+            isl.Map.identity(self._instances.get_space().map_from_set())
+        )
+        origin = _origin_map(out._layout, self._layout, origins)
+
+        def backwards(relation: isl.Map) -> isl.Map:
+            """The pairs of ``relation`` as this schedule ran them, if it did."""
+            pairs = relation.apply_domain(origin).apply_range(origin)
+            return pairs.subtract(kept).reverse().coalesce()
+
+        kinds = {"raw": "war", "war": "raw", "waw": "waw", "update": "update"}
+        old = dict(zip(out._layout.stmt_ids, origins, strict=True))
+
+        def reordered() -> Iterator[tuple[_Dep, isl.Map]]:
+            for dep in out._deps:
+                pairs = backwards(dep.relation)
+                if pairs.is_empty():
+                    continue
+                for mine in self._deps:
+                    if (mine.array, mine.kind, mine.source, mine.sink) == (
+                        dep.array,
+                        kinds[dep.kind],
+                        old[dep.sink][0],
+                        old[dep.source][0],
+                    ):
+                        yield mine, mine.relation.intersect(pairs)
+
+        total = out._deps_total
+        wrong = None if total is None else backwards(total)
+        if wrong is not None and not wrong.is_empty():
+            self._refuse_reordered(reordered(), text, recipe)
+            # a pair the statements name no dependence for
+            witness = self._pair_in(wrong)
+            first, second = self._named(*witness[:2])
+            message = f"{text} illegal: it runs {second} before {first}"
+            raise IllegalCast(
+                message,
+                witness=witness,
+                fact=self._order_fact(text, recipe, message, witness),
+                instances=self._witnessed(witness),
+            )
+        return out._order_fact(text, recipe)
+
+    def _order_fact(
+        self,
+        text: str,
+        recipe: tuple[str, tuple, dict],
+        message: str = "",
+        witness: Any = None,
+    ) -> Any:
+        """Whether the term a step left runs the dependences of the one it took."""
+        return self._fact(
+            "monotone",
+            f"the order after {text} runs every dependence of "
+            f"{self._term.name} forward",
+            status="refuted" if message else "decided",
+            witness=witness,
+            detail=(
+                "a pair that shares a cell runs in the opposite order"
+                if message
+                else "every pair that shares a cell runs in the order of the source"
+            ),
+            step=recipe,
+            reason=message,
+            term=IslOnly("statements of two terms"),
+        )
+
+    def _refuse_reordered(
+        self,
+        pairs: Iterable[tuple[_Dep, isl.Map]],
+        text: str,
+        recipe: tuple[str, tuple, dict],
+    ) -> None:
+        """Raise :class:`IllegalCast` if any of these ``pairs`` is one a step turns."""
+
+        def reordered() -> Iterator[tuple[_Dep, isl.Map, str]]:
+            for dep, relation in pairs:
+                same = isl.Map.identity(
+                    relation.get_space().domain().map_from_set()
+                )
+                relation = relation.subtract(same)
+                if not relation.is_empty():
+                    yield dep, relation, f"{dep.kind} on {dep.array}"
+
+        bad = self._first_named(reordered())
+        if bad is None:
+            return
+        message = self._render_violation(text, *bad, step=recipe[0])
+        raise IllegalCast(
+            message,
+            witness=bad[1],
+            fact=self._order_fact(text, recipe, message, bad[1]),
+            instances=self._witnessed(bad[1]),
+        )
+
+    def _refuse_early_reads(
+        self,
+        early: Mapping[str, Collection[str]],
+        text: str,
+        recipe: tuple[str, tuple, dict],
+    ) -> None:
+        """Refuse a step that reads arrays before a nest which writes them first.
+
+        ``early`` has the arrays the step reads before the nest of each
+        statement, by the statement's id.
+        """
+        nest = {stmt.id: stmt.order[:1] or stmt.id for stmt in self._term.stmts}
+        self._refuse_reordered(
+            (
+                (dep, dep.relation)
+                for dep in self._deps
+                if dep.kind == "raw"
+                and dep.array in early.get(dep.sink, ())
+                and nest[dep.source] == nest[dep.sink]
+            ),
+            text,
+            recipe,
+        )
 
     def _axis_items(
         self, over: Any, text: str
@@ -1092,6 +1230,10 @@ class _ScheduleTermMixin:
                 )
 
         out = self._from_term(expanded.after, text, recipe)
+        out._facts = (
+            *out._facts,
+            self._source_order_kept(out, expanded.origins, text, recipe),
+        )
         valid_names = set(out._order) | set(out._reductions)
         for key, names in self._loops.items():
             if isinstance(names, tuple) and names and all(

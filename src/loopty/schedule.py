@@ -4797,18 +4797,27 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self, schedule: isl.Map, deps: Sequence[_Dep] | None = None
     ) -> tuple[_Dep, tuple, str, Any] | None:
         """The first dependence the new order runs backwards, with its witness."""
+
+        def backwards() -> Iterator[tuple[_Dep, isl.Map, str]]:
+            for dep in self._deps if deps is None else deps:
+                verdict = isl_oracle.is_monotone(schedule, dep.relation)
+                if not verdict.ok:
+                    yield dep, self._violating(schedule, dep), verdict.detail
+
+        return self._first_named(backwards())
+
+    def _first_named(
+        self, backwards: Iterable[tuple[_Dep, isl.Map, str]]
+    ) -> tuple[_Dep, tuple, str, Any] | None:
+        """The dependence run backwards that a refusal names, with its witness."""
         deferred: list[tuple[_Dep, isl.Map, str]] = []
-        for dep in self._deps if deps is None else deps:
-            verdict = isl_oracle.is_monotone(schedule, dep.relation)
-            if verdict.ok:
-                continue
-            violating = self._violating(schedule, dep)
+        for dep, violating, detail in backwards:
             if not _widened(dep):
-                return dep, self._pair_in(violating), verdict.detail, None
+                return dep, self._pair_in(violating), detail, None
             real = self._real_pair(dep, violating, drawn=False)
             if real is not None:
-                return dep, real[0], verdict.detail, real[1]
-            deferred.append((dep, violating, verdict.detail))
+                return dep, real[0], detail, real[1]
+            deferred.append((dep, violating, detail))
         for dep, violating, detail in deferred:
             real = self._real_pair(dep, violating, drawn=True)
             if real is not None:

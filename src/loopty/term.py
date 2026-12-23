@@ -770,6 +770,9 @@ class ExpandedReduction:
     outer_loops: tuple[str, ...]
     inner_loops: tuple[str, ...]
     aliased_binders: tuple[tuple[Binder, str], ...]
+    #: For each statement of ``after``, in order: the statement of the term it
+    #: runs a part of, and where among its own loops that statement's loops are.
+    origins: tuple[tuple[str, tuple[int, ...]], ...]
 
 
 def _permute_isl_set(
@@ -1526,6 +1529,16 @@ def expand_reduction_term(
             new_calls = tuple(updated_calls)
 
     is_integer = f"{stmt.id}:0" in term.integer_accumulations
+    origins: list[tuple[str, tuple[int, ...]]] = []
+    for new in new_stmts:
+        if new.id in (stmt.id, zero_id):
+            renamed = exp_rename if new.id == stmt.id else zero_rename
+            places = tuple(
+                new.inames.index(renamed.get(name, name)) for name in stmt.inames
+            )
+            origins.append((stmt.id, places))
+        else:
+            origins.append((new.id, tuple(range(len(new.inames)))))
     after = replace(
         term,
         stmts=tuple(new_stmts),
@@ -1545,6 +1558,7 @@ def expand_reduction_term(
         outer_loops=outer,
         inner_loops=acc_inner,
         aliased_binders=tuple(aliased),
+        origins=tuple(origins),
     )
 
 
