@@ -7,6 +7,7 @@ not what plain Python gives. Only the last is a wrong number.
 
 from __future__ import annotations
 
+import os
 import re
 import warnings
 from collections.abc import Callable
@@ -27,7 +28,7 @@ from soundness.kernels import (
     shrink,
 )
 
-__all__ = ["Outcome", "check", "report", "smallest"]
+__all__ = ["Outcome", "check", "open_queue", "report", "smallest"]
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,9 @@ def _is_refusal(error: BaseException) -> bool:
     """Whether loopty said no, rather than fell over."""
     if type(error).__module__.partition(".")[0] in ("loopty", "lanky"):
         return True
-    if not isinstance(error, TypeError | ValueError | NotImplementedError):
+    if not isinstance(
+        error, TypeError | ValueError | AttributeError | NotImplementedError
+    ):
         return False
     frame = error.__traceback__
     while frame is not None and frame.tb_next is not None:
@@ -73,6 +76,22 @@ def _failed(stage: str, error: BaseException) -> Outcome:
 
 
 # {{{ running a compiled kernel
+
+
+def open_queue() -> Any:
+    """A queue on the device ``PYOPENCL_CTX`` names.
+
+    PoCL runs without its optimizer, which has stores run twice: issue 764.
+    """
+    import pyopencl as cl
+
+    queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+    if queue.device.platform.name == "Portable Computing Language":
+        options = os.environ.get("PYOPENCL_BUILD_OPTIONS", "")
+        if "-cl-opt-disable" not in options:
+            os.environ["PYOPENCL_BUILD_OPTIONS"] = f"{options} -cl-opt-disable".strip()
+    return queue
+
 
 #: Cells kept on each side of an array handed to compiled C, to see a write
 #: outside it.
@@ -195,7 +214,7 @@ def _adapted(source: str, sizes: dict, seed: int, result: Any, step: str) -> tup
 
 
 @library(c="fma", within=1e-14)
-def fused(x: Real, y: Real, z: Real) -> Real:
+def soundness_fma(x: Real, y: Real, z: Real) -> Real:
     return x * y + z
 
 
@@ -218,7 +237,7 @@ def _names(s: Any, k: Any, queue: Any) -> dict[str, Any]:
     )
     return {
         "s": s, "k": k, "np": np, "queue": queue, "T": ELEMENT, "small": small,
-        "Divisible": Divisible, "staged": staged, "fused": fused,
+        "Divisible": Divisible, "staged": staged, "fused": soundness_fma,
         "two_passes": two_passes,
     }
 

@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import collections
 import itertools
+import os
 import random
 
 import pytest
 
 from soundness import transforms
-from soundness.check import check, report, smallest
+from soundness.check import check, open_queue, report, smallest
 from soundness.families import FAMILIES, FITS, family_of, kernel_of
 from soundness.kernels import parts
 from soundness.known import expected_failures, known
@@ -28,13 +29,17 @@ ACCEPTED, TRIED = 3, 80
 @pytest.fixture(scope="module")
 def queue():
     cl = pytest.importorskip("pyopencl")
-    try:
-        made = cl.CommandQueue(cl.create_some_context(interactive=False))
-    except cl.Error as error:
-        pytest.skip(f"no OpenCL device: {error}")
-    if "PoCL 7.0" in made.device.platform.version:
-        pytest.skip("this PoCL miscompiles loops with a guarded store: issue 764")
-    return made
+    with pytest.MonkeyPatch.context() as patch:
+        # the option for PoCL is not for the tests of other files
+        name = "PYOPENCL_BUILD_OPTIONS"
+        patch.setenv(name, os.environ.get(name, ""))
+        try:
+            made = open_queue()
+        except cl.Error as error:
+            pytest.skip(f"no OpenCL device: {error}")
+        if "PoCL 7.0" in made.device.platform.version:
+            pytest.skip("this PoCL has stores run twice under any option: issue 764")
+        yield made
 
 
 def fail(source: str, step: str, device) -> None:
@@ -68,7 +73,7 @@ def holds(method: str, target: str, device) -> None:
     counts: collections.Counter = collections.Counter()
     for source, step in itertools.islice(steps_of(method, target), TRIED):
         outcome = check(source, step, device)
-        if outcome.kind == "wrong" and known(step) is None:
+        if outcome.kind == "wrong" and known(step, source) is None:
             fail(source, step, device)
         counts[outcome.kind] += 1
         if counts["agrees"] == ACCEPTED:

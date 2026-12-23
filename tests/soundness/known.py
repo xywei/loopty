@@ -3,7 +3,8 @@
 Each is the shrunk kernel, the step and the issue. ``test_random_kernels`` runs
 every one as a strict expected failure, so the fix of an issue fails until its
 entry here is removed. ``step`` is also a pattern: a random kernel that goes
-wrong under a step it matches is counted as this failure and not as a new one.
+wrong under a step it matches, and whose text matches ``text``, is counted as this
+failure and not as a new one.
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ class Known:
     source: str
     #: Which test runs it: on compiled C, on a device, or with a tolerance.
     run: str = "c"
+    #: Matched against the text of the kernel.
+    text: str = ""
+    #: The C compilers and CPUs do not all give the wrong result.
+    everywhere: bool = True
 
 
 KNOWN: tuple[Known, ...] = (
@@ -35,6 +40,51 @@ def f(y: Arr[Fin[n], np.int64]):
         y[n - 1 - p] = 1
         y[p] = p
 """),
+    Known(758, r"^(?!.*split_reduce).*\.running\(",
+          "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')", """\
+@kernel
+def f(a: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Real]):
+    s: Arr[Fin[n], Fin[m], Real]
+    for i in Fin[n]:
+        for j in Fin[m]:
+            s[i, j] = a[i, j]
+        y[i] = reduce_sum(s[i, j] for j in Fin[m])
+"""),
+    Known(778, r"\.split_reduce\(",
+          "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')"
+          ".split_reduce(k.y.j.outer, parts=2)", """\
+@kernel
+def f(W: Arr[Fin[n], Fin[n], Real], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in Fin[n]:
+        y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[n])
+        x[i] = 0.5
+"""),
+    Known(779, r"\.expand_reduction\(|accumulate=True", "s.expand_reduction(k.r)", """\
+@kernel
+def f(b: Arr[Fin[m], Real], y: Arr[Fin[m], Fin[n], Real]):
+    for k in Fin[m]:
+        for p in Fin[n]:
+            if 1 < m:
+                y[k, p] = reduce_sum(b[1] for q in Fin[n])
+            else:
+                y[k, p] += 1.0
+            y[k, p] += reduce_sum(1.0 for r in Fin[n])
+            y[k, p] += 1.0
+""", text=r"(?s)reduce_sum.*reduce_sum"),
+    Known(777, r"\.(compile_c|with_host_isa)\(", "s.compile_c()", """\
+@kernel
+def f(x: Arr[Fin[n], Real], z: Arr[Fin[m], Real]):
+    u: Arr[Fin[m], Real]
+    for i in Fin[n]:
+        for j in Fin[m]:
+            if j == 0:
+                u[j] = 1.0
+            elif j == 1:
+                u[j] = x[i]
+            else:
+                u[j] = u[j - 1]
+            z[j] = u[j]
+""", text=r"elif \w+ == 1:", everywhere=False),
     Known(761, r"\.tile_waterfall\(", "s.tile_waterfall('i', widths=(4, 2, 1))", """\
 @kernel
 def f(b: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
@@ -88,11 +138,14 @@ def expected_failures(run: str) -> list:
     """The entries as parameters of a test, each a strict expected failure."""
     return [
         pytest.param(bug, id=f"issue {bug.issue}", marks=pytest.mark.xfail(
-            strict=True, reason=f"issue {bug.issue}"))
+            strict=bug.everywhere, reason=f"issue {bug.issue}"))
         for bug in KNOWN if bug.run == run
     ]
 
 
-def known(step: str) -> Known | None:
+def known(step: str, source: str) -> Known | None:
     """The open issue a wrong result of ``step`` belongs to, if there is one."""
-    return next((bug for bug in KNOWN if re.search(bug.pattern, step)), None)
+    return next((
+        bug for bug in KNOWN
+        if re.search(bug.pattern, step) and re.search(bug.text, source)
+    ), None)

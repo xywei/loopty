@@ -249,7 +249,10 @@ def kernel_of(seed: int) -> str:
     while True:
         try:
             source = make(rng)
-            if parts(source).written and meaningful(source):
-                return tidy(source)
+            if not parts(source).written or not meaningful(source):
+                continue
+            source = tidy(source)
+            if meaningful(source):  # an array less is other numbers in the rest
+                return source
         except Invalid:
             continue
