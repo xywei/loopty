@@ -10,6 +10,8 @@ import dataclasses
 import importlib
 import itertools
 import os
+import random
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -177,7 +179,44 @@ CERTIFIED = {
     "a parallel loop": lambda: Schedule(kernels.matvec).tag(
         kernels.matvec.loops.i, "threads"
     ),
+    "a parallel loop in lanes": lambda: Schedule(certificates.matmul).simd(
+        certificates.matmul.loops.j
+    ),
+    "unroll": lambda: Schedule(certificates.matmul).unroll(
+        certificates.matmul.loops.j, 4
+    ),
+    "a zero that no read sees": lambda: Schedule(certificates.stages),
+    "fuse": lambda: _fused(),
+    "fuse one step behind, and split": lambda: _behind().split(
+        certificates.staggered.twice.i, 8
+    ),
 }
+
+
+def _fused() -> Schedule:
+    k = certificates.stages
+    return Schedule(k).fuse(k.twice.i, k.more.i)
+
+
+def _behind() -> Schedule:
+    k = certificates.staggered
+    return Schedule(k).fuse(k.twice.i, k.neighbours.i, shift=1)
+
+
+def _expanded(k: Any = kernels.matvec) -> Schedule:
+    return Schedule(k).expand_reduction(k.loops.j)
+
+
+def _regrouped() -> Schedule:
+    j = kernels.matvec.loops.j
+    return _expanded().split(j, 4).interchange(j.inner, j.outer)
+
+
+def expansion(k: Any = kernels.matvec) -> Certificate:
+    """The certificate of a sum written out."""
+    new = _expanded(k).term
+    evidence = evidence_of(new)
+    return written(evidence.source, new, evidence.record)
 
 
 def _split() -> Schedule:
@@ -196,8 +235,32 @@ def test_lean_certifies_for_all_sizes(name: str, lean: None) -> None:
     assert result.certified, str(result)
     (step,) = result.steps
     assert step.seconds > 0
+    assert not step.exact
     if "parallel" in name:
         assert "(.loop true" in step.certificate.target.code
+
+
+@pytest.mark.lean
+def test_a_sum_added_up_where_it_is_stored(lean: None) -> None:
+    """Without a value there before nothing is regrouped, with one the sum is."""
+    result = _expanded().certify()
+    assert result.certified, str(result)
+    assert not result.steps[-1].exact
+    assert "the old sum in y was added up in the type of y" in str(result)
+    result = _expanded(certificates.residual).certify()
+    assert result.certified, str(result)
+    assert result.steps[-1].exact == ("r",)
+    assert "certified in exact arithmetic, since the sum in r is" in str(result)
+
+
+@pytest.mark.lean
+def test_a_sum_in_another_order_is_exact_arithmetic(lean: None) -> None:
+    result = _regrouped().certify()
+    assert result.certified, str(result)
+    expanded, moved = result.steps
+    assert not expanded.exact and moved.exact == ("y",)
+    text = moved.certificate.lean()
+    assert "(allowed : certificate.Allows I)" in text
 
 
 @pytest.mark.lean
@@ -320,6 +383,62 @@ def test_lean_refuses_a_loop_that_may_not_be_parallel(lean: None) -> None:
 
 
 @pytest.mark.lean
+def test_lean_refuses_a_zero_that_is_read(lean: None) -> None:
+    """Of a zero left out, every read of the array has to name a later store."""
+    found = of(_fused())
+    assert found.fills == ("y",) and len(found.gone) == 1
+    (seen,) = found.seen
+    unseen = "every value of y is stored before it is read"
+    refused(dataclasses.replace(found, seen=()), unseen)
+    (image,) = seen.images
+    ahead = dataclasses.replace(image, loops=(f"(.add {image.loops[0]} (.const 1))",))
+    wrong = dataclasses.replace(seen, images=(ahead,))
+    refused(dataclasses.replace(found, seen=(wrong,)), unseen)
+    refused(dataclasses.replace(found, fills=()), "stores in an array that is kept")
+
+
+@pytest.mark.lean
+def test_lean_refuses_loops_fused_too_early(lean: None) -> None:
+    """The second statement reads a cell ahead, and no longer runs a step behind."""
+    found = of(_behind())
+    place = found.places[1]
+    refused(
+        changed(found, "places", 1, dataclasses.replace(place, loops=("(.var 1)",))),
+        "new statement 1",
+    )
+
+
+@pytest.mark.lean
+def test_lean_refuses_a_sum_put_elsewhere(lean: None) -> None:
+    found = expansion()
+    (move,) = found.moves
+    refused(dataclasses.replace(found, moves=()), "new statement")
+    refused(
+        dataclasses.replace(found, moves=(dataclasses.replace(move, array="x"),)),
+        "a sum cannot be added up where it is stored",
+    )
+    # What was in the cell is added first now, which regroups the sum.
+    found = expansion(certificates.residual)
+    (move,) = found.moves
+    assert move.exact
+    refused(
+        dataclasses.replace(found, moves=(dataclasses.replace(move, exact=False),)),
+        "a sum cannot be added up where it is stored",
+    )
+
+
+@pytest.mark.lean
+def test_lean_refuses_a_regrouped_sum_that_is_not_named(lean: None) -> None:
+    found = of(_regrouped())
+    assert found.sums == ("y",)
+    refused(dataclasses.replace(found, sums=()), "the order at y")
+    # Any order is not at the same time.
+    code = found.target.code.replace("(.loop false", "(.loop true")
+    target = dataclasses.replace(found.target, code=code)
+    refused(dataclasses.replace(found, target=target), "one after the other")
+
+
+@pytest.mark.lean
 def test_lean_refuses_a_proof_that_rests_on_an_axiom(
     lean: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,16 +456,28 @@ def test_lean_refuses_a_proof_that_rests_on_an_axiom(
 
 
 def test_a_step_without_a_rule_is_not_certified_by_name() -> None:
-    k = kernels.matvec
-    result = Schedule(k).expand_reduction(k.loops.j).certify()
+    k = certificates.stages
+    result = _fused().contract(k.y).certify()
     assert not result.certified
-    step = result.steps[0]
-    assert step.verdict == "not certified"
-    assert "expand_reduction" in step.step and step.certificate is None
+    (step,) = result.steps
+    assert (step.verdict, step.reason) == (
+        "not certified",
+        "no rule covers contract: it puts values in other cells",
+    )
+    assert "contract" in step.step and step.certificate is None
+    k = kernels.matvec
     split = Schedule(k).split(k.loops.j, 4).certify().steps[-1]
     assert (split.verdict, split.reason) == (
         "not certified", "it changes the loop of a sum"
     )
+
+
+def test_another_precision_is_not_certified() -> None:
+    """Its kernel has no record of the one it was made from."""
+    k = certificates.matmul
+    made = Schedule(k).split(k.loops.i, 4).precision("fp32", strict=False)
+    first = made.certify().steps[0]
+    assert (first.step, first.verdict) == ("precision", "not certified")
 
 
 def test_a_kernel_that_reads_its_subscripts_is_not_certified() -> None:
@@ -373,6 +504,76 @@ def test_without_lean_nothing_is_certified(monkeypatch: pytest.MonkeyPatch) -> N
     assert not result.certified
     assert result.steps[0].verdict == "not checked"
     assert result.steps[0].certificate is not None
+
+
+# }}}
+
+
+# {{{ the table of transforms
+
+
+def test_the_table_has_every_transform_once() -> None:
+    """``docs/lean-meaning.md`` says of each what the code here does with it."""
+    from soundness import transforms
+
+    builds = {"compile", "compile_c", "compiled", "launch", "part", "storage"}
+    reads = {k for k, why in transforms.NOT_TRIED.items() if why == transforms._READS}
+    methods = set(transforms.public_methods()) - builds - reads
+    lists = [set(cert.RULES), set(cert.SHORTHAND), set(cert.NO_RULE)]
+    assert set().union(*lists) == methods
+    assert sum(map(len, lists)) == len(methods)
+    for name, steps in cert.SHORTHAND.items():
+        assert set(steps) <= set(cert.RULES), name
+
+    page = Path(__file__).resolve().parent.parent / "docs" / "lean-meaning.md"
+    rows = re.findall(
+        r"^\| `(\w+)` \| (certified|tested only|not covered) \| (.+) \|$",
+        page.read_text(encoding="utf-8"), re.MULTILINE,
+    )
+    assert [name for name, _, _ in rows] == sorted(methods)
+    for name, status, why in rows:
+        if name in cert.NO_RULE:
+            untried = transforms.NOT_TRIED.get(name) == transforms._CUDA
+            assert status == ("not covered" if untried else "tested only"), name
+            assert why.startswith(cert.NO_RULE[name]), name
+        else:
+            assert status == "certified", name
+
+
+@pytest.mark.parametrize("method", sorted(set(cert.NO_RULE) - {"specialize"}))
+def test_a_step_without_a_rule_never_leaves_a_certificate(
+    method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the generated kernels: one verdict at least says that no rule covers it."""
+    from soundness import transforms
+    from soundness.check import names
+    from soundness.families import FITS, family_of, kernel_of
+    from soundness.kernels import load, parts
+
+    if method not in transforms.STEPS:
+        pytest.skip("the generated kernels have no such step for C")
+    monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    tried = 0
+    for seed in range(200):
+        if method not in FITS.get(family_of(seed), (method,)):
+            continue
+        source = kernel_of(seed)
+        steps = transforms.steps_for(method, parts(source), random.Random(seed), "c")
+        for step in steps[:3]:
+            try:
+                k = load(source)
+                schedule = Schedule(k)
+                made = eval(step, names(schedule, k, None))  # noqa: S307 - our text
+            except Exception:  # noqa: BLE001, S112 - loopty does not take it
+                continue
+            if not isinstance(made, Schedule):
+                pytest.skip("it makes no schedule, and there is nothing to certify")
+            verdicts = [each.verdict for each in made.certify().steps]
+            assert "not certified" in verdicts, f"{step} of\n{source}"
+            tried += 1
+        if tried >= 3:
+            return
+    assert tried, "no generated kernel takes the step"
 
 
 # }}}

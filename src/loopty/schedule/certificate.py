@@ -952,39 +952,40 @@ _LOOP_STEPS = frozenset({
 #: The steps a certificate can be written for.
 RULES = _LOOP_STEPS | {"expand_reduction"}
 
-_CELLS = "it gives values other cells"
-_ANOTHER = "it computes something else, or the same by other operations"
-_CHOICE = "it makes several programs, and a check that chooses one"
-_CUDA = "it asks for a CUDA instruction the Lean syntax does not have"
+_CELLS = "it puts values in other cells"
+_OTHER = "it computes with other operations"
+_PARTS = "it adds up the parts of a sum on their own"
+_CHOICE = "it makes several programs and a check that chooses one"
+_CUDA = "it asks for a CUDA instruction that the Lean syntax does not have"
 
 #: The steps without a rule, and why.
 NO_RULE = {
     **dict.fromkeys((
         "alias_scratchpads", "cache_local", "cache_private", "contract",
-        "materialize", "pack", "ring_buffer", "running", "set_memory", "storage",
-        "split_complex",
+        "materialize", "pack", "ring_buffer", "set_memory", "split_complex",
     ), _CELLS),
     **dict.fromkeys((
-        "fold_symmetric", "implement", "offset", "part", "precision", "precompute",
-        "quantize", "realize", "rewrite", "split_reduce", "substitute", "tabulate",
-    ), _ANOTHER),
+        "fold_symmetric", "implement", "offset", "precompute",
+        "quantize", "realize", "rewrite", "running", "substitute", "tabulate",
+    ), _OTHER),
+    **dict.fromkeys(("parallel_reduce", "split_reduce"), _PARTS),
     **dict.fromkeys(("fast_path", "specialize_when"), _CHOICE),
     **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
     "atomic": "it lets two updates of one cell run at once",
     "batch": "it runs a copy of the kernel for each index of a new axis",
-    "beside": "it runs calls at the same time on groups of their own",
-    "parallel_reduce": "it adds up the parts of a sum on their own",
+    "beside": "it runs calls at the same time in groups of their own",
+    "fuse_stages": "it is a `fuse`, then a `contract` of the arrays in between",
+    "precision": "it computes with other types",
     "specialize": "it starts from another kernel",
     "tile_waterfall": "it gives a statement a loop for each part of its domain",
 }
 
-#: The steps that are short for others, whose rules hold.
+#: The steps that are short for steps with a rule.
 SHORTHAND = {
-    "auto_tile": "tile",
-    "fuse_stages": "fuse, contract and tags",
-    "parallel_for": "split and tags",
-    "retarget": "the steps taken so far",
-    "vectorize": "split and simd",
+    "auto_tile": ("split", "interchange", "unroll", "simd", "parallel"),
+    "parallel_for": ("split", "on_groups", "on_items"),
+    "retarget": (),
+    "vectorize": ("split", "simd"),
 }
 
 
@@ -999,6 +1000,8 @@ def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
     from loopty.verify.isl_bridge import aff_to_expr
 
     first = schedule._first()
+    if getattr(schedule, "_workgroup_plan", None) is not None:
+        raise NoRule("the size of a work group is chosen at the launch")
     if schedule._outside:
         raise NoRule("a sum runs outside the loops of its statement")
     if schedule._sums != first._sums:
@@ -1239,7 +1242,12 @@ class Certified:
         if not self.steps:
             said.append("  no step was taken")
         elif self.certified:
-            said.append(f"  Not proved, but trusted: {TRUSTED}.")
+            moves = [x for step in self.steps for x in step.certificate.moves]
+            alike = dict.fromkeys(x.array for x in moves if not x.exact)
+            said.append(f"  Not proved, but trusted: {TRUSTED}" + "".join(
+                f", and the old sum in {array} was added up in the type of {array}"
+                for array in alike
+            ) + ".")
         return "\n".join(said)
 
 
@@ -1269,6 +1277,11 @@ def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
             continue
         old, record = evidence.source, evidence.record
         one(record.step, lambda: written(old, new, record))  # noqa: B023
+    if schedule._precision_report is not None:  # a kernel of its own, with no record
+        verdicts.append(Verdict(
+            "precision", "not certified",
+            f"no rule covers precision: {NO_RULE['precision']}",
+        ))
     steps = _loop_steps(schedule)
     unknown = [name for name in dict.fromkeys(steps) if name not in _LOOP_STEPS]
     if unknown:

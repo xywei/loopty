@@ -18,7 +18,12 @@ open Loopty
 #print axioms checkCode_sound
 #print axioms check_sound
 #print axioms Code.mem_trace
-#print axioms Certificate.sound
+#print axioms runAll_without
+#print axioms Code.inPlace_same
+#print axioms Certificate.reorders_sound
+#print axioms Certificate.leavesOut_sound
+#print axioms Certificate.one_at_a_time
+#print axioms Certificate.same_memory_but
 #print axioms Certificate.same_memory
 #print axioms holds_of_open
 #print axioms Examples.matvec_accepted

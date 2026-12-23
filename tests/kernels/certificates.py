@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel
+from loopty import Arr, Fin, kernel, program, reduce_sum
 
 
 @kernel
@@ -30,3 +30,35 @@ def twice(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
 def more(y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):
     for i in y.dom:
         z[i] = y[i] + 1
+
+
+@kernel
+def neighbours(y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):
+    for i in z.dom:
+        if i + 1 < z.dom.size:
+            z[i] = y[i] + y[i + 1]
+
+
+@program
+def stages(x, z):
+    """Two calls, whose loops can be one."""
+    y = Arr.zeros_like(x)
+    twice(x, y)
+    more(y, z)
+
+
+@program
+def staggered(x, z):
+    """Two calls: the second reads one cell ahead."""
+    y = Arr.zeros_like(x)
+    twice(x, y)
+    neighbours(y, z)
+
+
+@kernel
+def residual(
+    A: Arr[Fin[m], Fin[n], Real], x: Arr[Fin[n], Real], r: Arr[Fin[m], Real]
+):
+    """A sum that is added to what is there."""
+    for i in r.dom:
+        r[i] += reduce_sum(A[i, j] * x[j] for j in x.dom)
