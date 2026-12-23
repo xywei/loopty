@@ -125,11 +125,14 @@ _EXPORTS = {
     "scratch": "loopty.ir.arr",
     "skill_path": "loopty._skill",
     "stream_batches": "loopty.pipeline.launches",
+    # Importable, and not in __all__, which is held to its present size.
+    "strict": "loopty.verify.decided",
     "table": "loopty.ir.table",
     "tested": "loopty.verify.tested",
     "trace": "loopty.ir.trace",
     "trace_precision": "loopty.verify.precision",
     "upstream": "loopty.verify.upstream",
+    "waive": "loopty.verify.decided",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when), but omitted from __all__.
     "when": "loopty.ir.trace",
@@ -389,6 +392,8 @@ if TYPE_CHECKING:
         fuse_kernels,
     )
     from loopty.schedule.streaming import IllegalStreaming, running_max
+    from loopty.verify.decided import strict as strict
+    from loopty.verify.decided import waive as waive
     from loopty.verify.isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
     from loopty.verify.oracle import IslOracle
     from loopty.verify.rewriting import IllegalRewrite

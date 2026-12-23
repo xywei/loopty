@@ -173,6 +173,24 @@ jobs:
         working-directory: loopty
         run: uv run --no-sync pytest -q
 
+      # A build of the library that rests on a fact nobody proved is refused
+      # in strict mode, which loopty 0.17 makes the default.
+      - name: Build the library in strict mode
+        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+        working-directory: loopty
+        env:
+          LOOPTY_STRICT: "1"
+        run: |
+          uv run --no-sync python scripts/undecided_facts.py library --strict
+          uv run --no-sync pytest -q STRICT_TESTS
+
+      - name: Check that a claim is not a decided fact for a type checker
+        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+        working-directory: loopty
+        run: |
+          uv pip install mypy==1.18.2
+          uv run --no-sync pytest -q tests/test_undecided_facts.py -k type_checker
+
       - name: Smoke the crossing
         if: ${{ matrix.smoke }}
         working-directory: loopty

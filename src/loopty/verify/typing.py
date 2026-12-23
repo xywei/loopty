@@ -19,6 +19,15 @@ from loopty.ir import flow
 from loopty.ir.source import Named
 from loopty.ir.term import Argument, ArrType, FiberSelector, Term, commutes
 from loopty.ir.trace import accesses_in, reductions_in
+from loopty.verify.decided import (
+    CAUSE,
+    Cause,
+    Claim,
+    DecidedFact,
+    Outcome,
+    require_decided,
+    why_not,
+)
 from loopty.verify.obligations import (
     Stated,
     argument_obligation,
@@ -415,7 +424,7 @@ def in_bounds_facts(
                         statement=f"{subject} is in bounds{each}",
                         term=None,
                         status=Status.ASSUMED,
-                        provenance={"reason": f"no isl form: {exc}", **layout},
+                        provenance={**why_not(exc), **layout},
                         where=stmt.where,
                         owner=owner,
                     )
@@ -430,6 +439,7 @@ def in_bounds_facts(
                         term=None,
                         status=Status.ASSUMED,
                         provenance={
+                            CAUSE: Cause.NOT_AFFINE.value,
                             "reason": (
                                 "the index is not quasi-affine and its type does "
                                 "not bound it, so isl is not asked"
@@ -1056,12 +1066,20 @@ def _conjuncts_of(condition: Any) -> list[Any]:
     return [condition]
 
 
+def _unasked(exc: Exception, not_affine: str) -> dict[str, str]:
+    """Why a rule has no question for isl; ``not_affine`` says so where that is why."""
+    why = why_not(exc)
+    if isinstance(exc, flow.NonAffine):
+        why["reason"] = not_affine
+    return why
+
+
 def _is_widened(relation: isl.Map, indices: Sequence[Any]) -> bool:
     """Whether the access map was widened to every cell rather than computed."""
     try:
         return not relation.range().is_bounded()
-    except Exception:  # pragma: no cover - isl always answers this
-        return False
+    except Exception:  # noqa: BLE001 - not known to be exact, then
+        return True
 
 
 # }}}
@@ -1192,11 +1210,10 @@ def element_sort_facts(
             outside = relation.intersect_range(points.complement()).domain()
             outside = flow.assume_sizes(outside, sizes)
         except Exception as exc:  # noqa: BLE001 - an unstatable rule is ASSUMED
-            why = (
+            why = _unasked(
+                exc,
                 "the value is not quasi-affine and its type does not say it is "
-                f"a point of {sort}, so isl is not asked"
-                if isinstance(exc, flow.NonAffine)
-                else f"no isl form: {exc}"
+                f"a point of {sort}, so isl is not asked",
             )
             facts.append(
                 Fact(
@@ -1205,7 +1222,7 @@ def element_sort_facts(
                     statement=statement,
                     term=None,
                     status=Status.ASSUMED,
-                    provenance={**common, "reason": why},
+                    provenance={**common, **why},
                     where=stmt.where,
                     owner=owner,
                 )
@@ -1239,10 +1256,8 @@ def element_sort_facts(
 def _settled_stores(source: Term, facts: Sequence[Fact]) -> dict[str, Fact]:
     """Writes proved for their actual arithmetic and all their dependencies."""
     from loopty.ir.promotion import Promotion, _weak_integers
-    from loopty.verify.oracle import IslOracle
 
     promotion = Promotion(source)
-    oracle = IslOracle()
     justified: dict[str, Fact] = {}
     remaining = []
     for fact in facts:
@@ -1254,8 +1269,7 @@ def _settled_stores(source: Term, facts: Sequence[Fact]) -> dict[str, Fact]:
             not _weak_integers(promotion.types(value)[0])
         ):
             continue
-        if oracle.can_establish(fact):
-            fact = oracle.establish(fact) or fact
+        fact = settle(fact)
         if fact.status in (Status.DECIDED, Status.PROVED):
             remaining.append(fact)
     # An index copy can depend on other writes. An assumed dependency, an
@@ -2214,6 +2228,7 @@ def write_disjointness_facts(
                         "array": footprint.array,
                         "kind": footprint.kind,
                         "native": True,
+                        CAUSE: Cause.NOT_AFFINE.value,
                         "reason": (
                             f"the cell {subscript} is read from an array, which "
                             "isl cannot follow, so the kernel's native runs "
@@ -2416,25 +2431,53 @@ def accumulating(term: Term) -> dict[str, tuple[str, ...]]:
 
 
 def kernel_definedness_facts(
-    term: Term, owner: str, *, module: str | None = None, line: int | None = None
+    term: Term,
+    owner: str,
+    *,
+    module: str | None = None,
+    line: int | None = None,
+    owed: frozenset[str] | None = None,
 ) -> list[Fact]:
-    """One fact per array a kernel reads only where it wrote it before."""
-    owed = _own_arrays(term)
-    if term.scopes or (term.temporaries and not owed):
-        return []
-    if term.temporaries:
-        import dataclasses
+    """One fact per array a kernel reads only where it wrote it before.
 
+    ``owed`` names the arrays the term makes, where they are more than a kernel's own.
+    """
+    if owed is None:
+        owed = _own_arrays(term)
+        if term.scopes or (term.temporaries and not owed):
+            return []
+    if term.temporaries:
         term = dataclasses.replace(
             term, params=(*term.params, *term.temporaries), temporaries=()
         )
     from loopty.verify.obligations import (
         defined_obligation,
         stated_writers,
+        surely_written,
         written_before,
     )
 
     facts: list[Fact] = []
+
+    def undecided(
+        array: str, places: Sequence[tuple], why: Mapping[str, str]
+    ) -> Fact:
+        """The fact of an array of the kernel's own that no question states."""
+        readers = list(dict.fromkeys(stmt.id for stmt, *_ in places))
+        storing = [s.id for s in term.stmts if s.assignee.array == array]
+        return Fact(
+            id=fact_id("definedness", owner, module=module, line=line, detail=array),
+            kind="definedness",
+            statement=_defined_text(_names(term), array, readers, storing),
+            term=None,
+            status=Status.ASSUMED,
+            provenance={
+                "array": array, "readers": readers, "writers": storing, **why,
+            },
+            where=places[0][0].where,
+            owner=owner,
+        )
+
     arrays = list(dict.fromkeys(stmt.assignee.array for stmt in term.stmts))
     for array in arrays:
         # a write under a guard isl cannot state may not have stored the cell
@@ -2442,7 +2485,7 @@ def kernel_definedness_facts(
         writers = stated_writers(
             term, [stmt for stmt in term.stmts if stmt.assignee.array == array]
         )
-        if not writers:
+        if not writers and array not in owed:
             continue
         places = [
             (stmt, tuple(indices), inames, domain)
@@ -2454,13 +2497,58 @@ def kernel_definedness_facts(
         ]
         if not places:
             continue
+        why = {
+            CAUSE: Cause.NOT_AFFINE.value,
+            "reason": (
+                f"a write of {array} is under a guard isl cannot state"
+                if not writers
+                else f"a subscript of {array} is not quasi-affine, so isl cannot "
+                "follow which cells are written"
+            ),
+        }
         try:
             found = written_before(
                 term, array, writers, places, owed=array in owed
             )
-        except Exception:  # noqa: BLE001 - a question isl cannot be asked owes nothing
-            found = None
+            if array in owed and _leaves_a_read(term, array, writers, found):
+                # What the writes left out store is not in the question, which
+                # so refutes nothing.
+                found = None
+            unshown = (
+                surely_written(
+                    term,
+                    array,
+                    [stmt for stmt in term.stmts if stmt.assignee.array == array],
+                    places,
+                )
+                if found is None and array in owed
+                else None
+            )
+            shown = unshown is not None and unshown.is_empty()
+        except Exception as exc:  # noqa: BLE001 - undecided, and said why
+            found, shown, why = None, False, why_not(exc)
         if found is None:
+            # An argument holds what the caller passed, so its reads owe nothing.
+            if array in owed:
+                fact = undecided(array, places, why)
+                if shown:
+                    provenance = {
+                        "array": array,
+                        "readers": fact.provenance["readers"],
+                        "writers": fact.provenance["writers"],
+                    }
+                    fact = dataclasses.replace(
+                        fact,
+                        term=Empty(
+                            unshown,
+                            description=(
+                                f"reads of {array} that no earlier write of it is "
+                                "shown to precede"
+                            ),
+                        ),
+                        provenance=provenance,
+                    )
+                facts.append(fact)
             continue
         question, relations = found
         readers = list(dict.fromkeys(stmt.id for stmt, *_ in places))
@@ -2504,6 +2592,17 @@ def kernel_definedness_facts(
             )
         )
     return facts
+
+
+def _leaves_a_read(
+    term: Term, array: str, writers: Sequence[Any], found: Any
+) -> bool:
+    """Whether a question that leaves out a write of ``array`` has a point."""
+    if found is None or len(writers) == sum(
+        stmt.assignee.array == array for stmt in term.stmts
+    ):
+        return False
+    return not found[0].is_empty()
 
 
 def _unwritten_read(
@@ -2597,7 +2696,7 @@ def ordering_facts(
                 statement="the source order runs every dependence forward in time",
                 term=None,
                 status=Status.ASSUMED,
-                provenance={"reason": f"no dependence relation: {exc}"},
+                provenance=why_not(exc),
                 where=where,
                 owner=owner,
             )
@@ -3345,14 +3444,19 @@ def _call_facts(
     common = {"call": call.label, "callee": call.callee, **_call_unnarrowed(call)}
     facts: list[Fact] = []
 
-    def assumed(identifier: str, kind: str, statement: str, reason: str) -> Fact:
+    def assumed(
+        identifier: str, kind: str, statement: str, why: str | Mapping[str, str]
+    ) -> Fact:
         return Fact(
             id=identifier,
             kind=kind,
             statement=statement,
             term=None,
             status=Status.ASSUMED,
-            provenance={**common, "reason": reason},
+            provenance={
+                **common,
+                **({"reason": why} if isinstance(why, str) else why),
+            },
             where=call.where,
             owner=owner,
         )
@@ -3403,11 +3507,10 @@ def _call_facts(
             reached = flow.assume_sizes(reached, sizes)
             cells = flow.assume_sizes(cells, sizes)
         except Exception as exc:  # noqa: BLE001 - an unstatable rule is ASSUMED
-            why = (
+            why = _unasked(
+                exc,
                 "the index is not quasi-affine and its type does not bound it, "
-                "so isl is not asked"
-                if isinstance(exc, flow.NonAffine)
-                else f"no isl form: {exc}"
+                "so isl is not asked",
             )
             return assumed(identifier, "in-bounds", statement, why)
         return Fact(
@@ -3673,14 +3776,17 @@ def _argument_fact(
     statement = f"{passed} {at}"
     common = {**common, "param": argument.param, "value": shown, "sort": str(base)}
 
-    def assumed(reason: str) -> Fact:
+    def assumed(why: str | Mapping[str, str]) -> Fact:
         return Fact(
             id=identifier,
             kind="argument",
             statement=statement,
             term=None,
             status=Status.ASSUMED,
-            provenance={**common, "reason": reason},
+            provenance={
+                **common,
+                **({"reason": why} if isinstance(why, str) else why),
+            },
             where=call.where,
             owner=owner,
         )
@@ -3725,10 +3831,11 @@ def _argument_fact(
         outside = flow.assume_sizes(outside, flow.size_names(term))
     except Exception as exc:  # noqa: BLE001 - an unstatable rule is ASSUMED
         return assumed(
-            f"the value is not quasi-affine and its type does not say it is a "
-            f"point of {base}, so isl is not asked"
-            if isinstance(exc, flow.NonAffine)
-            else f"no isl form: {exc}"
+            _unasked(
+                exc,
+                "the value is not quasi-affine and its type does not say it is a "
+                f"point of {base}, so isl is not asked",
+            )
         )
     return Fact(
         id=identifier,
@@ -3803,10 +3910,9 @@ def _distinct_fact(
             status=Status.ASSUMED,
             provenance={
                 **provenance,
-                "reason": (
-                    "an index of the rows is not quasi-affine, so isl is not asked"
-                    if isinstance(exc, flow.NonAffine)
-                    else f"no isl form: {exc}"
+                **_unasked(
+                    exc,
+                    "an index of the rows is not quasi-affine, so isl is not asked",
                 ),
             },
             where=call.where,
@@ -3879,11 +3985,12 @@ def facts_for(
     *,
     module: str | None = None,
     line: int | None = None,
-) -> list[Fact]:
+) -> list[Claim]:
     """Every obligation ``term`` owes, in the order the rules generate them.
 
-    Nothing is decided here: the facts isl can answer come back assumed.
-    :func:`decided_facts` generates the same facts and has isl decide them.
+    Nothing is decided here: a :class:`~loopty.verify.decided.Claim` has no
+    status. :func:`decided_facts` generates the same claims and has isl decide
+    them.
     """
     if not isinstance(owner, str):
         raise TypeError(
@@ -3897,8 +4004,6 @@ def facts_for(
     if _own_arrays(term):
         # a kernel's scratch owes what an array of its own owes: its accesses
         # in bounds, its writes distinct or in order, and every read written before
-        import dataclasses
-
         term = dataclasses.replace(
             term, params=(*term.params, *term.temporaries), temporaries=()
         )
@@ -3907,7 +4012,7 @@ def facts_for(
         for _, typ in (*term.params, *term.temporaries)
         if isinstance(typ, ArrType) and typ.layout is not None
     )
-    return [
+    rows = [
         *(fact for layout in declared for fact in layout.facts()
           if fact.kind in ("layout-in-bounds", "layout-one-for-one")),
         *in_bounds_facts(term, owner, include_temporaries=True, **key),
@@ -3922,6 +4027,7 @@ def facts_for(
         *call_facts(term, owner, **key),
         *size_condition_facts(term, owner, where, **key),
     ]
+    return [Claim(row) for row in rows]
 
 
 def decided_facts(
@@ -3931,21 +4037,93 @@ def decided_facts(
     *,
     module: str | None = None,
     line: int | None = None,
-) -> list[Fact]:
-    """The facts of :func:`facts_for`, each decided by isl where isl can.
+) -> list[DecidedFact]:
+    """The claims of :func:`facts_for`, each decided by isl where isl can.
 
-    A fact isl cannot answer stays assumed. A refuted one carries its
-    counterexample in its provenance (see :func:`refuted_text`).
+    One isl cannot answer is undecided and says why (``fact.undecided``). A
+    refuted one carries its counterexample in its provenance (see
+    :func:`refuted_text`).
     """
     return [
-        settle(fact) for fact in facts_for(term, owner, where, module=module, line=line)
+        settle(claim)
+        for claim in facts_for(term, owner, where, module=module, line=line)
     ]
 
 
-def refuted_text(facts: Collection[Fact]) -> str:
+def build_facts(term: Term, assumed: Sequence[Any] = ()) -> list[DecidedFact]:
+    """The decided facts code built from ``term`` alone can rest on.
+
+    They are :func:`decided_facts`, with what a program owes for its calls and with
+    the reads of the arrays a fusion or a program makes. A program's access is
+    proved where its call's hypotheses prove it, so of two facts of one name the
+    proved one is kept. ``assumed`` holds the conditions of the sizes a schedule
+    takes as given, which its calls check.
+    """
+    owner = term.name
+    rows: list[Fact] = []
+    if term.scopes:
+        rows += requirement_facts(term, owner)
+        rows += scoped_in_bounds_facts(term, owner)
+        rows += definedness_facts(term, owner)
+    if term.scopes or not _own_arrays(term):
+        # Between two calls definedness_facts asks, and here the reads of an array
+        # that one call alone uses, which is the callee's own.
+        asked = {row.provenance["array"] for row in rows if row.kind == "definedness"}
+        flags = {flag for flag, _message in term.checks}
+        made = frozenset(name for name, _typ in term.temporaries) - asked - flags
+        if made:
+            rows += [
+                fact
+                for fact in kernel_definedness_facts(term, owner, owed=made)
+                if fact.provenance["array"] in made
+            ]
+    kept: dict[str, DecidedFact] = {}
+    for fact in (*decided_facts(term), *(settle(Claim(row)) for row in rows)):
+        if fact.id not in kept or fact.outcome is Outcome.PROVED:
+            kept[fact.id] = fact
+    if not assumed:
+        return list(kept.values())
+    return [_settled_where(fact, term, assumed) for fact in kept.values()]
+
+
+def _settled_where(
+    fact: DecidedFact, term: Term, assumed: Sequence[Any]
+) -> DecidedFact:
+    """``fact``, asked again at the sizes ``assumed`` allows where it is not proved."""
+    from loopty.schedule.helpers import _assumption_text
+
+    question = fact.term
+    if fact.outcome is Outcome.PROVED or not isinstance(question, Empty | Subset):
+        return fact
+    sizes = {name for name, _typ in term.params} | set(term.sizes)
+    text = " and ".join(
+        f"({_assumption_text(expr, sizes, str(expr))})" for expr in assumed
+    )
+    names = sorted(sizes & flow.free_names(text))
+    given = isl.Set(f"[{', '.join(names)}] -> {{ : {text} }}")
+
+    def narrowed(obj: Any) -> Any:
+        obj = obj.align_params(given.get_space())
+        return obj.intersect_params(given.align_params(obj.get_space()))
+
+    if isinstance(question, Empty):
+        question = dataclasses.replace(question, obj=narrowed(question.obj))
+    else:
+        question = dataclasses.replace(question, small=narrowed(question.small))
+    again = settle(
+        Fact(
+            id=fact.id, kind=fact.kind, statement=fact.statement, term=question,
+            provenance=fact.provenance, where=fact.where, owner=fact.owner,
+            rests_on=fact.rests_on,
+        )
+    )
+    return again if again.outcome is Outcome.PROVED else fact
+
+
+def refuted_text(facts: Collection[DecidedFact]) -> str:
     """The refuted ones among ``facts`` with their counterexamples, or ``""``."""
     said = []
-    for fact in facts:
+    for fact in require_decided(facts):
         if fact.status is Status.REFUTED:
             reason = (fact.provenance or {}).get("reason")
             because = f" ({reason})" if reason else ""

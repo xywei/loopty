@@ -12,6 +12,7 @@ from loopty import (
     Fin,
     IslOracle,
     Schedule,
+    decided_facts,
     dims,
     facts_for,
     kernel,
@@ -73,7 +74,7 @@ def test_the_facts_use_the_condition():
 
 
 def test_the_condition_is_a_row_of_the_ledger():
-    (row,) = [f for f in facts_for(rows.term) if f.kind == "assumption"]
+    (row,) = [f for f in decided_facts(rows.term) if f.kind == "assumption"]
     assert row.statement == "n >= 1, which rows requires of its sizes"
     assert row.status is Status.ASSUMED
     assert row.where.startswith("test_size_conditions.py:")
