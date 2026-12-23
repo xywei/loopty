@@ -173,7 +173,7 @@ def require_int32(name: str, array: np.ndarray, dtype: np.dtype) -> None:
         worst = most if most > limits.max else least
         raise ValueError(
             f"{worst} in {name} does not fit in int32, which the kernel reads "
-            f"{name} as. Pass fewer cells at a time"
+            f"{name} as"
         )
 
 
