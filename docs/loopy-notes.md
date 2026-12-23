@@ -1145,9 +1145,13 @@ affine guard (`100000l * i < m`) and narrows its bounds check by it. A
 loop variable divided by a literal zero is refused by the trace, since Python
 refuses it natively where the compiled run would compute numpy's `0`, and
 so is a loop variable shifted left by a literal of 64 or more, which Python
-shifts exactly where the compiled run shifts every bit out. A
-parameter, size or loop variable named like a helper loopy or loopty defines
-is refused, as a keyword is: it shadowed the helper the kernel calls.
+shifts exactly where the compiled run shifts every bit out. An array, size,
+loop variable or scratch array whose name means something else in the target's
+code, a keyword, a macro, a type, a helper or a function the kernel calls, is
+written `v_<name>` there, and a comment at the top of the code lists the pairs
+(`backends/names.py`, where each table names its source). A caller passes it
+under its own name. isl reads the domains as text before that, so a size or a
+sum's variable named like one of isl's keywords, or outside ASCII, is refused.
 
 Signed overflow is undefined in C as well, where numpy wraps round: GCC at
 `-O3` folds `x[i] + 1 > x[i]` of an `Int` to true, and numpy wraps `2**63 -

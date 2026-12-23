@@ -33,6 +33,9 @@ from loopy.kernel.function_interface import ScalarCallable
 from loopy.target.cuda import CUDACASTBuilder
 from loopy.types import NumpyType
 
+from loopty.backends.names import SafeNames, unless_declared
+from loopty.ir.operations import CODE_DIGEST
+
 
 class _ShflXorCallable(ScalarCallable):
     """Loopy scalar callable for ``_loopty_shfl_xor(val, offset)``."""
@@ -128,6 +131,9 @@ def _cp_async_preamble_gen(preamble_info: Any) -> Any:
 class _CudaCode(CUDACASTBuilder):
     """loopy's CUDA kernel code, with half headers and warp-shuffle helpers."""
 
+    def symbol_manglers(self) -> Any:
+        return [unless_declared(each) for each in super().symbol_manglers()]
+
     def preamble_generators(self) -> Any:
         return [
             *super().preamble_generators(),
@@ -189,7 +195,7 @@ def detect_cuda_arch(device: int = 0) -> str:
     return "sm_80"
 
 
-class CudaTarget(lp.CudaTarget):
+class CudaTarget(SafeNames, lp.CudaTarget):
     """loopy's ``CudaTarget`` for one architecture, with the half types.
 
     ``loopty.backends.cuda.CudaTarget("sm_90a")`` where loopy's own would be
@@ -200,7 +206,9 @@ class CudaTarget(lp.CudaTarget):
     loopy writes them.
     """
 
-    hash_fields = (*lp.CudaTarget.hash_fields, "arch")
+    hash_fields = (*lp.CudaTarget.hash_fields, "arch", "arithmetic")
+    arithmetic = CODE_DIGEST
+    language = "cuda"
     comparison_fields = (*lp.CudaTarget.comparison_fields, "arch")
 
     def __init__(self, arch: str) -> None:

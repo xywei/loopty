@@ -559,9 +559,12 @@ def test_a_call_in_a_guard_alone_is_refused_and_beside_a_value_runs(special) -> 
     assert fact.status is Status.TESTED, fact.provenance
 
 
-def test_a_variable_named_as_the_symbol_is_refused() -> None:
-    with pytest.raises(LoweringError, match=r"jn \(a C library function the kernel"):
-        emit_code(shadowing)
+def test_a_variable_named_as_the_symbol_is_renamed_in_the_code(special) -> None:
+    assert "v_jn * jn(" in emit_code(shadowing)
+    x = np.linspace(0.1, 3.0, 13)
+    inputs = {"jn": 2.0, "x": Arr.from_numpy(x), "y": Arr.zeros(len(x))}
+    fact = LoopyExecutor().differential(shadowing, Schedule(shadowing), inputs)
+    assert fact.status is Status.TESTED, fact.provenance
 
 
 def test_compiled_bessel_is_plain_loopys_glibc_call_to_the_bit(special) -> None:

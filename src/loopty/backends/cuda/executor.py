@@ -147,6 +147,8 @@ def _signature(t_unit: Any, name: str,
     import loopy as lp
     from cgen import Collection, FunctionBody, FunctionDeclaration
 
+    from loopty.backends.names import safe_arguments
+
     programs = [p for p in lp.generate_code_v2(t_unit).device_programs
                 if p.name == name]
     if len(programs) != 1:
@@ -160,7 +162,10 @@ def _signature(t_unit: Any, name: str,
     node = node.fdecl
     while not isinstance(node, FunctionDeclaration):
         node = node.subdecl
-    params = tuple(str(decl.name) for decl in node.arg_decls)
+    named = safe_arguments(t_unit.default_entrypoint, "cuda")
+    original = {new: old for old, new in named.items()}
+    written = [str(decl.name) for decl in node.arg_decls]
+    params = tuple(original.get(param, param) for param in written)
     declared = {a.name for a in arguments}
     extra = [p for p in params if p not in declared]
     if extra:

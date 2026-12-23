@@ -1311,6 +1311,7 @@ class Compiled:
             _resolve,
             for_device,
         )
+        from loopty.backends.names import executor as safe_executor
         from loopty.pipeline.launches import LaunchPlan
         from loopty.verify.decided import basis_of
         from loopty.verify.isl_reading import declining
@@ -1377,7 +1378,7 @@ class Compiled:
                     built_kernel = for_device(
                         _with_auto_offsets(kernel, lowering), lowering, device
                     )
-                    built_executor = built_kernel.executor(exec_ctx)
+                    built_executor = safe_executor(built_kernel, exec_ctx)
                     info = self._build(built_executor)
                     if info is not None and device is not None:
                         _record_preferred_wg_multiple(info, device)
@@ -1401,7 +1402,7 @@ class Compiled:
                             built_kernel = for_device(
                                 _with_auto_offsets(kernel, lowering), lowering, device
                             )
-                            built_executor = built_kernel.executor(exec_ctx)
+                            built_executor = safe_executor(built_kernel, exec_ctx)
                             info = self._build(built_executor)
                             self._term = term
                             self._lowering = lowering
@@ -1461,7 +1462,7 @@ class Compiled:
             self._resplit_applied = False
             self._build_info = None
             if not term.temporaries:
-                self._executor = kernel.executor()
+                self._executor = safe_executor(kernel)
                 self._build(self._executor)
             else:
                 # The arrays a call moves off the stack are all of them unless
@@ -1747,6 +1748,8 @@ class Compiled:
         heap_key: frozenset[str] = frozenset(),
     ) -> Any:
         """Return the cached executor for strided, offset, and index dtype variants."""
+        from loopty.backends.names import executor as safe_executor
+
         if not strided_ranks and not offset_dtypes and not index_dtypes:
             return base_executor
         vkey: tuple[Any, ...] = (strided_ranks, offset_dtypes, index_dtypes)
@@ -1760,9 +1763,9 @@ class Compiled:
                 base_kernel, strided_ranks, offset_dtypes, index_dtypes
             )
             if self._context is not None:
-                ex = variant_kernel.executor(_inner_context(self._context))
+                ex = safe_executor(variant_kernel, _inner_context(self._context))
             else:
-                ex = variant_kernel.executor()
+                ex = safe_executor(variant_kernel)
             self._build(ex)
             self._variants[vkey] = ex
             return ex
@@ -2572,6 +2575,7 @@ class Compiled:
     ) -> Any:
         """The executor of the kernel with the arrays ``moved`` on the heap, built..."""
         from loopty.backends.executor import _off_the_stack, _quiet_parameter_finder
+        from loopty.backends.names import executor as safe_executor
         from loopty.verify.isl_reading import declining
         from loopty.verify.refusal import naming_the_fix
 
@@ -2587,7 +2591,7 @@ class Compiled:
                     naming_the_fix(self._lowering),
                     _quiet_parameter_finder(),
                 ):
-                    executor = kernel.executor()
+                    executor = safe_executor(kernel)
                 self._build(executor)
                 self._heaps[moved] = executor
             return executor
