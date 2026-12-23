@@ -2790,7 +2790,9 @@ class Kernel(_Decorated):
         )
 
         key = {"module": self.module, "line": self.line}
-        stated = rules.facts_for(term, owner=self.qualname, where=self.where, **key)
+        claims = rules.facts_for(term, owner=self.qualname, where=self.where, **key)
+        # the ledger rows, which lanky's oracles decide
+        stated = [claim.row for claim in claims]
         # A write through a subscript read from an array is decided on the
         # runs, from the cells the interpreted term wrote (collision_fact).
         native = any(

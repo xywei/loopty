@@ -817,6 +817,9 @@ def _makhoul_dct2_kernel(
             where(cast(j, np.uint32) == rev, v[j], 0.0) for j in Fin[N]
         )
         im0[i] = 0.0
+        # every cell the first pass copies back is written, whatever N is
+        re1[i] = 0.0
+        im1[i] = 0.0
 
     # 3. Iterative radix-2 Cooley-Tukey FFT
     half_buf[0] = 1
@@ -877,6 +880,9 @@ def _makhoul_dst2_kernel(
             where(cast(j, np.uint32) == rev, v[j], 0.0) for j in Fin[N]
         )
         im0[i] = 0.0
+        # every cell the first pass copies back is written, whatever N is
+        re1[i] = 0.0
+        im1[i] = 0.0
 
     half_buf[0] = 1
     for _ in Fin[log2_n]:
@@ -977,6 +983,11 @@ def _radix2_fft_kernel(
     for i in Fin[N]:
         rev = _bitrev_u32_expr(cast(i, np.uint32), shift_amt)
         idx = cast(rev, np.int64)
+        # every cell read below is written, whatever N and log2_n are
+        re0[i] = 0.0
+        im0[i] = 0.0
+        re1[i] = 0.0
+        im1[i] = 0.0
         if idx >= 0 and idx < N:
             re0[i] = x_re[idx]
             im0[i] = x_im[idx]

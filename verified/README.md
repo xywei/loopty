@@ -1,8 +1,10 @@
-# The Lean checker
+# The Lean checker, and models of shared memory
 
-These files say in core Lean what a kernel means, and prove that a legal
+The first files say in core Lean what a kernel means, and prove that a legal
 reordering leaves the same memory. [What the Lean checker
-checks](../docs/lean-meaning.md) explains them and says what is outside.
+checks](../docs/lean-meaning.md) explains them and says what is outside. The last
+three are about memory that is used again, and belong to [Models of shared
+memory](../docs/plan-models.md).
 
 | File | What it holds |
 | --- | --- |
@@ -11,18 +13,21 @@ checks](../docs/lean-meaning.md) explains them and says what is outside.
 | `Kernels.lean` | Four Loopty kernels and one scheduled kernel, written by `export.py`. |
 | `Examples.lean` | Reorderings that are accepted, and wrong ones that are refused. |
 | `Axioms.lean` | Prints what each theorem rests on. |
+| `Storage.lean` | Arenas, rings, chunks, slots and barriers, proved for all sizes. |
+| `Steps.tla` | What a TLA+ model of a plan means. |
+| `plan_models.py` | Writes such a model from a plan. |
 
 To check everything, install Lean 4.29.1 and run from this directory:
 
 ```sh
 out=$(mktemp -d)
 export LEAN_PATH="$out"
-for file in Program Reorder Kernels Examples Axioms; do
+for file in Program Reorder Kernels Examples Storage Axioms; do
   lean +leanprover/lean4:v4.29.1 -o "$out/$file.olean" "$file.lean"
 done
 ```
 
-The last file prints the axioms. They are Lean's own: `propext`,
+`Axioms.lean` prints the axioms. They are Lean's own: `propext`,
 `Classical.choice` and `Quot.sound`. CI runs the same files through
 `tests/test_lean_program.py`, which also runs the exported programs beside
 Loopty's interpreter.

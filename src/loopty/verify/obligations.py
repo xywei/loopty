@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -1004,6 +1005,175 @@ def written_before(
     if question is None:
         return None
     return question, relations
+
+
+def surely_written(
+    term: Term,
+    array: str,
+    writers: Sequence[Stmt],
+    places: Sequence[tuple],
+) -> Any | None:
+    """The reads of ``array`` that no earlier write is shown to precede, or ``None``.
+
+    This asks less than :func:`written_before`, for where that has no question. An
+    empty answer proves the fact, and a point of a set that is not empty refutes
+    nothing:
+
+    * A write under a guard isl cannot state counts for a read under the same
+      guard, at the loop values the guard names, where nothing writes what the
+      guard reads between the two. A read the guard itself makes is not under it.
+    * A write through a subscript isl cannot follow counts for nothing.
+    * A read through one is a read of any cell the array has.
+    """
+    from loopty.ir.trace.reductions import accesses_in
+
+    arrtype = term.array_types[array]
+    if any(arrtype.ragged):
+        return None
+    depth = flow.instance_space_depth(term)
+    scope_vars = tuple(Var(iname) for iname in term.scope_of(array))
+    question = None
+    for k, (stmt, indices, inames, domain) in enumerate(places):
+        if len(inames) < len(stmt.inames) or flow.fiber_parameters(term, domain):
+            return None
+        reads = flow.access_relation(inames, domain, (*scope_vars, *indices))
+        if not all(_affine(index) for index in indices):
+            cells = flow.cell_set(arrtype, indices, reflections=term.reflections)
+            cells = cells.insert_dims(isl.dim_type.set, 0, len(scope_vars))
+            reads, cells = _both(reads, cells)
+            reads = reads.intersect_range(cells)
+        missing = reads
+        in_guard = any(
+            access.array == array and tuple(access.indices) == tuple(indices)
+            for condition, _domain in stmt.path
+            for access in accesses_in(condition)
+        )
+        reading = _time_map(stmt, inames, depth)
+        for writer in writers:
+            if not all(map(_affine, writer.assignee.indices)):
+                continue
+            if flow.fiber_parameters(term, writer.domain):
+                continue
+            if in_guard and not stated_writers(term, [writer]):
+                continue
+            before = _under_one_guard(term, writer, stmt, inames)
+            if before is None:
+                continue
+            writes = flow.access_relation(
+                writer.inames, writer.domain, (*scope_vars, *writer.assignee.indices)
+            )
+            later = reading.apply_range(
+                isl.Map.lex_gt(reading.get_space().range())
+            ).apply_range(_time_map(writer, writer.inames, depth).reverse())
+            later, before = _both(later, before)
+            later, writes = _both(later.intersect(before), writes)
+            missing, covered = _both(missing, later.apply_range(writes))
+            missing = missing.subtract(covered)
+        unshown = flow.assume_sizes(missing.domain(), flow.size_names(term))
+        piece = isl.UnionSet.from_set(unshown.set_tuple_name(f"read{k}"))
+        question = piece if question is None else question.union(piece)
+    return question
+
+
+def _under_one_guard(
+    term: Term, writer: Stmt, reader: Stmt, inames: Sequence[str]
+) -> Any | None:
+    """``{ read -> write }``: the pairs whose guards isl cannot state agree.
+
+    ``None`` where a guard of ``writer`` is not one of ``reader``, or reads an array
+    that is written where isl cannot follow.
+    """
+    depth = flow.instance_space_depth(term)
+    universe = _time_map(reader, inames, depth).domain()
+    pairs = isl.Map.from_domain_and_range(
+        universe, _time_map(writer, writer.inames, depth).domain()
+    )
+    if stated_writers(term, [writer]):
+        return pairs
+    from loopty.ir.trace.reductions import accesses_in
+    from loopty.verify.typing import _conjuncts_of
+
+    def unstated(stmt: Stmt) -> dict[str, tuple[Any, str, tuple[str, ...]]]:
+        """Each guard isl cannot state, its text with loops numbered, and the loops."""
+        found: dict[str, Any] = {name: None for name, _why in stmt.unnarrowed}
+        for condition, _domain in stmt.path:
+            for part in _conjuncts_of(condition):
+                text = render(part)
+                if text in found:
+                    found[text] = (part, *_loops_numbered(text, stmt.inames))
+        return found
+
+    held = [guard for guard in unstated(reader).values() if guard is not None]
+    for guard in unstated(writer).values():
+        if guard is None:
+            return None
+        condition, shape, loops = guard
+        agreeing = None
+        for _condition, other, others in held:
+            if other != shape:
+                continue
+            same = pairs
+            for loop, matching in zip(loops, others, strict=True):
+                same = same.equate(
+                    isl.dim_type.in_, list(inames).index(matching),
+                    isl.dim_type.out, writer.inames.index(loop),
+                )
+            agreeing = same if agreeing is None else agreeing.union(same)
+        if agreeing is None:
+            return None
+        pairs = agreeing
+        for access in accesses_in(condition):
+            changed = _changed_between(term, writer, reader, inames, access)
+            if changed is None:
+                return None
+            pairs, changed = _both(pairs, changed)
+            pairs = pairs.subtract(changed)
+    return pairs
+
+
+def _loops_numbered(text: str, inames: Sequence[str]) -> tuple[str, tuple[str, ...]]:
+    """``c[i_0] == 0`` as ``c[<0>] == 0`` with ``i_0``, so that two loops compare."""
+    loops: list[str] = []
+
+    def numbered(name: re.Match[str]) -> str:
+        if name[0] not in inames:
+            return name[0]
+        if name[0] not in loops:
+            loops.append(name[0])
+        return f"<{loops.index(name[0])}>"
+
+    return re.sub(r"[^\W\d]\w*", numbered, text), tuple(loops)
+
+
+def _changed_between(
+    term: Term, writer: Stmt, reader: Stmt, inames: Sequence[str], access: Any
+) -> Any | None:
+    """``{ read -> write }``: the pairs between which the cell of ``access`` is written.
+
+    The cell is the one ``access`` reads at the write's loop values.
+    """
+    depth = flow.instance_space_depth(term)
+    reading = _time_map(reader, inames, depth)
+    writing = _time_map(writer, writer.inames, depth)
+    after = isl.Map.lex_gt(reading.get_space().range())
+    changed = isl.Map.from_domain_and_range(reading.domain(), writing.domain())
+    changed = changed.subtract(changed)
+    for stmt in term.stmts:
+        if stmt.assignee.array != access.array:
+            continue
+        if not all(map(_affine, (*access.indices, *stmt.assignee.indices))):
+            return None
+        time = _time_map(stmt, stmt.inames, depth)
+        cell = flow.access_relation(writer.inames, writer.domain, access.indices)
+        stored = flow.access_relation(stmt.inames, stmt.domain, stmt.assignee.indices)
+        stored, cell = _both(stored, cell)
+        since = time.apply_range(after).apply_range(writing.reverse())
+        since, same = _both(since, stored.apply_range(cell.reverse()))
+        until = reading.apply_range(after).apply_range(time.reverse())
+        until, since = _both(until, since.intersect(same))
+        changed, between = _both(changed, until.apply_range(since))
+        changed = changed.union(between)
+    return changed
 
 
 def defined_obligation(
@@ -3784,7 +3954,11 @@ def prove(fact: Any) -> Any:
             if not oracle.can_establish(fact):
                 continue
             result = oracle.establish(fact)
-        except Exception:  # noqa: BLE001 - a failing oracle leaves the fact as it was
+        except Exception as exc:  # noqa: BLE001 - said, and the next one is asked
+            said = f"{oracle.name}: {type(exc).__name__}: {exc}"
+            before = fact.provenance.get("declined") or []
+            before = [before] if isinstance(before, str) else list(before)
+            fact = fact.with_status(fact.status, declined=[*before, said])
             continue
         if result is None:
             continue

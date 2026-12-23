@@ -104,6 +104,7 @@ GROUPS = {
     "Evidence & search": {
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",
+        "plan-models": "Models of shared memory",
         "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",
         "precompute-search": "Precompute or recompute",

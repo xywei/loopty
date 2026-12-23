@@ -59,6 +59,11 @@ instruction. Neither changes a value. Both are `loopty.lower.C_FLAGS`, part
 of the build command and of the build cache's key. `with_host_isa()` adds
 `-march=native`, `-fno-trapping-math` and the contraction choice below.
 
+GCC 14 and later get `-fno-split-loops` as well, wherever loopty builds C. That
+pass of theirs miscompiles a loop whose first two iterations are special, at
+`-O3` ([issue 777](https://github.com/xywei/loopty/issues/777)). loopty reads the
+version from the compiler; Clang and older versions of GCC are built as before.
+
 ## Keep rounding separate from instruction selection
 
 With `contract=False` the multiply rounds before the add. With

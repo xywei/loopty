@@ -1373,6 +1373,8 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if cc is None:
         return None
+    from loopty.backends.toolchain import compiler_workarounds
+
     cores, simd_bits, warp_size = _cpu_topology()
     l3_bytes = _detect_host_l3_bytes()
     avail_ram = _detect_available_ram_bytes()
@@ -1387,6 +1389,7 @@ def _calibrate_c_compiled(*, suite: str = "standard") -> _CalibrationMeasurement
             "-ffp-contract=fast",
             "-shared",
             "-fPIC",
+            *compiler_workarounds(cc),
             str(src),
             "-o",
             str(so),
