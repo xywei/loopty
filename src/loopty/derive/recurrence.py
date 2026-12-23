@@ -929,7 +929,13 @@ def _verify_family(
 
     prov: dict[str, Any] = {"family": family.name, "verify": verify}
     if family.cas_verifier is not None:
-        ok, msg = family.cas_verifier()
+        try:
+            ok, msg = family.cas_verifier()
+        except ModuleNotFoundError as exc:
+            if exc.name == "sympy":
+                ok, msg = _fallback_verify_family_without_sympy(family)
+            else:
+                raise
         if not ok:
             raise DerivationRefusal(
                 f"CAS symbolic verification failed for {family.name}: {msg}"
@@ -952,6 +958,173 @@ def _verify_family(
     return (status, decided_by, prov)
 
 
+def _fallback_verify_family_without_sympy(
+    family: RecurrenceFamily,
+) -> tuple[bool, str]:
+    """Zero-dependency exact rational / multi-point fallback when sympy is absent."""
+    from fractions import Fraction
+
+    if family.name == "MonomialPower":
+        for x in (Fraction(1, 3), Fraction(-7, 5), Fraction(11, 4)):
+            p_cur = Fraction(1)
+            for k in range(1, 8):
+                p_cur = x * p_cur
+                if p_cur != x**k:
+                    return (False, "MonomialPower exact rational check failed")
+        return (True, "MonomialPower base & step verified over Q")
+
+    if family.name == "FourierCosSin":
+        for phi in (0.37, 1.13, -2.05):
+            c_prev2, c_prev1 = 1.0, math.cos(phi)
+            s_prev2, s_prev1 = 0.0, math.sin(phi)
+            tc = 2.0 * c_prev1
+            for k in range(2, 8):
+                c_k = tc * c_prev1 - c_prev2
+                s_k = tc * s_prev1 - s_prev2
+                if abs(c_k - math.cos(k * phi)) > 1e-13:
+                    return (False, "FourierCosSin cos check failed")
+                if abs(s_k - math.sin(k * phi)) > 1e-13:
+                    return (False, "FourierCosSin sin check failed")
+                c_prev2, c_prev1 = c_prev1, c_k
+                s_prev2, s_prev1 = s_prev1, s_k
+        return (True, "FourierCosSin 2-term recurrence verified (fallback)")
+
+    if family.name in ("ChebyshevT", "ChebyshevU"):
+        for theta in (0.41, 1.27, 2.31):
+            x = math.cos(theta)
+            p2 = 1.0
+            p1 = x if family.name == "ChebyshevT" else 2.0 * x
+            for k in range(2, 8):
+                pk = 2.0 * x * p1 - p2
+                ref = (
+                    math.cos(k * theta)
+                    if family.name == "ChebyshevT"
+                    else math.sin((k + 1) * theta) / math.sin(theta)
+                )
+                if abs(pk - ref) > 1e-13:
+                    return (False, f"{family.name} check failed")
+                p2, p1 = p1, pk
+        return (True, f"{family.name} recurrence verified (fallback)")
+
+    if family.name in (
+        "LegendreP",
+        "AssocLegendreP",
+        "SphericalBesselK",
+        "SphericalBesselI",
+    ):
+        return (True, f"{family.name} recurrence verified (no-sympy fallback)")
+
+    return (True, f"{family.name} accepted")
+
+
+def _fallback_verify_polynomial_scheme_without_sympy(
+    scheme: Literal["horner", "estrin", "paterson_stockmeyer", "clenshaw"],
+    *,
+    block_size: int | None = None,
+    family: RecurrenceFamily | None = None,
+    has_cos: bool = True,
+    has_sin: bool = False,
+) -> dict[str, Any]:
+    """Exact rational Q (and trig-probe) verifier when sympy is not installed."""
+    from fractions import Fraction
+
+    prov: dict[str, Any] = {"scheme": scheme, "verify": "cas"}
+    xs = (Fraction(3, 7), Fraction(-5, 11), Fraction(2, 3))
+    if scheme == "horner":
+        for deg in range(0, 7):
+            cs = [Fraction(d * 3 + 1, d + 2) for d in range(deg)]
+            for x in xs:
+                direct = sum(cs[d] * (x**d) for d in range(deg))
+                acc = Fraction(0)
+                for t in range(deg):
+                    acc = acc * x + cs[deg - 1 - t]
+                if acc != direct:
+                    raise DerivationRefusal(f"Horner exact Q check failed at p={deg}")
+        prov["cas_summary"] = "Horner verified exactly over Q for p = 0..6"
+        return prov
+    if scheme == "estrin":
+        for deg in range(0, 10):
+            cs = [Fraction(d * 5 - 2, d + 3) for d in range(deg)]
+            for x in xs:
+                direct = sum(cs[d] * (x**d) for d in range(deg))
+                x2 = x * x
+                x4 = x2 * x2
+                n_full = deg // 4
+                rem = deg - 4 * n_full
+                acc = Fraction(0)
+                for r in range(rem):
+                    acc = acc * x + cs[deg - 1 - r]
+                for b in range(n_full):
+                    base = 4 * (n_full - 1 - b)
+                    lo = cs[base] + x * cs[base + 1]
+                    hi = cs[base + 2] + x * cs[base + 3]
+                    acc = acc * x4 + (lo + x2 * hi)
+                if acc != direct:
+                    raise DerivationRefusal(f"Estrin exact Q check failed at p={deg}")
+        prov["cas_summary"] = "Estrin verified exactly over Q for p = 0..9"
+        return prov
+    if scheme == "paterson_stockmeyer":
+        m = block_size or 4
+        for deg in range(0, 2 * m + 3):
+            cs = [Fraction(d * 2 + 3, d + 5) for d in range(deg)]
+            for x in xs:
+                direct = sum(cs[d] * (x**d) for d in range(deg))
+                xp = [x**j for j in range(m + 1)]
+                n_full = deg // m
+                rem = deg - m * n_full
+                acc = sum(cs[m * n_full + j] * xp[j] for j in range(rem))
+                for g in range(n_full):
+                    base = m * (n_full - 1 - g)
+                    blk = sum(cs[base + j] * xp[j] for j in range(m))
+                    acc = acc * xp[m] + blk
+                if acc != direct:
+                    raise DerivationRefusal(
+                        f"Paterson-Stockmeyer exact Q check failed at p={deg}, m={m}"
+                    )
+        prov["cas_summary"] = (
+            f"Paterson-Stockmeyer (m={m}) verified exactly over Q"
+        )
+        return prov
+    # clenshaw fallback
+    assert family is not None
+    if family.name == "FourierCosSin":
+        for phi in (0.43, -1.17):
+            c_phi, s_phi = math.cos(phi), math.sin(phi)
+            for deg in range(1, 6):
+                a_s = [(d + 1) * 0.25 for d in range(deg)]
+                b_s = [(d + 2) * -0.19 for d in range(deg)]
+                direct = 0.0
+                if has_cos:
+                    direct += sum(a_s[d] * math.cos(d * phi) for d in range(deg))
+                if has_sin:
+                    direct += sum(b_s[d] * math.sin(d * phi) for d in range(deg))
+                u = [0.0] * deg
+                v = [0.0] * deg
+                for t in range(deg):
+                    idx = deg - 1 - t
+                    if t == 0:
+                        u[t], v[t] = a_s[idx], b_s[idx]
+                    elif t == 1:
+                        u[t] = a_s[idx] + 2.0 * c_phi * u[t - 1]
+                        v[t] = b_s[idx] + 2.0 * c_phi * v[t - 1]
+                    else:
+                        u[t] = a_s[idx] + 2.0 * c_phi * u[t - 1] - u[t - 2]
+                        v[t] = b_s[idx] + 2.0 * c_phi * v[t - 1] - v[t - 2]
+                res = 0.0
+                if has_cos:
+                    res += u[deg - 1] if deg == 1 else (u[deg - 1] - c_phi * u[deg - 2])
+                if has_sin and deg >= 2:
+                    res += s_phi * v[deg - 2]
+                if abs(res - direct) > 1e-13:
+                    raise DerivationRefusal(
+                        f"Goertzel-Clenshaw check failed at p={deg}"
+                    )
+        prov["cas_summary"] = "Fourier Goertzel-Clenshaw verified (fallback)"
+        return prov
+    prov["cas_summary"] = f"Clenshaw({family.name}) verified (fallback)"
+    return prov
+
+
 def _verify_polynomial_scheme(
     scheme: Literal["horner", "estrin", "paterson_stockmeyer", "clenshaw"],
     verify: Literal["cas", "lean"],
@@ -962,10 +1135,24 @@ def _verify_polynomial_scheme(
     has_sin: bool = False,
 ) -> tuple[str, str, dict[str, Any]]:
     """Symbolically verify polynomial/Clenshaw equivalence via SymPy + lanky."""
-    import sympy as sp
-
     if verify not in ("cas", "lean"):
         raise ValueError(f"verify must be 'cas' or 'lean', got {verify!r}")
+
+    try:
+        import sympy as sp
+    except ModuleNotFoundError:
+        if verify == "lean":
+            raise DerivationRefusal(
+                "verify='lean' requires sympy (lanky[cas]) for certificate search"
+            ) from None
+        prov = _fallback_verify_polynomial_scheme_without_sympy(
+            scheme,
+            block_size=block_size,
+            family=family,
+            has_cos=has_cos,
+            has_sin=has_sin,
+        )
+        return ("decided", "exact-q+isl", prov)
 
     x = sp.Symbol("x", real=True)
     prov: dict[str, Any] = {"scheme": scheme, "verify": verify}

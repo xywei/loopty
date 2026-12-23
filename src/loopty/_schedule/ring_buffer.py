@@ -309,24 +309,13 @@ def _check_isl_no_clobber(
     """
     import islpy as isl
 
-    ctx = isl.DEFAULT_CONTEXT
-    # Strictest safe condition: any write k_mid with k_w < k_mid <= k_r
-    # (for d > 0) or k_w < k_mid < k_r (always empty for d == 0) cannot
-    # satisfy (k_mid - k_w) mod window = 0.
-    # Notice: when a read at k_r executes BEFORE the write at k_r (standard
-    # recurrence u[k] = f(u[k-1], u[k-2])), k_mid runs in (k_w, k_r), so
-    # max_distance = W - 1 is safe (even if k_r - k_w == W, wait: k_mid < k_r
-    # would still allow W slots only if read precedes write, whereas for
-    # general schedules where write at k_r may precede a same-iteration reader,
-    # we enforce the uniform ring-buffer invariant: k_w < k_mid <= k_r has
-    # no collision, i.e., max_distance <= window - 1).
     upper_cmp = "<=" if any_same_iter_after_write or max_distance > 0 else "<"
     clobber_spec = (
         f"{{ [k_w, k_mid, k_r] : 0 <= k_w and k_w < k_mid and k_mid {upper_cmp} k_r "
         f"and {min_distance} <= k_r - k_w <= {max_distance} "
         f"and (k_mid - k_w) mod {window} = 0 }}"
     )
-    clobber_set = isl.Set(clobber_spec, context=ctx)
+    clobber_set = isl.Set(clobber_spec)
     if clobber_set.is_empty():
         return (True, None)
     pt = clobber_set.sample_point()
