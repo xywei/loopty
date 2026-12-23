@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 
-from soundness.kernels import Invalid, meaningful, parts, tidy, write
+from soundness.kernels import AWKWARD, Invalid, meaningful, parts, tidy, write
 
 __all__ = ["FAMILIES", "FITS", "family_of", "kernel_of"]
 
@@ -217,6 +217,22 @@ def _pointwise(rng: random.Random) -> str:
     return _text(", ".join(f"{name}: {line}" for name in "abcyz"), [], body)
 
 
+def _names(rng: random.Random) -> str:
+    """Arrays with names a backend uses itself, read forwards and backwards."""
+    first, second, out = rng.sample(AWKWARD, 3)
+    row = rng.choice(("", "i, "))
+    ahead = rng.choice(("m - 1 - j", "m - 1 - j", "j"))
+    loops = ["for i in Fin[n]:", "    for j in Fin[m]:"]
+    store = rng.choice(("=", "+=")) if row else "+="
+    body = [*loops, f"        {out}[{row}j] {store} "
+            f"0.5 * {first}[{row}{ahead}] + {second}[i]"]
+    body += _maybe(rng, 0.3, f"        {second}[i] = {out}[{row}j]")
+    wide = "Arr[Fin[n], Fin[m], Real]" if row else "Arr[Fin[m], Real]"
+    return _text(
+        f"{first}: {wide}, {second}: Arr[Fin[n], Real], {out}: {wide}", [], body,
+    )
+
+
 def _windows(rng: random.Random) -> str:
     """Two locals of each row, one after the other or alive together."""
     extent = rng.choice(("1", "m"))
@@ -236,7 +252,7 @@ def _windows(rng: random.Random) -> str:
 
 
 FAMILIES: dict[str, Callable[[random.Random], str]] = {
-    "general": _general, "calm": _calm, "general again": _general,
+    "general": _general, "calm": _calm, "names": _names,
     "matrix": _matrix, "history": _history, "calls": _calls, "calm again": _calm,
     "complex": _complex, "tensor": _tensor, "walk": _walk, "product": _product,
     "typed": _typed, "scoped": _scoped, "pointwise": _pointwise,
