@@ -126,21 +126,17 @@ def test_arenas_that_shared_a_buffer_in_use(make) -> None:
     assert explore(make())[0] == FINE
 
 
-#: Plans of open issues, as Loopty makes them. Once the issue is fixed, the plan is
-#: right or it is refused.
-OPEN = {
+#: Plans of issues that were fixed: the plan is right or it is refused.
+FIXED = {
     "772": plans.windows_aliased,
     "762": lambda: plans.restarted_ring("registers"),
 }
 
 
-@pytest.mark.parametrize("issue", OPEN)
-@pytest.mark.xfail(
-    raises=AssertionError, reason="the plan is wrong, see the issue", strict=False
-)
-def test_the_plan_of_an_open_issue(issue: str) -> None:
+@pytest.mark.parametrize("issue", FIXED)
+def test_the_plan_of_a_fixed_issue(issue: str) -> None:
     try:
-        model = OPEN[issue]()
+        model = FIXED[issue]()
     except (IllegalCast, UnsupportedStoragePlan):
         return
     assert explore(model)[0] == FINE

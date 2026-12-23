@@ -320,11 +320,14 @@ def _disk_isl_lookup(key: str | None) -> Verdict | None:
     hit = _disk_get_isl_verdict(key)
     if hit is None:
         return None
+    # The cache keeps this answer in memory too, and a verdict's parameters are the
+    # caller's to change.
+    parameters = hit["parameters"]
     return Verdict(
         hit["ok"],
         hit["witness"],
         hit["detail"],
-        hit["parameters"],
+        None if parameters is None else dict(parameters),
     )
 
 
