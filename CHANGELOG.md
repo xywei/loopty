@@ -56,6 +56,9 @@ the right numbers or refuses with the reason.
 - **`Schedule.fold_symmetric`**, on a kernel that changes the input vector or the
   matrix, or that sets a scratch value per row. A single product `y = A x` with
   separate `x` and `y` was right (#730, #734).
+- **WebAssembly, where a signed integer overflows.** `x[i] + 1 > x[i]` was true at the
+  largest integer, and is false in numpy. The C target was right in 0.15.0. Between
+  0.15.0 and this release, `Schedule.compile_c()` had the same fault (#811).
 - **`Schedule.split_complex`**, on a statement that multiplies a complex array in
   place, such as `x[i] = x[i] * a[i]`. The imaginary part was wrong. A result
   stored in another array was right (#731, #734).
@@ -65,9 +68,16 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
-- **WebAssembly, where a signed integer overflows.** `x[i] + 1 > x[i]` was true at the
-  largest integer, and is false in numpy. The C target was right in 0.15.0. Between
-  0.15.0 and this release, `Schedule.compile_c()` had the same fault (#811).
+- **A compiled `Pipeline`** (`compile_c`, `compile_opencl`, the Wasm and CUDA
+  drivers, and `pipeline_from_program`), where two buffers got the same memory
+  while one was in use. This could happen with a buffer that starts as zeros,
+  such as `Arr.zeros_like(x)` in a program, and with a buffer that a `LoopStage`
+  fills in more than one round. A chain in which every stage writes its whole
+  buffer before the next one reads it was right (#801, #802).
+- **`Pipeline.prune_dead_slices`, and `fit_budget(..., output_demand=...)`**, on a
+  pipeline with a `LoopStage` that reads a buffer row by row: only the row of the
+  last round was computed before the loop. With a loop count given at the call, a
+  count of zero could still run one round (#814).
 
 `batch`, `split_complex` and `fold_symmetric` also had a check of their result that
 could never fail (#727, #740). No other wrong number of 0.15.0 is known from it,

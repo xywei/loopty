@@ -120,13 +120,17 @@ def test_a_planted_error_is_found(name: str) -> None:
     assert explore(make())[0] == reason
 
 
+@pytest.mark.parametrize("make", [plans.arena_of_late_zeros, plans.arena_of_rows])
+def test_arenas_that_shared_a_buffer_in_use(make) -> None:
+    """Issues 801 and 802, which these models found."""
+    assert explore(make())[0] == FINE
+
+
 #: Plans of open issues, as Loopty makes them. Once the issue is fixed, the plan is
 #: right or it is refused.
 OPEN = {
     "772": plans.windows_aliased,
     "762": lambda: plans.restarted_ring("registers"),
-    "801": plans.arena_of_late_zeros,
-    "802": plans.arena_of_rows,
 }
 
 

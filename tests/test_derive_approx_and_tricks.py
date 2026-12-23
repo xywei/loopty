@@ -16,11 +16,12 @@ from loopty import (
     Real,
     Schedule,
     decided_facts,
+    dims,
     kernel,
     reduce_max,
     reduce_sum,
 )
-from loopty.derive.accuracy import TransformEvidence
+from loopty.derive.accuracy import DerivationError, TransformEvidence
 from loopty.derive.approx import (
     DERIVE_METHODS as APPROX_METHODS,
 )
@@ -560,6 +561,46 @@ def test_online_softmax_overflow_free_1d_and_2d() -> None:
         np.testing.assert_allclose(
             o2[row_i], np.exp(s_r) / np.sum(np.exp(s_r)), rtol=1e-14
         )
+
+
+rows, cols = dims("rows cols")
+
+
+@kernel
+def _row_variances(
+    x: Arr[Fin[rows], Fin[cols], np.float64], var: Arr[Fin[rows], np.float64]
+):
+    for i in var.dom:
+        mean = reduce_sum(x[i, j] for j in Fin[cols]) / cols
+        var[i] = reduce_sum((x[i, k] - mean) ** 2 for k in Fin[cols]) / cols
+
+
+@kernel
+def _prefix_means(
+    x: Arr[Fin[rows], Fin[cols], np.float64], var: Arr[Fin[rows], np.float64]
+):
+    for i in var.dom:
+        var[i] = reduce_sum(
+            (x[i, k] - reduce_sum(x[i, j] for j in Fin[k])) ** 2 for k in Fin[cols]
+        )
+
+
+def test_welford_variance_of_a_mean_written_inside_the_sum() -> None:
+    """The mean is a sum in a sum, and the steps are not in the outer one."""
+    made, evidence = welford_variance(_row_variances)
+    _assert_verified(made, evidence, expected_tier="accuracy_rescue")
+    x = 1e6 + np.random.default_rng(5).standard_normal((3, 7))
+    var = np.zeros(3)
+    made.compile_c()(x=x, var=var)
+    np.testing.assert_allclose(var, x.var(axis=1), rtol=1e-9)
+    native = np.zeros(3)
+    made(x=x, var=native)
+    np.testing.assert_allclose(native, x.var(axis=1), rtol=1e-9)
+
+
+def test_welford_variance_refuses_a_sum_over_part_of_the_row() -> None:
+    with pytest.raises(DerivationError, match="depend on k"):
+        welford_variance(_prefix_means)
 
 
 def test_welford_variance_catastrophic_cancellation_and_chan_merge() -> None:
