@@ -180,6 +180,11 @@ dictionary to another array leaves the prepared call using the old buffer.
 Prepare again when bindings change. Use an ordinary checked call when safety
 depends on changing data. See [device calls](device-runs.md) for GPU arrays.
 
+A `compile_c` kernel has the same in `bind`, which does not run the kernel:
+`step = fast.bind(x=x, y=y)`. It keeps the addresses of the arrays, so each has to
+be of the type the kernel reads and contiguous. An array that a plain call would
+convert, such as an `int64` one for a `float64` argument, is refused by name.
+
 ## Measure one cost at a time
 
 The [host suite](../benchmarks/README.md#host-workloads-and-call-overhead)

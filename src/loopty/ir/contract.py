@@ -654,6 +654,7 @@ def argument_array(
     written: bool,
     copied_back: bool = False,
     in_place: Callable[[np.ndarray], bool] | None = None,
+    held: bool = False,
 ) -> np.ndarray:
     """The array that compiled code gets for the argument ``name`` of ``kernel``.
 
@@ -663,25 +664,42 @@ def argument_array(
     array that is ``written`` has to be of ``dtype``, and is never a copy, except
     where the caller of this function copies the result back (``copied_back``).
     ``in_place`` says whether the code can read an array with its strides; the
-    default is that it has to be contiguous.
+    default is that it has to be contiguous. Where the code is run again on the
+    address (``held``), an input that needs a copy is refused, since the copy would
+    not see what the caller writes into the array later.
     """
     want = np.dtype(dtype)
     if hasattr(value, "numpy"):
         value = value.numpy()
+
+    def converted() -> np.ndarray:
+        if not held:
+            return stored_array(name, value, want)
+        have = type(value).__name__
+        if isinstance(value, np.ndarray):
+            strides = "" if value.flags.c_contiguous else " with strides"
+            have = f"{value.dtype}{strides}"
+        raise ValueError(
+            f"{kernel}.bind keeps the address of {name}, which the kernel reads as "
+            f"contiguous {want}, and the argument passed is {have}: a copy would "
+            f"not see later changes to it. Pass {name} as a contiguous {want} array, "
+            f"or call {kernel}(...) without bind, which converts it at each call"
+        )
+
     if not isinstance(value, np.ndarray):
         if written:
             raise ValueError(
                 f"output argument {name!r} of {kernel} must be a writeable {want} "
                 f"ndarray, got {type(value).__name__}"
             )
-        return stored_array(name, value, want)
+        return converted()
     if written and not value.flags.writeable:
         raise ValueError(f"output argument {name!r} of {kernel} must be writeable")
     fits = value.flags.c_contiguous if in_place is None else in_place(value)
     if value.dtype == want and fits:
         return value
     if not written:
-        return stored_array(name, value, want)
+        return converted()
     if value.dtype == want and copied_back:
         return np.ascontiguousarray(value)
     raise ValueError(

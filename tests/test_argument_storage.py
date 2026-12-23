@@ -11,7 +11,17 @@ import numpy as np
 import pytest
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Schedule, dims, kernel, require
+from loopty import (
+    Arr,
+    Fin,
+    Ragged,
+    Rows,
+    Schedule,
+    dims,
+    kernel,
+    reduce_sum,
+    require,
+)
 from loopty.backends.cuda.launcher import CompiledCudaKernel
 from loopty.backends.cuda.mma_ptx import EmittedCudaKernel
 from loopty.ir.contract import argument_array
@@ -191,6 +201,78 @@ def test_a_dispatch_checks_the_conditions_on_sizes() -> None:
     assert y.tolist() == X.tolist()
     with pytest.raises(ValueError, match="n >= 2"):
         run(x=X[:1], y=np.zeros(1))
+
+
+# }}}
+
+# {{{ calls on fixed arrays (#831)
+
+
+@kernel
+def copy(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = x[i]
+
+
+@kernel
+def sums(v: Arr[Fin[n], Ragged("csr"), Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = reduce_sum(v[i, j] for j in v.dom[i])
+
+
+@pytest.mark.parametrize("x, have", [
+    (np.arange(3), "int64"),
+    (np.arange(3, dtype=np.float32), "float32"),
+    (np.arange(6.0)[::2], "float64 with strides"),
+])
+def test_bind_refuses_an_input_it_would_copy(x: Any, have: str) -> None:
+    run = plain(copy)
+    y = np.zeros(3)
+    with pytest.raises(ValueError, match=f"address of x.*float64.*passed is {have}:"):
+        run.bind(x=x, y=y)
+    run(x=x, y=y)
+    assert y.tolist() == list(x)
+
+
+@pytest.mark.parametrize("wrap", [lambda x: x, Arr])
+def test_a_bound_call_sees_later_changes(wrap: Any) -> None:
+    x, y = np.arange(3.0), np.zeros(3)
+    run = plain(copy).bind(x=wrap(x), y=y)
+    x[:] = 7
+    run()
+    assert y.tolist() == [7, 7, 7]
+
+
+def test_bind_reads_strides_where_the_kernel_does() -> None:
+    from loopty.backends.native_c import compile_native_c
+
+    x, y = np.arange(6.0), np.zeros(3)
+    run = compile_native_c(Schedule(copy), strided=True).bind(x=x[::2], y=y)
+    x[:] = 7
+    run()
+    assert y.tolist() == [7, 7, 7]
+
+
+def test_bind_refuses_offsets_it_would_copy() -> None:
+    values, offsets = np.arange(3.0), np.array([0, 1, 3])
+    run, y = plain(sums), np.zeros(2)
+    with pytest.raises(ValueError, match=r"v\.offsets.*int32.*int64"):
+        run.bind(v=Rows(values, offsets=offsets), y=y)
+    run.bind(v=Rows(values, offsets=offsets.astype(np.int32)), y=y)()
+    assert y.tolist() == [0, 3]
+
+
+def test_a_prepared_call_copies_no_argument() -> None:
+    """``prepare``, which is the ``bind`` of ``compiled()``."""
+    run = Schedule(pick).compiled()
+    x, at, y = np.arange(3.0), np.arange(3), np.zeros(3)
+    step = run.prepare(x=x, at=at, y=y)
+    x[:] = [5, 6, 7]
+    step()
+    assert y.tolist() == [5, 6, 7]
+    for other in (np.arange(3), np.arange(6.0)[::2]):
+        with pytest.raises(TypeError, match="the argument x (is strided|holds int64)"):
+            run.prepare(x=other, at=at, y=y)
 
 
 # }}}

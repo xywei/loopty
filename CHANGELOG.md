@@ -75,6 +75,10 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+- **`Schedule.alias_scratchpads`**, on two `__local` windows that a loop inside the
+  group uses in turn, where a round reads the first window as an earlier round left
+  it. The two got the same cells, and the second overwrote the first. Without the
+  step, or with windows used one after the other, it was right (#772).
 - **A compiled `Pipeline`** (`compile_c`, `compile_opencl`, the Wasm and CUDA
   drivers, and `pipeline_from_program`), where two buffers got the same memory
   while one was in use. This could happen with a buffer that starts as zeros,
@@ -104,7 +108,8 @@ that check, a kernel that overwrites a cell of its own array is no longer called
 wrong (#736).
 
 The wrong Wigner 3j symbols of #739 were never in a release: `loopty.derive` is new
-since 0.15.0.
+since 0.15.0. The same goes for the shift registers of #762: `Schedule.ring_buffer`
+is new too.
 
 ### Added
 
@@ -211,6 +216,9 @@ since 0.15.0.
     convert it back.
   - A dispatch also checks shapes, index values and `require(...)` conditions, as
     `compile_c` on a plain schedule does.
+- `bind` on a `compile_c()` kernel refuses an input that it would have to convert, by
+  name. It kept the converted copy, so a bound call did not see later changes to the
+  array (#831). A plain call still converts.
 - `CompiledCudaKernel`, which runs the CUDA templates, refuses a device array whose
   type is not the template's, or that is not contiguous. It passed the address of
   any array (#818).
