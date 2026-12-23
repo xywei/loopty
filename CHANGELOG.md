@@ -11,6 +11,19 @@ All notable changes to loopty are recorded here. The format follows
 - **A message when a loop over a fixed count is written out many times, and `Fin.unrolled(4)`** (#716):
   - A `for s in Fin[4]` in a kernel body still records four copies of its statements. When the copies add 24 statements or more, a `PerformanceWarning` names the loop, its line, and the number of statements to check.
   - Write `Fin.loop(4)` to keep one loop, or the new `Fin.unrolled(4)` to say the copies are wanted. No existing kernel changes its meaning.
+- `Kernel.compile_c(schedule)` compiles a kernel for the host and keeps the
+  checked result on disk, so that a later process loads it without tracing or
+  proving anything (#712). The key covers the kernel's source, the functions
+  and constants it uses, the schedule's function, the options and the versions
+  of what checks it. What cannot be read for its content is checked in every
+  process, and `startup` on the compiled kernel says why.
+
+### Fixed
+
+- With the umask 002, which Debian and Ubuntu give their users, loopty made its
+  cache directory writable by the group and then refused to use it, so every
+  process compiled again. The directory is now made for its owner alone. An
+  existing one is still refused, with the `chmod` to run.
 
 ## [0.15.0] - 2026-12-22
 

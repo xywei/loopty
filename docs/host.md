@@ -68,6 +68,40 @@ The answers can differ when large values nearly cancel. The default
 prohibit contraction. Disabling contraction alone cannot guarantee identical
 results across math libraries or reduction orders.
 
+## Check once, start fast in every later process
+
+Tracing a kernel and proving its schedule can take seconds, which a script
+that computes one small table pays each time it runs. `Kernel.compile_c`
+keeps the result on disk. Give it the schedule as a function:
+
+```python
+fast = scale.compile_c(lambda s: s.simd(scale.j))
+fast(**args)
+print(fast.startup)
+```
+
+The first process checks and compiles. A later process that asks for the same
+kernel and the same schedule loads the compiled kernel, and neither traces nor
+checks again. `fast.startup` says which of the two happened, and why. Warnings of
+the check are shown by the process that checks.
+
+The kernel is checked again whenever something it was made from changes:
+
+- its source, or a function it calls, in this module or another;
+- a constant, an array or a type it reads, by value;
+- the function that makes the schedule, with the lambdas inside it;
+- the build options, a `LOOPTY_*` setting, the compiler or the processor;
+- the version of loopty, of islpy, or of another package the check runs.
+
+Some things cannot be read for their content: a module passed around as a
+whole, an instance of your own class, a value from the environment or from a
+file. A kernel or a schedule that uses one is checked in every process, and
+`fast.startup` names it. Usually the fix is to put the number the kernel needs
+in a plain variable. A damaged file in the cache counts as no file.
+
+`loopty cache stats` shows what is kept and `loopty cache clear` removes it.
+The files are in `$XDG_CACHE_HOME/loopty`, or where `LOOPTY_CACHE_DIR` says.
+
 ## Bind the buffers once
 
 For many small calls, Python argument processing can cost more than the

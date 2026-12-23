@@ -770,7 +770,10 @@ def build_parser() -> argparse.ArgumentParser:
     cache_clear_p.add_argument(
         "--tier",
         action="append",
-        choices=("builds", "native_libs", "emitted_code", "isl_verdicts"),
+        choices=(
+            "builds", "native_libs", "emitted_code", "isl_verdicts",
+            "checked_kernels",
+        ),
         default=None,
         help="specific tier(s) to clear (repeatable; default: all tiers)",
     )
@@ -1364,7 +1367,7 @@ def cache(args: Any) -> int:
         print(f"  usage:   {total_mb:.2f} MiB / {cap} ({entries} entries)")
         for tier, info in stats["tiers"].items():
             t_mb = info["bytes"] / (1024 * 1024)
-            print(f"  {tier:13s} {info['entries']:6d} entries  ({t_mb:.2f} MiB)")
+            print(f"  {tier:15s} {info['entries']:6d} entries  ({t_mb:.2f} MiB)")
     return 0
 
 
