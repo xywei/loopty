@@ -198,6 +198,7 @@ _TAG = "11_loopty"
 #: (:mod:`loopty.backends.names`).
 _SOURCES = (
     "ir/operations.py",
+    "ir/library.py",
     "ir/promotion.py",
     "backends/lower.py",
     "backends/names.py",
