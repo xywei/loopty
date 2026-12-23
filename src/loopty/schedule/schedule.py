@@ -5888,9 +5888,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         """What Lean proves of this schedule for all sizes, one verdict a step.
 
         Nothing else calls this, so a build does not wait for Lean. See
-        :mod:`loopty.verify.certificate`.
+        :mod:`loopty.schedule.certificate`.
         """
-        from loopty.verify.certificate import certify
+        from loopty.schedule.certificate import certify
 
         return certify(self, timeout=timeout)
 

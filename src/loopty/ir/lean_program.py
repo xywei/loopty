@@ -13,7 +13,7 @@ statement uses changes no memory, and is left out.
 
 A term made from another one is written beside it with the labels of the old
 statements and, as the point of each instance, the old loops there: see
-:class:`Placed`. :mod:`loopty.verify.certificate` compares the two.
+:class:`Placed`. :mod:`loopty.schedule.certificate` compares the two.
 """
 
 from __future__ import annotations

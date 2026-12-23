@@ -19,9 +19,9 @@ import pytest
 from kernels import certificates
 from kernels import lean_programs as kernels
 from loopty import Schedule
+from loopty.schedule import certificate as cert
+from loopty.schedule.certificate import Certificate, certify, check, written
 from loopty.schedule.rewrites import evidence_of
-from loopty.verify import certificate as cert
-from loopty.verify.certificate import Certificate, certify, check, written
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
@@ -148,6 +148,9 @@ CERTIFIED = {
     "tile": lambda: Schedule(certificates.matmul).tile(
         certificates.matmul.loops.i, certificates.matmul.loops.k, 8, 4
     ),
+    "a tile of a split loop": lambda: _split().tile(
+        kernels.matvec.loops.i.outer, kernels.matvec.loops.i.inner, 8, 4
+    ),
     "interchange": lambda: Schedule(certificates.matmul).interchange(
         *(getattr(certificates.matmul.loops, name) for name in "jki")
     ),
@@ -161,6 +164,10 @@ CERTIFIED = {
         kernels.matvec.loops.i, "threads"
     ),
 }
+
+
+def _split() -> Schedule:
+    return Schedule(kernels.matvec).split(kernels.matvec.loops.i, 4)
 
 
 def _skewed() -> Schedule:

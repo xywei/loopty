@@ -384,17 +384,25 @@ class _Writer:
                 f"{name} = {_said(value, [*self.sizes, *w])}"
                 for name, value in zip(v, new.point, strict=True)
             ]
-            inverse = isl.Map(
-                f"[{', '.join(self.sizes)}] -> {{ [{', '.join(v)}] -> "
-                f"[{', '.join(w)}] : {_all([*at, *self.conds(new, w)])} }}"
-            ).intersect_domain(runs)
+            inverse = self.map(v, w, [*at, *self.conds(new, w)]).intersect_domain(runs)
             if inverse.is_empty():
                 continue
             if not inverse.is_single_valued():
                 raise NoRule("an instance of the old kernel runs more than once")
+            # Without what depends on the sizes the map is often a single simple
+            # piece, i // 8 and i % 8 for a tile, where isl writes one for each end.
+            simple = self.map(v, w, [
+                *at,
+                *(_said(cond, [*self.sizes, *w]) for cond in _conjuncts(new.conds)
+                  if not _uses_below(cond, len(self.sizes))),
+            ])
+            if simple.is_single_valued() and runs.is_subset(inverse.domain()):
+                inverse = simple
             scope = {name: n for n, name in enumerate([*self.sizes, *v])}
             for piece, values in _pieces(inverse):
-                pieces = _constraints(piece.gist(runs), scope, "a piece of the map")
+                pieces = _constraints(
+                    piece.intersect(runs).gist(runs), scope, "a piece of the map"
+                )
                 loops = [
                     _ix(_of_aff(values.get_aff(n), scope, "the map"))
                     for n in range(new.depth)
@@ -402,6 +410,14 @@ class _Writer:
                 when = _membership(pieces, frozenset()) or _ALWAYS
                 out.append(Image(when, i, tuple(loops)))
         return tuple(out)
+
+    def map(
+        self, before: Sequence[str], after: Sequence[str], conds: Sequence[str]
+    ) -> isl.Map:
+        return isl.Map(
+            f"[{', '.join(self.sizes)}] -> {{ [{', '.join(before)}] -> "
+            f"[{', '.join(after)}] : {_all(conds)} }}"
+        )
 
     def set(self, names: Sequence[str], conds: Sequence[str]) -> isl.Set:
         return isl.Set(
@@ -480,6 +496,23 @@ class _Writer:
 
 
 _ALWAYS = "(.le (.const 0) (.const 0))"
+
+
+def _conjuncts(conds: Sequence[_Node]) -> Iterator[_Node]:
+    for cond in conds:
+        if cond[0] == "and":
+            yield from _conjuncts(cond[1:])
+        else:
+            yield cond
+
+
+def _uses_below(node: _Node, n: int) -> bool:
+    """Whether an expression uses one of the first ``n`` variables, the sizes."""
+    if isinstance(node, int):
+        return False
+    if node[0] == "var":
+        return node[1] < n
+    return any(_uses_below(child, n) for child in node[1:])
 
 
 def _pieces(mapping: isl.Map) -> list[tuple[isl.Set, isl.MultiAff]]:
@@ -614,6 +647,8 @@ def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
     for stmt in schedule._term.stmts:
         old, new = before.coords[stmt.id], layout.coords[stmt.id]
         moved = _own_map(schedule._reindex, layout.index(stmt.id), old, new)
+        if moved.is_empty():
+            raise NoRule(f"no instance of {stmt.id} is left, and no rule removes one")
         back = _pieces(moved.reverse())
         if len(back) != 1:
             raise NoRule(f"the map of {stmt.id} has {len(back)} pieces")
