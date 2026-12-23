@@ -251,9 +251,51 @@ def _windows(rng: random.Random) -> str:
     )
 
 
+def _between(rng: random.Random) -> str:
+    """A local filled in one nest and read in another, with a store between them.
+
+    The store changes what the local was computed from, or an array nobody reads.
+    """
+    rows = rng.random() < 0.8
+    short = rng.choice(("m", "2", "2", "3"))
+    extents = ("n", short) if rows else ("n",)
+
+    def nest(names: str, line: str, after: str = "") -> list[str]:
+        """Lines around ``line``, where ``@`` is this nest's own cell."""
+        body, pad = [], ""
+        axes = ("", f"[{names[0]}]")[: len(extents)]
+        for name, row in zip(names, axes, strict=False):
+            body.append(f"{pad}for {name} in z.dom{row}:")
+            pad += "    "
+        if after:
+            body.append(f"{pad}if {names[0]} > 0:")
+            pad += "    "
+        body.append(pad + line.replace("@", ", ".join(names[: len(extents)])))
+        return body
+
+    made = rng.choice(("2.0 * y[@]", "y[@]", "y[@] * x[@]", "2.0 * x[@]"))
+    into = rng.choice(("y", "y", "y", "w"))
+    value = rng.choice(("3.0 * x[@]", "x[@] - 1.0", "3.0"))
+    if rows:
+        read = rng.choice(("f[@]", "f[@]", "f[n - 1 - r, s]", f"f[r, {short} - 1 - s]"))
+    else:
+        read = rng.choice(("f[@]", "f[@]", "f[n - 1 - r]"))
+    more = rng.choice(("", " + y[@]", " + x[@] * y[@]"))
+    body = nest("ij", f"f[@] = {made}")
+    if rng.random() < 0.25 and rows:  # a recurrence, so that a window can hold it
+        body = ["for i in z.dom:", "    for j in z.dom[i]:", "        if j == 0:",
+                f"            f[i, j] = {made.replace('@', 'i, j')}", "        else:",
+                f"            f[i, j] = f[i, j - 1] + {made.replace('@', 'i, j')}"]
+    body += nest("kq", f"{into}[@] = {value}", rng.choice(("", "first", "first")))
+    body += nest("rs", f"z[@] = {read}{more}")
+    kind = ", ".join(f"Fin[{extent}]" for extent in extents)
+    head = ", ".join(f"{name}: Arr[{kind}, Real]" for name in "wxyz")
+    return _text(head, [f"f: Arr[{kind}, Real]"], body)
+
+
 FAMILIES: dict[str, Callable[[random.Random], str]] = {
     "general": _general, "calm": _calm, "names": _names,
-    "matrix": _matrix, "history": _history, "calls": _calls, "calm again": _calm,
+    "matrix": _matrix, "history": _history, "calls": _calls, "between": _between,
     "complex": _complex, "tensor": _tensor, "walk": _walk, "product": _product,
     "typed": _typed, "scoped": _scoped, "pointwise": _pointwise,
     "windows": _windows,
@@ -262,6 +304,10 @@ FAMILIES: dict[str, Callable[[random.Random], str]] = {
 #: The methods a family is made for; without a line, every method is tried.
 FITS: dict[str, tuple[str, ...]] = {
     "complex": ("split_complex", "batch", "split", "interchange", "fuse", "vectorize"),
+    "between": (
+        "compiled", "contract", "fuse", "interchange", "skew", "split", "substitute",
+        "contract after loops", "ring_buffer before loops", "substitute after loops",
+    ),
     "calls": (
         "batch", "beside", "cache_private", "contract", "fuse", "fuse_stages",
         "materialize", "on_groups", "on_items", "parallel", "precompute",

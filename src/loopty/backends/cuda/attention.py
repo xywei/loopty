@@ -513,6 +513,7 @@ def _refuse_another_attention(
     import numpy as np
 
     from loopty.backends.cuda._template_match import match_attention, refuse
+    from loopty.verify.named import as_isl_set
     from loopty.verify.window import _aligned
 
     template_name = "cuda_fused_wmma_stages"
@@ -537,8 +538,8 @@ def _refuse_another_attention(
             raise refuse(template_name, f"{role!r} is float32 there and {dtype} here")
     # The template writes whole tiles of 16 rows and head_dim columns.
     _, _, n, d = (str(extent) for extent in entry.arg_dict["o"].shape)
-    names = entry.assumptions.get_var_names(isl.dim_type.param)
-    known = isl.Set.from_basic_set(entry.assumptions.params())
+    known = as_isl_set(entry.assumptions).params()
+    names = known.get_var_names(isl.dim_type.param)
     names = dict.fromkeys((*names, *(x for x in (n, d) if x.isidentifier())))
     needed = isl.Set(
         f"[{', '.join(names)}] -> {{ : {d} = {head_dim} and ({n}) mod 16 = 0 }}"

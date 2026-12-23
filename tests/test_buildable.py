@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
 import pytest
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, kernel
+from loopty import Arr, Fin, kernel, scratch
 from loopty import sum as reduce_sum
 from loopty.ir.handles import scope
 from loopty.schedule import Schedule
@@ -807,3 +808,62 @@ def test_omp_simd_uses_the_host_lane_lowering(target):
         tagged.tag(copy_n.i.inner, "for")
     with pytest.raises(ValueError, match="already has tag"):
         s.split(copy_n.i, 4).tag(copy_n.i.inner, "unr").tag(copy_n.i.inner, "omp_simd")
+
+
+@kernel
+def first_only(y: Arr[Fin[n], Real]):  # noqa: F821
+    """One cell, written by the one iteration its guard leaves."""
+    for i in y.dom:
+        if i == 0:
+            y[0] = 2.0
+
+
+@kernel
+def positive8(x: Arr[Fin[8], Real], y: Arr[Fin[8], Real]):
+    """A guard on the data, over a size every vector fills."""
+    for i in y.dom:
+        if x[i] > 0:
+            y[i] = x[i]
+
+
+@kernel
+def from_two(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
+    """A guard in a loop whose last vector is partial."""
+    for i in y.dom:
+        if i >= 2:
+            y[i] = x[i]
+
+
+@pytest.mark.parametrize("fn", [first_only, positive8], ids=lambda fn: fn.__name__)
+def test_a_guard_on_the_lane_of_a_full_vector_is_refused(fn):
+    """loopy writes the guard once, with a loop variable it does not declare."""
+    schedule = Schedule(fn, target="opencl")
+    built, reason = schedule.vectorize(fn.i, 4).buildable
+    assert not built
+    assert "a guard of" in reason and "unr" in reason
+    assert schedule.split(fn.i, 4).tag(fn.i.inner, "unr").buildable[0]
+
+
+def test_a_guard_is_kept_where_loopy_runs_the_lanes_one_by_one():
+    vectorized = Schedule(from_two, target="opencl").vectorize(from_two.i, 4)
+    assert vectorized.buildable == (True, "")
+
+
+@kernel
+def counted(z: Arr[Fin[n], Fin[m], Real]):  # noqa: F821
+    """A counter of each row's own."""
+    for i in z.dom:
+        w = scratch((1,), dtype=np.float64)
+        w[0] = 1.0
+        for j in z.dom[i]:
+            w[0] += 1.0
+            z[i, j] = 1.0
+
+
+def test_atomic_updates_of_a_private_scratch_array_are_refused():
+    schedule = Schedule(counted, target="opencl")
+    built, reason = schedule.atomic(counted.w).buildable
+    assert not built
+    assert "'w' is private to each work item" in reason
+    assert schedule.atomic(counted.w).set_memory(counted.w, "local").buildable[0]
+    assert schedule.buildable[0]

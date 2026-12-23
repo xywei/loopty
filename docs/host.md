@@ -60,7 +60,19 @@ vector instruction. Neither changes a value. Both are in
 build cache's key. `with_host_isa()` adds `-march=native`,
 `-fno-trapping-math` and the contraction choice below.
 
-## Known faults of compilers
+## Known faults of compilers and drivers
+
+```console
+$ loopty doctor
+gcc 16.2.0, /usr/bin/gcc        good, with a workaround that loopty uses (loop splitting, #777)
+zig 0.17.1 for WebAssembly      good
+PoCL 7.2, CPU                   good, with a workaround that loopty uses (stores that run twice, #764)
+```
+
+`loopty doctor` says whether the compilers and OpenCL devices on your machine give
+right numbers. It exits with 1 if one is wrong and loopty cannot avoid it, and says
+what to use instead. `--json` prints the numbers of every check. You never have to
+run it, because loopty makes the same checks by itself.
 
 A compiler can give wrong numbers for right C. loopty tries a compiler before the
 first build with it: it compiles and runs a small program for each known fault,
@@ -71,15 +83,17 @@ You see nothing and set nothing.
 | --- | --- | --- |
 | [#777](https://github.com/xywei/loopty/issues/777): a loop whose first two rounds are special | GCC 14, 15, 16 | `-fno-split-loops` |
 | [#821](https://github.com/xywei/loopty/pull/821): `acc + x * w` in relaxed WebAssembly with fast math | clang 21, also inside `ziglang` 0.16.0 | `-ffp-contract=off` |
+| [#764](https://github.com/xywei/loopty/issues/764): a store under a condition runs twice, or the program crashes or never ends | PoCL 7.0, 7.2 on a CPU | `-cl-opt-disable`, only for kernels with a condition or a work-group of open size |
+| [#764](https://github.com/xywei/loopty/issues/764): an update like `y[i] = y[i] + 1` runs twice in a loop that also has a condition with another loop in it | PoCL 7.0 on a CPU | none: loopty refuses such a kernel there |
 
-This takes a fraction of a second, once. The answer is kept on disk, and a compiler
-that was updated is tried again. `loopty cache clear --tier compiler_checks` forgets
-the answers.
+This takes less than a second for a compiler and a few seconds for PoCL, once. The
+answer is kept on disk, and a compiler that was updated is tried again. `loopty
+cache clear --tier compiler_checks` forgets the answers.
 
 You get a message in two cases:
 
 - **The check did not finish**, or this machine cannot run what the compiler makes.
-  loopty then uses the flag and says so. You need to do nothing.
+  loopty then uses the flag, if there is one, and says so.
 - **No flag avoids the fault.** loopty refuses to build with that compiler and says
   what to do, with the name of a compiler on your machine that is right, if there
   is one.
