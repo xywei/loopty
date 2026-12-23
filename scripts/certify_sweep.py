@@ -41,7 +41,7 @@ from read_back import library  # noqa: E402
 
 #: How many have to be certified. Raise a number when a rule is added.
 FLOOR = {
-    "expand_reduction": 62, "fuse": 99, "interchange": 181, "split": 163, "tile": 163,
+    "expand_reduction": 63, "fuse": 100, "interchange": 181, "split": 168, "tile": 163,
 }
 
 
