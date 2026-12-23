@@ -268,6 +268,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
+        #: Scratchpads that share cells, in pairs, and whether slot by slot
+        self._aliased: tuple[tuple[str, str, bool], ...] = ()
         self._launch_cache: weakref.WeakKeyDictionary[Any, dict[Any, Any]] | None = None
         self._host_launch_cache: dict[Any, Any] | None = None
         self._workgroup_plan: _WorkgroupPlan | None = None
@@ -4329,6 +4331,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         other._buildable_pending = (
             self, draft, text, recipe, tuple(facts), insert_pos
         )
+        other._check_aliased(text)
         other._bind_exchange()
         return other
 
