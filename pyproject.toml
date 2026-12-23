@@ -143,6 +143,9 @@ artifacts = ["src/loopty/_skills/**"]
 "verified/Run.lean" = "loopty/_verified/Run.lean"
 "verified/Exact.lean" = "loopty/_verified/Exact.lean"
 "verified/Judge.lean" = "loopty/_verified/Judge.lean"
+"verified/Standard.lean" = "loopty/_verified/Standard.lean"
+"verified/Within.lean" = "loopty/_verified/Within.lean"
+"verified/Enclose.lean" = "loopty/_verified/Enclose.lean"
 "verified/Written.lean" = "loopty/_verified/Written.lean"
 
 [tool.hatch.build.targets.sdist]

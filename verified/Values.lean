@@ -163,6 +163,108 @@ theorem mean_value :
       "y"[0] = 7 / 3] :=
   gives_sound (by decide +kernel)
 
+theorem mean_within :
+    mean.GivesWithin 53 mean_sizes [] mean_inputs bounds![
+      "y"[0] = 42033596522124615 / 18014398509481984 .. 84067193044249287 / 36028797018963968] :=
+  givesWithin_sound (by decide +kernel)
+
+/-- Sizes: 0 = n. -/
+def tenths : Kernel :=
+  { scratch := ["S0.sum0"], code :=
+    (.loop false (.const 0) (.const 1)
+      (.guard (.eq (.var 1) (.const 0))
+        (.seq
+        (.assign ⟨0, [(.var 1)],
+          (.index (.const 0)),
+          ⟨"S0.sum0", [(.var 1)]⟩⟩)
+        (.seq
+        (.loop false (.const 0) (.var 0)
+          (.assign ⟨1, [(.var 1), (.var 2)],
+            (.bin "+" (.read ⟨"S0.sum0", [(.var 1)]⟩) (.bin "*" (.read ⟨"x", [(.var 2)]⟩) (.read ⟨"w", [(.var 2)]⟩))),
+            ⟨"S0.sum0", [(.var 1)]⟩⟩))
+        (.assign ⟨2, [(.var 1)],
+          (.read ⟨"S0.sum0", [(.var 1)]⟩),
+          ⟨"y", [(.var 1)]⟩⟩))))) }
+
+def tenths_sizes : Env := [8]
+
+def tenths_inputs : List Input := [
+  ⟨"x", [8], -27, numbers![13421773, 26843546, 40265320, 53687092, 67108864, 80530640, 93952408, 107374184]⟩,
+  ⟨"w", [8], -27, numbers![13421773, 13421773, 13421773, 13421773, 13421773, 13421773, 13421773, 13421773]⟩]
+
+theorem tenths_value :
+    tenths.Gives tenths_sizes [] tenths_inputs values![
+      "y"[0] = 6485183643265271 / 18014398509481984] :=
+  gives_sound (by decide +kernel)
+
+theorem tenths_within :
+    tenths.GivesWithin 24 tenths_sizes [] tenths_inputs bounds![
+      "y"[0] = 6039795 / 16777216 .. 96636813 / 268435456] :=
+  givesWithin_sound (by decide +kernel)
+
+/-- Sizes: 0 = n. -/
+def norm : Kernel :=
+  { scratch := ["S0.sum0"], code :=
+    (.loop false (.const 0) (.const 1)
+      (.guard (.eq (.var 1) (.const 0))
+        (.seq
+        (.assign ⟨0, [(.var 1)],
+          (.index (.const 0)),
+          ⟨"S0.sum0", [(.var 1)]⟩⟩)
+        (.seq
+        (.loop false (.const 0) (.var 0)
+          (.assign ⟨1, [(.var 1), (.var 2)],
+            (.bin "+" (.read ⟨"S0.sum0", [(.var 1)]⟩) (.bin "*" (.read ⟨"x", [(.var 2)]⟩) (.read ⟨"x", [(.var 2)]⟩))),
+            ⟨"S0.sum0", [(.var 1)]⟩⟩))
+        (.assign ⟨2, [(.var 1)],
+          (.un "sqrt" (.read ⟨"S0.sum0", [(.var 1)]⟩)),
+          ⟨"y", [(.var 1)]⟩⟩))))) }
+
+def norm_sizes : Env := [3]
+
+def norm_inputs : List Input := [
+  ⟨"x", [3], 0, numbers![1, 2, 4]⟩]
+
+theorem norm_within :
+    norm.GivesWithin 53 norm_sizes [] norm_inputs bounds![
+      "y"[0] = 20638086192200207 / 4503599627370496 .. 41276172384400437 / 9007199254740992] :=
+  givesWithin_sound (by decide +kernel)
+
+/-- Sizes: 0 = m, 1 = n. -/
+def rows : Kernel :=
+  { scratch := ["S0.sum0"], code :=
+    (.loop false (.const 0) (.var 0)
+      (.loop false (.const 0) (.var 1)
+        (.seq
+        (.assign ⟨0, [(.var 2), (.var 3)],
+          (.index (.const 0)),
+          ⟨"S0.sum0", [(.var 2), (.var 3)]⟩⟩)
+        (.seq
+        (.loop false (.const 0) (.var 1)
+          (.assign ⟨1, [(.var 2), (.var 3), (.var 4)],
+            (.bin "+" (.read ⟨"S0.sum0", [(.var 2), (.var 3)]⟩) (.bin "*" (.read ⟨"A", [(.var 2), (.var 4)]⟩) (.read ⟨"A", [(.var 2), (.var 4)]⟩))),
+            ⟨"S0.sum0", [(.var 2), (.var 3)]⟩⟩))
+        (.assign ⟨2, [(.var 2), (.var 3)],
+          (.bin "/" (.read ⟨"A", [(.var 2), (.var 3)]⟩) (.un "sqrt" (.bin "+" (.lit "0.1") (.read ⟨"S0.sum0", [(.var 2), (.var 3)]⟩)))),
+          ⟨"y", [(.var 2), (.var 3)]⟩⟩))))) }
+
+def rows_sizes : Env := [2, 3]
+
+def rows_inputs : List Input := [
+  ⟨"A", [2, 3], -2, numbers![4, -8, 12, 2, 16, -1]⟩]
+
+def rows_literals : Literals := [("0.1", 3602879701896397, -55)]
+
+theorem rows_within :
+    rows.GivesWithin 24 rows_sizes rows_literals rows_inputs bounds![
+      "y"[0, 0] = 142975035 / 536870912 .. 142975105 / 536870912,
+      "y"[0, 1] = -142975105 / 268435456 .. -142975035 / 268435456,
+      "y"[0, 2] = 26807819 / 33554432 .. 107231329 / 134217728,
+      "y"[1, 0] = 132520297 / 1073741824 .. 132520361 / 1073741824,
+      "y"[1, 1] = 132520297 / 134217728 .. 132520361 / 134217728,
+      "y"[1, 2] = -132520361 / 2147483648 .. -132520297 / 2147483648] :=
+  givesWithin_sound (by decide +kernel)
+
 /-! ## Refused -/
 
 /-- The result of clang 21. -/
@@ -187,6 +289,18 @@ example : givesInAnyOrder ⟨9, 0, 0⟩ dot dot_sizes [] dot_inputs
 /-- `y` is never read, so its value before the run is not known, and not needed. The
     value of a cell that nobody wrote is not claimed. -/
 example : gives dot dot_sizes [] dot_inputs values!["y"[1] = 0] = false := by
+  decide +kernel
+
+/-- An interval that is narrower than the proof allows is refused, and so is every
+    interval for a format with fewer digits. -/
+example : givesWithin 53 mean mean_sizes [] mean_inputs
+    bounds!["y"[0] = 7/3 .. 3] = false := by
+  decide +kernel
+example : givesWithin 24 mean mean_sizes [] mean_inputs
+    bounds!["y"[0] = 2333333/1000000 .. 2333334/1000000] = true := by
+  decide +kernel
+example : givesWithin 8 mean mean_sizes [] mean_inputs
+    bounds!["y"[0] = 2333333/1000000 .. 2333334/1000000] = false := by
   decide +kernel
 
 /-! ## Two lanes

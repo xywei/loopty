@@ -139,7 +139,7 @@ theorem surrounded_follows (p : Nat) (literals : Literals) :
     · rename_i h2
       split at h1
       · rename_i h3
-        simp only [h2, h3, if_true, if_false]
+        simp only [h3, if_true]
         exact ⟨_, rfl, by simpa [Work.around, hw] using h1⟩
       · cases h1
   bin op _ _ _ _ ha hb := fun x h => by

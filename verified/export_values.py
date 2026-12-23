@@ -56,6 +56,18 @@ example : givesInAnyOrder ⟨9, 0, 0⟩ dot dot_sizes [] dot_inputs
 example : gives dot dot_sizes [] dot_inputs values!["y"[1] = 0] = false := by
   decide +kernel
 
+/-- An interval that is narrower than the proof allows is refused, and so is every
+    interval for a format with fewer digits. -/
+example : givesWithin 53 mean mean_sizes [] mean_inputs
+    bounds!["y"[0] = 7/3 .. 3] = false := by
+  decide +kernel
+example : givesWithin 24 mean mean_sizes [] mean_inputs
+    bounds!["y"[0] = 2333333/1000000 .. 2333334/1000000] = true := by
+  decide +kernel
+example : givesWithin 8 mean mean_sizes [] mean_inputs
+    bounds!["y"[0] = 2333333/1000000 .. 2333334/1000000] = false := by
+  decide +kernel
+
 /-! ## Two lanes
 
 A sum from left to right, and the same sum in two lanes that start from zero. -/

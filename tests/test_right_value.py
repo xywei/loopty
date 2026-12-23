@@ -24,7 +24,7 @@ import pytest
 from loopty import Schedule
 from loopty.ir.interpret import interpret
 from loopty.verify import lean_files, right_value
-from loopty.verify.exact_run import Tally
+from loopty.verify.exact_run import Around, Tally, Undefined
 from loopty.verify.right_value import NoRightValue, must_be_exact
 from loopty.verify.right_value import right_value as value_of
 
@@ -36,6 +36,7 @@ import right_values  # noqa: E402
 VERIFIED = Path(__file__).resolve().parent.parent / "verified"
 CASES = right_values.cases()
 DOT, SIXTEEN = CASES["dot"]
+EXACT_CASES = [name for name in CASES if must_be_exact(*CASES[name])]
 
 
 def _outputs(kernel: Any, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -43,8 +44,11 @@ def _outputs(kernel: Any, inputs: dict[str, Any]) -> dict[str, Any]:
     out = {name: np.array(value) for name, value in inputs.items()}
     if "y" in dict(kernel.term.params) and "y" not in out:
         first = next(iter(out.values()))
-        one = kernel.term.name in ("dot", "mean")
-        out["y"] = np.full(1 if one else first.shape[0], np.nan, first.dtype)
+        name = kernel.term.name
+        shape = 1 if name in ("dot", "mean", "norm") else first.shape[0]
+        out["y"] = np.full(
+            first.shape if name == "rows" else shape, np.nan, first.dtype
+        )
     return out
 
 
@@ -98,12 +102,75 @@ def test_the_message_of_many_cells() -> None:
     )
 
 
-def test_a_value_that_may_round_gives_no_verdict() -> None:
-    kernel, inputs = CASES["mean"]
+MEAN = value_of(*CASES["mean"], lean=False)
+
+
+def test_the_messages_of_an_interval() -> None:
+    assert MEAN.summary == (
+        "Computed, not proved: mean(x) = 7/3 in exact arithmetic, and between "
+        "2.3333333333333325 and 2.3333333333333342 however it rounds, in any order "
+        "of the sum."
+    )
+    assert "each step returns the float64 number nearest to its exact" in str(MEAN)
+    assert value_of(*CASES["norm"], lean=False).summary == (
+        "Computed, not proved: norm(x) is between 4.5825756949558387 and "
+        "4.5825756949558413, however it rounds, in any order of its sums."
+    )
+    assert value_of(*CASES["rows"], lean=False).summary == (
+        "Computed, not proved: rows(A) gives y[0, 0] between 0.26631175 and "
+        "0.26631189, y[0, 1] between -0.53262378 and -0.53262351, y[0, 2] "
+        "between 0.79893526 and 0.79893566, y[1, 0] between 0.123419144 and 0.123419204 and 2 more, however "
+        "it rounds, in any order of its sums."
+    )
+    tenths = {"A": np.array([[1, 2], [3, 4]], np.float32), "x": np.full(2, 0.1, "f4")}
+    assert value_of(right_values.matvec, tenths, lean=False).summary == (
+        "Computed, not proved: matvec(A, x) gives y[0] = 0.30000000447034836, y[1] = "
+        "0.7000000104308128, in exact arithmetic. However it rounds, in any order of "
+        "its sums, no interval is wider than that of y[1], between 0.69999992 and "
+        "0.70000010."
+    )
+
+
+def _y(value: Any, dtype: Any = np.float64) -> dict[str, Any]:
+    return {"y": np.array([value], dtype)}
+
+
+def test_an_interval_judges_a_result() -> None:
+    low, high = (float(ends["y", (0,)]) for ends in (MEAN.low, MEAN.high))
+    inside = MEAN.judge(_y(7 / 3), by="gcc at -O3")
+    assert inside.verdict == "possible"
+    assert inside.text.startswith(
+        "gcc at -O3 returned 2.3333333333333335. That is possible: rounding explains"
+    )
+    # The first numbers of the format outside of the interval.
+    for outside in (np.nextafter(low, 0), np.nextafter(high, 3), np.nan, np.inf):
+        judged = MEAN.judge(_y(outside))
+        assert judged.verdict == "wrong", outside
+        assert judged.wrong[0][0] == ("y", (0,))
+        assert (
+            "That is wrong: rounding allows only what is between 2.3333333333333325 "
+            "and 2.3333333333333342."
+        ) in judged.text
+
+
+@pytest.mark.parametrize(
+    "how", [{"by": "clang -O3 -ffast-math"}, {"flags": ("-O3", "-freciprocal-math")}]
+)
+def test_a_flag_that_allows_more_gives_no_verdict(how: dict[str, Any]) -> None:
+    judged = MEAN.judge(_y(2.0), **how)
+    assert judged.verdict == "unknown"
+    assert "-math allows more than the interval covers." in judged.text
+    # An exact value holds for them too.
+    right = value_of(DOT, SIXTEEN, lean=False)
+    assert right.judge(_y(326), **how).verdict == "wrong"
+
+
+def test_a_value_without_an_interval_gives_no_verdict() -> None:
+    kernel, inputs = right_values.clipped, {"x": np.array([0.3]), "a": 0.75}
     right = value_of(kernel, inputs, lean=False)
-    assert right.summary == "Computed, not proved: mean(x) = 7/3, in exact arithmetic."
     assert not right.exact and right.low is None and right.high is None
-    judged = right.judge({"y": np.array([7 / 3])})
+    assert "it chooses between two values. No interval is known for that." in str(right)
+    judged = right.judge(_y(0.2))
     assert judged.verdict == "unknown"
     assert "a correct run may round. y[0] is not a sum of products" in str(judged)
 
@@ -189,10 +256,20 @@ def _rounded(x: Fraction, digits: int, up: bool) -> Fraction:
     return (n + bool(up and rest)) * Fraction(2) ** e
 
 
-def _any_run(terms: list[tuple[int, int]], digits: int, rng: random.Random) -> Fraction:
-    """One of the runs that ``Sums`` and ``Returns`` in ``Rounding.lean`` allow."""
+def _any_run(
+    terms: list[tuple[int, int]], digits: int, rng: random.Random, nearest: bool = False
+) -> Fraction:
+    """One of the runs that ``Sums`` and ``Returns`` in ``Rounding.lean`` allow.
+
+    With ``nearest`` it is one that ``Runs`` in ``Standard.lean`` allows.
+    """
 
     def step(x: Fraction) -> Fraction:
+        if nearest:
+            return min(
+                (_rounded(x, digits, up) for up in (False, True)),
+                key=lambda number: abs(number - x),
+            )
         return _rounded(x, digits, rng.random() < 0.5)
 
     parts: list[Any] = [*terms, *[Fraction(0)] * rng.randrange(3)]
@@ -237,9 +314,63 @@ def test_the_interpreter_returns_the_right_value(name: str) -> None:
     kernel, inputs = CASES[name]
     arrays = _outputs(kernel, inputs)
     interpret(kernel.term, arrays)
-    right = value_of(kernel, inputs, lean=False)
-    for (array, index), value in right.cells.items():
-        assert arrays[array][index] == np.float64(value), (array, index)
+    judged = value_of(kernel, inputs, lean=False).judge(arrays)
+    assert judged.verdict == ("right" if name in EXACT_CASES else "possible"), judged
+
+
+def test_every_run_lies_in_its_interval() -> None:
+    """Rounding to the nearest, in random orders, with products fused or not."""
+    rng = random.Random(8)
+    wider = []
+    for _ in range(300):
+        digits = rng.randrange(4, 12)
+        most = 2**digits - 1
+        terms = [
+            (rng.randint(-most, most), rng.randint(-most, most))
+            for _ in range(rng.randrange(1, 9))
+        ]
+        around = Around.number(digits, 0, 0)
+        for x, w in terms:
+            around = around + Around.number(digits, x, 0) * Around.number(digits, w, 0)
+        value = sum(x * w for x, w in terms)
+        runs = [_any_run(terms, digits, rng, nearest=True) for _ in range(200)]
+        spread = max(abs(run - value) for run in runs)
+        assert around.center == value and spread <= around.radius, (terms, digits)
+        sizes = sum(abs(x * w) for x, w in terms)
+        assert around.radius <= sizes * ((1 + Fraction(1, 2**digits)) ** len(terms) - 1)
+        wider += [float(around.radius / spread)] if spread else []
+    # The interval is not empty talk: on half of them it is less than 8 times too wide.
+    assert 1 <= min(wider) < 2 and sorted(wider)[len(wider) // 2] < 8
+
+
+@pytest.mark.parametrize(
+    ("kernel", "inputs", "reason"),
+    [
+        ("mean", {"x": np.array([1, 2, 4], np.int64)}, "it computes with"),
+        ("mean", {"x": np.array([1e-200, 0, 0]) ** 1}, ""),
+    ],
+)
+def test_no_interval_says_why(kernel: str, inputs: Any, reason: str) -> None:
+    asked = right_value._asked(getattr(right_values, kernel), inputs)
+    assert reason in asked.why_open and bool(asked.ends) == (not reason)
+
+
+@pytest.mark.parametrize(
+    ("size", "reason"), [(1e-200, "product or quotient may be too small"),
+                         (1e200, "step may overflow")]
+)
+def test_a_root_outside_of_the_format(size: float, reason: str) -> None:
+    with pytest.raises(NoRightValue, match=f"Rounded, for y.0., a {reason}"):
+        value_of(right_values.norm, {"x": np.array([size, 0, 0])}, lean=False)
+
+
+def test_steps_that_may_have_no_result_have_no_interval() -> None:
+    one, three = Around.number(24, 1, 0), Around.number(24, 3, 0)
+    third = one / three
+    assert isinstance(third, Around)
+    nearly_zero = third * three + -one
+    for result in (one / nearly_zero, nearly_zero.sqrt(), (-one).sqrt()):
+        assert isinstance(result, Undefined), result
 
 
 COMPILERS = [name for name in ("gcc", "clang") if shutil.which(name)]
@@ -253,7 +384,7 @@ SETTINGS = [
 
 
 @pytest.mark.parametrize("compiler", COMPILERS)
-@pytest.mark.parametrize("name", [name for name in CASES if name != "mean"])
+@pytest.mark.parametrize("name", EXACT_CASES)
 def test_compiled_programs_return_the_right_value(name: str, compiler: str) -> None:
     kernel, inputs = CASES[name]
     right = value_of(kernel, inputs, lean=False)
@@ -264,6 +395,20 @@ def test_compiled_programs_return_the_right_value(name: str, compiler: str) -> N
         built(**arrays)
         judged = right.judge(arrays, by=f"{compiler} with {setting}")
         assert judged.verdict == "right", judged
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("name", ["mean", "tenths", "norm", "rows"])
+def test_compiled_programs_return_a_possible_value(name: str, compiler: str) -> None:
+    kernel, inputs = CASES[name]
+    right = value_of(kernel, inputs, lean=False)
+    assert right.bounded
+    for setting in SETTINGS:
+        arrays = _outputs(kernel, inputs)
+        built = Schedule(kernel).compile_c(explicit_cc=compiler, **setting)
+        built(**arrays)
+        judged = right.judge(arrays, by=f"{compiler} with {setting}")
+        assert judged.verdict == "possible", judged
 
 
 def test_the_fault_of_clang_21_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -394,6 +539,8 @@ def _random_cases() -> list[Any]:
             (k.waves, {"u": made(m, n + 1)}),
             (k.accumulated, {"A": both["A"].astype(np.float32)}),
             (right_values.mean, {"x": made(n + 1)}),
+            (right_values.norm, {"x": made(n + 1)}),
+            (right_values.rows, {"A": both["A"].astype(np.float32)}),
             (right_values.clipped, {"x": made(n), "a": 0.75}),
         ]
     return [*out, (k.every_other, {"x": np.arange(5) - 2})]

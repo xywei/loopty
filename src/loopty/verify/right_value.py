@@ -283,8 +283,8 @@ class _Question:
             "is the number `n * 2 ^ e`. -/\n",
             self.definitions("program"),
             self.theorem("program"),
-            *(["#print axioms program_value\n"] if self.values else []),
-            *(["#print axioms program_within\n"] if self.ends and not self.exact else []),
+            "#print axioms program_value\n" if self.values else "",
+            "#print axioms program_within\n" if self.ends and not self.exact else "",
         ])
 
 
@@ -303,7 +303,9 @@ def _term(kernel: Any) -> Term:
     return term
 
 
-def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
+def _asked(
+    kernel: Any, inputs: Mapping[str, Any], intervals: bool = True
+) -> _Question:
     """Run the kernel on fractions, or say why that cannot be done."""
     term = _term(kernel)
     types = dict(term.params)
@@ -376,7 +378,7 @@ def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
         )
     ends: dict[Cell, tuple[Fraction, Fraction]] = {}
     why_open = ""
-    if why:
+    if why and intervals:
         rounding = _ROUNDED.get(names[0]) if len(names) == 1 else None
         if rounding is None:
             why_open = f"it computes with {_format_name(names)}"
@@ -389,7 +391,8 @@ def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
                     break
                 ends[cell] = _ends(value.around)
     if missing and not ends:
-        raise NoRightValue(missing)
+        known = not why_open or missing.endswith(why_open.partition(", ")[2])
+        raise NoRightValue(missing + (f". Rounded, {why_open}" * (not known)))
     read = [name for name in types if name in ran.read]
     return _Question(
         name=term.name,
@@ -484,13 +487,12 @@ class Judgement:
 
     ``verdict`` is ``"right"``, ``"wrong"``, ``"possible"`` or ``"unknown"``. A
     possible result lies in the interval that rounding explains, which does not make
-    it right. ``wrong`` lists the cells that are wrong, each with what was returned
-    and the lowest and highest number that is allowed there.
+    it right. ``wrong`` lists the cells that are wrong, each with what was returned.
     """
 
     verdict: str
     text: str
-    wrong: tuple[tuple[Cell, Any, tuple[Fraction, Fraction]], ...] = ()
+    wrong: tuple[tuple[Cell, Any], ...] = ()
 
     def __str__(self) -> str:
         return self.text
@@ -543,15 +545,28 @@ class RightValue:
         return self.how == "proved"
 
     @property
+    def bounded(self) -> bool:
+        """Whether steps may round, and an interval holds every allowed result."""
+        return self.low is not None and not self.exact
+
+    @property
     def assumed(self) -> str:
         """What the answer supposes of compilers and machines, if anything."""
-        if not self.exact:
-            return ""
-        return (
-            f"a number that {_format_name(self.types)} holds is not changed by "
-            "rounding, and the compiler regroups sums and products, fuses them, "
-            "folds constants and moves signs, and does nothing else"
-        )
+        types = _format_name(self.types)
+        if self.exact:
+            return (
+                f"a number that {types} holds is not changed by rounding, and the "
+                "compiler regroups sums and products, fuses them, folds constants and "
+                "moves signs, and does nothing else"
+            )
+        if self.bounded:
+            return (
+                f"each step returns the {types} number nearest to its exact result, "
+                "nothing overflows or gets smaller than the normal numbers, and the "
+                "compiler changes the order of sums and products, fuses them and moves "
+                "signs, and does nothing else"
+            )
+        return ""
 
     @property
     def trusted(self) -> str:
@@ -559,39 +574,72 @@ class RightValue:
         common = "the export of the kernel, and the bits of inputs and results"
         if not self.proved:
             return f"loopty's arithmetic with fractions, {common}"
-        files = "Program.lean, Value.lean" + ", Rounding.lean" * self.exact
+        files = ["Program.lean", "Value.lean"]
+        files += ["Rounding.lean"] * self.exact + ["Standard.lean"] * self.bounded
         return (
             f"Lean's kernel with the axioms {', '.join(self.axioms)}, the definitions "
-            f"in {files}, {common}"
+            f"in {', '.join(files)}, {common}"
         )
+
+    def _between(self, cell: Cell) -> str:
+        assert self.low is not None and self.high is not None
+        return " and ".join(_outwards(self.low[cell], self.high[cell]))
 
     @property
     def summary(self) -> str:
         """The answer in one sentence."""
         start = "Proved" if self.proved else "Computed, not proved"
         call = f"{self.kernel}({', '.join(self.arguments)})"
-        if len(self.cells) == 1:
-            (value,) = self.cells.values()
-            said = f"{call} = {_shown(value)}"
-        else:
-            some = [
-                f"{_said(cell)} = {_shown(value)}"
-                for cell, value in list(self.cells.items())[:4]
-            ]
-            more = len(self.cells) - len(some)
-            rest = f" and {more} more" if more else ""
-            said = f"{call} gives {', '.join(some)}{rest}" if some else (
-                f"{call} writes nothing"
+        order = f", in any order of {self.sums}" if self.sums else ""
+        cells = list(self.low or self.cells)
+        if not cells:
+            return f"{start}: {call} writes nothing."
+
+        def said(cell: Cell) -> str:
+            if cell in self.cells:
+                return f" = {_shown(self.cells[cell])}"
+            return f" is between {self._between(cell)}"
+
+        if len(cells) == 1:
+            (cell,) = cells
+            if self.exact:
+                return f"{start}: {call}{said(cell)}, exactly{order}."
+            if not self.bounded:
+                return f"{start}: {call}{said(cell)}, in exact arithmetic."
+            if cell not in self.cells:
+                return f"{start}: {call}{said(cell)}, however it rounds{order}."
+            return (
+                f"{start}: {call}{said(cell)} in exact arithmetic, and between "
+                f"{self._between(cell)} however it rounds{order}."
             )
+        some = ", ".join(
+            f"{_said(cell)}{said(cell).removeprefix(' is')}" for cell in cells[:4]
+        )
+        rest = f" and {len(cells) - 4} more" if len(cells) > 4 else ""
         if self.exact:
-            order = f", in any order of {self.sums}" if self.sums else ""
-            return f"{start}: {said}, exactly{order}."
-        return f"{start}: {said}, in exact arithmetic."
+            return f"{start}: {call} gives {some}{rest}, exactly{order}."
+        if not self.cells:
+            return f"{start}: {call} gives {some}{rest}, however it rounds{order}."
+        out = f"{start}: {call} gives {some}{rest}, in exact arithmetic."
+        if self.bounded:
+            assert self.low is not None and self.high is not None
+            low, high = self.low, self.high
+            widest = max(cells, key=lambda cell: high[cell] - low[cell])
+            out += (
+                f" However it rounds{order}, no interval is wider than that of "
+                f"{_said(widest)}, between {self._between(widest)}."
+            )
+        return out
 
     def __str__(self) -> str:
         lines = [self.summary]
-        if not self.exact:
-            lines.append(f"A compiled run may round: {self.why_rounded}.")
+        if not self.exact and not self.bounded:
+            known = self.why_rounded.endswith(self.why_open.partition(", ")[2] or "?")
+            open_ = " for that" if known else f": {self.why_open}"
+            lines.append(
+                f"A compiled run may round: {self.why_rounded}. No interval is known"
+                f"{open_}."
+            )
         if self.proved:
             lines.append(
                 f"  Checked by Lean {self.version} in {self.seconds:.1f} s, "
@@ -606,46 +654,97 @@ class RightValue:
 
     __repr__ = __str__
 
-    def judge(self, results: Mapping[str, Any], by: str = "The run") -> Judgement:
+    def judge(
+        self, results: Mapping[str, Any], by: str = "The run", flags: Sequence[str] = ()
+    ) -> Judgement:
         """Compare what a run left in its arrays with the right value.
 
-        ``by`` names the compiler and its flags, for the message. Only an exact
-        value gives a verdict. Where steps may round, the verdict is ``"unknown"``.
+        ``by`` names the compiler and its flags, for the message. Where steps may
+        round, a result outside of the interval is wrong, and one inside is only
+        possible. There is no verdict where no interval is known, or where a flag in
+        ``flags`` or ``by`` lets the compiler do more than the interval allows, such
+        as ``-ffast-math``.
         """
+        ends = {cell: (value, value) for cell, value in self.cells.items()}
+        if self.bounded:
+            assert self.low is not None and self.high is not None
+            ends = {cell: (self.low[cell], self.high[cell]) for cell in self.low}
         found = []
-        for cell, value in self.cells.items():
+        for cell in ends:
             name, index = cell
             if name not in results:
                 raise KeyError(f"no result was given for {name}")
-            returned = np.asarray(_buffer(results[name]))[index]
-            found.append((cell, returned, value))
-        wrong = tuple(
-            (cell, returned, value) for cell, returned, value in found
-            if not np.isfinite(returned) or _fraction(returned) != value
-        )
+            found.append((cell, np.asarray(_buffer(results[name]))[index]))
         alone = len(found) == 1
 
         def said(cell: Cell, number: Any) -> str:
             shown = _shown(number)
             return shown if alone else f"{_said(cell)} = {shown}"
 
-        if not self.exact:
-            text = (
-                f"{by} returned {said(*found[0][:2])}. No verdict: a correct run may "
-                f"round. {self.why_rounded}."
+        if not found:
+            return Judgement("right", f"{by} returned nothing, as it has to.")
+        loose = [flag for flag in (*flags, *by.split()) if flag in _LOOSE]
+        if not self.exact and (not self.bounded or loose):
+            why = (
+                f"a correct run may round. {self.why_rounded}"
+                if not self.bounded
+                else f"{loose[0]} allows more than the interval covers"
             )
-            return Judgement("unknown", text)
+            return Judgement(
+                "unknown", f"{by} returned {said(*found[0])}. No verdict: {why}."
+            )
+        wrong = tuple(
+            (cell, returned) for cell, returned in found
+            if not np.isfinite(returned)
+            or not ends[cell][0] <= _fraction(returned) <= ends[cell][1]
+        )
         note = "" if self.proved else " The right value is computed, not proved."
         if wrong:
-            cell, returned, value = wrong[0]
+            cell, returned = wrong[0]
             many = f" {len(wrong)} of {len(found)} cells are wrong." * (not alone)
+            right = (
+                f"rounding allows only what is between {self._between(cell)}"
+                if self.bounded
+                else f"it has to be {_shown(self.cells[cell])}"
+            )
             text = (
-                f"{by} returned {said(cell, returned)}. That is wrong: it has to be "
-                f"{_shown(value)}.{many}{note}"
+                f"{by} returned {said(cell, returned)}. That is wrong: {right}."
+                f"{many}{note}"
             )
             return Judgement("wrong", text, wrong)
-        what = said(*found[0][:2]) if alone else f"all {len(found)} cells exactly"
+        if self.bounded:
+            what = said(*found[0]) if alone else f"{len(found)} cells"
+            return Judgement(
+                "possible",
+                f"{by} returned {what}. That is possible: rounding explains it.{note}",
+            )
+        what = said(*found[0]) if alone else f"all {len(found)} cells exactly"
         return Judgement("right", f"{by} returned {what}. That is right.{note}")
+
+
+#: Flags that let a compiler take out common factors, multiply by a reciprocal, or
+#: call an approximate function. ``Standard.lean`` allows none of these.
+_LOOSE = frozenset({
+    "-Ofast", "-ffast-math", "-fassociative-math", "-funsafe-math-optimizations",
+    "-freciprocal-math", "-fapprox-func", "-mrecip", "-ffp-model=fast",
+    "-ffp-model=aggressive", "-fp-model=fast", "-cl-fast-relaxed-math",
+    "-cl-unsafe-math-optimizations", "-use_fast_math", "--use_fast_math",
+    "-prec-div=false", "-prec-sqrt=false", "--prec-div=false", "--prec-sqrt=false",
+})
+
+
+def _outwards(low: Fraction, high: Fraction) -> tuple[str, str]:
+    """The ends of an interval as decimals, moved outwards a little."""
+    if low == high:
+        return _shown(low), _shown(high)
+    width = high - low
+    place = floor(log10(width.numerator) - log10(width.denominator)) - 1
+    step = Fraction(10) ** place
+    exact = Context(prec=1000)
+    return tuple(  # type: ignore[return-value]
+        str(exact.scaleb(Decimal(whole), place))
+        for whole in (floor(low / step), ceil(high / step))
+    )
 
 
 def _fraction(number: Any) -> Fraction:
@@ -684,7 +783,7 @@ def must_be_exact(kernel: Any, inputs: Mapping[str, Any]) -> Exactness:
     ``False`` with the reason also where the value cannot be worked out at all.
     """
     try:
-        asked = _asked(kernel, inputs)
+        asked = _asked(kernel, inputs, intervals=False)
     except NoRightValue as exc:
         return Exactness(False, str(exc))
     return Exactness(asked.exact, asked.why_rounded, asked.values)
@@ -740,8 +839,15 @@ def right_value(
         cells=asked.values,
         exact=asked.exact,
         why_rounded=asked.why_rounded,
-        low=asked.values if asked.exact else None,
-        high=asked.values if asked.exact else None,
+        low=(
+            asked.values if asked.exact
+            else {cell: low for cell, (low, _) in asked.ends.items()} or None
+        ),
+        high=(
+            asked.values if asked.exact
+            else {cell: high for cell, (_, high) in asked.ends.items()} or None
+        ),
+        why_open=asked.why_open,
         how="proved" if checked else "computed",
         why_computed=why,
         types=asked.types,

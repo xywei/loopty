@@ -2,9 +2,9 @@
 
 :func:`read` reads the text that :mod:`loopty.ir.lean_program` writes, and
 :func:`run` does with it what ``verified/Value.lean`` and ``verified/Rounding.lean``
-say. With a :class:`Rounding` it also does what ``verified/Within.lean`` does for steps that
-round. The numbers found here are what Lean is asked to prove. Without Lean they are
-all there is, so the tests compare the two.
+say. With a :class:`Rounding` it also does what ``verified/Within.lean`` does for steps
+that round. The numbers found here are what Lean is asked to prove. Without Lean they
+are all there is, so the tests compare the two.
 """
 
 from __future__ import annotations
@@ -166,7 +166,7 @@ class Around:
     def sqrt(self) -> Around | Undefined:
         low, high = self.center - self.radius, self.center + self.radius
         if low < 0:
-            return Undefined("it takes the square root of a number that may be negative")
+            return Undefined("it takes the root of a number that may be negative")
         log = max(high.numerator.bit_length() - 1, 0) - (
             high.denominator.bit_length() - 1
         )

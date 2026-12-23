@@ -10,7 +10,7 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, kernel, reduce_sum
-from loopty.math import fmax, fmin, where
+from loopty.math import fmax, fmin, sqrt, where
 
 
 @kernel
@@ -58,6 +58,22 @@ def mean(x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):
 
 
 @kernel
+def norm(x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):
+    """A length, which is no fraction."""
+    for i in y.dom:
+        y[i] = sqrt(reduce_sum(x[j] * x[j] for j in x.dom))
+
+
+@kernel
+def rows(A: Arr[Fin[m], Fin[n], np.float32], y: Arr[Fin[m], Fin[n], np.float32]):
+    """Each row over its length, with a literal that is rounded when it is read."""
+    for i, j in y.dom:
+        y[i, j] = A[i, j] / sqrt(
+            0.1 + reduce_sum(A[i, k] * A[i, k] for k in A.dom[i])
+        )
+
+
+@kernel
 def clipped(x: Arr[Fin[n], Real], a: Real, y: Arr[Fin[n], Real]):
     """The other operations that fractions have."""
     for i in y.dom:
@@ -78,4 +94,10 @@ def cases() -> dict:
         "heat": (heat, {"u": u}),
         "lower": (lower, {"L": L, "x": np.array([1.0, -2, 3, 0.5])}),
         "mean": (mean, {"x": np.array([1.0, 2, 4])}),
+        "tenths": (dot, {
+            "x": np.arange(1, 9, dtype=np.float32) / 10,
+            "w": np.full(8, 0.1, np.float32),
+        }),
+        "norm": (norm, {"x": np.array([1.0, 2, 4])}),
+        "rows": (rows, {"A": A}),
     }

@@ -22,7 +22,10 @@ __all__ = ["AXIOMS", "Checked", "LeanMissing", "check", "directory", "find_lean"
 AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 
 #: The files a statement about a value needs, each after those it imports.
-VALUES = ("Program", "Value", "Rounding", "Run", "Exact", "Judge", "Written")
+VALUES = (
+    "Program", "Value", "Rounding", "Run", "Exact", "Judge", "Standard", "Within",
+    "Enclose", "Written",
+)
 
 
 class LeanMissing(RuntimeError):
