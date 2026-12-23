@@ -3806,4 +3806,27 @@ def facts_for(
         *reduction_facts(term, owner, **key),
         *postcondition_facts(term, owner, where, **key),
         *call_facts(term, owner, **key),
+        *size_condition_facts(term, owner, where, **key),
+    ]
+
+
+def size_condition_facts(
+    term: Term, owner: str, where: str, **key: Any
+) -> list[Fact]:
+    """What the kernel requires of its sizes, which the facts above assume."""
+    return [
+        Fact(
+            id=fact_id("assumption", owner, detail=f"require:{condition.text}", **key),
+            kind="assumption",
+            statement=f"{condition.text}, which {term.name} requires of its sizes",
+            term=None,
+            status=Status.ASSUMED,
+            provenance={
+                "condition": condition.text,
+                "reason": "every call checks it against its sizes before it runs",
+            },
+            where=condition.where or where,
+            owner=owner,
+        )
+        for condition in term.size_conditions
     ]

@@ -798,7 +798,11 @@ class NativeCKernel:
         contract: CallContract | None = None,
         check_contract: bool = True,
         scratch_pool: HostScratchPool | None = None,
+        size_conditions: tuple[Any, ...],
     ) -> None:
+        #: What the kernel requires of its sizes, and what its schedule assumed;
+        #: no default, so that no way of making a kernel can leave it out.
+        self._size_conditions = size_conditions
         self.name = name
         self.c_source = c_source
         self.so_path = so_path
@@ -988,6 +992,7 @@ class NativeCKernel:
                 else bool(check_contract)
             ),
             scratch_pool=self._scratch_pool,
+            size_conditions=self._size_conditions,
         )
 
     def checking_once(self, *names: str) -> NativeCKernel:
@@ -1120,6 +1125,15 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
+        if self._size_conditions:
+            from loopty.contract import resolve_sizes
+            from loopty.size_conditions import check_size_conditions
+
+            check_size_conditions(
+                self.name,
+                self._size_conditions,
+                resolve_sizes(self._term_params, kwargs),
+            )
         if self._has_contract_checks:
             self._validate_contract(kwargs)
 
@@ -1781,6 +1795,8 @@ def compile_native_c(
         check_contract=check_contract,
     )
 
+    from loopty.size_conditions import assumed
+
     return NativeCKernel(
         name=func_name,
         c_source=c_source,
@@ -1799,6 +1815,7 @@ def compile_native_c(
         c_fn=c_fn,
         contract=call_contract,
         check_contract=check_contract,
+        size_conditions=assumed(sched.term, sched.assumptions),
     )
 
 

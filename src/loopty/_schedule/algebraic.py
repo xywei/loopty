@@ -768,6 +768,7 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
 
     checked = facts_for(split_term, IslOracle())
@@ -2154,6 +2155,7 @@ def _fold_symmetric_term(
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
 
     checked = facts_for(folded_term, IslOracle())

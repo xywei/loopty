@@ -349,6 +349,7 @@ def _phase_terms(
                 offsets=p_offsets,
                 binders=p_binders,
                 callsites=p_callsites,
+                size_conditions=term.size_conditions,
             )
         )
 
@@ -786,6 +787,12 @@ class _MultiPhaseCompiled:
                 wait_for=call_wait,
             )
         sizes = resolve_sizes(dict(self._term.params), arguments)
+        if self._term.size_conditions:
+            from loopty.size_conditions import check_size_conditions
+
+            check_size_conditions(
+                self._term.name, self._term.size_conditions, sizes
+            )
         all_args = dict(arguments)
         for tname, ttype, needs_zero in self._promoted:
             shape = tuple(int(evaluate(axis, sizes)) for axis in ttype.shape_terms)

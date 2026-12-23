@@ -8,6 +8,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **`require(n >= 1)` at the top of a kernel states what it needs of its sizes** (#718):
+  - The kernel's facts, its schedules and its generated code use the condition, and every call from Python checks it first, with a message such as `rows needs n >= 1 (kernels.py:12), and this call has n = 0`.
+  - A kernel that calls another has to guarantee the other's conditions. A program takes them on.
 - **A message when a loop over a fixed count is written out many times, and `Fin.unrolled(4)`** (#716):
   - A `for s in Fin[4]` in a kernel body still records four copies of its statements. When the copies add 24 statements or more, a `PerformanceWarning` names the loop, its line, and the number of statements to check.
   - Write `Fin.loop(4)` to keep one loop, or the new `Fin.unrolled(4)` to say the copies are wanted. No existing kernel changes its meaning.
@@ -20,6 +23,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- `Schedule.compile_c` kernels now check the conditions given to `Schedule.assume` at each call, as `Schedule.compiled` kernels already did.
 - With the umask 002, which Debian and Ubuntu give their users, loopty made its
   cache directory writable by the group and then refused to use it, so every
   process compiled again. The directory is now made for its owner alone. An

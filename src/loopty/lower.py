@@ -3417,6 +3417,10 @@ def _scalar_assumptions(
         if name in declared:
             pieces.append(f"{name} >= 0")
             names.add(name)
+    for condition in term.size_conditions:
+        if condition.names <= declared:
+            pieces.append(condition.constraint())
+            names |= condition.names
     # The executor allocates a flat temporary from its domain at the call's
     # sizes. Tell loopy that length when its affine box volume is exact.
     for name, length in builder.temporary_sizes.items():

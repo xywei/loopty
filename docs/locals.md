@@ -99,3 +99,38 @@ The caller supplies only `x` and `y`. The kernel owns `squares` and its initiali
 Declare arrays at kernel entry, outside loops, branches and inlined calls. Use nonnegative integer dimensions or dense argument extents. The available dtypes are signed 32- and 64-bit integers, single and double precision floats, and their complex counterparts. With inherited storage, pass an input whose dtype matches its declared type.
 
 The C executor can move an array to per-call scratch storage. In that case the generated C function receives a scratch pointer internally. The Python signature stays the same. A [program](composing.md) calling the same kernel twice gives each call its own temporaries. A kernel-local array describes ownership and lifetime. Use [memory spaces](hardware.md) to describe physical placement.
+
+## Say what the sizes have to be
+
+A kernel that reads `x[0]` needs at least one entry. Loopty checks every size a call may have, so it reports the empty case. Write the condition once, at the top of the kernel:
+
+```python
+from __future__ import annotations
+import numpy as np
+from lanky.prelude import Real
+from loopty import Arr, Fin, Schedule, dims, kernel, require
+
+n, m = dims("n m")
+
+@kernel
+def from_first(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    require(n >= 1)
+    for i in x.dom:
+        y[i] = x[i] - x[0]
+
+fast = Schedule(from_first).compile_c()
+x, y = np.array([2.0, 5.0]), np.zeros(2)
+fast(x=x, y=y)
+assert y.tolist() == [0.0, 3.0]
+
+try:
+    fast(x=np.zeros(0), y=np.zeros(0))
+except ValueError as error:
+    print(error)   # from_first needs n >= 1 (...), and this call has n = 0
+```
+
+The kernel's checks and every schedule made from it use the condition. Each call from Python checks it before anything runs, whether the kernel runs natively or compiled. C, CUDA or WebAssembly source called from another program does not carry the check, so that program has to respect it.
+
+Give several conditions as several arguments, `require(n % 4 == 0, m >= n)`. A condition compares sizes and integer parameters, with `+`, `-`, and `*`, `//` or `%` by a number. A kernel that calls `from_first` has to guarantee the condition too, with a `require` of its own or by making the call under an `if`. A program takes on the conditions of the kernels it calls.
+
+Use [`Schedule.assume`](laws.md) instead for a condition that only one schedule needs.
