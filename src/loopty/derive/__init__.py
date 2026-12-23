@@ -4,15 +4,11 @@ Clean 3-layer separation:
 
     Textbook ``@kernel`` -> ``loopty.derive`` -> ``Schedule`` -> Compiled
 
-Exports:
-- :func:`derive`, :class:`Derivation`, :class:`SoundnessTier`,
-  :class:`DerivationStep`, :class:`DerivationReport`, :class:`ErrorBound`,
-  :class:`DerivationError`, :class:`DerivationRefusal`,
-  :func:`register_derivation_method`
-- :class:`RecurrenceFamily` and built-in recurrence families:
-  :data:`MonomialPower`, :data:`FourierCosSin`, :data:`ChebyshevT`,
-  :data:`ChebyshevU`, :data:`LegendreP`, :data:`AssocLegendreP`,
-  :data:`SphericalBesselK`, :data:`SphericalBesselI`
+Provides the unified 9-verb :class:`Derivation` interface (``evaluate``,
+``recurrence``, ``stabilize``, ``approximate``, ``factor``, ``accelerate``,
+``reduce_domain``, ``solve_structured``, ``integrate``, ``parallelize_math``)
+plus pipeable :mod:`~loopty.derive.rules` composition (``derive(k) | r1 | r2``)
+and lazy access to all Wave A--F and Clifford algebra submodules.
 """
 
 from __future__ import annotations
@@ -32,7 +28,25 @@ from loopty.derive._core import (
     register_derivation_method,
 )
 
+_LAZY_SUBMODULES: frozenset[str] = frozenset(
+    {
+        "accuracy",
+        "approx",
+        "clifford",
+        "dynamics",
+        "pde_recurrence",
+        "predicates",
+        "recurrence",
+        "rules",
+        "series",
+        "spectral",
+        "structured",
+        "tricks",
+    }
+)
+
 _LAZY_EXPORTS: dict[str, str] = {
+    # Wave A recurrence families
     "AssocLegendreP": "loopty.derive.recurrence",
     "ChebyshevT": "loopty.derive.recurrence",
     "ChebyshevU": "loopty.derive.recurrence",
@@ -42,12 +56,25 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RecurrenceFamily": "loopty.derive.recurrence",
     "SphericalBesselI": "loopty.derive.recurrence",
     "SphericalBesselK": "loopty.derive.recurrence",
+    # Pipeable rule types
+    "Rule": "loopty.derive.rules",
+    "RulePipeline": "loopty.derive.rules",
+    # Wave C PDE recurrence highlights
+    "PDEOperator": "loopty.derive.pde_recurrence",
+    "derive_cone_dispersion": "loopty.derive.pde_recurrence",
+    "derive_pde_taylor_recurrence": "loopty.derive.pde_recurrence",
+    # Clifford algebra highlights
+    "CliffordAlgebra": "loopty.derive.clifford",
+    "Multivector": "loopty.derive.clifford",
+    "Signature": "loopty.derive.clifford",
+    "derive_clifford_kernel": "loopty.derive.clifford",
 }
 
 __all__ = [
     "AssocLegendreP",
     "ChebyshevT",
     "ChebyshevU",
+    "CliffordAlgebra",
     "Derivation",
     "DerivationError",
     "DerivationRefusal",
@@ -57,16 +84,40 @@ __all__ = [
     "FourierCosSin",
     "LegendreP",
     "MonomialPower",
+    "Multivector",
+    "PDEOperator",
     "RecurrenceFamily",
+    "Rule",
+    "RulePipeline",
+    "Signature",
     "SoundnessTier",
     "SphericalBesselI",
     "SphericalBesselK",
+    "accuracy",
+    "approx",
+    "clifford",
     "derive",
+    "derive_clifford_kernel",
+    "derive_cone_dispersion",
+    "derive_pde_taylor_recurrence",
+    "dynamics",
+    "pde_recurrence",
+    "predicates",
+    "recurrence",
     "register_derivation_method",
+    "rules",
+    "series",
+    "spectral",
+    "structured",
+    "tricks",
 ]
 
 
 def __getattr__(name: str) -> Any:
+    if name in _LAZY_SUBMODULES:
+        mod = importlib.import_module(f"loopty.derive.{name}")
+        globals()[name] = mod
+        return mod
     modname = _LAZY_EXPORTS.get(name)
     if modname is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -81,6 +132,31 @@ def __dir__() -> list[str]:
 
 
 if TYPE_CHECKING:
+    from loopty.derive import (
+        accuracy,
+        approx,
+        clifford,
+        dynamics,
+        pde_recurrence,
+        predicates,
+        recurrence,
+        rules,
+        series,
+        spectral,
+        structured,
+        tricks,
+    )
+    from loopty.derive.clifford import (
+        CliffordAlgebra,
+        Multivector,
+        Signature,
+        derive_clifford_kernel,
+    )
+    from loopty.derive.pde_recurrence import (
+        PDEOperator,
+        derive_cone_dispersion,
+        derive_pde_taylor_recurrence,
+    )
     from loopty.derive.recurrence import (
         AssocLegendreP,
         ChebyshevT,
@@ -92,3 +168,4 @@ if TYPE_CHECKING:
         SphericalBesselI,
         SphericalBesselK,
     )
+    from loopty.derive.rules import Rule, RulePipeline

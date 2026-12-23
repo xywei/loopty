@@ -195,6 +195,14 @@ def _extract_term_and_origin(
     if type(obj).__name__ == "Schedule" and type(obj).__module__.startswith("loopty"):
         src = obj._source
         return (src, obj._term, getattr(src, "_origin", src), (), tuple(obj.facts()))
+    # Unwrap standalone Wave B--F result wrappers (DerivedResult, DerivedKernel,
+    # SeriesDerivationResult, TaylorRecurrenceResult).
+    if (
+        hasattr(obj, "kernel")
+        and not hasattr(obj, "term")
+        and not callable(getattr(obj, "trace", None))
+    ):
+        return _extract_term_and_origin(obj.kernel)
     term = getattr(obj, "term", None)
     if term is None:
         trace_fn = getattr(obj, "trace", None)
@@ -576,6 +584,243 @@ class Derivation:
         fam = ChebyshevT if family is None else family
         return apply_clenshaw(self, target, axis, family=fam, verify=verify)
 
+    def compensated_sum(
+        self,
+        target: str | Any = None,
+        *,
+        method: Literal["kahan", "neumaier", "klein"] = "neumaier",
+        n_est: int = 1024,
+    ) -> Derivation:
+        """Rewrite ``reduce_sum`` via Kahan, Neumaier, or Klein summation."""
+        from loopty.derive._dispatch import dispatch_compensated_sum
+
+        return dispatch_compensated_sum(
+            self, target, method=method, n_est=n_est
+        )
+
+    # ------------------------------------------------------------------
+    # Unified 9-Verb Mathematical Derivation Surface (+ parallelize_math)
+    # ------------------------------------------------------------------
+
+    def evaluate(
+        self,
+        target: Any = None,
+        axis: Any = None,
+        *,
+        method: str = "horner",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Evaluate polynomials, recurrences, CFs, or interpolants stably.
+
+        Supported ``method`` values: ``"horner"``, ``"estrin"``,
+        ``"paterson_stockmeyer"``, ``"horner_with_derivs"``, ``"clenshaw"``,
+        ``"goertzel"``, ``"lentz"`` / ``"continued_fraction"``,
+        ``"barycentric"``, ``"decasteljau"``.
+        """
+        from loopty.derive._dispatch import dispatch_evaluate
+
+        return dispatch_evaluate(self, target, axis, method=method, **kwargs)
+
+    def recurrence(
+        self,
+        target: Any = None,
+        axis: Any = None,
+        *,
+        family: Any = None,
+        solver: str = "auto",
+        direction: Literal["up", "down", "auto"] | None = None,
+        verify: Literal["cas", "lean"] = "cas",
+        domain: Mapping[str, Any] | tuple[float, float] | None = None,
+        **kwargs: Any,
+    ) -> Derivation:
+        """Lower a closed-form family or PDE Green function into a verified recurrence.
+
+        Supported ``solver`` values: ``"auto"``, ``"up"``, ``"down"`` /
+        ``"miller"``, ``"olver"``, ``"pde_taylor"``.
+        """
+        from loopty.derive._dispatch import dispatch_recurrence
+
+        return dispatch_recurrence(
+            self,
+            target,
+            axis,
+            family=family,
+            solver=solver,
+            direction=direction,
+            verify=verify,
+            domain=domain,
+            **kwargs,
+        )
+
+    def stabilize(
+        self,
+        target: Any = None,
+        *,
+        method: str = "auto",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Apply Tier 2 numerical-accuracy and floating-point rescues.
+
+        Supported ``method`` values: ``"auto"``, ``"cancellation"``,
+        ``"kahan_fma"`` / ``"kahan_diff_of_products"``, ``"compensated_sum"``
+        (or ``"kahan"``/``"neumaier"``/``"klein"``), ``"dot2"`` /
+        ``"compensated_dot"``, ``"cody_waite"``, ``"double_double"``,
+        ``"shewchuk"``, ``"log_semiring"``, ``"qr"`` / ``"qr_least_squares"``,
+        ``"welford"``, ``"online_softmax"``, ``"erfcx"``, ``"kahan_angle"``,
+        ``"kahan_heron"``, ``"stable_givens"``.
+        """
+        from loopty.derive._dispatch import dispatch_stabilize
+
+        return dispatch_stabilize(self, target, method=method, **kwargs)
+
+    def approximate(
+        self,
+        target: Any = None,
+        tol: float | None = None,
+        *,
+        method: str = "auto",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Apply certified bounded approximations or strength-reduction rewrites.
+
+        ``tol`` is mandatory for bounded approximation methods (``"minimax"``,
+        ``"economize"``, ``"pade"``, ``"newton"``, ``"halley"``, ``"stitch"``).
+        Also supports Tier 1 ``"base_change"`` and ``"strength_reduce"``.
+        """
+        from loopty.derive._dispatch import dispatch_approximate
+
+        return dispatch_approximate(self, target, tol, method=method, **kwargs)
+
+    def factor(
+        self,
+        target: Any = None,
+        *,
+        method: str = "symmetric",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Exploit algebraic, bilinear, spectral, or precision-slicing factorizations.
+
+        Supported ``method`` values: ``"symmetric"``, ``"complex_split"``,
+        ``"gauss_3m"``, ``"winograd"``, ``"karatsuba"``, ``"butterfly"``,
+        ``"real_fft"``, ``"two_real_fft"``, ``"dct_via_fft"``, ``"bluestein"``,
+        ``"wavelet_lifting"``, ``"christoffel_darboux"``,
+        ``"addition_theorem"``, ``"ozaki"``, ``"regge_racah"``.
+        """
+        from loopty.derive._dispatch import dispatch_factor
+
+        return dispatch_factor(self, target, method=method, **kwargs)
+
+    def accelerate(
+        self,
+        target: Any = None,
+        *,
+        method: str = "auto",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Accelerate slowly convergent series, sums, or lattice sums.
+
+        Supported ``method`` values: ``"auto"`` (``"levin_u"``), ``"euler"``,
+        ``"aitken"``, ``"wynn"``, ``"levin_u"``, ``"richardson"``,
+        ``"euler_maclaurin"``, ``"poisson_ewald"``.
+        """
+        from loopty.derive._dispatch import dispatch_accelerate
+
+        return dispatch_accelerate(self, target, method=method, **kwargs)
+
+    def reduce_domain(
+        self,
+        target: Any = None,
+        *,
+        rule: str = "kummer",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Apply functional domain-reduction and range-reduction identities.
+
+        Supported ``rule`` values: ``"kummer"``, ``"pfaff"``, ``"euler_2f1"``,
+        ``"mobius"``, ``"gamma_reflection"``, ``"gamma_duplication"``,
+        ``"agm"``, ``"carlson"``, ``"exp_scale"``, ``"cody_waite"``.
+        """
+        from loopty.derive._dispatch import dispatch_reduce_domain
+
+        return dispatch_reduce_domain(self, target, rule=rule, **kwargs)
+
+    def solve_structured(
+        self,
+        target: Any = None,
+        *,
+        structure: str = "low_rank",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Lower dense linear algebra into structure-exploiting fast solvers.
+
+        Supported ``structure`` values: ``"low_rank"``, ``"woodbury"``,
+        ``"sherman_morrison"``, ``"cyclic_tridiag"``, ``"broyden"``,
+        ``"broyden_inverse"``, ``"lbfgs"``, ``"toeplitz"``, ``"vandermonde"``,
+        ``"cyclic_reduction"``, ``"householder"``, ``"iterative_refine"``.
+        """
+        from loopty.derive._dispatch import dispatch_solve_structured
+
+        return dispatch_solve_structured(
+            self, target, structure=structure, **kwargs
+        )
+
+    def integrate(
+        self,
+        target: Any = None,
+        *,
+        method: str = "de_tanh_sinh",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Derive quadrature, singular-integral, or structure-preserving ODE kernels.
+
+        Supported ``method`` values: ``"de_tanh_sinh"``, ``"golub_welsch"``,
+        ``"filon"``, ``"levin"``, ``"singularity_subtract"``, ``"verlet"``,
+        ``"strang"``, ``"yoshida4"``, ``"adi"``, ``"phase_amplitude"``.
+        """
+        from loopty.derive._dispatch import dispatch_integrate
+
+        return dispatch_integrate(self, target, method=method, **kwargs)
+
+    def parallelize_math(
+        self,
+        target: Any = None,
+        *,
+        method: str = "counter_rng",
+        **kwargs: Any,
+    ) -> Derivation:
+        """Replace sequential/branchy math with SIMD/GPU-parallel primitives.
+
+        Supported ``method`` values: ``"counter_rng"``, ``"sobol_gray"``,
+        ``"sorting_network"``, ``"branchless_bsearch"``, ``"morton_encode"``,
+        ``"morton_decode"``, ``"montgomery"``, ``"bit_reversal"``.
+        """
+        from loopty.derive._dispatch import dispatch_parallelize_math
+
+        return dispatch_parallelize_math(self, target, method=method, **kwargs)
+
+    # ------------------------------------------------------------------
+    # Pipe Composition & Uniform Inspection / Audit
+    # ------------------------------------------------------------------
+
+    def __or__(self, rule: Any) -> Derivation:
+        """Apply a pipeable :class:`~loopty.derive.rules.Rule` or ``RulePipeline``."""
+        apply_fn = getattr(rule, "apply", None)
+        if callable(apply_fn):
+            return apply_fn(self)
+        return NotImplemented
+
+    def explain(self) -> str:
+        """Return a clean tabular summary of all applied derivation steps."""
+        from loopty.derive._dispatch import explain_derivation
+
+        return explain_derivation(self)
+
+    def audit(self) -> DerivationReport:
+        """Assert ``0 REFUTED`` facts and certified bounds on every step."""
+        from loopty.derive._dispatch import audit_derivation
+
+        return audit_derivation(self)
+
     def __repr__(self) -> str:
         return (
             f"Derivation({self._term.name!r}, steps={len(self._steps)}, "
@@ -583,8 +828,36 @@ class Derivation:
         )
 
 
-def derive(kernel: Any) -> Derivation:
-    """Wrap a Loopty ``@kernel``, ``Schedule``, or ``Derivation`` for derivation."""
-    if isinstance(kernel, Derivation):
-        return kernel
-    return Derivation(kernel)
+class _DeriveCallable:
+    """Callable entrypoint for ``loopty.derive(kernel)`` that also exposes the
+    ``loopty.derive`` package attributes so ``import loopty.derive.<sub> as x``
+    and ``loopty.derive(kernel)`` work seamlessly side by side.
+    """
+
+    __name__ = "derive"
+    __qualname__ = "derive"
+    __module__ = "loopty.derive"
+
+    def __call__(self, kernel: Any) -> Derivation:
+        """Wrap a Loopty ``@kernel``, ``Schedule``, or ``Derivation`` for derivation."""
+        if isinstance(kernel, Derivation):
+            return kernel
+        return Derivation(kernel)
+
+    def __getattr__(self, name: str) -> Any:
+        import importlib
+
+        mod = importlib.import_module("loopty.derive")
+        return getattr(mod, name)
+
+    def __dir__(self) -> list[str]:
+        import importlib
+
+        mod = importlib.import_module("loopty.derive")
+        return sorted({*dir(type(self)), *dir(mod)})
+
+    def __repr__(self) -> str:
+        return "<function loopty.derive>"
+
+
+derive: Any = _DeriveCallable()
