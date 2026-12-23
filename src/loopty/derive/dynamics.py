@@ -127,6 +127,7 @@ def _verlet_kepler_fsal_kernel(
     py: Arr[Fin[1], Real]
 
     half_dt = 0.5 * dt
+    first_dt = where(n_steps > 0, half_dt, 0.0)  # no step, no opening half-kick
     for i in Fin[N]:
         qx[0] = q0[i, 0]
         qy[0] = q0[i, 1]
@@ -136,8 +137,8 @@ def _verlet_kepler_fsal_kernel(
         # Initial half-kick (FSAL entry)
         r2_0 = qx[0] * qx[0] + qy[0] * qy[0]
         inv_r3_0 = -mu / (r2_0 * sqrt(r2_0))
-        px[0] = px[0] + half_dt * inv_r3_0 * qx[0]
-        py[0] = py[0] + half_dt * inv_r3_0 * qy[0]
+        px[0] = px[0] + first_dt * inv_r3_0 * qx[0]
+        py[0] = py[0] + first_dt * inv_r3_0 * qy[0]
 
         for s in Fin[n_steps]:
             # Drift: q <- q + dt * p
@@ -171,9 +172,10 @@ def _verlet_harmonic_fsal_kernel(
     q: Arr[Fin[1], Real]
     p: Arr[Fin[1], Real]
     half_dt = 0.5 * dt
+    first_dt = where(n_steps > 0, half_dt, 0.0)  # no step, no opening half-kick
     for i in Fin[N]:
         q[0] = q0[i]
-        p[0] = p0[i] - half_dt * omega2 * q0[i]
+        p[0] = p0[i] - first_dt * omega2 * q0[i]
         for s in Fin[n_steps]:
             q[0] = q[0] + dt * p[0]
             kick_dt = where(s + 1 < n_steps, dt, half_dt)
@@ -208,10 +210,11 @@ def _yoshida4_kepler_kernel(
     c1_fused = _YOSHIDA_W1 * dt  # c4 + c1 = w1
     d1 = _YOSHIDA_D1 * dt
     d2 = _YOSHIDA_D2 * dt
+    c1_first = where(n_steps > 0, c1, 0.0)  # no step, no opening drift
 
     for i in Fin[N]:
-        qx[0] = q0[i, 0] + c1 * p0[i, 0]
-        qy[0] = q0[i, 1] + c1 * p0[i, 1]
+        qx[0] = q0[i, 0] + c1_first * p0[i, 0]
+        qy[0] = q0[i, 1] + c1_first * p0[i, 1]
         px[0] = p0[i, 0]
         py[0] = p0[i, 1]
 
@@ -267,9 +270,10 @@ def _yoshida4_harmonic_kernel(
     c1_fused = _YOSHIDA_W1 * dt
     d1 = _YOSHIDA_D1 * dt
     d2 = _YOSHIDA_D2 * dt
+    c1_first = where(n_steps > 0, c1, 0.0)  # no step, no opening drift
 
     for i in Fin[N]:
-        q[0] = q0[i] + c1 * p0[i]
+        q[0] = q0[i] + c1_first * p0[i]
         p[0] = p0[i]
         for s in Fin[n_steps]:
             p[0] = p[0] - d1 * omega2 * q[0]

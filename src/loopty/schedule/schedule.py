@@ -268,6 +268,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
         self._storage_binding = object()
+        #: Scratchpads that share cells, in pairs, and whether slot by slot
+        self._aliased: tuple[tuple[str, str, bool], ...] = ()
         self._launch_cache: weakref.WeakKeyDictionary[Any, dict[Any, Any]] | None = None
         self._host_launch_cache: dict[Any, Any] | None = None
         self._workgroup_plan: _WorkgroupPlan | None = None
@@ -701,11 +703,13 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         if self._target == "cuda":
             from loopty.backends.cuda import compiled as cuda_compiled
             from loopty.backends.executor import _resolve
+            from loopty.verify.decided import basis_of
 
             self.require_buildable()
             device_ord = queue if isinstance(queue, int) else 0
             _, unit, _, _ = _resolve(self, running=False)
             inner: Any = cuda_compiled(unit, device=device_ord)
+            inner.basis = basis_of(self)
         elif getattr(self._source, "is_generic", False):
             inner = PolymorphicCompiled(self, queue)
         elif self._workgroup_plan is not None and self._target == "opencl":
@@ -4329,6 +4333,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         other._buildable_pending = (
             self, draft, text, recipe, tuple(facts), insert_pos
         )
+        other._check_aliased(text)
         other._bind_exchange()
         return other
 

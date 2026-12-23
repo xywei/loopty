@@ -33,9 +33,9 @@ from loopty import (
     atomic_max,
     atomic_min,
     atomic_or,
+    decided_facts,
     dims,
     domain_product,
-    facts_for,
     kernel,
     reduce_sum,
 )
@@ -505,7 +505,7 @@ def test_argmin_argmax_dtypes_tiebreaking_and_c_openmp() -> None:
     ):
         assert any(
             f.kind == "nonempty" and f.status is Status.DECIDED
-            for f in facts_for(kern.term)
+            for f in decided_facts(kern.term)
         )
         out_nat = np.full(4, -99, dtype=np.int64)
         kern(x_f64, out_nat)

@@ -49,10 +49,22 @@ __all__ = [
 ]
 
 def _resolve(
-    obj: Any, target: str | None = None, *, running: bool = True
+    obj: Any,
+    target: str | None = None,
+    *,
+    running: bool = True,
+    checked_by_calls: bool | None = None,
 ) -> tuple[Term, Any, Lowering, str]:
-    """The term, the loopy kernel, the lowering and the target of ``obj``."""
+    """The term, the loopy kernel, the lowering and the target of ``obj``.
+
+    ``checked_by_calls`` says whether the calls check an undecided access on their
+    arguments. Without it, those of code that is run here do.
+    """
     from loopty.schedule import Schedule
+    from loopty.verify.decided import check_basis
+
+    if checked_by_calls is None:
+        checked_by_calls = running
 
     if isinstance(obj, Schedule):
         if target is not None and target != obj.target:
@@ -64,6 +76,7 @@ def _resolve(
         # Asked before loopy is, so that an accepted-but-unbuildable schedule
         # names the limit it hits instead of throwing from code generation.
         obj.require_buildable()
+        check_basis(obj, checked_by_calls=checked_by_calls)
         # A device schedule built where pyopencl is not installed is checked,
         # and its code generated, there, and run where pyopencl is.
         if running:
@@ -85,6 +98,7 @@ def _resolve(
         term = obj.trace()
     if not isinstance(term, Term):
         raise TypeError(f"{obj!r} is neither a kernel, a schedule, nor a term")
+    check_basis(term, checked_by_calls=checked_by_calls)
     from loopty.backends.lower import lower_generic, require_pyopencl
     from loopty.ir.library import _VERSION
     from loopty.schedule.hoist import hoist_invariants
@@ -113,13 +127,15 @@ _EXECUTORS: dict[int, tuple[Any, Any]] = {}
 
 
 def _executor_of(kernel: Any) -> Any:
-    """``kernel.executor()``, made once per translation unit and kept."""
+    """The executor of ``kernel``, made once per translation unit and kept."""
     entry = _EXECUTORS.get(id(kernel))
     if entry is not None and entry[0] is kernel:
         return entry[1]
     if len(_EXECUTORS) >= 512:
         _EXECUTORS.clear()
-    made = kernel.executor()
+    from loopty.backends.names import executor as safe_executor
+
+    made = safe_executor(kernel)
     _EXECUTORS[id(kernel)] = (kernel, made)
     return made
 
@@ -806,10 +822,12 @@ class LoopyExecutor:
         self, kernel: Any, lowering: Lowering, call: dict
     ) -> dict[str, np.ndarray]:
         """Run on a device: the executor's queue, or the process's."""
+        from loopty.backends.names import executor as safe_executor
+
         queue = self.queue if self.queue is not None else process_queue()
         kernel = for_device(kernel, lowering, queue.device)
         adapted, orig_shapes = _adapt_vectorized_opencl_call(kernel, call)
-        _event, results = kernel.executor(queue.context)(queue, **adapted)
+        _event, results = safe_executor(kernel, queue.context)(queue, **adapted)
         if orig_shapes:
             if not isinstance(results, tuple):
                 results = (results,)
@@ -1232,6 +1250,7 @@ def emit_code(obj: Any, target: str | None = None) -> str:
         put_emitted_code,
     )
     from loopty.schedule import Schedule
+    from loopty.verify.decided import check_basis
     from loopty.verify.refusal import naming_the_fix
 
     sched_key: Any = None
@@ -1247,6 +1266,8 @@ def emit_code(obj: Any, target: str | None = None) -> str:
 
             return emit_c_bf16_linear_source(c_bf16)
         obj.require_buildable()
+        # said here too, since kept code is returned before _resolve is asked
+        check_basis(obj, checked_by_calls=False)
         disk_target = obj.target
         sched_key = _schedule_code_key(obj, obj.term, obj.target)
         if sched_key is not None:
@@ -1287,6 +1308,7 @@ def emit_code(obj: Any, target: str | None = None) -> str:
             except Exception:  # noqa: BLE001
                 raw_term = None
         if isinstance(raw_term, Term):
+            check_basis(raw_term, checked_by_calls=False)
             disk_target = target or "c"
             disk_key = emitted_code_key(
                 raw_term,

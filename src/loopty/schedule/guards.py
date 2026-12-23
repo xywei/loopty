@@ -1973,12 +1973,17 @@ class NativeCDispatch:
                     size_extractors[ax_name] = (pname, ax_idx)
         self._size_extractors = size_extractors
 
+        from loopty.backends.toolchain import compiler_workarounds
+
         cc = _find_c_compiler()
-        compile_flags = _collect_dispatch_c_flags(
-            dispatch,
-            self._c_source,
-            native=native,
-            fast_math=fast_math,
+        compile_flags = (
+            *compiler_workarounds(cc),
+            *_collect_dispatch_c_flags(
+                dispatch,
+                self._c_source,
+                native=native,
+                fast_math=fast_math,
+            ),
         )
         self._compile_flags = compile_flags
         from loopty.backends.disk_cache import (

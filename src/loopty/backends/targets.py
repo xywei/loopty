@@ -27,9 +27,10 @@ from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.backends.cuda.target import CudaTarget as _BaseCudaTarget
 from loopty.backends.cuda.target import _CudaCode as _BaseCudaCode
+from loopty.backends.names import unless_declared
+from loopty.backends.toolchain import compiler_workarounds
 from loopty.ir.contract import array_storage, compiled_storage
 from loopty.ir.operations import (
-    CODE_DIGEST,
     NumpyArithmetic,
     intrinsic_callables,
     numpy_arithmetic_preambles,
@@ -519,6 +520,9 @@ def with_host_flags(kernel: Any) -> Any:
 class _CCode(CASTBuilder):
     """The device code of loopty's C targets: loopy's, with numpy's arithmetic."""
 
+    def symbol_manglers(self) -> Any:
+        return [unless_declared(each) for each in super().symbol_manglers()]
+
     @property
     def known_callables(self) -> Any:
         callables = super().known_callables
@@ -799,7 +803,9 @@ class _ProcessCompiler(CCompiler):
     """
 
     def __init__(self) -> None:
-        super().__init__()
+        # The compiler and flags of loopy's own C compiler, and the workarounds.
+        flags = ["-std=c99", "-O3", "-fPIC", *compiler_workarounds("gcc")]
+        super().__init__(cc="gcc", cflags=flags)
         self._owner = os.getpid()
         self._removed = False
         atexit.register(self._remove)
@@ -1023,9 +1029,6 @@ class _LooptyCudaCode(_BaseCudaCode):
 
 class InKernelCudaTarget(_ReadDeclining, _BaseCudaTarget):
     """Module-level CUDA target integrated with loopty's declining arithmetic."""
-
-    hash_fields = (*_BaseCudaTarget.hash_fields, "arithmetic")
-    arithmetic = CODE_DIGEST
 
     def get_device_ast_builder(self) -> Any:
         return _LooptyCudaCode(self)
