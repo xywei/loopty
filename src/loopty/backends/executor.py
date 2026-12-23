@@ -127,13 +127,15 @@ _EXECUTORS: dict[int, tuple[Any, Any]] = {}
 
 
 def _executor_of(kernel: Any) -> Any:
-    """``kernel.executor()``, made once per translation unit and kept."""
+    """The executor of ``kernel``, made once per translation unit and kept."""
     entry = _EXECUTORS.get(id(kernel))
     if entry is not None and entry[0] is kernel:
         return entry[1]
     if len(_EXECUTORS) >= 512:
         _EXECUTORS.clear()
-    made = kernel.executor()
+    from loopty.backends.names import executor as safe_executor
+
+    made = safe_executor(kernel)
     _EXECUTORS[id(kernel)] = (kernel, made)
     return made
 
@@ -820,10 +822,12 @@ class LoopyExecutor:
         self, kernel: Any, lowering: Lowering, call: dict
     ) -> dict[str, np.ndarray]:
         """Run on a device: the executor's queue, or the process's."""
+        from loopty.backends.names import executor as safe_executor
+
         queue = self.queue if self.queue is not None else process_queue()
         kernel = for_device(kernel, lowering, queue.device)
         adapted, orig_shapes = _adapt_vectorized_opencl_call(kernel, call)
-        _event, results = kernel.executor(queue.context)(queue, **adapted)
+        _event, results = safe_executor(kernel, queue.context)(queue, **adapted)
         if orig_shapes:
             if not isinstance(results, tuple):
                 results = (results,)

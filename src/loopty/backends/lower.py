@@ -65,6 +65,24 @@ from loopty.backends.exprs import (  # noqa: F401
     reductions_of,
     walk,
 )
+from loopty.backends.names import (
+    C_LIBRARY_FUNCTIONS,
+    C_LIBRARY_MACROS,
+    HELPER_FUNCTION,
+    KERNEL_NAMES_TAKEN,
+    OPENCL_FAMILIES,
+    OPENCL_FUNCTIONS,
+    OPENCL_MACROS,
+    OPENCL_TYPES,
+    RESERVED_PREFIX,
+    RESERVED_WORDS,
+    STDINT_TYPE,
+    SafeNames,
+    is_reserved,
+    language_of,
+    meaning,
+    unless_declared,
+)
 from loopty.backends.opencl_vec import (  # noqa: F401
     _OPENCL_VEC_DTYPES,
     _default_outer_strides,
@@ -272,7 +290,7 @@ class _ProcessCTarget(lp.ExecutableCTarget):
         self.compiler = _process_compiler()
 
 
-class InProcessCTarget(_ReadDeclining, _ProcessCTarget):
+class InProcessCTarget(SafeNames, _ReadDeclining, _ProcessCTarget):
     """``lp.ExecutableCTarget``, with every condition in the code that runs."""
 
     hash_fields = (*lp.ExecutableCTarget.hash_fields, "arithmetic")
@@ -285,10 +303,11 @@ class InProcessCTarget(_ReadDeclining, _ProcessCTarget):
         return _ExecutableCCode(self)
 
 
-class SourceCTarget(_ReadDeclining, lp.CTarget):
+class SourceCTarget(SafeNames, _ReadDeclining, lp.CTarget):
     """``lp.CTarget``, whose code is only printed, with numpy's arithmetic."""
 
     hash_fields = (*lp.CTarget.hash_fields, "arithmetic")
+    language = "wasm"
     arithmetic = CODE_DIGEST
 
     def get_device_ast_builder(self) -> Any:
@@ -479,27 +498,11 @@ def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
         )
 
 
-def _unless_declared(mangler: Any) -> Any:
-    """A loopy symbol mangler that leaves the names a kernel declares alone.
-
-    loopy reads every OpenCL name that starts with ``M_`` as a constant such as
-    ``M_PI``, before it looks at the kernel's own names. The offset of an array
-    ``M`` is the integer argument ``M_offset``, and was typed as a double.
-    """
-
-    def declined(kernel: Any, name: str) -> Any:
-        if name in kernel.arg_dict or name in kernel.temporary_variables:
-            return None
-        return mangler(kernel, name)
-
-    return declined
-
-
 class _OpenCLCode(PyOpenCLCASTBuilder):
     """The kernel code of :class:`InKernelOpenCLTarget`; see :class:`_CCode`."""
 
     def symbol_manglers(self) -> Any:
-        return [_unless_declared(each) for each in super().symbol_manglers()]
+        return [unless_declared(each) for each in super().symbol_manglers()]
 
     @property
     def known_callables(self) -> Any:
@@ -580,10 +583,11 @@ class _OpenCLCode(PyOpenCLCASTBuilder):
         return super().emit_assignment(codegen_state, insn)
 
 
-class InKernelOpenCLTarget(_ReadDeclining, lp.PyOpenCLTarget):
+class InKernelOpenCLTarget(SafeNames, _ReadDeclining, lp.PyOpenCLTarget):
     """``lp.PyOpenCLTarget``, with every condition in the kernel."""
 
     hash_fields = (*lp.PyOpenCLTarget.hash_fields, "arithmetic")
+    language = "opencl"
     arithmetic = CODE_DIGEST
 
     def get_host_ast_builder(self) -> Any:
@@ -596,10 +600,11 @@ class InKernelOpenCLTarget(_ReadDeclining, lp.PyOpenCLTarget):
         return _DTypeRegistryWithFP16(super().get_dtype_registry())
 
 
-class CheckedOpenCLTarget(_ReadDeclining, lp.OpenCLTarget):
+class CheckedOpenCLTarget(SafeNames, _ReadDeclining, lp.OpenCLTarget):
     """The ``opencl`` target where pyopencl is not installed: checked, not run."""
 
     hash_fields = (*lp.OpenCLTarget.hash_fields, "arithmetic")
+    language = "opencl"
     arithmetic = CODE_DIGEST
     #: What the kernel's declaration reads off the PyOpenCL target, at the
     limit_arg_size_nbytes = None
@@ -737,162 +742,6 @@ def _render(reference: Any) -> str:
     return repr(reference)
 
 
-#: Words the generated code cannot use as an identifier. C's keywords (C23),
-RESERVED_WORDS = frozenset(
-    """
-    alignas alignof auto bool break case char const constexpr continue default
-    do double else enum extern false float for goto if inline int long nullptr
-    register restrict return short signed sizeof static static_assert struct
-    switch thread_local true typedef typeof union unsigned void volatile while
-    complex imaginary generic noreturn
-    half quad uchar ushort uint ulong char2 char3 char4 char8 char16 uchar2
-    uchar3 uchar4 uchar8 uchar16 short2 short3 short4 short8 short16 ushort2
-    ushort3 ushort4 ushort8 ushort16 int2 int3 int4 int8 int16 uint2 uint3
-    uint4 uint8 uint16 long2 long3 long4 long8 long16 ulong2 ulong3 ulong4
-    ulong8 ulong16 float2 float3 float4 float8 float16 double2 double3 double4
-    double8 double16 kernel global local constant private read_only write_only
-    read_write half2 half3 half4 half8 half16 pipe image1d_t image1d_array_t
-    image1d_buffer_t image2d_t image2d_array_t image2d_depth_t
-    image2d_array_depth_t image2d_msaa_t image2d_array_msaa_t
-    image2d_msaa_depth_t image2d_array_msaa_depth_t image3d_t
-    """.split()
-)
-
-#: The identifiers C reserves by their spelling rather than by a list: every
-RESERVED_PREFIX = re.compile(r"_[A-Z_]")
-
-
-#: The functions C99's ``math.h`` declares, each also with an ``f`` and an
-_C_LIBRARY_FUNCTIONS = frozenset(
-    form
-    for function in """
-    acos asin atan atan2 cos sin tan acosh asinh atanh cosh sinh tanh exp exp2
-    expm1 frexp ilogb ldexp log log10 log1p log2 logb modf scalbn scalbln cbrt
-    fabs hypot pow sqrt erf erfc lgamma tgamma ceil floor nearbyint rint lrint
-    llrint round lround llround trunc fmod remainder remquo copysign nan
-    nextafter nexttoward fdim fmax fmin fma
-    cabs cacos cacosh carg casin casinh catan catanh ccos ccosh cexp cimag clog
-    conj cpow cproj creal csin csinh csqrt ctan ctanh
-""".split()
-    for form in (function, f"{function}f", f"{function}l")
-)
-
-#: What those headers, and ``stdint.h``, define as macros or types: a
-_C_LIBRARY_MACROS = frozenset(
-    """
-    fpclassify isfinite isinf isnan isnormal signbit isgreater isgreaterequal
-    isless islessequal islessgreater isunordered NAN INFINITY HUGE_VAL
-    HUGE_VALF HUGE_VALL FP_INFINITE FP_NAN FP_NORMAL FP_SUBNORMAL FP_ZERO
-    FP_FAST_FMA FP_FAST_FMAF FP_FAST_FMAL FP_ILOGB0 FP_ILOGBNAN MATH_ERRNO
-    MATH_ERREXCEPT math_errhandling float_t double_t I CMPLX CMPLXF CMPLXL
-    intmax_t uintmax_t intptr_t uintptr_t
-""".split()
-)
-
-_STDINT_TYPE = re.compile(
-    r"u?int(_least|_fast)?(8|16|32|64)_t$"
-    r"|U?INT\w*_(MIN|MAX|C)$|(SIZE|PTRDIFF|SIG_ATOMIC|WCHAR|WINT)_(MIN|MAX)$"
-)
-
-#: The macros of :data:`_C_LIBRARY_MACROS` that a name alone expands, with the
-_OBJECT_MACROS = {
-    **{
-        name: "math.h"
-        for name in """
-        NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL FP_INFINITE FP_NAN FP_NORMAL
-        FP_SUBNORMAL FP_ZERO FP_FAST_FMA FP_FAST_FMAF FP_FAST_FMAL FP_ILOGB0
-        FP_ILOGBNAN MATH_ERRNO MATH_ERREXCEPT math_errhandling float_t double_t
-        """.split()
-    },
-    "I": "complex.h",
-    **{
-        name: "stdint.h"
-        for name in "intmax_t uintmax_t intptr_t uintptr_t".split()
-    },
-}
-
-#: What OpenCL C predefines as a macro: ``NULL``, its limits, its constants,
-_OPENCL_MACROS = re.compile(
-    r"(NULL|MAXFLOAT|CHAR_BIT|[US]?CHAR_MAX|U?(SHRT|INT|LONG)_MAX"
-    r"|(S?CHAR|SHRT|INT|LONG)_MIN|FP_FAST_FMA_HALF|ATOMIC_FLAG_INIT"
-    r"|MAX_WORK_DIM|IMG_(RO|WO|RW)_AQ)$"
-    r"|(FLT|DBL|HALF)_(DIG|MANT_DIG|MAX_10_EXP|MAX_EXP|MIN_10_EXP|MIN_EXP"
-    r"|RADIX|MAX|MIN|EPSILON)$"
-    r"|M_(E|LOG2E|LOG10E|LN2|LN10|PI|PI_2|PI_4|1_PI|2_PI|2_SQRTPI|SQRT2"
-    r"|SQRT1_2)(_F|_H)?$"
-    r"|CLK_\w+$|CL_VERSION_\d+_\d+$|CL_(COMPLETE|RUNNING|SUBMITTED|QUEUED)$"
-    r"|cl_(khr|ext|intel|amd|nv|arm|img|qcom|apple|APPLE|clang|pocl)_\w+$|POCL_\w+$"
-)
-
-#: The types OpenCL C declares, and the constants of its enumerations: a
-_OPENCL_TYPES = re.compile(
-    r"(size_t|ptrdiff_t|intptr_t|uintptr_t|event_t|sampler_t|queue_t"
-    r"|clk_event_t|reserve_id_t|ndrange_t|kernel_enqueue_flags_t"
-    r"|clk_profiling_info|cl_mem_fence_flags)$"
-    r"|memory_(order|scope)(_\w+)?$"
-)
-
-#: OpenCL C's built-in functions (its specification's section 6.13 and 6.15),
-_OPENCL_FUNCTIONS = frozenset(
-    """
-    get_work_dim get_global_size get_global_id get_local_size
-    get_enqueued_local_size get_local_id get_num_groups get_group_id
-    get_global_offset get_global_linear_id get_local_linear_id
-    get_sub_group_size get_max_sub_group_size get_num_sub_groups
-    get_enqueued_num_sub_groups get_sub_group_id get_sub_group_local_id
-    acospi asinpi atanpi atan2pi cospi sinpi tanpi exp10 fract mad maxmag minmag
-    pown powr rootn rsqrt sincos lgamma_r
-    abs abs_diff add_sat hadd rhadd clamp clz ctz mad_hi mad_sat max min mul_hi
-    rotate sub_sat upsample popcount mad24 mul24
-    degrees mix radians step smoothstep sign
-    cross dot distance length normalize fast_distance fast_length
-    fast_normalize
-    isequal isnotequal isgreater isgreaterequal isless islessequal
-    islessgreater isfinite isinf isnan isnormal isordered isunordered signbit
-    any all bitselect select
-    barrier mem_fence read_mem_fence write_mem_fence atomic_work_item_fence
-    to_global to_local to_private get_fence
-    async_work_group_copy async_work_group_strided_copy wait_group_events
-    prefetch vec_step shuffle shuffle2 printf
-    read_pipe write_pipe reserve_read_pipe reserve_write_pipe commit_read_pipe
-    commit_write_pipe is_valid_reserve_id get_pipe_num_packets
-    get_pipe_max_packets
-    enqueue_kernel enqueue_marker retain_event release_event create_user_event
-    is_valid_event set_user_event_status capture_event_profiling_info
-    get_default_queue ndrange_1D ndrange_2D ndrange_3D
-    get_kernel_work_group_size get_kernel_preferred_work_group_size_multiple
-    get_kernel_sub_group_count_for_ndrange
-    get_kernel_max_sub_group_size_for_ndrange ATOMIC_VAR_INIT kernel_exec
-    """.split()
-)
-
-#: Names no kernel may take: OpenCL C refuses a kernel called ``main``
-_KERNEL_NAMES_TAKEN = frozenset({"main"})
-
-#: The families of OpenCL C built-ins named by a pattern: conversions
-_OPENCL_FAMILIES = re.compile(
-    r"(convert|as)_(u?(char|short|int|long)|half|float|double)\d*(_sat)?"
-    r"(_rt[ezpn])?$"
-    r"|v(load|store)a?(_half)?\d*(_rt[ezpn])?$"
-    r"|(atomic|atom)_\w+$|(work_group|sub_group)_\w+$"
-    r"|(read|write)_image\w*$|get_image_\w+$"
-    r"|(half|native)_(cos|divide|exp|exp2|exp10|log|log2|log10|powr|recip|rsqrt"
-    r"|sin|sqrt|tan)$"
-)
-
-#: The functions the OpenCL target's code calls on a loop it runs in parallel,
-_OPENCL_WORK_ITEM = frozenset(
-    name for name in _OPENCL_FUNCTIONS if name.startswith("get_") and "_id" in name
-) | frozenset({"get_local_size", "get_global_size", "get_num_groups", "barrier"})
-
-#: The helper functions loopy and loopty define in a preamble:
-_HELPER_FUNCTION = re.compile(
-    r"loopt?y_(floor_div(_pos_b)?|mod(_pos_b)?|pow|lshift|rshift"
-    r"|popcount|clz|isfinite|rint|exp1)"
-    r"(_(u?int|float|complex)\d+)+$"
-)
-
-
 @functools.cache
 def _known_functions() -> frozenset[str]:
     """Every function name loopy resolves on a target loopty lowers for."""
@@ -910,24 +759,19 @@ def _known_functions() -> frozenset[str]:
 
 def is_library_name(name: str) -> bool:
     """Whether a function of this name collides with one the generated code sees."""
-    if name in _known_functions() or name in _C_LIBRARY_FUNCTIONS:
+    if name in _known_functions() or name in C_LIBRARY_FUNCTIONS:
         return True
-    if name in _C_LIBRARY_MACROS or name in _OPENCL_FUNCTIONS:
+    if name in C_LIBRARY_MACROS or name in OPENCL_FUNCTIONS:
         return True
-    if name in _KERNEL_NAMES_TAKEN:
+    if name in KERNEL_NAMES_TAKEN:
         return True
     return bool(
-        _STDINT_TYPE.match(name)
-        or _HELPER_FUNCTION.match(name)
-        or _OPENCL_FAMILIES.match(name)
-        or _OPENCL_MACROS.match(name)
-        or _OPENCL_TYPES.match(name)
+        STDINT_TYPE.match(name)
+        or HELPER_FUNCTION.match(name)
+        or OPENCL_FAMILIES.match(name)
+        or OPENCL_MACROS.match(name)
+        or OPENCL_TYPES.match(name)
     )
-
-
-def is_reserved(name: str) -> bool:
-    """Whether generated C or OpenCL C code cannot declare ``name``."""
-    return name in RESERVED_WORDS or RESERVED_PREFIX.match(name) is not None
 
 
 def _said(term: Term, stmt_id: str) -> str:
@@ -965,7 +809,7 @@ def _refuse_colliding_ids(term: Term) -> None:
         )
 
 
-def _kernel_name(name: str, taken: Sequence[str]) -> str:
+def _kernel_name(name: str, taken: Sequence[str], language: str = "c") -> str:
     """A C-safe function name for a lowered term, renamed where it has to be."""
     base = _sanitize(name)
     if not base or base[0].isdigit():
@@ -980,6 +824,7 @@ def _kernel_name(name: str, taken: Sequence[str]) -> str:
             candidate in taken
             or is_reserved(candidate)
             or is_library_name(candidate)
+            or meaning(candidate, language) is not None
         )
 
     if not clashes(base):
@@ -991,83 +836,6 @@ def _kernel_name(name: str, taken: Sequence[str]) -> str:
     while clashes(candidate):
         candidate = f"{candidate}_"
     return candidate
-
-
-def _refuse_reserved_names(term: Term) -> None:
-    """Refuse a term that would make the generated code use a keyword as a name."""
-    roles: dict[str, list[str]] = {
-        "parameters": [name for name, _ in term.params],
-        "program-local arrays": [name for name, _ in term.temporaries],
-        "constant tables": [name for name, _ in term.tables],
-        "sizes": list(term.sizes),
-        "loop variables": [],
-        "reduction variables": [],
-    }
-    for stmt in term.stmts:
-        roles["loop variables"].extend(stmt.inames)
-        for reduction in reductions_of(stmt.expr):
-            roles["reduction variables"].extend(reduction.inames)
-    found = []
-    for role, names in roles.items():
-        refused = sorted(
-            {
-                name
-                for name in names
-                if is_reserved(_sanitize(name))
-                or _HELPER_FUNCTION.match(_sanitize(name))
-            }
-        )
-        if refused:
-            found.append(f"{role} {', '.join(refused)}")
-    if found:
-        raise LoweringError(
-            f"{term.name} has names the generated code cannot use: "
-            f"{'; '.join(found)}. These are reserved words in C or OpenCL C, "
-            "start with an underscore and a capital letter or with two "
-            "underscores, which C reserves, or name a helper function loopy or "
-            "loopty defines in the generated code; rename them in the kernel (a "
-            "parameter in its signature, a size in its annotations, a loop or "
-            "reduction variable where it is bound, a table where it is "
-            "declared), or in the program that makes a program-local array."
-        )
-    called = _called_functions(term)
-    shadowed = []
-    for role, names in roles.items():
-        reasons = {
-            name: reason
-            for name in sorted(set(names))
-            if (reason := _shadowing(_sanitize(name), called)) is not None
-        }
-        if reasons:
-            listed = ", ".join(f"{name} ({reason})" for name, reason in reasons.items())
-            shadowed.append(f"{role} {listed}")
-    if shadowed:
-        raise LoweringError(
-            f"{term.name} has names the generated code gives another meaning: "
-            f"{'; '.join(shadowed)}. A macro is expanded wherever its name "
-            "stands, a declaration of the name included, and a variable of a "
-            "function's name hides the function from the code the kernel "
-            "calls it in, so the C would not compile (#124); rename them in the "
-            "kernel (a parameter in its signature, a size in its annotations, "
-            "a loop or reduction variable where it is bound), or in the program "
-            "that makes a program-local array."
-        )
-
-
-def _shadowing(name: str, called: frozenset[str]) -> str | None:
-    """What the generated code means by ``name`` already, if anything."""
-    header = _OBJECT_MACROS.get(name)
-    if header is not None:
-        return f"a macro or type {header} defines"
-    if _STDINT_TYPE.match(name):
-        return "a type or macro stdint.h defines"
-    if _OPENCL_MACROS.match(name):
-        return "a macro OpenCL C defines"
-    if name in called:
-        return "a C library function the kernel calls"
-    if name in _OPENCL_WORK_ITEM:
-        return "a function OpenCL code calls on a parallel loop"
-    return None
 
 
 def _called_functions(term: Term) -> frozenset[str]:
@@ -2723,7 +2491,6 @@ def lower_generic(
     math_policy: Any = None,
 ) -> Lowering:
     """Lower ``term``, keeping the map from term statements to instructions."""
-    _refuse_reserved_names(term)
     _refuse_free_name_sorts(term)
     _refuse_colliding_ids(term)
     if term.evaluations:
@@ -3218,13 +2985,16 @@ def lower_generic(
         preambles = () if pragma is None else ((_NO_CONTRACTION_TAG, pragma),)
     else:
         preambles = () if contraction else _no_contraction_preambles(target)
+    made_for = target_for(target)
     kernel = lp.make_kernel(
         [_backend_domain(domain) for domain in merged],
         _distinguish_scalars(insns),
         args,
-        target=target_for(target),
+        target=made_for,
         lang_version=_LANG_VERSION,
-        name=_kernel_name(term.name, [arg.name for arg in args]),
+        name=_kernel_name(
+            term.name, [arg.name for arg in args], language_of(made_for)
+        ),
         preambles=(*preambles, *_power_preambles(term, target)),
         assumptions=to_named_set(_no_assumptions(merged)),
     )
@@ -3602,24 +3372,22 @@ def _narrowing_predicates(
 def _used_names(domains: Sequence[isl.Set], insns: Sequence[Any]) -> set[str]:
     """Names the generated code itself mentions: domain parameters and variables."""
     names: set[str] = set()
-    # The callee of a call is the name of a function the target provides, such
-    functions: set[str] = set()
     for domain in domains:
         names.update(_domain_params(domain))
+    stack: list[Any] = []
     for insn in insns:
-        for expr in (
-            insn.assignee,
-            insn.expression,
-            *getattr(insn, "predicates", ()),
-        ):
-            for node in walk(expr):
-                if isinstance(node, prim.Call) and isinstance(
-                    node.function, prim.Variable
-                ):
-                    functions.add(node.function.name)
-                elif isinstance(node, prim.Variable):
-                    names.add(node.name)
-    return names - functions
+        stack += (insn.assignee, insn.expression, *getattr(insn, "predicates", ()))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, prim.Variable):
+            names.add(node.name)
+        elif isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+            # The callee is a function the target provides, whatever array has
+            # the same name.
+            stack += node.parameters
+        else:
+            stack += expr_children(node)
+    return names
 
 
 def _arguments(

@@ -97,6 +97,9 @@ def _loop_variables(
                 walk(reflections.get(node.name), bound)
             if node.name in names and node.name not in bound:
                 out.add(node.name)
+        elif isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+            # ``exp(x)`` names a function, and no loop variable called ``exp``.
+            walk(node.parameters, bound)
         elif isinstance(node, Reduction):
             inner = bound | frozenset(node.inames)
             walk(node.body, inner)
