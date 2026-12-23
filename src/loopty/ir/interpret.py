@@ -300,7 +300,25 @@ class _Run:
         self.sizes = resolve_sizes(dict(term.params), arguments)
         # A size no array gives alone, d of Fin[n + d], given by name.
         for name in set(term.sizes) & set(arguments):
-            self.sizes.setdefault(name, int(arguments[name]))
+            raw_size = arguments[name]
+            if isinstance(raw_size, bool | np.bool_) or not isinstance(
+                raw_size, int | np.integer
+            ):
+                raise TypeError(
+                    f"size argument {name!r} must be an integer, "
+                    f"got {type(raw_size).__name__}"
+                )
+            ival = int(raw_size)
+            if ival < 0:
+                raise ValueError(
+                    f"size argument {name!r} must be non-negative, got {ival}"
+                )
+            if name in self.sizes and self.sizes[name] != ival:
+                raise ValueError(
+                    f"size argument {name!r}={ival} disagrees with "
+                    f"inferred {name!r}={self.sizes[name]}"
+                )
+            self.sizes[name] = ival
         for name, typ in term.temporaries:
             self.arrays[name] = self._temporary(name, typ)
         for name, values in term.tables:
