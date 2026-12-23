@@ -11,7 +11,6 @@ pytest.importorskip("mpmath")
 
 from soundness import definitions, library  # noqa: E402, F401
 
-
 #: They compile every kernel, for minutes: in CI a job of its own runs them.
 elsewhere = pytest.mark.skipif(
     "CI" in os.environ and "SOUNDNESS_LIBRARY" not in os.environ,
