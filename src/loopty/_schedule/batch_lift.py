@@ -11,7 +11,7 @@ right-hand sides.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -161,6 +161,74 @@ class TermKernel:
             layout=layout,
             shared_arrays=shared_arrays,
         )
+
+    def refine_precision(
+        self,
+        dtype: Any,
+        *,
+        accum: Any = None,
+        per_array: Mapping[str, Any] | None = None,
+    ) -> TermKernel:
+        """Return a precision-refined :class:`TermKernel` with ``Real`` -> ``dtype``."""
+        import numpy as np
+
+        from loopty.term import ArrType, ScopedTemp
+
+        def _is_float_sort(dt: Any) -> bool:
+            if getattr(dt, "name", None) == "Real":
+                return True
+            if isinstance(dt, type) and issubclass(dt, np.floating):
+                return True
+            if isinstance(dt, np.dtype) and dt.kind == "f":
+                return True
+            return False
+
+        target_dt = np.dtype(dtype).type if not isinstance(dtype, type) else dtype
+        per = dict(per_array or {})
+
+        def _map_arr(name: str, at: ArrType) -> ArrType:
+            if name in per:
+                ndt = per[name]
+                ndt = np.dtype(ndt).type if not isinstance(ndt, type) else ndt
+                return dataclasses.replace(at, dtype=ndt)
+            if _is_float_sort(at.dtype):
+                return dataclasses.replace(at, dtype=target_dt)
+            return at
+
+        new_params = tuple(
+            (n, _map_arr(n, t))
+            if isinstance(t, ArrType)
+            else ((n, target_dt) if _is_float_sort(t) else (n, t))
+            for n, t in self._term.params
+        )
+        new_temps = tuple((n, _map_arr(n, t)) for n, t in self._term.temporaries)
+        new_scoped = tuple(
+            ScopedTemp(st.name, _map_arr(st.name, st.typ), st.scope, st.memory)
+            for st in self._term.scoped_temporaries
+        )
+        new_term = dataclasses.replace(
+            self._term,
+            params=new_params,
+            temporaries=new_temps,
+            scoped_temporaries=new_scoped,
+        )
+        refined = TermKernel(
+            new_term,
+            origin=self._origin,
+            qualname=self.qualname,
+            where=self.where,
+            module=self.module,
+        )
+        for attr in (
+            "_derivation_facts",
+            "_derivation_report",
+            "_baked_facts",
+            "_baked_ring_buffers",
+        ):
+            if hasattr(self, attr):
+                setattr(refined, attr, getattr(self, attr))
+        _ = accum
+        return refined
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         from loopty.schedule import Schedule

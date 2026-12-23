@@ -30,6 +30,7 @@ _EXPORTS = {
     "Complex": "lanky.prelude",
     "Const": "loopty.specialize",
     "DType": "loopty.specialize",
+    "Derivation": "loopty.derive",
     "Dim": "lanky.terms",
     "Distinct": "loopty.idx",
     "DoubleBufferedStream": "loopty.launches",
@@ -91,6 +92,7 @@ _EXPORTS = {
     "compile_wasm_module": "loopty.wasm",
     "declare_domain": "loopty.domain",
     "default_isl_max_ops": "loopty._isl_quota",
+    "derive": "loopty.derive",
     "dims": "lanky.terms",
     "disk_cache_stats": "loopty._disk_cache",
     "domain_product": "loopty.domain",
@@ -145,6 +147,7 @@ __all__ = [
     "Complex",
     "Const",
     "DType",
+    "Derivation",
     "Dim",
     "Distinct",
     "DoubleBufferedStream",
@@ -203,6 +206,7 @@ __all__ = [
     "compile_wasm_module",
     "declare_domain",
     "default_isl_max_ops",
+    "derive",
     "dims",
     "domain_product",
     "emit_code",
@@ -323,6 +327,7 @@ if TYPE_CHECKING:
     )
     from loopty.compiled import Rows
     from loopty.cost_model import PerformanceWarning
+    from loopty.derive import Derivation, derive
     from loopty.device_contract import invalidate_checked
     from loopty.domain import Sigma, Where, declare_domain, domain_product
     from loopty.executor import emit_code
