@@ -85,6 +85,9 @@ to hand-tuning or benchmarking.
   `sched.precision("fp16", accum="fp32", bounds=..., tol=...)` or
   `pipe.precision("auto", tol=1e-5, bounds=...)` and inspect
   `sched.precision_report()` / `pipe.precision_report()` / `trace_precision(...)`.
+- For a CPU kernel used by short processes, compile with
+  `k.compile_c(lambda s: s.contract(...))`: the first process checks, later ones
+  load the result in milliseconds. `fast.startup` names anything that prevents it.
 - Fuse producer–consumer kernels with `fuse_kernels` / `fuse_chain` instead of
   copy-pasting bodies.
 - Wire multi-stage flows in `Pipeline` (auto-inferred internal buffers,
