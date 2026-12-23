@@ -147,7 +147,7 @@ from loopty.verify.read_back import read_back
 result = read_back(matvec)     # a kernel, or a Schedule for the C target
 result.verdict                 # "accepted", "refused" or "not read back"
 result.reason                  # why, where it is not accepted
-result.needs                   # what the sizes have to fit in
+result.needs                   # integer arithmetic that has to fit, often none
 ```
 
 The [reader](../src/loopty/verify/c_reader.py) shares no code with what printed the
@@ -166,8 +166,12 @@ is not a Lean proof. It accepts when:
 - no counter, bound or subscript that depends on a loop leaves its C type. With
   `int32_t i`, the subscript `n * i + j` is refused.
 
-Arithmetic on sizes alone, such as `n * n` in `int32_t`, fits for some sizes and not for
-others. `result.needs` lists it, and an acceptance holds only where it fits.
+The C target declares sizes, strides and the lengths of rows in 64 bits. No array in
+memory has 2^57 cells, so their sums fit, and an address may pass through any value on
+the way because its sums and products wrap (`-fwrapv`). Two kinds of arithmetic fit for
+some calls and not for others: a product of sizes in a loop bound or a guard, `n * n` in
+64 bits, and a number the caller passes, such as `last: np.int32` in `last - 1`.
+`result.needs` lists them, and an acceptance holds only where they fit.
 C's `/` and `%` cut toward zero, and Loopty's `//` and `%` round down. The reader keeps
 the two apart, and C that differs from the kernel at a negative number is refused.
 
@@ -185,8 +189,8 @@ You still trust:
   and where a `float` operation is rounded to `float`;
 - **loopy's steps before the text**: its preprocessing and its scheduler give the
   schedule that the C is compared with;
-- **the call**: that the arrays passed do not overlap, and that sizes and strides fit
-  the types of the parameters.
+- **the call**: that the arrays passed do not overlap, and that the row offsets fit
+  `int32`, which the call checks.
 
 How C rounds `x ** n` is not compared: loopy prints a call of `pow` or a loop of products.
 

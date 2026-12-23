@@ -60,10 +60,32 @@ vector instruction. Neither changes a value. Both are in
 build cache's key. `with_host_isa()` adds `-march=native`,
 `-fno-trapping-math` and the contraction choice below.
 
-GCC 14 and later get `-fno-split-loops` as well, wherever loopty builds C. That
-pass of theirs miscompiles a loop whose first two iterations are special, at
-`-O3` ([issue 777](https://github.com/xywei/loopty/issues/777)). loopty reads the
-version from the compiler; Clang and older versions of GCC are built as before.
+## Known faults of compilers
+
+A compiler can give wrong numbers for right C. loopty tries a compiler before the
+first build with it: it compiles and runs a small program for each known fault,
+and compares whole numbers. A compiler with a fault gets the flag that avoids it.
+You see nothing and set nothing.
+
+| Fault | Seen in | Flag |
+| --- | --- | --- |
+| [#777](https://github.com/xywei/loopty/issues/777): a loop whose first two rounds are special | GCC 14, 15, 16 | `-fno-split-loops` |
+| [#821](https://github.com/xywei/loopty/pull/821): `acc + x * w` in relaxed WebAssembly with fast math | clang 21, also inside `ziglang` 0.16.0 | `-ffp-contract=off` |
+
+This takes a fraction of a second, once. The answer is kept on disk, and a compiler
+that was updated is tried again. `loopty cache clear --tier compiler_checks` forgets
+the answers.
+
+You get a message in two cases:
+
+- **The check did not finish**, or this machine cannot run what the compiler makes.
+  loopty then uses the flag and says so. You need to do nothing.
+- **No flag avoids the fault.** loopty refuses to build with that compiler and says
+  what to do, with the name of a compiler on your machine that is right, if there
+  is one.
+
+A pass means that the compiler does not have the faults in the table. It can have
+others. The table is `KNOWN_FAULTS` in `loopty.backends.known_faults`.
 
 ## Keep rounding separate from instruction selection
 

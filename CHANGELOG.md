@@ -49,6 +49,13 @@ Each case below returned wrong numbers in 0.15.0 without an error. Earlier
 releases were not checked. If you used one of these, run it again: it now gives
 the right numbers or refuses with the reason.
 
+- **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
+  `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so
+  the kernel read or wrote another cell, or crashed. Sizes, offsets and strides are
+  now 64 bits wide in the C, and so is the product of a stride with an index read from
+  32-bit data. OpenCL and WebAssembly count cells in 32 bits, and a call now refuses a
+  larger array. So does a call with row offsets, or positions in another array, that do
+  not fit in the `int32` the kernel reads (#810).
 - **`Schedule.expand_reduction` and `interchange(..., accumulate=True)`**, on a
   kernel where a cell the sum reads or stores is written again in each round of the
   loop. With a scratch value `t[0]` set per row, every row but the last was wrong
@@ -128,8 +135,8 @@ is new too.
 - **`loopty.verify.read_back.read_back(kernel)` reads the generated C and compares it
   with the schedule** (#753):
   - It refuses C with another loop bound, stride, order of statements, operation or
-    type, and a subscript that may leave its integer type. `.needs` lists what the
-    sizes have to fit in.
+    type, and a subscript that may leave its integer type. `.needs` lists the
+    integer arithmetic that nothing keeps in range.
   - It takes plain C. OpenMP, OpenCL, CUDA, WebAssembly, vector intrinsics and BLAS
     calls are `not read back`, with the reason.
   - `python scripts/read_back.py` does it for every kernel in the repository.

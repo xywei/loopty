@@ -12,6 +12,7 @@ module import time so ``import loopty`` remains lightweight.
 
 from __future__ import annotations
 
+import base64
 import functools
 import hashlib
 import importlib.util
@@ -22,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -959,45 +960,99 @@ def inspect_wasm_binary(wasm_bytes: bytes) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-#: Four products added to or taken from the first parameter, ``acc``.
-_CONTRACTION_PROBE = """
-typedef float f32x4 __attribute__((vector_size(16)));
-typedef double f64x2 __attribute__((vector_size(16)));
-#define PROBE(name, T, op) \\
-  __attribute__((export_name(#name))) T name(T acc, T x, T w) { return acc op x * w; }
-PROBE(add_f32, f32x4, +)
-PROBE(sub_f32, f32x4, -)
-PROBE(add_f64, f64x2, +)
-PROBE(sub_f64, f64x2, -)
+#: Seconds for one build of a known fault. zig fills its cache at the first one.
+_CHECK_BUILD_LIMIT = 120.0
+
+
+def _contraction_flags(toolchain: WasmToolchain) -> tuple[str, ...]:
+    """The flags that keep a relaxed module with fast math from known faults.
+
+    clang 21 makes ``relaxed_madd(acc, x, w)``, which is ``acc * x + w``, of
+    ``acc + x * w`` there (:mod:`loopty.backends.known_faults`).
+    """
+    from loopty.backends import known_faults as known
+    from loopty.backends.disk_cache import compiler_identity
+
+    path, version, *stat = compiler_identity(toolchain.compiler)
+
+    def run(fault: known.KnownFault, flags: tuple[str, ...]) -> known.Outcome:
+        def limited(command: Sequence[str], **_: Any) -> Any:
+            return known.limited_run(command, timeout=_CHECK_BUILD_LIMIT)
+
+        try:
+            wasm, _ = _compile_c_to_wasm(
+                fault.code,
+                relaxed_simd=True,
+                fast_math=True,
+                toolchain=toolchain,
+                check_flags=flags,
+                run=limited,
+            )
+        except subprocess.TimeoutExpired:
+            return known.Outcome("timed out")
+        except RuntimeError:
+            return known.Outcome("not built")
+        outcome = _run_check(wasm, fault)
+        if outcome is None:
+            assert fault.reads_right is not None
+            outcome = known.Outcome("right" if fault.reads_right(wasm) else "wrong")
+        return outcome
+
+    if toolchain.kind == "zig":
+        name = version = "zig"
+    else:
+        name = f"{path} ({version})" if version else path
+    identity = (toolchain.kind, toolchain.linker, path, version, *stat)
+    return known.flags_that_avoid(
+        known.examine("wasm", name, version, identity, run), name
+    )
+
+
+_CHECK_MJS = """
+const [bytes, count] = [Buffer.from(process.argv[1], "base64"), +process.argv[2]];
+const { instance } = await WebAssembly.instantiate(bytes);
+for (let i = 0; i < count; ++i) console.log(instance.exports.check(i));
 """
 
 
-@functools.cache
-def _contracts_wrongly(toolchain: WasmToolchain) -> bool:
-    """Does the compiler swap the operands where it contracts ``acc + x * w``?
+def _run_check(wasm: bytes, fault: Any) -> Any:
+    """What ``check`` of a known fault gives, or ``None`` with nothing to run it."""
+    from loopty.backends import known_faults as known
 
-    clang 21 does, with ``-ffast-math -mrelaxed-simd``: it makes
-    ``relaxed_madd(acc, x, w)`` of it, which is ``acc * x + w``.  So this loop
-    returned wrong sums::
+    count = len(fault.terms)
+    runtime = detect_wasm_runtime()
+    if runtime == "wasmtime":
+        import wasmtime
 
-        float dot(int n, const float *x, const float *w) {
-          float acc = 0;
-          for (int i = 0; i < n; ++i) acc = acc + x[i] * w[i];
-          return acc;
-        }
-
-    The instruction adds its last operand, which has to be ``acc``, the first
-    parameter: ``local.get 0`` stands before every relaxed operation of the probe
-    when the compiler is right.
-    """
-    wasm, _ = _compile_c_to_wasm(
-        _CONTRACTION_PROBE, relaxed_simd=True, fast_math=True, toolchain=toolchain
-    )
-    # f32x4.relaxed_madd and nmadd, f64x2.relaxed_madd and nmadd
-    relaxed = rb"\xfd[\x85-\x88]\x02"
-    return len(re.findall(relaxed, wasm)) != len(
-        re.findall(rb"\x20\x00" + relaxed, wasm)
-    )
+        config = wasmtime.Config()
+        config.consume_fuel = True
+        try:
+            store = wasmtime.Store(wasmtime.Engine(config))
+            store.set_fuel(10**7)
+            module = wasmtime.Module(store.engine, wasm)
+            exports = wasmtime.Instance(store, module, []).exports(store)
+        except wasmtime.WasmtimeError:
+            return None  # a runtime without the relaxed operations
+        check: Any = exports["check"]
+        try:
+            return known.judged([check(store, i) for i in range(count)], fault)
+        except (wasmtime.Trap, wasmtime.WasmtimeError):
+            return known.Outcome("crashed")
+    if runtime is None:
+        return None
+    program = shutil.which(runtime) or runtime
+    text = base64.b64encode(wasm).decode()
+    kind = ["--input-type=module"] if runtime == "node" else []
+    try:
+        done = known.limited_run(
+            [program, *kind, "-e", _CHECK_MJS, text, str(count)],
+            timeout=known.RUN_LIMIT,
+        )
+    except subprocess.TimeoutExpired:
+        return known.Outcome("timed out")
+    if done.returncode != 0:
+        return None
+    return known.judged([int(line) for line in done.stdout.split()], fault)
 
 
 def _compile_c_to_wasm(
@@ -1009,7 +1064,15 @@ def _compile_c_to_wasm(
     fast_math: bool = False,
     stack_size: int = 65536,
     toolchain: WasmToolchain | None = None,
+    check_flags: Sequence[str] | None = None,
+    run: Callable[..., Any] | None = None,
 ) -> tuple[bytes, str]:
+    """The module of ``c_source`` and the kind of the toolchain that made it.
+
+    ``check_flags`` and ``run`` are for a check of the toolchain itself: its flags
+    in place of the workarounds, and what runs a command.
+    """
+    run = run or subprocess.run
     if relaxed_simd and not simd128:
         raise ValueError("relaxed_simd=True requires simd128=True")
     tc = toolchain or detect_wasm_toolchain()
@@ -1036,15 +1099,12 @@ def _compile_c_to_wasm(
             )
         ),
     ]
-    if (
-        relaxed_simd
-        and fast_math
-        and c_source is not _CONTRACTION_PROBE
-        and _contracts_wrongly(tc)
-    ):
-        # After -ffast-math, which it overrides.  The relaxed operations that
+    if check_flags is not None:
+        math_flags.extend(check_flags)
+    elif relaxed_simd and fast_math:
+        # After -ffast-math, which they override.  The relaxed operations that
         # loopty writes itself stay as they are.
-        math_flags.append("-ffp-contract=off")
+        math_flags.extend(_contraction_flags(tc))
     clang_feats = (
         [
             "-msimd128",
@@ -1090,7 +1150,7 @@ def _compile_c_to_wasm(
         if tc.kind == "clang+wasm-ld":
             assert tc.linker is not None
             obj_path = tmp / "kernels.o"
-            r1 = subprocess.run(
+            r1 = run(
                 [
                     tc.compiler,
                     "--target=wasm32",
@@ -1111,7 +1171,7 @@ def _compile_c_to_wasm(
                     f"clang wasm32 compilation failed:\n{r1.stderr}\n"
                     f"--- C source ---\n{c_source}"
                 )
-            r2 = subprocess.run(
+            r2 = run(
                 [
                     tc.linker,
                     "--no-entry",
@@ -1137,7 +1197,7 @@ def _compile_c_to_wasm(
                 if simd128
                 else f"generic-simd128{tail}"
             )
-            r = subprocess.run(
+            r = run(
                 [
                     tc.compiler,
                     "cc",
@@ -1164,7 +1224,7 @@ def _compile_c_to_wasm(
                     f"--- C source ---\n{c_source}"
                 )
         elif tc.kind == "emcc":
-            r = subprocess.run(
+            r = run(
                 [
                     tc.compiler,
                     f"-O{opt_level}",
@@ -1287,8 +1347,14 @@ def _bind_wasm_arguments(
     """Bind caller arrays/scalars + inferred dimension sizes + scratch buffers."""
     from pymbolic import evaluate
 
+    from loopty.backends.executor import require_cells
     from loopty.ir.contract import argument_array, resolve_sizes, stored_number
 
+    for p in sig.params:
+        if p.is_pointer and p.name in supplied:
+            value = supplied[p.name]
+            array = value.numpy() if hasattr(value, "numpy") else value
+            require_cells(p.name, np.size(array), "WebAssembly")
     bound: dict[str, Any] = {}
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}

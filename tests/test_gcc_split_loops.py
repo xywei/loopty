@@ -15,11 +15,9 @@ import pytest
 from loopty import Arr, Fin, Pipeline, Real, Schedule, Stage, compile_pipeline, kernel
 from loopty.backends import c_isa_simd, lower
 from loopty.backends.native_c import clear_native_c_cache
-from loopty.backends.toolchain import workaround_flags
 from loopty.pipeline import BufferSpec
 from loopty.schedule.guards import Divisible
-
-FLAG = "-fno-split-loops"
+from planted_compiler import FLAG, commands_of, log_of, plant
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32" or not (shutil.which("gcc") or shutil.which("cc")),
@@ -75,42 +73,12 @@ def test_a_recurrence_with_two_starting_values(build: str) -> None:
         np.testing.assert_array_equal(z, [1.0] * size, err_msg=f"m = n = {size}")
 
 
-@pytest.mark.parametrize(
-    ("version", "flags"),
-    [
-        ("gcc (GCC) 13.2.1 20230801", ()),
-        ("gcc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0", ()),
-        ("cc (Debian 14.2.0-19) 14.2.0", (FLAG,)),
-        ("gcc (GCC) 14.2.1 20240912 (Red Hat 14.2.1-3)", (FLAG,)),
-        ("x86_64-conda-linux-gnu-cc (conda-forge gcc 15.1.0-2) 15.1.0", (FLAG,)),
-        ("gcc-16 (GCC) 16.2.0", (FLAG,)),
-        ("Ubuntu clang version 19.1.1 (1ubuntu1)", ()),
-        ("Apple clang version 16.0.0 (clang-1600.0.26.4)", ()),
-        ("icc (ICC) 2021.10.0 20230609", ()),
-        ("", ()),
-    ],
-)
-def test_the_version_line_decides(version: str, flags: tuple[str, ...]) -> None:
-    assert workaround_flags(version) == flags
-
-
 @pytest.fixture
 def commands(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """The compile commands of a ``cc`` and ``gcc`` that say they are ``version``."""
-    real = shutil.which("gcc") or shutil.which("cc")
-    log = tmp_path / "log"
-    script = f"""#!/bin/sh
-if [ "$1" = --version ]; then echo "cc (Packager 1.2) {request.param}"; exit; fi
-echo "$*" >> '{log}'
-for arg; do shift; [ "$arg" = {FLAG} ] || set -- "$@" "$arg"; done
-exec '{real}' "$@"
-"""
-    programs = tmp_path / "bin"
-    programs.mkdir()
-    for name in ("cc", "gcc"):
-        (programs / name).write_text(script)
-        (programs / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    """The compile commands of a ``cc`` and ``gcc`` that are planted as ``param``."""
+    folder = tmp_path / "bin"
+    programs = [plant(folder / name, request.param) for name in ("cc", "gcc")]
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     for name in ("CC", "LOOPTY_CC"):
@@ -118,10 +86,15 @@ exec '{real}' "$@"
     clear_native_c_cache()
 
     def read() -> list[str]:
-        lines = log.read_text().splitlines() if log.exists() else []
-        log.unlink(missing_ok=True)
-        # not the questions about which flags the compiler takes
-        return [line for line in lines if "probe.c" not in line]
+        lines = [line for program in programs for line in commands_of(program)]
+        for program in programs:
+            log_of(program).unlink(missing_ok=True)
+        # not the questions about the compiler itself
+        return [
+            line
+            for line in lines
+            if "probe.c" not in line and "loopty_known_fault_" not in line
+        ]
 
     yield read
     clear_native_c_cache()
@@ -161,13 +134,13 @@ OTHER_BUILDS = {
 @pytest.mark.parametrize(
     "build", ["compile_c", "compile_c native", "dispatch", "pipeline", *OTHER_BUILDS]
 )
-@pytest.mark.parametrize("commands", ["13.3.0", "14.2.0"], indirect=True)
-def test_every_c_build_reads_the_version(commands, request, build: str) -> None:
+@pytest.mark.parametrize("commands", ["good", "faulty"], indirect=True)
+def test_every_c_build_avoids_the_fault(commands, request, build: str) -> None:
     if build in BUILDS:
         BUILDS[build](Schedule(two_starts, target="c"))
     else:
         OTHER_BUILDS[build]()
     lines = commands()
     assert lines
-    new = request.node.callspec.params["commands"] == "14.2.0"
-    assert [FLAG in line.split() for line in lines] == [new] * len(lines), lines
+    faulty = request.node.callspec.params["commands"] == "faulty"
+    assert [FLAG in line.split() for line in lines] == [faulty] * len(lines), lines
