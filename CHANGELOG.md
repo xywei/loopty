@@ -90,6 +90,12 @@ since 0.15.0.
 
 ### Added
 
+- **`Schedule.prove_value(x=x, w=w)` proves what a small kernel has to return** (#827,
+  `docs/right-values.md`): `Proved: dot(x, w) = 272, exactly, in any order of the sum.`
+  `judge` of the result compares a compiled run with it, also one with `-ffast-math`:
+  `clang returned 326. That is wrong: it has to be 272.` Where steps may round, the
+  value is given and there is no verdict. Without Lean the numbers are computed, and
+  the message says so.
 - **Models of the plans that use memory again** (#754, `docs/plan-models.md`).
   `verified/plan_models.py` writes a small TLA+ model from a work group with
   barriers, the arena of a pipeline, an out-of-core stream or a ring buffer. TLC

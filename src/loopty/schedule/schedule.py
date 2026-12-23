@@ -5565,6 +5565,17 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         deriv_facts = self.__dict__.get("_derivation_facts", ())
         return (*deriv_facts, *rows, *self._facts, *prec_facts, *pack_facts)
 
+    def prove_value(self, /, **inputs: Any) -> Any:
+        """The right value of the scheduled kernel on small inputs, proved by Lean.
+
+        ``print(sched.prove_value(x=x, w=w))`` says what the kernel has to give, and
+        whether every compiler has to return exactly that. ``judge`` of the result
+        compares a compiled run with it. See :mod:`loopty.verify.right_value`.
+        """
+        from loopty.verify.right_value import right_value
+
+        return right_value(self, inputs)
+
     @property
     def tile_plan(self) -> Any:
         """Return the :class:`~loopty.perf.autotile.TilePlan` from :meth:`auto_tile`."""

@@ -1,0 +1,673 @@
+"""The right value of a small kernel, proved by Lean, to judge compiled results by.
+
+::
+
+    right = Schedule(dot).prove_value(x=x, w=w)
+    print(right)
+    print(right.judge({"y": y}, by="clang 21.1.8 at -O3 -ffast-math"))
+
+    Proved: dot(x, w) = 272, exactly, in any order of the sum.
+    clang 21.1.8 at -O3 -ffast-math returned 326. That is wrong: it has to be 272.
+
+:func:`right_value` runs the kernel on fractions, so nothing rounds. For a kernel
+made of ``+``, ``-`` and ``*`` it also finds out whether rounding can change the
+result at all. It cannot when all terms are whole multiples of one power of two,
+and the sum of their sizes is a number of such steps that the format holds. Then
+every order of the sums, every fused multiply-add and every direction of rounding
+give the same result, and a program that returns another one is wrong, also under
+``-ffast-math``. :func:`must_be_exact` answers this question alone, without Lean.
+
+Lean proves both statements, where it is installed and the kernel runs at most
+:data:`LEAN_OPERATIONS` operations. Otherwise the same numbers are computed here,
+and the result says *computed* and not *proved*. ``docs/right-values.md`` has the
+theorems, and what stays trusted.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from fractions import Fraction
+from typing import Any
+
+import numpy as np
+
+from loopty.ir.contract import compiled_storage, resolve_sizes
+from loopty.ir.lean_program import LeanProgram, NotExpressible, _quoted, export
+from loopty.ir.term import ArrType, Term
+from loopty.verify import lean_files
+from loopty.verify.exact_run import (
+    Cell,
+    Ran,
+    Tally,
+    TooManySteps,
+    Undefined,
+    _said,
+    run,
+)
+
+__all__ = [
+    "LEAN_OPERATIONS",
+    "Exactness",
+    "Judgement",
+    "LeanDisagrees",
+    "NoRightValue",
+    "RightValue",
+    "must_be_exact",
+    "right_value",
+]
+
+#: The most arithmetic operations given to Lean. It takes about 20 s and 3 GB for them.
+LEAN_OPERATIONS = 2000
+
+
+class NoRightValue(ValueError):
+    """The right value cannot be worked out, with the reason."""
+
+
+class LeanDisagrees(RuntimeError):
+    """Lean refused a value that was computed here, so one of the two is at fault."""
+
+
+# {{{ number formats
+
+
+@dataclass(frozen=True)
+class _Format:
+    """``Format`` of ``verified/Rounding.lean``: whole numbers below ``2**digits``
+    times ``2**e``, with ``e`` from ``low`` to ``high``."""
+
+    digits: int
+    low: int
+    high: int
+
+    def both(self, other: _Format) -> _Format:
+        return _Format(
+            min(self.digits, other.digits), max(self.low, other.low),
+            min(self.high, other.high),
+        )
+
+    def lean(self) -> str:
+        for name, known in _FORMATS.items():
+            if known == self:
+                return name
+        return f"⟨{self.digits}, {self.low}, {self.high}⟩"
+
+
+_FORMATS = {
+    "float16": _Format(11, -14, 5),
+    "bfloat16": _Format(8, -126, 120),
+    "float32": _Format(24, -126, 104),
+    "float64": _Format(53, -1022, 971),
+    "int32": _Format(31, 0, 0),
+    "int64": _Format(63, 0, 0),
+}
+#: Those that ``Rounding.lean`` has no name for.
+_OTHERS = {"int8": _Format(7, 0, 0), "int16": _Format(15, 0, 0)}
+
+
+def _format(names: Sequence[str]) -> _Format:
+    """The numbers that every one of these types holds."""
+    found = None
+    for name in names:
+        one = _FORMATS.get(name) or _OTHERS.get(name)
+        if one is None:
+            raise NoRightValue(f"it computes with {name}, which is not covered")
+        found = one if found is None else found.both(one)
+    assert found is not None
+    return found
+
+
+# }}}
+
+
+# {{{ inputs
+
+
+@dataclass(frozen=True)
+class _Input:
+    """``Input`` of ``verified/Value.lean``."""
+
+    name: str
+    shape: tuple[int, ...]
+    step: int
+    entries: tuple[int, ...]
+    #: What keeps the kernel from reading it: an infinity or NaN.
+    not_a_number: str = ""
+
+    def lean(self) -> str:
+        shape = ", ".join(map(str, self.shape))
+        entries = ", ".join(map(str, self.entries))
+        return f"⟨{_quoted(self.name)}, [{shape}], {self.step}, numbers![{entries}]⟩"
+
+
+def _dyadic(value: Any) -> tuple[int, int] | None:
+    """``(n, e)`` with ``value == n * 2**e`` and ``e <= 0``, or ``None``."""
+    if isinstance(value, int | np.integer):
+        return int(value), 0
+    number = float(value)
+    if not np.isfinite(number):
+        return None
+    exact = Fraction(number)
+    return exact.numerator, 1 - exact.denominator.bit_length()
+
+
+def _input(name: str, value: Any) -> _Input:
+    array = np.asarray(value.numpy() if hasattr(value, "numpy") else value)
+    if array.dtype.name not in _FORMATS | _OTHERS:
+        raise NoRightValue(f"{name} holds {array.dtype}, which is not covered")
+    numbers, bad = [], ""
+    for index, entry in np.ndenumerate(array):
+        number = _dyadic(entry)
+        if number is None:
+            bad = bad or (
+                f"{_said((name, index))} is {entry}, and infinities and NaN are "
+                "outside the model"
+            )
+            number = 0, 0
+        numbers.append(number)
+    step = min((e for _, e in numbers), default=0)
+    entries = tuple(n << (e - step) for n, e in numbers)
+    return _Input(name, array.shape, step, entries, bad)
+
+
+_LITERAL = re.compile(r'\(\.lit ("(?:[^"\\]|\\.)*")\)')
+
+
+def _literal(text: str) -> tuple[tuple[int, int] | None, str | None]:
+    """A literal of a program as ``(n, e)``, and the numpy type it is written in."""
+    typed = re.fullmatch(r"np\.(\w+)\((.*)\)", text)
+    try:
+        if typed:
+            kind = np.dtype(typed[1]).type
+            return _dyadic(kind(typed[2])), typed[1]
+        return _dyadic(int(text) if re.fullmatch(r"-?\d+", text) else float(text)), None
+    except (TypeError, ValueError, OverflowError):
+        return None, None
+
+
+# }}}
+
+
+# {{{ a question
+
+
+@dataclass(frozen=True)
+class _Question:
+    """A kernel at one size on given inputs, run on fractions."""
+
+    name: str
+    arguments: tuple[str, ...]
+    program: LeanProgram
+    sizes: dict[str, int]
+    inputs: tuple[_Input, ...]
+    literals: dict[str, tuple[int, int]]
+    types: tuple[str, ...]
+    format: _Format
+    ran: Ran
+    values: dict[Cell, Fraction]
+    why_rounded: str
+
+    @property
+    def exact(self) -> bool:
+        return not self.why_rounded
+
+    def definitions(self, name: str) -> str:
+        """The program, its sizes, inputs and literals, as Lean text."""
+        sizes = ", ".join(str(self.sizes[size]) for size in self.program.sizes)
+        inputs = ",\n  ".join(each.lean() for each in self.inputs)
+        out = [
+            self.program.definition(name),
+            f"def {name}_sizes : Env := [{sizes}]\n",
+            f"def {name}_inputs : List Input := [\n  {inputs}]\n",
+        ]
+        if self.literals:
+            literals = ", ".join(
+                f"({_quoted(text)}, {n}, {e})" for text, (n, e) in self.literals.items()
+            )
+            out.append(f"def {name}_literals : Literals := [{literals}]\n")
+        return "\n".join(out)
+
+    def theorem(self, name: str) -> str:
+        """The strongest statement that holds: in any order, or without rounding."""
+        values = ",\n      ".join(
+            f"{_quoted(array)}[{', '.join(map(str, index))}] = "
+            + str(value).replace("/", " / ")
+            for (array, index), value in self.values.items()
+        )
+        literals = f"{name}_literals" if self.literals else "[]"
+        at = f"{name}_sizes {literals} {name}_inputs values![\n      {values}]"
+        if self.exact:
+            claim = f"{name}.GivesInAnyOrder {self.format.lean()} {at}"
+            proof = "givesInAnyOrder_sound (by decide +kernel)"
+        else:
+            claim, proof = f"{name}.Gives {at}", "gives_sound (by decide +kernel)"
+        return f"theorem {name}_value :\n    {claim} :=\n  {proof}\n"
+
+    def lean(self) -> str:
+        """A Lean file with the program, its inputs and the theorem."""
+        return "\n".join([
+            "import Written\n\nopen Loopty\n\nset_option maxRecDepth 1000000\n",
+            "/-! An entry `n` of an array with the step `e` "
+            "is the number `n * 2 ^ e`. -/\n",
+            self.definitions("program"),
+            self.theorem("program"),
+            "#print axioms program_value\n",
+        ])
+
+
+def _term(kernel: Any) -> Term:
+    term = kernel if isinstance(kernel, Term) else getattr(kernel, "term", None)
+    if not isinstance(term, Term):
+        raise TypeError(f"expected a kernel or a schedule, got {kernel!r}")
+    return term
+
+
+def _asked(kernel: Any, inputs: Mapping[str, Any]) -> _Question:
+    """Run the kernel on fractions, or say why that cannot be done."""
+    term = _term(kernel)
+    types = dict(term.params)
+    unknown = [name for name in inputs if name not in types and name not in term.sizes]
+    if unknown:
+        raise TypeError(
+            f"{term.name} has no parameter {unknown[0]}. It has: {', '.join(types)}"
+        )
+    try:
+        program = export(term)
+    except NotExpressible as exc:
+        raise NoRightValue(str(exc)) from exc
+
+    given, sizes = {}, resolve_sizes(types, inputs)
+    for name, value in inputs.items():
+        if name in term.sizes:
+            sizes[name] = int(value)
+        elif isinstance(types[name], ArrType) and types[name].domain is not None:
+            raise NoRightValue(f"{name} is laid out over a domain of its own")
+        else:
+            given[name] = _input(name, value)
+    for name in program.sizes:
+        if name not in sizes:
+            raise NoRightValue(
+                f"no argument gives the size {name}. Pass {name}=, or an array "
+                f"that has it"
+            )
+
+    literals, names = {}, []
+    for quoted in dict.fromkeys(_LITERAL.findall(program.text)):
+        text = json.loads(quoted)
+        literals[text], typed = _literal(text)
+        names += [typed] if typed else []
+    whole = []
+    for name, typ in (*types.items(), *term.temporaries):
+        dtype = compiled_storage(typ.dtype if isinstance(typ, ArrType) else typ)
+        if dtype is not None and (isinstance(typ, ArrType) or name in given):
+            names.append(dtype.name)
+            whole += [name] if dtype.kind in "iu" else []
+    names += [np.asarray(_buffer(inputs[name])).dtype.name for name in given]
+    names = [name for name in dict.fromkeys(names)]
+    number = _format(names)
+
+    memory = {
+        (each.name, index): (entry, each.step)
+        for each in given.values()
+        for index, entry in zip(np.ndindex(each.shape), each.entries, strict=True)
+    }
+    try:
+        ran = run(program, sizes, memory, literals)
+    except TooManySteps as exc:
+        raise NoRightValue(f"it runs {exc}, which is too many for fractions") from exc
+    for name in ran.read:
+        if name in given and given[name].not_a_number:
+            raise NoRightValue(given[name].not_a_number)
+
+    values, tallies = {}, []
+    for cell, value in ran.cells.items():
+        if isinstance(value.exact, Undefined):
+            reason = value.exact.reason
+            raise NoRightValue(f"{_said(cell)} has no right value here: {reason}")
+        values[cell] = value.exact
+        tallies.append((cell, value.tally))
+    why = _why_rounded(number, _format_name(names), tallies)
+    if why and whole:
+        raise NoRightValue(
+            f"it computes with integers in {', '.join(dict.fromkeys(whole))}, which "
+            f"may overflow or be cut: {why}"
+        )
+    read = [name for name in types if name in ran.read]
+    return _Question(
+        name=term.name,
+        arguments=tuple(read),
+        program=program,
+        sizes=sizes,
+        inputs=tuple(given[name] for name in read if name in given),
+        literals={text: value for text, value in literals.items() if value},
+        types=tuple(names),
+        format=number,
+        ran=ran,
+        values=values,
+        why_rounded=why,
+    )
+
+
+def _buffer(value: Any) -> Any:
+    return value.numpy() if hasattr(value, "numpy") else value
+
+
+def _format_name(names: Sequence[str]) -> str:
+    return " and ".join(names)
+
+
+def _why_rounded(
+    number: _Format, name: str, tallies: Sequence[tuple[Cell, Tally | Undefined]]
+) -> str:
+    """Why a run may round, or nothing where none can."""
+    for cell, tally in tallies:
+        said = _said(cell)
+        if isinstance(tally, Undefined):
+            return f"{said} is not a sum of products, {tally.reason}"
+        if tally.size >= 2**number.digits:
+            return (
+                f"the terms of {said} add up to {tally.size.bit_length()} binary "
+                f"digits, and {name} holds {number.digits}"
+            )
+        if tally.low < number.low:
+            return f"a step of {said} may be too small for {name}"
+        if tally.high > number.high:
+            return f"a step of {said} may be too large for {name}"
+    return ""
+
+
+# }}}
+
+
+# {{{ answers
+
+
+@dataclass(frozen=True)
+class Exactness:
+    """Whether every correct program returns the exact value on these inputs.
+
+    It is true or false itself. ``reason`` says why it is false, and ``value`` has
+    the exact numbers by cell where they are known.
+    """
+
+    exact: bool
+    reason: str = ""
+    value: Mapping[Cell, Fraction] = field(default_factory=dict, repr=False)
+
+    def __bool__(self) -> bool:
+        return self.exact
+
+
+@dataclass(frozen=True)
+class Judgement:
+    """What the right value says about a result.
+
+    ``verdict`` is ``"right"``, ``"wrong"`` or ``"unknown"``. ``wrong`` lists the
+    cells that are wrong, each with what was returned and what is right.
+    """
+
+    verdict: str
+    text: str
+    wrong: tuple[tuple[Cell, Any, Fraction], ...] = ()
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True, repr=False)
+class RightValue:
+    """The right value of a kernel on given inputs.
+
+    Attributes:
+        kernel: The name of the kernel.
+        arguments: The arguments it reads.
+        cells: The exact value of each cell it writes, by array and subscript.
+        exact: Whether every order of the sums, with any rounding and fusing, has
+            to return exactly these values.
+        why_rounded: Why steps may round, where ``exact`` is false.
+        low, high: The ends of an interval that holds every allowed result. They
+            are ``cells`` where ``exact``, and ``None`` where no interval is known.
+        how: ``"proved"`` by Lean, or ``"computed"`` in Python.
+        why_computed: Why Lean did not prove it.
+        types: The number types the kernel computes with.
+        operations: How many arithmetic operations it runs.
+        lean: The text that Lean checked, or would have checked.
+        axioms, seconds, version: What Lean's proof rests on, its time, and which
+            Lean it was.
+    """
+
+    kernel: str
+    arguments: tuple[str, ...]
+    cells: Mapping[Cell, Fraction]
+    exact: bool
+    why_rounded: str
+    low: Mapping[Cell, Fraction] | None
+    high: Mapping[Cell, Fraction] | None
+    how: str
+    why_computed: str
+    types: tuple[str, ...]
+    operations: int
+    lean: str
+    sums: str = ""
+    axioms: tuple[str, ...] = ()
+    seconds: float = 0.0
+    version: str = ""
+
+    @property
+    def proved(self) -> bool:
+        return self.how == "proved"
+
+    @property
+    def assumed(self) -> str:
+        """What the answer supposes of compilers and machines, if anything."""
+        if not self.exact:
+            return ""
+        return (
+            f"a number that {_format_name(self.types)} holds is not changed by "
+            "rounding, and the compiler regroups sums and products, fuses them, "
+            "folds constants and moves signs, and does nothing else"
+        )
+
+    @property
+    def trusted(self) -> str:
+        """What the answer rests on and nobody proved."""
+        common = "the export of the kernel, and the bits of inputs and results"
+        if not self.proved:
+            return f"loopty's arithmetic with fractions, {common}"
+        files = "Program.lean, Value.lean" + ", Rounding.lean" * self.exact
+        return (
+            f"Lean's kernel with the axioms {', '.join(self.axioms)}, the definitions "
+            f"in {files}, {common}"
+        )
+
+    @property
+    def summary(self) -> str:
+        """The answer in one sentence."""
+        start = "Proved" if self.proved else "Computed, not proved"
+        call = f"{self.kernel}({', '.join(self.arguments)})"
+        if len(self.cells) == 1:
+            (value,) = self.cells.values()
+            said = f"{call} = {_shown(value)}"
+        else:
+            some = [
+                f"{_said(cell)} = {_shown(value)}"
+                for cell, value in list(self.cells.items())[:4]
+            ]
+            more = len(self.cells) - len(some)
+            rest = f" and {more} more" if more else ""
+            said = f"{call} gives {', '.join(some)}{rest}" if some else (
+                f"{call} writes nothing"
+            )
+        if self.exact:
+            order = f", in any order of {self.sums}" if self.sums else ""
+            return f"{start}: {said}, exactly{order}."
+        return f"{start}: {said}, in exact arithmetic."
+
+    def __str__(self) -> str:
+        lines = [self.summary]
+        if not self.exact:
+            lines.append(f"A compiled run may round: {self.why_rounded}.")
+        if self.proved:
+            lines.append(
+                f"  Checked by Lean {self.version} in {self.seconds:.1f} s, "
+                f"{self.operations} operations."
+            )
+        else:
+            lines.append(f"  Not checked by Lean: {self.why_computed}.")
+        if self.assumed:
+            lines.append(f"  Assumed: {self.assumed}.")
+        lines.append(f"  Trusted: {self.trusted}.")
+        return "\n".join(lines)
+
+    __repr__ = __str__
+
+    def judge(self, results: Mapping[str, Any], by: str = "The run") -> Judgement:
+        """Compare what a run left in its arrays with the right value.
+
+        ``by`` names the compiler and its flags, for the message. Only an exact
+        value gives a verdict. Where steps may round, the verdict is ``"unknown"``.
+        """
+        found = []
+        for cell, value in self.cells.items():
+            name, index = cell
+            if name not in results:
+                raise KeyError(f"no result was given for {name}")
+            returned = np.asarray(_buffer(results[name]))[index]
+            found.append((cell, returned, value))
+        wrong = tuple(
+            (cell, returned, value) for cell, returned, value in found
+            if not np.isfinite(returned) or _fraction(returned) != value
+        )
+        alone = len(found) == 1
+
+        def said(cell: Cell, number: Any) -> str:
+            shown = _shown(number)
+            return shown if alone else f"{_said(cell)} = {shown}"
+
+        if not self.exact:
+            text = (
+                f"{by} returned {said(*found[0][:2])}. No verdict: a correct run may "
+                f"round. {self.why_rounded}."
+            )
+            return Judgement("unknown", text)
+        note = "" if self.proved else " The right value is computed, not proved."
+        if wrong:
+            cell, returned, value = wrong[0]
+            many = f" {len(wrong)} of {len(found)} cells are wrong." * (not alone)
+            text = (
+                f"{by} returned {said(cell, returned)}. That is wrong: it has to be "
+                f"{_shown(value)}.{many}{note}"
+            )
+            return Judgement("wrong", text, wrong)
+        what = said(*found[0][:2]) if alone else f"all {len(found)} cells exactly"
+        return Judgement("right", f"{by} returned {what}. That is right.{note}")
+
+
+def _fraction(number: Any) -> Fraction:
+    if isinstance(number, np.integer | int):
+        return Fraction(int(number))
+    return number if isinstance(number, Fraction) else Fraction(float(number))
+
+
+def _shown(number: Any) -> str:
+    """A number for a message: whole, as a decimal, as a fraction, or rounded."""
+    if not isinstance(number, Fraction):
+        if not np.isfinite(number):
+            return str(number)
+        number = _fraction(number)
+    if number.denominator == 1 and abs(number) < 10**17:
+        return str(number.numerator)
+    try:
+        near = float(number)
+    except OverflowError:
+        return f"about 10**{len(str(abs(number.numerator // number.denominator))) - 1}"
+    if Fraction(near) == number or Fraction(repr(near)) == number:
+        return repr(near)
+    if len(str(number)) <= 15:
+        return str(number)
+    return f"about {near!r}"
+
+
+# }}}
+
+
+def must_be_exact(kernel: Any, inputs: Mapping[str, Any]) -> Exactness:
+    """Whether every correct program returns the exact value on ``inputs``.
+
+    ``kernel`` is a kernel or a schedule, and ``inputs`` has its arguments by name.
+    An array it only writes can be left out. Lean is not used. The answer is
+    ``False`` with the reason also where the value cannot be worked out at all.
+    """
+    try:
+        asked = _asked(kernel, inputs)
+    except NoRightValue as exc:
+        return Exactness(False, str(exc))
+    return Exactness(asked.exact, asked.why_rounded, asked.values)
+
+
+def right_value(
+    kernel: Any,
+    inputs: Mapping[str, Any],
+    *,
+    lean: bool = True,
+    timeout: float = 120,
+) -> RightValue:
+    """The right value of ``kernel`` on ``inputs``, proved where Lean can.
+
+    ``kernel`` is a kernel or a schedule, and ``inputs`` has its arguments by name.
+    An array it only writes can be left out. Nothing is changed in them. With
+    ``lean=False``, or without Lean, or past :data:`LEAN_OPERATIONS` operations or
+    ``timeout`` seconds, the answer is computed and says so.
+
+    Raises :class:`NoRightValue` where the value is not a fraction, or the kernel is
+    outside what ``verified/Program.lean`` can say, and :class:`LeanDisagrees` where
+    Lean refuses the value computed here.
+    """
+    asked = _asked(kernel, inputs)
+    text = asked.lean()
+    why, checked = "", None
+    if not lean:
+        why = "it was not asked"
+    elif asked.ran.steps > LEAN_OPERATIONS:
+        why = (
+            f"{asked.ran.steps} operations are more than the {LEAN_OPERATIONS} it "
+            "is given"
+        )
+    else:
+        try:
+            checked = lean_files.check(text, timeout=timeout)
+        except lean_files.LeanMissing as exc:
+            why = str(exc)
+        except subprocess.TimeoutExpired:
+            why = f"it took more than {timeout:g} s"
+        if checked is not None and not checked.accepted:
+            raise LeanDisagrees(
+                f"Lean does not accept the value of {asked.name} that loopty "
+                f"computed. Please report this. Lean said:\n{checked.said[:2000]}"
+            )
+    sums = ""
+    if '(.bin "+"' in asked.program.text or '(.bin "-"' in asked.program.text:
+        one = len(asked.values) == 1 and asked.program.text.count('(.bin "+"') == 1
+        sums = "the sum" if one else "its sums"
+    return RightValue(
+        kernel=asked.name,
+        arguments=asked.arguments,
+        cells=asked.values,
+        exact=asked.exact,
+        why_rounded=asked.why_rounded,
+        low=asked.values if asked.exact else None,
+        high=asked.values if asked.exact else None,
+        how="proved" if checked else "computed",
+        why_computed=why,
+        types=asked.types,
+        operations=asked.ran.steps,
+        lean=text,
+        sums=sums,
+        axioms=checked.axioms if checked else (),
+        seconds=checked.seconds if checked else 0.0,
+        version=checked.version if checked else "",
+    )

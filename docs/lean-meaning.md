@@ -7,7 +7,8 @@ memory.
 
 This page says what that sentence covers, which definitions you have to agree
 with, and what is outside. [isl decides, Lean checks](lean-checks.md) is about the
-separate facts in a kernel's ledger.
+separate facts in a kernel's ledger. [The right value](right-values.md) uses the same
+meaning to prove what a small kernel has to return.
 
 No schedule step calls this checker yet. It checks the kernels written out in
 `verified/`, each at a size that is named there.
