@@ -6,8 +6,25 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-22
+
 ### Added
 
+- **High-impact algebraic, batch, BLIS-packing, & native arena transforms** (#704, #707):
+  - Added `Schedule.batch(...)` / `Kernel.batch(...)` lifting single-RHS kernels into batched multi-RHS GEMMs with shared invariant tables (`0 REFUTED`).
+  - Added `Schedule.split_complex()` (`AoS → SoA` real-split lowering) and `Schedule.fold_symmetric(axis, parity=...)` (checked centrosymmetric / even-odd folding with `2×–8×` FLOP reductions).
+  - Added `Pipeline.compile_c(...)`, `Pipeline.compile_opencl(queue)`, and `Pipeline.emit_cuda_driver(...)` / `compile_cuda(...)` bringing liveness-colored static arenas and cross-stage fusion to parity with `Pipeline.compile_wasm(...)`.
+  - Added ISL-checked BLIS panel packing (`Schedule.pack(...)`) and `CalibratedDevice`-driven `Schedule.auto_tile(...)` + `loopty.evolve` integration (achieving `4.3–4.5 TFLOP/s` FP32 and `1.9–2.5 TFLOP/s` FP64 on 32 AVX-512 threads, beating OpenBLAS up to `171.5%`).
+- **`Real`-polymorphic `stdlib.ml`, checked `precision(...)`, & native AVX-512 `BF16` / `VNNI` / `SDOT`** (#678–#681, #684, #686, #699, #702, #703):
+  - Added `loopty.stdlib.ml` (12 lazy, shape- and `Real`-polymorphic textbook ML `@kernel`s), structured `IndexView`/`ReshapeView`/`SubView`, `Pipeline.fuse_stages(...)`, and `Pipeline.prune_dead_slices(...).compile_wasm(...)`.
+  - Added checked `Schedule.precision(...)` & `Pipeline.precision(...)` with formal Lanky soundness facts, Higham error bounds, interval overflow/underflow checks, and `PrecisionReport` / `trace_precision`.
+  - Added native `target="c"` AVX-512 `BF16` (`vdpbf16ps`, up to `8.01 TFLOP/s`), AVX-512 `VNNI` (`vpdpbusd` for `W7A8`/`Q8_0`, up to `13.84 TIOP/s`), AVX2, and ARM64 `SDOT` (`vdotq_s32`) lowering with portable C fallbacks.
+  - Upgraded `loopty calibrate` to auto-detect host LLC/L3 and bypass cache for true DRAM STREAM bandwidth, plus deterministic multi-axis ILP and NUMA-local OpenMP codegen.
+- **Verified fast-path special-casing, persistent disk cache, hardening, & bundled skills** (#695, #700, #705, #706):
+  - Added `Schedule.fast_path(...)` / `DispatchSchedule` with Presburger `Compare`/`LinearGuard` and `Aligned`/`Monotone` guards, ISL coverage/disjointness/equivalence proofs, branch-hoisted `NativeCDispatch`, `evolve_fast_paths(...)`, and `13.1×` faster `_isl_fastpaths`.
+  - Added 3-tier content-addressed persistent disk cache (`_disk_cache.py`, `loopty cache stats|clear`) accelerating cross-process cold builds `4.6×–9.0×`.
+  - Added centralized `_isl_bridge.py` + AST guardrail, body-computed affine extents in `x: Arr[Fin[n_bt], ...]`, ABA-safe `_WeakKeyArrayCache`, and `static_inputs` / auto-`checking_once`.
+  - Bundled `idiomatic-loopty` skill (`docs/zen.md`, `loopty skill`, `loopty install-skill`, `[idiom]` guardrails in `loopty check`) and cut `−33,020 LOC` with `5×–46×` compiler pipeline speedups (#688–#694).
 - **CUDA Gen-9/10 Tensor Core & Attention lowering** (#650, #670, #671):
   - Added FP64 DMMA (`mma.sync` 8×8×4) Tensor Core lowering, dynamic private-array
     spill checking, multi-warp PTX `mma.sync` FlashAttention-2/DMMA emitters,
