@@ -32,6 +32,8 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.toolchain import C_FLAGS
+
 __all__ = [
     "CCompiledBF16Linear",
     "CCompiledQuantized",
@@ -187,7 +189,7 @@ def c_isa_compile_flags(
         "-O3",
         "-fPIC",
         "-shared",
-        "-fno-math-errno",
+        *C_FLAGS,
         "-fno-trapping-math",
     ]
     if native:
@@ -213,10 +215,10 @@ def _compile_shared_c(
     prefix: str,
     flags: Sequence[str],
 ) -> tuple[ctypes.CDLL, tuple[str, ...], Path]:
-    from loopty.backends.toolchain import compiler_workarounds
+    from loopty.backends.toolchain import build_flags
 
     cc = _find_host_cc()
-    used_flags = (*flags, *compiler_workarounds(cc))
+    used_flags = tuple(dict.fromkeys((*flags, *build_flags(cc))))
     payload = f"{cc}\n{' '.join(used_flags)}\n{source}"
     key = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
     cache_dir = Path(tempfile.gettempdir()) / "loopty_c_isa_simd"

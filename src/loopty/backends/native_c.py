@@ -1802,7 +1802,7 @@ def _resolve_compile_flags(
     """Compute validated C99 compiler flags honoring exactness and host capabilities."""
     from loopty.backends.fast_math import MathPolicy, c_compiler_flags, math_policy_for
     from loopty.backends.lower import allows_contraction
-    from loopty.backends.toolchain import workaround_flags
+    from loopty.backends.toolchain import C_FLAGS, workaround_flags
 
     entry = getattr(getattr(sched, "kernel", None), "default_entrypoint", None)
     sched_opts = tuple(
@@ -1822,7 +1822,7 @@ def _resolve_compile_flags(
     flags: list[str] = [
         "-std=c99",
         f"-O{int(opt_level)}",
-        "-fno-math-errno",
+        *C_FLAGS,
         "-fno-trapping-math",
         "-shared",
         "-fPIC",

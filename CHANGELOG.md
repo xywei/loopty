@@ -56,6 +56,9 @@ the right numbers or refuses with the reason.
 - **`Schedule.fold_symmetric`**, on a kernel that changes the input vector or the
   matrix, or that sets a scratch value per row. A single product `y = A x` with
   separate `x` and `y` was right (#730, #734).
+- **WebAssembly, where a signed integer overflows.** `x[i] + 1 > x[i]` was true at the
+  largest integer, and is false in numpy. The C target was right in 0.15.0. Between
+  0.15.0 and this release, `Schedule.compile_c()` had the same fault (#811).
 - **`Schedule.split_complex`**, on a statement that multiplies a complex array in
   place, such as `x[i] = x[i] * a[i]`. The imaginary part was wrong. A result
   stored in another array was right (#731, #734).
