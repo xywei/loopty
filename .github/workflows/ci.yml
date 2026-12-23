@@ -377,3 +377,11 @@ jobs:
       - name: Check the kernel semantics and the reordering checker in Lean
         working-directory: loopty
         run: uv run --no-sync pytest -q tests/test_lean_program.py
+
+      # The C of every kernel in the repository, read and compared with the
+      # schedule, and a few of both given to the checker.
+      - name: Read the generated C back
+        working-directory: loopty
+        run: |
+          uv run --no-sync python scripts/read_back.py
+          uv run --no-sync pytest -q -m lean tests/test_read_back.py

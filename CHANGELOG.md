@@ -90,6 +90,15 @@ since 0.15.0.
   and constants it uses, the schedule's function, the options and the versions
   of what checks it. What cannot be read for its content is checked in every
   process, and `startup` on the compiled kernel says why.
+- **`loopty.verify.read_back.read_back(kernel)` reads the generated C and compares it
+  with the schedule** (#753):
+  - It refuses C with another loop bound, stride, order of statements, operation or
+    type, and a subscript that may leave its integer type. `.needs` lists what the
+    sizes have to fit in.
+  - It takes plain C. OpenMP, OpenCL, CUDA, WebAssembly, vector intrinsics and BLAS
+    calls are `not read back`, with the reason.
+  - `python scripts/read_back.py` does it for every kernel in the repository.
+    [What the Lean checker checks](docs/lean-meaning.md) says what is still trusted.
 
 ### Changed
 
