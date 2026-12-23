@@ -701,7 +701,7 @@ class Tracer:
 
     def fresh_iname(self, hint: str | None) -> str:
         """A loop variable name, from the ``for`` target when one can be read."""
-        stem = hint or f"i{len(self._inames)}"
+        stem = hint if hint and hint.isascii() else f"i{len(self._inames)}"
         name = stem
         suffix = 0
         while (
@@ -3398,6 +3398,14 @@ def trace(
     keywords = sorted(n for n in tracer.integers if is_isl_keyword(n))
     if keywords:
         raise TraceError(_isl_keyword_message(name, keywords))
+    foreign = sorted(n for n in tracer.integers if not n.isascii())
+    if foreign:
+        raise TraceError(
+            f"{name} names sizes or integral scalars outside ASCII: "
+            f"{', '.join(foreign)}. loopty states every loop's domain to isl as "
+            "text, whose reader takes ASCII letters, digits and underscores in a "
+            "name. Rename them in the kernel; an array may keep such a name"
+        )
     result: SymArr | None = None
     post = _proposition_of(post_annotation)
     if returns is not None:

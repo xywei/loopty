@@ -1491,7 +1491,7 @@ def test_an_ilp_split_around_a_triangle_runs_each_lane_in_turn() -> None:
 # }}}
 
 
-# {{{ names the generated code cannot use
+# {{{ names that mean something else in the generated code
 
 
 @kernel
@@ -1520,34 +1520,30 @@ def int_binder(
 
 @kernel
 def keyword_parameter(long: Arr[Fin[n], Real]):  # noqa: F821
-    """A parameter spelled like a C type, which was refused already."""
+    """A parameter spelled like a C type."""
     for i in long.dom:
         long[i] = 1.0
 
 
-def test_a_size_spelled_like_a_keyword_is_refused() -> None:
-    # Only parameters used to be checked, so this reached the C compiler and
-    # failed there, about generated code the user never wrote.
-    from loopty.backends.lower import LoweringError, lower_generic
+@pytest.mark.parametrize(
+    ("kern", "written"),
+    [
+        (long_extent, "const v_long"),
+        (double_counter, "v_double"),
+        (int_binder, "v_int"),
+        (keyword_parameter, "v_long["),
+    ],
+)
+def test_a_name_spelled_like_a_keyword_is_renamed_in_the_code(kern, written) -> None:
+    from loopty.backends.executor import emit_code
 
-    with pytest.raises(LoweringError, match=r"sizes long\b"):
-        lower_generic(long_extent.trace(), "c")
-
-
-def test_a_loop_or_reduction_variable_spelled_like_a_keyword_is_refused() -> None:
-    from loopty.backends.lower import LoweringError, lower_generic
-
-    with pytest.raises(LoweringError, match=r"loop variables double\b"):
-        lower_generic(double_counter.trace(), "c")
-    with pytest.raises(LoweringError, match=r"reduction variables int\b"):
-        lower_generic(int_binder.trace(), "c")
-
-
-def test_a_parameter_spelled_like_a_keyword_is_still_refused() -> None:
-    from loopty.backends.lower import LoweringError, lower_generic
-
-    with pytest.raises(LoweringError, match=r"parameters long\b"):
-        lower_generic(keyword_parameter.trace(), "c")
+    assert written in emit_code(kern)
+    if kern is int_binder:
+        out = run(kern, x=np.arange(6.0).reshape(2, 3), y=np.zeros(2))
+        assert np.array_equal(out["y"], [3.0, 12.0])
+    else:
+        (name,) = (name for name, _type in kern.trace().params)
+        assert np.array_equal(run(kern, **{name: np.zeros(3)})[name], np.ones(3))
 
 
 @kernel
@@ -1564,19 +1560,20 @@ def double_underscored(x: Arr[Fin[n], Real]):  # noqa: F821
         x[__global] = 1.0
 
 
-def test_names_c_reserves_by_their_spelling_are_refused() -> None:
+def test_names_c_reserves_by_their_spelling_are_renamed() -> None:
     # C reserves every name that starts with an underscore and a capital letter
     # or with two underscores, which is where ``_Bool``, ``_Complex`` and
     # ``_Generic`` live, and OpenCL C's ``__global``. Only the unprefixed
     # spellings were listed, so these passed the check and failed in the
     # compiler.
-    from loopty.backends.lower import LoweringError, is_reserved, lower_generic
+    from loopty.backends.executor import emit_code
+    from loopty.backends.lower import is_reserved
 
-    refused = r"sizes _Complex\b.*loop variables _Bool\b"
-    with pytest.raises(LoweringError, match=refused):
-        lower_generic(underscored_names.trace(), "c")
-    with pytest.raises(LoweringError, match=r"loop variables __global\b"):
-        lower_generic(double_underscored.trace(), "c")
+    code = emit_code(underscored_names)
+    assert "const v_Complex" in code and "v_Bool" in code
+    assert "v_global" in emit_code(double_underscored)
+    for kern in (underscored_names, double_underscored):
+        assert np.array_equal(run(kern, x=np.zeros(3))["x"], np.ones(3))
     for name in ("_Generic", "_Static_assert", "_Thread_local", "__kernel", "__x"):
         assert is_reserved(name)
     for name in ("_", "_x", "_x1", "x_", "Bool", "generic_"):

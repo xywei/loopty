@@ -193,12 +193,14 @@ _TAG = "11_loopty"
 
 #: The modules whose source decides the code loopty's targets generate: the
 #: definitions and the code generator that calls them, here, the plan of
-#: conversions (:mod:`loopty.ir.promotion`) and the lowering
-#: (:mod:`loopty.backends.lower`).
+#: conversions (:mod:`loopty.ir.promotion`), the lowering
+#: (:mod:`loopty.backends.lower`) and the names it may declare
+#: (:mod:`loopty.backends.names`).
 _SOURCES = (
     "ir/operations.py",
     "ir/promotion.py",
     "backends/lower.py",
+    "backends/names.py",
     "verify/isl_reading.py",
 )
 
