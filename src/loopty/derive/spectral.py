@@ -612,7 +612,7 @@ def _erfcx_scaled_kernel(x: Arr[Fin[N], Real], out: Arr[Fin[N], Real]):
         x_hi = where(large, xi, 4.0)
         denom[0] = x_hi
         # Symbolic-style single loop using 28-step CF (no branches inside)
-        for t in Fin[depth]:
+        for t in Fin.unrolled(depth):
             k = depth - t
             denom[0] = x_hi + (0.5 * k) / denom[0]
         cf_val = _INV_SQRT_PI / denom[0]

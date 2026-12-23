@@ -201,6 +201,8 @@ from loopty._trace.state import (  # noqa: F401
     _snapshot,
     _user_object,
 )
+from loopty._trace.unrolling import Unrolled
+from loopty._trace.unrolling import report as report_unrolled
 
 # {{{ the tracer
 
@@ -313,6 +315,10 @@ class Tracer:
         #: (:class:`loopty.term.Binder`), which the term keeps for the
         #: handles a schedule names its loops by (:mod:`loopty.handles`).
         self.binder_records: list[Binder] = []
+        #: The loops over a fixed count this run walked point by point, and
+        #: those of the run where they added most (:mod:`loopty._trace.unrolling`).
+        self.unrolled_loops: list[Unrolled] = []
+        self.most_unrolled: list[Unrolled] = []
         # {{{ the runs and their paths
         #: The frame that calls the body, where a place in the source is
         #: counted from (:meth:`site`); :func:`trace` sets it.
@@ -891,6 +897,7 @@ class Tracer:
         self.stmts = []
         self.calls = []
         self.binder_records = []
+        self.unrolled_loops = []
         self._reached = {}
         self._run = _Run()
 
@@ -973,6 +980,11 @@ class Tracer:
     def end_run(self, finished: bool) -> None:
         """Keep what the run recorded, unless it stopped at a path isl shows empty."""
         if finished:
+            self.most_unrolled = max(
+                self.most_unrolled,
+                self.unrolled_loops,
+                key=lambda loops: sum(loop.copies for loop in loops),
+            )
             self._run.binders = list(self.binder_records)
             self._run.answers = dict(self.answers)
             self._done.append(self._run)
@@ -3499,6 +3511,7 @@ def trace(
             "or make the calls separately so the contract checks each input"
         )
     _refuse_written_lengths(term)
+    report_unrolled(name, tracer.most_unrolled, len(term.stmts))
     return term
 
 

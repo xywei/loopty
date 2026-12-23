@@ -6,6 +6,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A message when a loop over a fixed count is written out many times, and `Fin.unrolled(4)`** (#716):
+  - A `for s in Fin[4]` in a kernel body still records four copies of its statements. When the copies add 24 statements or more, a `PerformanceWarning` names the loop, its line, and the number of statements to check.
+  - Write `Fin.loop(4)` to keep one loop, or the new `Fin.unrolled(4)` to say the copies are wanted. No existing kernel changes its meaning.
+
 ## [0.15.0] - 2026-12-22
 
 ### Added
