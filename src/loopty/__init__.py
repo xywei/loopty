@@ -90,6 +90,8 @@ _EXPORTS = {
     "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.backends.wasm",
     "compile_wasm_module": "loopty.backends.wasm",
+    # Importable, and not in __all__, which is held to its present size.
+    "decided_facts": "loopty.verify.typing",
     "declare_domain": "loopty.ir.domain",
     "default_isl_max_ops": "loopty.verify.isl_quota",
     "derive": "loopty.derive",
@@ -391,6 +393,7 @@ if TYPE_CHECKING:
     from loopty.verify.oracle import IslOracle
     from loopty.verify.rewriting import IllegalRewrite
     from loopty.verify.tested import tested
+    from loopty.verify.typing import decided_facts as decided_facts
     from loopty.verify.typing import facts_for
     from loopty.verify.upstream import upstream
 

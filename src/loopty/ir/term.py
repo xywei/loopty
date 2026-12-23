@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -209,6 +209,95 @@ class Stmt:
 
     def __post_init__(self) -> None:
         _check_domains(self.domain, self.loop_domain, f"statement {self.id}")
+
+
+def numbered(
+    stmts: Iterable[Stmt], places: Iterable[Iterable[tuple[float, ...]]]
+) -> tuple[Stmt, ...]:
+    """``stmts`` in the order ``places`` gives, one position per loop depth.
+
+    A statement's ``order`` is its position outside its first loop, then inside
+    that loop, and so on: one number more than it has loops. ``places`` has a
+    tuple for each of them, compared as tuples are, so that a transform can put
+    a statement between two others. They become consecutive integers here.
+    """
+    stmts = tuple(stmts)
+    left = [list(place) for place in places]
+    done: list[list[int]] = [[] for _ in stmts]
+    for depth in range(max(map(len, left), default=0)):
+        bodies: dict[tuple, set[tuple[float, ...]]] = {}
+        keys = [
+            (tuple(own), stmt.inames[:depth])
+            for own, stmt in zip(done, stmts, strict=True)
+        ]
+        for key, place in zip(keys, left, strict=True):
+            if depth < len(place):
+                bodies.setdefault(key, set()).add(place[depth])
+        numbers = {
+            key: {at: k for k, at in enumerate(sorted(found))}
+            for key, found in bodies.items()
+        }
+        for key, place, own in zip(keys, left, done, strict=True):
+            if depth < len(place):
+                own.append(numbers[key][place[depth]])
+    return tuple(
+        replace(stmt, order=tuple(own)) for stmt, own in zip(stmts, done, strict=True)
+    )
+
+
+def own_places(stmt: Stmt) -> list[tuple[float, ...]]:
+    """The positions of ``stmt`` as it has them, for :func:`numbered`."""
+    depth = len(stmt.inames) + 1
+    return [(at,) for at in (*stmt.order, *(0,) * depth)[:depth]]
+
+
+def placed(stmts: Iterable[Stmt], replaced: Iterable[Stmt]) -> tuple[Stmt, ...]:
+    """``stmts`` with one position per loop depth, where a transform wrote more.
+
+    A transform that puts several statements where one of ``replaced`` was
+    gives them that statement's order followed by numbers of its own. isl reads
+    one position per depth and would drop what is left over, so two statements
+    of one loop body would have no order. Their numbers say only which comes
+    first. Two that follow each other are in one loop where they name one loop,
+    as loopy reads them.
+    """
+    stmts = tuple(stmts)
+    present = {stmt.order for stmt in stmts}
+    places = [own_places(stmt) for stmt in stmts]
+    changed = False
+    for old in replaced:
+        base = old.order
+        if len(base) != len(old.inames) + 1 or base in present:
+            continue
+        group = [k for k, stmt in enumerate(stmts) if stmt.order[: len(base)] == base]
+        if all(len(stmts[k].order) <= len(stmts[k].inames) + 1 for k in group):
+            continue
+        changed = True
+        group.sort(key=lambda k: stmts[k].order)
+        # the loops every one of them is in; the others are loops they add
+        outer = min(_shared(stmts[k].inames, old.inames) for k in group)
+        at: list[int] = []
+        before: tuple[str, ...] = ()
+        for k in group:
+            inames = stmts[k].inames
+            if at:
+                same = _shared(before, inames) - outer
+                at = [*at[:same], at[same] + 1, *(0,) * (len(inames) - outer - same)]
+            else:
+                at = [0] * (len(inames) - outer + 1)
+            before = inames
+            places[k][outer:] = [(base[outer], at[0]), *((here,) for here in at[1:])]
+    return numbered(stmts, places) if changed else stmts
+
+
+def _shared(some: Sequence[str], others: Sequence[str]) -> int:
+    """How many loops two statements have in common, from the outermost in."""
+    count = 0
+    for one, other in zip(some, others, strict=False):
+        if one != other:
+            break
+        count += 1
+    return count
 
 
 def commutes(stmt: Stmt, term: Term | None = None) -> bool:

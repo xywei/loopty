@@ -1878,6 +1878,7 @@ def _build_derived_term(
     extra_scoped: Sequence[Any] = (),
 ) -> Term:
     from loopty.ir.term import Term as TermCls
+    from loopty.ir.term import placed
 
     before = term.stmts[:replace_idx]
     after = term.stmts[replace_idx + 1 :]
@@ -1886,11 +1887,12 @@ def _build_derived_term(
         name=f"{term.name}_{suffix}",
         params=term.params,
         sizes=term.sizes,
-        stmts=all_stmts,
+        stmts=placed(all_stmts, term.stmts),
         post=None,
         reflected=term.reflected,
         temporaries=(*term.temporaries, *extra_temps),
-        scratch=term.scratch,
+        # the new ones are the kernel's own arrays, as those of its body are
+        scratch=(*term.scratch, *(made for made, _ in extra_temps)),
         scoped_temporaries=(*term.scoped_temporaries, *extra_scoped),
         offsets=term.offsets,
         where=term.where,
@@ -1900,6 +1902,7 @@ def _build_derived_term(
         temporary_storage=term.temporary_storage,
         stored_counts=term.stored_counts,
         deferred_counts=term.deferred_counts,
+        size_conditions=term.size_conditions,
     )
 
 

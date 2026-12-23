@@ -74,7 +74,7 @@ from typing import Any
 import numpy as np
 from lanky.ledger import Status
 
-from loopty import IslOracle, Pipeline, Schedule, facts_for
+from loopty import Pipeline, Schedule, decided_facts
 from loopty.pipeline.blocks import encoder_stack
 from loopty.pipeline import (
     BufferSpec,
@@ -104,7 +104,7 @@ primitives = (
 )
 total_facts = 0
 for knl in primitives:
-    facts = facts_for(knl.term, IslOracle())
+    facts = decided_facts(knl.term)
     refuted = [f for f in facts if f.status is Status.REFUTED]
     assert not refuted, (knl.term.name, refuted)
     total_facts += len(facts)
@@ -659,10 +659,9 @@ if detect_wasm_toolchain() is not None:
         fast_math=True,
     )
     assert mod.verify_layout()
-    oracle = IslOracle()
     compiled_facts = 0
     for sched in mod.unique_schedules.values():
-        all_f = list(facts_for(sched.term, oracle)) + list(sched.facts())
+        all_f = decided_facts(sched.term) + list(sched.facts())
         assert not [f for f in all_f if f.status is Status.REFUTED]
         compiled_facts += len(all_f)
     gz = len(gzip.compress(mod.wasm_bytes, 9))

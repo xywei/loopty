@@ -22,7 +22,7 @@ import sys
 import numpy as np
 import pytest
 
-from loopty import IslOracle, Schedule, facts_for
+from loopty import Schedule, decided_facts
 from loopty.backends.executor import emit_code
 from loopty.backends.wasm import emit_wasm_c
 from loopty.pipeline import Pipeline, Stage
@@ -136,7 +136,7 @@ def test_body_local_temporaries_not_in_signature(name: str):
 @pytest.mark.parametrize("name", ALL_ML_KERNELS)
 def test_isl_oracle_zero_refuted(name: str):
     knl = getattr(ml, name)
-    facts = facts_for(knl.term, IslOracle())
+    facts = decided_facts(knl.term)
     assert len(facts) > 0, f"{name} produced no formal facts"
     refuted = [f for f in facts if f.status.name == "REFUTED"]
     assert not refuted, f"{name} had REFUTED obligations: {refuted}"

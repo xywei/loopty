@@ -339,16 +339,14 @@ class Derivation:
         from lanky.ledger import Status
 
         from loopty.schedule.batch_lift import TermKernel
-        from loopty.verify.oracle import IslOracle
-        from loopty.verify.typing import facts_for
+        from loopty.verify.typing import decided_facts, refuted_text
 
-        checked = facts_for(new_term, IslOracle())
+        checked = decided_facts(new_term)
         refuted = [f for f in checked if f.status == Status.REFUTED]
         if refuted:
-            details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
             raise DerivationRefusal(
                 f"{step.name} failed ISL verification on derived term "
-                f"{new_term.name!r}: {details}",
+                f"{new_term.name!r}: {refuted_text(refuted)}",
                 fact=refuted[0],
             )
 

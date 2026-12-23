@@ -41,18 +41,17 @@ from loopty import (
     Arr,
     Fin,
     Int,
-    IslOracle,
     Nat,
     Real,
     Schedule,
     argmax,
     dims,
-    facts_for,
     kernel,
     reduce_max,
     reduce_sum,
 )
 from loopty.math import cast, sqrt, where
+from loopty.verify.typing import decided_facts, refuted_text
 
 __all__ = [
     "DERIVE_METHODS",
@@ -141,12 +140,9 @@ class DerivedKernel:
 
     def verify_isl(self) -> tuple[Any, ...]:
         """Re-run :class:`~loopty.verify.oracle.IslOracle` and assert ``0 REFUTED``."""
-        from lanky.ledger import Status
-
-        checked = tuple(facts_for(self.kernel.term, IslOracle()))
-        refuted = [f for f in checked if f.status == Status.REFUTED]
-        if refuted:
-            details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+        checked = tuple(decided_facts(self.kernel.term))
+        details = refuted_text(checked)
+        if details:
             raise RuntimeError(
                 f"ISL verification failed for {self.evidence.name}: {details}"
             )
@@ -171,10 +167,9 @@ def _build_evidence(
 
     isl_facts: list[Any] = []
     for k in (kern, *extra_kernels):
-        checked = facts_for(k.term, IslOracle())
-        refuted = [f for f in checked if f.status == Status.REFUTED]
-        if refuted:
-            details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+        checked = decided_facts(k.term)
+        details = refuted_text(checked)
+        if details:
             raise RuntimeError(
                 f"{name} produced a kernel ({k.term.name}) with refuted ISL "
                 f"obligations: {details}"
@@ -432,7 +427,8 @@ def _woodbury_rank_k_kernel(
     # Back-substitution for w
     for t in Fin[K]:
         p = K - 1 - t
-        acc = reduce_sum(where(q > p, S[p, q] * w[q], 0.0) for q in Fin[K])
+        # the columns after p, which are the entries of w stored so far
+        acc = reduce_sum(S[p, p + 1 + s] * w[p + 1 + s] for s in Fin[t])
         w[p] = (rhs_k[p] - acc) / S[p, p]
 
     # Final rank-k update: x = y - Z w
@@ -1292,15 +1288,11 @@ def _make_iterative_refine_kernel(iterations: int) -> Any:
                 np.float32,
             )
         for i in Fin[N]:
-            s_l = reduce_sum(
-                where(j < i, LU[i, j] * y32[j], np.float32(0.0)) for j in Fin[N]
-            )
+            s_l = reduce_sum(LU[i, j] * y32[j] for j in Fin[i])
             y32[i] = r32[i] - s_l
         for t in Fin[N]:
             i = N - 1 - t
-            s_u = reduce_sum(
-                where(j > i, LU[i, j] * dx32[j], np.float32(0.0)) for j in Fin[N]
-            )
+            s_u = reduce_sum(LU[i, i + 1 + s] * dx32[i + 1 + s] for s in Fin[t])
             dx32[i] = (y32[i] - s_u) / LU[i, i]
         for i in Fin[N]:
             x[i] = cast(dx32[i], np.float64)
@@ -1317,16 +1309,12 @@ def _make_iterative_refine_kernel(iterations: int) -> Any:
                     where(j == perm[i], dx32[j], np.float32(0.0)) for j in Fin[N]
                 )
             for i in Fin[N]:
-                s_l = reduce_sum(
-                    where(j < i, LU[i, j] * y32[j], np.float32(0.0))
-                    for j in Fin[N]
-                )
+                s_l = reduce_sum(LU[i, j] * y32[j] for j in Fin[i])
                 y32[i] = r32[i] - s_l
             for t in Fin[N]:
                 i = N - 1 - t
                 s_u = reduce_sum(
-                    where(j > i, LU[i, j] * dx32[j], np.float32(0.0))
-                    for j in Fin[N]
+                    LU[i, i + 1 + s] * dx32[i + 1 + s] for s in Fin[t]
                 )
                 dx32[i] = (y32[i] - s_u) / LU[i, i]
             for i in Fin[N]:

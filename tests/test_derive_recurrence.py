@@ -19,14 +19,13 @@ from loopty import (
     Complex,
     Derivation,
     Fin,
-    IslOracle,
     Real,
     Schedule,
+    decided_facts,
     derive,
     dims,
     emit_code,
     emit_wasm_c,
-    facts_for,
     kernel,
     reduce_sum,
     trace_precision,
@@ -63,7 +62,7 @@ def _assert_zero_refuted(sched_or_deriv) -> None:
         refuted = [f for f in facts if f.status == Status.REFUTED]
         assert not refuted, refuted
         term = sched_or_deriv.term
-    isl_facts = facts_for(term, IslOracle())
+    isl_facts = decided_facts(term)
     refuted_isl = [f for f in isl_facts if f.status == Status.REFUTED]
     assert not refuted_isl, refuted_isl
 

@@ -118,12 +118,20 @@ def _verify_kernel_isl(
     *,
     extra_facts: Sequence[Any] = (),
 ) -> tuple[bool, tuple[Any, ...]]:
-    """Run ``IslOracle`` on ``knl`` and combine with derivation ledger facts."""
+    """The decided facts of ``knl`` with ``extra_facts``, and whether none is refuted.
+
+    A kernel with a refuted fact is refused.
+    """
     from lanky.ledger import Status
 
-    from loopty import IslOracle, facts_for
+    from loopty.verify.typing import decided_facts, refuted_text
 
-    isl_facts = tuple(facts_for(knl.term, IslOracle()))
+    isl_facts = decided_facts(knl.term)
+    details = refuted_text(isl_facts)
+    if details:
+        raise SeriesRefusal(
+            f"the derived kernel {knl.term.name!r} failed ISL verification: {details}"
+        )
     all_facts = (*isl_facts, *extra_facts)
     refuted = sum(1 for f in all_facts if getattr(f, "status", None) is Status.REFUTED)
     return (refuted == 0, all_facts)
@@ -915,6 +923,8 @@ def horner_with_derivs(
 
     (n,) = dims("n")
     T = DType("T", default=Real, kind="floating")
+    # Named here: in the annotation, a bare n_out would be a size of the kernel.
+    columns = Fin[n_out]
 
     def eval_tuple(xv: Any) -> tuple[Any, ...]:
         pd: list[Any] = [c_tuple[deg] + 0.0 * xv] + [0.0 * xv for _ in range(order)]
@@ -930,7 +940,7 @@ def horner_with_derivs(
     @kernel
     def horner_derivs_kernel(
         x: Arr[Fin[n], T],
-        out: Arr[Fin[n], Fin[n_out], T],
+        out: Arr[Fin[n], columns, T],
     ) -> None:
         for i in x.dom:
             vals = eval_tuple(x[i])

@@ -30,11 +30,12 @@ from loopty.verify.obligations import (
     offset_in_bounds_obligation,
     ordering_obligation,
 )
-from loopty.verify.oracle import Empty, Monotone, Subset
+from loopty.verify.oracle import Empty, Monotone, Subset, settle
 
 __all__ = [
     "AfterCall",
     "call_facts",
+    "decided_facts",
     "element_sort_facts",
     "facts_for",
     "in_bounds_facts",
@@ -47,6 +48,7 @@ __all__ = [
     "postcondition_id",
     "postcondition_statement",
     "reduction_facts",
+    "refuted_text",
     "render_instance",
     "requirement_facts",
     "requirement_id",
@@ -3878,7 +3880,17 @@ def facts_for(
     module: str | None = None,
     line: int | None = None,
 ) -> list[Fact]:
-    """Every obligation ``term`` owes, in the order the rules generate them."""
+    """Every obligation ``term`` owes, in the order the rules generate them.
+
+    Nothing is decided here: the facts isl can answer come back assumed.
+    :func:`decided_facts` generates the same facts and has isl decide them.
+    """
+    if not isinstance(owner, str):
+        raise TypeError(
+            "facts_for(term, owner): owner is the name the facts are filed under, "
+            f"got {type(owner).__name__}. facts_for decides nothing. "
+            "To have isl decide the facts, call decided_facts(term)"
+        )
     owner = owner or term.name
     key = {"module": module, "line": line}
     private = _private_arrays(term)
@@ -3910,6 +3922,35 @@ def facts_for(
         *call_facts(term, owner, **key),
         *size_condition_facts(term, owner, where, **key),
     ]
+
+
+def decided_facts(
+    term: Term,
+    owner: str = "",
+    where: str = "",
+    *,
+    module: str | None = None,
+    line: int | None = None,
+) -> list[Fact]:
+    """The facts of :func:`facts_for`, each decided by isl where isl can.
+
+    A fact isl cannot answer stays assumed. A refuted one carries its
+    counterexample in its provenance (see :func:`refuted_text`).
+    """
+    return [
+        settle(fact) for fact in facts_for(term, owner, where, module=module, line=line)
+    ]
+
+
+def refuted_text(facts: Collection[Fact]) -> str:
+    """The refuted ones among ``facts`` with their counterexamples, or ``""``."""
+    said = []
+    for fact in facts:
+        if fact.status is Status.REFUTED:
+            reason = (fact.provenance or {}).get("reason")
+            because = f" ({reason})" if reason else ""
+            said.append(f"{fact.id}: {fact.statement}{because}")
+    return "; ".join(said)
 
 
 def size_condition_facts(

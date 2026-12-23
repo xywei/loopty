@@ -16,11 +16,10 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Schedule,
     Where,
+    decided_facts,
     dims,
-    facts_for,
     kernel,
     reduce_sum,
 )
@@ -204,9 +203,8 @@ def test_blocks_zero_deprecation_warnings_and_clean_io_signatures() -> None:
     "knl", ALL_ZERO_GLUE_KERNELS, ids=lambda k: k.term.name
 )
 def test_zero_glue_kernel_verifies_zero_refuted(knl) -> None:
-    """Every new kernel in loopty.pipeline.blocks discharges with 0 REFUTED under
-    IslOracle."""
-    facts = facts_for(knl.term, IslOracle())
+    """Every new kernel in loopty.pipeline.blocks discharges with 0 REFUTED."""
+    facts = decided_facts(knl.term)
     refuted = [f for f in facts if f.status is Status.REFUTED]
     assert not refuted, [str(f) for f in refuted]
     assert len(facts) >= 1

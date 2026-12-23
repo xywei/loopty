@@ -185,7 +185,8 @@ def twice_applied(W: Arr[Fin[n], Fin[n], np.float64], x: Arr[Fin[n], np.float64]
 
 @kernel
 def scaled_rows(W: Arr[Fin[n], Fin[n], np.float64], x: Arr[Fin[n], np.float64],
-                t: Arr[Fin[1], np.float64], y: Arr[Fin[n], np.float64]):
+                y: Arr[Fin[n], np.float64]):
+    t: Arr[Fin[1], np.float64]
     for i in Fin[n]:
         t[0] = 1.0 * i + 1.0
         y[i] = reduce_sum(W[i, j] * t[0] * x[j] for j in Fin[n])
@@ -246,7 +247,7 @@ def test_a_fold_of_the_columns_alone_keeps_the_rows_in_order(run, parity) -> Non
     schedule = Schedule(scaled_rows, target=run.target).fold_symmetric(
         "j", parity=parity, matrix=a
     )
-    got = run(schedule, W=a, x=x, t=np.zeros(1), y=np.zeros(N))["y"]
+    got = run(schedule, W=a, x=x, y=np.zeros(N))["y"]
     np.testing.assert_allclose(
         got, (np.arange(N) + 1) * (a @ x), rtol=1e-12, atol=1e-12
     )

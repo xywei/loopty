@@ -582,11 +582,10 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
     import pymbolic.primitives as prim
     from lanky.ledger import Fact, Status
 
-    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt, Term
+    from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt, Term, placed
     from loopty.ir.trace import accesses_in
     from loopty.schedule.helpers import IllegalCast
-    from loopty.verify.oracle import IslOracle
-    from loopty.verify.typing import facts_for
+    from loopty.verify.typing import decided_facts, refuted_text
 
     complex_params: dict[str, Any] = {}
     complex_temps: dict[str, Any] = {}
@@ -788,7 +787,7 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
         name=split_name,
         params=tuple(new_params),
         sizes=term.sizes,
-        stmts=tuple(new_stmts),
+        stmts=placed(new_stmts, term.stmts),
         post=None,
         reflected=term.reflected,
         temporaries=tuple(new_temporaries),
@@ -816,10 +815,9 @@ def _split_complex_term(term: Term) -> tuple[Term, SplitComplexMeta]:
         size_conditions=term.size_conditions,
     )
 
-    checked = facts_for(split_term, IslOracle())
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+    checked = decided_facts(split_term)
+    details = refuted_text(checked)
+    if details:
         raise IllegalCast(f"split_complex() failed ISL verification: {details}")
 
     split_map = {n: (f"{n}_re", f"{n}_im") for n in complex_names}
@@ -1440,8 +1438,7 @@ def _fold_symmetric_term(
         Term,
     )
     from loopty.schedule.helpers import IllegalCast
-    from loopty.verify.oracle import IslOracle
-    from loopty.verify.typing import facts_for
+    from loopty.verify.typing import decided_facts, refuted_text
 
     if parity not in _VALID_PARITIES:
         raise ValueError(
@@ -2257,7 +2254,11 @@ def _fold_symmetric_term(
         post=None,
         reflected=term.reflected,
         temporaries=tuple(new_temporaries),
-        scratch=term.scratch,
+        # the new ones are the kernel's own arrays, as those of its body are
+        scratch=(
+            *term.scratch,
+            *(made for made, _ in new_temporaries[len(term.temporaries) :]),
+        ),
         scoped_temporaries=term.scoped_temporaries,
         offsets=term.offsets,
         where=term.where,
@@ -2270,10 +2271,9 @@ def _fold_symmetric_term(
         size_conditions=term.size_conditions,
     )
 
-    checked = facts_for(folded_term, IslOracle())
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
+    checked = decided_facts(folded_term)
+    details = refuted_text(checked)
+    if details:
         raise IllegalCast(
             f"fold_symmetric({axis_name!r}, parity={parity!r}) failed ISL "
             f"verification: {details}"
