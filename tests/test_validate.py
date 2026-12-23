@@ -10,7 +10,7 @@ import pymbolic.primitives as prim
 import pytest
 
 import hand_terms
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum, scratch, table
+from loopty import Arr, Fin, Schedule, kernel, let, program, reduce_sum, scratch, table
 from loopty.ir.interpret import interpret
 from loopty.ir.term import Access, ArrType, ScopedTemp, sequenced
 from loopty.ir.trace import TraceError
@@ -265,3 +265,13 @@ def test_batch_keeps_the_order_inside_a_loop(layout):
     args = {"x": x, "y": np.zeros_like(x), "z": np.zeros_like(x)}
     interpret(lifted, args)
     np.testing.assert_array_equal(args["z"], want)
+
+
+def test_a_let_inside_a_sum_may_use_what_the_sum_binds():
+    @kernel
+    def squares(a: Arr[Fin[n], Fin[m], np.float64], y: Arr[Fin[n], np.float64]):  # noqa: F821
+        for i in y.dom:
+            y[i] = reduce_sum(let(a[i, j] * a[i, j]) for j in a.dom[i])
+
+    assert squares.trace().stmts[-1].lets
+    validate(squares.trace())

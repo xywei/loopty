@@ -217,9 +217,11 @@ class _Check:
             if target in self.tables:
                 self.refuse("arrays", f"it writes the table {target}", stmt)
             self.access(target, stmt.assignee.indices, bound, stmt)
-        self.expression(
-            (stmt.assignee.indices, stmt.expr, stmt.guard, stmt.lets), bound, stmt
+        sums = self.expression(
+            (stmt.assignee.indices, stmt.expr, stmt.guard), bound, stmt
         )
+        # A ``let`` is a part of the statement, and can stand inside a sum of it.
+        self.expression(stmt.lets, bound | sums, stmt)
         for condition, _on in stmt.path:
             self.expression(condition, bound, stmt)
 
@@ -249,8 +251,14 @@ class _Check:
                     stmt,
                 )
 
-    def expression(self, expr: Any, bound: frozenset[str], stmt: Stmt) -> None:
-        """Every name in ``expr`` is bound where it stands, and every array declared."""
+    def expression(
+        self, expr: Any, bound: frozenset[str], stmt: Stmt
+    ) -> frozenset[str]:
+        """Every name in ``expr`` is bound where it stands, and every array declared.
+
+        Returns the names the sums in ``expr`` bind.
+        """
+        sums: frozenset[str] = frozenset()
         stack: list[tuple[Any, frozenset[str]]] = [(expr, bound)]
         while stack:
             node, bound = stack.pop()
@@ -276,6 +284,7 @@ class _Check:
                 stack.append((node.indices, bound))
             elif isinstance(node, Reduction):
                 inside = self.reduction(node, bound, stmt)
+                sums |= frozenset(node.inames)
                 stack.append((node.body, inside))
             elif isinstance(node, prim.Call):
                 stack.append((node.parameters, bound))
@@ -283,6 +292,7 @@ class _Check:
                 stack.append((fast_init_args(node), bound))
             elif isinstance(node, tuple | list):
                 stack.extend((item, bound) for item in node)
+        return sums
 
     def reduction(
         self, node: Reduction, bound: frozenset[str], stmt: Stmt
