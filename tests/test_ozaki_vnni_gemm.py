@@ -280,7 +280,8 @@ def test_ozaki_vnni_ill_conditioned_and_super_fp64_s10(cond_exp: int) -> None:
     else:
         assert err_s10 < 1e-3
 
-    # Severe cancellation inner products where naive FP64 loses all/half precision
+    # Large terms that cancel. Whether A_can @ B_can loses them too depends on
+    # whether the processor's BLAS fuses the multiply and the add.
     scale = 10.0 ** (cond_exp / 2.0)
     A_can = np.array(
         [
@@ -301,13 +302,9 @@ def test_ozaki_vnni_ill_conditioned_and_super_fp64_s10(cond_exp: int) -> None:
         dtype=np.float64,
     )
     exact_can = _exact_matmul(A_can, B_can)
-    fp64_can = A_can @ B_can
     oz10_can = fn10(A_can, B_can)
     err_can_s10 = float(np.max(np.abs(oz10_can - exact_can)))
-    err_can_fp64 = float(np.max(np.abs(fp64_can - exact_can)))
     assert err_can_s10 <= 1e-14 * float(np.max(np.abs(exact_can)))
-    if cond_exp == 15:
-        assert err_can_s10 < err_can_fp64
 
 
 def test_ozaki_slice_triangular_isl_and_vnni_integration() -> None:
@@ -401,3 +398,137 @@ def test_ozaki_slice_triangular_isl_and_vnni_integration() -> None:
     assert detect_c_ozaki_fp64_gemm(_guarded_gemm_fp64.term) is None
     with pytest.raises(ValueError, match="TCB gate"):
         compile_c_ozaki_fp64_gemm(slices=8, kernel=_guarded_gemm_fp64)
+
+
+# {{{ what the slices keep
+
+
+def _sliced(slices: int, triangular: bool, dtype: str = "int8"):
+    return derive(_gemm_nn_fp64).factor(
+        "C", method="ozaki", slices=slices, slice_dtype=dtype, triangular=triangular
+    )
+
+
+def _paths(derived):
+    """The GEMM of the slices, and the C of the kernel as it was derived."""
+    plain = derived.schedule(target="c")
+    plain._disable_ozaki_vnni = True
+    vnni = derived.schedule(target="c").compile_c()
+    assert isinstance(vnni, CCompiledOzakiFP64Gemm)
+    return vnni, plain.compile_c()
+
+
+def _product(fn, A, B):
+    C = np.full((A.shape[0], B.shape[1]), 7.0)
+    fn(A=A, B=B, C=C)
+    return C
+
+
+def _bound_of(derived) -> float:
+    (step,) = derived.audit().steps
+    assert step.error_bound.per == "length * max|a| * max|b| of the sum"
+    return step.error_bound.max_abs
+
+
+@pytest.mark.parametrize("triangular", [False, True])
+@pytest.mark.parametrize("slices", [2, 4, 8, 10])
+def test_the_error_stays_below_the_stated_bound(slices: int, triangular: bool) -> None:
+    """Entries of very different size in a row, against exact fractions."""
+    derived = _sliced(slices, triangular)
+    bound = Fraction(_bound_of(derived))
+    rng = np.random.default_rng(slices)
+    cases = [(np.array([[1.0, 1e-20]]), np.array([[1e-20], [1.0]]))]
+    for spread in (0, 6, 30, 200):
+        for _ in range(4):
+            A = rng.standard_normal((3, 9)) * 2.0 ** rng.integers(
+                -spread, spread + 1, (3, 9)
+            )
+            B = rng.standard_normal((9, 4)) * 2.0 ** rng.integers(
+                -spread, spread + 1, (9, 4)
+            )
+            cases.append((A, B))
+    fns = _paths(derived)
+    for A, B in cases:
+        for fn in fns:
+            C = _product(fn, A, B)
+            for i, j in np.ndindex(C.shape):
+                row = [Fraction(float(v)) for v in A[i]]
+                column = [Fraction(float(v)) for v in B[:, j]]
+                right = sum(a * b for a, b in zip(row, column, strict=True))
+                most = len(row) * max(map(abs, row)) * max(map(abs, column))
+                assert abs(Fraction(float(C[i, j])) - right) <= bound * most
+
+
+def test_a_small_entry_beside_a_large_one_is_cut_off() -> None:
+    """The bound is not relative to the result, and the report does not say so."""
+    derived = _sliced(8, False)
+    A, B = np.array([[1.0, 1e-20]]), np.array([[1e-20], [1.0]])
+    for fn in _paths(derived):
+        assert _product(fn, A, B)[0, 0] == 0.0
+    assert "length * max|a| * max|b| of the sum" in derived.explain()
+    assert derived.audit().soundness_tier.value == "BOUNDED_APPROX"
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("place", [(0, 0), (0, 4)])
+@pytest.mark.parametrize("which", ["A", "B"])
+def test_a_value_without_slices_never_gives_a_number(value, place, which) -> None:
+    A, B = np.ones((2, 5)), np.ones((5, 2))
+    (A if which == "A" else B.T)[place] = value
+    vnni, plain = _paths(_sliced(8, True))
+    with pytest.raises(ValueError, match=rf"{which}\[.*finite numbers only"):
+        _product(vnni, A, B)
+    C = _product(plain, A, B)
+    hit = C[0] if which == "A" else C[:, 0]
+    rest = C[1] if which == "A" else C[:, 1]
+    assert not np.isfinite(hit).any()
+    np.testing.assert_array_equal(rest, 5.0)
+
+
+def test_the_gemm_checks_its_arrays_as_every_call_does() -> None:
+    vnni, _plain = _paths(_sliced(8, True))
+    A, B = np.ones((2, 3)), np.ones((3, 2))
+    with pytest.raises(TypeError, match="A holds complex numbers"):
+        _product(vnni, A + 1j, B)
+    with pytest.raises(ValueError, match="'C' .* must be a C-contiguous float64"):
+        vnni(A=A, B=B, C=np.zeros((2, 2), dtype=np.float32))
+    np.testing.assert_array_equal(_product(vnni, A.astype(np.float32), B), A @ B)
+    strided = np.zeros((4, 2))
+    vnni(A=A, B=B, C=strided[::2])
+    np.testing.assert_array_equal(strided[::2], A @ B)
+
+
+@pytest.mark.parametrize("dtype, longest", [("fp16", 1024), ("int8", 524287)])
+def test_a_sum_longer_than_its_slices_are_exact_for_is_refused(dtype, longest) -> None:
+    schedule = _sliced(4, False, dtype).schedule(target="c")
+    schedule._disable_ozaki_vnni = True
+    fn = schedule.compile_c()
+    A, B = np.ones((1, longest)), np.ones((longest, 1))
+    assert _product(fn, A, B)[0, 0] == longest
+    A, B = np.ones((1, longest + 1)), np.ones((longest + 1, 1))
+    with pytest.raises(ValueError, match=str(longest)):
+        _product(fn, A, B)
+
+
+@pytest.mark.parametrize("slices", [2, 4, 8])
+def test_the_slices_keep_the_same_on_a_device(slices: int) -> None:
+    cl = pytest.importorskip("pyopencl")
+    cla = pytest.importorskip("pyopencl.array")
+    try:
+        queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+    except cl.Error as error:
+        pytest.skip(f"no OpenCL device: {error}")
+    derived = _sliced(slices, True)
+    fn = derived.schedule(target="opencl").compiled(queue)
+    rng = np.random.default_rng(3)
+    A, B = rng.standard_normal((3, 7)), rng.standard_normal((7, 4))
+    C = cla.to_device(queue, np.full((3, 4), 7.0))
+    fn(A=cla.to_device(queue, A), B=cla.to_device(queue, B), C=C)
+    most = 7 * np.abs(A).max(axis=1)[:, None] * np.abs(B).max(axis=0)
+    assert (np.abs(C.get() - A @ B) <= (_bound_of(derived) + 1e-15) * most).all()
+    A[1, 6] = np.nan
+    fn(A=cla.to_device(queue, A), B=cla.to_device(queue, B), C=C)
+    assert (np.isnan(C.get()).all(axis=1) == [False, True, False]).all()
+
+
+# }}}

@@ -30,7 +30,7 @@ Textbook @kernel  ──▶  derive() (9 verified math verbs)  ──▶  Schedu
 
 ### The 3-Layer Zen in Action
 
-Start from a textbook `@kernel`, derive a faster/safer formulation via `loopty.derive` (e.g., Goertzel–Clenshaw recurrence elimination, Shewchuk exact geometric predicates, Ozaki INT8-to-FP64 exact splitting, or compile-time blade-pruned Clifford algebra `Cl(p, q, r)`), then lower straight to hardware with `Schedule.ring_buffer` and `Schedule.compile_c()`:
+Start from a textbook `@kernel`, derive a faster/safer formulation via `loopty.derive` (e.g., Goertzel–Clenshaw recurrence elimination, Shewchuk exact geometric predicates, Ozaki INT8 slices with an error bound, or compile-time blade-pruned Clifford algebra `Cl(p, q, r)`), then lower straight to hardware with `Schedule.ring_buffer` and `Schedule.compile_c()`:
 
 ```python
 from loopty import derive

@@ -109,7 +109,10 @@ wrong (#736).
 
 The wrong Wigner 3j symbols of #739 were never in a release: `loopty.derive` is new
 since 0.15.0. The same goes for the shift registers of #762: `Schedule.ring_buffer`
-is new too.
+is new too. `derive(...).factor(..., method="ozaki")` is new as well, and it was
+corrected before the release: it gave numbers for a NaN, dropped imaginary parts, and
+stated an error bound relative to the result, which does not hold where a small entry
+stands beside a large one.
 
 ### Added
 

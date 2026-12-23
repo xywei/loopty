@@ -246,7 +246,11 @@ def ingest_result(
         if err_mode == "rel":
             eb = ErrorBound(max_rel=bound_val, domain=domain_str, notes=summary)
         else:
-            eb = ErrorBound(max_abs=bound_val, domain=domain_str, notes=summary)
+            report = extra_meta.get("higham_report", {})
+            eb = ErrorBound(
+                max_abs=bound_val, domain=domain_str, notes=summary,
+                per=str(report.get("bound_per", "")),
+            )
 
     status = "certified" if tier is SoundnessTier.BOUNDED_APPROX else "proved"
     step_meta: dict[str, Any] = {"verb": verb, "method": method}
@@ -289,7 +293,8 @@ def explain_derivation(deriv: Derivation) -> str:
         if step.error_bound is not None:
             parts: list[str] = []
             if step.error_bound.max_abs is not None:
-                parts.append(f"abs<={step.error_bound.max_abs:.2e}")
+                per = f" * {step.error_bound.per}" if step.error_bound.per else ""
+                parts.append(f"abs<={step.error_bound.max_abs:.2e}{per}")
             if step.error_bound.max_rel is not None:
                 parts.append(f"rel<={step.error_bound.max_rel:.2e}")
             err_str = ", ".join(parts)
