@@ -352,4 +352,4 @@ NO_BUG_TO_PLANT: dict[str, str] = {
 }
 
 #: Bugs of the table that are taken today, with the issue.
-OPEN = {"quantize": 768}
+OPEN: dict[str, int] = {}
