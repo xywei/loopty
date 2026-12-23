@@ -220,8 +220,13 @@ class _Check:
         sums = self.expression(
             (stmt.assignee.indices, stmt.expr, stmt.guard), bound, stmt
         )
-        # A ``let`` is a part of the statement, and can stand inside a sum of it.
-        self.expression(stmt.lets, bound | sums, stmt)
+        # A ``let`` is a part of the statement: it can stand inside a sum of it,
+        # and can hold a whole sum.
+        for part in stmt.lets:
+            from loopty.ir.trace.reductions import reductions_in
+
+            own = {name for red in reductions_in(part) for name in red.inames}
+            self.expression(part, bound | (sums - own), stmt)
         for condition, _on in stmt.path:
             self.expression(condition, bound, stmt)
 

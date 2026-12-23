@@ -274,8 +274,15 @@ def test_a_let_inside_a_sum_may_use_what_the_sum_binds():
         for i in y.dom:
             y[i] = reduce_sum(let(a[i, j] * a[i, j]) for j in a.dom[i])
 
-    assert squares.trace().stmts[-1].lets
-    validate(squares.trace())
+    @kernel
+    def shared(a: Arr[Fin[n], Fin[m], np.float64], y: Arr[Fin[n], np.float64]):  # noqa: F821
+        for i in y.dom:
+            total = let(reduce_sum(a[i, j] for j in a.dom[i]))
+            y[i] = total * total
+
+    for kern in (squares, shared):
+        assert kern.trace().stmts[-1].lets
+        validate(kern.trace())
 
 
 def test_a_derived_recurrence_stays_in_one_loop():
