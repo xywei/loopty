@@ -16,6 +16,7 @@ from loopty.backends.cuda._ptx_common import (
     resolve_out_dtype,
     validate_in,
 )
+from loopty.backends.cuda._template_match import match_attention
 from loopty.backends.cuda.build import supports_wgmma_arch
 from loopty.backends.cuda.mma_ptx import EmittedCudaKernel, emit_fa2_mma_sync_cuda
 from loopty.backends.cuda.swizzle import SwizzleLayout
@@ -250,6 +251,13 @@ def emit_fa3_wgmma_cuda(
     )
     eff_mask, eff_window = reconcile_mask_and_window(
         cert, template_name="fa3_wgmma", mask=mask, window=window
+    )
+    given = match_attention(
+        term_or_sched,
+        template_name="fa3_wgmma",
+        mask=eff_mask,
+        window=eff_window,
+        head_dim=head_dim,
     )
 
     validate_in("n_consumer_wg", n_consumer_wg, (1, 2))
@@ -552,6 +560,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
         smem_bytes=smem_bytes,
         metadata={
             "template": "fa3_wgmma",
+            "sink": given.sink is not None,
             "dtype": in_spec.name,
             "out_dtype": out_spec.name,
             "head_dim": head_dim,

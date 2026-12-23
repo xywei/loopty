@@ -26,6 +26,7 @@ from lanky.terms import (
     SymbolicBoolError,
     SymbolicMixin,
     Var,
+    _untraced,
     render,
     structurally_equal,
 )
@@ -203,6 +204,7 @@ from loopty.ir.trace.state import (  # noqa: F401
 )
 from loopty.ir.trace.unrolling import Unrolled
 from loopty.ir.trace.unrolling import report as report_unrolled
+from loopty.ir.validate import validate
 
 # {{{ the tracer
 
@@ -3552,7 +3554,9 @@ def trace(
     _TRACERS.append(tracer)
     watching = _CallWatch.start()
     try:
-        with _writing_differences(), _answering_branches(), body_ctx:
+        # A kernel called in a sum of another is traced on its own: its loops
+        # are its own, and not binders of that sum.
+        with _untraced(), _writing_differences(), _answering_branches(), body_ctx:
             tracer.root = sys._getframe()
             _run_every_path(
                 tracer, name, exec_fn, arguments, result, post_annotation, kwarguments
@@ -3587,6 +3591,8 @@ def trace(
             sizes |= _free_size_names(arrtype.shape_terms)
     if returns is not None:
         sizes |= _free_size_names([_fin_bound_of(returns)])
+    reflected = dict(tracer.reflections.items())
+    sizes |= _bound_only_sizes(stmts, {*tracer.params, *reflected})
     if result is not None:
         params.append((result.name, result.type))
     # Parameters written Scratch[...] and body-level `name: Arr[...]` are the
@@ -3642,8 +3648,22 @@ def trace(
             "or make the calls separately so the contract checks each input"
         )
     _refuse_written_lengths(term)
+    # A read of an array the kernel never wrote is a refuted fact, with the cell.
+    validate(term, written=False)
     report_unrolled(name, tracer.most_unrolled, len(term.stmts))
     return term
+
+
+def _bound_only_sizes(stmts: Sequence[Stmt], known: set[str]) -> set[str]:
+    """The sizes that stand in the bound of a loop or a sum and in no array type."""
+    found: set[str] = set()
+    for stmt in stmts:
+        sums = reductions_in((stmt.assignee, stmt.expr, stmt.guard))
+        bound = {*stmt.inames, *(name for red in sums for name in red.inames)}
+        for part in (stmt, *sums):
+            names = part.domain.get_var_names(isl.dim_type.param)
+            found.update(name for name in names if name not in bound)
+    return found - known
 
 
 def _refuse_written_lengths(term: Term) -> None:
