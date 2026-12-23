@@ -4076,8 +4076,8 @@ Derived Split-K FlashDecoding:   2 kernel launches (decode_phase_0, decode_phase
 ========================================================================
 ACT 3 — Live lanky Proof Ledger & Static Bug Witness Before Launch
 ========================================================================
-  2D GPU FA2 ledger:       {'tested': 5, 'decided': 72, 'assumed': 8} (refuted=0)
-  Split-K Decode ledger:   {'tested': 4, 'decided': 61, 'assumed': 4} (refuted=0)
+  2D GPU FA2 ledger:       {'tested': 5, 'decided': 74, 'assumed': 8} (refuted=0)
+  Split-K Decode ledger:   {'tested': 4, 'decided': 63, 'assumed': 4} (refuted=0)
   AttentionLemmaLibrary:   ['claim:loopty.stdlib.attention.merged_parts@278', 'claim:loopty.stdlib.attention.sink_merge@288']
   Testing intentionally buggy one_slot() schedule...
   CAUGHT BEFORE LAUNCH: contract(streamed.m, lambda b, h, i, t: h) illegal: O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:191) at b=0, h=0, i=12, t=1, e=1 reads m[0, 0, 12, 1], which m[b, h, i, t] = sink[h] (attention.py:192, the cell before the row's first block) at b=0, h=0, i=12, t=1, e=0 stored in slot 0, after m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:192) at b=0, h=0, i=12, t=1, e=0 stored m[0, 0, 12, 2] there (at d=3, n=17, nb=2, nkv=1, isl's choice); contract(streamed.m) finds the smallest window that keeps every read, lambda b, h, i, t: t % 2
@@ -4215,6 +4215,14 @@ decided  isl            attention.py:191  sliding_window                distinct
                                                                           write distinct cells of O
 decided  isl            attention.py:191  sliding_window                distinct instances of l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:191) write
                                                                           distinct cells of l
+decided  isl            attention.py:191  sliding_window                every cell of O that O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:191)
+                                                                          and o[b, h, i, e] = ... (attention.py:154) read was written before the read,
+                                                                          by O[b, h, i, t, e] = 0.0 (attention.py:191, the cell before the row's first block)
+                                                                          or O[b, h, i, t + 1, e] = O[b, h, i, t, e] + reduce_sum(...) (attention.py:191)
+decided  isl            attention.py:191  sliding_window                every cell of l that l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:191)
+                                                                          and o[b, h, i, e] = ... (attention.py:154) read was written before the read,
+                                                                          by l[b, h, i, t] = exp(sink[h]) (attention.py:191, the cell before the row's first block)
+                                                                          or l[b, h, i, t + 1] = l[b, h, i, t] + reduce_sum(...) (attention.py:191)
 decided  type           attention.py:191  sliding_window                after running(sliding_window.o.j.outer, keep=('O', 'l')), o is compared at approx (it was approx)
 tested   run            attention.py:191  sliding_window                the compiled sliding_window after running(sliding_window.o.j.outer, keep=('O', 'l')) agrees with the
                                                                           native sliding_window in o at approx, within 1e-06 of each value, on its example inputs
@@ -4251,6 +4259,12 @@ decided  isl            attention.py:192  sliding_window                distinct
                                                                           (attention.py:192, the cell before the row's first block) write distinct cells of m
 decided  isl            attention.py:192  sliding_window                distinct instances of m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:192)
                                                                           write distinct cells of m
+decided  isl            attention.py:192  sliding_window                every cell of m that m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:192),
+                                                                          O[b, h, i, t + 1, e] = exp(...) * O[b, h, i, t, e] + reduce_sum(...) (attention.py:191)
+                                                                          and l[b, h, i, t + 1] = exp(...) * l[b, h, i, t] + reduce_sum(...) (attention.py:191) read was
+                                                                          written before the read, by m[b, h, i, t] = sink[h]
+                                                                          (attention.py:192, the cell before the row's first block)
+                                                                          or m[b, h, i, t + 1] = fmax(m[b, h, i, t], reduce_max(...)) (attention.py:192)
 decided  type           attention.py:192  sliding_window                after offset(sliding_window.s, by=running_max, keep='m'), o is compared at approx (it was approx)
 tested   run            attention.py:192  sliding_window                the compiled streamed agrees with the native sliding_window in o at approx,
                                                                           within 1e-06 of each value, on its example inputs and 3 drawn ones; note:
@@ -4328,7 +4342,7 @@ decided  type           attention.py:175  decode                        the accu
 decided  type           attention.py:175  decode                        the accumulation into o[b_0, h_0, i_0, e] over j is approx
 tested   interpreter    attention.py:159  decode                        the traced term computes what the body computes
 
-118 facts: 104 decided, 14 tested
+121 facts: 107 decided, 14 tested
 
 WITHOUT LEAN: running_sum_between, rescaled_running_sum_between and 48 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: running_sum_between, rescaled_running_sum_between and 3 more rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
@@ -4479,7 +4493,7 @@ tested                                     tested     loopy        attention.py:
 tested                                     tested     loopy        attention.py:82   dense           the scheduled run of dense agrees with the native run to the accuracy its types state
 tested                                     tested     loopy        attention.py:103  causal          the scheduled run of causal agrees with the native run to the accuracy its types state
 
-60 facts: 48 decided, 12 tested
+63 facts: 51 decided, 12 tested
 
 WITHOUT LEAN: 4 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: 3 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
