@@ -1,0 +1,516 @@
+# ruff: noqa: F821
+"""A kernel made from another one is checked against the record of how.
+
+Each wrong transform here is planted: the new term is made by hand, with a
+record that says it is right. The one constructor has to refuse it.
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+import types
+from dataclasses import replace
+from pathlib import Path
+
+import islpy as isl
+import numpy as np
+import pymbolic.primitives as prim
+import pytest
+from lanky.prelude import Int
+
+import loopty.derive
+import loopty.schedule
+from loopty import Arr, Fin, Schedule, dims, kernel, reduce_sum
+from loopty.ir.compose import rename_expr
+from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term, placed
+from loopty.schedule import IllegalCast, rewrites
+from loopty.schedule.rewrites import (
+    INTEGER,
+    SAME,
+    Added,
+    Origin,
+    Refuted,
+    Rewrite,
+    decided,
+    derived,
+    evidence_of,
+    kept,
+    made_kernel,
+    reassociated,
+    rewritten,
+)
+
+n, m = dims("n m")
+Var = prim.Variable
+
+
+@kernel
+def scaled(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        y[i] = 2.0 * x[i]
+
+
+@kernel
+def through(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    t: Arr[Fin[n], np.float64]
+    for i in x.dom:
+        t[i] = 2.0 * x[i]
+    for k in y.dom:
+        y[k] = t[k]
+
+
+@kernel
+def through_one(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    t: Arr[Fin[n], np.float64]
+    for i in x.dom:
+        t[i] = 2.0 * x[i]
+        y[i] = t[i]
+
+
+@kernel
+def read_then_stored(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        y[i] = 2.0 * x[i]
+    for k in x.dom:
+        x[k] = 1.0
+
+
+@kernel
+def stored_twice(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        y[i] = 2.0 * x[i]
+    for k in y.dom:
+        y[k] = 1.0
+
+
+@kernel
+def summed(A: Arr[Fin[n], Fin[m], np.float64], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        y[i] = reduce_sum(A[i, j] for j in Fin[m])
+
+
+@kernel
+def counted(A: Arr[Fin[n], Fin[m], Int], y: Arr[Fin[n], Int]):
+    for i in y.dom:
+        y[i] = reduce_sum(A[i, j] for j in Fin[m])
+
+
+def refused(old: Term, new: Term, record: Rewrite | None, why: str) -> IllegalCast:
+    with pytest.raises(IllegalCast, match=why) as caught:
+        rewritten(old, new, record)
+    return caught.value
+
+
+def with_stmts(term: Term, *stmts: Stmt, **more) -> Term:
+    return replace(term, stmts=placed(stmts, term.stmts), **more)
+
+
+# {{{ the record
+
+
+def test_a_step_without_a_record_is_an_error():
+    term = scaled.term
+    refused(term, with_stmts(term, *term.stmts), None, "without a record")
+
+
+def test_a_statement_the_record_leaves_out_is_an_error():
+    term = through.term
+    record = kept(term, term, "nothing")
+    short = replace(record, stmts=record.stmts[:1])
+    refused(term, with_stmts(term, *term.stmts), short, "does not say where .* from")
+
+
+def test_a_kernel_without_evidence_is_not_made():
+    term = scaled.term
+    new = replace(term, name="other")
+    with pytest.raises(IllegalCast, match="made without a record"):
+        made_kernel(new, scaled)
+
+
+def test_the_term_keeps_what_it_was_made_from():
+    term = through.term
+    new = with_stmts(term, *term.stmts, name="again")
+    record = kept(term, new, "again")
+    assert rewritten(term, new, record) is new
+    evidence = evidence_of(new)
+    assert evidence.source is term
+    assert evidence.record is record
+    assert evidence.facts
+    # The maps are data, so that another prover can read them.
+    (origin,) = dict(record.stmts)[new.stmts[0].id]
+    assert origin == Origin(term.stmts[0].id, (("i", Var("i")),))
+    assert made_kernel(new, through, "again()").term is new
+
+
+def test_a_derived_kernel_says_what_it_is_derived_from():
+    new = replace(scaled.term, name="gradient")
+    with pytest.raises(IllegalCast, match="what it is derived from"):
+        derived(new, None, "reverse mode")
+    with pytest.raises(IllegalCast, match="what it is derived from"):
+        derived(new, scaled, "")
+    derived(new, scaled, "reverse mode")
+    evidence = evidence_of(new)
+    assert evidence.record is None
+    assert (evidence.source, evidence.by) == (scaled.term, "reverse mode")
+
+
+# }}}
+
+
+# {{{ check 1: every old instance runs once
+
+
+def cut(stmt: Stmt, text: str) -> Stmt:
+    return replace(stmt, domain=stmt.domain.intersect(isl.Set(text)))
+
+
+def test_a_lost_instance_is_refused():
+    term = scaled.term
+    new = with_stmts(term, cut(term.stmts[0], "[n] -> { [i] : i < n - 1 }"))
+    refused(term, new, kept(term, new, "cut()"), "instances of .* do not run")
+
+
+def test_an_instance_that_runs_twice_is_refused():
+    term = scaled.term
+    (stmt,) = term.stmts
+    again = replace(stmt, id="again")
+    new = with_stmts(term, stmt, again)
+    origins = {"again": Origin(stmt.id, (("i", Var("i")),))}
+    refused(term, new, kept(term, new, "twice()", origins), "again runs .* again")
+
+
+def test_two_parts_that_make_a_whole_are_accepted():
+    term = scaled.term
+    (stmt,) = term.stmts
+    low = cut(stmt, "[n] -> { [i] : 2*i < n }")
+    high = replace(cut(stmt, "[n] -> { [i] : 2*i >= n }"), id="high")
+    new = with_stmts(term, low, high)
+    origins = {"high": Origin(stmt.id, (("i", Var("i")),))}
+    rewritten(term, new, kept(term, new, "halves()", origins))
+
+
+def test_a_statement_is_not_removed_without_a_reason():
+    term = through.term
+    first, second = term.stmts
+    new = with_stmts(term, first)
+    record = kept(term, new, "drop()")
+    refused(term, new, record, "no longer runs, and its record does not say")
+    why = replace(record, removed=((second.id, "nobody reads it"),))
+    refused(term, new, why, "still there to be read")
+
+
+# }}}
+
+
+# {{{ check 2: dependences keep their direction
+
+
+@pytest.mark.parametrize(
+    ("made", "how"),
+    [
+        (through, "read by"),
+        (read_then_stored, "overwritten by"),
+        (stored_twice, "also written by"),
+    ],
+)
+def test_two_statements_that_share_a_cell_are_not_swapped(made, how):
+    term = made.term
+    first, second = term.stmts
+    new = replace(
+        term,
+        stmts=(replace(second, order=(0, 0)), replace(first, order=(1, 0))),
+    )
+    caught = refused(term, new, kept(term, new, "swap()"), how)
+    assert caught.witness is not None
+
+
+def test_a_loop_is_not_reversed_across_its_own_values():
+    @kernel
+    def running(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+        for i in y.dom:
+            y[i] = x[i] if i == 0 else y[i - 1]
+
+    term = running.term
+    new_stmts = []
+    back = n - 1 - Var("i")
+    for stmt in term.stmts:
+        flip = isl.Map("[n] -> { [i] -> [n - 1 - i] }")
+        new_stmts.append(
+            replace(
+                stmt,
+                domain=stmt.domain.apply(flip).set_dim_name(isl.dim_type.set, 0, "i"),
+                loop_domain=None,
+                path=(),
+                guard=None
+                if stmt.guard is None
+                else rename_expr(stmt.guard, {}, {"i": back}),
+                assignee=Access("y", (back,)),
+                expr=rename_expr(stmt.expr, {}, {"i": back}),
+            )
+        )
+    new = with_stmts(term, *new_stmts)
+    origins = {stmt.id: Origin(stmt.id, (("i", back),)) for stmt in new_stmts}
+    refused(term, new, kept(term, new, "reverse()", origins), r"writes y\[0\], read by")
+
+
+# }}}
+
+
+# {{{ check 3: reads see the write they saw
+
+
+def one_cell(term: Term) -> tuple[Term, Rewrite]:
+    """``t`` in one cell, whether or not that is enough."""
+
+    def at_zero(expr):
+        if isinstance(expr, prim.Subscript) and expr.aggregate.name == "t":
+            return prim.Subscript(Var("t"), (0,))
+        return expr
+
+    stmts = [
+        replace(
+            stmt,
+            assignee=Access("t", (0,)) if stmt.assignee.array == "t" else stmt.assignee,
+            expr=at_zero(stmt.expr),
+        )
+        for stmt in term.stmts
+    ]
+    ((name, typ),) = term.temporaries
+    small = (name, ArrType(axes=(1,), dtype=typ.dtype, ragged=(False,)))
+    new = with_stmts(term, *stmts, temporaries=(small,))
+    return new, kept(term, new, "contract('t')", contracted=(("t", ("t",)),))
+
+
+def test_a_cell_is_not_shared_by_values_still_to_be_read():
+    new, record = one_cell(through.term)
+    refused(through.term, new, record, "where another value has replaced the one")
+
+
+def test_a_cell_is_shared_by_values_that_were_read():
+    new, record = one_cell(through_one.term)
+    rewritten(through_one.term, new, record)
+
+
+def test_a_stored_copy_of_an_input_is_not_read_after_the_input_changed():
+    @kernel
+    def changing(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+        for i in x.dom:
+            x[i] = 1.0
+        for k in y.dom:
+            y[k] = x[k]
+
+    term = changing.term
+    first, second = term.stmts
+    copy = replace(
+        first,
+        id="copy",
+        assignee=Access("early", (Var("i"),)),
+        expr=prim.Subscript(Var("x"), (Var("i"),)),
+    )
+    late = replace(second, expr=prim.Subscript(Var("early"), (Var("k"),)))
+    new = replace(
+        term,
+        stmts=tuple(
+            replace(stmt, order=(place, 0))
+            for place, stmt in enumerate((copy, first, late))
+        ),
+        temporaries=(("early", term.array_types["x"]),),
+    )
+    origins = {
+        "copy": Added("a copy of x"),
+        second.id: Origin(second.id, (("k", Var("k")),), decided("the copy")),
+    }
+    record = kept(term, new, "early()", origins, arrays=(("early", "a copy of x"),))
+    refused(term, new, record, r"writes x\[0\], read by")
+    right = replace(
+        new,
+        stmts=tuple(
+            replace(stmt, order=(place, 0))
+            for place, stmt in enumerate((first, copy, late))
+        ),
+    )
+    rewritten(term, right, record)
+
+
+# }}}
+
+
+# {{{ the law of an expression
+
+
+def test_an_expression_that_changed_needs_a_law():
+    term = scaled.term
+    (stmt,) = term.stmts
+    new = with_stmts(term, replace(stmt, expr=prim.Product((3.0, stmt.expr))))
+    refused(term, new, kept(term, new, "triple()"), "is said to compute what")
+
+
+def written_out(term: Term, law, *, backwards=False, short=False) -> tuple:
+    """The sum of ``term`` as a statement that starts it and one that adds."""
+    (stmt,) = term.stmts
+    (red,) = [stmt.expr] if isinstance(stmt.expr, Reduction) else stmt.expr.children
+    cell = prim.Subscript(Var("y"), (Var("i"),))
+    j = m - 1 - Var("j") if backwards else Var("j")
+    start = replace(stmt, id="start", expr=0, order=(0, 0))
+    points = red.domain.to_set() if isinstance(red.domain, isl.BasicSet) else red.domain
+    if short:
+        points = points.intersect(isl.Set("[n, m] -> { [i, j] : j > 0 }"))
+    step = replace(
+        stmt,
+        id="step",
+        inames=("i", "j"),
+        domain=points,
+        loop_domain=None,
+        kind="accumulate",
+        expr=prim.Sum((cell, rename_expr(red.body, {}, {"j": j}))),
+        order=(0, 1, 0),
+    )
+    new = replace(term, stmts=(start, step))
+    at = (("i", Var("i")),)
+    origins = {
+        "start": Origin(stmt.id, at, law, "start"),
+        "step": Origin(stmt.id, at, law, "step", (("j", j),)),
+    }
+    return new, kept(term, new, "write_out()", origins)
+
+
+def test_a_sum_is_written_out_in_its_own_order():
+    new, record = written_out(summed.term, SAME)
+    rewritten(summed.term, new, record)
+
+
+def test_a_sum_is_not_reordered_without_a_law():
+    new, record = written_out(summed.term, SAME, backwards=True)
+    refused(summed.term, new, record, "in another order")
+    new, record = written_out(summed.term, INTEGER, backwards=True)
+    refused(summed.term, new, record, "does not add integers")
+    new, record = written_out(counted.term, INTEGER, backwards=True)
+    rewritten(counted.term, new, record)
+
+
+def test_an_exact_sum_is_not_reassociated():
+    new, record = written_out(counted.term, reassociated("a guess"), backwards=True)
+    refused(counted.term, new, record, "an exact sum")
+
+
+def test_a_term_left_out_of_a_sum_is_refused():
+    new, record = written_out(summed.term, SAME, short=True)
+    refused(summed.term, new, record, "are not the terms of")
+
+
+# }}}
+
+
+# {{{ check 4: the new term
+
+
+def past_the_end() -> tuple[Term, Rewrite]:
+    term = scaled.term
+    (stmt,) = term.stmts
+    wrong = prim.Subscript(Var("x"), (Var("i") + 1,))
+    new = with_stmts(term, replace(stmt, expr=wrong))
+    at = (("i", Var("i")),)
+    origins = {stmt.id: Origin(stmt.id, at, decided("nothing"))}
+    return new, kept(term, new, "shift()", origins)
+
+
+def test_a_term_with_a_refuted_fact_is_refused():
+    new, record = past_the_end()
+    with pytest.raises(Refuted, match="failed ISL verification") as caught:
+        rewritten(scaled.term, new, record)
+    assert caught.value.fact in caught.value.facts
+    with pytest.raises(Refuted, match="failed ISL verification"):
+        derived(new, scaled, "a shift")
+
+
+def test_both_constructors_ask_whether_the_term_is_well_formed(monkeypatch):
+    class IllFormed(Exception):
+        pass
+
+    def validate(term):
+        raise IllFormed(term.name)
+
+    module = types.ModuleType("loopty.ir.validate")
+    module.validate = validate
+    monkeypatch.setitem(sys.modules, "loopty.ir.validate", module)
+    monkeypatch.setattr(sys.modules["loopty.ir"], "validate", module, raising=False)
+    term = scaled.term
+    new = with_stmts(term, *term.stmts)
+    with pytest.raises(IllFormed):
+        rewritten(term, new, kept(term, new, "again()"))
+    with pytest.raises(IllFormed):
+        derived(new, scaled, "again")
+
+
+# }}}
+
+
+# {{{ the only way
+
+
+def _kernel_classes(tree: ast.AST) -> set[str]:
+    """``TermKernel``, and the classes in ``tree`` made from it."""
+    found = {"TermKernel"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and any(
+            isinstance(base, ast.Name) and base.id in found for base in node.bases
+        ):
+            found.add(node.name)
+    return found
+
+
+def _made_directly(text: str) -> list[int]:
+    """The lines that make a transformed kernel or a schedule of a new term."""
+    tree = ast.parse(text)
+    classes = _kernel_classes(tree)
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        called = node.func
+        name = getattr(called, "id", getattr(called, "attr", ""))
+        term = any(keyword.arg == "_term" for keyword in node.keywords)
+        if name in classes or name == "_from_term" or (
+            term and name != "Derivation"
+        ):
+            lines.append(node.lineno)
+    return lines
+
+
+def test_the_source_test_sees_a_direct_construction():
+    assert _made_directly("TermKernel(term)") == [1]
+    assert _made_directly("batch_lift.TermKernel(term)") == [1]
+    assert _made_directly("class K(TermKernel): pass\nK(term)") == [2]
+    assert _made_directly("self._from_term(term)") == [1]
+    assert _made_directly("type(self)(source, _term=term)") == [1]
+    assert _made_directly("made_kernel(term, origin)") == []
+
+
+@pytest.mark.parametrize("package", [loopty.schedule, loopty.derive])
+def test_no_other_module_makes_a_kernel_from_a_kernel(package):
+    (folder,) = package.__path__
+    found = {
+        f"{path.name}:{line}"
+        for path in sorted(Path(folder).rglob("*.py"))
+        if path != Path(rewrites.__file__)
+        for line in _made_directly(path.read_text(encoding="utf-8"))
+    }
+    assert found == set()
+
+
+# }}}
+
+
+def test_a_schedule_step_leaves_its_record():
+    schedule = Schedule(summed, target="c")
+    out = schedule.expand_reduction(summed.y)
+    evidence = evidence_of(out._term)
+    assert evidence.source is schedule._term
+    assert evidence.record.stmts
+
+
+def test_an_accumulator_keeps_its_sort_when_a_loop_is_renamed():
+    (stmt,) = summed.term.stmts
+    wide = replace(stmt.expr, dtype=np.dtype(np.float64))
+    assert rename_expr(wide, {"i": "k"}, {}).dtype == wide.dtype

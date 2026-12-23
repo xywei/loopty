@@ -336,28 +336,29 @@ class Derivation:
         extra_metadata: Mapping[str, Any] | None = None,
     ) -> Derivation:
         """Return a new :class:`Derivation` after verifying ``new_term``."""
-        from lanky.ledger import Status
+        from loopty.schedule.rewrites import (
+            Refuted,
+            derived,
+            evidence_of,
+            made_kernel,
+        )
 
-        from loopty.schedule.batch_lift import TermKernel
-        from loopty.verify.typing import decided_facts, refuted_text
-
-        checked = decided_facts(new_term)
-        refuted = [f for f in checked if f.status == Status.REFUTED]
-        if refuted:
-            raise DerivationRefusal(
-                f"{step.name} failed ISL verification on derived term "
-                f"{new_term.name!r}: {refuted_text(refuted)}",
-                fact=refuted[0],
-            )
+        if evidence_of(new_term) is None:
+            # The step says why the new kernel computes the old value; a term
+            # with a record already was checked against the old one.
+            try:
+                derived(new_term, self._term, by=step.name)
+            except Refuted as exc:
+                raise DerivationRefusal(str(exc), fact=exc.fact) from exc
 
         origin_qual = getattr(
             self._kernel,
             "qualname",
             getattr(self._kernel, "__name__", new_term.name),
         )
-        new_kernel = TermKernel(
+        new_kernel = made_kernel(
             new_term,
-            origin=self._origin,
+            self._origin,
             qualname=f"{origin_qual}.{qualname_suffix}",
             where=getattr(self._origin, "where", new_term.where),
             module=getattr(self._origin, "module", ""),
@@ -393,12 +394,14 @@ class Derivation:
         """
         from loopty.schedule import Schedule as ScheduleCls
         from loopty.schedule.batch_lift import TermKernel
+        from loopty.schedule.rewrites import made_kernel
 
         report = self.report()
         kern = self._kernel
         if not isinstance(kern, TermKernel) and self._facts:
-            kern = TermKernel(
+            kern = made_kernel(
                 self._term,
+                kern,
                 origin=self._origin,
                 qualname=getattr(
                     kern, "qualname", getattr(kern, "__name__", self._term.name)

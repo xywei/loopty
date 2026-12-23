@@ -595,15 +595,13 @@ def _verify_and_wrap(
     """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result."""
     from lanky.ledger import Fact, Status
 
-    from loopty.verify.typing import decided_facts, refuted_text
+    from loopty.schedule.rewrites import Refuted, derived, evidence_of, kernel_of
 
-    checked = decided_facts(new_term)
-    refuted = [f for f in checked if f.status == Status.REFUTED]
-    if refuted:
-        raise DerivationError(
-            f"{name} failed ISL verification ({len(refuted)} REFUTED): "
-            f"{refuted_text(refuted)}"
-        )
+    try:
+        derived(new_term, origin, by=name)
+    except Refuted as exc:
+        raise DerivationError(str(exc)) from exc
+    checked = evidence_of(new_term).facts
 
     prov = {
         "transform": name,
@@ -632,7 +630,7 @@ def _verify_and_wrap(
         domain=domain,
         notes=notes,
     )
-    dk = DerivedKernel(new_term, origin=origin, evidence=evidence)
+    dk = kernel_of(DerivedKernel, new_term, origin=origin, evidence=evidence)
     return DerivedResult(dk, evidence)
 
 

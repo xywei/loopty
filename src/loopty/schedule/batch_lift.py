@@ -173,6 +173,7 @@ class TermKernel:
         import numpy as np
 
         from loopty.ir.term import ArrType, ScopedTemp
+        from loopty.schedule import rewrites
 
         def _is_float_sort(dt: Any) -> bool:
             if getattr(dt, "name", None) == "Real":
@@ -212,9 +213,16 @@ class TermKernel:
             temporaries=new_temps,
             scoped_temporaries=new_scoped,
         )
-        refined = TermKernel(
+        held = {name for name, _typ in (*self._term.params, *self._term.temporaries)}
+        record = rewrites.kept(
+            self._term,
             new_term,
-            origin=self._origin,
+            f"refine_precision({np.dtype(target_dt).name})",
+            retyped=tuple(sorted(held)),
+        )
+        refined = rewrites.made_kernel(
+            rewrites.rewritten(self._term, new_term, record),
+            self._origin,
             qualname=self.qualname,
             where=self.where,
             module=self.module,
@@ -767,14 +775,15 @@ def _lift_term(
     *,
     layout: str = "trailing",
     shared_arrays: Iterable[Any] | None = None,
+    schedule: Schedule | None = None,
 ) -> tuple[Term, BatchMeta]:
     """Lift a :class:`~loopty.ir.term.Term` by ``axis_name: Fin[size_sym]``."""
     from lanky.ledger import Fact, Status
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, Binder, ScopedTemp, Stmt, Term
+    from loopty.schedule import rewrites
     from loopty.schedule.helpers import IllegalCast
-    from loopty.verify.typing import decided_facts, refuted_text
 
     if layout not in ("trailing", "leading"):
         raise ValueError(f"layout must be 'trailing' or 'leading', got {layout!r}")
@@ -864,6 +873,7 @@ def _lift_term(
         set(existing_inames) | existing_params | existing_temps | existing_sizes
     )
     all_batch_inames: list[str] = []
+    lanes: list[tuple[str, str]] = []
 
     def _batch_iname_for(orig_inames: tuple[str, ...]) -> str:
         if layout == "leading":
@@ -888,7 +898,9 @@ def _lift_term(
     for stmt in term.stmts:
         stmt_axis = _batch_iname_for(stmt.inames)
         stmt_axis_var = Var(stmt_axis)
+        lanes.append((stmt.id, stmt_axis))
         orig_ndim = len(stmt.inames)
+        own = stmt.order or (0,) * (orig_ndim + 1)
         ins_pos = orig_ndim if layout == "trailing" else 0
         new_inames = (
             (*stmt.inames, stmt_axis)
@@ -994,6 +1006,7 @@ def _lift_term(
                 spelled=new_spelled,
                 path=new_path,
                 lets=new_lets,
+                order=(*own, 0) if layout == "trailing" else (0, *own),
             )
         )
 
@@ -1025,13 +1038,17 @@ def _lift_term(
         size_conditions=term.size_conditions,
     )
 
-    # Full ISL verification: 0 REFUTED obligations on the lifted Term.
-    checked = decided_facts(batched_term)
-    details = refuted_text(checked)
-    if details:
-        raise IllegalCast(
-            f"batch({axis_name!r}, {size_sym!r}) failed ISL verification: {details}"
-        )
+    record = rewrites.kept(
+        term,
+        batched_term,
+        f"batch({axis_name!r}, {size_sym!r})",
+        lanes=tuple(lanes),
+        lane_count=size_expr,
+        lane_axis=-1 if layout == "trailing" else 0,
+        widened=tuple(sorted(batched_arrays)),
+    )
+    rewrites.rewritten(term, batched_term, record, schedule=schedule)
+    checked = rewrites.evidence_of(batched_term).facts
 
     lift_fact = Fact(
         id=f"batch-lift:{term.name}:{axis_name}:{size_key}:{layout}",
@@ -1076,6 +1093,8 @@ def batch_kernel(
     shared_arrays: Iterable[Any] | None = None,
 ) -> BatchedKernel:
     """Lift a single-RHS ``@kernel`` into a batched :class:`BatchedKernel`."""
+    from loopty.schedule import rewrites
+
     term = kernel.term if hasattr(kernel, "term") else kernel
     batched_term, meta = _lift_term(
         term,
@@ -1084,7 +1103,9 @@ def batch_kernel(
         layout=layout,
         shared_arrays=shared_arrays,
     )
-    return BatchedKernel(batched_term, origin=kernel, meta=meta)
+    return rewrites.kernel_of(
+        BatchedKernel, batched_term, origin=kernel, meta=meta
+    )
 
 
 def batch_schedule(
@@ -1096,7 +1117,7 @@ def batch_schedule(
     shared_arrays: Iterable[Any] | None = None,
 ) -> Schedule:
     """Lift a :class:`~loopty.schedule.Schedule` by a new batch axis."""
-    from loopty.schedule import Schedule as ScheduleCls
+    from loopty.schedule import rewrites
     from loopty.schedule.helpers import IllegalCast, _called_at
 
     taken = schedule._history[schedule.__dict__.get("_term_steps", 0) :]
@@ -1113,14 +1134,13 @@ def batch_schedule(
         size_sym,
         layout=layout,
         shared_arrays=shared_arrays,
+        schedule=schedule,
     )
-    batched_kernel = BatchedKernel(batched_term, origin=schedule._source, meta=meta)
-    out = ScheduleCls(
-        batched_kernel,
-        target=schedule.__dict__.get("_raw_target", schedule._target),
-        sizes=dict(schedule._sizes),
-        _layouts=dict(schedule._layouts),
-        _parent_source=schedule._source,
+    out = rewrites.scheduled(
+        schedule,
+        rewrites.kernel_of(
+            BatchedKernel, batched_term, origin=schedule._source, meta=meta
+        ),
     )
     # Expose the new batch axis through `out.loops.<axis_name>` as well as
     # `batched_kernel.<axis_name>` and preserve existing binder handles.

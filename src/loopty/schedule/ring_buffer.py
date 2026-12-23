@@ -1323,10 +1323,8 @@ def ring_buffer_schedule(
     """Apply ISL-verified ring-buffer compaction to ``buf`` along ``axis``."""
     from lanky.ledger import Fact, Status
 
-    from loopty.schedule import Schedule as ScheduleCls
-    from loopty.schedule.batch_lift import TermKernel
+    from loopty.schedule import rewrites
     from loopty.schedule.helpers import IllegalCast, _called_at
-    from loopty.verify.typing import decided_facts, refuted_text
 
     if mode not in ("registers", "modulo"):
         raise ValueError(
@@ -1356,13 +1354,25 @@ def ring_buffer_schedule(
         new_term, ring_name = _lower_modulo_term(schedule._term, analysis)
         reg_names = ()
 
-    checked = decided_facts(new_term)
-    details = refuted_text(checked)
-    if details:
-        raise IllegalCast(
-            f"ring_buffer({buf_name!r}, {axis_name!r}) failed ISL verification: "
-            f"{details}"
+    old_ids = {stmt.id for stmt in schedule._term.stmts}
+    added = {
+        stmt.id: (
+            rewrites.Added("the registers move on by one iteration", copy=True)
+            if stmt.id.startswith(f"{buf_name}_shift_")
+            else rewrites.Added("a register nothing was stored into yet")
         )
+        for stmt in new_term.stmts
+        if stmt.id not in old_ids
+    }
+    record = rewrites.kept(
+        schedule._term,
+        new_term,
+        f"ring_buffer({buf_name!r}, {axis_name!r})",
+        added,
+        contracted=((buf_name, reg_names or (ring_name,)),),
+    )
+    rewrites.rewritten(schedule._term, new_term, record, schedule=schedule)
+    checked = rewrites.evidence_of(new_term).facts
 
     storage_desc = (
         f"shift registers {list(reg_names)}"
@@ -1415,24 +1425,10 @@ def ring_buffer_schedule(
         fact=fact,
     )
 
-    origin = schedule._source
-    origin_qual = getattr(
-        origin, "qualname", getattr(origin, "__name__", new_term.name)
+    compacted_kernel = rewrites.made_kernel(
+        new_term, schedule._source, f"ring_buffer({buf_name}, {axis_name})"
     )
-    compacted_kernel = TermKernel(
-        new_term,
-        origin=origin,
-        qualname=f"{origin_qual}.ring_buffer({buf_name}, {axis_name})",
-        where=getattr(origin, "where", new_term.where),
-        module=getattr(origin, "module", ""),
-    )
-    out = ScheduleCls(
-        compacted_kernel,
-        target=schedule.__dict__.get("_raw_target", schedule._target),
-        sizes=dict(schedule._sizes),
-        _layouts=dict(schedule._layouts),
-        _parent_source=schedule._source,
-    )
+    out = rewrites.scheduled(schedule, compacted_kernel)
     for binder in schedule._term.binders:
         if binder.name in out._order:
             out._loops.setdefault((binder, None, ()), (binder.name,))
