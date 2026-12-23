@@ -185,6 +185,7 @@ def coupled_pair_term() -> Term:
         kind="assign",
         guard=None,
         where="hand_terms.py:coupled_pair",
+        order=(0, 1),
     )
     return Term(
         name="coupled_pair",
@@ -332,7 +333,11 @@ def spmv_and_shift_term(order: str = "ps") -> Term:
     )
     pieces = {"p": product, "q": other_product, "s": shift, "r": row_shift}
     stmts = tuple(
-        dataclasses.replace(pieces[letter], id=f"S{position}")
+        dataclasses.replace(
+            pieces[letter],
+            id=f"S{position}",
+            order=(position, *(0,) * len(pieces[letter].inames)),
+        )
         for position, letter in enumerate(order)
     )
     return dataclasses.replace(
@@ -368,6 +373,7 @@ def two_output_term() -> Term:
         kind="assign",
         guard=None,
         where="hand_terms.py:two_output",
+        order=(0, 1),
     )
     return Term(
         name="two_outputs",
@@ -410,6 +416,7 @@ def narrowed_second_statement_term() -> Term:
         kind="accumulate",
         guard=None,
         where="hand_terms.py:narrowed",
+        order=(0, 1),
     )
     return Term(
         name="narrowed",
@@ -476,6 +483,7 @@ def two_reductions_term() -> Term:
         kind="accumulate",
         guard=None,
         where="hand_terms.py:two_reductions",
+        order=(0, 1),
     )
     return Term(
         name="two_reductions",

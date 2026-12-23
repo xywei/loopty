@@ -63,6 +63,7 @@ from loopty.ir.term import (
     declared_layout,
 )
 from loopty.ir.trace import TraceError
+from loopty.ir.validate import validate
 
 _hypotheses: Any = _lazy_module("loopty.verify.hypotheses", globals(), "_hypotheses")
 
@@ -2123,6 +2124,7 @@ class _Composer:
         )
         for name in term.checked_arrays & self.made.keys():
             self.stored_wide(name, self.made[name])
+        validate(term, written=False)
         return term
 
     def required(self) -> tuple[SizeCondition, ...]:

@@ -20,6 +20,61 @@ from loopty.verify.isl_bridge import (
 __all__ = ["apply_mma_tile"]
 
 
+def _tile_operands(
+    schedule: Any,
+    stmt: Any,
+    red_node: Any,
+    extents: dict[str, Any],
+    trans_b: bool,
+    text: str,
+) -> tuple[Any, Any]:
+    """The factors ``A[m, k]`` and ``B[k, n]`` of the sum, in this order.
+
+    The template below reads whole matrices at the strides of the loops, so
+    every index has to be the loop it is taken for, and every array as large as
+    its loops.
+    """
+    from loopty.schedule.helpers import IllegalCast
+
+    m_name, n_name = stmt.inames[-2:]
+    (k_name,) = red_node.inames
+    batch = tuple(stmt.inames[:-2])
+
+    def is_at(array: str, indices: Any, loops: tuple[str, ...]) -> bool:
+        plain = tuple(
+            index.name if isinstance(index, prim.Variable) else None
+            for index in indices
+        )
+        axes = getattr(schedule._term.array_types.get(array), "axes", ())
+        return (
+            plain == loops
+            and len(axes) == len(loops)
+            and all(
+                str(axis) == str(extents[loop])
+                for axis, loop in zip(axes, loops, strict=True)
+            )
+        )
+
+    def factor_at(factor: Any, *loops: str) -> bool:
+        name, indices = factor.aggregate.name, factor.index_tuple
+        return is_at(name, indices, loops) or bool(
+            batch and is_at(name, indices, (*batch, *loops))
+        )
+
+    b_loops = (n_name, k_name) if trans_b else (k_name, n_name)
+    out = stmt.assignee
+    if stmt.expr is red_node and is_at(out.array, out.indices, stmt.inames):
+        first, second = red_node.body.children
+        for a, b in ((first, second), (second, first)):
+            if factor_at(a, m_name, k_name) and factor_at(b, *b_loops):
+                return a, b
+    raise IllegalCast(
+        f"{text} illegal: {schedule._stmt_shown(stmt.id)} is not the plain product "
+        f"of a matrix over ({m_name}, {k_name}) and one over ({', '.join(b_loops)}) "
+        f"with trans_b={trans_b}, each as large as its loops"
+    )
+
+
 def apply_mma_tile(
     schedule: Any,
     handle: Any,
@@ -378,6 +433,15 @@ def apply_mma_tile(
                 and isinstance(lhs_a.aggregate, prim.Variable)
                 and isinstance(lhs_b.aggregate, prim.Variable)
             ):
+                lhs_a, lhs_b = _tile_operands(
+                    schedule,
+                    stmt,
+                    red_node,
+                    {m_iname: m_ext_expr, n_iname: n_ext_expr, k_iname: k_ext_expr}
+                    | ({b_iname: batch_ext_expr} if is_batched else {}),
+                    trans_b,
+                    text,
+                )
                 a_name = lhs_a.aggregate.name
                 b_name = lhs_b.aggregate.name
                 if a_name in entry.arg_dict and b_name in entry.arg_dict:

@@ -1268,7 +1268,7 @@ def _match_contractions(
             continue
         red = stmt.expr
         factors = _flatten_product(red.body)
-        if len(factors) < 2:
+        if len(factors) < 2 or red.clause is not None:
             continue
 
         # Identify whether axis_name is a reduction iname (j) or output iname (k).
@@ -1457,8 +1457,9 @@ def _fold_symmetric_term(
         Reduction,
         Stmt,
         Term,
+        sequenced,
     )
-    from loopty.schedule.helpers import IllegalCast
+    from loopty.schedule.helpers import IllegalCast, runs_over
     from loopty.verify.typing import decided_facts, refuted_text
 
     if parity not in _VALID_PARITIES:
@@ -1669,6 +1670,18 @@ def _fold_symmetric_term(
             continue
 
         mc = match_by_idx[s_idx]
+        # every statement below runs over whole arrays
+        for domain, names in (
+            (stmt.domain, stmt.inames),
+            (mc.red.domain, (*stmt.inames, *mc.red.inames)),
+        ):
+            extents = dict(_extents_for_inames(names, mc, {}))
+            if not runs_over(term, domain, names, extents):
+                raise IllegalCast(
+                    f"fold_symmetric({axis_name!r}, parity={parity!r}) illegal: the "
+                    f"loops ({', '.join(names)}) of {stmt.text or stmt.id} do not "
+                    "run over the whole arrays, and their halves do"
+                )
         m_type = arr_types[mc.M_name]
         x_type = arr_types[mc.X_name]
         y_type = arr_types[stmt.assignee.array]
@@ -2301,7 +2314,7 @@ def _fold_symmetric_term(
         name=folded_name,
         params=term.params,
         sizes=term.sizes,
-        stmts=tuple(new_stmts),
+        stmts=sequenced(new_stmts),
         post=None,
         reflected=term.reflected,
         temporaries=tuple(new_temporaries),

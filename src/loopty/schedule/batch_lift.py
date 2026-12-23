@@ -889,6 +889,7 @@ def _lift_term(
         stmt_axis = _batch_iname_for(stmt.inames)
         stmt_axis_var = Var(stmt_axis)
         orig_ndim = len(stmt.inames)
+        own = stmt.order or (0,) * (orig_ndim + 1)
         ins_pos = orig_ndim if layout == "trailing" else 0
         new_inames = (
             (*stmt.inames, stmt_axis)
@@ -994,6 +995,7 @@ def _lift_term(
                 spelled=new_spelled,
                 path=new_path,
                 lets=new_lets,
+                order=(*own, 0) if layout == "trailing" else (0, *own),
             )
         )
 

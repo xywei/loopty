@@ -103,6 +103,7 @@ GROUPS = {
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",
+        "lean-meaning": "The Lean checker",
         "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",
         "precompute-search": "Precompute or recompute",

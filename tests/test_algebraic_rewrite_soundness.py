@@ -15,10 +15,9 @@ from lanky.prelude import Fn, Nat, Real
 from loopty import (
     Arr,
     Fin,
-    IslOracle,
     Schedule,
+    decided_facts,
     derive,
-    facts_for,
     kernel,
     reduce_sum,
 )
@@ -56,7 +55,7 @@ def _assert_zero_refuted(sched_or_term) -> None:
         term = sched_or_term.term
     else:
         term = sched_or_term
-    checked = facts_for(term, IslOracle())
+    checked = decided_facts(term)
     refuted_isl = [f for f in checked if f.status == Status.REFUTED]
     assert not refuted_isl, refuted_isl
 
@@ -223,8 +222,15 @@ def test_split_complex_inplace_updates_c_native_opencl_and_derive(
             {"x": x0.copy(), **({"a": a0.copy()} if uses_a else {})},
             s_ocl._split_complex_meta,
         )
-        s_ocl.compiled(q)(**kw_ocl)
-        got_ocl = join_complex_outputs(kw_ocl, s_ocl._split_complex_meta)["x"]
+        import pyopencl.array as cl_array
+
+        held = {name: cl_array.to_device(q, value) for name, value in kw_ocl.items()}
+        s_ocl.compiled(q)(**held)
+        q.finish()
+        got_ocl = join_complex_outputs(
+            {name: value.get() for name, value in held.items()},
+            s_ocl._split_complex_meta,
+        )["x"]
         np.testing.assert_allclose(got_ocl, expected, rtol=1e-13, atol=1e-13)
 
 
@@ -286,6 +292,18 @@ def _fold_same_loop_write_x(
 
 @kernel
 def _fold_per_row_cell_overwrite(
+    M: Arr[Fin[n], Fin[n], Real],
+    x: Arr[Fin[n], Real],
+    y: Arr[Fin[n], Real],
+):
+    t: Arr[Fin[1], Real]
+    for i in y.dom:
+        t[0] = x[i]
+        y[i] = reduce_sum(M[i, j] * t[0] * x[j] for j in M.dom[i])
+
+
+@kernel
+def _fold_per_row_parameter_overwrite(
     M: Arr[Fin[n], Fin[n], Real],
     x: Arr[Fin[n], Real],
     y: Arr[Fin[n], Real],
@@ -411,13 +429,22 @@ def test_fold_symmetric_per_row_cell_overwrite(parity: str) -> None:
     else:
         xv = rng.standard_normal(6)
         yv = np.zeros(6)
-        tv = np.zeros(1)
         s = Schedule(_fold_per_row_cell_overwrite, target="c").fold_symmetric(
             "j", parity=parity, matrix=mat
         )
         _assert_zero_refuted(s)
-        s.compiled()(M=mat, x=xv, y=yv, t=tv)
+        s.compiled()(M=mat, x=xv, y=yv)
         np.testing.assert_allclose(yv, xv * (mat @ xv), rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("parity", ["even", "odd", "alternating"])
+def test_fold_symmetric_refuses_an_overwritten_parameter(parity: str) -> None:
+    """A parameter written once per row breaks `disjoint-writes`, a local does not."""
+    mat = _make_symmetric_matrices(np.random.default_rng(7303), 6, 6)[parity]
+    with pytest.raises(IllegalCast, match=r"distinct instances of .*t\[0\]"):
+        Schedule(_fold_per_row_parameter_overwrite, target="c").fold_symmetric(
+            "j", parity=parity, matrix=mat
+        )
 
 
 def test_fold_symmetric_additional_dependence_cases() -> None:
