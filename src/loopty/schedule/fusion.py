@@ -46,6 +46,7 @@ from lanky.prelude import Bool, Complex, Int, Nat, Real
 from pymbolic.mapper import IdentityMapper
 
 from loopty.schedule import IllegalCast
+from loopty.schedule.rewrites import derived
 
 __all__ = [
     "FusedKernelResult",
@@ -1831,6 +1832,8 @@ def fuse_kernels(
             consumer=c_term.name,
             buffer=buffer,
         )
+    pair = f"{p_term.name} and {c_term.name}"
+    derived(fused_term, pair, by=f"fusing them over {buffer}")
 
     result = FusedKernelResult(
         kernel=fused_kernel,

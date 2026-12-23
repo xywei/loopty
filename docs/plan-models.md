@@ -86,6 +86,7 @@ windows in a loop
 loop ([#762](https://github.com/xywei/loopty/issues/762)), an arena buffer that
 starts as zeros ([#801](https://github.com/xywei/loopty/issues/801)), and one that a
 loop fills row by row ([#802](https://github.com/xywei/loopty/issues/802)).
+`plan_arena` now makes right plans for the last two.
 
 ## What is proved for all sizes
 
@@ -96,7 +97,7 @@ Mathlib and with Lean's own axioms only.
   access lies in its buffer's interval, and so does every write between a value and
   its read, then each read finds what it finds in separate memory. Without loops the
   last condition follows from the others (`arena_reads_in_order`). In a loop it does
-  not, and that is how #802 goes wrong.
+  not, and that is how #802 went wrong.
 - **Ring** (`ring_reads`, `ring_too_short`). A ring of `w` slots holds the last `w`
   values, and the one before is gone. Register `d` holds the value from `d` rounds ago
   (`registers_read`).

@@ -216,6 +216,17 @@ def _dependences(
                     (one, name, idx_tuple, part, direct, tuple(inames), domain)
                 )
         listed.append(entries)
+    # A table written out by its cells has thousands of reads: which references of
+    # a statement touch an array, and which of them write it.
+    touched: list[dict[str, list[int]]] = []
+    written: list[dict[str, list[int]]] = []
+    for entries in listed:
+        touched.append({})
+        written.append({})
+        for k, (kind, name, *_rest) in enumerate(entries):
+            touched[-1].setdefault(name, []).append(k)
+            if kind != "read":
+                written[-1].setdefault(name, []).append(k)
     uniform_cache: dict[tuple[int, int], isl.Map | None] = {}
 
     def _exact_access(stmt_idx: int, acc_idx: int) -> isl.Map | None:
@@ -244,13 +255,9 @@ def _dependences(
             for ja, (a_kind, a_array, a_indices, a_part, left, _, _) in enumerate(
                 a_accesses
             ):
-                for jb, (b_kind, b_array, b_indices, b_part, right, _, _) in enumerate(
-                    b_accesses
-                ):
-                    if a_array != b_array:
-                        continue
-                    if a_kind == "read" and b_kind == "read":
-                        continue
+                others = written if a_kind == "read" else touched
+                for jb in others[ib].get(a_array, ()):
+                    b_kind, b_array, b_indices, b_part, right, _, _ = b_accesses[jb]
                     if _updating(a, b, a_array, term):
                         continue
                     if len(a_indices) != len(b_indices):
@@ -518,31 +525,6 @@ def _cross_check(term: Term, mine: isl.Map | None) -> tuple[isl.Map | None, str]
     if mine.is_equal(theirs):
         return mine, "agree with loopty.ir.flow"
     return mine.union(theirs), "differ from loopty.ir.flow; checked against the union"
-
-
-def _origin_map(
-    new: _Layout, old: _Layout, origins: Sequence[tuple[str, tuple[int, ...]]]
-) -> isl.Map:
-    """Each instance of a rewritten term, to the instance it runs a part of.
-
-    ``origins`` gives, for each new statement, the old one and where the old
-    statement's loops are among the new one's.
-    """
-    pieces = []
-    for stmt_id, (old_id, places) in zip(new.stmt_ids, origins, strict=True):
-        own = len(new.coords[stmt_id])
-        rules = [f"s = {new.index(stmt_id)}", f"t = {old.index(old_id)}"]
-        rules += [f"x{k} = 0" for k in range(own, new.width)]
-        rules += [f"y{k} = x{place}" for k, place in enumerate(places)]
-        rules += [f"y{k} = 0" for k in range(len(places), old.width)]
-        source = ", ".join(["s", *(f"x{k}" for k in range(new.width))])
-        target = ", ".join(["t", *(f"y{k}" for k in range(old.width))])
-        pieces.append(
-            isl.Map(f"{{ [{source}] -> [{target}] : {' and '.join(rules)} }}")
-        )
-    mapping = _union(pieces)
-    assert mapping is not None  # a term has a statement
-    return mapping
 
 
 def _grid_axis(tag: Any, name: str) -> str | None:

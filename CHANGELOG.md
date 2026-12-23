@@ -65,6 +65,16 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+- **A compiled `Pipeline`** (`compile_c`, `compile_opencl`, the Wasm and CUDA
+  drivers, and `pipeline_from_program`), where two buffers got the same memory
+  while one was in use. This could happen with a buffer that starts as zeros,
+  such as `Arr.zeros_like(x)` in a program, and with a buffer that a `LoopStage`
+  fills in more than one round. A chain in which every stage writes its whole
+  buffer before the next one reads it was right (#801, #802).
+- **`Pipeline.prune_dead_slices`, and `fit_budget(..., output_demand=...)`**, on a
+  pipeline with a `LoopStage` that reads a buffer row by row: only the row of the
+  last round was computed before the loop. With a loop count given at the call, a
+  count of zero could still run one round (#814).
 
 - **Arrays whose trailing sizes multiply past `2**31 - 1`, on the C target**, such as
   `x[i, 0, 0]` of a 2 x 50000 x 50000 array: the address was computed in 32 bits, so

@@ -334,30 +334,42 @@ class Derivation:
         *,
         qualname_suffix: str,
         extra_metadata: Mapping[str, Any] | None = None,
+        same_loops: bool = False,
     ) -> Derivation:
-        """Return a new :class:`Derivation` after verifying ``new_term``."""
-        from lanky.ledger import Status
+        """Return a new :class:`Derivation` after verifying ``new_term``.
 
-        from loopty.schedule.batch_lift import TermKernel
-        from loopty.verify.typing import decided_facts, refuted_text
+        With ``same_loops`` each statement stores what an old one stored, at the
+        same loops, and is checked against it. A term that was checked against
+        the one it comes from is not checked again.
+        """
+        from loopty.schedule.helpers import IllegalCast
+        from loopty.schedule.rewrites import (
+            derived,
+            evidence_of,
+            made_kernel,
+            replaced,
+            rewritten,
+        )
 
-        checked = decided_facts(new_term)
-        refuted = [f for f in checked if f.status == Status.REFUTED]
-        if refuted:
-            raise DerivationRefusal(
-                f"{step.name} failed ISL verification on derived term "
-                f"{new_term.name!r}: {refuted_text(refuted)}",
-                fact=refuted[0],
-            )
+        if evidence_of(new_term) is None:
+            old = self._term
+            try:
+                if same_loops:
+                    record = replaced(old, new_term, step.name, step.summary)
+                    rewritten(old, new_term, record)
+                else:
+                    derived(new_term, old, by=step.name)
+            except IllegalCast as exc:
+                raise DerivationRefusal(str(exc), fact=exc.fact) from exc
 
         origin_qual = getattr(
             self._kernel,
             "qualname",
             getattr(self._kernel, "__name__", new_term.name),
         )
-        new_kernel = TermKernel(
+        new_kernel = made_kernel(
             new_term,
-            origin=self._origin,
+            self._origin,
             qualname=f"{origin_qual}.{qualname_suffix}",
             where=getattr(self._origin, "where", new_term.where),
             module=getattr(self._origin, "module", ""),
@@ -393,12 +405,14 @@ class Derivation:
         """
         from loopty.schedule import Schedule as ScheduleCls
         from loopty.schedule.batch_lift import TermKernel
+        from loopty.schedule.rewrites import made_kernel
 
         report = self.report()
         kern = self._kernel
         if not isinstance(kern, TermKernel) and self._facts:
-            kern = TermKernel(
+            kern = made_kernel(
                 self._term,
+                kern,
                 origin=self._origin,
                 qualname=getattr(
                     kern, "qualname", getattr(kern, "__name__", self._term.name)
