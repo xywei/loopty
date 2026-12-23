@@ -198,3 +198,17 @@ python -m benchmarks.host_suite --native --n 64 --seed 91 \
 Run in order ABBA for seed 91 and BAAB for seed 92. Each cell is the
 median of the four [process medians](device-runs/prepared.csv) for one
 guard. The measurements exclude compilation and preparation.
+
+## Local arrays and stack-size protection
+
+Prefer `work = local(Fin[m], Fin[n + D + 2], Real)` for kernel-local arrays.
+Top-level `local(...)`, `Arr.zeros(...)`, and body-level `name: Arr[...]`
+arrays are promoted off the C stack into reusable host scratch buffers.
+Loop-scoped `local(...)` and `scratch(...)` arrays that exceed
+`LOOPTY_MAX_STACK_BYTES` (default 256 KiB)—individually or cumulatively—are
+automatically promoted to heap storage on sequential loops, or emit
+`StackLimitWarning` when thread-private to an OpenMP-parallel loop.
+
+For zero-error `ruff`, `basedpyright`, and `mypy` checking of kernel files,
+combine `local(...)` with `typing.Annotated[Arr, Fin[n], Fin[2], Real]` and
+`dims(...)` (see `docs/typing.md`).
