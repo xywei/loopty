@@ -37,6 +37,7 @@ from loopty.ir.flow import (
     statement_accesses,
 )
 from loopty.ir.term import ArrType, Reduction, Stmt, Term
+from loopty.ir.validate import validate
 from loopty.schedule.dependences import _Dep, _union
 from loopty.schedule.helpers import IllegalCast, _set_over
 from loopty.schedule.nest import Nest, settled_nest_of
@@ -330,24 +331,13 @@ def _refuse(step: str, why: str) -> IllegalCast:
     return IllegalCast(f"{step} illegal: {why}")
 
 
-def _wellformed(term: Term) -> None:
-    """The well-formedness check of a term, once the package has it."""
-    try:
-        from loopty.ir.validate import validate
-    except ModuleNotFoundError as exc:
-        if exc.name != "loopty.ir.validate":
-            raise
-        return
-    validate(term)
-
-
 def _undisputed(term: Term, step: str) -> tuple[Any, ...]:
     """The facts of ``term``, none of which may be refuted."""
     from lanky.ledger import Status
 
     from loopty.verify.typing import decided_facts, refuted_text
 
-    _wellformed(term)
+    validate(term)
     facts = tuple(decided_facts(term))
     wrong = [fact for fact in facts if fact.status is Status.REFUTED]
     if wrong:

@@ -1464,6 +1464,7 @@ def _fold_symmetric_term(
         Reduction,
         Stmt,
         Term,
+        sequenced,
     )
     from loopty.schedule import rewrites
     from loopty.schedule.helpers import IllegalCast, runs_over
@@ -2352,7 +2353,7 @@ def _fold_symmetric_term(
         name=folded_name,
         params=term.params,
         sizes=term.sizes,
-        stmts=tuple(new_stmts),
+        stmts=sequenced(new_stmts),
         post=None,
         reflected=term.reflected,
         temporaries=tuple(new_temporaries),

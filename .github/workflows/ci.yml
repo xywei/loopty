@@ -370,3 +370,10 @@ jobs:
           "tests/test_lean_checks.py::test_lean_proves_what_isl_decides_in_every_example[travel.py]"
           tests/test_lean_checks.py::test_lean_tracks_input_versions_across_two_intermediates
           tests/test_showcases.py::test_distributivity_proof
+
+      # The meaning of a kernel and the checker, in core Lean: the proofs, the
+      # accepted and the refused examples, the axioms, and the programs run
+      # beside loopty's interpreter.
+      - name: Check the kernel semantics and the reordering checker in Lean
+        working-directory: loopty
+        run: uv run --no-sync pytest -q tests/test_lean_program.py

@@ -8,8 +8,6 @@ record that says it is right. The one constructor has to refuse it.
 from __future__ import annotations
 
 import ast
-import sys
-import types
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,6 +22,7 @@ import loopty.schedule
 from loopty import Arr, Fin, Schedule, dims, kernel, reduce_sum
 from loopty.ir.compose import rename_expr
 from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term, placed
+from loopty.ir.validate import IllFormed
 from loopty.schedule import IllegalCast, rewrites
 from loopty.schedule.rewrites import (
     INTEGER,
@@ -424,23 +423,18 @@ def test_a_term_with_a_refuted_fact_is_refused():
         derived(new, scaled, "a shift")
 
 
-def test_both_constructors_ask_whether_the_term_is_well_formed(monkeypatch):
-    class IllFormed(Exception):
-        pass
-
-    def validate(term):
-        raise IllFormed(term.name)
-
-    module = types.ModuleType("loopty.ir.validate")
-    module.validate = validate
-    monkeypatch.setitem(sys.modules, "loopty.ir.validate", module)
-    monkeypatch.setattr(sys.modules["loopty.ir"], "validate", module, raising=False)
-    term = scaled.term
-    new = with_stmts(term, *term.stmts)
-    with pytest.raises(IllFormed):
-        rewritten(term, new, kept(term, new, "again()"))
-    with pytest.raises(IllFormed):
-        derived(new, scaled, "again")
+def test_both_constructors_ask_whether_the_term_is_well_formed():
+    term = through.term
+    first, second = term.stmts
+    broken = replace(term, stmts=(first, replace(second, order=first.order)))
+    with pytest.raises(IllFormed, match="its order") as caught:
+        derived(broken, through, "a step")
+    assert caught.value.rule == "order"
+    more = (*term.temporaries, ("a cell", term.array_types["t"]))
+    again = replace(term, temporaries=more)
+    record = kept(term, again, "again()", arrays=(("a cell", "for the step"),))
+    with pytest.raises(IllFormed, match="not an identifier"):
+        rewritten(term, again, record)
 
 
 # }}}
