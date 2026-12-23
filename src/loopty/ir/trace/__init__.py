@@ -3591,6 +3591,8 @@ def trace(
             sizes |= _free_size_names(arrtype.shape_terms)
     if returns is not None:
         sizes |= _free_size_names([_fin_bound_of(returns)])
+    reflected = dict(tracer.reflections.items())
+    sizes |= _bound_only_sizes(stmts, {*tracer.params, *reflected})
     if result is not None:
         params.append((result.name, result.type))
     # Parameters written Scratch[...] and body-level `name: Arr[...]` are the
@@ -3650,6 +3652,18 @@ def trace(
     validate(term, written=False)
     report_unrolled(name, tracer.most_unrolled, len(term.stmts))
     return term
+
+
+def _bound_only_sizes(stmts: Sequence[Stmt], known: set[str]) -> set[str]:
+    """The sizes that stand in the bound of a loop or a sum and in no array type."""
+    found: set[str] = set()
+    for stmt in stmts:
+        sums = reductions_in((stmt.assignee, stmt.expr, stmt.guard))
+        bound = {*stmt.inames, *(name for red in sums for name in red.inames)}
+        for part in (stmt, *sums):
+            names = part.domain.get_var_names(isl.dim_type.param)
+            found.update(name for name in names if name not in bound)
+    return found - known
 
 
 def _refuse_written_lengths(term: Term) -> None:

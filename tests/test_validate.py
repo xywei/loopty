@@ -8,6 +8,7 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 import pytest
+from lanky.terms import Var
 
 import hand_terms
 from loopty import Arr, Fin, Schedule, kernel, let, program, reduce_sum, scratch, table
@@ -298,3 +299,17 @@ def test_a_derived_recurrence_stays_in_one_loop():
     args = {"x": x, "var": np.zeros(3)}
     interpret(derived, args)
     np.testing.assert_allclose(args["var"], x.var(axis=1), rtol=1e-13)
+
+
+def test_a_size_that_stands_only_in_a_bound_is_declared():
+    D = Var("D")
+
+    @kernel
+    def fill(y: Arr[Fin[n], np.float64]):  # noqa: F821
+        for i in Fin[D]:
+            y[i] = reduce_sum(1.0 for _ in Fin[D])
+
+    assert fill.trace().sizes == ("D", "n")
+    args = {"y": np.zeros(3), "D": 2}
+    interpret(fill.trace(), args)
+    np.testing.assert_array_equal(args["y"], [2.0, 2.0, 0.0])
