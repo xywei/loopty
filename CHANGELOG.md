@@ -32,6 +32,12 @@ All notable changes to loopty are recorded here. The format follows
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
+- **A compile-time size in array annotations, without silencing a checker** (#863,
+  `docs/typing.md`): name it with `dims`, and give its value where it is a parameter,
+  `tile_b: Const[int] = 8`. CI reads an example with ruff, basedpyright and mypy.
+- **`compile_c_bundle([first, second])` compiles many schedules into one C library**
+  (#863, `docs/host.md`), several at a time, and returns a handle for each, as
+  `compile_c()` does. Every kernel keeps its own flags. The library is kept on disk.
 
 - **A register tile that does not fit in a GPU thread is named before it is compiled**
   (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
@@ -58,6 +64,11 @@ All notable changes to loopty are recorded here. The format follows
   Each is an error now, which says what to write instead.
 - **`diff_roofline` speaks of a spill only where the registers do not fit** (#861). It
   took more than 128 for a risk; a GPU thread has 255.
+- **An array of another shape than its type states is refused** (#863), by the native
+  run and by `compile_c()`, as `compiled()` did already:
+  `shape mismatch: x has extent 16 on its axis 1, and its type states 8 (with tile_b=8)`.
+  A handle of `compile_c()` also refuses a name that the kernel has not, and another
+  value of a `Const` than it was compiled with.
 - **The estimate of registers knows the width of a number** (#861). A `float64` counts
   as two registers and a `complex128` as four. Before, a 4 x 4 x 2 and a 16 x 8 tile
   got the same number, for `float32` and `float64` alike.
@@ -74,6 +85,13 @@ All notable changes to loopty are recorded here. The format follows
 - **The import lines in the documentation work** (`docs/roofline.md`,
   `docs/migrate.md`). `from loopty import assert_zero_spills` was one that did not; the
   contracts are in `loopty.verify.contracts`. A test runs the import lines of every page.
+- **`compile_c()` read past the end of an array that was shorter than its type states**
+  (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
+- **A `Const[int]` in an element type or a domain has its value there** (#863). An index
+  array of `Fin[tile_b]` was not checked at the call, and `Where[i : Fin[tile_b], ...]`
+  asked for the size again.
+- **A kernel annotated with `Annotated[Arr, ...]` is kept for the next process** by
+  `kernel.compile_c()` (#863). It was checked and compiled again in each.
 - **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where

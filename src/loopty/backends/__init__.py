@@ -10,6 +10,7 @@ _SUBMODULES = frozenset(
     {
         "backend",
         "build_cache",
+        "c_bundle",
         "c_isa_simd",
         "compiled",
         "cuda",
