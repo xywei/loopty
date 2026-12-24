@@ -14,6 +14,8 @@ _SUBMODULES = frozenset(
     {
         "arena",
         "blocks",
+        "conditioning",
+        "edge_scales",
         "effects",
         "execution",
         "expr",
@@ -23,7 +25,9 @@ _SUBMODULES = frozenset(
         "out_of_core",
         "protocol",
         "slicing",
+        "stage_rewrites",
         "transfers",
+        "value_ranges",
         "wasm_driver",
     }
 )
@@ -47,6 +51,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "compile_pipeline": ("loopty.pipeline.arena", "compile_pipeline"),
     "emit_pipeline_c": ("loopty.pipeline.arena", "emit_pipeline_c"),
     "pipeline_from_program": ("loopty.pipeline.arena", "pipeline_from_program"),
+    # conditioning
+    "PipelineConditioning": ("loopty.pipeline.conditioning", "PipelineConditioning"),
+    "ScaleEdge": ("loopty.pipeline.conditioning", "ScaleEdge"),
     # expr
     "_eval_dim_expr": ("loopty.pipeline.expr", "eval_dim_expr"),
     "eval_dim_expr": ("loopty.pipeline.expr", "eval_dim_expr"),
@@ -117,10 +124,12 @@ __all__ = [
     "IndexView",
     "LoopStage",
     "Pipeline",
+    "PipelineConditioning",
     "PipelineError",
     "PipelineReport",
     "Protocol",
     "ReshapeView",
+    "ScaleEdge",
     "SliceRef",
     "SliceReport",
     "Stage",
@@ -217,6 +226,12 @@ if TYPE_CHECKING:
     )
     from loopty.pipeline.arena import (
         pipeline_from_program as pipeline_from_program,
+    )
+    from loopty.pipeline.conditioning import (
+        PipelineConditioning as PipelineConditioning,
+    )
+    from loopty.pipeline.conditioning import (
+        ScaleEdge as ScaleEdge,
     )
     from loopty.pipeline.native_drivers import (
         CompiledCPipeline as CompiledCPipeline,

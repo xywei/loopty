@@ -33,6 +33,12 @@ All notable changes to loopty are recorded here. The format follows
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
 
+- **`Pipeline.audit_conditioning()` finds tables of two stages whose scales fight each
+  other, and `Pipeline.equilibrate_edges()` moves powers of two between them** (#864,
+  `docs/pipelines-and-quantization.md`). The buffer in between then holds numbers of an
+  ordinary size, which keeps digits in `float32`. The results are the same bits as long
+  as nothing overflows or is subnormal. Pass `magnitudes=` to have that checked.
+
 ### Changed
 
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
