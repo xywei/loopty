@@ -367,6 +367,14 @@ def test_lazy_submodule_exports() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _rests_on(made: loopty.Derivation, known: str) -> None:
+    """The numbers of ``made`` are only ``tested``, or ``assumed``, and it says so."""
+    report = made.audit()
+    assert report.refuted_count == 0
+    assert not report.all_proved
+    assert f"no ({known})" in made.explain()
+
+
 def test_verb_evaluate_all_methods() -> None:
     # Wave A: horner, estrin, paterson_stockmeyer, clenshaw, goertzel
     d_horner = derive(_poly_sum_kernel).evaluate("out", axis="k", method="horner")
@@ -412,7 +420,7 @@ def test_verb_evaluate_all_methods() -> None:
     d_decast = derive(_poly_sum_kernel).evaluate(
         "out", method="decasteljau", degree=4, from_monomial=True
     )
-    assert d_decast.audit().all_proved
+    _rests_on(d_decast, "assumed")
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +479,7 @@ def test_verb_stabilize_all_methods() -> None:
     d_auto = derive(_cancel_and_dop_kernel).stabilize()
     assert len(d_auto.steps) == 2
     assert d_auto.soundness_tier is SoundnessTier.ACCURACY_RESCUE
-    assert d_auto.audit().all_proved
+    _rests_on(d_auto, "tested")
 
     # Auto on clean kernel is a safe no-op
     d_noop = derive(_seed_kernel).stabilize()
@@ -479,11 +487,9 @@ def test_verb_stabilize_all_methods() -> None:
     assert d_noop.audit().all_proved
 
     # Explicit cancellation & kahan_fma
-    assert (
-        derive(_cancel_and_dop_kernel)
-        .stabilize("y1", method="cancellation")
-        .audit()
-        .all_proved
+    _rests_on(
+        derive(_cancel_and_dop_kernel).stabilize("y1", method="cancellation"),
+        "tested",
     )
     assert (
         derive(_cancel_and_dop_kernel)
@@ -532,25 +538,14 @@ def test_verb_stabilize_all_methods() -> None:
     assert (
         derive(_variance_kernel).stabilize("var", method="welford").audit().all_proved
     )
-    assert (
-        derive(_softmax_kernel)
-        .stabilize("out", method="online_softmax")
-        .audit()
-        .all_proved
+    _rests_on(
+        derive(_softmax_kernel).stabilize("out", method="online_softmax"),
+        "tested",
     )
     assert derive(_erfcx_kernel).stabilize("out", method="erfcx").audit().all_proved
-    assert (
-        derive(_angle_kernel).stabilize("out", method="kahan_angle").audit().all_proved
-    )
-    assert (
-        derive(_heron_kernel).stabilize("out", method="kahan_heron").audit().all_proved
-    )
-    assert (
-        derive(_givens_kernel)
-        .stabilize("c", method="stable_givens")
-        .audit()
-        .all_proved
-    )
+    _rests_on(derive(_angle_kernel).stabilize("out", method="kahan_angle"), "tested")
+    _rests_on(derive(_heron_kernel).stabilize("out", method="kahan_heron"), "tested")
+    _rests_on(derive(_givens_kernel).stabilize("c", method="stable_givens"), "tested")
 
 
 # ---------------------------------------------------------------------------
@@ -645,7 +640,7 @@ def test_verb_factor_all_methods() -> None:
     d_sym = derive(_sym_matvec_kernel).factor(
         "k", method="symmetric", parity="even", matrix=A_sym
     )
-    assert d_sym.audit().all_proved
+    _rests_on(d_sym, "tested")
 
     d_cs = derive(_complex_scale_kernel).factor(method="complex_split")
     assert d_cs.audit().refuted_count == 0
@@ -654,20 +649,13 @@ def test_verb_factor_all_methods() -> None:
 
     # Wave B tricks: gauss_3m, winograd, karatsuba, butterfly
     d_3m = derive(_complex_mul_real_kernel).factor("cr", method="gauss_3m")
-    assert d_3m.audit().all_proved
-    assert derive(_conv3_kernel).factor("out", method="winograd").audit().all_proved
-    assert (
-        derive(_poly4_kernel)
-        .factor("out", method="karatsuba", length=4)
-        .audit()
-        .all_proved
+    _rests_on(d_3m, "tested")
+    _rests_on(derive(_conv3_kernel).factor("out", method="winograd"), "tested")
+    _rests_on(
+        derive(_poly4_kernel).factor("out", method="karatsuba", length=4),
+        "assumed",
     )
-    assert (
-        derive(_wht8_kernel)
-        .factor("out", method="butterfly", size=8)
-        .audit()
-        .all_proved
-    )
+    _rests_on(derive(_wht8_kernel).factor("out", method="butterfly", size=8), "assumed")
 
     # Wave D: real_fft, two_real_fft
     assert derive(_seed_kernel).factor(method="real_fft").audit().all_proved
@@ -844,17 +832,15 @@ def test_verb_integrate_and_parallelize_math_all_methods() -> None:
         .audit()
         .all_proved
     )
-    assert (
-        derive(_morton_seed)
-        .parallelize_math("out", method="morton_encode", dims=2)
-        .audit()
-        .all_proved
+    _rests_on(
+        derive(_morton_seed).parallelize_math("out", method="morton_encode", dims=2),
+        "assumed",
     )
-    assert (
-        derive(_morton_decode_seed)
-        .parallelize_math("out_x", method="morton_decode", dims=2)
-        .audit()
-        .all_proved
+    _rests_on(
+        derive(_morton_decode_seed).parallelize_math(
+            "out_x", method="morton_decode", dims=2
+        ),
+        "assumed",
     )
 
 
@@ -884,7 +870,7 @@ def test_rules_pipe_immutability_explain_and_audit() -> None:
     # Audit passes cleanly
     rep = d_final.audit()
     assert rep.refuted_count == 0
-    assert rep.all_proved
+    assert not rep.all_proved  # cancellation_rescue is compared, not decided
 
     # Audit refuses a REFUTED ledger fact
     bad_fact = Fact(

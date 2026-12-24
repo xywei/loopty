@@ -140,6 +140,12 @@ All notable changes to loopty are recorded here. The format follows
   and gives NumPy's numbers for infinities, NaN and zeros. A complex array is still
   refused on CUDA. The message now names the step that helps:
   `Schedule(k, target="cuda").split_complex()`.
+- **`fold_symmetric` and the algebraic steps of `loopty.derive` no longer call their
+  arithmetic decided** (#906). isl decided where they read and store. That
+  is a fact of its own now, `derive-cells` or `fold-symmetric-cells`. The numbers are
+  compared on drawn inputs and tested, or assumed where they differ or there is nothing
+  to compare. `audit().all_proved` is false after such a step, and `explain()` says
+  `no (tested)` or `no (assumed)`.
 - **CUDA computed addresses in 32 bits** (#862). An array with more than 2^31 cells was
   read and written at wrong places, without an error. The prepared CUDA templates
   (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.

@@ -398,7 +398,8 @@ def test_derivation_split_complex_fold_symmetric_and_extension_hook() -> None:
     A_sym = 0.5 * (b + b[::-1, ::-1])
     x = rng.standard_normal(6)
     d_s = derive(sym_matvec_f64).fold_symmetric("j", parity="even_odd", matrix=A_sym)
-    _assert_zero_refuted(d_s)
+    assert d_s.report().refuted_count == 0
+    assert not d_s.report().all_proved  # the folded sum is tested
     assert d_s.steps[0].name == "fold_symmetric"
     out = np.zeros(6)
     d_s.schedule(target="c").compiled()(A=A_sym, x=x, y=out)

@@ -151,6 +151,30 @@ def check_matrix_symmetry(
     return err
 
 
+def _symmetrise(
+    given: Mapping[str, Any], guards: Sequence[SymmetryGuard]
+) -> None:
+    """Give each guarded matrix among the drawn arguments the symmetry it needs."""
+    import numpy as np
+
+    for guard in guards:
+        if guard.matrix_name not in given:
+            continue
+        held = given[guard.matrix_name].numpy()
+        a = held if (guard.m_k_ax, guard.m_j_ax) == (0, 1) else held.T
+        if guard.parity in ("even_odd", "centrosymmetric"):
+            a[...] = (a + a[::-1, ::-1]) / 2
+        elif guard.parity in ("anti_even_odd", "antisymmetric"):
+            a[...] = (a - a[::-1, ::-1]) / 2
+        elif guard.parity == "even":
+            a[...] = (a + a[:, ::-1]) / 2
+        elif guard.parity == "odd":
+            a[...] = (a - a[:, ::-1]) / 2
+        else:
+            signs = ((-1.0) ** np.arange(a.shape[0]))[:, None]
+            a[...] = (a + signs * a[:, ::-1]) / 2
+
+
 class SymmetryGuardedCompiled:
     """Wrapper around a compiled schedule that enforces matrix symmetry guards."""
 
@@ -566,7 +590,7 @@ def _fold_symmetric_term(
     rtol: float | None = None,
     atol: float | None = None,
     schedule: Schedule | None = None,
-) -> tuple[Term, tuple[SymmetryGuard, ...], Any]:
+) -> tuple[Term, tuple[SymmetryGuard, ...], tuple[Any, ...]]:
     """Apply checked even/odd symmetric folding to ``term`` along ``axis_name``."""
     import numpy as np
     import pymbolic.primitives as prim
@@ -1510,31 +1534,73 @@ def _fold_symmetric_term(
         schedule=schedule,
         recipe=("fold_symmetric", (axis_name,), {"parity": parity}),
     )
-    checked = rewrites.evidence_of(folded_term).facts
+    said = {
+        "term": None,
+        "where": term.where or "<fold_symmetric>",
+        "owner": folded_name,
+    }
+    evidence = rewrites.evidence_of(folded_term)
+    left = len(evidence.facts) - evidence.proved
+    cells = Fact(
+        id=f"fold-symmetric-cells:{term.name}:{axis_name}:{parity}",
+        kind="fold-symmetric-cells",
+        statement=(
+            f"{folded_name} stores into the cells {term.name} stores into, and each "
+            "read sees the store it saw before"
+        ),
+        status=Status.ASSUMED if left else Status.DECIDED,
+        decided_by=None if left else "isl",
+        provenance={
+            "oracle": "isl",
+            **({"reason": f"isl left {left} of the checks undecided"} if left else {}),
+            "verified_obligations": evidence.proved,
+        },
+        **said,
+    )
 
+    from loopty.verify.same_values import compare
+
+    seen = compare(
+        term,
+        folded_term,
+        adjust=lambda given: _symmetrise(given, guards),
+        slack=64 * max(guard.rtol for guard in guards),
+    )
+    if seen.runs and not seen.agree:
+        raise IllegalCast(
+            f"fold_symmetric({axis_name!r}, parity={parity!r}) made a kernel that "
+            f"differs from {term.name} by {seen.worst:.1e} on a matrix with the "
+            "symmetry. Please report it, and leave the step out"
+        )
+    words = (
+        f"compared on {seen.runs} drawn inputs with the symmetry, largest difference "
+        f"{seen.worst:.1e}, and not proved"
+        if seen.runs
+        else f"assumed, and not compared: {seen.reason}"
+    )
+    matrices = [g.matrix_name for g in guards]
     fact = Fact(
         id=f"fold-symmetric:{term.name}:{axis_name}:{parity}",
         kind="fold-symmetric",
         statement=(
-            f"even/odd folding of {term.name} along axis {axis_name!r} "
-            f"(parity={parity!r}, matrices={[g.matrix_name for g in guards]}) "
-            f"halves contraction FLOPs with {len(checked)} ISL obligations (0 refuted)"
+            f"for {', '.join(matrices)} with the {parity} symmetry, the half sums "
+            f"over {axis_name} of {folded_name} give what {term.name} does: {words}"
         ),
-        term=None,
-        status=Status.DECIDED,
-        decided_by="isl+symmetry",
+        status=Status.TESTED if seen.runs else Status.ASSUMED,
+        decided_by="random numbers" if seen.runs else None,
         provenance={
-            "oracle": "isl+symmetry",
+            "oracle": "random numbers",
+            ("detail" if seen.runs else "reason"): words,
             "axis": axis_name,
             "parity": parity,
-            "matrices": [g.matrix_name for g in guards],
+            "matrices": matrices,
             "verified_residuals": verified_residuals,
-            "verified_obligations": rewrites.evidence_of(folded_term).proved,
+            "compared_inputs": seen.runs,
+            "max_difference": seen.worst,
         },
-        where=term.where or "<fold_symmetric>",
-        owner=folded_name,
+        **said,
     )
-    return folded_term, tuple(guards), fact
+    return folded_term, tuple(guards), (cells, fact)
 
 
 def fold_symmetric_schedule(
@@ -1570,7 +1636,7 @@ def fold_symmetric_schedule(
     else:
         axis_name = getattr(axis, "name", str(axis))
 
-    folded_term, new_guards, fact = _fold_symmetric_term(
+    folded_term, new_guards, facts = _fold_symmetric_term(
         schedule._term,
         axis_name,
         parity=parity,
@@ -1598,7 +1664,7 @@ def fold_symmetric_schedule(
             matrices=(*prev_meta.matrices, *(g.matrix_name for g in new_guards)),
             parities=(*prev_meta.parities, parity),
             guards=all_guards,
-            facts=(*prev_meta.facts, fact),
+            facts=(*prev_meta.facts, *facts),
         )
     else:
         meta = SymmetricFoldMeta(
@@ -1606,7 +1672,7 @@ def fold_symmetric_schedule(
             matrices=tuple(g.matrix_name for g in new_guards),
             parities=(parity,),
             guards=all_guards,
-            facts=(fact,),
+            facts=facts,
         )
 
     recipe = ("fold_symmetric", (axis_name,), {"parity": parity})
@@ -1617,7 +1683,7 @@ def fold_symmetric_schedule(
     out._steps = (*schedule._steps, recipe)
     out._steps_at = (*schedule._steps_at, _called_at())
     out._term_steps = out._source_steps = len(out._steps)
-    out._facts = (*schedule._facts, fact)
+    out._facts = (*schedule._facts, *facts)
     out._symmetry_guards = all_guards
     out._symmetric_fold_meta = meta
     if schedule._examples is not None:
