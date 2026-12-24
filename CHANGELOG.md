@@ -4,7 +4,7 @@ All notable changes to loopty are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [PEP 440](https://peps.python.org/pep-0440/).
 
-## [0.16.1] - 2026-12-23
+## [0.16.1] - 2026-12-24
 
 Only fixes. Each of these faults gave wrong numbers without a message, or a kernel that
 did not build.
@@ -41,6 +41,10 @@ did not build.
   WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
   n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
   it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
+- **On the C target a complex scalar parameter lost its imaginary part** (#905) when it
+  was a NumPy number, and a Python `complex` was refused. `compiled()`, `prepare()`,
+  `launch(None, ...)`, `batch()` and `fast_path()` were affected. OpenCL and
+  `compile_c()` were right.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
   loops, sums, calls and `require()` of one body could go to the trace of another
   thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
