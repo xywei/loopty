@@ -46,9 +46,17 @@ did not build.
   `launch(None, ...)`, `batch()` and `fast_path()` were affected. OpenCL and
   `compile_c()` were right.
 - **`compile_c()` and WebAssembly kernels read past the end of an array** that was
-  shorter than its type states, as with 3 columns for `Fin[8]` (#863). They also took a
-  size that contradicts the arrays, and `n=3` with arrays of 6 computed 3 cells. Both
-  are refused, and so is a length other than `(n + 3) // 4` where the type states that.
+  shorter than its type states, and computed 3 cells of 6 for `n=3` (#863). They now
+  refuse:
+  - a size that contradicts the arrays, as `n=3` with arrays of 6;
+  - an array of another length than an expression such as `(n + 3) // 4` states;
+  - an array with fewer cells than its type states, or with rows of another length, as 3
+    or 16 columns for `Fin[8]`.
+
+  **A call that worked may be refused:** an output with more cells than `(n + 3) // 4`
+  was filled as far as declared, and the rest was left as it was. Give it the declared
+  length. An array may still be longer along its first axis where the type has a number
+  there, and may have the same cells in another shape.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
   loops, sums, calls and `require()` of one body could go to the trace of another
   thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
