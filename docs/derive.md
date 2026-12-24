@@ -1,16 +1,55 @@
 # Mathematical Derivations (`loopty.derive`)
 
-Loopty separates **what** you compute from **which mathematical reformulation** you use and **how** you execute it on hardware:
+A better formula can save more time than a better loop order. `loopty.derive` is a
+library of such methods. You write the kernel as in the textbook, a method rewrites it,
+and you schedule and compile the result as usual.
 
-```text
-Textbook @kernel  ──▶  loopty.derive (math + evidence)  ──▶  Schedule / Pipeline (hardware + ISL)  ──▶  Compiled
+This sum takes a sine and a cosine for every term. Clenshaw's recurrence needs one of
+each per point:
+
+```python
+import numpy as np
+from loopty import Arr, Real, derive, dims, kernel, reduce_sum
+from loopty.derive import FourierCosSin
+from loopty.math import cos, sin
+
+n, terms = dims("n terms")
+
+@kernel
+def series(a: Arr[terms, Real], b: Arr[terms, Real], phi: Arr[n, Real], out: Arr[n, Real]):
+    for i in out.dom:
+        out[i] = reduce_sum(
+            a[m] * cos(m * phi[i]) + b[m] * sin(m * phi[i]) for m in a.dom
+        )
+
+d = derive(series).clenshaw("out", "m", family=FourierCosSin)
+fast = d.schedule(target="c").compile_c()
+
+a, b, phi = np.random.rand(8), np.random.rand(8), np.linspace(0, 6, 50)
+expected, out = np.zeros(50), np.zeros(50)
+series(a, b, phi, expected)          # the textbook kernel is the reference
+fast(a, b, phi, out)
+assert np.allclose(out, expected)
 ```
 
-Write a short, textbook `@kernel` that runs directly on NumPy as your reference oracle. Derive faster or numerically safer algorithms through immutable, checked `Derivation` steps — carrying soundness tiers, error bounds, and Lanky/ISL facts that say what was checked straight into `Schedule` and native C / OpenCL / CUDA / WebAssembly compilation.
+Ask what was checked at any time:
+
+```python
+print(d.explain())            # table: step | tier | evidence | error bound | notes
+report = d.audit()            # refuses a refuted fact or a missing error bound
+print(report.all_proved)      # False: this step is tested, not proved
+```
+
+`audit()` passes a step that is only tested or assumed. `all_proved` is true only if every
+step, and all that it rests on, is decided or proved. One weaker step makes it false.
+
+The formulas are facts, and new ones go to [Lanky](https://github.com/xywei/lanky). The
+steps that use them are methods, and they are here. [Where a change belongs](layers.md)
+says more.
 
 ---
 
-## Three Soundness Tiers
+## Three kinds of rewrite
 
 A `SoundnessTier` says what kind of rewrite a step is. It does not say that the step is right. What is known of that is the `evidence` of the step, below.
 
@@ -19,17 +58,6 @@ A `SoundnessTier` says what kind of rewrite a step is. It does not say that the 
 | **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Clifford blade pruning. | isl decides where the kernel reads and stores. SymPy simplifies the built-in recurrences, or the numbers are compared on drawn inputs. |
 | **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | isl decides where the kernel reads and stores, and the numbers are compared on drawn inputs. The error bounds are from the literature (Higham) and are not checked. |
 | **`BOUNDED_APPROX`** | An approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | For minimax, Padé and Newton, interval arithmetic encloses the error of a built-in function. For a function of your own the error is estimated from samples. If it comes with an `interval_func`, the bound is assumed, because nothing checks that enclosure. Other bounds are assumed too. |
-
-Inspect any derivation at any time:
-
-```python
-print(d.explain())            # table: step | tier | evidence | error bound | notes
-report = d.audit()            # refuses a refuted fact or a missing error bound
-print(report.all_proved)      # whether every step is decided or proved
-```
-
-`audit()` passes a step that is only tested or assumed. `all_proved` is true only if every
-step, and all that it rests on, is decided or proved. One weaker step makes it false.
 
 ### What a step says it knows
 
@@ -66,9 +94,9 @@ trust, and then say that you accept it: `proof_gate(schedule, derivation.facts)`
 
 ---
 
-## The 9 Orthogonal Verbs
+## The verbs
 
-Rather than exposing dozens of flat methods, `Derivation` organizes every mathematical transform under **9 intuitive verbs** (plus direct shortcuts `.horner()`, `.clenshaw()`, `.to_recurrence()`):
+The methods are grouped under a few verbs. `.horner()`, `.clenshaw()` and `.to_recurrence()` are shortcuts:
 
 | # | Verb | Key `method` / `rule` / `structure` choices | Typical use |
 | --- | --- | --- | --- |
@@ -84,59 +112,60 @@ Rather than exposing dozens of flat methods, `Derivation` organizes every mathem
 
 ---
 
-## Fluent Chaining & Pipeable `rules`
+## Chain several steps
 
-Every verb is also a first-class composable `Rule` in `loopty.derive.rules` that composes with `|`:
+Each step gives a new kernel for the next one. A step that finds nothing to rewrite in it raises an error. Every verb is also a rule in `loopty.derive.rules`, and rules join with `|`:
 
 ```python
-from loopty import derive
-from loopty.derive import FourierCosSin, rules
+from loopty.derive import rules
+from loopty.math import exp
 
-# Style 1: Fluent verbs
-d = (
-    derive(azimuthal_t2e)
-    .evaluate("out", axis="m", method="clenshaw", family=FourierCosSin)
-    .stabilize("out", method="compensated_sum")
-)
+@kernel
+def growth(x: Arr[n, terms, Real], out: Arr[n, Real]):
+    for i in out.dom:
+        out[i] = reduce_sum(exp(x[i, j]) - 1.0 for j in x.dom[i])
 
-# Style 2: Reusable pipeable rule recipes
-fmm_recipe = (
-    rules.clenshaw("out", axis="m", family=FourierCosSin)
-    | rules.compensated_sum("out")
-)
-d = derive(azimuthal_t2e) | fmm_recipe
-d.audit()
+# as calls: exp(x) - 1 becomes expm1(x), and the sum carries its rounding error along
+d2 = derive(growth).stabilize().compensated_sum("out")
+
+# as a recipe that you can use for many kernels
+careful = rules.stabilize() | rules.compensated_sum("out")
+d2 = derive(growth) | careful
+print(d2.explain())
 ```
 
 ---
 
-## End-to-End Walkthroughs
+## Longer examples
 
-### 1. Goertzel–Clenshaw + Shift-Register `ring_buffer` + `compile_c`
+### 1. Clenshaw without its history
 
-Eliminating `cos(m * phi)` / `sin(m * phi)` inside an azimuthal expansion via Clenshaw recurrence and compacting the recurrence history into two scalar shift registers (`Schedule.ring_buffer`) leaves **0 `REFUTED`** ISL obligations:
+The recurrence above stores all its values in two arrays, `u` and `v`, though each needs
+only the two before it. `ring_buffer` keeps the last few values in scalars instead. isl
+checks that no value is overwritten before it is read:
 
 ```python
-from loopty import derive
-from loopty.derive import FourierCosSin
-
 sched = (
-    derive(azimuthal_t2e)
-    .clenshaw("out", "m", family=FourierCosSin)
-    .schedule(target="c")
+    d.schedule(target="c")
     .ring_buffer("u", "t", mode="registers")
     .ring_buffer("v", "t", mode="registers")
 )
-fn = sched.compile_c()   # zero-copy native C shared library with -O3
+fn = sched.compile_c()
 ```
 
-### 2. Shewchuk Exact Geometric Predicates (`ACCURACY_RESCUE`)
+### 2. Shewchuk's geometric predicates (`ACCURACY_RESCUE`)
+
+On which side of a line is a point? A quick test answers most cases. The others are computed
+again with exact sums:
 
 ```python
 from loopty.derive import predicates
 
-orient = predicates.derive_orient2d()   # adaptive Stage-1 fast filter -> exact expansion
-assert orient.evidence.verified and orient.evidence.refuted_count == 0
+orient = predicates.shewchuk_predicate("orient2d")
+point = [np.array([v]) for v in (0.1, 0.1, 0.2, 0.2, 0.3, 0.3)]   # ax, ay, bx, by, cx, cy
+side = np.zeros(1)
+orient(*point, side)
+assert side[0] == 0                                    # the three points are on one line
 ```
 
 ### 3. Ozaki INT8 slices for an FP64 product (`BOUNDED_APPROX`)
@@ -194,26 +223,31 @@ print(check_sparse_pack(A, val, col).errors[0])
 
 ---
 
-## Dimension-Generic Primitives & Clifford Algebra
+## One kernel for 1D, 2D and 3D
 
-Write algorithms **once** for 1D, 2D, and 3D using `loopty.ir.dim_generic` and `loopty.derive.clifford` — zero 3D-only hacks or duplicated 2D/3D engines:
+`loopty.ir.dim_generic` and `loopty.derive.clifford` let you write an algorithm once for every dimension:
 
 - **`Axes[dim]` & `nd_domain(dim, extents)`**: Parameterize hypercube loop nests by compile-time `dim` (`1, 2, 3`).
 - **`tensor_apply(x, factors)`**: Separable Kronecker contraction $(F_1 \otimes \dots \otimes F_d)\,x$ lowered into $d$ staged contractions.
 - **`hypercube_butterfly(dim)`**: General $B_d$ ($2^d$-orthant) Walsh–Hadamard parity butterfly (`2` in 1D, `4` in 2D, `8` in 3D).
 - **`MultiIndex(dim, p)` & `PDEOperator(dim, ...)`**: Dimension-generic Taylor basis, PDE compression, and $2d$-cone directional dispersion.
-- **`CliffordAlgebra(p, q, r)` (`loopty.derive.clifford`)**: Dimension-independent geometric algebra (`wedge`, geometric product, reflections, rotors) that prunes structurally zero blades at compile time into pure scalar FMAs — unifying 2D complex rotations, 3D quaternions, and $d$D Givens/Householder reflections.
+- **`CliffordAlgebra(p, q, r)` (`loopty.derive.clifford`)**: Dimension-independent geometric algebra (`wedge`, geometric product, reflections, rotors), for rotations and reflections in any dimension. Products known to be zero are left out of the generated kernel.
 
 ```python
-from loopty.derive.clifford import CliffordAlgebra, derive_clifford_kernel
-from loopty.ir.dim_generic import MultiIndex, hypercube_butterfly, nd_domain, tensor_apply
+from loopty.derive.clifford import CliffordAlgebra, derive_clifford_kernel, rotate
 
-cl3 = CliffordAlgebra(3, 0, 0)      # Cl(3, 0, 0): unifies scalars, vectors, bivectors, rotors
-rotor_knl = derive_clifford_kernel(cl3, op="sandwich")
+cl3 = CliffordAlgebra(3, 0, 0)      # Cl(3, 0, 0): scalars, vectors, bivectors, rotors
+turn = derive_clifford_kernel(
+    cl3,
+    inputs={"v": "vector", "R": "rotor"},
+    expr_fn=lambda v, R: rotate(v, R),
+    name="turn",
+    uniform_inputs=("R",),            # one rotor for all vectors
+)
 ```
 
 ---
 
-## Handoff to `Schedule` & `trace_precision`
+## From a derivation to a schedule
 
-Calling `d.schedule(target=...)` attaches all derivation facts to the resulting `Schedule`, preserves `0 REFUTED` under `IslOracle`, and composes directly with `.ring_buffer(...)`, `.tile(...)`, `.vectorize(...)`, `.precision(...)`, `.compile_c()`, CUDA, OpenCL, and WebAssembly targets.
+`d.schedule(target=...)` gives an ordinary `Schedule` that keeps the facts of the derivation. Go on with `.ring_buffer(...)`, `.tile(...)`, `.vectorize(...)`, `.precision(...)` or `.compile_c()`, for C, OpenCL, CUDA or WebAssembly. isl checks each of these steps as for any other kernel.

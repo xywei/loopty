@@ -1,9 +1,36 @@
 # Where a change belongs
 
-Start with a typed Python definition of the computation. Express a transform
-as a function taking a schedule and returning a schedule. Only add a new
-primitive when the existing operations cannot express the change or cannot
-check its obligations.
+Loopty takes a kernel from Python to fast code: write it, run it on NumPy, schedule
+it, compile it. A change belongs to one of these steps.
+
+- **What to compute** goes into a kernel. Write it as the math says it.
+- **In which order, and where** goes into a schedule. Write a transform as a function
+  that takes a schedule and returns a schedule.
+- **A better formula** goes into a method of [`loopty.derive`](derive.md). It gives a new
+  kernel, which you schedule like any other.
+
+Only add a new primitive when the existing operations cannot express the change or
+cannot check its obligations.
+
+## Facts go to Lanky, methods go to Loopty
+
+[Lanky](https://github.com/xywei/lanky) is for mathematics that you write as Python and
+can run: definitions, statements and proofs. Loopty is for fast kernels.
+
+- **A fact** is a statement about numbers or functions. It is true whether or not anyone
+  runs a kernel. It goes to Lanky. Example: a softmax stays the same when you subtract
+  one number from all scores
+  ([online_softmax.py](https://github.com/xywei/lanky/blob/main/examples/online_softmax.py)).
+- **A method** uses facts to turn a kernel into a faster or more accurate one. It goes to
+  Loopty. Example: walk the scores block by block and subtract the largest one so far
+  ([streaming](streaming.md)).
+
+Loopty uses Lanky. Lanky never imports Loopty and works without it. Some older facts are
+still in Loopty, in `loopty.stdlib.identities` and `loopty.stdlib.attention`. A claim
+about one example stays beside that example.
+
+A label never says more than was checked. A formula that nothing checked is `assumed`,
+also when it is from a good book.
 
 ## Find a building block
 
@@ -44,11 +71,11 @@ is needed to write another one.
 
 ## Keep the dependencies one way
 
-`src/loopty/` is organized into **9 self-documenting packages** arranged in a strict acyclic DAG (`ir` → `verify` → `backends` → `schedule` → `derive` / `pipeline` → `perf` → `migrate` / `stdlib`), enforced by `tests/test_package_boundary.py`:
+`src/loopty/` has nine packages. On import each needs only those before it: `ir` → `verify` → `backends` → `schedule` → `derive` / `pipeline` → `perf` → `migrate` / `stdlib`. `tests/test_package_boundary.py` checks this.
 
 ```text
 src/loopty/
-├── __init__.py       # Minimal lazy public API (0 eager heavy imports)
+├── __init__.py       # Public names, imported on first use
 ├── cli.py            # CLI: check, run, calibrate, cache, skill, install-skill
 ├── math.py           # Elementary functions for @kernel bodies
 ├── plugin.py         # Lanky entry-point plugins
@@ -56,7 +83,7 @@ src/loopty/
 ├── verify/           # ISL bridge, oracle, obligations, precision, roundoff, proof/TCB gates, contracts
 ├── backends/         # Lowering, compiled, disk/build caches, native_c, SIMD, CUDA, OpenCL, Wasm
 ├── schedule/         # Schedule transforms, ring_buffer, pack, batch, guards, fusion, quantize
-├── derive/           # 9-verb mathematical derivations (Waves A–F + clifford + pipeable rules)
+├── derive/           # Methods that rewrite a kernel with a formula, and the rules that chain them
 ├── pipeline/         # Multi-kernel programs, blocks, arenas, slicing, launches, out-of-core
 ├── perf/             # Roofline, cost model, calibration, autotile, autotune, evolve, tools/
 ├── migrate/          # C / Python / Julia / Loopy lifters
@@ -65,11 +92,11 @@ src/loopty/
 
 | Location | What belongs here |
 | --- | --- |
-| [IR & Verification](../src/loopty/ir), [verify](../src/loopty/verify) | Typed expressions, domains, `dim_generic` primitives, dependencies, ISL bridge, Lanky proof gates, precision bounds, and TCB domain contracts. |
-| [Backends, Schedule, Derive & Pipeline](../src/loopty/schedule), [derive](../src/loopty/derive), [pipeline](../src/loopty/pipeline), [backends](../src/loopty/backends) | Checked mathematical derivations (`loopty.derive`), polyhedral & storage transforms (`Schedule`, `ring_buffer`, `quantize`), whole-pipeline arenas & slicing (`Pipeline`), and target lowering/execution (C, native C, OpenCL, CUDA, Wasm). |
+| [IR & Verification](../src/loopty/ir), [verify](../src/loopty/verify) | Typed expressions, domains, dependencies, the isl checks, the proof gate, precision bounds, and the checks on code templates. |
+| [Schedule](../src/loopty/schedule), [backends](../src/loopty/backends), [pipeline](../src/loopty/pipeline), [derive](../src/loopty/derive) | Loop and storage transforms (`Schedule`, `ring_buffer`, `quantize`), code for each target and its execution (C, OpenCL, CUDA, Wasm), whole pipelines (`Pipeline`), and methods from mathematics (`loopty.derive`). |
 | [Performance & Tools](../src/loopty/perf), [tools](../src/loopty/perf/tools) | Roofline modeling, hardware calibration, auto-tiling, evolution, benchmarking (`bench`, `compare_schedules`), autotuning (`tune`), inspection (`inspect`), parity checks (`check_against_native`), and launch tracing (`trace_launches`). Core never imports `loopty.perf.tools`. |
 | [Migration](../src/loopty/migrate) | Checked C, Python, Julia, and Loopy kernel lifters. |
-| [Standard library](../src/loopty/stdlib) | Reusable Python recipes, functions and claims that users import explicitly. They use only public core operations and carry their ordinary evidence. |
+| [Standard library](../src/loopty/stdlib) | Reusable Python recipes and functions that users import explicitly. They use only public core operations and carry their ordinary evidence. |
 | [Examples](../examples) | Concrete kernels and target-specific demonstrations such as the Hopper [collective](../examples/cuda/hopper/mma.py). |
 | [Benchmarks](../benchmarks) | Specialized implementations, platform calibration, proposed rewrites, ranking, timing and comparisons with vendor libraries. |
 | [Agent skills](../.agents/skills) | How to plan experiments, interpret measurements and decide what to try next. |

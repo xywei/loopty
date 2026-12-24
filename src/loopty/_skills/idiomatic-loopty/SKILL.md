@@ -5,19 +5,30 @@ description: Write, verify, schedule, profile, and compile idiomatic Loopty kern
 
 # Idiomatic Loopty
 
-Follow [The Zen of Loopty](./zen.md) ([online](https://xywei.github.io/loopty/zen.html)). Keep mathematical specifications
-minimal and symbolic, derive faster or safer algorithms through `loopty.derive`,
-push every machine decision into checked `Schedule` / `Pipeline` transforms,
-verify against both `IslOracle` and native NumPy, and never paste hand-written
+Follow [The Zen of Loopty](./zen.md) ([online](https://xywei.github.io/loopty/zen.html)). Write a small symbolic
+`@kernel`, run it on NumPy, put every machine decision into checked `Schedule` /
+`Pipeline` transforms, and compile. Use `loopty.derive` where a better formula helps.
+Verify against both `IslOracle` and native NumPy, and never paste hand-written
 C glue around a missing compiler primitive.
 
-## 1. The 3-Layer Zen & 9-Package Architecture Map
+## 1. What goes where
 
 Know which layer owns each concern before writing a single line:
 
 ```text
-Textbook @kernel  ──▶  loopty.derive (9 math verbs + evidence)  ──▶  Schedule / Pipeline (ISL + hardware)  ──▶  Compiled
+@kernel (runs on NumPy)  ──▶  Schedule / Pipeline (checked by isl)  ──▶  compiled
+    └──▶  loopty.derive (a better formula, as a new @kernel)  ──▶  Schedule / Pipeline
 ```
+
+**Facts go to Lanky, methods go to Loopty.** A fact is a statement about numbers or
+functions, such as "a softmax stays the same when you subtract one number from all
+scores". State it as a `@claim` in [Lanky](https://github.com/xywei/lanky), which Loopty
+uses and which never imports Loopty. A method uses facts to turn a kernel into a faster or
+more accurate one, such as a walk over the scores block by block with a running maximum.
+Put it in `loopty.derive`, or in a `Schedule` step. Do not add a new general fact to
+`loopty.stdlib`; the few that are there are older. A claim about one example stays beside
+that example. A label never says more than was checked: a formula that nothing checked is
+`assumed`.
 
 | Scope | Mathematical specification | Mathematical derivation (`loopty.derive`) | Checked execution & memory plan |
 | --- | --- | --- | --- |
@@ -153,7 +164,7 @@ Stop immediately if you see yourself (or generated code) doing any of these:
 - [ ] **Ad-hoc manual slicing of a multi-stage pipeline** (e.g., forking an encoder for `[CLS]`-only) → Call `Pipeline.prune_dead_slices(...)` and let ISL prove what is dead.
 - [ ] **Guessing precision, hardcoding `np.float32(...)` in math specs, or guessing out-of-core chunk sizes** → Write `@kernel` specs over `Real` / `DType("T", default=Real, kind="floating")`, lower with checked `Schedule.precision(...)` / `Pipeline.precision(...)` (refusing overflow and narrow-accumulator drift), and verify chunk partitions / VRAM budgets with `loopty.pipeline.out_of_core`.
 
-## 4. The Primitive-Invention Rule
+## 4. When a primitive is missing
 
 > **If an optimization or lowering cannot be expressed cleanly as a checked
 > transform over a simple mathematical `@kernel`, STOP.**

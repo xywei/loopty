@@ -271,16 +271,16 @@ and `off[r] + j` as the index. `--emit-code` prints it:
 ```console
 $ uv run loopty run examples/spmv.py --emit-code
 ...
-void spmv(int32_t const n, int64_t const *__restrict__ cnt, int32_t const *__restrict__ col, double const *__restrict__ val, double const *__restrict__ x, double *__restrict__ y, int32_t const *__restrict__ off_cnt)
+void spmv(int64_t const n, int64_t const *__restrict__ cnt, int32_t const *__restrict__ col, double const *__restrict__ val, double const *__restrict__ x, double *__restrict__ y, int32_t const *__restrict__ off_cnt)
 {
   double acc_j_outer_j_inner;
-  int32_t nl_cnt_r;
+  int64_t nl_cnt_r;
 
   for (int64_t r = 0; r <= -1 + n; ++r)
   {
     acc_j_outer_j_inner = (double) (0.0);
-    nl_cnt_r = (int32_t) (cnt[r]);
-    for (int64_t j_outer = 0; j_outer <= -1 + loopy_floor_div_pos_b_int32(1 + nl_cnt_r, 2); ++j_outer)
+    nl_cnt_r = cnt[r];
+    for (int64_t j_outer = 0; j_outer <= -1 + loopty_floor_div_int64(1 + nl_cnt_r, (int64_t) (2)); ++j_outer)
       for (int64_t j_inner = 0; j_inner <= ((1 + -1 * nl_cnt_r + 2 * j_outer == 0) ? 0 : 1); ++j_inner)
         acc_j_outer_j_inner = acc_j_outer_j_inner + val[off_cnt[r] + j_inner + j_outer * 2] * x[col[off_cnt[r] + j_inner + j_outer * 2]];
     y[r] = acc_j_outer_j_inner;
