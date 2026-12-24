@@ -8,6 +8,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **Sparse and scaled tables in a kernel** (#858, #879).
+  `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
+  the table `W` that matter, column by column, and
+  `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
+  two and gives the scales back in the kernel. The rest of the kernel stays. A
+  kernel that reads the table in a way the step does not know is refused, with the
+  form to write. `check_conditioning` and `check_sparse_pack` report on a table,
+  each in its own number type (docs/derive.md).
 - **`schedule.certify()` proves that a schedule does what its kernel says, for all
   sizes** (#836, #853, `docs/lean-meaning.md`). isl proposes a certificate, and Lean
   checks it. Splits, tiles, interchanges, skews, fused loops, `unroll`, `simd` and
@@ -39,6 +47,11 @@ All notable changes to loopty are recorded here. The format follows
   (#863, `docs/host.md`), several at a time, and returns a handle for each, as
   `compile_c()` does. Every kernel keeps its own flags. The library is kept on disk.
 
+- **`Pipeline.audit_conditioning()` finds tables of two stages whose scales fight each
+  other, and `Pipeline.equilibrate_edges()` moves powers of two between them** (#864,
+  `docs/pipelines-and-quantization.md`). The buffer in between then holds numbers of an
+  ordinary size, which keeps digits in `float32`. The results are the same bits as long
+  as nothing overflows or is subnormal. Pass `magnitudes=` to have that checked.
 - **A register tile that does not fit in a GPU thread is named before it is compiled**
   (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
   estimate), and a thread has 255.` `outer_product_tile` warns by default,

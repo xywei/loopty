@@ -37,6 +37,7 @@ __all__ = [
     "compensated_sum",
     "double_double",
     "economize",
+    "equilibrate",
     "erfcx",
     "estrin",
     "evaluate",
@@ -61,6 +62,7 @@ __all__ = [
     "reduce_domain",
     "shewchuk",
     "solve_structured",
+    "sparsify",
     "split_complex",
     "stabilize",
     "stitch",
@@ -415,6 +417,10 @@ def erfcx(target: Any = None, **kwargs: Any) -> Rule:
     return stabilize(target, method="erfcx", **kwargs)
 
 
+def equilibrate(target: Any = None, **kwargs: Any) -> Rule:
+    return stabilize(target, method="equilibrate", **kwargs)
+
+
 def minimax(target: Any = None, tol: float | None = None, **kwargs: Any) -> Rule:
     return approximate(target, tol, method="minimax", **kwargs)
 
@@ -439,6 +445,10 @@ def halley(target: Any = None, tol: float | None = None, **kwargs: Any) -> Rule:
 
 def stitch(target: Any = None, tol: float | None = None, **kwargs: Any) -> Rule:
     return approximate(target, tol, method="stitch", **kwargs)
+
+
+def sparsify(target: Any = None, tol: float | None = None, **kwargs: Any) -> Rule:
+    return approximate(target, tol, method="sparsify", **kwargs)
 
 
 def gauss_3m(target: Any = None) -> Rule:
