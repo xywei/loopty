@@ -402,6 +402,12 @@ jobs:
         working-directory: loopty
         run: uv run --no-sync pytest -q tests/test_right_value.py
 
+      # Schedules certified for every size, and certificates changed after isl
+      # wrote them, which Lean has to refuse.
+      - name: Certify schedules for all sizes in Lean
+        working-directory: loopty
+        run: uv run --no-sync pytest -q tests/test_certificate.py
+
       # The C of every kernel in the repository, read and compared with the
       # schedule, and a few of both given to the checker.
       - name: Read the generated C back

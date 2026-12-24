@@ -73,3 +73,29 @@ jobs:
       - run: uv sync --group dev --python 3.13
       - name: Compare each kernel with its definition
         run: uv run --no-sync pytest -q tests/soundness/test_library_kernels.py
+
+  certificates:
+    name: certificates in Lean
+    # Half an hour, so once a week or by hand.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ELAN_VERSION: v4.2.4
+      LANKY_LEAN_VERSION: v4.29.1
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Install Lean
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/elan-init" -y --no-modify-path --default-toolchain "leanprover/lean4:${LANKY_LEAN_VERSION}"
+          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
+      - run: uv sync --group dev --python 3.13
+      - name: Count the schedules that Lean certifies
+        run: uv run --no-sync python scripts/certify_sweep.py --jobs 4

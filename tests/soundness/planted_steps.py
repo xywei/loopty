@@ -382,6 +382,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     ),
     "alias_scratchpads": "windows it finds in use together keep their own cells, "
     "which is no refusal; the random kernels compare what it returns",
+    "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
     "launch": "it needs a device, and builds what compiled builds",
 }
 
