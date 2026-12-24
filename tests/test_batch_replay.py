@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -13,11 +15,13 @@ from loopty import (
     Fin,
     Real,
     Schedule,
+    Stage,
     dims,
     emit_code,
     kernel,
     reduce_sum,
 )
+from loopty.pipeline.stage_rewrites import source_term, with_term
 
 n, m = dims("n m")
 T = DType("T", kind="floating")
@@ -74,13 +78,14 @@ def test_loop_steps_after_batch_are_taken_again() -> None:
     schedule = batched()
     schedule = schedule.parallel(matvec.i).simd(schedule.source.rhs)
     for made in (
-        schedule.retarget("opencl").retarget("c"),
         Schedule(schedule, target="c"),
         schedule.precision("fp64"),
     ):
         assert made.history[: len(schedule.history)] == schedule.history
         compare(made)
     assert "omp parallel for" in emit_code(schedule.precision("fp32"))
+    split = batched().split(matvec.i, 4)
+    compare(split.retarget("opencl").retarget("c"))
 
 
 def test_the_batched_kernel_is_not_batched_again() -> None:
@@ -108,4 +113,14 @@ def test_split_complex_then_batch() -> None:
 def test_after_fold_symmetric(step) -> None:
     folded = Schedule(matvec, target="c").fold_symmetric(matvec.j)
     made = folded.retarget("opencl") if step == "retarget" else folded.precision("fp32")
-    assert made.term.name == folded.term.name
+    assert made.history == folded.history
+    assert len(made.term.stmts) == len(folded.term.stmts)
+
+
+def test_a_batched_stage_of_a_pipeline_gets_another_kernel() -> None:
+    schedule = batched().split(matvec.i, 4)
+    stage = Stage(schedule, args={"a": "a", "x": "x", "y": "y"})
+    new = dataclasses.replace(source_term(stage), name="renamed")
+    made = with_term(stage, new, "a new name").schedule
+    assert made.history == ("split(matvec.i, 4)",)
+    compare(made)

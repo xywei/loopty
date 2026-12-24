@@ -115,6 +115,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
+  does `Schedule(batched, target="opencl")`. They take the steps again, and began with
+  the batched kernel, so `batch` ran twice and was refused for its own axis. The same
+  goes for `fold_symmetric()`.
 - **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
   before the first build on it. Only `loopty doctor` tried them there.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
