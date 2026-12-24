@@ -1,7 +1,9 @@
 """``batch`` over kernels with tables, rows of different lengths and scratch.
 
-Each result is compared bit for bit with one call for each right-hand side: a
-batch runs every call's operations in the order the call runs them.
+Each result is compared with one call for each right-hand side: a batch runs
+every call's operations in the order the call runs them. The bits are the same
+where the compiler fuses no product and sum, which holds for ``Real.exact``
+arrays on the C target and on OpenCL. OpenCL may fuse for the others.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from loopty import (
     Arr,
     Fin,
     Ragged,
+    Real,
     Rows,
     Schedule,
     dims,
@@ -36,6 +39,22 @@ def translate(
     T: Arr[shift, mode, mode, np.float64],
     src: Arr[box, mode, np.float64],
     dst: Arr[box, mode, np.float64],
+):
+    for b, i in dst.dom:
+        dst[b, i] = reduce_sum(
+            T[by[b, e], i, j] * src[near[b, e], j]
+            for e in near.dom[b]
+            for j in dst.dom[b]
+        )
+
+
+@kernel
+def exact_translate(
+    near: Arr[box, Ragged("list"), Fin[box]],
+    by: Arr[box, Ragged("list"), Fin[shift]],
+    T: Arr[shift, mode, mode, Real.exact],
+    src: Arr[box, mode, Real.exact],
+    dst: Arr[box, mode, Real.exact],
 ):
     for b, i in dst.dom:
         dst[b, i] = reduce_sum(
@@ -165,17 +184,14 @@ def test_device_code_keeps_the_tables_shared(knl, layout, target):
     assert reads and not any("rhs" in where for where in reads)
 
 
-def test_a_device_agrees():
+def on_a_device(schedule, given, src):
+    """What a launch on the first OpenCL device writes."""
     cl = pytest.importorskip("pyopencl")
     pytest.importorskip("pyopencl.array")
     try:
         queue = cl.CommandQueue(cl.create_some_context(interactive=False))
     except cl.Error as error:
         pytest.skip(f"no OpenCL device: {error}")
-    lifted = translate.batch("rhs", 8)
-    plan = Schedule(lifted, target="opencl").on_groups(lifted.b).on_items(lifted.rhs)
-    given = tables()
-    src = np.random.default_rng(1).standard_normal((5, 3, 8))
 
     def there(value):
         if isinstance(value, Rows):
@@ -184,8 +200,40 @@ def test_a_device_agrees():
 
     dst = there(np.zeros(src.shape))
     sent = {name: there(value) for name, value in given.items()}
-    plan.launch(queue, **sent, src=there(src), dst=dst)
-    np.testing.assert_array_equal(dst.get(), one_by_one(translate, given, src))
+    schedule.launch(queue, **sent, src=there(src), dst=dst)
+    return dst.get()
+
+
+def device_runs(knl):
+    """The batch on a device, a launch for each side, and a C call for each side."""
+    given = tables()
+    src = np.random.default_rng(1).standard_normal((5, 3, 8))
+    lifted = knl.batch("rhs", 8)
+    plan = Schedule(lifted, target="opencl").on_groups(lifted.b).on_items(lifted.rhs)
+    one = Schedule(knl, target="opencl").on_groups(knl.b)
+    launches = [on_a_device(one, given, src[..., r].copy()) for r in range(8)]
+    batch = on_a_device(plan, given, src)
+    return batch, np.stack(launches, axis=-1), one_by_one(knl, given, src)
+
+
+def test_a_device_gives_the_bits_of_each_call_for_exact_arrays():
+    batch, launches, calls = device_runs(exact_translate)
+    np.testing.assert_array_equal(batch, launches)
+    np.testing.assert_array_equal(batch, calls)
+
+
+def test_a_device_may_round_otherwise_for_the_other_arrays():
+    """OpenCL may fuse ``acc + T * src`` and round once, in each build as it likes."""
+    batch, launches, calls = device_runs(translate)
+    np.testing.assert_allclose(batch, launches, rtol=0, atol=1e-14)
+    np.testing.assert_allclose(batch, calls, rtol=0, atol=1e-14)
+
+
+def test_the_host_isa_gives_the_bits_of_each_call_for_exact_arrays():
+    lifted = exact_translate.batch("rhs", 8)
+    lanes = Schedule(lifted, target="c").parallel(lifted.b).simd(lifted.rhs)
+    agrees(lanes.with_host_isa(), exact_translate, 8)
+    agrees(lanes, exact_translate, 8, call=lanes.compile_c())
 
 
 def test_refusals_say_what_to_write():
