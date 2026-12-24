@@ -834,6 +834,27 @@ def _rename_cuda_global_fn(code: str, new_name: str) -> str:
     return replaced
 
 
+def _without_repeated_helpers(code: str, seen: set[str]) -> str:
+    """The code of one kernel without the helper functions of an earlier one."""
+    start = _CUDA_GLOBAL_DEF_RE.search(code)
+    if start is None:
+        return code
+    kept: list[str] = []
+    helper: list[str] = []
+    for line in code[: start.start()].splitlines():
+        helper.append(line)
+        # loopy and loopty close a function in the first column
+        if line.startswith("}"):
+            text = "\n".join(helper).strip()
+            if text not in seen:
+                kept.append(text)
+            seen.add(text)
+            helper = []
+    kept.append("\n".join(helper).strip())
+    head = "\n\n".join(each for each in kept if each)
+    return f"{head}\n\n{code[start.start():]}" if head else code[start.start():]
+
+
 def _cuda_dim3_expr(exprs: Sequence[Any], stage_smap: Mapping[str, str]) -> str:
     from loopty.pipeline.arena import _shape_expr_to_c
 
@@ -892,6 +913,7 @@ def emit_cuda_driver(
     seen_define_set: set[str] = set()
     stage_fn_by_key: dict[str, tuple[str, Any, Any]] = {}
     stage_fn_defs: list[str] = []
+    seen_helpers: set[str] = set()
     stage_call_meta: dict[int, tuple[str, Any, Any]] = {}
 
     with declining():
@@ -932,7 +954,8 @@ def emit_cuda_driver(
                     t_unit.callables_table
                 )
                 stage_fn_by_key[dedup_key] = (kname, knl, (grid_exprs, local_exprs))
-                stage_fn_defs.append(_rename_cuda_global_fn(clean_body, kname))
+                own = _without_repeated_helpers(clean_body, seen_helpers)
+                stage_fn_defs.append(_rename_cuda_global_fn(own, kname))
             stage_call_meta[flat.index] = stage_fn_by_key[dedup_key]
 
     # Host driver signature: inputs, outputs, arena, sizes, loop_counts, stream
