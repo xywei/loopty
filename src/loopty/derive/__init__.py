@@ -86,6 +86,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "equilibrate_operator_pair": "loopty.derive.accuracy",
     "pack_sparse_verified": "loopty.derive.structured",
     "sparse_matvec": "loopty.derive.structured",
+    "sparsify_table": "loopty.derive.structured",
 }
 
 __all__ = [
@@ -142,6 +143,7 @@ __all__ = [
     "rules",
     "series",
     "sparse_matvec",
+    "sparsify_table",
     "spectral",
     "structured",
     "tricks",
@@ -224,4 +226,5 @@ if TYPE_CHECKING:
         SparseCompressionError,
         pack_sparse_verified,
         sparse_matvec,
+        sparsify_table,
     )

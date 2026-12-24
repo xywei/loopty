@@ -338,6 +338,7 @@ def audit_derivation(
     dynamic_range_fail: float | None = None,
     check_dead_columns: bool = False,
     check_dead_rows: bool = False,
+    dtype: Any | None = None,
 ) -> DerivationReport:
     """Audit all ledger facts, certified bounds, and optional operator conditioning."""
     from dataclasses import replace
@@ -392,6 +393,7 @@ def audit_derivation(
             dynamic_range_fail=dynamic_range_fail,
             check_dead_columns=check_dead_columns,
             check_dead_rows=check_dead_rows,
+            dtype=dtype,
         )
         report = replace(report, conditioning=cond_report)
         if not cond_report.ok:
@@ -891,25 +893,31 @@ def dispatch_approximate(
     if m in ("sparsify", "sparse_pack"):
         from loopty.derive import structured
 
-        if target is not None and not isinstance(target, str):
-            kwargs.setdefault("matrix", target)
-            target = None
+        if "matrix" in kwargs and kwargs["matrix"] is not None:
+            raise DerivationRefusal(
+                "approximate(method='sparsify') on a Derivation rewrites a "
+                "constant Table embedded in the kernel in-place and refuses "
+                "external `matrix=...` (which would discard the kernel body). "
+                "Call standalone sparse_matvec(matrix=...) to synthesize a new "
+                "kernel from a raw matrix."
+            )
+        kwargs.pop("matrix", None)
         sparse_mode = str(kwargs.get("mode", "relative")).strip().lower()
         if sparse_mode == "structural":
             tol_eff = 0.0 if tol is None else float(tol)
-            res = structured.sparse_matvec(
-                deriv.kernel, table=target, tol=tol_eff, **kwargs
+            res_sp = structured.sparsify_table(
+                deriv.kernel, target=target, tol=tol_eff, **kwargs
             )
             return ingest_result(
-                deriv, res, verb="approximate", method="sparsify", target=target
+                deriv, res_sp, verb="approximate", method="sparsify", target=target
             )
         tol_f = _require_tol(tol, m)
-        res = structured.sparse_matvec(
-            deriv.kernel, table=target, tol=tol_f, **kwargs
+        res_sp = structured.sparsify_table(
+            deriv.kernel, target=target, tol=tol_f, **kwargs
         )
         return ingest_result(
             deriv,
-            res,
+            res_sp,
             verb="approximate",
             method="sparsify",
             target=target,

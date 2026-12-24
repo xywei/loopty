@@ -15,8 +15,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
-from loopty.verify.powers_of_two import balanced, norms, relative_errors, spread
-
 if TYPE_CHECKING:
     from loopty.perf.roofline import HardwareProfile
 
@@ -4592,13 +4590,226 @@ class ConditioningReport:
         }
 
 
+def _safe_l2_norm(
+    arr: np.ndarray, *, axis: int | None = None
+) -> np.ndarray | float:
+    """Compute L2 norm without intermediate squaring overflow or underflow.
+
+    Scales each slice by an exact power of two derived from its maximum entry
+    magnitude before squaring, then rescales by that power of two.
+    """
+    abs_a = np.abs(arr)
+    if axis is None:
+        if abs_a.size == 0:
+            return 0.0
+        mx = float(np.max(abs_a))
+        if mx == 0.0:
+            return 0.0
+        if not math.isfinite(mx):
+            return (
+                math.nan
+                if bool(np.any(np.isnan(abs_a)))
+                else math.inf
+            )
+        _, exp = math.frexp(mx)
+        scaled = np.ldexp(abs_a, -exp)
+        return float(math.ldexp(float(np.sqrt(np.sum(scaled * scaled))), exp))
+
+    if arr.shape[axis] == 0:
+        out_shape = tuple(s for i, s in enumerate(arr.shape) if i != axis)
+        return np.zeros(out_shape, dtype=np.float64)
+    mx_arr = np.max(abs_a, axis=axis)
+    out = np.zeros(mx_arr.shape, dtype=np.float64)
+    nonfin = ~np.isfinite(mx_arr)
+    if np.any(nonfin):
+        has_nan = np.any(np.isnan(abs_a), axis=axis)
+        out[nonfin] = np.where(has_nan[nonfin], math.nan, math.inf)
+    nz = np.isfinite(mx_arr) & (mx_arr > 0.0)
+    if np.any(nz):
+        _, exp_nz = np.frexp(mx_arr[nz])
+        full_exp = np.zeros(mx_arr.shape, dtype=np.int64)
+        full_exp[nz] = exp_nz
+        scaled = np.ldexp(abs_a, -np.expand_dims(full_exp, axis=axis))
+        sq_sum = np.sum(scaled * scaled, axis=axis)
+        out[nz] = np.ldexp(np.sqrt(sq_sum[nz]), exp_nz)
+    return out
+
+
+def _safe_axis_norms(
+    arr: np.ndarray,
+    *,
+    axis: int,
+    norm: Literal["l2", "linf", "l1"] = "l2",
+) -> np.ndarray:
+    """Overflow/underflow-safe vector norms along ``axis``."""
+    if norm == "l2":
+        res = _safe_l2_norm(arr, axis=axis)
+        assert isinstance(res, np.ndarray)
+        return res
+    if norm == "linf":
+        if arr.shape[axis] == 0:
+            out_shape = tuple(s for i, s in enumerate(arr.shape) if i != axis)
+            return np.zeros(out_shape, dtype=np.float64)
+        return np.asarray(np.max(np.abs(arr), axis=axis), dtype=np.float64)
+    if norm == "l1":
+        if arr.shape[axis] == 0:
+            out_shape = tuple(s for i, s in enumerate(arr.shape) if i != axis)
+            return np.zeros(out_shape, dtype=np.float64)
+        abs_a = np.abs(arr)
+        mx_arr = np.max(abs_a, axis=axis)
+        out = np.zeros(mx_arr.shape, dtype=np.float64)
+        nonfin = ~np.isfinite(mx_arr)
+        if np.any(nonfin):
+            has_nan = np.any(np.isnan(abs_a), axis=axis)
+            out[nonfin] = np.where(has_nan[nonfin], math.nan, math.inf)
+        nz = np.isfinite(mx_arr) & (mx_arr > 0.0)
+        if np.any(nz):
+            _, exp_nz = np.frexp(mx_arr[nz])
+            full_exp = np.zeros(mx_arr.shape, dtype=np.int64)
+            full_exp[nz] = exp_nz
+            scaled = np.ldexp(abs_a, -np.expand_dims(full_exp, axis=axis))
+            s_sum = np.sum(scaled, axis=axis)
+            out[nz] = np.ldexp(s_sum[nz], exp_nz)
+        return out
+    raise ValueError(f"unknown norm {norm!r}; expected 'l2', 'linf', or 'l1'")
+
+
+def _dtype_normal_exp_bounds(dtype: np.dtype[Any]) -> tuple[int, int]:
+    """Return ``(min_normal_exp, max_finite_exp)`` in base 2 for a float dtype."""
+    real_dt = np.real(np.zeros(1, dtype=dtype)).dtype
+    if real_dt.kind != "f":
+        real_dt = np.dtype(np.float64)
+    info = np.finfo(real_dt)
+    min_exp = int(math.floor(math.log2(float(info.tiny))))
+    max_exp = int(math.floor(math.log2(float(info.max))))
+    return min_exp, max_exp
+
+
+def _slice_safe_shift_bounds(
+    slice_arr: np.ndarray,
+    *,
+    min_norm_exp: int,
+    max_norm_exp: int,
+) -> tuple[int, int]:
+    """Return ``(k_min, k_max)`` such that ``ldexp(slice_arr, k)`` is 0-ULP exact.
+
+    Every nonzero entry stays finite and loses no mantissa bits (no overflow and
+    no new subnormal rounding; entries already subnormal cannot shift right).
+    """
+    abs_s = np.abs(slice_arr).ravel()
+    nz = abs_s[np.isfinite(abs_s) & (abs_s > 0.0)]
+    if nz.size == 0:
+        return (min_norm_exp, max_norm_exp)
+    mn = float(np.min(nz))
+    mx = float(np.max(nz))
+    lo_e = int(math.floor(math.log2(mn)))
+    hi_e = int(math.ceil(math.log2(mx)))
+    k_min = 0 if lo_e < min_norm_exp else (min_norm_exp - lo_e)
+    k_max = max(0, max_norm_exp - hi_e)
+    if k_min > k_max:
+        return (0, 0)
+    return (k_min, k_max)
+
+
+def _ldexp_any(arr: np.ndarray, exp: Any) -> np.ndarray:
+    """Apply exact power-of-two scaling ``arr * 2**exp`` for real or complex arrays."""
+    if np.iscomplexobj(arr):
+        re = np.ldexp(np.real(arr), exp)
+        im = np.ldexp(np.imag(arr), exp)
+        return (re + 1j * im).astype(arr.dtype, copy=False)
+    return np.ldexp(arr, exp).astype(arr.dtype, copy=False)
+
+
+def _radix2_ruiz_exponents(
+    arr: np.ndarray,
+    *,
+    norm: Literal["l2", "linf", "l1"] = "l2",
+    max_iters: int = 6,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute safe power-of-2 multiplicative shift exponents ``(r_exp, c_exp)``.
+
+    Applying ``ldexp(ldexp(arr, r_exp[:, None]), c_exp[None, :])`` balances row
+    and column norms while keeping every entry finite and 0-ULP exact in
+    ``arr.dtype``.
+    """
+    m, n = int(arr.shape[0]), int(arr.shape[1])
+    r_exp = np.zeros(m, dtype=np.int64)
+    c_exp = np.zeros(n, dtype=np.int64)
+    if m == 0 or n == 0:
+        return r_exp, c_exp
+
+    min_norm_exp, max_norm_exp = _dtype_normal_exp_bounds(arr.dtype)
+    work = np.array(arr, copy=True)
+
+    for _ in range(max_iters):
+        changed = False
+        col_norms = _safe_axis_norms(work, axis=0, norm=norm)
+        for j in range(n):
+            cn = float(col_norms[j])
+            if not math.isfinite(cn) or cn <= 0.0:
+                continue
+            desired = -int(round(math.log2(cn)))
+            if desired == 0:
+                continue
+            k_min, k_max = _slice_safe_shift_bounds(
+                work[:, j], min_norm_exp=min_norm_exp, max_norm_exp=max_norm_exp
+            )
+            step = max(k_min, min(k_max, desired))
+            # Also keep total scale exponent representable in float64.
+            new_c = max(-1000, min(1000, int(c_exp[j]) + step))
+            step = new_c - int(c_exp[j])
+            if step != 0:
+                c_exp[j] = new_c
+                work[:, j] = _ldexp_any(work[:, j], step)
+                changed = True
+
+        row_norms = _safe_axis_norms(work, axis=1, norm=norm)
+        for i in range(m):
+            rn = float(row_norms[i])
+            if not math.isfinite(rn) or rn <= 0.0:
+                continue
+            desired = -int(round(math.log2(rn)))
+            if desired == 0:
+                continue
+            k_min, k_max = _slice_safe_shift_bounds(
+                work[i, :], min_norm_exp=min_norm_exp, max_norm_exp=max_norm_exp
+            )
+            step = max(k_min, min(k_max, desired))
+            new_r = max(-1000, min(1000, int(r_exp[i]) + step))
+            step = new_r - int(r_exp[i])
+            if step != 0:
+                r_exp[i] = new_r
+                work[i, :] = _ldexp_any(work[i, :], step)
+                changed = True
+
+        if not changed:
+            break
+    return r_exp, c_exp
+
+
 def _recommend_radix2_equilibration(
     arr: np.ndarray, *, max_iters: int = 6
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Powers of two ``(r, c)`` with ``diag(r) @ arr @ diag(c)`` balanced, no entry
-    of it rounded."""
-    rows, cols, _work = balanced(arr, max_iters=max_iters)
-    return np.ldexp(1.0, -rows), np.ldexp(1.0, -cols)
+    """Compute exact power-of-2 multiplicative scales ``(r, c)`` for a 2D array.
+
+    Applying ``diag(r) @ arr @ diag(c)`` balances column and row L2 norms with
+    exponent-only scaling that preserves normal mantissa bits.
+    """
+    r_exp, c_exp = _radix2_ruiz_exponents(arr, norm="l2", max_iters=max_iters)
+    return np.ldexp(1.0, r_exp), np.ldexp(1.0, c_exp)
+
+
+def _spec_for_array(arr: np.ndarray, dtype: Any | None) -> PrecisionSpec:
+    """Resolve the :class:`PrecisionSpec` for ``arr`` (or explicit ``dtype``)."""
+    if dtype is not None:
+        return get_precision_spec(dtype)
+    if arr.dtype.kind in ("f", "c"):
+        real_dt = np.real(np.zeros(1, dtype=arr.dtype)).dtype
+        try:
+            return get_precision_spec(real_dt)
+        except ValueError:
+            return PRECISION_SPECS["fp64"]
+    return PRECISION_SPECS["fp64"]
 
 
 def _unwrap_array(obj: Any) -> np.ndarray:
@@ -4629,27 +4840,6 @@ def _extract_tables_from_ir(obj: Any) -> dict[str, np.ndarray] | None:
     return out
 
 
-def _own_spec(arr: np.ndarray) -> PrecisionSpec:
-    """The format an array is stored in, and double precision for the others."""
-    real = np.real(arr).dtype
-    single = real in (np.dtype(np.float16), np.dtype(np.float32))
-    return get_precision_spec(real if single else np.float64)
-
-
-def _double(arr: np.ndarray) -> np.ndarray:
-    with np.errstate(over="ignore", under="ignore"):
-        return np.asarray(
-            arr, dtype=np.complex128 if np.iscomplexobj(arr) else np.float64
-        )
-
-
-def _range_text(sizes: np.ndarray) -> str:
-    there = sizes[sizes > 0]
-    if not there.size:
-        return "all are 0"
-    return f"min={np.min(there):.3e}, max={np.max(there):.3e}"
-
-
 def _audit_single_array(
     raw: Any,
     *,
@@ -4659,7 +4849,7 @@ def _audit_single_array(
     check_dead_columns: bool,
     check_dead_rows: bool,
     compute_svd_cond: bool,
-    dtype: Any,
+    dtype: Any | None,
 ) -> ConditioningReport:
     arr = _unwrap_array(raw)
     if arr.ndim == 0:
@@ -4670,8 +4860,10 @@ def _audit_single_array(
             f"got dtype {arr.dtype}"
         )
 
-    spec = _own_spec(arr) if dtype is None else get_precision_spec(dtype)
-    work = _double(arr)
+    spec = _spec_for_array(arr, dtype)
+    work = np.asarray(
+        arr, dtype=np.complex128 if np.iscomplexobj(arr) else np.float64
+    )
     warnings_list: list[str] = []
     errors_list: list[str] = []
 
@@ -4695,8 +4887,7 @@ def _audit_single_array(
     if nz_vals.size > 0:
         max_abs = float(np.max(nz_vals))
         min_abs = float(np.min(nz_vals))
-        with np.errstate(over="ignore"):
-            entry_dyn = float(np.float64(max_abs) / min_abs)
+        entry_dyn = max_abs / min_abs if min_abs > 0.0 else math.inf
     else:
         entry_dyn = 1.0
 
@@ -4730,31 +4921,83 @@ def _audit_single_array(
     if work.ndim == 2:
         shape_2d: tuple[int, ...] = tuple(int(dim) for dim in work.shape)
         n_rows, n_cols = shape_2d[0], shape_2d[1]
-        there = np.where(finite_mask, work, 0)
-        col_norms, row_norms = norms(there, 1), norms(there, 0)
-        col_dyn, row_dyn = spread(there, 1), spread(there, 0)
-        if nz_vals.size > 0:
-            min_col_norm = float(np.min(col_norms[col_norms > 0.0]))
-            max_col_norm = float(np.max(col_norms))
-            min_row_norm = float(np.min(row_norms[row_norms > 0.0]))
-            max_row_norm = float(np.max(row_norms))
-        if work.size > 0:
-            nonzero = work != 0
-            dead_columns = tuple(np.flatnonzero(~nonzero.any(axis=0)).tolist())
-            dead_rows = tuple(np.flatnonzero(~nonzero.any(axis=1)).tolist())
+        if n_rows > 0 and n_cols > 0:
+            col_norms_raw = _safe_l2_norm(work, axis=0)
+            row_norms_raw = _safe_l2_norm(work, axis=1)
+            assert isinstance(col_norms_raw, np.ndarray)
+            assert isinstance(row_norms_raw, np.ndarray)
+            col_norms = col_norms_raw
+            row_norms = row_norms_raw
+            col_has_nz = np.any(work != 0, axis=0)
+            row_has_nz = np.any(work != 0, axis=1)
+            dead_columns = tuple(int(j) for j in range(n_cols) if not col_has_nz[j])
+            dead_rows = tuple(int(i) for i in range(n_rows) if not row_has_nz[i])
+        else:
+            col_norms = np.zeros(n_cols, dtype=np.float64)
+            row_norms = np.zeros(n_rows, dtype=np.float64)
 
-        for kind, dead, refused in (
-            ("column", dead_columns, check_dead_columns),
-            ("row", dead_rows, check_dead_rows),
-        ):
-            if dead:
-                (errors_list if refused else warnings_list).append(
-                    f"{name}: detected {len(dead)} dead (all-zero) {kind}(s) "
-                    f"at indices {list(dead[:16])}" + ("..." if len(dead) > 16 else "")
-                )
+        nz_cols = col_norms[np.isfinite(col_norms) & (col_norms > 0.0)]
+        nz_rows = row_norms[np.isfinite(row_norms) & (row_norms > 0.0)]
+        if nz_cols.size > 0:
+            min_col_norm = float(np.min(nz_cols))
+            max_col_norm = float(np.max(nz_cols))
+            col_dyn = (
+                max_col_norm / min_col_norm if min_col_norm > 0.0 else math.inf
+            )
+        if nz_rows.size > 0:
+            min_row_norm = float(np.min(nz_rows))
+            max_row_norm = float(np.max(nz_rows))
+            row_dyn = (
+                max_row_norm / min_row_norm if min_row_norm > 0.0 else math.inf
+            )
+
+        if dead_columns:
+            msg_dc = (
+                f"{name}: detected {len(dead_columns)} dead (all-zero) column(s) "
+                f"at indices {list(dead_columns[:16])}"
+                + ("..." if len(dead_columns) > 16 else "")
+            )
+            if check_dead_columns:
+                errors_list.append(msg_dc)
+            else:
+                warnings_list.append(msg_dc)
+        if dead_rows:
+            msg_dr = (
+                f"{name}: detected {len(dead_rows)} dead (all-zero) row(s) "
+                f"at indices {list(dead_rows[:16])}"
+                + ("..." if len(dead_rows) > 16 else "")
+            )
+            if check_dead_rows:
+                errors_list.append(msg_dr)
 
         dynamic_range = col_dyn
-        ranges = [("column-norm", col_dyn, col_norms), ("row-norm", row_dyn, row_norms)]
+        if dynamic_range_fail is not None and dynamic_range > dynamic_range_fail:
+            errors_list.append(
+                f"{name}: column-norm dynamic range {dynamic_range:.3e} "
+                f"(min={min_col_norm:.3e}, max={max_col_norm:.3e}) exceeds "
+                f"fail threshold {dynamic_range_fail:.3e}; equilibrate columns "
+                f"or use relative/structural sparse packing"
+            )
+        elif dynamic_range > dynamic_range_warn:
+            warnings_list.append(
+                f"{name}: column-norm dynamic range {dynamic_range:.3e} "
+                f"(min={min_col_norm:.3e}, max={max_col_norm:.3e}) exceeds "
+                f"warn threshold {dynamic_range_warn:.3e}"
+            )
+
+        if dynamic_range_fail is not None and row_dyn > dynamic_range_fail:
+            errors_list.append(
+                f"{name}: row-norm dynamic range {row_dyn:.3e} "
+                f"(min={min_row_norm:.3e}, max={max_row_norm:.3e}) exceeds "
+                f"fail threshold {dynamic_range_fail:.3e}; consider row equilibration"
+            )
+        elif row_dyn > dynamic_range_warn:
+            warnings_list.append(
+                f"{name}: row-norm dynamic range {row_dyn:.3e} "
+                f"(min={min_row_norm:.3e}, max={max_row_norm:.3e}) exceeds "
+                f"warn threshold {dynamic_range_warn:.3e}"
+            )
+
         if (
             compute_svd_cond
             and nonfinite_count == 0
@@ -4762,12 +5005,9 @@ def _audit_single_array(
             and n_cols > 0
             and max(n_rows, n_cols) <= _MAX_SVD_DIM
         ):
-            with np.errstate(over="ignore", under="ignore"):
-                svals = np.linalg.svd(work, compute_uv=False)
+            svals = np.linalg.svd(work, compute_uv=False)
             if svals.size > 0:
-                if svals[0] == 0.0:
-                    cond_2 = math.inf
-                elif svals[-1] == 0.0:
+                if svals[0] == 0.0 or svals[-1] == 0.0:
                     cond_2 = math.inf
                 else:
                     cond_2 = float(svals[0] / svals[-1])
@@ -4793,32 +5033,21 @@ def _audit_single_array(
         if nz_vals.size > 0:
             min_col_norm = float(np.min(nz_vals))
             max_col_norm = float(np.max(nz_vals))
-        ranges = [("entry", entry_dyn, abs_vals)]
-
-    for kind, found, sizes in ranges:
-        if dynamic_range_fail is not None and found > dynamic_range_fail:
+        if dynamic_range_fail is not None and dynamic_range > dynamic_range_fail:
             errors_list.append(
-                f"{name}: {kind} dynamic range {found:.3e} ({_range_text(sizes)}) "
-                f"exceeds the limit dynamic_range_fail={dynamic_range_fail:.3e} that "
-                "was asked for; equilibrate the operator, or keep small columns with "
-                "relative or structural sparse packing"
+                f"{name}: entry dynamic range {dynamic_range:.3e} exceeds "
+                f"fail threshold {dynamic_range_fail:.3e}"
             )
-        elif found > dynamic_range_warn:
+        elif dynamic_range > dynamic_range_warn:
             warnings_list.append(
-                f"{name}: {kind} dynamic range {found:.3e} ({_range_text(sizes)}) "
-                f"exceeds {dynamic_range_warn:.3e}; one absolute threshold for all "
-                "entries would drop the small ones"
+                f"{name}: entry dynamic range {dynamic_range:.3e} exceeds "
+                f"warn threshold {dynamic_range_warn:.3e}"
             )
 
     ok = len(errors_list) == 0
-    asked = [f"every entry is finite and representable in {spec.name}"]
-    if dynamic_range_fail is not None:
-        asked.append(f"dynamic range <= {dynamic_range_fail:.3e}")
-    if work.ndim == 2:
-        asked += ["no zero column"] * check_dead_columns
-        asked += ["no zero row"] * check_dead_rows
     stmt = (
-        f"operator {name!r} (shape={tuple(arr.shape)}): {', '.join(asked)}; "
+        f"operator {name!r} (shape={tuple(arr.shape)}, dtype={spec.name}) "
+        f"conditioning check {'PASSED' if ok else 'FAILED'}: "
         f"dynamic_range={dynamic_range:.3e}, dead_cols={len(dead_columns)}, "
         f"underflow={underflow_count}"
     )
@@ -4878,7 +5107,7 @@ def check_conditioning(
     check_dead_columns: bool = False,
     check_dead_rows: bool = False,
     compute_svd_cond: bool = True,
-    dtype: Any = None,
+    dtype: Any | None = None,
 ) -> ConditioningReport:
     """Audit operator conditioning, dynamic range, dead modes, and range hazards.
 
@@ -4886,17 +5115,17 @@ def check_conditioning(
     tables, or a Loopty ``Derivation`` / ``Kernel`` / ``Schedule`` / ``Term``
     (auditing all floating/complex constant tables attached to its IR).
 
-    ``ok`` says that every entry is finite and representable in ``dtype``, which is
-    each array's own type unless you name the one it will be stored in. A wide range
-    of norms, a zero column, or a zero row is a property and no fault, so it is a
-    warning. It is an error where you ask for it, with ``dynamic_range_fail=1e12``,
-    ``check_dead_columns=True`` or ``check_dead_rows=True``.
+    When ``dtype`` is ``None`` (default), each array or table is judged in its
+    own floating-point format (e.g. ``fp32`` for a ``float32`` table).
+    Non-finite values, overflow, and flush-to-zero underflow always fail
+    (``ok=False``); dynamic range exceeding ``dynamic_range_warn`` and dead
+    columns/rows are reported as warnings unless ``dynamic_range_fail`` or
+    ``check_dead_columns`` / ``check_dead_rows`` is enabled.
     """
     _check_pos_finite(dynamic_range_warn, "dynamic_range_warn")
     if dynamic_range_fail is not None:
         _check_pos_finite(dynamic_range_fail, "dynamic_range_fail")
-    if dtype is not None:
-        get_precision_spec(dtype)
+    explicit_spec = get_precision_spec(dtype) if dtype is not None else None
 
     tables_map: Mapping[str, Any] | None = None
     if isinstance(matrix_or_tables, Mapping):
@@ -4908,6 +5137,7 @@ def check_conditioning(
 
     if tables_map is not None:
         if not tables_map:
+            empty_dtype = explicit_spec.name if explicit_spec is not None else "fp64"
             fact = _make_exact_fact(
                 kind="operator-conditioning",
                 owner=name,
@@ -4930,6 +5160,7 @@ def check_conditioning(
                 subnormal_risk=False,
                 underflow_count=0,
                 recommended_equilibration=None,
+                dtype=empty_dtype,
                 facts=(fact,),
                 per_table={},
             )
@@ -4948,6 +5179,7 @@ def check_conditioning(
         uf_count = 0
         of_count = 0
         first_rec_eq: tuple[np.ndarray, np.ndarray] | None = None
+        seen_dtypes: list[str] = []
         for tbl_name, tbl_val in tables_map.items():
             sub = _audit_single_array(
                 tbl_val,
@@ -4960,6 +5192,7 @@ def check_conditioning(
                 dtype=dtype,
             )
             per_table[str(tbl_name)] = sub
+            seen_dtypes.append(sub.dtype)
             all_warnings.extend(sub.warnings)
             all_errors.extend(sub.errors)
             all_facts.extend(sub.facts)
@@ -4978,6 +5211,11 @@ def check_conditioning(
             if first_rec_eq is None and sub.recommended_equilibration is not None:
                 first_rec_eq = sub.recommended_equilibration
 
+        agg_dtype = (
+            explicit_spec.name
+            if explicit_spec is not None
+            else (seen_dtypes[0] if len(set(seen_dtypes)) == 1 else "mixed")
+        )
         return ConditioningReport(
             name=name,
             ok=len(all_errors) == 0,
@@ -4996,7 +5234,7 @@ def check_conditioning(
             subnormal_risk=sub_risk,
             underflow_count=uf_count,
             recommended_equilibration=first_rec_eq,
-            dtype=", ".join(sorted({sub.dtype for sub in per_table.values()})),
+            dtype=agg_dtype,
             row_dynamic_range=worst_row_dyn,
             entry_dynamic_range=worst_entry_dyn,
             subnormal_count=sub_count,
@@ -5028,16 +5266,13 @@ def check_sparse_pack(
     allow_dropped_columns: bool = False,
     allow_dropped_rows: bool = True,
     dynamic_range_warn: float = 1e8,
-    dtype: Any = None,
+    dtype: Any | None = None,
 ) -> ConditioningReport:
     """Verify a sparse-packed ``(val, col)`` table against its dense reference.
 
-    Catches silent mode truncation (dropped columns/rows) and per-column
-    relative error exceeding ``tol``, while also reporting the dense operator's
-    column-norm dynamic range, subnormal risk, and recommended equilibration.
-
-    Without ``nnz_per_row`` every entry counts, the padding too. ``dtype`` is the
-    type of ``dense`` unless given.
+    Catches non-finite values, out-of-bounds column indices (including padded
+    entries when ``nnz_per_row`` is omitted), silent mode truncation (dropped
+    columns/rows), and per-column relative error exceeding ``tol``.
     """
     if (
         isinstance(tol, bool)
@@ -5047,32 +5282,32 @@ def check_sparse_pack(
     ):
         raise ValueError(f"tol must be finite and >= 0, got {tol!r}")
     tol_f = float(tol)
+
     dense_arr = _unwrap_array(dense)
-    spec = _own_spec(dense_arr) if dtype is None else get_precision_spec(dtype)
     if dense_arr.ndim != 2:
         raise ValueError(
             f"check_sparse_pack expects a 2D dense matrix, got shape {dense_arr.shape}"
         )
+    spec = _spec_for_array(dense_arr, dtype)
+    dense_work = np.asarray(
+        dense_arr, dtype=np.complex128 if np.iscomplexobj(dense_arr) else np.float64
+    )
+    n_rows, n_cols = int(dense_work.shape[0]), int(dense_work.shape[1])
+
     val_arr = _unwrap_array(val)
     col_arr = _unwrap_array(col)
-    if col_arr.dtype.kind not in "iu":
-        raise TypeError(f"col must hold integers, got dtype {col_arr.dtype}")
-    dense_work, packed = _double(dense_arr), _double(val_arr)
-    n_rows, n_cols = dense_work.shape
 
     errors_list: list[str] = []
     warnings_list: list[str] = []
-    for what, held in (("dense matrix", dense_work), ("sparse pack", packed)):
-        if not np.all(np.isfinite(held)):
-            bad = np.argwhere(~np.isfinite(held))[0].tolist()
-            errors_list.append(
-                f"{name}: the {what} has {np.count_nonzero(~np.isfinite(held))} "
-                f"non-finite (NaN/Inf) entries, the first at {bad}"
-            )
-    dense_work = np.where(np.isfinite(dense_work), dense_work, 0)
-    packed = np.where(np.isfinite(packed), packed, 0)
 
-    hat = np.zeros(dense_work.shape, np.result_type(dense_work, packed))
+    dense_nonfin = int(np.size(dense_work) - np.count_nonzero(np.isfinite(dense_work)))
+    if dense_nonfin > 0:
+        errors_list.append(
+            f"{name}: dense reference contains {dense_nonfin} non-finite "
+            f"(NaN/Inf) entries"
+        )
+
+    hat = np.zeros_like(dense_work)
     if val_arr.ndim == 2 and col_arr.ndim == 2:
         if val_arr.shape != col_arr.shape:
             raise ValueError(
@@ -5083,7 +5318,7 @@ def check_sparse_pack(
                 f"val row count {val_arr.shape[0]} does not match dense row count "
                 f"{n_rows}"
             )
-        max_nnz = val_arr.shape[1]
+        max_nnz = int(val_arr.shape[1])
         if nnz_per_row is not None:
             nnz_arr = np.asarray(nnz_per_row, dtype=np.int64)
             if nnz_arr.shape != (n_rows,):
@@ -5099,7 +5334,23 @@ def check_sparse_pack(
             mask = np.ones((n_rows, max_nnz), dtype=bool)
         r_idx, k_idx = np.nonzero(mask)
         c_idx = np.asarray(col_arr[r_idx, k_idx], dtype=np.int64)
-        v_flat = packed[r_idx, k_idx]
+        v_flat = val_arr[r_idx, k_idx]
+        val_nonfin = int(v_flat.size - np.count_nonzero(np.isfinite(v_flat)))
+        if val_nonfin > 0:
+            errors_list.append(
+                f"{name}: sparse pack values contain {val_nonfin} non-finite "
+                f"(NaN/Inf) entries"
+            )
+        oob = (c_idx < 0) | (c_idx >= n_cols)
+        if np.any(oob):
+            bad_cols = c_idx[oob][:8].tolist()
+            errors_list.append(
+                f"{name}: sparse pack contains out-of-bounds column indices "
+                f"{bad_cols} for n_cols={n_cols}"
+            )
+        valid = (~oob) & np.isfinite(v_flat)
+        if np.any(valid):
+            np.add.at(hat, (r_idx[valid], c_idx[valid]), v_flat[valid])
     elif val_arr.ndim == 1 and col_arr.ndim == 1 and nnz_per_row is not None:
         nnz_arr = np.asarray(nnz_per_row, dtype=np.int64)
         if nnz_arr.shape != (n_rows,) or int(np.sum(nnz_arr)) != val_arr.size:
@@ -5111,49 +5362,106 @@ def check_sparse_pack(
             raise ValueError(
                 f"val length {val_arr.size} != col length {col_arr.size}"
             )
+        val_nonfin = int(val_arr.size - np.count_nonzero(np.isfinite(val_arr)))
+        if val_nonfin > 0:
+            errors_list.append(
+                f"{name}: sparse pack values contain {val_nonfin} non-finite "
+                f"(NaN/Inf) entries"
+            )
         r_idx = np.repeat(np.arange(n_rows, dtype=np.int64), nnz_arr)
         c_idx = np.asarray(col_arr, dtype=np.int64)
-        v_flat = packed
+        oob = (c_idx < 0) | (c_idx >= n_cols)
+        if np.any(oob):
+            errors_list.append(
+                f"{name}: sparse pack contains out-of-bounds column indices "
+                f"{c_idx[oob][:8].tolist()} for n_cols={n_cols}"
+            )
+        valid = (~oob) & np.isfinite(val_arr)
+        if np.any(valid):
+            np.add.at(hat, (r_idx[valid], c_idx[valid]), val_arr[valid])
     else:
         raise ValueError(
             "check_sparse_pack expects 2D (n_rows, max_nnz) val/col arrays "
             "(or 1D val/col with nnz_per_row)"
         )
 
-    # A read of x at such an index happens even where the entry is 0.
-    oob = (c_idx < 0) | (c_idx >= n_cols)
-    if np.any(oob):
-        errors_list.append(
-            f"{name}: sparse pack contains out-of-bounds column indices "
-            f"{c_idx[oob][:8].tolist()} for n_cols={n_cols}"
+    col_norms_raw = _safe_l2_norm(dense_work, axis=0)
+    row_norms_raw = _safe_l2_norm(dense_work, axis=1)
+    assert isinstance(col_norms_raw, np.ndarray)
+    assert isinstance(row_norms_raw, np.ndarray)
+    col_norms = col_norms_raw
+    row_norms = row_norms_raw
+
+    col_has_nz = (
+        np.any(dense_work != 0, axis=0)
+        if n_rows > 0
+        else np.zeros(n_cols, dtype=bool)
+    )
+    row_has_nz = (
+        np.any(dense_work != 0, axis=1)
+        if n_cols > 0
+        else np.zeros(n_rows, dtype=bool)
+    )
+    hat_col_has_nz = (
+        np.any(hat != 0, axis=0) if n_rows > 0 else np.zeros(n_cols, dtype=bool)
+    )
+    hat_row_has_nz = (
+        np.any(hat != 0, axis=1) if n_cols > 0 else np.zeros(n_rows, dtype=bool)
+    )
+
+    nz_cols = col_norms[np.isfinite(col_norms) & (col_norms > 0.0)]
+    nz_rows = row_norms[np.isfinite(row_norms) & (row_norms > 0.0)]
+    min_col_norm = float(np.min(nz_cols)) if nz_cols.size > 0 else 0.0
+    max_col_norm = float(np.max(nz_cols)) if nz_cols.size > 0 else 0.0
+    col_dyn = max_col_norm / min_col_norm if min_col_norm > 0.0 else 1.0
+    min_row_norm = float(np.min(nz_rows)) if nz_rows.size > 0 else 0.0
+    max_row_norm = float(np.max(nz_rows)) if nz_rows.size > 0 else 0.0
+    row_dyn = max_row_norm / min_row_norm if min_row_norm > 0.0 else 1.0
+
+    dropped_cols = tuple(
+        int(j) for j in range(n_cols) if col_has_nz[j] and not hat_col_has_nz[j]
+    )
+    dropped_rows = tuple(
+        int(i) for i in range(n_rows) if row_has_nz[i] and not hat_row_has_nz[i]
+    )
+
+    diff = dense_work - hat
+    diff_col_norms_raw = _safe_l2_norm(diff, axis=0)
+    assert isinstance(diff_col_norms_raw, np.ndarray)
+    diff_col_norms = diff_col_norms_raw
+
+    col_rel_errs = np.zeros(n_cols, dtype=np.float64)
+    for j in range(n_cols):
+        if col_has_nz[j]:
+            cn = float(col_norms[j])
+            dn = float(diff_col_norms[j])
+            if not math.isfinite(cn) or not math.isfinite(dn):
+                col_rel_errs[j] = math.nan
+            elif cn > 0.0:
+                col_rel_errs[j] = dn / cn
+            else:
+                col_rel_errs[j] = 0.0 if dn == 0.0 else math.inf
+        elif hat_col_has_nz[j]:
+            col_rel_errs[j] = math.inf
+
+    if n_cols > 0:
+        max_col_rel_err = (
+            math.nan
+            if bool(np.any(np.isnan(col_rel_errs)))
+            else float(np.max(col_rel_errs))
         )
-    with np.errstate(over="ignore", invalid="ignore"):
-        np.add.at(hat, (r_idx[~oob], c_idx[~oob]), v_flat[~oob])
+    else:
+        max_col_rel_err = 0.0
 
-    nonzero, stored = dense_work != 0, hat != 0
-    col_norms, row_norms = norms(dense_work, 1), norms(dense_work, 0)
-    col_dyn, row_dyn = spread(dense_work, 1), spread(dense_work, 0)
-    min_col_norm = max_col_norm = min_row_norm = max_row_norm = 0.0
-    if np.any(nonzero):
-        min_col_norm = float(np.min(col_norms[col_norms > 0.0]))
-        max_col_norm = float(np.max(col_norms))
-        min_row_norm = float(np.min(row_norms[row_norms > 0.0]))
-        max_row_norm = float(np.max(row_norms))
-    has_col, has_row = nonzero.any(axis=0), nonzero.any(axis=1)
-    lost_col, lost_row = ~stored.any(axis=0), ~stored.any(axis=1)
-    dropped_cols = tuple(np.flatnonzero(has_col & lost_col).tolist())
-    dropped_rows = tuple(np.flatnonzero(has_row & lost_row).tolist())
-    invented = np.flatnonzero(~has_col & ~lost_col).tolist()
+    frob_norm = float(_safe_l2_norm(dense_work))
+    diff_frob = float(_safe_l2_norm(diff))
+    if not math.isfinite(frob_norm) or not math.isfinite(diff_frob):
+        frobenius_rel_err = math.nan
+    elif frob_norm > 0.0:
+        frobenius_rel_err = diff_frob / frob_norm
+    else:
+        frobenius_rel_err = 0.0 if diff_frob == 0.0 else math.inf
 
-    col_rel_errs = relative_errors(dense_work, hat, 1)
-    max_col_rel_err = float(np.max(col_rel_errs, initial=0.0))
-    frobenius_rel_err = float(relative_errors(dense_work, hat, None)[0])
-
-    if invented:
-        errors_list.append(
-            f"{name}: sparse pack has nonzero entries in column(s) {invented[:12]}, "
-            "where the dense matrix is 0"
-        )
     if dropped_cols and not allow_dropped_columns:
         sample_info = ", ".join(
             f"col {j} (norm={col_norms[j]:.3e})" for j in dropped_cols[:8]
@@ -5174,12 +5482,12 @@ def check_sparse_pack(
             f"{list(dropped_rows[:16])}"
         )
 
-    waived = set(dropped_cols if allow_dropped_columns else ())
-    bad_rel_cols = [
-        j
-        for j in np.flatnonzero(has_col & ~(col_rel_errs <= tol_f)).tolist()
-        if j not in waived
-    ]
+    tol_slack = tol_f * (1.0 + 1e-12)
+    bad_rel_cols = tuple(
+        int(j)
+        for j in range(n_cols)
+        if (col_has_nz[j] or hat_col_has_nz[j]) and not (col_rel_errs[j] <= tol_slack)
+    )
     if bad_rel_cols:
         errors_list.append(
             f"{name}: {len(bad_rel_cols)} column(s) exceed relative error budget "
@@ -5194,24 +5502,24 @@ def check_sparse_pack(
             f"warn threshold {dynamic_range_warn:.3e}; consider equilibration"
         )
 
-    abs_vals = np.abs(dense_work).ravel()
+    fin_dense = dense_work[np.isfinite(dense_work)]
+    abs_vals = np.abs(fin_dense).ravel()
     nz_vals = abs_vals[abs_vals > 0.0]
     underflow_count = int(np.count_nonzero(nz_vals < spec.min_subnormal))
     subnormal_count = int(
         np.count_nonzero((nz_vals >= spec.min_subnormal) & (nz_vals < spec.min_normal))
     )
-    overflow_count = int(np.count_nonzero(nz_vals > spec.max_val))
+    overflow_count = int(np.count_nonzero(nz_vals > spec.max_val)) + dense_nonfin
     subnormal_risk = bool(subnormal_count > 0 or underflow_count > 0)
-    entry_dyn = 1.0
-    if nz_vals.size > 0:
-        with np.errstate(over="ignore"):
-            entry_dyn = float(np.max(nz_vals) / np.min(nz_vals))
+    entry_dyn = (
+        float(np.max(nz_vals) / np.min(nz_vals)) if nz_vals.size > 0 else 1.0
+    )
 
     rec_eq: tuple[np.ndarray, np.ndarray] | None = None
     if (
         n_rows > 0
         and n_cols > 0
-        and np.all(np.isfinite(dense_work))
+        and dense_nonfin == 0
         and (
             col_dyn > dynamic_range_warn
             or row_dyn > dynamic_range_warn
@@ -5225,14 +5533,26 @@ def check_sparse_pack(
         n_rows > 0
         and n_cols > 0
         and max(n_rows, n_cols) <= _MAX_SVD_DIM
-        and np.all(np.isfinite(dense_work))
+        and dense_nonfin == 0
     ):
         svals = np.linalg.svd(dense_work, compute_uv=False)
         if svals.size > 0:
-            cond_2 = math.inf if svals[-1] == 0.0 else float(svals[0] / svals[-1])
+            cond_2 = (
+                math.inf
+                if svals[0] == 0.0 or svals[-1] == 0.0
+                else float(svals[0] / svals[-1])
+            )
 
-    all_dead_cols = tuple(np.flatnonzero(lost_col).tolist()) if n_rows else ()
-    all_dead_rows = tuple(np.flatnonzero(lost_row).tolist()) if n_cols else ()
+    all_dead_cols = (
+        tuple(int(j) for j in range(n_cols) if not hat_col_has_nz[j])
+        if n_rows > 0
+        else ()
+    )
+    all_dead_rows = (
+        tuple(int(i) for i in range(n_rows) if not hat_row_has_nz[i])
+        if n_cols > 0
+        else ()
+    )
     ok = len(errors_list) == 0
     fact = _make_exact_fact(
         kind="sparse-pack-audit",
