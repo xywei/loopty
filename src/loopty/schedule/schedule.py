@@ -1605,7 +1605,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def buildable(self) -> tuple[bool, str]:
         """Can this target generate code for this schedule, and if not, why not?"""
         self._ensure_buildable()
-        return (self._unbuildable is None, self._unbuildable or "")
+        reason = self._unbuildable or self._exact_in_float32()
+        return (reason is None, reason or "")
 
     @property
     def unbuildable_step(self) -> str | None:
@@ -1616,26 +1617,132 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def require_buildable(self) -> None:
         """Raise :class:`UnbuildableSchedule` unless code can be generated."""
         self._ensure_buildable()
-        if self._unbuildable is None:
+        reason = self._unbuildable or self._exact_in_float32()
+        if reason is None:
             return
         step = self._unbuildable_step
         lines = [
             f"Error: {self!r} cannot be built for the {self._target} target: "
-            f"{self._unbuildable}",
+            f"{reason}",
         ]
         if step:
             lines.append(f"Where: {step}")
         lines.append(
-            f"Fix: {_unbuildable_fix_hint(self._unbuildable, self._target, step)}"
+            f"Fix: {_unbuildable_fix_hint(reason, self._target, step)}"
         )
         raise UnbuildableSchedule(
             "\n".join(lines),
-            reason=self._unbuildable,
+            reason=reason,
             fact=next(
-                (fact for fact in self._facts if fact.kind == "buildable"), None
+                (fact for fact in self.facts() if fact.kind == "buildable"), None
             ),
             step=step,
         )
+
+    def _left_in_float32(self) -> dict[str, tuple[str, ...]]:
+        """The roundings to float16 this target's code leaves out, by statement."""
+        if self._target not in _GPU_TARGETS or self.__dict__.get("_wmma_specs"):
+            return {}
+        from loopty.ir.promotion import statements_left_in_float32
+
+        unrounded = frozenset(self._float32_scratch())
+        kept = self.__dict__.get("_float32_kept")
+        if kept is None or kept[0] is not self._term or kept[1] != unrounded:
+            found = statements_left_in_float32(self._term, unrounded)
+            kept = self._float32_kept = (self._term, unrounded, found)
+        return kept[2]
+
+    def _float32_scratch(self) -> Iterator[str]:
+        """The float16 arrays that this target's code keeps in float32, or nowhere.
+
+        A window is an array of the kernel's own, and those are declared float.
+        """
+        yield from self._substituted
+        if self._kernel is None:
+            return
+        entry = self._kernel.default_entrypoint
+        for stmt in self._term.stmts:
+            insn = entry.id_to_insn.get(self._lowering.insn_ids.get(stmt.id))
+            for name in () if insn is None else insn.assignee_var_names():
+                held = entry.temporary_variables.get(name)
+                if held is not None and held.address_space in (
+                    lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE
+                ):
+                    yield stmt.assignee.array
+
+    def _exact_in_float32(self) -> str | None:
+        """Why an exact array would not get the number the kernel states, if so."""
+        from loopty.ir.trace.reductions import accesses_in
+
+        left = self._left_in_float32()
+        if not left:
+            return None
+        # What reads a number that is rounded differently differs as well.
+        differ = {s.assignee.array for s in self._term.stmts if s.id in left}
+        grew = True
+        while grew:
+            grew = False
+            for stmt in self._term.stmts:
+                read = {a.array for a in accesses_in((stmt.expr, stmt.guard))}
+                if stmt.assignee.array not in differ and read & differ:
+                    differ.add(stmt.assignee.array)
+                    grew = True
+        for name, typ in self._term.array_types.items():
+            exact = getattr(typ.dtype, "exactness", None) == "exact"
+            if name in differ and exact:
+                return (
+                    f"{self._shown_array(name)} is exact, and {self._target} code "
+                    "computes float16 numbers in float32, without the roundings to "
+                    "float16 that NumPy does"
+                )
+        return None
+
+    def _float32_facts(self) -> tuple[Any, ...]:
+        """What the roundings that this target's code leaves out do to each result."""
+        from lanky.ledger import Fact, Status
+
+        def fact(kind: str, about: str, where: str, statement: str, **rest: Any) -> Any:
+            return Fact(
+                id=self._fact_id("cast", (), f"{kind}:float16:{about}"),
+                kind=kind,
+                statement=statement,
+                term=None,
+                where=where or self._kernel_where(),
+                owner=self._term.name,
+                **rest,
+            )
+
+        left = self._left_in_float32()
+        facts = [
+            fact(
+                "exactness",
+                stmt.id,
+                stmt.where,
+                f"{self._target} code computes {self._shown_array(stmt.assignee.array)}"
+                " with other roundings than the kernel: the kernel rounds "
+                f"{_joined(left[stmt.id])} to float16, as NumPy does, and the code "
+                "keeps them in float32",
+                status=Status.DECIDED,
+                decided_by="type",
+                provenance={"target": self._target, "roundings": left[stmt.id]},
+            )
+            for stmt in self._term.stmts
+            if stmt.id in left
+        ]
+        reason = self._exact_in_float32()
+        if reason is not None and self._unbuildable is None:
+            facts.append(
+                fact(
+                    "buildable",
+                    "",
+                    "",
+                    f"{self._target} code can be generated for {self._term.name}",
+                    status=Status.REFUTED,
+                    decided_by="type",
+                    provenance={"target": self._target, "reason": reason},
+                )
+            )
+        return tuple(facts)
 
     def retarget(self, target: str) -> Schedule:
         """The same transformations, checked again against another target."""
@@ -5694,7 +5801,14 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         prec_facts = self.__dict__.get("_precision_facts", ())
         pack_facts = self.__dict__.get("_pack_facts", ())
         deriv_facts = self.__dict__.get("_derivation_facts", ())
-        return (*deriv_facts, *rows, *self._facts, *prec_facts, *pack_facts)
+        return (
+            *deriv_facts,
+            *rows,
+            *self._facts,
+            *self._float32_facts(),
+            *prec_facts,
+            *pack_facts,
+        )
 
     def prove_value(self, /, **inputs: Any) -> Any:
         """The right value of the scheduled kernel on small inputs, proved by Lean.

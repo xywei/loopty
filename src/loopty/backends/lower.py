@@ -65,6 +65,7 @@ from loopty.backends.exprs import (  # noqa: F401
     reductions_of,
     walk,
 )
+from loopty.backends.fast_math import CUDA_NO_CONTRACTION_NOTE
 from loopty.backends.names import (
     C_LIBRARY_FUNCTIONS,
     C_LIBRARY_MACROS,
@@ -249,6 +250,7 @@ NO_CONTRACTION_PRAGMAS = {
     "c-source": f"#pragma STDC FP_CONTRACT OFF\n{GCC_NO_CONTRACTION_PRAGMA}",
     "wasm": "#pragma STDC FP_CONTRACT OFF",
     "opencl": "#pragma OPENCL FP_CONTRACT OFF",
+    "cuda": CUDA_NO_CONTRACTION_NOTE,
 }
 
 #: Where the pragma sorts among loopy's own preambles: after OpenCL's extension
@@ -3105,7 +3107,7 @@ def allows_contraction(term: Term) -> bool:
 
 def _no_contraction_preambles(target: str | None) -> tuple[tuple[str, str], ...]:
     """The preamble that asks the target's compiler not to contract, if any."""
-    pragma = NO_CONTRACTION_PRAGMAS.get(target or "c")
+    pragma = NO_CONTRACTION_PRAGMAS.get((target or "c").partition(":")[0])
     return () if pragma is None else ((_NO_CONTRACTION_TAG, pragma),)
 
 

@@ -66,7 +66,8 @@ Key capabilities wired into `target="cuda"` schedules:
   and `float32`), and SM architecture via `loopty.cuda.wmma.check_wmma_contract`
   before emitting `nvcuda::wmma` helpers (`wmma_helper_preamble`,
   `wmma_fused_attention_preamble`). The tiles replace the whole program, so the kernel
-  is one plain product, `c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in ...)`.
+  is one plain product, `c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in ...)`. A
+  factor may be widened, `np.float32(0) + a[i, r]`.
   Anything else is refused, and the message says what to write.
 - **128-bit vector loads & `cp.async` double-buffering:** `loopty.cuda`
   provides aligned `float4`/`uint4` load helpers (`vector_load_preamble`) and
@@ -78,6 +79,36 @@ Key capabilities wired into `target="cuda"` schedules:
   `parse_ptxas_output`) to read exact register counts, spill bytes, and shared
   memory directly from `nvcc -Xptxas -v` — see [Roofline, profiler &
   contracts](roofline.md).
+
+## `float16` is computed in `float32`
+
+NumPy rounds a sum of `float16` numbers to `float16` after every term, and so does the
+kernel when you call it. The CUDA and OpenCL code reads `float16`, computes in `float32`
+and rounds when it stores the result. That is faster and more accurate, but it is
+another number, and the ledger says so:
+
+```python
+import numpy as np
+from loopty import Arr, Schedule, dims, kernel, reduce_sum
+
+n = dims("n")[0]
+
+@kernel
+def dot(x: Arr[n, np.float16], y: Arr[1, np.float32]):
+    y[0] = reduce_sum(x[i] * x[i] for i in x.dom)
+
+for fact in Schedule(dot, target="cuda:sm_90a").facts():
+    if fact.kind == "exactness":
+        print(fact.statement)
+# cuda code computes dot.y with other roundings than the kernel: the kernel rounds
+# each product and each partial sum to float16, as NumPy does, and the code keeps
+# them in float32
+```
+
+For 5000 elements of 0.3 the kernel returns 256, because a further term is too small to
+change a `float16`. The code returns about 450. To mean `float32` in the kernel as well,
+write `(np.float32(0) + x[i]) * (np.float32(0) + x[i])`. Then both add the same numbers
+in the same type. An array of `Real.exact` that depends on such a difference is refused.
 
 ## How large a register tile may be
 
