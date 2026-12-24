@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import random
 import shutil
+import subprocess
 from dataclasses import replace
 from functools import cache
 
@@ -390,7 +391,15 @@ def test_what_a_round_does_not_decide_is_refused() -> None:
             mb.check(protocol)
 
 
-@pytest.mark.skipif(shutil.which("nvcc") is None, reason="needs nvcc")
+def _nvcc_knows(arch: str) -> bool:
+    """Whether the help of the nvcc here has ``arch`` among the architectures."""
+    nvcc = shutil.which("nvcc")
+    return nvcc is not None and f"'{arch}'" in subprocess.run(
+        [nvcc, "--help"], capture_output=True, text=True, check=False
+    ).stdout
+
+
+@pytest.mark.skipif(not _nvcc_knows("sm_90a"), reason="needs an nvcc for sm_90a")
 def test_nvcc_builds_the_kernel_and_its_time_limit() -> None:
     from loopty.backends.cuda.launcher import compile_emitted_cuda
 

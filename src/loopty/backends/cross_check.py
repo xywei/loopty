@@ -16,7 +16,7 @@
 It chooses small whole numbers that fit the types of the kernel, so that no step
 rounds and every program has to return the same number, also with fast math. Where
 steps may round it says so, and how far apart results may be. A wrong result is
-followed by :mod:`~loopty.verify.who_is_at_fault`.
+followed by :mod:`~loopty.backends.who_is_at_fault`.
 
 Setting ``LOOPTY_CROSS_CHECK=1`` does this at the first call of each compiled kernel.
 """
@@ -51,8 +51,8 @@ from loopty.backends.standalone import (
     opencl_program,
     program_for,
 )
+from loopty.backends.who_is_at_fault import Answer, Fault, find
 from loopty.verify.right_value import RightValue, _shown, judge_runs, must_be_exact
-from loopty.verify.who_is_at_fault import Answer, Fault, find
 
 __all__ = ["CrossCheck", "Row", "WrongResult", "cross_check", "tools_here"]
 
