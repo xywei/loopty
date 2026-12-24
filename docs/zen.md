@@ -171,11 +171,9 @@ q_act = qsched.quantize_activations(x_fp32)
 cpu_sched = Schedule(linear, target="c").tile(linear.m, linear.n, 16, 16)
 
 # Lift a single-RHS MATVEC into a register-tiled GEMM without duplicating @kernel:
-gemm_sched = (
-    Schedule(matvec, target="c")
-    .batch("rhs", K, layout="trailing")  # auto-shares matrix A across all K RHSs
-    .tile(matvec.i, "rhs", 8, 8)
-)
+# batch() shares the matrix A, which every right-hand side reads.
+many = matvec.batch("rhs", K, layout="trailing")
+gemm_sched = Schedule(many, target="c").tile(many.i, many.rhs, 8, 8)
 
 # Split complex kernels into SoA (re, im) for pure real SIMD/FMA, or fold
 # centrosymmetric 1D/ND contractions to halve FLOPs per folded axis (2x/4x/8x):
@@ -400,7 +398,7 @@ kernel body turns arbitrary caller shapes into out-of-bounds bugs.
 import numpy as np
 from loopty import Arr, Fin, dims, kernel
 
-N = dims("N")
+(N,) = dims("N")
 
 # Silent assumption that N is a multiple of 16; crashes or drops tail elements otherwise.
 @kernel
@@ -417,7 +415,7 @@ import numpy as np
 from loopty import Arr, Fin, Schedule, dims, kernel
 from loopty.schedule.guards import All, Divisible, RangeBound
 
-N = dims("N")
+(N,) = dims("N")
 
 @kernel
 def scale(x: Arr[Fin[N], np.float32], a: np.float32, y: Arr[Fin[N], np.float32]):

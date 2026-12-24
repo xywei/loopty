@@ -1,6 +1,6 @@
 """A kernel, its inputs and a main program in one file that needs no loopty.
 
-:mod:`loopty.verify.cross_check` runs each compiler and device on such a file, in a
+:mod:`loopty.backends.cross_check` runs each compiler and device on such a file, in a
 process of its own. So a compiler that makes a crashing or endless program cannot
 take Python with it, a build with other flags is one more command, and what shows a
 fault is already the file to paste into a report.
