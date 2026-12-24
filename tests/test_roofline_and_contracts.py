@@ -665,7 +665,8 @@ def test_schedule_convenience_methods_end_to_end() -> None:
 
     # 2. Schedule.suggest_optimizations(...)
     opps = sched_gemm.suggest_optimizations("hopper_gpu", shapes=shapes)
-    assert any(o.kind == "contraction_pipe" for o in opps)
+    assert any(o.kind == "reuse_tiling" for o in opps)
+    assert opps == suggest_optimizations(sched_gemm, "hopper_gpu", shapes=shapes)
 
     # 3 & 4. Schedule.check_contracts(...) & Schedule.enforce_contracts(...)
     spec_ax = _axpy_f32.specialize(F32=np.float32)

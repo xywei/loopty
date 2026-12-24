@@ -424,6 +424,12 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         """Retain the side of the complex sqrt cut indicated by signed zero."""
         from loopy.codegen import SeenFunction
 
+        # loopy writes complex products only in a kernel with a complex array, and
+        # ``(1j * x[i]).imag`` has one where every array is real (#847).
+        if not self.allow_complex:
+            self.allow_complex = any(
+                self.infer_type(operand).is_complex() for operand in expr.parameters
+            )
         result = super().map_call(expr, type_context)
         if isinstance(result, prim.Call) and isinstance(result.function, prim.Variable):
             function = result.function.name

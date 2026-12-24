@@ -101,6 +101,7 @@ GROUPS = {
         "implementation": "Target implementations",
         "streaming": "Streaming, derived",
         "pipelines-and-quantization": "Pipelines & quantization",
+        "split-complex": "Complex kernels in real arithmetic",
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",

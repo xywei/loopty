@@ -120,7 +120,8 @@ class Origin:
 
     ``part`` is ``whole``, or for a sum written out as a loop ``start``, which
     stores what the sum starts from, or ``step``, which adds a term to it.
-    ``over`` gives the sum's binders at a step, as ``at`` does.
+    ``over`` gives the sum's binders at a step, as ``at`` does. ``guard`` is the
+    law by which the condition may differ, ``same`` or ``decided``.
     """
 
     stmt: str
@@ -128,6 +129,7 @@ class Origin:
     law: Law = SAME
     part: str = "whole"
     over: tuple[tuple[str, Any], ...] = ()
+    guard: Law = SAME
 
     def __post_init__(self) -> None:
         if self.part not in ("whole", "start", "step"):
@@ -717,6 +719,10 @@ class _Check:
             return
         if source.guard is None and self.always(stmt, stmt.guard):
             return
+        if origin.guard.kind == "decided" and not (
+            source.guard is None or stmt.guard is None
+        ):
+            return
         raise self.refuse(
             f"{stmt.id} runs where {stmt.guard}, and {origin.stmt} where {source.guard}"
         )
@@ -769,8 +775,8 @@ class _Check:
             or _same_number(old, stmt.expr)
         ):
             raise self.refuse(
-                f"{stmt.id} is said to compute what {origin.stmt} does, {old}, and it "
-                f"computes {stmt.expr}"
+                f"{stmt.id} is said to compute what {origin.stmt} does, {_text(old)}, "
+                f"and it computes {_text(stmt.expr)}"
             )
 
     def steps(
@@ -836,7 +842,9 @@ class _Check:
         else:
             matches = self.same(reduction.body, parts[1], body, stmt, stmt.inames)
         if not matches:
-            raise self.refuse(f"{stmt.id} adds {parts[1]}, no term of {reduction}")
+            raise self.refuse(
+                f"{stmt.id} adds {_text(parts[1])}, no term of {_text(reduction)}"
+            )
         self.term_of(source, stmt, reduction, {**env, **over}, origin, mapping)
         self.reordered(source, stmt, reduction, over, origin, mapping)
 
@@ -1016,7 +1024,18 @@ class _Check:
         names: Sequence[str],
     ) -> bool:
         """Whether two sums have the same terms, one read in the other's loops."""
-        dims, made = _dims(old.domain), _dims(new.domain)
+        # What a sum around it binds is a parameter of a domain, and it is a loop of
+        # the domain where that sum is written out.
+        was = _with_loops(
+            old.domain,
+            [name for name in _params(old.domain) if name in env],
+        )
+        seen = [env[name] for name in _dims(was)[len(_dims(old.domain)):]]
+        now = _with_loops(new.domain, [
+            *(name for name in _params(new.domain) if name in names),
+            *(at.name for at in seen if isinstance(at, prim.Variable)),
+        ])
+        dims, made = _dims(was), _dims(now)
         if old.domain is new.domain and all(
             isinstance(env.get(name), prim.Variable) and env[name].name == name
             for name in dims
@@ -1024,12 +1043,12 @@ class _Check:
             return True
         if any(name not in env for name in dims) or set(made) - set(names):
             return False
-        everywhere = isl.Set.universe(new.domain.get_space())
+        everywhere = isl.Set.universe(now.get_space())
         try:
             back = _loops_map(made, everywhere, [env[name] for name in dims])
         except NonAffine:
             return False
-        old_points = old.domain.apply(back.reverse())
+        old_points = was.apply(back.reverse())
         # Only the instances that run matter, and a domain need not repeat them.
         running = _loops_map(
             made,
@@ -1043,7 +1062,7 @@ class _Check:
                 domain = domain.project_out(isl.dim_type.set, k, 1)
         running = running.intersect_range(domain).domain()
         return bool(
-            old_points.intersect(running).is_equal(new.domain.intersect(running))
+            old_points.intersect(running).is_equal(now.intersect(running))
         )
 
     # check 1
@@ -1528,6 +1547,32 @@ def _extracted(stmt: Stmt, check: _Check) -> tuple[Any, bool, Any]:
         raise check.refuse(f"{stmt.id} stores no sum to take steps of") from exc
 
 
+def _text(expr: Any) -> str:
+    """``expr`` in a message, also where a sum in it has no text of its own."""
+    try:
+        return str(expr)
+    except ValueError:
+        return repr(expr)
+
+
+def _params(domain: isl.Set) -> tuple[str, ...]:
+    return tuple(domain.get_var_names(isl.dim_type.param))
+
+
+def _with_loops(domain: isl.Set, names: Sequence[str]) -> isl.Set:
+    """``domain`` with the parameters ``names`` as loops of it, at the end."""
+    kind = isl.dim_type.set
+    for name in names:
+        if name in _dims(domain):
+            continue
+        count, at = domain.dim(kind), domain.find_dim_by_name(isl.dim_type.param, name)
+        if at < 0:
+            domain = domain.add_dims(kind, 1).set_dim_name(kind, count, name)
+        else:
+            domain = domain.move_dims(kind, count, isl.dim_type.param, at, 1)
+    return domain
+
+
 def _dims(domain: isl.Set) -> tuple[str, ...]:
     return tuple(domain.get_var_names(isl.dim_type.set))
 
@@ -1748,13 +1793,15 @@ def scheduled(schedule: Schedule, kernel: Any) -> Schedule:
     from loopty.schedule import Schedule as ScheduleCls
 
     _checked(kernel.term)
-    return ScheduleCls(
+    out = ScheduleCls(
         kernel,
         target=schedule.__dict__.get("_raw_target", schedule._target),
         sizes=dict(schedule._sizes),
         _layouts=dict(schedule._layouts),
         _parent_source=schedule._source,
     )
+    out._split_complex_meta = schedule._split_complex_meta
+    return out
 
 
 def rescheduled(
@@ -1788,6 +1835,7 @@ def rescheduled(
     out._term_steps = len(out._steps)
     out._reassoc = frozenset(schedule._reassoc)
     out._facts = tuple(schedule._facts)
+    out._split_complex_meta = schedule._split_complex_meta
     for name in ("_rewrites", "_precomputes", "_tabulates", "_implementations"):
         out.__dict__[name] = state.get(name, ())
     for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):

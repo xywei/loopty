@@ -74,7 +74,7 @@ class KnownFault:
     #: fast math.
     target: str
     #: :func:`~loopty.backends.toolchain.compiler_kind` of the compilers to try, or
-    #: ``"pocl"`` for PoCL on a CPU. ``loopty doctor`` tries every entry on all.
+    #: ``"pocl"`` for PoCL on any device. ``loopty doctor`` tries every entry on all.
     kinds: tuple[str, ...]
     code: str
     terms: tuple[tuple[int, ...], ...]
@@ -685,8 +685,9 @@ class OpenCLDevice:
 
     @property
     def kind(self) -> str:
+        """``"pocl"`` on a GPU too. The check says whether it has the faults there."""
         pocl = self.runtime == "Portable Computing Language"
-        return "pocl" if pocl and self.is_cpu else "opencl"
+        return "pocl" if pocl else "opencl"
 
     @property
     def title(self) -> str:

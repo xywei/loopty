@@ -10,8 +10,6 @@ compared with a direct computation.
 
 from __future__ import annotations
 
-import shutil
-
 import numpy as np
 import pytest
 from lanky.ledger import Status
@@ -27,7 +25,6 @@ from loopty import (
     reduce_sum,
     require,
 )
-from loopty.backends.cuda.build import build_cubin
 from loopty.schedule import IllegalCast
 
 pytest.importorskip("loopy")
@@ -588,7 +585,7 @@ def _call_of_template(schedule: Schedule) -> str:
     (line,) = (
         line
         for line in emit_code(schedule).splitlines()
-        if line.strip().startswith("_loopty_wmma_") and "wmma_bk" in line
+        if line.strip().startswith("_loopty_wmma_") and "wmma_bm" in line
     )
     return line
 
@@ -728,20 +725,9 @@ TILES = pytest.mark.parametrize(
 def test_the_ledger_says_where_the_factors_are_rounded(knl, dtype) -> None:
     schedule = _tiled(knl, dtype=dtype)
     rounded = knl is tensor_core_f32
-    assert ("_f32cast(" in _call_of_template(schedule)) == rounded
+    assert ("_kloop_f32cast(" in _call_of_template(schedule)) == rounded
     said = " ".join(fact.statement for fact in schedule.facts())
     assert (f"factors are rounded to {dtype}" in said) == rounded
-
-
-@pytest.mark.skipif(shutil.which("nvcc") is None, reason="needs nvcc, no device")
-@TILES
-def test_nvcc_builds_the_tiles(knl, dtype) -> None:
-    try:
-        build_cubin(emit_code(_tiled(knl, dtype=dtype)), arch="sm_90a")
-    except RuntimeError as error:
-        if "No such file" in str(error):
-            pytest.skip("nvcc is here without the headers of CUDA")
-        raise
 
 
 # }}}

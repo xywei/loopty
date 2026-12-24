@@ -462,6 +462,8 @@ ELSEWHERE: dict[str, str] = {
         "test_artifact.py::test_a_fast_math_build_of_the_same_source_is_refuted",
     "derivation-decided":
         "test_streaming.py::test_a_log_sum_exp_reads_its_offset_back_out_of_the_log",
+    "edge-scale":
+        "test_pipeline_conditioning.py::test_the_check_catches_a_wrong_table",
     "layout": "test_declared_layout.py::"
         "test_a_start_written_past_the_end_refutes_the_layout",
     "ordering":
@@ -522,7 +524,8 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "batch-lift", "derivation", "derive-clenshaw", "derive-estrin", "derive-horner",
         "derive-paterson-stockmeyer", "derive-recurrence", "derive-transform",
         "fold-symmetric", "pack-bijection", "pack-tail-zero", "quant-equivalence",
-        "quant-error-bound", "split-complex", "tabulation-bound", "waterfall-disjoint",
+        "quant-error-bound", "split-complex", "split-complex-cells", "tabulation-bound",
+        "waterfall-disjoint",
     ), _CHECKED),
     **dict.fromkeys((
         "assumption", "implementation", "implementation-output",
