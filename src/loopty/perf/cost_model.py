@@ -42,6 +42,7 @@ __all__ = [
     "DeviceProfile",
     "PerfDiagnostic",
     "PerformanceWarning",
+    "warn_of_performance",
     "analyze_schedule",
     "assert_perf_budget",
     "rank_schedules",
@@ -64,6 +65,12 @@ def _perf_warnings_disabled() -> bool:
         "yes",
         "on",
     }
+
+
+def warn_of_performance(message: str, *, stacklevel: int = 2) -> None:
+    """Issue a :class:`PerformanceWarning`, unless :data:`PERF_WARNINGS_ENV` is set."""
+    if not _perf_warnings_disabled():
+        warnings.warn(message, PerformanceWarning, stacklevel=stacklevel + 1)
 
 
 # {{{ Device profiles

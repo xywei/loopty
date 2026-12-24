@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -450,10 +449,9 @@ def outer_product_tile(
     )
     if on_spill != "warn":
         raise ValueError(f"outer_product_tile: {message}")
-    from loopty.perf.cost_model import PerformanceWarning, _perf_warnings_disabled
+    from loopty.perf.cost_model import warn_of_performance
 
-    if not _perf_warnings_disabled():
-        warnings.warn(f"outer_product_tile: {message}", PerformanceWarning, 2)
+    warn_of_performance(f"outer_product_tile: {message}")
     return s
 
 

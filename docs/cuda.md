@@ -117,10 +117,18 @@ for `float32`, `float64` and `complex128`. To read what the compiler itself says
 This compiles the kernel and does not run it:
 
 ```python
-from loopty import assert_zero_spills
+from loopty.verify.contracts import assert_zero_spills
 
-s.enforce_contracts([assert_zero_spills(ask_compiler=True)])
+report = s.check_contracts([assert_zero_spills(ask_compiler=True)])
+print(report.details["compiler"])
 ```
+
+```text
+ptxas reports 255 registers, 632 B of spill stores and 456 B of spill loads
+```
+
+`s.enforce_contracts(...)` raises an error instead. Without `nvcc` the estimate decides,
+and the line above says that there was no compiler to ask.
 
 ## Low-level `CudaTarget` and `@collective`
 
