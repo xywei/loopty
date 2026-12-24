@@ -139,8 +139,16 @@ def assert_isa(isa: str) -> PerformanceContract:
     )
 
 
-def assert_zero_spills(max_private_bytes: int = 256) -> PerformanceContract:
-    """Assert zero register spills and private scratch <= ``max_private_bytes``."""
+def assert_zero_spills(
+    max_private_bytes: int = 256, *, ask_compiler: bool = False
+) -> PerformanceContract:
+    """Assert zero register spills and private scratch <= ``max_private_bytes``.
+
+    The registers a thread needs are estimated. ``ask_compiler=True`` compiles the
+    kernel, without running it, and reads what ``ptxas`` or ``clang`` reports. Its
+    report then replaces the estimate. Where there is no compiler the estimate stands,
+    and ``report.details["compiler"]`` says so.
+    """
     if (
         isinstance(max_private_bytes, bool)
         or not isinstance(max_private_bytes, int)
@@ -151,8 +159,13 @@ def assert_zero_spills(max_private_bytes: int = 256) -> PerformanceContract:
         )
     return PerformanceContract(
         kind="zero_spills",
-        name=f"assert_zero_spills(max_private_bytes={max_private_bytes})",
-        params={"max_private_bytes": int(max_private_bytes)},
+        name=f"assert_zero_spills(max_private_bytes={max_private_bytes}"
+        + ", ask_compiler=True" * bool(ask_compiler)
+        + ")",
+        params={
+            "max_private_bytes": int(max_private_bytes),
+            "ask_compiler": bool(ask_compiler),
+        },
     )
 
 
@@ -594,6 +607,27 @@ def _inspect_isa(
     )
 
 
+def _ask_compiler(sched: Any) -> tuple[bool, str, str]:
+    """Whether the compiler reported, what it said, and the spills if there are any."""
+    from loopty.perf.profiler import inspect_compiler_feedback
+
+    said = inspect_compiler_feedback(sched)
+    if said.zero_spills is None:
+        why = said.failure or "its output names no registers"
+        return False, f"no report of {said.compiler}, only the estimate: {why}", ""
+    if said.registers is not None:
+        used = f"{said.registers} registers, "
+        spilled = (
+            f"{said.spill_stores_bytes} B of spill stores and "
+            f"{said.spill_loads_bytes} B of spill loads"
+        )
+    else:
+        used, spilled = "", f"{said.spills} spills and {said.reloads} reloads"
+    return True, f"{said.compiler} reports {used}{spilled}", (
+        "" if said.zero_spills else spilled
+    )
+
+
 def check_contracts(
     sched: Any,
     contracts: Sequence[PerformanceContract],
@@ -732,8 +766,35 @@ def check_contracts(
                             f"compiler_stats reported {lk}={lv} B > {max_priv} B"
                         )
 
+            compiler_spoke = bool(compiler_stats) and any(
+                key in compiler_stats for key in ("spill_stores", "spill_loads")
+            )
+            if c.params.get("ask_compiler") and not compiler_spoke:
+                compiler_spoke, said, spilled = _ask_compiler(sched)
+                details["compiler"] = said
+                if spilled:
+                    spill_fail = True
+                    actual_parts.append(spilled)
+                    witness_parts.append(said)
+
             cm = _get_cm()
             details["private_mem_bytes"] = cm.private_mem_bytes
+            details["estimated_registers"] = cm.estimated_registers_per_item
+            limit = cm.device.max_registers_per_item
+            if (
+                not compiler_spoke
+                and cm.device.kind == "gpu"
+                and cm.estimated_registers_per_item > limit
+            ):
+                spill_fail = True
+                actual_parts.append(
+                    f"about {cm.estimated_registers_per_item} registers (an estimate)"
+                )
+                witness_parts.append(
+                    f"a thread needs about {cm.estimated_registers_per_item} registers "
+                    f"and has {limit}; this is an estimate, assert_zero_spills("
+                    "ask_compiler=True) reads the report of the compiler"
+                )
             if cm.private_mem_bytes > max_priv:
                 spill_fail = True
                 actual_parts.append(f"__private={cm.private_mem_bytes} B")
