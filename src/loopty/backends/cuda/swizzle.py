@@ -253,7 +253,8 @@ __device__ __forceinline__ void cp_async_load_tile_swizzled_{b}_{m}_{s}(
         const int r = v / VEC_COLS, c = (v % VEC_COLS) * ELEMS_PER_VEC;
         const int sw_off = {fn}(r, c);
         if (r < valid_rows)
-            cp_async_cg_16(smem_tile + sw_off, gmem_tile + r * gmem_row_stride + c);
+            cp_async_cg_16(
+                smem_tile + sw_off, gmem_tile + (size_t)r * gmem_row_stride + c);
         else
             *reinterpret_cast<uint4 *>(smem_tile + sw_off) = make_uint4(0u, 0u, 0u, 0u);
     }}

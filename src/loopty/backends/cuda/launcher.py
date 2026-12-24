@@ -448,10 +448,10 @@ class CompiledCudaKernel:
             _cptr(self.name, "V", V, meta["dtype"]),
             _cptr(self.name, "sink", sink, "float32"),
             ctypes.c_float(eff_scale),
-            ctypes.c_int(n_q_heads),
-            ctypes.c_int(n_q_heads // n_kv_heads),
-            ctypes.c_int(n_q),
-            ctypes.c_int(n_kv),
+            _size(self.name, "n_q_heads", n_q_heads),
+            _size(self.name, "group_size", n_q_heads // n_kv_heads),
+            _size(self.name, "n_q", n_q),
+            _size(self.name, "n_kv", n_kv),
         )
         self.launch_raw(
             self.emitted.name,
@@ -527,9 +527,9 @@ class CompiledCudaKernel:
                 _cptr(self.name, "K", K, meta["dtype"]),
                 _cptr(self.name, "V", V, meta["dtype"]),
                 ctypes.c_float(eff_scale),
-                ctypes.c_int(n_kv_heads),
-                ctypes.c_int(n_kv),
-                ctypes.c_int(splits),
+                _size(self.name, "n_kv_heads", n_kv_heads),
+                _size(self.name, "n_kv", n_kv),
+                _size(self.name, "n_splits", splits),
             ),
             smem_bytes=self.emitted.smem_bytes,
             stream=stream,
@@ -543,8 +543,8 @@ class CompiledCudaKernel:
                 out_ptr,
                 *partial,
                 sink_ptr,
-                ctypes.c_int(n_q_heads),
-                ctypes.c_int(splits),
+                _size(self.name, "n_q_heads", n_q_heads),
+                _size(self.name, "n_splits", splits),
             ),
             smem_bytes=0,
             stream=stream,
@@ -582,12 +582,12 @@ class CompiledCudaKernel:
             _cptr(self.name, "C", C, "float64"),
             _cptr(self.name, "A", A, "float64"),
             _cptr(self.name, "B", B, "float64"),
-            ctypes.c_int(M),
-            ctypes.c_int(N),
-            ctypes.c_int(K),
-            ctypes.c_int(K),
-            ctypes.c_int(K if trans_b else N),
-            ctypes.c_int(N),
+            _size(self.name, "M", M),
+            _size(self.name, "N", N),
+            _size(self.name, "K", K),
+            _size(self.name, "K", K),
+            _size(self.name, "ldb", K if trans_b else N),
+            _size(self.name, "N", N),
         ]
         if batched:
             args.extend(
@@ -619,6 +619,21 @@ class CompiledCudaKernel:
         raise ValueError(
             f"unsupported template {tmpl!r} for __call__; use launch_raw(...)"
         )
+
+
+#: The templates count rows, columns and tiles in ``int`` and run at most one tile
+#: past an extent. Every offset made of them is 64 bits wide.
+_LARGEST_EXTENT = 2**31 - 4096
+
+
+def _size(kernel: str, name: str, value: int) -> ctypes.c_int:
+    """An extent for a template's ``int`` parameter; ctypes would cut it silently."""
+    if not 0 <= value <= _LARGEST_EXTENT:
+        raise ValueError(
+            f"{kernel} takes {name} as int, up to {_LARGEST_EXTENT}; here it is "
+            f"{value}. Split that axis over several calls"
+        )
+    return ctypes.c_int(value)
 
 
 def _alloc_like(ref: Any, shape: tuple[int, ...], dtype_name: str) -> Any:

@@ -127,6 +127,7 @@ def apply_mma_tile(
         wmma_helper_preamble,
     )
     from loopty.backends.lower import cuda_arch_of
+    from loopty.backends.widths import within_int
     from loopty.ir.term import Reduction
     from loopty.schedule.helpers import IllegalCast, _call_text, _called_at
     from loopty.schedule.storage import UnsupportedStoragePlan
@@ -448,7 +449,7 @@ def apply_mma_tile(
     # One call computes a tile of c, with the loop over k inside of it.
     batched = ("wmma_batch",) if is_batched else ()
     c_batch, a_batch, b_batch = (
-        f"(wmma_batch * ({rows}) * ({cols})) + "
+        f"((size_t)wmma_batch * ({rows}) * ({cols})) + "
         if is_batched and len(indices) == 3
         else ""
         for rows, cols, indices in (
@@ -457,9 +458,11 @@ def apply_mma_tile(
             (k_str, n_str, lhs_b.index_tuple),
         )
     )
-    c_ptr = f"{out_array} + {c_batch}(wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
-    a_ptr = f"{a_name} + {a_batch}(wmma_bm * {m}) * ({k_str})"
-    b_ptr = f"{b_name} + {b_batch}(wmma_bn * {n})" + (
+    c_ptr = (
+        f"{out_array} + {c_batch}((size_t)wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
+    )
+    a_ptr = f"{a_name} + {a_batch}((size_t)wmma_bm * {m}) * ({k_str})"
+    b_ptr = f"{b_name} + {b_batch}((size_t)wmma_bn * {n})" + (
         f" * ({k_str})" if trans_b else ""
     )
     operands = f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, {b_ptr}, {ldb}, {k_str}"
@@ -517,6 +520,10 @@ def apply_mma_tile(
         loop_priority=frozenset(),
         silenced_warnings=entry.silenced_warnings
         | frozenset({f"write_race({wmma_insn.id})"}),
+    )
+    # the helper takes rows and columns as int, and steps up to one tile past them
+    new_entry = within_int(
+        new_entry, (m_ext_expr, n_ext_expr, k_ext_expr), 2**31 - 4096
     )
     tags = {"wmma_bm": "g.1", "wmma_bn": "g.0", "wmma_lane": "l.0"}
     draft.kernel = lp.tag_inames(

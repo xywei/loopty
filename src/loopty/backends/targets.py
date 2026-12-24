@@ -12,10 +12,9 @@ from typing import Any
 import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
-from loopy.kernel.array import ArrayBase
 from loopy.library.reduction import MaxReductionOperation, MinReductionOperation
 from loopy.schedule.tools import get_kernel_arg_info
-from loopy.symbolic import TypeCast, get_dependencies
+from loopy.symbolic import get_dependencies
 from loopy.target.c import CASTBuilder, CFamilyASTBuilder, CMathCallable
 from loopy.target.c.c_execution import CCompiler, CExecutor
 from loopy.target.c.codegen.expression import (
@@ -33,6 +32,7 @@ from loopty.backends.cuda.target import _CudaCode as _BaseCudaCode
 from loopty.backends.fast_math import CUDA_NO_CONTRACTION_NOTE
 from loopty.backends.names import unless_declared
 from loopty.backends.toolchain import compiler_workarounds
+from loopty.backends.widths import WideAddresses, WideDeclarations, argument_dtype
 from loopty.ir.contract import array_storage, compiled_storage
 from loopty.ir.operations import (
     NumpyArithmetic,
@@ -45,28 +45,18 @@ from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
 
-C_COUNTER_DTYPE = np.dtype(np.int64)
-
 
 class ScalarArg(lp.ValueArg):
     """A number the kernel's author declared, which the C keeps in its own type.
 
     Every other integer a kernel is passed is a size, an offset or a stride. The
-    C target declares those in 64 bits, like its loop counters, so that a product
-    of them is an address in an array of any length (:func:`argument_dtype`).
+    targets declare those in 64 bits, like their loop counters, so that a product
+    of them is an address in an array of any length (:mod:`loopty.backends.widths`).
     """
 
     def update_persistent_hash(self, key_hash: Any, key_builder: Any) -> None:
         super().update_persistent_hash(key_hash, key_builder)
         key_builder.rec(key_hash, type(self).__name__)
-
-
-def argument_dtype(arg: Any) -> np.dtype:
-    """The type the C target declares a scalar argument in."""
-    dtype = arg.dtype.numpy_dtype
-    if dtype == np.int32 and not isinstance(arg, ScalarArg):
-        return C_COUNTER_DTYPE
-    return dtype
 
 
 class LoweringError(TypeError):
@@ -115,28 +105,8 @@ class _HostCodeWithoutConditionals(CFamilyASTBuilder):
         return False
 
 
-class _CExpressions(NumpyArithmetic, ExpressionToCExpressionMapper):
+class _CExpressions(WideAddresses, NumpyArithmetic, ExpressionToCExpressionMapper):
     """loopy's C expressions, with ``//``, ``%``, ``<<`` and ``>>`` numpy's."""
-
-    def map_subscript(self, expr: Any, type_context: Any) -> Any:
-        """A subscript, whose address is computed in 64 bits.
-
-        ``x[cell[c], 1]`` of an ``x`` with rows of 2 is ``x[2 * cell[c] + 1]``. The
-        product leaves the 32 bits of ``cell`` before the row does.
-        """
-        if isinstance(expr.aggregate, prim.Variable):
-            tags = getattr(self.find_array(expr), "dim_tags", None) or ()
-            index = expr.index_tuple
-            if len(tags) == len(index) > 1:
-                wide = tuple(
-                    self._widened(each)
-                    if type(getattr(tag, "stride", 1)) is int and tag.stride != 1
-                    else each
-                    for each, tag in zip(index, tags, strict=True)
-                )
-                if any(a is not b for a, b in zip(index, wide, strict=True)):
-                    expr = prim.Subscript(expr.aggregate, wide)
-        return super().map_subscript(expr, type_context)
 
     def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
         """A cell, converted to ``float`` where the array holds ``float16``."""
@@ -150,32 +120,6 @@ class _CExpressions(NumpyArithmetic, ExpressionToCExpressionMapper):
             (array.dtype,), (NumpyType(np.float32),),
         ))
         return prim.Variable("loopty_from_fp16_uint16")(cell)
-
-    def _map_integer_div_operator(self, name: str, *rest: Any) -> Any:
-        """loopy's rounding quotient, whose function took a counter as an ``int``.
-
-        loopy defines the function for every width once one of them is called.
-        """
-        out = super()._map_integer_div_operator(name, *rest)
-        target = self.codegen_state.ast_builder.target
-        if target.wide_sizes and isinstance(out, prim.Call):
-            called = out.function.name
-            if called.startswith(name) and called.endswith("_int32"):
-                wide = prim.Variable(called.removesuffix("32") + "64")
-                return prim.Call(wide, out.parameters)
-        return out
-
-    def _widened(self, index: Any) -> Any:
-        """``index`` converted to 64 bits, where it reads something narrower."""
-        reads = get_dependencies(index) - self.kernel.all_inames()
-        narrow = any(
-            name in self.kernel.temporary_variables
-            or isinstance(self.kernel.arg_dict.get(name), ArrayBase | ScalarArg)
-            for name in reads
-        )
-        if not narrow or self.infer_type(index).numpy_dtype.itemsize == 8:
-            return index
-        return TypeCast(np.dtype(np.int64), index)
 
 
 #: The operations C binds more loosely than a comparison, or than ``<`` where
@@ -352,7 +296,7 @@ OPENMP_SIMD_FLAG = "-fopenmp-simd"
 
 def _simd_reduction_op(kernel: Any, iname: str, var_name: str) -> str | None:
     """Return the OpenMP SIMD reduction operator for scalar ``var_name``, or None."""
-    from loopy.symbolic import ResolvedFunction, get_dependencies
+    from loopy.symbolic import ResolvedFunction
 
     op_found: str | None = None
     saw_write = False
@@ -637,7 +581,7 @@ def _last_tile_preambles(info: Any) -> Any:
 """
 
 
-class _CCode(CASTBuilder):
+class _CCode(WideDeclarations, CASTBuilder):
     """The device code of loopty's C targets: loopy's, with numpy's arithmetic."""
 
     def symbol_manglers(self) -> Any:
@@ -674,36 +618,12 @@ class _CCode(CASTBuilder):
             from cgen import Pragma
 
             hints = [*hints, Pragma(pragma)]
-        if iname_dtype.numpy_dtype == np.int32:
-            # Declared wider than loopy types it; see C_COUNTER_DTYPE.
-            iname_dtype = NumpyType(C_COUNTER_DTYPE)
         return super().emit_sequential_loop(
             codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
         )
 
-    def emit_initializer(
-        self, codegen_state: Any, dtype: Any, name: str, val_str: Any, is_const: bool
-    ) -> Any:
-        """The one value of a loop that runs once, wide where a size enters it."""
-        literal = str(val_str).removeprefix("-").isdigit()
-        if self.target.wide_sizes and not literal and dtype.numpy_dtype == np.int32:
-            dtype = NumpyType(C_COUNTER_DTYPE)
-        return super().emit_initializer(codegen_state, dtype, name, val_str, is_const)
-
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CExpressions(codegen_state)
-
-    def arg_to_cgen_declarator(
-        self, kernel: Any, passed_name: str, is_written: bool
-    ) -> Any:
-        arg = kernel.arg_dict.get(passed_name)
-        if isinstance(arg, lp.ValueArg):
-            if not self.target.wide_sizes:
-                return super().arg_to_cgen_declarator(kernel, passed_name, is_written)
-            return self.get_value_arg_declarator(
-                arg.name, NumpyType(argument_dtype(arg)), is_written
-            )
-        return super().arg_to_cgen_declarator(kernel, passed_name, is_written)
 
     def get_c_expression_to_code_mapper(self) -> Any:
         return _CText()
@@ -979,7 +899,7 @@ class HostExecutor(CExecutor):
             if not isinstance(arg, lp.ValueArg):
                 return kind
             if arg.dtype.numpy_dtype == np.int32:
-                return np.ctypeslib.as_ctypes_type(argument_dtype(arg))
+                return np.ctypeslib.as_ctypes_type(argument_dtype(arg, kernel))
             return _complex_argument(kind) if arg.dtype.is_complex() else kind
 
         for built in info.c_kernels:
@@ -1132,8 +1052,15 @@ class _ProcessCompiler(CCompiler):
             shutil.rmtree(self.tempdir, ignore_errors=True)
 
 
-class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
+class _CudaExpressions(
+    WideAddresses, NumpyArithmetic, ExpressionToCudaCExpressionMapper
+):
     """CUDA C expression mapper with NumPy arithmetic and FP16 conversion."""
+
+    axes = ("blockIdx.{}", "threadIdx.{}")
+
+    def _axis_name(self, expr: Any) -> str:
+        return self._GRID_AXES[expr.axis]
 
     _in_half_lhs = False
 
@@ -1176,8 +1103,11 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
 
         nvcc fuses ``a * b + c`` unless told not to, and never these functions
         (Mathematical Functions, "Intrinsic Functions", in NVIDIA's CUDA guide).
+        An integer rounds nothing, and :class:`WideAddresses` writes it.
         """
         if CUDA_NO_CONTRACTION_NOTE not in (text for _, text in self.kernel.preambles):
+            return plain(expr, type_context)
+        if self.infer_type(expr).numpy_dtype.kind in "iub":
             return plain(expr, type_context)
         context = self._literal_context(expr, type_context)
 
@@ -1207,7 +1137,7 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
         return result
 
 
-class _LooptyCudaCode(_BaseCudaCode):
+class _LooptyCudaCode(WideDeclarations, _BaseCudaCode):
     """CUDA AST builder with NumPy arithmetic, warp-shuffle, and FP16 conversion."""
 
     def preamble_generators(self) -> Any:
@@ -1282,6 +1212,9 @@ class _LooptyCudaCode(_BaseCudaCode):
 
 class InKernelCudaTarget(_ReadDeclining, _BaseCudaTarget):
     """Module-level CUDA target integrated with loopty's declining arithmetic."""
+
+    wide_sizes = True
+    narrows_sizes = True
 
     def dtype_to_typename(self, dtype: Any) -> str:
         if isinstance(dtype, NumpyType) and dtype.numpy_dtype.kind == "c":

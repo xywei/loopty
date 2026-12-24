@@ -37,6 +37,9 @@ All notable changes to loopty are recorded here. The format follows
   If one is wrong, it says whether the compiler or loopty is at fault and which flag
   avoids it, and writes a small program that shows the fault without loopty.
   `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+- **`read_addresses(schedule)` lists the addresses in generated C, OpenCL or CUDA that
+  may leave their integer type** (#862, `loopty.verify.address_reader`). It reads the
+  text alone. `scripts/read_back.py --addresses` does this for every kernel here.
 - **`Schedule.split_complex()` takes every complex kernel it has a formula for**
   (#860, `docs/split-complex.md`): `Ragged` loops, `scratch`, several arrays, `conj`,
   `abs`, `exp`, quotients, powers, sums, and conditions on a part. The compiled kernel
@@ -100,6 +103,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **OpenCL and CUDA count cells in 64 bits** (#862, `docs/device-runs.md`). Sizes, loop
+  counters and addresses are `long` in the generated text, and an OpenCL call takes
+  arrays with more than 2^31 cells, which it refused before. They stay `int` where isl
+  proves that they fit: for fixed sizes, and with `schedule.assume(k.n <= 4096)`, which
+  each call checks. If you launch printed OpenCL or CUDA text yourself, pass sizes as
+  64-bit integers now, unless the text says `int`.
 - `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
   yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
 - **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
@@ -130,6 +139,11 @@ All notable changes to loopty are recorded here. The format follows
   'loopty_popcount'`. Every function of `loopty.math` is now defined on all three. A
   complex array is still refused there, and the message now names the step that helps:
   `Schedule(k, target="cuda").split_complex()`.
+- **CUDA computed addresses in 32 bits** (#862). An array with more than 2^31 cells was
+  read and written at wrong places, without an error. The prepared CUDA templates
+  (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
+  They now refuse a size that does not fit their `int` parameters. A CUDA call also
+  refuses sizes that its schedule does not allow; it did not check them.
 - **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
   helper functions that were not in it, so nvcc refused it. They give what NumPy gives
   for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
@@ -224,6 +238,16 @@ All notable changes to loopty are recorded here. The format follows
   consumers waited for ever. It now also arrives. The kernel also lacked
   `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
   row. The new kernel has been compiled but has not run on a device yet.
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
+  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
+  read and wrote past its end. The shapes are compared for all sizes now, for every
+  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
+  1.` A stage with its own name for the length takes the one that the buffer has, also
+  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
+  smaller than its shape.
+- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+  was taken for `2*(n//3)`.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **`batch` no longer runs without end on a sum with a condition** (#785), and no longer

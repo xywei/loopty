@@ -282,4 +282,4 @@ def test_complex_arrays_on_cuda_name_the_step_that_splits_them(dtype) -> None:
 
     with pytest.raises(TypeError, match=r"loopty writes no complex.*split_complex\(\)"):
         emit_code(Schedule(f, target="cuda"))
-    assert "void f" in emit_code(Schedule(f, target="cuda").split_complex())
+    assert "a_im[i]" in emit_code(Schedule(f, target="cuda").split_complex())

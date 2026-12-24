@@ -235,8 +235,8 @@ def attention_mask_bounds(
         bounds = (
             f"    const int n_blocks = {n_blocks_expr};\n"
             "    const int blk_start = 0;\n"
-            f"    int blk_end = (q_row_base + {block_r - 1}) / {block_c} + 1;\n"
-            "    if (blk_end > n_blocks) blk_end = n_blocks;"
+            f"    const int n_seen = (q_row_base + {block_r - 1}) / {block_c} + 1;\n"
+            "    const int blk_end = (n_seen < n_blocks) ? n_seen : n_blocks;"
         )
         return ("causal", bounds, f"(c_global <= r_global{kv_guard})")
     if mask == "sliding_window":
@@ -250,8 +250,8 @@ def attention_mask_bounds(
             f"    const int n_blocks = {n_blocks_expr};\n"
             "    const int min_col = q_row_base - WINDOW + 1;\n"
             f"    const int blk_start = (min_col > 0) ? (min_col / {block_c}) : 0;\n"
-            f"    int blk_end = (q_row_base + {block_r - 1}) / {block_c} + 1;\n"
-            "    if (blk_end > n_blocks) blk_end = n_blocks;"
+            f"    const int n_seen = (q_row_base + {block_r - 1}) / {block_c} + 1;\n"
+            "    const int blk_end = (n_seen < n_blocks) ? n_seen : n_blocks;"
         )
         valid = (
             f"((c_global <= r_global) && (c_global > r_global - WINDOW){kv_guard})"
@@ -346,11 +346,13 @@ def emit_pair_epilogue_store(
     pack = out_spec.pack_f32x2
     return (
         f"{indent}if (r_top < n_q) {{\n"
-        f"{indent}    *reinterpret_cast<{v2} *>(o_head + r_top * D + col_off) =\n"
+        f"{indent}    *reinterpret_cast<{v2} *>(\n"
+        f"{indent}        o_head + static_cast<size_t>(r_top) * D + col_off) =\n"
         f"{indent}        {pack}({top0} * inv_l_top, {top1} * inv_l_top);\n"
         f"{indent}}}\n"
         f"{indent}if (r_bot < n_q) {{\n"
-        f"{indent}    *reinterpret_cast<{v2} *>(o_head + r_bot * D + col_off) =\n"
+        f"{indent}    *reinterpret_cast<{v2} *>(\n"
+        f"{indent}        o_head + static_cast<size_t>(r_bot) * D + col_off) =\n"
         f"{indent}        {pack}({bot0} * inv_l_bot, {bot1} * inv_l_bot);\n"
         f"{indent}}}"
     )

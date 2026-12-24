@@ -237,6 +237,7 @@ _SOURCES = (
     "backends/lower.py",
     "backends/names.py",
     "backends/targets.py",
+    "backends/widths.py",
     "verify/isl_reading.py",
 )
 

@@ -127,6 +127,41 @@ p2p_on_device(
   time it is needed. A child process made by `fork` makes its own on first
   use and never runs on its parent's.
 
+### Large arrays
+
+Sizes, loop counters and the addresses made of them are 64 bits wide in C, OpenCL and
+CUDA, so an array may have more than 2^31 cells. OpenCL and CUDA keep an integer in 32
+bits where isl proves that it fits. Say how large the sizes get, and the whole address
+does:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Schedule, dims, emit_code, kernel
+
+n, m = dims("n m")
+
+@kernel
+def double(a: Arr[Fin[n], Fin[m], np.float32], y: Arr[Fin[n], Fin[m], np.float32]):
+    for i, j in y.dom:
+        y[i, j] = 2 * a[i, j]
+
+wide = Schedule(double, target="cuda:sm_80")
+print(emit_code(wide))     # long const m, ... y[m * i + j]
+
+small = wide.assume(double.n <= 4096).assume(double.m <= 4096)
+print(emit_code(small))    # int const m, ... y[m * i + j]
+```
+
+A call checks what the schedule assumes, and a larger array is refused:
+`assumes n <= 4096 of its sizes, and here n = 5000`. Fixed sizes such as `Fin[64]` need
+no assumption. The bound that counts is the one on the product: with `n` and `m` up to
+65,536 the sizes stay `int`, and their product is taken in 64 bits. If you launch the
+printed text yourself, nothing checks the sizes but you.
+
+`loopty.verify.address_reader.read_addresses(small)` reads the text back and lists each
+address that may leave its type, `()` here. WebAssembly has 32-bit memory and refuses
+larger arrays.
+
 ### The argument contract, on the device
 
 The contract a call owes the term (`loopty.contract`) is checked where the

@@ -202,3 +202,48 @@ def test_a_parameter_no_argument_fills_is_refused_when_built(
     with pytest.raises(ValueError, match=r"takes t, which is not an argument") as err:
         CudaKernel(knl)
     assert "void loopy_kernel(double const *__restrict__ x" in str(err.value)
+
+
+def test_a_launch_refuses_sizes_its_code_is_not_for(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import loopy as lp
+
+    _fake_build(monkeypatch)
+    kernel = CudaKernel(lp.assume(_kernel_with_an_unread_argument(), "n <= 128"))
+
+    def arrays(n: int) -> dict[str, ArrayView]:
+        return {"x": _array((n,), 8, "f"), "unused": _array((8,), 8, "f"),
+                "y": _array((n,), 8, "f")}
+
+    assert kernel.pack(arrays(128), {}, device=0).sizes["n"] == 128
+    with pytest.raises(ValueError, match="generated for sizes in .* here n = 256"):
+        kernel.pack(arrays(256), {}, device=0)
+
+
+def test_a_loopy_kernel_with_32_bit_indices_refuses_more_cells(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_build(monkeypatch)
+    kernel = CudaKernel(_kernel_with_an_unread_argument())
+    arrays = {"x": _array((256,), 8, "f"), "unused": _array((2**31,), 8, "f"),
+              "y": _array((256,), 8, "f")}
+    with pytest.raises(ValueError, match="unused spans 2147483648 cells, and this"):
+        kernel.pack(arrays, {}, device=0)
+
+
+def test_loopty_s_own_kernels_are_launched_with_64_bit_sizes(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from loopty import Arr, Fin, Schedule, kernel
+
+    @kernel
+    def double(x: Arr[Fin[n], np.int8], y: Arr[Fin[n], np.int8]):  # noqa: F821
+        for i in y.dom:
+            y[i] = 2 * x[i]
+
+    _fake_build(monkeypatch)
+    much = {name: _array((2**32,), 1, "i") for name in "xy"}
+    wide = CudaKernel(Schedule(double, target="cuda:sm_80").kernel)
+    packed = wide.pack(much, {}, device=0)
+    assert [v for v in packed.values if type(v) is np.int64] == [2**32]
+    plan = Schedule(double, target="cuda:sm_80").assume(double.n <= 4096)
+    with pytest.raises(ValueError, match="here n = 4294967296"):
+        CudaKernel(plan.kernel).pack(much, {}, device=0)

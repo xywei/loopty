@@ -372,6 +372,7 @@ def _call(
     from pymbolic import evaluate
 
     from loopty.backends.executor import _call_arguments, _declared_layouts
+    from loopty.backends.widths import argument_dtype
     from loopty.ir.contract import resolve_sizes
 
     layouts = _declared_layouts(term, lowering, supplied)
@@ -384,6 +385,8 @@ def _call(
     names, values = [], []
     for arg in kernel.default_entrypoint.args:
         dtype = arg.dtype.numpy_dtype
+        if not isinstance(arg, lp.ArrayArg):
+            dtype = argument_dtype(arg, kernel.default_entrypoint)
         if dtype.name not in _C_TYPES:
             raise NotCovered(f"{arg.name} holds {dtype}, which this check cannot print")
         names.append(arg.name)
