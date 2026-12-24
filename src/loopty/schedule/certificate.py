@@ -1000,6 +1000,8 @@ NO_RULE = {
     **dict.fromkeys(("parallel_reduce", "split_reduce"), _PARTS),
     **dict.fromkeys(("fast_path", "specialize_when"), _CHOICE),
     **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
+    "use_tensor_core": "it asks for a processor instruction that the Lean syntax "
+    "does not have",
     "atomic": "it lets two updates of one cell run at once",
     "batch": "it runs a copy of the kernel for each index of a new axis",
     "beside": "it runs calls at the same time in groups of their own",
