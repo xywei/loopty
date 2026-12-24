@@ -87,6 +87,21 @@ def test_the_last_cell_is_computed_where_only_that_one_is_wanted() -> None:
     assert y[0] == 1
 
 
+def test_a_size_with_another_name_inside_a_length_is_the_same_size() -> None:
+    @kernel
+    def spread(t: Arr[Fin[(m + 3) // 4], np.float64], y: Arr[Fin[m], np.float64]):
+        for i in y.dom:
+            y[i] = t[i // 4]
+
+    run = compile_pipeline(chain(down, spread))
+    y = np.zeros(6)
+    run(x=np.arange(6.0), y=y)
+    np.testing.assert_array_equal(y, [0, 0, 0, 0, 4, 4])
+    # t has room for y[7] of 8, but nothing says that 6 and 8 belong together.
+    with pytest.raises(ValueError):
+        run(x=np.arange(6.0), y=np.zeros(8))
+
+
 def test_two_arrays_of_a_call_with_their_own_names_need_one_length() -> None:
     with pytest.raises(ValueError, match="0 and 1 at k = 0 and n = 1"):
         Pipeline(
