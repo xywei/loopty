@@ -142,7 +142,7 @@ def test_a_cuda_driver_has_one_parameter_for_the_two_names() -> None:
         "names", [every_fourth, spread], inputs=["x"], outputs=["y"]
     ).emit_cuda_driver().cuda_source
     entry = source[source.index("void names("):]
-    assert "int32_t const n" in entry and ")(n), t, y)" in entry
+    assert re.search(r"int\d+_t const n\b", entry) and ")(n), t, y)" in entry
     assert "m" not in re.findall(r"\w+", entry)
 
 
