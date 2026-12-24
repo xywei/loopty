@@ -1218,7 +1218,7 @@ class Pipeline:
                     if did_refine:
                         self._buffer_shapes[target] = tuple(refined)
                         changed = True
-            if not changed:
+            if not changed and not self._name_sizes_alike(stage_smaps):
                 break
 
         # Pass 3: register canonical size parameters deterministically
@@ -1278,6 +1278,74 @@ class Pipeline:
                 alignment=sspec.alignment, zero_init=sspec.zero_init,
             )
         _validate_views(self, self.size_hints)
+
+    def _name_sizes_alike(self, stage_smaps: Mapping[int, dict[str, str]]) -> bool:
+        """Take ``(n + 3) // 4`` for a buffer of ``(m + 3) // 4``: ``n`` is ``m``.
+
+        A name stays where the pipeline or a binding has it, or where one stage has
+        both. Says whether it found one.
+        """
+        from loopty.ir.compose import rename_expr
+        from loopty.ir.term import ArrType
+        from loopty.pipeline.lengths import compare, parsed, size_names
+
+        specs = (self._input_specs, self._output_specs, self._scratch_specs)
+        declared = {
+            name
+            for spec in (spec for group in specs for spec in group.values())
+            for length in spec.shape or ()
+            for name in size_names(length)
+        }
+        used = []
+        for flat in self._flat_stages:
+            known = stage_smaps[flat.index]
+            lengths = (known.get(size, size) for size in flat.term.sizes)
+            used.append({name for length in lengths for name in size_names(length)})
+            for given in (*flat.resolved_args.values(), *flat.loop_stack):
+                declared.update(re.findall(r"[^\W\d]\w*", str(given)))
+
+        def renamed(length: Any, old: str, new: str) -> Any:
+            return rename_expr(parsed(length), {}, {old: prim.Variable(new)})
+
+        for flat in self._flat_stages:
+            for pname, ptype in flat.term.params:
+                binding = flat.resolved_args[pname]
+                if not isinstance(ptype, ArrType) or not isinstance(binding, str):
+                    continue
+                target, off, _lit = _binding_target(binding)
+                if target not in self._buffer_shapes or off is not None:
+                    continue
+                for have, axis in zip(
+                    self._buffer_shapes[target], ptype.axes, strict=True
+                ):
+                    want = _subst_axis(axis, stage_smaps[flat.index])
+                    ours, theirs = size_names(want), size_names(have)
+                    if len(ours) != 1 or len(theirs) != 1 or ours == theirs:
+                        continue
+                    (old,), (new,) = ours, theirs
+                    if (
+                        isinstance(parsed(want), prim.Variable)
+                        or old in declared
+                        or any({old, new} <= names for names in used)
+                        or compare(renamed(want, old, new), have) is not None
+                    ):
+                        continue
+                    for known, stage in zip(
+                        stage_smaps.values(), self._flat_stages, strict=True
+                    ):
+                        for size in stage.term.sizes:
+                            length = known.get(size, size)
+                            if length == old:
+                                known[size] = new
+                            elif old in size_names(length):
+                                known[size] = f"({renamed(length, old, new)})"
+                    for name, shape in self._buffer_shapes.items():
+                        self._buffer_shapes[name] = tuple(
+                            renamed(ax, old, new) if old in size_names(ax) else ax
+                            for ax in shape
+                        )
+                    return True
+        return False
 
     def _compare_shapes(self, declared_by: Mapping[str, str]) -> None:
         """Refuse a stage that declares another shape for a buffer than it has."""
