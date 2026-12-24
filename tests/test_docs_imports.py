@@ -1,0 +1,70 @@
+"""Every ``from loopty import ...`` that the documentation shows works as written."""
+
+from __future__ import annotations
+
+import ast
+import re
+import textwrap
+from pathlib import Path
+
+import pytest
+
+import loopty
+
+ROOT = Path(__file__).resolve().parents[1]
+PAGES = [
+    ROOT / "README.md",
+    *sorted((ROOT / "docs").rglob("*.md")),
+    *sorted((ROOT / "src" / "loopty" / "_skills").rglob("*.md")),
+]
+CODE = re.compile(r"^( *)```python[^\n]*\n(.*?)^\1```", re.M | re.S)
+
+
+def _imports(page: str) -> list[str]:
+    """The import statements of loopty in the Python code of ``page``."""
+    found = []
+    for _, code in CODE.findall(page):
+        try:
+            tree = ast.parse(textwrap.dedent(code))
+        except SyntaxError:
+            # a part of a statement, which holds no import
+            assert not re.search(r"^\s*(from|import) loopty", code, re.M), code
+            continue
+        for node in ast.walk(tree):
+            names = (
+                [node.module or ""] if isinstance(node, ast.ImportFrom)
+                else [name.name for name in node.names]
+                if isinstance(node, ast.Import) else []
+            )
+            if any(name.split(".")[0] == "loopty" for name in names):
+                found.append(ast.unparse(node))
+    return sorted(set(found))
+
+
+WITH_IMPORTS = {
+    str(page.relative_to(ROOT)): lines
+    for page in PAGES if (lines := _imports(page.read_text()))
+}
+
+
+@pytest.mark.parametrize("page", WITH_IMPORTS)
+def test_the_imports_on_a_page(page: str) -> None:
+    wrong = []
+    for line in WITH_IMPORTS[page]:
+        path = re.match(r"(?:from|import) loopty\.(\w+)", line)
+        if path and path[1] in loopty._MOVED:
+            # it still works and warns, until the release that removes it
+            wrong.append(f"{line}\n    the module is now {loopty._MOVED[path[1]]}")
+            continue
+        try:
+            exec(line, {})
+        except ImportError as error:
+            wrong.append(f"{line}\n    {error}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_a_wrong_import_is_seen() -> None:
+    page = "```python\nfrom loopty import assert_zero_spills\n```\n"
+    (line,) = _imports(page)
+    with pytest.raises(ImportError):
+        exec(line, {})
