@@ -4,6 +4,17 @@ All notable changes to loopty are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [PEP 440](https://peps.python.org/pep-0440/).
 
+## [Unreleased]
+
+### Added
+
+- **`schedule.certify()` proves that a schedule does what its kernel says, for all
+  sizes** (#836, #853, `docs/lean-meaning.md`). isl proposes a certificate, and Lean
+  checks it. Splits, tiles, interchanges, skews, fused loops, `unroll`, `simd` and
+  `expand_reduction` are covered. Where a step adds up a sum in another order, the
+  report says that it holds in exact arithmetic. A step without a rule is named as
+  not certified. The code generator and the compiler are still trusted.
+
 ## [0.16.0] - 2026-12-23
 
 This release introduces `loopty.derive` (including composable Ozaki I INT8-VNNI → FP64

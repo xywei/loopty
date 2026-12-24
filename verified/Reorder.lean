@@ -2,6 +2,11 @@ import Program
 
 /-!
 A reordering that keeps every conflicting pair in order gives the same memory.
+
+Which pairs have to keep their order, and why a pair does, are two things here.
+`same_memory_of` asks for each pair that the two commute or that their order is
+kept, and `Legal` takes the pairs that need an order as an argument. Without one
+they are the pairs that conflict.
 -/
 
 namespace Loopty
@@ -30,8 +35,13 @@ theorem Expr.eval_congr (I : Interp V) (m m' : Mem V) (v : Expr Cell Int)
     simp only [Expr.eval, iha fun c hc => h c (.inl (.inl hc)),
       ihb fun c hc => h c (.inl (.inr hc)), ihc fun c hc => h c (.inr hc)]
 
-theorem Event.run_comm (I : Interp V) (x y : Event) (m : Mem V) (h : ¬ Conflict x y) :
-    y.run I (x.run I m) = x.run I (y.run I m) := by
+/-- Whichever of the two runs first, the memory after both is the same. -/
+def Commute (I : Interp V) (x y : Event) : Prop :=
+  ∀ m : Mem V, y.run I (x.run I m) = x.run I (y.run I m)
+
+theorem Event.run_comm (I : Interp V) (x y : Event) (h : ¬ Conflict x y) :
+    Commute I x y := by
+  intro m
   simp only [Conflict, not_or] at h
   obtain ⟨hw, hxy, hyx⟩ := h
   have hy : y.value.eval I (x.run I m) = y.value.eval I m :=
@@ -62,22 +72,21 @@ def runEvents (I : Interp V) (l : List Event) (m : Mem V) : Mem V :=
 def Precedes (l : List Event) (x y : Event) : Prop := [x, y].Sublist l
 
 theorem runEvents_move (I : Interp V) (x : Event) (s t : List Event) (m : Mem V)
-    (h : ∀ y ∈ s, ¬ Conflict x y) :
+    (h : ∀ y ∈ s, Commute I x y) :
     runEvents I (s ++ x :: t) m = runEvents I (x :: (s ++ t)) m := by
   induction s generalizing m with
   | nil => rfl
   | cons y s ih =>
-    have hy := Event.run_comm I x y m (h y (by simp))
+    have hy := h y (by simp) m
     have := ih (y.run I m) fun z hz => h z (by simp [hz])
     simp only [runEvents, List.cons_append, List.foldl_cons] at this ⊢
     rw [this, hy]
 
-/-- Two lists with the same instances, none of them twice. If every conflicting
-    pair stands in the same order in both, both runs end in the same memory, from
-    every memory and for every meaning of the operations. -/
-theorem same_memory (I : Interp V) (l₁ l₂ : List Event) (m : Mem V)
+/-- Two lists with the same instances, none of them twice. If every two instances
+    commute or stand in the same order in both, both runs end in the same memory. -/
+theorem same_memory_of (I : Interp V) (l₁ l₂ : List Event) (m : Mem V)
     (nodup : l₁.Nodup) (perm : l₁.Perm l₂)
-    (order : ∀ x y, Precedes l₁ x y → Conflict x y → Precedes l₂ x y) :
+    (order : ∀ x y, Precedes l₁ x y → ¬ Commute I x y → Precedes l₂ x y) :
     runEvents I l₁ m = runEvents I l₂ m := by
   induction l₁ generalizing l₂ m with
   | nil => rw [perm.nil_eq]
@@ -87,7 +96,7 @@ theorem same_memory (I : Interp V) (l₁ l₂ : List Event) (m : Mem V)
     have nodup₂ := perm.nodup_iff.mp nodup
     have perm' : xs.Perm (s ++ t) := (perm.trans List.perm_middle).cons_inv
     have hst : x ∉ s ++ t := fun h => hx (perm'.mem_iff.mpr h)
-    have hs : ∀ y ∈ s, ¬ Conflict x y := fun y hy hc => by
+    have hs : ∀ y ∈ s, Commute I x y := fun y hy => Classical.byContradiction fun hc => by
       have hyx : y ∈ xs := perm'.mem_iff.mpr (List.mem_append_left _ hy)
       have h := order x y (List.cons_sublist_cons.mpr (List.singleton_sublist.mpr hyx)) hc
       -- `y` is in `s`, so the list would hold `y` twice
@@ -115,6 +124,16 @@ theorem same_memory (I : Interp V) (l₁ l₂ : List Event) (m : Mem V)
     rw [keep [a, b] (by simp [Ne.symm ha, Ne.symm hb]), List.filter_append,
       List.filter_cons_of_neg (by simp), keep s hst.1, keep t hst.2] at h'
     exact h'
+
+/-- Two lists with the same instances, none of them twice. If every conflicting
+    pair stands in the same order in both, both runs end in the same memory, from
+    every memory and for every meaning of the operations. -/
+theorem same_memory (I : Interp V) (l₁ l₂ : List Event) (m : Mem V)
+    (nodup : l₁.Nodup) (perm : l₁.Perm l₂)
+    (order : ∀ x y, Precedes l₁ x y → Conflict x y → Precedes l₂ x y) :
+    runEvents I l₁ m = runEvents I l₂ m :=
+  same_memory_of I l₁ l₂ m nodup perm fun x y h hc =>
+    order x y h (Classical.byContradiction fun hn => hc (Event.run_comm I x y hn))
 
 /-! ## Running a program is running its instances -/
 
@@ -239,13 +258,15 @@ theorem Code.trace_linearisation (code : Code) (e : Env) :
 /-! ## Legal reorderings -/
 
 /-- The conditions on two programs, one instance or one pair at a time. They hold
-    at one choice of the sizes `e`, which may be a variable. -/
-structure Legal (source target : Code) (e : Env) : Prop where
+    at one choice of the sizes `e`, which may be a variable. `Needed` says which
+    pairs have to keep their order. -/
+structure Legal (source target : Code) (e : Env)
+    (Needed : Event → Event → Prop := Conflict) : Prop where
   source_nodup : ((source.trace e).map (·.2)).Nodup
   target_nodup : ((target.trace e).map (·.2)).Nodup
   same : ∀ x, x ∈ (source.trace e).map (·.2) ↔ x ∈ (target.trace e).map (·.2)
   order : ∀ p ∈ source.trace e, ∀ q ∈ source.trace e,
-    earlier p.1 q.1 = true → Conflict p.2 q.2 →
+    earlier p.1 q.1 = true → Needed p.2 q.2 →
     ∀ p' ∈ target.trace e, ∀ q' ∈ target.trace e, p'.2 = p.2 → q'.2 = q.2 →
       before p'.1 q'.1 = true
 
@@ -297,14 +318,16 @@ theorem sublist_pair {l : List (Time × Event)} {x y : Event}
         exact ⟨p, q, hpq, e.1.symm, e.2.symm⟩
       | cons => simp at e
 
-/-- Every way the target may run ends in the memory the source ends in, from
-    every memory and for every meaning of the operations. -/
-theorem Legal.same_memory {source target : Code} {e : Env} (h : Legal source target e)
-    (I : Interp V) {l : List (Time × Event)} (hl : Linearisation target e l) (m : Mem V) :
+/-- Every way the target may run ends in the memory the source ends in, for a meaning
+    of the operations in which the pairs that need no order commute. -/
+theorem Legal.same_memory_of {source target : Code} {e : Env}
+    {Needed : Event → Event → Prop} (h : Legal source target e Needed) (I : Interp V)
+    (free : ∀ x y, ¬ Needed x y → Commute I x y)
+    {l : List (Time × Event)} (hl : Linearisation target e l) (m : Mem V) :
     runAll I l m = source.exec I e m := by
   rw [Code.exec_eq, runAll_eq, runAll_eq]
   have perm := perm_of_nodup h.source_nodup h.target_nodup h.same
-  refine (Loopty.same_memory I _ _ m h.source_nodup
+  refine (Loopty.same_memory_of I _ _ m h.source_nodup
     (perm.trans (hl.perm.map (·.2)).symm) fun x y hxy hc => ?_).symm
   obtain ⟨p, q, hpq, rfl, rfl⟩ := sublist_pair hxy
   have hp : p ∈ source.trace e := hpq.subset (by simp)
@@ -313,12 +336,20 @@ theorem Legal.same_memory {source target : Code} {e : Env} (h : Legal source tar
   have hne : p.2 ≠ q.2 := by simpa using hxy.nodup h.source_nodup
   obtain ⟨p', hp', ep⟩ := List.mem_map.mp ((h.same p.2).mp (List.mem_map_of_mem hp))
   obtain ⟨q', hq', eq⟩ := List.mem_map.mp ((h.same q.2).mp (List.mem_map_of_mem hq))
-  have hb := h.order p hp q hq hlt hc p' hp' q' hq' ep eq
+  have hb := h.order p hp q hq hlt (Classical.byContradiction fun hn => hc (free _ _ hn))
+    p' hp' q' hq' ep eq
   have hne' : p' ≠ q' := fun e => hne (ep ▸ eq ▸ congrArg _ e)
   rcases precedes_or (hl.perm.mem_iff.mpr hp') (hl.perm.mem_iff.mpr hq') hne' with hs | hs
   · simpa [Precedes, ep, eq] using hs.map (·.2)
   · have := hl.order.sublist hs
     simp [hb] at this
+
+/-- Every way the target may run ends in the memory the source ends in, from
+    every memory and for every meaning of the operations. -/
+theorem Legal.same_memory {source target : Code} {e : Env} (h : Legal source target e)
+    (I : Interp V) {l : List (Time × Event)} (hl : Linearisation target e l) (m : Mem V) :
+    runAll I l m = source.exec I e m :=
+  h.same_memory_of I (Event.run_comm I) hl m
 
 /-- In particular the target may run as it is written. -/
 theorem Legal.same_exec {source target : Code} {e : Env} (h : Legal source target e)

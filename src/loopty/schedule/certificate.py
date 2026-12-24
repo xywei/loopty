@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,16 +50,18 @@ from loopty.ir.lean_program import (
 from loopty.schedule.rewrites import Added, Origin, Rewrite, evidence_of
 
 if TYPE_CHECKING:
-    from loopty.ir.term import Term
+    from loopty.ir.term import Stmt, Term
     from loopty.schedule import Schedule
 
 __all__ = [
     "Certificate",
     "Certified",
     "Image",
+    "Move",
     "NoRule",
     "Place",
     "Reason",
+    "Seen",
     "Verdict",
     "certify",
     "check",
@@ -110,12 +112,37 @@ class Reason:
 
 
 @dataclass(frozen=True)
+class Seen:
+    """The assignments that store what an old one reads, by the count of its reads."""
+
+    site: int
+    read: int
+    images: tuple[Image, ...]
+
+
+@dataclass(frozen=True)
+class Move:
+    """A sum in the scratch array ``name`` that is added up in ``array`` instead, where
+    it was stored. With ``exact`` that regroups it."""
+
+    name: str
+    array: str
+    exact: bool
+
+
+@dataclass(frozen=True)
 class Certificate:
     """What one step says of two programs, for every size that ``given`` allows.
 
     The maps are quasi-affine: ``places`` has the old instance of each new
     assignment, and ``images`` the new instances of each old one, a case for each
-    piece. ``reasons`` has every pair of assignments with a cell in common.
+    piece. ``reasons`` has every pair of assignments that have to keep their order at
+    a cell in common.
+
+    Before the order changes, the old program loses the assignments with the labels
+    ``gone``, which store into the scratch arrays ``fills``, and the sums of ``moves``
+    are added up where they are stored. Assignments are counted after that, except in
+    ``seen``. The terms of the sums in ``sums`` are added in another order.
     """
 
     step: str
@@ -125,21 +152,47 @@ class Certificate:
     places: tuple[Place, ...]
     images: tuple[tuple[Image, ...], ...]
     reasons: tuple[Reason, ...]
+    gone: tuple[int, ...] = ()
+    fills: tuple[str, ...] = ()
+    seen: tuple[Seen, ...] = ()
+    moves: tuple[Move, ...] = ()
+    sums: tuple[str, ...] = ()
+
+    @property
+    def exact(self) -> tuple[str, ...]:
+        """The arrays whose sums have to be exact for the claim to hold."""
+        moved = [x.array for x in self.moves if x.exact]
+        return tuple(dict.fromkeys([*moved, *self.sums]))
 
     def lean(self) -> str:
         """The programs, the certificate and the theorem, as a Lean file."""
         places = [f"⟨{p.site}, [{', '.join(p.loops)}]⟩" for p in self.places]
-        images = [
-            "[" + ", ".join(
-                f"⟨{x.when}, {x.site}, [{', '.join(x.loops)}]⟩" for x in cases
+
+        def cases(images: Sequence[Image]) -> str:
+            return "[" + ", ".join(
+                f"⟨{x.when}, {x.site}, [{', '.join(x.loops)}]⟩" for x in images
             ) + "]"
-            for cases in self.images
-        ]
+
+        images = [cases(each) for each in self.images]
         reasons = [
             f"⟨{r.first}, {r.second}, {_quoted(r.array)}, {list(r.levels)}⟩"
             for r in self.reasons
         ]
+        seen = [f"⟨{x.site}, {x.read}, {cases(x.images)}⟩" for x in self.seen]
+        moves = [
+            f"⟨{_quoted(x.name)}, {_quoted(x.array)}, {str(x.exact).lower()}⟩"
+            for x in self.moves
+        ]
         n = len(self.source.sizes)
+        changed = [
+            *([f"  gone := {list(self.gone)}",
+               f"  fills := [{', '.join(map(_quoted, self.fills))}]",
+               f"  seen := [{_lines(seen)}]"] if self.gone else []),
+            *([f"  moves := [{_lines(moves)}]"] if moves else []),
+            *([f"  sums := [{', '.join(map(_quoted, self.sums))}]"]
+              if self.sums else []),
+        ]
+        allowed = "    (allowed : certificate.Allows I)" if changed else "   "
         return "\n".join([
             "import Certify",
             "open Loopty",
@@ -153,13 +206,23 @@ class Certificate:
             f"  origins := [{_lines(places)}]",
             f"  images := [{_lines(images)}]",
             f"  reasons := [{_lines(reasons)}]",
+            *changed,
             "theorem proved : AllOpen (certificate.obligations source target) := by",
             "  certify",
             "theorem same_memory {e : Env} (sizes : e.length = certificate.sizes)",
             "    (given : certificate.given.eval e = true) {V : Type} (I : Interp V)",
-            "    {l : List (Time × Event)} (runs : Linearisation target e l)",
-            "    (m : Mem V) : runAll I l m = source.exec I e m :=",
-            "  Certificate.same_memory (holds_of_open proved) sizes given I runs m",
+            f"{allowed} {{l : List (Time × Event)}} (runs : Linearisation target e l)",
+            *([
+                "    (m : Mem V) :",
+                "    Mem.Same certificate.scratch (runAll I l m)",
+                "      (source.exec I e m) :=",
+                "  Certificate.same_memory_but (holds_of_open proved) sizes given I",
+                "    allowed runs m",
+            ] if changed else [
+                "    (m : Mem V) : runAll I l m = source.exec I e m :=",
+                "  Certificate.same_memory (holds_of_open proved) sizes given",
+                "    (by decide) I runs m",
+            ]),
             "#print axioms same_memory",
             "",
         ])
@@ -176,6 +239,13 @@ class Certificate:
             stmt, role = self.source.statements[label]
             return stmt if role == "store" else f"{stmt} ({role})"
 
+        for label in self.gone:
+            stmt = self.source.statements[label][0]
+            said.append(f"  {stmt} is left out: no read sees what it stores")
+        for move in self.moves:
+            said.append(f"  the sum in {move.array} is added up where it is stored")
+        for array in self.sums:
+            said.append(f"  the terms of the sum in {array} may take any order")
         for k, place in enumerate(self.places):
             label = sites[k].label
             names = (*sizes, *new[label])
@@ -260,9 +330,12 @@ class _Site:
     point: tuple[_Node, ...]
     reads: tuple[tuple[str, tuple[_Node, ...]], ...]
     write: tuple[str, tuple[_Node, ...]]
+    adds: bool = False
 
 
-def _sites(program: LeanProgram) -> list[_Site]:
+def _sites(program: LeanProgram, code: _Node | None = None) -> list[_Site]:
+    """The assignments of ``program``, or of ``code`` made from it."""
+
     def access(node: _Node) -> tuple[str, tuple[_Node, ...]]:
         return node[0], tuple(node[1])
 
@@ -297,10 +370,73 @@ def _sites(program: LeanProgram) -> list[_Site]:
             label, point, value, write = node[1]
             yield _Site(
                 depth, conds, time, label, tuple(point), tuple(reads(value)),
-                access(write),
+                access(write), _adds(node),
             )
 
-    return list(walk(_read(program.code), len(program.sizes), 0, (), ()))
+    code = _read(program.code) if code is None else code
+    return list(walk(code, len(program.sizes), 0, (), ()))
+
+
+def _adds(assign: _Node) -> bool:
+    """Whether an assignment adds a term to the cell it writes."""
+    _, _, value, write = assign[1]
+    return value[:2] == ("bin", _quoted("+")) and value[2] == ("read", write) and (
+        write[0] not in _arrays(value[3])
+    )
+
+
+def _arrays(value: _Node) -> set[str]:
+    if value[0] == "read":
+        return {value[1][0]}
+    if value[0] in ("un", "bin", "tern"):
+        return set().union(*map(_arrays, value[2:]))
+    return set()
+
+
+# What Code.without and Code.inPlace of Sums.lean do. Lean does it again, so a slip here
+# is refused.
+
+
+def _without(node: _Node, gone: Set[int]) -> _Node:
+    if node == "skip":
+        return node
+    if node[0] == "assign":
+        return "skip" if node[1][0] in gone else node
+    if node[0] == "seq":
+        return ("seq", _without(node[1], gone), _without(node[2], gone))
+    return (*node[:-1], _without(node[-1], gone))
+
+
+def _in_place(node: _Node, name: str) -> _Node:
+    if node == "skip" or node[0] == "assign":
+        return node
+    if node[0] != "seq":
+        return (*node[:-1], _in_place(node[-1], name))
+    first, rest = node[1:]
+    if first[0] != "assign" or first[1][3][0] != name:
+        return ("seq", _in_place(first, name), _in_place(rest, name))
+    (label, point, zero, cell), (_, body, store) = first[1], rest
+    _, _, value, target = store[1]
+    start: _Node = ("assign", [label, point, zero, target])
+    if value != ("read", cell):
+        added = value[3] if value[2] == ("read", cell) else value[2]
+        start = "skip" if added == ("read", target) else (
+            "assign", [label, point, added, target]
+        )
+    return ("seq", start, ("seq", _added_to(body, cell, target), "skip"))
+
+
+def _added_to(node: _Node, cell: _Node, target: _Node) -> _Node:
+    if node == "skip":
+        return node
+    if node[0] == "seq":
+        return ("seq", *(_added_to(part, cell, target) for part in node[1:]))
+    if node[0] != "assign":
+        return (*node[:-1], _added_to(node[-1], cell, target))
+    label, point, value, write = node[1]
+    if write != cell:
+        return node
+    return ("assign", [label, point, (*value[:2], ("read", target), value[3]), target])
 
 
 def _splits(node: _Node) -> bool:
@@ -346,18 +482,41 @@ def _said(node: _Node, names: Sequence[str]) -> str:
 # {{{ writing a certificate
 
 
+class _Unordered(NoRule):
+    """Two assignments that do not keep their order at an array. ``sum`` is the array
+    where all they do is add to one cell of it."""
+
+    def __init__(self, why: str, sum: str | None) -> None:
+        super().__init__(why)
+        self.sum = sum
+
+
 class _Writer:
     """What isl proposes for two programs that share their labels."""
 
     def __init__(
-        self, step: str, source: LeanProgram, target: LeanProgram, given: str
+        self,
+        step: str,
+        source: LeanProgram,
+        target: LeanProgram,
+        given: str,
+        gone: Sequence[int] = (),
+        fills: Sequence[str] = (),
+        moves: Sequence[Move] = (),
     ) -> None:
         self.step = step
         self.source = source
         self.target = target
         self.given = given
-        self.old = _sites(source)
+        self.gone, self.fills, self.moves = tuple(gone), tuple(fills), tuple(moves)
+        self.first = _sites(source)
+        middle = _without(_read(source.code), set(gone))
+        for move in moves:
+            middle = _in_place(middle, _quoted(move.name))
+        self.old = _sites(source, middle)
         self.new = _sites(target)
+        #: The arrays whose sums are found to be added up in another order.
+        self.sums: list[str] = []
         self.sizes = [f"n{k}" for k in range(len(source.sizes))]
         labels = {site.label: k for k, site in enumerate(self.old)}
         self.places = [labels[site.label] for site in self.new]
@@ -367,11 +526,89 @@ class _Writer:
             Place(self.places[k], tuple(_text(value) for value in site.point))
             for k, site in enumerate(self.new)
         )
+        images = tuple(self.images(k) for k in range(len(self.old)))
+        while True:
+            try:
+                reasons = tuple(self.reasons())
+                break
+            except _Unordered as exc:
+                if exc.sum is None:
+                    raise
+                self.sums.append(exc.sum)
         return Certificate(
-            self.step, self.source, self.target, self.given, places,
-            tuple(self.images(k) for k in range(len(self.old))),
-            tuple(self.reasons()),
+            self.step, self.source, self.target, self.given, places, images, reasons,
+            self.gone, self.fills, tuple(self.seen()), self.moves,
+            tuple(map(_name, self.sums)),
         )
+
+    def seen(self) -> Iterator[Seen]:
+        """Who stored what the statements read from arrays that are no longer filled."""
+        gone, fills = set(self.gone), set(map(_quoted, self.fills))
+        for k, reader in enumerate(self.first):
+            if reader.label in gone:
+                continue
+            for n, (array, cell) in enumerate(reader.reads):
+                if array not in fills:
+                    continue
+                # Each store into the cell before the read, as a map from the read.
+                stores = {
+                    j: self.later(site, reader, site.write[1], cell).reverse()
+                    for j, site in enumerate(self.first)
+                    if site.write[0] == array and len(site.write[1]) == len(cell)
+                }
+                loops = self.names("b", reader)
+                left = self.set(loops, self.conds(reader, loops))
+                images: list[Image] = []
+                for j, found in stores.items():
+                    if self.first[j].label in gone:
+                        continue
+                    for i, lost in stores.items():
+                        if self.first[i].label in gone:
+                            before = self.later(self.first[j], self.first[i]).reverse()
+                            found = found.subtract(lost.apply_range(before))
+                    found = found.intersect_domain(left)
+                    if found.is_empty():
+                        continue
+                    if not found.is_single_valued():
+                        found = found.lexmax()
+                    images += self.cases(found, loops, left, j)
+                    left = left.subtract(found.domain())
+                if not left.is_empty():
+                    raise NoRule(f"a read of {_name(array)} may see what is left out")
+                yield Seen(k, n, tuple(images))
+
+    def later(
+        self, first: _Site, second: _Site,
+        cell: Sequence[_Node] = (), other: Sequence[_Node] = (),
+    ) -> isl.Map:
+        """The instances of ``first`` to the later ones of ``second`` with ``cell`` of
+        the one equal to ``other`` of the other."""
+        x, y = self.names("a", first), self.names("b", second)
+        before, after = [*self.sizes, *x], [*self.sizes, *y]
+        return self.map(x, y, [
+            *self.conds(first, x), *self.conds(second, y),
+            *(f"{_said(p, before)} = {_said(q, after)}"
+              for p, q in zip(cell, other, strict=True)),
+            _any(_earlier(
+                [_said(value, before) for _, value in first.time],
+                [_said(value, after) for _, value in second.time],
+            )),
+        ])
+
+    def cases(
+        self, found: isl.Map, loops: Sequence[str], known: isl.Set, site: int
+    ) -> Iterator[Image]:
+        """The cases of a single-valued map to the assignment ``site``."""
+        scope = {name: n for n, name in enumerate([*self.sizes, *loops])}
+        for piece, values in _pieces(found):
+            pieces = _constraints(
+                piece.intersect(known).gist(known), scope, "a piece of the map"
+            )
+            at = tuple(
+                _ix(_of_aff(values.get_aff(n), scope, "the map"))
+                for n in range(values.dim(isl.dim_type.out))
+            )
+            yield Image(_membership(pieces, frozenset()) or _ALWAYS, site, at)
 
     def names(self, letter: str, site: _Site) -> list[str]:
         return [f"{letter}{k}" for k in range(site.depth)]
@@ -417,17 +654,7 @@ class _Writer:
                 continue
             if not inverse.is_single_valued():
                 raise NoRule("an instance of the old kernel runs more than once")
-            scope = {name: n for n, name in enumerate([*self.sizes, *v])}
-            for piece, values in _pieces(inverse):
-                pieces = _constraints(
-                    piece.intersect(runs).gist(runs), scope, "a piece of the map"
-                )
-                loops = [
-                    _ix(_of_aff(values.get_aff(n), scope, "the map"))
-                    for n in range(new.depth)
-                ]
-                when = _membership(pieces, frozenset()) or _ALWAYS
-                out.append(Image(when, i, tuple(loops)))
+            out += self.cases(inverse, v, runs, i)
         return tuple(out)
 
     def one_by_one(
@@ -478,6 +705,10 @@ class _Writer:
                             for x, y in zip(left, right, strict=True)
                         ]))
                 for array, cells in shared.items():
+                    adding = first.adds and second.adds and second.write[0] == array
+                    if array in self.sums and adding and first.write[0] == array:
+                        self.apart(i, j, array, cells)
+                        continue
                     levels = self.levels(i, j, array, cells)
                     yield Reason(i, j, _name(array), levels)
 
@@ -490,14 +721,9 @@ class _Writer:
         before, after = [*self.sizes, *a], [*self.sizes, *b]
         left = self.time(self.old[self.places[i]], first.point, before)
         right = self.time(self.old[self.places[j]], second.point, after)
-        order = [
-            _all([f"{x} = {y}" for x, y in zip(left[:k], right, strict=False)]
-                 + [f"{left[k]} < {right[k]}"])
-            for k in range(min(len(left), len(right)))
-        ]
         rest = self.set([*a, *b], [
             *self.conds(first, a), *self.conds(second, b),
-            _any(cells), _any(order),
+            _any(cells), _any(_earlier(left, right)),
         ])
         levels = []
         for k, ((parallel, x), (other, y)) in enumerate(
@@ -518,11 +744,28 @@ class _Writer:
             statements = " and ".join(dict.fromkeys(
                 self.source.statements[site.label][0] for site in (first, second)
             ))
-            raise NoRule(
+            adding = first.adds and second.adds and first.write[0] == second.write[0]
+            raise _Unordered(
                 f"the loops alone do not keep the order of {statements} at "
-                f"{_name(array)}"
+                f"{_name(array)}",
+                array if adding and array == first.write[0] else None,
             )
         return tuple(levels)
+
+    def apart(self, i: int, j: int, array: str, cells: Sequence[str]) -> None:
+        """Refuses two that add to one cell at the same time."""
+        first, second = self.new[i], self.new[j]
+        a, b = self.names("a", first), self.names("b", second)
+        rest = self.set([*a, *b], [
+            *self.conds(first, a), *self.conds(second, b), _any(cells),
+        ])
+        for (parallel, x), (other, y) in zip(first.time, second.time, strict=False):
+            x, y = _said(x, [*self.sizes, *a]), _said(y, [*self.sizes, *b])
+            if (parallel or other) and not rest.intersect(
+                self.set([*a, *b], [f"{x} != {y}"])
+            ).is_empty():
+                raise NoRule(f"terms are added to one cell of {_name(array)} at once")
+            rest = rest.intersect(self.set([*a, *b], [f"{x} = {y}"]))
 
     def time(
         self, site: _Site, loops: Sequence[_Node], names: Sequence[str]
@@ -533,6 +776,15 @@ class _Writer:
 
 
 _ALWAYS = "(.le (.const 0) (.const 0))"
+
+
+def _earlier(first: Sequence[str], second: Sequence[str]) -> list[str]:
+    """The cases in which one time is before another, given as isl expressions."""
+    return [
+        _all([f"{x} = {y}" for x, y in zip(first[:k], second, strict=False)]
+             + [f"{first[k]} < {second[k]}"])
+        for k in range(min(len(first), len(second)))
+    ]
 
 
 def _conjuncts(conds: Sequence[_Node]) -> Iterator[_Node]:
@@ -606,27 +858,38 @@ def written(
     :class:`~loopty.ir.lean_program.NotExpressible` says what has no place in one.
     """
     placed = {}
+    expanded = set()
     for name, said in record.stmts:
         if isinstance(said, Added):
             raise NoRule(f"it adds {name}: {said.why}")
         for origin in said:
             if origin.part != "whole":
-                raise NoRule("it writes a sum out as updates")
-            if origin.law.kind != "same":
+                expanded.add(origin.stmt)
+            elif origin.law.kind != "same":
                 by = f" by {origin.law.by}" if origin.law.by else ""
                 raise NoRule(f"it changes what {name} computes, {origin.law.kind}{by}")
         if len(said) != 1:
             raise NoRule(f"{name} runs {len(said)} statements of the old kernel")
-        inames = next(stmt.inames for stmt in old.stmts if stmt.id == said[0].stmt)
-        at = dict(said[0].at)
+        source = next(stmt for stmt in old.stmts if stmt.id == said[0].stmt)
+        inames, at = source.inames, dict(said[0].at)
+        if said[0].part == "step":
+            inames, at = (*inames, *_binders(source)), at | dict(said[0].over)
+            if set(inames) - set(at):
+                raise NoRule(f"it takes a part of the sum of {source.id} out of it")
         missing = [iname for iname in inames if iname not in at]
         if missing:
             raise NoRule(f"the record leaves out {', '.join(missing)} of {name}")
         placed[name] = Placed(
-            said[0].stmt, tuple((iname, at[iname]) for iname in inames), unchanged
+            source.id, tuple((iname, at[iname]) for iname in inames), unchanged,
+            said[0].part,
         )
+    scratch = {name for name, _ in old.temporaries} - {old.result}
+    removed = {name for name, _ in record.removed}
+    fills = {s.assignee.array for s in old.stmts if s.id in removed}
+    if removed and not fills <= scratch:
+        raise NoRule(f"it removes {', '.join(sorted(removed))}")
     for field, what in (
-        ("removed", "removes"), ("arrays", "makes the array"),
+        ("arrays", "makes the array"),
         ("dropped", "drops the array"), ("split", "splits the array"),
         ("contracted", "contracts the array"), ("lanes", "batches"),
         ("retyped", "changes the type of"),
@@ -637,7 +900,16 @@ def written(
     if old.sizes != new.sizes:
         raise NoRule("the two kernels have other sizes")
     source = export(old)
+    moves = [_move(source, stmt) for stmt in old.stmts if stmt.id in expanded]
     target = export(new, source, placed, parallel)
+    if moves:
+        before = {site[0]: site[2] for site in _assigns(_read(source.code))}
+        for label, _, value, (array, _) in _assigns(_read(target.code)):
+            role = source.statements[label][1]
+            if role == "add" and _chooses(value) and not _chooses(before[label]):
+                raise NoRule(
+                    f"a term that the sum in {_name(array)} skips is added as zero"
+                )
     sizes = {name: k for k, name in enumerate(old.sizes)}
     given = [f"(.le (.const 0) (.var {k}))" for k in sizes.values()]
     writer = _Export(old)
@@ -645,9 +917,52 @@ def written(
         writer.condition(condition, sizes, old.stmts[0])
         for condition in dict.fromkeys((*old.size_conditions, *assumptions))
     ]
+    gone = [
+        label for label, (name, _) in enumerate(source.statements) if name in removed
+    ]
     return _Writer(
-        record.step, source, target, _joined("and", given or [_ALWAYS])
+        record.step, source, target, _joined("and", given or [_ALWAYS]), gone,
+        sorted(fills), moves,
     ).run()
+
+
+def _chooses(value: _Node) -> bool:
+    """Whether what is added to a sum is a value or another, by a condition."""
+    return value[0] == "bin" and value[3][:2] == ("tern", _quoted("?:"))
+
+
+def _binders(stmt: Stmt) -> list[str]:
+    """The binders of the outer sum of ``stmt``, as the exported program nests them."""
+    from loopty.ir.term import _extract_top_sum
+
+    names = _extract_top_sum(stmt)[0].domain.get_var_names(isl.dim_type.set)
+    return [name for name in names if name not in stmt.inames]
+
+
+def _move(source: LeanProgram, stmt: Stmt) -> Move:
+    """The sum of ``stmt``, which is written out where the statement stores it."""
+    name = dict(source.accumulators)[stmt.id][0]
+    start, add, store = [
+        site for site in _assigns(_read(source.code))
+        if source.statements[site[0]][0] == stmt.id
+    ][-3:]
+    if start[2] != ("index", ("const", 0)) or not _adds(("assign", add)):
+        raise NoRule(f"the sum of {stmt.id} adds in a sort of its own")
+    return Move(name, stmt.assignee.array, store[2][0] != "read")
+
+
+def _assigns(node: _Node) -> Iterator[Any]:
+    """The parts of each assignment: its label, point, value and access."""
+    if node == "skip":
+        return
+    if node[0] == "assign":
+        yield node[1]
+    else:
+        for child in node[1:]:
+            if isinstance(child, tuple) and child[0] in (
+                "seq", "loop", "guard", "assign"
+            ):
+                yield from _assigns(child)
 
 
 # }}}
@@ -656,11 +971,51 @@ def written(
 # {{{ the steps of a schedule
 
 
-#: The steps that only choose loops and their order.
+#: The steps that only choose loops, their order and where they run.
 _LOOP_STEPS = frozenset({
-    "affine", "assume", "interchange", "prioritize", "reorder", "skew", "split",
-    "tag", "tile", "tile_image",
+    "affine", "assume", "fuse", "interchange", "on_groups", "on_items", "parallel",
+    "prioritize", "reorder", "simd", "skew", "split", "tag", "tile", "tile_image",
+    "unroll", "with_host_isa",
 })
+
+#: The steps a certificate can be written for.
+RULES = _LOOP_STEPS | {"expand_reduction"}
+
+_CELLS = "it puts values in other cells"
+_OTHER = "it computes with other operations"
+_PARTS = "it adds up the parts of a sum on their own"
+_CHOICE = "it makes several programs and a check that chooses one"
+_CUDA = "it asks for a CUDA instruction that the Lean syntax does not have"
+
+#: The steps without a rule, and why.
+NO_RULE = {
+    **dict.fromkeys((
+        "alias_scratchpads", "cache_local", "cache_private", "contract",
+        "materialize", "pack", "ring_buffer", "set_memory", "split_complex",
+    ), _CELLS),
+    **dict.fromkeys((
+        "fold_symmetric", "implement", "offset", "precompute",
+        "quantize", "realize", "rewrite", "running", "substitute", "tabulate",
+    ), _OTHER),
+    **dict.fromkeys(("parallel_reduce", "split_reduce"), _PARTS),
+    **dict.fromkeys(("fast_path", "specialize_when"), _CHOICE),
+    **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
+    "atomic": "it lets two updates of one cell run at once",
+    "batch": "it runs a copy of the kernel for each index of a new axis",
+    "beside": "it runs calls at the same time in groups of their own",
+    "fuse_stages": "it is a `fuse`, then a `contract` of the arrays in between",
+    "precision": "it computes with other types",
+    "specialize": "it starts from another kernel",
+    "tile_waterfall": "it gives a statement a loop for each part of its domain",
+}
+
+#: The steps that are short for steps with a rule.
+SHORTHAND = {
+    "auto_tile": ("split", "interchange", "unroll", "simd", "parallel"),
+    "parallel_for": ("split", "on_groups", "on_items"),
+    "retarget": (),
+    "vectorize": ("split", "simd"),
+}
 
 
 def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
@@ -674,12 +1029,12 @@ def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
     from loopty.verify.isl_bridge import aff_to_expr
 
     first = schedule._first()
+    if getattr(schedule, "_workgroup_plan", None) is not None:
+        raise NoRule("the size of a work group is chosen at the launch")
     if schedule._outside:
         raise NoRule("a sum runs outside the loops of its statement")
     if schedule._sums != first._sums:
         raise NoRule("it changes the loop of a sum")
-    if schedule._reassoc != first._reassoc:
-        raise NoRule("it adds the terms of a sum in another order")
     tagged = sorted(set(schedule._tags) & set(schedule._reductions))
     if tagged:
         raise NoRule(f"the loop {tagged[0]} of a sum is tagged")
@@ -689,8 +1044,11 @@ def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
         for name, coords in layout.coords.items()
     }
     order = _coefficients(layout.ordered_stmt_ids, nests)
-    stmts, said = [], []
+    stmts, said, gone = [], [], []
     for stmt in schedule._term.stmts:
+        if stmt.id in schedule._gone:
+            gone.append((stmt.id, "no read sees what it stores"))
+            continue
         old, new = before.coords[stmt.id], layout.coords[stmt.id]
         moved = _own_map(schedule._reindex, layout.index(stmt.id), old, new)
         if moved.is_empty():
@@ -712,7 +1070,8 @@ def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
         iname for iname, tag in schedule._tags.items() if parallel_tag(tag)
     )
     term = dataclasses.replace(schedule._term, stmts=tuple(stmts))
-    return term, Rewrite(_loop_text(schedule), tuple(said)), parallel
+    record = Rewrite(_loop_text(schedule), tuple(said), removed=tuple(gone))
+    return term, record, parallel
 
 
 def _loop_steps(schedule: Schedule) -> tuple[str, ...]:
@@ -722,7 +1081,9 @@ def _loop_steps(schedule: Schedule) -> tuple[str, ...]:
 
 def _loop_text(schedule: Schedule) -> str:
     count = len(_loop_steps(schedule))
-    return ".".join(schedule._history[-count:]) if count else schedule._term.name
+    if not count:
+        return f"{schedule._term.name} without the zeros that no read sees"
+    return ".".join(schedule._history[-count:])
 
 
 def _own_map(
@@ -758,7 +1119,7 @@ def _named(domain: isl.Set, names: Sequence[str], wanted: Sequence[str]) -> isl.
 #: Lean's own axioms, the only ones a proof here may rest on.
 AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 
-_MODULES = ("Program", "Reorder", "Certificate", "Certify")
+_MODULES = ("Program", "Reorder", "Sums", "Certificate", "Certify")
 
 
 def _theorems() -> Path:
@@ -832,10 +1193,19 @@ class Verdict:
     def certified(self) -> bool:
         return self.verdict == "certified"
 
+    @property
+    def exact(self) -> tuple[str, ...]:
+        """The arrays whose sums are regrouped: the claim is about exact arithmetic."""
+        return self.certificate.exact if self.certificate else ()
+
     def __str__(self) -> str:
-        return f"{self.step}: {self.verdict}" + (
-            f", {self.reason}" if self.reason else ""
-        )
+        said = f"{self.step}: {self.verdict}"
+        if self.certified and self.exact:
+            said += (
+                f" in exact arithmetic, since the sum in {', '.join(self.exact)} is "
+                "regrouped; in floating point it may round otherwise"
+            )
+        return said + (f", {self.reason}" if self.reason else "")
 
 
 def check(certificate: Certificate, *, timeout: float = 600) -> Verdict:
@@ -901,7 +1271,12 @@ class Certified:
         if not self.steps:
             said.append("  no step was taken")
         elif self.certified:
-            said.append(f"  Not proved, but trusted: {TRUSTED}.")
+            moves = [x for step in self.steps for x in step.certificate.moves]
+            alike = dict.fromkeys(x.array for x in moves if not x.exact)
+            said.append(f"  Not proved, but trusted: {TRUSTED}" + "".join(
+                f", and the old sum in {array} was added up in the type of {array}"
+                for array in alike
+            ) + ".")
         return "\n".join(said)
 
 
@@ -931,14 +1306,22 @@ def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
             continue
         old, record = evidence.source, evidence.record
         one(record.step, lambda: written(old, new, record))  # noqa: B023
+    if schedule._precision_report is not None:  # a kernel of its own, with no record
+        verdicts.append(Verdict(
+            "precision", "not certified",
+            f"no rule covers precision: {NO_RULE['precision']}",
+        ))
     steps = _loop_steps(schedule)
     unknown = [name for name in dict.fromkeys(steps) if name not in _LOOP_STEPS]
     if unknown:
         verdicts.append(Verdict(
             _loop_text(schedule), "not certified",
-            f"no rule covers {', '.join(unknown)}",
+            "; ".join(
+                f"no rule covers {name}: {NO_RULE.get(name, 'it is not in the table')}"
+                for name in unknown
+            ),
         ))
-    elif steps:
+    elif steps or schedule._gone:
         def write() -> Certificate:
             term, record, parallel = _loops_moved(schedule)
             return written(
