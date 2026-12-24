@@ -1007,6 +1007,8 @@ NO_RULE = {
     "beside": "it runs calls at the same time in groups of their own",
     "fuse_stages": "it is a `fuse`, then a `contract` of the arrays in between",
     "precision": "it computes with other types",
+    "tile_sums": "it is an `expand_reduction` and steps on the loops, then a "
+    "`contract` of the sums",
     "specialize": "it starts from another kernel",
     "tile_waterfall": "it gives a statement a loop for each part of its domain",
 }
@@ -1018,6 +1020,14 @@ SHORTHAND = {
     "retarget": (),
     "vectorize": ("split", "simd"),
 }
+
+
+#: Steps that change where values are kept, and no loop. The loops are certified
+#: without them, and the report names each on its own.
+_STORAGE_STEPS = frozenset({"contract"})
+
+#: Not a transform: it changes how loopy writes a loop, and not what runs.
+_SPELLING_STEPS = frozenset({"_last_tile_apart"})
 
 
 def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
@@ -1072,20 +1082,27 @@ def _loops_moved(schedule: Schedule) -> tuple[Term, Rewrite, frozenset[str]]:
         iname for iname, tag in schedule._tags.items() if parallel_tag(tag)
     )
     term = dataclasses.replace(schedule._term, stmts=tuple(stmts))
-    record = Rewrite(_loop_text(schedule), tuple(said), removed=tuple(gone))
+    text = _loop_text(
+        schedule, [x for x in _loop_steps(schedule) if x[0] not in _STORAGE_STEPS]
+    )
+    record = Rewrite(text, tuple(said), removed=tuple(gone))
     return term, record, parallel
 
 
-def _loop_steps(schedule: Schedule) -> tuple[str, ...]:
-    """The names of the steps taken since the term was made."""
-    return tuple(step[0] for step in schedule._steps[schedule._term_steps:])
+def _loop_steps(schedule: Schedule) -> tuple[tuple[str, str], ...]:
+    """The name and the text of each step taken since the term was made."""
+    steps = schedule._steps[schedule._term_steps:]
+    said = schedule._history[len(schedule._history) - len(steps):]
+    return tuple(
+        (step[0], text) for step, text in zip(steps, said, strict=True)
+        if step[0] not in _SPELLING_STEPS
+    )
 
 
-def _loop_text(schedule: Schedule) -> str:
-    count = len(_loop_steps(schedule))
-    if not count:
+def _loop_text(schedule: Schedule, steps: Sequence[tuple[str, str]]) -> str:
+    if not steps:
         return f"{schedule._term.name} without the zeros that no read sees"
-    return ".".join(schedule._history[-count:])
+    return ".".join(text for _name, text in steps)
 
 
 def _own_map(
@@ -1313,11 +1330,15 @@ def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
             "precision", "not certified",
             f"no rule covers precision: {NO_RULE['precision']}",
         ))
-    steps = _loop_steps(schedule)
-    unknown = [name for name in dict.fromkeys(steps) if name not in _LOOP_STEPS]
+    every = _loop_steps(schedule)
+    steps = [step for step in every if step[0] not in _STORAGE_STEPS]
+    unknown = [
+        name for name in dict.fromkeys(name for name, _ in steps)
+        if name not in _LOOP_STEPS
+    ]
     if unknown:
         verdicts.append(Verdict(
-            _loop_text(schedule), "not certified",
+            _loop_text(schedule, steps), "not certified",
             "; ".join(
                 f"no rule covers {name}: {NO_RULE.get(name, 'it is not in the table')}"
                 for name in unknown
@@ -1331,7 +1352,11 @@ def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
                 assumptions=schedule._assumptions,
             )
 
-        one(_loop_text(schedule), write)
+        one(_loop_text(schedule, steps), write)
+    verdicts += [
+        Verdict(text, "not certified", f"no rule covers {name}: {NO_RULE[name]}")
+        for name, text in every if name in _STORAGE_STEPS
+    ]
     return Certified(schedule._term.name, tuple(schedule._term.sizes), tuple(verdicts))
 
 

@@ -7,7 +7,6 @@ import copy
 import os
 import shutil
 import tempfile
-import warnings
 from typing import Any
 
 import loopy as lp
@@ -39,6 +38,7 @@ from loopty.ir.operations import (
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
+from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
 
@@ -587,6 +587,22 @@ def with_host_flags(kernel: Any) -> Any:
     return lp.set_options(kernel, build_options=[*options, *missing])
 
 
+def _last_tile_preambles(info: Any) -> Any:
+    """No warning of GCC about the last tile, whose code is apart from the others.
+
+    GCC does not know that a size is at least zero. For a negative one it sees a last
+    tile longer than the array of the tile, and says that it "overflows the
+    destination". isl has checked these bounds for every size a call accepts.
+    The pragma: https://gcc.gnu.org/onlinedocs/gcc/Diagnostic-Pragmas.html
+    """
+    if any(slab != (0, 0) for slab in info.kernel.iname_slab_increments.values()):
+        yield "05_loopty_last_tile", """
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+"""
+
+
 class _CCode(CASTBuilder):
     """The device code of loopty's C targets: loopy's, with numpy's arithmetic."""
 
@@ -600,7 +616,10 @@ class _CCode(CASTBuilder):
         return callables
 
     def preamble_generators(self) -> Any:
-        return [*super().preamble_generators(), numpy_arithmetic_preambles]
+        return [
+            *super().preamble_generators(), numpy_arithmetic_preambles,
+            _last_tile_preambles,
+        ]
 
     def emit_sequential_loop(
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
@@ -923,11 +942,10 @@ class _ProcessCompiler(CCompiler):
     def build(self, *args: Any, **kwargs: Any) -> Any:
         # Loopy 2025.2 calls codepy's deprecated Toolchain.copy internally.
         # Keep every other diagnostic, including compiler warnings.
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore", r"'.*Toolchain\.copy' is deprecated",
-                DeprecationWarning, r"loopy\.target\.c\.c_execution$",
-            )
+        with ignored_warnings(
+            r"'.*Toolchain\.copy' is deprecated",
+            DeprecationWarning, r"loopy\.target\.c\.c_execution$",
+        ):
             return self._build_in_process(*args, **kwargs)
 
     def _disk_cache_key(

@@ -436,6 +436,7 @@ class Derivation:
         )
         sched._derivation_facts = self._facts
         sched._derivation_report = report
+        sched._split_complex_meta = self._metadata.get("split_complex_meta")
         return sched
 
     # ------------------------------------------------------------------
@@ -444,7 +445,7 @@ class Derivation:
 
     def split_complex(self) -> Derivation:
         """Lower complex arrays and arithmetic into real-split SoA ``(re, im)``."""
-        from loopty.schedule.algebraic import _split_complex_term
+        from loopty.schedule.split_complex import _split_complex_term
 
         split_term, meta = _split_complex_term(self._term)
         step = DerivationStep(
@@ -453,12 +454,12 @@ class Derivation:
             target="*",
             axis=None,
             proof_mode="algebraic",
-            status="decided",
+            status="tested",
             summary=(
                 f"split complex symbols {sorted(meta.split_map)} into real-split "
                 "SoA (re, im) buffers"
             ),
-            facts=(meta.fact,) if meta.fact is not None else (),
+            facts=(meta.cells, meta.fact),
             metadata={"split_map": dict(meta.split_map)},
         )
         return self._with_step(
