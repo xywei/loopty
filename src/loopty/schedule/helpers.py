@@ -375,6 +375,11 @@ def _unbuildable_fix_hint(reason: str, target: str, step: str | None) -> str:
             "schedule.assume(...), or move it to global memory via "
             "set_memory(..., 'global')."
         )
+    if "roundings to float16" in low:
+        return (
+            "Say in the kernel in which type to compute: write np.float32(0) + x[i] "
+            "for each float16 element x[i]."
+        )
     if "omp_simd" in low:
         return (
             "Split the loop by a constant width >= 2 with full SIMD lanes on "

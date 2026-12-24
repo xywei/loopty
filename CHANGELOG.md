@@ -141,6 +141,18 @@ All notable changes to loopty are recorded here. The format follows
 - **A tensor-core tile stores 0 for a sum over no terms** (#887). With `float16`
   factors and `k = 0`, `c` kept what was in it. A CUDA launch without any tile, as for
   `m = 0`, now does nothing instead of failing.
+- **The ledger says that `float16` is computed in `float32`** on CUDA and OpenCL (#891,
+  `docs/cuda.md`). NumPy rounds each product and each partial sum to `float16`, and the
+  emitted code keeps them in `float32`, which gives other numbers: 450 where the kernel
+  gives 256, for a sum of 5000 squares of 0.3. The code stays as it is. There is a fact
+  of kind `exactness` for each statement, also for one without a sum and for an array
+  that `contract` or `substitute` no longer stores. A result of `Real.exact` that depends
+  on it is refused, with the form to write. A single operation stored in `float16` is the
+  same in both and has no fact.
+- **`mma_tile` takes widened factors** (#891), `(np.float32(0) + a[i, r]) *
+  (np.float32(0) + b[r, j])`. The kernel then adds what the tile adds, and the ledger
+  names the other order alone. A sum that the kernel takes in `float64` is refused for a
+  tile that adds in `float32`; with `dtype=np.float64` it was accepted.
 - **The ledger says how a tile of `float16` rounds** (#887): the kernel rounds each
   product and each partial sum to `float16`, and the tile adds the exact products in
   `float32`. An output of `Real.exact` is refused, whatever its factors are.
