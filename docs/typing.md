@@ -116,6 +116,47 @@ With this spelling:
 - **`typing.get_type_hints(..., include_extras=True)`**: resolves cleanly at
   runtime.
 
+### Sizes fixed at compile time
+
+Name the size with `dims`, like any other, and give its value where it is a
+parameter:
+
+```python
+from __future__ import annotations
+
+from typing import Annotated
+
+from loopty import Arr, Const, Fin, Real, dims, kernel, reduce_sum
+
+n, tile_b = dims("n tile_b")
+
+
+@kernel
+def tiled_kernel(
+    x: Annotated[Arr, Fin[n], Fin[tile_b], Real],
+    y: Annotated[Arr, Fin[n], Real],
+    *,
+    tile_b: Const[int] = 8,
+) -> None:
+    for i in y.dom:
+        y[i] = reduce_sum(x[i, b] for b in range(tile_b))
+
+
+wide_kernel = tiled_kernel.specialize(tile_b=16)
+```
+
+The default is written once, at the parameter. In the annotations `tile_b` is the
+name of the size, and in the body it is the number. An array of another size is
+refused:
+
+```text
+ValueError: shape mismatch: x has extent 16 on its axis 1, and its type states 8 (with tile_b=8)
+```
+
+A kernel that is already compiled has one value, and refuses a call that gives
+another. For a variable with another name than the parameter, write
+`_tile_b = Dim("tile_b")`.
+
 If you prefer the shorter `x: Arr[Fin[n], Fin[2], Real]` parameter syntax
 alongside `work = local(...)`, `ruff check` still passes with zero `# noqa`
 when dimensions are bound via `dims(...)`, and you can limit pyright

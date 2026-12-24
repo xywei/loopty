@@ -53,6 +53,7 @@ __all__ = [
     "resolve_sizes",
     "scalar_parameters",
     "shape_checks",
+    "stated_shapes",
     "shared_sizes",
     "shared_storage_message",
     "sizes_not_negative",
@@ -1545,10 +1546,47 @@ def shared_sizes(
             first.setdefault(expr.name, name)
 
 
+def stated_shapes(
+    types: Mapping[str, Any],
+    supplied: Mapping[str, Any],
+    consts: Mapping[str, Any] | None = None,
+) -> None:
+    """Refuse an array with other axes, or another length, than its type states.
+
+    ``consts`` are the kernel's compile-time constants, which the message names.
+    """
+    for name, typ in types.items():
+        if not isinstance(typ, ArrType) or typ.domain is not None:
+            continue
+        value = supplied.get(name)
+        shape = _index_shape(value, typ)
+        # domain_arguments refuses an array over a domain in words of its own.
+        if shape is None or (isinstance(value, Arr) and value.domain is not None):
+            continue
+        if len(shape) != len(typ.axes) and not any(typ.ragged):
+            raise ValueError(
+                f"shape mismatch: {name} has {len(shape)} axes, {shape}, and its "
+                f"type states {len(typ.axes)}"
+            )
+        # Of ragged rows the shape is their number, and the other axes follow.
+        for axis, (stated, extent) in enumerate(zip(typ.axes, shape, strict=False)):
+            if isinstance(stated, int | np.integer) and extent != stated:
+                at = ", ".join(
+                    f"{const}={value}"
+                    for const, value in (consts or {}).items()
+                    if type(value) is int
+                )
+                raise ValueError(
+                    f"shape mismatch: {name} has extent {extent} on its axis {axis}, "
+                    f"and its type states {stated}{f' (with {at})' if at else ''}"
+                )
+
+
 def shape_checks(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
     """The checks of an argument list that read shapes alone, never a value."""
+    stated_shapes(types, supplied)
     sizes_not_negative(types, supplied)
     product_extents(types, supplied, sizes)
     shared_sizes(types, supplied, sizes)
@@ -1564,6 +1602,7 @@ def check_arguments(
     deferred_counts: Iterable[str] = (),
     *,
     checks: Any = None,
+    consts: Mapping[str, Any] | None = None,
 ) -> None:
     """Everything an argument list owes a term, in one call."""
     from loopty.backends.compiled import compiled_only
@@ -1576,6 +1615,8 @@ def check_arguments(
     disjoint_arguments(supplied, written if written is not None else writes)
     ragged_arguments(types, supplied, offsets_args, deferred_counts)
     sizes = resolve_sizes(types, supplied)
+    if consts:
+        stated_shapes(types, supplied, consts)
     shape_checks(types, supplied, sizes)
     extents = axis_extents(types, supplied)
     element_types(types, supplied, sizes, extents)

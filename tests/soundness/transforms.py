@@ -405,6 +405,8 @@ NOT_TRIED: dict[str, str] = {
     ),
     **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
     **dict.fromkeys(("offset", "quantize", "tabulate"), _ROUNDS),
+    "use_tensor_core": "it takes sums of products of bytes, which no generated kernel "
+    "has; test_tensor_core.py compares random bytes of every signedness",
 }
 
 

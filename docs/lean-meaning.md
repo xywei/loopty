@@ -280,6 +280,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `tile_image` | certified | for all sizes |
 | `tile_waterfall` | tested only | it gives a statement a loop for each part of its domain |
 | `unroll` | certified | as a `split` and a tag |
+| `use_tensor_core` | tested only | it asks for a processor instruction that the Lean syntax does not have |
 | `vectorize` | certified | as `split` and `simd` |
 | `warp_specialize` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
 | `with_host_isa` | certified | it changes how C is compiled, which is trusted |

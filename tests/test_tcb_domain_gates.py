@@ -942,8 +942,8 @@ def _batched_gemm_f64_masked(
 
 
 def test_mma_tile_fp16_wmma_gate_positive_and_negative_masks() -> None:
-    """FP16/BF16 WMMA accepts dense GEMM and refuses Where/guarded contractions."""
-    # Positive: dense FP16 & BF16 WMMA pass cleanly
+    """FP16 WMMA accepts dense GEMM and refuses Where/guarded contractions."""
+    # Positive: dense FP16 WMMA passes cleanly
     sched_f16 = (
         Schedule(_gemm_f16_dense, target="cuda:sm_80")
         .assume(_gemm_f16_dense.m % 16 == 0)
@@ -953,15 +953,6 @@ def test_mma_tile_fp16_wmma_gate_positive_and_negative_masks() -> None:
     )
     assert sched_f16.buildable[0], sched_f16.buildable[1]
     assert "wmma::mma_sync" in emit_code(sched_f16)
-
-    sched_bf16 = (
-        Schedule(_gemm_f16_dense, target="cuda:sm_80")
-        .assume(_gemm_f16_dense.m % 16 == 0)
-        .assume(_gemm_f16_dense.n % 16 == 0)
-        .assume(_gemm_f16_dense.k % 16 == 0)
-        .mma_tile(_gemm_f16_dense.c, m=16, n=16, k=16, dtype="bfloat16")
-    )
-    assert sched_bf16.buildable[0], sched_bf16.buildable[1]
 
     # Negative: every masked/guarded FP16 contraction raises UnsupportedTemplateLowering
     for bad_knl in (

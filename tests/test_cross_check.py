@@ -184,6 +184,7 @@ def test_a_compiler_whose_programs_do_not_start_is_not_blamed(only: Any) -> None
 
 
 def test_a_missing_backend_is_named() -> None:
+    pytest.importorskip("pyopencl", reason="without it OpenCL is not looked for")
     found = Schedule(dot, target="c").cross_check()
     assert states(found)["OpenCL"] == "not checked"
     assert "pip install 'pyopencl[pocl]'" in str(found)

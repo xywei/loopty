@@ -98,6 +98,17 @@ def f(
     for i, j in c.dom:
         c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[i])
 """
+#: A product of bytes that is added in 32 bits, or in 16.
+BYTES = """\
+@kernel
+def f(
+    a: Arr[Fin[m], Fin[k], np.uint8], b: Arr[Fin[n], Fin[k], np.int8],
+    c: Arr[Fin[m], Fin[n], np.int32],
+):
+    for i, j in c.dom:
+        c[i, j] = reduce_sum(
+            (@@(0) + a[i, r]) * (@@(0) + b[j, r]) for r in a.dom[i])
+"""
 #: A matrix-vector product that reads its vector in order, or backwards.
 QUANTIZED = """\
 @kernel
@@ -203,6 +214,11 @@ PLANTED: dict[str, Pair] = {
         "np.float16", "Real.exact", MATMUL,
         f"{_WHOLE}.mma_tile(k.c, m=16, n=16, k=16, dtype='float16')", "exact",
         "cuda:sm_90a",
+    ),
+    "mma_tile, another sum": Pair(
+        "] * b", "] + b", MATMUL.replace("@@", "np.float16").replace("] * b", "@@"),
+        f"{_WHOLE}.mma_tile(k.c, m=16, n=16, k=16, dtype='float16')",
+        "not the plain product", "cuda:sm_90a",
     ),
     "offset": Pair(
         "exp(s[i, j])", "s[i, j]", MEAN,
@@ -354,6 +370,9 @@ def f(W: Arr[Fin[n], Fin[4], Real], Y: Arr[Fin[n], Fin[4], Real],
         "uncovered",
     ),
     "unroll": Pair("i", "i + 1", BOUND, "s.unroll(k.i, 2).compiled()", "out-of-bounds"),
+    "use_tensor_core": Pair(
+        "np.int32", "np.int16", BYTES, "s.use_tensor_core(k.c)", "adds in int32",
+    ),
     "vectorize": Pair(*_ORDER, "s.vectorize(k.i, 4)", "illegal"),
     "with_host_isa": Pair(
         "i", "i + 1", BOUND, "s.with_host_isa().compiled()", "out-of-bounds",
