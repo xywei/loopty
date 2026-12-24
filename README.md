@@ -17,16 +17,16 @@
 
 [Run your first kernel](https://xywei.github.io/loopty/quickstart.html) · [Steps](https://xywei.github.io/loopty/steps.html) · [Step 7: Wasm Transformer](https://xywei.github.io/loopty/step-7.html) · [Explore an MPI deadlock](https://xywei.github.io/loopty/progress.html)
 
-Write numerical kernels in typed Python. Derive faster and numerically safer algorithms with proofs, compose hardware schedules, and check every transformation against the mathematical specification.
+Write numerical kernels in typed Python. Derive faster and numerically safer algorithms that say what was checked of them, compose hardware schedules, and check every transformation against the mathematical specification.
 
 ```text
-Textbook @kernel  ──▶  derive() (9 verified math verbs)  ──▶  Schedule / Pipeline (ISL + hardware)  ──▶  Compiled
+Textbook @kernel  ──▶  derive() (9 math verbs + evidence)  ──▶  Schedule / Pipeline (ISL + hardware)  ──▶  Compiled
 ```
 
 | | Mathematical specification | Mathematical derivation ([`loopty.derive`](docs/derive.md)) | Checked execution & memory plan |
 | :--- | :--- | :--- | :--- |
 | **Single kernel** | `@kernel` (index-space math; runs on NumPy) | `derive(knl)` — 9 orthogonal verbs & pipeable `rules` across 3 soundness tiers (`EXACT`, `ACCURACY_RESCUE`, `BOUNDED_APPROX`), plus `dim_generic` & `clifford` | `Schedule` — tiling, `ring_buffer`, fusion, vectorization, precision/quantization, `compile_c`, OpenCL/CUDA/Wasm |
-| **Multi-kernel** | `@program` (multi-kernel call graph) | Compose derived kernels with `.explain()` / `.audit()` proof ledgers (`0 REFUTED`) | `Pipeline` — liveness-colored arena, ISL demand slicing, single zero-glue C/OpenCL/CUDA/Wasm binary |
+| **Multi-kernel** | `@program` (multi-kernel call graph) | Compose derived kernels with `.explain()` / `.audit()`, which say what is proved, tested or assumed | `Pipeline` — liveness-colored arena, ISL demand slicing, single zero-glue C/OpenCL/CUDA/Wasm binary |
 
 ### The 3-Layer Zen in Action
 
@@ -42,7 +42,7 @@ d = (
     derive(azimuthal_t2e)
     .evaluate("out", axis="m", method="clenshaw", family=FourierCosSin)
 )
-d.audit()  # asserts 0 REFUTED and every BOUNDED_APPROX certified <= tol
+d.audit()  # refuses a refuted fact; d.explain() says what is tested or assumed
 
 fn = (
     d.schedule(target="c")

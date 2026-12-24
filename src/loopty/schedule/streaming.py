@@ -2950,6 +2950,10 @@ class Step:
     #: Metadata for a ``split_reduce`` step.
     split_reduce: SplitReduce | None = None
 
+    def __post_init__(self) -> None:
+        # refused here, where the step is taken, and not when its rows are read
+        cited_facts_for(self)
+
 
 class Derived(Rows):
     """The rows of one derivation step: its equality, what isl decides, and the run."""
@@ -3088,7 +3092,11 @@ CITED: dict[str, str | tuple[str, str]] = {
 
 
 def cited_fact(kind: str | tuple[str, str]) -> Any:
-    """Resolve a cited library claim by step kind or ``(module, name)`` pair."""
+    """Resolve a cited library claim by step kind or ``(module, name)`` pair.
+
+    A step kind that cites nothing gives ``None``. A claim that is named and cannot be
+    looked up is refused: without it the row would not say what it rests on.
+    """
     import importlib
 
     if isinstance(kind, tuple) and len(kind) == 2:
@@ -3101,15 +3109,29 @@ def cited_fact(kind: str | tuple[str, str]) -> Any:
             module_name, attr_name = entry
         else:
             module_name, attr_name = "lanky.known", entry
+    claim = f"{module_name}.{attr_name}"
     try:
-        mod = importlib.import_module(module_name)
-    except ImportError:  # pragma: no cover - optional library module
-        return None
-    return getattr(mod, attr_name, None)
+        found = getattr(importlib.import_module(module_name), attr_name)
+    except (ImportError, AttributeError) as exc:
+        raise IllegalStreaming(
+            f"this step rests on the claim {claim}, which cannot be looked up "
+            f"({type(exc).__name__}: {exc}). Without it nobody could tell what the "
+            f"step assumes. Install the version of {module_name.partition('.')[0]} "
+            "that has it, or leave the step out"
+        ) from exc
+    if getattr(found, "fact_id", None) is None:
+        raise IllegalStreaming(
+            f"this step rests on the claim {claim}, and what has that name is a "
+            f"{type(found).__name__} and no claim"
+        )
+    return found
 
 
 def cited_facts_for(step: Any) -> tuple[Any, ...]:
-    """All resolved library claims cited by a derivation :class:`Step`."""
+    """All library claims cited by a derivation :class:`Step`, each looked up.
+
+    A claim that cannot be looked up is refused, as :func:`cited_fact` says.
+    """
     if step is None:
         return ()
     specs: tuple[str | tuple[str, str], ...] = getattr(step, "cited", ()) or ()
@@ -3121,8 +3143,10 @@ def cited_facts_for(step: Any) -> tuple[Any, ...]:
     for spec in specs:
         found = cited_fact(spec)
         if found is None:
-            continue
-        fid = getattr(found, "fact_id", None) or str(id(found))
+            raise IllegalStreaming(
+                f"this step rests on {spec!r}, which names no claim that loopty knows"
+            )
+        fid = found.fact_id
         if fid not in seen:
             seen.add(fid)
             out.append(found)
@@ -3679,10 +3703,6 @@ class DerivedRewrite(RewriteTerm):
             elif self.step.kind == "split_reduce":
                 theorems = cited_facts_for(self.step)
                 rests = tuple(th.fact_id for th in theorems)
-                if not theorems:
-                    return _declined(
-                        "split_reduce library claims are unavailable in this lanky"
-                    )
                 return _obligation([], rests_on=rests, decider="")
             else:
                 return _declined(f"a {self.step.kind} step is not stated for Lean")

@@ -73,13 +73,14 @@ def test_an_algorithm_put_in_the_place_of_a_body() -> None:
 
 def test_a_matrix_compared_entry_by_entry_is_decided() -> None:
     made = accuracy.equilibrate(matrix=np.array([[1.0, 1e6], [2.0, 3e6]]))
-    (fact,) = made.evidence.ledger_facts
+    fact = known(made.evidence.ledger_facts)["derive.exact"]
     assert fact.status is Status.DECIDED
     assert fact.decided_by == "comparison of the entries"
     rounded = accuracy.equilibrate(matrix=np.array([[1.0, 1e6]]), radix2=False)
-    assert known(rounded.evidence.ledger_facts)["derive-transform"].status is (
-        Status.TESTED
-    )
+    facts = known(rounded.evidence.ledger_facts)
+    assert facts["equilibrate-approx"].status is Status.TESTED
+    # the kernel over those entries was not run
+    assert facts["derive-transform"].status is Status.ASSUMED
 
 
 PARITIES = ["even_odd", "anti_even_odd", "even", "odd", "alternating"]

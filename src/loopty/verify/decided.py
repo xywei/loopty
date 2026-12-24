@@ -39,6 +39,7 @@ __all__ = [
     "UndecidedBuild",
     "UndecidedFact",
     "Waiver",
+    "about_the_numbers",
     "basis_of",
     "check_basis",
     "known_facts",
@@ -300,6 +301,21 @@ _INFORMATION: Mapping[str, str] = {
     "exactness": "it says how a sum may be rounded",
     "buildable": "require_buildable refuses it",
 }
+
+
+def about_the_numbers(fact: Any) -> bool:
+    """Whether ``fact`` says what a derived kernel computes, and not where it reads.
+
+    The rows of the typing rules, and those named ``...-cells``, say that the accesses
+    are in range and in order. What ``_INFORMATION`` lists is no claim about a result.
+    """
+    kind = str(getattr(fact, "kind", ""))
+    return not (
+        isinstance(fact, DecidedFact)
+        or kind.endswith("-cells")
+        or kind in _INFORMATION
+    )
+
 
 #: The kinds a compiled call checks on its arguments where they are undecided
 #: (:func:`loopty.verify.refusal.refuse_where_native_does`).

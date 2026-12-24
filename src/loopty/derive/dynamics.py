@@ -4,7 +4,7 @@
 Implements compiler-level mathematical derivations surveyed from NIST DLMF
 (Ch. 2, 9, 10, 27, 33) and *Numerical Recipes* (3rd Ed., Ch. 7, 8, 17, 20, 22):
 
-- :func:`symplectic_split`: BCH-verified structure-preserving integrators:
+- :func:`symplectic_split`: structure-preserving integrators:
   - ``"verlet"`` / ``"strang"``: 2nd-order Velocity Verlet / Strang splitting
     with automatic adjacent half-step fusion + FSAL (First-Same-As-Last)
   - ``"yoshida4"``: 4th-order palindromic Yoshida symplectic integrator with
@@ -23,10 +23,14 @@ Implements compiler-level mathematical derivations surveyed from NIST DLMF
   ``clz``-based trailing-zero detection.
 - :func:`sorting_network_branchless`: Optimal-depth branchless compare-exchange
   ``fmin``/``fmax`` sorting networks for ``N in {2, 3, 4, 5, 6, 8, 16}``
-  (zero branches, 100% SIMD/GPU-friendly, verified by the Zero-One Principle).
+  (zero branches, 100% SIMD/GPU-friendly).
 - :func:`montgomery_mul`: Division-free Montgomery modular multiplication
   (``REDC``) + conversion kernels for NTTs and exact CRT arithmetic.
 - :func:`bit_reversal_permute`: Branchless SWAR bit-reversal permutation.
+
+isl checks the indexing of these kernels. That they compute what their names say, and
+the orders of their errors, are taken from the literature: nothing here checks them, and
+their facts say ``assumed``.
 """
 
 from __future__ import annotations
@@ -388,11 +392,10 @@ def symplectic_split(
     system: Literal["kepler", "harmonic"] = "kepler",
     dt_ref: float = 0.01,
 ) -> DerivedKernel:
-    """Derive a BCH-verified symplectic or ADI dimensional-splitting kernel.
+    """Derive a symplectic or ADI dimensional-splitting kernel.
 
     Implements NR Ch. 17 (§17.4) and Ch. 20 (§20.3) at soundness tier
-    ``BoundedApprox`` with structure-preserving (symplectic / unconditionally
-    stable) certificates.
+    ``BoundedApprox`` with an order of the error taken from the literature.
     """
     if scheme in ("verlet", "strang"):
         kern = (
@@ -1017,9 +1020,8 @@ def sorting_network_branchless(
     pair_a = np.array([a for a, _ in pairs], dtype=np.int64)
     pair_b = np.array([b for _, b in pairs], dtype=np.int64)
     stmt = (
-        f"Optimal-depth branchless fmin/fmax sorting network for N={n_int} "
-        f"({len(pairs)} comparators, depth {depth}, 0 branches) proven exact "
-        "by the Zero-One Principle"
+        f"the network of {len(pairs)} comparators (depth {depth}, 0 branches) sorts "
+        f"any {n_int} numbers"
     )
     meta = {
         "n": n_int,

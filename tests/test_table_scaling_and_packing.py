@@ -164,7 +164,7 @@ def test_check_sparse_pack_allows_the_columns_it_was_told_to():
 def test_powers_of_two_stay_exact_at_both_ends_of_the_range(axis, norm):
     A = np.array([[1e100, 1e300, 0.0], [3e-310, 1e-200, 0.0]])
     eq = equilibrate_operator(A, axis=axis, norm=norm)
-    assert eq.tier is EXACT and eq.certificate.status is Status.PROVED
+    assert eq.tier is EXACT and eq.certificate.status is Status.DECIDED
     rows = np.ones(2) if eq.row_scale is None else eq.row_scale
     cols = np.ones(3) if eq.col_scale is None else eq.col_scale
     for i, j in np.ndindex(A.shape):
@@ -195,7 +195,7 @@ def test_a_pair_is_scaled_exactly_or_less(B, A):
 def test_scales_that_are_no_powers_of_two_have_a_bound(axis, dtype):
     A = np.random.default_rng(3).standard_normal((20, 20)).astype(dtype)
     eq = equilibrate_operator(A, axis=axis, radix2=False)
-    assert eq.tier is BOUNDED and eq.certificate.status is Status.CERTIFIED
+    assert eq.tier is BOUNDED and eq.certificate.status is Status.TESTED
     assert 0 < eq.error_bound < 4 * np.finfo(dtype).eps
     rows = np.ones(20) if eq.row_scale is None else eq.row_scale
     cols = np.ones(20) if eq.col_scale is None else eq.col_scale
@@ -224,7 +224,7 @@ def test_a_pair_that_is_rounded_has_a_bound():
     rng = np.random.default_rng(4)
     B, A = rng.random((3, 5)).astype(np.float32), rng.random((5, 4)) * 1e-9
     eq = equilibrate_operator_pair(B, A, radix2=False)
-    assert eq.tier is BOUNDED and eq.certificate.status is Status.CERTIFIED
+    assert eq.tier is BOUNDED and eq.certificate.status is Status.TESTED
     for i, j, k in np.ndindex(3, 5, 4):
         old = Fraction(float(B[i, j])) * Fraction(float(A[j, k]))
         new = Fraction(float(eq.B_scaled[i, j])) * Fraction(float(eq.A_scaled[j, k]))

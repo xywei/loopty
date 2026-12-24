@@ -27,8 +27,9 @@ directly from constant-coefficient linear PDEs :math:`P(\\nabla) u = 0`:
    and :math:`(2n-1)!!` factorial overflow), storing only the :math:`c < m`
    PDE-conforming slices. Emits a compact, ``Real``-polymorphic Loopty
    ``@kernel`` with depth-2 sliding degree-plane state ready for
-   ``Schedule.ring_buffer``, together with CAS + ISL (and opt-in
-   ``lanky.induction`` Lean) verification certificates.
+   ``Schedule.ring_buffer``, together with what SymPy, isl and a comparison at one
+   point say of it (and an opt-in ``lanky.induction`` certificate, which Lean does
+   not check here).
 
 3. **Symbolic 6-Cone Decaying-Exponential Dispersion** (:func:`derive_cone_dispersion`):
    Substitutes :math:`(\\partial_x, \\partial_y, \\partial_z) \\mapsto
@@ -1977,7 +1978,7 @@ def {kname}(
 # }}}
 
 
-# {{{ Kernel synthesis & formal verification certificates
+# {{{ Kernel synthesis & what was checked
 
 
 _SYNTH_COUNTER = itertools.count(1)
@@ -2020,7 +2021,12 @@ def _compile_loopty_kernel(source: str, kernel_name: str) -> Any:
 
 @dataclass(frozen=True)
 class LeanInductionCertificate:
-    """Opt-in ``lanky.induction`` certificate for base, step, and PDE elimination."""
+    """Opt-in ``lanky.induction`` certificate for base, step, and PDE elimination.
+
+    Lean does not run on it here. ``verified_algebraically`` is what the algebra that
+    writes the certificate found, and no proof. It is ``None`` where no algebra was
+    checked, as in 2D and for the coupled recurrences.
+    """
 
     base_case: Any
     step_case: Any
@@ -2028,12 +2034,18 @@ class LeanInductionCertificate:
     lemmas: tuple[Any, ...]
     step_uses: tuple[Any, ...]
     pde_uses: tuple[Any, ...]
-    verified_algebraically: bool
+    verified_algebraically: bool | None
 
 
 @dataclass(frozen=True)
 class RecurrenceCertificate:
-    """Formal verification certificate for a derived PDE Taylor recurrence."""
+    """What was checked of a derived PDE Taylor recurrence, and with what result.
+
+    SymPy reduced the identities to zero, the compiled kernel was compared with SymPy's
+    derivatives at one point up to ``symbolic_parity_order``, and isl checked the
+    indexing. ``verified`` is whether all of that passed. It is no proof:
+    ``ledger_facts`` give the status of each part.
+    """
 
     mode: Literal["cas", "lean"]
     verified: bool
@@ -2046,6 +2058,52 @@ class RecurrenceCertificate:
     isl_facts_decided: int
     isl_facts_refuted: int
     lean_certificate: LeanInductionCertificate | None = None
+    ledger_facts: tuple[Any, ...] = ()
+
+
+def _pde_facts(
+    knl: Any,
+    operator: PDEOperator,
+    spec: _RadialSpec,
+    *,
+    identities: bool,
+    max_rel_err: float,
+    order: int,
+    point: tuple[float, ...],
+) -> tuple[Any, ...]:
+    """What SymPy says of the identities, and what one point says of the kernel."""
+    from lanky.ledger import Fact, Status
+
+    said = {"where": knl.term.where or "<derive>", "owner": knl.term.name}
+    agree = max_rel_err < 1e-13
+    return (
+        Fact(
+            id=f"derive:pde_taylor_recurrence:{knl.term.name}",
+            kind="derive-recurrence",
+            statement=(
+                f"SymPy reduces to zero the first-order identities of the Green "
+                f"function {spec.kind}, the coefficients of the Leibniz step, and "
+                f"{operator.name} applied to the Green function away from the origin"
+            ),
+            status=Status.DECIDED if identities else Status.REFUTED,
+            decided_by="sympy",
+            provenance={"trust_class": "heuristic", "oracle": "sympy"},
+            **said,
+        ),
+        Fact(
+            id=f"derive:pde_taylor_kernel:{knl.term.name}",
+            kind="derive-transform",
+            statement=(
+                f"{knl.term.name} gives the scaled derivatives that SymPy gives at the "
+                f"one point {point}, up to order {order}, to a relative "
+                f"{max_rel_err:.1e}. No other point or order was compared"
+            ),
+            status=Status.TESTED if agree else Status.REFUTED,
+            decided_by="comparison at one point",
+            provenance={"max_relative_error": max_rel_err, "order": order},
+            **said,
+        ),
+    )
 
 
 def _to_radial_expr(
@@ -2491,7 +2549,7 @@ def _build_lean_certificate(
                 step=2,
                 order="n",
             )
-            alg_ok = True
+            alg_ok = None
             lemmas = (h_base, h_rec_R, h_rec_D, ih_d1, ih_d0, ih_e1, ih_e0)
 
         # Also emit the PDE z-elimination lemma and case (c -> c + m)
@@ -2591,7 +2649,7 @@ def _build_lean_certificate(
         pde_case = None
         pde_uses = ()
         lemmas = (h_base, h_rec_R, h_rec_D, ih1, ih0)
-        alg_ok = True
+        alg_ok = None
 
     return LeanInductionCertificate(
         base_case=base_case,
@@ -2628,7 +2686,7 @@ class TaylorRecurrenceResult:
 
     Holds the compressed PDE basis, symbolic recurrence equations, synthesized
     ``Real``-polymorphic Loopty ``@kernel``, source code, ring-buffer scheduling
-    metadata, and formal verification certificate.
+    metadata, and a record of what was checked.
     """
 
     operator: PDEOperator
@@ -2786,7 +2844,7 @@ def derive_pde_taylor_recurrence(
     verify_params: Mapping[str, float] | None = None,
     kernel_name: str | None = None,
 ) -> TaylorRecurrenceResult:
-    """Derive a verified Loopty ``@kernel`` for PDE-conforming Taylor derivatives.
+    """Derive a Loopty ``@kernel`` for PDE-conforming Taylor derivatives.
 
     Args:
         operator: Constant-coefficient :class:`PDEOperator`.
@@ -2795,17 +2853,17 @@ def derive_pde_taylor_recurrence(
         green_function: Optional explicit radial Green's function tag/expression.
         verify: ``"cas"`` (default) for SymPy algebraic + parity + ISL verification;
             ``"lean"`` additionally emits ``lanky.induction`` ``Case``/``Lemma``/``Use``
-            certificates.
+            certificates, which Lean does not check here.
         verify_order: Order up to which numerical/symbolic parity vs direct SymPy
-            ``diff`` is verified (defaults to ``min(order, 4)`` for fast synthesis;
-            pass higher orders explicitly for exhaustive verification).
+            ``diff`` is compared at one point (defaults to ``min(order, 4)`` for fast
+            synthesis; pass higher orders explicitly to compare more).
         verify_params: Concrete parameter values used during numerical parity check
             (defaults to ``1.3`` for ``kappa``/``k``).
         kernel_name: Optional Python identifier for the generated ``@kernel``.
 
     Returns:
         :class:`TaylorRecurrenceResult` containing the ``@kernel``, source code,
-        compressed basis, recurrence equations, and verification certificate.
+        compressed basis, recurrence equations, and a record of what was checked.
     """
     if verify not in ("cas", "lean"):
         raise ValueError(f"verify must be 'cas' or 'lean', got {verify!r}")
@@ -2889,7 +2947,7 @@ def derive_pde_taylor_recurrence(
     lean_ok = True
     if verify == "lean":
         lean_cert = _build_lean_certificate(operator, spec, compressed_basis)
-        lean_ok = lean_cert.verified_algebraically
+        lean_ok = lean_cert.verified_algebraically is not False
 
     verified = (
         base_ok
@@ -2911,6 +2969,15 @@ def derive_pde_taylor_recurrence(
         isl_facts_decided=isl_decided,
         isl_facts_refuted=isl_refuted,
         lean_certificate=lean_cert,
+        ledger_facts=_pde_facts(
+            knl,
+            operator,
+            spec,
+            identities=base_ok and step_ok and pde_ok,
+            max_rel_err=max_rel_err,
+            order=v_order,
+            point=test_point,
+        ),
     )
     return TaylorRecurrenceResult(
         operator=operator,

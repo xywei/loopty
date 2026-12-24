@@ -1,6 +1,6 @@
-"""Tier 2 verified floating-point accuracy rescues and Error-Free Transformations.
+"""Tier 2 floating-point accuracy rescues and Error-Free Transformations.
 
-Provides composable Error-Free Transformations (EFTs) and verified kernel
+Provides composable Error-Free Transformations (EFTs) and kernel
 derivation passes that rescue catastrophic cancellation, accumulation drift,
 range-reduction error, and mixed-precision emulation:
 
@@ -116,12 +116,16 @@ def copysign(x: float, y: float) -> float:
 
 
 class DerivationError(ValueError):
-    """Raised when a derivation transform cannot match, certify, or verify."""
+    """Raised when a derivation transform cannot match or fails a check."""
 
 
 @dataclass(frozen=True)
 class TransformEvidence:
-    """Structured verification and error-bound certificate for a derived kernel."""
+    """What a transform claims, and the ledger facts of what was checked.
+
+    ``verified`` is whether no check that ran failed. ``max_error_bound`` is the error
+    the transform claims. ``ledger_facts`` say what is known of either.
+    """
 
     name: str
     tier: Literal["exact", "accuracy_rescue", "bounded_approx"]
@@ -134,7 +138,7 @@ class TransformEvidence:
 
 
 class DerivedKernel(TermKernel):
-    """Verified :class:`~loopty.ir.term.Term`-backed kernel from ``loopty.derive``."""
+    """Derived :class:`~loopty.ir.term.Term`-backed kernel from ``loopty.derive``."""
 
     def __init__(
         self,
@@ -612,7 +616,14 @@ def _cells_fact(name: str, old: Any, new: Any, said: Mapping[str, Any]) -> Any:
     from loopty.schedule.rewrites import evidence_of
 
     evidence = evidence_of(new)
-    left = len(evidence.facts) - evidence.proved
+    # what the kernel requires of its sizes: each call checks it before it runs
+    sizes = [
+        str(fact.provenance["condition"])
+        for fact in evidence.facts
+        if fact.kind == "assumption" and "condition" in fact.provenance
+    ]
+    left = len(evidence.facts) - evidence.proved - len(sizes)
+    where = f" where {' and '.join(sizes)}, which each call checks" if sizes else ""
     return Fact(
         id=f"derive-cells:{name}:{new.name}",
         kind="derive-cells",
@@ -621,7 +632,8 @@ def _cells_fact(name: str, old: Any, new: Any, said: Mapping[str, Any]) -> Any:
             if old is None
             else f"{new.name} stores into the cells {old.name} stores into, and each "
             "read sees the store it saw before"
-        ),
+        )
+        + where,
         status=Status.ASSUMED if left else Status.DECIDED,
         decided_by=None if left else "isl",
         provenance={
@@ -633,6 +645,10 @@ def _cells_fact(name: str, old: Any, new: Any, said: Mapping[str, Any]) -> Any:
     )
 
 
+#: Why the numbers of a kernel over a changed matrix are assumed.
+_ENTRIES_ONLY = "the entries were compared, and the kernel itself was not run"
+
+
 def _values_fact(
     name: str,
     old: Any,
@@ -640,23 +656,21 @@ def _values_fact(
     statement: str,
     prov: Mapping[str, Any],
     said: Mapping[str, Any],
-    measured: float | None,
+    *,
+    adjust: Callable[[dict[str, Any]], None] | None = None,
+    slack: float = 0.0,
+    not_compared: str = "",
 ) -> Any:
     """What is known of the numbers a derived term computes: a comparison, or less."""
     from lanky.ledger import Fact, Status
 
     from loopty.verify.same_values import Comparison, compare
 
-    seen = Comparison(reason="there is no kernel to compare with")
-    if old is not None:
-        seen = compare(old, new)
-    if measured is not None:
-        seen = Comparison(1, measured, agree=True)
-        words = (
-            f"the entries were compared in floating point, largest difference "
-            f"{measured:.1e}, and the bound is not proved"
-        )
-    elif seen.agree:
+    seen = Comparison(reason=not_compared or "there is no kernel to compare with")
+    if old is not None and not not_compared:
+        seen = compare(old, new, adjust=adjust, slack=slack)
+    by = "random numbers"
+    if seen.agree:
         words = (
             f"compared with {old.name} on {seen.runs} drawn inputs, largest "
             f"difference {seen.worst:.1e}, and not proved"
@@ -673,10 +687,10 @@ def _values_fact(
         kind="derive-transform",
         statement=f"{statement}: {words}",
         status=Status.TESTED if seen.agree else Status.ASSUMED,
-        decided_by="random numbers" if seen.agree else None,
+        decided_by=by if seen.agree else None,
         provenance={
             **prov,
-            "oracle": "random numbers",
+            "oracle": by,
             ("detail" if seen.agree else "reason"): words,
             "compared_inputs": seen.runs,
             "max_difference": seen.worst,
@@ -694,8 +708,10 @@ def _verify_and_wrap(
     max_error_bound: float | None,
     higham_report: Mapping[str, Any],
     statement: str,
-    decided_by: str | None = None,
-    measured: float | None = None,
+    claims: Sequence[Any] = (),
+    adjust: Callable[[dict[str, Any]], None] | None = None,
+    slack: float = 0.0,
+    not_compared: str = "",
     provenance: Mapping[str, Any] | None = None,
     domain: tuple[float, float] | None = None,
     notes: str = "",
@@ -707,15 +723,14 @@ def _verify_and_wrap(
     the same loops, and is checked against it. Another algorithm for the result,
     with loops of its own, is only checked itself.
 
-    ``decided_by`` names what decides ``statement``. Without it nothing here does,
-    as for an identity that loopty writes down: ``new_term`` is then compared with
-    ``origin`` on drawn inputs, and the fact is tested, or assumed where they
-    differ or there is no ``origin``. ``measured`` is the difference that was found
-    where the numbers were compared before, with no kernel to compare with. What isl
-    decided is a fact of its own.
+    Nothing here decides ``statement``, an identity or an error bound that loopty
+    writes down: ``new_term`` is compared with ``origin`` on drawn inputs, and the fact
+    is tested, or assumed where they differ or there is no ``origin``. ``adjust`` and
+    ``slack`` go to :func:`~loopty.verify.same_values.compare`, and ``not_compared``
+    says why the two kernels are not to be compared. What isl decided is a fact of its
+    own, and says nothing of the numbers.
+    ``claims`` are facts that something else did decide, such as an error bound.
     """
-    from lanky.ledger import Fact, Status
-
     from loopty.schedule.helpers import IllegalCast
     from loopty.schedule.rewrites import (
         derived,
@@ -728,7 +743,7 @@ def _verify_and_wrap(
     try:
         if same_loops:
             old = origin.term
-            law = decided_by or f"the algebra of {name}"
+            law = f"the algebra of {name}"
             rewritten(old, new_term, replaced(old, new_term, name, law))
         else:
             derived(new_term, statement if origin is None else origin, by=name)
@@ -746,24 +761,22 @@ def _verify_and_wrap(
         "where": new_term.where or "<derive>",
         "owner": new_term.name,
     }
-    if decided_by is not None:
-        facts = (
-            Fact(
-                id=f"derive:{name}:{new_term.name}",
-                kind="derive-transform",
-                statement=statement,
-                status=Status.DECIDED,
-                decided_by=decided_by,
-                provenance=prov,
-                **said,
-            ),
-        )
-    else:
-        old = getattr(origin, "term", None)
-        facts = (
-            _cells_fact(name, old if same_loops else None, new_term, said),
-            _values_fact(name, old, new_term, statement, prov, said, measured),
-        )
+    old = getattr(origin, "term", None)
+    facts = (
+        *claims,
+        _cells_fact(name, old if same_loops else None, new_term, said),
+        _values_fact(
+            name,
+            old,
+            new_term,
+            statement,
+            prov,
+            said,
+            adjust=adjust,
+            slack=slack,
+            not_compared=not_compared,
+        ),
+    )
     evidence = TransformEvidence(
         name=name,
         tier=tier,
@@ -1389,10 +1402,10 @@ def compensated_sum(
         higham_report=higham,
         statement=(
             f"compensated_sum({method}) replaces reduce_sum in {stmt.id} "
-            f"({stmt.assignee.array}) with exact-over-R {method} compensation "
-            f"(Higham bound {naive_bound:.2e} -> {derived_bound:.2e} at N={n_est})"
+            f"({stmt.assignee.array}) with {method} compensation, the same sum over R. "
+            f"The error bounds {naive_bound:.2e} before and {derived_bound:.2e} after, "
+            f"at N={n_est}, are from the literature (Higham) and not checked here"
         ),
-        decided_by="isl+higham",
         provenance={"method": method, "target_stmt": stmt.id},
     )
 
@@ -1658,10 +1671,10 @@ def compensated_dot(
         higham_report=higham,
         statement=(
             f"compensated_dot applies Ogita-Rump-Oishi Dot2 to {stmt.id} "
-            f"({stmt.assignee.array}), reducing condition-number error coefficient "
-            f"from gamma_n={gamma_n:.2e} to gamma_n^2={dot2_cond_coeff:.2e}"
+            f"({stmt.assignee.array}), the same sum over R. That the factor of the "
+            f"condition number falls from {gamma_n:.2e} to {dot2_cond_coeff:.2e} is "
+            "from the literature and not checked here"
         ),
-        decided_by="isl+higham",
         provenance={"algorithm": "Dot2", "target_stmt": stmt.id},
     )
 
@@ -1798,9 +1811,9 @@ def kahan_diff_of_products(
         higham_report=higham,
         statement=(
             f"kahan_diff_of_products rewrote {rewrites} `a*b - c*d` site(s) into "
-            "fma(a, b, -cd) + fma(-c, d, cd) (exact over R, <= 1.5 ulp)"
+            "fma(a, b, -cd) + fma(-c, d, cd), the same over R. The bound of 1.5 ulp is "
+            "from the literature and not checked here"
         ),
-        decided_by="isl+higham",
         provenance={"rewrites": rewrites, "max_ulp": 1.5},
     )
 
@@ -2105,7 +2118,7 @@ def cancellation_rescue(
     *,
     rules: str | Sequence[str] = "all",
 ) -> DerivedResult:
-    """Apply Herbie-style verified local cancellation-rescue rewrites.
+    """Apply Herbie-style local cancellation-rescue rewrites.
 
     Supported rules:
     - ``"expm1"``: ``exp(x) - 1 -> expm1(x)``
@@ -2446,9 +2459,8 @@ def cody_waite(
         higham_report=higham,
         statement=(
             f"cody_waite({period!r}, parts={parts}) splits period into {parts} "
-            f"FMA-chained chunks ({effective_bits}-bit effective period precision)"
+            f"FMA-chained chunks, about {effective_bits} bits of it"
         ),
-        decided_by="isl+higham",
         provenance={"period": str(period), "parts": parts, "chunks": list(chunks)},
     )
 
@@ -2753,9 +2765,9 @@ def double_double(
         higham_report=higham,
         statement=(
             f"double_double promoted accumulator(s) {promoted} to (hi, lo) "
-            f"double-double pairs (effective u={dd_u:.2e})"
+            f"double-double pairs. The unit roundoff of a pair, {dd_u:.2e}, is from "
+            "the literature and not checked here"
         ),
-        decided_by="isl+higham",
         provenance={"promoted": promoted, "effective_u": dd_u},
     )
 
@@ -3459,10 +3471,9 @@ def ozaki_slice(
             f"ozaki_slice split {stmt.id} ({stmt.assignee.array}) into {slices} "
             f"non-overlapping {slice_dtype} slices ({beta} bits/slice = "
             f"{covered_bits} bits, "
-            f"{n_pairs} exact low-precision dot products); the error is at most "
-            f"{bound:.2e} * {bound_per}"
+            f"{n_pairs} low-precision dot products). The error bound {bound:.2e} * "
+            f"{bound_per} is worked out by hand and not checked here"
         ),
-        decided_by="isl+higham",
         provenance={
             "slices": slices,
             "slice_dtype": slice_dtype,
@@ -3631,7 +3642,7 @@ class EquilibratedOperator:
 
     When ``radix2=True``, every scale factor is a power of two clamped to keep
     every nonzero entry finite and normal, so scaling modifies only the
-    IEEE-754 exponent field (**0 ULP** entry error, verified by round-trip).
+    IEEE-754 exponent field (**0 ULP** entry error, compared entry by entry).
     Power-of-two scaling does not change rounding in ``fp64`` when nothing
     overflows or underflows; it buys exponent-range safety (e.g. for ``fp32`` /
     ``fp16`` storage) and protection against downstream absolute thresholds.
@@ -3689,7 +3700,7 @@ class EquilibratedOperatorPair:
     ``max(dynamic_range(B_scaled), dynamic_range(A_scaled))`` via
     geometric-mean equilibration ``scale_j = sqrt(||A_{j,:}|| / ||B_{:,j}||)``.
     When ``radix2=True``, exponents are rounded to powers of two and clamped to
-    each operand's normal range so entry scaling is verified **0 ULP**.
+    each operand's normal range so entry scaling is **0 ULP**, compared entry by entry.
     """
 
     B_scaled: np.ndarray
@@ -3734,7 +3745,7 @@ def equilibrate_operator(
     max_iters: int = 6,
     name: str = "operator",
 ) -> EquilibratedOperator:
-    """Compute a verified diagonal scale equilibration of a 2D operator ``A``.
+    """Compute a checked diagonal scale equilibration of a 2D operator ``A``.
 
     Parameters
     ----------
@@ -4022,12 +4033,12 @@ def equilibrate_operator(
             id=f"derive:equilibrate_operator:{name}:{axis}",
             kind="derive.exact",
             statement=(
-                f"exact diagonal equilibration of {name!r} (axis={axis!r}, "
-                f"radix2=True): dynamic_range {orig_dyn:.3e} -> {eq_dyn:.3e}, "
-                f"max_reconstruction_ulp={max_ulp}, rel_err={rel_err:.3e}"
+                f"every entry of {name!r} equals the floating-point product of its "
+                f"powers of two and its scaled entry (axis={axis!r}, "
+                f"dynamic_range {orig_dyn:.3e} -> {eq_dyn:.3e})"
             ),
-            status=Status.PROVED,
-            decided_by="loopty.derive.accuracy",
+            status=Status.DECIDED,
+            decided_by="comparison of the entries",
             provenance=prov_single,
             owner=name,
         )
@@ -4037,13 +4048,14 @@ def equilibrate_operator(
             id=f"derive:equilibrate_operator:{name}:{axis}",
             kind="equilibrate-approx",
             statement=(
-                f"bounded-approx diagonal equilibration of {name!r} "
-                f"(axis={axis!r}, radix2=False): dynamic_range "
-                f"{orig_dyn:.3e} -> {eq_dyn:.3e}, each entry within a relative "
-                f"{error_bound:.3e}"
+                f"the entries of {name!r} and the products of their scales and scaled "
+                f"entries differ by a relative {rel_err:.3e} in norm, compared in "
+                f"floating point (axis={axis!r}, dynamic_range {orig_dyn:.3e} -> "
+                f"{eq_dyn:.3e}). The bound {error_bound:.3e} on each entry counts two "
+                "roundings and is not proved here"
             ),
-            status=Status.CERTIFIED,
-            decided_by="loopty.derive.accuracy",
+            status=Status.TESTED,
+            decided_by="comparison of the entries",
             provenance=prov_single,
             owner=name,
         )
@@ -4074,7 +4086,7 @@ def equilibrate_operator_pair(
     norm: Literal["l2", "linf", "l1"] = "l2",
     name: str = "operator_pair",
 ) -> EquilibratedOperatorPair:
-    """Verified diagonal scale equilibration for a composed pair ``B @ A``.
+    """Checked diagonal scale equilibration for a composed pair ``B @ A``.
 
     Computes ``d_j = sqrt(||A_{j,:}|| / ||B_{:,j}||)`` (rounded to nearest power
     of two and clamped to keep every entry of both ``B`` and ``A`` finite and
@@ -4250,13 +4262,13 @@ def equilibrate_operator_pair(
             id=f"derive:equilibrate_operator_pair:{name}",
             kind="derive.exact",
             statement=(
-                f"exact geometric-mean diagonal equilibration of {name!r} "
-                f"(B @ A, radix2=True): max_dyn "
-                f"{max(orig_b_dyn, orig_a_dyn):.3e} -> "
-                f"{max(eq_b_dyn, eq_a_dyn):.3e}, max_scaling_ulp={max_ulp}"
+                f"every entry of both matrices of {name!r} (B @ A) equals the "
+                "floating-point product of its power of two and its scaled entry "
+                f"(max_dyn {max(orig_b_dyn, orig_a_dyn):.3e} -> "
+                f"{max(eq_b_dyn, eq_a_dyn):.3e})"
             ),
-            status=Status.PROVED,
-            decided_by="loopty.derive.accuracy",
+            status=Status.DECIDED,
+            decided_by="comparison of the entries",
             provenance=prov_pair,
             owner=name,
         )
@@ -4266,14 +4278,14 @@ def equilibrate_operator_pair(
             id=f"derive:equilibrate_operator_pair:{name}",
             kind="equilibrate-approx",
             statement=(
-                f"bounded-approx geometric-mean diagonal equilibration of "
-                f"{name!r} (B @ A, radix2=False): max_dyn "
+                f"{name!r} (B @ A) and its scaled pair differ by a relative "
+                f"{comp_rel_err:.3e}, compared in floating point (max_dyn "
                 f"{max(orig_b_dyn, orig_a_dyn):.3e} -> "
-                f"{max(eq_b_dyn, eq_a_dyn):.3e}, each term B[i, j] * A[j, k] within "
-                f"a relative {error_bound:.3e}"
+                f"{max(eq_b_dyn, eq_a_dyn):.3e}). The bound {error_bound:.3e} on each "
+                "term B[i, j] * A[j, k] counts the roundings and is not proved here"
             ),
-            status=Status.CERTIFIED,
-            decided_by="loopty.derive.accuracy",
+            status=Status.TESTED,
+            decided_by="comparison of the entries",
             provenance=prov_pair,
             owner=name,
         )
@@ -4405,10 +4417,10 @@ def equilibrate(
     2. **Standalone two-stage operator pair synthesis**
        (``kernel_or_term=None`` with ``pair=(B, A)`` or ``B=..., A=...``):
        equilibrates ``B @ A = (B @ diag(d)) @ (diag(1/d) @ A)`` via
-       :func:`equilibrate_operator_pair` and emits a verified two-stage kernel.
+       :func:`equilibrate_operator_pair` and emits a two-stage kernel.
     3. **Standalone single operator synthesis**
        (``kernel_or_term=None`` with ``matrix=A``):
-       equilibrates ``A`` via :func:`equilibrate_operator` and emits a verified
+       equilibrates ``A`` via :func:`equilibrate_operator` and emits a
        equilibrated matvec kernel.
 
     Refuses if both ``kernel_or_term`` and an external ``matrix`` / ``pair``
@@ -4464,9 +4476,11 @@ def equilibrate(
             tier="exact" if is_exact else "bounded_approx",
             max_error_bound=eq_pair.error_bound,
             higham_report=higham,
-            statement=eq_pair.certificate.statement,
-            decided_by="comparison of the entries" if is_exact else None,
-            measured=None if is_exact else eq_pair.max_composition_rel_err,
+            statement=(
+                f"{knl.term.name} multiplies by the scaled entries and their scales"
+            ),
+            claims=(eq_pair.certificate,),
+            not_compared=_ENTRIES_ONLY,
             provenance=dict(eq_pair.certificate.provenance),
             notes=eq_pair.summary(),
             same_loops=False,
@@ -4498,9 +4512,11 @@ def equilibrate(
             tier="exact" if is_exact else "bounded_approx",
             max_error_bound=eq_single.error_bound,
             higham_report=higham,
-            statement=eq_single.certificate.statement,
-            decided_by="comparison of the entries" if is_exact else None,
-            measured=None if is_exact else eq_single.max_reconstruction_rel_err,
+            statement=(
+                f"{knl.term.name} multiplies by the scaled entries and their scales"
+            ),
+            claims=(eq_single.certificate,),
+            not_compared=_ENTRIES_ONLY,
             provenance=dict(eq_single.certificate.provenance),
             notes=eq_single.summary(),
             same_loops=False,
@@ -4671,7 +4687,11 @@ def equilibrate(
         tier="exact" if is_exact else "bounded_approx",
         max_error_bound=eq_tbl.error_bound,
         higham_report=higham,
-        statement=eq_tbl.certificate.statement,
+        statement=(
+            f"{new_term.name} reads the scaled table and its scales, and computes "
+            f"what {term.name} does"
+        ),
+        claims=(eq_tbl.certificate,),
         provenance=dict(eq_tbl.certificate.provenance),
         notes=eq_tbl.summary(),
         same_loops=False,
