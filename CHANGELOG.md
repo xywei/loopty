@@ -134,6 +134,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`popcount`, `clz`, `isfinite`, `rint`, `exp1` and `arctan2` compile on CUDA**
+  (#882). loopy stopped with `Unknown function 'loopty_popcount'` or `No type inference
+  information`. Every function of `loopty.math` is now defined on C, OpenCL and CUDA,
+  and gives NumPy's numbers for infinities, NaN and zeros. A complex array is still
+  refused on CUDA. The message now names the step that helps:
+  `Schedule(k, target="cuda").split_complex()`.
 - **`fold_symmetric` and the algebraic steps of `loopty.derive` no longer call their
   arithmetic decided** (#906). isl decided where they read and store. That
   is a fact of its own now, `derive-cells` or `fold-symmetric-cells`. The numbers are
