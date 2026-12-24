@@ -6,7 +6,7 @@ import inspect
 import itertools
 import sys
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from types import FunctionType
 from typing import TYPE_CHECKING, Any
@@ -525,6 +525,24 @@ class Polyhedron:
         mentioned |= _names(self.constraints)
         return frozenset(mentioned - set(self.names))
 
+    def at_sizes(self, sizes: Mapping[str, Any]) -> Polyhedron:
+        """This domain with the sizes ``sizes`` names replaced by their values.
+
+        A binder hides a size of its own name from itself on.
+        """
+        if not self.size_names() & sizes.keys():
+            return self
+        active = dict(sizes)
+        binders = []
+        for name, bound in self.binders:
+            binders.append((name, substitute(bound, active)))
+            active.pop(name, None)
+        return replace(
+            self,
+            binders=tuple(binders),
+            constraints=tuple(substitute(c, active) for c in self.constraints),
+        )
+
     def extent_names(self) -> frozenset[str]:
         """The sizes a binder's bound mentions: extents, never negative."""
         return frozenset(
@@ -797,6 +815,12 @@ class Union:
         for piece in self.pieces:
             out |= piece.size_names()
         return out
+
+    def at_sizes(self, sizes: Mapping[str, Any]) -> Union:
+        """This union with the sizes ``sizes`` names replaced by their values."""
+        if not self.size_names() & sizes.keys():
+            return self
+        return Union(tuple(piece.at_sizes(sizes) for piece in self.pieces))
 
     def extent_names(self) -> frozenset[str]:
         """The sizes a bound of a piece mentions (:meth:`Polyhedron.extent_names`)."""
