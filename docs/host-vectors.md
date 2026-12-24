@@ -192,6 +192,52 @@ each box has other neighbors. An output whose own rows have different lengths is
 too. The loop pays off where `T` is stored with `i` last, as here, so that eight values
 stand next to each other.
 
+## Add products of bytes with one instruction
+
+A sum of products of `int8` or `uint8` numbers has an instruction of its own on many x86
+processors. `vpdpbusd` multiplies 64 pairs of bytes and adds the products in 32 bits.
+`use_tensor_core` writes a sum with it:
+
+```python
+import numpy as np
+from loopty import Arr, Schedule, dims, kernel, reduce_sum
+
+m, n, k = dims("m n k")
+
+@kernel
+def scores(q: Arr[m, k, np.int8], v: Arr[n, k, np.int8], s: Arr[m, n, np.int32]):
+    for i, j in s.dom:
+        s[i, j] = reduce_sum(
+            (np.int32(0) + q[i, r]) * (np.int32(0) + v[j, r]) for r in q.dom[i]
+        )
+
+fast = Schedule(scores, target="c").use_tensor_core(scores.s)
+print(fast.facts()[-1].statement)
+```
+
+```text
+vpdpbusd computes the sum in scores.s: it reads scores.q and scores.v at the places of the loop over r, and adds in int32 as the kernel does
+```
+
+The result is the same to the last bit, also where a sum leaves `int32` and wraps. The
+instruction wants one unsigned and one signed operand. Where a kernel has two of a kind,
+one is shifted by 128 and the difference is taken off again. A processor without AVX-512
+VNNI runs a plain loop with the same result.
+
+`np.int32(0) +` is needed. Without it NumPy, and so the kernel, adds `uint8` times `int8`
+in `int16`. That is another number as soon as the sum leaves `int16`, so the step says no:
+
+```text
+use_tensor_core(narrow.s, isa='avx512_vnni') illegal: the sum is taken in int16, as NumPy
+does for these numbers, and vpdpbusd adds in int32. The results differ where a sum leaves
+int16
+Fix: Write (np.int32(0) + q[i, r]) * (np.int32(0) + v[j, r]), if int32 is what you mean.
+```
+
+`r` has to be the last axis of both arrays, because the instruction reads neighbours in
+memory. A good compiler finds the same instruction in many plain loops, with
+`Schedule.with_host_isa()`. This step does not depend on that.
+
 ## Skip individual lanes safely
 
 A **mask** says which positions are active. A partial group uses only

@@ -819,7 +819,9 @@ class NumpyArithmetic:
         self, dtype: np.dtype, numerator: Any, denominator: Any
     ) -> bool:
         """Whether a division is index arithmetic, which loopy writes exactly."""
-        if dtype != self.kernel.index_dtype.numpy_dtype:
+        index = self.kernel.index_dtype.numpy_dtype
+        # loopy types a size as an int32, also in a kernel whose indices are int64.
+        if dtype != index and (dtype, index) != (np.int32, np.int64):
             return False
         if not isinstance(denominator, int | np.integer) or denominator <= 0:
             return False

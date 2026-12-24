@@ -77,6 +77,59 @@ Key capabilities wired into `target="cuda"` schedules:
   memory directly from `nvcc -Xptxas -v` — see [Roofline, profiler &
   contracts](roofline.md).
 
+## How large a register tile may be
+
+`outer_product_tile` computes a block of sums at once and keeps them in the registers of
+a thread. A larger block reads less memory, until it no longer fits. Then the compiler
+keeps part of it in memory, and the kernel is slow without any error. A thread has
+[255 registers](https://docs.nvidia.com/cuda/archive/11.5.0/pdf/Kepler_Tuning_Guide.pdf)
+of 32 bits, so a `float64` takes two and a `complex128` takes four.
+
+```python
+import numpy as np
+from loopty import Arr, Schedule, dims, kernel, reduce_sum
+from loopty.stdlib.transforms import outer_product_tile
+
+m, n, k = dims("m n k")
+
+@kernel
+def gemm(a: Arr[m, k, np.float64], b: Arr[k, n, np.float64], c: Arr[m, n, np.float64]):
+    for i, j in c.dom:
+        c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[i])
+
+s = outer_product_tile(
+    Schedule(gemm, target="cuda:sm_90a"),
+    row=gemm.c.i, col=gemm.c.j, reduce=gemm.c.r, tile_m=16, tile_n=8,
+)
+```
+
+```text
+PerformanceWarning: outer_product_tile: a tile of 16 x 8 needs about 322 registers in
+each thread (an estimate), and a thread has 255. The compiler would keep the rest in
+memory, which is slow. A tile that fits: tile_m=8, tile_n=8, tile_k=1 (about 178).
+on_spill='shrink' picks it for you.
+```
+
+`on_spill="refuse"` raises the same message as an error, and `on_spill="shrink"` takes the
+smaller tile. The number is an estimate. It counts the running sums and the elements that
+the block reads, and it was compared with `ptxas` 13.1 on three kernels and ten tile sizes
+for `float32`, `float64` and `complex128`. To read what the compiler itself says, ask it.
+This compiles the kernel and does not run it:
+
+```python
+from loopty.verify.contracts import assert_zero_spills
+
+report = s.check_contracts([assert_zero_spills(ask_compiler=True)])
+print(report.details["compiler"])
+```
+
+```text
+ptxas reports 255 registers, 632 B of spill stores and 456 B of spill loads
+```
+
+`s.enforce_contracts(...)` raises an error instead. Without `nvcc` the estimate decides,
+and the line above says that there was no compiler to ask.
+
 ## Low-level `CudaTarget` and `@collective`
 
 In the first collective example, neighboring workers swap numbers. CUDA calls each
@@ -134,6 +187,50 @@ host. To build the example on a CUDA host, pass
 `include_dirs=("examples/cuda/include",)` to `compiled` from the repository
 root. The contract checks the call and its layout. The behavior of the
 device function remains the author's responsibility.
+
+## Barriers of a Hopper kernel
+
+`emit_fa3_wgmma_cuda` writes an attention kernel in which one warp loads tiles and
+one or two warpgroups multiply them. They wait for each other at `mbarrier` objects.
+A mistake there does not show up when the kernel is compiled. The first version of
+this kernel compiled without a warning and hung on the device.
+
+So the waits are written down once, as a list of steps. The loops of the CUDA are
+printed from the list, and the same list is checked before you get the kernel:
+
+```python
+from loopty.backends.cuda.tma_wgmma import fa3_protocol
+from loopty.verify import mbarrier
+
+print(mbarrier.check(fa3_protocol(stages=2)))
+```
+
+```text
+fa3_wgmma, 2 stages, 1 consumer warpgroup: every wait is answered, and every tile is read after it is written and before it is overwritten, for any number of rounds
+```
+
+This is what the check says about the first version:
+
+```text
+the kernel hangs: consumer waits at bar_full[0] in round 0, whose phase 0 still lacks
+32 arrivals. cp.async.mbarrier.arrive of producer at bar_full is no arrival: it adds
+one to the pending count and takes it away again. Put mbarrier.arrive after it, or use
+.noinc.
+```
+
+It then lists the steps that lead there. The check knows these rules of the
+[PTX manual](https://docs.nvidia.com/cuda/parallel-thread-execution/): when a phase
+completes, what counts as an arrival, how many bytes a phase waits for, which phases a
+parity can tell apart, that `wgmma` needs `fence.proxy.async` to see ordinary writes,
+and that a warpgroup starts at a multiple of 128 threads. To check a ring of your own,
+build a `mbarrier.Protocol` from `wait`, `run`, `arrive` and the other steps of the
+module, and print its loops with `role_code`.
+
+The statements inside a `run` step are not read. The check trusts the buffers that the
+step names, and it trusts that the device follows the manual. The corrected kernel has
+been compiled, but **it has not run on a Hopper device yet**.
+[`run_fa3.py`](../examples/cuda/hopper/run_fa3.py) runs it with a time limit and compares
+it with NumPy.
 
 ## A matrix product on Hopper
 
