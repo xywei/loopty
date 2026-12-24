@@ -396,9 +396,10 @@ def _shape_expr_to_c(expr: Any, size_map: Mapping[str, str]) -> str:
     if isinstance(expr, numbers.Integral):
         return str(int(expr))
     if isinstance(expr, str):
+        expr = size_map.get(expr, expr)
         if "//" in expr:  # which starts a comment in C
-            return _shape_expr_to_c(parse_dim(expr), size_map)
-        return size_map.get(expr, expr)
+            return _shape_expr_to_c(parse_dim(expr), {})
+        return expr
     if isinstance(expr, prim.Variable):
         return size_map.get(expr.name, expr.name)
     if isinstance(expr, prim.Sum):
@@ -1347,16 +1348,16 @@ class Pipeline:
             numel *= d
         return numel * int(dt.itemsize), dims
 
-    def _scratch_nbytes_c(self, spec: BufferSpec, ctype: str = "size_t") -> str:
+    def _scratch_nbytes_c(self, spec: BufferSpec) -> str:
         if spec.nbytes is not None:
-            return f"(({ctype}){int(spec.nbytes)}ULL)"
+            return f"((size_t){int(spec.nbytes)}ULL)"
         if not spec.shape or spec.dtype is None:
             raise ValueError(
                 f"internal buffer {spec.name!r} needs shape+dtype or nbytes"
             )
         dt = _resolve_numpy_dtype(spec.dtype)
-        factors = [f"({ctype})({_shape_expr_to_c(ax, {})})" for ax in spec.shape]
-        factors.append(f"({ctype}){int(dt.itemsize)}ULL")
+        factors = [f"(size_t)({_shape_expr_to_c(ax, {})})" for ax in spec.shape]
+        factors.append(f"(size_t){int(dt.itemsize)}ULL")
         return "(" + " * ".join(factors) + ")"
 
     def plan_arena(
@@ -1465,6 +1466,22 @@ class Pipeline:
             self.name, lengths, given_sizes(arguments),
             {**self.size_hints, **(hints or {})},
         )
+
+    def _stop_where_outgrown(
+        self, planned: Mapping[str, tuple[BufferSpec, int]]
+    ) -> list[str]:
+        """C lines that stop where a buffer needs more than its fixed place has.
+
+        The offsets in the source are those of the planned sizes, and the entrypoint
+        gets the sizes from its caller. The products are taken in 64 bits, which
+        ``size_t`` does not have in WebAssembly.
+        """
+        return [
+            f"  if ({self._scratch_nbytes_c(spec).replace('size_t', 'uint64_t')} > "
+            f"{nbytes}ULL) __builtin_trap(); /* {name} has {nbytes} bytes */"
+            for name, (spec, nbytes) in planned.items()
+            if any(_is_concrete_dim(ax) is None for ax in spec.shape)
+        ]
 
     def _outgrown(self, plan: ArenaPlan, sizes: Mapping[str, int]) -> bool:
         """Whether a buffer needs more memory at ``sizes`` than ``plan`` gives it."""
@@ -1942,22 +1959,6 @@ class Pipeline:
         )
 
 
-def _stop_where_outgrown(
-    pipeline: Pipeline, planned: Mapping[str, tuple[BufferSpec, int]]
-) -> list[str]:
-    """C lines that stop where a buffer needs more than its fixed place has.
-
-    The offsets in the source are those of the planned sizes, and the entrypoint
-    gets the sizes from its caller.
-    """
-    return [
-        f"  if ({pipeline._scratch_nbytes_c(spec, 'uint64_t')} > {nbytes}ULL) "
-        f"__builtin_trap(); /* {name} has {nbytes} bytes */"
-        for name, (spec, nbytes) in planned.items()
-        if any(_is_concrete_dim(ax) is None for ax in spec.shape)
-    ]
-
-
 def _rewrite_stage_to_static_inline(
     c_body: str, orig_name: str, inline_name: str
 ) -> str:
@@ -2132,7 +2133,7 @@ def _emit_pipeline_c_bundle(
             f"(naive {static_plan.naive_scratch_bytes} B, "
             f"alignment {static_plan.alignment} B) */"
         )
-        body_lines += _stop_where_outgrown(pipeline, {
+        body_lines += pipeline._stop_where_outgrown({
             name: (spec, static_plan.allocations[name].nbytes)
             for name, spec in pipeline._scratch_specs.items()
         })

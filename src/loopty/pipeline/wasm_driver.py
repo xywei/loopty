@@ -1159,7 +1159,7 @@ def _emit_driver_internal(
 ]:
     import numpy as np
 
-    from loopty.pipeline.arena import BufferSpec, LoopStage, _stop_where_outgrown
+    from loopty.pipeline.arena import BufferSpec, LoopStage
 
     if not entry_name.isidentifier():
         raise ValueError(
@@ -1254,7 +1254,7 @@ def _emit_driver_internal(
         f"  /* Static {layout.alignment}-byte-aligned Wasm arena: "
         f"{layout.total_bytes} B total (scratch {layout.scratch_bytes} B vs naive "
         f"{layout.naive_scratch_bytes} B) */",
-        *_stop_where_outgrown(pipeline, {
+        *pipeline._stop_where_outgrown({
             slot.name: (
                 BufferSpec(
                     slot.name, pipeline._buffer_shapes[slot.name], np.dtype(slot.dtype)

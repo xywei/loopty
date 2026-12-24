@@ -71,13 +71,6 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
-- **`size_hints` no longer decide how much of an array is computed** (#872,
-  `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
-  compiled pipeline computed the first 3 elements and said nothing. The arrays decide
-  now, on every target. Arrays that disagree are refused, also by a compiled C or
-  WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
-  n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
-  it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
 - **`compile_c()` read past the end of an array that was shorter than its type states**
   (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
 - **A `Const[int]` in an element type or a domain has its value there** (#863). An index
@@ -99,6 +92,13 @@ All notable changes to loopty are recorded here. The format follows
 - **A sum stored in the array it reads is no longer refuted where it has no terms**
   (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
   `n = 0`. A read of a cell that nothing wrote is refuted as before.
+- **`size_hints` no longer decide how much of an array is computed** (#872,
+  `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
+  compiled pipeline computed the first 3 elements and said nothing. The arrays decide
+  now, on every target. Arrays that disagree are refused, also by a compiled C or
+  WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
+  n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
+  it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
 
 ## [0.16.0] - 2026-12-23
 

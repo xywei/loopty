@@ -850,7 +850,6 @@ def emit_cuda_driver(
         _format_c_literal,
         _numpy_dtype_to_c,
         _resolve_binding_c_offset,
-        _stop_where_outgrown,
     )
     from loopty.schedule import Schedule
     from loopty.verify.decided import check_basis
@@ -974,7 +973,7 @@ def emit_cuda_driver(
             f"{static_plan.arena_bytes} B (naive {static_plan.naive_scratch_bytes} B, "
             f"alignment {static_plan.alignment} B) */"
         )
-        body_lines += _stop_where_outgrown(pipeline, {
+        body_lines += pipeline._stop_where_outgrown({
             name: (spec, static_plan.allocations[name].nbytes)
             for name, spec in pipeline._scratch_specs.items()
         })

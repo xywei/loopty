@@ -42,6 +42,10 @@ c_src = emit_pipeline_c(pipe, target="c", sizes={"seq": 64, "d": 256})
 compiled = compile_pipeline(pipe, target="c", sizes={"seq": 64, "d": 256})
 ```
 
+For asynchronous GPU TMA pipelines (`Step`, `Buffer`, `Protocol`, `check`,
+`require`), `loopty.pipeline` also provides the happens-before race-freedom
+checker documented in [CUDA](cuda.md#what-is-not-checked-yet).
+
 ### `size_hints` plan memory
 
 `size_hints={"n": 1024}` and `sizes=` say which sizes you expect, so that the buffers
@@ -83,10 +87,6 @@ assert y.tolist() == [1, 3, 5, 7, 9, 11]
   refused, and the message has the `size_hints` to compile with.
 - **Arrays that disagree** are refused on every target: `two: y has length 4 along
   axis 0, declared as n, but x gives n = 6.`
-
-For asynchronous GPU TMA pipelines (`Step`, `Buffer`, `Protocol`, `check`,
-`require`), `loopty.pipeline` also provides the happens-before race-freedom
-checker documented in [CUDA](cuda.md#what-is-not-checked-yet).
 
 ## Checked kernel fusion
 
