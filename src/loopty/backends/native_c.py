@@ -946,6 +946,8 @@ class NativeCKernel:
             tuple[str, int, tuple[tuple[str, int], ...], int, str]
         ] = (),
         size_expr_refs: Mapping[str, tuple[tuple[str, int, str], ...]] | None = None,
+        const_values: Mapping[str, Any] | None = None,
+        unused_names: tuple[str, ...] = (),
     ) -> None:
         #: What the kernel requires of its sizes, and what its schedule assumed;
         #: no default, so that no way of making a kernel can leave it out.
@@ -961,6 +963,11 @@ class NativeCKernel:
         self._size_expr_refs = (
             dict(size_expr_refs) if size_expr_refs is not None else {}
         )
+        #: What the kernel's ``Const`` parameters were when it was compiled.
+        self._const_values = dict(const_values or {})
+        #: The kernel's sizes and local arrays, which a call may give although
+        #: this schedule's code may need none of them.
+        self._unused_names = tuple(unused_names)
         self._offset_to_ragged = dict(offset_to_ragged_param)
         self._term_param_names = term_param_names
         self._term_params = dict(term_params)
@@ -1137,6 +1144,17 @@ class NativeCKernel:
                 }
             )
         )
+        self._call_names = frozenset(
+            {
+                *term_param_names,
+                *explicit_override_names,
+                *self._size_sources,
+                *size_checks,
+                *self._size_expr_refs,
+                *self._const_values,
+                *self._unused_names,
+            }
+        )
         # Single-slot shape-binding fast-path cache: (shape_sig, cached_scalars_map)
         self._last_shape_plan: tuple[Any, dict[str, Any], dict[str, int]] | None = None
 
@@ -1183,6 +1201,8 @@ class NativeCKernel:
             size_conditions=self._size_conditions,
             affine_extents=self._affine_extents,
             size_expr_refs=self._size_expr_refs,
+            const_values=self._const_values,
+            unused_names=self._unused_names,
         )
         clone.basis = self.basis
         return clone
@@ -1233,8 +1253,25 @@ class NativeCKernel:
             merged[pname] = val
         return merged
 
-    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
-        assert self._contract is not None
+    def _check_names(self, kwargs: Mapping[str, Any]) -> None:
+        """Refuse a name the kernel has not, and another value of a constant."""
+        if not self._call_names.issuperset(kwargs):
+            unknown = next(name for name in kwargs if name not in self._call_names)
+            raise TypeError(
+                f"{self.name} has no parameter {unknown}; its parameters are "
+                f"{', '.join((*self._term_param_names, *self._const_values))}"
+            )
+        for name, value in self._const_values.items():
+            if name in kwargs and kwargs[name] != value:
+                raise TypeError(
+                    f"{self.name} was compiled with {name}={value!r}, and this call "
+                    f"gives {name}={kwargs[name]!r}. Compile that one too, with "
+                    f".specialize({name}={kwargs[name]!r}) on the kernel or the "
+                    "schedule before compile_c()"
+                )
+
+    def _supplied(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
+        """The arguments by parameter, rows given in two parts put together."""
         from loopty.backends.compiled import Rows
 
         supplied: dict[str, Any] = {}
@@ -1249,9 +1286,13 @@ class NativeCKernel:
                 ):
                     val = Rows(val, offsets=kwargs[off_name])
             supplied[pname] = val
+        return supplied
+
+    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
+        assert self._contract is not None
         self._contract.check(
             self._term_params,
-            supplied,
+            self._supplied(kwargs),
             self._ragged_map,
             self._written_names,
         )
@@ -1460,11 +1501,17 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
-        from loopty.ir.contract import argument_array, stored_number
+        from loopty.ir.contract import (
+            argument_array,
+            shape_checks,
+            stated_shapes,
+            stored_number,
+        )
 
         if self._before_first is not None:
             before, self._before_first = self._before_first, None
             before()
+        self._check_names(kwargs)
         if self._has_contract_checks:
             self._validate_contract(kwargs)
 
@@ -1491,6 +1538,7 @@ class NativeCKernel:
                             arr.dtype,
                             arr.flags.writeable,
                             off_shape,
+                            getattr(val, "domain", None),
                         )
                     )
                 else:
@@ -1514,6 +1562,10 @@ class NativeCKernel:
             if not has_overrides:
                 self._verify_size_consistency(unwrapped)
             sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
+            supplied = self._supplied(kwargs)
+            if self._const_values:
+                stated_shapes(self._term_params, supplied, self._const_values)
+            shape_checks(self._term_params, supplied, sizes_map)
 
         if self._size_conditions:
             from loopty.ir.contract import resolve_sizes
@@ -1891,6 +1943,12 @@ def _resolve_compile_flags(
     return tuple(flags)
 
 
+def _constants_of(sched: Schedule) -> dict[str, Any]:
+    """The values of the kernel's ``Const`` parameters in this schedule."""
+    values = getattr(sched._source, "_effective_const_values", None)
+    return {} if values is None else values()
+
+
 def _build_contract(
     sched: Schedule,
     *,
@@ -2190,6 +2248,8 @@ def compile_native_c(
         size_conditions=assumed(sched.term, sched.assumptions),
         affine_extents=affine_extents,
         size_expr_refs=size_expr_refs,
+        const_values=_constants_of(sched),
+        unused_names=(*sched.term.sizes, *(name for name, _ in sched.term.temporaries)),
     )
     made.basis = basis_of(sched)
     if cross_check_asked():
