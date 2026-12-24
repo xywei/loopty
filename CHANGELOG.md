@@ -92,6 +92,8 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
+  yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
 - **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
   WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
   kernel with several statements, for a batch in `float16` and for a sum of other terms,
@@ -115,6 +117,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
+  name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
+  every example of the page now.
 - **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
   before the first build on it. Only `loopty doctor` tried them there.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
