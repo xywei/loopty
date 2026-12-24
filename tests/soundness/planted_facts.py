@@ -523,7 +523,8 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     **dict.fromkeys((
         "batch-lift", "derivation", "derive-clenshaw", "derive-estrin", "derive-horner",
         "derive-paterson-stockmeyer", "derive-recurrence", "derive-transform",
-        "fold-symmetric", "pack-bijection", "pack-tail-zero", "quant-equivalence",
+        "derive-cells", "fold-symmetric", "fold-symmetric-cells", "pack-bijection",
+        "pack-tail-zero", "quant-equivalence",
         "quant-error-bound", "split-complex", "split-complex-cells", "tabulation-bound",
         "waterfall-disjoint",
     ), _CHECKED),

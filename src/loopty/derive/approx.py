@@ -1737,7 +1737,6 @@ def base_change(
             f"base_change rewrote {len(rewrites)} call(s) ({sorted(set(rewrites))}) "
             "into exact-over-R base-2 form"
         ),
-        decided_by="isl+algebraic",
         provenance={"rewrites": rewrites},
     )
 
@@ -2165,7 +2164,6 @@ def strength_reduce(
             f"strength_reduce applied {len(applied)} algebraic reduction(s): "
             f"{sorted({r['rule'] for r in applied})}"
         ),
-        decided_by="isl+algebraic",
         provenance={"reductions_count": len(applied)},
     )
 

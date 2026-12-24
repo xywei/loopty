@@ -337,12 +337,17 @@ def bezier3(t: Arr[Fin[n], Real], ctrl: Arr[Fin[4], Real], out: Arr[Fin[n], Real
         out[i] = ctrl[0]
 
 
-def _assert_verified(dk, ev: TransformEvidence, *, expected_tier: str) -> None:
+def _assert_verified(
+    dk, ev: TransformEvidence, *, expected_tier: str, values: Status = Status.TESTED
+) -> None:
+    """``values`` is what is known of the numbers where a comparison is all there is."""
     assert isinstance(ev, TransformEvidence)
     assert ev.verified is True
     assert ev.tier == expected_tier
     assert len(ev.ledger_facts) >= 1
-    assert all(f.status == Status.DECIDED for f in ev.ledger_facts)
+    for f in ev.ledger_facts:
+        compared = f.provenance.get("oracle") == "random numbers"
+        assert f.status is (values if compared else Status.DECIDED), f.statement
     isl_facts = decided_facts(dk.term)
     refuted = [f for f in isl_facts if f.status == Status.REFUTED]
     assert not refuted, f"ISL refuted obligations: {refuted}"
@@ -623,7 +628,9 @@ def test_welford_variance_catastrophic_cancellation_and_chan_merge() -> None:
     assert abs(float(wf_out[0]) - exact_var) < 1e-7
 
     dk_c, ev_c = chan_parallel_merge()
-    _assert_verified(dk_c, ev_c, expected_tier="accuracy_rescue")
+    _assert_verified(
+        dk_c, ev_c, expected_tier="accuracy_rescue", values=Status.ASSUMED
+    )
     a_blk, b_blk = xs[:200], xs[200:]
     na = np.array([float(len(a_blk))], dtype=np.float64)
     nb = np.array([float(len(b_blk))], dtype=np.float64)
@@ -673,7 +680,9 @@ def test_gauss_3m_winograd_karatsuba_butterfly() -> None:
         np.testing.assert_allclose(out, want, rtol=1e-14)
 
     dk_k, ev_k = karatsuba_poly(poly4, length=4)
-    _assert_verified(dk_k, ev_k, expected_tier="exact")
+    _assert_verified(
+        dk_k, ev_k, expected_tier="exact", values=Status.ASSUMED
+    )
     assert ev_k.higham_report["muls_after"] == 9
     pa = np.array([1.5, -2.0, 3.25, 0.5], dtype=np.float64)
     pb = np.array([-0.5, 4.0, -1.0, 2.0], dtype=np.float64)
@@ -682,7 +691,9 @@ def test_gauss_3m_winograd_karatsuba_butterfly() -> None:
     np.testing.assert_allclose(po, np.convolve(pa, pb), rtol=1e-14)
 
     dk_b, ev_b = factor_butterfly(wht8, size=8)
-    _assert_verified(dk_b, ev_b, expected_tier="exact")
+    _assert_verified(
+        dk_b, ev_b, expected_tier="exact", values=Status.ASSUMED
+    )
     assert ev_b.higham_report["muls_after"] == 0
     h2 = np.array([[1.0, 1.0], [1.0, -1.0]])
     h8 = np.kron(np.kron(h2, h2), h2)
@@ -763,8 +774,12 @@ def test_decasteljau_tells_the_points_from_the_coefficients() -> None:
 def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
     dk_e2, ev_e2 = morton_encode(m2_enc, dims=2)
     dk_d2, ev_d2 = morton_decode(m2_dec, dims=2)
-    _assert_verified(dk_e2, ev_e2, expected_tier="exact")
-    _assert_verified(dk_d2, ev_d2, expected_tier="exact")
+    _assert_verified(
+        dk_e2, ev_e2, expected_tier="exact", values=Status.ASSUMED
+    )
+    _assert_verified(
+        dk_d2, ev_d2, expected_tier="exact", values=Status.ASSUMED
+    )
     ux = np.array([0, 1, 2, 3, 5, 12345, 65535], dtype=np.uint32)
     uy = np.array([0, 0, 1, 3, 7, 54321, 65535], dtype=np.uint32)
     code2 = np.zeros_like(ux)
@@ -777,8 +792,12 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
 
     dk_e3, ev_e3 = morton_encode(m3_enc, dims=3)
     dk_d3, ev_d3 = morton_decode(m3_dec, dims=3)
-    _assert_verified(dk_e3, ev_e3, expected_tier="exact")
-    _assert_verified(dk_d3, ev_d3, expected_tier="exact")
+    _assert_verified(
+        dk_e3, ev_e3, expected_tier="exact", values=Status.ASSUMED
+    )
+    _assert_verified(
+        dk_d3, ev_d3, expected_tier="exact", values=Status.ASSUMED
+    )
     ux3 = np.array([0, 1, 5, 511, 1023], dtype=np.uint32)
     uy3 = np.array([0, 2, 7, 256, 1023], dtype=np.uint32)
     uz3 = np.array([0, 3, 9, 777, 1023], dtype=np.uint32)
@@ -791,7 +810,9 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
     np.testing.assert_array_equal(rz3, uz3)
 
     dk_dc, ev_dc = decasteljau(bezier3, degree=3)
-    _assert_verified(dk_dc, ev_dc, expected_tier="accuracy_rescue")
+    _assert_verified(
+        dk_dc, ev_dc, expected_tier="accuracy_rescue", values=Status.ASSUMED
+    )
     ts = np.linspace(0.0, 1.0, 17, dtype=np.float64)
     ctrl = np.array([0.0, 1.0, -0.5, 2.0], dtype=np.float64)
     out_dc = np.zeros_like(ts)
@@ -805,7 +826,9 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
     np.testing.assert_allclose(out_dc, want_dc, rtol=1e-14, atol=1e-15)
 
     dk_dcm, ev_dcm = decasteljau(bezier3, degree=3, from_monomial=True)
-    _assert_verified(dk_dcm, ev_dcm, expected_tier="accuracy_rescue")
+    _assert_verified(
+        dk_dcm, ev_dcm, expected_tier="accuracy_rescue", values=Status.ASSUMED
+    )
     mono = np.array([1.0, -2.5, 3.0, -1.25], dtype=np.float64)
     out_dcm = np.zeros_like(ts)
     dk_dcm.compile_c()(t=ts, ctrl=mono, out=out_dcm)

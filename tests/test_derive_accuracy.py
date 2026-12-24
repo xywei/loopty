@@ -151,12 +151,17 @@ def ill_dot(a: Arr[Fin[n], Real], b: Arr[Fin[n], Real], out: Arr[Fin[1], Real]):
     out[0] = reduce_sum(a[i] * b[i] for i in Fin[n])
 
 
-def _assert_verified(dk, ev: TransformEvidence, *, expected_tier: str) -> None:
+def _assert_verified(
+    dk, ev: TransformEvidence, *, expected_tier: str, values: Status = Status.TESTED
+) -> None:
+    """``values`` is what is known of the numbers where a comparison is all there is."""
     assert isinstance(ev, TransformEvidence)
     assert ev.verified is True
     assert ev.tier == expected_tier
     assert len(ev.ledger_facts) >= 1
-    assert all(f.status == Status.DECIDED for f in ev.ledger_facts)
+    for f in ev.ledger_facts:
+        compared = f.provenance.get("oracle") == "random numbers"
+        assert f.status is (values if compared else Status.DECIDED), f.statement
     isl_facts = decided_facts(dk.term)
     refuted = [f for f in isl_facts if f.status == Status.REFUTED]
     assert not refuted, f"ISL refuted obligations: {refuted}"

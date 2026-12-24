@@ -605,6 +605,86 @@ def _is_square_of(node: Any) -> Any | None:
     return None
 
 
+def _cells_fact(name: str, old: Any, new: Any, said: Mapping[str, Any]) -> Any:
+    """What isl decided of a derived term: where it reads and stores, and when."""
+    from lanky.ledger import Fact, Status
+
+    from loopty.schedule.rewrites import evidence_of
+
+    evidence = evidence_of(new)
+    left = len(evidence.facts) - evidence.proved
+    return Fact(
+        id=f"derive-cells:{name}:{new.name}",
+        kind="derive-cells",
+        statement=(
+            f"{new.name} reads and stores inside its arrays"
+            if old is None
+            else f"{new.name} stores into the cells {old.name} stores into, and each "
+            "read sees the store it saw before"
+        ),
+        status=Status.ASSUMED if left else Status.DECIDED,
+        decided_by=None if left else "isl",
+        provenance={
+            "oracle": "isl",
+            **({"reason": f"isl left {left} of the checks undecided"} if left else {}),
+            "verified_obligations": evidence.proved,
+        },
+        **said,
+    )
+
+
+def _values_fact(
+    name: str,
+    old: Any,
+    new: Any,
+    statement: str,
+    prov: Mapping[str, Any],
+    said: Mapping[str, Any],
+    measured: float | None,
+) -> Any:
+    """What is known of the numbers a derived term computes: a comparison, or less."""
+    from lanky.ledger import Fact, Status
+
+    from loopty.verify.same_values import Comparison, compare
+
+    seen = Comparison(reason="there is no kernel to compare with")
+    if old is not None:
+        seen = compare(old, new)
+    if measured is not None:
+        seen = Comparison(1, measured, agree=True)
+        words = (
+            f"the entries were compared in floating point, largest difference "
+            f"{measured:.1e}, and the bound is not proved"
+        )
+    elif seen.agree:
+        words = (
+            f"compared with {old.name} on {seen.runs} drawn inputs, largest "
+            f"difference {seen.worst:.1e}, and not proved"
+        )
+    elif seen.runs:
+        words = (
+            f"{old.name} gives other numbers on drawn inputs, by up to "
+            f"{seen.worst:.1e}; that {name} is what is wanted here is assumed"
+        )
+    else:
+        words = f"assumed, and not compared: {seen.reason}"
+    return Fact(
+        id=f"derive:{name}:{new.name}",
+        kind="derive-transform",
+        statement=f"{statement}: {words}",
+        status=Status.TESTED if seen.agree else Status.ASSUMED,
+        decided_by="random numbers" if seen.agree else None,
+        provenance={
+            **prov,
+            "oracle": "random numbers",
+            ("detail" if seen.agree else "reason"): words,
+            "compared_inputs": seen.runs,
+            "max_difference": seen.worst,
+        },
+        **said,
+    )
+
+
 def _verify_and_wrap(
     new_term: Any,
     origin: Any,
@@ -614,7 +694,8 @@ def _verify_and_wrap(
     max_error_bound: float | None,
     higham_report: Mapping[str, Any],
     statement: str,
-    decided_by: str,
+    decided_by: str | None = None,
+    measured: float | None = None,
     provenance: Mapping[str, Any] | None = None,
     domain: tuple[float, float] | None = None,
     notes: str = "",
@@ -625,6 +706,12 @@ def _verify_and_wrap(
     With ``same_loops`` each statement stores what one of ``origin`` stored, at
     the same loops, and is checked against it. Another algorithm for the result,
     with loops of its own, is only checked itself.
+
+    ``decided_by`` names what decides ``statement``. Without it nothing here does,
+    as for an identity that loopty writes down: ``new_term`` is then compared with
+    ``origin`` on drawn inputs, and the fact is tested, or assumed where they
+    differ or there is no ``origin``. ``measured`` is the difference that was found
+    where the numbers were compared before, with no kernel to compare with. A fact of its own has what isl decided.
     """
     from lanky.ledger import Fact, Status
 
@@ -640,7 +727,8 @@ def _verify_and_wrap(
     try:
         if same_loops:
             old = origin.term
-            rewritten(old, new_term, replaced(old, new_term, name, decided_by))
+            law = decided_by or f"the algebra of {name}"
+            rewritten(old, new_term, replaced(old, new_term, name, law))
         else:
             derived(new_term, statement if origin is None else origin, by=name)
     except IllegalCast as exc:
@@ -652,24 +740,36 @@ def _verify_and_wrap(
         "verified_isl_obligations": evidence_of(new_term).proved,
         **(dict(provenance) if provenance else {}),
     }
-    fact = Fact(
-        id=f"derive:{name}:{new_term.name}",
-        kind="derive-transform",
-        statement=statement,
-        term=None,
-        status=Status.DECIDED,
-        decided_by=decided_by,
-        provenance=prov,
-        where=new_term.where or "<derive>",
-        owner=new_term.name,
-    )
+    said = {
+        "term": None,
+        "where": new_term.where or "<derive>",
+        "owner": new_term.name,
+    }
+    if decided_by is not None:
+        facts = (
+            Fact(
+                id=f"derive:{name}:{new_term.name}",
+                kind="derive-transform",
+                statement=statement,
+                status=Status.DECIDED,
+                decided_by=decided_by,
+                provenance=prov,
+                **said,
+            ),
+        )
+    else:
+        old = getattr(origin, "term", None)
+        facts = (
+            _cells_fact(name, old if same_loops else None, new_term, said),
+            _values_fact(name, old, new_term, statement, prov, said, measured),
+        )
     evidence = TransformEvidence(
         name=name,
         tier=tier,
         verified=True,
         max_error_bound=max_error_bound,
         higham_report=dict(higham_report),
-        ledger_facts=(fact,),
+        ledger_facts=facts,
         domain=domain,
         notes=notes,
     )
@@ -2101,7 +2201,6 @@ def cancellation_rescue(
             f"cancellation_rescue applied {len(applied_rules)} exact-over-R "
             f"rewrite(s): {sorted(set(applied_rules))}"
         ),
-        decided_by="isl+algebraic",
         provenance={"rules_applied": applied_rules},
     )
 
@@ -4365,7 +4464,8 @@ def equilibrate(
             max_error_bound=eq_pair.error_bound,
             higham_report=higham,
             statement=eq_pair.certificate.statement,
-            decided_by="isl+algebraic",
+            decided_by="comparison of the entries" if is_exact else None,
+            measured=None if is_exact else eq_pair.max_composition_rel_err,
             provenance=dict(eq_pair.certificate.provenance),
             notes=eq_pair.summary(),
             same_loops=False,
@@ -4398,7 +4498,8 @@ def equilibrate(
             max_error_bound=eq_single.error_bound,
             higham_report=higham,
             statement=eq_single.certificate.statement,
-            decided_by="isl+algebraic",
+            decided_by="comparison of the entries" if is_exact else None,
+            measured=None if is_exact else eq_single.max_reconstruction_rel_err,
             provenance=dict(eq_single.certificate.provenance),
             notes=eq_single.summary(),
             same_loops=False,
@@ -4570,7 +4671,6 @@ def equilibrate(
         max_error_bound=eq_tbl.error_bound,
         higham_report=higham,
         statement=eq_tbl.certificate.statement,
-        decided_by="isl+algebraic",
         provenance=dict(eq_tbl.certificate.provenance),
         notes=eq_tbl.summary(),
         same_loops=False,
