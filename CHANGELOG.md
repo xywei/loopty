@@ -40,6 +40,8 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
+  yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
   wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
   does not help: a loop that changes an array it reads, beside a condition with another
@@ -47,6 +49,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
+  name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
+  every example of the page now.
 - **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
   `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
   consumers waited for ever. It now also arrives. The kernel also lacked

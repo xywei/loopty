@@ -2193,7 +2193,7 @@ def compile_native_c(
     )
     made.basis = basis_of(sched)
     if cross_check_asked():
-        from loopty.verify.cross_check import InUse, at_first_call
+        from loopty.backends.cross_check import InUse, at_first_call
 
         flags = tuple(flag for flag in eff_flags if flag != "-shared")
         made._before_first = at_first_call(sched, InUse("c", caps.compiler, flags))
