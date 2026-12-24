@@ -2056,9 +2056,8 @@ class RowBlockLayout(LayoutTransform):
             raise IllegalCast(
                 f"remapped kernel {remapped_name!r} failed obligation check: {details}"
             )
-        read = self._packed_subscript_expr(
-            arg_name, prim.Variable("_row"), prim.Variable("_column")
-        )
+        row, column = prim.Variable("_row"), prim.Variable("_column")
+        read = self._packed_subscript_expr(arg_name, row, column)
         step = f"{self.name}.remap_kernel({term.name}, {arg_name!r})"
         if len(term.stmts) != len(remapped.term.stmts):
             raise IllegalCast(f"{step} lost a statement of {term.name}")
@@ -2193,5 +2192,5 @@ class QuantBlockLayout(RowBlockLayout):
         if self.element_type.bias:
             from loopty.ir.term import Difference
 
-            return Difference((nibble, float(self.element_type.bias)))
+            return Difference((nibble, -float(self.element_type.bias)))
         return nibble

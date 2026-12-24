@@ -973,6 +973,9 @@ def _render_expr(
             return f"({rec(node.shiftee)} >> {rec(node.shift)})"
         if isinstance(node, prim.BitwiseNot):
             return f"(~({rec(node.child)}))"
+        if type(node) is prim.If:  # not of a trace: one value, and no path of a body
+            parts = (node.condition, node.then, node.else_)
+            return f"where({', '.join(rec(part) for part in parts)})"
         if isinstance(node, prim.If):
             return f"({rec(node.then)} if {rec(node.condition)} else {rec(node.else_)})"
         if isinstance(node, prim.Call):
@@ -1161,6 +1164,7 @@ def _compile_kernel_from_source(
         "floor": lmath.floor,
         "ceil": lmath.ceil,
         "abs": lmath.abs,
+        "where": lmath.where,
         "min": min,
         "max": max,
     }

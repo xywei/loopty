@@ -729,6 +729,26 @@ def test_a_remapped_kernel_keeps_dependent_statements_in_one_loop() -> None:
     assert packed.layout_source.count("for i in") == 1
 
 
+@pytest.mark.parametrize("etype", [Int4, UInt4])
+def test_a_read_of_half_a_byte_leaves_one_statement(etype: type) -> None:
+    """The choice between the halves cut the statement in two, and its loop."""
+
+    @kernel
+    def unpack(
+        weights: Arr[Fin[rows], Fin[columns], np.int8],  # noqa: F821
+        y: Arr[Fin[rows], Fin[columns], Real],  # noqa: F821
+    ):
+        for i, j in y.dom:
+            y[i, j] = weights[i, j]
+
+    layout = QuantBlockLayout(4, 32, element_type=etype)
+    weights = np.arange(etype.min_val, etype.max_val + 1).repeat(8).reshape(4, 32)
+    packed, y = layout.remap_kernel(unpack, "weights"), np.zeros((4, 32))
+    packed(layout.pack(weights.astype(np.int8)), y)
+    np.testing.assert_array_equal(y, weights)
+    assert len(packed.term.stmts) == 1
+
+
 def test_a_layout_with_two_values_in_a_byte_is_not_stored_into() -> None:
     @kernel
     def fill(
