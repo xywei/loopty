@@ -242,11 +242,13 @@ def ingest_result(
                 f"{step_name} certified error {bound_val:.3e} exceeds "
                 f"requested tol={float(tol):.3e}"
             )
-        err_mode = str(extra_meta.get("error_mode", "abs")).lower()
+        report = extra_meta.get("higham_report", {})
+        err_mode = str(
+            extra_meta.get("error_mode", report.get("error_mode", "abs"))
+        ).lower()
         if err_mode == "rel":
             eb = ErrorBound(max_rel=bound_val, domain=domain_str, notes=summary)
         else:
-            report = extra_meta.get("higham_report", {})
             eb = ErrorBound(
                 max_abs=bound_val, domain=domain_str, notes=summary,
                 per=str(report.get("bound_per", "")),
@@ -330,12 +332,23 @@ def explain_derivation(deriv: Derivation) -> str:
     return "\n".join(lines)
 
 
-def audit_derivation(deriv: Derivation) -> DerivationReport:
-    """Audit all ledger facts and certified bounds; raise on any failure.
+def audit_derivation(
+    deriv: Derivation,
+    *,
+    check_conditioning: bool = False,
+    dynamic_range_warn: float = 1e8,
+    dynamic_range_fail: float | None = None,
+    check_dead_columns: bool = False,
+    check_dead_rows: bool = False,
+    dtype: Any | None = None,
+) -> DerivationReport:
+    """Audit all ledger facts, certified bounds, and optional operator conditioning.
 
     A step that is only tested, such as ``split_complex``, is no failure. The report
     has ``all_proved`` false then, and ``explain()`` names the step.
     """
+    from dataclasses import replace
+
     report = deriv.report()
     if report.refuted_count > 0:
         refuted_facts = [
@@ -375,6 +388,27 @@ def audit_derivation(deriv: Derivation) -> DerivationReport:
                         f"Derivation audit failed: BOUNDED_APPROX step {step.name!r} "
                         f"error bound {bound_val!r} exceeds tol={tol_f:.3e}"
                     )
+
+    if check_conditioning:
+        from loopty.verify.precision import check_conditioning as _check_cond
+
+        cond_report = _check_cond(
+            deriv.term,
+            name=deriv.term.name,
+            dynamic_range_warn=dynamic_range_warn,
+            dynamic_range_fail=dynamic_range_fail,
+            check_dead_columns=check_dead_columns,
+            check_dead_rows=check_dead_rows,
+            dtype=dtype,
+        )
+        report = replace(report, conditioning=cond_report)
+        if not cond_report.ok:
+            first_fact = cond_report.facts[0] if cond_report.facts else None
+            raise DerivationRefusal(
+                f"Derivation conditioning audit failed:\n{cond_report.summary()}",
+                fact=first_fact,
+            )
+
     return report
 
 
@@ -786,12 +820,20 @@ def dispatch_stabilize(
         return ingest_result(
             deriv, res, verb="stabilize", method="stable_givens", target=target
         )
+    if m == "equilibrate":
+        from loopty.derive import accuracy
+
+        res = accuracy.equilibrate(deriv.kernel, target=target, **kwargs)
+        return ingest_result(
+            deriv, res, verb="stabilize", method="equilibrate", target=target
+        )
 
     raise DerivationError(
         f"unknown stabilize() method {method!r}; expected one of 'auto', "
         "'cancellation', 'kahan_fma', 'compensated_sum', 'dot2', 'cody_waite', "
         "'double_double', 'shewchuk', 'log_semiring', 'qr', 'welford', "
-        "'online_softmax', 'erfcx', 'kahan_angle', 'kahan_heron', 'stable_givens'"
+        "'online_softmax', 'erfcx', 'kahan_angle', 'kahan_heron', "
+        "'stable_givens', 'equilibrate'"
     )
 
 
@@ -825,7 +867,9 @@ def dispatch_approximate(
 ) -> Derivation:
     m = method.strip().lower()
     if m == "auto":
-        if "coeffs" in kwargs or (
+        if "matrix" in kwargs:
+            m = "sparsify"
+        elif "coeffs" in kwargs or (
             isinstance(target, Sequence) and not isinstance(target, str | bytes)
         ):
             m = "economize"
@@ -851,6 +895,39 @@ def dispatch_approximate(
         res = approx.strength_reduce(deriv.kernel, target=target)
         return ingest_result(
             deriv, res, verb="approximate", method=m, target=target
+        )
+    if m in ("sparsify", "sparse_pack"):
+        from loopty.derive import structured
+
+        if "matrix" in kwargs and kwargs["matrix"] is not None:
+            raise DerivationRefusal(
+                "approximate(method='sparsify') on a Derivation rewrites a "
+                "constant Table embedded in the kernel in-place and refuses "
+                "external `matrix=...` (which would discard the kernel body). "
+                "Call standalone sparse_matvec(matrix=...) to synthesize a new "
+                "kernel from a raw matrix."
+            )
+        kwargs.pop("matrix", None)
+        sparse_mode = str(kwargs.get("mode", "relative")).strip().lower()
+        if sparse_mode == "structural":
+            tol_eff = 0.0 if tol is None else float(tol)
+            res_sp = structured.sparsify_table(
+                deriv.kernel, target=target, tol=tol_eff, **kwargs
+            )
+            return ingest_result(
+                deriv, res_sp, verb="approximate", method="sparsify", target=target
+            )
+        tol_f = _require_tol(tol, m)
+        res_sp = structured.sparsify_table(
+            deriv.kernel, target=target, tol=tol_f, **kwargs
+        )
+        return ingest_result(
+            deriv,
+            res_sp,
+            verb="approximate",
+            method="sparsify",
+            target=target,
+            tol=tol_f,
         )
 
     tol_f = _require_tol(tol, m)
@@ -926,7 +1003,7 @@ def dispatch_approximate(
     raise DerivationError(
         f"unknown approximate() method {method!r}; expected one of 'auto', "
         "'minimax', 'economize', 'pade', 'newton', 'halley', 'stitch', "
-        "'base_change', 'strength_reduce'"
+        "'base_change', 'strength_reduce', 'sparsify'"
     )
 
 

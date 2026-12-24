@@ -443,32 +443,8 @@ def _subst_arr_spec_sizes(spec: ArrSpec, mapping: Mapping[str, Any]) -> ArrSpec:
             else:
                 new_axes.append(axis)
         elif isinstance(axis, _domain.Polyhedron):
-            active = dict(mapping)
-            new_binders: list[tuple[str, Any]] = []
-            poly_changed = False
-            for bname, bbound in axis.binders:
-                nb = _subst_body_size_term(bbound, active)
-                if nb is not bbound:
-                    poly_changed = True
-                new_binders.append((bname, nb))
-                active.pop(bname, None)
-            new_constraints: list[Any] = []
-            for c in axis.constraints:
-                nc = _subst_body_size_term(c, active)
-                if nc is not c:
-                    poly_changed = True
-                new_constraints.append(nc)
-            if poly_changed:
-                new_axes.append(
-                    dataclasses.replace(
-                        axis,
-                        binders=tuple(new_binders),
-                        constraints=tuple(new_constraints),
-                    )
-                )
-                changed = True
-            else:
-                new_axes.append(axis)
+            new_axes.append(axis.at_sizes(mapping))
+            changed = changed or new_axes[-1] is not axis
         elif isinstance(axis, prim.ExpressionNode):
             na = _subst_body_size_term(axis, mapping)
             if na is not axis:
@@ -2468,6 +2444,7 @@ class Kernel(_Decorated):
             bound,
             {name: offsets for name, (_, offsets) in layout.items() if offsets},
             writes=self._written_parameters,
+            consts=const_vals,
         )
 
         def call_sizes() -> dict[str, int]:
@@ -3054,7 +3031,13 @@ class Kernel(_Decorated):
         layout: str = "trailing",
         shared_arrays: Iterable[Any] | None = None,
     ) -> Any:
-        """Lift this single-RHS kernel by a batch axis ``axis_name: Fin[size_sym]``."""
+        """This kernel for ``size_sym`` right-hand sides at once.
+
+        The arrays in ``shared_arrays`` keep their shape, and every other one gets
+        the axis ``axis_name``, last or, with ``layout="leading"``, first. Without
+        ``shared_arrays`` the index arrays, the row lengths and the operators are
+        shared, and ``shared_arrays`` of the result says which those are.
+        """
         from loopty.schedule.batch_lift import batch_kernel
 
         return batch_kernel(

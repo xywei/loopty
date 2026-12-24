@@ -156,10 +156,19 @@ class ConstSpec:
         elif self.value_type is str:
             if isinstance(value, str):
                 return value
+        from lanky.terms import Dim
+
         at = f" for {name}" if name else ""
+        # A size named with dims() has no value; the parameter is where it gets one.
+        fix = (
+            f". Write its value there, as in {name}: Const[int] = 8, and keep "
+            f"{value.name} for the annotations"
+            if name and isinstance(value, Dim) and self.value_type is int
+            else ""
+        )
         raise TypeError(
             f"Const[{self.value_type.__name__}] expects a {self.value_type.__name__}"
-            f"{at}, got {value!r} ({type(value).__name__})"
+            f"{at}, got {value!r} ({type(value).__name__}){fix}"
         )
 
     def __repr__(self) -> str:
@@ -295,18 +304,36 @@ def extract_const_params(
 
 
 def _subst_int_expr(expr: Any, int_consts: Mapping[str, int]) -> Any:
-    """Substitute ``Const[int]`` names appearing inside axis or postcondition terms."""
+    """``expr`` with every ``Const[int]`` name it mentions replaced by its value.
+
+    ``expr`` is an axis, a domain, an element sort or a postcondition.
+    """
     if not int_consts:
         return expr
     import pymbolic.primitives as prim
+    from lanky.prelude import Refined, SumType
+    from lanky.terms import evaluate, free_variables
 
+    from loopty.ir.domain import Polyhedron, Union
     from loopty.ir.idx import FinType
 
     if isinstance(expr, FinType):
         new_bound = _subst_int_expr(expr.bound, int_consts)
-        if new_bound is not expr.bound:
-            return type(expr)(new_bound)
-        return expr
+        if new_bound is expr.bound:
+            return expr
+        # Fin[2 * tile_b] is Fin[16], which every check reads as a number.
+        if isinstance(new_bound, prim.ExpressionNode) and not free_variables(new_bound):
+            new_bound = evaluate(new_bound, {})
+        return type(expr)(new_bound)
+    if isinstance(expr, Refined):
+        parts = _subst_int_expr((expr.base, *expr.props), int_consts)
+        return Refined(parts[0], parts[1:])
+    if isinstance(expr, tuple):
+        return tuple(_subst_int_expr(part, int_consts) for part in expr)
+    if isinstance(expr, SumType):
+        return SumType(_subst_int_expr(expr.pieces, int_consts))
+    if isinstance(expr, Polyhedron | Union):
+        return expr.at_sizes(int_consts)
     if isinstance(expr, prim.Variable) and expr.name in int_consts:
         return int_consts[expr.name]
     if isinstance(expr, prim.ExpressionNode):
@@ -336,10 +363,11 @@ def substitute_annotations(
         if isinstance(ann, DType):
             out[name] = type_bindings.get(ann, ann.default)
         elif isinstance(ann, ArrSpec):
+            # The element sort may name a constant too: Arr[Fin[n], Fin[tile_b]].
             new_dtype = (
                 type_bindings.get(ann.dtype, ann.dtype.default)
                 if isinstance(ann.dtype, DType)
-                else ann.dtype
+                else _subst_int_expr(ann.dtype, int_consts)
             )
             new_axes = (
                 tuple(_subst_int_expr(axis, int_consts) for axis in ann.axes)
@@ -352,10 +380,8 @@ def substitute_annotations(
             if new_dtype is not ann.dtype or axes_changed:
                 ann = replace(ann, axes=new_axes, dtype=new_dtype)
             out[name] = ann
-        elif name == "return" and int_consts:
-            out[name] = _subst_int_expr(ann, int_consts)
         else:
-            out[name] = ann
+            out[name] = _subst_int_expr(ann, int_consts)
     return out
 
 

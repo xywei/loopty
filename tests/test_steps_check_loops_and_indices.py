@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from lanky.ledger import Status
 
 from loopty import (
     Arr,
@@ -573,18 +574,18 @@ def tensor_core_wide_input(
             c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in Fin[p])
 
 
-def _tiled(knl, **options) -> Schedule:
+def _tiled(knl, dtype="float16", **options) -> Schedule:
     schedule = Schedule(knl, target="cuda:sm_90a")
     for size in (knl.m, knl.n, knl.p):
         schedule = schedule.assume(size % 16 == 0)
-    return schedule.mma_tile(knl.c, m=16, n=16, k=16, dtype="float16", **options)
+    return schedule.mma_tile(knl.c, m=16, n=16, k=16, dtype=dtype, **options)
 
 
 def _call_of_template(schedule: Schedule) -> str:
     (line,) = (
         line
         for line in emit_code(schedule).splitlines()
-        if line.strip().startswith("_loopty_wmma_") and "wmma_bk" in line
+        if line.strip().startswith("_loopty_wmma_") and "wmma_bm" in line
     )
     return line
 
@@ -610,6 +611,123 @@ def test_tensor_cores_take_the_factors_by_their_indices() -> None:
 def test_tensor_cores_refuse_another_product(knl, options) -> None:
     with pytest.raises(IllegalCast, match="is not the plain product"):
         _tiled(knl, **options)
+
+
+@kernel
+def tensor_core_and_more(
+    a: Arr[Fin[m], Fin[p], f16],
+    b: Arr[Fin[p], Fin[n], f16],
+    c: Arr[Fin[m], Fin[n], f32],
+    d: Arr[Fin[m], f32],
+):
+    for i in Fin[m]:
+        for j in Fin[n]:
+            c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in Fin[p])
+    for i in Fin[m]:
+        d[i] = 1.0
+
+
+@kernel
+def tensor_core_three_factors(
+    a: Arr[Fin[m], Fin[p], f16],
+    b: Arr[Fin[p], Fin[n], f16],
+    w: Arr[Fin[p], f16],
+    c: Arr[Fin[m], Fin[n], f32],
+):
+    for i in Fin[m]:
+        for j in Fin[n]:
+            c[i, j] = reduce_sum(a[i, r] * b[r, j] * w[r] for r in Fin[p])
+
+
+@kernel
+def tensor_core_sum_of_sums(
+    a: Arr[Fin[m], Fin[p], f16],
+    b: Arr[Fin[p], Fin[n], f16],
+    c: Arr[Fin[m], Fin[n], f32],
+):
+    for i in Fin[m]:
+        for j in Fin[n]:
+            c[i, j] = reduce_sum(a[i, r] + b[r, j] for r in Fin[p])
+
+
+@kernel
+def tensor_core_batch(
+    a: Arr[Fin[T], Fin[m], Fin[p], f16],
+    b: Arr[Fin[T], Fin[p], Fin[n], f16],
+    c: Arr[Fin[T], Fin[m], Fin[n], f32],
+):
+    for t in Fin[T]:
+        for i in Fin[m]:
+            for j in Fin[n]:
+                c[t, i, j] = reduce_sum(a[t, i, r] * b[t, r, j] for r in Fin[p])
+
+
+@kernel
+def tensor_core_mixed(
+    a: Arr[Fin[m], Fin[p], f16],
+    b: Arr[Fin[p], Fin[n], f32],
+    c: Arr[Fin[m], Fin[n], f32],
+):
+    for i in Fin[m]:
+        for j in Fin[n]:
+            c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in Fin[p])
+
+
+@pytest.mark.parametrize(
+    ("knl", "why", "fix"),
+    [
+        (tensor_core_and_more, "has 2 statements", "in a Pipeline"),
+        (tensor_core_three_factors, "is not the plain product", "a kernel of its own"),
+        (tensor_core_sum_of_sums, "is not the plain product", "a kernel of its own"),
+        (tensor_core_batch, "a batch is written for float64 alone", "LoopStage"),
+        (tensor_core_mixed, "b is float32", "Give both arrays one type"),
+    ],
+)
+def test_no_tile_is_claimed_where_none_is_written(knl, why, fix) -> None:
+    """Each of these was a decided wmma-contract over the plain loop (#804)."""
+    with pytest.raises(IllegalCast, match=why) as refused:
+        _tiled(knl)
+    assert fix in str(refused.value)
+    assert refused.value.fact.kind == "wmma-contract"
+    assert refused.value.fact.status is Status.REFUTED
+
+
+def test_the_tiles_do_not_replace_what_another_step_made() -> None:
+    schedule = Schedule(tensor_core, target="cuda:sm_90a")
+    for size in (tensor_core.m, tensor_core.n, tensor_core.p):
+        schedule = schedule.assume(size % 16 == 0)
+    with pytest.raises(IllegalCast, match="replace the program that split made"):
+        schedule.split(tensor_core.c.i, 4).mma_tile(tensor_core.c)
+
+
+@kernel
+def tensor_core_f32(
+    a: Arr[Fin[m], Fin[p], f32],
+    b: Arr[Fin[p], Fin[n], f32],
+    c: Arr[Fin[m], Fin[n], f32],
+):
+    for i in Fin[m]:
+        for j in Fin[n]:
+            c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in Fin[p])
+
+
+TILES = pytest.mark.parametrize(
+    ("knl", "dtype"),
+    [
+        (tensor_core, "float16"),
+        (tensor_core_f32, "float16"),
+        (tensor_core_f32, "bfloat16"),
+    ],
+)
+
+
+@TILES
+def test_the_ledger_says_where_the_factors_are_rounded(knl, dtype) -> None:
+    schedule = _tiled(knl, dtype=dtype)
+    rounded = knl is tensor_core_f32
+    assert ("_kloop_f32cast(" in _call_of_template(schedule)) == rounded
+    said = " ".join(fact.statement for fact in schedule.facts())
+    assert (f"factors are rounded to {dtype}" in said) == rounded
 
 
 # }}}

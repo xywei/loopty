@@ -10,7 +10,7 @@ Covers:
 3. ``Schedule.warp_specialize`` (valid 2/3-stage producer-consumer rings,
    ``DECIDED`` fact, ``loopty.backends.cuda.hw_layout`` BFS proof, and loud refusal with
    counterexamples on deadlocking/aliasing rings).
-4. ``Schedule.mma_tile(..., level="wmma" | "mma_sync" | "wgmma")`` across FP16
+4. ``Schedule.mma_tile(...)`` across FP16
    and FP64, backwards compatibility, sub-``sm_90a`` refusal for ``wgmma``,
    and unconditional TCB negative-mask refusals on all three levels.
 5. ``CompiledCudaKernel`` & ``parse_cubin_ptxas_stats`` diagnostics.
@@ -365,115 +365,57 @@ def test_schedule_warp_specialize_verifies_with_hw_layout(monkeypatch):
 # }}}
 
 
-# {{{ 4. Schedule.mma_tile(level=...) + TCB negative-mask refusals
+# {{{ 4. Schedule.mma_tile + TCB negative-mask refusals
 
 
-def test_schedule_mma_tile_wmma_mma_sync_and_wgmma():
-    """mma_tile supports level='wmma' (default), 'mma_sync', and 'wgmma'."""
-    # 1. Default level='wmma' (backwards compatible)
-    s_wmma = (
-        Schedule(_gemm_f16_acc_f32, target="cuda:sm_90a")
-        .assume(_gemm_f16_acc_f32.M % 16 == 0)
-        .assume(_gemm_f16_acc_f32.N % 16 == 0)
-        .assume(_gemm_f16_acc_f32.K % 16 == 0)
+def _whole_tiles(knl, target="cuda:sm_90a") -> Schedule:
+    s = Schedule(knl, target=target)
+    for size in (knl.M, knl.N, knl.K):
+        s = s.assume(size % 64 == 0)
+    return s
+
+
+def test_schedule_mma_tile_wmma():
+    """The tile is in the program, and in the ledger."""
+    s_wmma = _whole_tiles(_gemm_f16_acc_f32).mma_tile(
+        _gemm_f16_acc_f32.c, dtype="float16"
     )
-    s_wmma = s_wmma.mma_tile(_gemm_f16_acc_f32.c, dtype="float16")
     assert len(s_wmma.mma_specs) == 1
     assert s_wmma.mma_specs[0].level == "wmma"
     assert not any(f.status.name == "REFUTED" for f in s_wmma.facts())
-    code_wmma = emit_code(s_wmma)
-    assert "wmma::mma_sync" in code_wmma
-
-    # 2. level='mma_sync' FP16 (m16n8k16)
-    s_sync = (
-        Schedule(_gemm_f16_acc_f32, target="cuda:sm_90a")
-        .assume(_gemm_f16_acc_f32.M % 16 == 0)
-        .assume(_gemm_f16_acc_f32.N % 8 == 0)
-        .assume(_gemm_f16_acc_f32.K % 16 == 0)
-    )
-    s_sync = s_sync.mma_tile(
-        _gemm_f16_acc_f32.c, dtype="float16", level="mma_sync", warps=4, stages=2
-    )
-    assert s_sync.mma_specs[0].level == "mma_sync"
-    assert (s_sync.mma_specs[0].m, s_sync.mma_specs[0].n, s_sync.mma_specs[0].k) == (
-        16,
-        8,
-        16,
-    )
-    assert s_sync.mma_specs[0].warps == 4
-    assert s_sync.mma_specs[0].stages == 2
-    assert not any(f.status.name == "REFUTED" for f in s_sync.facts())
-
-    # 3. level='mma_sync' FP64 (m8n8k4)
-    s_dmma = (
-        Schedule(_gemm_f64, target="cuda:sm_90a")
-        .assume(_gemm_f64.M % 8 == 0)
-        .assume(_gemm_f64.N % 8 == 0)
-        .assume(_gemm_f64.K % 4 == 0)
-    )
-    s_dmma = s_dmma.mma_tile(
-        _gemm_f64.c, dtype="float64", level="mma_sync", warps=4, stages=3
-    )
-    assert s_dmma.mma_specs[0].level == "mma_sync"
-    assert (s_dmma.mma_specs[0].m, s_dmma.mma_specs[0].n, s_dmma.mma_specs[0].k) == (
-        8,
-        8,
-        4,
-    )
-    assert s_dmma.mma_specs[0].stages == 3
-    assert not any(f.status.name == "REFUTED" for f in s_dmma.facts())
-
-    # 4. level='wgmma' Hopper sm_90a (m64n64k16)
-    s_wg = (
-        Schedule(_gemm_f16_acc_f32, target="cuda:sm_90a")
-        .assume(_gemm_f16_acc_f32.M % 64 == 0)
-        .assume(_gemm_f16_acc_f32.N % 64 == 0)
-        .assume(_gemm_f16_acc_f32.K % 16 == 0)
-    )
-    s_wg = s_wg.mma_tile(
-        _gemm_f16_acc_f32.c, dtype="float16", level="wgmma", warps=4, stages=2
-    )
-    assert s_wg.mma_specs[0].level == "wgmma"
-    assert (s_wg.mma_specs[0].m, s_wg.mma_specs[0].n, s_wg.mma_specs[0].k) == (
-        64,
-        64,
-        16,
-    )
-    assert not any(f.status.name == "REFUTED" for f in s_wg.facts())
+    assert "wmma::mma_sync" in emit_code(s_wmma)
 
 
-def test_schedule_mma_tile_wgmma_refuses_non_sm90a_and_fp64():
-    """level='wgmma' refuses Ampere sm_80 and FP64."""
-    s_amp = (
-        Schedule(_gemm_f16_acc_f32, target="cuda:sm_80")
-        .assume(_gemm_f16_acc_f32.M % 64 == 0)
-        .assume(_gemm_f16_acc_f32.N % 64 == 0)
-        .assume(_gemm_f16_acc_f32.K % 16 == 0)
-    )
-    with pytest.raises((IllegalCast, ValueError), match="sm_90a"):
-        s_amp.mma_tile(_gemm_f16_acc_f32.c, dtype="float16", level="wgmma")
-
-    s_f64 = (
-        Schedule(_gemm_f64, target="cuda:sm_90a")
-        .assume(_gemm_f64.M % 64 == 0)
-        .assume(_gemm_f64.N % 64 == 0)
-        .assume(_gemm_f64.K % 16 == 0)
-    )
-    with pytest.raises((IllegalCast, ValueError), match="float16|bfloat16"):
-        s_f64.mma_tile(_gemm_f64.c, dtype="float64", level="wgmma")
+@pytest.mark.parametrize(
+    ("options", "says"),
+    [
+        ({"level": "mma_sync"}, "Leave level out.*emit_fa2_mma_sync_cuda"),
+        ({"level": "wgmma"}, "Leave level out.*emit_fa3_wgmma_cuda"),
+        ({"warps": 4}, "one warp computes each tile"),
+        ({"stages": 3}, "Leave stages out"),
+    ],
+)
+def test_schedule_mma_tile_refuses_what_it_does_not_write(options, says):
+    """These were recorded as decided, over a program without any such thing (#804)."""
+    with pytest.raises(ValueError, match=says):
+        _whole_tiles(_gemm_f16_acc_f32).mma_tile(
+            _gemm_f16_acc_f32.c, dtype="float16", **options
+        )
 
 
-@pytest.mark.parametrize("level", ["wmma", "mma_sync", "wgmma"])
-def test_schedule_mma_tile_tcb_refuses_masked_domain_all_levels(level: str):
-    """Unconditional TCB gate refuses masked Where[j <= i] GEMM on all 3 levels."""
-    s = (
-        Schedule(_masked_gemm_f16_lower_tri, target="cuda:sm_90a")
-        .assume(_masked_gemm_f16_lower_tri.M % 64 == 0)
-        .assume(_masked_gemm_f16_lower_tri.N % 64 == 0)
-        .assume(_masked_gemm_f16_lower_tri.K % 16 == 0)
-    )
+def test_the_writers_that_the_refusals_name_exist():
+    from loopty.backends.cuda.mma_ptx import emit_fa2_mma_sync_cuda
+    from loopty.backends.cuda.tma_wgmma import emit_fa3_wgmma_cuda
+
+    assert callable(emit_fa2_mma_sync_cuda) and callable(emit_fa3_wgmma_cuda)
+
+
+def test_schedule_mma_tile_tcb_refuses_masked_domain():
+    """Unconditional TCB gate refuses masked Where[j <= i] GEMM."""
     with pytest.raises((IllegalCast, UnsupportedTemplateLowering)):
-        s.mma_tile(_masked_gemm_f16_lower_tri.c, dtype="float16", level=level)
+        _whole_tiles(_masked_gemm_f16_lower_tri).mma_tile(
+            _masked_gemm_f16_lower_tri.c, dtype="float16"
+        )
 
 
 def test_schedule_mma_tile_tcb_refuses_even_col_mask_fp64():
@@ -485,7 +427,7 @@ def test_schedule_mma_tile_tcb_refuses_even_col_mask_fp64():
         .assume(_masked_gemm_f64_even.K % 4 == 0)
     )
     with pytest.raises((IllegalCast, UnsupportedTemplateLowering)):
-        s.mma_tile(_masked_gemm_f64_even.c, dtype="float64", level="mma_sync")
+        s.mma_tile(_masked_gemm_f64_even.c, dtype="float64")
 
 
 # }}}

@@ -279,11 +279,28 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `tag` | certified | for loop tags; not of a sum's own loop |
 | `tile` | certified | for all sizes |
 | `tile_image` | certified | for all sizes |
+| `tile_sums` | tested only | it is an `expand_reduction` and steps on the loops, then a `contract` of the sums; the report certifies the steps before the `contract` |
 | `tile_waterfall` | tested only | it gives a statement a loop for each part of its domain |
 | `unroll` | certified | as a `split` and a tag |
+| `use_tensor_core` | tested only | it asks for a processor instruction that the Lean syntax does not have |
 | `vectorize` | certified | as `split` and `simd` |
 | `warp_specialize` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
 | `with_host_isa` | certified | it changes how C is compiled, which is trusted |
+
+`certify()` is about one kernel. These make another pipeline, and none is certified:
+
+| Step of a pipeline | | |
+|---|---|---|
+| `Pipeline.equilibrate_edges` | tested only | it changes tables and what a buffer holds; each kernel is compared with the old one, entry by entry |
+| `Pipeline.fuse_stages` | tested only | it makes one kernel of two |
+| `Pipeline.precision` | tested only | it computes with other types |
+| `Pipeline.propagate_layouts` | tested only | it puts values in other cells; isl compares each access with the copy that is left out |
+| `Pipeline.prune_dead_slices` | tested only | it leaves out what no output needs |
+
+| Step of a derivation on a table | | |
+|---|---|---|
+| `stabilize(method="equilibrate")` | tested only | it scales a table by powers of two and is compared bit by bit; not exact with `radix2=False` |
+| `approximate(method="sparsify")` | tested only | it leaves out terms that hold a cell of the table as a factor; without `mode="structural"` within a bound for each column of the table |
 
 ## What you have to agree with
 

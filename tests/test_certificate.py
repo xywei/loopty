@@ -484,7 +484,9 @@ def test_a_step_without_a_rule_is_not_certified_by_name() -> None:
     k = certificates.stages
     result = _fused().contract(k.y).certify()
     assert not result.certified
-    (step,) = result.steps
+    loops, step = result.steps  # the steps on loops have a verdict of their own
+    assert loops.verdict in ("certified", "not checked")
+    assert "contract" not in loops.step
     assert (step.verdict, step.reason) == (
         "not certified",
         "no rule covers contract: it puts values in other cells",

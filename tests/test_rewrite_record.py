@@ -623,6 +623,30 @@ def test_a_sum_is_not_written_out_into_a_narrower_cell():
     refused(wide, out, record, "adds in float64")
 
 
+def test_a_sum_inside_a_sum_written_out_keeps_its_terms():
+    """The outer binder is a loop of the inner sum then, and still bounds it."""
+
+    @kernel
+    def below(x: Arr[Fin[n], Fin[m], np.float64], y: Arr[Fin[n], np.float64]):
+        for i in y.dom:
+            y[i] = reduce_sum(
+                x[i, j] * reduce_sum(x[i, p] for p in Fin[j]) for j in Fin[m]
+            )
+
+    out = Schedule(below, target="c").expand_reduction(below.y)._term
+    record = evidence_of(out).record
+    rewritten(below.term, out, record)
+    step = out.stmts[-1]
+    cell, (factor, inner) = step.expr.children[0], step.expr.children[1].children
+    everything = inner.domain.eliminate(isl.dim_type.set, len(step.inames), 1)
+    wrong = replace(inner, domain=everything.intersect(isl.Set(
+        "[m, n] -> { [i, j, p] : 0 <= p < m }"
+    )))
+    product = type(step.expr.children[1])((factor, wrong))
+    more = replace(step, expr=type(step.expr)((cell, product)))
+    refused(below.term, with_stmts(out, out.stmts[0], more), record, "no term of")
+
+
 def test_a_sum_in_its_own_sort_is_stored_and_then_written_out():
     @kernel
     def wide_rows(A: Arr[Fin[n], Fin[m], np.float32], y: Arr[Fin[n], np.float32]):
