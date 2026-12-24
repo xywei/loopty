@@ -336,16 +336,18 @@ def test_compile_pipeline_host_c_fast_math_preserves_inf_and_nan(
 def test_pipeline_modularization_and_facade_identity() -> None:
     import loopty.pipeline as facade
     import loopty.pipeline.arena as arena_mod
+    import loopty.pipeline.conditioning as conditioning_mod
     import loopty.pipeline.native_drivers as native_drivers_mod
     import loopty.pipeline.protocol as protocol_mod
     import loopty.pipeline.slicing as slicing_mod
     import loopty.pipeline.wasm_driver as wasm_driver_mod
 
     # Clean subsystem split: all facade __all__ symbols come from protocol,
-    # arena, slicing, wasm_driver, or native_drivers
+    # arena, conditioning, slicing, wasm_driver, or native_drivers
     subsystems = (
         ("protocol", protocol_mod),
         ("arena", arena_mod),
+        ("conditioning", conditioning_mod),
         ("slicing", slicing_mod),
         ("wasm_driver", wasm_driver_mod),
         ("native_drivers", native_drivers_mod),

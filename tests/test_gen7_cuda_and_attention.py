@@ -89,6 +89,16 @@ def _mm_f16(
 
 
 @kernel
+def _mm_f32(
+    a: Arr[Fin[m], Fin[k], np.float32],
+    b: Arr[Fin[k], Fin[n], np.float32],
+    c: Arr[Fin[m], Fin[n], np.float32],
+):
+    for i, j in c.dom:
+        c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[i])
+
+
+@kernel
 def _mm_exact(
     a: Arr[Fin[m], Fin[k], Real.exact],
     b: Arr[Fin[k], Fin[n], Real.exact],
@@ -356,15 +366,25 @@ def test_cuda_checked_wmma_tile_fp16_bf16_and_refusals():
     assert "wmma::mma_sync" in code_f16
     assert "__global__" in code_f16
 
+    # a float16 array holds no bfloat16 numbers; two float32 arrays are rounded
+    with pytest.raises(IllegalCast, match="Write dtype='float16'"):
+        (
+            Schedule(_mm_f16, target="cuda:sm_80")
+            .assume(_mm_f16.m % 16 == 0)
+            .assume(_mm_f16.n % 16 == 0)
+            .assume(_mm_f16.k % 16 == 0)
+            .mma_tile(_mm_f16.c, m=16, n=16, k=16, dtype="bfloat16")
+        )
     s_bf16 = (
-        Schedule(_mm_f16, target="cuda:sm_80")
-        .assume(_mm_f16.m % 16 == 0)
-        .assume(_mm_f16.n % 16 == 0)
-        .assume(_mm_f16.k % 16 == 0)
-        .mma_tile(_mm_f16.c, m=16, n=16, k=16, dtype="bfloat16")
+        Schedule(_mm_f32, target="cuda:sm_80")
+        .assume(_mm_f32.m % 16 == 0)
+        .assume(_mm_f32.n % 16 == 0)
+        .assume(_mm_f32.k % 16 == 0)
+        .mma_tile(_mm_f32.c, m=16, n=16, k=16, dtype="bfloat16")
     )
     assert s_bf16.buildable[0], s_bf16.buildable[1]
     assert _refuted_count(s_bf16) == 0
+    assert "rounded to bfloat16" in s_bf16.facts()[-1].statement
     code_bf16 = emit_code(s_bf16)
     assert "nv_bfloat16" in code_bf16
     assert "wmma::mma_sync" in code_bf16

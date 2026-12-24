@@ -294,6 +294,10 @@ STEPS: dict[str, Step] = {
             for name in x.sums for out in x.parts.written
         ),
     ],
+    "tile_sums": lambda x: [
+        *_each_loop("s.tile_sums({loop}, {w})")(x),
+        *_each_loop("s.tile_sums({loop}, 4).parallel({loop}.outer)")(x),
+    ],
     "reorder": _each_pair("s.reorder({b}, {a})"),
     "retarget": _each_loop("s.split({loop}, {w}).retarget('opencl').retarget('c')"),
     "ring_buffer": _rings,
@@ -355,6 +359,10 @@ DEVICE: dict[str, Step] = {
         f"s.atomic(k.{name}).on_items(k.{loop})"
         for name in x.parts.written for loop in x.outer
     ],
+    "batch": lambda x: [
+        f"s.batch('copy', 3, layout={layout!r}).on_groups(k.{loop})"
+        for loop in x.outer for layout in ("trailing", "leading")
+    ],
     "beside": lambda x: [
         f"s.beside(k.{a}, k.{b})"
         for a, b in zip(x.outer, x.outer[1:], strict=False) if "." in a
@@ -405,6 +413,8 @@ NOT_TRIED: dict[str, str] = {
     ),
     **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
     **dict.fromkeys(("offset", "quantize", "tabulate"), _ROUNDS),
+    "use_tensor_core": "it takes sums of products of bytes, which no generated kernel "
+    "has; test_tensor_core.py compares random bytes of every signedness",
 }
 
 

@@ -137,6 +137,7 @@ class DerivationReport:
     soundness_tier: SoundnessTier
     refuted_count: int
     all_proved: bool
+    conditioning: Any = None
 
     def summary(self) -> str:
         lines = [
@@ -683,7 +684,7 @@ class Derivation:
         ``"compensated_dot"``, ``"cody_waite"``, ``"double_double"``,
         ``"shewchuk"``, ``"log_semiring"``, ``"qr"`` / ``"qr_least_squares"``,
         ``"welford"``, ``"online_softmax"``, ``"erfcx"``, ``"kahan_angle"``,
-        ``"kahan_heron"``, ``"stable_givens"``.
+        ``"kahan_heron"``, ``"stable_givens"``, ``"equilibrate"``.
         """
         from loopty.derive._dispatch import dispatch_stabilize
 
@@ -700,8 +701,10 @@ class Derivation:
         """Apply certified bounded approximations or strength-reduction rewrites.
 
         ``tol`` is mandatory for bounded approximation methods (``"minimax"``,
-        ``"economize"``, ``"pade"``, ``"newton"``, ``"halley"``, ``"stitch"``).
-        Also supports Tier 1 ``"base_change"`` and ``"strength_reduce"``.
+        ``"economize"``, ``"pade"``, ``"newton"``, ``"halley"``, ``"stitch"``,
+        ``"sparsify"`` with non-structural mode). Also supports Tier 1
+        ``"base_change"``, ``"strength_reduce"``, and ``"sparsify"`` with
+        ``mode="structural"``.
         """
         from loopty.derive._dispatch import dispatch_approximate
 
@@ -831,11 +834,28 @@ class Derivation:
 
         return explain_derivation(self)
 
-    def audit(self) -> DerivationReport:
-        """Assert ``0 REFUTED`` facts and certified bounds on every step."""
+    def audit(
+        self,
+        *,
+        check_conditioning: bool = False,
+        dynamic_range_warn: float = 1e8,
+        dynamic_range_fail: float | None = None,
+        check_dead_columns: bool = False,
+        check_dead_rows: bool = False,
+        dtype: Any | None = None,
+    ) -> DerivationReport:
+        """Assert ``0 REFUTED`` facts, certified bounds, and optional conditioning."""
         from loopty.derive._dispatch import audit_derivation
 
-        return audit_derivation(self)
+        return audit_derivation(
+            self,
+            check_conditioning=check_conditioning,
+            dynamic_range_warn=dynamic_range_warn,
+            dynamic_range_fail=dynamic_range_fail,
+            check_dead_columns=check_dead_columns,
+            check_dead_rows=check_dead_rows,
+            dtype=dtype,
+        )
 
     def __repr__(self) -> str:
         return (

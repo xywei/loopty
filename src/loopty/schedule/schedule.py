@@ -1268,6 +1268,20 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             stages=stages,
         )
 
+    def use_tensor_core(self, output: Any, *, isa: str = "avx512_vnni") -> Schedule:
+        """Compute a sum of products of bytes with the processor's own instruction.
+
+        ``output`` is the array of ``c[i, j] = reduce_sum((np.int32(0) + a[i, r]) *
+        (np.int32(0) + b[j, r]) for r in ...)``, with ``a`` and ``b`` in ``int8`` or
+        ``uint8``. ``isa="avx512_vnni"`` takes 64 products at a time with ``vpdpbusd``.
+        The result is the same to the last bit, also where the sum wraps. A processor
+        without the instruction runs the plain loop. A kernel that means something else
+        than the instruction computes is refused, and the message says what differs.
+        """
+        from loopty.schedule.tensor_core import apply_use_tensor_core
+
+        return apply_use_tensor_core(self, output, isa=isa)
+
     def swizzle_local(
         self,
         array: Any,
@@ -1735,6 +1749,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def _loop_names(self, handle: Any, text: str, what: str = "loop") -> tuple:
         """The loops of the kernel a loop handle names now, by the steps so far."""
         if isinstance(handle, _Several):
+            if handle.lanes:
+                found = [
+                    self._loop_names(item, text, what)
+                    for item in self._lane_handles(handle)
+                ]
+                return tuple(dict.fromkeys(itertools.chain.from_iterable(found)))
             raise ValueError(f"{text}: {handle.message}")
         if not isinstance(handle, Loop):
             raise TypeError(self._wanted(handle, text, "loop", what))
@@ -1771,9 +1791,23 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             "it is no loop of its kernel"
         )
 
+    def _lane_handles(self, handle: _Several) -> list[Loop]:
+        """The loops over the axis of a ``batch`` that still run something."""
+        live = {*self._order, *self._reductions}
+
+        def runs(item: Loop) -> bool:
+            whole = self._loops.get((item.binder, item.made, ()))
+            if isinstance(whole, _Gone):
+                return bool(whole.made)
+            return whole is None or not live.isdisjoint(whole)
+
+        return [item for item in handle if runs(item)] or list(handle)
+
     def _loop(self, handle: Any, text: str, what: str = "loop") -> str:
         """The one loop of the kernel a loop handle names now; see :meth:`_loop_na..."""
         names = self._loop_names(handle, text, what)
+        if len(names) > 1 and isinstance(handle, _Several):
+            raise ValueError(f"{text}: {handle.message}")
         if len(names) > 1:
             raise ValueError(
                 f"{text}: {handle!r} binds a sum that {len(names)} statements "
@@ -2357,7 +2391,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             token = _REPLAYED_AT.set(_called_at())
             try:
                 split_sched = self.split(loop, width)
-                inner_name = split_sched._loop(
+                inner_names = split_sched._loop_names(
                     loop.inner, f"vectorize({loop!r}, width={width})"
                 )
                 entry = (
@@ -2365,7 +2399,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     if split_sched._kernel is None
                     else split_sched._kernel.default_entrypoint
                 )
-                if entry is not None and _full_simd_lanes(entry, inner_name, width):
+                if entry is not None and all(
+                    _full_simd_lanes(entry, name, width) for name in inner_names
+                ):
                     return split_sched.tag(loop.inner, "omp_simd")
                 return split_sched.simd(loop.inner)
             finally:
@@ -2382,6 +2418,51 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             return split_sched.tag(loop.inner, "vec")
         finally:
             _REPLAYED_AT.reset(token)
+
+    def tile_sums(self, loop: Any, width: int) -> Schedule:
+        """Run ``width`` iterations of ``loop`` side by side, inside their sums.
+
+        ``tile_sums(k.i, 8)`` keeps the ``reduce_sum`` of each of eight iterations
+        in a lane of a small array, ``double y_sum[8]``, and runs the loops of the sum
+        around the lanes. Nothing is added up across lanes, and each sum adds its terms
+        in the order of the source. It is short for :meth:`expand_reduction` with
+        ``into``, :meth:`split`, :meth:`interchange`, :meth:`fuse`, :meth:`contract`
+        and :meth:`simd`. Take it before :meth:`parallel`.
+        """
+        from loopty.schedule.tile_sums import tile_sums
+
+        text = f"tile_sums({loop!r}, {width!r})"
+        if isinstance(width, bool) or not isinstance(width, int) or width < 2:
+            raise ValueError(
+                f"{text}: the width is a number of lanes, 2 or more, such as 8"
+            )
+        if self._target not in _C_TARGETS:
+            raise ValueError(
+                f"{text}: the lanes are those of a processor, and this schedule is for "
+                f"{self._target!r}. Make it with target='c'"
+            )
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            return tile_sums(self, loop, width, text)
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def _last_tile_apart(self, tiles: Any) -> Schedule:
+        """Write the code of the last iteration of ``tiles`` on its own.
+
+        The tiles before it are full, so their loops over lanes have a fixed number of
+        iterations. It changes how loopy writes the loop, and not what runs.
+        """
+        from loopty.schedule.buildable import _last_iteration_apart
+
+        text = f"_last_tile_apart({tiles!r})"
+        name = self._loop(tiles, text)
+        draft = self._draft()
+        apart = _last_iteration_apart(draft.kernel, name)
+        if apart is None:
+            return self
+        draft.kernel = apart
+        return self._commit(draft, text, ("_last_tile_apart", (tiles,), {}), cast=False)
 
     def with_host_isa(self, *, contract: bool | None = None) -> Schedule:
         """Build for the host's own instruction set: ``-march=native``."""
@@ -2480,6 +2561,11 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             )
         if isinstance(loop, Loop) and loop.sums and not loop.part:
             return self._split_sums(loop, factor)
+        if isinstance(loop, _Several) and loop.lanes:
+            out = self
+            for one in self._lane_handles(loop):
+                out = out.split(one, factor)
+            return out
         text = f"split({loop!r}, {factor})"
         recipe = ("split", (loop, factor), {})
         iname = self._loop(loop, text)
@@ -5770,9 +5856,11 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     ) -> Schedule:
         """Lift this schedule by a new batch axis ``axis_name: Fin[size_sym]``.
 
-        Keeps invariant matrix/operator arrays (``shared_arrays``, auto-inferred
-        or explicit) unbatched so every matrix load is shared across all batch
-        elements, while preserving full ISL verification (0 REFUTED).
+        The kernel then computes ``size_sym`` right-hand sides in one call. The
+        arrays in ``shared_arrays`` keep their shape, and every other one gets the
+        axis, last or, with ``layout="leading"``, first. Without ``shared_arrays``
+        the index arrays, the row lengths and the operators are shared, and
+        ``source.shared_arrays`` says which those are.
         """
         from loopty.schedule.batch_lift import batch_schedule
 

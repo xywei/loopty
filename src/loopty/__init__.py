@@ -28,12 +28,17 @@ _EXPORTS = {
     "Bool": "lanky.prelude",
     "BufferSpec": "loopty.pipeline",
     "Complex": "lanky.prelude",
+    # Importable, and not in __all__, which is held to its present size.
+    "ConditioningReport": "loopty.verify.precision",
     "Const": "loopty.ir.specialize",
     "DType": "loopty.ir.specialize",
     "Derivation": "loopty.derive",
     "Dim": "lanky.terms",
     "Distinct": "loopty.ir.idx",
     "DoubleBufferedStream": "loopty.pipeline.launches",
+    # Importable, and not in __all__, which is held to its present size.
+    "EquilibratedOperator": "loopty.derive.accuracy",
+    "EquilibratedOperatorPair": "loopty.derive.accuracy",
     "Fin": "loopty.ir.idx",
     "FusedKernelResult": "loopty.schedule.fusion",
     "FusionError": "loopty.schedule.fusion",
@@ -52,6 +57,7 @@ _EXPORTS = {
     "Nat": "lanky.prelude",
     # Importable, and not in __all__, which is held to its present size.
     "NotKept": "loopty.backends.native_c",
+    "PackedSparseBlock": "loopty.derive.structured",
     "PerformanceWarning": "loopty.perf.cost_model",
     "Pipeline": "loopty.pipeline",
     "PrecisionBudgetError": "loopty.verify.precision",
@@ -70,6 +76,8 @@ _EXPORTS = {
     "Scratch": "loopty.ir.arr",
     "Sigma": "loopty.ir.domain",
     "SliceReport": "loopty.pipeline",
+    # Importable, and not in __all__, which is held to its present size.
+    "SparseCompressionError": "loopty.derive.structured",
     "Stage": "loopty.pipeline",
     "StagePrecisionReport": "loopty.verify.precision",
     "Stmt": "loopty.ir.term",
@@ -88,7 +96,12 @@ _EXPORTS = {
     "atomic_min": "loopty.ir.arr",
     "atomic_or": "loopty.ir.arr",
     "auto_tile": "loopty.perf.autotile",
+    # Importable, and not in __all__, which is held to its present size.
+    "check_conditioning": "loopty.verify.precision",
+    "check_sparse_pack": "loopty.verify.precision",
     "clear_disk_cache": "loopty.backends.disk_cache",
+    # Importable, and not in __all__, which is held to its present size.
+    "compile_c_bundle": "loopty.backends.c_bundle",
     "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.backends.wasm",
     "compile_wasm_module": "loopty.backends.wasm",
@@ -103,6 +116,9 @@ _EXPORTS = {
     "emit_code": "loopty.backends.executor",
     "emit_pipeline_c": "loopty.pipeline",
     "emit_wasm_c": "loopty.backends.wasm",
+    # Importable, and not in __all__, which is held to its present size.
+    "equilibrate_operator": "loopty.derive.accuracy",
+    "equilibrate_operator_pair": "loopty.derive.accuracy",
     "facts_for": "loopty.verify.typing",
     "freestanding_math_preamble": "loopty.backends.fast_math",
     "fuse_chain": "loopty.schedule.fusion",
@@ -117,6 +133,8 @@ _EXPORTS = {
     # Importable, and not in __all__, which is held to its present size.
     "local": "loopty.ir.arr",
     "math_policy_for": "loopty.backends.fast_math",
+    # Importable, and not in __all__, which is held to its present size.
+    "pack_sparse_verified": "loopty.derive.structured",
     "pipeline_from_program": "loopty.pipeline",
     "program": "loopty.ir.kernel",
     "reduce_max": "loopty.ir.reduction",
@@ -432,6 +450,7 @@ if TYPE_CHECKING:
     type Real = float
 
     from loopty._skill import skill_path
+    from loopty.backends.c_bundle import compile_c_bundle as compile_c_bundle
     from loopty.backends.compiled import Rows
     from loopty.backends.device_contract import invalidate_checked
     from loopty.backends.disk_cache import (
@@ -455,6 +474,27 @@ if TYPE_CHECKING:
         emit_wasm_c,
     )
     from loopty.derive import Derivation, derive
+    from loopty.derive.accuracy import (
+        EquilibratedOperator as EquilibratedOperator,
+    )
+    from loopty.derive.accuracy import (
+        EquilibratedOperatorPair as EquilibratedOperatorPair,
+    )
+    from loopty.derive.accuracy import (
+        equilibrate_operator as equilibrate_operator,
+    )
+    from loopty.derive.accuracy import (
+        equilibrate_operator_pair as equilibrate_operator_pair,
+    )
+    from loopty.derive.structured import (
+        PackedSparseBlock as PackedSparseBlock,
+    )
+    from loopty.derive.structured import (
+        SparseCompressionError as SparseCompressionError,
+    )
+    from loopty.derive.structured import (
+        pack_sparse_verified as pack_sparse_verified,
+    )
     from loopty.ir.arr import (
         Arr,
         Ragged,
@@ -515,6 +555,15 @@ if TYPE_CHECKING:
     from loopty.verify.decided import waive as waive
     from loopty.verify.isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
     from loopty.verify.oracle import IslOracle
+    from loopty.verify.precision import (
+        ConditioningReport as ConditioningReport,
+    )
+    from loopty.verify.precision import (
+        check_conditioning as check_conditioning,
+    )
+    from loopty.verify.precision import (
+        check_sparse_pack as check_sparse_pack,
+    )
     from loopty.verify.rewriting import IllegalRewrite
     from loopty.verify.tested import tested
     from loopty.verify.typing import decided_facts as decided_facts

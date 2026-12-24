@@ -32,7 +32,7 @@ All lifters use zero new required dependencies (pure Python stdlib + Loopty's ex
 ### 1. OpenCL C -> Verified Loopty (with Live PyOpenCL Parity)
 
 ```python
-from loopty import from_opencl, verify_migration
+from loopty.migrate import from_opencl, verify_migration
 
 cl_gemm = """
 __kernel void cl_gemm(
@@ -84,7 +84,7 @@ Pass a live Python function directly to both `from_numpy(...)` and `verify_migra
 
 ```python
 import numpy as np
-from loopty import from_numpy, verify_migration
+from loopty.migrate import from_numpy, verify_migration
 
 def stencil_2d(u):
     return 0.25 * (u[:-2, 1:-1] + u[2:, 1:-1] + u[1:-1, :-2] + u[1:-1, 2:])
@@ -99,7 +99,7 @@ assert cert.passed and cert.max_abs_err == 0.0
 ### 3. Numba, Cython, and Julia
 
 ```python
-from loopty import from_cython, from_julia, from_numba, verify_migration
+from loopty.migrate import from_cython, from_julia, from_numba, verify_migration
 
 # Numba @njit + prange -> Schedule.parallel(...)
 draft_nb = from_numba(numba_matvec_src)
