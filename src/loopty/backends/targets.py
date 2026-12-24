@@ -1039,8 +1039,11 @@ class _CudaExpressions(
 
         nvcc fuses ``a * b + c`` unless told not to, and never these functions
         (Mathematical Functions, "Intrinsic Functions", in NVIDIA's CUDA guide).
+        An integer rounds nothing, and :class:`WideAddresses` writes it.
         """
         if CUDA_NO_CONTRACTION_NOTE not in (text for _, text in self.kernel.preambles):
+            return plain(expr, type_context)
+        if self.infer_type(expr).numpy_dtype.kind in "iub":
             return plain(expr, type_context)
         context = self._literal_context(expr, type_context)
 

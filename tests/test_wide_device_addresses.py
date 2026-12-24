@@ -19,7 +19,7 @@ import loopy as lp
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Pipeline, Schedule, Stage, kernel
+from loopty import Arr, Fin, Pipeline, Real, Schedule, Stage, kernel
 from loopty.backends import widths
 from loopty.backends.cuda import launcher
 from loopty.backends.executor import emit_code
@@ -315,6 +315,22 @@ def test_32_bit_data_wraps_as_in_numpy(source, queue) -> None:
     Schedule(source, target="opencl").compiled(queue)(z=cla.to_device(queue, z), y=y)
     np.testing.assert_array_equal(y.get(), want)
     assert want[4096] in (0, 1)  # 2**20 * 4096 is 2**32
+
+
+@kernel
+def from_the_end(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], Real.exact]):
+    for i in y.dom:
+        y[i] = x[i] * x[i] + (i + x.dom.size)
+
+
+def test_an_exact_kernel_adds_wide_counters_in_64_bits() -> None:
+    """Its sums are written by other code, where nvcc may not fuse them."""
+    plan = Schedule(from_the_end, target="cuda:sm_80").assume(
+        from_the_end.n <= 2_000_000_000
+    )
+    code = emit_code(plan)
+    assert "int const n" in code and "__dadd_rn(" in code, code
+    assert "(long) (i) + (long) (n)" in code, code
 
 
 def test_a_call_past_the_assumed_size_is_refused(queue) -> None:
