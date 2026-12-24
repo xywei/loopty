@@ -234,6 +234,19 @@ All notable changes to loopty are recorded here. The format follows
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where
   there is no report.
+- **A repacked kernel ran its statements in another order** (#870).
+  `RowBlockLayout.remap_kernel` gave each statement of a loop a loop of its own, so
+  `y[i] = a[i, 0] + z[i]; z[i + 1] = 2 * y[i]` read values of `z` that were not there
+  yet, and gave wrong numbers without a message. The statements now stay in one loop.
+- **`fuse_kernels` had the same fault**, and `Pipeline.fuse_stages` with it. It also
+  wrote the producer out behind a statement that had overwritten what the producer
+  reads, or where the producer stores only under a condition on the data. The first is
+  right now, the others are refused, and the message names the two instances.
+- **`Pipeline.prune_dead_slices` dropped rounds that were still needed** where a loop
+  carries a value: of `y[i] = y[i - 1] + x[i]` it kept only the rows asked for. Such a
+  stage now runs whole.
+- Both checks are the one that schedule steps have (`loopty.schedule.rewrites`): isl
+  compares the new kernel with the old one, and a difference is refused.
 - **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
   `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
   consumers waited for ever. It now also arrives. The kernel also lacked

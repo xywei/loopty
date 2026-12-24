@@ -404,6 +404,36 @@ def test_a_slice_of_a_loop_without_rounds(rounds: int) -> None:
     assert some[0] == whole[0] == [2, 12, None, 48][rounds]
 
 
+def test_a_slice_keeps_the_rounds_that_carry_a_value() -> None:
+    """Only the rows asked for ran, on a ``y`` that held nothing before them."""
+
+    @kernel
+    def running(p: Arr[Fin[n], Real], q: Arr[Fin[n], Real]):  # noqa: F821
+        for i in q.dom:
+            if i > 0:
+                q[i] = q[i - 1] + p[i]
+
+    pipe = pipeline(
+        [Stage(double, {"p": "x", "q": "y"}), Stage(running, {"p": "x", "q": "y"})], {},
+    )
+    pruned, _report = pipe.prune_dead_slices({"y": {0: (2, 3)}})
+    assert check(pruned)[0][2] == check(pipe)[0][2]
+
+
+def test_a_slice_keeps_what_a_condition_leaves_alone() -> None:
+    @kernel
+    def large(p: Arr[Fin[n], Real], q: Arr[Fin[n], Real]):  # noqa: F821
+        for i in q.dom:
+            if p[i] > 2:
+                q[i] = 0
+
+    pipe = pipeline(
+        [Stage(double, {"p": "x", "q": "y"}), Stage(large, {"p": "x", "q": "y"})], {},
+    )
+    pruned, _report = pipe.prune_dead_slices({"y": {0: (0, 2)}})
+    np.testing.assert_array_equal(check(pruned)[0][:2], check(pipe)[0][:2])
+
+
 def test_a_slice_of_a_loop_in_a_loop() -> None:
     """The kernels of an inner loop have to keep the sizes they are called with."""
     pipe = pipeline(

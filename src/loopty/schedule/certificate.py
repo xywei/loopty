@@ -892,7 +892,7 @@ def written(
         ("arrays", "makes the array"),
         ("dropped", "drops the array"), ("split", "splits the array"),
         ("contracted", "contracts the array"), ("lanes", "batches"),
-        ("retyped", "changes the type of"),
+        ("retyped", "changes the type of"), ("laid", "lays out in another way"),
     ):
         for entry in getattr(record, field):
             name = entry if isinstance(entry, str) else entry[0]

@@ -302,6 +302,11 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `stabilize(method="equilibrate")` | tested only | it scales a table by powers of two and is compared bit by bit; not exact with `radix2=False` |
 | `approximate(method="sparsify")` | tested only | it leaves out terms that hold a cell of the table as a factor; without `mode="structural"` within a bound for each column of the table |
 
+Three functions outside a schedule also take a kernel and return one:
+`RowBlockLayout.remap_kernel` (with its two subclasses), `fuse_kernels` and
+`Pipeline.prune_dead_slices`. They are tested only. isl checks that every statement
+still runs once, and that no two that share a cell change places.
+
 ## What you have to agree with
 
 A proof is about definitions. These are in

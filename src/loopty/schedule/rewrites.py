@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
 import islpy as isl
@@ -34,9 +34,10 @@ from loopty.ir.flow import (
     access_relation,
     expr_text,
     free_names,
+    holds_over,
     statement_accesses,
 )
-from loopty.ir.term import ArrType, Reduction, Stmt, Term
+from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term
 from loopty.ir.validate import validate
 from loopty.schedule.dependences import _Dep, _union
 from loopty.schedule.helpers import IllegalCast, _set_over
@@ -170,6 +171,9 @@ class Rewrite:
     named ones. ``lanes`` has a statement's loop over ``lane_count`` copies of
     the whole kernel, with ``lane_axis`` the axis (0 or -1) that ``widened``
     arrays got for it. ``retyped`` arrays hold their values in another sort.
+    ``sizes`` has the old sizes that are expressions of the new ones, and
+    ``laid`` the arrays stored in another layout: names for the old subscripts,
+    and the read, in those names, that finds the value now.
     """
 
     step: str
@@ -184,6 +188,8 @@ class Rewrite:
     lane_axis: int = -1
     widened: tuple[str, ...] = ()
     retyped: tuple[str, ...] = ()
+    sizes: tuple[tuple[str, Any], ...] = ()
+    laid: tuple[tuple[str, tuple[str, ...], Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -364,6 +370,87 @@ def _undisputed(term: Term, step: str) -> tuple[Any, ...]:
     return facts
 
 
+def _restated(term: Term, record: Rewrite) -> Term:
+    """``term`` in the sizes and the layouts ``record`` says the new one has."""
+    from loopty.ir.compose import _rename_type, rename_expr, rename_set
+    from loopty.ir.size_conditions import SizeCondition
+
+    if not record.sizes and not record.laid:
+        return term
+    sizes = dict(record.sizes)
+    laid = {array: (names, read) for array, names, read in record.laid}
+
+    def moved(expr: Any) -> Any:
+        if isinstance(expr, Reduction):
+            return replace(
+                expr,
+                body=moved(expr.body),
+                clause=None if expr.clause is None else moved(expr.clause),
+            )
+        if isinstance(expr, tuple):
+            return tuple(moved(part) for part in expr)
+        if not isinstance(expr, prim.ExpressionNode | Access):
+            return expr
+        array = _array_of(expr)
+        if array in laid:
+            names, read = laid[array]
+            at = [moved(index) for index in _indices_of(expr)]
+            return rename_expr(read, {}, dict(zip(names, at, strict=True)))
+        if isinstance(expr, Access):
+            return Access(expr.array, moved(expr.indices))
+        args = init_args(expr)
+        new = tuple(moved(arg) for arg in args)
+        if all(a is b for a, b in zip(args, new, strict=True)):
+            return expr
+        return type(expr)(*new)
+
+    def said(expr: Any) -> Any:
+        return None if expr is None else moved(rename_expr(expr, {}, sizes))
+
+    def stored(at: Access) -> Access:
+        found = said(at)
+        if _array_of(found) != at.array:
+            raise _refuse(
+                record.step,
+                f"it stores into {at}, and one value of {at.array} is only a part of "
+                "a cell in the new layout",
+            )
+        return Access(at.array, _indices_of(found))
+
+    def domain(points: isl.Set | None) -> isl.Set | None:
+        return None if points is None else rename_set(points, {}, sizes)
+
+    def typed(entries: Iterable[tuple[str, Any]]) -> tuple[tuple[str, Any], ...]:
+        return tuple((name, _rename_type(typ, {}, sizes)) for name, typ in entries)
+
+    left = {name for name in term.sizes if name not in sizes}
+    for value in sizes.values():
+        left |= free_names(expr_text(value, None, None))
+    return replace(
+        term,
+        params=typed(term.params),
+        temporaries=typed(term.temporaries),
+        sizes=tuple(sorted(left)),
+        size_conditions=tuple(
+            SizeCondition.of(rename_expr(need.expr, {}, sizes), need.where)
+            for need in term.size_conditions
+        ),
+        stmts=tuple(
+            replace(
+                stmt,
+                domain=domain(stmt.domain),
+                loop_domain=domain(stmt.loop_domain),
+                assignee=stored(stmt.assignee),
+                expr=said(stmt.expr),
+                guard=said(stmt.guard),
+                path=tuple((said(cond), domain(points)) for cond, points in stmt.path),
+                lets=tuple(said(value) for value in stmt.lets),
+            )
+            for stmt in term.stmts
+        ),
+    )
+
+
 def _loops_map(names: Sequence[str], domain: isl.Set, at: Sequence[Any]) -> isl.Map:
     """The points of ``domain`` to the values of ``at``, all quasi-affine."""
     for expr in at:
@@ -386,7 +473,7 @@ class _Check:
         schedule: Schedule | None,
         recipe: tuple[str, tuple, dict] | None,
     ) -> None:
-        self.old = old
+        self.old = old = _restated(old, record)
         self.new = new
         self.record = record
         self.step = record.step
@@ -496,8 +583,37 @@ class _Check:
                 raise self.refuse(f"its record does not say why there is {name}")
             if name in self.record.retyped or name in self.record.widened:
                 continue
+            if any(name == array for array, _names, _read in self.record.laid):
+                self.relaid(name, old[name], new[name])
+                continue
             if not _same_type(old[name], new[name]):
                 raise self.refuse(f"{name} changed its type, which is not recorded")
+
+    def relaid(self, name: str, old: ArrType, new: ArrType) -> None:
+        """Each cell of ``old`` has one of its own in ``new``, of the same type."""
+        names, read = next(
+            (names, read) for array, names, read in self.record.laid if array == name
+        )
+        if not _same_field(old.dtype, new.dtype) or _array_of(read) != name:
+            raise self.refuse(f"{name} changed its type, which is not recorded")
+
+        def cells(typ: ArrType) -> isl.Set:
+            loops = [f"_at{k}" for k in range(typ.ndim)]
+            within = " and ".join(
+                f"0 <= {loop} < {expr_text(axis, None, None)}"
+                for loop, axis in zip(loops, typ.axes, strict=True)
+            )
+            sizes = ", ".join(self.new.sizes)
+            return isl.Set(f"[{sizes}] -> {{ [{', '.join(loops)}] : {within} }}")
+
+        was = cells(old)
+        loops = {n: prim.Variable(f"_at{k}") for k, n in enumerate(names)}
+        at = [_substituted(index, loops) for index in _indices_of(read)]
+        place = _loops_map([v.name for v in loops.values()], was, at)
+        if not place.is_injective():
+            raise self.refuse(f"two cells of {name} are one cell in the new layout")
+        if not place.range().is_subset(cells(new)):
+            raise self.refuse(f"{name} has cells that its new layout has no room for")
 
     @property
     def contracted_old(self) -> set[str]:
@@ -623,22 +739,7 @@ class _Check:
 
     def always(self, stmt: Stmt, guard: Any) -> bool:
         """Whether the domain of ``stmt`` already implies ``guard``."""
-        if isinstance(guard, prim.LogicalAnd):
-            return all(self.always(stmt, part) for part in guard.children)
-        if not isinstance(guard, prim.Comparison):
-            return False
-        try:
-            left, right = (
-                expr_text(side, None, None) for side in (guard.left, guard.right)
-            )
-        except (NonAffine, ValueError):
-            return False
-        domain = _set_over(stmt)
-        loops = ", ".join(stmt.inames)
-        sizes = ", ".join(sorted(free_names(f"{left} {right}") - {*stmt.inames}))
-        relation = "=" if guard.operator == "==" else guard.operator
-        held = isl.Set(f"[{sizes}] -> {{ [{loops}] : {left} {relation} {right} }}")
-        return bool(domain.is_subset(held))
+        return holds_over(guard, stmt.inames, _set_over(stmt))
 
     def lawful(
         self,
@@ -652,7 +753,12 @@ class _Check:
         if origin.part == "step":
             self.steps(source, stmt, env, origin, mapping)
             return
-        if stmt.kind == "accumulate" and source.kind != "accumulate":
+        # Another expression for the value may read the cell that it is stored in.
+        if (
+            stmt.kind == "accumulate"
+            and source.kind != "accumulate"
+            and origin.law.kind != "decided"
+        ):
             raise self.refuse(f"{stmt.id} adds to a cell that {origin.stmt} stored")
         if origin.law.kind in _ANOTHER:
             if any(

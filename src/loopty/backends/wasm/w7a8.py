@@ -763,37 +763,53 @@ _GELU_QUANT_ROW_RE = re.compile(
     + _QUANT_TAIL_PAT
 )
 
-_FUSED_MULTILOOP_GELU_QUANT_RE = re.compile(
-    rf"(?m)^{_for_hdr('p1', rf'-1\s*\+\s*(?P<nt>{_ID})', r'(?P<indent>[ \t]*)')}[ "
-    rf"\t]*\{{\n"
-    rf"[ \t]*(?P<acc1>{_ID})\s*=\s*-1\s*\*\s*INFINITY;\n"
-    + _for_hdr("j1", f"(?P<d1_hi>{_DIM_HI})")
-    + r"[ \t]*(?P=acc1)\s*=\s*fmaxf\(\s*(?P=acc1)\s*,\s*[^\n]*?"
-    + f"{_GELU_RHS.format(x='x', xi='x1idx')}"
-    + r"[^\n]*\);\n"
-    rf"(?:[ \t]*(?P<sumv>{_ID})\s*=\s*(?P=acc1);\n)?"
-    rf"[ \t]*(?P<xscale>{_ID})\[(?P=p1)\]\s*=\s*\(\((?:(?P=sumv)|(?P=acc1))"
-    rf"\s*/\s*127\.0f\s*>=\s*1\.0\d*e-30f[^\n]+\n[ \t]*\}}\n"
-    + _for_hdr("p2", r"-1\s*\+\s*(?P=nt)")
-    + rf"[ \t]*(?P<invs>{_ID})\[(?P=p2)\]\s*=\s*1\.0f\s*/\s*(?P=xscale)\[(?P=p2)\];\n"
-    + _for_hdr("p3", r"-1\s*\+\s*(?P=nt)")
-    + _for_hdr("j2", f"(?P<d2_hi>{_DIM_HI})")
-    + rf"[ \t]*\{{\n[ \t]*(?P<letv>{_ID})\s*=\s*"
-    rf"0\.5f\s*\*\s*(?P=x)\[(?P<x2idx>[^\]]+)\]\s*\*\s*\(\s*1\.0f\s*\+\s*tanhf\(\s*"
-    rf"0\.797884\d*f\s*\*\s*\(\s*(?P=x)\[(?P=x2idx)\]\s*\+\s*0\.04471\d*f\s*\*\s*"
-    r"(?P=x)\[(?P=x2idx)\]\s*\*\s*(?P=x)\[(?P=x2idx)\]\s*\*\s*(?P=x)\[(?P=x2idx)"
-    r"\]\s*\)\s*\)\s*\);\n"
-    rf"[ \t]*(?P<xq>{_ID})\[(?P<xqidx>[^\]]+)\]\s*=\s*\(int8_t\)\s*\(\s*(?:0\s*\+\s*)"
-    r"?rintf\("
-    r"[^\n]*?(?P=letv)\s*\*\s*(?P=invs)\[(?P=p3)\][^\n]*?(?:-127\.0f[^\n]*?127\.0f|"
-    rf"127\.0f[^\n]*?-127\.0f)[^\n]*?\)\);\n[ \t]*\}}\n"
-    + _for_hdr("p4", r"-1\s*\+\s*(?P=nt)")
-    + rf"[ \t]*\{{\n[ \t]*(?P<acc3>{_ID})\s*=\s*0;\n"
-    + _for_hdr("j3", f"(?P<d3_hi>{_DIM_HI})")
-    + r"[ \t]*(?P=acc3)\s*=\s*(?P=acc3)\s*\+\s*"
-    + rf"{_I32_CELL}(?P=xq)\[(?P<xsidx>[^\]]+)\]\s*\);\n"
-    rf"[ \t]*(?P<xsum>{_ID})\[(?P=p4)\]\s*=\s*(?P=acc3);\n[ \t]*\}}"
-)
+
+def _fused_gelu_quant_re(shared: bool) -> re.Pattern[str]:
+    """The rows of GELU and quantization, in one loop or in a loop for each step."""
+
+    def row(var: str) -> str:
+        """The header of the loop ``var`` over the rows, if it has one."""
+        return "" if shared else _for_hdr(var, r"-1\s*\+\s*(?P=nt)")
+
+    p2, p3, p4 = ("p1",) * 3 if shared else ("p2", "p3", "p4")
+    zero = rf"[ \t]*(?P<acc3>{_ID})\s*=\s*0;\n"
+    return re.compile(
+        rf"(?m)^{_for_hdr('p1', rf'-1\s*\+\s*(?P<nt>{_ID})', r'(?P<indent>[ \t]*)')}[ "
+        rf"\t]*\{{\n"
+        rf"[ \t]*(?P<acc1>{_ID})\s*=\s*-1\s*\*\s*INFINITY;\n"
+        + (zero if shared else "")
+        + _for_hdr("j1", f"(?P<d1_hi>{_DIM_HI})")
+        + r"[ \t]*(?P=acc1)\s*=\s*fmaxf\(\s*(?P=acc1)\s*,\s*[^\n]*?"
+        + f"{_GELU_RHS.format(x='x', xi='x1idx')}"
+        + r"[^\n]*\);\n"
+        rf"(?:[ \t]*(?P<sumv>{_ID})\s*=\s*(?P=acc1);\n)?"
+        rf"[ \t]*(?P<xscale>{_ID})\[(?P=p1)\]\s*=\s*\(\((?:(?P=sumv)|(?P=acc1))"
+        r"\s*/\s*127\.0f\s*>=\s*1\.0\d*e-30f[^\n]+\n"
+        + ("" if shared else r"[ \t]*\}\n")
+        + row("p2")
+        + rf"[ \t]*(?P<invs>{_ID})\[(?P={p2})\]\s*=\s*"
+        rf"1\.0f\s*/\s*(?P=xscale)\[(?P={p2})\];\n"
+        + row("p3")
+        + _for_hdr("j2", f"(?P<d2_hi>{_DIM_HI})")
+        + rf"[ \t]*\{{\n[ \t]*(?P<letv>{_ID})\s*=\s*"
+        rf"0\.5f\s*\*\s*(?P=x)\[(?P<x2idx>[^\]]+)\]\s*\*\s*\(\s*1\.0f\s*\+\s*tanhf\(\s*"
+        rf"0\.797884\d*f\s*\*\s*\(\s*(?P=x)\[(?P=x2idx)\]\s*\+\s*0\.04471\d*f\s*\*\s*"
+        r"(?P=x)\[(?P=x2idx)\]\s*\*\s*(?P=x)\[(?P=x2idx)\]\s*\*\s*(?P=x)\[(?P=x2idx)"
+        r"\]\s*\)\s*\)\s*\);\n"
+        rf"[ \t]*(?P<xq>{_ID})\[(?P<xqidx>[^\]]+)\]\s*=\s*\(int8_t\)\s*\(\s*"
+        r"(?:0\s*\+\s*)?rintf\("
+        rf"[^\n]*?(?P=letv)\s*\*\s*(?P=invs)\[(?P={p3})\][^\n]*?(?:-127\.0f[^\n]*?127\.0f|"
+        rf"127\.0f[^\n]*?-127\.0f)[^\n]*?\)\);\n[ \t]*\}}\n"
+        + row("p4")
+        + ("" if shared else r"[ \t]*\{\n" + zero)
+        + _for_hdr("j3", f"(?P<d3_hi>{_DIM_HI})")
+        + r"[ \t]*(?P=acc3)\s*=\s*(?P=acc3)\s*\+\s*"
+        + rf"{_I32_CELL}(?P=xq)\[(?P<xsidx>[^\]]+)\]\s*\);\n"
+        rf"[ \t]*(?P<xsum>{_ID})\[(?P={p4})\]\s*=\s*(?P=acc3);\n[ \t]*\}}"
+    )
+
+
+_FUSED_GELU_QUANT_RES = (_fused_gelu_quant_re(True), _fused_gelu_quant_re(False))
 
 _SEQ_GELU_THEN_QUANT_RE = re.compile(
     rf"(?m)^{_for_hdr('p1', rf'-1\s*\+\s*(?P<nt>{_ID})', r'(?P<indent>[ \t]*)')}"
@@ -1088,7 +1104,8 @@ def _lower_simd128_epilogues(
             )
 
         def _repl_fused_gelu_quant(m: re.Match[str]) -> str:
-            p1, p3, p4, nt = m.group("p1"), m.group("p3"), m.group("p4"), m.group("nt")
+            p1, nt = m.group("p1"), m.group("nt")
+            p3, p4 = (m.groupdict().get(name) or p1 for name in ("p3", "p4"))
             d1, d2, d3 = (
                 _dim_expr_from_hi(m.group("d1_hi")),
                 _dim_expr_from_hi(m.group("d2_hi")),
@@ -1150,7 +1167,8 @@ def _lower_simd128_epilogues(
             c_body = _LAYERNORM_QUANT_ROW_RE.sub(_repl_ln(False), c_body)
         if has_tanh:
             c_body = _GELU_QUANT_ROW_RE.sub(_repl_gelu_quant, c_body)
-            c_body = _FUSED_MULTILOOP_GELU_QUANT_RE.sub(_repl_fused_gelu_quant, c_body)
+            for pattern in _FUSED_GELU_QUANT_RES:
+                c_body = pattern.sub(_repl_fused_gelu_quant, c_body)
         c_body = _QUANT_ROW_I8_RE.sub(_repl_quant, c_body)
 
     if fast_math and "tanhf(" in c_body and _allow_standalone_pade_vec(term):

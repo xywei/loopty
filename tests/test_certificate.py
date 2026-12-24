@@ -525,10 +525,9 @@ def test_a_derived_kernel_is_not_certified() -> None:
     from loopty import fuse_kernels
 
     both = fuse_kernels(certificates.twice, certificates.more, buffer="y").kernel
-    assert evidence_of(both.term).record is None
     step = certify(Schedule(both)).steps[0]
     assert step.verdict == "not certified"
-    assert "it makes another kernel" in step.reason
+    assert "decided by writing out y where it is read" in step.reason
 
 
 def test_without_lean_nothing_is_certified(monkeypatch: pytest.MonkeyPatch) -> None:
