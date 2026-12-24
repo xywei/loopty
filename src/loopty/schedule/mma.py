@@ -131,6 +131,7 @@ def apply_mma_tile(
     from loopty.ir.term import Reduction
     from loopty.schedule.helpers import IllegalCast, _call_text, _called_at
     from loopty.schedule.storage import UnsupportedStoragePlan
+    from loopty.verify.tolerance import element_class
 
     if level in _ELSEWHERE:
         raise ValueError(f"mma_tile(level={level!r}): {_ELSEWHERE[level]}")
@@ -241,23 +242,20 @@ def apply_mma_tile(
         allow_guards=False,
     )
 
-    # Exactness gate: Tensor-Core accumulation reassociates floating sums.
-    red_key = f"{stmt.id}:0"
-    if (
-        red_key not in schedule._term.integer_accumulations
-        and red_node.exactness == "exact"
-    ):
+    # Exactness gate: the tile rounds elsewhere than the kernel, and an array may ask
+    # for the exact number also where what is summed does not.
+    if "exact" in (red_node.exactness, element_class(out_arr_type.dtype)):
         shown = schedule._shown_array(out_array)
         message = (
-            f"{text} illegal: Tensor-Core WMMA into {shown} reassociates "
-            "an exact floating-point reduction"
+            f"{text} illegal: {shown} is exact, and the tile adds rounded products in "
+            "another order"
         )
         raise IllegalCast(
             message,
             witness=None,
             fact=schedule._fact(
                 "exactness",
-                f"the accumulation into {shown} may be reassociated by WMMA",
+                f"the sum in {shown} may be rounded differently by the tile",
                 status="refuted",
                 witness=None,
                 detail=f"exactness of {out_array} is exact",
@@ -436,225 +434,83 @@ def apply_mma_tile(
     new_temps = dict(entry.temporary_variables)
     read_vars = frozenset({a_name, b_name, out_array})
 
+    # One call computes a tile of c, with the loop over k inside of it.
+    batched = ("wmma_batch",) if is_batched else ()
+    c_batch, a_batch, b_batch = (
+        f"(wmma_batch * ({rows}) * ({cols})) + "
+        if is_batched and len(indices) == 3
+        else ""
+        for rows, cols, indices in (
+            (m_str, n_str, stmt.assignee.indices),
+            (m_str, k_str, lhs_a.index_tuple),
+            (k_str, n_str, lhs_b.index_tuple),
+        )
+    )
+    c_ptr = f"{out_array} + {c_batch}(wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
+    a_ptr = f"{a_name} + {a_batch}(wmma_bm * {m}) * ({k_str})"
+    b_ptr = f"{b_name} + {b_batch}(wmma_bn * {n})" + (
+        f" * ({k_str})" if trans_b else ""
+    )
+    operands = f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, {b_ptr}, {ldb}, {k_str}"
+    scratch: tuple[str, ...] = ()
     if norm_dtype == "float64":
-        # Register-resident double-buffered cp.async FP64 DMMA K-loop.
-        a_has_b = is_batched and len(lhs_a.index_tuple) == 3
-        b_has_b = is_batched and len(lhs_b.index_tuple) == 3
-        c_b_off = (
-            f"(wmma_batch * ({m_str}) * ({n_str})) + "
-            if is_batched
-            else ""
-        )
-        a_b_off = (
-            f"(wmma_batch * ({m_str}) * ({k_str})) + "
-            if a_has_b
-            else ""
-        )
-        b_b_off = (
-            f"(wmma_batch * ({k_str}) * ({n_str})) + "
-            if b_has_b
-            else ""
-        )
-        c_ptr = (
-            f"{out_array} + {c_b_off}"
-            f"(wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
-        )
-        a_ptr = f"{a_name} + {a_b_off}(wmma_bm * {m}) * ({k_str})"
-        b_ptr = (
-            f"{b_name} + {b_b_off}(wmma_bn * {n}) * ({k_str})"
-            if trans_b
-            else f"{b_name} + {b_b_off}(wmma_bn * {n})"
-        )
+        c_code = f"{fn_name}_kloop({operands}, wmma_lane);"
+    elif rounded:
+        # The bits of 256 numbers: loopy declares a local float16 as float, and has
+        # no bfloat16.
+        scratch = ("_wmma_a", "_wmma_b")
+        for name in scratch:
+            new_temps[name] = lp.TemporaryVariable(
+                name,
+                dtype=np.uint16,
+                shape=(256,),
+                address_space=lp.AddressSpace.LOCAL,
+            )
+        as_tile = f"({resolve_half_dtype(norm_dtype, context='WMMA').c_type} *) "
         c_code = (
-            f"{fn_name}_kloop("
-            f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, "
-            f"{b_ptr}, {ldb}, {k_str}, wmma_lane);"
-        )
-        dim_exprs = [m_ext_expr, n_ext_expr, k_ext_expr]
-        if is_batched:
-            dim_exprs.append(batch_ext_expr)
-        params_decl = ", ".join(
-            sorted(
-                {
-                    expr_p.name
-                    for expr_p in dim_exprs
-                    if isinstance(expr_p, prim.Variable)
-                }
-            )
-        )
-        p_prefix = f"[{params_decl}] -> " if params_decl else ""
-        if is_batched:
-            b_str = str(batch_ext_expr)
-            dom_outer = isl.BasicSet(
-                f"{p_prefix}{{ "
-                "[wmma_batch, wmma_bm, wmma_bn, wmma_lane] : "
-                f"0 <= wmma_batch < {b_str} and "
-                f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
-                f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
-                "0 <= wmma_lane < 32 }"
-            )
-            iname_exprs = (
-                ("wmma_batch", prim.Variable("wmma_batch")),
-                ("wmma_bm", prim.Variable("wmma_bm")),
-                ("wmma_bn", prim.Variable("wmma_bn")),
-                ("wmma_lane", prim.Variable("wmma_lane")),
-            )
-            within = frozenset(
-                {"wmma_batch", "wmma_bm", "wmma_bn", "wmma_lane"}
-            )
-            tag_map = {
-                "wmma_batch": "g.2",
-                "wmma_bm": "g.1",
-                "wmma_bn": "g.0",
-                "wmma_lane": "l.0",
-            }
-        else:
-            dom_outer = isl.BasicSet(
-                f"{p_prefix}{{ [wmma_bm, wmma_bn, wmma_lane] : "
-                f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
-                f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
-                "0 <= wmma_lane < 32 }"
-            )
-            iname_exprs = (
-                ("wmma_bm", prim.Variable("wmma_bm")),
-                ("wmma_bn", prim.Variable("wmma_bn")),
-                ("wmma_lane", prim.Variable("wmma_lane")),
-            )
-            within = frozenset({"wmma_bm", "wmma_bn", "wmma_lane"})
-            tag_map = {
-                "wmma_bm": "g.1",
-                "wmma_bn": "g.0",
-                "wmma_lane": "l.0",
-            }
-        # Ensure K size variable is listed as read if symbolic.
-        if isinstance(k_ext_expr, prim.Variable):
-            read_vars = read_vars | frozenset({k_ext_expr.name})
-        if isinstance(n_ext_expr, prim.Variable):
-            read_vars = read_vars | frozenset({n_ext_expr.name})
-        if isinstance(m_ext_expr, prim.Variable) and is_batched:
-            read_vars = read_vars | frozenset({m_ext_expr.name})
-        wmma_insn = lp.CInstruction(
-            iname_exprs=iname_exprs,
-            code=c_code,
-            read_variables=read_vars,
-            assignees=(prim.Variable(out_array),),
-            id=f"{stmt.id}_wmma",
-            within_inames=within,
-            within_inames_is_final=True,
-            depends_on=frozenset(),
-            depends_on_is_final=True,
-        )
-        new_entry = with_domains(
-            entry,
-            [dom_outer],
-            instructions=[wmma_insn],
-            temporary_variables=new_temps,
-            preambles=tuple(existing_pre),
-            loop_priority=frozenset(),
-            silenced_warnings=entry.silenced_warnings
-            | frozenset({f"write_race({wmma_insn.id})"}),
-        )
-        draft.kernel = lp.tag_inames(
-            draft.kernel.with_kernel(new_entry), tag_map
+            f"{fn_name}_kloop_f32cast({operands}, "
+            f"{as_tile}_wmma_a, {as_tile}_wmma_b, wmma_lane);"
         )
     else:
-        b_ptr = (
-            f"{b_name} + (wmma_bn * {n}) * {k_str} + (wmma_bk * {k})"
-            if trans_b
-            else (
-                f"{b_name} + (wmma_bk * {k}) * {n_str} "
-                f"+ (wmma_bn * {n})"
-            )
-        )
-        c_ptr = (
-            f"{out_array} + (wmma_bm * {m}) * {n_str} "
-            f"+ (wmma_bn * {n})"
-        )
-        a_ptr = (
-            f"{a_name} + (wmma_bm * {m}) * {k_str} "
-            f"+ (wmma_bk * {k})"
-        )
-        if rounded:
-            # The bits of 256 numbers: loopy declares a local float16 as float, and
-            # has no bfloat16.
-            for name in ("_wmma_a", "_wmma_b"):
-                new_temps[name] = lp.TemporaryVariable(
-                    name,
-                    dtype=np.uint16,
-                    shape=(256,),
-                    address_space=lp.AddressSpace.LOCAL,
-                )
-            as_tile = f"({resolve_half_dtype(norm_dtype, context='WMMA').c_type} *) "
-            c_code = (
-                f"{fn_name}_f32cast("
-                f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, {b_ptr}, {ldb}, "
-                f"{as_tile}_wmma_a, {as_tile}_wmma_b, wmma_lane, wmma_bk > 0);"
-            )
-            scratch = ("_wmma_a", "_wmma_b")
-        else:
-            scratch = ()
-            c_code = (
-                f"{fn_name}("
-                f"{c_ptr}, {n_str}, {a_ptr}, {k_str}, "
-                f"{b_ptr}, {ldb}, wmma_bk > 0);"
-            )
-        params_decl = ", ".join(
-            sorted(
-                {
-                    v.name
-                    for expr_p in (m_ext_expr, n_ext_expr, k_ext_expr)
-                    for v in [expr_p]
-                    if isinstance(v, prim.Variable)
-                }
-            )
-        )
-        p_prefix = f"[{params_decl}] -> " if params_decl else ""
-        dom_outer = isl.BasicSet(
-            f"{p_prefix}{{ [wmma_bm, wmma_bn, wmma_lane] : "
-            f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
-            f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and "
-            "0 <= wmma_lane < 32 }"
-        )
-        dom_k = isl.BasicSet(
-            f"{p_prefix}{{ [wmma_bk] : "
-            f"0 <= wmma_bk and {k}*wmma_bk < {k_str} }}"
-        )
-        wmma_insn = lp.CInstruction(
-            iname_exprs=(
-                ("wmma_bm", prim.Variable("wmma_bm")),
-                ("wmma_bn", prim.Variable("wmma_bn")),
-                ("wmma_lane", prim.Variable("wmma_lane")),
-                ("wmma_bk", prim.Variable("wmma_bk")),
-            ),
-            code=c_code,
-            read_variables=read_vars.union(scratch),
-            assignees=tuple(prim.Variable(name) for name in (out_array, *scratch)),
-            id=f"{stmt.id}_wmma",
-            within_inames=frozenset(
-                {"wmma_bm", "wmma_bn", "wmma_lane", "wmma_bk"}
-            ),
-            within_inames_is_final=True,
-            depends_on=frozenset(),
-            depends_on_is_final=True,
-        )
-        new_entry = with_domains(
-            entry,
-            [dom_outer, dom_k],
-            instructions=[wmma_insn],
-            temporary_variables=new_temps,
-            preambles=tuple(existing_pre),
-            loop_priority=frozenset(),
-            silenced_warnings=entry.silenced_warnings
-            | frozenset({f"write_race({wmma_insn.id})"}),
-        )
-        draft.kernel = lp.tag_inames(
-            draft.kernel.with_kernel(new_entry),
-            {
-                "wmma_bm": "g.1",
-                "wmma_bn": "g.0",
-                "wmma_lane": "l.0",
-            },
-        )
+        c_code = f"{fn_name}_kloop({operands});"
+
+    lengths = {
+        size.name
+        for size in (m_ext_expr, n_ext_expr, k_ext_expr, batch_ext_expr)
+        if isinstance(size, prim.Variable)
+    }
+    loops = (*batched, "wmma_bm", "wmma_bn", "wmma_lane")
+    outer = f"0 <= wmma_batch < {batch_ext_expr} and " if is_batched else ""
+    domain = isl.BasicSet(
+        f"[{', '.join(sorted(lengths))}] -> {{ [{', '.join(loops)}] : {outer}"
+        f"0 <= wmma_bm and {m}*wmma_bm < {m_str} and "
+        f"0 <= wmma_bn and {n}*wmma_bn < {n_str} and 0 <= wmma_lane < 32 }}"
+    )
+    wmma_insn = lp.CInstruction(
+        iname_exprs=tuple((loop, prim.Variable(loop)) for loop in loops),
+        code=c_code,
+        read_variables=read_vars.union(scratch, lengths),
+        assignees=tuple(prim.Variable(name) for name in (out_array, *scratch)),
+        id=f"{stmt.id}_wmma",
+        within_inames=frozenset(loops),
+        within_inames_is_final=True,
+        depends_on=frozenset(),
+        depends_on_is_final=True,
+    )
+    new_entry = with_domains(
+        entry,
+        [domain],
+        instructions=[wmma_insn],
+        temporary_variables=new_temps,
+        preambles=tuple(existing_pre),
+        loop_priority=frozenset(),
+        silenced_warnings=entry.silenced_warnings
+        | frozenset({f"write_race({wmma_insn.id})"}),
+    )
+    tags = {"wmma_bm": "g.1", "wmma_bn": "g.0", "wmma_lane": "l.0"}
+    draft.kernel = lp.tag_inames(
+        draft.kernel.with_kernel(new_entry), tags | dict.fromkeys(batched, "g.2")
+    )
 
     acc_label = "float64" if norm_dtype == "float64" else "float32"
     wmma_fact = schedule._fact(
@@ -682,14 +538,25 @@ def apply_mma_tile(
     other._steps = (*schedule._steps, recipe)
     other._step_texts = (*schedule._step_texts, schedule._call_text_cached(recipe))
     other._steps_at = (*schedule._steps_at, _called_at())
+    if norm_dtype == "float64":
+        other_rounding = ""
+    elif rounded:
+        other_rounding = (
+            f", its float32 factors are rounded to {norm_dtype}, and their products "
+            "are added in float32 without being rounded first"
+        )
+    else:
+        other_rounding = (
+            f". The kernel rounds each product and each partial sum to {norm_dtype}, "
+            "as NumPy does, and the tile adds the exact products in float32"
+        )
     exact_fact = schedule._fact(
         "exactness",
-        f"the accumulation into {schedule._shown_array(out_array)} is "
-        f"reassociated by {text}, so its result is compared at 'reassoc'"
-        + (f", and its float32 factors are rounded to {norm_dtype}" if rounded else ""),
+        f"{text} computes the sum in {schedule._shown_array(out_array)} with other "
+        f"roundings than the kernel: it adds in another order{other_rounding}",
         status="decided",
         witness=None,
-        detail=f"exactness of {out_array} lowered to reassoc for WMMA",
+        detail=f"{out_array} is not exact, so no rounding of it is promised",
         step=recipe,
         about=out_array,
     )
