@@ -45,6 +45,8 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from loopty.backends.hooks import cross_check_asked
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -2190,7 +2192,7 @@ def compile_native_c(
         size_expr_refs=size_expr_refs,
     )
     made.basis = basis_of(sched)
-    if os.environ.get("LOOPTY_CROSS_CHECK"):
+    if cross_check_asked():
         from loopty.verify.cross_check import InUse, at_first_call
 
         flags = tuple(flag for flag in eff_flags if flag != "-shared")
@@ -2282,7 +2284,7 @@ def compile_kernel(
     except NoKey as exc:
         why = f"its check cannot be kept: {exc}"
     # The cross-check needs the schedule, which a kept kernel has not.
-    if entry is not None and (kept_only or not os.environ.get("LOOPTY_CROSS_CHECK")):
+    if entry is not None and (kept_only or not cross_check_asked()):
         kept = _load_kept(entry)
         if kept is not None:
             kept.basis = _check_basis_again(kept)

@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 
 from loopty.backends.hooks import align_up as _align_up
+from loopty.backends.hooks import cross_check_asked
 from loopty.backends.wasm.js import (
     _NODE_RUNNER_SCRIPT as _NODE_RUNNER_SCRIPT,
 )
@@ -1320,7 +1321,7 @@ def compile_wasm(
     )
     info = inspect_wasm_binary(wasm_bytes)
     before = {}
-    if os.environ.get("LOOPTY_CROSS_CHECK"):
+    if cross_check_asked():
         flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
         flags += ("-mrelaxed-simd",) * relaxed_simd
         before = _cross_checks(_normalize_bundle(sched_or_list, name=name), flags)

@@ -37,6 +37,7 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.hooks import cross_check_asked
 from loopty.backends.known_faults import FaultyCompilerError
 from loopty.backends.standalone import (
     CTool,
@@ -797,7 +798,7 @@ def at_first_call(schedule: Any, in_use: InUse) -> Callable[[], None] | None:
     :class:`~loopty.backends.known_faults.FaultyCompilerError`, because the call would
     give wrong numbers. A fault of another one is a warning.
     """
-    if os.environ.get(VARIABLE, "").strip().lower() in ("", "0", "off", "false"):
+    if not cross_check_asked():
         return None
 
     def check() -> None:

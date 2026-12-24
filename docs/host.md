@@ -145,7 +145,9 @@ tries other levels and flags. If the C is also wrong at `-O0`, or a sanitizer fi
 error in it, the message says that the fault is loopty's.
 
 With `LOOPTY_CROSS_CHECK=1` in the environment, every compiled kernel is checked this way
-before its first run. A wrong one gives a warning.
+before its first run. If the compiler or device you use is wrong, the call stops with the
+message above. If only another one is wrong, you get a warning. `0`, `false` and `off`
+switch it off.
 
 `loopty doctor --minutes 5` tries random kernels on your compilers and devices for five
 minutes.

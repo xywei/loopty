@@ -15,7 +15,8 @@ import numpy as np
 import pytest
 
 from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel, reduce_sum
-from loopty.backends import doctor, known_faults, standalone
+from loopty.backends import doctor, known_faults, native_c, standalone, wasm
+from loopty.backends.hooks import cross_check_asked
 from loopty.backends.known_faults import FaultyCompilerError
 from loopty.backends.standalone import Call, CTool, NotCovered, Program
 from loopty.cli import main
@@ -56,8 +57,6 @@ def growth(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
 @pytest.fixture(autouse=True)
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A machine with the real compiler alone, and a folder for the files."""
-    from loopty.backends import wasm
-
     monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("LOOPTY_CROSS_CHECK", raising=False)
     monkeypatch.delenv("LOOPTY_CC", raising=False)
@@ -412,10 +411,26 @@ def test_nothing_happens_without_the_variable() -> None:
     assert Schedule(dot, target="c").compiled()._before_first is None
 
 
-@pytest.mark.parametrize("value", ["0", "off", ""])
+@pytest.mark.parametrize("value", ["", "0", "false", "off", " OFF "])
 def test_the_variable_can_be_off(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv("LOOPTY_CROSS_CHECK", value)
+    dot.compile_c()  # is kept from here on
+    assert not cross_check_asked()
+
+    def no(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a check was prepared, or a kept kernel built again")
+
+    monkeypatch.setattr(cross_check, "at_first_call", no)
+    assert Schedule(dot, target="c").compiled()._before_first is None
     assert Schedule(dot, target="c").compile_c()._before_first is None
+    monkeypatch.setattr(native_c, "compile_native_c", no)
+    assert dot.compile_c()._before_first is None
+
+
+@pytest.mark.parametrize("value", ["1", "true", "on", "yes"])
+def test_the_variable_can_be_on(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("LOOPTY_CROSS_CHECK", value)
+    assert cross_check_asked()
 
 
 @pytest.mark.parametrize("way", ["compiled", "compile_c", "kernel"])

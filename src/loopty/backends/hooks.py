@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextvars import ContextVar
 from typing import Any
 
@@ -11,11 +12,18 @@ __all__ = [
     "DTYPE_TO_JS_TYPED_ARRAY",
     "PerformanceWarning",
     "align_up",
+    "cross_check_asked",
 ]
 
 
 class PerformanceWarning(UserWarning):
     """Warning for severe static GPU performance cliffs or repeated sync overhead."""
+
+
+def cross_check_asked() -> bool:
+    """Whether ``LOOPTY_CROSS_CHECK`` is set, and not to ``0``, ``false`` or ``off``."""
+    value = os.environ.get("LOOPTY_CROSS_CHECK", "")
+    return value.strip().lower() not in ("", "0", "false", "off")
 
 
 DTYPE_TO_JS_TYPED_ARRAY: dict[str, str] = {

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import itertools
 import math
-import os
 import sys
 import threading
 import time
@@ -17,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from loopty.backends.hooks import PerformanceWarning
+from loopty.backends.hooks import PerformanceWarning, cross_check_asked
 
 __all__ = [
     "AdaptiveCompiled",
@@ -1303,7 +1302,7 @@ def _context_cache_key(
 
 def _cross_check(obj: Any, kernel: Any, target: str, device: Any) -> Any:
     """What to run before the first call, if ``LOOPTY_CROSS_CHECK=1`` asks for it."""
-    if not os.environ.get("LOOPTY_CROSS_CHECK"):
+    if not cross_check_asked():
         return None
     from loopty.schedule import Schedule
     from loopty.verify.cross_check import InUse, at_first_call
