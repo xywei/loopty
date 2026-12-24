@@ -541,12 +541,21 @@ def ceil(x: Any) -> Any:
 
 
 def fmin(x: Any, y: Any) -> Any:
-    """Scalar ``numpy.fmin`` in a kernel body."""
+    """Scalar ``numpy.fmin`` in a kernel body.
+
+    Where both numbers are zero, the sign of the result is not fixed: numpy returns
+    ``0.0`` or ``-0.0`` for ``fmin(-0.0, 0.0)`` depending on the CPU, and compiled
+    code may return the other one.
+    """
     return _applied("fmin", x, y)
 
 
 def fmax(x: Any, y: Any) -> Any:
-    """Scalar ``numpy.fmax`` in a kernel body."""
+    """Scalar ``numpy.fmax`` in a kernel body.
+
+    Where both numbers are zero, the sign of the result is not fixed, as in
+    :func:`fmin`.
+    """
     return _applied("fmax", x, y)
 
 

@@ -134,6 +134,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`loopty.math.fmin` and `fmax` say that the sign of a zero is not fixed** (#837, #797)
+  where both numbers are zero. NumPy's own sign depends on the CPU. The numbers a kernel
+  gives have not changed. `exact` still compares bits, so it can tell the two zeros apart.
 - **`popcount`, `clz`, `isfinite`, `rint`, `exp1` and `arctan2` compile on CUDA**
   (#882). loopy stopped with `Unknown function 'loopty_popcount'` or `No type inference
   information`. Every function of `loopty.math` is now defined on C, OpenCL and CUDA,
