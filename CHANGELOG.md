@@ -45,6 +45,14 @@ All notable changes to loopty are recorded here. The format follows
   products. The step also works on a kernel for CUDA, where a complex array has no
   type. The parameters of a call by position are those of the kernel you wrote, one
   for each complex array; the longer list of real arrays still works.
+- **`Schedule.quantize_storage(k.w, "fp16", scale="per_row")` keeps an input in fp16,
+  bf16 or int8** (#860, `docs/quantize-storage.md`) and reads it as a float. The kernel
+  stays as it is, and the call takes `w`, or `schedule.store(w=w)` made once. The scales
+  of fp16 and bf16 are powers of two, so only the rounding to 16 bits changes a number,
+  and `facts()` and `precision_report()` bound it. Rows of zeros, subnormals and
+  infinities are kept; a number that would become an infinity is refused.
+- **The C targets read `np.float16` arrays** (#860), and `loopty.math.from_bf16` reads
+  the bits of a bfloat16 on every target.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
@@ -117,6 +125,26 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
+  does `Schedule(batched, target="opencl")`. They take the steps again, and began with
+  the batched kernel, so `batch` ran twice and was refused for its own axis. The same
+  goes for `fold_symmetric()`.
+- **`precision()` changes complex arrays too, and a sum of complex numbers keeps its
+  imaginary part** (#860). `precision("fp32")` left `Complex` arrays in double while the
+  report said fp32; they are `complex64` now, and a mapping may name one. Where a sum
+  multiplied real numbers with complex ones, `precision("fp64")` also added them up in a
+  real number: `reduce_sum(a[i] * z[i])` returned `4` in place of `4+6j`. Complex
+  numbers in fp16 are refused on a target that would store them.
+- **Rounding to bf16 is right for subnormal numbers and for float64** (#860). The
+  AVX-512 loop of the bf16 linear kernels rounded its result with `VCVTNEPS2BF16`, which
+  takes subnormal numbers for zero; the C loop beside it did not. And a float64
+  number was rounded to float32 first, so one just above a tie was rounded down.
+- **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
+  `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
+  told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
+  `__dmul_rn`, which are never fused, also when you compile the text yourself. The builds
+  that loopty makes have `-fmad=false` as well. Such a kernel can be slower than before.
+  Other kernels are written as they were.
 - **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
   name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
   every example of the page now.
@@ -141,6 +169,18 @@ All notable changes to loopty are recorded here. The format follows
 - **A tensor-core tile stores 0 for a sum over no terms** (#887). With `float16`
   factors and `k = 0`, `c` kept what was in it. A CUDA launch without any tile, as for
   `m = 0`, now does nothing instead of failing.
+- **The ledger says that `float16` is computed in `float32`** on CUDA and OpenCL (#891,
+  `docs/cuda.md`). NumPy rounds each product and each partial sum to `float16`, and the
+  emitted code keeps them in `float32`, which gives other numbers: 450 where the kernel
+  gives 256, for a sum of 5000 squares of 0.3. The code stays as it is. There is a fact
+  of kind `exactness` for each statement, also for one without a sum and for an array
+  that `contract` or `substitute` no longer stores. A result of `Real.exact` that depends
+  on it is refused, with the form to write. A single operation stored in `float16` is the
+  same in both and has no fact.
+- **`mma_tile` takes widened factors** (#891), `(np.float32(0) + a[i, r]) *
+  (np.float32(0) + b[r, j])`. The kernel then adds what the tile adds, and the ledger
+  names the other order alone. A sum that the kernel takes in `float64` is refused for a
+  tile that adds in `float32`; with `dtype=np.float64` it was accepted.
 - **The ledger says how a tile of `float16` rounds** (#887): the kernel rounds each
   product and each partial sum to `float16`, and the tile adds the exact products in
   `float32`. An output of `Real.exact` is refused, whatever its factors are.

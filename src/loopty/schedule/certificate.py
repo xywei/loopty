@@ -995,7 +995,8 @@ NO_RULE = {
     ), _CELLS),
     **dict.fromkeys((
         "fold_symmetric", "implement", "offset", "precompute",
-        "quantize", "realize", "rewrite", "running", "substitute", "tabulate",
+        "quantize", "quantize_storage",
+        "realize", "rewrite", "running", "substitute", "tabulate",
     ), _OTHER),
     **dict.fromkeys(("parallel_reduce", "split_reduce"), _PARTS),
     **dict.fromkeys(("fast_path", "specialize_when"), _CHOICE),

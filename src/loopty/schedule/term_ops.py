@@ -1565,7 +1565,7 @@ class _ScheduleTermMixin:
 
             # Cast steps have already been taken (e.g. chaining cache_local calls).
             base = type(self)(
-                self._source,
+                self._first_source,
                 target=self._target,
                 sizes=dict(self._sizes),
                 _layouts=dict(self._layouts),

@@ -955,37 +955,38 @@ def join_complex_outputs(
     return out
 
 
-class SplitComplexCompiled:
-    """A build of a split kernel, called with the arguments of the kernel itself.
+class ArgumentsAsWritten:
+    """A build called with the arguments of the kernel, where a step changed them.
 
-    ``run(w=w)`` with a complex ``w`` copies its parts into two real arrays, and
-    copies them back after the call if the kernel stores into ``w``.
-    ``run(w=(w_re, w_im))`` copies nothing, and neither does naming the two parts,
-    ``run(w_re=..., w_im=...)``.
+    ``pairs`` gives the parameters that each changed array became, and ``given``
+    the parameters of the build. :meth:`_split` makes the arguments of the build,
+    and says what to copy back into which array after the call.
     """
 
-    def __init__(self, inner: Any, meta: SplitComplexMeta, term: Term) -> None:
+    def __init__(
+        self, inner: Any, pairs: Mapping[str, tuple], given: Sequence[str], title: str
+    ) -> None:
         self._inner = inner
-        self._meta = meta
-        self._term = term
-        has = {name for name, _typ in term.params}
-        self._pairs = {
-            name: meta.split_map[name]
-            for name in meta.complex_params
-            if has.issuperset({*meta.split_map[name]} - meta.unused)
-        }
+        self._pairs = dict(pairs)
+        self._given = tuple(given)
+        self._title = title
         halves = {
             part: name if k == 0 else None
             for name, pair in self._pairs.items()
-            for k, part in enumerate(part for part in pair if part in has)
+            for k, part in enumerate(part for part in pair if part in self._given)
         }
         #: The parameters of the kernel as it was written.
         self._names = tuple(
-            name
-            for given, _typ in term.params
-            if (name := halves.get(given, given)) is not None
+            name for part in given if (name := halves.get(part, part)) is not None
         )
-        self._written = {stmt.assignee.array for stmt in term.stmts}
+
+    def _again(self, inner: Any) -> Any:
+        raise NotImplementedError
+
+    def _split(
+        self, given: dict[str, Any], *, keeps: str = ""
+    ) -> tuple[dict[str, Any], dict[str, tuple[Any, Any]]]:
+        raise NotImplementedError
 
     def __repr__(self) -> str:
         return repr(self._inner)
@@ -995,26 +996,23 @@ class SplitComplexCompiled:
             raise AttributeError(name)
         return getattr(self._inner, name)
 
-    def _again(self, inner: Any) -> SplitComplexCompiled:
-        return SplitComplexCompiled(inner, self._meta, self._term)
-
-    def _checked(self, method: str, names: Iterable[str]) -> SplitComplexCompiled:
+    def _checked(self, method: str, names: Iterable[str]) -> Any:
         """A view of the build with a policy for some arguments, by either name."""
         given = [
             part
             for name in names
             for part in self._pairs.get(name, (name,))
-            if part not in self._meta.unused
+            if part in self._given
         ]
         return self._again(getattr(self._inner, method)(*given))
 
-    def checking_once(self, *names: str) -> SplitComplexCompiled:
+    def checking_once(self, *names: str) -> Any:
         return self._checked("checking_once", names)
 
-    def with_static_inputs(self, *names: str) -> SplitComplexCompiled:
+    def with_static_inputs(self, *names: str) -> Any:
         return self._checked("with_static_inputs", names)
 
-    def auto_checking_once(self) -> SplitComplexCompiled:
+    def auto_checking_once(self) -> Any:
         return self._checked("auto_checking_once", ())
 
     def _bound(self, args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> dict:
@@ -1026,8 +1024,63 @@ class SplitComplexCompiled:
             for name, value in zip(names, args, strict=False)
             if isinstance(value, np.ndarray)
         ):  # the parts one after the other, as the split kernel lists them
-            names = tuple(name for name, _typ in self._term.params)
-        return dict(_bind_positional_args(names, args, kwargs, self._term.name))
+            names = self._given
+        return dict(_bind_positional_args(names, args, kwargs, self._title))
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        given = self._bound(args, kwargs)
+        call, back = self._split(given)
+        out = self._inner(**call)
+        for array, parts in back.values():
+            array.real, array.imag = map(_cells, parts)
+        if not isinstance(out, dict):
+            return out
+        for name, pair in self._pairs.items():
+            if name in given and all(part in out for part in pair):
+                parts = tuple(out.pop(part) for part in pair)
+                out[name] = given[name] if name in back else parts
+        return out
+
+    def launch(self, queue: Any, *args: Any, **kwargs: Any) -> Any:
+        """Enqueue on two real arrays for each complex one, and return the event."""
+        call, _none = self._split(self._bound(args, kwargs), keeps="launch()")
+        return self._inner.launch(queue, **call)
+
+    def prepare(self, **kwargs: Any) -> Any:
+        call, _none = self._split(kwargs, keeps="prepare()")
+        return self._inner.prepare(**call)
+
+    def bind(self, *args: Any, **kwargs: Any) -> Any:
+        call, _none = self._split(self._bound(args, kwargs), keeps="bind()")
+        return self._inner.bind(**call)
+
+
+class SplitComplexCompiled(ArgumentsAsWritten):
+    """A build of a split kernel, called with the arguments of the kernel itself.
+
+    ``run(w=w)`` with a complex ``w`` copies its parts into two real arrays, and
+    copies them back after the call if the kernel stores into ``w``.
+    ``run(w=(w_re, w_im))`` copies nothing, and neither does naming the two parts,
+    ``run(w_re=..., w_im=...)``.
+    """
+
+    def __init__(
+        self, inner: Any, meta: SplitComplexMeta, names: Sequence[str],
+        written: Iterable[str], title: str,
+    ) -> None:
+        pairs = {
+            name: meta.split_map[name]
+            for name in meta.complex_params
+            if {*names}.issuperset({*meta.split_map[name]} - meta.unused)
+        }
+        super().__init__(inner, pairs, names, title)
+        self._meta = meta
+        self._written = frozenset(written)
+
+    def _again(self, inner: Any) -> SplitComplexCompiled:
+        return SplitComplexCompiled(
+            inner, self._meta, self._given, self._written, self._title
+        )
 
     def _split(
         self, given: dict[str, Any], *, keeps: str = ""
@@ -1106,40 +1159,21 @@ class SplitComplexCompiled:
             )
         return array
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        given = self._bound(args, kwargs)
-        call, back = self._split(given)
-        out = self._inner(**call)
-        for array, parts in back.values():
-            array.real, array.imag = map(_cells, parts)
-        if not isinstance(out, dict):
-            return out
-        for name, (re, im) in self._pairs.items():
-            if name in given and re in out and im in out:
-                parts = out.pop(re), out.pop(im)
-                out[name] = given[name] if name in back else parts
-        return out
 
-    def launch(self, queue: Any, *args: Any, **kwargs: Any) -> Any:
-        """Enqueue on two real arrays for each complex one, and return the event."""
-        call, _none = self._split(self._bound(args, kwargs), keeps="launch()")
-        return self._inner.launch(queue, **call)
+def taking_arguments(inner: Any, schedule: Schedule) -> Any:
+    """``inner``, a build of ``schedule``, called with the arrays of its kernel."""
+    names, title = schedule._term.param_names, schedule._term.name
+    state = schedule.__dict__
+    for meta in reversed(state.get("_storage_metas", ())):
+        from loopty.schedule.quantize_storage import StoredCompiled
 
-    def prepare(self, **kwargs: Any) -> Any:
-        call, _none = self._split(kwargs, keeps="prepare()")
-        return self._inner.prepare(**call)
-
-    def bind(self, *args: Any, **kwargs: Any) -> Any:
-        call, _none = self._split(self._bound(args, kwargs), keeps="bind()")
-        return self._inner.bind(**call)
-
-
-def taking_complex(inner: Any, schedule: Schedule) -> Any:
-    """``inner``, a build of ``schedule``, called as the kernel before the split."""
-    meta = schedule.__dict__.get("_split_complex_meta")
+        inner = StoredCompiled(inner, meta, names, title)
+        names = inner._names
+    meta = state.get("_split_complex_meta")
     if meta is None or not meta.complex_params:
         return inner
-    return SplitComplexCompiled(inner, meta, schedule._term)
+    written = {stmt.assignee.array for stmt in schedule._term.stmts}
+    return SplitComplexCompiled(inner, meta, names, written, title)
 
 
 # }}}

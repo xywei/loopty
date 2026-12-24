@@ -50,7 +50,10 @@ def with_term(stage: Stage, new: Term, by: str) -> Stage:
     source = given._source if isinstance(given, Schedule) else given
     kernel: Any = made_kernel(derived(new, source, by=by), source)
     if isinstance(given, Schedule):
-        kernel = _replaying(scheduled(given, kernel), given._steps, given._steps_at)
+        begin = given._source_steps  # those before it are in the source
+        kernel = _replaying(
+            scheduled(given, kernel), given._steps[begin:], given._steps_at[begin:]
+        )
     return Stage(kernel, args=dict(stage.args), name=label(stage))
 
 

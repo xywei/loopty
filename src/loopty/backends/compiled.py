@@ -667,7 +667,7 @@ def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
         else:
             return None
         rebuilt = Schedule(
-            schedule._source,
+            schedule._first_source,
             target=schedule._target,
             sizes=dict(schedule._sizes),
             _layouts=dict(schedule._layouts) if schedule._layouts else None,
@@ -778,7 +778,7 @@ def _resplit_schedule_for_wg(schedule: Any, max_wg: int) -> Any | None:
         new_at.append(line)
 
     rebuilt = Schedule(
-        schedule._source,
+        schedule._first_source,
         target=schedule._target,
         sizes=dict(schedule._sizes),
         _layouts=dict(schedule._layouts) if schedule._layouts else None,

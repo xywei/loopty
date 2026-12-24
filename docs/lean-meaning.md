@@ -258,6 +258,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `precompute` | tested only | it computes with other operations |
 | `prioritize` | certified | as `interchange` |
 | `quantize` | tested only | it computes with other operations; compared within a bound |
+| `quantize_storage` | tested only | it computes with other operations, on rounded numbers |
 | `realize` | tested only | it computes with other operations |
 | `reorder` | certified | as `interchange` |
 | `retarget` | certified | the same steps for another target |

@@ -273,10 +273,25 @@ def _compile_shared_c(
 # ---------------------------------------------------------------------------
 
 
+def as_float32(x: Any) -> np.ndarray:
+    """``x`` in float32, such that rounding it again to fewer bits is right.
+
+    Rounded to the nearest float32, a float64 number can become a tie that it was
+    not. Rounded toward zero, with the last bit set where it is inexact, it cannot.
+    """
+    x = np.asarray(x)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        near = x.astype(np.float32)
+        if x.dtype.kind != "f" or x.dtype.itemsize <= 4:
+            return near
+        bits = near.view(np.uint32) - (np.abs(near.astype(x.dtype)) > np.abs(x))
+        odd = (bits | ((near != x) & ~np.isnan(x))).astype(np.uint32)
+    return np.where(np.isnan(x), near, odd.view(np.float32))
+
+
 def encode_bf16_u16(x: Any) -> np.ndarray:
     """Encode a float array to IEEE round-to-nearest-even BF16 ``uint16``."""
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        f32 = np.ascontiguousarray(np.asarray(x, dtype=np.float32))
+    f32 = np.ascontiguousarray(as_float32(x))
     u32 = f32.view(np.uint32)
     is_nan = (u32 & np.uint32(0x7FFFFFFF)) > np.uint32(0x7F800000)
     lsb = (u32 >> np.uint32(16)) & np.uint32(1)
@@ -556,12 +571,18 @@ static inline __m512bh loopty_bcast_bf16pair(uint16_t const *ptr) {
   return vb;
 }
 
+/* loopty_round_f32_bf16 of 16 numbers. VCVTNEPS2BF16 is not used: it treats
+   subnormal numbers as zero, whatever MXCSR says. */
 static inline __m512 loopty_round_m512_bf16(__m512 v) {
-  __m256bh bh = _mm512_cvtneps_pbh(v);
-  __m256i u16;
-  memcpy(&u16, &bh, sizeof(u16));
-  __m512i u32 = _mm512_slli_epi32(_mm512_cvtepu16_epi32(u16), 16);
-  return _mm512_castsi512_ps(u32);
+  __m512i const u = _mm512_castps_si512(v);
+  __mmask16 const nan = _mm512_cmp_ps_mask(v, v, _CMP_UNORD_Q);
+  __m512i const lsb = _mm512_and_si512(
+      _mm512_srli_epi32(u, 16), _mm512_set1_epi32(1));
+  __m512i r = _mm512_add_epi32(
+      _mm512_add_epi32(u, _mm512_set1_epi32(0x7fff)), lsb);
+  r = _mm512_mask_or_epi32(r, nan, u, _mm512_set1_epi32(0x00400000));
+  return _mm512_castsi512_ps(
+      _mm512_and_si512(r, _mm512_set1_epi32((int32_t)0xffff0000u)));
 }
 
 static inline void loopty_avx512_bf16_micro_8x32(
