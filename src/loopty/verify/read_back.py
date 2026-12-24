@@ -143,7 +143,8 @@ class _Scheduled:
         import loopy as lp
 
         from loopty.backends.executor import _off_the_stack, _resolve
-        from loopty.backends.targets import ScalarArg, argument_dtype
+        from loopty.backends.targets import ScalarArg
+        from loopty.backends.widths import argument_dtype
         from loopty.ir.flow import direct_bounds
         from loopty.verify.isl_reading import declining
 
@@ -156,7 +157,7 @@ class _Scheduled:
         self.contraction = lowering.contraction
         self.assumptions = isl.Set(str(self.kernel.assumptions))
         self.scalars = {
-            arg.name: argument_dtype(arg).name
+            arg.name: argument_dtype(arg, self.kernel).name
             for arg in self.kernel.args if not hasattr(arg, "shape")
         }
         #: The scalars that come from the arrays passed, not from the caller.

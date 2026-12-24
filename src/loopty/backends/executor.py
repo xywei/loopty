@@ -375,9 +375,6 @@ class ArgumentPlan:
             out[flag] = np.zeros(1, dtype=dtypes.get(flag, np.dtype(np.int32)))
         for name, value in values.items():
             out.setdefault(name, value)
-        if lowering.target == "opencl":
-            for name, value in out.items():
-                require_cells(name, np.size(value), "an OpenCL kernel")
         return out
 
 

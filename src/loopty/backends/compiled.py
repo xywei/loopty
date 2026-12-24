@@ -2394,18 +2394,7 @@ class Compiled:
 
     @staticmethod
     def _require_device_offset(label: str, array: Any, dtype: np.dtype) -> None:
-        """Refuse an OpenCL array whose cells have no 32-bit element index."""
-        from loopty.backends.executor import require_cells
-
-        if array.size:
-            require_cells(
-                label,
-                1 + sum(
-                    (extent - 1) * abs(int(stride)) // dtype.itemsize
-                    for extent, stride in zip(array.shape, array.strides, strict=True)
-                ),
-                "an OpenCL kernel",
-            )
+        """Refuse an OpenCL array that starts inside a cell of its buffer."""
         offset = int(getattr(array, "offset", 0))
         if not offset:
             return
@@ -2415,14 +2404,6 @@ class Compiled:
                 f"which is not aligned to its {dtype} element size "
                 f"({dtype.itemsize} bytes). A compiled call does not copy its "
                 "arguments: pass an array aligned to its element size"
-            )
-        elements = offset // dtype.itemsize
-        if elements >= 2**31:
-            raise TypeError(
-                f"the argument {label} starts {elements} elements into its buffer, "
-                "past the 32-bit offset range the kernel indexes with. A compiled "
-                "call does not copy its arguments: pass an array within 32-bit "
-                "element offset range"
             )
 
     @staticmethod

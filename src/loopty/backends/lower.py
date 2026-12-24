@@ -136,6 +136,11 @@ from loopty.backends.targets import (  # noqa: F401
     with_host_flags,
 )
 from loopty.backends.toolchain import C_FLAGS, MATH_ERRNO_FLAG, WRAP_FLAG
+from loopty.backends.widths import (
+    WideAddresses,
+    WideDeclarations,
+    argument_dtype,
+)
 from loopty.ir.contract import compiled_storage
 from loopty.ir.domain import STORAGES, Union
 from loopty.ir.flow import (
@@ -185,7 +190,6 @@ if TYPE_CHECKING:
 __all__ = [
     "COUNT_PARAM",
     "COUNT_PARAM_REFLECTED",
-    "C_COUNTER_DTYPE",
     "DEFAULT_MAX_STACK_BYTES",
     "GCC_NO_CONTRACTION_PRAGMA",
     "NO_CONTRACTION_FLAG",
@@ -230,10 +234,6 @@ _LANG_VERSION = (2018, 2)
 
 #: The C compiler flag that keeps ``a * b + c`` two roundings, set on a kernel
 NO_CONTRACTION_FLAG = "-ffp-contract=off"
-
-#: The type the C target declares its loop counters in. loopy declares them
-C_COUNTER_DTYPE = np.dtype(np.int64)
-
 
 #: GCC's own spelling of the flag in the source, behind a guard that keeps it
 GCC_NO_CONTRACTION_PRAGMA = (
@@ -299,6 +299,7 @@ class InProcessCTarget(SafeNames, _ReadDeclining, _ProcessCTarget):
     hash_fields = (*lp.ExecutableCTarget.hash_fields, "arithmetic")
     arithmetic = CODE_DIGEST
     wide_sizes = True
+    narrows_sizes = False
 
     def get_host_ast_builder(self) -> Any:
         return _HostCodeWithoutConditionals(self)
@@ -316,8 +317,10 @@ class SourceCTarget(SafeNames, _ReadDeclining, lp.CTarget):
     hash_fields = (*lp.CTarget.hash_fields, "arithmetic")
     language = "wasm"
     arithmetic = CODE_DIGEST
-    #: Whether sizes, offsets and strides are declared in 64 bits.
+    #: Whether sizes, offsets, strides and counters are 64 bits wide, and whether
+    #: one that isl bounds is declared in 32 (:mod:`loopty.backends.widths`).
     wide_sizes = True
+    narrows_sizes = False
 
     def get_device_ast_builder(self) -> Any:
         return _CCode(self)
@@ -337,9 +340,30 @@ class _LaunchWithoutConditionals(PyOpenCLPythonASTBuilder):
     def can_implement_conditionals(self) -> bool:
         return False
 
+    def get_kernel_call(
+        self, codegen_state: Any, subkernel_name: str, gsize: Any, lsize: Any
+    ) -> Any:
+        """loopy's launch, which packs each size as wide as the kernel declares it."""
+        kernel = codegen_state.kernel
+        args = [
+            arg.copy(dtype=argument_dtype(arg, kernel))
+            if isinstance(arg, lp.ValueArg) and arg.dtype.numpy_dtype == np.int32
+            else arg
+            for arg in kernel.args
+        ]
+        return super().get_kernel_call(
+            codegen_state.copy(kernel=kernel.copy(args=args)),
+            subkernel_name, gsize, lsize,
+        )
 
-class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper):
+
+class _OpenCLExpressions(
+    WideAddresses, NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper
+):
     """loopy's OpenCL C expressions, with numpy's arithmetic."""
+
+    typed_operations = True
+    axes = ("get_group_id({})", "get_local_id({})")
 
     # OpenCL's signed operations can be represented with unsigned arithmetic
     # followed by a bit-preserving conversion. Signed literals stay signed.
@@ -400,17 +424,35 @@ class _OpenCLExpressions(NumpyArithmetic, ExpressionToPyOpenCLCExpressionMapper)
         # The operands are integers, also inside a floating-point expression.
         # Its context would write -1 as -1.0, and OpenCL does not define what
         # convert_uint gives for a negative number that is not an integer type.
-        operands = tuple(convert(self.rec(child, "i")) for child in children)
+        operands = tuple(convert(self._operand(child, dtype)) for child in children)
         total = type(expr)(operands)
         if dtype.itemsize < 4:
             total = prim.Variable(f"convert_u{name}")(total)
         return prim.Variable(f"as_{name}")(total)
 
+    def _operand(self, child: Any, dtype: np.dtype) -> Any:
+        """An operand in the width of ``dtype``, its sign extended.
+
+        OpenCL takes the low bits of an integer converted to an unsigned type that
+        does not hold it (6.2.3.3), and does not say what the high ones are.
+        """
+        if dtype.itemsize < 8:
+            return self.rec(child, "i")
+        if isinstance(child, int | np.integer):
+            if child < 0:
+                return prim.Variable(f"{int(child)}l")
+            return self.rec(child, "i")
+        own = self.infer_type(child).numpy_dtype
+        wide = lp.types.NumpyType(dtype) if own.kind == "i" and own != dtype else None
+        return self.rec(child, "i", wide)
+
     def map_sum(self, expr: Any, type_context: Any) -> Any:
+        expr = self._converted(expr)
         wrapped = self._signed_operation(expr, type_context)
         return super().map_sum(expr, type_context) if wrapped is None else wrapped
 
     def map_product(self, expr: Any, type_context: Any) -> Any:
+        expr = self._converted(expr)
         wrapped = self._signed_operation(expr, type_context)
         return super().map_product(expr, type_context) if wrapped is None else wrapped
 
@@ -515,7 +557,7 @@ def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
         )
 
 
-class _OpenCLCode(PyOpenCLCASTBuilder):
+class _OpenCLCode(WideDeclarations, PyOpenCLCASTBuilder):
     """The kernel code of :class:`InKernelOpenCLTarget`; see :class:`_CCode`."""
 
     def symbol_manglers(self) -> Any:
@@ -606,6 +648,8 @@ class InKernelOpenCLTarget(SafeNames, _ReadDeclining, lp.PyOpenCLTarget):
     hash_fields = (*lp.PyOpenCLTarget.hash_fields, "arithmetic")
     language = "opencl"
     arithmetic = CODE_DIGEST
+    wide_sizes = True
+    narrows_sizes = True
 
     def get_host_ast_builder(self) -> Any:
         return _LaunchWithoutConditionals(self)
@@ -623,6 +667,8 @@ class CheckedOpenCLTarget(SafeNames, _ReadDeclining, lp.OpenCLTarget):
     hash_fields = (*lp.OpenCLTarget.hash_fields, "arithmetic")
     language = "opencl"
     arithmetic = CODE_DIGEST
+    wide_sizes = True
+    narrows_sizes = True
     #: What the kernel's declaration reads off the PyOpenCL target, at the
     limit_arg_size_nbytes = None
     pointer_size_nbytes = tuple.__itemsize__
@@ -2336,7 +2382,7 @@ def _refuse_redefined_inames(domains: Sequence[isl.Set], term: Term) -> None:
 
 def _count_dtype(target: str) -> np.dtype:
     """The type a row's length is kept in: a size's, as the target declares it."""
-    return np.dtype(np.int64 if target in (None, "c", "c-source") else np.int32)
+    return np.dtype(np.int32 if target == "wasm" else np.int64)
 
 
 def _count_inits(
