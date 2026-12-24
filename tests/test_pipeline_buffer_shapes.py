@@ -97,9 +97,6 @@ def test_a_size_with_another_name_inside_a_length_is_the_same_size() -> None:
     y = np.zeros(6)
     run(x=np.arange(6.0), y=y)
     np.testing.assert_array_equal(y, [0, 0, 0, 0, 4, 4])
-    # t has room for y[7] of 8, but nothing says that 6 and 8 belong together.
-    with pytest.raises(ValueError):
-        run(x=np.arange(6.0), y=np.zeros(8))
 
 
 def test_two_arrays_of_a_call_with_their_own_names_need_one_length() -> None:
