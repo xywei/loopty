@@ -19,7 +19,8 @@ __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
     "bessel_j", "bessel_y", "bit_and", "bit_or", "bit_xor", "cast", "ceil", "clz",
     "conj", "cos", "cosh", "erf", "erfc", "exp", "exp1", "exp2", "expm1", "floor",
-    "fmax", "fmin", "from_bf16", "hypot", "imag", "integer_power", "ipow", "isfinite", "let",
+    "fmax", "fmin", "from_bf16",
+    "hypot", "imag", "integer_power", "ipow", "isfinite", "let",
     "log", "log1p", "log2", "log10", "lshift", "popcount", "pow", "real", "rint",
     "rshift", "sin", "sinh", "sqrt", "tan", "tanh", "where",
 ]

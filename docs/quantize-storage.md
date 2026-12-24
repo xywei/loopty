@@ -1,7 +1,7 @@
 # Inputs in 16 or 8 bits
 
-A kernel that spends its time reading a large array is faster if the array is smaller.
-`quantize_storage()` keeps one input in fewer bits. The kernel stays as you wrote it:
+`quantize_storage()` keeps one input in fewer bits, which saves memory, and time if the
+kernel waits for memory. The kernel stays as you wrote it:
 
 ```python
 import numpy as np
@@ -70,9 +70,22 @@ can decide it the other way, and so is an array the kernel stores into.
 | OpenCL | `vload_half` | `as_float` of the shift |
 | CUDA | `__half2float` | `__uint_as_float` of the shift |
 
-All of them give the same numbers for all 65,536 inputs, also for subnormals. gcc does
-not turn a loop into the vector form of `VCVTPH2PS`, and one number at a time was slower
-than its vectorized C99 loop, so gcc does not use the instruction here.
+All of them give the same numbers for all 65,536 inputs, also for subnormals. gcc has no
+vector form of `VCVTPH2PS` for a loop, and one number at a time was slower than its
+vectorized C99 loop, so gcc does not use the instruction here.
 
 The bf16 instructions of AVX-512 are not used. `VCVTNEPS2BF16` treats subnormals as
 zero, and a bfloat16 is the upper half of a float32, so reading one needs no conversion.
+
+## When it is faster
+
+`matvec` above, one thread, gcc, in ns per number of `w` (shared machines, so roughly):
+
+| | float32 | fp16 | bf16 | int8 |
+|---|---|---|---|---|
+| AVX-512, 64 x 1024, in cache | 0.05 | 0.11 | 0.05 | 0.07 |
+| AVX-512, 20000 x 4096 | 0.29 | 0.24 | 0.15 | 0.09 |
+| AVX without AVX2, 20000 x 4096 | 0.31 | 0.84 | 0.33 | 0.26 |
+
+So on a CPU prefer bf16 or int8 if their bound is enough. fp16 is for more digits in
+the same memory, and it is slower without AVX-512.

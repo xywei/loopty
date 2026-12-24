@@ -755,7 +755,8 @@ class LoopyExecutor:
 
     def run(self, obj: Any, /, *args: Any, **kwargs: Any) -> dict[str, np.ndarray]:
         """Lower ``obj``, compile it for its target, and run it."""
-        if getattr(obj, "_split_complex_meta", None) or getattr(obj, "_storage_metas", ()):
+        if (getattr(obj, "_split_complex_meta", None)
+                or getattr(obj, "_storage_metas", ())):
             from loopty.schedule.split_complex import taking_arguments
 
             run = taking_arguments(functools.partial(self._run, obj), obj)

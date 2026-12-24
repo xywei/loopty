@@ -268,7 +268,8 @@ def quantize_storage(
     storage = _format(storage_dtype)
     if scale not in _SCALES:
         raise ValueError(
-            f"quantize_storage(): scale is 'per_row', 'per_array' or None, not {scale!r}"
+            "quantize_storage(): scale is 'per_row', 'per_array' or None, "
+            f"not {scale!r}"
         )
     if storage == "int8" and scale is None:
         raise ValueError(
