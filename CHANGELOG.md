@@ -104,6 +104,13 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **The front pages start with the product** (README, `docs/index.md`,
+  `docs/layers.md`, `docs/derive.md`): write a kernel, run it on NumPy, schedule it,
+  compile it. `loopty.derive` comes after that, as a library of methods. Numbers that no
+  file here supports are gone. Three examples of `docs/derive.md` did not run, and do
+  now: every Python block of these pages is run by `tests/test_front_pages.py`.
+- **Facts go to Lanky, methods go to Loopty** (`docs/layers.md`, and the skill for coding
+  agents).
 - **A step of `loopty.derive` says what was checked of it, and no more**
   (docs/derive.md). No number, bound or generated kernel changed, only the labels:
   - Formulas from the literature were recorded as decided, proved or certified, and are
