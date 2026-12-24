@@ -289,7 +289,21 @@ Every `QuantizedSchedule` bundles:
   (`quantize_activations_q8`),
 - ISL-verified 4-row packed indexing (`0 REFUTED`),
 - `dot_isa` non-overflow proofs (`check_dot_obligations`), and
-- A `DECIDED` quantization error-bound ledger fact.
+- two facts that are decided when the kernel is made:
+  - `quant-equivalence`: in exact arithmetic the kernel computes the product of the
+    stored numbers, each times its scale. One term of its sum is compared as a
+    polynomial, zero point included, and isl decides that each cell counts once.
+    The packing code stores two small arrays of weights and one of activations, and each
+    number is compared with where the kernel reads it. A mismatch refuses the build.
+    For `W7A8` the `int32` sums are decided for rows of up to 4096 weights, or of
+    `group_size`.
+  - `quant-error-bound`: `|W - w_scale * q|` is at most `(1/2 + 2**-17) * w_scale` for
+    `Q8_0`, `2**-18` for `W7A8` and `2**-21` for `Q4_0`. The small part is the rounding
+    of `W / w_scale` in fp32.
+
+The bound is for finite numbers. `pack_weights` does not refuse an infinity or a nan, and
+the numbers of that block are then lost. A scale is at least `1e-30`, so a block whose
+numbers are all below `5e-31` is stored as zeros.
 
 ## Greedy ISL-proved waterfall tiling
 

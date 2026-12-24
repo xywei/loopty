@@ -46,7 +46,12 @@ arrays of your own, for example on a device.
 |---|---|---|
 | `"fp16"` | 11 bits | `2**-11 * abs(w)`, or `2**-25 * scale` for the smallest ones |
 | `"bf16"` | 8 bits | `2**-8 * abs(w)`, or `2**-134 * scale` |
-| `"int8"` | -127 to 127 | `scale / 2` |
+| `"int8"` | -127 to 127 | `(1/2 + 2**-46) * scale` |
+
+Here "a stored number" is the kept number times its scale, taken exactly. The kernel
+rounds that product to `compute_dtype`. The step decides the bound when it is taken: the
+conversion is checked at every number of fp16 or bf16, and the bound of int8 follows from
+its scale, where `2**-46` is the rounding of `w / scale`.
 
 All three round to nearest, and a tie to the even neighbour. `int8` clips to
 [-127, 127] and never stores -128.
