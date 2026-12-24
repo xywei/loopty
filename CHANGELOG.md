@@ -239,7 +239,7 @@ All notable changes to loopty are recorded here. The format follows
   consumers waited for ever. It now also arrives. The kernel also lacked
   `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
   row. The new kernel has been compiled but has not run on a device yet.
-- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#872,
   `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
   `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
   read and wrote past its end. The shapes are compared for all sizes now, for every
@@ -247,7 +247,7 @@ All notable changes to loopty are recorded here. The format follows
   1.` A stage with its own name for the length takes the one that the buffer has, also
   where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
   smaller than its shape.
-- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+- **A pipeline length written as text is read as Python reads it** (#872). `"2*n//3"`
   was taken for `2*(n//3)`.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
@@ -257,6 +257,13 @@ All notable changes to loopty are recorded here. The format follows
 - **A sum stored in the array it reads is no longer refuted where it has no terms**
   (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
   `n = 0`. A read of a cell that nothing wrote is refuted as before.
+- **`size_hints` no longer decide how much of an array is computed** (#871,
+  `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
+  compiled pipeline computed the first 3 elements and said nothing. The arrays decide
+  now, on every target. Arrays that disagree are refused, also by a compiled C or
+  WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
+  n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
+  it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
 - **`expand_reduction` and `interchange(accumulate=True)` take a sum inside a sum**
   (#779). They no longer leave the old name of a loop in it, and a sum written out takes
   the loops of the sum in it along.

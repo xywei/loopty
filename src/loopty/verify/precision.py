@@ -2412,17 +2412,7 @@ def _trace_loopty_pipeline(
     ref_dtype = _numpy_dtype_for_format(ref_spec.accum_fmt)
     cand_accum_dtype = _numpy_dtype_for_format(cand_spec.accum_fmt)
 
-    sizes: dict[str, int] = dict(getattr(pipeline, "size_hints", {}))
-    for name, val in inputs.items():
-        if isinstance(val, int | np.integer) and not isinstance(val, bool | np.bool_):
-            sizes[name] = int(val)
-        elif isinstance(val, np.ndarray):
-            shape_expr = pipeline._buffer_shapes.get(name)
-            if shape_expr and len(shape_expr) == val.ndim:
-                for ax, dim_val in zip(shape_expr, val.shape, strict=True):
-                    ax_name = getattr(ax, "name", ax if isinstance(ax, str) else None)
-                    if ax_name and isinstance(ax_name, str) and ax_name.isidentifier():
-                        sizes.setdefault(ax_name, int(dim_val))
+    sizes = pipeline.call_sizes(inputs)
 
     ref_bufs: dict[str, Any] = {}
     cand_bufs: dict[str, Any] = {}

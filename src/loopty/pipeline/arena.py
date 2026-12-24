@@ -6,6 +6,7 @@ are re-exported by :mod:`loopty.pipeline`.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import numbers
 import os
@@ -135,6 +136,15 @@ def _check_pointer(pipeline: Pipeline, buffer: str, lp_arg: Any, stage: Any) -> 
             f"{stage.name or _stage_term(stage).name!r} reads it as {want} through "
             f"its argument {lp_arg.name!r}"
         )
+
+
+def _shape_of(value: Any) -> tuple[int, ...]:
+    """The lengths of an array argument, without a copy of it."""
+    import numpy as np
+
+    if hasattr(value, "shape"):
+        return tuple(int(length) for length in value.shape)
+    return np.shape(value.numpy() if hasattr(value, "numpy") else value)
 
 
 def _check_view_buffer(cls_name: str, buf: Any) -> None:
@@ -1552,6 +1562,58 @@ class Pipeline:
             groups.setdefault(c, []).append(name)
         return colors, groups
 
+    def call_sizes(
+        self, arguments: Mapping[str, Any], hints: Mapping[str, int] | None = None
+    ) -> dict[str, int]:
+        """The sizes of a call with ``arguments``.
+
+        The lengths of the arrays decide, and arrays that disagree are refused.
+        ``hints`` (and ``size_hints``) fill in only what no array has.
+        """
+        from loopty.ir.contract import agreed_sizes, given_sizes
+
+        lengths = []
+        for name, declared in self._buffer_shapes.items():
+            if name in self._scratch_specs or arguments.get(name) is None:
+                continue
+            shape = _shape_of(arguments[name])
+            if len(shape) != len(declared):
+                raise ValueError(
+                    f"{self.name}: {name} has {len(shape)} axes, and "
+                    f"{len(declared)} are declared"
+                )
+            lengths += [
+                (name, axis, parse_dim(one) if isinstance(one, str) else one, length)
+                for axis, (one, length) in enumerate(zip(declared, shape, strict=True))
+            ]
+        return agreed_sizes(
+            self.name, lengths, given_sizes(arguments),
+            {**self.size_hints, **(hints or {})},
+        )
+
+    def _stop_where_outgrown(
+        self, planned: Mapping[str, tuple[BufferSpec, int]]
+    ) -> list[str]:
+        """C lines that stop where a buffer needs more than its fixed place has.
+
+        The offsets in the source are those of the planned sizes, and the entrypoint
+        gets the sizes from its caller. The products are taken in 64 bits, which
+        ``size_t`` does not have in WebAssembly.
+        """
+        return [
+            f"  if ({self._scratch_nbytes_c(spec).replace('size_t', 'uint64_t')} > "
+            f"{nbytes}ULL) __builtin_trap(); /* {name} has {nbytes} bytes */"
+            for name, (spec, nbytes) in planned.items()
+            if any(_is_concrete_dim(ax) is None for ax in spec.shape)
+        ]
+
+    def _outgrown(self, plan: ArenaPlan, sizes: Mapping[str, int]) -> bool:
+        """Whether a buffer needs more memory at ``sizes`` than ``plan`` gives it."""
+        return any(
+            self._scratch_nbytes(spec, sizes)[0] > plan.allocations[name].nbytes
+            for name, spec in self._scratch_specs.items()
+        )
+
     def arena_plan(
         self, *, sizes: Mapping[str, int] | None = None, alignment: int | None = None
     ) -> ArenaPlan:
@@ -2127,8 +2189,12 @@ def _emit_pipeline_c_bundle(
     alignment: int | None = None,
     simd128: bool = True,
     relaxed_simd: bool = False,
+    planned: bool = True,
 ) -> tuple[str, list[tuple[str, str, bool, Any]], ArenaPlan | None]:
-    """Internal pipeline C emitter returning ``(c_source, sig_params, static_plan)``."""
+    """Internal pipeline C emitter returning ``(c_source, sig_params, static_plan)``.
+
+    ``planned=False`` computes the place of every buffer from the sizes of the call.
+    """
     import loopy as lp
     import numpy as np
 
@@ -2153,7 +2219,7 @@ def _emit_pipeline_c_bundle(
     try:
         static_plan: ArenaPlan | None = pipeline.plan_arena(
             sizes=merged_sizes, alignment=align
-        )
+        ) if planned else None
     except ValueError:
         static_plan = None
 
@@ -2262,6 +2328,10 @@ def _emit_pipeline_c_bundle(
             f"(naive {static_plan.naive_scratch_bytes} B, "
             f"alignment {static_plan.alignment} B) */"
         )
+        body_lines += pipeline._stop_where_outgrown({
+            name: (spec, static_plan.allocations[name].nbytes)
+            for name, spec in pipeline._scratch_specs.items()
+        })
         for name, spec in pipeline._scratch_specs.items():
             alloc = static_plan.allocations[name]
             ctype = _numpy_dtype_to_c(spec.dtype or np.float64)
@@ -2441,6 +2511,8 @@ class CompiledPipeline:
     _wasm_module: Any = field(default=None, repr=False)
     _invocation_count: int = field(default=0, repr=False)
     compile_flags: tuple[str, ...] = ()
+    _unplanned: Any = field(default=None, repr=False)
+    _for_any_size: CompiledPipeline | None = field(default=None, repr=False)
 
     @property
     def entrypoint_name(self) -> str:
@@ -2458,27 +2530,19 @@ class CompiledPipeline:
     def wasm_module(self) -> Any:
         return self._wasm_module
 
-    def _infer_sizes(self, kwargs: Mapping[str, Any]) -> dict[str, int]:
-        import numpy as np
+    def for_sizes(self, sizes: Mapping[str, int]) -> CompiledPipeline:
+        """This pipeline, or one built without the planned sizes where they differ.
 
-        inferred: dict[str, int] = dict(self.pipeline.size_hints)
-        for sname in (*self.pipeline.size_params, *self.pipeline.loop_count_params):
-            if sname in kwargs:
-                inferred[sname] = int(kwargs[sname])
-        for name, shape_exprs in self.pipeline._buffer_shapes.items():
-            if name not in kwargs:
-                continue
-            arr = kwargs[name]
-            if hasattr(arr, "numpy"):
-                arr = arr.numpy()
-            if not isinstance(arr, np.ndarray) or arr.ndim != len(shape_exprs):
-                continue
-            for ax_expr, dim_val in zip(shape_exprs, arr.shape, strict=True):
-                if isinstance(ax_expr, prim.Variable):
-                    inferred.setdefault(ax_expr.name, int(dim_val))
-                elif isinstance(ax_expr, str) and ax_expr.isidentifier():
-                    inferred.setdefault(ax_expr, int(dim_val))
-        return inferred
+        A plan fixes the place of every buffer in the code. Where ``sizes`` need more
+        memory than that, the pipeline is built once more, for any size.
+        """
+        _validate_views(self.pipeline, sizes)
+        plan = self.static_arena_plan
+        if plan is None or not self.pipeline._outgrown(plan, sizes):
+            return self
+        if self._for_any_size is None:
+            self._for_any_size = self._unplanned()
+        return self._for_any_size
 
     def run(
         self, *, arena: Any = None, runtime: str | None = None, **kwargs: Any
@@ -2490,7 +2554,11 @@ class CompiledPipeline:
 
         from loopty.ir.contract import argument_array, stored_number
 
-        sizes = self._infer_sizes(kwargs)
+        sizes = self.pipeline.call_sizes(kwargs)
+        fitting = self.for_sizes(sizes)
+        if fitting is not self:
+            self._invocation_count += 1
+            return fitting.run(arena=arena, runtime=runtime, **kwargs)
         plan = (
             self.static_arena_plan
             if self.static_arena_plan is not None
@@ -2667,13 +2735,45 @@ def compile_pipeline(
     math_policy: Any = None,
     native: bool | None = None,
 ) -> CompiledPipeline:
-    """Compile a :class:`Pipeline` into a single-entrypoint C or Wasm binary."""
+    """Compile a :class:`Pipeline` into a single-entrypoint C or Wasm binary.
+
+    ``sizes`` and ``size_hints`` plan the memory ahead of the first call. They do not
+    limit the calls: the arrays decide what is computed.
+    """
+    options = {
+        "target": target, "alignment": alignment, "opt_level": opt_level,
+        "simd128": simd128, "relaxed_simd": relaxed_simd, "fast_math": fast_math,
+        "math_policy": math_policy, "native": native,
+    }
+    built = _build_pipeline(pipeline, sizes=sizes, **options)
+    if built.static_arena_plan is not None:
+        built._unplanned = functools.partial(
+            _build_pipeline, pipeline, sizes=None, planned=False, **options
+        )
+    return built
+
+
+def _build_pipeline(
+    pipeline: Pipeline,
+    *,
+    target: str,
+    sizes: Mapping[str, int] | None,
+    alignment: int | None,
+    opt_level: int,
+    simd128: bool,
+    relaxed_simd: bool,
+    fast_math: bool,
+    math_policy: Any,
+    native: bool | None,
+    planned: bool = True,
+) -> CompiledPipeline:
+    """:func:`compile_pipeline`, with the places of the buffers fixed or computed."""
     import ctypes
     import tempfile
 
     c_source, sig_params, static_plan = _emit_pipeline_c_bundle(
         pipeline, target=target, sizes=sizes, alignment=alignment,
-        simd128=simd128, relaxed_simd=relaxed_simd,
+        simd128=simd128, relaxed_simd=relaxed_simd, planned=planned,
     )
 
     if target == "wasm":
