@@ -1,4 +1,4 @@
-"""``Schedule.register_tile``: sums of a loop side by side, in registers (#859).
+"""``Schedule.tile_sums``: sums of a loop side by side, in registers (#859).
 
 Each kernel is compared bit for bit with the same Python code, on lengths that are
 zero, shorter than a tile, a whole number of tiles, and neither.
@@ -100,7 +100,7 @@ LENGTHS = (0, 1, 3, 4, 5, 8, 11)
 
 @pytest.mark.parametrize("threads", [False, True])
 def test_a_box_kernel_with_rows_of_neighbours(threads: bool) -> None:
-    tiled = Schedule(translate, target="c").register_tile(translate.i, 4)
+    tiled = Schedule(translate, target="c").tile_sums(translate.i, 4)
     if threads:
         tiled = tiled.parallel(translate.t)
     for modes in LENGTHS:
@@ -115,14 +115,14 @@ def test_the_box_kernel_agrees_with_numpy() -> None:
     for t in range(4):
         for e, j in np.ndindex(len(want["near"][t]), 6):
             dst[t] += T[want["by"][t][e], j] * src[want["near"][t][e], j]
-    tiled = Schedule(translate, target="c").register_tile(translate.i, 4)
+    tiled = Schedule(translate, target="c").tile_sums(translate.i, 4)
     tiled.compiled()(**given)
     np.testing.assert_allclose(given["dst"], dst, rtol=1e-13)
 
 
 def test_the_code_adds_in_registers_and_never_across_them() -> None:
     k = translate
-    code = emit_code(Schedule(k, target="c").register_tile(k.i, 8).parallel(k.t))
+    code = emit_code(Schedule(k, target="c").tile_sums(k.i, 8).parallel(k.t))
     assert "double dst_sum_window[8];" in code
     full, last = code.split("/* final slab")
     lane = r"for \(int64_t i_acc_inner = 0; i_acc_inner <= (.*); \+\+i_acc_inner\)"
@@ -142,14 +142,14 @@ def test_a_whole_number_of_tiles_has_no_last_tile() -> None:
         for i in y.dom:
             y[i] = reduce_sum(A[i, j] * x[j] for j in Fin[n])
 
-    code = emit_code(Schedule(fixed, target="c").register_tile(fixed.i, 8))
+    code = emit_code(Schedule(fixed, target="c").tile_sums(fixed.i, 8))
     assert "slab" not in code and "i_acc_inner <= 7" in code
 
 
 @pytest.mark.parametrize("terms", [0, 1, 6])
 def test_several_sums_and_one_added_to_what_is_there(terms: int) -> None:
     k = two_sums
-    tiled = Schedule(k, target="c").register_tile(k.i, 4).parallel(k.i.outer)
+    tiled = Schedule(k, target="c").tile_sums(k.i, 4).parallel(k.i.outer)
     rng = np.random.default_rng(terms)
     for length in LENGTHS:
         _same_as_plain(k, tiled, {
@@ -161,7 +161,7 @@ def test_several_sums_and_one_added_to_what_is_there(terms: int) -> None:
 @pytest.mark.parametrize("loop", ["i", "j"])
 def test_a_loop_with_another_inside_it(loop: str) -> None:
     k = multiply
-    tiled = Schedule(k, target="c").register_tile(getattr(k, loop), 4)
+    tiled = Schedule(k, target="c").tile_sums(getattr(k, loop), 4)
     rng = np.random.default_rng(3)
     for rows, cols in ((0, 3), (3, 0), (4, 5), (7, 8), (9, 2)):
         _same_as_plain(k, tiled, {
@@ -172,7 +172,7 @@ def test_a_loop_with_another_inside_it(loop: str) -> None:
 
 def test_the_facts_hold_and_each_step_is_recorded() -> None:
     k = translate
-    tiled = Schedule(k, target="c").register_tile(k.i, 8)
+    tiled = Schedule(k, target="c").tile_sums(k.i, 8)
     assert not [fact for fact in tiled.facts() if fact.status.value == "refuted"]
     assert [step[0] for step in tiled._steps] == [
         "expand_reduction", "split", "split", "split", "interchange", "fuse",
@@ -188,7 +188,7 @@ def test_the_report_names_the_step_without_a_rule(monkeypatch) -> None:
         for i in Fin[n]:
             y[i] = reduce_sum(A[i, j] * x[j] for j in Fin[m])
 
-    said = Schedule(matvec, target="c").register_tile(matvec.i, 4).certify().steps
+    said = Schedule(matvec, target="c").tile_sums(matvec.i, 4).certify().steps
     # the sum in an array, its loops, the tiles, and then the registers
     assert [each.verdict for each in said] == [
         "not certified", "not checked", "not checked", "not certified"
@@ -217,12 +217,12 @@ def _refused(k, step, says: str, error: type[Exception] = ValueError) -> None:
 
 def test_rows_of_their_own_are_refused() -> None:
     k = translate
-    _refused(k, lambda s: s.register_tile(k.t, 8), "has other terms for each")
+    _refused(k, lambda s: s.tile_sums(k.t, 8), "has other terms for each")
 
 
 def test_the_loop_of_a_sum_is_refused() -> None:
     k = translate
-    _refused(k, lambda s: s.register_tile(k.j, 8), "Name the loop of the statement")
+    _refused(k, lambda s: s.tile_sums(k.j, 8), "Name the loop of the statement")
 
 
 def test_a_loop_without_a_sum_is_refused() -> None:
@@ -231,7 +231,7 @@ def test_a_loop_without_a_sum_is_refused() -> None:
         for i in Fin[n]:
             y[i] = x[i]
 
-    _refused(copy, lambda s: s.register_tile(copy.i, 8), r"use|write vectorize")
+    _refused(copy, lambda s: s.tile_sums(copy.i, 8), r"use|write vectorize")
 
 
 def test_statements_with_other_loops_inside_are_refused() -> None:
@@ -251,10 +251,10 @@ def test_statements_with_other_loops_inside_are_refused() -> None:
             d[i] = 1.0
 
     _refused(
-        both, lambda s: s.register_tile(both.i, 4),
+        both, lambda s: s.tile_sums(both.i, 4),
         r"d\[i\] = 1.0 .* and Y\[i, j\] = .* in a loop of its own",
     )
-    fast = Schedule(apart, target="c").register_tile(apart.i[0], 4)
+    fast = Schedule(apart, target="c").tile_sums(apart.i[0], 4)
     _same_as_plain(apart, fast, {
         "A": np.arange(50.0).reshape(5, 5, 2), "Y": np.zeros((5, 5)), "d": np.zeros(5),
     })
@@ -268,15 +268,15 @@ def test_a_sum_of_an_earlier_iteration_is_refused() -> None:
                 y[i] = y[i - 1] + reduce_sum(A[i, j] for j in Fin[n])
 
     _refused(
-        carried, lambda s: s.register_tile(carried.i, 4), "illegal", IllegalCast
+        carried, lambda s: s.tile_sums(carried.i, 4), "illegal", IllegalCast
     )
 
 
 def test_other_targets_and_widths_are_refused() -> None:
     k = translate
-    _refused(k, lambda s: s.register_tile(k.i, 1), "2 or more")
+    _refused(k, lambda s: s.tile_sums(k.i, 1), "2 or more")
     with pytest.raises(ValueError, match="target='c'"):
-        Schedule(k, target="opencl").register_tile(k.i, 8)
+        Schedule(k, target="opencl").tile_sums(k.i, 8)
 
 
 # }}}
@@ -305,6 +305,6 @@ def test_a_sum_inside_a_moved_loop_follows_it() -> None:
 
 def test_no_compiler_warning_about_the_last_tile(capfd) -> None:
     k = translate
-    schedule = Schedule(k, target="c").register_tile(k.i, 8).parallel(k.t)
+    schedule = Schedule(k, target="c").tile_sums(k.i, 8).parallel(k.t)
     _same_as_plain(k, schedule, _boxes(3, 11))
     assert "warning" not in capfd.readouterr().err

@@ -32,7 +32,7 @@ All notable changes to loopty are recorded here. The format follows
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
-- **`register_tile(k.i, 8)` runs eight iterations of a loop side by side inside their
+- **`tile_sums(k.i, 8)` runs eight iterations of a loop side by side inside their
   sums** (#859, `docs/host-vectors.md`), also where the sums run over rows of different
   lengths. The eight sums are a small array that fits in registers, no sum is added up
   across lanes, and the result has the same bits as before. The last tile has code of its own.

@@ -294,9 +294,9 @@ STEPS: dict[str, Step] = {
             for name in x.sums for out in x.parts.written
         ),
     ],
-    "register_tile": lambda x: [
-        *_each_loop("s.register_tile({loop}, {w})")(x),
-        *_each_loop("s.register_tile({loop}, 4).parallel({loop}.outer)")(x),
+    "tile_sums": lambda x: [
+        *_each_loop("s.tile_sums({loop}, {w})")(x),
+        *_each_loop("s.tile_sums({loop}, 4).parallel({loop}.outer)")(x),
     ],
     "reorder": _each_pair("s.reorder({b}, {a})"),
     "retarget": _each_loop("s.split({loop}, {w}).retarget('opencl').retarget('c')"),

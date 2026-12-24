@@ -160,7 +160,7 @@ def translate(
             )
 
 k = translate
-fast = Schedule(k, target="c").register_tile(k.i, 8).parallel(k.b)
+fast = Schedule(k, target="c").tile_sums(k.i, 8).parallel(k.b)
 rows = np.array([0, 2, 3])  # box 0 has two neighbors, and box 1 has one
 dst = np.empty((2, 11))
 fast.compiled()(
@@ -170,7 +170,7 @@ fast.compiled()(
 assert (dst == [[22.0], [11.0]]).all()
 ```
 
-`register_tile(k.i, 8)` runs eight `i` at a time inside the loops over neighbors and
+`tile_sums(k.i, 8)` runs eight `i` at a time inside the loops over neighbors and
 modes. Their sums are in `double dst_sum_window[8]`, which a compiler can keep in one or
 two registers:
 
@@ -187,7 +187,7 @@ tiles, whose loops always have eight.
 
 Loopty puts this together from `expand_reduction`, `split`, `interchange`, `fuse`,
 `contract` and `simd`. `print(fast)` shows them, and each one is checked. Name a loop
-whose iterations sum over the same terms. `register_tile(k.b, 8)` is refused, because
+whose iterations sum over the same terms. `tile_sums(k.b, 8)` is refused, because
 each box has other neighbors. An output whose own rows have different lengths is refused
 too. The loop pays off where `T` is stored with `i` last, as here, so that eight values
 stand next to each other.

@@ -2391,19 +2391,19 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         finally:
             _REPLAYED_AT.reset(token)
 
-    def register_tile(self, loop: Any, width: int) -> Schedule:
+    def tile_sums(self, loop: Any, width: int) -> Schedule:
         """Run ``width`` iterations of ``loop`` side by side, inside their sums.
 
-        ``register_tile(k.i, 8)`` keeps the ``reduce_sum`` of each of eight iterations
+        ``tile_sums(k.i, 8)`` keeps the ``reduce_sum`` of each of eight iterations
         in a lane of a small array, ``double y_sum[8]``, and runs the loops of the sum
         around the lanes. Nothing is added up across lanes, and each sum adds its terms
         in the order of the source. It is short for :meth:`expand_reduction` with
         ``into``, :meth:`split`, :meth:`interchange`, :meth:`fuse`, :meth:`contract`
         and :meth:`simd`. Take it before :meth:`parallel`.
         """
-        from loopty.schedule.register_tile import register_tile
+        from loopty.schedule.tile_sums import tile_sums
 
-        text = f"register_tile({loop!r}, {width!r})"
+        text = f"tile_sums({loop!r}, {width!r})"
         if isinstance(width, bool) or not isinstance(width, int) or width < 2:
             raise ValueError(
                 f"{text}: the width is a number of lanes, 2 or more, such as 8"
@@ -2415,7 +2415,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             )
         token = _REPLAYED_AT.set(_called_at())
         try:
-            return register_tile(self, loop, width, text)
+            return tile_sums(self, loop, width, text)
         finally:
             _REPLAYED_AT.reset(token)
 

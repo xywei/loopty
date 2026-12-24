@@ -1007,7 +1007,7 @@ NO_RULE = {
     "beside": "it runs calls at the same time in groups of their own",
     "fuse_stages": "it is a `fuse`, then a `contract` of the arrays in between",
     "precision": "it computes with other types",
-    "register_tile": "it is an `expand_reduction` and steps on the loops, then a "
+    "tile_sums": "it is an `expand_reduction` and steps on the loops, then a "
     "`contract` of the sums",
     "specialize": "it starts from another kernel",
     "tile_waterfall": "it gives a statement a loop for each part of its domain",

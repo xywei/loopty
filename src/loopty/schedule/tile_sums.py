@@ -1,6 +1,6 @@
-"""Tiles whose sums stay in registers: ``Schedule.register_tile``.
+"""Tiles whose sums stay in registers: ``Schedule.tile_sums``.
 
-``register_tile(k.i, 8)`` runs eight iterations of a loop side by side, inside the
+``tile_sums(k.i, 8)`` runs eight iterations of a loop side by side, inside the
 loops of the sums each iteration has. It is a composition: every step here is a method
 of :class:`~loopty.schedule.Schedule`, with the check that method makes.
 """
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from loopty.schedule.schedule import Schedule
 
 
-def register_tile(schedule: Schedule, loop: Any, width: int, text: str) -> Schedule:
+def tile_sums(schedule: Schedule, loop: Any, width: int, text: str) -> Schedule:
     """``schedule`` with ``width`` iterations of ``loop`` side by side in its sums."""
     name = schedule._loop(loop, text)
     if name not in schedule._order:
@@ -27,7 +27,7 @@ def register_tile(schedule: Schedule, loop: Any, width: int, text: str) -> Sched
             f"{text}: {loop!r} is the loop of a sum. Name the loop of the statement "
             "around it, whose iterations each have a sum of their own"
         )
-    schedule._term_step_refused(text, "register_tile")
+    schedule._term_step_refused(text, "tile_sums")
     term = schedule._term
     #: How many loops each statement has around the tiled one.
     around = {
