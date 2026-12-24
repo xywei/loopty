@@ -7,7 +7,6 @@ import re
 from fractions import Fraction
 from pathlib import Path
 
-import mpmath
 import numpy as np
 import pytest
 from lanky.prelude import Nat
@@ -16,6 +15,11 @@ import loopty.derive.downward as downward
 from loopty import Arr, Fin, Schedule, emit_code, kernel, require
 from loopty.derive import DerivationRefusal, downward_start
 from loopty.ir.trace import TraceError
+
+try:
+    import mpmath
+except ImportError:
+    mpmath = None
 
 F = np.float64
 PAGE = Path(__file__).resolve().parents[1] / "docs" / "recurrences.md"
@@ -55,12 +59,16 @@ def worst(one_step, start: int, last: int, points, wanted) -> mpmath.mpf:
     return out
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def digits():
+    """Sixty digits, for the tests that compare with a reference."""
+    if mpmath is None:
+        pytest.skip("mpmath is not installed")
     with mpmath.workdps(60):
         yield
 
 
+@pytest.mark.usefixtures("digits")
 @pytest.mark.parametrize("last, top", [(0, 4), (4, 1), (8, 4), (8, 9), (32, 9)])
 @pytest.mark.parametrize("tol", [1e-6, 1e-15])
 def test_the_start_keeps_the_tolerance(last: int, top: int, tol: float) -> None:
@@ -78,6 +86,7 @@ def test_the_start_keeps_the_tolerance(last: int, top: int, tol: float) -> None:
             assert worst(one_step, found.index - 3, last, points, wanted) > tol
 
 
+@pytest.mark.usefixtures("digits")
 def test_the_unscaled_recurrence_starts_as_well() -> None:
     found = downward_start(plain, last=8, tol=1e-15, bound=1, z=(1, 2))
 
@@ -113,6 +122,7 @@ def test_a_loop_that_starts_at_the_last_index_would_not_store_it() -> None:
     assert found.index == 9
 
 
+@pytest.mark.usefixtures("digits")
 def test_a_recurrence_whose_tail_does_not_shrink_has_no_start() -> None:
     def chebyshev(n, x, y1, y2):
         return 2 * x * y1 - y2
@@ -135,6 +145,7 @@ def test_a_recurrence_whose_tail_does_not_shrink_has_no_start() -> None:
     assert "A solution that grows with n has no such bound" in str(found)
 
 
+@pytest.mark.usefixtures("digits")
 def test_a_range_where_the_division_has_no_bound_needs_the_word_of_the_caller() -> None:
     """y[0] is close to sin(z) / z, which is 0 at z = pi."""
     given = dict(last=8, tol=1e-15, bound=1)
@@ -147,6 +158,7 @@ def test_a_range_where_the_division_has_no_bound_needs_the_word_of_the_caller() 
     assert worst(step, said.index, 8, points, f) <= 1e-15
 
 
+@pytest.mark.usefixtures("digits")
 def test_where_y0_is_small_the_loop_can_divide_by_y1() -> None:
     def above(n, z2, y1, y2):
         return step(n + 1, z2, y1, y2)
@@ -275,6 +287,7 @@ def _bessel(plan, start: int, last: int = 8) -> np.ndarray:
     return np.abs(y - want).max()
 
 
+@pytest.mark.usefixtures("digits")
 def test_the_kernel_gives_the_bessel_functions_in_fp64() -> None:
     start = downward_start(step, last=8, tol=1e-15, bound=1, z2=(0, 4)).index
     window = Schedule(bessel, target="c").ring_buffer(bessel.t, bessel.n[0])
