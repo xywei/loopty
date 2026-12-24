@@ -45,6 +45,10 @@ did not build.
   was a NumPy number, and a Python `complex` was refused. `compiled()`, `prepare()`,
   `launch(None, ...)`, `batch()` and `fast_path()` were affected. OpenCL and
   `compile_c()` were right.
+- **`compile_c()` and WebAssembly kernels read past the end of an array** that was
+  shorter than its type states, as with 3 columns for `Fin[8]` (#863). They also took a
+  size that contradicts the arrays, and `n=3` with arrays of 6 computed 3 cells. Both
+  are refused, and so is a length other than `(n + 3) // 4` where the type states that.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
   loops, sums, calls and `require()` of one body could go to the trace of another
   thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,

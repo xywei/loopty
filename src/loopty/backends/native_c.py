@@ -1229,8 +1229,8 @@ class NativeCKernel:
             merged[pname] = val
         return merged
 
-    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
-        assert self._contract is not None
+    def _supplied(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
+        """The arguments by parameter, rows given in two parts put together."""
         from loopty.backends.compiled import Rows
 
         supplied: dict[str, Any] = {}
@@ -1245,9 +1245,13 @@ class NativeCKernel:
                 ):
                     val = Rows(val, offsets=kwargs[off_name])
             supplied[pname] = val
+        return supplied
+
+    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
+        assert self._contract is not None
         self._contract.check(
             self._term_params,
-            supplied,
+            self._supplied(kwargs),
             self._ragged_map,
             self._written_names,
         )
@@ -1456,7 +1460,12 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
-        from loopty.ir.contract import argument_array, stored_number
+        from loopty.ir.contract import (
+            argument_array,
+            shape_checks,
+            stated_shapes,
+            stored_number,
+        )
 
         if self._has_contract_checks:
             self._validate_contract(kwargs)
@@ -1484,6 +1493,7 @@ class NativeCKernel:
                             arr.dtype,
                             arr.flags.writeable,
                             off_shape,
+                            getattr(val, "domain", None),
                         )
                     )
                 else:
@@ -1507,6 +1517,9 @@ class NativeCKernel:
             if not has_overrides:
                 self._verify_size_consistency(unwrapped)
             sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
+            supplied = self._supplied(kwargs)
+            shape_checks(self._term_params, supplied, sizes_map)
+            stated_shapes(self._term_params, supplied, sizes_map)
 
         if self._size_conditions:
             from loopty.ir.contract import resolve_sizes

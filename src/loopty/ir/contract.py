@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from math import prod
 from typing import Any
 
 import numpy as np
@@ -55,6 +56,7 @@ __all__ = [
     "resolve_sizes",
     "scalar_parameters",
     "shape_checks",
+    "stated_shapes",
     "shared_sizes",
     "shared_storage_message",
     "sizes_not_negative",
@@ -1693,6 +1695,40 @@ def shared_sizes(
                     "arguments that share a size must agree on it"
                 )
             first.setdefault(expr.name, name)
+
+
+def stated_shapes(
+    types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
+) -> None:
+    """Refuse an array that does not hold the cells its type states, where it does.
+
+    For the code that loopty calls itself, C and WebAssembly. loopy checks its own
+    calls, and refuses every other shape. The code strides over the stated shape. It
+    finds the same cells in an array that is longer along its first axis alone, and in
+    one that has them all in a row.
+    """
+    for name, typ in types.items():
+        if not isinstance(typ, ArrType) or typ.domain is not None or any(typ.ragged):
+            continue
+        value = supplied.get(name)
+        shape = _index_shape(value, typ)
+        # domain_arguments refuses an array over a domain in words of its own.
+        if shape is None or (isinstance(value, Arr) and value.domain is not None):
+            continue
+        lengths = [
+            int(axis) if isinstance(axis, int | np.integer) else _length_at(axis, sizes)
+            for axis in typ.axes
+        ]
+        if not lengths or None in lengths:
+            continue
+        stated = tuple(max(int(length or 0), 0) for length in lengths)
+        cells, has = prod(stated), prod(shape)
+        longer = shape[1:] == stated[1:] and shape[:1] >= stated[:1]
+        if not (longer or has == cells or (len(shape) == 1 and has >= cells)):
+            raise ValueError(
+                f"shape mismatch: {name} has shape {shape}, and its type states "
+                f"{stated}"
+            )
 
 
 def shape_checks(

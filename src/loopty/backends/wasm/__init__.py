@@ -1353,6 +1353,7 @@ def _bind_wasm_arguments(
         given_sizes,
         resolve_sizes,
         shape_checks,
+        stated_shapes,
         stored_number,
     )
 
@@ -1368,6 +1369,7 @@ def _bind_wasm_arguments(
     if term is not None:
         sizes.update(given_sizes(supplied))
         shape_checks(dict(term.params), supplied, sizes)
+        stated_shapes(dict(term.params), supplied, sizes)
     if term is not None and term.size_conditions:
         from loopty.ir.size_conditions import check_size_conditions
 
