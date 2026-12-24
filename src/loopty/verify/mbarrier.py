@@ -43,7 +43,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 if TYPE_CHECKING:
     from lanky.ledger import Fact
 
-
 __all__ = [
     "Barrier",
     "BarrierProtocolError",
