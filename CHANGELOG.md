@@ -47,6 +47,16 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
+  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
+  read and wrote past its end. The shapes are compared for all sizes now, for every
+  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
+  1.` A stage with its own name for the length takes the one that the buffer has, also
+  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
+  smaller than its shape.
+- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+  was taken for `2*(n//3)`.
 - **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
   `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
   consumers waited for ever. It now also arrives. The kernel also lacked

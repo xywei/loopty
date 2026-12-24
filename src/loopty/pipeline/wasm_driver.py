@@ -544,17 +544,14 @@ def _classify_weight_names(
 def _pipeline_kernel_temp_specs(
     pipeline: Pipeline, sizes: Mapping[str, int]
 ) -> list[tuple[str, int, str, tuple[int, ...], int]]:
+    from loopty.pipeline.arena import _sizes_at
+
     out: list[tuple[str, int, str, tuple[int, ...], int]] = []
     for flat in pipeline._flat_stages:
         if not getattr(flat.term, "temporaries", ()):
             continue
         smap = pipeline._stage_size_maps.get(flat.index, {})
-        local_sizes = dict(sizes)
-        for stage_p, canon_p in smap.items():
-            if canon_p in sizes:
-                local_sizes[stage_p] = sizes[canon_p]
-            elif canon_p.isdigit():
-                local_sizes[stage_p] = int(canon_p)
+        local_sizes = {**sizes, **_sizes_at(smap, sizes)}
         for tname, ttype in flat.term.temporaries:
             dt_name = _dtype_name(ttype.dtype)
             shape = tuple(_eval_extent(ax, local_sizes) for ax in ttype.axes)

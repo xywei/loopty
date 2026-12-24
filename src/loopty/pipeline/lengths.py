@@ -1,0 +1,180 @@
+"""Whether two stages give one buffer the same shape, for all sizes.
+
+The stage that writes a buffer and the stage that reads it declare its lengths
+apart from each other. :func:`compare` asks isl whether two lengths are equal for
+every size, and finds the smallest sizes where they are not.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import islpy as isl
+import pymbolic.primitives as prim
+
+from loopty.pipeline.expr import parse_dim
+
+__all__ = ["Difference", "compare", "parsed", "size_names"]
+
+_PARAM = isl.dim_type.param
+#: How far to look for sizes where isl cannot say, and to name those that agree.
+_TRIED = 7
+_MOST_NAMES = 5
+_LISTED = 40
+
+
+@dataclass(frozen=True)
+class Difference:
+    """Two lengths that differ at ``sizes``, or that nobody can compare."""
+
+    sizes: Mapping[str, int]
+    lengths: tuple[int, int] | None
+    agree: str
+
+    def __str__(self) -> str:
+        if self.lengths is None:
+            return (
+                "loopty cannot tell whether they are equal for all sizes. Write the "
+                "same length on both sides"
+            )
+        one, other = self.lengths
+        at = " and ".join(f"{name} = {value}" for name, value in self.sizes.items())
+        at = f" at {at}" if at else ""
+        return f"{one} and {other}{at}. {self.agree}"
+
+
+def parsed(length: Any) -> Any:
+    """A length over names. A pipeline may write it as text."""
+    return parse_dim(length) if isinstance(length, str) else length
+
+
+def size_names(length: Any) -> frozenset[str]:
+    """The sizes a length depends on."""
+    from loopty.ir.flow import variables_in
+
+    length = parsed(length)
+    if not isinstance(length, prim.ExpressionNode):
+        return frozenset()
+    return frozenset(variables_in(length))
+
+
+def compare(one: Any, other: Any) -> Difference | None:
+    """The smallest sizes where two lengths differ, or ``None`` if there are none."""
+    from lanky.terms import structurally_equal
+
+    one, other = parsed(one), parsed(other)
+    if structurally_equal(one, other):
+        return None
+    names = sorted(size_names(one) | size_names(other))
+    space = f"[{', '.join(names)}] -> " if names else ""
+    sizes = " and ".join(f"{name} >= 0" for name in names) or "true"
+    try:
+        lengths = [_isl_text(length) for length in (one, other)]
+        differ, agree = (
+            isl.Set(
+                f"{space}{{ : {sizes} and "
+                f"max(0, {lengths[0]}) {relation} max(0, {lengths[1]}) }}"
+            )
+            for relation in ("!=", "=")
+        )
+    except (isl.Error, ValueError):
+        return _tried(one, other, names)
+    if differ.is_empty():
+        return None
+    at = _smallest(differ, names)
+    return Difference(at, (_at(one, at), _at(other, at)), _where(agree, names))
+
+
+def _isl_text(length: Any) -> str:
+    from loopty.ir.idx import isl_expr
+
+    if isinstance(length, prim.Min | prim.Max):
+        name = "min" if isinstance(length, prim.Min) else "max"
+        return f"{name}({', '.join(_isl_text(child) for child in length.children)})"
+    return isl_expr(length)
+
+
+def _at(length: Any, sizes: Mapping[str, int]) -> int:
+    from lanky.terms import evaluate
+
+    return max(0, int(evaluate(length, dict(sizes))))
+
+
+def _smallest(differ: isl.Set, names: Sequence[str]) -> dict[str, int]:
+    """The sizes in ``differ`` with the smallest sum, the first names first."""
+    count = len(names)
+    points = isl.Set.from_params(differ)
+    if not count:
+        return {}
+    points = points.move_dims(isl.dim_type.set, 0, _PARAM, 0, count)
+    total = " + ".join(f"s{k}" for k in range(count))
+    cells = ", ".join(f"s{k}" for k in range(count))
+    order = isl.Map(f"{{ [{cells}] -> [{total}, {cells}] }}")
+    first = points.apply(order).lexmin().sample_point()
+    return {
+        name: first.get_coordinate_val(isl.dim_type.set, k + 1).to_python()
+        for k, name in enumerate(names)
+    }
+
+
+def _where(agree: isl.Set, names: Sequence[str]) -> str:
+    """For which sizes two lengths agree, in words."""
+    if agree.is_empty():
+        return "They agree for no size"
+    if len(names) != 1:
+        return "They agree only for some sizes"
+    (name,) = names
+    points = isl.Set.from_params(agree).move_dims(isl.dim_type.set, 0, _PARAM, 0, 1)
+    listed = [
+        at
+        for at in range(_LISTED)
+        if not points.intersect(isl.Set(f"{{ [{at}] }}")).is_empty()
+    ]
+    if points.is_bounded() and points.dim_max_val(0).to_python() < _LISTED:
+        return f"They agree only for {name} = {_listing(listed, last=' and ')}"
+    if not listed:
+        return "They agree only for some sizes"
+    text = _listing(listed[:4], last=", ")
+    return f"They agree only for some sizes: {name} = {text}, ..."
+
+
+def _listing(numbers: Sequence[int], *, last: str) -> str:
+    texts = [str(number) for number in numbers]
+    return last.join([", ".join(texts[:-1]), texts[-1]]) if texts[1:] else texts[0]
+
+
+def _tried(one: Any, other: Any, names: Sequence[str]) -> Difference | None:
+    """The answer for lengths with products of sizes, which isl does not take."""
+    from lanky.terms import evaluate
+
+    if len(names) > _MOST_NAMES:
+        return Difference({}, None, "")
+    same = _is_polynomial(one) and _is_polynomial(other)
+    tried = itertools.product(range(_TRIED), repeat=len(names))
+    for values in sorted(tried, key=lambda at: (sum(at), at)):
+        at = dict(zip(names, values, strict=True))
+        if _at(one, at) != _at(other, at):
+            lengths = _at(one, at), _at(other, at)
+            return Difference(at, lengths, "They agree only for some sizes")
+        same = same and evaluate(one, at) == evaluate(other, at)
+    # Two polynomials that agree at more points than their degree are the same one.
+    if same and max(_degree(one), _degree(other)) < _TRIED:
+        return None
+    return Difference({}, None, "")
+
+
+def _is_polynomial(length: Any) -> bool:
+    if isinstance(length, prim.Sum | prim.Product):
+        return all(_is_polynomial(child) for child in length.children)
+    return isinstance(length, int | prim.Variable)
+
+
+def _degree(length: Any) -> int:
+    if isinstance(length, prim.Sum):
+        return max(_degree(child) for child in length.children)
+    if isinstance(length, prim.Product):
+        return sum(_degree(child) for child in length.children)
+    return 0 if isinstance(length, int) else 1
