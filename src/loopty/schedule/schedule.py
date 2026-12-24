@@ -263,6 +263,11 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         if target is None:
             target = "c"
         self._source = kernel
+        #: What the steps are taken on again, by retarget() for example. A step such
+        #: as batch() makes a source of its own, which has the step already.
+        self._first_source = kernel
+        #: How many of the steps the source has already.
+        self._source_steps = 0
         self._parent_source = _parent_source
         self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
@@ -432,6 +437,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._precision_runtime: Any = None
         #: What :meth:`split_complex` split, by which a call takes complex arrays.
         self._split_complex_meta: Any = getattr(kernel, "_split_complex_meta", None)
+        self._storage_metas: tuple[Any, ...] = ()
         self._derivation_facts: tuple[Any, ...] = tuple(
             getattr(kernel, "_derivation_facts", ())
         )
@@ -467,7 +473,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         plan = schedule._workgroup_plan
         if plan is not None:
             base = Schedule(
-                plan.base._source,
+                plan.base._first_source,
                 target=schedule._target if target is None else target,
                 sizes=dict(schedule._sizes) if sizes is None else sizes,
             )
@@ -481,7 +487,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             )
         else:
             out = Schedule(
-                schedule._source,
+                schedule._first_source,
                 target=schedule._target if target is None else target,
                 sizes=dict(schedule._sizes) if sizes is None else sizes,
             )
@@ -701,9 +707,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             inner = SymmetryGuardedCompiled(
                 inner, sym_guards, tuple(self._term.param_names)
             )
-        from loopty.schedule.split_complex import taking_complex
+        from loopty.schedule.split_complex import taking_arguments
 
-        return taking_complex(inner, self)
+        return taking_arguments(inner, self)
 
     def compile(
         self,
@@ -772,7 +778,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     extra_flags=extra_flags,
                 )
         from loopty.backends.native_c import compile_native_c
-        from loopty.schedule.split_complex import taking_complex
+        from loopty.schedule.split_complex import taking_arguments
 
         compiled = compile_native_c(
             self,
@@ -788,7 +794,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             extra_flags=extra_flags,
             explicit_cc=explicit_cc,
         )
-        return taking_complex(compiled, self)
+        return taking_arguments(compiled, self)
 
     def launch(
         self,
@@ -867,13 +873,14 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Schedule:
         """Replay this schedule onto a specialized source kernel or program."""
-        if not hasattr(self._source, "specialize"):
+        source = self._first_source
+        if not hasattr(source, "specialize"):
             raise TypeError(
-                f"{self!r}: its source ({type(self._source).__name__}) "
+                f"{self!r}: its source ({type(source).__name__}) "
                 "cannot be specialized"
             )
-        specialized_source = self._source.specialize(mapping, **bindings)
-        if specialized_source is self._source:
+        specialized_source = source.specialize(mapping, **bindings)
+        if specialized_source is source:
             return self
         if self._workgroup_plan is not None:
             plan = self._workgroup_plan
@@ -1604,7 +1611,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def buildable(self) -> tuple[bool, str]:
         """Can this target generate code for this schedule, and if not, why not?"""
         self._ensure_buildable()
-        return (self._unbuildable is None, self._unbuildable or "")
+        reason = self._unbuildable or self._exact_in_float32()
+        return (reason is None, reason or "")
 
     @property
     def unbuildable_step(self) -> str | None:
@@ -1615,26 +1623,132 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def require_buildable(self) -> None:
         """Raise :class:`UnbuildableSchedule` unless code can be generated."""
         self._ensure_buildable()
-        if self._unbuildable is None:
+        reason = self._unbuildable or self._exact_in_float32()
+        if reason is None:
             return
         step = self._unbuildable_step
         lines = [
             f"Error: {self!r} cannot be built for the {self._target} target: "
-            f"{self._unbuildable}",
+            f"{reason}",
         ]
         if step:
             lines.append(f"Where: {step}")
         lines.append(
-            f"Fix: {_unbuildable_fix_hint(self._unbuildable, self._target, step)}"
+            f"Fix: {_unbuildable_fix_hint(reason, self._target, step)}"
         )
         raise UnbuildableSchedule(
             "\n".join(lines),
-            reason=self._unbuildable,
+            reason=reason,
             fact=next(
-                (fact for fact in self._facts if fact.kind == "buildable"), None
+                (fact for fact in self.facts() if fact.kind == "buildable"), None
             ),
             step=step,
         )
+
+    def _left_in_float32(self) -> dict[str, tuple[str, ...]]:
+        """The roundings to float16 this target's code leaves out, by statement."""
+        if self._target not in _GPU_TARGETS or self.__dict__.get("_wmma_specs"):
+            return {}
+        from loopty.ir.promotion import statements_left_in_float32
+
+        unrounded = frozenset(self._float32_scratch())
+        kept = self.__dict__.get("_float32_kept")
+        if kept is None or kept[0] is not self._term or kept[1] != unrounded:
+            found = statements_left_in_float32(self._term, unrounded)
+            kept = self._float32_kept = (self._term, unrounded, found)
+        return kept[2]
+
+    def _float32_scratch(self) -> Iterator[str]:
+        """The float16 arrays that this target's code keeps in float32, or nowhere.
+
+        A window is an array of the kernel's own, and those are declared float.
+        """
+        yield from self._substituted
+        if self._kernel is None:
+            return
+        entry = self._kernel.default_entrypoint
+        for stmt in self._term.stmts:
+            insn = entry.id_to_insn.get(self._lowering.insn_ids.get(stmt.id))
+            for name in () if insn is None else insn.assignee_var_names():
+                held = entry.temporary_variables.get(name)
+                if held is not None and held.address_space in (
+                    lp.AddressSpace.LOCAL, lp.AddressSpace.PRIVATE
+                ):
+                    yield stmt.assignee.array
+
+    def _exact_in_float32(self) -> str | None:
+        """Why an exact array would not get the number the kernel states, if so."""
+        from loopty.ir.trace.reductions import accesses_in
+
+        left = self._left_in_float32()
+        if not left:
+            return None
+        # What reads a number that is rounded differently differs as well.
+        differ = {s.assignee.array for s in self._term.stmts if s.id in left}
+        grew = True
+        while grew:
+            grew = False
+            for stmt in self._term.stmts:
+                read = {a.array for a in accesses_in((stmt.expr, stmt.guard))}
+                if stmt.assignee.array not in differ and read & differ:
+                    differ.add(stmt.assignee.array)
+                    grew = True
+        for name, typ in self._term.array_types.items():
+            exact = getattr(typ.dtype, "exactness", None) == "exact"
+            if name in differ and exact:
+                return (
+                    f"{self._shown_array(name)} is exact, and {self._target} code "
+                    "computes float16 numbers in float32, without the roundings to "
+                    "float16 that NumPy does"
+                )
+        return None
+
+    def _float32_facts(self) -> tuple[Any, ...]:
+        """What the roundings that this target's code leaves out do to each result."""
+        from lanky.ledger import Fact, Status
+
+        def fact(kind: str, about: str, where: str, statement: str, **rest: Any) -> Any:
+            return Fact(
+                id=self._fact_id("cast", (), f"{kind}:float16:{about}"),
+                kind=kind,
+                statement=statement,
+                term=None,
+                where=where or self._kernel_where(),
+                owner=self._term.name,
+                **rest,
+            )
+
+        left = self._left_in_float32()
+        facts = [
+            fact(
+                "exactness",
+                stmt.id,
+                stmt.where,
+                f"{self._target} code computes {self._shown_array(stmt.assignee.array)}"
+                " with other roundings than the kernel: the kernel rounds "
+                f"{_joined(left[stmt.id])} to float16, as NumPy does, and the code "
+                "keeps them in float32",
+                status=Status.DECIDED,
+                decided_by="type",
+                provenance={"target": self._target, "roundings": left[stmt.id]},
+            )
+            for stmt in self._term.stmts
+            if stmt.id in left
+        ]
+        reason = self._exact_in_float32()
+        if reason is not None and self._unbuildable is None:
+            facts.append(
+                fact(
+                    "buildable",
+                    "",
+                    "",
+                    f"{self._target} code can be generated for {self._term.name}",
+                    status=Status.REFUTED,
+                    decided_by="type",
+                    provenance={"target": self._target, "reason": reason},
+                )
+            )
+        return tuple(facts)
 
     def retarget(self, target: str) -> Schedule:
         """The same transformations, checked again against another target."""
@@ -1653,7 +1767,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             if self._examples is not None:
                 out = out.example(**self._examples)
             return out
-        out = Schedule(self._source, target=target, sizes=dict(self._sizes))
+        out = Schedule(self._first_source, target=target, sizes=dict(self._sizes))
         out._made_at = self._made_at
         out = _replaying(out, self._steps, self._steps_at)
         if self._examples is not None:
@@ -5693,7 +5807,14 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         prec_facts = self.__dict__.get("_precision_facts", ())
         pack_facts = self.__dict__.get("_pack_facts", ())
         deriv_facts = self.__dict__.get("_derivation_facts", ())
-        return (*deriv_facts, *rows, *self._facts, *prec_facts, *pack_facts)
+        return (
+            *deriv_facts,
+            *rows,
+            *self._facts,
+            *self._float32_facts(),
+            *prec_facts,
+            *pack_facts,
+        )
 
     def prove_value(self, /, **inputs: Any) -> Any:
         """The right value of the scheduled kernel on small inputs, proved by Lean.
@@ -5978,6 +6099,36 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             k_tile=k_tile,
             name=name,
         )
+
+    def quantize_storage(
+        self,
+        array: Any,
+        storage_dtype: Any = "fp16",
+        *,
+        scale: str | None = "per_row",
+        compute_dtype: Any = "fp32",
+    ) -> Schedule:
+        """Keep an input in ``fp16``, ``bf16`` or ``int8``, and read it as a float.
+
+        ``schedule.quantize_storage(k.w)`` reads ``w_fp16[i, j] * w_scale[i]`` where
+        the kernel says ``w[i, j]``. ``scale`` is ``"per_row"``, one factor for each
+        run of the last index, ``"per_array"``, or ``None``. The build takes ``w``
+        and rounds it at every call, or takes what :meth:`store` made of it once.
+        ``facts()`` and ``precision_report()`` say how far a stored number is from
+        the one it was made from.
+        """
+        from loopty.schedule.quantize_storage import quantize_storage
+
+        return quantize_storage(
+            self, array, storage_dtype=storage_dtype, scale=scale,
+            compute_dtype=compute_dtype,
+        )
+
+    def store(self, **arrays: Any) -> Any:
+        """An array in the storage of :meth:`quantize_storage`, to pass many times."""
+        from loopty.schedule.quantize_storage import store
+
+        return store(self, arrays)
 
     def tile_waterfall(
         self,

@@ -30,6 +30,7 @@ from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.backends.cuda.target import CudaTarget as _BaseCudaTarget
 from loopty.backends.cuda.target import _CudaCode as _BaseCudaCode
+from loopty.backends.fast_math import CUDA_NO_CONTRACTION_NOTE
 from loopty.backends.names import unless_declared
 from loopty.backends.toolchain import compiler_workarounds
 from loopty.ir.contract import array_storage, compiled_storage
@@ -38,6 +39,7 @@ from loopty.ir.operations import (
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
+from loopty.ir.promotion import _c_result
 from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
@@ -86,6 +88,24 @@ def array_dtype(term: Term, name: str, sort: Any) -> np.dtype:
     return dtype
 
 
+class HalfRegistry:
+    """A registry of C types where ``numpy.float16`` has the name ``half``."""
+
+    def __init__(self, wrapped: Any, half: str) -> None:
+        self.wrapped_registry = wrapped
+        self.half = half
+
+    def dtype_to_ctype(self, dtype: Any) -> str:
+        if (isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16) or (
+            isinstance(dtype, np.dtype) and dtype == np.float16
+        ):
+            return self.half
+        return self.wrapped_registry.dtype_to_ctype(dtype)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped_registry, name)
+
+
 class _HostCodeWithoutConditionals(CFamilyASTBuilder):
     """The host code of :class:`InProcessCTarget`, which holds no ``if``."""
 
@@ -116,6 +136,19 @@ class _CExpressions(NumpyArithmetic, ExpressionToCExpressionMapper):
                 if any(a is not b for a, b in zip(index, wide, strict=True)):
                     expr = prim.Subscript(expr.aggregate, wide)
         return super().map_subscript(expr, type_context)
+
+    def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
+        """A cell, converted to ``float`` where the array holds ``float16``."""
+        from loopy.codegen import SeenFunction
+
+        cell = super().make_subscript(array, base_expr, subscript)
+        if getattr(array.dtype, "numpy_dtype", None) != np.float16:
+            return cell
+        self.codegen_state.seen_functions.add(SeenFunction(
+            "loopty_from_fp16", "loopty_from_fp16_uint16",
+            (array.dtype,), (NumpyType(np.float32),),
+        ))
+        return prim.Variable("loopty_from_fp16_uint16")(cell)
 
     def _map_integer_div_operator(self, name: str, *rest: Any) -> Any:
         """loopy's rounding quotient, whose function took a counter as an ``int``.
@@ -621,6 +654,17 @@ class _CCode(CASTBuilder):
             _last_tile_preambles,
         ]
 
+    def emit_assignment(self, codegen_state: Any, insn: Any) -> Any:
+        for name in insn.assignee_var_names():
+            dtype = codegen_state.kernel.get_var_descriptor(name).dtype
+            if getattr(dtype, "numpy_dtype", None) == np.float16:
+                raise LoweringError(
+                    f"the kernel stores into {name}, which is float16: the C target "
+                    "reads float16 arrays and does not store them; make "
+                    f"{name} float32"
+                )
+        return super().emit_assignment(codegen_state, insn)
+
     def emit_sequential_loop(
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
     ):
@@ -1095,9 +1139,57 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
             return super().map_constant(np.float32(expr), type_context)
         return super().map_constant(expr, type_context)
 
+    def map_sum(self, expr: Any, type_context: Any) -> Any:
+        return self._never_fused("add", expr, type_context, super().map_sum)
+
+    def map_product(self, expr: Any, type_context: Any) -> Any:
+        return self._never_fused("mul", expr, type_context, super().map_product)
+
+    def _never_fused(
+        self, operation: str, expr: Any, type_context: Any, plain: Any
+    ) -> Any:
+        """``__dadd_rn(a, b)`` for ``a + b``, where the kernel has an exact result.
+
+        nvcc fuses ``a * b + c`` unless told not to, and never these functions
+        (Mathematical Functions, "Intrinsic Functions", in NVIDIA's CUDA guide).
+        """
+        if CUDA_NO_CONTRACTION_NOTE not in (text for _, text in self.kernel.preambles):
+            return plain(expr, type_context)
+        context = self._literal_context(expr, type_context)
+
+        def c_type(operand: Any) -> np.dtype:
+            if isinstance(operand, int | float) and not isinstance(operand, np.generic):
+                literal = {"d": np.float64, "i": np.int64}.get(context, np.float32)
+                return np.dtype(literal)
+            dtype = self.infer_type(operand).numpy_dtype
+            return np.dtype(np.float32) if dtype == np.float16 else dtype
+
+        first, *rest = expr.children
+        sign = isinstance(first, int | float) and first == -1 and len(rest) == 1
+        if operation == "mul" and sign:
+            # A sign rounds nothing, and fused or not it gives the same number.
+            return plain(expr, type_context)
+        result, dtype = self.rec(first, context), c_type(first)
+        for operand in rest:
+            code, other = self.rec(operand, context), c_type(operand)
+            common = _c_result(dtype, other)
+            assert common is not None
+            dtype = common
+            if dtype.kind == "f":
+                letter = "d" if dtype == np.float64 else "f"
+                result = prim.Variable(f"__{letter}{operation}_rn")(result, code)
+            else:
+                result = type(expr)((result, code))
+        return result
+
 
 class _LooptyCudaCode(_BaseCudaCode):
     """CUDA AST builder with NumPy arithmetic, warp-shuffle, and FP16 conversion."""
+
+    @property
+    def known_callables(self) -> Any:
+        name = "loopty_from_bf16"
+        return super().known_callables | {name: intrinsic_callables(opencl=False)[name]}
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CudaExpressions(codegen_state)

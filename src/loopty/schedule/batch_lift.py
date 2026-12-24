@@ -172,11 +172,12 @@ class TermKernel:
         """Return a precision-refined :class:`TermKernel` with ``Real`` -> ``dtype``."""
         import numpy as np
 
+        from loopty.ir.specialize import in_precision, is_complex_sort
         from loopty.ir.term import ArrType, ScopedTemp
         from loopty.schedule import rewrites
 
         def _is_float_sort(dt: Any) -> bool:
-            if getattr(dt, "name", None) == "Real":
+            if getattr(dt, "name", None) == "Real" or is_complex_sort(dt):
                 return True
             if isinstance(dt, type) and issubclass(dt, np.floating):
                 return True
@@ -191,15 +192,17 @@ class TermKernel:
             if name in per:
                 ndt = per[name]
                 ndt = np.dtype(ndt).type if not isinstance(ndt, type) else ndt
-                return dataclasses.replace(at, dtype=ndt)
+                return dataclasses.replace(at, dtype=in_precision(at.dtype, ndt, name))
             if _is_float_sort(at.dtype):
-                return dataclasses.replace(at, dtype=target_dt)
+                return dataclasses.replace(
+                    at, dtype=in_precision(at.dtype, target_dt, name)
+                )
             return at
 
         new_params = tuple(
             (n, _map_arr(n, t))
             if isinstance(t, ArrType)
-            else ((n, target_dt) if _is_float_sort(t) else (n, t))
+            else (n, in_precision(t, target_dt, n) if _is_float_sort(t) else t)
             for n, t in self._term.params
         )
         new_temps = tuple((n, _map_arr(n, t)) for n, t in self._term.temporaries)
@@ -1117,11 +1120,12 @@ def batch_schedule(
         {"layout": layout, "shared_arrays": tuple(sorted(meta.shared_arrays))},
     )
     text = f"batch({axis_name!r}, {meta.size_sym!r}, layout={layout!r})"
+    out._first_source = schedule._first_source
     out._made_at = schedule._made_at
     out._history = (*schedule._history, text)
     out._steps = (*schedule._steps, recipe)
     out._steps_at = (*schedule._steps_at, _called_at())
-    out._term_steps = len(out._steps)
+    out._term_steps = out._source_steps = len(out._steps)
     out._facts = (*schedule._facts, meta.fact)
     out._batch_meta = meta
     return out

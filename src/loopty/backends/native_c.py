@@ -97,6 +97,7 @@ _C_TYPE_TO_DTYPE_NAME: dict[str, str] = {
     "int16_t": "int16",
     "short": "int16",
     "uint16_t": "uint16",
+    "loopty_fp16_bits": "float16",
     "unsigned short": "uint16",
     "int32_t": "int32",
     "int": "int32",
@@ -122,6 +123,7 @@ _DTYPE_NAME_TO_CTYPES: dict[str, Any] = {
     "uint8": ctypes.c_uint8,
     "int16": ctypes.c_int16,
     "uint16": ctypes.c_uint16,
+    "float16": ctypes.c_uint16,  # the bits: ctypes has no half-precision number
     "int32": ctypes.c_int32,
     "uint32": ctypes.c_uint32,
     "int64": ctypes.c_int64,
@@ -443,6 +445,7 @@ def _dtype_to_c_decl(spec: CParamSpec) -> str:
         "uint8": "uint8_t",
         "int16": "int16_t",
         "uint16": "uint16_t",
+        "float16": "loopty_fp16_bits",
         "int32": "int32_t",
         "uint32": "uint32_t",
         "int64": "int64_t",

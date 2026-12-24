@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import operator
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +17,7 @@ from loopty.ir.contract import (
     compiled_storage,
     native_storage,
 )
+from loopty.ir.description import fast_init_args as init_args
 from loopty.ir.library import library_types
 from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtracted
@@ -942,6 +943,8 @@ class Promotion:
         )
         if name in ("popcount", "clz") and len(operands) == 1:
             return native, (np.dtype(np.int32) if native is not None else None)
+        if name == "from_bf16" and len(operands) == 1:
+            return native, np.dtype(np.float32)
         if name == "isfinite" and len(operands) == 1:
             return native, (np.dtype(np.bool_) if native is not None else None)
         if name in MATH_FUNCTIONS:
@@ -956,3 +959,102 @@ class Promotion:
         if not widths or any(compiled is None for _, compiled in operands):
             return native, None
         return native, np.dtype(np.float32 if max(widths) <= 4 else np.float64)
+
+
+#: Functions whose value is one of their arguments, up to its sign.
+_CHOICES = frozenset({"abs", "fmax", "fmin", "max", "maximum", "min", "minimum"})
+
+
+def _is_number(expr: Any, value: int) -> bool:
+    """Whether ``expr`` is the literal ``value``, of any type."""
+    return isinstance(expr, int | float | np.number) and expr == value
+
+
+def roundings_to_half(
+    promotion: Promotion, expr: Any, stored: bool = False, half: Any = np.float16
+) -> tuple[str, ...]:
+    """The roundings to ``float16`` that numpy does in ``expr`` and a GPU does not.
+
+    The CUDA and OpenCL code loads ``float16`` elements as ``float32`` and computes
+    in ``float32``. A single operation that is ``stored`` in ``float16`` right away
+    is left out: rounding first to 24 bits, which is twice the 11 of ``float16`` and
+    two more, does not change the number.
+    """
+    found: set[str] = set()
+
+    def is_half(node: Any) -> bool:
+        native, compiled = promotion.types(node)
+        return (_one_dtype(native) or compiled) == half
+
+    def visit(node: Any, stored: bool) -> None:
+        if isinstance(node, Reduction):
+            if node.op == "sum" and is_half(node):
+                found.add("each partial sum")
+            visit(node.body, stored and node.op in ("max", "min"))
+            visit(node.clause, False)
+        elif isinstance(node, prim.If):
+            visit(node.condition, False)
+            visit(node.then, stored)
+            visit(node.else_, stored)
+        elif isinstance(node, prim.Call):
+            chooses = getattr(node.function, "name", None) in _CHOICES
+            if not chooses and not stored and is_half(node):
+                found.add("each intermediate result")
+            for parameter in node.parameters:
+                visit(parameter, stored and chooses)
+        elif _negation(node):
+            visit(_subtrahend(node), stored)
+        elif isinstance(node, tuple(_ARITHMETIC)):
+            operands = _operands(node)
+            if isinstance(node, prim.Sum):
+                operands = [each for each in operands if not _is_number(each, 0)]
+            if is_half(node) and len(operands) > (2 if stored else 1):
+                found.add(
+                    "each product"
+                    if isinstance(node, prim.Product)
+                    else "each intermediate result"
+                )
+            for operand in operands:
+                visit(operand, False)
+        elif isinstance(node, prim.ExpressionNode) and not isinstance(
+            node, prim.Subscript | Access
+        ):
+            for part in init_args(node):
+                visit(part, False)
+        elif isinstance(node, tuple | list):
+            for part in node:
+                visit(part, False)
+
+    visit(expr, stored)
+    if "each intermediate result" in found:
+        found.discard("each product")
+    order = ("each product", "each intermediate result", "each partial sum")
+    return tuple(words for words in order if words in found)
+
+
+def statements_left_in_float32(
+    term: Term, unrounded: Collection[str] = ()
+) -> dict[str, tuple[str, ...]]:
+    """The statements of ``term`` with :func:`roundings_to_half`, and which these are.
+
+    ``unrounded`` are the ``float16`` arrays that the code keeps in ``float32``.
+    """
+    promotion = Promotion(term)
+    out: dict[str, tuple[str, ...]] = {}
+    for stmt in term.stmts:
+        name = stmt.assignee.array
+        half = compiled_storage(promotion.arrays[name].dtype) == np.float16
+        words = roundings_to_half(
+            promotion, stmt.expr, half and name not in unrounded
+        )
+        native, compiled = promotion.types(stmt.expr)
+        fits = (_one_dtype(native) or compiled) == np.float16 or (
+            isinstance(stmt.expr, int | float) and np.float16(stmt.expr) == stmt.expr
+        )
+        if half and name in unrounded and not fits:
+            words = (*words, "each value it stores")
+        guarded = roundings_to_half(promotion, stmt.guard)
+        words = tuple(dict.fromkeys((*words, *guarded)))
+        if words:
+            out[stmt.id] = words
+    return out
