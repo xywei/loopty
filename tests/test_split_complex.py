@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from lanky.ledger import Status
 
 from loopty import (
     Arr,
@@ -425,6 +426,18 @@ def test_the_two_sums_can_share_one_loop() -> None:
         got = fresh(given)
         made.compiled()(**got)
         same(got, want, 1e-13)
+
+
+def test_the_formulas_are_tested_and_the_cells_decided() -> None:
+    schedule = Schedule(phased, target="c").split_complex()
+    said = {fact.kind: fact for fact in schedule.facts()}
+    formulas, cells = said["split-complex"], said["split-complex-cells"]
+    assert formulas.status is Status.TESTED
+    assert "not proved" in formulas.statement and "exact" not in formulas.statement
+    assert cells.status is Status.DECIDED and "formula" not in cells.statement
+    step = derive(phased).split_complex().steps[-1]
+    assert step.status == "tested"
+    assert not derive(phased).split_complex().report().all_proved
 
 
 def test_the_page_runs() -> None:

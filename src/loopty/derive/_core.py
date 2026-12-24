@@ -453,12 +453,12 @@ class Derivation:
             target="*",
             axis=None,
             proof_mode="algebraic",
-            status="decided",
+            status="tested",
             summary=(
                 f"split complex symbols {sorted(meta.split_map)} into real-split "
                 "SoA (re, im) buffers"
             ),
-            facts=(meta.fact,) if meta.fact is not None else (),
+            facts=(meta.cells, meta.fact),
             metadata={"split_map": dict(meta.split_map)},
         )
         return self._with_step(

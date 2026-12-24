@@ -364,7 +364,7 @@ def test_split_complex_c128_and_symbolic_complex_parity() -> None:
         s_sc = Schedule(knl, target="c").split_complex()
         _assert_zero_refuted(s_sc)
         assert any(
-            f.kind == "split-complex" and f.status == Status.DECIDED
+            f.kind == "split-complex" and f.status == Status.TESTED
             for f in s_sc.facts()
         )
         # Composes with .split() + .vectorize() on the real-split schedule!
