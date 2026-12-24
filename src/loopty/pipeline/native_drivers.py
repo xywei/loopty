@@ -867,6 +867,7 @@ def emit_cuda_driver(
         _format_c_literal,
         _numpy_dtype_to_c,
         _resolve_binding_c_offset,
+        _shape_expr_to_c,
     )
     from loopty.schedule import Schedule
     from loopty.verify.decided import check_basis
@@ -1077,7 +1078,7 @@ def emit_cuda_driver(
                         ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
                         call_args.append(f"({ctype})({target})")
                 else:
-                    mapped = stage_smap.get(aname, aname)
+                    mapped = _shape_expr_to_c(stage_smap.get(aname, aname), {})
                     ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
                     call_args.append(f"({ctype})({mapped})")
 
