@@ -9,7 +9,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from loopty import Arr, Complex, Fin, Int, Real, Schedule, kernel
+from loopty import Arr, Complex, Fin, Int, Real, Schedule, kernel, program
+from loopty.pipeline.arena import pipeline_from_program
 from loopty.schedule.guards import Divisible
 
 
@@ -31,6 +32,11 @@ def two(
 ):
     for i in y.dom:
         y[i] = a * s + b * k
+
+
+@program
+def steps(c: Complex, z: Arr[Fin[n], Complex], y: Arr[Fin[n], Complex]):
+    scaled(c, z, y)
 
 
 NUMBERS = [
@@ -91,3 +97,54 @@ def test_in_single_precision() -> None:
         np.testing.assert_allclose(
             y, (value * value * x).imag + (value * x).real, rtol=1e-6
         )
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        lambda s: s.split_complex().compiled(),
+        lambda s: s.split_complex().compile_c(),
+        lambda s: s.batch("rhs", 1).compile_c(),
+    ],
+    ids=["split", "split, native C", "batched, native C"],
+)
+def test_after_a_step(how: Any, request: pytest.FixtureRequest) -> None:
+    batched = "batched" in request.node.name
+    for k in (scaled, of_reals):
+        run = how(Schedule(k))
+        for c in NUMBERS:
+            want, got = arrays(k), arrays(k, batched=batched)
+            k(c=c, **want)
+            run(c=c, **got)
+            np.testing.assert_allclose(got["y"].ravel(), want["y"], rtol=1e-14)
+
+
+@pytest.mark.parametrize("how", ["compiled", "batch", "dispatch", "pipeline"])
+def test_on_an_opencl_device(how: str) -> None:
+    cl = pytest.importorskip("pyopencl")
+    import pyopencl.array as device
+
+    try:
+        queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+    except cl.Error as exc:
+        pytest.skip(f"no OpenCL device: {exc}")
+    if not queue.device.double_fp_config:
+        pytest.skip("the OpenCL device lacks binary64")
+    schedule = Schedule(scaled, target="opencl")
+    run = {
+        "compiled": lambda: schedule.compiled(queue),
+        "batch": lambda: schedule.batch("rhs", 1).compiled(queue),
+        "dispatch": lambda: schedule.fast_path(
+            Divisible("n", 2), lambda b: b
+        ).compiled(queue),
+        "pipeline": lambda: pipeline_from_program(steps).compile_opencl(queue),
+    }[how]()
+    for c in NUMBERS:
+        want = arrays(scaled)
+        scaled(c=c, **want)
+        got = {
+            name: device.to_device(queue, a.copy())
+            for name, a in arrays(scaled, batched=how == "batch").items()
+        }
+        run(queue=queue, c=c, **got)
+        np.testing.assert_allclose(got["y"].get().ravel(), want["y"], rtol=1e-14)
