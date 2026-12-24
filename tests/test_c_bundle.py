@@ -425,7 +425,7 @@ def test_what_it_takes(fresh) -> None:
 def test_each_handle_is_cross_checked_with_its_own_flags(
     fresh, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from loopty.verify import cross_check
+    from loopty.backends import cross_check
 
     asked = []
 
