@@ -195,8 +195,8 @@ def _conditioning(wrong: bool) -> Iterable[Any]:
 
     from loopty.verify.precision import check_conditioning
 
-    mat = np.array([[1.0, 0.0], [0.0, 0.0]]) if wrong else np.eye(2)
-    return check_conditioning(mat, name="f").facts
+    mat = np.array([[1.0, 1e39]])
+    return check_conditioning(mat, name="f", dtype="fp32" if wrong else "fp64").facts
 
 
 def _sparse_pack_audit(wrong: bool) -> Iterable[Any]:
@@ -219,9 +219,24 @@ def _sparse_pack(wrong: bool) -> Iterable[Any]:
 
     from loopty.derive.structured import pack_sparse_verified
 
-    mat = np.array([[1.0, 1e-20], [0.0, 1e-20]])
-    mode = "frobenius" if wrong else "relative"
-    return [pack_sparse_verified(mat, tol=1e-14, mode=mode, name="f").certificate]
+    mask = np.eye(2) if wrong else np.ones((2, 2))
+    packed = pack_sparse_verified(
+        [[1.0, 0.5], [0.0, 2.0]], mode="structural", structural_mask=mask, name="f"
+    )
+    return [packed.certificate]
+
+
+def _equilibration(wrong: bool) -> Iterable[Any]:
+    import numpy as np
+
+    from loopty.derive.accuracy import _equilibration_fact
+
+    # Half of the smallest odd entry is no double.
+    table = np.array([[1.0, 3 * 2.0**-1074]])
+    scales = np.array([1.0, 2.0 if wrong else 1.0])
+    return [
+        _equilibration_fact(table, table / scales, None, scales, name="f", radix2=True)
+    ]
 
 
 def _fact(result: Any) -> Any:
@@ -400,6 +415,7 @@ PLANTED: dict[str, Case] = {
     "nonempty": _of_kernel(
         "n", "i", "for i in Fin[n]:", "    y[i] = reduce_max(x[j] for j in Fin[@@])",
     ),
+    "equilibration": _equilibration,
     "operator-conditioning": _conditioning,
     "out-of-core-partition": _chunks,
     "pack-bounds": _packing(buffer_capacity_elems=8),

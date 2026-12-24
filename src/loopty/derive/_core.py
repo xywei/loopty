@@ -838,11 +838,17 @@ class Derivation:
         *,
         check_conditioning: bool = False,
         dynamic_range_warn: float = 1e8,
-        dynamic_range_fail: float = 1e12,
-        check_dead_columns: bool = True,
+        dynamic_range_fail: float | None = None,
+        check_dead_columns: bool = False,
         check_dead_rows: bool = False,
     ) -> DerivationReport:
-        """Assert ``0 REFUTED`` facts, certified bounds, and optional conditioning."""
+        """Assert ``0 REFUTED`` facts, certified bounds, and optional conditioning.
+
+        With ``check_conditioning`` every constant table must be finite in its own
+        type. A wide range of norms is a warning in the report, and an error where
+        ``dynamic_range_fail`` sets a limit; so are zero columns and rows with
+        ``check_dead_columns`` and ``check_dead_rows``.
+        """
         from loopty.derive._dispatch import audit_derivation
 
         return audit_derivation(

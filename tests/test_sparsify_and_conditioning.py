@@ -29,7 +29,6 @@ from loopty import (
     Fin,
     Real,
     derive,
-    dims,
     kernel,
     reduce_sum,
     table,
@@ -53,14 +52,6 @@ from loopty.verify import (
     check_conditioning,
     check_sparse_pack,
 )
-
-(N,) = dims("N")
-
-
-@kernel
-def _seed_kernel(x: Arr[Fin[N], Real], y: Arr[Fin[N], Real]) -> None:
-    for i in Fin[N]:
-        y[i] = x[i]
 
 
 def _make_factorial_taylor_operator(p: int = 24) -> np.ndarray:
@@ -132,11 +123,8 @@ def test_top_level_and_submodule_lazy_exports() -> None:
     assert loopty.EquilibratedOperator is EquilibratedOperator
     assert loopty.EquilibratedOperatorPair is EquilibratedOperatorPair
 
-    from loopty.derive import structured
     from loopty.verify import precision
 
-    assert structured.equilibrate_operator is equilibrate_operator
-    assert structured.equilibrate_operator_pair is equilibrate_operator_pair
     assert precision.check_conditioning is check_conditioning
     assert precision.check_sparse_pack is check_sparse_pack
 
@@ -149,8 +137,10 @@ def test_top_level_and_submodule_lazy_exports() -> None:
 def test_p24_factorial_silent_truncation_caught_and_prevented() -> None:
     A = _make_factorial_taylor_operator(p=24)
 
-    # 1) Conditioning audit flags the 1e23+ column dynamic range of raw A
-    cond = check_conditioning(A, name="c2f_p24")
+    # 1) Conditioning audit warns of the 1e23+ column dynamic range of raw A, and
+    #    refuses it where the caller sets a limit
+    assert any("dynamic range" in w for w in check_conditioning(A).warnings)
+    cond = check_conditioning(A, name="c2f_p24", dynamic_range_fail=1e12)
     assert not cond.ok
     assert cond.dynamic_range > 1e22
     assert cond.min_col_norm < 1e-22
@@ -239,8 +229,8 @@ def test_p24_composed_horner_c2f_pair_radix2_equilibration() -> None:
     for j in range(k):
         B[:, j] = (0.5 + rng.random(16)) * (lam**j)
 
-    assert not check_conditioning(A, name="C2F").ok
-    assert not check_conditioning(B, name="Horner").ok
+    assert not check_conditioning(A, name="C2F", dynamic_range_fail=1e12).ok
+    assert not check_conditioning(B, name="Horner", dynamic_range_fail=1e12).ok
 
     eq = equilibrate_operator_pair(B, A, radix2=True, name="horner_c2f")
     assert eq.tier is SoundnessTier.EXACT
@@ -261,8 +251,8 @@ def test_p24_composed_horner_c2f_pair_radix2_equilibration() -> None:
     assert eq.max_composition_rel_err < 1e-14
 
     # Both equilibrated matrices now pass check_conditioning cleanly!
-    assert check_conditioning(eq.A_scaled, name="C2F_eq").ok
-    assert check_conditioning(eq.B_scaled, name="Horner_eq").ok
+    assert check_conditioning(eq.A_scaled, dynamic_range_fail=1e6).ok
+    assert check_conditioning(eq.B_scaled, dynamic_range_fail=1e6).ok
 
     # Even global Frobenius sparse packing of A_scaled succeeds without dropping modes
     packed_a = pack_sparse_verified(eq.A_scaled, tol=1e-14, mode="frobenius")
@@ -313,6 +303,7 @@ def test_pack_sparse_verified_modes_and_refusals() -> None:
             [False, False, True, True],
         ]
     )
+    A = np.where(smask, A, 0.0)
     p_struct = pack_sparse_verified(A, mode="structural", structural_mask=smask)
     assert p_struct.tier is SoundnessTier.EXACT
     assert p_struct.nnz_total == int(smask.sum())
@@ -401,7 +392,9 @@ def test_check_conditioning_hazards_and_equilibration_recommendation() -> None:
     assert rep_fp32.subnormal_count >= 1  # 1e-40 is subnormal in fp32
 
     # Mapping of multiple tables
-    rep_map = check_conditioning({"good": Q, "bad": dead_col_mat}, name="bundle")
+    rep_map = check_conditioning(
+        {"good": Q, "bad": dead_col_mat}, name="bundle", check_dead_columns=True
+    )
     assert not rep_map.ok
     assert set(rep_map.per_table.keys()) == {"good", "bad"}
     assert rep_map.per_table["good"].ok
@@ -512,9 +505,15 @@ def test_sparse_matvec_kernel_isl_and_compile_c() -> None:
 
 def test_derivation_sparsify_and_rules_integration() -> None:
     A = _make_factorial_taylor_operator(p=12)
+    W = table(A)
+
+    @kernel
+    def product(x: Arr[Fin[13], Real], y: Arr[Fin[13], Real]) -> None:
+        for i in Fin.loop(13):
+            y[i] = reduce_sum(W[i, j] * x[j] for j in Fin.loop(13))
 
     # Fluent verb: approximate(..., method="sparsify")
-    d_rel = derive(_seed_kernel).approximate(matrix=A, tol=1e-14, method="sparsify")
+    d_rel = derive(product).approximate("W", tol=1e-14, method="sparsify")
     assert d_rel.soundness_tier is SoundnessTier.BOUNDED_APPROX
     rep = d_rel.audit()
     assert rep.refuted_count == 0
@@ -522,14 +521,14 @@ def test_derivation_sparsify_and_rules_integration() -> None:
     assert "sparse_matvec" in d_rel.explain()
 
     # Exact structural mode requires no tol
-    d_exact = derive(_seed_kernel).approximate(
+    d_exact = derive(product).approximate(
         matrix=A, method="sparsify", mode="structural"
     )
     assert d_exact.soundness_tier is SoundnessTier.EXACT
     assert d_exact.audit().refuted_count == 0
 
     # Pipeable rule
-    d_pipe = derive(_seed_kernel) | rules.sparsify(matrix=A, tol=1e-14)
+    d_pipe = derive(product) | rules.sparsify("W", tol=1e-14)
     assert d_pipe.audit().refuted_count == 0
     x = np.ones(13, dtype=np.float64)
     y = np.zeros(13, dtype=np.float64)
@@ -549,7 +548,9 @@ def test_derivation_equilibrate_table_rewrite_and_audit() -> None:
 
     # Before equilibration, Derivation.audit(check_conditioning=True) REFUSES!
     with pytest.raises(DerivationRefusal, match="conditioning audit failed"):
-        derive(raw_taylor_apply).audit(check_conditioning=True)
+        derive(raw_taylor_apply).audit(
+            check_conditioning=True, dynamic_range_fail=1e12
+        )
 
     # Equilibrate the embedded table via stabilize(..., method="equilibrate")
     d_eq = derive(raw_taylor_apply).stabilize("W", method="equilibrate", radix2=True)
@@ -590,12 +591,10 @@ def test_derivation_equilibrate_pair_kernel_and_audit_conditioning() -> None:
         A[j, :] = (0.5 + rng.random(8)) / math.factorial(j)
         B[:, j] = (0.5 + rng.random(6)) * (3.0**j)
 
-    d_pair = derive(_seed_kernel).stabilize(
-        method="equilibrate", pair=(B, A), radix2=True
-    )
-    assert d_pair.soundness_tier is SoundnessTier.EXACT
+    pair = equilibrate(pair=(B, A), radix2=True)
+    assert pair.evidence.tier == "exact"
     # Full conditioning audit on the synthesized pair kernel passes!
-    rep = d_pair.audit(check_conditioning=True)
+    rep = derive(pair.kernel).audit(check_conditioning=True, dynamic_range_fail=1e6)
     assert rep.refuted_count == 0
     assert rep.conditioning is not None
     assert rep.conditioning.ok
@@ -605,8 +604,8 @@ def test_derivation_equilibrate_pair_kernel_and_audit_conditioning() -> None:
     y_ref = B @ (A @ x)
     y_nat = np.zeros(6, dtype=np.float64)
     y_c = np.zeros(6, dtype=np.float64)
-    d_pair.kernel(x=x, y=y_nat)
-    d_pair.schedule(target="c").compile_c()(x, y_c)
+    pair.kernel(x=x, y=y_nat)
+    derive(pair.kernel).schedule(target="c").compile_c()(x, y_c)
     np.testing.assert_allclose(y_nat, y_ref, rtol=1e-13)
     np.testing.assert_allclose(y_c, y_ref, rtol=1e-13)
 
