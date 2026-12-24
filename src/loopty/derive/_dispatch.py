@@ -255,6 +255,7 @@ def ingest_result(
             )
 
     status = "certified" if tier is SoundnessTier.BOUNDED_APPROX else "proved"
+    status = _least_known(facts) or status
     step_meta: dict[str, Any] = {"verb": verb, "method": method}
     if tol is not None:
         step_meta["tol"] = float(tol)
@@ -279,6 +280,16 @@ def ingest_result(
         qualname_suffix=f"{verb}({method})",
         extra_metadata=extra_meta,
     )
+
+
+def _least_known(facts: tuple[Any, ...]) -> str | None:
+    """``assumed`` or ``tested`` where a transform's own fact is no more than that."""
+    from lanky.ledger import Status
+
+    own = {f.status for f in facts if f.kind in ("derive-transform", "derive-cells")}
+    if Status.ASSUMED in own:
+        return "assumed"
+    return "tested" if Status.TESTED in own else None
 
 
 # ---------------------------------------------------------------------------
@@ -344,8 +355,9 @@ def audit_derivation(
 ) -> DerivationReport:
     """Audit all ledger facts, certified bounds, and optional operator conditioning.
 
-    A step that is only tested, such as ``split_complex``, is no failure. The report
-    has ``all_proved`` false then, and ``explain()`` names the step.
+    A step that is only tested, such as ``split_complex``, or that rests on an
+    assumption is no failure. The report has ``all_proved`` false then, and
+    ``explain()`` names the step.
     """
     from dataclasses import replace
 
@@ -364,7 +376,7 @@ def audit_derivation(
         )
 
     for step in report.steps:
-        if step.status not in {*_VERIFIED_STATUSES, "tested"}:
+        if step.status not in {*_VERIFIED_STATUSES, "tested", "assumed"}:
             raise DerivationRefusal(
                 f"Derivation audit failed: step {step.name!r} has unverified "
                 f"status {step.status!r}"

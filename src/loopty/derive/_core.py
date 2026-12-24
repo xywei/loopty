@@ -493,7 +493,7 @@ class Derivation:
         else:
             axis_name = getattr(axis, "name", str(axis))
 
-        folded_term, guards, fact = _fold_symmetric_term(
+        folded_term, guards, facts = _fold_symmetric_term(
             self._term,
             axis_name,
             parity=parity,
@@ -507,11 +507,11 @@ class Derivation:
             target="*",
             axis=axis_name,
             proof_mode="algebraic",
-            status="decided",
+            status="tested",
             summary=(
                 f"folded symmetric contraction along {axis_name!r} (parity={parity!r})"
             ),
-            facts=(fact,),
+            facts=facts,
             metadata={"parity": parity, "guards": guards},
         )
         return self._with_step(

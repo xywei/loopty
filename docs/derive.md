@@ -27,6 +27,15 @@ print(d.explain())   # table: step | tier | proof | error_bound | notes
 d.audit()            # asserts 0 REFUTED and every BOUNDED_APPROX certified <= tol
 ```
 
+isl decides where a derived kernel reads and stores. The algebra of a transform such as
+`gauss_3m`, `kahan_heron` or `symmetric` is an identity that loopty writes down, and
+nothing decides it for your kernel. Loopty runs both kernels on a few drawn inputs, and
+`explain()` prints `no (tested)` if they agree. It prints `no (assumed)` if they do not,
+or if there is nothing to compare with. `karatsuba`, `butterfly`, `morton_encode`,
+`morton_decode` and `decasteljau` put their algorithm in the place of the body without
+reading it, so look at the fact: it says when your body computes something else.
+`d.audit().all_proved` is false in all of these cases.
+
 ---
 
 ## The 9 Orthogonal Verbs

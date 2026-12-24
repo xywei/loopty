@@ -420,10 +420,9 @@ def test_fold_symmetric_1d_even_odd_and_parities() -> None:
     )
     _assert_zero_refuted(s_fold)
     assert s_fold._symmetric_fold_meta.theoretical_flop_reduction == 2.0
-    assert any(
-        f.kind == "fold-symmetric" and f.status == Status.DECIDED
-        for f in s_fold.facts()
-    )
+    known = {f.kind: f.status for f in s_fold.facts()}
+    assert known["fold-symmetric-cells"] is Status.DECIDED
+    assert known["fold-symmetric"] is Status.TESTED
     comp = s_fold.compiled()
     for mm, nn in [(8, 10), (7, 9), (8, 9), (7, 10)]:
         mc = _make_centrosymmetric(rng, mm, nn)

@@ -370,7 +370,6 @@ def online_softmax(
             "online_softmax fused max and sum reductions into a single max-shifted "
             "monoid pass (exponent arguments <= 0, overflow-free)"
         ),
-        decided_by="isl+algebraic",
         provenance={"input": input_arr, "output": out_arr},
     )
 
@@ -765,7 +764,6 @@ def chan_parallel_merge(kernel: Any = None) -> DerivedResult:
         statement=(
             "chan_parallel_merge combines block (n, mean, M2) summaries exactly over R"
         ),
-        decided_by="isl+algebraic",
     )
 
 
@@ -958,7 +956,6 @@ def gauss_3m(
             "gauss_3m reduced 4M complex product to 3 real multiplies "
             f"(Higham normwise bound ratio 3M/4M = {bound_3m / bound_4m:.2f}x)"
         ),
-        decided_by="isl+algebraic",
         provenance={"muls_before": 4, "muls_after": 3},
     )
 
@@ -1295,7 +1292,6 @@ def winograd_conv1d(
             "winograd_conv1d applied exact Winograd F(2,3) (4 muls/2 outputs = 1.5x "
             "mul reduction, exact over Q, even/odd ISL-verified)"
         ),
-        decided_by="isl+algebraic",
         provenance={"muls_per_tile": 4, "naive_muls_per_tile": 6},
     )
 
@@ -1470,7 +1466,6 @@ def karatsuba_poly(
             f"karatsuba_poly(L={length}) reduced polynomial product from "
             f"{naive_muls} to {mul_counter[0]} multiplications (exact over Q)"
         ),
-        decided_by="isl+algebraic",
         provenance={"length": length, "muls": mul_counter[0], "naive_muls": naive_muls},
     )
 
@@ -1612,7 +1607,6 @@ def factor_butterfly(
             f"factor_butterfly factored N={size} Walsh-Hadamard into {stages} "
             f"radix-2 stages ({size * stages} adds/subs, 0 multiplies)"
         ),
-        decided_by="isl+algebraic",
         provenance={"size": size, "stages": stages},
     )
 
@@ -1925,7 +1919,6 @@ def kahan_vector_angle(
             "kahan_vector_angle replaced arccos(dot/(||u||||v||)) with "
             "2*atan2(|| ||v||u - ||u||v ||, || ||v||u + ||u||v ||)"
         ),
-        decided_by="isl+algebraic",
     )
 
 
@@ -2205,7 +2198,6 @@ def kahan_heron_area(
             "kahan_heron_area replaced naive Heron with branchless side-sorting "
             "and strict Kahan parenthesization (<= 11 ulp on needle triangles)"
         ),
-        decided_by="isl+algebraic",
     )
 
 
@@ -2390,7 +2382,6 @@ def stable_givens(
             "stable_givens replaced direct a^2+b^2 Givens rotation with scaled "
             "|tau| <= 1 formulation safe across [1e-300, 1e300]"
         ),
-        decided_by="isl+algebraic",
     )
 
 
@@ -2562,7 +2553,6 @@ def morton_encode(
             f"morton_encode({dims}D) lowered coordinate bit-interleaving into "
             "branchless magic-mask uint32 shifts"
         ),
-        decided_by="isl+algebraic",
         provenance={"dims": dims},
     )
 
@@ -2655,7 +2645,6 @@ def morton_decode(
             f"morton_decode({dims}D) lowered Z-order de-interleaving into "
             "branchless magic-mask uint32 shifts (exact inverse of morton_encode)"
         ),
-        decided_by="isl+algebraic",
         provenance={"dims": dims},
     )
 
@@ -2888,7 +2877,6 @@ def decasteljau(
             f"decasteljau lowered degree-{degree} polynomial into convex-combination "
             "De Casteljau pyramid (optimal Bernstein conditioning on [0, 1])"
         ),
-        decided_by="isl+algebraic",
         provenance={"degree": degree, "from_monomial": from_monomial},
     )
 
