@@ -331,6 +331,9 @@ PLANTED: dict[str, Pair] = {
     "split": Pair(
         *_ORDER, _INSIDE_OUT, "illegal",
     ),
+    "quantize_storage": Pair(
+        "i", "i + 1", BOUND, "s.quantize_storage(k.x, scale=None)", "x_fp16[i + 1]",
+    ),
     "split_complex": Pair(
         "i", "i + 1", BOUND.replace("Real", "np.complex128"), "s.split_complex()",
         "x_re[i + 1]",
@@ -419,6 +422,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     "which is no refusal; the random kernels compare what it returns",
     "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
     "launch": "it needs a device, and builds what compiled builds",
+    "store": "it changes no kernel; test_quantize_storage compares what it rounds",
 }
 
 #: Bugs of the table that are taken today, with the issue.

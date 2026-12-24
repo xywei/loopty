@@ -57,6 +57,7 @@ __all__ = [
     "Origin",
     "Refuted",
     "Rewrite",
+    "bounded",
     "decided",
     "derived",
     "evidence_of",
@@ -71,6 +72,9 @@ __all__ = [
 ]
 
 
+#: The laws of an expression that is not the old one in other loops.
+_ANOTHER = ("decided", "bounded")
+
 # {{{ the record
 
 
@@ -82,15 +86,16 @@ class Law:
     a sum of integers run in another order. ``reassociated``: those of the sum
     ``by`` names do, whose class allows it. ``decided``: ``by`` names what
     decided or proved that the two are equal, and carries the status of it.
+    ``bounded``: they are not equal, and ``by`` says how far apart they may be.
     """
 
     kind: str
     by: str = ""
 
     def __post_init__(self) -> None:
-        if self.kind not in ("same", "integer", "reassociated", "decided"):
+        if self.kind not in ("same", "integer", "reassociated", *_ANOTHER):
             raise ValueError(f"{self.kind!r} is no law of a rewrite")
-        if self.kind in ("reassociated", "decided") and not self.by:
+        if self.kind in ("reassociated", *_ANOTHER) and not self.by:
             raise ValueError(f"a {self.kind} expression has to say by what")
 
 
@@ -106,6 +111,11 @@ def reassociated(by: str) -> Law:
 def decided(by: str) -> Law:
     """The law of an equality that ``by`` decided."""
     return Law("decided", by)
+
+
+def bounded(by: str) -> Law:
+    """The law of a value that differs from the old one within the bound ``by``."""
+    return Law("bounded", by)
 
 
 @dataclass(frozen=True)
@@ -644,7 +654,7 @@ class _Check:
             return
         if stmt.kind == "accumulate" and source.kind != "accumulate":
             raise self.refuse(f"{stmt.id} adds to a cell that {origin.stmt} stored")
-        if origin.law.kind == "decided":
+        if origin.law.kind in _ANOTHER:
             if any(
                 access[0] in self.contracted
                 for access in statement_accesses(stmt, self.new)
@@ -698,7 +708,7 @@ class _Check:
             for read in accesses_in(parts[1])
         ):
             raise self.refuse(f"{stmt.id} adds what it reads of its own sum")
-        if origin.law.kind == "decided":
+        if origin.law.kind in _ANOTHER:
             return
         reduction = _extracted(source, self)[0]
         held = getattr(self.new.array_types.get(at.array), "dtype", None)
@@ -1695,6 +1705,7 @@ def scheduled(schedule: Schedule, kernel: Any) -> Schedule:
         _parent_source=schedule._source,
     )
     out._split_complex_meta = schedule._split_complex_meta
+    out._storage_metas = schedule._storage_metas
     return out
 
 
@@ -1730,6 +1741,7 @@ def rescheduled(
     out._reassoc = frozenset(schedule._reassoc)
     out._facts = tuple(schedule._facts)
     out._split_complex_meta = schedule._split_complex_meta
+    out._storage_metas = schedule._storage_metas
     for name in ("_rewrites", "_precomputes", "_tabulates", "_implementations"):
         out.__dict__[name] = state.get(name, ())
     for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):
