@@ -52,6 +52,9 @@ All notable changes to loopty are recorded here. The format follows
 - **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
   returns a kernel that cannot be built where a loop stands between two statements of
   one loop body (the `batch` part of #786).
+- **A sum stored in the array it reads is no longer refuted where it has no terms**
+  (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
+  `n = 0`. A read of a cell that nothing wrote is refuted as before.
 
 ## [0.16.0] - 2026-12-23
 
