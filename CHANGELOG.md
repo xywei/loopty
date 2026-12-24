@@ -115,6 +115,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
+  before the first build on it. Only `loopty doctor` tried them there.
+- **Kernels can be traced, checked and run in several threads at once** (#886). Before,
+  loops, sums, calls and `require()` of one body could go to the trace of another
+  thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
+  and the compiled kernel then gave wrong numbers.
 - **The record of `split_complex()` no longer says that its arithmetic is decided**
   (#860). The fact `split-complex` had the status decided and spoke of exact complex
   arithmetic, but the formulas are only compared at random numbers. It is `tested`

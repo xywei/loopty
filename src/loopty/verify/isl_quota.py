@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -13,6 +14,7 @@ __all__ = [
     "QUOTA_FIX_HINT",
     "IslQuotaExceeded",
     "default_isl_max_ops",
+    "limit_in_force",
     "isl_quota",
 ]
 
@@ -192,7 +194,36 @@ def isl_quota(
     objects: Sequence[Any] = (),
 ) -> Iterator[int]:
     """Bound ISL C-level operations on ``ctx`` for the duration of the block."""
-    resolved_ctx = _resolve_ctx(ctx, objects)
+    with _ONE_AT_A_TIME:
+        with _quota(_resolve_ctx(ctx, objects), max_ops, label, objects) as limit:
+            yield limit
+
+
+#: One thread has a quota at a time. isl counts operations and stops at the limit
+#: per context, and all sets of a process share one context, so a second quota would
+#: reset the count of the first and put back its limit after the first has ended. No
+#: parallel work is lost: islpy keeps Python's interpreter lock in every call.
+_ONE_AT_A_TIME = threading.RLock()
+
+if hasattr(os, "register_at_fork"):
+    # A child gets the context as it is, so it is made while no quota is set.
+    os.register_at_fork(
+        before=_ONE_AT_A_TIME.acquire,
+        after_in_parent=_ONE_AT_A_TIME.release,
+        after_in_child=_ONE_AT_A_TIME.release,
+    )
+
+
+def limit_in_force(ctx: Any) -> int:
+    """The limit on ``ctx``, 0 for none, without a quota of another thread."""
+    with _ONE_AT_A_TIME:
+        return int(ctx.get_max_operations())
+
+
+@contextmanager
+def _quota(
+    resolved_ctx: Any, max_ops: int | None, label: str, objects: Sequence[Any]
+) -> Iterator[int]:
     prev = int(resolved_ctx.get_max_operations())
 
     if max_ops is None and prev > 0:
