@@ -46,6 +46,53 @@ For asynchronous GPU TMA pipelines (`Step`, `Buffer`, `Protocol`, `check`,
 `require`), `loopty.pipeline` also provides the happens-before race-freedom
 checker documented in [CUDA](cuda.md#what-is-not-checked-yet).
 
+## Tables whose scales fight each other
+
+A producer that multiplies by `1/k!` and a consumer that multiplies by `h**-k` leave a
+buffer of tiny numbers between them. In `float32` they may be subnormal, which costs
+digits. `audit_conditioning()` finds such places, and `equilibrate_edges()` moves powers
+of two from one table to the other:
+
+```python
+import math
+import numpy as np
+from loopty import Arr, Fin, Pipeline, dims, kernel, reduce_sum, table
+
+(n,) = dims("n",)
+P, f32 = 24, np.float32
+INVERSE = table(np.array([1 / math.factorial(k) for k in range(P)], dtype=f32))
+POWERS = table(np.array([6.0**k for k in range(P)], dtype=f32))
+
+@kernel
+def moments(x: Arr[n, P, f32], u: Arr[n, P, f32]):
+    for i, k in u.dom:
+        u[i, k] = INVERSE[k] * x[i, k]
+
+@kernel
+def total(u: Arr[n, P, f32], y: Arr[n, f32]):
+    for i in y.dom:
+        y[i] = reduce_sum(POWERS[k] * u[i, k] for k in Fin.loop(P))
+
+pipe = Pipeline("expansion", [moments, total], inputs=("x",), outputs=("y",))
+print(pipe.audit_conditioning())
+# expansion: 1 scale cliff
+#   u, from moments to total: at index 23 of axis 1 the producer's table has 3.9e-23
+#   and the consumer's 7.9e+17, a factor 2.0e+40 apart
+#     equilibrate_edges() divides the difference between the two
+#   ...
+pipe = pipe.equilibrate_edges()
+```
+
+A power of two changes no digit, and no operation is added. So the results are the same
+bits, as long as no product or sum overflows or is subnormal, before or after. Without
+more, that is an assumption, and `pipe.conditioning_report()` says so. With
+`equilibrate_edges(magnitudes={"x": (1e-3, 10.0)}, sizes={"n": 1000})`, the smallest and
+the largest nonzero entry of `x`, it is checked. A result that the scaling would push out
+of range is refused. A build with `fast_math=True` may differ all the same.
+
+A buffer is scaled only if nobody can tell. An output is refused, and so is a stage that
+squares the buffer, or reads it where no table can give the power back.
+
 ## Checked kernel fusion
 
 `loopty.fusion` fuses producer–consumer `@kernel` pairs (`fuse_kernels`) or
