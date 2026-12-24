@@ -13,6 +13,7 @@ __all__ = [
     "check_dot_obligations",
     "detect_widening_dots",
     "emit_isa_dot_helper",
+    "longest_sum",
     "lower_widening_dot",
     "range_for_type",
 ]
@@ -207,6 +208,19 @@ def _worst_product_extremes(
         (best_max[0] * best_max[1], best_max[0], best_max[1]),
         (best_min[0] * best_min[1], best_min[0], best_min[1]),
     )
+
+
+def longest_sum(
+    lhs_range: tuple[int, int], rhs_range: tuple[int, int], acc_bits: int = 32
+) -> int:
+    """The most products whose sum fits ``acc_bits`` for all numbers of the ranges."""
+    (most, _a, _b), (least, _c, _d) = _worst_product_extremes(lhs_range, rhs_range)
+    top = 1 << (acc_bits - 1)
+    fits = [(top - 1) // most] if most > 0 else []
+    fits += [top // -least] if least < 0 else []
+    if not fits:
+        raise ValueError("a sum of zeros has no longest one")
+    return min(fits)
 
 
 def check_dot_obligations(spec: DotSpec) -> tuple[Any, ...]:

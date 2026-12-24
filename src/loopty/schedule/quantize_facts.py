@@ -48,10 +48,17 @@ class Rounding:
     least: float = 1e-30
 
     def scale(self, peak: Any) -> Any:
-        """The factor of a block whose largest absolute number is ``peak``."""
-        return np.maximum(
+        """The factor of a block whose largest absolute number is ``peak``.
+
+        Near the largest fp32 number, ``peak / divisor`` can round up so far that
+        ``divisor`` times it is an infinity. The next smaller number is the scale then.
+        """
+        scale = np.maximum(
             peak / np.float32(self.divisor), np.float32(self.least)
         ).astype(np.float32)
+        with np.errstate(over="ignore"):
+            lost = np.isinf(scale * np.float32(self.divisor))
+        return np.where(lost, np.nextafter(scale, np.float32(0)), scale)
 
     def stored(self, values: Any, scale: Any) -> np.ndarray:
         """``values / scale`` to the nearest whole number, clipped."""
@@ -64,7 +71,8 @@ def half_step(rounding: Rounding, dtype: Any = np.float32) -> Fraction:
     """``c`` with ``|w - scale * q| <= c * scale`` for every finite ``w``, exactly.
 
     The scale is at least ``peak / divisor * (1 - u)``, ``u`` the unit roundoff of
-    ``dtype``, so ``|w| / scale`` is at most ``reach``. The quotient is rounded once
+    ``dtype``, or the number below that, which takes off ``2 * u`` more. So
+    ``|w| / scale`` is at most ``reach``. The quotient is rounded once
     before it goes to the nearest whole number, which moves it by ``reach * u``. Where
     that leaves it below ``high + 1/2``, nothing is clipped.
     """
@@ -73,7 +81,7 @@ def half_step(rounding: Rounding, dtype: Any = np.float32) -> Fraction:
     least = Fraction(float(np.dtype(dtype).type(rounding.least)))
     if least < Fraction(float(info.smallest_normal)):
         raise NotSo(f"the least scale {rounding.least} is no normal number")
-    reach = Fraction(rounding.divisor) / (1 - u)
+    reach = Fraction(rounding.divisor) / (1 - u) / (1 - 2 * u)
     end = min(rounding.high, -rounding.low)
     if reach * (1 + u) >= end + Fraction(1, 2):
         raise NotSo(
@@ -485,7 +493,8 @@ def check_kernel(
     # what the sums hold in int32
     low, high = (scheme.qmin, scheme.qmax)
     shift = scheme.zero_point_shift
-    most = max(abs(low + shift), abs(high + shift)) * 127 + shift * 127
+    # the sum, shift * x_sum, and their difference
+    most = 127 * max(abs(low + shift), abs(high + shift), shift, abs(low), abs(high))
     if most * words > np.iinfo(np.int32).max:
         raise NotSo(f"the sum of {words} products does not fit int32")
     return {

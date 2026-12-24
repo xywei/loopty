@@ -178,6 +178,13 @@ All notable changes to loopty are recorded here. The format follows
   - `TransformEvidence`, `SeriesDerivationResult` and `RecurrenceCertificate` take no
     `verified=` any more. `derive(...)` still goes on with an assumed step, and still
     refuses one that failed a check. The message now names the check.
+- **`pack_weights` and `quantize_activations_q8` refuse what they cannot store**
+  (docs/pipelines-and-quantization.md). An infinity or a nan was stored as numbers without
+  meaning. It is a `ValueError` now that names the row or the block. So is a `W7A8` row of
+  more than 133144 weights, whose `int32` sum can overflow, and a sum of activations that
+  leaves `int32`. A `Q8_0` block next to the largest fp32 number came back as an infinity.
+  Its scale is one number smaller now, and it comes back right. No other stored number
+  changed.
 - **The two facts of `quantize()` are decided by a check**
   (docs/pipelines-and-quantization.md).
   They said `decided`, and nothing had decided them.

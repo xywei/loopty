@@ -9,6 +9,7 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from typing import Any, ClassVar, Literal
 
 import numpy as np
@@ -215,15 +216,41 @@ class QuantizedActivations:
         return np.ascontiguousarray(deq.reshape(self.orig_shape), dtype=np.float32)
 
 
-def _q8_quantize_blocks(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    max_abs = (
+def _peaks(arr: np.ndarray, caller: str, *parts: str) -> np.ndarray:
+    """The largest size in each block of ``arr``, whose place ``parts`` names.
+
+    An infinity or a nan would leave the whole block without a scale, so it is refused.
+    """
+    peak = (
         np.max(np.abs(arr), axis=-1)
         if arr.shape[-1] > 0
         else np.zeros(arr.shape[:-1], dtype=np.float32)
     )
-    x_scale = _ACTIVATION.scale(max_abs)
+    if not np.isfinite(peak).all():
+        at = tuple(int(i) for i in np.argwhere(~np.isfinite(peak))[0])
+        k = int(np.argmax(~np.isfinite(arr[at])))
+        place = ", ".join(
+            f"{part} {i}" for part, i in zip(parts, at, strict=True)
+        ) or "the row"
+        raise ValueError(
+            f"{caller} cannot store {place}, because number {k} in it is "
+            f"{arr[at][k]} in fp32"
+        )
+    return peak
+
+
+def _q8_quantize_blocks(
+    arr: np.ndarray, *parts: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    x_scale = _ACTIVATION.scale(_peaks(arr, "quantize_activations_q8", *parts))
     x_q = _ACTIVATION.stored(arr, x_scale[..., None])
-    return x_q, x_scale, x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
+    x_sum = x_q.sum(axis=-1, dtype=np.int64)
+    if np.abs(x_sum).max(initial=0) > np.iinfo(np.int32).max:
+        raise ValueError(
+            "quantize_activations_q8 keeps the sum of a block in int32, and "
+            f"{arr.shape[-1]} activations are too many for it"
+        )
+    return x_q, x_scale, x_sum.astype(np.int32)
 
 
 def quantize_activations_q8(
@@ -258,7 +285,7 @@ def quantize_activations_q8(
                 x_sum=empty_sum, group_size=None, orig_shape=arr.shape,
                 batched_layout="per_row", sum_x_i32=empty_sum,
             )
-        x_q, x_scale, sum_x = _q8_quantize_blocks(arr)
+        x_q, x_scale, sum_x = _q8_quantize_blocks(arr, "row")
         sum_c = np.ascontiguousarray(sum_x)
         return QuantizedActivations(
             x_q=np.ascontiguousarray(x_q), x_scale=np.ascontiguousarray(x_scale),
@@ -276,7 +303,9 @@ def quantize_activations_q8(
         )
     nb = k // group_size
     if arr.ndim == 1:
-        x_q, x_scale, x_sum = _q8_quantize_blocks(arr.reshape(nb, group_size))
+        x_q, x_scale, x_sum = _q8_quantize_blocks(
+            arr.reshape(nb, group_size), "block"
+        )
         return QuantizedActivations(
             x_q=np.ascontiguousarray(x_q), x_scale=np.ascontiguousarray(x_scale),
             x_sum=np.ascontiguousarray(x_sum), group_size=group_size,
@@ -302,7 +331,9 @@ def quantize_activations_q8(
             sum_x_i32=np.zeros((0,), dtype=np.int32),
         )
 
-    x_q, x_scale, x_sum = _q8_quantize_blocks(arr.reshape(t_dim, nb, group_size))
+    x_q, x_scale, x_sum = _q8_quantize_blocks(
+        arr.reshape(t_dim, nb, group_size), "row", "block"
+    )
     sum_x_i32 = np.ascontiguousarray(x_sum.sum(axis=-1, dtype=np.int32))
     if batched_layout == "nb_nt":
         x_q = x_q.transpose(1, 0, 2)
@@ -435,8 +466,13 @@ def _quantize_w7a8_2d(
             f"{caller} requires M > 0 divisible by {row_tile} and K {k_req}, "
             f"got shape {arr.shape}"
         )
+    if k > (longest := _longest_row()):
+        raise ValueError(
+            f"{caller} stores W7A8 rows of at most {longest} weights, since the int32 "
+            f"sum of a longer row can overflow, and these have {k}"
+        )
     scheme = BlockQuant.W7A8
-    scales_1d = scheme.rounding.scale(np.max(np.abs(arr), axis=-1))
+    scales_1d = scheme.rounding.scale(_peaks(arr, caller, "row"))
     w_s7 = scheme.rounding.stored(arr, scales_1d[:, None])
     shift = np.int16(scheme.zero_point_shift)
     w_u7_2d = (w_s7.astype(np.int16) + shift).astype(np.uint8)
@@ -506,7 +542,7 @@ def pack_weights(
         )
     nb, m_tiles = k // g, m // rt
     blks = arr.reshape(m, nb, g)
-    scales_2d = bq.rounding.scale(np.max(np.abs(blks), axis=-1))
+    scales_2d = bq.rounding.scale(_peaks(blks, "pack_weights", "row", "block"))
     q_int = bq.rounding.stored(blks, scales_2d[:, :, None])
     layout = _layout_for_scheme(bq)
     w_scale = np.ascontiguousarray(
@@ -1123,6 +1159,49 @@ class QuantizedSchedule:
         return tile_waterfall(self, loop, widths=widths, hoist=hoist)
 
 
+def _dot_spec(bq: BlockQuant, name: str) -> Any:
+    """The integer sum of the kernel, for the facts about ``int32``."""
+    from loopty.backends.dot_isa import DotSpec, longest_sum
+
+    activation = (_ACTIVATION.low, _ACTIVATION.high)
+    if bq.is_q4:
+        assert bq.group_size is not None
+        return DotSpec(
+            lhs_range=activation, rhs_range=(0, 15), block_len=bq.group_size,
+            acc_bits=32, isa="wasm_relaxed_simd", packed_nibble=True,
+            nibble_bias=8, batch_rows=bq.row_tile, name=name,
+        )
+    if bq.is_w7a8:
+        # the kernel adds up a whole row, also where there is a group_size
+        return DotSpec(
+            lhs_range=activation, rhs_range=(0, 127),
+            block_len=longest_sum(activation, (0, 127), 32),
+            acc_bits=32, isa="wasm_relaxed_simd", relaxed_dot_mode="i32x4",
+            packed_nibble=False, nibble_bias=bq.zero_point_shift,
+            batch_rows=bq.row_tile, name=name,
+        )
+    assert bq.group_size is not None
+    return DotSpec(
+        lhs_range=activation, rhs_range=(-127, 127), block_len=bq.group_size,
+        acc_bits=32, isa="wasm_simd128", packed_nibble=False,
+        nibble_bias=0, batch_rows=bq.row_tile, name=name,
+    )
+
+
+@cache
+def _longest_row() -> int:
+    """How many weights of a W7A8 row the fact about ``int32`` covers."""
+    from lanky.ledger import Status
+
+    from loopty.backends.dot_isa import check_dot_obligations
+
+    (fact,) = [
+        fact for fact in check_dot_obligations(_dot_spec(BlockQuant.W7A8, "w7a8"))
+        if fact.kind == "dot-overflow"
+    ]
+    return fact.provenance["block_len"] if fact.status is Status.DECIDED else 0
+
+
 def _error_bound_fact(
     q_name: str, arg: str, bq: BlockQuant, k_tile: int | None
 ) -> Any:
@@ -1149,7 +1228,8 @@ def _error_bound_fact(
             f"every finite fp32 {arg} is stored under {bq.scheme} as a whole number q "
             f"with |{arg} - w_scale * q| <= {text} * w_scale, the product taken "
             f"exactly. w_scale is the largest |{arg}| of the {per} / "
-            f"{rounding.divisor} in fp32, and at least {rounding.least}. Half a step "
+            f"{rounding.divisor} in fp32, at least {rounding.least}, and one number "
+            f"less if {rounding.divisor} * w_scale would overflow. Half a step "
             f"is the rounding, the rest that of {arg} / w_scale in fp32"
         )
     return Fact(
@@ -1242,7 +1322,7 @@ def quantize_kernel(
     """Lower a pure FP32 Loopty ``@kernel``/``Schedule`` to a quantized schedule."""
     from lanky.ledger import Status
 
-    from loopty.backends.dot_isa import DotSpec, check_dot_obligations
+    from loopty.backends.dot_isa import check_dot_obligations
     from loopty.schedule import IllegalCast, Schedule
     from loopty.schedule.fusion import _discharge_obligations
     from loopty.schedule.rewrites import derived
@@ -1281,28 +1361,7 @@ def quantize_kernel(
 
     layout = _layout_for_scheme(bq, k_tile=k_tile)
     dot_name = f"{term.name}_{bq.scheme.lower()}"
-    if bq.is_q4:
-        assert bq.group_size is not None
-        dot_spec = DotSpec(
-            lhs_range=(-127, 127), rhs_range=(0, 15), block_len=bq.group_size,
-            acc_bits=32, isa="wasm_relaxed_simd", packed_nibble=True,
-            nibble_bias=8, batch_rows=bq.row_tile, name=dot_name,
-        )
-    elif bq.is_w7a8:
-        dot_spec = DotSpec(
-            lhs_range=(-127, 127), rhs_range=(0, 127),
-            block_len=bq.group_size if bq.group_size is not None else 4096,
-            acc_bits=32, isa="wasm_relaxed_simd", relaxed_dot_mode="i32x4",
-            packed_nibble=False, nibble_bias=bq.zero_point_shift,
-            batch_rows=bq.row_tile, name=dot_name,
-        )
-    else:
-        assert bq.group_size is not None
-        dot_spec = DotSpec(
-            lhs_range=(-127, 127), rhs_range=(-127, 127), block_len=bq.group_size,
-            acc_bits=32, isa="wasm_simd128", packed_nibble=False,
-            nibble_bias=0, batch_rows=bq.row_tile, name=dot_name,
-        )
+    dot_spec = _dot_spec(bq, dot_name)
 
     dot_facts = tuple(check_dot_obligations(dot_spec))
     refuted_dot = [f for f in dot_facts if f.status == Status.REFUTED]
