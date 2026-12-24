@@ -55,7 +55,8 @@ run(w=(rows(w.real), rows(w.imag)), v=(rows(v.real), rows(v.imag)),
 assert np.array_equal(out_re + 1j * out_im, out)
 ```
 
-`w_re=..., w_im=...` says the same. `compile_c()` takes both forms too. `bind`,
+`w_re=..., w_im=...` says the same. A part that the kernel never reads is not a
+parameter, and is not copied. `compile_c()` takes both forms too. `bind`,
 `prepare` and `launch` keep the arrays they are given, and take only the two parts.
 
 ## What it computes

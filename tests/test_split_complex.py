@@ -229,6 +229,22 @@ def test_two_real_arrays_are_not_copied() -> None:
     np.testing.assert_array_equal(y[1] + 1j * y[0], d * x)
 
 
+def test_a_part_that_is_not_read_is_not_a_parameter() -> None:
+    @kernel
+    def halves(a: Arr[Fin[n], Complex], b: Arr[Fin[n], Complex], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = a[i].real * b[i].imag
+
+    schedule = Schedule(halves, target="c").split_complex()
+    assert [name for name, _typ in schedule.term.params] == ["a_re", "b_im", "y"]
+    a, b, y = np.array([2 + 9j]), np.array([9 + 3j]), np.zeros(1)
+    run = schedule.compiled()
+    run(a=a, b=(b.real.copy(), b.imag.copy()), y=y)
+    assert y == [6.0]
+    run(b.real.copy() / 9, b.imag.copy(), y)
+    assert y == [3.0]
+
+
 def test_a_complex_array_may_have_strides() -> None:
     x, y = np.arange(12) * (1 - 1j), np.zeros((6, 2), np.complex128)
     out = Schedule(mass, target="c").split_complex().compiled()(

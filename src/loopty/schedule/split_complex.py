@@ -47,6 +47,8 @@ class SplitComplexMeta:
     split_map: Mapping[str, tuple[str, str]]
     real_dtypes: Mapping[str, Any]
     fact: Any = None
+    #: The parts that the kernel does not read, and does not take.
+    unused: frozenset[str] = frozenset()
 
 
 def _complex_to_real_dtype(dtype: Any) -> Any | None:
@@ -730,10 +732,36 @@ def _split_complex_term(
             ),
         )
 
+    # A kernel that reads only ``b[i].real`` has no use for the other part of ``b``.
+    used = {
+        access.array
+        for stmt in new_stmts
+        for access in (
+            stmt.assignee,
+            *(
+                read
+                for expr in (
+                    stmt.expr, stmt.guard, *(asked for asked, _on in stmt.path),
+                    *stmt.lets,
+                )
+                if expr is not None
+                for read in accesses_in(expr)
+            ),
+        )
+    }
+    unused = frozenset(
+        part
+        for name, typ in term.params
+        if name in names and isinstance(typ, ArrType)
+        for part in split_map[name]
+        if part not in used
+    )
     split_name = f"{term.name}_split_complex"
     split_term = Term(
         name=split_name,
-        params=tuple(both(term.params, typed)),
+        params=tuple(
+            (name, typ) for name, typ in both(term.params, typed) if name not in unused
+        ),
         sizes=term.sizes,
         stmts=placed(new_stmts, term.stmts),
         post=None,
@@ -801,6 +829,7 @@ def _split_complex_term(
         split_map=split_map,
         real_dtypes=names,
         fact=fact,
+        unused=unused,
     )
 
 
@@ -873,7 +902,11 @@ def split_complex_args(
     for name, value in kwargs.items():
         if name in meta.split_map:
             parts = _parts_of(value, meta.real_dtypes[name])
-            out.update(zip(meta.split_map[name], parts, strict=True))
+            out.update(
+                (part, held)
+                for part, held in zip(meta.split_map[name], parts, strict=True)
+                if part not in meta.unused
+            )
         else:
             out[name] = value
     return out
@@ -915,12 +948,12 @@ class SplitComplexCompiled:
         self._pairs = {
             name: meta.split_map[name]
             for name in meta.complex_params
-            if has.issuperset(meta.split_map[name])
+            if has.issuperset({*meta.split_map[name]} - meta.unused)
         }
         halves = {
             part: name if k == 0 else None
             for name, pair in self._pairs.items()
-            for k, part in enumerate(pair)
+            for k, part in enumerate(part for part in pair if part in has)
         }
         #: The parameters of the kernel as it was written.
         self._names = tuple(
@@ -943,7 +976,12 @@ class SplitComplexCompiled:
 
     def _checked(self, method: str, names: Iterable[str]) -> SplitComplexCompiled:
         """A view of the build with a policy for some arguments, by either name."""
-        given = [part for name in names for part in self._pairs.get(name, (name,))]
+        given = [
+            part
+            for name in names
+            for part in self._pairs.get(name, (name,))
+            if part not in self._meta.unused
+        ]
         return self._again(getattr(self._inner, method)(*given))
 
     def checking_once(self, *names: str) -> SplitComplexCompiled:
@@ -987,7 +1025,7 @@ class SplitComplexCompiled:
                         f"{name} is complex: pass the complex array, or its parts as "
                         f"({name}_re, {name}_im), not a tuple of {len(value)}"
                     )
-                out.update(zip(pair, value, strict=True))
+                out.update(self._taken(pair, value))
                 continue
             array = self._complex_array(name, value)
             if keeps and array is not None:
@@ -997,7 +1035,7 @@ class SplitComplexCompiled:
                     f"{name}=({name}_re, {name}_im)"
                 )
             parts = _parts_of(value, self._meta.real_dtypes[name])
-            out.update(zip(pair, parts, strict=True))
+            out.update(self._taken(pair, parts))
             if array is None:
                 continue
             whole.append(name)
@@ -1010,6 +1048,15 @@ class SplitComplexCompiled:
         if back:
             disjoint_arguments(given, {*back, *self._written})
         return out, back
+
+    def _taken(self, pair: tuple[str, str], values: Any) -> dict[str, Any]:
+        """The parts the kernel has a parameter for."""
+        unused = self._meta.unused
+        return {
+            part: value
+            for part, value in zip(pair, values, strict=True)
+            if part not in unused
+        }
 
     def _complex_array(self, name: str, value: Any) -> Any | None:
         """The numpy array of a complex argument, or ``None`` for a number."""
@@ -1044,7 +1091,7 @@ class SplitComplexCompiled:
         if not isinstance(out, dict):
             return out
         for name, (re, im) in self._pairs.items():
-            if name in given and re in out:
+            if name in given and re in out and im in out:
                 parts = out.pop(re), out.pop(im)
                 out[name] = given[name] if name in back else parts
         return out
