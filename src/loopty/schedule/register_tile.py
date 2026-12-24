@@ -123,13 +123,13 @@ def register_tile(schedule: Schedule, loop: Any, width: int, text: str) -> Sched
         schedule = schedule.contract(array, lane, memory="private")
     for handle in tiled.values():
         schedule = schedule.simd(handle.inner)
-    if all(
+    if schedule._kernel is None or all(
         _full_simd_lanes(
             schedule._kernel.default_entrypoint, schedule._loop(h.inner, text), width
         )
         for h in tiled.values()
     ):
-        return schedule  # a whole number of tiles
+        return schedule  # a whole number of tiles, or no code at all
     return schedule._last_tile_apart(next(iter(tiled.values())).outer)
 
 

@@ -1215,7 +1215,7 @@ def held_sum_term(
         kind="assign",
         exactness=red.exactness,
         unnarrowed=(),
-        role="sum in its own sort",
+        role="sum in its own sort" if into is None else f"the sum kept in {into}",
     )
     stored = replace(
         stmt,

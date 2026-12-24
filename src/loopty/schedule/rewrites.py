@@ -663,8 +663,8 @@ class _Check:
             or _same_number(old, stmt.expr)
         ):
             raise self.refuse(
-                f"{stmt.id} is said to compute what {origin.stmt} does, {old}, and it "
-                f"computes {stmt.expr}"
+                f"{stmt.id} is said to compute what {origin.stmt} does, {_text(old)}, "
+                f"and it computes {_text(stmt.expr)}"
             )
 
     def steps(
@@ -730,7 +730,9 @@ class _Check:
         else:
             matches = self.same(reduction.body, parts[1], body, stmt, stmt.inames)
         if not matches:
-            raise self.refuse(f"{stmt.id} adds {parts[1]}, no term of {reduction}")
+            raise self.refuse(
+                f"{stmt.id} adds {_text(parts[1])}, no term of {_text(reduction)}"
+            )
         self.term_of(source, stmt, reduction, {**env, **over}, origin, mapping)
         self.reordered(source, stmt, reduction, over, origin, mapping)
 
@@ -1431,6 +1433,14 @@ def _extracted(stmt: Stmt, check: _Check) -> tuple[Any, bool, Any]:
         return _extract_top_sum(stmt)
     except ValueError as exc:
         raise check.refuse(f"{stmt.id} stores no sum to take steps of") from exc
+
+
+def _text(expr: Any) -> str:
+    """``expr`` in a message, also where a sum in it has no text of its own."""
+    try:
+        return str(expr)
+    except ValueError:
+        return repr(expr)
 
 
 def _params(domain: isl.Set) -> tuple[str, ...]:
