@@ -125,6 +125,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`fold_symmetric` and the algebraic steps of `loopty.derive` no longer call their
+  arithmetic decided** (#906). isl decided where they read and store. That
+  is a fact of its own now, `derive-cells` or `fold-symmetric-cells`. The numbers are
+  compared on drawn inputs and tested, or assumed where they differ or there is nothing
+  to compare. `audit().all_proved` is false after such a step, and `explain()` says
+  `no (tested)` or `no (assumed)`.
 - **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
   helper functions that were not in it, so nvcc refused it. They give what NumPy gives
   for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
