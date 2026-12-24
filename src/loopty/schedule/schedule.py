@@ -263,6 +263,11 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         if target is None:
             target = "c"
         self._source = kernel
+        #: What the steps are taken on again, by retarget() for example. A step such
+        #: as batch() makes a source of its own, which has the step already.
+        self._first_source = kernel
+        #: How many of the steps the source has already.
+        self._source_steps = 0
         self._parent_source = _parent_source
         self._author_namespace = _author_namespace()
         self._storage_checkpoints: tuple[Any, ...] = ()
@@ -465,7 +470,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         plan = schedule._workgroup_plan
         if plan is not None:
             base = Schedule(
-                plan.base._source,
+                plan.base._first_source,
                 target=schedule._target if target is None else target,
                 sizes=dict(schedule._sizes) if sizes is None else sizes,
             )
@@ -479,7 +484,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             )
         else:
             out = Schedule(
-                schedule._source,
+                schedule._first_source,
                 target=schedule._target if target is None else target,
                 sizes=dict(schedule._sizes) if sizes is None else sizes,
             )
@@ -861,13 +866,14 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
     ) -> Schedule:
         """Replay this schedule onto a specialized source kernel or program."""
-        if not hasattr(self._source, "specialize"):
+        source = self._first_source
+        if not hasattr(source, "specialize"):
             raise TypeError(
-                f"{self!r}: its source ({type(self._source).__name__}) "
+                f"{self!r}: its source ({type(source).__name__}) "
                 "cannot be specialized"
             )
-        specialized_source = self._source.specialize(mapping, **bindings)
-        if specialized_source is self._source:
+        specialized_source = source.specialize(mapping, **bindings)
+        if specialized_source is source:
             return self
         if self._workgroup_plan is not None:
             plan = self._workgroup_plan
@@ -1647,7 +1653,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             if self._examples is not None:
                 out = out.example(**self._examples)
             return out
-        out = Schedule(self._source, target=target, sizes=dict(self._sizes))
+        out = Schedule(self._first_source, target=target, sizes=dict(self._sizes))
         out._made_at = self._made_at
         out = _replaying(out, self._steps, self._steps_at)
         if self._examples is not None:

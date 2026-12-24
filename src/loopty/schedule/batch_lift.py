@@ -1117,11 +1117,12 @@ def batch_schedule(
         {"layout": layout, "shared_arrays": tuple(sorted(meta.shared_arrays))},
     )
     text = f"batch({axis_name!r}, {meta.size_sym!r}, layout={layout!r})"
+    out._first_source = schedule._first_source
     out._made_at = schedule._made_at
     out._history = (*schedule._history, text)
     out._steps = (*schedule._steps, recipe)
     out._steps_at = (*schedule._steps_at, _called_at())
-    out._term_steps = len(out._steps)
+    out._term_steps = out._source_steps = len(out._steps)
     out._facts = (*schedule._facts, meta.fact)
     out._batch_meta = meta
     return out

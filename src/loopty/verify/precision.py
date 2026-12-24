@@ -4018,6 +4018,7 @@ def transform_schedule_precision(
         else:
             compile_accum_dt = np.float32
 
+    source = schedule._first_source  # the steps are taken again below
     if hasattr(source, "refine_precision"):
         unique_compile = set(compile_map.values())
         if len(unique_compile) == 1:
