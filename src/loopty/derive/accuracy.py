@@ -711,7 +711,8 @@ def _verify_and_wrap(
     as for an identity that loopty writes down: ``new_term`` is then compared with
     ``origin`` on drawn inputs, and the fact is tested, or assumed where they
     differ or there is no ``origin``. ``measured`` is the difference that was found
-    where the numbers were compared before, with no kernel to compare with. A fact of its own has what isl decided.
+    where the numbers were compared before, with no kernel to compare with. What isl
+    decided is a fact of its own.
     """
     from lanky.ledger import Fact, Status
 
