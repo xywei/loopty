@@ -8,7 +8,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
-- **Sparse and scaled tables in a kernel.**
+- **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
   the table `W` that matter, column by column, and
   `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
