@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use Loopty in your work, please cite it with the data below."
+type: software
+title: "Loopty"
+abstract: "Pythonic HPC. Typed numerical kernels and checked schedules."
+authors:
+  - family-names: "Wei"
+    given-names: "Xiaoyu"
+version: "0.16.1"
+date-released: "2026-12-24"
+license: MIT
+repository-code: "https://github.com/xywei/loopty"
+url: "https://xywei.github.io/loopty/"
+keywords:
+  - loopy
+  - polyhedral
+  - isl
+  - code-generation
+  - types
+  - lanky
