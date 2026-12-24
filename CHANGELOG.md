@@ -8,6 +8,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **`inspect(schedule.compile_c())` reads the machine code of a compiled C kernel** (#936,
+  `docs/roofline.md`). For each innermost loop it names gathers, calls of the math
+  library, vectors on the stack, missing vectors, and values that stay the same and are
+  computed again in each turn. Each finding names the statement and says what to do.
+  `assert_no_gathers()` and `assert_no_math_calls()` are new contracts.
+  `assert_zero_spills`, `assert_vector_width` and `assert_isa` take `ask_compiler=True`
+  for C. What could not be read is `not checked`, in `ContractReport.not_checked`, and
+  does not pass. It reads x86-64 code of gcc and clang.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of

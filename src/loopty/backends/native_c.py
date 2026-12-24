@@ -994,6 +994,8 @@ class NativeCKernel:
         self.basis: Basis | None = None
         #: What ``LOOPTY_CROSS_CHECK=1`` runs before the first call.
         self._before_first: Callable[[], None] | None = None
+        #: What this process built it from; ``None`` for a kernel that was kept.
+        self._unit: _Unit | None = None
 
         # Whether any parameter has runtime value checks (Fin, Distinct, Ragged, Bool).
         self._checked_params: tuple[str, ...] = (
@@ -1208,6 +1210,7 @@ class NativeCKernel:
             unused_names=self._unused_names,
         )
         clone.basis = self.basis
+        clone._unit = self._unit
         return clone
 
     def checking_once(self, *names: str) -> NativeCKernel:
@@ -2267,6 +2270,7 @@ def _handle(
         unused_names=(*sched.term.sizes, *(name for name, _ in sched.term.temporaries)),
     )
     made.basis = basis_of(sched)
+    made._unit = unit
     if cross_check_asked():
         from loopty.backends.cross_check import InUse, at_first_call
 

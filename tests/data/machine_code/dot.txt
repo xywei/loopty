@@ -1,0 +1,109 @@
+kernel.so:     file format elf64-x86-64
+
+0000000000001100 <dot>:
+dot():
+kernel.c:12
+    1100:	mov    %rdi,%r9
+kernel.c:5
+    1103:	mov    %rcx,%r10
+kernel.c:12
+    1106:	sub    $0x1,%r9
+    110a:	js     1240 <dot+0x140>
+    1110:	cmp    $0x6,%r9
+    1114:	jbe    124a <dot+0x14a>
+    111a:	mov    %rdi,%r8
+    111d:	xor    %eax,%eax
+kernel.c:11
+    111f:	vxorpd %xmm0,%xmm0,%xmm0
+    1123:	shr    $0x3,%r8
+    1127:	mov    %r8,%rcx
+    112a:	shl    $0x6,%rcx
+    112e:	xchg   %ax,%ax
+kernel.c:13
+    1130:	vmovupd (%rdx,%rax,1),%zmm1
+    1137:	vmulpd (%rsi,%rax,1),%zmm1,%zmm1
+    113e:	add    $0x40,%rax
+    1142:	valignq $0x3,%ymm1,%ymm1,%ymm2
+    1149:	vaddsd %xmm1,%xmm0,%xmm0
+    114d:	vunpckhpd %xmm1,%xmm1,%xmm3
+    1151:	vaddsd %xmm3,%xmm0,%xmm0
+    1155:	vextractf64x2 $0x1,%ymm1,%xmm3
+    115c:	vextractf64x4 $0x1,%zmm1,%ymm1
+    1163:	vaddsd %xmm3,%xmm0,%xmm0
+    1167:	vaddsd %xmm2,%xmm0,%xmm0
+    116b:	vunpckhpd %xmm1,%xmm1,%xmm2
+    116f:	vaddsd %xmm1,%xmm0,%xmm0
+    1173:	vaddsd %xmm2,%xmm0,%xmm0
+    1177:	vextractf64x2 $0x1,%ymm1,%xmm2
+    117e:	valignq $0x3,%ymm1,%ymm1,%ymm1
+    1185:	vaddsd %xmm2,%xmm0,%xmm0
+    1189:	vaddsd %xmm1,%xmm0,%xmm0
+    118d:	cmp    %rax,%rcx
+    1190:	jne    1130 <dot+0x30>
+    1192:	lea    0x0(,%r8,8),%rax
+    119a:	cmp    %rax,%rdi
+    119d:	je     1230 <dot+0x130>
+    11a3:	mov    %rax,%rcx
+    11a6:	sub    %rax,%rdi
+    11a9:	lea    -0x1(%rdi),%r8
+    11ad:	cmp    $0x2,%r8
+    11b1:	jbe    11ee <dot+0xee>
+kernel.c:13
+    11b3:	vmovupd (%rdx,%rax,8),%ymm1
+    11b8:	vmulpd (%rsi,%rax,8),%ymm1,%ymm1
+    11bd:	mov    %rdi,%rax
+    11c0:	and    $0xfffffffffffffffc,%rax
+    11c4:	and    $0x3,%edi
+    11c7:	vaddsd %xmm1,%xmm0,%xmm0
+    11cb:	vunpckhpd %xmm1,%xmm1,%xmm2
+    11cf:	vaddsd %xmm2,%xmm0,%xmm0
+    11d3:	vextractf64x2 $0x1,%ymm1,%xmm2
+    11da:	valignq $0x3,%ymm1,%ymm1,%ymm1
+    11e1:	vaddsd %xmm2,%xmm0,%xmm0
+    11e5:	vaddsd %xmm1,%xmm0,%xmm0
+    11e9:	je     1230 <dot+0x130>
+    11eb:	add    %rax,%rcx
+kernel.c:12
+    11ee:	lea    0x1(%rcx),%rax
+kernel.c:13
+    11f2:	vmovsd (%rsi,%rcx,8),%xmm5
+    11f7:	vfmadd231sd (%rdx,%rcx,8),%xmm5,%xmm0
+kernel.c:12
+    11fd:	cmp    %rax,%r9
+    1200:	jl     1230 <dot+0x130>
+kernel.c:12
+    1202:	lea    0x2(%rcx),%rax
+kernel.c:13
+    1206:	vmovsd 0x8(%rdx,%rcx,8),%xmm6
+    120c:	vfmadd231sd 0x8(%rsi,%rcx,8),%xmm6,%xmm0
+kernel.c:12
+    1213:	cmp    %rax,%r9
+    1216:	jl     1230 <dot+0x130>
+kernel.c:13
+    1218:	vmovsd 0x10(%rsi,%rcx,8),%xmm7
+    121e:	vfmadd231sd 0x10(%rdx,%rcx,8),%xmm7,%xmm0
+    1225:	vzeroupper
+kernel.c:14
+    1228:	vmovsd %xmm0,(%r10)
+kernel.c:16
+    122d:	ret
+    122e:	xchg   %ax,%ax
+    1230:	vzeroupper
+kernel.c:14
+    1233:	vmovsd %xmm0,(%r10)
+kernel.c:16
+    1238:	ret
+    1239:	nopl   0x0(%rax)
+kernel.c:11
+    1240:	vxorpd %xmm0,%xmm0,%xmm0
+kernel.c:14
+    1244:	vmovsd %xmm0,(%r10)
+kernel.c:16
+    1249:	ret
+kernel.c:12
+    124a:	xor    %eax,%eax
+kernel.c:12
+    124c:	xor    %ecx,%ecx
+kernel.c:11
+    124e:	vxorpd %xmm0,%xmm0,%xmm0
+    1252:	jmp    11a6 <dot+0xa6>

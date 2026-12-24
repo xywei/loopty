@@ -138,6 +138,10 @@ to hand-tuning or benchmarking.
 - Inspect emitted code and compiler diagnostics: `emit_code(sched)`,
   `loopty.perf.tools.inspect(sched)`, and
   `loopty.perf.profiler.inspect_compiler_feedback(sched)`.
+- For C, `print(inspect(sched.compile_c()))` reads the machine code of the innermost
+  loops: gathers, calls, vectors on the stack, loops without vectors, and values computed
+  again in each turn. Pin it with `assert_no_gathers()`, `assert_no_math_calls()` and
+  `assert_zero_spills(ask_compiler=True)`. `not checked` does not pass.
 - Verify compiled output matches native Python:
   `loopty.perf.tools.check_against_native(...)` or
   `loopty.perf.evolve.verify_parity(...)`.

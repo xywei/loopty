@@ -1,0 +1,40 @@
+kernel.so:     file format elf64-x86-64
+
+0000000000001110 <calls_exp>:
+calls_exp():
+kernel.c:7
+    1110:	cmp    $0x1,%rdi
+    1114:	js     1160 <calls_exp+0x50>
+kernel.c:6
+    1116:	push   %r13
+    1118:	mov    %rsi,%r13
+    111b:	push   %r12
+    111d:	mov    %rdx,%r12
+    1120:	push   %rbp
+    1121:	mov    %rdi,%rbp
+    1124:	push   %rbx
+kernel.c:7
+    1125:	xor    %ebx,%ebx
+kernel.c:6
+    1127:	sub    $0x8,%rsp
+    112b:	nopl   0x0(%rax,%rax,1)
+kernel.c:8
+    1130:	vmovsd 0x0(%r13,%rbx,8),%xmm0
+    1137:	vxorpd 0xec1(%rip),%xmm0,%xmm0        # 2000 <_fini+0xe9c>
+    113f:	call   1030 <exp@plt>
+kernel.c:8
+    1144:	vmovsd %xmm0,(%r12,%rbx,8)
+kernel.c:7
+    114a:	add    $0x1,%rbx
+kernel.c:7
+    114e:	cmp    %rbx,%rbp
+    1151:	jne    1130 <calls_exp+0x20>
+kernel.c:9
+    1153:	add    $0x8,%rsp
+    1157:	pop    %rbx
+    1158:	pop    %rbp
+    1159:	pop    %r12
+    115b:	pop    %r13
+    115d:	ret
+    115e:	xchg   %ax,%ax
+    1160:	ret

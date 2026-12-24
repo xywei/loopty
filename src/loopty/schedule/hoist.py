@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import islpy as isl
@@ -16,7 +17,7 @@ from loopy.symbolic import TypeCast, get_dependencies
 from loopty.backends.lower import walk
 from loopty.verify.named import as_isl, as_isl_set, slab
 
-__all__ = ["hoist_invariants"]
+__all__ = ["LeftInside", "hoist_invariants", "left_inside"]
 
 #: The nodes whose operands are always evaluated where they are, and are
 _OPERATIONS = (prim.Sum, prim.Product, prim.Quotient, prim.Power, TypeCast, prim.Call)
@@ -537,3 +538,190 @@ def _is_minus_one(value: Any) -> bool:
         and not isinstance(value, bool)
         and value == -1
     )
+
+
+# {{{ what :func:`hoist_invariants` does not move
+
+
+@dataclass(frozen=True)
+class LeftInside:
+    """A value that an innermost loop computes, and that is the same in each turn."""
+
+    insn_id: str
+    loop: str
+    shown: str
+    #: The loops around that the value depends on.
+    over: tuple[str, ...]
+    calls: tuple[str, ...] = ()
+    #: Whether it is a factor that only another order of the product takes out.
+    factor: bool = False
+    of_a_sum: bool = False
+
+
+def left_inside(unit: Any) -> Iterator[LeftInside]:
+    """What the innermost loops of a linearized kernel compute again in each turn.
+
+    :func:`hoist_invariants` moves an operand of a sum that depends on none of the
+    sum's binders. It leaves one that depends on another binder of the sum, one that is
+    in a loop and in no sum, and a factor that does not come first. Named here are the
+    calls among them, and the factors. The rest is left to the compiler.
+    """
+    from loopy.kernel.data import UnrollTag
+    from loopy.schedule import EnterLoop, LeaveLoop, RunInstruction
+
+    entry = unit.default_entrypoint
+    around: list[str] = []
+    runs: dict[str, tuple[str, ...]] = {}
+    for item in entry.linearization or ():
+        if isinstance(item, EnterLoop):
+            around.append(item.iname)
+        elif isinstance(item, LeaveLoop):
+            around.pop()
+        elif isinstance(item, RunInstruction):
+            runs[item.insn_id] = tuple(
+                name for name in around if not entry.iname_tags_of_type(name, UnrollTag)
+            )
+    outer = {name for loops in runs.values() for name in loops[:-1]}
+    bodies: dict[str, list[Any]] = {}
+    for insn_id, loops in runs.items():
+        insn = entry.id_to_insn[insn_id]
+        if loops and loops[-1] not in outer and isinstance(insn, lp.Assignment):
+            bodies.setdefault(loops[-1], []).append(insn)
+    for loop, body in bodies.items():
+        stores = [(insn, frozenset(insn.assignee_var_names())) for insn in body]
+        # A name that the loop stores into varies, unless what is stored does not.
+        varies = {loop, *(name for _, names in stores for name in names)}
+        while True:
+            settled = {
+                name
+                for name in varies - {loop}
+                if entry.temporary_variables.get(name) is not None
+                and entry.temporary_variables[name].shape == ()
+                and all(
+                    not get_dependencies(insn.expression) & varies
+                    and not insn.predicates
+                    for insn, names in stores
+                    if name in names
+                )
+            }
+            if not settled:
+                break
+            varies -= settled
+        again = frozenset(
+            name
+            for insn in body
+            for node in walk(insn.expression)
+            if isinstance(node, prim.Call) and get_dependencies(node) & varies
+            for name in (str(getattr(node.function, "name", node.function)),)
+        )
+        for insn in body:
+            yield from _left_in(
+                insn, loop, frozenset(varies), runs[insn.id], again
+            )
+
+
+def _calls(node: Any) -> Iterator[str]:
+    for each in walk(node):
+        if isinstance(each, prim.Call):
+            yield str(getattr(each.function, "name", each.function))
+
+
+def _left_in(
+    insn: Any,
+    loop: str,
+    varies: frozenset[str],
+    loops: tuple[str, ...],
+    again: frozenset[str],
+) -> Iterator[LeftInside]:
+    """What ``insn`` computes in ``loop`` from nothing that ``varies``.
+
+    ``again`` names the functions that the loop has to call in each turn. A call of one
+    of them is left out, since the machine code does not say which call it is.
+    """
+    def same(node: Any) -> bool:
+        return not get_dependencies(node) & varies
+
+    def made(nodes: Any, shown: str, **more: Any) -> LeftInside:
+        reads = frozenset().union(*(get_dependencies(node) for node in nodes))
+        over = tuple(name for name in loops if name in reads)
+        return LeftInside(insn.id, loop, shown, over, **more)
+
+    def within(node: Any, of_a_sum: bool) -> Iterator[LeftInside]:
+        if not isinstance(node, prim.ExpressionNode) or isinstance(
+            node, prim.Subscript | prim.Variable
+        ):
+            return
+        if same(node):
+            if named := frozenset(_calls(node)) - again:
+                yield made([node], str(node), calls=tuple(sorted(named)))
+            return
+        if isinstance(node, prim.Product):
+            every = _factors(node)
+            factors = [
+                child for child in every
+                if isinstance(child, prim.ExpressionNode) and same(child)
+            ]
+            leading = 0
+            while leading < len(every) and same(every[leading]):
+                leading += 1
+            # What leads is moved as one, so two have to be left for a gain.
+            split = len(factors) > leading and len(factors) - max(leading - 1, 0) > 1
+            if factors and (of_a_sum or split):
+                yield made(
+                    factors, " * ".join(map(_in_brackets, factors)),
+                    factor=True, of_a_sum=of_a_sum,
+                )
+                every = tuple(each for each in every if each not in factors)
+            for child in every:
+                yield from within(child, False)
+            return
+        for child in _operands_of(node):
+            yield from within(child, False)
+
+    expr = insn.expression
+    if isinstance(expr, prim.Sum) and insn.assignee in expr.children:
+        for child in expr.children:
+            if child != insn.assignee:
+                yield from within(child, _one_cell(insn.assignee, varies))
+    else:
+        yield from within(expr, False)
+
+
+def _one_cell(assignee: Any, varies: frozenset[str]) -> bool:
+    """Whether each turn of the loop stores into the same cell."""
+    if isinstance(assignee, prim.Subscript):
+        return not get_dependencies(assignee.index_tuple) & varies
+    return isinstance(assignee, prim.Variable)
+
+
+def _factors(node: Any) -> tuple[Any, ...]:
+    """The factors of a product, and of the products among them, from left to right."""
+    if isinstance(node, prim.Product):
+        return tuple(each for child in node.children for each in _factors(child))
+    return (node,)
+
+
+def _in_brackets(node: Any) -> str:
+    return f"({node})" if isinstance(node, prim.Sum | prim.Quotient) else str(node)
+
+
+def _operands_of(node: Any) -> tuple[Any, ...]:
+    """The operands that a node computes with, without those of its subscripts."""
+    if isinstance(node, prim.Sum | prim.Product | prim.Min | prim.Max):
+        return node.children
+    if isinstance(node, prim.Quotient):
+        return (node.numerator, node.denominator)
+    if isinstance(node, prim.Power):
+        return (node.base, node.exponent)
+    if isinstance(node, TypeCast):
+        return (node.child,)
+    if isinstance(node, prim.Call):
+        return node.parameters
+    if isinstance(node, prim.If):
+        return (node.condition, node.then, node.else_)
+    if isinstance(node, prim.Comparison):
+        return (node.left, node.right)
+    return ()
+
+
+# }}}
