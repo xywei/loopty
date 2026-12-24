@@ -234,6 +234,32 @@ def test_a_loop_without_a_sum_is_refused() -> None:
     _refused(copy, lambda s: s.register_tile(copy.i, 8), r"use|write vectorize")
 
 
+def test_statements_with_other_loops_inside_are_refused() -> None:
+    @kernel
+    def both(A: Arr[n, n, m, f64], Y: Arr[n, n, f64], d: Arr[n, f64]):
+        for i in Fin[n]:
+            for j in Fin[n]:
+                Y[i, j] = reduce_sum(A[i, j, r] for r in Fin[m])
+            d[i] = 1.0
+
+    @kernel
+    def apart(A: Arr[n, n, m, f64], Y: Arr[n, n, f64], d: Arr[n, f64]):
+        for i in Fin[n]:
+            for j in Fin[n]:
+                Y[i, j] = reduce_sum(A[i, j, r] for r in Fin[m])
+        for i in Fin[n]:
+            d[i] = 1.0
+
+    _refused(
+        both, lambda s: s.register_tile(both.i, 4),
+        r"d\[i\] = 1.0 .* and Y\[i, j\] = .* in a loop of its own",
+    )
+    fast = Schedule(apart, target="c").register_tile(apart.i[0], 4)
+    _same_as_plain(apart, fast, {
+        "A": np.arange(50.0).reshape(5, 5, 2), "Y": np.zeros((5, 5)), "d": np.zeros(5),
+    })
+
+
 def test_a_sum_of_an_earlier_iteration_is_refused() -> None:
     @kernel
     def carried(A: Arr[n, n, f64], y: Arr[n, f64]):
@@ -275,3 +301,10 @@ def test_a_sum_inside_a_moved_loop_follows_it() -> None:
 
 
 # }}}
+
+
+def test_no_compiler_warning_about_the_last_tile(capfd) -> None:
+    k = translate
+    schedule = Schedule(k, target="c").register_tile(k.i, 8).parallel(k.t)
+    _same_as_plain(k, schedule, _boxes(3, 11))
+    assert "warning" not in capfd.readouterr().err

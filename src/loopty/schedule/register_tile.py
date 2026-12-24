@@ -93,6 +93,19 @@ def register_tile(schedule: Schedule, loop: Any, width: int, text: str) -> Sched
         stmt_id: [named[x] for x in nest if x in named][around[stmt_id]:]
         for stmt_id, nest in nests.items()
     }
+    # Two statements in one tiled loop share its lanes, so they share the loops around
+    # the lanes as well: with other loops there, no nest holds both.
+    first: dict[str, str] = {}
+    for stmt_id, nest in nests.items():
+        other = first.setdefault(nest[own[stmt_id]], stmt_id)
+        if [*map(repr, within[other])] != [*map(repr, within[stmt_id])]:
+            lone, deep = sorted((other, stmt_id), key=lambda x: len(within[x]))
+            raise ValueError(
+                f"{text}: {schedule._stmt_shown(lone)} and "
+                f"{schedule._stmt_shown(deep)} share {loop!r}, but not the loops "
+                f"inside it, which go around the {width} lanes. Write "
+                f"{schedule._stmt_shown(lone)} in a loop of its own, before or after"
+            )
     inside = dict.fromkeys(loop for loops in within.values() for loop in loops)
     # The loops of the source inside the tiled one: each statement has its own now.
     shared: dict[str, dict[Any, None]] = {}

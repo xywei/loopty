@@ -161,10 +161,10 @@ def translate(
 
 k = translate
 fast = Schedule(k, target="c").register_tile(k.i, 8).parallel(k.b)
-rows = [0, 2, 3]  # box 0 has two neighbors, and box 1 has one
+rows = np.array([0, 2, 3])  # box 0 has two neighbors, and box 1 has one
 dst = np.empty((2, 11))
 fast.compiled()(
-    near=Rows([0, 1, 0], offsets=rows), by=Rows([0, 0, 0], offsets=rows),
+    near=Rows(np.array([0, 1, 0]), offsets=rows), by=Rows(np.zeros(3, int), offsets=rows),
     T=np.ones((1, 11, 11)), src=np.ones((2, 11)), dst=dst,
 )
 assert (dst == [[22.0], [11.0]]).all()
