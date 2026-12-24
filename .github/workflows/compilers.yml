@@ -1,0 +1,108 @@
+name: Compilers
+
+# `loopty doctor` on several compilers: the known faults, and then random kernels
+# for some minutes, with new ones every week. It fails if a compiler computes
+# something wrongly and loopty does not avoid it (#824). Once a week or by hand,
+# and never on a pull request, since what it finds is the fault of a compiler.
+on:
+  schedule:
+    - cron: "43 5 * * 3"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutes of random kernels on each"
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilers
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  doctor:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      # `expect` has the start of each line that the doctor has to print, so that a
+      # compiler that is not found is not taken for one that is good.
+      matrix:
+        include:
+          - name: GCC 14
+            image: gcc:14
+            expect: gcc 14
+          - name: GCC 15
+            image: gcc:15
+            expect: gcc 15
+          - name: the newest GCC
+            image: gcc:latest
+            expect: gcc
+          - name: GCC 13, clang 18, 21 and 22, the newest zig
+            clang: 21 22
+            packages: ziglang wasmtime
+            expect: gcc 13|clang 18|clang 21|clang 22|zig
+          - name: zig 0.16.0 (clang 21), PoCL
+            packages: ziglang==0.16.0 wasmtime pyopencl[pocl]
+            expect: zig 0.16.0|PoCL
+    env:
+      LANKY_LEAN_DISABLE: "1"
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: Install loopty
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          uv sync --group dev --python 3.13
+          if [ -n "${PACKAGES}" ]; then
+            read -ra packages <<< "${PACKAGES}"
+            uv pip install "${packages[@]}"
+          fi
+      - name: Install clang
+        if: matrix.clang
+        env:
+          VERSIONS: ${{ matrix.clang }}
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          for version in ${VERSIONS}; do
+            echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-${version} main" |
+              sudo tee "/etc/apt/sources.list.d/llvm-${version}.list" > /dev/null
+          done
+          sudo apt-get update -q
+          read -ra versions <<< "${VERSIONS}"
+          sudo apt-get install -qy "${versions[@]/#/clang-}"
+          # the doctor looks at these two, and at gcc and clang
+          echo "LOOPTY_CC=clang-${versions[0]}" >> "${GITHUB_ENV}"
+          echo "CC=clang-${versions[1]}" >> "${GITHUB_ENV}"
+      - name: Ask the doctor
+        env:
+          EXPECT: ${{ matrix.expect }}
+          MINUTES: ${{ inputs.minutes || '3' }}
+        run: |
+          mkdir faults && cd faults
+          status=0
+          uv run --no-sync --project .. loopty doctor --minutes "${MINUTES}" | tee said.txt || status=$?
+          { echo '```'; cat said.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+          IFS='|' read -ra expect <<< "${EXPECT}"
+          for tool in "${expect[@]}"; do
+            grep -q "^${tool}" said.txt || { echo "::error::no ${tool} here"; status=1; }
+          done
+          exit "${status}"
+      - name: Keep the examples of a fault
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: faults-${{ strategy.job-index }}
+          path: faults
+          if-no-files-found: ignore

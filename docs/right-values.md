@@ -151,7 +151,7 @@ runs. Where the kernel has no right value, every verdict is `"unknown"` and the 
 says why.
 
 To run and compare every compiler and device on your machine without choosing inputs, use
-[`sched.cross_check()`](host.md#check-one-kernel-on-everything-you-have). It judges by the
+[`sched.cross_check()`](compiler-faults.md#check-your-own-kernel). It judges by the
 same rules.
 
 ## What is outside

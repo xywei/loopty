@@ -29,6 +29,9 @@ All notable changes to loopty are recorded here. The format follows
   If one is wrong, it says whether the compiler or loopty is at fault and which flag
   avoids it, and writes a small program that shows the fault without loopty.
   `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+- **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
+  does by itself, and how to look for a fault. A weekly job tries several versions of
+  GCC, clang, zig and PoCL.
 
 ### Changed
 

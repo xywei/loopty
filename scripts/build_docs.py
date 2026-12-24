@@ -68,6 +68,7 @@ GROUPS = {
         "tiles": "Register tiles and packing",
         "explain": "Explain a schedule",
         "host-vectors": "Explicit CPU vectors",
+        "compiler-faults": "Faulty compilers",
         "studies": "Optimization studies",
         "resources": "Hardware limits",
         "observations": "Compare results",

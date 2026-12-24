@@ -68,7 +68,7 @@ The Intel CPU runtime agreed with the native result in the release gate.
 Building with `-cl-opt-disable` also produced the expected outputs on both
 affected PoCL versions. Loopty tries the driver before the first build on it and
 supplies that flag where it is needed
-([known faults](host.md#known-faults-of-compilers-and-drivers)). The device check is
+([known faults](compiler-faults.md)). The device check is
 `tests/test_hoist.py::test_guarded_sum_on_an_opencl_device`.
 The original release-gate investigation includes a smaller OpenCL C reproducer.
 [Loopty issue #331](https://github.com/xywei/loopty/issues/331)
