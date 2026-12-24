@@ -17,6 +17,7 @@ more cells is refused there.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -152,15 +153,26 @@ def argument_dtype(arg: Any, kernel: Any) -> np.dtype:
     return INT32 if narrows and widths.narrow(arg.name) else INT64
 
 
+def assume_sizes(kernel: Any, text: str, sizes: Iterable[str]) -> Any:
+    """``kernel`` with ``text`` assumed of ``sizes``.
+
+    loopy's ``assume`` reads a text in the sizes its loops use alone, and an extent
+    that no loop uses is a syntax error there.
+    """
+    import loopy as lp
+
+    names = ", ".join(sorted(sizes))
+    return lp.assume(kernel, isl.BasicSet(f"[{names}] -> {{ : {text} }}"))
+
+
 def within_int(kernel: Any, sizes: Iterable[Any], most: int = _MOST) -> Any:
     """``kernel``, for sizes up to ``most`` alone, which every call checks.
 
     For sizes passed to a helper that takes them as ``int``.
     """
-    import loopy as lp
-
     for size in sorted({str(size) for size in sizes if not _is_literal(size)}):
-        kernel = lp.assume(kernel, f"0 <= {size} <= {most}")
+        names = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", size))
+        kernel = assume_sizes(kernel, f"0 <= {size} <= {most}", names)
     return kernel
 
 
@@ -179,6 +191,13 @@ def _children(expr: Any) -> tuple[Any, ...] | None:
     if _extremum(expr):
         return expr.parameters
     return None
+
+
+def _bitwise_operands(expr: Any) -> tuple[Any, ...]:
+    """The operands of ``&``, ``|``, ``^`` and ``~``, whose widest one C computes in."""
+    if isinstance(expr, prim.BitwiseAnd | prim.BitwiseOr | prim.BitwiseXor):
+        return expr.children
+    return (expr.child,) if isinstance(expr, prim.BitwiseNot) else ()
 
 
 def _extremum(expr: Any) -> str | None:
@@ -248,6 +267,8 @@ class WideAddresses:
             assert children is not None
             if any(self._bits(child) == 64 for child in children):
                 return 64
+        if any(self._bits(child) == 64 for child in _bitwise_operands(expr)):
+            return 64
         dtype = getattr(super().infer_type(expr), "numpy_dtype", None)
         return 64 if dtype is not None and dtype.itemsize >= 8 else 32
 
@@ -380,18 +401,30 @@ class WideAddresses:
     def _as_data(self, expr: Any) -> Any:
         """A sum or a product with 32-bit data, which numpy wraps in 32 bits.
 
-        ``z[i] * i`` has the type of ``z``, also where ``i`` is declared wider.
+        ``z[i] * i`` has the type of ``z``, also where ``i`` is declared wider. In
+        ``z[i] * i * y[i]`` that holds for the operands before the first wider one,
+        because both C and numpy take them from the left.
         """
-        found = super().infer_type(expr).numpy_dtype
-        if (
-            self.typed_operations or found.kind not in "iu" or found.itemsize != 4
-            or not self.codegen_state.ast_builder.target.narrows_sizes
-        ):
+        if self.typed_operations:
+            return expr
+        wide = [self._bits(child) == 64 for child in expr.children]
+        if not any(wide):
+            return expr
+        taken, dtype = 0, None
+        for k in range(1, len(expr.children) + 1):
+            front = expr.children[:k]
+            if all(map(self._whole, front)):
+                continue
+            part = front[0] if k == 1 else type(expr)(front)
+            found = getattr(super().infer_type(part), "numpy_dtype", None)
+            if found is None or found.kind not in "iu" or found.itemsize != 4:
+                break
+            taken, dtype = k, found
+        if taken < 2:
             return expr
         return type(expr)(tuple(
-            TypeCast(found, child)
-            if self._whole(child) and self._computed_bits(child) == 64 else child
-            for child in expr.children
+            TypeCast(dtype, child) if k < taken and wide[k] else child
+            for k, child in enumerate(expr.children)
         ))
 
     def map_sum(self, expr: Any, type_context: Any) -> Any:

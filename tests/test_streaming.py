@@ -627,3 +627,95 @@ def test_the_derived_states_take_contract_and_the_walk_takes_casts():
 
 
 # }}}
+
+
+@kernel
+def filled_then_added(y: Arr[Fin[n], Real]):  # noqa: F821
+    t: Arr[Fin[1], Real]
+    u: Arr[Fin[n], Fin[n], Real]  # noqa: F821
+    for i in Fin[n]:  # noqa: F821
+        t[0] = 1.0  # noqa: F821
+        for r in Fin[n]:  # noqa: F821
+            u[i, r] = 2.0  # noqa: F821
+        y[i] = reduce_sum(u[i, j] for j in Fin[n])  # noqa: F821
+
+
+@kernel
+def filled_row_then_added(y: Arr[Fin[n], Real]):  # noqa: F821
+    t: Arr[Fin[n], Real]  # noqa: F821
+    u: Arr[Fin[n], Fin[n], Real]  # noqa: F821
+    for i in Fin[n]:  # noqa: F821
+        t[i] = 1.0  # noqa: F821
+        for r in Fin[n]:  # noqa: F821
+            u[i, r] = 2.0  # noqa: F821
+        y[i] = reduce_sum(u[i, j] for j in Fin[n])  # noqa: F821
+
+
+@kernel
+def overwritten_after(
+    W: Arr[Fin[n], Fin[n], Real],  # noqa: F821
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = reduce_sum(W[i, j] * x[j] for j in W.dom[i])
+        x[i] = 0.5
+
+
+@kernel
+def read_after(
+    W: Arr[Fin[n], Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[n], Real],  # noqa: F821
+    z: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in y.dom:
+        y[i] = reduce_sum(W[i, j] for j in W.dom[i])
+        z[i] = 2 * y[i]
+
+
+def _running(kern):
+    return Schedule(kern, target="c").running(kern.y.j, keep="R")
+
+
+def _split_running(kern):
+    return (
+        Schedule(kern, target="c")
+        .split(kern.y.j, 2)
+        .running(kern.y.j.outer, keep="R")
+        .split_reduce(kern.y.j.outer, parts=2)
+    )
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 5])
+@pytest.mark.parametrize(
+    "kern, step",
+    [
+        (filled_then_added, _running),
+        (filled_row_then_added, _running),
+        (filled_row_then_added, _split_running),
+        (overwritten_after, _running),
+        (overwritten_after, _split_running),
+        (read_after, _running),
+    ],
+)
+def test_a_running_sum_stays_between_the_statements_around_it(kern, step, n) -> None:
+    """After the loop that fills what it adds, before a later overwrite (#808, #778)."""
+    from loopty.ir.interpret import interpret
+
+    plan = step(kern)
+
+    def made():
+        square = 1.0 + np.arange(n * n, dtype=float).reshape(n, n)
+        every = {"W": square, "x": np.full(n, 3.0), "z": np.zeros(n), "y": np.zeros(n)}
+        return {name: every[name] for name, _type in kern.term.params}
+
+    native, interpreted, compiled = made(), made(), made()
+    kern(**native)
+    interpret(plan.term, interpreted)
+    plan.compiled()(**compiled)
+    for name, value in native.items():
+        np.testing.assert_array_equal(interpreted[name], value, name)
+        np.testing.assert_array_equal(compiled[name], value, name)
+
+
+# }}}

@@ -137,6 +137,33 @@ All notable changes to loopty are recorded here. The format follows
 - **`loopty.math.fmin` and `fmax` say that the sign of a zero is not fixed** (#837, #797)
   where both numbers are zero. NumPy's own sign depends on the CPU. The numbers a kernel
   gives have not changed. `exact` still compares bits, so it can tell the two zeros apart.
+- **An int32 array times a loop counter wraps in compiled C as it does in NumPy**
+  (#909). `z[i] * i` was computed in 64 bits, so an overflow gave another number, also
+  in a condition. The generated code converts the counter to the type of the data. On
+  CUDA the same was missing for `where`, `min` and the bitwise operators.
+- **`where(c, x, a)` with branches of different types keeps the type of the branch that
+  was taken** (#848). `where(c, x[i], 0.1) * 0.3` with `x` in float32 was computed in
+  float64 for both branches. The generated code now computes each case in the type NumPy
+  gives it. An expression with more than 64 such cases is refused; store the choice in a
+  scratch array first.
+- **`1 / x[i]` and `x[i] / 3` with `x` in float32 divide in float32**, as NumPy does,
+  also where the result is stored in float64.
+- **`running` and `split_reduce` work where other statements share the loops of the
+  sum** (#808, #778). The step moved them before the running loop and was refused. A
+  statement that does not use the running values stays where it was.
+- **A sum whose condition reads past an array says so** (#865). In
+  `reduce_sum(x[p] for p in x.dom if x[p + 1] > 0 and p < n - 1)` Python reads `x[p + 1]`
+  before it asks `p < n - 1`, and stops with `IndexError`. loopty called the read in
+  bounds. The fact is now refuted, and the message says which condition to write first.
+- **`assume` takes a size that no loop uses** (#908), such as the first extent of an
+  array read at `a[0, i]`. It ended with an isl syntax error.
+- **A scalar may be an array without axes** (#910), such as `np.array(2.0)`, in a compiled
+  call too. An array with axes in place of a scalar is refused by name.
+- **`Schedule(k, target="wasm").compiled()` says what to call instead** (#914):
+  `compile_wasm(schedule)` or `WasmCompiled(schedule)`.
+- **A name that starts with an underscore can be used in a step** (#789), by its long
+  form: `f.arrays._x`, `f.loops._j`, `f.sizes._m`. The short form `f._x` says so.
+- **`tile_waterfall` runs at size 0 on arrays with two axes** (#781).
 - **`popcount`, `clz`, `isfinite`, `rint`, `exp1` and `arctan2` compile on CUDA**
   (#882). loopy stopped with `Unknown function 'loopty_popcount'` or `No type inference
   information`. Every function of `loopty.math` is now defined on C, OpenCL and CUDA,

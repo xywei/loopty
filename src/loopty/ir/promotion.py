@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pymbolic.primitives as prim
+from lanky.terms import Abs
 
 from loopty.ir.contract import (
     CONVERSIONS,
@@ -23,7 +24,10 @@ from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtracted
 from loopty.math import FUNCTIONS as _MATH
 
-__all__ = ["Promotion", "Step"]
+__all__ = ["MAX_CHOICES", "Promotion", "Step"]
+
+#: How many formulas one operation on chosen values is written as, at the most.
+MAX_CHOICES = 64
 
 #: What the native type of an expression is: one sample value of each type the
 Native = tuple[Any, ...] | None
@@ -51,6 +55,12 @@ _BITWISE_CALLS: dict[str, tuple[Callable[[Any, Any], Any], str, bool]] = {
     "lshift": (operator.lshift, "growing", True),
     "rshift": (operator.rshift, "bounded", True),
 }
+
+
+#: The operations a choice between two values can be taken outside of.
+_OPERATIONS_ON_CHOICES = (
+    *_ARITHMETIC, prim.Comparison, prim.Call, prim.BitwiseNot, Abs
+)
 
 
 @dataclass(frozen=True)
@@ -140,6 +150,33 @@ def _operands(expr: Any) -> tuple[Any, ...]:
     return (expr.numerator, expr.denominator)
 
 
+def _parts(expr: Any) -> list[Any]:
+    """The operands of an operation or a call, without the name of what is called."""
+    if isinstance(expr, prim.Call):
+        return list(expr.parameters)
+    out: list[Any] = []
+    for part in init_args(expr):
+        out.extend(part if isinstance(part, tuple) else (part,))
+    return out
+
+
+def _with(expr: Any, choice: Any, value: Any) -> Any:
+    """``expr`` with ``value`` for ``choice``, wherever it is an operand."""
+    if expr is choice:
+        return value
+    if isinstance(expr, tuple):
+        return tuple(_with(part, choice, value) for part in expr)
+    if not isinstance(expr, prim.ExpressionNode) or isinstance(
+        expr, prim.Variable | prim.Subscript | Reduction
+    ):
+        return expr
+    old = init_args(expr)
+    new = tuple(_with(part, choice, value) for part in old)
+    if all(a is b for a, b in zip(old, new, strict=True)):
+        return expr
+    return type(expr)(*new)
+
+
 def closed_constant(expr: Any) -> bool:
     """Whether ``expr`` calls :mod:`loopty.math` of numbers alone, all the way down."""
     if not isinstance(expr, prim.Call):
@@ -171,6 +208,15 @@ def _one_dtype(native: Native) -> np.dtype | None:
         return None
     dtypes = {_kind(sample)[0] for sample in native}  # type: ignore[index]
     return dtypes.pop() if len(dtypes) == 1 else None
+
+
+def _mixed(native: Native) -> bool:
+    """Whether a value has one dtype for one choice in it and one for another."""
+    return bool(native) and len({_kind(sample)[0] for sample in native}) > 1  # type: ignore
+
+
+class _TooManyChoices(Exception):
+    """An operation needs more than :data:`MAX_CHOICES` formulas."""
 
 
 #: The functions of :mod:`loopty.math`, which the lowering writes in the type
@@ -286,6 +332,16 @@ def _c_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
         return left if left.itemsize >= right.itemsize else right
     unsigned, signed = (left, right) if left.kind == "u" else (right, left)
     return unsigned if unsigned.itemsize >= signed.itemsize else signed
+
+
+def _either(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
+    """A type that holds a value of either: float64 for an int32 and a float32."""
+    found = _c_result(left, right)
+    if found is not None and found.kind in "fc" and _precision(found) < 8:
+        for dtype in (left, right):
+            if dtype is not None and dtype.kind in "iu" and dtype.itemsize >= 4:
+                return np.dtype(np.float64 if found.kind == "f" else np.complex128)
+    return found
 
 
 def _loopy_result(left: np.dtype | None, right: np.dtype | None) -> np.dtype | None:
@@ -404,6 +460,19 @@ def _plan(
             # An integer beside a float32 that numpy keeps weak, a loop
             to_right = target
     return Step(to_left, to_right, native, target)
+
+
+def _single_quotient(step: Step, literals: tuple[Any, Any]) -> Step:
+    """``1 / x`` of a float32 with its integer written as one.
+
+    loopy writes the integer in the type the quotient is stored in, and a double
+    there makes C divide in double.
+    """
+    single = np.dtype(np.float32)
+    if step.converts or step.compiled != single or _one_dtype(step.native) != single:
+        return step
+    left, right = (None if each is None else single for each in literals)
+    return dataclasses.replace(step, left=left, right=right)
 
 
 def _beyond(
@@ -573,6 +642,16 @@ class Promotion:
         self._steps: dict[int, tuple[Step, ...]] = {}
         #: Every node a memo is keyed by, kept alive so that its id stays its.
         self._seen: list[Any] = []
+        self._start_choices()
+
+    def _start_choices(self) -> None:
+        #: The operations numpy computes in one type for one chosen operand and in
+        #: another type for the other, each with the choice taken outside of it.
+        self._outside: dict[int, prim.If | None] = {}
+        #: Whether a node holds a choice at all, asked before anything else is.
+        self._choosing: dict[int, bool] = {}
+        #: The same types without a choice taken outside, for :meth:`outside`.
+        self._plain: Promotion | None = None
 
     @classmethod
     def of_sorts(cls, sorts: Mapping[str, Any]) -> Promotion:
@@ -590,7 +669,25 @@ class Promotion:
         promotion._types = {}
         promotion._steps = {}
         promotion._seen = []
+        promotion._start_choices()
         return promotion
+
+    def outside(self, expr: Any) -> prim.If | None:
+        """``x * a if c else x * 3`` for ``x * (a if c else 3)``, where types differ.
+
+        numpy computes ``x * a`` of a float32 and an int32 in float64 and ``x * 3`` in
+        float32, so no one type is right for ``x * (a if c else 3)``. ``None`` where
+        one type is, and a ``ValueError`` where too many choices are left to write.
+        """
+        self.types(expr)
+        found = self._outside.get(id(expr))
+        if found is None and id(expr) in self._outside:
+            raise ValueError(
+                f"numpy computes {expr} in a type that depends on which values are "
+                f"chosen in it, in more than {MAX_CHOICES} ways; give both values of "
+                "each choice one type, such as where(c, x[i], np.float32(0))"
+            )
+        return found
 
     def steps(self, expr: Any) -> tuple[Step, ...]:
         """The plan for one node: empty for a node that is no operation."""
@@ -628,8 +725,85 @@ class Promotion:
         key = id(expr)
         if key not in self._types:
             self._seen.append(expr)
-            self._types[key] = self._compute(expr)
+            split = self._taken_outside(expr) if self._holds_choice(expr) else expr
+            if split is not expr:
+                self._outside[key] = split
+            self._types[key] = (
+                self._compute(expr) if split is None or split is expr
+                else self.types(split)
+            )
         return self._types[key]
+
+    def _depends_on_choice(self, expr: Any, native: Native) -> bool:
+        """Whether numpy's type for an operation depends on a choice in its operands."""
+        if isinstance(expr, prim.Comparison):
+            sums = _apply(
+                operator.add, self.types(expr.left)[0], self.types(expr.right)[0]
+            )
+            return _mixed(sums)
+        if isinstance(expr, prim.Call):
+            return _mixed(native) and getattr(expr.function, "name", None) != "abs"
+        if not isinstance(expr, tuple(_ARITHMETIC)):
+            return False
+        if _negation(expr) and native and all(
+            _kind(sample)[0].kind == "f" for sample in native  # type: ignore[index]
+        ):
+            return False  # exact in the wider type
+        return any(_mixed(step.native) for step in self._steps.get(id(expr), ()))
+
+    def _holds_choice(self, expr: Any) -> bool:
+        """Whether an operation is on a value that a condition chooses."""
+        if not isinstance(expr, _OPERATIONS_ON_CHOICES):
+            return isinstance(expr, prim.If)
+        if id(expr) not in self._choosing:
+            self._seen.append(expr)
+            self._choosing[id(expr)] = any(map(self._holds_choice, _parts(expr)))
+        return self._choosing[id(expr)]
+
+    def _taken_outside(self, expr: Any) -> Any:
+        """``expr`` with choices taken outside of it, or ``None`` for too many."""
+        if self._plain is self:
+            return expr
+        if self._plain is None:
+            self._plain = Promotion.__new__(Promotion)
+            self._plain.__dict__.update(self.__dict__, _types={}, _steps={})
+            self._plain._start_choices()
+            self._plain._plain = self._plain
+        plain, formulas = self._plain, 1
+
+        def settled(node: Any) -> Any:
+            nonlocal formulas
+            if not plain._depends_on_choice(node, plain.types(node)[0]):
+                return node
+            choice = plain._first_choice(node)
+            if choice is None:
+                return node
+            formulas += 1
+            if formulas > MAX_CHOICES:
+                raise _TooManyChoices
+            return prim.If(
+                choice.condition,
+                settled(_with(node, choice, choice.then)),
+                settled(_with(node, choice, choice.else_)),
+            )
+
+        try:
+            return settled(expr)
+        except _TooManyChoices:
+            return None
+
+    def _first_choice(self, expr: Any) -> Any:
+        """A choice in an operation between values of two types, or ``None``."""
+        if isinstance(expr, prim.If):
+            native = self.types(expr)[0]
+            return expr if native is not None and len(native) > 1 else None
+        if not isinstance(expr, _OPERATIONS_ON_CHOICES):
+            return None
+        for part in _parts(expr):
+            found = self._first_choice(part)
+            if found is not None:
+                return found
+        return None
 
 
     @staticmethod
@@ -682,7 +856,7 @@ class Promotion:
             return self._variable(expr.name)
         if isinstance(expr, Reduction):
             return self._summed(expr, expr.body)
-        from lanky.terms import Abs, Extremum
+        from lanky.terms import Extremum
         from lanky.terms import Sum as LankySum
 
         if isinstance(expr, LankySum):
@@ -719,7 +893,7 @@ class Promotion:
         native, compiled = self.types(expressions[0])
         for expression in expressions[1:]:
             other, kind = self.types(expression)
-            compiled = _c_result(compiled, kind)
+            compiled = _either(compiled, kind)
             if native is None or other is None:
                 native = None
             else:
@@ -803,6 +977,8 @@ class Promotion:
                 # pymbolic builds -u as -1 * u, which numpy refuses of an
                 native = _apply(operator.neg, right[0])
             step = _plan(accumulated, right, native, native, kind, helper, literals)
+            if isinstance(expr, prim.Quotient):
+                step = _single_quotient(step, literals)
             steps.append(step)
             accumulated = (step.native, step.compiled)
             literal = None

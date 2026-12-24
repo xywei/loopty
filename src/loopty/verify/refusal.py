@@ -1129,7 +1129,8 @@ def _fingerprint(value: Any) -> Any:
         if value.dtype.kind in "biu":
             if value.size > _FINGERPRINT_LIMIT or not value.flags.c_contiguous:
                 return None
-            digest = hashlib.blake2b(memoryview(value).cast("B"), digest_size=16)
+            cells = memoryview(value).cast("B") if value.size else b""
+            digest = hashlib.blake2b(cells, digest_size=16)
             return ("ints", value.dtype.str, value.shape, digest.hexdigest())
         if value.dtype.kind in "fc":
             return ("floats", value.dtype.str, value.shape)
