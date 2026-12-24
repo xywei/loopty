@@ -2611,10 +2611,12 @@ def inspect_compiler_feedback(
                 compiler="ptxas",
                 raw_diagnostics="nvcc not found on PATH; skipping ptxas inspection",
             )
+        from loopty.backends.cuda.build import contraction_flags
         from loopty.backends.lower import cuda_arch_of
 
         sm = arch or cuda_arch_of(target or "cuda")
         cmd = [nvcc, "-cubin", "-O3", f"-arch={sm}", "--ptxas-options=-v"]
+        cmd += contraction_flags(source)
         return parse_ptxas_output(
             _compile_and_diag("loopty_ptxas_", "kernel.cu", "kernel.cubin", source, cmd)
         )

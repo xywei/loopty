@@ -30,6 +30,7 @@ from pytools.tag import UniqueTag, tag_dataclass
 
 from loopty.backends.cuda.target import CudaTarget as _BaseCudaTarget
 from loopty.backends.cuda.target import _CudaCode as _BaseCudaCode
+from loopty.backends.fast_math import CUDA_NO_CONTRACTION_NOTE
 from loopty.backends.names import unless_declared
 from loopty.backends.toolchain import compiler_workarounds
 from loopty.ir.contract import array_storage, compiled_storage
@@ -38,6 +39,7 @@ from loopty.ir.operations import (
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
+from loopty.ir.promotion import _c_result
 from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
@@ -1075,6 +1077,49 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
         if isinstance(expr, np.float16):
             return super().map_constant(np.float32(expr), type_context)
         return super().map_constant(expr, type_context)
+
+    def map_sum(self, expr: Any, type_context: Any) -> Any:
+        return self._never_fused("add", expr, type_context, super().map_sum)
+
+    def map_product(self, expr: Any, type_context: Any) -> Any:
+        return self._never_fused("mul", expr, type_context, super().map_product)
+
+    def _never_fused(
+        self, operation: str, expr: Any, type_context: Any, plain: Any
+    ) -> Any:
+        """``__dadd_rn(a, b)`` for ``a + b``, where the kernel has an exact result.
+
+        nvcc fuses ``a * b + c`` unless told not to, and never these functions
+        (Mathematical Functions, "Intrinsic Functions", in NVIDIA's CUDA guide).
+        """
+        if CUDA_NO_CONTRACTION_NOTE not in (text for _, text in self.kernel.preambles):
+            return plain(expr, type_context)
+        context = self._literal_context(expr, type_context)
+
+        def c_type(operand: Any) -> np.dtype:
+            if isinstance(operand, int | float) and not isinstance(operand, np.generic):
+                literal = {"d": np.float64, "i": np.int64}.get(context, np.float32)
+                return np.dtype(literal)
+            dtype = self.infer_type(operand).numpy_dtype
+            return np.dtype(np.float32) if dtype == np.float16 else dtype
+
+        first, *rest = expr.children
+        sign = isinstance(first, int | float) and first == -1 and len(rest) == 1
+        if operation == "mul" and sign:
+            # A sign rounds nothing, and fused or not it gives the same number.
+            return plain(expr, type_context)
+        result, dtype = self.rec(first, context), c_type(first)
+        for operand in rest:
+            code, other = self.rec(operand, context), c_type(operand)
+            common = _c_result(dtype, other)
+            assert common is not None
+            dtype = common
+            if dtype.kind == "f":
+                letter = "d" if dtype == np.float64 else "f"
+                result = prim.Variable(f"__{letter}{operation}_rn")(result, code)
+            else:
+                result = type(expr)((result, code))
+        return result
 
 
 class _LooptyCudaCode(_BaseCudaCode):
