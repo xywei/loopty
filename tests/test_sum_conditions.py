@@ -814,7 +814,7 @@ def test_a_condition_with_and_may_stand_on_its_own_line() -> None:
             if (i > 0) and (i < 3)
         )
     except lanky.terms.SymbolicBoolError:
-        pytest.skip("this lanky does not read the condition on Python 3.12")
+        pytest.skip("the installed lanky lacks the fix for Python 3.12, lanky #278")
 
     @kernel
     def after_a_positive(
