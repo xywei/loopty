@@ -35,6 +35,8 @@ import numpy as np
 from loopty.backends.toolchain import C_FLAGS
 
 __all__ = [
+    "CBF16FlashAttentionConfig",
+    "CCompiledBF16FlashAttention",
     "CCompiledBF16Linear",
     "CCompiledOzakiFP64Gemm",
     "CCompiledQuantized",
@@ -44,6 +46,7 @@ __all__ = [
     "OzakiGemmTimings",
     "PackedBF16Weights",
     "c_isa_compile_flags",
+    "compile_c_bf16_flash_attention",
     "compile_c_bf16_linear",
     "compile_c_ozaki_fp64_gemm",
     "compile_c_quantized",
@@ -52,6 +55,7 @@ __all__ = [
     "detect_c_ozaki_fp64_gemm",
     "detect_c_ozaki_sliced_term",
     "detect_host_c_isa",
+    "emit_c_bf16_flash_attention_source",
     "emit_c_bf16_linear_source",
     "emit_c_ozaki_fp64_gemm_source",
     "emit_c_quantized_source",
@@ -3735,6 +3739,1801 @@ def compile_c_ozaki_fp64_gemm(
         truncate_triangular=resolved_tri,
         trans_b=trans_b,
         lowering=lowering,
+        native=native,
+        openmp=openmp,
+        extra_flags=extra_flags,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Native-C AVX-512 BF16 FlashAttention-2 (vdpbf16ps + Vectorized Online Softmax)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CBF16FlashAttentionConfig:
+    """Configuration descriptor for compiled native-C BF16 FlashAttention-2."""
+
+    fn_name: str = "loopty_c_bf16_flash_attention"
+    block_r: int = 32
+    block_c: int = 128
+    is_causal: bool = False
+    window_size: int | tuple[int, int] | None = None
+    out_dtype: str = "fp32"
+    certificate: Any = None
+
+
+def _resolve_flash_attention_windows(
+    *,
+    is_causal: bool,
+    window_size: int | tuple[int, int] | None,
+) -> tuple[int, int]:
+    """Resolve ``(left_window, right_window)`` integers for the C microkernel.
+
+    Negative values denote unbounded directions:
+    * ``(-1, -1)``: dense attention (all ``0 <= j < M``)
+    * ``(-1, 0)``: causal attention (``0 <= j <= i``)
+    * ``(W - 1, 0)``: causal sliding window (``i - W < j <= i``)
+    * ``(L, R)``: general banded window (``i - L <= j <= i + R``)
+    """
+    if window_size is None:
+        return (-1, 0) if is_causal else (-1, -1)
+    if isinstance(window_size, bool):
+        raise ValueError(
+            f"window_size must be an int or (left, right) pair, got {window_size!r}"
+        )
+    if isinstance(window_size, int):
+        if window_size < 1:
+            raise ValueError(f"window_size must be >= 1, got {window_size}")
+        # Matches Loopty's sliding_window convention: i - window_size < j <= i
+        return (window_size - 1, 0)
+    if isinstance(window_size, Sequence) and len(window_size) == 2:
+        left, right = window_size
+        if (
+            isinstance(left, bool)
+            or isinstance(right, bool)
+            or not isinstance(left, int)
+            or not isinstance(right, int)
+        ):
+            raise ValueError(f"window_size pair must hold ints, got {window_size!r}")
+        if is_causal:
+            right = 0 if right < 0 else min(right, 0)
+        return (int(left), int(right))
+    raise ValueError(
+        "window_size must be None, positive int, or (left, right) int pair; "
+        f"got {window_size!r}"
+    )
+
+
+def emit_c_bf16_flash_attention_source(
+    fn_name: str = "loopty_c_bf16_flash_attention",
+    *,
+    block_r: int = 32,
+    block_c: int = 128,
+) -> str:
+    """Emit fused AVX-512 BF16 FlashAttention-2 + AVX2 + portable C99 source.
+
+    Implements FlashAttention-2 tiled forward pass for ``Q [B, H, N, D]``,
+    ``K [B, H_kv, M, D]``, ``V [B, H_kv, M, D]`` in BF16 ``uint16`` storage:
+
+    * **AVX-512 BF16 path** (``__AVX512BF16__ && __AVX512F__``):
+      - Vectorized ``16x16`` ``epi32`` transpose for ``K`` VNNI-pair packing and
+        ``vpermi2w`` (``_mm512_permutex2var_epi16``) for ``V`` VNNI-pair packing.
+      - ``8x32`` register-tiled ``_mm512_dpbf16_ps`` microkernel for both
+        ``S = alpha * (Q K^T)`` and rescaled ``O = exp2(m_old - m_new) * O + P V``.
+      - Branch-free vectorized degree-5 minimax ``exp2`` polynomial (< 3e-7 rel
+        error on ``[-0.5, 0.5]``) with ``_mm512_roundscale_ps`` +
+        ``_mm512_scalef_ps`` (zero scalar ``libm expf`` calls).
+      - Direct FP32->BF16 probability conversion via ``_mm512_cvtne2ps_pbh``.
+    * **AVX2+FMA path** (``__AVX2__ && __FMA__``): vectorized BF16->FP32 decode,
+      vectorized minimax ``exp2``, and BF16-rounded ``P`` accumulation matching
+      the AVX-512 BF16 precision model within ``< 1e-5``.
+    * **Portable C99 fallback**: zero SIMD prerequisites, identical precision
+      model and API.
+    """
+    if block_r < 8 or block_r % 8 != 0 or block_r > 128:
+        raise ValueError(f"block_r must be a multiple of 8 in [8, 128], got {block_r}")
+    if block_c < 32 or block_c % 32 != 0 or block_c > 256:
+        raise ValueError(
+            f"block_c must be a multiple of 32 in [32, 256], got {block_c}"
+        )
+    br = int(block_r)
+    bc = int(block_c)
+    bc_sub32 = bc // 32
+    bc2 = bc // 2
+    return f"""\
+/* Loopty fused AVX-512 BF16 FlashAttention-2 (vdpbf16ps + vectorized exp2)
+ * with AVX2/FMA and portable C99 fallbacks.
+ */
+#include <math.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
+#if (defined(__AVX512BF16__) && defined(__AVX512F__)) \
+    || (defined(__AVX2__) && defined(__FMA__))
+#include <immintrin.h>
+#endif
+
+#define LOOPTY_FA_BR {br}
+#define LOOPTY_FA_BC {bc}
+#define LOOPTY_FA_BC_SUB32 {bc_sub32}
+#define LOOPTY_FA_BC2 {bc2}
+#define LOOPTY_FA_LOG2E 1.4426950408889634074f
+#define LOOPTY_FA_STACK_DMAX 256
+
+static inline uint16_t loopty_fa_f32_to_bf16_rne(float x) {{
+  uint32_t u;
+  memcpy(&u, &x, sizeof(u));
+  if ((u & 0x7fffffffu) > 0x7f800000u) {{
+    return (uint16_t)((u >> 16) | 0x0040u);
+  }}
+  uint32_t lsb = (u >> 16) & 1u;
+  return (uint16_t)((u + 0x7fffu + lsb) >> 16);
+}}
+
+static inline float loopty_fa_bf16_to_f32(uint16_t h) {{
+  uint32_t u = ((uint32_t)h) << 16;
+  float f;
+  memcpy(&f, &u, sizeof(f));
+  return f;
+}}
+
+static inline float loopty_fa_round_f32_bf16(float x) {{
+  return loopty_fa_bf16_to_f32(loopty_fa_f32_to_bf16_rne(x));
+}}
+
+/* Degree-5 Remez minimax polynomial for 2^f on f in [-0.5, 0.5]:
+ * max relative error < 2.75e-7 in FP32, exact 1.0f at f = 0.
+ */
+static inline float loopty_fa_exp2f_scalar(float x) {{
+  if (x <= -126.0f) return 0.0f;
+  float n = nearbyintf(x);
+  float f = x - n;
+  float p = 1.326830243e-03f;
+  p = fmaf(p, f, 9.672725573e-03f);
+  p = fmaf(p, f, 5.550715700e-02f);
+  p = fmaf(p, f, 2.402218133e-01f);
+  p = fmaf(p, f, 6.931470037e-01f);
+  p = fmaf(p, f, 1.000000000e+00f);
+  int32_t k = (int32_t)n;
+  uint32_t scale_bits = (uint32_t)(k + 127) << 23;
+  float scale_val;
+  memcpy(&scale_val, &scale_bits, sizeof(scale_val));
+  return p * scale_val;
+}}
+
+void {fn_name}_encode_bf16(
+    int64_t n,
+    float const *__restrict__ src,
+    uint16_t *__restrict__ dst) {{
+  if (n <= 0) return;
+#if defined(__AVX512BF16__) && defined(__AVX512F__)
+  int64_t n32 = n / 32;
+  #pragma omp parallel for schedule(static) if (n >= 32768)
+  for (int64_t b = 0; b < n32; ++b) {{
+    int64_t i = b * 32;
+    __m512 lo = _mm512_loadu_ps(src + i);
+    __m512 hi = _mm512_loadu_ps(src + i + 16);
+    __m512bh packed = _mm512_cvtne2ps_pbh(hi, lo);
+    __m512i pi;
+    memcpy(&pi, &packed, sizeof(pi));
+    _mm512_storeu_si512((void *)(dst + i), pi);
+  }}
+  for (int64_t i = n32 * 32; i < n; ++i) {{
+    dst[i] = loopty_fa_f32_to_bf16_rne(src[i]);
+  }}
+#else
+  #pragma omp parallel for schedule(static) if (n >= 32768)
+  for (int64_t i = 0; i < n; ++i) {{
+    dst[i] = loopty_fa_f32_to_bf16_rne(src[i]);
+  }}
+#endif
+}}
+
+static inline void loopty_fa_zero_output_rows(
+    int64_t br,
+    int64_t D,
+    float *__restrict__ out_f32_tile,
+    uint16_t *__restrict__ out_bf16_tile) {{
+  if (out_f32_tile) {{
+    memset(out_f32_tile, 0, (size_t)br * (size_t)D * sizeof(float));
+  }}
+  if (out_bf16_tile) {{
+    memset(out_bf16_tile, 0, (size_t)br * (size_t)D * sizeof(uint16_t));
+  }}
+}}
+
+#if defined(__AVX512BF16__) && defined(__AVX512F__)
+
+static inline __m512bh loopty_fa_load_m512bh(uint16_t const *ptr) {{
+  __m512i vi = _mm512_loadu_si512((void const *)ptr);
+  __m512bh vb;
+  memcpy(&vb, &vi, sizeof(vb));
+  return vb;
+}}
+
+static inline __m512bh loopty_fa_bcast_bf16pair(uint16_t const *ptr) {{
+  uint32_t pair;
+  memcpy(&pair, ptr, sizeof(pair));
+  __m512i vi = _mm512_set1_epi32((int32_t)pair);
+  __m512bh vb;
+  memcpy(&vb, &vi, sizeof(vb));
+  return vb;
+}}
+
+static inline __m512 loopty_fa_exp2_avx512(__m512 x) {{
+  __m512 xc = _mm512_max_ps(x, _mm512_set1_ps(-150.0f));
+  __m512 n = _mm512_roundscale_ps(
+      xc, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  __m512 f = _mm512_sub_ps(xc, n);
+  __m512 p = _mm512_set1_ps(1.326830243e-03f);
+  p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(9.672725573e-03f));
+  p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(5.550715700e-02f));
+  p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(2.402218133e-01f));
+  p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(6.931470037e-01f));
+  p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(1.000000000e+00f));
+  return _mm512_scalef_ps(p, n);
+}}
+
+/* 16x16 uint32_t (BF16 pair) transpose into packed K panel (stride 64 u16 = 32 u32). */
+static inline void loopty_fa_transpose_16x16_u32_to_kpack(
+    uint16_t const *__restrict__ k_src,
+    int64_t ldk_u16,
+    uint16_t *__restrict__ k_dst_half) {{
+  __m512i r0  = _mm512_loadu_si512((void const *)(k_src + 0  * ldk_u16));
+  __m512i r1  = _mm512_loadu_si512((void const *)(k_src + 1  * ldk_u16));
+  __m512i r2  = _mm512_loadu_si512((void const *)(k_src + 2  * ldk_u16));
+  __m512i r3  = _mm512_loadu_si512((void const *)(k_src + 3  * ldk_u16));
+  __m512i r4  = _mm512_loadu_si512((void const *)(k_src + 4  * ldk_u16));
+  __m512i r5  = _mm512_loadu_si512((void const *)(k_src + 5  * ldk_u16));
+  __m512i r6  = _mm512_loadu_si512((void const *)(k_src + 6  * ldk_u16));
+  __m512i r7  = _mm512_loadu_si512((void const *)(k_src + 7  * ldk_u16));
+  __m512i r8  = _mm512_loadu_si512((void const *)(k_src + 8  * ldk_u16));
+  __m512i r9  = _mm512_loadu_si512((void const *)(k_src + 9  * ldk_u16));
+  __m512i r10 = _mm512_loadu_si512((void const *)(k_src + 10 * ldk_u16));
+  __m512i r11 = _mm512_loadu_si512((void const *)(k_src + 11 * ldk_u16));
+  __m512i r12 = _mm512_loadu_si512((void const *)(k_src + 12 * ldk_u16));
+  __m512i r13 = _mm512_loadu_si512((void const *)(k_src + 13 * ldk_u16));
+  __m512i r14 = _mm512_loadu_si512((void const *)(k_src + 14 * ldk_u16));
+  __m512i r15 = _mm512_loadu_si512((void const *)(k_src + 15 * ldk_u16));
+
+  __m512i t0  = _mm512_unpacklo_epi32(r0,  r1);
+  __m512i t1  = _mm512_unpackhi_epi32(r0,  r1);
+  __m512i t2  = _mm512_unpacklo_epi32(r2,  r3);
+  __m512i t3  = _mm512_unpackhi_epi32(r2,  r3);
+  __m512i t4  = _mm512_unpacklo_epi32(r4,  r5);
+  __m512i t5  = _mm512_unpackhi_epi32(r4,  r5);
+  __m512i t6  = _mm512_unpacklo_epi32(r6,  r7);
+  __m512i t7  = _mm512_unpackhi_epi32(r6,  r7);
+  __m512i t8  = _mm512_unpacklo_epi32(r8,  r9);
+  __m512i t9  = _mm512_unpackhi_epi32(r8,  r9);
+  __m512i t10 = _mm512_unpacklo_epi32(r10, r11);
+  __m512i t11 = _mm512_unpackhi_epi32(r10, r11);
+  __m512i t12 = _mm512_unpacklo_epi32(r12, r13);
+  __m512i t13 = _mm512_unpackhi_epi32(r12, r13);
+  __m512i t14 = _mm512_unpacklo_epi32(r14, r15);
+  __m512i t15 = _mm512_unpackhi_epi32(r14, r15);
+
+  __m512i u[16];
+  u[0]  = _mm512_unpacklo_epi64(t0,  t2);
+  u[1]  = _mm512_unpackhi_epi64(t0,  t2);
+  u[2]  = _mm512_unpacklo_epi64(t1,  t3);
+  u[3]  = _mm512_unpackhi_epi64(t1,  t3);
+  u[4]  = _mm512_unpacklo_epi64(t4,  t6);
+  u[5]  = _mm512_unpackhi_epi64(t4,  t6);
+  u[6]  = _mm512_unpacklo_epi64(t5,  t7);
+  u[7]  = _mm512_unpackhi_epi64(t5,  t7);
+  u[8]  = _mm512_unpacklo_epi64(t8,  t10);
+  u[9]  = _mm512_unpackhi_epi64(t8,  t10);
+  u[10] = _mm512_unpacklo_epi64(t9,  t11);
+  u[11] = _mm512_unpackhi_epi64(t9,  t11);
+  u[12] = _mm512_unpacklo_epi64(t12, t14);
+  u[13] = _mm512_unpackhi_epi64(t12, t14);
+  u[14] = _mm512_unpacklo_epi64(t13, t15);
+  u[15] = _mm512_unpackhi_epi64(t13, t15);
+
+  for (int q = 0; q < 4; ++q) {{
+    __m512i v0 = _mm512_shuffle_i32x4(u[0 + q],  u[4 + q],  0x44);
+    __m512i v1 = _mm512_shuffle_i32x4(u[0 + q],  u[4 + q],  0xEE);
+    __m512i v2 = _mm512_shuffle_i32x4(u[8 + q],  u[12 + q], 0x44);
+    __m512i v3 = _mm512_shuffle_i32x4(u[8 + q],  u[12 + q], 0xEE);
+    _mm512_storeu_si512((void *)(k_dst_half + (q + 0)  * 64),
+                        _mm512_shuffle_i32x4(v0, v2, 0x88));
+    _mm512_storeu_si512((void *)(k_dst_half + (q + 4)  * 64),
+                        _mm512_shuffle_i32x4(v0, v2, 0xDD));
+    _mm512_storeu_si512((void *)(k_dst_half + (q + 8)  * 64),
+                        _mm512_shuffle_i32x4(v1, v3, 0x88));
+    _mm512_storeu_si512((void *)(k_dst_half + (q + 12) * 64),
+                        _mm512_shuffle_i32x4(v1, v3, 0xDD));
+  }}
+}}
+
+/* Pack one KV block (up to BC keys) of K and V into VNNI-pair layout. */
+static void loopty_fa_pack_kv_block_avx512(
+    int64_t j0,
+    int64_t M,
+    int64_t D,
+    int64_t d2,
+    int64_t d_blocks,
+    uint16_t const *__restrict__ k_head,
+    uint16_t const *__restrict__ v_head,
+    uint16_t *__restrict__ k_blk_pack,
+    uint16_t *__restrict__ v_blk_pack) {{
+  int64_t bc = (j0 + LOOPTY_FA_BC <= M) ? LOOPTY_FA_BC : (M - j0);
+  /* 1. Pack K: [BC_SUB32, d2, 32, 2] */
+  for (int64_t sub = 0; sub < LOOPTY_FA_BC_SUB32; ++sub) {{
+    int64_t j_sub = j0 + sub * 32;
+    int64_t nr = (j_sub < M) ? ((j_sub + 32 <= M) ? 32 : (M - j_sub)) : 0;
+    uint16_t *k_sub = k_blk_pack + (size_t)sub * (size_t)d2 * 64u;
+    int64_t kp = 0;
+    if (nr == 32) {{
+      for (; kp + 16 <= d2 && (kp + 16) * 2 <= D; kp += 16) {{
+        loopty_fa_transpose_16x16_u32_to_kpack(
+            k_head + j_sub * D + kp * 2, D, k_sub + (size_t)kp * 64u);
+        loopty_fa_transpose_16x16_u32_to_kpack(
+            k_head + (j_sub + 16) * D + kp * 2, D, k_sub + (size_t)kp * 64u + 32);
+      }}
+    }}
+    for (; kp < d2; ++kp) {{
+      int64_t e0 = kp * 2;
+      int64_t e1 = e0 + 1;
+      uint16_t *dst = k_sub + (size_t)kp * 64u;
+      for (int64_t c = 0; c < nr; ++c) {{
+        uint16_t const *kr = k_head + (j_sub + c) * D;
+        dst[c * 2] = kr[e0];
+        dst[c * 2 + 1] = (e1 < D) ? kr[e1] : 0u;
+      }}
+      for (int64_t c = nr; c < 32; ++c) {{
+        dst[c * 2] = 0u;
+        dst[c * 2 + 1] = 0u;
+      }}
+    }}
+  }}
+
+  /* 2. Pack V: [d_blocks, BC2, 32, 2] */
+#if defined(__AVX512BW__)
+  static uint16_t const idx_lo_arr[32] = {{
+      0, 32,  1, 33,  2, 34,  3, 35,  4, 36,  5, 37,  6, 38,  7, 39,
+      8, 40,  9, 41, 10, 42, 11, 43, 12, 44, 13, 45, 14, 46, 15, 47}};
+  static uint16_t const idx_hi_arr[32] = {{
+     16, 48, 17, 49, 18, 50, 19, 51, 20, 52, 21, 53, 22, 54, 23, 55,
+     24, 56, 25, 57, 26, 58, 27, 59, 28, 60, 29, 61, 30, 62, 31, 63}};
+  __m512i idx_lo = _mm512_loadu_si512((void const *)idx_lo_arr);
+  __m512i idx_hi = _mm512_loadu_si512((void const *)idx_hi_arr);
+#endif
+  int64_t full_pairs = bc / 2;
+  for (int64_t db = 0; db < d_blocks; ++db) {{
+    int64_t d0 = db * 32;
+    int64_t dn = (d0 + 32 <= D) ? 32 : (D - d0);
+    uint16_t *v_db = v_blk_pack + (size_t)db * (size_t)LOOPTY_FA_BC2 * 64u;
+    int64_t jp = 0;
+#if defined(__AVX512BW__)
+    if (dn == 32) {{
+      for (; jp < full_pairs; ++jp) {{
+        uint16_t const *r0 = v_head + (j0 + jp * 2) * D + d0;
+        uint16_t const *r1 = v_head + (j0 + jp * 2 + 1) * D + d0;
+        __m512i v0 = _mm512_loadu_si512((void const *)r0);
+        __m512i v1 = _mm512_loadu_si512((void const *)r1);
+        __m512i p0 = _mm512_permutex2var_epi16(v0, idx_lo, v1);
+        __m512i p1 = _mm512_permutex2var_epi16(v0, idx_hi, v1);
+        uint16_t *dst = v_db + (size_t)jp * 64u;
+        _mm512_storeu_si512((void *)dst, p0);
+        _mm512_storeu_si512((void *)(dst + 32), p1);
+      }}
+    }}
+#endif
+    for (; jp < LOOPTY_FA_BC2; ++jp) {{
+      int64_t jj0 = j0 + jp * 2;
+      int64_t jj1 = jj0 + 1;
+      uint16_t *dst = v_db + (size_t)jp * 64u;
+      if (jj0 >= M) {{
+        memset(dst, 0, 64u * sizeof(uint16_t));
+        continue;
+      }}
+      uint16_t const *r0 = v_head + jj0 * D + d0;
+      uint16_t const *r1 = (jj1 < M) ? (v_head + jj1 * D + d0) : NULL;
+      for (int64_t c = 0; c < dn; ++c) {{
+        dst[c * 2] = r0[c];
+        dst[c * 2 + 1] = r1 ? r1[c] : 0u;
+      }}
+      for (int64_t c = dn; c < 32; ++c) {{
+        dst[c * 2] = 0u;
+        dst[c * 2 + 1] = 0u;
+      }}
+    }}
+  }}
+}}
+
+/* 8x32 BF16 microkernel for Q K^T with fused alpha = scale * log2(e) multiply. */
+static inline void loopty_fa_avx512_qk_8x32(
+    int64_t k2,
+    uint16_t const *__restrict__ a_panel,
+    int64_t lda_u16,
+    uint16_t const *__restrict__ b_panel,
+    float *__restrict__ c_ptr,
+    int64_t ldc,
+    float alpha) {{
+  __m512 c00 = _mm512_setzero_ps(), c01 = _mm512_setzero_ps();
+  __m512 c10 = _mm512_setzero_ps(), c11 = _mm512_setzero_ps();
+  __m512 c20 = _mm512_setzero_ps(), c21 = _mm512_setzero_ps();
+  __m512 c30 = _mm512_setzero_ps(), c31 = _mm512_setzero_ps();
+  __m512 c40 = _mm512_setzero_ps(), c41 = _mm512_setzero_ps();
+  __m512 c50 = _mm512_setzero_ps(), c51 = _mm512_setzero_ps();
+  __m512 c60 = _mm512_setzero_ps(), c61 = _mm512_setzero_ps();
+  __m512 c70 = _mm512_setzero_ps(), c71 = _mm512_setzero_ps();
+  uint16_t const *a0 = a_panel + 0 * lda_u16;
+  uint16_t const *a1 = a_panel + 1 * lda_u16;
+  uint16_t const *a2 = a_panel + 2 * lda_u16;
+  uint16_t const *a3 = a_panel + 3 * lda_u16;
+  uint16_t const *a4 = a_panel + 4 * lda_u16;
+  uint16_t const *a5 = a_panel + 5 * lda_u16;
+  uint16_t const *a6 = a_panel + 6 * lda_u16;
+  uint16_t const *a7 = a_panel + 7 * lda_u16;
+  uint16_t const *bp = b_panel;
+  for (int64_t kp = 0; kp < k2; ++kp) {{
+    __m512bh b0 = loopty_fa_load_m512bh(bp);
+    __m512bh b1 = loopty_fa_load_m512bh(bp + 32);
+    bp += 64;
+    __m512bh av;
+    av = loopty_fa_bcast_bf16pair(a0 + kp * 2);
+    c00 = _mm512_dpbf16_ps(c00, av, b0); c01 = _mm512_dpbf16_ps(c01, av, b1);
+    av = loopty_fa_bcast_bf16pair(a1 + kp * 2);
+    c10 = _mm512_dpbf16_ps(c10, av, b0); c11 = _mm512_dpbf16_ps(c11, av, b1);
+    av = loopty_fa_bcast_bf16pair(a2 + kp * 2);
+    c20 = _mm512_dpbf16_ps(c20, av, b0); c21 = _mm512_dpbf16_ps(c21, av, b1);
+    av = loopty_fa_bcast_bf16pair(a3 + kp * 2);
+    c30 = _mm512_dpbf16_ps(c30, av, b0); c31 = _mm512_dpbf16_ps(c31, av, b1);
+    av = loopty_fa_bcast_bf16pair(a4 + kp * 2);
+    c40 = _mm512_dpbf16_ps(c40, av, b0); c41 = _mm512_dpbf16_ps(c41, av, b1);
+    av = loopty_fa_bcast_bf16pair(a5 + kp * 2);
+    c50 = _mm512_dpbf16_ps(c50, av, b0); c51 = _mm512_dpbf16_ps(c51, av, b1);
+    av = loopty_fa_bcast_bf16pair(a6 + kp * 2);
+    c60 = _mm512_dpbf16_ps(c60, av, b0); c61 = _mm512_dpbf16_ps(c61, av, b1);
+    av = loopty_fa_bcast_bf16pair(a7 + kp * 2);
+    c70 = _mm512_dpbf16_ps(c70, av, b0); c71 = _mm512_dpbf16_ps(c71, av, b1);
+  }}
+  __m512 va = _mm512_set1_ps(alpha);
+  _mm512_storeu_ps(c_ptr + 0 * ldc, _mm512_mul_ps(c00, va));
+  _mm512_storeu_ps(c_ptr + 0 * ldc + 16, _mm512_mul_ps(c01, va));
+  _mm512_storeu_ps(c_ptr + 1 * ldc, _mm512_mul_ps(c10, va));
+  _mm512_storeu_ps(c_ptr + 1 * ldc + 16, _mm512_mul_ps(c11, va));
+  _mm512_storeu_ps(c_ptr + 2 * ldc, _mm512_mul_ps(c20, va));
+  _mm512_storeu_ps(c_ptr + 2 * ldc + 16, _mm512_mul_ps(c21, va));
+  _mm512_storeu_ps(c_ptr + 3 * ldc, _mm512_mul_ps(c30, va));
+  _mm512_storeu_ps(c_ptr + 3 * ldc + 16, _mm512_mul_ps(c31, va));
+  _mm512_storeu_ps(c_ptr + 4 * ldc, _mm512_mul_ps(c40, va));
+  _mm512_storeu_ps(c_ptr + 4 * ldc + 16, _mm512_mul_ps(c41, va));
+  _mm512_storeu_ps(c_ptr + 5 * ldc, _mm512_mul_ps(c50, va));
+  _mm512_storeu_ps(c_ptr + 5 * ldc + 16, _mm512_mul_ps(c51, va));
+  _mm512_storeu_ps(c_ptr + 6 * ldc, _mm512_mul_ps(c60, va));
+  _mm512_storeu_ps(c_ptr + 6 * ldc + 16, _mm512_mul_ps(c61, va));
+  _mm512_storeu_ps(c_ptr + 7 * ldc, _mm512_mul_ps(c70, va));
+  _mm512_storeu_ps(c_ptr + 7 * ldc + 16, _mm512_mul_ps(c71, va));
+}}
+
+static inline void loopty_fa_avx512_qk_tail(
+    int64_t mr,
+    int64_t k2,
+    uint16_t const *__restrict__ a_panel,
+    int64_t lda_u16,
+    uint16_t const *__restrict__ b_panel,
+    float *__restrict__ c_ptr,
+    int64_t ldc,
+    float alpha) {{
+  __m512 va = _mm512_set1_ps(alpha);
+  for (int64_t r = 0; r < mr; ++r) {{
+    __m512 c0 = _mm512_setzero_ps();
+    __m512 c1 = _mm512_setzero_ps();
+    uint16_t const *ar = a_panel + r * lda_u16;
+    uint16_t const *bp = b_panel;
+    for (int64_t kp = 0; kp < k2; ++kp) {{
+      __m512bh b0 = loopty_fa_load_m512bh(bp);
+      __m512bh b1 = loopty_fa_load_m512bh(bp + 32);
+      bp += 64;
+      __m512bh av = loopty_fa_bcast_bf16pair(ar + kp * 2);
+      c0 = _mm512_dpbf16_ps(c0, av, b0);
+      c1 = _mm512_dpbf16_ps(c1, av, b1);
+    }}
+    _mm512_storeu_ps(c_ptr + r * ldc, _mm512_mul_ps(c0, va));
+    _mm512_storeu_ps(c_ptr + r * ldc + 16, _mm512_mul_ps(c1, va));
+  }}
+}}
+
+/* 8x32 BF16 microkernel for P V with fused per-row online-softmax rescaling. */
+static inline void loopty_fa_avx512_pv_8x32(
+    int64_t k2,
+    uint16_t const *__restrict__ p_panel,
+    int64_t ldp_u16,
+    uint16_t const *__restrict__ v_panel,
+    float *__restrict__ o_ptr,
+    int64_t ldo,
+    float const *__restrict__ rescale,
+    int first_block) {{
+  __m512 c00, c01, c10, c11, c20, c21, c30, c31;
+  __m512 c40, c41, c50, c51, c60, c61, c70, c71;
+  if (first_block) {{
+    c00 = _mm512_setzero_ps(); c01 = _mm512_setzero_ps();
+    c10 = _mm512_setzero_ps(); c11 = _mm512_setzero_ps();
+    c20 = _mm512_setzero_ps(); c21 = _mm512_setzero_ps();
+    c30 = _mm512_setzero_ps(); c31 = _mm512_setzero_ps();
+    c40 = _mm512_setzero_ps(); c41 = _mm512_setzero_ps();
+    c50 = _mm512_setzero_ps(); c51 = _mm512_setzero_ps();
+    c60 = _mm512_setzero_ps(); c61 = _mm512_setzero_ps();
+    c70 = _mm512_setzero_ps(); c71 = _mm512_setzero_ps();
+  }} else {{
+    __m512 s0 = _mm512_set1_ps(rescale[0]);
+    __m512 s1 = _mm512_set1_ps(rescale[1]);
+    __m512 s2 = _mm512_set1_ps(rescale[2]);
+    __m512 s3 = _mm512_set1_ps(rescale[3]);
+    __m512 s4 = _mm512_set1_ps(rescale[4]);
+    __m512 s5 = _mm512_set1_ps(rescale[5]);
+    __m512 s6 = _mm512_set1_ps(rescale[6]);
+    __m512 s7 = _mm512_set1_ps(rescale[7]);
+    c00 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 0 * ldo), s0);
+    c01 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 0 * ldo + 16), s0);
+    c10 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 1 * ldo), s1);
+    c11 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 1 * ldo + 16), s1);
+    c20 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 2 * ldo), s2);
+    c21 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 2 * ldo + 16), s2);
+    c30 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 3 * ldo), s3);
+    c31 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 3 * ldo + 16), s3);
+    c40 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 4 * ldo), s4);
+    c41 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 4 * ldo + 16), s4);
+    c50 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 5 * ldo), s5);
+    c51 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 5 * ldo + 16), s5);
+    c60 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 6 * ldo), s6);
+    c61 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 6 * ldo + 16), s6);
+    c70 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 7 * ldo), s7);
+    c71 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + 7 * ldo + 16), s7);
+  }}
+  uint16_t const *a0 = p_panel + 0 * ldp_u16;
+  uint16_t const *a1 = p_panel + 1 * ldp_u16;
+  uint16_t const *a2 = p_panel + 2 * ldp_u16;
+  uint16_t const *a3 = p_panel + 3 * ldp_u16;
+  uint16_t const *a4 = p_panel + 4 * ldp_u16;
+  uint16_t const *a5 = p_panel + 5 * ldp_u16;
+  uint16_t const *a6 = p_panel + 6 * ldp_u16;
+  uint16_t const *a7 = p_panel + 7 * ldp_u16;
+  uint16_t const *vp = v_panel;
+  for (int64_t jp = 0; jp < k2; ++jp) {{
+    __m512bh b0 = loopty_fa_load_m512bh(vp);
+    __m512bh b1 = loopty_fa_load_m512bh(vp + 32);
+    vp += 64;
+    __m512bh av;
+    av = loopty_fa_bcast_bf16pair(a0 + jp * 2);
+    c00 = _mm512_dpbf16_ps(c00, av, b0); c01 = _mm512_dpbf16_ps(c01, av, b1);
+    av = loopty_fa_bcast_bf16pair(a1 + jp * 2);
+    c10 = _mm512_dpbf16_ps(c10, av, b0); c11 = _mm512_dpbf16_ps(c11, av, b1);
+    av = loopty_fa_bcast_bf16pair(a2 + jp * 2);
+    c20 = _mm512_dpbf16_ps(c20, av, b0); c21 = _mm512_dpbf16_ps(c21, av, b1);
+    av = loopty_fa_bcast_bf16pair(a3 + jp * 2);
+    c30 = _mm512_dpbf16_ps(c30, av, b0); c31 = _mm512_dpbf16_ps(c31, av, b1);
+    av = loopty_fa_bcast_bf16pair(a4 + jp * 2);
+    c40 = _mm512_dpbf16_ps(c40, av, b0); c41 = _mm512_dpbf16_ps(c41, av, b1);
+    av = loopty_fa_bcast_bf16pair(a5 + jp * 2);
+    c50 = _mm512_dpbf16_ps(c50, av, b0); c51 = _mm512_dpbf16_ps(c51, av, b1);
+    av = loopty_fa_bcast_bf16pair(a6 + jp * 2);
+    c60 = _mm512_dpbf16_ps(c60, av, b0); c61 = _mm512_dpbf16_ps(c61, av, b1);
+    av = loopty_fa_bcast_bf16pair(a7 + jp * 2);
+    c70 = _mm512_dpbf16_ps(c70, av, b0); c71 = _mm512_dpbf16_ps(c71, av, b1);
+  }}
+  _mm512_storeu_ps(o_ptr + 0 * ldo, c00); _mm512_storeu_ps(o_ptr + 0 * ldo + 16, c01);
+  _mm512_storeu_ps(o_ptr + 1 * ldo, c10); _mm512_storeu_ps(o_ptr + 1 * ldo + 16, c11);
+  _mm512_storeu_ps(o_ptr + 2 * ldo, c20); _mm512_storeu_ps(o_ptr + 2 * ldo + 16, c21);
+  _mm512_storeu_ps(o_ptr + 3 * ldo, c30); _mm512_storeu_ps(o_ptr + 3 * ldo + 16, c31);
+  _mm512_storeu_ps(o_ptr + 4 * ldo, c40); _mm512_storeu_ps(o_ptr + 4 * ldo + 16, c41);
+  _mm512_storeu_ps(o_ptr + 5 * ldo, c50); _mm512_storeu_ps(o_ptr + 5 * ldo + 16, c51);
+  _mm512_storeu_ps(o_ptr + 6 * ldo, c60); _mm512_storeu_ps(o_ptr + 6 * ldo + 16, c61);
+  _mm512_storeu_ps(o_ptr + 7 * ldo, c70); _mm512_storeu_ps(o_ptr + 7 * ldo + 16, c71);
+}}
+
+static inline void loopty_fa_avx512_pv_tail(
+    int64_t mr,
+    int64_t k2,
+    uint16_t const *__restrict__ p_panel,
+    int64_t ldp_u16,
+    uint16_t const *__restrict__ v_panel,
+    float *__restrict__ o_ptr,
+    int64_t ldo,
+    float const *__restrict__ rescale,
+    int first_block) {{
+  for (int64_t r = 0; r < mr; ++r) {{
+    __m512 c0, c1;
+    if (first_block) {{
+      c0 = _mm512_setzero_ps();
+      c1 = _mm512_setzero_ps();
+    }} else {{
+      __m512 sr = _mm512_set1_ps(rescale[r]);
+      c0 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + r * ldo), sr);
+      c1 = _mm512_mul_ps(_mm512_loadu_ps(o_ptr + r * ldo + 16), sr);
+    }}
+    uint16_t const *ar = p_panel + r * ldp_u16;
+    uint16_t const *vp = v_panel;
+    for (int64_t jp = 0; jp < k2; ++jp) {{
+      __m512bh b0 = loopty_fa_load_m512bh(vp);
+      __m512bh b1 = loopty_fa_load_m512bh(vp + 32);
+      vp += 64;
+      __m512bh av = loopty_fa_bcast_bf16pair(ar + jp * 2);
+      c0 = _mm512_dpbf16_ps(c0, av, b0);
+      c1 = _mm512_dpbf16_ps(c1, av, b1);
+    }}
+    _mm512_storeu_ps(o_ptr + r * ldo, c0);
+    _mm512_storeu_ps(o_ptr + r * ldo + 16, c1);
+  }}
+}}
+
+static inline void loopty_fa_avx512_run_tile(
+    int64_t bh,
+    int64_t qt,
+    int64_t H,
+    int64_t H_kv,
+    int64_t group,
+    int64_t N,
+    int64_t M,
+    int64_t D,
+    int64_t d2,
+    int64_t d_even,
+    int64_t d_blocks,
+    int64_t d_pad32,
+    size_t k_blk_u16,
+    size_t v_blk_u16,
+    size_t k_head_u16,
+    size_t v_head_u16,
+    float alpha,
+    int64_t left_window,
+    int64_t right_window,
+    uint16_t const *__restrict__ Q_bf16,
+    uint16_t const *__restrict__ k_pack_ws,
+    uint16_t const *__restrict__ v_pack_ws,
+    float *__restrict__ O_f32,
+    uint16_t *__restrict__ O_bf16,
+    float *__restrict__ o_acc,
+    uint16_t *__restrict__ q_pad,
+    float *__restrict__ s_tile,
+    uint16_t *__restrict__ p_bf16) {{
+  float m_row[LOOPTY_FA_BR];
+  float l_row[LOOPTY_FA_BR];
+  float rescale_row[LOOPTY_FA_BR];
+  int64_t b = bh / H;
+  int64_t h = bh % H;
+  int64_t h_kv = h / group;
+  int64_t bh_kv = b * H_kv + h_kv;
+  int64_t q0 = qt * LOOPTY_FA_BR;
+  int64_t br = (q0 + LOOPTY_FA_BR <= N) ? LOOPTY_FA_BR : (N - q0);
+  int64_t q_last = q0 + br - 1;
+
+  float *o_f32_tile = O_f32
+      ? (O_f32 + ((size_t)bh * (size_t)N + (size_t)q0) * (size_t)D) : NULL;
+  uint16_t *o_bf16_tile = O_bf16
+      ? (O_bf16 + ((size_t)bh * (size_t)N + (size_t)q0) * (size_t)D) : NULL;
+
+  int64_t tile_j_min = (left_window < 0)
+      ? 0 : ((q0 - left_window > 0) ? (q0 - left_window) : 0);
+  int64_t tile_j_max = (right_window < 0)
+      ? (M - 1)
+      : ((q_last + right_window < M - 1) ? (q_last + right_window) : (M - 1));
+  if (tile_j_min > tile_j_max) {{
+    loopty_fa_zero_output_rows(br, D, o_f32_tile, o_bf16_tile);
+    return;
+  }}
+  int64_t kb_start = tile_j_min / LOOPTY_FA_BC;
+  int64_t kb_end = tile_j_max / LOOPTY_FA_BC + 1;
+
+  uint16_t const *q_head = Q_bf16 + (size_t)bh * (size_t)N * (size_t)D;
+  uint16_t const *q_ptr = q_head + (size_t)q0 * (size_t)D;
+  int64_t ldq_u16 = D;
+  if (D & 1) {{
+    for (int64_t r = 0; r < br; ++r) {{
+      memcpy(q_pad + r * d_even, q_ptr + r * D, (size_t)D * sizeof(uint16_t));
+      q_pad[r * d_even + D] = 0u;
+    }}
+    q_ptr = q_pad;
+    ldq_u16 = d_even;
+  }}
+
+  uint16_t const *k_head_pk = k_pack_ws + (size_t)bh_kv * k_head_u16;
+  uint16_t const *v_head_pk = v_pack_ws + (size_t)bh_kv * v_head_u16;
+
+  for (int64_t r = 0; r < br; ++r) {{
+    m_row[r] = -INFINITY;
+    l_row[r] = 0.0f;
+  }}
+
+  __m512i ones_i = _mm512_set1_epi16(0x3f80);
+  __m512bh v_ones_bh;
+  memcpy(&v_ones_bh, &ones_i, sizeof(v_ones_bh));
+
+  for (int64_t kb = kb_start; kb < kb_end; ++kb) {{
+    int64_t j0 = kb * LOOPTY_FA_BC;
+    int64_t bc = (j0 + LOOPTY_FA_BC <= M) ? LOOPTY_FA_BC : (M - j0);
+    int64_t bc_max = tile_j_max - j0 + 1;
+    int64_t bc_eff = (bc_max < bc) ? bc_max : bc;
+    if (bc_eff < 0) bc_eff = 0;
+    int64_t bc_pad32 = ((bc_eff + 31) / 32) * 32;
+    int64_t bc_pairs = (bc_eff + 1) / 2;
+    uint16_t const *k_blk = k_head_pk + (size_t)kb * k_blk_u16;
+    uint16_t const *v_blk = v_head_pk + (size_t)kb * v_blk_u16;
+
+    /* Step 1: S = (scale * log2(e)) * (Q_tile @ K_block^T) via vdpbf16ps */
+    for (int64_t sub = 0; sub * 32 < bc_eff; ++sub) {{
+      uint16_t const *k_sub = k_blk + (size_t)sub * (size_t)d2 * 64u;
+      int64_t r = 0;
+      for (; r + 8 <= br; r += 8) {{
+        loopty_fa_avx512_qk_8x32(
+            d2, q_ptr + r * ldq_u16, ldq_u16, k_sub,
+            s_tile + r * LOOPTY_FA_BC + sub * 32, LOOPTY_FA_BC, alpha);
+      }}
+      if (r < br) {{
+        loopty_fa_avx512_qk_tail(
+            br - r, d2, q_ptr + r * ldq_u16, ldq_u16, k_sub,
+            s_tile + r * LOOPTY_FA_BC + sub * 32, LOOPTY_FA_BC, alpha);
+      }}
+    }}
+
+    /* Step 2: Apply mask ONLY on boundary / tail blocks */
+    int left_ok = (left_window < 0) || (j0 >= q_last - left_window);
+    int right_ok = (right_window < 0) || (j0 + bc_eff - 1 <= q0 + right_window);
+    if (!(left_ok && right_ok)) {{
+      for (int64_t r = 0; r < br; ++r) {{
+        int64_t i_glob = q0 + r;
+        int64_t j_lo = (left_window < 0) ? 0 : (i_glob - left_window);
+        int64_t j_hi = (right_window < 0) ? (M - 1) : (i_glob + right_window);
+        int64_t c_lo = j_lo - j0;
+        if (c_lo < 0) c_lo = 0;
+        if (c_lo > bc_pad32) c_lo = bc_pad32;
+        int64_t c_hi = j_hi - j0 + 1;
+        if (c_hi < c_lo) c_hi = c_lo;
+        if (c_hi > bc_eff) c_hi = bc_eff;
+        float *sr = s_tile + r * LOOPTY_FA_BC;
+        for (int64_t c = 0; c < c_lo; ++c) sr[c] = -INFINITY;
+        for (int64_t c = c_hi; c < bc_pad32; ++c) sr[c] = -INFINITY;
+      }}
+    }} else if (bc_eff < bc_pad32) {{
+      for (int64_t r = 0; r < br; ++r) {{
+        float *sr = s_tile + r * LOOPTY_FA_BC;
+        for (int64_t c = bc_eff; c < bc_pad32; ++c) sr[c] = -INFINITY;
+      }}
+    }}
+
+    /* Step 3: Vectorized AVX-512 online softmax + FP32->BF16 P conversion */
+    for (int64_t r = 0; r < br; ++r) {{
+      float const *sr = s_tile + r * LOOPTY_FA_BC;
+      uint16_t *pr = p_bf16 + r * LOOPTY_FA_BC;
+      __m512 vmax = _mm512_set1_ps(-INFINITY);
+      for (int64_t c = 0; c < bc_pad32; c += 16) {{
+        vmax = _mm512_max_ps(vmax, _mm512_loadu_ps(sr + c));
+      }}
+      float m_blk = _mm512_reduce_max_ps(vmax);
+      if (m_blk == -INFINITY) {{
+        if (bc_pad32 > 0) memset(pr, 0, (size_t)bc_pad32 * sizeof(uint16_t));
+        rescale_row[r] = 1.0f;
+        continue;
+      }}
+      float m_old = m_row[r];
+      float m_new = (m_blk > m_old) ? m_blk : m_old;
+      float resc = (m_old == -INFINITY)
+          ? 0.0f
+          : ((m_new == m_old) ? 1.0f : loopty_fa_exp2f_scalar(m_old - m_new));
+      rescale_row[r] = resc;
+
+      __m512 vm = _mm512_set1_ps(m_new);
+      __m512 vsum = _mm512_setzero_ps();
+      for (int64_t c = 0; c < bc_pad32; c += 32) {{
+        __m512 p0 = loopty_fa_exp2_avx512(
+            _mm512_sub_ps(_mm512_loadu_ps(sr + c), vm));
+        __m512 p1 = loopty_fa_exp2_avx512(
+            _mm512_sub_ps(_mm512_loadu_ps(sr + c + 16), vm));
+        __m512bh bh = _mm512_cvtne2ps_pbh(p1, p0);
+        vsum = _mm512_dpbf16_ps(vsum, bh, v_ones_bh);
+        __m512i pi;
+        memcpy(&pi, &bh, sizeof(pi));
+        _mm512_storeu_si512((void *)(pr + c), pi);
+      }}
+      float l_blk = _mm512_reduce_add_ps(vsum);
+      l_row[r] = l_row[r] * resc + l_blk;
+      m_row[r] = m_new;
+    }}
+
+    /* Step 4: Fused rescaled O_acc = rescale * O_acc + P_bf16 @ V_packed */
+    int first_blk = (kb == kb_start) ? 1 : 0;
+    for (int64_t db = 0; db < d_blocks; ++db) {{
+      uint16_t const *v_db = v_blk + (size_t)db * (size_t)LOOPTY_FA_BC2 * 64u;
+      int64_t r = 0;
+      for (; r + 8 <= br; r += 8) {{
+        loopty_fa_avx512_pv_8x32(
+            bc_pairs, p_bf16 + r * LOOPTY_FA_BC, LOOPTY_FA_BC, v_db,
+            o_acc + r * d_pad32 + db * 32, d_pad32,
+            rescale_row + r, first_blk);
+      }}
+      if (r < br) {{
+        loopty_fa_avx512_pv_tail(
+            br - r, bc_pairs, p_bf16 + r * LOOPTY_FA_BC, LOOPTY_FA_BC, v_db,
+            o_acc + r * d_pad32 + db * 32, d_pad32,
+            rescale_row + r, first_blk);
+      }}
+    }}
+  }}
+
+  /* Step 5: Normalize O_acc by 1 / l_row and write FP32 and/or BF16 output */
+  for (int64_t r = 0; r < br; ++r) {{
+    float inv_l = (l_row[r] > 0.0f) ? (1.0f / l_row[r]) : 0.0f;
+    __m512 vinv = _mm512_set1_ps(inv_l);
+    float const *src_o = o_acc + r * d_pad32;
+    if (o_f32_tile) {{
+      float *dst_f = o_f32_tile + r * D;
+      int64_t d = 0;
+      for (; d + 16 <= D; d += 16) {{
+        __m512 vo = _mm512_mul_ps(_mm512_loadu_ps(src_o + d), vinv);
+        _mm512_storeu_ps(dst_f + d, vo);
+      }}
+      if (d < D) {{
+        __mmask16 mk = (__mmask16)((1u << (D - d)) - 1u);
+        __m512 v = _mm512_mul_ps(_mm512_maskz_loadu_ps(mk, src_o + d), vinv);
+        _mm512_mask_storeu_ps(dst_f + d, mk, v);
+      }}
+    }}
+    if (o_bf16_tile) {{
+      uint16_t *dst_b = o_bf16_tile + r * D;
+      int64_t d = 0;
+      for (; d + 32 <= D; d += 32) {{
+        __m512 lo = _mm512_mul_ps(_mm512_loadu_ps(src_o + d), vinv);
+        __m512 hi = _mm512_mul_ps(_mm512_loadu_ps(src_o + d + 16), vinv);
+        __m512bh bh = _mm512_cvtne2ps_pbh(hi, lo);
+        __m512i pi;
+        memcpy(&pi, &bh, sizeof(pi));
+        _mm512_storeu_si512((void *)(dst_b + d), pi);
+      }}
+      for (; d < D; ++d) {{
+        dst_b[d] = loopty_fa_f32_to_bf16_rne(src_o[d] * inv_l);
+      }}
+    }}
+  }}
+}}
+
+#elif defined(__AVX2__) && defined(__FMA__)
+
+static inline __m256 loopty_fa_bf16_load8_avx2(uint16_t const *ptr) {{
+  __m128i v16 = _mm_loadu_si128((__m128i const *)ptr);
+  __m256i v32 = _mm256_slli_epi32(_mm256_cvtepu16_epi32(v16), 16);
+  return _mm256_castsi256_ps(v32);
+}}
+
+static inline float loopty_fa_hsum_avx2(__m256 v) {{
+  __m128 lo = _mm256_castps256_ps128(v);
+  __m128 hi = _mm256_extractf128_ps(v, 1);
+  __m128 s = _mm_add_ps(lo, hi);
+  s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+  s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+  return _mm_cvtss_f32(s);
+}}
+
+static inline float loopty_fa_hmax_avx2(__m256 v) {{
+  __m128 lo = _mm256_castps256_ps128(v);
+  __m128 hi = _mm256_extractf128_ps(v, 1);
+  __m128 m = _mm_max_ps(lo, hi);
+  m = _mm_max_ps(m, _mm_movehl_ps(m, m));
+  m = _mm_max_ss(m, _mm_shuffle_ps(m, m, 1));
+  return _mm_cvtss_f32(m);
+}}
+
+static inline __m256 loopty_fa_exp2_avx2(__m256 x) {{
+  __m256 vmin = _mm256_set1_ps(-126.0f);
+  __m256 mask = _mm256_cmp_ps(x, vmin, _CMP_GT_OQ);
+  __m256 xc = _mm256_max_ps(x, vmin);
+  __m256 n = _mm256_round_ps(
+      xc, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  __m256 f = _mm256_sub_ps(xc, n);
+  __m256 p = _mm256_set1_ps(1.326830243e-03f);
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(9.672725573e-03f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(5.550715700e-02f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(2.402218133e-01f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(6.931470037e-01f));
+  p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.000000000e+00f));
+  __m256i k = _mm256_cvtps_epi32(n);
+  __m256i sc = _mm256_slli_epi32(_mm256_add_epi32(k, _mm256_set1_epi32(127)), 23);
+  __m256 res = _mm256_mul_ps(p, _mm256_castsi256_ps(sc));
+  return _mm256_and_ps(res, mask);
+}}
+
+static inline __m256 loopty_fa_round_bf16_avx2(__m256 x) {{
+  __m256i u = _mm256_castps_si256(x);
+  __m256i lsb = _mm256_and_si256(_mm256_srli_epi32(u, 16), _mm256_set1_epi32(1));
+  __m256i bias = _mm256_add_epi32(_mm256_set1_epi32(0x7fff), lsb);
+  __m256i rnd = _mm256_and_si256(
+      _mm256_add_epi32(u, bias), _mm256_set1_epi32((int)0xffff0000u));
+  return _mm256_castsi256_ps(rnd);
+}}
+
+#endif
+
+void {fn_name}(
+    int64_t B,
+    int64_t H,
+    int64_t H_kv,
+    int64_t N,
+    int64_t M,
+    int64_t D,
+    float scale,
+    int64_t left_window,
+    int64_t right_window,
+    uint16_t const *__restrict__ Q_bf16,
+    uint16_t const *__restrict__ K_bf16,
+    uint16_t const *__restrict__ V_bf16,
+    float *__restrict__ O_f32,
+    uint16_t *__restrict__ O_bf16,
+    uint16_t *__restrict__ k_pack_ws,
+    uint16_t *__restrict__ v_pack_ws) {{
+  if (B <= 0 || H <= 0 || H_kv <= 0 || N <= 0 || D <= 0) return;
+  if (M <= 0) {{
+    size_t total = (size_t)B * (size_t)H * (size_t)N * (size_t)D;
+    if (O_f32) memset(O_f32, 0, total * sizeof(float));
+    if (O_bf16) memset(O_bf16, 0, total * sizeof(uint16_t));
+    return;
+  }}
+
+  int64_t const group = H / H_kv;
+  float const alpha = scale * LOOPTY_FA_LOG2E;
+  int64_t const n_q_tiles = (N + LOOPTY_FA_BR - 1) / LOOPTY_FA_BR;
+  int64_t const n_kv_blocks = (M + LOOPTY_FA_BC - 1) / LOOPTY_FA_BC;
+  int const is_banded = (left_window >= 0 || right_window >= 0);
+
+#if defined(__AVX512BF16__) && defined(__AVX512F__)
+  int64_t const d2 = (D + 1) / 2;
+  int64_t const d_even = d2 * 2;
+  int64_t const d_blocks = (D + 31) / 32;
+  int64_t const d_pad32 = d_blocks * 32;
+  size_t const k_blk_u16 = (size_t)LOOPTY_FA_BC_SUB32 * (size_t)d2 * 64u;
+  size_t const v_blk_u16 = (size_t)d_blocks * (size_t)LOOPTY_FA_BC2 * 64u;
+  size_t const k_head_u16 = (size_t)n_kv_blocks * k_blk_u16;
+  size_t const v_head_u16 = (size_t)n_kv_blocks * v_blk_u16;
+
+  int own_k = (k_pack_ws == NULL);
+  int own_v = (v_pack_ws == NULL);
+  if (own_k) {{
+    size_t k_bytes = (size_t)B * (size_t)H_kv * k_head_u16 * sizeof(uint16_t);
+    k_pack_ws = (uint16_t *)malloc(k_bytes);
+  }}
+  if (own_v) {{
+    size_t v_bytes = (size_t)B * (size_t)H_kv * v_head_u16 * sizeof(uint16_t);
+    v_pack_ws = (uint16_t *)malloc(v_bytes);
+  }}
+  if (!k_pack_ws || !v_pack_ws) {{
+    if (own_k) free(k_pack_ws);
+    if (own_v) free(v_pack_ws);
+    return;
+  }}
+
+  /* Phase 1: Parallel VNNI-pair pack of K and V once per (b, h_kv, kv_block). */
+  int64_t const pack_tasks = B * H_kv * n_kv_blocks;
+  #pragma omp parallel for schedule(static) \
+      if (pack_tasks >= 2 && B * H_kv * M * D >= 16384)
+  for (int64_t pt = 0; pt < pack_tasks; ++pt) {{
+    int64_t bh_kv = pt / n_kv_blocks;
+    int64_t kb = pt % n_kv_blocks;
+    uint16_t const *k_head = K_bf16 + (size_t)bh_kv * (size_t)M * (size_t)D;
+    uint16_t const *v_head = V_bf16 + (size_t)bh_kv * (size_t)M * (size_t)D;
+    uint16_t *k_blk = k_pack_ws + (size_t)bh_kv * k_head_u16 + (size_t)kb * k_blk_u16;
+    uint16_t *v_blk = v_pack_ws + (size_t)bh_kv * v_head_u16 + (size_t)kb * v_blk_u16;
+    loopty_fa_pack_kv_block_avx512(
+        kb * LOOPTY_FA_BC, M, D, d2, d_blocks, k_head, v_head, k_blk, v_blk);
+  }}
+
+  /* Phase 2: Fused tiled FlashAttention-2 parallel across (b, h, q_tile).
+   * Dense uses static scheduling for contiguous per-head L2/L3 KV reuse;
+   * causal / sliding-window uses descending q_tile + dynamic(1) scheduling.
+   */
+  int64_t const bh_total = B * H;
+  int64_t const total_tasks = bh_total * n_q_tiles;
+  #pragma omp parallel if (total_tasks >= 2 && B * H * N * M >= 32768)
+  {{
+    float o_stack[LOOPTY_FA_BR * LOOPTY_FA_STACK_DMAX] __attribute__((aligned(64)));
+    uint16_t q_stack[LOOPTY_FA_BR * LOOPTY_FA_STACK_DMAX] __attribute__((aligned(64)));
+    float s_tile[LOOPTY_FA_BR * LOOPTY_FA_BC] __attribute__((aligned(64)));
+    uint16_t p_bf16[LOOPTY_FA_BR * LOOPTY_FA_BC] __attribute__((aligned(64)));
+    float m_row[LOOPTY_FA_BR];
+    float l_row[LOOPTY_FA_BR];
+    float rescale_row[LOOPTY_FA_BR];
+
+    float *o_acc = o_stack;
+    uint16_t *q_pad = q_stack;
+    int heap_o = 0;
+    int heap_q = 0;
+    if (d_pad32 > LOOPTY_FA_STACK_DMAX) {{
+      o_acc = (float *)malloc((size_t)LOOPTY_FA_BR * (size_t)d_pad32 * sizeof(float));
+      heap_o = 1;
+    }}
+    if ((D & 1) && d_even > LOOPTY_FA_STACK_DMAX) {{
+      size_t q_bytes = (size_t)LOOPTY_FA_BR * (size_t)d_even * sizeof(uint16_t);
+      q_pad = (uint16_t *)malloc(q_bytes);
+      heap_q = 1;
+    }}
+
+    if (o_acc && q_pad) {{
+      if (!is_banded) {{
+        #pragma omp for schedule(static)
+        for (int64_t task = 0; task < total_tasks; ++task) {{
+          int64_t bh = task / n_q_tiles;
+          int64_t qt = task % n_q_tiles;
+          loopty_fa_avx512_run_tile(
+              bh, qt, H, H_kv, group, N, M, D, d2, d_even, d_blocks, d_pad32,
+              k_blk_u16, v_blk_u16, k_head_u16, v_head_u16, alpha,
+              left_window, right_window, Q_bf16, k_pack_ws, v_pack_ws,
+              O_f32, O_bf16, o_acc, q_pad, s_tile, p_bf16);
+        }}
+      }} else {{
+        /* Folded per-head static pairing: pair (qt, T-1-qt) has constant work
+         * (T + 1) blocks for causal masks with zero lock contention and full
+         * per-head L2/L3 KV locality.
+         */
+        int64_t const n_pairs = (n_q_tiles + 1) / 2;
+        int64_t const total_pairs = bh_total * n_pairs;
+        #pragma omp for schedule(static)
+        for (int64_t pt = 0; pt < total_pairs; ++pt) {{
+          int64_t bh = pt / n_pairs;
+          int64_t p = pt % n_pairs;
+          int64_t qt1 = p;
+          int64_t qt2 = (n_q_tiles - 1) - p;
+          loopty_fa_avx512_run_tile(
+              bh, qt1, H, H_kv, group, N, M, D, d2, d_even, d_blocks, d_pad32,
+              k_blk_u16, v_blk_u16, k_head_u16, v_head_u16, alpha,
+              left_window, right_window, Q_bf16, k_pack_ws, v_pack_ws,
+              O_f32, O_bf16, o_acc, q_pad, s_tile, p_bf16);
+          if (qt2 > qt1) {{
+            loopty_fa_avx512_run_tile(
+                bh, qt2, H, H_kv, group, N, M, D, d2, d_even, d_blocks, d_pad32,
+                k_blk_u16, v_blk_u16, k_head_u16, v_head_u16, alpha,
+                left_window, right_window, Q_bf16, k_pack_ws, v_pack_ws,
+                O_f32, O_bf16, o_acc, q_pad, s_tile, p_bf16);
+          }}
+        }}
+      }}
+    }}
+    if (heap_o) free(o_acc);
+    if (heap_q) free(q_pad);
+  }}
+
+  if (own_k) free(k_pack_ws);
+  if (own_v) free(v_pack_ws);
+
+#elif defined(__AVX2__) && defined(__FMA__)
+  (void)k_pack_ws;
+  (void)v_pack_ws;
+  int64_t const bh_total = B * H;
+  int64_t const total_tasks = bh_total * n_q_tiles;
+  #pragma omp parallel if (total_tasks >= 2 && B * H * N * M >= 16384)
+  {{
+    float o_stack[LOOPTY_FA_BR * LOOPTY_FA_STACK_DMAX];
+    float q_stack[(LOOPTY_FA_STACK_DMAX + 2) * LOOPTY_FA_BR];
+    float s_tile[LOOPTY_FA_BR * LOOPTY_FA_BC];
+    float p_tile[LOOPTY_FA_BR * LOOPTY_FA_BC];
+    float m_row[LOOPTY_FA_BR];
+    float l_row[LOOPTY_FA_BR];
+    float rescale_row[LOOPTY_FA_BR];
+
+    float *o_acc = o_stack;
+    float *q_f32 = q_stack;
+    int heap_o = 0;
+    if (D > LOOPTY_FA_STACK_DMAX) {{
+      o_acc = (float *)malloc((size_t)LOOPTY_FA_BR * (size_t)D * sizeof(float));
+      q_f32 = (float *)malloc((size_t)(D + 2) * (size_t)LOOPTY_FA_BR * sizeof(float));
+      heap_o = 1;
+    }}
+
+    if (o_acc && q_f32) {{
+      #pragma omp for schedule(dynamic, 1)
+      for (int64_t task = 0; task < total_tasks; ++task) {{
+        int64_t bh, qt;
+        if (is_banded) {{
+          int64_t qt_rev = task / bh_total;
+          bh = task % bh_total;
+          qt = (n_q_tiles - 1) - qt_rev;
+        }} else {{
+          bh = task / n_q_tiles;
+          qt = task % n_q_tiles;
+        }}
+        int64_t b = bh / H;
+        int64_t h = bh % H;
+        int64_t h_kv = h / group;
+        int64_t bh_kv = b * H_kv + h_kv;
+        int64_t q0 = qt * LOOPTY_FA_BR;
+        int64_t br = (q0 + LOOPTY_FA_BR <= N) ? LOOPTY_FA_BR : (N - q0);
+        int64_t q_last = q0 + br - 1;
+
+        float *o_f32_tile = O_f32
+            ? (O_f32 + ((size_t)bh * (size_t)N + (size_t)q0) * (size_t)D) : NULL;
+        uint16_t *o_bf16_tile = O_bf16
+            ? (O_bf16 + ((size_t)bh * (size_t)N + (size_t)q0) * (size_t)D) : NULL;
+
+        int64_t tile_j_min = (left_window < 0)
+            ? 0 : ((q0 - left_window > 0) ? (q0 - left_window) : 0);
+        int64_t tile_j_max = (right_window < 0)
+            ? (M - 1)
+            : ((q_last + right_window < M - 1) ? (q_last + right_window) : (M - 1));
+        if (tile_j_min > tile_j_max) {{
+          loopty_fa_zero_output_rows(br, D, o_f32_tile, o_bf16_tile);
+          continue;
+        }}
+        int64_t kb_start = tile_j_min / LOOPTY_FA_BC;
+        int64_t kb_end = tile_j_max / LOOPTY_FA_BC + 1;
+
+        uint16_t const *q_head = Q_bf16 + (size_t)bh * (size_t)N * (size_t)D;
+        uint16_t const *k_head = K_bf16 + (size_t)bh_kv * (size_t)M * (size_t)D;
+        uint16_t const *v_head = V_bf16 + (size_t)bh_kv * (size_t)M * (size_t)D;
+
+        /* Decode Q tile BF16 -> FP32 transposed [D_even, BR] for pairwise match */
+        int64_t const d2 = (D + 1) / 2;
+        int64_t const d_even = d2 * 2;
+        for (int64_t r = 0; r < br; ++r) {{
+          uint16_t const *qr = q_head + (size_t)(q0 + r) * (size_t)D;
+          for (int64_t d = 0; d < D; ++d) {{
+            q_f32[d * LOOPTY_FA_BR + r] = loopty_fa_bf16_to_f32(qr[d]);
+          }}
+          if (d_even > D) {{
+            q_f32[D * LOOPTY_FA_BR + r] = 0.0f;
+          }}
+          m_row[r] = -INFINITY;
+          l_row[r] = 0.0f;
+        }}
+        for (int64_t r = br; r < LOOPTY_FA_BR; ++r) {{
+          for (int64_t d = 0; d < d_even; ++d) {{
+            q_f32[d * LOOPTY_FA_BR + r] = 0.0f;
+          }}
+        }}
+        memset(o_acc, 0, (size_t)br * (size_t)D * sizeof(float));
+
+        for (int64_t kb = kb_start; kb < kb_end; ++kb) {{
+          int64_t j0 = kb * LOOPTY_FA_BC;
+          int64_t bc = (j0 + LOOPTY_FA_BC <= M) ? LOOPTY_FA_BC : (M - j0);
+
+          /* Step 1: Q K^T pairwise across D, vectorized across BR queries (0 hsum) */
+          __m256 valpha = _mm256_set1_ps(alpha);
+          for (int64_t c = 0; c < bc; ++c) {{
+            uint16_t const *kc = k_head + (size_t)(j0 + c) * (size_t)D;
+            for (int64_t r0 = 0; r0 < br; r0 += 8) {{
+              __m256 acc = _mm256_setzero_ps();
+              for (int64_t kp = 0; kp < d2; ++kp) {{
+                int64_t e0 = kp * 2;
+                int64_t e1 = e0 + 1;
+                __m256 k0 = _mm256_set1_ps(loopty_fa_bf16_to_f32(kc[e0]));
+                float k1s = (e1 < D) ? loopty_fa_bf16_to_f32(kc[e1]) : 0.0f;
+                __m256 k1 = _mm256_set1_ps(k1s);
+                __m256 q0v = _mm256_loadu_ps(q_f32 + e0 * LOOPTY_FA_BR + r0);
+                __m256 q1v = _mm256_loadu_ps(q_f32 + e1 * LOOPTY_FA_BR + r0);
+                __m256 pair = _mm256_add_ps(
+                    _mm256_mul_ps(q0v, k0), _mm256_mul_ps(q1v, k1));
+                acc = _mm256_add_ps(acc, pair);
+              }}
+              acc = _mm256_mul_ps(acc, valpha);
+              float tmp[8];
+              _mm256_storeu_ps(tmp, acc);
+              int64_t r_lim = (r0 + 8 <= br) ? 8 : (br - r0);
+              for (int64_t rr = 0; rr < r_lim; ++rr) {{
+                s_tile[(r0 + rr) * LOOPTY_FA_BC + c] = tmp[rr];
+              }}
+            }}
+          }}
+
+          /* Step 2: Mask boundary / tail */
+          for (int64_t r = 0; r < br; ++r) {{
+            int64_t i_glob = q0 + r;
+            int64_t j_lo = (left_window < 0) ? 0 : (i_glob - left_window);
+            int64_t j_hi = (right_window < 0) ? (M - 1) : (i_glob + right_window);
+            int64_t c_lo = j_lo - j0;
+            if (c_lo < 0) c_lo = 0;
+            if (c_lo > LOOPTY_FA_BC) c_lo = LOOPTY_FA_BC;
+            int64_t c_hi = j_hi - j0 + 1;
+            if (c_hi < c_lo) c_hi = c_lo;
+            if (c_hi > bc) c_hi = bc;
+            float *sr = s_tile + r * LOOPTY_FA_BC;
+            for (int64_t c = 0; c < c_lo; ++c) sr[c] = -INFINITY;
+            for (int64_t c = c_hi; c < LOOPTY_FA_BC; ++c) sr[c] = -INFINITY;
+          }}
+
+          /* Step 3: Vectorized AVX2 online softmax with BF16-rounded P */
+          for (int64_t r = 0; r < br; ++r) {{
+            float const *sr = s_tile + r * LOOPTY_FA_BC;
+            float *pr = p_tile + r * LOOPTY_FA_BC;
+            __m256 vmax = _mm256_set1_ps(-INFINITY);
+            for (int64_t c = 0; c < LOOPTY_FA_BC; c += 8) {{
+              vmax = _mm256_max_ps(vmax, _mm256_loadu_ps(sr + c));
+            }}
+            float m_blk = loopty_fa_hmax_avx2(vmax);
+            if (m_blk == -INFINITY) {{
+              memset(pr, 0, (size_t)LOOPTY_FA_BC * sizeof(float));
+              rescale_row[r] = 1.0f;
+              continue;
+            }}
+            float m_old = m_row[r];
+            float m_new = (m_blk > m_old) ? m_blk : m_old;
+            float resc = (m_old == -INFINITY)
+                ? 0.0f
+                : ((m_new == m_old) ? 1.0f : loopty_fa_exp2f_scalar(m_old - m_new));
+            rescale_row[r] = resc;
+            __m256 vm = _mm256_set1_ps(m_new);
+            __m256 vsum = _mm256_setzero_ps();
+            for (int64_t c = 0; c < LOOPTY_FA_BC; c += 8) {{
+              __m256 ds = _mm256_sub_ps(_mm256_loadu_ps(sr + c), vm);
+              __m256 pv = loopty_fa_exp2_avx2(ds);
+              __m256 pb = loopty_fa_round_bf16_avx2(pv);
+              vsum = _mm256_add_ps(vsum, pb);
+              _mm256_storeu_ps(pr + c, pb);
+            }}
+            l_row[r] = l_row[r] * resc + loopty_fa_hsum_avx2(vsum);
+            m_row[r] = m_new;
+          }}
+
+          /* Step 4: Rescale O_acc + accumulate P_bf16 @ V */
+          for (int64_t r = 0; r < br; ++r) {{
+            float *orow = o_acc + r * D;
+            float resc = rescale_row[r];
+            if (resc != 1.0f) {{
+              __m256 vr = _mm256_set1_ps(resc);
+              int64_t d = 0;
+              for (; d + 8 <= D; d += 8) {{
+                __m256 ov = _mm256_mul_ps(_mm256_loadu_ps(orow + d), vr);
+                _mm256_storeu_ps(orow + d, ov);
+              }}
+              for (; d < D; ++d) orow[d] *= resc;
+            }}
+            float const *pr = p_tile + r * LOOPTY_FA_BC;
+            int64_t bc_pairs = (bc + 1) / 2;
+            for (int64_t jp = 0; jp < bc_pairs; ++jp) {{
+              int64_t c0 = jp * 2;
+              int64_t c1 = c0 + 1;
+              float p0 = pr[c0];
+              float p1 = (c1 < bc) ? pr[c1] : 0.0f;
+              if (p0 == 0.0f && p1 == 0.0f) continue;
+              __m256 vp0 = _mm256_set1_ps(p0);
+              __m256 vp1 = _mm256_set1_ps(p1);
+              uint16_t const *vc0 = v_head + (size_t)(j0 + c0) * (size_t)D;
+              uint16_t const *vc1 = (c1 < bc)
+                  ? (v_head + (size_t)(j0 + c1) * (size_t)D) : NULL;
+              int64_t d = 0;
+              for (; d + 8 <= D; d += 8) {{
+                __m256 vv0 = loopty_fa_bf16_load8_avx2(vc0 + d);
+                __m256 vv1 = vc1
+                    ? loopty_fa_bf16_load8_avx2(vc1 + d) : _mm256_setzero_ps();
+                __m256 pair = _mm256_add_ps(
+                    _mm256_mul_ps(vp0, vv0), _mm256_mul_ps(vp1, vv1));
+                __m256 cur = _mm256_loadu_ps(orow + d);
+                _mm256_storeu_ps(orow + d, _mm256_add_ps(cur, pair));
+              }}
+              for (; d < D; ++d) {{
+                float v0 = loopty_fa_bf16_to_f32(vc0[d]);
+                float v1 = vc1 ? loopty_fa_bf16_to_f32(vc1[d]) : 0.0f;
+                orow[d] += (p0 * v0 + p1 * v1);
+              }}
+            }}
+          }}
+        }}
+
+        /* Step 5: Normalize */
+        for (int64_t r = 0; r < br; ++r) {{
+          float inv_l = (l_row[r] > 0.0f) ? (1.0f / l_row[r]) : 0.0f;
+          float const *orow = o_acc + r * D;
+          if (o_f32_tile) {{
+            float *dst_f = o_f32_tile + r * D;
+            for (int64_t d = 0; d < D; ++d) dst_f[d] = orow[d] * inv_l;
+          }}
+          if (o_bf16_tile) {{
+            uint16_t *dst_b = o_bf16_tile + r * D;
+            for (int64_t d = 0; d < D; ++d) {{
+              dst_b[d] = loopty_fa_f32_to_bf16_rne(orow[d] * inv_l);
+            }}
+          }}
+        }}
+      }}
+    }}
+    if (heap_o) {{
+      free(o_acc);
+      free(q_f32);
+    }}
+  }}
+
+#else
+  /* Portable C99 fallback (exact same BF16 precision model, zero SIMD required). */
+  (void)k_pack_ws;
+  (void)v_pack_ws;
+  int64_t const bh_total = B * H;
+  int64_t const total_tasks = bh_total * n_q_tiles;
+  #pragma omp parallel if (total_tasks >= 2 && B * H * N * M >= 16384)
+  {{
+    float o_stack[LOOPTY_FA_BR * LOOPTY_FA_STACK_DMAX];
+    float s_tile[LOOPTY_FA_BR * LOOPTY_FA_BC];
+    float p_tile[LOOPTY_FA_BR * LOOPTY_FA_BC];
+    float m_row[LOOPTY_FA_BR];
+    float l_row[LOOPTY_FA_BR];
+    float rescale_row[LOOPTY_FA_BR];
+
+    float *o_acc = o_stack;
+    int heap_o = 0;
+    if (D > LOOPTY_FA_STACK_DMAX) {{
+      o_acc = (float *)malloc((size_t)LOOPTY_FA_BR * (size_t)D * sizeof(float));
+      heap_o = 1;
+    }}
+
+    if (o_acc) {{
+      #pragma omp for schedule(dynamic, 1)
+      for (int64_t task = 0; task < total_tasks; ++task) {{
+        int64_t bh = task / n_q_tiles;
+        int64_t qt = task % n_q_tiles;
+        int64_t b = bh / H;
+        int64_t h = bh % H;
+        int64_t h_kv = h / group;
+        int64_t bh_kv = b * H_kv + h_kv;
+        int64_t q0 = qt * LOOPTY_FA_BR;
+        int64_t br = (q0 + LOOPTY_FA_BR <= N) ? LOOPTY_FA_BR : (N - q0);
+        int64_t q_last = q0 + br - 1;
+
+        float *o_f32_tile = O_f32
+            ? (O_f32 + ((size_t)bh * (size_t)N + (size_t)q0) * (size_t)D) : NULL;
+        uint16_t *o_bf16_tile = O_bf16
+            ? (O_bf16 + ((size_t)bh * (size_t)N + (size_t)q0) * (size_t)D) : NULL;
+
+        int64_t tile_j_min = (left_window < 0)
+            ? 0 : ((q0 - left_window > 0) ? (q0 - left_window) : 0);
+        int64_t tile_j_max = (right_window < 0)
+            ? (M - 1)
+            : ((q_last + right_window < M - 1) ? (q_last + right_window) : (M - 1));
+        if (tile_j_min > tile_j_max) {{
+          loopty_fa_zero_output_rows(br, D, o_f32_tile, o_bf16_tile);
+          continue;
+        }}
+        int64_t kb_start = tile_j_min / LOOPTY_FA_BC;
+        int64_t kb_end = tile_j_max / LOOPTY_FA_BC + 1;
+
+        uint16_t const *q_head = Q_bf16 + (size_t)bh * (size_t)N * (size_t)D;
+        uint16_t const *k_head = K_bf16 + (size_t)bh_kv * (size_t)M * (size_t)D;
+        uint16_t const *v_head = V_bf16 + (size_t)bh_kv * (size_t)M * (size_t)D;
+
+        for (int64_t r = 0; r < br; ++r) {{
+          m_row[r] = -INFINITY;
+          l_row[r] = 0.0f;
+        }}
+        memset(o_acc, 0, (size_t)br * (size_t)D * sizeof(float));
+
+        for (int64_t kb = kb_start; kb < kb_end; ++kb) {{
+          int64_t j0 = kb * LOOPTY_FA_BC;
+          int64_t bc = (j0 + LOOPTY_FA_BC <= M) ? LOOPTY_FA_BC : (M - j0);
+
+          for (int64_t r = 0; r < br; ++r) {{
+            uint16_t const *qr = q_head + (size_t)(q0 + r) * (size_t)D;
+            int64_t i_glob = q0 + r;
+            int64_t j_lo = (left_window < 0) ? 0 : (i_glob - left_window);
+            int64_t j_hi = (right_window < 0) ? (M - 1) : (i_glob + right_window);
+            float m_blk = -INFINITY;
+            float *sr = s_tile + r * LOOPTY_FA_BC;
+            for (int64_t c = 0; c < bc; ++c) {{
+              int64_t j_glob = j0 + c;
+              if (j_glob < j_lo || j_glob > j_hi) {{
+                sr[c] = -INFINITY;
+                continue;
+              }}
+              uint16_t const *kc = k_head + (size_t)j_glob * (size_t)D;
+              float dot = 0.0f;
+              int64_t d2 = (D + 1) / 2;
+              for (int64_t kp = 0; kp < d2; ++kp) {{
+                int64_t e0 = kp * 2;
+                int64_t e1 = e0 + 1;
+                float a0 = loopty_fa_bf16_to_f32(qr[e0]);
+                float b0 = loopty_fa_bf16_to_f32(kc[e0]);
+                float a1 = (e1 < D) ? loopty_fa_bf16_to_f32(qr[e1]) : 0.0f;
+                float b1 = (e1 < D) ? loopty_fa_bf16_to_f32(kc[e1]) : 0.0f;
+                dot += (a0 * b0 + a1 * b1);
+              }}
+              float sv = dot * alpha;
+              sr[c] = sv;
+              if (sv > m_blk) m_blk = sv;
+            }}
+            float *pr = p_tile + r * LOOPTY_FA_BC;
+            if (m_blk == -INFINITY) {{
+              for (int64_t c = 0; c < bc; ++c) pr[c] = 0.0f;
+              rescale_row[r] = 1.0f;
+              continue;
+            }}
+            float m_old = m_row[r];
+            float m_new = (m_blk > m_old) ? m_blk : m_old;
+            float resc = (m_old == -INFINITY)
+                ? 0.0f
+                : ((m_new == m_old) ? 1.0f : loopty_fa_exp2f_scalar(m_old - m_new));
+            rescale_row[r] = resc;
+            float l_blk = 0.0f;
+            for (int64_t c = 0; c < bc; ++c) {{
+              float pv = (sr[c] == -INFINITY)
+                  ? 0.0f : loopty_fa_exp2f_scalar(sr[c] - m_new);
+              float pb = loopty_fa_round_f32_bf16(pv);
+              l_blk += pb;
+              pr[c] = pb;
+            }}
+            l_row[r] = l_row[r] * resc + l_blk;
+            m_row[r] = m_new;
+
+            float *orow = o_acc + r * D;
+            if (resc != 1.0f) {{
+              for (int64_t d = 0; d < D; ++d) orow[d] *= resc;
+            }}
+            int64_t bc_pairs = (bc + 1) / 2;
+            for (int64_t jp = 0; jp < bc_pairs; ++jp) {{
+              int64_t c0 = jp * 2;
+              int64_t c1 = c0 + 1;
+              float p0 = pr[c0];
+              float p1 = (c1 < bc) ? pr[c1] : 0.0f;
+              if (p0 == 0.0f && p1 == 0.0f) continue;
+              uint16_t const *vc0 = v_head + (size_t)(j0 + c0) * (size_t)D;
+              uint16_t const *vc1 = (c1 < bc)
+                  ? (v_head + (size_t)(j0 + c1) * (size_t)D) : NULL;
+              for (int64_t d = 0; d < D; ++d) {{
+                float v0 = loopty_fa_bf16_to_f32(vc0[d]);
+                float v1 = vc1 ? loopty_fa_bf16_to_f32(vc1[d]) : 0.0f;
+                orow[d] += (p0 * v0 + p1 * v1);
+              }}
+            }}
+          }}
+        }}
+
+        for (int64_t r = 0; r < br; ++r) {{
+          float inv_l = (l_row[r] > 0.0f) ? (1.0f / l_row[r]) : 0.0f;
+          float const *orow = o_acc + r * D;
+          if (o_f32_tile) {{
+            float *dst_f = o_f32_tile + r * D;
+            for (int64_t d = 0; d < D; ++d) dst_f[d] = orow[d] * inv_l;
+          }}
+          if (o_bf16_tile) {{
+            uint16_t *dst_b = o_bf16_tile + r * D;
+            for (int64_t d = 0; d < D; ++d) {{
+              dst_b[d] = loopty_fa_f32_to_bf16_rne(orow[d] * inv_l);
+            }}
+          }}
+        }}
+      }}
+    }}
+    if (heap_o) free(o_acc);
+  }}
+#endif
+}}
+"""
+
+
+class CCompiledBF16FlashAttention:
+    """Compiled native-C AVX-512 BF16 / AVX2 / portable FlashAttention-2 callable.
+
+    Accepts ``Q [B, H, N, D]``, ``K [B, H_kv, M, D]``, ``V [B, H_kv, M, D]``
+    (or unbatched 3D ``[H, N, D]``) in BF16 ``uint16`` (zero-copy) or
+    ``float32`` (auto-encoded via AVX-512 ``_mm512_cvtne2ps_pbh``). Reuses
+    persistent workspace buffers across calls for zero heap allocations per call.
+    """
+
+    def __init__(
+        self,
+        *,
+        block_r: int = 32,
+        block_c: int = 128,
+        is_causal: bool = False,
+        window_size: int | tuple[int, int] | None = None,
+        out_dtype: str = "fp32",
+        fn_name: str = "loopty_c_bf16_flash_attention",
+        certificate: Any = None,
+        native: bool = True,
+        openmp: bool = True,
+        extra_flags: Sequence[str] = (),
+    ) -> None:
+        if out_dtype not in ("fp32", "bf16"):
+            raise ValueError(f"out_dtype must be 'fp32' or 'bf16', got {out_dtype!r}")
+        _resolve_flash_attention_windows(is_causal=is_causal, window_size=window_size)
+        self.block_r = int(block_r)
+        self.block_c = int(block_c)
+        self.is_causal = bool(is_causal)
+        self.window_size = window_size
+        self.out_dtype = out_dtype
+        self.fn_name = f"{fn_name}_r{self.block_r}_c{self.block_c}"
+        self.certificate = certificate
+        self.config = CBF16FlashAttentionConfig(
+            fn_name=self.fn_name,
+            block_r=self.block_r,
+            block_c=self.block_c,
+            is_causal=self.is_causal,
+            window_size=self.window_size,
+            out_dtype=self.out_dtype,
+            certificate=self.certificate,
+        )
+        self.c_source = emit_c_bf16_flash_attention_source(
+            self.fn_name, block_r=self.block_r, block_c=self.block_c
+        )
+        flags = c_isa_compile_flags(
+            native=native, openmp=openmp, extra_flags=extra_flags
+        )
+        lib, used_flags, so_path = _compile_shared_c(
+            self.c_source, self.fn_name, flags
+        )
+        self._lib = lib
+        self.compile_flags = used_flags
+        self.so_path = so_path
+        self.native = native
+        host_isa = detect_host_c_isa()
+        if not native:
+            self.isa_label = "portable"
+        elif host_isa.avx512f and host_isa.avx512bf16:
+            self.isa_label = "avx512_bf16"
+        elif host_isa.avx2 and host_isa.fma:
+            self.isa_label = "avx2_fma"
+        else:
+            self.isa_label = "portable"
+
+        vp = ctypes.c_void_p
+        i64 = ctypes.c_int64
+        f32 = ctypes.c_float
+
+        fn = getattr(lib, self.fn_name)
+        fn.argtypes = [
+            i64, i64, i64, i64, i64, i64,
+            f32, i64, i64,
+            vp, vp, vp, vp, vp, vp, vp,
+        ]
+        fn.restype = None
+        self._fn = fn
+
+        enc = getattr(lib, f"{self.fn_name}_encode_bf16")
+        enc.argtypes = [i64, vp, vp]
+        enc.restype = None
+        self._fn_encode = enc
+
+        self._ws_lock = threading.Lock()
+        self._k_pack_ws = np.empty(0, dtype=np.uint16)
+        self._v_pack_ws = np.empty(0, dtype=np.uint16)
+        self._q_u16_ws = np.empty(0, dtype=np.uint16)
+        self._k_u16_ws = np.empty(0, dtype=np.uint16)
+        self._v_u16_ws = np.empty(0, dtype=np.uint16)
+
+    def encode_bf16(self, x: Any) -> np.ndarray:
+        """Encode float array to BF16 ``uint16`` using native AVX-512 / scalar RNE."""
+        arr = np.asarray(x)
+        if arr.dtype == np.uint16:
+            return np.ascontiguousarray(arr, dtype=np.uint16)
+        f32 = np.ascontiguousarray(arr, dtype=np.float32)
+        out = np.empty(f32.shape, dtype=np.uint16)
+        if f32.size > 0:
+            self._fn_encode(
+                int(f32.size),
+                ctypes.c_void_p(f32.ctypes.data),
+                ctypes.c_void_p(out.ctypes.data),
+            )
+        return out
+
+    def _ensure_pack_workspace(
+        self, b: int, h_kv: int, m: int, d: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        d2 = (d + 1) // 2
+        d_blocks = (d + 31) // 32
+        n_kv_blocks = (m + self.block_c - 1) // self.block_c
+        bc_sub32 = self.block_c // 32
+        bc2 = self.block_c // 2
+        k_len = b * h_kv * n_kv_blocks * bc_sub32 * d2 * 64
+        v_len = b * h_kv * n_kv_blocks * d_blocks * bc2 * 64
+        if self._k_pack_ws.size < k_len:
+            self._k_pack_ws = np.empty(max(k_len, 1), dtype=np.uint16)
+        if self._v_pack_ws.size < v_len:
+            self._v_pack_ws = np.empty(max(v_len, 1), dtype=np.uint16)
+        return self._k_pack_ws, self._v_pack_ws
+
+    def _to_u16_with_ws(
+        self, arr: np.ndarray, ws_attr: str
+    ) -> np.ndarray:
+        if arr.dtype == np.uint16:
+            return np.ascontiguousarray(arr, dtype=np.uint16)
+        f32 = np.ascontiguousarray(arr, dtype=np.float32)
+        ws: np.ndarray = getattr(self, ws_attr)
+        if ws.size < f32.size:
+            ws = np.empty(max(f32.size, 1), dtype=np.uint16)
+            setattr(self, ws_attr, ws)
+        if f32.size > 0:
+            self._fn_encode(
+                int(f32.size),
+                ctypes.c_void_p(f32.ctypes.data),
+                ctypes.c_void_p(ws.ctypes.data),
+            )
+        return ws[: f32.size]
+
+    def run(
+        self,
+        q: Any,
+        k: Any,
+        v: Any,
+        *,
+        scale: float | None = None,
+        is_causal: bool | None = None,
+        window_size: int | tuple[int, int] | None = None,
+        out_dtype: str | None = None,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Execute fused BF16 FlashAttention-2 on ``(Q, K, V)``."""
+        if hasattr(q, "numpy"):
+            q = q.numpy()
+        if hasattr(k, "numpy"):
+            k = k.numpy()
+        if hasattr(v, "numpy"):
+            v = v.numpy()
+        q_arr = np.asarray(q)
+        k_arr = np.asarray(k)
+        v_arr = np.asarray(v)
+
+        squeeze_batch = False
+        if q_arr.ndim == 3 and k_arr.ndim == 3 and v_arr.ndim == 3:
+            q_arr = q_arr[None, ...]
+            k_arr = k_arr[None, ...]
+            v_arr = v_arr[None, ...]
+            squeeze_batch = True
+        elif q_arr.ndim != 4 or k_arr.ndim != 4 or v_arr.ndim != 4:
+            raise ValueError(
+                f"expected 4D [B, H, N, D] (or 3D [H, N, D]) Q, K, V; "
+                f"got shapes Q={q_arr.shape}, K={k_arr.shape}, V={v_arr.shape}"
+            )
+
+        b, h, n, d = (int(x) for x in q_arr.shape)
+        bk, h_kv, m, dk = (int(x) for x in k_arr.shape)
+        bv, h_v, mv, dv = (int(x) for x in v_arr.shape)
+        if bk != b or bv != b or mv != m or dk != d or dv != d or h_v != h_kv:
+            raise ValueError(
+                f"incompatible Q/K/V shapes: Q={q_arr.shape}, "
+                f"K={k_arr.shape}, V={v_arr.shape}"
+            )
+        if h_kv == 0 and h != 0:
+            raise ValueError(f"H_kv cannot be 0 when H={h}")
+        if h_kv > 0 and h % h_kv != 0:
+            raise ValueError(f"H ({h}) must be divisible by H_kv ({h_kv}) for GQA")
+
+        eff_causal = self.is_causal if is_causal is None else bool(is_causal)
+        eff_win = self.window_size if window_size is None else window_size
+        left_win, right_win = _resolve_flash_attention_windows(
+            is_causal=eff_causal, window_size=eff_win
+        )
+        eff_out_dtype = self.out_dtype if out_dtype is None else out_dtype
+        if eff_out_dtype not in ("fp32", "bf16"):
+            raise ValueError(
+                f"out_dtype must be 'fp32' or 'bf16', got {eff_out_dtype!r}"
+            )
+        eff_scale = (
+            float(scale)
+            if scale is not None
+            else (1.0 / float(np.sqrt(d)) if d > 0 else 1.0)
+        )
+
+        out_shape = (h, n, d) if squeeze_batch else (b, h, n, d)
+        np_out_dtype = np.float32 if eff_out_dtype == "fp32" else np.uint16
+        if out is None:
+            out_arr = np.empty(out_shape, dtype=np_out_dtype)
+        else:
+            if out.shape != out_shape:
+                raise ValueError(
+                    f"out shape {out.shape} does not match expected {out_shape}"
+                )
+            out_arr = out
+
+        if b == 0 or h == 0 or n == 0 or d == 0:
+            return out_arr
+
+        need_f32_out = eff_out_dtype == "fp32"
+        work_out = (
+            out_arr
+            if (out_arr.dtype == np_out_dtype and out_arr.flags.c_contiguous)
+            else np.empty(out_shape, dtype=np_out_dtype)
+        )
+
+        vp = ctypes.c_void_p
+        with self._ws_lock:
+            q_u16 = self._to_u16_with_ws(q_arr, "_q_u16_ws")
+            k_u16 = self._to_u16_with_ws(k_arr, "_k_u16_ws")
+            v_u16 = self._to_u16_with_ws(v_arr, "_v_u16_ws")
+            if m > 0:
+                k_ws, v_ws = self._ensure_pack_workspace(b, h_kv, m, d)
+                k_ws_ptr = vp(k_ws.ctypes.data)
+                v_ws_ptr = vp(v_ws.ctypes.data)
+            else:
+                k_ws_ptr = vp(0)
+                v_ws_ptr = vp(0)
+            o_f32_ptr = vp(work_out.ctypes.data) if need_f32_out else vp(0)
+            o_bf16_ptr = vp(0) if need_f32_out else vp(work_out.ctypes.data)
+            self._fn(
+                b, h, h_kv, n, m, d,
+                eff_scale, left_win, right_win,
+                vp(q_u16.ctypes.data),
+                vp(k_u16.ctypes.data),
+                vp(v_u16.ctypes.data),
+                o_f32_ptr,
+                o_bf16_ptr,
+                k_ws_ptr,
+                v_ws_ptr,
+            )
+
+        if work_out is not out_arr:
+            out_arr[...] = work_out.astype(out_arr.dtype, copy=False)
+        return out_arr
+
+    def __call__(
+        self,
+        q: Any,
+        k: Any,
+        v: Any,
+        *,
+        scale: float | None = None,
+        is_causal: bool | None = None,
+        window_size: int | tuple[int, int] | None = None,
+        out_dtype: str | None = None,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        return self.run(
+            q,
+            k,
+            v,
+            scale=scale,
+            is_causal=is_causal,
+            window_size=window_size,
+            out_dtype=out_dtype,
+            out=out,
+        )
+
+
+def compile_c_bf16_flash_attention(
+    *,
+    block_r: int = 32,
+    block_c: int = 128,
+    is_causal: bool = False,
+    window_size: int | tuple[int, int] | None = None,
+    out_dtype: str = "fp32",
+    kernel: Any = None,
+    schedule: Any = None,
+    native: bool = True,
+    openmp: bool = True,
+    extra_flags: Sequence[str] = (),
+) -> CCompiledBF16FlashAttention:
+    """Compile a native-C AVX-512 BF16 FlashAttention-2 callable.
+
+    Supports dense, causal (``is_causal=True``), GQA (``H != H_kv``), and
+    sliding-window (``window_size``) attention with AVX-512 BF16
+    (``_mm512_dpbf16_ps`` + ``_mm512_cvtne2ps_pbh`` + vectorized minimax
+    ``exp2``), AVX2/FMA, and portable C99 fallbacks.
+
+    When ``schedule`` or ``kernel`` is provided, verifies the permanent TCB
+    attention domain contract gate (``dense``, ``causal``, or
+    ``sliding_window``) before lowering and infers mask parameters if not
+    explicitly overridden.
+    """
+    cert = None
+    eff_causal = bool(is_causal)
+    eff_win = window_size
+    target_obj = schedule if schedule is not None else kernel
+    if target_obj is not None:
+        from loopty.verify.tcb_gate import verify_template_domain_contract
+
+        knl_name = getattr(
+            getattr(target_obj, "term", getattr(target_obj, "_origin", target_obj)),
+            "name",
+            "attn",
+        )
+        tname = f"c_avx512_bf16_flash_attention:{knl_name}"
+        cert = verify_template_domain_contract(
+            target_obj,
+            template_name=tname,
+            supported_masks=("dense", "causal", "sliding_window"),
+            allow_guards=False,
+        )
+        if cert.matched_mask == "causal" and not is_causal and window_size is None:
+            eff_causal = True
+        elif cert.matched_mask == "sliding_window" and window_size is None:
+            win_val = cert.mask_params.get("window")
+            if isinstance(win_val, int) and win_val >= 1:
+                eff_causal = True
+                eff_win = win_val
+    return CCompiledBF16FlashAttention(
+        block_r=block_r,
+        block_c=block_c,
+        is_causal=eff_causal,
+        window_size=eff_win,
+        out_dtype=out_dtype,
+        certificate=cert,
         native=native,
         openmp=openmp,
         extra_flags=extra_flags,

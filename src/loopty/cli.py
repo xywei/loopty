@@ -8,6 +8,7 @@ Verbs:
   into verified Loopty.
 - ``loopty roofline FILE``: offline 3-layer hardware-pipe roofline analysis.
 - ``loopty calibrate``: portable hardware microbench calibration probes.
+- ``loopty doctor``: tries the compilers and OpenCL devices here for known faults.
 - ``loopty skill [--zen]``: prints the bundled ``idiomatic-loopty`` agent skill
   (or The Zen of Loopty).
 - ``loopty install-skill``: installs the bundled skill for coding agents.
@@ -32,6 +33,7 @@ __all__ = [
     "calibrate",
     "check",
     "collect",
+    "doctor",
     "example_inputs",
     "install_skill",
     "main",
@@ -708,6 +710,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not read or write the local profile cache",
     )
 
+    doctor_p = verbs.add_parser(
+        "doctor",
+        help="do the compilers and OpenCL devices here give right numbers?",
+        description=(
+            "Tries small programs with known answers on each C compiler, WebAssembly "
+            "toolchain and OpenCL device here. The exit code is 1 if one gives wrong "
+            "numbers and loopty cannot avoid it, or a random kernel comes out wrong."
+        ),
+    )
+    doctor_p.add_argument("--json", action="store_true", help="print JSON")
+    doctor_p.add_argument(
+        "--minutes",
+        type=float,
+        default=0.0,
+        help="also compare random kernels on all of them for this long",
+    )
+
     skill_p = verbs.add_parser(
         "skill",
         help="print the bundled idiomatic-loopty agent skill (or The Zen of Loopty)",
@@ -1330,6 +1349,33 @@ def install_skill(args: Any) -> int:
     return 1 if result.conflicts else 0
 
 
+def doctor(args: Any) -> int:
+    """Try the compilers and devices here for known faults (``loopty doctor``)."""
+    from loopty.backends import doctor as checks
+
+    found = []
+    for tool in checks.tools():
+        found.append(tool)
+        if not args.json:
+            print(checks.line(tool), flush=True)
+    trial = None
+    if args.minutes > 0:
+        if not args.json:
+            where = "on all that are good"
+            print(f"\nRandom kernels {where}, for {args.minutes:g} min ...", flush=True)
+        say = (lambda fault: None) if args.json else (
+            lambda fault: print(f"\n{fault}\n", flush=True)
+        )
+        trial = checks.try_random_kernels(found, 60 * args.minutes, say)
+        if not args.json:
+            print(trial)
+    if args.json:
+        print(checks.as_json(found, trial))
+    else:
+        print(f"\n{checks.footer()}")
+    return 0 if checks.is_ok(found) and not (trial and trial.faults) else 1
+
+
 def cache(args: Any) -> int:
     """Inspect or clear Loopty's persistent on-disk cache (``loopty cache``)."""
     import json
@@ -1389,6 +1435,7 @@ def main(argv: list[str] | None = None) -> int:
         "skill": skill,
         "install-skill": install_skill,
         "cache": cache,
+        "doctor": doctor,
     }
     return dispatch.get(args.verb, check)(args)
 

@@ -40,12 +40,36 @@ def no_answers_yet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 # {{{ the entries
 
+#: An OpenCL entry as C: one work item is one call.
+_OPENCL_MAIN = """
+#define __kernel
+#define __global
+{code}
+#include <stdio.h>
+int main(void)
+{{
+  for (int i = 0; i < {count}; ++i) {{
+    double y[8] = {{0}}, z[8] = {{0}}, s = 0;
+    check(i, y, z);
+    for (int k = 0; k < 8; ++k) s += y[k] + z[k];
+    printf("%d\\n", (int) s);
+  }}
+}}
+"""
+
+
+def _as_c(fault) -> str:
+    count = len(fault.terms)
+    if fault.target == "opencl":
+        return _OPENCL_MAIN.format(code=fault.code, count=count)
+    return fault.code + known_faults._MAIN.format(count=count)
+
 
 @pytest.mark.parametrize("fault", KNOWN_FAULTS, ids=lambda fault: fault.name)
 def test_the_program_of_an_entry_is_right(fault, tmp_path: Path) -> None:
     """Without optimization and under the sanitizers it gives the sums of its terms."""
     source, program = tmp_path / "check.c", tmp_path / "check"
-    source.write_text(fault.code + known_faults._MAIN.format(count=len(fault.terms)))
+    source.write_text(_as_c(fault))
     sanitizers = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     ran = 0
     for cc in filter(shutil.which, ("gcc", "clang")):
@@ -169,6 +193,7 @@ def test_a_compiler_that_is_not_there_gets_no_flag() -> None:
         ("crashing", "crashed"),
         ("hanging", "did not finish"),
         ("foreign", "cannot run here"),
+        ("unstartable", "cannot run here"),
     ],
 )
 def test_a_check_that_does_not_finish_is_said_once(

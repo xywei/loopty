@@ -14,7 +14,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from soundness.kernels import Parts
+from loopty.verify.random_kernels.kernels import Parts
 
 __all__ = ["DEVICE", "NOT_TRIED", "STEPS", "Shape", "public_methods", "steps_for"]
 
@@ -396,10 +396,10 @@ _ROUNDS = "its result is approximate; test_approximate_steps compares within a b
 NOT_TRIED: dict[str, str] = {
     **dict.fromkeys(
         (
-            "artifact_facts", "check_contracts", "enforce_contracts", "example",
-            "explain", "fact_id", "facts", "listing", "precision_report", "profile",
-            "require_buildable", "roofline", "scheduled_facts", "storage_facts",
-            "suggest_optimizations",
+            "artifact_facts", "certify", "check_contracts", "cross_check",
+            "enforce_contracts", "example", "explain", "fact_id", "facts", "listing",
+            "precision_report", "profile", "prove_value", "require_buildable",
+            "roofline", "scheduled_facts", "storage_facts", "suggest_optimizations",
         ),
         _READS,
     ),

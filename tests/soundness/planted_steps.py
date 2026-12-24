@@ -369,8 +369,9 @@ _READS = "it reads the schedule and changes no kernel"
 NO_BUG_TO_PLANT: dict[str, str] = {
     **dict.fromkeys(
         (
-            "artifact_facts", "example", "explain", "fact_id", "facts", "listing",
-            "precision_report", "profile", "roofline", "scheduled_facts",
+            "artifact_facts", "cross_check",
+            "example", "explain", "fact_id", "facts", "listing",
+            "precision_report", "profile", "prove_value", "roofline", "scheduled_facts",
             "storage_facts", "suggest_optimizations",
         ),
         _READS,
@@ -381,6 +382,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     ),
     "alias_scratchpads": "windows it finds in use together keep their own cells, "
     "which is no refusal; the random kernels compare what it returns",
+    "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
     "launch": "it needs a device, and builds what compiled builds",
 }
 

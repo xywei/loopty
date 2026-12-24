@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 
 from loopty.backends.hooks import align_up as _align_up
+from loopty.backends.hooks import cross_check_asked
 from loopty.backends.wasm.js import (
     _NODE_RUNNER_SCRIPT as _NODE_RUNNER_SCRIPT,
 )
@@ -173,6 +174,8 @@ class WasmModule:
     _lowerings: dict[str, Any] = field(default_factory=dict, repr=False)
     _kernels: dict[str, Any] = field(default_factory=dict, repr=False)
     _wasm_cache_path: Path | None = field(default=None, repr=False)
+    #: What ``LOOPTY_CROSS_CHECK=1`` runs before the first call, by kernel.
+    _before_first: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
     def size_bytes(self) -> int:
@@ -200,6 +203,8 @@ class WasmModule:
                 f"unknown exported kernel {kernel_name!r}; "
                 f"available: {sorted(self.exports)}"
             )
+        if (before := self._before_first.pop(kernel_name, None)) is not None:
+            before()
         sig = self.exports[kernel_name]
         bound = _bind_wasm_arguments(
             sig,
@@ -970,8 +975,19 @@ def _contraction_flags(toolchain: WasmToolchain) -> tuple[str, ...]:
     clang 21 makes ``relaxed_madd(acc, x, w)``, which is ``acc * x + w``, of
     ``acc + x * w`` there (:mod:`loopty.backends.known_faults`).
     """
+    from loopty.backends.known_faults import flags_that_avoid
+
+    name, found = examine_wasm_toolchain(toolchain)
+    return flags_that_avoid(found, name)
+
+
+def examine_wasm_toolchain(
+    toolchain: WasmToolchain, *, again: bool = False
+) -> tuple[str, tuple[Any, ...]]:
+    """What a message calls ``toolchain``, and the known faults tried on it."""
     from loopty.backends import known_faults as known
     from loopty.backends.disk_cache import compiler_identity
+    from loopty.backends.toolchain import compiler_kind
 
     path, version, *stat = compiler_identity(toolchain.compiler)
 
@@ -999,27 +1015,30 @@ def _contraction_flags(toolchain: WasmToolchain) -> tuple[str, ...]:
         return outcome
 
     if toolchain.kind == "zig":
-        name = version = "zig"
+        name, kind = "zig", "clang"
     else:
         name = f"{path} ({version})" if version else path
+        kind = compiler_kind(version)
     identity = (toolchain.kind, toolchain.linker, path, version, *stat)
-    return known.flags_that_avoid(
-        known.examine("wasm", name, version, identity, run), name
-    )
+    return name, known.examine("wasm", name, kind, identity, run, again=again)
 
 
-_CHECK_MJS = """
-const [bytes, count] = [Buffer.from(process.argv[1], "base64"), +process.argv[2]];
+_EXPORT_MJS = """
+const [bytes, name, count] = [Buffer.from(process.argv[1], "base64"),
+  process.argv[2], +process.argv[3]];
 const { instance } = await WebAssembly.instantiate(bytes);
-for (let i = 0; i < count; ++i) console.log(instance.exports.check(i));
+for (let i = 0; i < count; ++i) console.log(String(instance.exports[name](i)));
 """
 
 
-def _run_check(wasm: bytes, fault: Any) -> Any:
-    """What ``check`` of a known fault gives, or ``None`` with nothing to run it."""
+def run_export(wasm: bytes, name: str, count: int) -> tuple[str, list[int]]:
+    """How the calls ``name(0)`` to ``name(count - 1)`` ended, and their numbers.
+
+    The state is ``"done"``, ``"crashed"``, ``"timed out"``, or ``"not run"`` where
+    nothing here runs such a module.
+    """
     from loopty.backends import known_faults as known
 
-    count = len(fault.terms)
     runtime = detect_wasm_runtime()
     if runtime == "wasmtime":
         import wasmtime
@@ -1028,31 +1047,41 @@ def _run_check(wasm: bytes, fault: Any) -> Any:
         config.consume_fuel = True
         try:
             store = wasmtime.Store(wasmtime.Engine(config))
-            store.set_fuel(10**7)
+            store.set_fuel(10**8)
             module = wasmtime.Module(store.engine, wasm)
             exports = wasmtime.Instance(store, module, []).exports(store)
         except wasmtime.WasmtimeError:
-            return None  # a runtime without the relaxed operations
-        check: Any = exports["check"]
+            return "not run", []  # a runtime without the relaxed operations
+        function: Any = exports[name]
         try:
-            return known.judged([check(store, i) for i in range(count)], fault)
+            return "done", [function(store, i) for i in range(count)]
         except (wasmtime.Trap, wasmtime.WasmtimeError):
-            return known.Outcome("crashed")
+            return "crashed", []
     if runtime is None:
-        return None
+        return "not run", []
     program = shutil.which(runtime) or runtime
     text = base64.b64encode(wasm).decode()
     kind = ["--input-type=module"] if runtime == "node" else []
     try:
         done = known.limited_run(
-            [program, *kind, "-e", _CHECK_MJS, text, str(count)],
+            [program, *kind, "-e", _EXPORT_MJS, text, name, str(count)],
             timeout=known.RUN_LIMIT,
         )
     except subprocess.TimeoutExpired:
-        return known.Outcome("timed out")
+        return "timed out", []
     if done.returncode != 0:
+        return "not run", []
+    return "done", [int(line) for line in done.stdout.split()]
+
+
+def _run_check(wasm: bytes, fault: Any) -> Any:
+    """What ``check`` of a known fault gives, or ``None`` with nothing to run it."""
+    from loopty.backends import known_faults as known
+
+    state, numbers = run_export(wasm, "check", len(fault.terms))
+    if state == "not run":
         return None
-    return known.judged([int(line) for line in done.stdout.split()], fault)
+    return known.judged(numbers, fault) if state == "done" else known.Outcome(state)
 
 
 def _compile_c_to_wasm(
@@ -1291,6 +1320,11 @@ def compile_wasm(
         stack_size=stack_size,
     )
     info = inspect_wasm_binary(wasm_bytes)
+    before = {}
+    if cross_check_asked():
+        flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
+        flags += ("-mrelaxed-simd",) * relaxed_simd
+        before = _cross_checks(_normalize_bundle(sched_or_list, name=name), flags)
     return WasmModule(
         wasm_bytes=wasm_bytes,
         c_source=c_source,
@@ -1305,7 +1339,27 @@ def compile_wasm(
         _terms=terms,
         _lowerings=lowerings,
         _kernels=kernels,
+        _before_first=before,
     )
+
+
+def _cross_checks(
+    items: Sequence[tuple[str, Any]], flags: tuple[str, ...]
+) -> dict[str, Any]:
+    """What to run before the first call of each kernel of a module."""
+    from loopty.schedule import Schedule
+    from loopty.verify.cross_check import InUse, at_first_call
+
+    here = detect_wasm_toolchain()
+    if here is not None and {"-ffast-math", "-mrelaxed-simd"} <= set(flags):
+        flags += tuple(_contraction_flags(here))
+    out = {}
+    for name, obj in items:
+        obj = _unwrap_sched_or_kernel(obj)
+        if not isinstance(obj, Schedule):
+            obj = Schedule(obj, target="wasm")
+        out[name] = at_first_call(obj, InUse("wasm", "", flags))
+    return out
 
 
 def compile_wasm_module(
