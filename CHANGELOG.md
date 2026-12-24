@@ -58,7 +58,8 @@ All notable changes to loopty are recorded here. The format follows
 - **The record of `split_complex()` no longer says that its arithmetic is decided**
   (#860). The fact `split-complex` had the status decided and spoke of exact complex
   arithmetic, but the formulas are only compared at random numbers. It is `tested`
-  now, in `Schedule.facts()` and in a derivation, whose `all_proved` is then false.
+  now, in `Schedule.facts()` and in a derivation, whose `all_proved` is then false
+  (`audit()` still accepts the step).
   What isl does decide, that every part is stored and read where the complex number
   was, is the new fact `split-complex-cells`.
 - **`split_complex()` divides complex numbers and takes `abs` without an overflow on the

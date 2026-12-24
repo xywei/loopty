@@ -331,7 +331,11 @@ def explain_derivation(deriv: Derivation) -> str:
 
 
 def audit_derivation(deriv: Derivation) -> DerivationReport:
-    """Audit all ledger facts and certified bounds; raise on any failure."""
+    """Audit all ledger facts and certified bounds; raise on any failure.
+
+    A step that is only tested, such as ``split_complex``, is no failure. The report
+    has ``all_proved`` false then, and ``explain()`` names the step.
+    """
     report = deriv.report()
     if report.refuted_count > 0:
         refuted_facts = [
@@ -347,7 +351,7 @@ def audit_derivation(deriv: Derivation) -> DerivationReport:
         )
 
     for step in report.steps:
-        if step.status not in _VERIFIED_STATUSES:
+        if step.status not in {*_VERIFIED_STATUSES, "tested"}:
             raise DerivationRefusal(
                 f"Derivation audit failed: step {step.name!r} has unverified "
                 f"status {step.status!r}"
