@@ -11,6 +11,7 @@ import pytest
 from loopty import Arr, Schedule, dims, kernel, reduce_sum
 from loopty.perf import profiler
 from loopty.perf.cost_model import PerformanceWarning, analyze_schedule
+from loopty.perf.evolve import diff_roofline
 from loopty.perf.profiler import (
     CompilerFeedback,
     inspect_compiler_feedback,
@@ -133,6 +134,22 @@ def test_a_tile_that_does_not_fit_warns_and_names_one_that_does():
     assert "a thread has 255" in message
     assert "tile_m=8, tile_n=8, tile_k=1 (about 178)" in message
     assert said[0].filename == __file__
+
+
+@pytest.mark.filterwarnings("ignore::loopty.perf.cost_model.PerformanceWarning")
+def test_the_comparison_of_two_schedules_has_the_same_limit():
+    """``diff_roofline`` called more than 128 registers a risk; a thread has 255."""
+    small, fits, over = (_tile("gemm f8", *t) for t in ((4, 4), (8, 8), (16, 8)))
+    options = {"target": "cuda:sm_90a", "shapes": {"m": 256, "n": 256, "k": 256}}
+    delta = diff_roofline(small, fits, **options)
+    assert 128 < delta.est_regs_b < 255
+    assert (delta.spill_risk_a, delta.spill_risk_b) == (False, False)
+    assert delta.spill_risk_delta == "unchanged (low)"
+    delta = diff_roofline(fits, over, **options)
+    assert delta.est_regs_b > 255
+    assert delta.spill_risk_delta == "introduced (low -> high)"
+    for schedule, spills in ((fits, False), (over, True)):
+        assert check_contracts(schedule, [assert_zero_spills()]).passed != spills
 
 
 def test_refuse_and_shrink():

@@ -15,7 +15,7 @@ from lanky.terms import render
 
 import loopty
 from loopty import Arr, Fin, kernel, program
-from loopty.ir.kernel import Kernel, KernelTheory, Program
+from loopty.ir.kernel import KernelTheory
 from loopty.ir.trace import TraceError
 from loopty.verify.faithful import KIND
 
@@ -85,9 +85,10 @@ def test_the_decorator_is_inert_and_the_body_still_runs() -> None:
 
 
 def test_a_decorated_kernel_is_registered_in_import_order() -> None:
-    objects = [obj for obj in registry.objects if isinstance(obj, Kernel | Program)]
-    names = [obj.__name__ for obj in objects]
-    assert names.index("scale") < names.index("scan") < names.index("both")
+    # Other test files register kernels of the same names.
+    mine = {id(obj) for obj in (scale, scan, both)}
+    here = [obj.__name__ for obj in registry.objects if id(obj) in mine]
+    assert here == ["scale", "scan", "both"]
 
 
 def test_the_term_is_traced_once_and_kept() -> None:
