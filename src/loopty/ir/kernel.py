@@ -3019,7 +3019,13 @@ class Kernel(_Decorated):
         layout: str = "trailing",
         shared_arrays: Iterable[Any] | None = None,
     ) -> Any:
-        """Lift this single-RHS kernel by a batch axis ``axis_name: Fin[size_sym]``."""
+        """This kernel for ``size_sym`` right-hand sides at once.
+
+        The arrays in ``shared_arrays`` keep their shape, and every other one gets
+        the axis ``axis_name``, last or, with ``layout="leading"``, first. Without
+        ``shared_arrays`` the index arrays, the row lengths and the operators are
+        shared, and ``shared_arrays`` of the result says which those are.
+        """
         from loopty.schedule.batch_lift import batch_kernel
 
         return batch_kernel(

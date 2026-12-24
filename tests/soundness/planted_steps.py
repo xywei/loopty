@@ -139,6 +139,10 @@ PLANTED: dict[str, Pair] = {
         "out-of-bounds",
     ),
     "batch": Pair("i", "i + 1", BOUND, "s.batch('copy', 3)", "x[i + 1"),
+    "batch, shared output": Pair(
+        "x", "y", BOUND.replace("@@", "i"),
+        "s.batch('copy', 3, shared_arrays=(k.@@,))", "race on the same output cells",
+    ),
     "beside": Pair(
         "x[j]", "t[j]", _kernel(
             "t: Arr[Fin[n], Real]", "for i in Fin[n]:", "    t[i] = 2.0 * x[i]",

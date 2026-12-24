@@ -248,3 +248,48 @@ with trace_launches(queue, profile=True) as tr:
     sched_spmv.launch(queue, ..., checking_once=("col", "val"))
 print(tr.summary())
 ```
+
+## 8. One kernel, many right-hand sides (`batch`)
+
+Write the kernel for one right-hand side and let `batch` add the axis:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Ragged, Schedule, dims, kernel, reduce_sum
+
+box, mode, shift = dims("box mode shift")
+
+@kernel
+def translate(
+    near: Arr[box, Ragged("list"), Fin[box]],
+    by: Arr[box, Ragged("list"), Fin[shift]],
+    T: Arr[shift, mode, mode, np.float64],
+    src: Arr[box, mode, np.float64],
+    dst: Arr[box, mode, np.float64],
+):
+    for b, i in dst.dom:
+        dst[b, i] = reduce_sum(
+            T[by[b, e], i, j] * src[near[b, e], j]
+            for e in near.dom[b] for j in dst.dom[b]
+        )
+
+many = translate.batch("rhs", 8)        # src[box, mode, 8], dst[box, mode, 8]
+many.shared_arrays                      # frozenset({'T', 'by', 'near'})
+plan = Schedule(many, target="c").parallel(many.b).simd(many.rhs)
+```
+
+- **Tables stay as they are.** Arrays that say where to read or how long a row is,
+  and operators such as `T`, are shared. `shared_arrays=("near", "by", "T")` says it by
+  hand, and every other array gets the axis.
+- **Where the axis goes.** It is the last one, for SIMD. `layout="leading"` makes it the
+  first one.
+- **`"K"` in place of `8`** leaves the number open. `plan.vectorize(many.rhs, 8)` then
+  takes strips of eight and a remainder.
+- **The result** has the bits of one call for each side, since each lane adds its terms
+  in the same order. With `with_host_isa()` or `compile_c()` the compiler may fuse a
+  product and a sum in one build and not in the other, and the last bits may differ.
+- **More than one loop nest** has a loop over the axis in each, and `many.rhs` is all of
+  them. A step that takes one loop, such as `interchange`, wants `many.rhs[0]`.
+
+`plan.interchange(many.e, many.rhs, accumulate=True)`, before the tags, runs the axis
+inside the sum, so that each entry of `T` is loaded once for all lanes.

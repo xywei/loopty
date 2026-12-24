@@ -511,6 +511,8 @@ class Binder:
     where: str = ""
     sum: bool = False
     scope: tuple[str, ...] = ()
+    #: One of the loops over the axis of a ``batch``, which are one loop to a user.
+    lanes: bool = False
 
 
 @dataclass(frozen=True, eq=False)

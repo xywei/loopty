@@ -400,110 +400,23 @@ def _validate_axis_name(axis_name: Any, *, forbidden_names: set[str]) -> str:
     return axis_name
 
 
-def _collect_subscript_inames(
-    expr: Any,
-    outer_inames: frozenset[str],
-    red_inames: frozenset[str],
-    usage: dict[str, list[bool]],
-) -> None:
-    """Record ``[uses_outer, uses_red]`` for every array subscripted in ``expr``."""
+def _structural_arrays(term: Term) -> set[str]:
+    """The arrays that say how many times a loop runs, or where a row starts."""
     import pymbolic.primitives as prim
 
-    from loopty.ir.term import Reduction
+    from loopty.ir.flow import layout_reads
+    from loopty.ir.term import ArrType
+    from loopty.ir.trace import accesses_in
 
-    def _vars_in(node: Any) -> set[str]:
-        out: set[str] = set()
-        stack = [node]
-        while stack:
-            cur = stack.pop()
-            if cur is None or isinstance(
-                cur, int | float | complex | bool | str | bytes
-            ):
-                continue
-            if isinstance(cur, prim.Variable):
-                out.add(cur.name)
-            elif isinstance(cur, tuple | list):
-                stack.extend(cur)
-            elif isinstance(cur, prim.Subscript):
-                stack.append(cur.index)
-            elif hasattr(cur, "children"):
-                stack.extend(cur.children)
-            else:
-                for attr in (
-                    "numerator",
-                    "denominator",
-                    "base",
-                    "exponent",
-                    "child",
-                    "left",
-                    "right",
-                    "condition",
-                    "then",
-                    "else_",
-                ):
-                    val = getattr(cur, attr, None)
-                    if val is not None:
-                        stack.append(val)
-                params = getattr(cur, "parameters", None)
-                if params is not None:
-                    stack.extend(params)
-                args = getattr(cur, "arguments", None)
-                if args is not None:
-                    stack.extend(args)
-        return out
-
-    def _walk(node: Any, cur_red: frozenset[str]) -> None:
-        if node is None or isinstance(
-            node, int | float | complex | bool | str | bytes
-        ):
-            return
-        if isinstance(node, Reduction):
-            _walk(node.body, cur_red | frozenset(node.inames))
-            if node.clause is not None:
-                _walk(node.clause, cur_red | frozenset(node.inames))
-            return
-        if isinstance(node, prim.Subscript):
-            if isinstance(node.aggregate, prim.Variable):
-                aname = node.aggregate.name
-                used_vars = _vars_in(node.index)
-                rec = usage.setdefault(aname, [False, False])
-                if used_vars & outer_inames:
-                    rec[0] = True
-                if used_vars & cur_red:
-                    rec[1] = True
-            _walk(node.index, cur_red)
-            return
-        if isinstance(node, tuple | list):
-            for x in node:
-                _walk(x, cur_red)
-            return
-        if hasattr(node, "children"):
-            for c in node.children:
-                _walk(c, cur_red)
-            return
-        for attr in (
-            "numerator",
-            "denominator",
-            "base",
-            "exponent",
-            "child",
-            "operand",
-            "left",
-            "right",
-            "condition",
-            "then",
-            "else_",
-        ):
-            val = getattr(node, attr, None)
-            if val is not None:
-                _walk(val, cur_red)
-        for seq_attr in ("parameters", "arguments"):
-            seq = getattr(node, seq_attr, None)
-            if seq is not None:
-                for item in seq:
-                    _walk(item, cur_red)
-
-    _walk(expr, red_inames)
+    out = {array for _family, array in term.offsets if array is not None}
+    for name, typ in (*term.params, *term.temporaries):
+        if isinstance(typ, ArrType) and any(typ.ragged):
+            out |= {axis.name for axis in typ.axes if isinstance(axis, prim.Variable)}
+    for _name, bound in term.reflected:
+        out |= {access.array for access in accesses_in(bound)}
+    for stmt in term.stmts:
+        out |= {layout.read[0] for layout in layout_reads(stmt, term)}
+    return out
 
 
 def _infer_shared_and_batched(
@@ -512,19 +425,50 @@ def _infer_shared_and_batched(
     """Determine which arrays stay shared and which receive the batch axis."""
     from loopty.ir.flow import statement_accesses
     from loopty.ir.term import ArrType
-    from loopty.schedule.helpers import IllegalCast
+    from loopty.ir.trace import accesses_in
+    from loopty.schedule.helpers import IllegalCast, _variables
 
     arr_params = {name: typ for name, typ in term.params if isinstance(typ, ArrType)}
     temp_names = {name for name, _ in term.temporaries}
     written: set[str] = set()
+    #: The arrays read in a subscript, and those read at an outer loop and at
+    #: the binder of a sum.
+    indexing: set[str] = set()
+    outer_reads: set[str] = set()
+    sum_reads: set[str] = set()
     for stmt in term.stmts:
         written.add(stmt.assignee.array)
-        for aname, _idx, kind, _inames, _dom in statement_accesses(stmt, term):
+        for aname, idx, kind, inames, _dom in statement_accesses(stmt, term):
             if kind in ("write", "acc"):
                 written.add(aname)
+            indexing |= {access.array for access in accesses_in(tuple(idx))}
+            # x[col[r, j]] reads x where the table says, not at the row r
+            used = {
+                part.name
+                for index in idx
+                if not accesses_in(index)
+                for part in _variables(index)
+            }
+            if used & set(stmt.inames):
+                outer_reads.add(aname)
+            if used & set(inames[len(stmt.inames) :]):
+                sum_reads.add(aname)
 
     written_params = written & set(arr_params)
-    readonly_params = [name for name in arr_params if name not in written_params]
+    structural = _structural_arrays(term) & set(arr_params)
+    ragged = {name for name, typ in arr_params.items() if any(typ.ragged)}
+
+    for name in sorted((ragged | structural) & written_params):
+        what = (
+            "has rows of different lengths"
+            if name in ragged
+            else "says how long the rows of another array are"
+        )
+        raise IllegalCast(
+            f"batch(): {term.name} writes {name}, which {what}, so it cannot get "
+            "a batch axis, and it cannot be shared either",
+            fix=f"write into an array with Fin[...] axes in place of {name}",
+        )
 
     if shared_arrays is not None:
         if isinstance(shared_arrays, str):
@@ -543,50 +487,40 @@ def _infer_shared_and_batched(
                 raise IllegalCast(
                     f"batch(): array {name!r} is written by {term.name!r} and cannot "
                     "be placed in shared_arrays (distinct batch lanes would race on "
-                    "the same output cells)"
+                    "the same output cells)",
+                    fix=f"leave {name!r} out of shared_arrays",
                 )
             explicit.add(name)
+        left = sorted((ragged | structural) - explicit)
+        if left:
+            every = tuple(name for name in arr_params if name in {*explicit, *left})
+            raise IllegalCast(
+                f"batch(): {', '.join(left)} "
+                f"{'gives' if len(left) == 1 else 'give'} the rows their lengths, "
+                "which every copy has in common, and shared_arrays leaves "
+                f"{'it' if len(left) == 1 else 'them'} out",
+                fix=f"write shared_arrays={every!r}",
+            )
         batched = (set(arr_params) - explicit) | temp_names
         return frozenset(explicit), frozenset(batched)
 
-    # Auto-infer invariant operator / matrix arrays:
-    # A read-only array is an invariant operator if its rank exceeds every output
-    # array's rank, OR it couples an enclosing output loop with a reduction loop,
-    # provided at least one other read-only array remains per-RHS (e.g. x in A @ x).
-    usage: dict[str, list[bool]] = {}
-    for stmt in term.stmts:
-        outer = frozenset(stmt.inames)
-        _collect_subscript_inames(stmt.expr, outer, frozenset(), usage)
-        if stmt.guard is not None:
-            _collect_subscript_inames(stmt.guard, outer, frozenset(), usage)
-        for let_e in stmt.lets:
-            _collect_subscript_inames(let_e, outer, frozenset(), usage)
+    # An array that says where to read, or how much, is a table of the kernel.
+    tables = (structural | ragged | indexing) & set(arr_params) - written_params
+    readonly = [name for name in arr_params if name not in written_params | tables]
 
-    max_out_ndim = max(
-        (arr_params[w].ndim for w in written_params if w in arr_params),
-        default=0,
-    )
-    candidates: set[str] = set()
-    for pname in readonly_params:
-        typ = arr_params[pname]
-        uses_outer, uses_red = usage.get(pname, [False, False])
-        if typ.ndim > max_out_ndim or (uses_outer and uses_red):
-            candidates.add(pname)
-
-    # Only auto-share candidates when at least one read-only input remains batched
-    # (so e.g. GEMM(A, B, C) batches all three into batched GEMM, whereas
-    # MATVEC(A, x, y) auto-shares A and batches x, y).
-    if candidates and len(candidates) < len(readonly_params):
-        inferred_shared = frozenset(candidates)
-    elif candidates and not readonly_params:
-        inferred_shared = frozenset()
-    else:
-        # If every read-only array has strictly higher rank than outputs (e.g. a
-        # pure table lookup), still avoid sharing all of them unless explicit.
-        inferred_shared = frozenset()
-
-    batched = (set(arr_params) - inferred_shared) | temp_names
-    return inferred_shared, frozenset(batched)
+    # Of the others, a read-only array is an operator if it has more axes than
+    # every output, or couples a loop of the statement with one of a sum,
+    # provided at least one other read-only array has a copy for each lane
+    # (x in A @ x). So MATVEC(A, x, y) shares A, and GEMM(A, B, C) nothing.
+    max_out_ndim = max((arr_params[w].ndim for w in written_params), default=0)
+    candidates = {
+        name
+        for name in readonly
+        if arr_params[name].ndim > max_out_ndim
+        or name in outer_reads & sum_reads
+    }
+    shared = tables | (candidates if len(candidates) < len(readonly) else set())
+    return frozenset(shared), frozenset((set(arr_params) - shared) | temp_names)
 
 
 def _lift_isl_set(
@@ -768,6 +702,32 @@ def _lift_expr(
     return _walk(expr)
 
 
+def _bodies(term: Term) -> dict[str, tuple[Any, int]]:
+    """The run of statements each one is in, and the place where the run starts.
+
+    A run is what stands in one loop body with no loop in between.
+    """
+    order = {s.id: s.order or (0,) * (len(s.inames) + 1) for s in term.stmts}
+    out: dict[str, tuple[Any, int]] = {}
+    for stmt in term.stmts:
+        depth, own = len(stmt.inames), order[stmt.id]
+        inside = [
+            (other, order[other.id][depth])
+            for other in term.stmts
+            if other.inames[:depth] == stmt.inames
+            and order[other.id][:depth] == own[:depth]
+        ]
+        ends = [at for other, at in inside if len(other.inames) > depth]
+        last = max((at for at in ends if at < own[depth]), default=-1)
+        first = min(
+            at
+            for other, at in inside
+            if len(other.inames) == depth and last < at <= own[depth]
+        )
+        out[stmt.id] = ((stmt.inames, own[:depth], first), first)
+    return out
+
+
 def _lift_term(
     term: Term,
     axis_name: str,
@@ -820,8 +780,8 @@ def _lift_term(
             )
         if any(typ.ragged):
             raise IllegalCast(
-                f"batch(): array {name!r} has a ragged axis; "
-                "batch lifting currently requires dense rectangular Fin[...] axes"
+                f"batch(): the rows of {name!r} have different lengths, and a "
+                "batch axis is only added to an array with Fin[...] axes"
             )
         new_axes = (
             (*typ.axes, size_expr) if layout == "trailing" else (size_expr, *typ.axes)
@@ -865,42 +825,40 @@ def _lift_term(
     )
 
     new_stmts: list[Stmt] = []
-    # Give each distinct statement outer-loop nest its own batch iname when
-    # trailing layout puts the batch axis inside separate outer loops (Loopy
-    # requires every iname to be defined in a single domain).
-    nest_batch_names: dict[tuple[str, ...], str] = {}
-    used_batch_names: set[str] = (
-        set(existing_inames) | existing_params | existing_temps | existing_sizes
-    )
+    # A trailing batch loop is the innermost one. Statements that follow each
+    # other in one loop body share it, and a loop between two of them ends it:
+    # a loop with one name cannot be left and entered again.
     all_batch_inames: list[str] = []
     lanes: list[tuple[str, str]] = []
+    bodies = _bodies(term)
+    loop_of: dict[Any, str] = {}
+    run_of: dict[Any, int] = {}
+    used = existing_inames | existing_params | existing_temps | existing_sizes
 
-    def _batch_iname_for(orig_inames: tuple[str, ...]) -> str:
+    def _batch_loop(body: Any) -> str:
         if layout == "leading":
-            if axis_name not in all_batch_inames:
-                all_batch_inames.append(axis_name)
-            return axis_name
-        if orig_inames in nest_batch_names:
-            return nest_batch_names[orig_inames]
-        if not nest_batch_names:
-            chosen = axis_name
-        else:
-            idx = 0
-            chosen = f"{axis_name}_{idx}"
-            while chosen in used_batch_names:
-                idx += 1
-                chosen = f"{axis_name}_{idx}"
-        used_batch_names.add(chosen)
-        nest_batch_names[orig_inames] = chosen
-        all_batch_inames.append(chosen)
-        return chosen
+            body = None
+        if body not in loop_of:
+            name, k = axis_name, 0
+            while name in used:
+                name, k = f"{axis_name}_{k}", k + 1
+            used.add(name)
+            loop_of[body] = name
+            all_batch_inames.append(name)
+        return loop_of[body]
 
     for stmt in term.stmts:
-        stmt_axis = _batch_iname_for(stmt.inames)
+        body, first = bodies[stmt.id]
+        stmt_axis = _batch_loop(body)
         stmt_axis_var = Var(stmt_axis)
         lanes.append((stmt.id, stmt_axis))
         orig_ndim = len(stmt.inames)
         own = stmt.order or (0,) * (orig_ndim + 1)
+        if layout == "trailing":
+            run_of[body] = run_of.get(body, -1) + 1
+            own = (*own[:-1], first, run_of[body])
+        else:
+            own = (0, *own)
         ins_pos = orig_ndim if layout == "trailing" else 0
         new_inames = (
             (*stmt.inames, stmt_axis)
@@ -1006,12 +964,12 @@ def _lift_term(
                 spelled=new_spelled,
                 path=new_path,
                 lets=new_lets,
-                order=(*own, 0) if layout == "trailing" else (0, *own),
+                order=own,
             )
         )
 
     batch_binders = tuple(
-        Binder(name=bname, binder=axis_name, where=term.where, sum=False, scope=())
+        Binder(name=bname, binder=axis_name, where=term.where, lanes=True)
         for bname in all_batch_inames
     )
     new_binders = (*term.binders, *batch_binders) if term.binders else batch_binders
@@ -1143,7 +1101,9 @@ def batch_schedule(
     )
     # Expose the new batch axis through `out.loops.<axis_name>` as well as
     # `batched_kernel.<axis_name>` and preserve existing binder handles.
-    out._loops[(None, axis_name, ())] = (axis_name,)
+    out._loops[(None, axis_name, ())] = tuple(
+        binder.name for binder in batched_term.binders if binder.lanes
+    )
     for binder in schedule._term.binders:
         if binder.name in out._order:
             out._loops.setdefault((binder, None, ()), (binder.name,))

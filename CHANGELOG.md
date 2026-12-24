@@ -32,6 +32,11 @@ All notable changes to loopty are recorded here. The format follows
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
+- **`batch` takes kernels with rows of different lengths, index arrays and scratch**
+  (#859, `docs/idioms.md`). `translate.batch("rhs", 8)` shares the index arrays, the
+  row lengths and the operators without being told, and says what to write where
+  `shared_arrays` leaves one out. `simd(many.rhs)`, `split`, `unroll`, `vectorize`,
+  `on_items` and `tag` take the axis in every loop nest of the kernel at once.
 
 ### Changed
 
@@ -44,6 +49,9 @@ All notable changes to loopty are recorded here. The format follows
 
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
+- **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
+  returns a kernel that cannot be built where a loop stands between two statements of
+  one loop body (the `batch` part of #786).
 
 ## [0.16.0] - 2026-12-23
 
