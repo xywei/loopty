@@ -418,6 +418,35 @@ def test_derive_tile_plan_across_architectures() -> None:
     assert (p_gpu.mc * p_gpu.kc + p_gpu.kc * p_gpu.nc) * 4 <= gpu.local_mem_bytes
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_a_kernel_over_a_type_variable_runs_after_pack(dtype: type) -> None:
+    """The call takes the steps again for its type, each with its line (#923)."""
+
+    @kernel
+    def diagonal(b: Arr[Fin[n_d], Fin[n_d], T_f], y: Arr[Fin[n_d], T_f]):
+        for i in y.dom:
+            y[i] = b[i, i]
+
+    packed = Schedule(diagonal, target="c").pack(
+        diagonal.b, tile=(4, 4), micro_tile=(2, 2)
+    ).compiled()
+    rng = np.random.default_rng(923)
+    for n in (0, 1, 5):
+        b, y = rng.normal(size=(n, n)).astype(dtype), np.zeros(n, dtype)
+        packed(b=b, y=y)
+        np.testing.assert_array_equal(y, np.diagonal(b))
+
+    A, B = (rng.normal(size=(9, 9)).astype(dtype) for _ in range(2))
+    C = np.zeros((9, 9), dtype)
+    schedule = Schedule(_gemm, target="c").pack(
+        _gemm.B, tile=(8, 8), micro_tile=(4, 8), simd_width_bits=128, parallel=False
+    )
+    schedule.compiled()(A=A, B=B, C=C)
+    np.testing.assert_allclose(C, A @ B, rtol=1e-5 if dtype == np.float32 else 1e-13)
+    (spec,) = schedule.specialize({"T": dtype}).pack_specs
+    assert (spec.simd_width_bits, spec.parallel) == (128, False)
+
+
 def test_auto_tile_gemm_and_general_kernels() -> None:
     """Schedule.auto_tile(device) works for GEMM and non-GEMM kernels with 0 REFUTED."""
     avx512 = _mock_avx512_device()

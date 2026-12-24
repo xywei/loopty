@@ -341,6 +341,9 @@ All notable changes to loopty are recorded here. The format follows
 - **`sobol_direction_numbers` returns Joe and Kuo's direction numbers** (#792). Dimensions
   2 to 8 had others, so `sobol_gray_recurrence` gave points that were not the published
   Sobol sequence.
+- **A kernel over a type variable can be called after `pack`** (#923). The call takes the
+  steps again for its type, and ended with a `ValueError`. `simd_width_bits` and
+  `parallel` of `pack` are kept there too.
 
 ## [0.16.0] - 2026-12-23
 

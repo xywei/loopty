@@ -1451,6 +1451,7 @@ def apply_panel_pack(
     from loopty.backends.lower import allows_contraction
     from loopty.ir.trace import accesses_in
     from loopty.schedule import IllegalCast
+    from loopty.schedule.helpers import _called_at
 
     if not handles:
         raise ValueError("pack() names at least one array to pack")
@@ -1608,9 +1609,12 @@ def apply_panel_pack(
                 "k_unroll": ku,
                 "prefetch": pf,
                 "omp_schedule": omp_sched,
+                "simd_width_bits": simd_width_bits,
+                "parallel": par,
             },
         ),
     )
+    out._steps_at = (*out._steps_at, _called_at())
     out._history = (*out._history, text)
 
     if gemm is not None and schedule.target in ("c", "c-source"):
