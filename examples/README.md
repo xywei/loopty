@@ -541,9 +541,9 @@ has the cell (`tests/test_domains.py` pins that).
 
 The two schedules differ in one step. `Schedule(pairs)` keeps `f` in the box of
 its binders, 36 cells for 15 pairs; `Schedule(pairs).pack(pairs.f)` keeps the 15
-cells row after row and reads `f[i, j]` as `f[off_f[i] + j]`, through the
-table of row starts the run prints. `pack` is not a cast and adds no fact: a
-layout says where a cell is kept, and every fact is about the cells. Both
+cells row after row, with `f[i, j]` at `i*(i - 1) // 2 + j`, which Loopty works
+out from the domain. A layout says where a cell is kept, and the facts above are
+about the cells, so `pack` changes none of them. Both
 compiled runs agree with the native one, which ran on the same layouts.
 
 ### python examples/pairs.py
@@ -552,7 +552,7 @@ compiled runs agree with the native one, which ran on the same layouts.
 $ uv run python examples/pairs.py
 6 particles, 15 pairs
 f box: 36 cells for 15 pairs
-f packed: 15 cells for 15 pairs, and a table of row starts [0, 0, 1, 3, 6, 10]
+f packed: 15 cells for 15 pairs, f[i, j] at i*(i - 1) // 2 + j
 energies = [5.402 0.965 3.771 2.404 2.019 0.928]
 dense    = [5.402 0.965 3.771 2.404 2.019 0.928]
 both layouts agree with the dense reference: True

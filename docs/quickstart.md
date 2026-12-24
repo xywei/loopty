@@ -625,15 +625,43 @@ f = Arr.zeros(TRIANGLE, n=6, storage="packed")
 $ uv run python examples/pairs.py
 6 particles, 15 pairs
 f box: 36 cells for 15 pairs
-f packed: 15 cells for 15 pairs, and a table of row starts [0, 0, 1, 3, 6, 10]
+f packed: 15 cells for 15 pairs, f[i, j] at i*(i - 1) // 2 + j
 ...
 ```
 
 The ledger decides every in-bounds obligation over the triangle itself, not
 over the box: the column read `f[k, p]` under `k > p` is in, and `f[p, p]`
 would be out. The layout is a schedule step, `Schedule(pairs).pack(pairs.f)`, that
-changes no fact; `loopty run` compiles both layouts and compares each with the
-native run.
+changes no fact about the kernel; `loopty run` compiles both layouts and compares
+each with the native run. The packed step says where a cell is: `f[i, j] is at
+i*(i - 1) // 2 + j, and each row starts where the one before it ends`.
+
+### Packed storage without a lookup table
+
+`pack` turns `f[i, j]` into a formula, for every size, where the domain has one. The
+same step serves these domains, and more with rows of the same kind:
+
+| Domain | `f[...]` is stored at |
+| --- | --- |
+| `Where[i: Fin[n], j: Fin[n], j <= i]`, rows by the larger index | `i*(i + 1) // 2 + j` |
+| `Where[m: Fin[n], j: Fin[n], m <= j]`, rows by the smaller index | `m*(2*n + 1 - m) // 2 + j - m` |
+| `Where[b: Fin[boxes], i: Fin[n], j: Fin[n], j <= i]`, one triangle for each box | `b*(n*(n + 1) // 2) + i*(i + 1) // 2 + j` |
+| `Where[i: Fin[n], j: Fin[n], k: Fin[4], j <= i]`, blocks of four | `i*(2*i + 2) + j*4 + k` |
+
+The order of the binders is the order of storage. The generated C, OpenCL and CUDA
+code has no index array and no extra argument, and the compiler turns the formula
+into one step of a pointer. In C, `Schedule(pairs, target="c").pack(pairs.f)` writes
+`f[(i * (i + -1)) / 2 + j]`.
+
+isl decides, for every size, that each row is an interval with ends that are one
+expression of the sizes and the indices before. Exact arithmetic with polynomials
+decides that each row starts where the one before it ends. That such rows use every
+place of the buffer once is a theorem about all row starts, `rows_covered_once` in
+Lanky's library after 0.11.0; with an older Lanky it is a short argument by induction
+that no program checked. A domain without such rows, a band cut off at both corners or
+a union of pieces, keeps the table of row starts that `pack` used before, filled when
+the kernel is called. `Schedule.compile_c` does not fill that table, and works with the
+formula alone.
 
 ## A kernel that calls a kernel, as a fifth file
 
