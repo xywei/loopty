@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import FloorDiv, Remainder, Var
+from lanky.terms import FloorDiv, Remainder, Var, render
 
 from loopty.ir.term import ArrType
 from loopty.pipeline.stage_rewrites import label, source_term, with_stages, with_term
@@ -153,6 +153,9 @@ def _copy_of(flat: _FlatStage, old: str, new: str) -> _Copy:
         return found
 
     for stmt in term.stmts:
+        # isl has the conditions on indices in the domain; this is one on values.
+        if stmt.guard is not None:
+            raise _Needed(f"it copies a cell only where `{render(stmt.guard)}`")
         if any(
             a[0] not in (old, new) or (a[0] == new) != (a[2] == "write")
             for a in statement_accesses(stmt, term)
@@ -390,7 +393,7 @@ def _rewritten(
 
     others = (
         term.evaluations, term.post,
-        *((s.guard, s.lets, s.assignee.indices) for s in term.stmts),
+        *((s.guard, s.path, s.lets, s.assignee.indices) for s in term.stmts),
     )
     for name in names:
         axes = dict(term.params)[name].axes

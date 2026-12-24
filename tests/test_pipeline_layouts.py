@@ -246,6 +246,16 @@ def test_copies_that_are_not_one_for_one() -> None:
     refused(pipeline(expand, part, back), r"expand uses u\[0, .\], which it does not")
 
 
+def test_a_copy_of_some_values_only() -> None:
+    @kernel
+    def positive(u: Plain, v: Tiled):
+        for i, c in u.dom:
+            if u[i, c] > 0:
+                v[i // 4, c, i % 4] = u[i, c]
+
+    refused(pipeline(expand, positive, back), "copies a cell only where")
+
+
 def test_a_reader_that_wants_the_last_round() -> None:
     """In a loop, ``late`` reads ``v`` as the round before left it."""
 
