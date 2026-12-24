@@ -88,7 +88,7 @@ def test_the_last_cell_is_computed_where_only_that_one_is_wanted() -> None:
 
 
 def test_two_arrays_of_a_call_with_their_own_names_need_one_length() -> None:
-    with pytest.raises(ValueError, match="0 and 1 at m = 0 and n = 1"):
+    with pytest.raises(ValueError, match="0 and 1 at k = 0 and n = 1"):
         Pipeline(
             "one", [Stage(up_any, args={"t": "x", "y": "y"})],
             inputs={"x": (("n",), np.float64)}, outputs={"y": (("k",), np.float64)},

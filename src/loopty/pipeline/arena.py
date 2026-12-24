@@ -1125,15 +1125,9 @@ class Pipeline:
                             continue
                         if not isinstance(st_ax, prim.Variable):
                             continue
-                        cand = (
-                            str(ex_c)
-                            if ex_c is not None
-                            else (
-                                ex_ax.name
-                                if isinstance(ex_ax, prim.Variable)
-                                else f"({str(ex_ax).strip()})"
-                            )
-                        )
+                        cand = str(ex_ax if ex_c is None else ex_c).strip()
+                        if not (cand.isidentifier() or cand.isdigit()):
+                            cand = f"({cand})"
                         if not cand.isidentifier() and st_ax.name in size_names(cand):
                             continue  # one name is one size: they are compared below
                         prev = stage_smap.get(st_ax.name)
