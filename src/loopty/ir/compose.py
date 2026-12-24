@@ -45,6 +45,7 @@ from loopty.ir.description import conjunction, describe, description_of
 from loopty.ir.flow import NonAffine, domain_set, expr_text, free_names
 from loopty.ir.idx import Reflections
 from loopty.ir.names import rename
+from loopty.ir.per_thread import Stack
 from loopty.ir.size_conditions import SizeCondition, check_size_conditions
 from loopty.ir.table import Table, passed_message
 from loopty.ir.term import (
@@ -725,7 +726,8 @@ class _Recorder:
         return value
 
 
-_RECORDERS: list[_Recorder] = []
+#: The recorders of this thread's programs, innermost last.
+_RECORDERS = Stack()
 
 
 def current_recorder() -> _Recorder | None:

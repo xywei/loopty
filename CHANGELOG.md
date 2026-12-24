@@ -60,6 +60,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Kernels can be traced, checked and run in several threads at once** (#886). Before,
+  loops, sums, calls and `require()` of one body could go to the trace of another
+  thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
+  and the compiled kernel then gave wrong numbers.
 - **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where
