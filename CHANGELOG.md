@@ -134,10 +134,11 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
-- **`popcount`, `clz`, `isfinite`, `rint` and `exp1` compile on CUDA** (#882). They
-  were known to C and OpenCL and stopped for CUDA with `Unknown function
-  'loopty_popcount'`. Every function of `loopty.math` is now defined on all three. A
-  complex array is still refused there, and the message now names the step that helps:
+- **`popcount`, `clz`, `isfinite`, `rint`, `exp1` and `arctan2` compile on CUDA**
+  (#882). loopy stopped with `Unknown function 'loopty_popcount'` or `No type inference
+  information`. Every function of `loopty.math` is now defined on C, OpenCL and CUDA,
+  and gives NumPy's numbers for infinities, NaN and zeros. A complex array is still
+  refused on CUDA. The message now names the step that helps:
   `Schedule(k, target="cuda").split_complex()`.
 - **CUDA computed addresses in 32 bits** (#862). An array with more than 2^31 cells was
   read and written at wrong places, without an error. The prepared CUDA templates

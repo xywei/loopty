@@ -317,6 +317,9 @@ def _intrinsic_signature(
         return arg_dtype, np.dtype(np.float32), operation_name(name, arg_dtype)
     if name == "loopty_isfinite":
         real = arg_dtype if arg_dtype.kind == "f" else np.dtype(np.float64)
+        if real == np.float16:
+            # CUDA has no isfinite of a half, and OpenCL no parameter of that type.
+            real = np.dtype(np.float32)
         return real, np.dtype(np.bool_), operation_name(name, real)
     if name == "loopty_rint":
         real = arg_dtype if arg_dtype.kind == "f" else np.dtype(np.float64)

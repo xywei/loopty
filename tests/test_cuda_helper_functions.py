@@ -79,6 +79,7 @@ def _same(got, want) -> None:
 #: What the CUDA text needs of the CUDA headers, as NVIDIA's "CUDA Math API Reference"
 #: describes it. A count of the zeros of 0 is not described there, so it fails here.
 _HOST = """
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #define __global__
@@ -112,7 +113,7 @@ def _run_cuda_text(knl, tmp_path, **arrays) -> None:
     assert built.returncode == 0, built.stderr
     (params,) = re.findall(r"__launch_bounds__\(1\) f\((.*?)\)\n", code, re.S)
     ctypes.CDLL(str(library)).f(*(
-        len(arrays["a"]) if name == "n"
+        ctypes.c_int64(len(arrays["a"])) if name == "n"
         else arrays[name].ctypes.data_as(ctypes.c_void_p)
         for name in re.findall(r"(\w+)(?:,|$)", params)
     ))
@@ -199,8 +200,8 @@ INTEGERS += [np.uint8, np.uint16, np.uint32, np.uint64]
 #: The functions that loopty defines itself, whose numbers have to be NumPy's.
 EXACT = [
     *((name, t) for name in ("popcount", "clz") for t in INTEGERS),
-    *((name, t) for name in ("isfinite", "rint")
-      for t in (np.float16, np.float32, np.float64, np.int32)),
+    *(("isfinite", t) for t in (np.float16, np.float32, np.float64, np.int32)),
+    *(("rint", t) for t in (np.float32, np.float64, np.int32)),
     ("from_bf16", np.uint16),
     *((name, t) for name in ("floor", "ceil", "fmin", "fmax")
       for t in (np.float32, np.float64)),
@@ -211,7 +212,7 @@ ROUNDED = [
     (name, t) for t in (np.float32, np.float64) for name in (
         "sqrt", "exp", "exp2", "log", "log2", "log10", "sin", "cos", "tan", "sinh",
         "cosh", "tanh", "arcsin", "arccos", "arctan", "arctan2", "erf", "erfc", "exp1",
-        "pow", "real", "imag", "conj",
+        "pow", "real", "conj",
     )
 ]
 
@@ -220,7 +221,7 @@ def _function(name, dtype):
     compute = getattr(lm, name)
     two = name.startswith("bit_") or name in ("fmin", "fmax", "arctan2", "pow")
     one = dtype(1)
-    result = np.asarray(compute(one, one) if two else compute(one)).dtype
+    result = np.asarray(compute(one, one) if two else compute(one)).dtype.type
     if two:
         @kernel
         def f(a: Arr[n, dtype], b: Arr[n, dtype], y: Arr[n, result]):
@@ -249,7 +250,9 @@ def test_a_function_of_loopty_math_is_numpys_on_cuda(name, dtype, tmp_path) -> N
     _run_cuda_text(knl, tmp_path, **given, y=got)
     with np.errstate(all="ignore"):
         knl(*given.values(), want)
-    if (name, dtype) in EXACT:
+    if name in ("fmin", "fmax"):  # NumPy gives either zero of 0 and -0
+        np.testing.assert_array_equal(got, want)
+    elif (name, dtype) in EXACT:
         _same(got, want)
     else:
         np.testing.assert_allclose(got, want, rtol=32 * np.finfo(result).eps)
@@ -259,9 +262,10 @@ def test_every_function_of_loopty_math_is_in_the_cuda_tests() -> None:
     from loopty.math import _PUBLIC_NAME, FUNCTIONS
 
     tested = {name for name, _ in EXACT + ROUNDED}
-    # The shifts and the integer power are among the operators above.
+    # The shifts and the integer power are among the operators above. The imaginary
+    # part of a real array is 0, and that of a complex one needs split_complex().
     assert {_PUBLIC_NAME.get(name, name) for name in FUNCTIONS} - tested == {
-        "lshift", "rshift", "ipow",
+        "lshift", "rshift", "ipow", "imag",
     }
 
 

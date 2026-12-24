@@ -1152,7 +1152,10 @@ class _LooptyCudaCode(WideDeclarations, _BaseCudaCode):
 
     @property
     def known_callables(self) -> Any:
-        return super().known_callables | intrinsic_callables(opencl=False)
+        callables = super().known_callables | intrinsic_callables(opencl=False)
+        # loopy's own entry for CUDA finds no types; the C one is atan2 and atan2f.
+        callables["atan2"] = CMathCallable("atan2")
+        return callables
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CudaExpressions(codegen_state)
