@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import operator
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from typing import Any
 
 import numpy as np
 import pymbolic.primitives as prim
-from lanky.terms import Abs
+from lanky.terms import Abs, Extremum
 
 from loopty.ir.contract import (
     CONVERSIONS,
@@ -148,6 +149,17 @@ def _operands(expr: Any) -> tuple[Any, ...]:
     if isinstance(expr, prim.LeftShift | prim.RightShift):
         return (expr.shiftee, expr.shift)
     return (expr.numerator, expr.denominator)
+
+
+def _is_zero(expr: Any) -> bool:
+    """Whether ``expr`` is a plain zero, or a product of plain numbers with one."""
+
+    def plain(node: Any) -> bool:
+        return isinstance(node, int | float) and not isinstance(node, np.generic)
+
+    if isinstance(expr, prim.Product):
+        return any(map(_is_zero, expr.children)) and all(map(plain, expr.children))
+    return plain(expr) and expr == 0
 
 
 def _parts(expr: Any) -> list[Any]:
@@ -648,6 +660,8 @@ class Promotion:
         #: The operations numpy computes in one type for one chosen operand and in
         #: another type for the other, each with the choice taken outside of it.
         self._outside: dict[int, prim.If | None] = {}
+        #: The sums numpy adds up in one type or in another, as their terms are chosen.
+        self._unsettled: set[int] = set()
         #: Whether a node holds a choice at all, asked before anything else is.
         self._choosing: dict[int, bool] = {}
         #: The same types without a choice taken outside, for :meth:`outside`.
@@ -693,6 +707,18 @@ class Promotion:
         """The plan for one node: empty for a node that is no operation."""
         self.types(expr)
         return self._steps.get(id(expr), ())
+
+    def of_sum(self, expr: Any) -> tuple[Step, ...]:
+        """The plan for a sum, or a ``ValueError`` where no one type adds it up."""
+        steps = self.steps(expr)
+        if id(expr) in self._unsettled:
+            raise ValueError(
+                f"numpy adds up {expr} in float32 or in float64, as its terms are "
+                "chosen (a plain number does not widen a float32), and compiled code "
+                "has one type for the total; give both values of each choice one type, "
+                "such as where(c, x[i], np.float32(0.1))"
+            )
+        return steps
 
     def subtracts_minimum_int64(self, expr: Any, position: int) -> bool:
         """Whether pymbolic folded a signed int64 subtraction into +2**63."""
@@ -856,7 +882,6 @@ class Promotion:
             return self._variable(expr.name)
         if isinstance(expr, Reduction):
             return self._summed(expr, expr.body)
-        from lanky.terms import Extremum
         from lanky.terms import Sum as LankySum
 
         if isinstance(expr, LankySum):
@@ -927,6 +952,13 @@ class Promotion:
                     self._steps[id(expr)] = (Step(None, explicit, native, explicit),)
                 return native, explicit
         native = _apply(operator.add, (0,), body_native)
+        if _mixed(native):
+            settled = self._total(expr, body)
+            if settled is not None and settled != compiled:
+                native = (_sample(settled, False),)
+                self._steps[id(expr)] = (Step(None, settled, native, settled),)
+                return native, settled
+            return native, compiled
         target = _one_dtype(native)
         if (
             target is not None
@@ -938,6 +970,45 @@ class Promotion:
             self._steps[id(expr)] = (Step(None, target, native, target),)
             return native, target
         return native, compiled
+
+    def _total(self, expr: Any, body: Any) -> np.dtype | None:
+        """The type of the total of a sum whose terms are of several types.
+
+        ``reduce_sum`` starts at ``0``, and a plain number does not widen a float32:
+        ``where(c, x[i], 0.1)`` adds in float64 up to the first float32 term, and in
+        float32 from there on. The sum is then marked for :meth:`of_sum` to refuse.
+        A plain zero changes no total, so the other terms settle the type. ``None``
+        where the compiled type is right already, or where none is.
+        """
+        terms = [term for term in self._chosen(body) if not _is_zero(term)]
+        totals: list[Any] = [0]
+        for total in totals:  # grows while a term gives the total a new type
+            for term in terms:
+                for sample in _apply(operator.add, (total,), self.types(term)[0]) or ():
+                    if _kind(sample) not in map(_kind, totals[1:]):
+                        totals.append(sample)
+        kinds = [_kind(total)[0] for total in totals[1:]]  # type: ignore[index]
+        found = set(map(_precision, kinds))
+        if not found or max(found) == 0 or found <= {0, 8}:
+            return None  # an integer total is exact in float64
+        if len(found) > 1:
+            self._unsettled.add(id(expr))
+            return None
+        return functools.reduce(_either, (self.types(term)[1] for term in terms))
+
+    def _chosen(self, expr: Any) -> list[Any]:
+        """The values one term of a sum can be, each of them of one type."""
+        expr = self._outside.get(id(expr)) or expr
+        if isinstance(expr, prim.If):
+            return [*self._chosen(expr.then), *self._chosen(expr.else_)]
+        if isinstance(expr, Extremum):
+            return [value for part in expr.arguments for value in self._chosen(part)]
+        if isinstance(expr, Abs):
+            return self._chosen(expr.operand)
+        if _negation(expr):
+            sign, operand = expr.children
+            return self._chosen(sign if _integer_literal(operand) else operand)
+        return [expr]
 
     def _arithmetic(
         self, expr: Any, function: Callable[[Any, Any], Any]

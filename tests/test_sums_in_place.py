@@ -102,3 +102,18 @@ def test_a_cell_that_nothing_wrote_stays_refuted(
     assert "before any statement writes it" in said
     if sizes is not None:
         assert ", ".join(f"{name}={size}" for name, size in sizes.items()) in said
+
+
+def test_a_sum_over_nothing_in_a_later_loop_reads_nothing() -> None:
+    """The first round of ``j`` reads what the first loop wrote, or nothing (#844)."""
+    knl = load("""
+@kernel
+def f(a: Arr[Fin[n], Real], y: Arr[Fin[m], Real]):
+    t: Arr[Fin[1], Real]
+    for i in Fin[n]:
+        t[0] = 2.0
+    for j in Fin[m]:
+        y[j] = 1.0
+        t[0] = reduce_sum((t[0] * a[p] for p in Fin[n]))
+""".replace(" in Fin[n]", " in a.dom").replace(" in Fin[m]", " in y.dom"))
+    assert of_t(knl).status is Status.DECIDED
