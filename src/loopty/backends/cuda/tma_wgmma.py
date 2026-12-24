@@ -447,7 +447,8 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
     for (int wg = 0; wg < N_CONS_WG; ++wg) {{
         const int qr_base = q_row_base + wg * 64;
         _load_64xD_swizzled_128b(
-            q_smem + wg * D_BLOCKS * ATOM_ELEMS, q_head + qr_base * D,
+            q_smem + wg * D_BLOCKS * ATOM_ELEMS,
+            q_head + (size_t)qr_base * D,
             n_q - qr_base, tid, N_THREADS);
     }}
     asm volatile("cp.async.commit_group;\\ncp.async.wait_all;\\n" ::: "memory");
@@ -464,10 +465,10 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
                     &bar_empty[st], static_cast<uint32_t>((epoch - 1) & 1));
             const int kv_row = blk * 64, valid_kv = n_kv - kv_row;
             _load_64xD_swizzled_128b(
-                k_smem + st * KV_STAGE_ELEMS, k_head + kv_row * D,
+                k_smem + st * KV_STAGE_ELEMS, k_head + (size_t)kv_row * D,
                 valid_kv, prod_lane, 32);
             _load_64xD_swizzled_128b(
-                v_smem + st * KV_STAGE_ELEMS, v_head + kv_row * D,
+                v_smem + st * KV_STAGE_ELEMS, v_head + (size_t)kv_row * D,
                 valid_kv, prod_lane, 32);
             cp_async_mbarrier_arrive(&bar_full[st]);
         }}

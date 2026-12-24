@@ -99,6 +99,7 @@ def apply_mma_tile(
         wmma_helper_preamble,
     )
     from loopty.backends.lower import cuda_arch_of
+    from loopty.backends.widths import within_int
     from loopty.ir.term import Reduction
     from loopty.schedule.helpers import IllegalCast, _call_text, _called_at
     from loopty.schedule.storage import UnsupportedStoragePlan
@@ -460,27 +461,29 @@ def apply_mma_tile(
                         a_has_b = is_batched and len(lhs_a.index_tuple) == 3
                         b_has_b = is_batched and len(lhs_b.index_tuple) == 3
                         c_b_off = (
-                            f"(wmma_batch * ({m_str}) * ({n_str})) + "
+                            f"((size_t)wmma_batch * ({m_str}) * ({n_str})) + "
                             if is_batched
                             else ""
                         )
                         a_b_off = (
-                            f"(wmma_batch * ({m_str}) * ({k_str})) + "
+                            f"((size_t)wmma_batch * ({m_str}) * ({k_str})) + "
                             if a_has_b
                             else ""
                         )
                         b_b_off = (
-                            f"(wmma_batch * ({k_str}) * ({n_str})) + "
+                            f"((size_t)wmma_batch * ({k_str}) * ({n_str})) + "
                             if b_has_b
                             else ""
                         )
                         c_ptr = (
                             f"{out_array} + {c_b_off}"
-                            f"(wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
+                            f"((size_t)wmma_bm * {m}) * ({n_str}) + (wmma_bn * {n})"
                         )
-                        a_ptr = f"{a_name} + {a_b_off}(wmma_bm * {m}) * ({k_str})"
+                        a_ptr = (
+                            f"{a_name} + {a_b_off}((size_t)wmma_bm * {m}) * ({k_str})"
+                        )
                         b_ptr = (
-                            f"{b_name} + {b_b_off}(wmma_bn * {n}) * ({k_str})"
+                            f"{b_name} + {b_b_off}((size_t)wmma_bn * {n}) * ({k_str})"
                             if trans_b
                             else f"{b_name} + {b_b_off}(wmma_bn * {n})"
                         )
@@ -573,6 +576,12 @@ def apply_mma_tile(
                             silenced_warnings=entry.silenced_warnings
                             | frozenset({f"write_race({wmma_insn.id})"}),
                         )
+                        # the helper takes rows and columns as int, and steps up to
+                        # one tile past them
+                        new_entry = within_int(
+                            new_entry, (m_ext_expr, n_ext_expr, k_ext_expr),
+                            2**31 - 4096,
+                        )
                         draft.kernel = lp.tag_inames(
                             draft.kernel.with_kernel(new_entry), tag_map
                         )
@@ -580,19 +589,20 @@ def apply_mma_tile(
                     elif not is_batched:
                         needs_cast = a_dt == np.float32 or b_dt == np.float32
                         b_ptr = (
-                            f"{b_name} + (wmma_bn * {n}) * {k_str} + (wmma_bk * {k})"
+                            f"{b_name} + ((size_t)wmma_bn * {n}) * {k_str} "
+                            f"+ (wmma_bk * {k})"
                             if trans_b
                             else (
-                                f"{b_name} + (wmma_bk * {k}) * {n_str} "
+                                f"{b_name} + ((size_t)wmma_bk * {k}) * {n_str} "
                                 f"+ (wmma_bn * {n})"
                             )
                         )
                         c_ptr = (
-                            f"{out_array} + (wmma_bm * {m}) * {n_str} "
+                            f"{out_array} + ((size_t)wmma_bm * {m}) * {n_str} "
                             f"+ (wmma_bn * {n})"
                         )
                         a_ptr = (
-                            f"{a_name} + (wmma_bm * {m}) * {k_str} "
+                            f"{a_name} + ((size_t)wmma_bm * {m}) * {k_str} "
                             f"+ (wmma_bk * {k})"
                         )
                         if needs_cast:
@@ -669,6 +679,12 @@ def apply_mma_tile(
                             loop_priority=frozenset(),
                             silenced_warnings=entry.silenced_warnings
                             | frozenset({f"write_race({wmma_insn.id})"}),
+                        )
+                        # the helper takes rows and columns as int, and steps up to
+                        # one tile past them
+                        new_entry = within_int(
+                            new_entry, (m_ext_expr, n_ext_expr, k_ext_expr),
+                            2**31 - 4096,
                         )
                         draft.kernel = lp.tag_inames(
                             draft.kernel.with_kernel(new_entry),
