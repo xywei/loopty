@@ -259,6 +259,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `prioritize` | certified | as `interchange` |
 | `quantize` | tested only | it computes with other operations; compared within a bound |
 | `realize` | tested only | it computes with other operations |
+| `register_tile` | tested only | it is an `expand_reduction` and steps on the loops, then a `contract` of the sums; the report certifies the steps before the `contract` |
 | `reorder` | certified | as `interchange` |
 | `retarget` | certified | the same steps for another target |
 | `rewrite` | tested only | it computes with other operations |

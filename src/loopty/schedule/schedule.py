@@ -2377,6 +2377,51 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         finally:
             _REPLAYED_AT.reset(token)
 
+    def register_tile(self, loop: Any, width: int) -> Schedule:
+        """Run ``width`` iterations of ``loop`` side by side, inside their sums.
+
+        ``register_tile(k.i, 8)`` keeps the ``reduce_sum`` of each of eight iterations
+        in a lane of a small array, ``double y_sum[8]``, and runs the loops of the sum
+        around the lanes. Nothing is added up across lanes, and each sum adds its terms
+        in the order of the source. It is short for :meth:`expand_reduction` with
+        ``into``, :meth:`split`, :meth:`interchange`, :meth:`fuse`, :meth:`contract`
+        and :meth:`simd`. Take it before :meth:`parallel`.
+        """
+        from loopty.schedule.register_tile import register_tile
+
+        text = f"register_tile({loop!r}, {width!r})"
+        if isinstance(width, bool) or not isinstance(width, int) or width < 2:
+            raise ValueError(
+                f"{text}: the width is a number of lanes, 2 or more, such as 8"
+            )
+        if self._target not in _C_TARGETS:
+            raise ValueError(
+                f"{text}: the lanes are those of a processor, and this schedule is for "
+                f"{self._target!r}. Make it with target='c'"
+            )
+        token = _REPLAYED_AT.set(_called_at())
+        try:
+            return register_tile(self, loop, width, text)
+        finally:
+            _REPLAYED_AT.reset(token)
+
+    def _last_tile_apart(self, tiles: Any) -> Schedule:
+        """Write the code of the last iteration of ``tiles`` on its own.
+
+        The tiles before it are full, so their loops over lanes have a fixed number of
+        iterations. It changes how loopy writes the loop, and not what runs.
+        """
+        from loopty.schedule.buildable import _last_iteration_apart
+
+        text = f"last tile of {tiles!r} apart"
+        name = self._loop(tiles, text)
+        draft = self._draft()
+        apart = _last_iteration_apart(draft.kernel, name)
+        if apart is None:
+            return self
+        draft.kernel = apart
+        return self._commit(draft, text, ("_last_tile_apart", (tiles,), {}), cast=False)
+
     def with_host_isa(self, *, contract: bool | None = None) -> Schedule:
         """Build for the host's own instruction set: ``-march=native``."""
         from loopty.backends.lower import (

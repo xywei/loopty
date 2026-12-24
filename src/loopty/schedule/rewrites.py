@@ -910,7 +910,18 @@ class _Check:
         names: Sequence[str],
     ) -> bool:
         """Whether two sums have the same terms, one read in the other's loops."""
-        dims, made = _dims(old.domain), _dims(new.domain)
+        # What a sum around it binds is a parameter of a domain, and it is a loop of
+        # the domain where that sum is written out.
+        was = _with_loops(
+            old.domain,
+            [name for name in _params(old.domain) if name in env],
+        )
+        seen = [env[name] for name in _dims(was)[len(_dims(old.domain)):]]
+        now = _with_loops(new.domain, [
+            *(name for name in _params(new.domain) if name in names),
+            *(at.name for at in seen if isinstance(at, prim.Variable)),
+        ])
+        dims, made = _dims(was), _dims(now)
         if old.domain is new.domain and all(
             isinstance(env.get(name), prim.Variable) and env[name].name == name
             for name in dims
@@ -918,12 +929,12 @@ class _Check:
             return True
         if any(name not in env for name in dims) or set(made) - set(names):
             return False
-        everywhere = isl.Set.universe(new.domain.get_space())
+        everywhere = isl.Set.universe(now.get_space())
         try:
             back = _loops_map(made, everywhere, [env[name] for name in dims])
         except NonAffine:
             return False
-        old_points = old.domain.apply(back.reverse())
+        old_points = was.apply(back.reverse())
         # Only the instances that run matter, and a domain need not repeat them.
         running = _loops_map(
             made,
@@ -937,7 +948,7 @@ class _Check:
                 domain = domain.project_out(isl.dim_type.set, k, 1)
         running = running.intersect_range(domain).domain()
         return bool(
-            old_points.intersect(running).is_equal(new.domain.intersect(running))
+            old_points.intersect(running).is_equal(now.intersect(running))
         )
 
     # check 1
@@ -1420,6 +1431,24 @@ def _extracted(stmt: Stmt, check: _Check) -> tuple[Any, bool, Any]:
         return _extract_top_sum(stmt)
     except ValueError as exc:
         raise check.refuse(f"{stmt.id} stores no sum to take steps of") from exc
+
+
+def _params(domain: isl.Set) -> tuple[str, ...]:
+    return tuple(domain.get_var_names(isl.dim_type.param))
+
+
+def _with_loops(domain: isl.Set, names: Sequence[str]) -> isl.Set:
+    """``domain`` with the parameters ``names`` as loops of it, at the end."""
+    kind = isl.dim_type.set
+    for name in names:
+        if name in _dims(domain):
+            continue
+        count, at = domain.dim(kind), domain.find_dim_by_name(isl.dim_type.param, name)
+        if at < 0:
+            domain = domain.add_dims(kind, 1).set_dim_name(kind, count, name)
+        else:
+            domain = domain.move_dims(kind, count, isl.dim_type.param, at, 1)
+    return domain
 
 
 def _dims(domain: isl.Set) -> tuple[str, ...]:
