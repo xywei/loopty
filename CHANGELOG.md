@@ -8,6 +8,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **Sparse and scaled tables in a kernel** (#858, #879).
+  `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
+  the table `W` that matter, column by column, and
+  `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
+  two and gives the scales back in the kernel. The rest of the kernel stays. A
+  kernel that reads the table in a way the step does not know is refused, with the
+  form to write. `check_conditioning` and `check_sparse_pack` report on a table,
+  each in its own number type (docs/derive.md).
 - **`schedule.certify()` proves that a schedule does what its kernel says, for all
   sizes** (#836, #853, `docs/lean-meaning.md`). isl proposes a certificate, and Lean
   checks it. Splits, tiles, interchanges, skews, fused loops, `unroll`, `simd` and
