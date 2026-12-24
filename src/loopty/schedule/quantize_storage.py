@@ -11,10 +11,18 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from loopty.schedule.quantize_facts import (
+    NotSo,
+    Rounding,
+    check_nearest,
+    half_step,
+    rounded_up,
+)
 from loopty.schedule.split_complex import ArgumentsAsWritten, _cells, _is_ragged
 
 if TYPE_CHECKING:
@@ -26,6 +34,9 @@ _SCALES = ("per_row", "per_array", None)
 
 #: The dtype of the stored numbers. numpy has no bfloat16: its bits are kept.
 _KEPT_AS = {"fp16": np.float16, "bf16": np.uint16, "int8": np.int8}
+
+#: ``bits`` and ``least`` of ``max(2**-bits * abs(w), 2**-least * scale)``.
+_HALF = {"fp16": (11, 25), "bf16": (8, 134)}
 
 #: The largest number of an int8 array, whose range is taken symmetric.
 _INT8_PEAK = 127
@@ -70,11 +81,54 @@ class StorageMeta:
         s = "" if self.scale is None else f" * {self.array}_scale"
         w = self.array
         if self.storage == "int8":
-            return (
-                f"|stored - {w}| <= {w}_scale / 2, and the rounding of the product"
-            )
-        bits, least = (11, 25) if self.storage == "fp16" else (8, 134)
+            return f"|stored - {w}| <= {self._int8_step()[1]} * {w}_scale"
+        bits, least = _HALF[self.storage]
         return f"|stored - {w}| <= max(2**-{bits} * |{w}|, 2**-{least}{s})"
+
+
+    def _int8_step(self) -> tuple[Any, str]:
+        """How far an int8 number is from ``w / w_scale``, as a number and its text.
+
+        The scale is rounded up in float64, and the quotient is a float64 number.
+        """
+        least = float(np.finfo(self.compute).smallest_normal)
+        rounding = Rounding(_INT8_PEAK, -_INT8_PEAK, _INT8_PEAK, least)
+        return rounded_up(half_step(rounding, np.float64))
+
+    def check(self) -> None:
+        """Decide :attr:`bound`, or raise ``NotSo``: see ``quantize_facts``.
+
+        The bound of int8 is worked out from the scale. The conversion to fp16 or bf16
+        is checked at every number of the format, and the scale there is a power of
+        two. One array is stored to see that :func:`stored` does what this takes it
+        to do.
+        """
+        if self.storage != "int8":
+            check_nearest(self.storage, *_HALF[self.storage])
+        rng = np.random.default_rng(0)
+        drawn = rng.uniform(-1, 1, (6, 16)) * 2.0 ** rng.uniform(-3, 3, (6, 1))
+        drawn[0], drawn[1, ::2] = 0, 1e-5 * drawn[1, ::2]
+        given = drawn.astype(self.dtype)
+        made = stored(self, given)
+        rows = np.ones(6) if made.scale is None else np.ones(6) * made.scale
+        kept = made.values
+        if self.storage == "bf16":
+            from loopty.backends.c_isa_simd import decode_bf16_u16
+
+            kept = decode_bf16_u16(kept).reshape(given.shape)
+        for (i, j), w in np.ndenumerate(given):
+            # fractions, so that nothing rounds here
+            w, scale = Fraction(float(w)), Fraction(float(rows[i]))
+            if self.storage == "int8":
+                most = self._int8_step()[0] * scale
+            else:
+                bits, least = _HALF[self.storage]
+                most = max(abs(w) / 2**bits, scale / 2**least)
+            if abs(w - scale * Fraction(float(kept[i, j]))) > most:
+                raise NotSo(
+                    f"{float(w)!r} is stored as {kept[i, j]!s} * {rows[i]!s}, further "
+                    "away than that"
+                )
 
 
 @dataclass(frozen=True, eq=False)
@@ -392,6 +446,12 @@ def quantize_storage(
         arrays=tuple((made_name, f"the factors of {name}") for made_name in factor),
     )
     rewrites.rewritten(term, made, record, schedule=schedule, recipe=recipe)
+    try:
+        meta.check()
+    except NotSo as found:
+        status, why = Status.REFUTED, f". That is false: {found}"
+    else:
+        status, why = Status.DECIDED, ""
     fact = Fact(
         id=fact_id("quant-error-bound", made.name, detail=f"{name}:{storage}"),
         kind="quant-error-bound",
@@ -399,15 +459,22 @@ def quantize_storage(
             f"where store() or the call itself stores {name} in {storage}, it is "
             "rounded to nearest, ties to even"
             + (", and clipped to [-127, 127]" if storage == "int8" else "")
-            + f": {meta.bound}. Arrays that a caller passes in its place are not "
-            "checked"
+            + f": {meta.bound} for a finite {name}"
+            + (
+                "" if scale is None
+                else f", where stored is {kept} * {name}_scale, taken exactly"
+            )
+            + ". Arrays that a caller passes in its place are not checked"
+            + why
         ),
-        status=Status.DECIDED, decided_by="format", owner=made.name,
+        status=status, decided_by="exact-arithmetic", owner=made.name,
         provenance={
             "tier": "BOUNDED_APPROX", "array": name, "storage": storage,
             "scale": scale, "unit_roundoff": meta.spec.unit_roundoff,
         },
     )
+    if status is Status.REFUTED:
+        raise refuse(fact.statement)
     meta = dataclasses.replace(meta, fact=fact)
     out = rewrites.rescheduled(schedule, made, text, recipe)
     out._facts = (*schedule._facts, fact)
