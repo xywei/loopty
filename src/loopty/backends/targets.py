@@ -1152,8 +1152,10 @@ class _LooptyCudaCode(WideDeclarations, _BaseCudaCode):
 
     @property
     def known_callables(self) -> Any:
-        name = "loopty_from_bf16"
-        return super().known_callables | {name: intrinsic_callables(opencl=False)[name]}
+        callables = super().known_callables | intrinsic_callables(opencl=False)
+        # loopy's own entry for CUDA finds no types; the C one is atan2 and atan2f.
+        callables["atan2"] = CMathCallable("atan2")
+        return callables
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CudaExpressions(codegen_state)
@@ -1216,6 +1218,15 @@ class InKernelCudaTarget(_ReadDeclining, _BaseCudaTarget):
 
     wide_sizes = True
     narrows_sizes = True
+
+    def dtype_to_typename(self, dtype: Any) -> str:
+        if isinstance(dtype, NumpyType) and dtype.numpy_dtype.kind == "c":
+            raise LoweringError(
+                f"the kernel computes with {dtype.numpy_dtype}, and loopty writes no "
+                "complex numbers for CUDA; split them into a real and an imaginary "
+                'array each: Schedule(k, target="cuda").split_complex()'
+            )
+        return super().dtype_to_typename(dtype)
 
     def get_device_ast_builder(self) -> Any:
         return _LooptyCudaCode(self)
