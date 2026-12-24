@@ -343,6 +343,15 @@ own spelling of the flag, behind a guard that keeps it from other compilers:
 #endif
 ```
 
+nvcc fuses by default, and it ignores the pragmas. The CUDA text of an exact kernel
+therefore adds and multiplies with `__dadd_rn` and `__dmul_rn` (`__fadd_rn` and
+`__fmul_rn` for `float32`), which the compiler
+[never merges into a fused operation](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html).
+So it does not matter who compiles it. Builds that loopty makes also have `-fmad=false`,
+for the arithmetic of the headers. `ptxas` fuses too, so read the machine code and not
+the PTX: a `float32` result can have `mul.f32` and `sub.f32` in the PTX and one `FFMA`
+in the program (#899).
+
 GCC documents the `optimize` pragma as meant for debugging. Here it asks for
 less optimization rather than more, and for exactly what the flag asks.
 `tests/test_contraction.py` compiles the emitted source with `gcc -std=gnu99

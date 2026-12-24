@@ -105,6 +105,14 @@ _GCC_NO_CONTRACTION_PRAGMA = (
     "#endif"
 )
 
+#: The same for CUDA, where nvcc reads no such pragma. The code generator writes the
+#: additions and products as functions that are never fused where a kernel has this
+#: text (``targets._CudaExpressions``), and ``cuda.build.build_cubin`` builds it with
+#: ``-fmad=false``, for the arithmetic of the headers as well.
+CUDA_NO_CONTRACTION_NOTE = (
+    "// FP_CONTRACT OFF: a result is exact, and __dadd_rn and its like are never fused"
+)
+
 
 @dataclass(frozen=True)
 class MathPolicy:
@@ -317,6 +325,8 @@ def fp_contract_pragma(policy: MathPolicy) -> str | None:
             if policy.allow_fma
             else "#pragma STDC FP_CONTRACT OFF"
         )
+    if t.startswith("cuda"):
+        return None if policy.allow_fma else CUDA_NO_CONTRACTION_NOTE
     return None
 
 

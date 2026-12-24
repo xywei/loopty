@@ -133,8 +133,13 @@ def _statement(schedule: Any, handle: Any, text: str) -> Any:
     return writers[0]
 
 
-def _factor(expr: Any) -> tuple[Any, tuple[np.dtype, ...]]:
-    """The array element of ``np.int32(0) + a[i, r]`` and the types it is taken to."""
+def _factor(
+    expr: Any, zero: Any = int | np.integer
+) -> tuple[Any, tuple[np.dtype, ...]]:
+    """The array element of ``np.int32(0) + a[i, r]`` and the types it is taken to.
+
+    ``zero`` is the kind of the zeros that are looked for.
+    """
     from loopy.symbolic import TypeCast
 
     taken: list[np.dtype] = []
@@ -143,11 +148,11 @@ def _factor(expr: Any) -> tuple[Any, tuple[np.dtype, ...]]:
             taken.append(expr.type.numpy_dtype)
             expr = expr.child
         elif isinstance(expr, prim.Sum):
-            zeros = [c for c in expr.children if isinstance(c, int | np.integer)]
-            rest = [c for c in expr.children if not isinstance(c, int | np.integer)]
-            if len(rest) != 1 or any(int(z) != 0 for z in zeros):
+            zeros = [c for c in expr.children if isinstance(c, zero)]
+            rest = [c for c in expr.children if not isinstance(c, zero)]
+            if len(rest) != 1 or any(z != 0 for z in zeros):
                 return None, ()
-            taken += [z.dtype for z in zeros if isinstance(z, np.integer)]
+            taken += [z.dtype for z in zeros if isinstance(z, np.generic)]
             expr = rest[0]
         else:
             break

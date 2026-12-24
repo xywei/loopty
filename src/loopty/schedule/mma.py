@@ -10,6 +10,7 @@ import numpy as np
 import pymbolic.primitives as prim
 
 from loopty.ir.handles import Statement
+from loopty.schedule.helpers import _joined
 from loopty.verify.isl_bridge import (
     as_isl_set,
     find_dim_by_name,
@@ -50,8 +51,10 @@ def _tile_operands(
 
     The template below reads whole matrices at the strides of the loops, so
     every index has to be the loop it is taken for, and every array as large as
-    its loops.
+    its loops. A factor may be widened first, as in ``np.float32(0) + A[m, k]``.
     """
+    from loopty.schedule.tensor_core import _factor
+
     m_name, n_name = stmt.inames[-2:]
     (k_name,) = red_node.inames
     batch = tuple(stmt.inames[:-2])
@@ -85,14 +88,10 @@ def _tile_operands(
         and is_at(out.array, out.indices, stmt.inames)
         and isinstance(body, prim.Product)
         and len(body.children) == 2
-        and all(
-            isinstance(factor, prim.Subscript)
-            and isinstance(factor.aggregate, prim.Variable)
-            for factor in body.children
-        )
     ):
-        first, second = body.children
-        for a, b in ((first, second), (second, first)):
+        first, second = (_factor(child, np.floating)[0] for child in body.children)
+        plain = first is not None and second is not None
+        for a, b in ((first, second), (second, first)) if plain else ():
             if factor_at(a, m_name, k_name) and factor_at(b, *b_loops):
                 return a, b
     raise refuse(
@@ -427,6 +426,18 @@ def apply_mma_tile(
             if a_dt == b_dt and a_dt.name in WMMA_DEFAULT_SHAPE
             else "Give both arrays one type.",
         )
+    from loopty.ir.promotion import Promotion, _one_dtype, roundings_to_half
+
+    promotion = Promotion(schedule._term)
+    added = _one_dtype(promotion.types(red_node)[0])
+    tile_adds = "float64" if norm_dtype == "float64" else "float32"
+    if added is not None and added.name not in (norm_dtype, tile_adds):
+        raise refuse(
+            f"the kernel adds in {added}, and a tile of {norm_dtype} adds in "
+            f"{tile_adds}",
+            f"Take the factors to {tile_adds} in the kernel, as in "
+            f"np.{tile_adds}(0) + {lhs_a}, and leave out dtype= of the sum.",
+        )
     fn_name = wmma_function_name(norm_dtype, trans_b=trans_b)
     m_str = str(m_ext_expr)
     n_str = str(n_ext_expr)
@@ -552,11 +563,13 @@ def apply_mma_tile(
             f", its float32 factors are rounded to {norm_dtype}, and their products "
             "are added in float32 without being rounded first"
         )
-    else:
+    elif left_out := roundings_to_half(promotion, red_node, half=a_dt):
         other_rounding = (
-            f". The kernel rounds each product and each partial sum to {norm_dtype}, "
+            f". The kernel rounds {_joined(left_out)} to {norm_dtype}, "
             "as NumPy does, and the tile adds the exact products in float32"
         )
+    else:
+        other_rounding = ""
     exact_fact = schedule._fact(
         "exactness",
         f"{text} computes the sum in {schedule._shown_array(out_array)} with other "
