@@ -40,7 +40,7 @@ print(report.summary())
 
 Built-in `HardwareProfile` presets: `"hopper_gpu"`, `"generic_gpu"`, `"cpu"`,
 `"avx512_cpu"`, `"wasm_relaxed_simd"`, and `"wasm_simd128"`. You can also pass
-a custom `HardwareProfile` or a `loopty.cost_model.DeviceProfile`.
+a custom `HardwareProfile` or a `loopty.perf.cost_model.DeviceProfile`.
 
 ## Polyhedral optimization discovery
 
@@ -61,10 +61,10 @@ for opp in sched.suggest_optimizations(profile="generic_gpu", shapes={"M": 512, 
 ## Declarative performance contracts in CI
 
 Turn performance invariants into deterministic unit tests that run offline on
-any CPU CI runner using `loopty.contracts`:
+any CPU CI runner using `loopty.verify.contracts`:
 
 ```python
-from loopty import (
+from loopty.verify.contracts import (
     assert_max_barriers,
     assert_min_roofline_fraction,
     assert_tiled,
@@ -99,7 +99,7 @@ to raise `PerformanceContractError` on any violation.
 
 ## Self-calibrating empirical profiler & compiler feedback
 
-`loopty.profiler` measures your active machine's real ceilings directly — no
+`loopty.perf.profiler` measures your active machine's real ceilings directly — no
 hardcoded datasheet numbers required:
 
 - **`calibrate_device(target="c"|"opencl"|"cuda")`:** Runs fast (< 1 s)
@@ -120,7 +120,7 @@ hardcoded datasheet numbers required:
   `PATH`, or a compiler that refused the source.
 
 ```python
-from loopty import calibrate_device, inspect_compiler_feedback
+from loopty.perf.profiler import calibrate_device, inspect_compiler_feedback
 
 dev = calibrate_device("c")
 print(dev.summary())
@@ -134,12 +134,12 @@ print(fb.summary())
 
 ## Cost-model-pruned verified autotuning
 
-`loopty.autotune` searches a discrete `AutotuneSpace` without compiling
+`loopty.perf.autotune` searches a discrete `AutotuneSpace` without compiling
 illegal or low-scoring schedules:
 
 1. **Static rejection & pruning (zero compiles):** Builds every candidate,
    rejects any `IllegalCast` or `UnbuildableSchedule` statically, ranks
-   survivors via `loopty.cost_model.analyze_schedule`, and retains only the
+   survivors via `loopty.perf.cost_model.analyze_schedule`, and retains only the
    top `top_k`.
 2. **Live timing with early stopping:** Compiles and profiles only the top
    `top_k` candidates against `CalibratedDevice`, stopping early once
@@ -147,8 +147,7 @@ illegal or low-scoring schedules:
    `min_improvement`.
 
 ```python
-from loopty import AutotuneSpace
-from loopty.perf import autotune
+from loopty.perf.autotune import AutotuneSpace, autotune
 
 space = AutotuneSpace(tile=(8, 16, 32), simd=(False, True))
 result = autotune(
@@ -163,4 +162,4 @@ print(result.summary())
 ```
 
 For persistent per-device caching and OpenCL parity workflows in the tooling
-layer, see also `loopty.tools.tune` in [Canonical recipes](idioms.md).
+layer, see also `loopty.perf.tools.tune` in [Canonical recipes](idioms.md).

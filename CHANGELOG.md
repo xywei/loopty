@@ -50,6 +50,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
+  WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
+  kernel with several statements, for a batch in `float16` and for a sum of other terms,
+  and the program stayed the plain loop. `warps` and `stages` had no effect. A tile of
+  `bfloat16` over `float16` arrays, or over arrays of two types, was recorded as well.
+  Each is an error now, which says what to write instead.
+- **`diff_roofline` speaks of a spill only where the registers do not fit** (#861). It
+  took more than 128 for a risk; a GPU thread has 255.
 - **The estimate of registers knows the width of a number** (#861). A `float64` counts
   as two registers and a `complex128` as four. Before, a 4 x 4 x 2 and a 16 x 8 tile
   got the same number, for `float32` and `float64` alike.
@@ -60,6 +68,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`mma_tile` over `float32` arrays makes a program** (#804). The step was accepted,
+  and `emit_code` then failed. The factors are rounded to `float16` or `bfloat16`, and
+  the ledger says so.
+- **The import lines in the documentation work** (`docs/roofline.md`,
+  `docs/migrate.md`). `from loopty import assert_zero_spills` was one that did not; the
+  contracts are in `loopty.verify.contracts`. A test runs the import lines of every page.
 - **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where
