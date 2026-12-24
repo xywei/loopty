@@ -343,7 +343,7 @@ class WideAddresses:
         if not self._wide or not isinstance(expr, prim.Sum | prim.Product):
             return expr
         if not address and not self._whole(expr):
-            return expr
+            return self._as_data(expr)
         if super().infer_type(expr).numpy_dtype.kind != "i":
             return expr
         children = tuple(
@@ -366,6 +366,23 @@ class WideAddresses:
         if all(a is b for a, b in zip(children, expr.children, strict=True)):
             return expr
         return type(expr)(children)
+
+    def _as_data(self, expr: Any) -> Any:
+        """A sum or a product with 32-bit data, which numpy wraps in 32 bits.
+
+        ``z[i] * i`` has the type of ``z``, also where ``i`` is declared wider.
+        """
+        found = super().infer_type(expr).numpy_dtype
+        if (
+            self.typed_operations or found.kind not in "iu" or found.itemsize != 4
+            or not self.codegen_state.ast_builder.target.narrows_sizes
+        ):
+            return expr
+        return type(expr)(tuple(
+            TypeCast(found, child)
+            if self._whole(child) and self._computed_bits(child) == 64 else child
+            for child in expr.children
+        ))
 
     def map_sum(self, expr: Any, type_context: Any) -> Any:
         return super().map_sum(self._converted(expr), type_context)

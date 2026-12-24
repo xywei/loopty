@@ -65,6 +65,19 @@ def product(
             c[i, j] += a[i, l] * b[l, j]
 
 
+@kernel
+def weighted(z: Arr[Fin[n], np.int32], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        if z[i] * i < 7:
+            y[i] = 1
+
+
+@kernel
+def weighted_unsigned(z: Arr[Fin[n], np.uint32], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        y[i] = z[i] * i
+
+
 def tiled(source, target: str) -> Schedule:
     plan = Schedule(source, target=target).tile(source.i, source.j, 8, 4)
     plan = plan.on_groups(source.i.outer).on_groups(source.j.outer, axis=1)
@@ -139,6 +152,11 @@ def test_a_counter_fits_32_bits_one_step_past_its_end_too() -> None:
 
 
 # }}}
+
+
+def test_a_product_with_32_bit_data_is_taken_in_32_bits() -> None:
+    assert "z[i] * (int) (i) < 7" in emit_code(weighted, "cuda:sm_80")
+    assert "z[i] * (unsigned) (i)" in emit_code(weighted_unsigned, "cuda:sm_80")
 
 
 # {{{ planted narrowings
@@ -281,6 +299,22 @@ def test_opencl_agrees_with_python(n: int, m: int, most: int | None, queue) -> N
     rows(a=a, y=want)
     plan.compiled(queue)(a=cla.to_device(queue, a), y=y)
     np.testing.assert_array_equal(y.get(), want)
+
+
+@pytest.mark.parametrize("source", [weighted, weighted_unsigned])
+def test_32_bit_data_wraps_as_in_numpy(source, queue) -> None:
+    import pyopencl.array as cla
+
+    if "cl_khr_fp64" not in queue.device.extensions:
+        pytest.skip("the device has no double")
+    kind = np.uint32 if source is weighted_unsigned else np.int32
+    z = np.full(4097, 2**20, kind)
+    want, y = np.zeros(4097), cla.zeros(queue, 4097, np.float64)
+    with np.errstate(over="ignore"):
+        source(z=z, y=want)
+    Schedule(source, target="opencl").compiled(queue)(z=cla.to_device(queue, z), y=y)
+    np.testing.assert_array_equal(y.get(), want)
+    assert want[4096] in (0, 1)  # 2**20 * 4096 is 2**32
 
 
 def test_a_call_past_the_assumed_size_is_refused(queue) -> None:
