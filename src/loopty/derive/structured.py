@@ -1865,7 +1865,7 @@ def pack_sparse_verified(
     )
     cert = Fact(
         id=f"derive:pack_sparse_verified:{name}:{mode}",
-        kind=f"derive.{tier.value.lower()}",
+        kind="sparse-pack",
         statement=(
             f"verified sparse pack of {name!r} (shape={(n_rows, n_cols)}, "
             f"mode={mode!r}, nnz={nnz_total}, max_col_rel_err={max_col_rel_err:.3e}, "
