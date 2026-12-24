@@ -117,6 +117,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
+  `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
+  told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
+  `__dmul_rn`, which are never fused, also when you compile the text yourself. The builds
+  that loopty makes have `-fmad=false` as well. Such a kernel can be slower than before.
+  Other kernels are written as they were.
 - **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
   name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
   every example of the page now.
