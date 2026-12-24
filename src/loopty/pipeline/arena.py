@@ -747,10 +747,9 @@ def _subst_axis(ax: Any, stage_smap: Mapping[str, str]) -> Any:
             if v.isdigit() or v.isidentifier()
         }
         if repl:
-            try:
-                return substitute(ax, repl)
-            except Exception:  # noqa: BLE001
-                pass
+            from loopty.ir.compose import rename_expr
+
+            return rename_expr(ax, {}, repl)
     return ax
 
 
@@ -1791,6 +1790,22 @@ class Pipeline:
     def conditioning_report(self) -> PipelineConditioning:
         """What :meth:`equilibrate_edges` did, or an audit where it was not used."""
         return self._conditioning or self.audit_conditioning()
+
+    def propagate_layouts(self, *, stages: Sequence[str] | None = None) -> Pipeline:
+        """Leave out the stages that only copy a buffer into another layout.
+
+        The stage that makes the buffer then writes the new layout at once. isl
+        checks that the copy is one cell for one cell, and that each access of the
+        new kernel is at the cell that the copy would have brought it to. A copy
+        may fill a partial tile with zeros: the new buffer then starts as zeros.
+
+        A copy that somebody needs is refused, with the stage that still reads the
+        old layout. ``stages=[...]`` picks the copies to leave out. Without it these
+        are all copies of what another stage made.
+        """
+        from loopty.pipeline.layouts import propagate
+
+        return propagate(self, stages=stages)
 
     def _symbolic_arena_bytes(
         self, sizes: Mapping[str, int], alignment: int | None = None

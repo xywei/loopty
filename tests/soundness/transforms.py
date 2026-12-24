@@ -359,6 +359,10 @@ DEVICE: dict[str, Step] = {
         f"s.atomic(k.{name}).on_items(k.{loop})"
         for name in x.parts.written for loop in x.outer
     ],
+    "batch": lambda x: [
+        f"s.batch('copy', 3, layout={layout!r}).on_groups(k.{loop})"
+        for loop in x.outer for layout in ("trailing", "leading")
+    ],
     "beside": lambda x: [
         f"s.beside(k.{a}, k.{b})"
         for a, b in zip(x.outer, x.outer[1:], strict=False) if "." in a
