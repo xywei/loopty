@@ -235,6 +235,73 @@ def test_an_ignored_warning_is_heard_again() -> None:
         assert list(warnings.filters) == before
 
 
+def _a_trace() -> None:
+    @kernel
+    def halved(x: Annotated[Arr, Fin[n], Real], y: Annotated[Arr, Fin[n], Real]):
+        for i in y.dom:
+            y[i] = x[i] / 2 + 1
+
+    assert halved.facts()  # reads annotations, looks for numpy's types, and runs it
+
+
+IGNORE = ("ignore", None, Warning, None, 0)
+
+
+def _the_users_filters() -> list[Any]:
+    """Filters of a user's, one of them that of ``python -W ignore``."""
+    warnings.resetwarnings()
+    warnings.simplefilter("error", FutureWarning)
+    warnings.simplefilter("ignore")
+    warnings.filterwarnings("default", message="mine", category=UserWarning)
+    assert warnings.filters[1] == IGNORE
+    return list(warnings.filters)
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_the_users_filters_stay_as_they_are(switching, threads: int) -> None:
+    with warnings.catch_warnings():
+        before = _the_users_filters()
+        with ThreadPoolExecutor(threads) as pool:
+            for each in [pool.submit(_a_trace) for _ in range(4 * threads)]:
+                each.result(60)
+        assert list(warnings.filters) == before
+
+
+def test_a_filter_set_in_the_block_stays() -> None:
+    with warnings.catch_warnings():
+        before = _the_users_filters()
+        with ignored_warnings():
+            warnings.simplefilter("error", UserWarning)
+            warnings.simplefilter("ignore")  # Python moves the user's to the front
+        others = [entry for entry in before if entry != IGNORE]
+        assert list(warnings.filters) == [
+            IGNORE, ("error", None, UserWarning, None, 0), *others
+        ]
+
+
+def test_filters_taken_away_in_the_block() -> None:
+    with warnings.catch_warnings():
+        _the_users_filters()
+        with ignored_warnings():
+            warnings.resetwarnings()
+            warnings.simplefilter("error")
+            with ignored_warnings():  # is put back for a block that begins now
+                warnings.warn("not heard", UserWarning, stacklevel=1)
+        assert list(warnings.filters) == [("error", None, Warning, None, 0)]
+
+
+@pytest.mark.parametrize("block_first", [True, False])
+def test_a_catch_warnings_that_ends_in_between(block_first: bool) -> None:
+    with warnings.catch_warnings():
+        before = _the_users_filters()
+        both = [ignored_warnings(), warnings.catch_warnings()]
+        for each in both if block_first else reversed(both):
+            each.__enter__()
+        for each in both if block_first else reversed(both):
+            each.__exit__(None, None, None)
+        assert list(warnings.filters) == before
+
+
 # }}}
 
 
