@@ -464,7 +464,6 @@ ELSEWHERE: dict[str, str] = {
         "test_oracle.py::test_a_refutation_over_a_wide_domain_names_what_was_left_out",
     "overwrites": "test_overwritten_locals.py::"
         "test_a_cast_that_changes_what_a_read_sees_is_refused",
-    "packed-rows": "test_packed_triangles.py::test_a_wrong_running_sum_is_refused",
     "pipeline": "test_pipeline.py::test_bug_stage_count_off_by_one",
     "postcondition":
         "test_travel.py::test_a_false_postcondition_is_refuted_by_a_native_run",
@@ -534,6 +533,9 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     "derive-bound":
         "intervals decide it for a function loopty knows; for a caller's function it "
         "is tested or assumed, so nothing a caller gives makes a decided one false",
+    "packed-rows":
+        "made only where the formula was decided; test_packed_triangles.py plants a wrong "
+        "sum of the rows, and the array then keeps its table of row starts",
     "golub-welsch-gauss-rule":
         "the weights are h(0)/p0^2 times the squares of a unit vector, so they add up "
         "to that for every family; what the rule integrates is gauss-rule-exactness",
