@@ -89,7 +89,7 @@ Available contract constructors:
 | `assert_tiled(axis, min_factor)` | Axis was tiled/split by at least `min_factor`. |
 | `assert_vector_width(min_bits)` | Active SIMD/vector load width meets `min_bits`. |
 | `assert_isa(isa)` | Emitted code or schedule targets the required ISA pipe. |
-| `assert_zero_spills(max_private_bytes=...)` | Static private footprint and optional `ptxas` spill bytes stay within budget. |
+| `assert_zero_spills(max_private_bytes=..., ask_compiler=False)` | The estimated registers fit in a GPU thread, and private arrays stay within budget. `ask_compiler=True` compiles the kernel and reads the spills that `ptxas` or `clang` reports instead of the estimate. |
 | `assert_max_barriers(max_dynamic_barriers=...)` | Dynamic barrier count stays within budget. |
 | `assert_min_roofline_fraction(min_fraction, ...)` | Achieved roofline fraction meets `min_fraction`. |
 
@@ -113,10 +113,11 @@ hardcoded datasheet numbers required:
   latency/barrier/issue-bound kernels (invariant to dtype width) from true
   bandwidth-bound or compute-bound kernels.
 - **`inspect_compiler_feedback`:** Invokes `nvcc -Xptxas -v` (`parse_ptxas_output`)
-  or `clang -Rpass=loop-vectorize` (`parse_clang_rpass`) to extract exact
-  register counts, local-memory spill bytes, shared-memory usage, and
-  vectorized vs missed-vectorization loops. Degrades gracefully when a compiler
-  is absent from `PATH`.
+  or `clang -Rpass=loop-vectorize -Rpass-missed=regalloc` (`parse_clang_rpass`) to
+  extract register counts, spills, shared-memory usage, and vectorized vs
+  missed-vectorization loops. `feedback.zero_spills` is `True`, `False`, or `None`
+  where there is no report, and `feedback.failure` then says why: no compiler on
+  `PATH`, or a compiler that refused the source.
 
 ```python
 from loopty import calibrate_device, inspect_compiler_feedback

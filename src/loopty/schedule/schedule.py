@@ -1262,6 +1262,20 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             stages=stages,
         )
 
+    def use_tensor_core(self, output: Any, *, isa: str = "avx512_vnni") -> Schedule:
+        """Compute a sum of products of bytes with the processor's own instruction.
+
+        ``output`` is the array of ``c[i, j] = reduce_sum((np.int32(0) + a[i, r]) *
+        (np.int32(0) + b[j, r]) for r in ...)``, with ``a`` and ``b`` in ``int8`` or
+        ``uint8``. ``isa="avx512_vnni"`` takes 64 products at a time with ``vpdpbusd``.
+        The result is the same to the last bit, also where the sum wraps. A processor
+        without the instruction runs the plain loop. A kernel that means something else
+        than the instruction computes is refused, and the message says what differs.
+        """
+        from loopty.schedule.tensor_core import apply_use_tensor_core
+
+        return apply_use_tensor_core(self, output, isa=isa)
+
     def swizzle_local(
         self,
         array: Any,

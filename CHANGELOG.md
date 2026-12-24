@@ -38,8 +38,26 @@ All notable changes to loopty are recorded here. The format follows
   `shared_arrays` leaves one out. `simd(many.rhs)`, `split`, `unroll`, `vectorize`,
   `on_items` and `tag` take the axis in every loop nest of the kernel at once.
 
+- **A register tile that does not fit in a GPU thread is named before it is compiled**
+  (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
+  estimate), and a thread has 255.` `outer_product_tile` warns by default,
+  `on_spill="refuse"` makes it an error, and `on_spill="shrink"` takes a tile that fits.
+  `assert_zero_spills(ask_compiler=True)` reads what `ptxas` or `clang` reports.
+- **The barriers of an emitted Hopper kernel are checked** (#861, `docs/cuda.md`).
+  `loopty.verify.mbarrier` describes who arrives and who waits. The CUDA loops are
+  printed from that description, and the description is checked for hangs, for tiles
+  that are read too early and for tiles that are overwritten too early.
+- **`Schedule.use_tensor_core(kernel.c)` computes a sum of products of bytes with
+  AVX-512 VNNI** (#861, `docs/host-vectors.md`). The result is the kernel's own to the
+  last bit, for every mix of `int8` and `uint8`, and a processor without the instruction
+  runs a plain loop. A kernel that means something else is refused: `the sum is taken in
+  int16, as NumPy does for these numbers, and vpdpbusd adds in int32.`
+
 ### Changed
 
+- **The estimate of registers knows the width of a number** (#861). A `float64` counts
+  as two registers and a `complex128` as four. Before, a 4 x 4 x 2 and a 16 x 8 tile
+  got the same number, for `float32` and `float64` alike.
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
   wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
   does not help: a loop that changes an array it reads, beside a condition with another
@@ -47,6 +65,15 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
+  `nvcc` got neither the host compiler that loopty builds with nor the architecture of
+  the schedule. The report now has a `failure`, and `zero_spills` is `None` where
+  there is no report.
+- **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
+  `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
+  consumers waited for ever. It now also arrives. The kernel also lacked
+  `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
+  row. The new kernel has been compiled but has not run on a device yet.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
