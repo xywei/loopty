@@ -125,6 +125,15 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
+  helper functions that were not in it, so nvcc refused it. They give what NumPy gives
+  for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
+  `float16` are computed in `float32`, on OpenCL too, and the CUDA driver of a pipeline
+  holds each helper once.
+- **A complex scalar parameter keeps its imaginary part on the C target** (#904).
+  `compiled()`, `prepare()`, `launch(None, ...)` and what is built on them passed
+  `np.complex128(1 + 2j)` as `1 + 0j` and refused a Python complex. The native run,
+  `compile_c()` and OpenCL were right.
 - **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
   does `Schedule(batched, target="opencl")`. They take the steps again, and began with
   the batched kernel, so `batch` ran twice and was refused for its own axis. The same

@@ -245,6 +245,7 @@ def test_pocl_with_and_without_a_workaround(monkeypatch, capsys) -> None:
 
 
 def test_pocl_on_a_gpu_gets_the_same_checks_and_workaround(monkeypatch, capsys) -> None:
+    pytest.importorskip("pyopencl", reason="without it OpenCL is not looked for")
     from dataclasses import replace
 
     gpu = replace(POCL, index=1, name="a GPU", is_cpu=False)
