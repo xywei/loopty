@@ -2427,7 +2427,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         """
         from loopty.schedule.buildable import _last_iteration_apart
 
-        text = f"last tile of {tiles!r} apart"
+        text = f"_last_tile_apart({tiles!r})"
         name = self._loop(tiles, text)
         draft = self._draft()
         apart = _last_iteration_apart(draft.kernel, name)

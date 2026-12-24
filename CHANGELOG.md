@@ -38,7 +38,6 @@ All notable changes to loopty are recorded here. The format follows
   across lanes, and the result has the same bits as before. The last tile has code of its own.
 - **`expand_reduction(k.y, into="acc")` adds up in an array of its own** (#859), also
   where the sum is a part of an expression, as in `y[i] = 2 * reduce_sum(...)`.
-
 - **A register tile that does not fit in a GPU thread is named before it is compiled**
   (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
   estimate), and a thread has 255.` `outer_product_tile` warns by default,
