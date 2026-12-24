@@ -202,10 +202,6 @@ All notable changes to loopty are recorded here. The format follows
   for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
   `float16` are computed in `float32`, on OpenCL too, and the CUDA driver of a pipeline
   holds each helper once.
-- **A complex scalar parameter keeps its imaginary part on the C target** (#904).
-  `compiled()`, `prepare()`, `launch(None, ...)` and what is built on them passed
-  `np.complex128(1 + 2j)` as `1 + 0j` and refused a Python complex. The native run,
-  `compile_c()` and OpenCL were right.
 - **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
   does `Schedule(batched, target="opencl")`. They take the steps again, and began with
   the batched kernel, so `batch` ran twice and was refused for its own axis. The same
@@ -220,21 +216,11 @@ All notable changes to loopty are recorded here. The format follows
   AVX-512 loop of the bf16 linear kernels rounded its result with `VCVTNEPS2BF16`, which
   takes subnormal numbers for zero; the C loop beside it did not. And a float64
   number was rounded to float32 first, so one just above a tie was rounded down.
-- **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
-  `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
-  told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
-  `__dmul_rn`, which are never fused, also when you compile the text yourself. The builds
-  that loopty makes have `-fmad=false` as well. Such a kernel can be slower than before.
-  Other kernels are written as they were.
 - **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
   name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
   every example of the page now.
 - **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
   before the first build on it. Only `loopty doctor` tried them there.
-- **Kernels can be traced, checked and run in several threads at once** (#886). Before,
-  loops, sums, calls and `require()` of one body could go to the trace of another
-  thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
-  and the compiled kernel then gave wrong numbers.
 - **The record of `split_complex()` no longer says that its arithmetic is decided**
   (#860). The fact `split-complex` had the status decided and spoke of exact complex
   arithmetic, but the formulas are only compared at random numbers. It is `tested`
@@ -245,8 +231,6 @@ All notable changes to loopty are recorded here. The format follows
 - **`split_complex()` divides complex numbers and takes `abs` without an overflow on the
   way** (#860), and it no longer drops a product with zero, which is nan for an infinite
   factor. `retarget`, `precision` and `check_against_native` work after the step.
-- **OpenCL kernels with a complex number and no complex array build** (#847), such as
-  `y[i] = (x[i] * (1j * x[i])).imag`.
 - **A tensor-core tile stores 0 for a sum over no terms** (#887). With `float16`
   factors and `k = 0`, `c` kept what was in it. A CUDA launch without any tile, as for
   `m = 0`, now does nothing instead of failing.
@@ -275,8 +259,6 @@ All notable changes to loopty are recorded here. The format follows
 - **The import lines in the documentation work** (`docs/roofline.md`,
   `docs/migrate.md`). `from loopty import assert_zero_spills` was one that did not; the
   contracts are in `loopty.verify.contracts`. A test runs the import lines of every page.
-- **`compile_c()` read past the end of an array that was shorter than its type states**
-  (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
 - **A `Const[int]` in an element type or a domain has its value there** (#863). An index
   array of `Fin[tile_b]` was not checked at the call, and `Where[i : Fin[tile_b], ...]`
   asked for the size again.
@@ -286,6 +268,40 @@ All notable changes to loopty are recorded here. The format follows
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where
   there is no report.
+- **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
+  `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
+  consumers waited for ever. It now also arrives. The kernel also lacked
+  `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
+  row. The new kernel has been compiled but has not run on a device yet.
+- **A compiler whose programs cannot start on this machine is not called faulty**
+  (#855), for example where a library is missing.
+- **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
+  returns a kernel that cannot be built where a loop stands between two statements of
+  one loop body (the `batch` part of #786).
+- **A sum stored in the array it reads is no longer refuted where it has no terms**
+  (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
+  `n = 0`. A read of a cell that nothing wrote is refuted as before.
+- **`expand_reduction` and `interchange(accumulate=True)` take a sum inside a sum**
+  (#779). They no longer leave the old name of a loop in it, and a sum written out takes
+  the loops of the sum in it along.
+- **`certify()` certifies the steps on loops also where a `contract` is among them**, and
+  names the `contract` on its own as not certified.
+- **A sum of `where(c, x[j], 0.0)` with `x` in float32 is added up in float32** (#916),
+  as NumPy does. Compiled code added it up in float64. With another number, such as
+  `where(c, x[j], 0.1)`, NumPy's total is a float64 up to the first float32 term and a
+  float32 after it. Compiled code has one type for a total, so it refuses such a sum now
+  and asks for `np.float32(0.1)`.
+- **A kernel over a type variable can be called after `pack`** (#923). The call takes the
+  steps again for its type, and ended with a `ValueError`. `simd_width_bits` and
+  `parallel` of `pack` are kept there too.
+
+## [0.16.1] - 2026-12-24
+
+Only fixes. Each of these faults gave wrong numbers without a message, or a kernel that
+did not build.
+
+### Fixed
+
 - **A repacked kernel ran its statements in another order** (#870).
   `RowBlockLayout.remap_kernel` gave each statement of a loop a loop of its own, so
   `y[i] = a[i, 0] + z[i]; z[i + 1] = 2 * y[i]` read values of `z` that were not there
@@ -299,11 +315,6 @@ All notable changes to loopty are recorded here. The format follows
   stage now runs whole.
 - Both checks are the one that schedule steps have (`loopty.schedule.rewrites`): isl
   compares the new kernel with the old one, and a difference is refused.
-- **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
-  `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
-  consumers waited for ever. It now also arrives. The kernel also lacked
-  `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
-  row. The new kernel has been compiled but has not run on a device yet.
 - **A pipeline refuses a buffer that two stages declare with two shapes** (#872,
   `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
   `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
@@ -314,14 +325,6 @@ All notable changes to loopty are recorded here. The format follows
   smaller than its shape.
 - **A pipeline length written as text is read as Python reads it** (#872). `"2*n//3"`
   was taken for `2*(n//3)`.
-- **A compiler whose programs cannot start on this machine is not called faulty**
-  (#855), for example where a library is missing.
-- **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
-  returns a kernel that cannot be built where a loop stands between two statements of
-  one loop body (the `batch` part of #786).
-- **A sum stored in the array it reads is no longer refuted where it has no terms**
-  (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
-  `n = 0`. A read of a cell that nothing wrote is refuted as before.
 - **`size_hints` no longer decide how much of an array is computed** (#871,
   `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
   compiled pipeline computed the first 3 elements and said nothing. The arrays decide
@@ -329,22 +332,38 @@ All notable changes to loopty are recorded here. The format follows
   WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
   n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
   it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
-- **`expand_reduction` and `interchange(accumulate=True)` take a sum inside a sum**
-  (#779). They no longer leave the old name of a loop in it, and a sum written out takes
-  the loops of the sum in it along.
-- **`certify()` certifies the steps on loops also where a `contract` is among them**, and
-  names the `contract` on its own as not certified.
-- **A sum of `where(c, x[j], 0.0)` with `x` in float32 is added up in float32** (#916),
-  as NumPy does. Compiled code added it up in float64. With another number, such as
-  `where(c, x[j], 0.1)`, NumPy's total is a float64 up to the first float32 term and a
-  float32 after it. Compiled code has one type for a total, so it refuses such a sum now
-  and asks for `np.float32(0.1)`.
-- **`sobol_direction_numbers` returns Joe and Kuo's direction numbers** (#792). Dimensions
-  2 to 8 had others, so `sobol_gray_recurrence` gave points that were not the published
-  Sobol sequence.
-- **A kernel over a type variable can be called after `pack`** (#923). The call takes the
-  steps again for its type, and ended with a `ValueError`. `simd_width_bits` and
-  `parallel` of `pack` are kept there too.
+- **On the C target a complex scalar parameter lost its imaginary part** (#905) when it
+  was a NumPy number, and a Python `complex` was refused. `compiled()`, `prepare()`,
+  `launch(None, ...)`, `batch()` and `fast_path()` were affected. OpenCL and
+  `compile_c()` were right.
+- **`compile_c()` and WebAssembly kernels read past the end of an array** that was
+  shorter than its type states, and computed 3 cells of 6 for `n=3` (#863). They now
+  refuse:
+  - a size that contradicts the arrays, as `n=3` with arrays of 6;
+  - an array of another length than an expression such as `(n + 3) // 4` states;
+  - an array with fewer cells than its type states, or with rows of another length, as 3
+    or 16 columns for `Fin[8]`.
+
+  **A call that worked may be refused:** an output with more cells than `(n + 3) // 4`
+  was filled as far as declared, and the rest was left as it was. Give it the declared
+  length. An array may still be longer along its first axis where the type has a number
+  there, and may have the same cells in another shape.
+- **Kernels can be traced, checked and run in several threads at once** (#886). Before,
+  loops, sums, calls and `require()` of one body could go to the trace of another
+  thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
+  and the compiled kernel then gave wrong numbers.
+- **`sobol_direction_numbers` returns Joe and Kuo's direction numbers** (#792).
+  Dimensions 2 to 8 had others, so `sobol_gray_recurrence` gave points that were not the
+  published Sobol sequence. **Its points change** in these dimensions, and so does every
+  result computed from them. The first dimension stays as it was.
+- **OpenCL kernels with a complex number and no complex array build** (#847), such as
+  `y[i] = (x[i] * (1j * x[i])).imag`.
+- **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
+  `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
+  told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
+  `__dmul_rn`, which are never fused, also when you compile the text yourself. The builds
+  that loopty makes have `-fmad=false` as well. Such a kernel can be slower than before.
+  Other kernels are written as they were.
 
 ## [0.16.0] - 2026-12-23
 
