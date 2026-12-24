@@ -8,6 +8,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
   the table `W` that matter, column by column, and

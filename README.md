@@ -328,6 +328,11 @@ This project is developed with substantial assistance from AI coding agents
 Xiaoyu Wei. Generated text and code are reviewed before release, but readers
 should assume AI involvement throughout.
 
+## Citing
+
+To cite Loopty, use the data in [CITATION.cff](https://github.com/xywei/loopty/blob/main/CITATION.cff).
+GitHub's "Cite this repository" button gives it as BibTeX or APA.
+
 ## License
 
 [MIT](https://github.com/xywei/loopty/blob/main/LICENSE).
