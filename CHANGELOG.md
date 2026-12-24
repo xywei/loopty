@@ -61,6 +61,10 @@ did not build.
   loops, sums, calls and `require()` of one body could go to the trace of another
   thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
   and the compiled kernel then gave wrong numbers.
+- **`sobol_direction_numbers` returns Joe and Kuo's direction numbers** (#792).
+  Dimensions 2 to 8 had others, so `sobol_gray_recurrence` gave points that were not the
+  published Sobol sequence. **Its points change** in these dimensions, and so does every
+  result computed from them. The first dimension stays as it was.
 - **OpenCL kernels with a complex number and no complex array build** (#847), such as
   `y[i] = (x[i] * (1j * x[i])).imag`.
 - **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses

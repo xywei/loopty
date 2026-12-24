@@ -47,6 +47,7 @@ from loopty.derive.dynamics import (  # noqa: E402
     counter_rng,
     montgomery_mul,
     phase_amplitude_ode,
+    sobol_direction_numbers,
     sobol_gray_recurrence,
     sorting_network_branchless,
     symplectic_split,
@@ -969,6 +970,22 @@ def test_sobol_gray_recurrence_bit_exact() -> None:
     # QMC low-discrepancy integration test on [0, 1]^4: int prod(2*x_d) = 1.0
     qmc_est = float(np.mean(np.prod(2.0 * pts_s, axis=1)))
     assert abs(qmc_est - 1.0) < 0.03
+
+
+def test_sobol_direction_numbers_are_the_published_ones() -> None:
+    """Joe and Kuo's table, as scipy has it, in all eight dimensions (#792)."""
+    table = sobol_direction_numbers(8)
+    first = ((1,), (1, 3), (1, 3, 1), (1, 1, 1), (1, 1, 3, 3), (1, 3, 5, 13),
+             (1, 1, 5, 5, 17))
+    for row, numbers in zip(table[1:], first, strict=True):
+        assert [int(row[k]) >> (31 - k) for k in range(len(numbers))] == list(numbers)
+
+    sobol = sobol_gray_recurrence(dim=8)
+    raw, points = np.zeros((255, 8), np.uint32), np.zeros((255, 8))
+    sobol.compile()(dir_nums=table, raw_out=raw, points_out=points)
+    qmc = pytest.importorskip("scipy.stats").qmc
+    published = qmc.Sobol(8, scramble=False, bits=32).random(256)
+    np.testing.assert_array_equal(points, published[1:])  # the kernel skips the origin
 
 
 def test_sorting_network_branchless_zero_one_principle_and_c() -> None:

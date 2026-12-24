@@ -792,16 +792,18 @@ def counter_rng(
 #    1-XOR Antonov-Saleev Sobol Gray-code recurrence x_{n+1} = x_n ^ v_{ctz(n+1)}
 # =========================================================================
 
-# Standard Joe-Kuo primitive polynomials (degree, a_bits, initial m_i) for D <= 8
+# The first rows of Joe and Kuo's table new-joe-kuo-6.21201, one a dimension: the
+# degree of the primitive polynomial, its inner coefficients, and the first m_i.
+# The first dimension is the van der Corput sequence and has no row.
 _SOBOL_POLY_TABLE: tuple[tuple[int, int, tuple[int, ...]], ...] = (
     (1, 0, (1,)),
-    (2, 1, (1, 1)),
-    (3, 1, (1, 3, 7)),
-    (3, 2, (1, 1, 5)),
-    (4, 1, (1, 3, 1, 1)),
-    (4, 4, (1, 1, 3, 7)),
-    (5, 2, (1, 3, 3, 9, 9)),
-    (5, 4, (1, 3, 7, 13, 3)),
+    (1, 0, (1,)),
+    (2, 1, (1, 3)),
+    (3, 1, (1, 3, 1)),
+    (3, 2, (1, 1, 1)),
+    (4, 1, (1, 1, 3, 3)),
+    (4, 4, (1, 3, 5, 13)),
+    (5, 2, (1, 1, 5, 5, 17)),
 )
 
 
