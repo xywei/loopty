@@ -17,6 +17,7 @@ import pytest
 from lanky.prelude import Bool, Int, Nat, Real
 from lanky.terms import render
 
+from checked import check, refuted
 from loopty import (
     Arr,
     Fin,
@@ -1896,17 +1897,15 @@ def probing(x):
 """
 
 
-def test_check_refutes_a_program_whose_term_is_not_its_body(tmp_path, capsys) -> None:
+def test_check_refutes_a_program_whose_term_is_not_its_body(tmp_path) -> None:
     # ``lanky check`` used to say nothing about the program at all.
-    from lanky.cli import main as lanky_main
-
     path = tmp_path / "probing.py"
     path.write_text(PROBING, encoding="utf-8")
-    code = lanky_main(["check", str(path)])
-    out = capsys.readouterr().out
+    code, facts = check(path)
     assert code == 1
-    assert "REFUTED probing at probing.py:" in out
-    assert "the traced term computes what the body computes" in out
+    fact, _ = refuted(facts, "probing")
+    assert fact["where"].startswith("probing.py:")
+    assert fact["statement"] == "the traced term computes what the body computes"
 
 
 # }}}

@@ -14,6 +14,7 @@ from lanky.prelude import Nat, Real
 from lanky.terms import render
 
 import loopty
+from checked import check
 from loopty import Arr, Fin, kernel, program
 from loopty.ir.kernel import KernelTheory
 from loopty.ir.trace import TraceError
@@ -265,7 +266,7 @@ def solve(cnt, off):
 
 
 def test_a_callee_of_another_file_is_an_id_this_ledger_does_not_hold(
-    tmp_path, capsys
+    tmp_path,
 ) -> None:
     """The callee's fact is in its own file's ledger, and lanky says so.
 
@@ -275,25 +276,20 @@ def test_a_callee_of_another_file_is_an_id_this_ledger_does_not_hold(
     """
     import sys
 
-    from lanky import cli
-
     (tmp_path / "loopty_test_callee.py").write_text(CALLEE, encoding="utf-8")
     caller = tmp_path / "caller.py"
     caller.write_text(CALLER, encoding="utf-8")
     try:
-        assert cli.main(["check", str(caller)]) == 0
+        code, facts = check(caller)
     finally:
         sys.modules.pop("loopty_test_callee", None)
-    printed = capsys.readouterr().out.splitlines()
-    (row,) = [line for line in printed if "after scan(...)" in line]
+    assert code == 0
+    (row,) = [fact for fact in facts if "after scan(...)" in fact["statement"]]
     # the id names the callee's definition, by the module its file's path gives it
     post = f"postcondition:loopty_test_callee.scan@{_decorated_at(CALLEE)}"
-    assert row.startswith(f"decided under {post}  ")
-    unresolved = f"rests on {post}, which this ledger does not hold"
-    assert any(
-        line.startswith("UNRESOLVED solve at caller.py:") and line.endswith(unresolved)
-        for line in printed
-    )
+    assert (row["status"], row["under"]) == ("decided", [post])
+    assert row["owner"] == "solve" and row["where"].startswith("caller.py:")
+    assert post not in {fact["id"] for fact in facts}
 
 
 def _decorated_at(text: str, decorator: str = "@kernel") -> int:
@@ -333,7 +329,7 @@ def solve_both(cnt, off, out):
 
 
 def test_a_restatement_rests_on_the_callees_fact_and_not_a_namesake(
-    tmp_path, capsys
+    tmp_path,
 ) -> None:
     """#42: a local kernel with the callee's name cannot stand in for the callee.
 
@@ -360,10 +356,9 @@ def test_a_restatement_rests_on_the_callees_fact_and_not_a_namesake(
     out = tmp_path / "out.json"
     try:
         ledger = check_path(crossmod)
-        assert cli.main(["check", str(crossmod)]) == 0
-        printed = capsys.readouterr().out.splitlines()
+        code, facts = check(crossmod)
+        assert code == 0
         assert cli.main(["check", str(helper), str(crossmod), "--json", str(out)]) == 0
-        capsys.readouterr()
     finally:
         sys.modules.pop("loopty_test_helpers_scan", None)
 
@@ -377,13 +372,11 @@ def test_a_restatement_rests_on_the_callees_fact_and_not_a_namesake(
     assert by_program == {"solve": [(theirs,)], "solve_both": [(theirs,), (ours,)]}
 
     # the helper's fact is in its own ledger, and this one says so
-    (row,) = [line for line in printed if "after scan(...) in solve:" in line]
-    assert row.startswith(f"decided under {theirs}  ")
-    assert any(
-        line.startswith("UNRESOLVED solve at crossmod.py:")
-        and line.endswith(f"rests on {theirs}, which this ledger does not hold")
-        for line in printed
-    )
+    (row,) = [
+        fact for fact in facts if "after scan(...) in solve:" in fact["statement"]
+    ]
+    assert (row["status"], row["under"]) == ("decided", [theirs])
+    assert theirs not in {fact["id"] for fact in facts}
     # and the id it names is the one the helper's ledger holds
     rows = json.loads(out.read_text(encoding="utf-8"))
     (post,) = [

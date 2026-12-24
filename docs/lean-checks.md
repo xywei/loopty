@@ -29,7 +29,7 @@ With Lean installed, run the following command to inspect the ledger
 of checks for the stencil and its schedule changes.
 
 ```console
-$ lanky check examples/stencil_skew.py
+$ loopty check --table examples/stencil_skew.py
 STATUS  BY           WHERE                OWNER   STATEMENT
 ------  -----------  -------------------  ------  ----------------------------------------------------------------------------------------------
 proved  lean         stencil_skew.py:61   jacobi  u[t + 1, i] is in bounds for every instance of u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2
@@ -108,7 +108,7 @@ A refuted fact is refuted by isl, with isl's counterexample, and Lean then
 proves the claim false there:
 
 ```console
-$ lanky check tests/kernels/out_of_bounds.py
+$ loopty check --table tests/kernels/out_of_bounds.py
 ...
 REFUTED shift at out_of_bounds.py:24: u[i + 1] is in bounds for every instance of v[i] = u[i + 1] (out_of_bounds.py:24)
   witness: (1,)
@@ -125,9 +125,9 @@ decide them, refuting the fact with two instances that write one cell on an
 input, and Lean is not asked.
 
 A fact isl decided and Lean did not prove keeps `decided`, and a `NOT PROVED`
-line under the table names it, the parts Lean did not close, and whether Lean
+line under the table of `loopty check --table` names it, the parts Lean did not close, and whether Lean
 ran out of time or found no proof; `--show-lean` shows what Lean said. With
-`--verbose` (`lanky check`'s or `loopty run`'s), so does a fact loopty states
+`--verbose` (`loopty check --table`'s or `loopty run`'s), so does a fact loopty states
 for isl alone. Lean's own words (`omega`, `decide`, its messages) appear only
 under `--show-lean`.
 
@@ -216,7 +216,7 @@ postcondition from those equations, and the `single-assignment` fact that
 licenses them is a fact of its own, which Lean proves too:
 
 ```console
-$ lanky check examples/spmv.py --show-lean "off[r + 1] == off[r] + cnt[r])"
+$ loopty check --table examples/spmv.py --show-lean "off[r + 1] == off[r] + cnt[r])"
 ...
 proved   proved     lean         spmv.py:81   scan           no cell of off is stored twice, or read before its store
 proved   proved     lean         spmv.py:71   scan           off[0] == 0 and (forall r in Fin(n). off[r + 1] == off[r] + cnt[r])

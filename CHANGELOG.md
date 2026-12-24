@@ -8,6 +8,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **`loopty check --table`** prints the table of all facts and who decided them, with
+  Lanky 0.11 and with the next Lanky. The next Lanky prints one plain sentence for each
+  fact without it. The documentation shows the table.
 - **`inspect(schedule.compile_c())` reads the machine code of a compiled C kernel** (#936,
   `docs/roofline.md`). For each innermost loop it names gathers, calls of the math
   library, vectors on the stack, missing vectors, and values that stay the same and are
