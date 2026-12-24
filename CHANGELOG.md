@@ -125,6 +125,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
+  does `Schedule(batched, target="opencl")`. They take the steps again, and began with
+  the batched kernel, so `batch` ran twice and was refused for its own axis. The same
+  goes for `fold_symmetric()`.
 - **`precision()` changes complex arrays too, and a sum of complex numbers keeps its
   imaginary part** (#860). `precision("fp32")` left `Complex` arrays in double while the
   report said fp32; they are `complex64` now, and a mapping may name one. Where a sum

@@ -1731,6 +1731,8 @@ def rescheduled(
         _term=term,
         _names_from=state.get("_names_from") if names_from is None else names_from,
     )
+    out._first_source = schedule._first_source
+    out._source_steps = schedule._source_steps
     out._traced = schedule.traced
     out._made_at = schedule._made_at
     out._examples = schedule._examples

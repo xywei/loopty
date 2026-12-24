@@ -1239,7 +1239,10 @@ class _ScheduleStorageMixin:
                 )
         layouts = {**self._layouts, **dict.fromkeys(arrays, "packed")}
         out = type(self)(
-            self._source, target=self._target, sizes=self._sizes, _layouts=layouts
+            self._first_source,
+            target=self._target,
+            sizes=self._sizes,
+            _layouts=layouts,
         )
         out._made_at = self._made_at
         out = _replaying(out, self._steps, self._steps_at)
