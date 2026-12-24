@@ -215,6 +215,11 @@ PLANTED: dict[str, Pair] = {
         f"{_WHOLE}.mma_tile(k.c, m=16, n=16, k=16, dtype='float16')", "exact",
         "cuda:sm_90a",
     ),
+    "mma_tile, another sum": Pair(
+        "] * b", "] + b", MATMUL.replace("@@", "np.float16").replace("] * b", "@@"),
+        f"{_WHOLE}.mma_tile(k.c, m=16, n=16, k=16, dtype='float16')",
+        "not the plain product", "cuda:sm_90a",
+    ),
     "offset": Pair(
         "exp(s[i, j])", "s[i, j]", MEAN,
         "s.split(k.y.j, 2).running(k.y.j.outer, keep=('O', 'l'))"

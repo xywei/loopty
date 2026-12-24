@@ -65,7 +65,9 @@ Key capabilities wired into `target="cuda"` schedules:
   dimensions `(m, n, k)`, operand/accumulator dtypes (`float16`/`bfloat16`
   and `float32`), and SM architecture via `loopty.cuda.wmma.check_wmma_contract`
   before emitting `nvcuda::wmma` helpers (`wmma_helper_preamble`,
-  `wmma_fused_attention_preamble`).
+  `wmma_fused_attention_preamble`). The tiles replace the whole program, so the kernel
+  is one plain product, `c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in ...)`.
+  Anything else is refused, and the message says what to write.
 - **128-bit vector loads & `cp.async` double-buffering:** `loopty.cuda`
   provides aligned `float4`/`uint4` load helpers (`vector_load_preamble`) and
   `sm_80+` `cp.async.cg.shared.global` / `commit_group` / `wait_group` helpers
