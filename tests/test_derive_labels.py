@@ -16,19 +16,29 @@ from lanky.ledger import Fact, Status
 
 from loopty import Arr, Fin, Real, Schedule, derive, dims, kernel, reduce_sum
 from loopty.derive import (
+    ChebyshevT,
     DerivationRefusal,
     DerivationStep,
     ErrorBound,
     MonomialPower,
     SoundnessTier,
+    accuracy,
     approx,
+    predicates,
+    recurrence,
     structured,
 )
-from loopty.math import exp, ipow
+from loopty.ir.library import library
+from loopty.math import cos, exp, ipow
 from loopty.schedule.streaming import IllegalStreaming, cited_fact, cited_facts_for
 from loopty.verify.proof_gate import proof_gate
 
 n, p = dims("n p")
+
+
+@library(c="label_test_cheb_t", within=1e-14)
+def cheb_t(k: int, x: float) -> float:
+    return math.cos(k * math.acos(x))
 
 
 @kernel
@@ -48,6 +58,19 @@ def powers(x: Arr[Fin[n], Real], out: Arr[Fin[n], Fin[p], Real]):
 def expo(x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):
     for i in out.dom:
         out[i] = exp(x[i])
+
+
+@kernel
+def angles(phi: Arr[Fin[n], Real], out: Arr[Fin[n], Fin[p], Real]):
+    for i in phi.dom:
+        for k in Fin[p]:
+            out[i, k] = cos(k * phi[i])
+
+
+@kernel
+def cheb_sum(c: Arr[Fin[p], Real], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = reduce_sum(c[k] * cheb_t(k, x[i]) for k in c.dom)
 
 
 @kernel
@@ -135,6 +158,30 @@ def test_an_enclosure_stays_decided_and_says_what_it_is_about() -> None:
     assert "Rounding in the kernel is not counted" in row.statement
 
 
+@pytest.mark.parametrize("take", [approx.minimax_approx, approx.pade_approx])
+def test_a_bound_from_a_callers_enclosure_is_assumed(take) -> None:
+    """The enclosure is that of exp, and the function has a spike of height 5."""
+    def spike(x: float) -> float:
+        return math.exp(x) + (5.0 if abs(x - 0.123456789) < 1e-9 else 0.0)
+
+    enclosure = approx._builtin_dual("exp")[1]
+    made = take(
+        expo, func=spike, interval_func=enclosure, domain=(-1.0, 1.0), tol=1e-3
+    )
+    (row,) = [f for f in made.evidence.ledger_facts if f.kind == "derive-bound"]
+    assert (row.status, row.decided_by) == (Status.ASSUMED, None)
+    assert "only if the interval_func encloses the function" in row.statement
+    for said in (row.provenance, made.evidence.higham_report):
+        assert "claimed_max_error" in said
+        assert not {"certified_bound", "certified_max_error"} & set(said)
+    step = derive(expo).approximate(
+        "out", 1e-3, method=take.__name__.partition("_")[0], func=spike,
+        interval_func=enclosure, domain=(-1.0, 1.0),
+    ).steps[-1]
+    assert step.status == "assumed"
+    assert step.error_bound.evidence == "assumed"
+
+
 def test_a_bound_without_evidence_says_so() -> None:
     bound = ErrorBound(max_abs=1e-3)
     assert bound.evidence == "assumed"
@@ -162,6 +209,39 @@ def test_the_word_of_a_callers_verifier_is_not_evidence() -> None:
     made = derive(powers).to_recurrence("out", "k", family=family)
     row = next(f for f in made.facts if f.kind == "derive-recurrence")
     assert row.status is Status.ASSUMED
+
+
+def test_a_changed_copy_of_a_built_in_family_is_assumed() -> None:
+    """Its verifier checks the built-in coefficients and not the ones it has."""
+    rule = MonomialPower.step_rule
+    family = replace(MonomialPower, step_rule=lambda *given: 2.0 * rule(*given))
+    made = derive(powers).to_recurrence("out", "k", family=family)
+    row = next(f for f in made.facts if f.kind == "derive-recurrence")
+    assert (row.status, row.decided_by) == (Status.ASSUMED, None)
+    assert "not one of them" in row.provenance["reason"]
+
+
+def test_a_changed_clenshaw_coefficient_is_assumed() -> None:
+    family = replace(ChebyshevT, clenshaw_alpha=lambda k, x: 3 * x)
+    changed, own = (
+        next(
+            f for f in derive(cheb_sum).clenshaw("y", "k", family=given).facts
+            if f.kind == "derive-clenshaw"
+        )
+        for given in (family, ChebyshevT)
+    )
+    assert (changed.status, changed.decided_by) == (Status.ASSUMED, None)
+    assert own.status is not Status.ASSUMED
+
+
+@pytest.mark.parametrize("name", ["MonomialPower", "FourierCosSin", "ChebyshevT"])
+def test_a_built_in_name_is_no_evidence_without_sympy(name) -> None:
+    family = getattr(recurrence, name)
+    changed = replace(family, step_rule=lambda *given: given[0])
+    check = recurrence._fallback_verify_family_without_sympy
+    assert (check(family)[1], check(changed)[1]) == ("tested", "assumed")
+    scheme = recurrence._fallback_verify_polynomial_scheme_without_sympy
+    assert scheme("clenshaw", family=changed)[:2] == ("assumed", None)
 
 
 def test_a_simplification_by_sympy_is_heuristic() -> None:
@@ -218,14 +298,72 @@ def test_a_formula_nobody_checked_is_assumed(take) -> None:
     assert any(f.status is Status.ASSUMED for f in said)
 
 
-def test_moments_of_a_rule_in_floating_point_are_tested() -> None:
+def test_a_moment_of_a_rule_does_not_stand_for_its_exactness() -> None:
     made = derive(seed).integrate("legendre", method="golub_welsch", n=8)
-    assert made.steps[-1].status == "tested"
+    facts = {f.kind: f for f in made.steps[-1].facts}
+    assert facts["golub-welsch-gauss-rule"].status is Status.TESTED
+    assert facts["gauss-rule-exactness"].status is Status.ASSUMED
+    assert made.steps[-1].status == "assumed"
+
+
+def test_a_wrong_norm_is_not_called_an_integral() -> None:
+    """The weights add up to 10, and the integral of 1 over [-1, 1] is 2."""
+    family = predicates.orthogonal_family("legendre")
+    right = family.h
+    family = replace(family, h=lambda k: 5.0 * right(k))
+    made = predicates.golub_welsch(family, n=8)
+    (row,) = [
+        f for f in made.evidence.ledger_facts if f.kind == "golub-welsch-gauss-rule"
+    ]
+    assert "integral of 1" not in row.statement
+    assert "that the family states" in row.statement
+
+
+@pytest.mark.parametrize(
+    "take, side",
+    [
+        (
+            lambda d: d.factor("legendre", method="christoffel_darboux", degree=6),
+            "christoffel-darboux-induction",
+        ),
+        (
+            lambda d: d.recurrence(
+                "bessel_j", solver="olver", max_order=8, domain=(0.5, 4.0), tol=1e-10
+            ),
+            "olver-truncation-bound",
+        ),
+    ],
+    ids=["christoffel_darboux", "olver"],
+)
+def test_a_side_quantity_does_not_stand_for_the_kernel(take, side) -> None:
+    last = take(derive(seed)).steps[-1]
+    facts = {f.kind: f for f in last.facts}
+    assert facts[side].status is Status.TESTED
+    assert facts["derive-transform"].status is Status.ASSUMED
+    assert last.status == "assumed"
+
+
+@pytest.mark.parametrize(
+    "take",
+    [
+        lambda a: accuracy.equilibrate(matrix=a),
+        lambda a: accuracy.equilibrate(matrix=a, radix2=False),
+        lambda a: accuracy.equilibrate(pair=(a, a)),
+        lambda a: structured.sparse_matvec(matrix=a, tol=1e-14),
+    ],
+    ids=["matrix", "rounded", "pair", "sparse"],
+)
+def test_the_entries_do_not_stand_for_the_kernel(take) -> None:
+    facts = take(np.array([[1.0, 3.0], [2.0, 5.0]])).evidence.ledger_facts
+    (kernel_row,) = [f for f in facts if f.kind == "derive-transform"]
+    assert (kernel_row.status, kernel_row.decided_by) == (Status.ASSUMED, None)
+    assert "was not run" in kernel_row.statement
+    entries = [f for f in facts if f.decided_by == "comparison of the entries"]
+    assert entries
 
 
 def test_equilibration_compares_entries_and_checks_no_proof() -> None:
-    from loopty.derive.accuracy import equilibrate_operator
-
+    equilibrate_operator = accuracy.equilibrate_operator
     matrix = np.array([[1.0, 3.0], [2.0, 5.0]])
     exact = equilibrate_operator(matrix).certificate
     assert (exact.status, exact.decided_by) == (

@@ -77,9 +77,10 @@ def test_a_matrix_compared_entry_by_entry_is_decided() -> None:
     assert fact.status is Status.DECIDED
     assert fact.decided_by == "comparison of the entries"
     rounded = accuracy.equilibrate(matrix=np.array([[1.0, 1e6]]), radix2=False)
-    assert known(rounded.evidence.ledger_facts)["derive-transform"].status is (
-        Status.TESTED
-    )
+    facts = known(rounded.evidence.ledger_facts)
+    assert facts["equilibrate-approx"].status is Status.TESTED
+    # the kernel over those entries was not run
+    assert facts["derive-transform"].status is Status.ASSUMED
 
 
 PARITIES = ["even_odd", "anti_even_odd", "even", "odd", "alternating"]

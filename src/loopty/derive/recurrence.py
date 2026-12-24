@@ -82,8 +82,9 @@ class RecurrenceFamily:
     clenshaw_epilogue: Callable[[Any, Any, Any], Any] | None = None
     closed_form_names: tuple[str, ...] = ()
     #: Returns whether the family's recurrence holds, and what was checked in words.
-    #: loopty knows what its own verifiers do, by SymPy. The word of another one is
-    #: written down, and the fact stays ``assumed``.
+    #: loopty knows what its own verifiers do, by SymPy, for the built-in families. The
+    #: word of another one is written down, and the fact stays ``assumed``. A changed
+    #: copy of a built-in family is ``assumed`` too, since its verifier reads no field.
     cas_verifier: Callable[[], tuple[bool, str]] | None = None
 
     def direction_at(
@@ -1162,6 +1163,31 @@ _SYMPY_VERIFIERS = (
     _cas_verify_legendre_q,
 )
 
+#: The families whose recurrences those checks are written for.
+_BUILT_IN_FAMILIES = (
+    MonomialPower,
+    FourierCosSin,
+    ChebyshevT,
+    ChebyshevU,
+    LegendreP,
+    AssocLegendreP,
+    SphericalBesselK,
+    SphericalBesselI,
+    LegendreQ,
+)
+
+
+def _is_built_in(family: RecurrenceFamily) -> bool:
+    """Whether ``family`` is loopty's own, with every coefficient as it was."""
+    return family in _BUILT_IN_FAMILIES
+
+
+def _not_the_built_in(family: RecurrenceFamily) -> str:
+    return (
+        "loopty checks its built-in recurrences only, and this family "
+        f"({family.name}) is not one of them"
+    )
+
 
 def _verify_family(
     family: RecurrenceFamily,
@@ -1181,11 +1207,14 @@ def _verify_family(
     if family.cas_verifier is None:
         prov["reason"] = f"{family.name} has no verifier, so its recurrence is taken"
         prov["cas_summary"] = f"the custom family {family.name} was not checked"
+    elif family.cas_verifier in _SYMPY_VERIFIERS and not _is_built_in(family):
+        # the verifier would check the built-in coefficients, and not these
+        prov["reason"] = _not_the_built_in(family)
+        prov["cas_summary"] = f"the changed family {family.name} was not checked"
     else:
-        own = family.cas_verifier in _SYMPY_VERIFIERS
         try:
             ok, msg = family.cas_verifier()
-            if own:
+            if _is_built_in(family):
                 status, decided_by = "decided", "sympy"
                 prov["trust_class"] = "heuristic"
                 msg = f"SymPy simplifies to zero {msg}"
@@ -1231,6 +1260,9 @@ def _fallback_verify_family_without_sympy(
     ``assumed``.
     """
     from fractions import Fraction
+
+    if not _is_built_in(family):
+        return (True, "assumed", f"the recurrence of {family.name} was not checked")
 
     if family.name == "MonomialPower":
         for x in (Fraction(1, 3), Fraction(-7, 5), Fraction(11, 4)):
@@ -1365,6 +1397,12 @@ def _fallback_verify_polynomial_scheme_without_sympy(
         return ("tested", "sample points", prov)
     # clenshaw fallback
     assert family is not None
+    if not _is_built_in(family):
+        prov["cas_summary"] = (
+            f"the backward recurrence of {family.name} was not checked"
+        )
+        prov["reason"] = _not_the_built_in(family)
+        return ("assumed", None, prov)
     if family.name == "FourierCosSin":
         for phi in (0.43, -1.17):
             c_phi, s_phi = math.cos(phi), math.sin(phi)
@@ -1404,6 +1442,10 @@ def _fallback_verify_polynomial_scheme_without_sympy(
     prov["cas_summary"] = f"the backward recurrence of {family.name} was not checked"
     prov["reason"] = "SymPy is not installed to check the backward recurrence"
     return ("assumed", None, prov)
+
+
+#: The built-in families whose backward recurrence SymPy checks below.
+_CLENSHAW_CHECKED = ("FourierCosSin", "ChebyshevT", "ChebyshevU", "LegendreP")
 
 
 def _verify_polynomial_scheme(
@@ -1498,7 +1540,18 @@ def _verify_polynomial_scheme(
         )
     elif scheme == "clenshaw":
         assert family is not None
-        if family.name == "FourierCosSin":
+        if not _is_built_in(family) or family.name not in _CLENSHAW_CHECKED:
+            status, decided_by = "assumed", None
+            del prov["trust_class"]
+            prov["reason"] = (
+                f"no check is written for the family {family.name}"
+                if _is_built_in(family)
+                else _not_the_built_in(family)
+            )
+            prov["cas_summary"] = (
+                f"the backward recurrence of {family.name} was not checked"
+            )
+        elif family.name == "FourierCosSin":
             phi = sp.Symbol("phi", real=True)
             c_phi = sp.cos(phi)
             s_phi = sp.sin(phi)
@@ -1535,13 +1588,6 @@ def _verify_polynomial_scheme(
             prov["cas_summary"] = (
                 "SymPy simplifies the difference to zero for p = 1..5, and no "
                 "longer sum is checked"
-            )
-        elif family.name not in ("ChebyshevT", "ChebyshevU", "LegendreP"):
-            status, decided_by = "assumed", None
-            del prov["trust_class"]
-            prov["reason"] = f"no check is written for the family {family.name}"
-            prov["cas_summary"] = (
-                f"the backward recurrence of {family.name} was not checked"
             )
         else:
             for deg in range(1, 6):

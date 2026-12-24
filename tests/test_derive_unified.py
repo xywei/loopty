@@ -474,7 +474,7 @@ def test_verb_recurrence_all_solvers() -> None:
         domain=(0.5, 4.0),
         tol=1e-10,
     )
-    assert _audited(d_olver) == "tested"
+    assert _audited(d_olver) == "assumed"
 
     # Wave C: PDE-Taylor symbolic recurrence (requires optional sympy)
     if importlib.util.find_spec("sympy") is not None:
@@ -700,7 +700,7 @@ def test_verb_factor_all_methods() -> None:
                 "legendre", method="christoffel_darboux", degree=6
             )
         )
-        == "tested"
+        == "assumed"
     )
 
     # Wave B accuracy: ozaki
@@ -809,7 +809,7 @@ def test_verb_integrate_and_parallelize_math_all_methods() -> None:
 
     assert (
         _audited(derive(_seed_kernel).integrate("legendre", method="golub_welsch", n=6))
-        == "tested"
+        == "assumed"
     )
     for m in ("filon", "levin"):
         assert (

@@ -2059,7 +2059,12 @@ def olver_recurrence(
             "normalization": normalization,
         },
     )
-    ok, all_facts = _verify_kernel_isl(olver_kernel, extra_facts=(fact,))
+    computes = _kernel_fact(
+        name,
+        f"{name} computes the minimal solution of the recurrence for the orders "
+        f"0..{m}, by Olver's method",
+    )
+    ok, all_facts = _verify_kernel_isl(olver_kernel, extra_facts=(fact, computes))
     return SeriesDerivationResult(
         kernel=olver_kernel,
         tier="ACCURACY_RESCUE",

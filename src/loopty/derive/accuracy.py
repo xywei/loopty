@@ -645,6 +645,10 @@ def _cells_fact(name: str, old: Any, new: Any, said: Mapping[str, Any]) -> Any:
     )
 
 
+#: Why the numbers of a kernel over a changed matrix are assumed.
+_ENTRIES_ONLY = "the entries were compared, and the kernel itself was not run"
+
+
 def _values_fact(
     name: str,
     old: Any,
@@ -652,7 +656,6 @@ def _values_fact(
     statement: str,
     prov: Mapping[str, Any],
     said: Mapping[str, Any],
-    measured: float | None,
     *,
     adjust: Callable[[dict[str, Any]], None] | None = None,
     slack: float = 0.0,
@@ -666,14 +669,8 @@ def _values_fact(
     seen = Comparison(reason=not_compared or "there is no kernel to compare with")
     if old is not None and not not_compared:
         seen = compare(old, new, adjust=adjust, slack=slack)
-    by = "random numbers" if measured is None else "comparison of the entries"
-    if measured is not None:
-        seen = Comparison(1, measured, agree=True)
-        words = (
-            f"the entries were compared in floating point, largest difference "
-            f"{measured:.1e}, and the kernel itself was not run"
-        )
-    elif seen.agree:
+    by = "random numbers"
+    if seen.agree:
         words = (
             f"compared with {old.name} on {seen.runs} drawn inputs, largest "
             f"difference {seen.worst:.1e}, and not proved"
@@ -712,7 +709,6 @@ def _verify_and_wrap(
     higham_report: Mapping[str, Any],
     statement: str,
     claims: Sequence[Any] = (),
-    measured: float | None = None,
     adjust: Callable[[dict[str, Any]], None] | None = None,
     slack: float = 0.0,
     not_compared: str = "",
@@ -731,9 +727,8 @@ def _verify_and_wrap(
     writes down: ``new_term`` is compared with ``origin`` on drawn inputs, and the fact
     is tested, or assumed where they differ or there is no ``origin``. ``adjust`` and
     ``slack`` go to :func:`~loopty.verify.same_values.compare`, and ``not_compared``
-    says why the two kernels are not to be compared. ``measured`` is the difference
-    that was found where the numbers were compared before, with no kernel to compare
-    with. What isl decided is a fact of its own, and says nothing of the numbers.
+    says why the two kernels are not to be compared. What isl decided is a fact of its
+    own, and says nothing of the numbers.
     ``claims`` are facts that something else did decide, such as an error bound.
     """
     from loopty.schedule.helpers import IllegalCast
@@ -777,7 +772,6 @@ def _verify_and_wrap(
             statement,
             prov,
             said,
-            measured,
             adjust=adjust,
             slack=slack,
             not_compared=not_compared,
@@ -4486,7 +4480,7 @@ def equilibrate(
                 f"{knl.term.name} multiplies by the scaled entries and their scales"
             ),
             claims=(eq_pair.certificate,),
-            measured=eq_pair.max_composition_rel_err,
+            not_compared=_ENTRIES_ONLY,
             provenance=dict(eq_pair.certificate.provenance),
             notes=eq_pair.summary(),
             same_loops=False,
@@ -4522,7 +4516,7 @@ def equilibrate(
                 f"{knl.term.name} multiplies by the scaled entries and their scales"
             ),
             claims=(eq_single.certificate,),
-            measured=eq_single.max_reconstruction_rel_err,
+            not_compared=_ENTRIES_ONLY,
             provenance=dict(eq_single.certificate.provenance),
             notes=eq_single.summary(),
             same_loops=False,

@@ -1724,12 +1724,19 @@ def christoffel_darboux(
             "certificate_uses": len(cert_info["certificate"]),
         },
     )
+    sum_fact = _make_fact(
+        "derive-transform",
+        f"christoffel_darboux:{fam.name}:deg{n_deg}",
+        f"the kernel computes the sum of p_k(x) p_k(y) / h_k over k = 0..{n_deg} for "
+        f"{fam.name}, by the Christoffel-Darboux identity",
+        provenance={"family": fam.name, "degree": n_deg, "mode": mode},
+    )
     evidence = TransformEvidence(
         name="christoffel_darboux",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
         verified=bool(ind_ok),
         max_error_bound=max(favard_err, 1e-14),
-        ledger_facts=(*isl_facts, ind_fact),
+        ledger_facts=(*isl_facts, ind_fact, sum_fact),
         summary=(
             f"Christoffel-Darboux O(n)->O(1) compaction for {fam.name} "
             f"(degree={n_deg}, near_diag_eps={eps_guard:g}, Kahan EFT ab-cd)"
@@ -2662,25 +2669,31 @@ def golub_welsch(
     gw_fact = _make_fact(
         "golub-welsch-gauss-rule",
         f"golub_welsch_{fam.name}_n{n}",
-        f"the {n} weights for {fam.name} add up to the integral of 1 to "
-        f"{moment_err:.1e} in floating point. No other moment was compared: that the "
-        f"rule is exact up to degree {2 * n - 1} is from Golub and Welsch (1969)",
+        f"the {n} weights for {fam.name} add up to the h(0)/p0^2 that the family "
+        f"states, to {moment_err:.1e} in floating point. Nothing here compares that "
+        "number, or any other moment, with an integral",
         status=Status.TESTED if moment_err <= 1e-13 else Status.REFUTED,
         decided_by="comparison in floating point",
         provenance={
             "family": fam.name,
             "n": n,
-            "degree_of_exactness": 2 * n - 1,
             "mu0": mu0,
             "moment0_rel_error": moment_err,
         },
+    )
+    exact_fact = _make_fact(
+        "gauss-rule-exactness",
+        f"golub_welsch_{fam.name}_n{n}",
+        f"the rule for {fam.name} integrates polynomials up to degree {2 * n - 1} "
+        "exactly in exact arithmetic (Golub and Welsch, 1969)",
+        provenance={"family": fam.name, "degree_of_exactness": 2 * n - 1},
     )
     evidence = TransformEvidence(
         name="golub_welsch",
         tier=SoundnessTier.EXACT.value,
         verified=bool(moment_err <= 1e-13),
         max_error_bound=max(moment_err, 1e-14),
-        ledger_facts=(*isl_facts, gw_fact),
+        ledger_facts=(*isl_facts, gw_fact, exact_fact),
         summary=(
             f"Golub-Welsch {n}-point Gaussian quadrature for {fam.name} "
             f"(exact for polynomials up to degree {2 * n - 1})"

@@ -460,9 +460,7 @@ class Derivation:
                     facts=(
                         *step.facts,
                         _cells_fact(step.name, old, new_term, said),
-                        _values_fact(
-                            step.name, old, new_term, step.summary, {}, said, None
-                        ),
+                        _values_fact(step.name, old, new_term, step.summary, {}, said),
                     ),
                 )
 

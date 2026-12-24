@@ -341,21 +341,16 @@ def _regimes(second: float, tol: float) -> Case:
     return facts
 
 
-def _family(kind: str) -> Case:
-    """Legendre's recurrence, or the same with one coefficient off."""
+def _family() -> Case:
+    """Christoffel-Darboux for Legendre, or the same with one coefficient off."""
 
     def facts(wrong: bool) -> Iterable[Any]:
-        from loopty.derive.predicates import (
-            christoffel_darboux,
-            golub_welsch,
-            orthogonal_family,
-        )
+        from loopty.derive.predicates import christoffel_darboux, orthogonal_family
 
         family = orthogonal_family("legendre")
         if wrong:
             family = replace(family, C=lambda k: 1.5 * k / (k + 1))
-        derive = golub_welsch if kind.startswith("golub") else christoffel_darboux
-        return derive(family).evidence.ledger_facts
+        return christoffel_darboux(family).evidence.ledger_facts
 
     return facts
 
@@ -374,7 +369,7 @@ PLANTED: dict[str, Case] = {
         good="k.sizes.n - 1 - k.i", bad="0 * k.i", step="s.affine({k.i: @@})",
     ),
     "buildable": _of_step("require_buildable"),
-    "christoffel-darboux-induction": _family("christoffel-darboux-induction"),
+    "christoffel-darboux-induction": _family(),
     "definedness": _of_kernel(
         ">=", ">", "t: Arr[Fin[n], Real]", "for i in Fin[n]:", "    if i @@ 0:",
         "        t[i] = x[i]", "    y[i] = t[i]",
@@ -408,7 +403,6 @@ PLANTED: dict[str, Case] = {
     "equilibrate-approx": _equilibrate_approx,
     "exactness": _of_step("parallel_reduce"),
     "fusion": _fused,
-    "golub-welsch-gauss-rule": _family("golub-welsch-gauss-rule"),
     "host-independence": _host,
     "implementation-match": _of_step("implement"),
     "in-bounds": _of_kernel("i", "i + 1", "for i in Fin[n]:", "    y[i] = x[@@]"),
@@ -516,6 +510,7 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "branchless-bsearch-depth", "carlson-duplication-bound",
         "chebyshev-economization-bound", "continued-fraction-lentz",
         "de-tanh-sinh-quadrature", "derive.accuracyrescue", "derive.exact",
+        "gauss-rule-exactness",
         "hermitian-symmetry-dft", "hermitian-symmetry-two-real-dft",
         "horner-synthetic-division", "olver-truncation-bound", "qr-conditioning-rescue",
         "semiring-homomorphism", "sequence-acceleration", "shewchuk-eft-sign",
@@ -524,11 +519,17 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     **dict.fromkeys((
         "batch-lift", "derivation", "derive-clenshaw", "derive-estrin", "derive-horner",
         "derive-paterson-stockmeyer", "derive-recurrence", "derive-transform",
-        "derive-bound", "derive-cells", "fold-symmetric", "fold-symmetric-cells",
-        "pack-bijection", "pack-tail-zero", "quant-equivalence", "quant-error-bound",
+        "derive-cells", "fold-symmetric", "fold-symmetric-cells", "pack-bijection",
+        "pack-tail-zero", "quant-equivalence", "quant-error-bound",
         "split-complex", "split-complex-cells", "tabulation-bound",
         "waterfall-disjoint",
     ), _CHECKED),
+    "derive-bound":
+        "intervals decide it for a function loopty knows; for a caller's function it "
+        "is tested or assumed, so nothing a caller gives makes a decided one false",
+    "golub-welsch-gauss-rule":
+        "the weights are h(0)/p0^2 times the squares of a unit vector, so they add up "
+        "to that for every family; what the rule integrates is gauss-rule-exactness",
     **dict.fromkeys((
         "assumption", "implementation", "implementation-output",
         "storage-call-contract",
