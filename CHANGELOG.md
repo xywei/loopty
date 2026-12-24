@@ -79,6 +79,8 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **A derived kernel takes its arguments by place, as the kernel it comes from does**
+  (#889). `derive(f).stabilize(...).kernel(x, y)` failed with an error about `queue=`.
 - **`mma_tile` over `float32` arrays makes a program** (#804). The step was accepted,
   and `emit_code` then failed. The factors are rounded to `float16` or `bfloat16`, and
   the ledger says so.
