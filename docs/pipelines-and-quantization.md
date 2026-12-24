@@ -93,6 +93,50 @@ of range is refused. A build with `fast_math=True` may differ all the same.
 A buffer is scaled only if nobody can tell. An output is refused, and so is a stage that
 squares the buffer, or reads it where no table can give the power back.
 
+## Leaving out a transpose
+
+A stage that only copies an array into another layout is easy to write and to read. It
+does not have to run. `propagate_layouts()` lets the stage before it write the new layout
+at once:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Pipeline, dims, kernel, reduce_sum
+
+(n,) = dims("n",)
+f32 = np.float32
+Points = Arr[Fin[n], Fin[3], f32]
+Tiles = Arr[Fin[(n + 7) // 8], Fin[3], Fin[8], f32]
+
+@kernel
+def shift(x: Points, u: Points):
+    for i, c in u.dom:
+        u[i, c] = x[i, c] - 0.5
+
+@kernel
+def to_tiles(u: Points, v: Tiles):
+    for g, c, t in v.dom:
+        v[g, c, t] = u[8 * g + t, c] if 8 * g + t < n else 0.0
+
+@kernel
+def squares(v: Tiles, y: Arr[Fin[(n + 7) // 8], Fin[8], f32]):
+    for g, t in y.dom:
+        y[g, t] = reduce_sum(v[g, c, t] * v[g, c, t] for c in Fin[3])
+
+pipe = Pipeline("norms", [shift, to_tiles, squares], inputs=("x",), outputs=("y",))
+pipe = pipe.propagate_layouts()   # shift, squares
+print(pipe.stages[0].schedule.term.stmts[0].assignee)
+# u[i // 8, c, i % 8]
+```
+
+The zeros at the end of the last tile stay: `v` starts as zeros now. isl checks that the
+copy is one cell for one cell, and that every access of `shift` is now at the cell that
+the copy would have brought it to.
+
+A copy that somebody needs is refused, with the reader: `propagate_layouts cannot leave
+out to_tiles: norm reads u in the old layout`. So is one whose source or whose zeros the
+caller sees. Pass `stages=["to_tiles"]` to choose the copies.
+
 ## Checked kernel fusion
 
 `loopty.fusion` fuses producer–consumer `@kernel` pairs (`fuse_kernels`) or

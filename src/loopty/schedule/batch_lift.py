@@ -239,10 +239,13 @@ class TermKernel:
         return refined
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Run compiled C on the arguments, by place or by name as in the source."""
+        from loopty.backends.compiled import _bind_positional_args
         from loopty.schedule import Schedule
 
-        compiled = Schedule(self, target="c").compiled()
-        return compiled(*args, **kwargs)
+        names = tuple(name for name, _ in self._term.params)
+        given = _bind_positional_args(names, args, kwargs, f"{self.__name__}()")
+        return Schedule(self, target="c").compiled()(**given)
 
     def __repr__(self) -> str:
         return f"<kernel {self.__name__} at {self.where}>"
