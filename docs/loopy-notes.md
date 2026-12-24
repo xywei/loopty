@@ -959,7 +959,7 @@ an integer assignment it is not. A power with an integer exponent other than
 `0`, `1` or `2` is a call of a `loopy_pow_<base>_<exponent>` loopy defines in a
 preamble tagged `07_...`, which multiplies repeatedly and rounds at every
 step, where numpy calls the C library's `pow` (or `powf`) with the exponent
-converted; the definition's signature names `int32_t`, and loopy includes
+converted; the definition's signature names `int64_t`, and loopy includes
 `stdint.h` in a preamble tagged `10_stdint`, which sorts after it. A floating
 exponent is a call of `pow`, and loopy includes no `math.h` for it.
 
