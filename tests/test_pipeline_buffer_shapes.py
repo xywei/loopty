@@ -51,8 +51,8 @@ def test_two_shapes_are_refused_with_the_smallest_size_where_they_differ() -> No
         ValueError,
         match=re.escape(
             "chain: the buffer 't' has shape ((n + 3) // 4,) (from stage 'down' param "
-            "'t'), and stage 'up' declares 't' with shape (n,). The lengths of axis 0 are "
-            "1 and 2 at n = 2. They agree only for n = 0 and 1."
+            "'t'), and stage 'up' declares 't' with shape (n,). The lengths of axis 0 "
+            "are 1 and 2 at n = 2. They agree only for n = 0 and 1."
         ),
     ):
         chain(down, up, size_hints={"n": 1})

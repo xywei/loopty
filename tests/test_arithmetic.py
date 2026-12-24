@@ -30,7 +30,16 @@ import pymbolic.primitives as prim
 import pytest
 from lanky.prelude import Bool, Int, Nat, Real
 
-from loopty import Arr, Fin, Schedule, TraceError, kernel, program, reduce_sum
+from loopty import (
+    Arr,
+    Fin,
+    Schedule,
+    TraceError,
+    dims,
+    kernel,
+    program,
+    reduce_sum,
+)
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.backends.lower import LoweringError, numpy_dtype
 from loopty.ir.contract import (
@@ -4429,3 +4438,23 @@ def test_an_integer_inside_a_float_expression_is_right_on_a_device():
     queue.finish()
     np.testing.assert_allclose(given["y"].get(), native["y"], rtol=1e-14)
     np.testing.assert_allclose(given["z"].get(), native["z"], rtol=1e-6)
+
+
+def test_the_imaginary_part_of_a_real_kernel() -> None:
+    """An OpenCL kernel with complex numbers and no complex array (#847)."""
+    (n,) = dims("n")
+
+    @kernel
+    def part(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = (x[i] * (1j * x[i])).imag
+
+    x, y = np.arange(4.0), np.zeros(4)
+    assert "cdouble_rmul(x[i], " in emit_code(part, target="opencl")
+    cl = pytest.importorskip("pyopencl")
+    try:
+        queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+    except cl.Error as error:
+        pytest.skip(f"no OpenCL device: {error}")
+    LoopyExecutor(queue=queue).run(part, x=x, y=y)
+    np.testing.assert_array_equal(y, x * x)

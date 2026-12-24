@@ -4,6 +4,56 @@ All notable changes to loopty are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [PEP 440](https://peps.python.org/pep-0440/).
 
+## [0.16.1] - 2026-12-23
+
+Only fixes. Each of these faults gave wrong numbers without a message, or a kernel that
+did not build.
+
+### Fixed
+
+- **A repacked kernel ran its statements in another order** (#870).
+  `RowBlockLayout.remap_kernel` gave each statement of a loop a loop of its own, so
+  `y[i] = a[i, 0] + z[i]; z[i + 1] = 2 * y[i]` read values of `z` that were not there
+  yet, and gave wrong numbers without a message. The statements now stay in one loop.
+- **`fuse_kernels` had the same fault**, and `Pipeline.fuse_stages` with it. It also
+  wrote the producer out behind a statement that had overwritten what the producer
+  reads, or where the producer stores only under a condition on the data. The first is
+  right now, the others are refused, and the message names the two instances.
+- **`Pipeline.prune_dead_slices` dropped rounds that were still needed** where a loop
+  carries a value: of `y[i] = y[i - 1] + x[i]` it kept only the rows asked for. Such a
+  stage now runs whole.
+- Both checks are the one that schedule steps have (`loopty.schedule.rewrites`): isl
+  compares the new kernel with the old one, and a difference is refused.
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
+  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
+  read and wrote past its end. The shapes are compared for all sizes now, for every
+  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
+  1.` A stage with its own name for the length takes the one that the buffer has, also
+  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
+  smaller than its shape.
+- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+  was taken for `2*(n//3)`.
+- **`size_hints` no longer decide how much of an array is computed** (#872,
+  `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
+  compiled pipeline computed the first 3 elements and said nothing. The arrays decide
+  now, on every target. Arrays that disagree are refused, also by a compiled C or
+  WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
+  n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
+  it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
+- **Kernels can be traced, checked and run in several threads at once** (#886). Before,
+  loops, sums, calls and `require()` of one body could go to the trace of another
+  thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
+  and the compiled kernel then gave wrong numbers.
+- **OpenCL kernels with a complex number and no complex array build** (#847), such as
+  `y[i] = (x[i] * (1j * x[i])).imag`.
+- **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
+  `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
+  told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
+  `__dmul_rn`, which are never fused, also when you compile the text yourself. The builds
+  that loopty makes have `-fmad=false` as well. Such a kernel can be slower than before.
+  Other kernels are written as they were.
+
 ## [0.16.0] - 2026-12-23
 
 This release introduces `loopty.derive` (including composable Ozaki I INT8-VNNI → FP64
