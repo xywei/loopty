@@ -1460,7 +1460,13 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
-        from loopty.ir.contract import argument_array, stored_number
+        from loopty.ir.contract import (
+            agreed_sizes,
+            argument_array,
+            array_lengths,
+            given_sizes,
+            stored_number,
+        )
 
         if self._before_first is not None:
             before, self._before_first = self._before_first, None
@@ -1514,6 +1520,8 @@ class NativeCKernel:
             if not has_overrides:
                 self._verify_size_consistency(unwrapped)
             sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
+            lengths = array_lengths(self._term_params, kwargs)
+            agreed_sizes(self.name, lengths, given_sizes(kwargs))
 
         if self._size_conditions:
             from loopty.ir.contract import resolve_sizes

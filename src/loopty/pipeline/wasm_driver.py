@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -288,6 +289,7 @@ class WasmPipelineModule:
     size_params: tuple[str, ...] = ()
     loop_count_params: tuple[str, ...] = ()
     _size_hints: dict[str, int] = field(default_factory=dict, repr=False)
+    _pipeline: Any = field(default=None, repr=False)
 
     @property
     def size_bytes(self) -> int:
@@ -377,16 +379,12 @@ class WasmPipelineModule:
         )
 
     def _collect_scalars_and_sizes(
-        self, kwargs: Mapping[str, Any]
+        self, kwargs: Mapping[str, Any], inferred: Mapping[str, int]
     ) -> list[tuple[str, int | float, str]]:
         import numpy as np
 
         from loopty.ir.contract import stored_number
 
-        inferred = dict(self._size_hints)
-        for sname in (*self.size_params, *self.loop_count_params):
-            if sname in kwargs:
-                inferred[sname] = int(kwargs[sname])
         items: list[tuple[str, int | float, str]] = []
         for pname, dt_name in self.scalar_params:
             if pname not in kwargs:
@@ -406,6 +404,35 @@ class WasmPipelineModule:
                 )
             items.append((sname, int(inferred[sname]), "num"))
         return items
+
+    def _shapes_at(self, sizes: Mapping[str, int]) -> dict[str, tuple[int, ...]]:
+        """The shape of every buffer at ``sizes``, refused where its slot is smaller.
+
+        The module's memory is laid out when it is compiled, for ``size_hints``.
+        """
+        pipeline = self._pipeline
+        shapes = {
+            name: tuple(_eval_extent(ax, sizes) for ax in declared)
+            for name, declared in pipeline._buffer_shapes.items()
+        }
+        shapes.update(
+            (name, shape)
+            for name, _nbytes, _dtype, shape, _stage
+            in _pipeline_kernel_temp_specs(pipeline, sizes)
+        )
+        for slot in self.arena_layout.slots:
+            shape = shapes.get(slot.name)
+            need = math.prod(shape or ()) * _DTYPE_ITEMSIZE.get(slot.dtype, 1)
+            if slot.shape and shape and need > slot.nbytes:
+                planned = {n: self._size_hints[n] for n in sizes if n in self._size_hints}
+                now = {n: sizes[n] for n in planned}
+                raise ValueError(
+                    f"{self.pipeline_name}: this module was compiled for {planned}, "
+                    f"where {slot.name} has {slot.nbytes} bytes. The arrays of this "
+                    f"call give {now}, where it needs {need}. Compile the pipeline "
+                    f"with size_hints={now}"
+                )
+        return shapes
 
     def _writeback_outputs(
         self, outputs: Mapping[str, Any], kwargs: Mapping[str, Any]
@@ -436,7 +463,9 @@ class WasmPipelineModule:
 
         sig = self.exports[self.entry_name]
         layout = self.arena_layout
-        scalar_and_size_args = self._collect_scalars_and_sizes(kwargs)
+        sizes = self._pipeline.call_sizes(kwargs, self._size_hints)
+        shapes = self._shapes_at(sizes)
+        scalar_and_size_args = self._collect_scalars_and_sizes(kwargs, sizes)
 
         if not self.weight_table_arg:
             bound: dict[str, Any] = {
@@ -455,7 +484,7 @@ class WasmPipelineModule:
                 bound[slot.name] = (
                     self._coerce_slot_array(slot, kwargs[slot.name])
                     if slot.name in kwargs
-                    else np.zeros(slot.shape, dtype=np.dtype(slot.dtype))
+                    else np.zeros(shapes[slot.name], dtype=np.dtype(slot.dtype))
                 )
             for name, val, _wt in scalar_and_size_args:
                 bound[name] = val
@@ -471,11 +500,6 @@ class WasmPipelineModule:
                     f"{slot.name!r}"
                 )
             raw_b = self._coerce_slot_array(slot, kwargs[slot.name]).tobytes(order="C")
-            if len(raw_b) > slot.nbytes:
-                raise ValueError(
-                    f"argument {slot.name!r} has {len(raw_b)} bytes, "
-                    f"exceeding static slot size {slot.nbytes} bytes"
-                )
             arena_buf[slot.offset : slot.offset + len(raw_b)] = np.frombuffer(
                 raw_b, dtype=np.uint8
             )
@@ -484,10 +508,9 @@ class WasmPipelineModule:
                 raw_b = self._coerce_slot_array(slot, kwargs[slot.name]).tobytes(
                     order="C"
                 )
-                if len(raw_b) <= slot.nbytes:
-                    arena_buf[slot.offset : slot.offset + len(raw_b)] = np.frombuffer(
-                        raw_b, dtype=np.uint8
-                    )
+                arena_buf[slot.offset : slot.offset + len(raw_b)] = np.frombuffer(
+                    raw_b, dtype=np.uint8
+                )
 
         out_arena = _run_pipeline_arena_wasm(
             self.module, self.entry_name, arena_buf, layout=layout,
@@ -496,9 +519,9 @@ class WasmPipelineModule:
         )
         outputs: dict[str, Any] = {
             slot.name: np.frombuffer(
-                out_arena[slot.offset : slot.offset + slot.nbytes].tobytes(),
-                dtype=np.dtype(slot.dtype),
-            ).reshape(slot.shape).copy()
+                out_arena.tobytes(), dtype=np.dtype(slot.dtype),
+                count=math.prod(shapes[slot.name]), offset=slot.offset,
+            ).reshape(shapes[slot.name]).copy()
             for slot in layout.output_slots
         }
         self._writeback_outputs(outputs, kwargs)
@@ -1133,7 +1156,9 @@ def _emit_driver_internal(
     tuple[str, ...],
     dict[str, int],
 ]:
-    from loopty.pipeline.arena import LoopStage
+    import numpy as np
+
+    from loopty.pipeline.arena import BufferSpec, LoopStage, _stop_where_outgrown
 
     if not entry_name.isidentifier():
         raise ValueError(
@@ -1228,6 +1253,16 @@ def _emit_driver_internal(
         f"  /* Static {layout.alignment}-byte-aligned Wasm arena: "
         f"{layout.total_bytes} B total (scratch {layout.scratch_bytes} B vs naive "
         f"{layout.naive_scratch_bytes} B) */",
+        *_stop_where_outgrown(pipeline, {
+            slot.name: (
+                BufferSpec(
+                    slot.name, pipeline._buffer_shapes[slot.name], np.dtype(slot.dtype)
+                ),
+                slot.nbytes,
+            )
+            for slot in layout.slots
+            if slot.shape and slot.name in pipeline._buffer_shapes
+        }),
     ]
 
     def _emit_scratch_decls(base_subtract: int) -> None:
@@ -1440,7 +1475,7 @@ def compile_pipeline_wasm(
         unique_schedules=unique_schedules, weight_table_arg=weight_table_arg,
         module=wmod, pipeline_name=pipeline.name, scalar_params=scalar_params,
         size_params=size_params, loop_count_params=loop_count_params,
-        _size_hints=merged_sizes,
+        _size_hints=merged_sizes, _pipeline=pipeline,
     )
 
 

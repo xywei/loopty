@@ -1402,7 +1402,14 @@ def _bind_wasm_arguments(
     from pymbolic import evaluate
 
     from loopty.backends.executor import require_cells
-    from loopty.ir.contract import argument_array, resolve_sizes, stored_number
+    from loopty.ir.contract import (
+        agreed_sizes,
+        argument_array,
+        array_lengths,
+        given_sizes,
+        resolve_sizes,
+        stored_number,
+    )
 
     for p in sig.params:
         if p.is_pointer and p.name in supplied:
@@ -1413,6 +1420,9 @@ def _bind_wasm_arguments(
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}
     )
+    if term is not None:
+        lengths = array_lengths(dict(term.params), supplied)
+        sizes.update(agreed_sizes(sig.name, lengths, given_sizes(supplied)))
     if term is not None and term.size_conditions:
         from loopty.ir.size_conditions import check_size_conditions
 

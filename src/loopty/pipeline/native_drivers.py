@@ -149,13 +149,14 @@ class CompiledCPipeline:
         return self._invocation_count
 
     def _ensure_arena(self, sizes: Mapping[str, int]) -> tuple[Any, ArenaPlan]:
+        static_plan = self.compiled.for_sizes(sizes).static_arena_plan
         plan = (
-            self.compiled.static_arena_plan
-            if self.compiled.static_arena_plan is not None
+            static_plan
+            if static_plan is not None
             else self.pipeline.plan_arena(sizes=sizes, alignment=self.alignment)
         )
         required = plan.arena_bytes
-        if self.compiled.static_arena_plan is None and self.pipeline._scratch_specs:
+        if static_plan is None and self.pipeline._scratch_specs:
             required = max(
                 required,
                 self.pipeline._symbolic_arena_bytes(sizes, alignment=self.alignment),
@@ -173,9 +174,7 @@ class CompiledCPipeline:
         """Execute the pipeline in one C call using the persistent static arena."""
         import numpy as np
 
-        merged_hints = {**self.pipeline.size_hints, **self.size_hints}
-        inferred = dict(merged_hints)
-        inferred.update(self.compiled._infer_sizes(kwargs))
+        inferred = self.pipeline.call_sizes(kwargs, self.size_hints)
 
         # Auto-allocate omitted output arrays when their shapes are resolved.
         call_kwargs = dict(kwargs)
@@ -367,27 +366,6 @@ class CompiledOpenCLPipeline:
     def invocation_count(self) -> int:
         return self._invocation_count
 
-    def _infer_sizes(self, kwargs: Mapping[str, Any]) -> dict[str, int]:
-        import pymbolic.primitives as prim
-
-        inferred: dict[str, int] = {**self.pipeline.size_hints, **self.size_hints}
-        for sname in (*self.pipeline.size_params, *self.pipeline.loop_count_params):
-            if sname in kwargs:
-                inferred[sname] = int(kwargs[sname])
-        for name, shape_exprs in self.pipeline._buffer_shapes.items():
-            if name not in kwargs:
-                continue
-            arr = kwargs[name]
-            shape = getattr(arr, "shape", None)
-            if shape is None or len(shape) != len(shape_exprs):
-                continue
-            for ax_expr, dim_val in zip(shape_exprs, shape, strict=True):
-                if isinstance(ax_expr, prim.Variable):
-                    inferred.setdefault(ax_expr.name, int(dim_val))
-                elif isinstance(ax_expr, str) and ax_expr.isidentifier():
-                    inferred.setdefault(ax_expr, int(dim_val))
-        return inferred
-
     def _ensure_device_arena(self, sizes: Mapping[str, int]) -> _OpenCLArenaSlotCache:
         import numpy as np
         import pyopencl as cl
@@ -537,7 +515,7 @@ class CompiledOpenCLPipeline:
         from loopty.ir.term import ArrType
         from loopty.pipeline.arena import LoopStage, _validate_views
 
-        sizes = self._infer_sizes(kwargs)
+        sizes = self.pipeline.call_sizes(kwargs, self.size_hints)
         _validate_views(self.pipeline, sizes)
         slot_cache = self._ensure_device_arena(sizes)
 
@@ -867,6 +845,7 @@ def emit_cuda_driver(
         _format_c_literal,
         _numpy_dtype_to_c,
         _resolve_binding_c_offset,
+        _stop_where_outgrown,
     )
     from loopty.schedule import Schedule
     from loopty.verify.decided import check_basis
@@ -990,6 +969,10 @@ def emit_cuda_driver(
             f"{static_plan.arena_bytes} B (naive {static_plan.naive_scratch_bytes} B, "
             f"alignment {static_plan.alignment} B) */"
         )
+        body_lines += _stop_where_outgrown(pipeline, {
+            name: (spec, static_plan.allocations[name].nbytes)
+            for name, spec in pipeline._scratch_specs.items()
+        })
         for name, spec in pipeline._scratch_specs.items():
             alloc = static_plan.allocations[name]
             ctype = _numpy_dtype_to_c(spec.dtype or np.float64)

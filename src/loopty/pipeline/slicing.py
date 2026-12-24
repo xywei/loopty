@@ -927,7 +927,7 @@ def _prune_dead_slices(
                     if isinstance(node.count, int)
                     else int(hints.get(str(node.count), 4))
                 )
-                if loop_count <= 0:
+                if isinstance(node.count, int) and loop_count <= 0:
                     out_rev.append(node)
                     continue
                 last_expr = (
