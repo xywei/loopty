@@ -41,6 +41,9 @@ All notable changes to loopty are recorded here. The format follows
 
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
+- **A sum stored in the array it reads is no longer refuted where it has no terms**
+  (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
+  `n = 0`. A read of a cell that nothing wrote is refuted as before.
 
 ## [0.16.0] - 2026-12-23
 
