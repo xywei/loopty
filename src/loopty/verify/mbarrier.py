@@ -38,9 +38,10 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from lanky.ledger import Fact, Status, fact_id
+if TYPE_CHECKING:
+    from lanky.ledger import Fact
 
 __all__ = [
     "Barrier",
@@ -555,6 +556,8 @@ class BarrierReport:
         statement = (
             f"the barriers of {self.protocol.name} neither hang nor hand over a tile "
             "at a wrong time, for any number of rounds")
+        from lanky.ledger import Fact, Status, fact_id
+
         return Fact(
             id=fact_id("mbarrier-protocol", self.protocol.name),
             kind="mbarrier-protocol", statement=statement, term=None,
