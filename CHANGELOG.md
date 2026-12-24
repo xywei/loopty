@@ -35,6 +35,9 @@ All notable changes to loopty are recorded here. The format follows
 - **A compile-time size in array annotations, without silencing a checker** (#863,
   `docs/typing.md`): name it with `dims`, and give its value where it is a parameter,
   `tile_b: Const[int] = 8`. CI reads an example with ruff, basedpyright and mypy.
+- **`compile_c_bundle([first, second])` compiles many schedules into one C library**
+  (#863, `docs/host.md`), several at a time, and returns a handle for each, as
+  `compile_c()` does. Every kernel keeps its own flags. The library is kept on disk.
 
 ### Changed
 
