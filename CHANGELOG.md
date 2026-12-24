@@ -29,12 +29,21 @@ All notable changes to loopty are recorded here. The format follows
   If one is wrong, it says whether the compiler or loopty is at fault and which flag
   avoids it, and writes a small program that shows the fault without loopty.
   `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+- **`read_addresses(schedule)` lists the addresses in generated C, OpenCL or CUDA that
+  may leave their integer type** (#862, `loopty.verify.address_reader`). It reads the
+  text alone. `scripts/read_back.py --addresses` does this for every kernel here.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
 
 ### Changed
 
+- **OpenCL and CUDA count cells in 64 bits** (#862, `docs/device-runs.md`). Sizes, loop
+  counters and addresses are `long` in the generated text, and an OpenCL call takes
+  arrays with more than 2^31 cells, which it refused before. They stay `int` where isl
+  proves that they fit: for fixed sizes, and with `schedule.assume(k.n <= 4096)`, which
+  each call checks. If you launch printed OpenCL or CUDA text yourself, pass sizes as
+  64-bit integers now, unless the text says `int`.
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
   wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
   does not help: a loop that changes an array it reads, beside a condition with another
@@ -42,6 +51,11 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **CUDA computed addresses in 32 bits** (#862). An array with more than 2^31 cells was
+  read and written at wrong places, without an error. The prepared CUDA templates
+  (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
+  They now refuse a size that does not fit their `int` parameters. A CUDA call also
+  refuses sizes that its schedule does not allow; it did not check them.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 

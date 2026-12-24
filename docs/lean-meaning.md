@@ -354,6 +354,18 @@ the two apart, and C that differs from the kernel at a negative number is refuse
 `result.lean("matvec", {"m": 2, "n": 3})` writes the schedule and the C that was read as
 two programs for the Lean checker above, at the sizes given.
 
+OpenCL and CUDA text is not compared with the schedule. One thing about it is checked, by
+[another reader](../src/loopty/verify/address_reader.py) of the types in C, OpenCL C and
+CUDA C++:
+
+| Of the generated text | C | OpenCL, CUDA |
+|---|---|---|
+| the same steps as the schedule | compared, for all sizes | not covered |
+| no address leaves the type it is computed in | compared, for all sizes | tested only: `read_addresses(schedule)` lists each one that may |
+
+`read_addresses` takes the largest value of each size from isl, as the printer does, so a
+wrong bound there would pass both.
+
 `scripts/read_back.py` runs the comparison over every kernel of the standard library, the
 examples and the test kernels, and CI fails when one is refused or plain C is not read.
 

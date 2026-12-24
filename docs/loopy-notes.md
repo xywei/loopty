@@ -1032,10 +1032,11 @@ subscript with no division in its 32-bit index type; any other subscript is
 widened, a sum of loop variables and sizes in it included (`x[(i + n) // 2]`,
 #149, note 23). What the plan leaves in 32 bits, such a sum, stays there in a
 value and in a guard on the loops, as in a loop bound (`y[i] = i + n` past
-`2**31`, #162). The C target declares loop counters, sizes, offsets and strides
-in 64 bits (`targets.argument_dtype`, #810), so there these expressions are
-computed in 64. OpenCL and WebAssembly keep 32, and a call refuses an array with
-more cells than that counts. The interpreter's
+`2**31`, #162). The C, OpenCL and CUDA targets declare loop counters, sizes,
+offsets and strides in 64 bits (`widths.argument_dtype`, #810, #862), so there these
+expressions are computed in 64; OpenCL and CUDA keep 32 where isl bounds the value
+([large arrays](device-runs.md#large-arrays)). WebAssembly keeps 32, and a call
+refuses an array with more cells than that counts. The interpreter's
 functions (`sqrt`, `exp`, ...) are typed as numpy types them,
 and a call of anything else is not typed, nor is anything around it. On the
 OpenCL target a `float32` kernel that numpy computes partly in double is
