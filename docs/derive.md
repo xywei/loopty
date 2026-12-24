@@ -86,7 +86,7 @@ d.audit()
 
 ### 1. Goertzel–Clenshaw + Shift-Register `ring_buffer` + `compile_c`
 
-Eliminating `cos(m * phi)` / `sin(m * phi)` inside an azimuthal expansion via Clenshaw recurrence and compacting the recurrence history into two scalar shift registers (`Schedule.ring_buffer`) delivers a **4.47× speedup** in native C with **0 `REFUTED`** ISL obligations:
+Eliminating `cos(m * phi)` / `sin(m * phi)` inside an azimuthal expansion via Clenshaw recurrence and compacting the recurrence history into two scalar shift registers (`Schedule.ring_buffer`) leaves **0 `REFUTED`** ISL obligations:
 
 ```python
 from loopty import derive
