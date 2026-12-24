@@ -846,6 +846,49 @@ def source_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
     return result
 
 
+def reading_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
+    """The accesses of :func:`statement_accesses` that read, where they do.
+
+    An update reads the cell it writes, so it is listed as ``"acc"`` over the
+    statement's own domain. In ``t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])``
+    only the terms of the sum read ``t[0]``. They are listed as reads over the range
+    of the sum, and there are none where it is empty, so the ``"acc"`` is no read.
+    """
+    return tuple(
+        access
+        for access in statement_accesses(stmt, term)
+        if access[2] == "read"
+        or (access[2] == "acc" and not _reads_only_in_reductions(stmt))
+    )
+
+
+def _reads_only_in_reductions(stmt: Stmt) -> bool:
+    """Whether every read of the cell an update writes is in the body of a reduction."""
+    from lanky.terms import structurally_equal
+
+    from loopty.ir.trace import accesses_in, reductions_in
+
+    written = stmt.assignee
+
+    def reads(source: Any, *, into_reductions: bool) -> bool:
+        return any(
+            access.array == written.array
+            and structurally_equal(access.indices, written.indices)
+            for access in accesses_in(source, into_reductions=into_reductions)
+        )
+
+    if reads(stmt.expr, into_reductions=False):
+        return False
+    # The condition of a reduction can be read at more points than its body.
+    if any(
+        reads(reduction.clause, into_reductions=True)
+        for reduction in reductions_in(stmt.expr)
+        if reduction.clause is not None
+    ):
+        return False
+    return reads(stmt.expr, into_reductions=True)
+
+
 @dataclass(frozen=True)
 class LayoutRead:
     """One read the layout of a ragged array makes, which the source never spells."""
