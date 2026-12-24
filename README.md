@@ -37,7 +37,7 @@ from loopty import derive
 from loopty.derive import FourierCosSin, rules
 
 # Eliminate cos(m*phi)/sin(m*phi) via Goertzel-Clenshaw (EXACT), then compact
-# recurrence history into two scalar shift registers -> 4.47x native-C speedup, 0 REFUTED:
+# recurrence history into two scalar shift registers, 0 REFUTED:
 d = (
     derive(azimuthal_t2e)
     .evaluate("out", axis="m", method="clenshaw", family=FourierCosSin)
