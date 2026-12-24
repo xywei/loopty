@@ -196,7 +196,7 @@ def test_a_local_the_sum_reads_is_computed_once_per_point() -> None:
     once = "invariant_0 = (t[i] + -1.0 * centre) / scale;"
     assert once in code
     assert code.index(once) < code.index("for (int64_t k = 0;")
-    assert "acc_k = acc_k + c[k] * loopy_pow_float64_int32(invariant_0, k);" in code
+    assert "acc_k = acc_k + c[k] * loopy_pow_float64_int64(invariant_0, k);" in code
     assert "double invariant_0;" in code
 
 
@@ -321,8 +321,8 @@ def test_the_l2p_demo_computes_x_and_y_once_per_target() -> None:
     y = "invariant_1 = (ty[off_cnt[box] + target] + -1.0 * cy[box]) / rscale;"
     assert x in code and y in code
     term = next(line for line in code.splitlines() if "acc_a_1_b_1 + " in line)
-    assert "loopy_pow_float64_int32(invariant_0, a_1)" in term
-    assert "loopy_pow_float64_int32(invariant_1, b_1)" in term
+    assert "loopy_pow_float64_int64(invariant_0, a_1)" in term
+    assert "loopy_pow_float64_int64(invariant_1, b_1)" in term
     assert "rscale" not in term
 
 

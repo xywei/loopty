@@ -315,6 +315,8 @@ class CudaKernel:
             if not argument.array:
                 continue
             view = views[argument.name]
+            if not self._wide:
+                require_cells(argument.name, math.prod(view.shape), "this CUDA kernel")
             read[argument.name] = self._as_read(argument, view, device)
         sizes = self._sizes(read, given)
         self._check_assumed(sizes)
@@ -324,10 +326,6 @@ class CudaKernel:
             if argument.array:
                 view = read[argument.name]
                 self._check_layout(argument, view, sizes)
-                if not self._wide:
-                    require_cells(
-                        argument.name, math.prod(view.shape), "this CUDA kernel"
-                    )
                 value_of[argument.name] = np.uint64(view.pointer)
             elif argument.dtype.kind in ("i", "u", "b"):
                 value_of[argument.name] = argument.dtype.type(sizes[argument.name])

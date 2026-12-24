@@ -1781,7 +1781,7 @@ and the C and the OpenCL loopy generated computed both at every term of the
 triangle, two divisions and four loads per term:
 
 ```c
-acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int32((tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale, a_1) * ...
+acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int64((tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale, a_1) * ...
 ```
 
 The loop form of `contracted` was 1.37x plain loopy's on the H200 at order
@@ -1805,7 +1805,7 @@ invariant_0 = (tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale;
 invariant_1 = (ty[off_cnt[box] + target] + -1.0 * cy[box]) / rscale;
 for (int32_t a_1 = 0; a_1 <= 10; ++a_1)
   for (int32_t b_1 = 0; b_1 <= 10 + -1 * a_1; ++b_1)
-    acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int32(invariant_0, a_1) * ...
+    acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int64(invariant_0, a_1) * ...
 ```
 
 It runs on the kernel code is generated from, `Schedule.kernel` after every
