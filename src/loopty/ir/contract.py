@@ -376,13 +376,16 @@ def _parsed_length(declared: Any) -> Any:
 
 def _length_at(declared: Any, sizes: Mapping[str, int]) -> int | None:
     """A declared length at ``sizes``, or ``None`` where a size is missing."""
-    from lanky.terms import evaluate, free_variables
+    from lanky.terms import evaluate
+
+    from loopty.ir.flow import variables_in
 
     if isinstance(declared, int | np.integer):
         return int(declared)
-    if not free_variables(declared):
-        return int(evaluate(declared, {}))
-    return _evaluate_bound(declared, sizes)
+    names = set(variables_in(declared))
+    if not names <= set(sizes):
+        return None  # or a row of an array: its counts have a check of their own
+    return _evaluate_bound(declared, sizes) if names else int(evaluate(declared, {}))
 
 
 def _rounds(expr: Any) -> bool:
