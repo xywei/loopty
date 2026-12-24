@@ -71,16 +71,6 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
-- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
-  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
-  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
-  read and wrote past its end. The shapes are compared for all sizes now, for every
-  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
-  1.` A stage with its own name for the length takes the one that the buffer has, also
-  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
-  smaller than its shape.
-- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
-  was taken for `2*(n//3)`.
 - **`compile_c()` read past the end of an array that was shorter than its type states**
   (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
 - **A `Const[int]` in an element type or a domain has its value there** (#863). An index
@@ -97,6 +87,16 @@ All notable changes to loopty are recorded here. The format follows
   consumers waited for ever. It now also arrives. The kernel also lacked
   `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
   row. The new kernel has been compiled but has not run on a device yet.
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
+  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
+  read and wrote past its end. The shapes are compared for all sizes now, for every
+  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
+  1.` A stage with its own name for the length takes the one that the buffer has, also
+  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
+  smaller than its shape.
+- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+  was taken for `2*(n//3)`.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **A sum stored in the array it reads is no longer refuted where it has no terms**
