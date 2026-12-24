@@ -11,11 +11,11 @@ the Loopy in use. See [Running on loopy main](loopy-main.md).
 ## Run examples from a release
 
 In an activated Python 3.12 or 3.13 environment, install the package and
-check out its matching example files. For example, for version 0.6.0:
+check out its matching example files. For example, for version 0.16.1:
 
 ```sh
-python -m pip install "loopty==0.6.0" "lanky==0.6.0"
-git clone --branch v0.6.0 https://github.com/xywei/loopty.git
+python -m pip install "loopty==0.16.1"
+git clone --branch v0.16.1 https://github.com/xywei/loopty.git
 cd loopty
 lanky check examples/spmv.py
 loopty run examples/spmv.py
@@ -28,7 +28,7 @@ against its matching Lanky source, use the [README commands](../README.md#run-it
 ## The build cache
 
 `Schedule(k)` traces `k`, lowers its term to a loopy kernel, finds the
-dependences and cross-checks them with `loopty.flow`. After the trace, that
+dependences and cross-checks them with `loopty.ir.flow`. After the trace, that
 is a function of the term, the target and the layouts, and for a kernel of a
 few hundred operations it is seconds, in every process. loopty keeps it on
 disk and reads it back in the next process that schedules the same term:
@@ -55,7 +55,7 @@ disk and reads it back in the next process that schedules the same term:
   generation and the compiler; loopy keeps the generated code in its own
   cache.
 - `schedule.cached` says whether a schedule's start was read back;
-  `loopty.build_cache.clear()` empties the directory.
+  `loopty.backends.build_cache.clear()` empties the directory.
 
 A user's processes may share the directory: an entry is written to a
 temporary file and renamed into place. An entry is a pickle, and reading one
@@ -63,7 +63,7 @@ runs the code it names, so the directory must be yours alone. loopty makes
 the directory it creates readable and writable by you alone, and it uses
 only a directory that you own and no other user may write. It builds
 without the cache in any other and says so once, with a warning
-(`loopty.build_cache.UnsafeBuildCache`) that names the directory and the
+(`loopty.backends.build_cache.UnsafeBuildCache`) that names the directory and the
 fix, `chmod 700` or another directory. Do not point two users at one
 directory.
 
@@ -104,7 +104,7 @@ requirements for individual examples.
 
 ## CUDA (experimental)
 
-Install `loopty[cuda]` for `loopty.cuda`, which launches kernels through
+Install `loopty[cuda]` for `loopty.backends.cuda`, which launches kernels through
 NVIDIA's `cuda.core`. Building needs the CUDA toolkit's `nvcc` (a host
 compiler it accepts can be named in `LOOPTY_NVCC_CCBIN`). Only the Hopper
 example needs CUTLASS. From a checkout, run `python -m examples.cuda.hopper.cutlass`

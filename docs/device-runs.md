@@ -164,7 +164,7 @@ larger arrays.
 
 ### The argument contract, on the device
 
-The contract a call owes the term (`loopty.contract`) is checked where the
+The contract a call owes the term (`loopty.ir.contract`) is checked where the
 arrays are, with the host's messages. Only one count per check comes back,
 read after a single wait. A refused call reads back the few values its
 message names.
@@ -178,7 +178,7 @@ message names.
 | ragged rows: offsets start at 0, never decrease, end at the values' length, agree with the counts | one reduction |
 | two ragged arguments of a family, or an offsets argument beside one | one reduction where they are not one buffer |
 | no two arguments share storage where the kernel writes either | buffer extents, on the host |
-| scalars, sizes and shapes | the host, by the checks `run()` makes (`loopty.contract.shape_checks`) |
+| scalars, sizes and shapes | the host, by the checks `run()` makes (`loopty.ir.contract.shape_checks`) |
 
 The checks are plain pyopencl reductions and elementwise kernels. They wait
 for the data, so a checked call waits for the queue before it launches.

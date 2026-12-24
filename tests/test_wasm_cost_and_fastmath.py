@@ -550,7 +550,7 @@ def test_fast_math_ledger_facts_document_policy_and_ulp_bounds() -> None:
     f_exact = fast_math_facts(s_exact)
     assert len(f_exact) == 1
     assert f_exact[0].kind == "exactness"
-    assert f_exact[0].status is Status.DECIDED
+    assert f_exact[0].status is Status.ASSUMED
     assert f_exact[0].provenance["exactness"] == "exact"
     assert f_exact[0].provenance["allow_fma"] is False
     assert f_exact[0].provenance["max_ulp"] == pytest.approx(0.5)
@@ -561,7 +561,7 @@ def test_fast_math_ledger_facts_document_policy_and_ulp_bounds() -> None:
     # 1 summary policy fact + per-op facts for expf and tanhf
     assert len(f_approx) >= 3
     summary_fact = f_approx[0]
-    assert summary_fact.status is Status.DECIDED
+    assert summary_fact.status is Status.ASSUMED
     assert summary_fact.provenance["exactness"] == "approx"
     assert summary_fact.provenance["fast_transcendentals"] is True
     assert summary_fact.provenance["max_ulp"] == pytest.approx(4.0)

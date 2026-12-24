@@ -51,6 +51,7 @@ from loopty import (
     reduce_sum,
 )
 from loopty.derive._core import DerivationRefusal, SoundnessTier
+from loopty.derive._evidence import Checked
 from loopty.math import cast, sqrt, where
 from loopty.verify.typing import decided_facts, refuted_text
 
@@ -79,7 +80,7 @@ N, M, K, P = dims("N M K P")
 
 
 @dataclass(frozen=True)
-class TransformEvidence:
+class TransformEvidence(Checked):
     """Structured soundness and verification evidence for a Wave F derivation.
 
     Attributes
@@ -89,8 +90,9 @@ class TransformEvidence:
     tier:
         Soundness tier: ``"Exact"``, ``"AccuracyRescue"``, or ``"BoundedApprox"``.
     verified:
-        Whether no ISL obligation is refuted. It says nothing of the mathematics:
-        ``ledger_facts`` do.
+        Read off ``ledger_facts``. True only if a check that ran covers the claim and
+        none failed (:class:`~loopty.derive._evidence.Checked`). An ``assumed`` claim
+        gives False, with a ``refuted_count`` of 0.
     max_error_bound:
         The approximation error the transform claims (``0.0`` for ``"Exact"``
         or ``"AccuracyRescue"`` over exact reals; finite positive float for
@@ -107,7 +109,6 @@ class TransformEvidence:
 
     name: str
     tier: str
-    verified: bool
     max_error_bound: float | None = None
     ledger_facts: tuple[Any, ...] = ()
     summary: str = ""
@@ -210,7 +211,6 @@ def _build_evidence(
     return TransformEvidence(
         name=name,
         tier=tier,
-        verified=True,
         max_error_bound=max_error_bound,
         ledger_facts=all_facts,
         summary=summary or statement,

@@ -1,4 +1,4 @@
-"""Lazy 9-verb dispatch, result ingestion, and inspection for ``loopty.derive``.
+"""Lazy dispatch of the verbs, result ingestion, and inspection for ``loopty.derive``.
 
 Keeps ``loopty.derive`` 100% free of eager heavy imports (``loopy``, ``islpy``,
 ``numpy``, ``scipy``, ``sympy``, ``pyopencl``, ``lanky``, ``pymbolic``) by
@@ -21,7 +21,7 @@ from loopty.derive._core import (
     ErrorBound,
     SoundnessTier,
 )
-from loopty.derive._evidence import bound_fact, weakest_evidence
+from loopty.derive._evidence import bound_fact, refuted_facts, weakest_evidence
 
 if TYPE_CHECKING:
     pass
@@ -139,7 +139,6 @@ def ingest_result(
         new_term = _term_of(kern)
         step_name = str(getattr(ev, "name", None) or f"{verb}:{method}")
         tier = _normalize_tier(ev.tier)
-        verified = bool(ev.verified)
         max_err = getattr(ev, "max_error_bound", None)
         facts = tuple(getattr(ev, "ledger_facts", ()))
         summary = str(
@@ -174,7 +173,6 @@ def ingest_result(
         new_term = _term_of(kern)
         step_name = f"{verb}:{method}"
         tier = _normalize_tier(result.tier)
-        verified = bool(result.verified)
         max_err = getattr(result, "max_error_bound", None)
         facts = tuple(result.ledger_facts)
         smeta = dict(getattr(result, "metadata", {}) or {})
@@ -196,7 +194,6 @@ def ingest_result(
         cert = result.certificate
         step_name = "pde_taylor_recurrence"
         tier = SoundnessTier.EXACT
-        verified = bool(getattr(cert, "verified", False))
         max_err = None
         facts = tuple(getattr(cert, "ledger_facts", ()))
         op = getattr(result, "operator", None)
@@ -219,9 +216,10 @@ def ingest_result(
             f"{type(result).__name__!r}"
         )
 
-    if not verified:
+    # an assumed step goes on and says so; only a check that failed stops it
+    if refuted := refuted_facts(facts):
         raise DerivationRefusal(
-            f"{step_name} failed a check of its numbers or of its indexing"
+            f"{step_name} failed a check: {refuted[0].statement}", fact=refuted[0]
         )
 
     eb: ErrorBound | None = None

@@ -4,7 +4,7 @@ Clean 3-layer separation:
 
     Textbook ``@kernel`` -> ``loopty.derive`` -> ``Schedule`` -> Compiled
 
-Provides the unified 9-verb :class:`Derivation` interface (``evaluate``,
+Provides the unified :class:`Derivation` interface (``evaluate``,
 ``recurrence``, ``stabilize``, ``approximate``, ``factor``, ``accelerate``,
 ``reduce_domain``, ``solve_structured``, ``integrate``, ``parallelize_math``)
 plus pipeable :mod:`~loopty.derive.rules` composition (``derive(k) | r1 | r2``)

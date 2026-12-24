@@ -166,7 +166,7 @@ def _method_rule(method_name: str, *args: Any, **kwargs: Any) -> Rule:
 
 
 # ---------------------------------------------------------------------------
-# The 9 Orthogonal Verbs (+ parallelize_math) as Pipeable Rules
+# The verbs as rules that join with |
 # ---------------------------------------------------------------------------
 
 

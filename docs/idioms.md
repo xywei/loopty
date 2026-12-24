@@ -2,7 +2,7 @@
 
 One clean, modern way (v0.10+) for each common pattern — whether you are writing
 a new kernel or porting an existing solver. Every snippet below uses top-level
-`loopty` imports for core kernels and schedules, and `loopty.tools` for
+`loopty` imports for core kernels and schedules, and `loopty.perf.tools` for
 inspection, parity, benchmarking, autotuning, and tracing (see
 [layers](layers.md)).
 
@@ -210,9 +210,9 @@ plan = launch_plan(
 evt = plan.launch(queue, ..., checking_once=("idx",))
 ```
 
-## 7. Inspect, verify, benchmark, autotune, and trace (`loopty.tools`)
+## 7. Inspect, verify, benchmark, autotune, and trace (`loopty.perf.tools`)
 
-All diagnostic and tuning utilities live in `loopty.tools` (kept strictly
+All diagnostic and tuning utilities live in `loopty.perf.tools` (kept strictly
 separate from core so `import loopty` stays lightweight):
 
 ```python

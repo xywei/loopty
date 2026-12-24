@@ -28,7 +28,7 @@ gpu = Schedule(add, target="opencl").parallel_for(add.i, device="auto")
 # gpu = Schedule(add, target="opencl").split(add.i, 128).on_groups(add.i.outer).on_items(add.i.inner)
 ```
 
-`Real` here uses double precision (use `DType("T", default=Real)` to make the kernel dtype-polymorphic across `float32`/`float64`/`complex64`/`complex128` — see [Canonical recipes](idioms.md)). The OpenCL schedule describes work groups and work items. It can target any suitable OpenCL device. Inspect `gpu.nest`, `gpu.history`, `gpu.buildable`, or `loopty.tools.inspect(gpu)` before compiling.
+`Real` here uses double precision (use `DType("T", default=Real)` to make the kernel dtype-polymorphic across `float32`/`float64`/`complex64`/`complex128` — see [Canonical recipes](idioms.md)). The OpenCL schedule describes work groups and work items. It can target any suitable OpenCL device. Inspect `gpu.nest`, `gpu.history`, `gpu.buildable`, or `loopty.perf.tools.inspect(gpu)` before compiling.
 
 ## From Loopy
 
@@ -49,7 +49,7 @@ In [Triton's vector addition](https://triton-lang.org/main/getting-started/tutor
 
 A Triton program operates on a block of values. A work item in this mapping computes one scalar. There is no one-to-one correspondence between a Triton program, a thread and a warp. Treat `128` as a choice to measure. For explicit movement see [storage plans](movement.md). For NVIDIA-specific work check the [experimental CUDA target](cuda.md).
 
-If you use [`triton.autotune`](https://triton-lang.org/main/python-api/generated/triton.autotune.html), use `loopty.tools.tune(...)` to time legal schedule candidates and persist the winner per device, or `loopty.tools.compare_schedules(...)` to compare candidates with roofline estimates. `loopty.tools.check_against_native(...)` verifies numerical parity against the Python body, and the [inspector](inspect.md) (`loopty.tools.inspect`) reports generated code, local/private memory, barriers, and occupancy before you time anything.
+If you use [`triton.autotune`](https://triton-lang.org/main/python-api/generated/triton.autotune.html), use `loopty.perf.tools.tune(...)` to time legal schedule candidates and persist the winner per device, or `loopty.perf.tools.compare_schedules(...)` to compare candidates with roofline estimates. `loopty.perf.tools.check_against_native(...)` verifies numerical parity against the Python body, and the [inspector](inspect.md) (`loopty.perf.tools.inspect`) reports generated code, local/private memory, barriers, and occupancy before you time anything.
 
 ## From NumPy
 

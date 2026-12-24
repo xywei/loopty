@@ -2,7 +2,7 @@
 
 Write the function once with an array namespace as its first argument. NumPy
 runs it eagerly. Pytato traces the same calls into an expression graph, and
-`loopty.xp.program_source` turns that graph into an ordinary Loopty program.
+`loopty.ir.xp.program_source` turns that graph into an ordinary Loopty program.
 
 ```python
 from pathlib import Path

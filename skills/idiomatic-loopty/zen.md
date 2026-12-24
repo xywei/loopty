@@ -182,7 +182,7 @@ soa_sched = Schedule(cmatvec, target="c").split_complex()
 sym_sched = Schedule(matvec, target="c").fold_symmetric(matvec.j, parity="even_odd")
 
 # Derive recurrences / Clenshaw / Horner / EFTs / minimax / Clifford from textbook
-# @kernels via the 9-verb loopty.derive API or pipeable rules, then compact
+# @kernels via the loopty.derive API or pipeable rules, then compact
 # recurrence history into shift registers with Schedule.ring_buffer + compile_c():
 from loopty import derive
 from loopty.derive import FourierCosSin, rules
@@ -616,7 +616,7 @@ accumulation over long reductions `K` where `K * eps_fp16` exceeds `tol` — are
 
 ## Where to go next
 
-- **Mathematical derivations (9 verbs, pipeable rules, Clifford):** [Mathematical derivations (`loopty.derive`)](derive.md)
+- **Mathematical derivations (verbs, pipeable rules, Clifford):** [Mathematical derivations (`loopty.derive`)](derive.md)
 - **9-package architecture & boundaries:** [Where a change belongs](layers.md)
 - **Coding agent & developer playbook:** [skills/idiomatic-loopty/SKILL.md](../skills/idiomatic-loopty/SKILL.md)
 - **One-page syntax cheat sheet:** [Canonical recipes](idioms.md)

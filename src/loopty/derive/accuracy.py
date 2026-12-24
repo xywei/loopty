@@ -32,6 +32,7 @@ from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
+from loopty.derive._evidence import Checked
 from loopty.ir.library import library
 from loopty.schedule.batch_lift import TermKernel
 
@@ -120,16 +121,17 @@ class DerivationError(ValueError):
 
 
 @dataclass(frozen=True)
-class TransformEvidence:
+class TransformEvidence(Checked):
     """What a transform claims, and the ledger facts of what was checked.
 
-    ``verified`` is whether no check that ran failed. ``max_error_bound`` is the error
-    the transform claims. ``ledger_facts`` say what is known of either.
+    ``max_error_bound`` is the error the transform claims, and ``ledger_facts`` say what
+    is known of it and of the numbers. ``verified`` is read off those facts
+    (:class:`~loopty.derive._evidence.Checked`): it is true only if a check that ran
+    covers the claim.
     """
 
     name: str
     tier: Literal["exact", "accuracy_rescue", "bounded_approx"]
-    verified: bool
     max_error_bound: float | None = None
     higham_report: Mapping[str, Any] = field(default_factory=dict)
     ledger_facts: tuple[Any, ...] = ()
@@ -780,7 +782,6 @@ def _verify_and_wrap(
     evidence = TransformEvidence(
         name=name,
         tier=tier,
-        verified=True,
         max_error_bound=max_error_bound,
         higham_report=dict(higham_report),
         ledger_facts=facts,

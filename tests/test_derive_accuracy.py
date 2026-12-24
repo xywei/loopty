@@ -156,7 +156,9 @@ def _assert_verified(
 ) -> None:
     """``values`` is what is known of the numbers where a comparison is all there is."""
     assert isinstance(ev, TransformEvidence)
-    assert ev.verified is True
+    # the bound of a bounded approximation is worked out by hand and not checked
+    compared = values is Status.TESTED
+    assert ev.verified is (compared and expected_tier != "bounded_approx")
     assert ev.tier == expected_tier
     assert len(ev.ledger_facts) >= 1
     for f in ev.ledger_facts:

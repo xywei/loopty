@@ -640,7 +640,8 @@ def test_sparse_matvec_kernel_isl_and_compile_c() -> None:
     res = sparse_matvec(matrix=A, tol=1e-14, mode="relative")
     facts = res.verify_isl()
     assert len(facts) > 0
-    assert res.evidence.verified
+    # only the entries were compared, and not the kernel
+    assert not res.evidence.verified and res.evidence.refuted_count == 0
 
     x = np.arange(1, 18, dtype=np.float64)
     x[16] = float(math.factorial(16))
@@ -768,7 +769,7 @@ def test_standalone_equilibrate_pair_and_single_kernels() -> None:
         B[:, j] = (0.5 + rng.random(6)) * (3.0**j)
 
     res_pair = equilibrate(pair=(B, A), radix2=True)
-    assert res_pair.evidence.verified
+    assert not res_pair.evidence.verified  # the entries were compared, not the kernel
     assert res_pair.evidence.tier == "exact"
 
     cond_pair = check_conditioning(res_pair.kernel, dynamic_range_fail=1e12)
@@ -785,7 +786,7 @@ def test_standalone_equilibrate_pair_and_single_kernels() -> None:
 
     # Standalone single-operator synthesis also works
     res_single = equilibrate(matrix=A, axis="row", radix2=True)
-    assert res_single.evidence.verified
+    assert not res_single.evidence.verified
     y_s = np.zeros(k, dtype=np.float64)
     res_single.kernel(x=x, y=y_s)
     np.testing.assert_allclose(y_s, A @ x, rtol=1e-14)

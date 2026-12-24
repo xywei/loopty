@@ -36,7 +36,7 @@ loopty run examples/spmv.py
    may permit fused operations. Avoid fast-math flags when order matters.
    Recheck after changing any build choice.
 
-For numerical error use the unscheduled body with `loopty.reference`
+For numerical error use the unscheduled body with `loopty.verify.reference`
 from the precision extra at increasing mpmath precision until results settle.
 Exercise endpoints, tails and cancellation. Report maximum scaled relative
 error, p99, mean bits of error and unsettled cell count. Validate specialized
