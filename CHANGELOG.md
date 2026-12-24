@@ -35,6 +35,9 @@ All notable changes to loopty are recorded here. The format follows
 - **A compile-time size in array annotations, without silencing a checker** (#863,
   `docs/typing.md`): name it with `dims`, and give its value where it is a parameter,
   `tile_b: Const[int] = 8`. CI reads an example with ruff, basedpyright and mypy.
+- **`compile_c_bundle([first, second])` compiles many schedules into one C library**
+  (#863, `docs/host.md`), several at a time, and returns a handle for each, as
+  `compile_c()` does. Every kernel keeps its own flags. The library is kept on disk.
 
 - **A register tile that does not fit in a GPU thread is named before it is compiled**
   (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
