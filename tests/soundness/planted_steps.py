@@ -387,6 +387,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     "which is no refusal; the random kernels compare what it returns",
     "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
     "launch": "it needs a device, and builds what compiled builds",
+    "store": "it changes no kernel; test_quantize_storage compares what it rounds",
 }
 
 #: Bugs of the table that are taken today, with the issue.
