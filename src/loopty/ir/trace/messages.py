@@ -35,7 +35,8 @@ _TRACERS = Stack()
 
 def current_tracer() -> Any:
     """The tracer of the innermost :func:`loopty.ir.trace.trace` call, or ``None``."""
-    return _TRACERS[-1] if _TRACERS else None
+    open_ = _TRACERS.items
+    return open_[-1] if open_ else None
 
 
 def _location(frame: Any) -> str:

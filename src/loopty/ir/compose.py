@@ -732,7 +732,8 @@ _RECORDERS = Stack()
 
 def current_recorder() -> _Recorder | None:
     """The recorder of the program being traced, or ``None``."""
-    return _RECORDERS[-1] if _RECORDERS else None
+    open_ = _RECORDERS.items
+    return open_[-1] if open_ else None
 
 
 def _record_program_body(program: Any) -> tuple[_Recorder, Any]:
