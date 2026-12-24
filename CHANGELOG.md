@@ -38,6 +38,10 @@ All notable changes to loopty are recorded here. The format follows
   estimate), and a thread has 255.` `outer_product_tile` warns by default,
   `on_spill="refuse"` makes it an error, and `on_spill="shrink"` takes a tile that fits.
   `assert_zero_spills(ask_compiler=True)` reads what `ptxas` or `clang` reports.
+- **The barriers of an emitted Hopper kernel are checked** (#861, `docs/cuda.md`).
+  `loopty.verify.mbarrier` describes who arrives and who waits. The CUDA loops are
+  printed from that description, and the description is checked for hangs, for tiles
+  that are read too early and for tiles that are overwritten too early.
 
 ### Changed
 
@@ -55,6 +59,11 @@ All notable changes to loopty are recorded here. The format follows
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where
   there is no report.
+- **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
+  `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
+  consumers waited for ever. It now also arrives. The kernel also lacked
+  `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
+  row. The new kernel has been compiled but has not run on a device yet.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **A sum stored in the array it reads is no longer refuted where it has no terms**
