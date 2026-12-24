@@ -1042,7 +1042,7 @@ def statements_left_in_float32(
     out: dict[str, tuple[str, ...]] = {}
     for stmt in term.stmts:
         name = stmt.assignee.array
-        half = compiled_storage(term.array_types[name].dtype) == np.float16
+        half = compiled_storage(promotion.arrays[name].dtype) == np.float16
         words = roundings_to_half(
             promotion, stmt.expr, half and name not in unrounded
         )
