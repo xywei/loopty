@@ -195,8 +195,21 @@ def _conditioning(wrong: bool) -> Iterable[Any]:
 
     from loopty.verify.precision import check_conditioning
 
-    mat = np.array([[1.0, 0.0], [0.0, 0.0]]) if wrong else np.eye(2)
-    return check_conditioning(mat, name="f").facts
+    mat = np.array([[1.0, 1e-10], [0.0, 1.0]]) if wrong else np.eye(2)
+    return check_conditioning(mat, dtype="fp16", name="f").facts
+
+
+def _equilibrate_approx(wrong: bool) -> Iterable[Any]:
+    import numpy as np
+
+    from loopty.derive.accuracy import equilibrate_operator
+
+    mat = (
+        np.array([[1.0, np.nan], [0.0, 1.0]])
+        if wrong
+        else np.array([[1.0, 3.0], [0.0, 5.0]])
+    )
+    return [equilibrate_operator(mat, radix2=False, name="f").certificate]
 
 
 def _sparse_pack_audit(wrong: bool) -> Iterable[Any]:
@@ -381,6 +394,7 @@ PLANTED: dict[str, Case] = {
         "i", "i + 1", "for i in Fin[n]:", "    p[i] = @@",
         head="p: Arr[Fin[n], Fin[n]]",
     ),
+    "equilibrate-approx": _equilibrate_approx,
     "exactness": _of_step("parallel_reduce"),
     "fusion": _fused,
     "golub-welsch-gauss-rule": _family("golub-welsch-gauss-rule"),

@@ -3415,21 +3415,6 @@ def _max_ulp_distance(a: np.ndarray, b: np.ndarray) -> int:
     return _ulp_distance_real(a, b)
 
 
-def _axis_norms(
-    arr: np.ndarray,
-    *,
-    axis: int,
-    norm: Literal["l2", "linf", "l1"] = "l2",
-) -> np.ndarray:
-    if norm == "l2":
-        return np.asarray(np.linalg.norm(arr, axis=axis), dtype=np.float64)
-    if norm == "linf":
-        return np.asarray(np.max(np.abs(arr), axis=axis), dtype=np.float64)
-    if norm == "l1":
-        return np.asarray(np.sum(np.abs(arr), axis=axis), dtype=np.float64)
-    raise ValueError(f"unknown norm {norm!r}; expected 'l2', 'linf', or 'l1'")
-
-
 def _nonzero_dynamic_range(norms: np.ndarray) -> float:
     nz = norms[np.isfinite(norms) & (norms > 0.0)]
     if nz.size <= 1:
@@ -3437,20 +3422,6 @@ def _nonzero_dynamic_range(norms: np.ndarray) -> float:
     mn = float(np.min(nz))
     mx = float(np.max(nz))
     return mx / mn if mn > 0.0 else math.inf
-
-
-def _to_radix2_pair(
-    values: np.ndarray, *, max_exp: int = 500
-) -> tuple[np.ndarray, np.ndarray]:
-    """Round positive values to exact powers of 2, returning ``(s, 1/s)``."""
-    out_s = np.ones(values.shape, dtype=np.float64)
-    out_inv = np.ones(values.shape, dtype=np.float64)
-    nz = np.isfinite(values) & (values > 0.0)
-    if np.any(nz):
-        exp = np.clip(np.rint(np.log2(values[nz])).astype(np.int64), -max_exp, max_exp)
-        out_s[nz] = np.ldexp(1.0, exp)
-        out_inv[nz] = np.ldexp(1.0, -exp)
-    return out_s, out_inv
 
 
 def _unwrap_matrix_2d(obj: Any, *, label: str) -> np.ndarray:
@@ -3475,16 +3446,19 @@ def _unwrap_matrix_2d(obj: Any, *, label: str) -> np.ndarray:
 
 @dataclass(frozen=True)
 class EquilibratedOperator:
-    """Exact diagonal scale equilibration of a single 2D operator ``A``.
+    """Diagonal scale equilibration of a single 2D operator ``A``.
 
     Satisfies the algebraic identity:
     - ``axis='col'``: ``A == scaled @ diag(scale)``, ``scaled == A @ diag(inv_scale)``
     - ``axis='row'``: ``A == diag(scale) @ scaled``, ``scaled == diag(inv_scale) @ A``
     - ``axis='both'``: ``A == diag(row_scale) @ scaled @ diag(col_scale)``
 
-    When ``radix2=True``, every scale factor is an exact power of 2, so scaling
-    modifies only the IEEE-754 exponent field with **0 ULP** rounding error on
-    normal numbers.
+    When ``radix2=True``, every scale factor is a power of two clamped to keep
+    every nonzero entry finite and normal, so scaling modifies only the
+    IEEE-754 exponent field (**0 ULP** entry error, verified by round-trip).
+    Power-of-two scaling does not change rounding in ``fp64`` when nothing
+    overflows or underflows; it buys exponent-range safety (e.g. for ``fp32`` /
+    ``fp16`` storage) and protection against downstream absolute thresholds.
     """
 
     scaled: np.ndarray
@@ -3505,11 +3479,17 @@ class EquilibratedOperator:
     def reconstruct(self) -> np.ndarray:
         """Reconstruct ``A`` from ``scaled`` and the diagonal scale factor(s)."""
         if self.axis == "col":
-            return self.scaled * self.scale[None, :]
+            return (self.scaled * self.scale[None, :]).astype(
+                self.scaled.dtype, copy=False
+            )
         if self.axis == "row":
-            return self.scale[:, None] * self.scaled
+            return (self.scale[:, None] * self.scaled).astype(
+                self.scaled.dtype, copy=False
+            )
         assert self.row_scale is not None and self.col_scale is not None
-        return (self.row_scale[:, None] * self.scaled) * self.col_scale[None, :]
+        return (
+            (self.row_scale[:, None] * self.scaled) * self.col_scale[None, :]
+        ).astype(self.scaled.dtype, copy=False)
 
     def summary(self) -> str:
         return (
@@ -3523,14 +3503,14 @@ class EquilibratedOperator:
 
 @dataclass(frozen=True)
 class EquilibratedOperatorPair:
-    """Exact diagonal scale rebalancing of a composed operator pair ``B @ A``.
+    """Diagonal scale rebalancing of a composed operator pair ``B @ A``.
 
     Computes ``B_scaled = B @ diag(scale)`` and ``A_scaled = diag(inv_scale) @ A``
     so that ``B_scaled @ A_scaled == B @ A`` algebraically while minimizing
     ``max(dynamic_range(B_scaled), dynamic_range(A_scaled))`` via
     geometric-mean equilibration ``scale_j = sqrt(||A_{j,:}|| / ||B_{:,j}||)``.
-    When ``radix2=True``, ``scale`` and ``inv_scale`` are exact powers of 2
-    (**0 ULP** entry scaling error).
+    When ``radix2=True``, exponents are rounded to powers of two and clamped to
+    each operand's normal range so entry scaling is verified **0 ULP**.
     """
 
     B_scaled: np.ndarray
@@ -3572,7 +3552,7 @@ def equilibrate_operator(
     max_iters: int = 6,
     name: str = "operator",
 ) -> EquilibratedOperator:
-    """Compute an exact diagonal scale equilibration of a 2D operator ``A``.
+    """Compute a verified diagonal scale equilibration of a 2D operator ``A``.
 
     Parameters
     ----------
@@ -3583,152 +3563,296 @@ def equilibrate_operator(
         ``"row"``: ``A = diag(s) @ A_scaled``;
         ``"both"``: Ruiz-style ``A = diag(r) @ A_scaled @ diag(c)``.
     radix2:
-        If ``True`` (default), round all scale factors to exact powers of 2
-        for **0-ULP** floating-point scaling (``SoundnessTier.EXACT``).
+        If ``True`` (default), round all scale factors to powers of two clamped
+        to keep every entry finite and normal, and verify 0-ULP round-trip
+        reconstruction (``SoundnessTier.EXACT``). If ``False``, uses continuous
+        norm scaling and returns ``SoundnessTier.BOUNDED_APPROX`` with the
+        measured round-trip error.
     norm:
         Vector norm used to measure column/row magnitudes (``"l2"``, ``"linf"``,
         or ``"l1"``).
     """
     from lanky.ledger import Fact, Status
 
-    from loopty.derive._core import SoundnessTier
+    from loopty.derive._core import DerivationRefusal, SoundnessTier
+    from loopty.verify.precision import (
+        _dtype_normal_exp_bounds,
+        _ldexp_any,
+        _radix2_ruiz_exponents,
+        _safe_axis_norms,
+        _safe_l2_norm,
+        _slice_safe_shift_bounds,
+    )
 
     if axis not in ("col", "row", "both"):
         raise ValueError(f"unknown axis {axis!r}; expected 'col', 'row', or 'both'")
     arr = _unwrap_matrix_2d(matrix, label=name)
-    m, n = arr.shape
+    m, n = int(arr.shape[0]), int(arr.shape[1])
     real_dtype = np.real(arr).dtype if np.iscomplexobj(arr) else arr.dtype
-    max_exp = 100 if real_dtype == np.float32 else 500
+    min_norm_exp, max_norm_exp = _dtype_normal_exp_bounds(arr.dtype)
+    scale_cap = min(abs(min_norm_exp) - 2, max_norm_exp - 2, 1000)
 
     if axis == "col":
-        norms = _axis_norms(arr, axis=0, norm=norm)
+        norms = _safe_axis_norms(arr, axis=0, norm=norm)
         orig_dyn = _nonzero_dynamic_range(norms)
         if radix2:
-            s, inv_s = _to_radix2_pair(norms, max_exp=max_exp)
+            shift_exp = np.zeros(n, dtype=np.int64)
+            for j in range(n):
+                cn = float(norms[j])
+                if not math.isfinite(cn) or cn <= 0.0:
+                    continue
+                desired = -int(round(math.log2(cn)))
+                k_min, k_max = _slice_safe_shift_bounds(
+                    arr[:, j],
+                    min_norm_exp=min_norm_exp,
+                    max_norm_exp=max_norm_exp,
+                )
+                lo = max(k_min, -scale_cap)
+                hi = min(k_max, scale_cap)
+                shift_exp[j] = max(lo, min(hi, desired)) if lo <= hi else 0
+            scaled = _ldexp_any(arr, shift_exp[None, :])
+            s_typed = np.ldexp(1.0, -shift_exp).astype(real_dtype)
+            inv_s_typed = np.ldexp(1.0, shift_exp).astype(real_dtype)
         else:
-            s = np.where(norms > 0.0, norms, 1.0)
-            inv_s = 1.0 / s
-        s_typed = s.astype(real_dtype)
-        inv_s_typed = inv_s.astype(real_dtype)
-        scaled = (arr * inv_s_typed[None, :]).astype(arr.dtype, copy=False)
-        eq_dyn = _nonzero_dynamic_range(_axis_norms(scaled, axis=0, norm=norm))
+            s_arr = np.ones(n, dtype=np.float64)
+            inv_arr = np.ones(n, dtype=np.float64)
+            scaled = np.array(arr, copy=True)
+            for j in range(n):
+                cn = float(norms[j])
+                if not math.isfinite(cn) or cn <= 0.0:
+                    continue
+                k_min, k_max = _slice_safe_shift_bounds(
+                    arr[:, j],
+                    min_norm_exp=min_norm_exp,
+                    max_norm_exp=max_norm_exp,
+                )
+                lo_e = max(k_min, -scale_cap) + 1
+                hi_e = min(k_max, scale_cap) - 1
+                desired_log2 = -math.log2(cn)
+                if lo_e <= hi_e:
+                    clamped = max(float(lo_e), min(float(hi_e), desired_log2))
+                else:
+                    clamped = 0.0
+                inv_val = math.pow(2.0, clamped)
+                s_val = math.pow(2.0, -clamped)
+                s_arr[j] = s_val
+                inv_arr[j] = inv_val
+                scaled[:, j] = (arr[:, j] * inv_val).astype(arr.dtype, copy=False)
+            s_typed = s_arr.astype(real_dtype)
+            inv_s_typed = inv_arr.astype(real_dtype)
+        eq_dyn = _nonzero_dynamic_range(_safe_axis_norms(scaled, axis=0, norm=norm))
         row_scale: np.ndarray | None = None
         col_scale: np.ndarray | None = s_typed
         scale_out = s_typed
         inv_scale_out = inv_s_typed
     elif axis == "row":
-        norms = _axis_norms(arr, axis=1, norm=norm)
+        norms = _safe_axis_norms(arr, axis=1, norm=norm)
         orig_dyn = _nonzero_dynamic_range(norms)
         if radix2:
-            s, inv_s = _to_radix2_pair(norms, max_exp=max_exp)
+            shift_exp = np.zeros(m, dtype=np.int64)
+            for i in range(m):
+                rn = float(norms[i])
+                if not math.isfinite(rn) or rn <= 0.0:
+                    continue
+                desired = -int(round(math.log2(rn)))
+                k_min, k_max = _slice_safe_shift_bounds(
+                    arr[i, :],
+                    min_norm_exp=min_norm_exp,
+                    max_norm_exp=max_norm_exp,
+                )
+                lo = max(k_min, -scale_cap)
+                hi = min(k_max, scale_cap)
+                shift_exp[i] = max(lo, min(hi, desired)) if lo <= hi else 0
+            scaled = _ldexp_any(arr, shift_exp[:, None])
+            s_typed = np.ldexp(1.0, -shift_exp).astype(real_dtype)
+            inv_s_typed = np.ldexp(1.0, shift_exp).astype(real_dtype)
         else:
-            s = np.where(norms > 0.0, norms, 1.0)
-            inv_s = 1.0 / s
-        s_typed = s.astype(real_dtype)
-        inv_s_typed = inv_s.astype(real_dtype)
-        scaled = (arr * inv_s_typed[:, None]).astype(arr.dtype, copy=False)
-        eq_dyn = _nonzero_dynamic_range(_axis_norms(scaled, axis=1, norm=norm))
+            s_arr = np.ones(m, dtype=np.float64)
+            inv_arr = np.ones(m, dtype=np.float64)
+            scaled = np.array(arr, copy=True)
+            for i in range(m):
+                rn = float(norms[i])
+                if not math.isfinite(rn) or rn <= 0.0:
+                    continue
+                k_min, k_max = _slice_safe_shift_bounds(
+                    arr[i, :],
+                    min_norm_exp=min_norm_exp,
+                    max_norm_exp=max_norm_exp,
+                )
+                lo_e = max(k_min, -scale_cap) + 1
+                hi_e = min(k_max, scale_cap) - 1
+                desired_log2 = -math.log2(rn)
+                if lo_e <= hi_e:
+                    clamped = max(float(lo_e), min(float(hi_e), desired_log2))
+                else:
+                    clamped = 0.0
+                inv_val = math.pow(2.0, clamped)
+                s_val = math.pow(2.0, -clamped)
+                s_arr[i] = s_val
+                inv_arr[i] = inv_val
+                scaled[i, :] = (arr[i, :] * inv_val).astype(arr.dtype, copy=False)
+            s_typed = s_arr.astype(real_dtype)
+            inv_s_typed = inv_arr.astype(real_dtype)
+        eq_dyn = _nonzero_dynamic_range(_safe_axis_norms(scaled, axis=1, norm=norm))
         row_scale = s_typed
         col_scale = None
         scale_out = s_typed
         inv_scale_out = inv_s_typed
     else:
         orig_dyn = max(
-            _nonzero_dynamic_range(_axis_norms(arr, axis=0, norm=norm)),
-            _nonzero_dynamic_range(_axis_norms(arr, axis=1, norm=norm)),
+            _nonzero_dynamic_range(_safe_axis_norms(arr, axis=0, norm=norm)),
+            _nonzero_dynamic_range(_safe_axis_norms(arr, axis=1, norm=norm)),
         )
-        work = np.array(arr, copy=True)
         if radix2:
-            r_exp = np.zeros(m, dtype=np.int64)
-            c_exp = np.zeros(n, dtype=np.int64)
-            for _ in range(max_iters):
-                cn = _axis_norms(work, axis=0, norm=norm)
-                nz_c = np.isfinite(cn) & (cn > 0.0)
-                step_c = np.zeros(n, dtype=np.int64)
-                if np.any(nz_c):
-                    cand_c = np.rint(np.log2(cn[nz_c])).astype(np.int64)
-                    new_c = np.clip(c_exp[nz_c] + cand_c, -max_exp, max_exp)
-                    step_c[nz_c] = new_c - c_exp[nz_c]
-                    c_exp[nz_c] = new_c
-                    work[:, nz_c] *= np.ldexp(1.0, -step_c[nz_c]).astype(real_dtype)[
-                        None, :
-                    ]
-                rn = _axis_norms(work, axis=1, norm=norm)
-                nz_r = np.isfinite(rn) & (rn > 0.0)
-                step_r = np.zeros(m, dtype=np.int64)
-                if np.any(nz_r):
-                    cand_r = np.rint(np.log2(rn[nz_r])).astype(np.int64)
-                    new_r = np.clip(r_exp[nz_r] + cand_r, -max_exp, max_exp)
-                    step_r[nz_r] = new_r - r_exp[nz_r]
-                    r_exp[nz_r] = new_r
-                    work[nz_r, :] *= np.ldexp(1.0, -step_r[nz_r]).astype(real_dtype)[
-                        :, None
-                    ]
-                if np.all(step_c == 0) and np.all(step_r == 0):
-                    break
-            r_s = np.ldexp(1.0, r_exp).astype(real_dtype)
-            c_s = np.ldexp(1.0, c_exp).astype(real_dtype)
-            inv_c = np.ldexp(1.0, -c_exp).astype(real_dtype)
+            r_shift, c_shift = _radix2_ruiz_exponents(
+                arr, norm=norm, max_iters=max_iters
+            )
+            r_shift = np.clip(r_shift, -scale_cap, scale_cap)
+            c_shift = np.clip(c_shift, -scale_cap, scale_cap)
+            scaled = _ldexp_any(_ldexp_any(arr, r_shift[:, None]), c_shift[None, :])
+            r_s = np.ldexp(1.0, -r_shift).astype(real_dtype)
+            c_s = np.ldexp(1.0, -c_shift).astype(real_dtype)
+            inv_c = np.ldexp(1.0, c_shift).astype(real_dtype)
         else:
-            r_s = np.ones(m, dtype=np.float64)
-            c_s = np.ones(n, dtype=np.float64)
+            work = np.array(arr, copy=True)
+            r_s_f = np.ones(m, dtype=np.float64)
+            c_s_f = np.ones(n, dtype=np.float64)
             for _ in range(max_iters):
-                cn = _axis_norms(work, axis=0, norm=norm)
-                nz_c = cn > 0.0
-                if np.any(nz_c):
-                    work[:, nz_c] /= cn[nz_c][None, :]
-                    c_s[nz_c] *= cn[nz_c]
-                rn = _axis_norms(work, axis=1, norm=norm)
-                nz_r = rn > 0.0
-                if np.any(nz_r):
-                    work[nz_r, :] /= rn[nz_r][:, None]
-                    r_s[nz_r] *= rn[nz_r]
-            r_s = r_s.astype(real_dtype)
-            c_s = c_s.astype(real_dtype)
-            inv_c = (1.0 / c_s).astype(real_dtype)
-        scaled = work.astype(arr.dtype, copy=False)
+                col_norms_iter = _safe_axis_norms(work, axis=0, norm=norm)
+                for j in range(n):
+                    val_c = float(col_norms_iter[j])
+                    if not math.isfinite(val_c) or val_c <= 0.0:
+                        continue
+                    k_min, k_max = _slice_safe_shift_bounds(
+                        work[:, j],
+                        min_norm_exp=min_norm_exp,
+                        max_norm_exp=max_norm_exp,
+                    )
+                    lo_e, hi_e = k_min + 1, k_max - 1
+                    if lo_e <= hi_e:
+                        shift = max(float(lo_e), min(float(hi_e), -math.log2(val_c)))
+                        fac = math.pow(2.0, shift)
+                        cand_c = c_s_f[j] / fac
+                        if (
+                            math.isfinite(cand_c)
+                            and abs(math.log2(cand_c)) <= scale_cap
+                        ):
+                            work[:, j] = (work[:, j] * fac).astype(
+                                arr.dtype, copy=False
+                            )
+                            c_s_f[j] = cand_c
+                row_norms_iter = _safe_axis_norms(work, axis=1, norm=norm)
+                for i in range(m):
+                    val_r = float(row_norms_iter[i])
+                    if not math.isfinite(val_r) or val_r <= 0.0:
+                        continue
+                    k_min, k_max = _slice_safe_shift_bounds(
+                        work[i, :],
+                        min_norm_exp=min_norm_exp,
+                        max_norm_exp=max_norm_exp,
+                    )
+                    lo_e, hi_e = k_min + 1, k_max - 1
+                    if lo_e <= hi_e:
+                        shift = max(float(lo_e), min(float(hi_e), -math.log2(val_r)))
+                        fac = math.pow(2.0, shift)
+                        cand_r = r_s_f[i] / fac
+                        if (
+                            math.isfinite(cand_r)
+                            and abs(math.log2(cand_r)) <= scale_cap
+                        ):
+                            work[i, :] = (work[i, :] * fac).astype(
+                                arr.dtype, copy=False
+                            )
+                            r_s_f[i] = cand_r
+            scaled = work.astype(arr.dtype, copy=False)
+            r_s = r_s_f.astype(real_dtype)
+            c_s = c_s_f.astype(real_dtype)
+            inv_c = (1.0 / c_s_f).astype(real_dtype)
         eq_dyn = max(
-            _nonzero_dynamic_range(_axis_norms(scaled, axis=0, norm=norm)),
-            _nonzero_dynamic_range(_axis_norms(scaled, axis=1, norm=norm)),
+            _nonzero_dynamic_range(_safe_axis_norms(scaled, axis=0, norm=norm)),
+            _nonzero_dynamic_range(_safe_axis_norms(scaled, axis=1, norm=norm)),
         )
         row_scale = r_s
         col_scale = c_s
         scale_out = c_s
         inv_scale_out = inv_c
 
+    if not np.all(np.isfinite(scaled)):
+        raise DerivationRefusal(
+            f"equilibrate_operator({name!r}) produced non-finite scaled entries"
+        )
+
     if axis == "col":
-        recon = scaled * scale_out[None, :]
+        recon = (scaled * scale_out[None, :]).astype(arr.dtype, copy=False)
     elif axis == "row":
-        recon = scale_out[:, None] * scaled
+        recon = (scale_out[:, None] * scaled).astype(arr.dtype, copy=False)
     else:
         assert row_scale is not None and col_scale is not None
-        recon = (row_scale[:, None] * scaled) * col_scale[None, :]
+        recon = ((row_scale[:, None] * scaled) * col_scale[None, :]).astype(
+            arr.dtype, copy=False
+        )
 
-    frob = float(np.linalg.norm(arr))
-    rel_err = float(np.linalg.norm(arr - recon) / frob) if frob > 0.0 else 0.0
+    if not np.all(np.isfinite(recon)):
+        raise DerivationRefusal(
+            f"equilibrate_operator({name!r}) failed finite round-trip reconstruction"
+        )
+
+    frob = float(_safe_l2_norm(arr))
+    diff_frob = float(_safe_l2_norm(arr - recon))
+    rel_err = (
+        diff_frob / frob
+        if frob > 0.0
+        else (0.0 if diff_frob == 0.0 else math.inf)
+    )
     max_ulp = _max_ulp_distance(arr, recon)
 
-    cert = Fact(
-        id=f"derive:equilibrate_operator:{name}:{axis}",
-        kind="derive.exact",
-        statement=(
-            f"exact diagonal equilibration of {name!r} (axis={axis!r}, "
-            f"radix2={radix2}): dynamic_range {orig_dyn:.3e} -> {eq_dyn:.3e}, "
-            f"max_reconstruction_ulp={max_ulp}"
-        ),
-        status=Status.PROVED,
-        decided_by="loopty.derive.accuracy",
-        provenance={
-            "axis": axis,
-            "radix2": radix2,
-            "norm": norm,
-            "original_dynamic_range": orig_dyn,
-            "equilibrated_dynamic_range": eq_dyn,
-            "max_reconstruction_rel_err": rel_err,
-            "max_reconstruction_ulp": max_ulp,
-        },
-        owner=name,
-    )
+    if radix2 and (max_ulp != 0 or rel_err != 0.0):
+        raise DerivationRefusal(
+            f"equilibrate_operator({name!r}, radix2=True) failed exact 0-ULP "
+            f"round-trip verification (max_reconstruction_ulp={max_ulp}, "
+            f"rel_err={rel_err:.3e})"
+        )
+
+    prov_single = {
+        "axis": axis,
+        "radix2": radix2,
+        "norm": norm,
+        "original_dynamic_range": orig_dyn,
+        "equilibrated_dynamic_range": eq_dyn,
+        "max_reconstruction_rel_err": rel_err,
+        "max_reconstruction_ulp": max_ulp,
+    }
+    if radix2:
+        tier = SoundnessTier.EXACT
+        cert = Fact(
+            id=f"derive:equilibrate_operator:{name}:{axis}",
+            kind="derive.exact",
+            statement=(
+                f"exact diagonal equilibration of {name!r} (axis={axis!r}, "
+                f"radix2=True): dynamic_range {orig_dyn:.3e} -> {eq_dyn:.3e}, "
+                f"max_reconstruction_ulp={max_ulp}, rel_err={rel_err:.3e}"
+            ),
+            status=Status.PROVED,
+            decided_by="loopty.derive.accuracy",
+            provenance=prov_single,
+            owner=name,
+        )
+    else:
+        tier = SoundnessTier.BOUNDED_APPROX
+        cert = Fact(
+            id=f"derive:equilibrate_operator:{name}:{axis}",
+            kind="equilibrate-approx",
+            statement=(
+                f"bounded-approx diagonal equilibration of {name!r} "
+                f"(axis={axis!r}, radix2=False): dynamic_range "
+                f"{orig_dyn:.3e} -> {eq_dyn:.3e}, "
+                f"max_reconstruction_ulp={max_ulp}, rel_err={rel_err:.3e}"
+            ),
+            status=Status.CERTIFIED,
+            decided_by="loopty.derive.accuracy",
+            provenance=prov_single,
+            owner=name,
+        )
     return EquilibratedOperator(
         scaled=scaled,
         scale=scale_out,
@@ -3742,7 +3866,7 @@ def equilibrate_operator(
         equilibrated_dynamic_range=eq_dyn,
         max_reconstruction_rel_err=rel_err,
         max_reconstruction_ulp=max_ulp,
-        tier=SoundnessTier.EXACT,
+        tier=tier,
         certificate=cert,
     )
 
@@ -3755,16 +3879,23 @@ def equilibrate_operator_pair(
     norm: Literal["l2", "linf", "l1"] = "l2",
     name: str = "operator_pair",
 ) -> EquilibratedOperatorPair:
-    """Exact diagonal scale equilibration for a composed two-stage operator ``B @ A``.
+    """Verified diagonal scale equilibration for a composed pair ``B @ A``.
 
     Computes ``d_j = sqrt(||A_{j,:}|| / ||B_{:,j}||)`` (rounded to nearest power
-    of 2 when ``radix2=True``) and returns ``B_scaled = B @ diag(d)``,
-    ``A_scaled = diag(1/d) @ A`` satisfying ``B_scaled @ A_scaled == B @ A``
-    while minimizing ``max(dynamic_range(B_scaled), dynamic_range(A_scaled))``.
+    of two and clamped to keep every entry of both ``B`` and ``A`` finite and
+    normal when ``radix2=True``) and returns ``B_scaled = B @ diag(d)``,
+    ``A_scaled = diag(1/d) @ A`` satisfying ``B_scaled @ A_scaled == B @ A``.
     """
     from lanky.ledger import Fact, Status
 
-    from loopty.derive._core import SoundnessTier
+    from loopty.derive._core import DerivationRefusal, SoundnessTier
+    from loopty.verify.precision import (
+        _dtype_normal_exp_bounds,
+        _ldexp_any,
+        _safe_axis_norms,
+        _safe_l2_norm,
+        _slice_safe_shift_bounds,
+    )
 
     B_arr = _unwrap_matrix_2d(B, label=f"{name}.B")
     A_arr = _unwrap_matrix_2d(A, label=f"{name}.A")
@@ -3773,113 +3904,179 @@ def equilibrate_operator_pair(
             f"incompatible shapes for B @ A: B has shape {B_arr.shape} and "
             f"A has shape {A_arr.shape}"
         )
-    k = B_arr.shape[1]
-    common_real = np.result_type(
-        np.real(B_arr).dtype if np.iscomplexobj(B_arr) else B_arr.dtype,
-        np.real(A_arr).dtype if np.iscomplexobj(A_arr) else A_arr.dtype,
-    )
-    max_exp = 100 if common_real == np.float32 else 500
+    k = int(B_arr.shape[1])
+    b_min_exp, b_max_exp = _dtype_normal_exp_bounds(B_arr.dtype)
+    a_min_exp, a_max_exp = _dtype_normal_exp_bounds(A_arr.dtype)
+    # Keep scale / inv_scale in float64 unless both inputs are float32 and within range.
+    scale_cap = 1000
 
-    b_norms = _axis_norms(B_arr, axis=0, norm=norm)
-    a_norms = _axis_norms(A_arr, axis=1, norm=norm)
+    b_norms = _safe_axis_norms(B_arr, axis=0, norm=norm)
+    a_norms = _safe_axis_norms(A_arr, axis=1, norm=norm)
     orig_b_dyn = _nonzero_dynamic_range(b_norms)
     orig_a_dyn = _nonzero_dynamic_range(a_norms)
 
-    d = np.ones(k, dtype=np.float64)
-    inv_d = np.ones(k, dtype=np.float64)
-
     both_nz = (a_norms > 0.0) & (b_norms > 0.0)
     if np.any(both_nz):
-        log2_ratio = 0.5 * (np.log2(a_norms[both_nz]) - np.log2(b_norms[both_nz]))
-        if radix2:
-            exp = np.clip(np.rint(log2_ratio).astype(np.int64), -max_exp, max_exp)
-            d[both_nz] = np.ldexp(1.0, exp)
-            inv_d[both_nz] = np.ldexp(1.0, -exp)
-        else:
-            d[both_nz] = np.exp2(log2_ratio)
-            inv_d[both_nz] = np.exp2(-log2_ratio)
         ref_log2 = float(
             np.median(0.5 * (np.log2(a_norms[both_nz]) + np.log2(b_norms[both_nz])))
         )
     else:
         ref_log2 = 0.0
 
-    only_a = (a_norms > 0.0) & (~both_nz)
-    if np.any(only_a):
-        log2_s = np.log2(a_norms[only_a]) - ref_log2
-        if radix2:
-            exp_a = np.clip(np.rint(log2_s).astype(np.int64), -max_exp, max_exp)
-            d[only_a] = np.ldexp(1.0, exp_a)
-            inv_d[only_a] = np.ldexp(1.0, -exp_a)
-        else:
-            d[only_a] = np.exp2(log2_s)
-            inv_d[only_a] = np.exp2(-log2_s)
+    desired_log2 = np.zeros(k, dtype=np.float64)
+    for j in range(k):
+        an = float(a_norms[j])
+        bn = float(b_norms[j])
+        if an > 0.0 and bn > 0.0:
+            desired_log2[j] = 0.5 * (math.log2(an) - math.log2(bn))
+        elif an > 0.0:
+            desired_log2[j] = math.log2(an) - ref_log2
+        elif bn > 0.0:
+            desired_log2[j] = ref_log2 - math.log2(bn)
 
-    only_b = (b_norms > 0.0) & (~both_nz)
-    if np.any(only_b):
-        log2_s = ref_log2 - np.log2(b_norms[only_b])
-        if radix2:
-            exp_b = np.clip(np.rint(log2_s).astype(np.int64), -max_exp, max_exp)
-            d[only_b] = np.ldexp(1.0, exp_b)
-            inv_d[only_b] = np.ldexp(1.0, -exp_b)
-        else:
-            d[only_b] = np.exp2(log2_s)
-            inv_d[only_b] = np.exp2(-log2_s)
+    if radix2:
+        exp = np.zeros(k, dtype=np.int64)
+        for j in range(k):
+            kb_min, kb_max = _slice_safe_shift_bounds(
+                B_arr[:, j], min_norm_exp=b_min_exp, max_norm_exp=b_max_exp
+            )
+            ka_min, ka_max = _slice_safe_shift_bounds(
+                A_arr[j, :], min_norm_exp=a_min_exp, max_norm_exp=a_max_exp
+            )
+            # B[:, j] shifts by +e, A[j, :] shifts by -e.
+            lo = max(kb_min, -ka_max, -scale_cap)
+            hi = min(kb_max, -ka_min, scale_cap)
+            des = int(round(float(desired_log2[j])))
+            exp[j] = max(lo, min(hi, des)) if lo <= hi else 0
+        d = np.ldexp(1.0, exp)
+        inv_d = np.ldexp(1.0, -exp)
+        B_scaled = _ldexp_any(B_arr, exp[None, :])
+        A_scaled = _ldexp_any(A_arr, -exp[:, None])
+        B_rt = _ldexp_any(B_scaled, -exp[None, :])
+        A_rt = _ldexp_any(A_scaled, exp[:, None])
+    else:
+        d = np.ones(k, dtype=np.float64)
+        inv_d = np.ones(k, dtype=np.float64)
+        B_scaled = np.array(B_arr, copy=True)
+        A_scaled = np.array(A_arr, copy=True)
+        for j in range(k):
+            kb_min, kb_max = _slice_safe_shift_bounds(
+                B_arr[:, j], min_norm_exp=b_min_exp, max_norm_exp=b_max_exp
+            )
+            ka_min, ka_max = _slice_safe_shift_bounds(
+                A_arr[j, :], min_norm_exp=a_min_exp, max_norm_exp=a_max_exp
+            )
+            lo_e = max(kb_min, -ka_max, -scale_cap) + 1
+            hi_e = min(kb_max, -ka_min, scale_cap) - 1
+            clamped = (
+                max(float(lo_e), min(float(hi_e), float(desired_log2[j])))
+                if lo_e <= hi_e
+                else 0.0
+            )
+            d_val = math.pow(2.0, clamped)
+            inv_val = math.pow(2.0, -clamped)
+            d[j] = d_val
+            inv_d[j] = inv_val
+            B_scaled[:, j] = (B_arr[:, j] * d_val).astype(B_arr.dtype, copy=False)
+            A_scaled[j, :] = (A_arr[j, :] * inv_val).astype(A_arr.dtype, copy=False)
+        B_rt = (B_scaled * inv_d[None, :]).astype(B_arr.dtype, copy=False)
+        A_rt = (A_scaled * d[:, None]).astype(A_arr.dtype, copy=False)
 
-    d_typed = d.astype(common_real)
-    inv_d_typed = inv_d.astype(common_real)
-    B_scaled = (B_arr * d_typed[None, :]).astype(B_arr.dtype, copy=False)
-    A_scaled = (A_arr * inv_d_typed[:, None]).astype(A_arr.dtype, copy=False)
+    if not (np.all(np.isfinite(B_scaled)) and np.all(np.isfinite(A_scaled))):
+        raise DerivationRefusal(
+            f"equilibrate_operator_pair({name!r}) produced non-finite scaled entries"
+        )
+    if not (np.all(np.isfinite(B_rt)) and np.all(np.isfinite(A_rt))):
+        raise DerivationRefusal(
+            f"equilibrate_operator_pair({name!r}) failed finite round-trip check"
+        )
 
-    eq_b_dyn = _nonzero_dynamic_range(_axis_norms(B_scaled, axis=0, norm=norm))
-    eq_a_dyn = _nonzero_dynamic_range(_axis_norms(A_scaled, axis=1, norm=norm))
+    eq_b_dyn = _nonzero_dynamic_range(_safe_axis_norms(B_scaled, axis=0, norm=norm))
+    eq_a_dyn = _nonzero_dynamic_range(_safe_axis_norms(A_scaled, axis=1, norm=norm))
 
-    orig_prod = B_arr @ A_arr
-    eq_prod = B_scaled @ A_scaled
-    prod_norm = float(np.linalg.norm(orig_prod))
-    comp_rel_err = (
-        float(np.linalg.norm(orig_prod - eq_prod) / prod_norm)
-        if prod_norm > 0.0
-        else 0.0
+    prod_dt = (
+        np.complex128
+        if np.iscomplexobj(B_arr) or np.iscomplexobj(A_arr)
+        else np.float64
     )
+    orig_prod = B_arr.astype(prod_dt) @ A_arr.astype(prod_dt)
+    eq_prod = B_scaled.astype(orig_prod.dtype) @ A_scaled.astype(orig_prod.dtype)
+    if np.all(np.isfinite(orig_prod)) and np.all(np.isfinite(eq_prod)):
+        prod_norm = float(_safe_l2_norm(orig_prod))
+        diff_prod = float(_safe_l2_norm(orig_prod - eq_prod))
+        comp_rel_err = (
+            diff_prod / prod_norm
+            if prod_norm > 0.0
+            else (0.0 if diff_prod == 0.0 else math.inf)
+        )
+    else:
+        # Original B @ A may overflow intermediate sums while B_scaled @ A_scaled is
+        # finite; fall back to entry round-trip error.
+        b_frob = float(_safe_l2_norm(B_arr))
+        a_frob = float(_safe_l2_norm(A_arr))
+        b_err = float(_safe_l2_norm(B_arr - B_rt)) / b_frob if b_frob > 0.0 else 0.0
+        a_err = float(_safe_l2_norm(A_arr - A_rt)) / a_frob if a_frob > 0.0 else 0.0
+        comp_rel_err = max(b_err, a_err)
 
-    ulp_b = _max_ulp_distance(
-        B_arr, (B_scaled * inv_d_typed[None, :]).astype(B_arr.dtype, copy=False)
-    )
-    ulp_a = _max_ulp_distance(
-        A_arr, (A_scaled * d_typed[:, None]).astype(A_arr.dtype, copy=False)
-    )
+    ulp_b = _max_ulp_distance(B_arr, B_rt)
+    ulp_a = _max_ulp_distance(A_arr, A_rt)
     max_ulp = max(ulp_b, ulp_a)
 
-    cert = Fact(
-        id=f"derive:equilibrate_operator_pair:{name}",
-        kind="derive.exact",
-        statement=(
-            f"exact geometric-mean diagonal equilibration of {name!r} (B @ A, "
-            f"radix2={radix2}): max_dyn {max(orig_b_dyn, orig_a_dyn):.3e} -> "
-            f"{max(eq_b_dyn, eq_a_dyn):.3e}, max_scaling_ulp={max_ulp}"
-        ),
-        status=Status.PROVED,
-        decided_by="loopty.derive.accuracy",
-        provenance={
-            "B_shape": B_arr.shape,
-            "A_shape": A_arr.shape,
-            "radix2": radix2,
-            "norm": norm,
-            "original_B_dynamic_range": orig_b_dyn,
-            "original_A_dynamic_range": orig_a_dyn,
-            "equilibrated_B_dynamic_range": eq_b_dyn,
-            "equilibrated_A_dynamic_range": eq_a_dyn,
-            "max_composition_rel_err": comp_rel_err,
-            "max_scaling_ulp": max_ulp,
-        },
-        owner=name,
-    )
+    if radix2 and max_ulp != 0:
+        raise DerivationRefusal(
+            f"equilibrate_operator_pair({name!r}, radix2=True) failed exact 0-ULP "
+            f"round-trip verification (max_scaling_ulp={max_ulp})"
+        )
+
+    prov_pair = {
+        "B_shape": B_arr.shape,
+        "A_shape": A_arr.shape,
+        "radix2": radix2,
+        "norm": norm,
+        "original_B_dynamic_range": orig_b_dyn,
+        "original_A_dynamic_range": orig_a_dyn,
+        "equilibrated_B_dynamic_range": eq_b_dyn,
+        "equilibrated_A_dynamic_range": eq_a_dyn,
+        "max_composition_rel_err": comp_rel_err,
+        "max_scaling_ulp": max_ulp,
+    }
+    if radix2:
+        tier = SoundnessTier.EXACT
+        cert = Fact(
+            id=f"derive:equilibrate_operator_pair:{name}",
+            kind="derive.exact",
+            statement=(
+                f"exact geometric-mean diagonal equilibration of {name!r} "
+                f"(B @ A, radix2=True): max_dyn "
+                f"{max(orig_b_dyn, orig_a_dyn):.3e} -> "
+                f"{max(eq_b_dyn, eq_a_dyn):.3e}, max_scaling_ulp={max_ulp}"
+            ),
+            status=Status.PROVED,
+            decided_by="loopty.derive.accuracy",
+            provenance=prov_pair,
+            owner=name,
+        )
+    else:
+        tier = SoundnessTier.BOUNDED_APPROX
+        cert = Fact(
+            id=f"derive:equilibrate_operator_pair:{name}",
+            kind="equilibrate-approx",
+            statement=(
+                f"bounded-approx geometric-mean diagonal equilibration of "
+                f"{name!r} (B @ A, radix2=False): max_dyn "
+                f"{max(orig_b_dyn, orig_a_dyn):.3e} -> "
+                f"{max(eq_b_dyn, eq_a_dyn):.3e}, max_scaling_ulp={max_ulp}"
+            ),
+            status=Status.CERTIFIED,
+            decided_by="loopty.derive.accuracy",
+            provenance=prov_pair,
+            owner=name,
+        )
     return EquilibratedOperatorPair(
         B_scaled=B_scaled,
         A_scaled=A_scaled,
-        scale=d_typed,
-        inv_scale=inv_d_typed,
+        scale=d,
+        inv_scale=inv_d,
         radix2=radix2,
         norm=norm,
         original_B_dynamic_range=orig_b_dyn,
@@ -3890,7 +4087,7 @@ def equilibrate_operator_pair(
         max_pair_dynamic_range_after=max(eq_b_dyn, eq_a_dyn),
         max_composition_rel_err=comp_rel_err,
         max_scaling_ulp=max_ulp,
-        tier=SoundnessTier.EXACT,
+        tier=tier,
         certificate=cert,
     )
 
@@ -3992,21 +4189,28 @@ def equilibrate(
     norm: Literal["l2", "linf", "l1"] = "l2",
     name: str | None = None,
 ) -> DerivedResult:
-    """Derive an algebraically exact diagonally equilibrated Loopty kernel.
+    """Derive a diagonally equilibrated Loopty kernel.
 
     Supports three modes:
-    1. **Two-stage operator pair** (``pair=(B, A)`` or ``B=..., A=...``):
+    1. **In-place table equilibration** (when ``kernel_or_term`` is given):
+       rewrites the reads of a 2D floating constant :class:`~loopty.ir.table.Table`
+       ``W`` in-place using ``W_eq`` and exact diagonal scale table(s),
+       preserving all surrounding expressions and the kernel's exact signature.
+    2. **Standalone two-stage operator pair synthesis**
+       (``kernel_or_term=None`` with ``pair=(B, A)`` or ``B=..., A=...``):
        equilibrates ``B @ A = (B @ diag(d)) @ (diag(1/d) @ A)`` via
        :func:`equilibrate_operator_pair` and emits a verified two-stage kernel.
-    2. **Single operator synthesis** (``matrix=A``):
+    3. **Standalone single operator synthesis**
+       (``kernel_or_term=None`` with ``matrix=A``):
        equilibrates ``A`` via :func:`equilibrate_operator` and emits a verified
        equilibrated matvec kernel.
-    3. **In-place table equilibration** (default when ``kernel_or_term`` carries
-       a 2D floating constant :class:`~loopty.ir.table.Table`):
-       replaces the table ``W`` with its equilibrated table ``W_eq`` and exact
-       diagonal scale table(s), preserving the kernel's exact signature and
-       passing ISL with ``0 REFUTED``.
+
+    Refuses if both ``kernel_or_term`` and an external ``matrix`` / ``pair``
+    are supplied, since replacing an existing kernel with an unrelated matrix
+    kernel would silently discard the input kernel's computation.
     """
+    from loopty.derive._core import DerivationRefusal, SoundnessTier
+
     if pair is not None:
         B_mat, A_mat = pair
     elif B is not None and A is not None:
@@ -4014,17 +4218,34 @@ def equilibrate(
     else:
         B_mat, A_mat = None, None
 
+    if kernel_or_term is not None and (
+        matrix is not None or (B_mat is not None and A_mat is not None)
+    ):
+        raise DerivationRefusal(
+            "equilibrate() refuses to replace an existing kernel with an external "
+            "`matrix` or `pair` (that would discard the kernel's body). Either "
+            "embed the operator as a loopty.table inside the kernel and omit "
+            "`matrix`/`pair`, or call standalone equilibrate(matrix=...) / "
+            "equilibrate(pair=(B, A)) with kernel_or_term=None."
+        )
+
     if B_mat is not None and A_mat is not None:
         label = name or _resolve_target_name(target) or "operator_pair"
         eq_pair = equilibrate_operator_pair(
             B_mat, A_mat, radix2=radix2, norm=norm, name=label
         )
         knl = _make_equilibrated_pair_kernel(eq_pair)
-        origin = kernel_or_term if hasattr(kernel_or_term, "term") else None
+        is_exact = eq_pair.tier is SoundnessTier.EXACT
+        bound = (
+            0.0
+            if is_exact
+            else max(float(eq_pair.max_composition_rel_err), 4.0 * 2.0**-52)
+        )
         higham = {
             "mode": "pair",
             "radix2": radix2,
             "norm": norm,
+            "error_mode": "rel",
             "original_B_dynamic_range": eq_pair.original_B_dynamic_range,
             "original_A_dynamic_range": eq_pair.original_A_dynamic_range,
             "equilibrated_B_dynamic_range": eq_pair.equilibrated_B_dynamic_range,
@@ -4037,10 +4258,10 @@ def equilibrate(
         }
         return _verify_and_wrap(
             knl.term,
-            origin,
+            None,
             name="equilibrate",
-            tier="exact",
-            max_error_bound=0.0,
+            tier="exact" if is_exact else "bounded_approx",
+            max_error_bound=bound,
             higham_report=higham,
             statement=eq_pair.certificate.statement,
             decided_by="isl+algebraic",
@@ -4055,12 +4276,18 @@ def equilibrate(
             matrix, axis=axis, radix2=radix2, norm=norm, name=label
         )
         knl = _make_equilibrated_single_kernel(eq_single)
-        origin = kernel_or_term if hasattr(kernel_or_term, "term") else None
+        is_exact = eq_single.tier is SoundnessTier.EXACT
+        bound = (
+            0.0
+            if is_exact
+            else max(float(eq_single.max_reconstruction_rel_err), 4.0 * 2.0**-52)
+        )
         higham = {
             "mode": "single",
             "axis": axis,
             "radix2": radix2,
             "norm": norm,
+            "error_mode": "rel",
             "original_dynamic_range": eq_single.original_dynamic_range,
             "equilibrated_dynamic_range": eq_single.equilibrated_dynamic_range,
             "max_reconstruction_rel_err": eq_single.max_reconstruction_rel_err,
@@ -4069,10 +4296,10 @@ def equilibrate(
         }
         return _verify_and_wrap(
             knl.term,
-            origin,
+            None,
             name="equilibrate",
-            tier="exact",
-            max_error_bound=0.0,
+            tier="exact" if is_exact else "bounded_approx",
+            max_error_bound=bound,
             higham_report=higham,
             statement=eq_single.certificate.statement,
             decided_by="isl+algebraic",
@@ -4081,7 +4308,7 @@ def equilibrate(
             same_loops=False,
         )
 
-    # Case 3: equilibrate a 2D constant Table embedded in kernel_or_term
+    # In-place table equilibration on kernel_or_term
     if kernel_or_term is None:
         raise DerivationError(
             "equilibrate() requires a kernel with a 2D constant Table, "
@@ -4104,7 +4331,7 @@ def equilibrate(
     if target_name is not None:
         matched = [(n_, v_) for n_, v_ in candidates if n_ == target_name]
         if not matched:
-            raise DerivationError(
+            raise DerivationRefusal(
                 f"equilibrate() found no 2D floating constant table named "
                 f"{target_name!r} in {term.name!r} (available: "
                 f"{[n_ for n_, _ in candidates]})"
@@ -4113,12 +4340,13 @@ def equilibrate(
     elif len(candidates) == 1:
         tbl_name, tbl_obj = candidates[0]
     elif len(candidates) == 0:
-        raise DerivationError(
+        raise DerivationRefusal(
             f"equilibrate() found no 2D floating constant table in {term.name!r}; "
-            "pass `matrix=A` or `pair=(B, A)` explicitly"
+            "embed the operator as a loopty.table or call standalone "
+            "equilibrate(matrix=...) / equilibrate(pair=(B, A))"
         )
     else:
-        raise DerivationError(
+        raise DerivationRefusal(
             f"equilibrate() found multiple 2D constant tables in {term.name!r}: "
             f"{[n_ for n_, _ in candidates]}; pass `target=<table_name>`"
         )
@@ -4162,8 +4390,12 @@ def equilibrate(
             and len(node.index) == 2
         )
 
+    rewrote_reads = 0
+
     def _rewrite_expr(node: Any) -> Any:
+        nonlocal rewrote_reads
         if _is_target_table_read(node):
+            rewrote_reads += 1
             idx0, idx1 = node.index
             res_expr: Any = _make_sub(eq_tbl_name, (idx0, idx1))
             if col_s_name is not None:
@@ -4172,13 +4404,12 @@ def equilibrate(
                 res_expr = _make_mul(_make_sub(row_s_name, idx0), res_expr)
             return res_expr
         if isinstance(node, prim.Product):
-            # Re-associate (W[i, j] * x[j]) -> W_eq[i, j] * (S_col[j] * x[j])
-            # so balanced operands meet inside the product without re-forming W[i, j].
             tbl_pos = next(
                 (i for i, ch in enumerate(node.children) if _is_target_table_read(ch)),
                 None,
             )
             if tbl_pos is not None and len(node.children) == 2:
+                rewrote_reads += 1
                 other = _rewrite_expr(node.children[1 - tbl_pos])
                 tbl_child = node.children[tbl_pos]
                 assert isinstance(tbl_child, prim.Subscript)
@@ -4204,6 +4435,11 @@ def equilibrate(
         )
         for st in term.stmts
     ]
+    if rewrote_reads == 0:
+        raise DerivationRefusal(
+            f"equilibrate({tbl_name!r}) found no 2D subscript reads of table "
+            f"{tbl_name!r} in {term.name!r}"
+        )
     new_tables = [
         *(pair_t for pair_t in term.tables if pair_t[0] != tbl_name),
         *extra_tables,
@@ -4214,6 +4450,13 @@ def equilibrate(
         stmts=new_stmts,
         tables=new_tables,
     )
+    is_exact = eq_tbl.tier is SoundnessTier.EXACT
+    eps_dt = float(np.finfo(real_dtype).eps)
+    bound = (
+        0.0
+        if is_exact
+        else max(float(eq_tbl.max_reconstruction_rel_err), 4.0 * eps_dt)
+    )
     higham = {
         "mode": "table_rewrite",
         "table": tbl_name,
@@ -4221,6 +4464,7 @@ def equilibrate(
         "axis": axis,
         "radix2": radix2,
         "norm": norm,
+        "error_mode": "rel",
         "original_dynamic_range": eq_tbl.original_dynamic_range,
         "equilibrated_dynamic_range": eq_tbl.equilibrated_dynamic_range,
         "max_reconstruction_rel_err": eq_tbl.max_reconstruction_rel_err,
@@ -4231,8 +4475,8 @@ def equilibrate(
         new_term,
         origin,
         name=f"equilibrate({tbl_name})",
-        tier="exact",
-        max_error_bound=0.0,
+        tier="exact" if is_exact else "bounded_approx",
+        max_error_bound=bound,
         higham_report=higham,
         statement=eq_tbl.certificate.statement,
         decided_by="isl+algebraic",
