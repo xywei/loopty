@@ -77,6 +77,51 @@ Key capabilities wired into `target="cuda"` schedules:
   memory directly from `nvcc -Xptxas -v` — see [Roofline, profiler &
   contracts](roofline.md).
 
+## How large a register tile may be
+
+`outer_product_tile` computes a block of sums at once and keeps them in the registers of
+a thread. A larger block reads less memory, until it no longer fits. Then the compiler
+keeps part of it in memory, and the kernel is slow without any error. A thread has
+[255 registers](https://docs.nvidia.com/cuda/archive/11.5.0/pdf/Kepler_Tuning_Guide.pdf)
+of 32 bits, so a `float64` takes two and a `complex128` takes four.
+
+```python
+import numpy as np
+from loopty import Arr, Schedule, dims, kernel, reduce_sum
+from loopty.stdlib.transforms import outer_product_tile
+
+m, n, k = dims("m n k")
+
+@kernel
+def gemm(a: Arr[m, k, np.float64], b: Arr[k, n, np.float64], c: Arr[m, n, np.float64]):
+    for i, j in c.dom:
+        c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[i])
+
+s = outer_product_tile(
+    Schedule(gemm, target="cuda:sm_90a"),
+    row=gemm.c.i, col=gemm.c.j, reduce=gemm.c.r, tile_m=16, tile_n=8,
+)
+```
+
+```text
+PerformanceWarning: outer_product_tile: a tile of 16 x 8 needs about 322 registers in
+each thread (an estimate), and a thread has 255. The compiler would keep the rest in
+memory, which is slow. A tile that fits: tile_m=8, tile_n=8, tile_k=1 (about 178).
+on_spill='shrink' picks it for you.
+```
+
+`on_spill="refuse"` raises the same message as an error, and `on_spill="shrink"` takes the
+smaller tile. The number is an estimate. It counts the running sums and the elements that
+the block reads, and it was compared with `ptxas` 13.1 on three kernels and ten tile sizes
+for `float32`, `float64` and `complex128`. To read what the compiler itself says, ask it.
+This compiles the kernel and does not run it:
+
+```python
+from loopty import assert_zero_spills
+
+s.enforce_contracts([assert_zero_spills(ask_compiler=True)])
+```
+
 ## Low-level `CudaTarget` and `@collective`
 
 In the first collective example, neighboring workers swap numbers. CUDA calls each

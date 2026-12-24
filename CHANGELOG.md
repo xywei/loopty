@@ -33,8 +33,17 @@ All notable changes to loopty are recorded here. The format follows
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
 
+- **A register tile that does not fit in a GPU thread is named before it is compiled**
+  (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
+  estimate), and a thread has 255.` `outer_product_tile` warns by default,
+  `on_spill="refuse"` makes it an error, and `on_spill="shrink"` takes a tile that fits.
+  `assert_zero_spills(ask_compiler=True)` reads what `ptxas` or `clang` reports.
+
 ### Changed
 
+- **The estimate of registers knows the width of a number** (#861). A `float64` counts
+  as two registers and a `complex128` as four. Before, a 4 x 4 x 2 and a 16 x 8 tile
+  got the same number, for `float32` and `float64` alike.
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
   wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
   does not help: a loop that changes an array it reads, beside a condition with another
@@ -42,6 +51,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
+  `nvcc` got neither the host compiler that loopty builds with nor the architecture of
+  the schedule. The report now has a `failure`, and `zero_spills` is `None` where
+  there is no report.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **A sum stored in the array it reads is no longer refuted where it has no terms**
