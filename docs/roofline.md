@@ -87,15 +87,77 @@ Available contract constructors:
 | Constructor | Checks |
 | --- | --- |
 | `assert_tiled(axis, min_factor)` | Axis was tiled/split by at least `min_factor`. |
-| `assert_vector_width(min_bits)` | Active SIMD/vector load width meets `min_bits`. |
-| `assert_isa(isa)` | Emitted code or schedule targets the required ISA pipe. |
-| `assert_zero_spills(max_private_bytes=..., ask_compiler=False)` | The estimated registers fit in a GPU thread, and private arrays stay within budget. `ask_compiler=True` compiles the kernel and reads the spills that `ptxas` or `clang` reports instead of the estimate. |
+| `assert_vector_width(min_bits, ask_compiler=False)` | Active SIMD/vector load width meets `min_bits`. With `ask_compiler=True`, every main innermost loop of the compiled C uses registers this wide. |
+| `assert_isa(isa, ask_compiler=False)` | Emitted code or schedule targets the required ISA pipe. With `ask_compiler=True`, the compiled C has instructions of `"avx2"` or `"avx512"` in its loops. |
+| `assert_no_gathers()` | No innermost loop of the compiled C collects its numbers one by one. |
+| `assert_no_math_calls()` | No innermost loop of the compiled C calls the math library, for one number or for a vector. |
+| `assert_zero_spills(max_private_bytes=..., ask_compiler=False)` | The estimated registers fit in a GPU thread, and private arrays stay within budget. `ask_compiler=True` compiles the kernel and reads the spills that `ptxas` or `clang` reports instead of the estimate. For C it reads the machine code of the innermost loops. |
 | `assert_max_barriers(max_dynamic_barriers=...)` | Dynamic barrier count stays within budget. |
 | `assert_min_roofline_fraction(min_fraction, ...)` | Achieved roofline fraction meets `min_fraction`. |
 
 Use `check_contracts` / `sched.check_contracts` to inspect `ContractReport`
 violations without raising, or `enforce_contracts` / `sched.enforce_contracts`
-to raise `PerformanceContractError` on any violation.
+to raise `PerformanceContractError` on any violation. A contract that could not be
+checked is in `report.not_checked`. It does not pass, and `enforce_contracts` raises.
+
+## Reading the compiled C
+
+`inspect` of a compiled kernel says what the C compiler made of its innermost loops:
+
+```python
+from loopty import Schedule
+from loopty.perf.tools import inspect
+from loopty.verify.contracts import (
+    assert_no_gathers, assert_no_math_calls, assert_vector_width, assert_zero_spills,
+)
+
+fast = Schedule(k, target="c").compile_c()
+print(inspect(fast))
+```
+
+```text
+MachineCodeReport(calls_exp): gcc 16.2.0, vectors of up to 512 bits
+  Innermost loop at line 8 of the C: no vectors, 7 instructions
+    `y[i] = exp(-x[i])` (planted.py:24)
+  Findings (1):
+    - `y[i] = exp(-x[i])` (planted.py:24), line 8 of the C, calls exp of the math library
+      for one number at a time. Write a polynomial for the interval that occurs. ...
+```
+
+`inspect(fast).clean` is true only if everything was read and nothing was found. In a
+test, name what must not come back:
+
+```python
+Schedule(k, target="c").enforce_contracts([
+    assert_no_gathers(),
+    assert_no_math_calls(),
+    assert_zero_spills(ask_compiler=True),
+    assert_vector_width(256, ask_compiler=True),
+])
+```
+
+The report looks for gathers and scatters, calls, vectors on the stack, loops without
+vectors, and values that a loop computes again in each turn.
+
+- **What is read.** `objdump` prints the library that the calls of `fast` run. The
+  compiler runs once more with the same flags and `-g1`, for the line of the C behind
+  each instruction. If the two builds differ in an instruction, the report is
+  `not checked`.
+- **How loops are found.** A loop is a cycle of jumps, and an innermost one has no
+  smaller cycle in it. If the compiler unrolled a short inner loop, its lines are read in
+  the loop around it. Of several copies of a loop the widest is read, so the scalar rest
+  of a vector loop is no finding, and neither is what stands before the loop.
+- **Values computed again** come from Loopty's own kernel: calls, and factors of a
+  product. A call is reported only if the machine code still makes it.
+
+It needs gcc or clang, `objdump` or `llvm-objdump`, and x86-64 code in an ELF file.
+Anything else is `not checked`. It cannot tell:
+
+- how long a loop runs, or which of several copies runs;
+- whether numbers on the stack are spills. It sees the stack pointer, and a scratch array
+  looks the same. It counts instructions, not bytes;
+- which array a pointer belongs to, if the C has no index array at that line;
+- anything about a loop that the compiler unrolled completely, with no loop around it.
 
 ## Self-calibrating empirical profiler & compiler feedback
 

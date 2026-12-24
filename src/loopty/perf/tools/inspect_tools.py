@@ -765,8 +765,16 @@ def _inspect_tunit(
     )
 
 
-def inspect_schedule(obj: Any, queue: Any = None) -> InspectReport:
-    """Inspect generated code, static local/private memory, barriers, and occupancy."""
+def inspect_schedule(obj: Any, queue: Any = None) -> Any:
+    """Inspect generated code, static local/private memory, barriers, and occupancy.
+
+    For a kernel that ``compile_c()`` built, read the machine code of its innermost
+    loops instead (:func:`loopty.perf.machine_code.read_machine_code`).
+    """
+    if _is_native_c(obj):
+        from loopty.perf.machine_code import read_machine_code
+
+        return read_machine_code(obj)
     from loopty.backends.compiled import (
         AdaptiveCompiled,
         Compiled,
@@ -856,6 +864,16 @@ def inspect_schedule(obj: Any, queue: Any = None) -> InspectReport:
         f"inspect_schedule expects a Schedule or Compiled object, "
         f"got {type(obj).__name__}"
     )
+
+
+def _is_native_c(obj: Any) -> bool:
+    from loopty.backends.native_c import NativeCKernel
+
+    while not isinstance(obj, NativeCKernel) and "_inner" in getattr(
+        obj, "__dict__", {}
+    ):
+        obj = obj._inner
+    return isinstance(obj, NativeCKernel)
 
 
 inspect = inspect_schedule

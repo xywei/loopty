@@ -1,0 +1,88 @@
+kernel.so:     file format elf64-x86-64
+
+0000000000001100 <indirect>:
+indirect():
+kernel.c:6
+    1100:	mov    %rdi,%rax
+    1103:	dec    %rax
+    1106:	js     126c <indirect+0x16c>
+    110c:	cmp    $0x3,%rdi
+    1110:	jg     111a <indirect+0x1a>
+    1112:	xor    %r8d,%r8d
+    1115:	jmp    123e <indirect+0x13e>
+    111a:	movabs $0x7ffffffffffffff0,%r9
+    1124:	cmp    $0x10,%rdi
+    1128:	jae    1132 <indirect+0x32>
+    112a:	xor    %r8d,%r8d
+    112d:	jmp    11f2 <indirect+0xf2>
+    1132:	mov    %rdi,%r8
+    1135:	and    %r9,%r8
+    1138:	xor    %r10d,%r10d
+    113b:	vbroadcastsd 0xebc(%rip),%ymm0        # 2000 <_fini+0xd90>
+    1144:	data16 data16 cs nopw 0x0(%rax,%rax,1)
+kernel.c:7
+    1150:	vmovupd (%rdx,%r10,4),%xmm1
+    1156:	vmovupd 0x10(%rdx,%r10,4),%xmm2
+    115d:	kxnorw %k0,%k0,%k1
+    1161:	vxorpd %xmm3,%xmm3,%xmm3
+    1165:	vgatherdpd (%rsi,%xmm1,8),%ymm3{%k1}
+    116c:	kxnorw %k0,%k0,%k1
+    1170:	vxorpd %xmm1,%xmm1,%xmm1
+    1174:	vgatherdpd (%rsi,%xmm2,8),%ymm1{%k1}
+    117b:	vmovupd 0x20(%rdx,%r10,4),%xmm2
+    1182:	vmovupd 0x30(%rdx,%r10,4),%xmm4
+    1189:	kxnorw %k0,%k0,%k1
+    118d:	vxorpd %xmm5,%xmm5,%xmm5
+    1191:	vgatherdpd (%rsi,%xmm2,8),%ymm5{%k1}
+    1198:	kxnorw %k0,%k0,%k1
+    119c:	vxorpd %xmm2,%xmm2,%xmm2
+    11a0:	vgatherdpd (%rsi,%xmm4,8),%ymm2{%k1}
+    11a7:	vfmadd213pd %ymm0,%ymm3,%ymm3
+    11ac:	vfmadd213pd %ymm0,%ymm1,%ymm1
+    11b1:	vfmadd213pd %ymm0,%ymm5,%ymm5
+    11b6:	vfmadd213pd %ymm0,%ymm2,%ymm2
+    11bb:	vmovupd %ymm3,(%rcx,%r10,8)
+    11c1:	vmovupd %ymm1,0x20(%rcx,%r10,8)
+    11c8:	vmovupd %ymm5,0x40(%rcx,%r10,8)
+    11cf:	vmovupd %ymm2,0x60(%rcx,%r10,8)
+kernel.c:6
+    11d6:	add    $0x10,%r10
+    11da:	cmp    %r10,%r8
+    11dd:	jne    1150 <indirect+0x50>
+    11e3:	cmp    %r8,%rdi
+    11e6:	je     126c <indirect+0x16c>
+    11ec:	test   $0xc,%dil
+    11f0:	je     123e <indirect+0x13e>
+    11f2:	mov    %r8,%r10
+    11f5:	add    $0xc,%r9
+    11f9:	mov    %r9,%r8
+    11fc:	and    %rdi,%r8
+    11ff:	vbroadcastsd 0xdf8(%rip),%ymm0        # 2000 <_fini+0xd90>
+    1208:	nopl   0x0(%rax,%rax,1)
+kernel.c:7
+    1210:	vmovupd (%rdx,%r10,4),%xmm1
+    1216:	kxnorw %k0,%k0,%k1
+    121a:	vxorpd %xmm2,%xmm2,%xmm2
+    121e:	vgatherdpd (%rsi,%xmm1,8),%ymm2{%k1}
+    1225:	vfmadd213pd %ymm0,%ymm2,%ymm2
+    122a:	vmovupd %ymm2,(%rcx,%r10,8)
+kernel.c:6
+    1230:	add    $0x4,%r10
+    1234:	cmp    %r10,%r8
+    1237:	jne    1210 <indirect+0x110>
+    1239:	cmp    %r8,%rdi
+    123c:	je     126c <indirect+0x16c>
+    123e:	vmovsd 0xdba(%rip),%xmm0        # 2000 <_fini+0xd90>
+    1246:	cs nopw 0x0(%rax,%rax,1)
+kernel.c:7
+    1250:	movslq (%rdx,%r8,4),%rdi
+    1254:	vmovsd (%rsi,%rdi,8),%xmm1
+    1259:	vfmadd213sd %xmm0,%xmm1,%xmm1
+    125e:	vmovsd %xmm1,(%rcx,%r8,8)
+kernel.c:6
+    1264:	inc    %r8
+    1267:	cmp    %rax,%r8
+    126a:	jle    1250 <indirect+0x150>
+kernel.c:8
+    126c:	vzeroupper
+    126f:	ret

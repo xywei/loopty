@@ -1,0 +1,242 @@
+kernel.so:     file format elf64-x86-64
+
+0000000000001100 <horner>:
+horner():
+kernel.c:6
+    1100:	mov    %rdi,%rax
+    1103:	sub    $0x1,%rax
+    1107:	js     1670 <horner+0x570>
+kernel.c:5
+    110d:	push   %rbp
+    110e:	mov    %rsp,%rbp
+    1111:	and    $0xffffffffffffffe0,%rsp
+    1115:	sub    $0x368,%rsp
+kernel.c:7
+    111c:	vmovsd (%rsi),%xmm2
+    1120:	vmovsd 0x8(%rsi),%xmm3
+    1125:	vmovsd 0x10(%rsi),%xmm4
+    112a:	vmovsd 0x18(%rsi),%xmm5
+    112f:	vmovsd 0x20(%rsi),%xmm6
+    1134:	vmovsd 0x28(%rsi),%xmm7
+    1139:	vbroadcastsd %xmm2,%ymm8
+    113e:	vmovsd %xmm2,0x20(%rsp)
+    1144:	vmovsd %xmm3,0x18(%rsp)
+    114a:	vmovsd 0x30(%rsi),%xmm2
+    114f:	vbroadcastsd %xmm3,%ymm9
+    1154:	vbroadcastsd %xmm4,%ymm1
+    1159:	vmovsd 0x38(%rsi),%xmm3
+    115e:	vmovsd %xmm4,0x10(%rsp)
+    1164:	vmovsd 0x40(%rsi),%xmm4
+    1169:	vbroadcastsd %xmm5,%ymm10
+    116e:	vbroadcastsd %xmm6,%ymm11
+    1173:	vbroadcastsd %xmm7,%ymm12
+    1178:	vbroadcastsd %xmm2,%ymm15
+    117d:	vmovsd %xmm5,0x8(%rsp)
+    1183:	vbroadcastsd %xmm3,%ymm14
+    1188:	vbroadcastsd %xmm4,%ymm13
+    118d:	vmovsd %xmm6,(%rsp)
+    1192:	vmovsd %xmm7,-0x8(%rsp)
+    1198:	vmovsd %xmm2,-0x10(%rsp)
+    119e:	vmovsd %xmm3,-0x18(%rsp)
+    11a4:	vmovsd %xmm4,-0x20(%rsp)
+    11aa:	vmovapd %ymm8,0x1c8(%rsp)
+    11b3:	vmovapd %ymm9,0x1a8(%rsp)
+    11bc:	vmovapd %ymm10,0x188(%rsp)
+    11c5:	vmovapd %ymm11,0x168(%rsp)
+    11ce:	vmovapd %ymm12,0x148(%rsp)
+    11d7:	vmovapd %ymm15,0x128(%rsp)
+    11e0:	vmovapd %ymm14,0x108(%rsp)
+    11e9:	vmovapd %ymm13,0xe8(%rsp)
+    11f2:	vmovsd 0x60(%rsi),%xmm2
+    11f7:	vmovsd 0x68(%rsi),%xmm3
+    11fc:	vmovsd 0x48(%rsi),%xmm5
+    1201:	vmovsd 0x58(%rsi),%xmm7
+    1206:	vbroadcastsd %xmm2,%ymm4
+    120b:	vmovsd %xmm2,-0x40(%rsp)
+    1211:	vbroadcastsd %xmm3,%ymm0
+    1216:	vmovsd 0x80(%rsi),%xmm2
+    121e:	vmovsd %xmm3,-0x48(%rsp)
+    1224:	vbroadcastsd %xmm5,%ymm6
+    1229:	vbroadcastsd %xmm2,%ymm3
+    122e:	vmovsd %xmm2,-0x60(%rsp)
+    1234:	vmovsd 0x90(%rsi),%xmm2
+    123c:	vmovsd %xmm5,-0x28(%rsp)
+    1242:	vmovsd 0x78(%rsi),%xmm5
+    1247:	vmovsd %xmm2,-0x70(%rsp)
+    124d:	vbroadcastsd %xmm2,%ymm2
+    1252:	vmovapd %ymm6,0x288(%rsp)
+    125b:	vmovsd 0x50(%rsi),%xmm6
+    1260:	vmovapd %ymm4,0x268(%rsp)
+    1269:	vmovsd 0x70(%rsi),%xmm4
+    126e:	vmovapd %ymm3,0x248(%rsp)
+    1277:	vmovsd 0x88(%rsi),%xmm3
+    127f:	vmovapd %ymm2,0x228(%rsp)
+    1288:	vmovsd 0x98(%rsi),%xmm2
+    1290:	vmovsd %xmm6,-0x30(%rsp)
+    1296:	vbroadcastsd %xmm6,%ymm6
+    129b:	vmovsd %xmm7,-0x38(%rsp)
+    12a1:	vbroadcastsd %xmm7,%ymm7
+    12a6:	vmovsd %xmm4,-0x50(%rsp)
+    12ac:	vbroadcastsd %xmm4,%ymm4
+    12b1:	vmovsd %xmm5,-0x58(%rsp)
+    12b7:	vbroadcastsd %xmm5,%ymm5
+    12bc:	vmovsd %xmm3,-0x68(%rsp)
+    12c2:	vbroadcastsd %xmm3,%ymm3
+    12c7:	vmovsd %xmm2,-0x78(%rsp)
+    12cd:	vbroadcastsd %xmm2,%ymm2
+    12d2:	vmovapd %ymm6,0xc8(%rsp)
+    12db:	vmovapd %ymm7,0xa8(%rsp)
+    12e4:	vmovapd %ymm4,0x88(%rsp)
+    12ed:	vmovapd %ymm5,0x68(%rsp)
+    12f3:	vmovapd %ymm3,0x48(%rsp)
+    12f9:	vmovapd %ymm2,0x28(%rsp)
+    12ff:	cmp    $0x2,%rax
+    1303:	jbe    1671 <horner+0x571>
+    1309:	vmovapd %ymm9,0x2c8(%rsp)
+    1312:	mov    %rdi,%r8
+    1315:	xor    %eax,%eax
+    1317:	vmovapd 0x268(%rsp),%ymm9
+    1320:	vmovapd %ymm10,0x308(%rsp)
+    1329:	shr    $0x2,%r8
+    132d:	vmovapd %ymm7,%ymm10
+    1331:	vmovapd %ymm4,%ymm7
+    1335:	vmovapd %ymm11,0x328(%rsp)
+    133e:	vmovapd %ymm3,%ymm4
+    1342:	vmovapd %ymm6,%ymm11
+    1346:	mov    %r8,%rsi
+    1349:	vmovapd %ymm12,0x348(%rsp)
+    1352:	vmovapd %ymm5,%ymm6
+    1356:	vmovapd 0x288(%rsp),%ymm12
+    135f:	vmovapd 0x248(%rsp),%ymm5
+    1368:	vmovapd 0x228(%rsp),%ymm3
+    1371:	shl    $0x5,%rsi
+    1375:	vmovapd %ymm8,0x2a8(%rsp)
+    137e:	vmovapd %ymm0,%ymm8
+    1382:	vmovapd %ymm1,0x2e8(%rsp)
+    138b:	vmovapd %ymm1,0x208(%rsp)
+    1394:	vmovapd %ymm0,0x1e8(%rsp)
+    139d:	nopl   (%rax)
+kernel.c:7
+    13a0:	vmovapd 0x2a8(%rsp),%ymm0
+    13a9:	vmovupd (%rdx,%rax,1),%ymm1
+    13ae:	vfmadd213pd 0x2c8(%rsp),%ymm1,%ymm0
+    13b8:	vfmadd213pd 0x2e8(%rsp),%ymm1,%ymm0
+    13c2:	vfmadd213pd 0x308(%rsp),%ymm1,%ymm0
+    13cc:	vfmadd213pd 0x328(%rsp),%ymm1,%ymm0
+    13d6:	vfmadd213pd 0x348(%rsp),%ymm1,%ymm0
+    13e0:	vfmadd132pd %ymm1,%ymm15,%ymm0
+    13e5:	vfmadd132pd %ymm1,%ymm14,%ymm0
+    13ea:	vfmadd132pd %ymm1,%ymm13,%ymm0
+    13ef:	vfmadd132pd %ymm1,%ymm12,%ymm0
+    13f4:	vfmadd132pd %ymm1,%ymm11,%ymm0
+    13f9:	vfmadd132pd %ymm1,%ymm10,%ymm0
+    13fe:	vfmadd132pd %ymm1,%ymm9,%ymm0
+    1403:	vfmadd132pd %ymm1,%ymm8,%ymm0
+    1408:	vfmadd132pd %ymm1,%ymm7,%ymm0
+    140d:	vfmadd132pd %ymm1,%ymm6,%ymm0
+    1412:	vfmadd132pd %ymm1,%ymm5,%ymm0
+    1417:	vfmadd132pd %ymm1,%ymm4,%ymm0
+    141c:	vfmadd132pd %ymm1,%ymm3,%ymm0
+    1421:	vfmadd132pd %ymm1,%ymm2,%ymm0
+    1426:	vmovupd %ymm0,(%rcx,%rax,1)
+    142b:	add    $0x20,%rax
+    142f:	cmp    %rax,%rsi
+    1432:	jne    13a0 <horner+0x2a0>
+    1438:	lea    0x0(,%r8,4),%rax
+    1440:	vmovapd 0x208(%rsp),%ymm1
+    1449:	vmovapd 0x1e8(%rsp),%ymm0
+    1452:	mov    %rax,%rsi
+    1455:	cmp    %rdi,%rax
+    1458:	je     1668 <horner+0x568>
+    145e:	sub    %rax,%rdi
+    1461:	cmp    $0x1,%rdi
+    1465:	je     15ca <horner+0x4ca>
+    146b:	vmovapd %xmm1,%xmm14
+    146f:	vmovapd %xmm0,%xmm3
+    1473:	vmovapd 0x68(%rsp),%xmm1
+    1479:	vmovapd 0x248(%rsp),%xmm0
+    1482:	vmovapd 0x188(%rsp),%xmm13
+    148b:	vmovapd 0x48(%rsp),%xmm15
+    1491:	vmovapd %xmm1,0x348(%rsp)
+    149a:	vmovapd 0x228(%rsp),%xmm1
+    14a3:	vmovapd 0x168(%rsp),%xmm12
+    14ac:	vmovapd %xmm0,0x328(%rsp)
+    14b5:	vmovapd 0x28(%rsp),%xmm0
+    14bb:	vmovapd 0x148(%rsp),%xmm11
+    14c4:	vmovapd %xmm1,0x2e8(%rsp)
+kernel.c:7
+    14cd:	vmovupd (%rdx,%rax,8),%xmm1
+    14d2:	vmovapd 0x128(%rsp),%xmm10
+    14db:	vmovapd %xmm0,0x2c8(%rsp)
+    14e4:	vmovapd 0x1c8(%rsp),%xmm0
+    14ed:	vfmadd213pd 0x1a8(%rsp),%xmm1,%xmm0
+    14f7:	vmovapd 0x108(%rsp),%xmm9
+    1500:	vmovapd 0xe8(%rsp),%xmm8
+    1509:	vmovapd %xmm15,0x308(%rsp)
+    1512:	vmovapd 0x288(%rsp),%xmm7
+    151b:	vmovapd 0xc8(%rsp),%xmm6
+    1524:	vmovapd 0xa8(%rsp),%xmm5
+    152d:	vmovapd 0x268(%rsp),%xmm4
+    1536:	vmovapd 0x88(%rsp),%xmm2
+    153f:	vfmadd132pd %xmm1,%xmm14,%xmm0
+    1544:	vfmadd132pd %xmm1,%xmm13,%xmm0
+    1549:	vfmadd132pd %xmm1,%xmm12,%xmm0
+    154e:	vfmadd132pd %xmm1,%xmm11,%xmm0
+    1553:	vfmadd132pd %xmm1,%xmm10,%xmm0
+    1558:	vfmadd132pd %xmm1,%xmm9,%xmm0
+    155d:	vfmadd132pd %xmm1,%xmm8,%xmm0
+    1562:	vfmadd132pd %xmm1,%xmm7,%xmm0
+    1567:	vfmadd132pd %xmm1,%xmm6,%xmm0
+    156c:	vfmadd132pd %xmm1,%xmm5,%xmm0
+    1571:	vfmadd132pd %xmm1,%xmm4,%xmm0
+    1576:	vfmadd132pd %xmm1,%xmm3,%xmm0
+    157b:	vfmadd132pd %xmm1,%xmm2,%xmm0
+    1580:	vfmadd213pd 0x348(%rsp),%xmm1,%xmm0
+    158a:	vfmadd213pd 0x328(%rsp),%xmm1,%xmm0
+    1594:	vfmadd213pd 0x308(%rsp),%xmm1,%xmm0
+    159e:	vfmadd213pd 0x2e8(%rsp),%xmm1,%xmm0
+    15a8:	vfmadd213pd 0x2c8(%rsp),%xmm0,%xmm1
+    15b2:	vmovupd %xmm1,(%rcx,%rax,8)
+    15b7:	mov    %rdi,%rax
+    15ba:	and    $0xfffffffffffffffe,%rax
+    15be:	and    $0x1,%edi
+    15c1:	je     1668 <horner+0x568>
+    15c7:	add    %rax,%rsi
+kernel.c:7
+    15ca:	vmovsd (%rdx,%rsi,8),%xmm0
+    15cf:	vmovsd 0x20(%rsp),%xmm1
+    15d5:	vfmadd213sd 0x18(%rsp),%xmm0,%xmm1
+    15dc:	vfmadd213sd 0x10(%rsp),%xmm0,%xmm1
+    15e3:	vfmadd213sd 0x8(%rsp),%xmm0,%xmm1
+    15ea:	vfmadd213sd (%rsp),%xmm0,%xmm1
+    15f0:	vfmadd213sd -0x8(%rsp),%xmm0,%xmm1
+    15f7:	vfmadd213sd -0x10(%rsp),%xmm0,%xmm1
+    15fe:	vfmadd213sd -0x18(%rsp),%xmm0,%xmm1
+    1605:	vfmadd213sd -0x20(%rsp),%xmm0,%xmm1
+    160c:	vfmadd213sd -0x28(%rsp),%xmm0,%xmm1
+    1613:	vfmadd213sd -0x30(%rsp),%xmm0,%xmm1
+    161a:	vfmadd213sd -0x38(%rsp),%xmm0,%xmm1
+    1621:	vfmadd213sd -0x40(%rsp),%xmm0,%xmm1
+    1628:	vfmadd213sd -0x48(%rsp),%xmm0,%xmm1
+    162f:	vfmadd213sd -0x50(%rsp),%xmm0,%xmm1
+    1636:	vfmadd213sd -0x58(%rsp),%xmm0,%xmm1
+    163d:	vfmadd213sd -0x60(%rsp),%xmm0,%xmm1
+    1644:	vfmadd213sd -0x68(%rsp),%xmm0,%xmm1
+    164b:	vfmadd213sd -0x70(%rsp),%xmm0,%xmm1
+    1652:	vfmadd213sd -0x78(%rsp),%xmm1,%xmm0
+    1659:	vmovsd %xmm0,(%rcx,%rsi,8)
+    165e:	vzeroupper
+kernel.c:8
+    1661:	leave
+    1662:	ret
+    1663:	nopl   0x0(%rax,%rax,1)
+    1668:	vzeroupper
+    166b:	leave
+    166c:	ret
+    166d:	nopl   (%rax)
+    1670:	ret
+kernel.c:7
+    1671:	xor    %eax,%eax
+kernel.c:6
+    1673:	xor    %esi,%esi
+    1675:	jmp    145e <horner+0x35e>

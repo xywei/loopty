@@ -1,0 +1,70 @@
+kernel.so:     file format elf64-x86-64
+
+0000000000001100 <clean>:
+clean():
+kernel.c:6
+    1100:	mov    %rdi,%rax
+    1103:	dec    %rax
+    1106:	js     11f8 <clean+0xf8>
+    110c:	cmp    $0x3,%rdi
+    1110:	jg     1119 <clean+0x19>
+    1112:	xor    %ecx,%ecx
+    1114:	jmp    11e0 <clean+0xe0>
+    1119:	movabs $0x7ffffffffffffff0,%r8
+    1123:	cmp    $0x10,%rdi
+    1127:	jae    112d <clean+0x2d>
+    1129:	xor    %ecx,%ecx
+    112b:	jmp    11a5 <clean+0xa5>
+    112d:	mov    %rdi,%rcx
+    1130:	and    %r8,%rcx
+    1133:	vbroadcastsd %xmm0,%ymm1
+    1138:	xor    %r9d,%r9d
+    113b:	nopl   0x0(%rax,%rax,1)
+kernel.c:7
+    1140:	vmovupd (%rsi,%r9,8),%ymm2
+    1146:	vmovupd 0x20(%rsi,%r9,8),%ymm3
+    114d:	vmovupd 0x40(%rsi,%r9,8),%ymm4
+    1154:	vmovupd 0x60(%rsi,%r9,8),%ymm5
+    115b:	vfmadd213pd (%rdx,%r9,8),%ymm1,%ymm2
+    1161:	vfmadd213pd 0x20(%rdx,%r9,8),%ymm1,%ymm3
+    1168:	vfmadd213pd 0x40(%rdx,%r9,8),%ymm1,%ymm4
+    116f:	vfmadd213pd 0x60(%rdx,%r9,8),%ymm1,%ymm5
+    1176:	vmovupd %ymm2,(%rdx,%r9,8)
+    117c:	vmovupd %ymm3,0x20(%rdx,%r9,8)
+    1183:	vmovupd %ymm4,0x40(%rdx,%r9,8)
+    118a:	vmovupd %ymm5,0x60(%rdx,%r9,8)
+kernel.c:6
+    1191:	add    $0x10,%r9
+    1195:	cmp    %r9,%rcx
+    1198:	jne    1140 <clean+0x40>
+    119a:	cmp    %rcx,%rdi
+    119d:	je     11f8 <clean+0xf8>
+    119f:	test   $0xc,%dil
+    11a3:	je     11e0 <clean+0xe0>
+    11a5:	mov    %rcx,%r9
+    11a8:	add    $0xc,%r8
+    11ac:	mov    %r8,%rcx
+    11af:	and    %rdi,%rcx
+    11b2:	vbroadcastsd %xmm0,%ymm1
+    11b7:	nopw   0x0(%rax,%rax,1)
+kernel.c:7
+    11c0:	vmovupd (%rsi,%r9,8),%ymm2
+    11c6:	vfmadd213pd (%rdx,%r9,8),%ymm1,%ymm2
+    11cc:	vmovupd %ymm2,(%rdx,%r9,8)
+kernel.c:6
+    11d2:	add    $0x4,%r9
+    11d6:	cmp    %r9,%rcx
+    11d9:	jne    11c0 <clean+0xc0>
+    11db:	cmp    %rcx,%rdi
+    11de:	je     11f8 <clean+0xf8>
+kernel.c:7
+    11e0:	vmovsd (%rsi,%rcx,8),%xmm1
+    11e5:	vfmadd213sd (%rdx,%rcx,8),%xmm0,%xmm1
+    11eb:	vmovsd %xmm1,(%rdx,%rcx,8)
+kernel.c:6
+    11f0:	inc    %rcx
+    11f3:	cmp    %rax,%rcx
+    11f6:	jle    11e0 <clean+0xe0>
+kernel.c:8
+    11f8:	vzeroupper
+    11fb:	ret

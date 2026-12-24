@@ -15,6 +15,8 @@ __all__ = [
     "assert_isa",
     "assert_max_barriers",
     "assert_min_roofline_fraction",
+    "assert_no_gathers",
+    "assert_no_math_calls",
     "assert_tiled",
     "assert_vector_width",
     "assert_zero_spills",
@@ -59,18 +61,25 @@ class ContractReport:
     checked: int
     violations: tuple[ContractViolation, ...]
     details: dict[str, Any] = field(default_factory=dict)
+    #: The contracts that could not be checked, each with the reason. A report that
+    #: has one did not pass.
+    not_checked: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return self.passed
 
     def summary(self) -> str:
-        verdict = "PASS" if self.passed else "FAIL"
+        verdict = (
+            "PASS" if self.passed else "FAIL" if self.violations else "NOT CHECKED"
+        )
+        kept = self.checked - len(self.violations) - len(self.not_checked)
         lines = [
             f"ContractReport({self.kernel_name}): {verdict} "
-            f"({self.checked - len(self.violations)}/{self.checked} satisfied)"
+            f"({kept}/{self.checked} satisfied)"
         ]
         for v in self.violations:
             lines.append(f"  - {v}")
+        lines.extend(f"  - not checked: {why}" for why in self.not_checked)
         return "\n".join(lines)
 
     def __str__(self) -> str:
@@ -116,27 +125,57 @@ def assert_tiled(axis: Any, min_factor: int = 2) -> PerformanceContract:
     )
 
 
-def assert_vector_width(min_bits: int = 128) -> PerformanceContract:
-    """Assert that the schedule/emitted code uses vector width >= ``min_bits``."""
+def assert_vector_width(
+    min_bits: int = 128, *, ask_compiler: bool = False
+) -> PerformanceContract:
+    """Assert that the schedule/emitted code uses vector width >= ``min_bits``.
+
+    ``ask_compiler=True`` compiles the kernel for the host and reads the registers of
+    each innermost loop that computes, instead of the schedule.
+    """
     if isinstance(min_bits, bool) or not isinstance(min_bits, int) or min_bits < 32:
         raise ValueError(f"min_bits must be an integer >= 32, got {min_bits!r}")
     return PerformanceContract(
         kind="vector_width",
-        name=f"assert_vector_width(min_bits={min_bits})",
-        params={"min_bits": int(min_bits)},
+        name=f"assert_vector_width(min_bits={min_bits}"
+        + ", ask_compiler=True" * bool(ask_compiler)
+        + ")",
+        params={"min_bits": int(min_bits), "ask_compiler": bool(ask_compiler)},
     )
 
 
-def assert_isa(isa: str) -> PerformanceContract:
-    """Assert that the schedule or emitted code lowers onto ``isa``."""
+def assert_isa(isa: str, *, ask_compiler: bool = False) -> PerformanceContract:
+    """Assert that the schedule or emitted code lowers onto ``isa``.
+
+    ``ask_compiler=True`` compiles the kernel for the host and looks for ``"avx2"`` or
+    ``"avx512"`` in each innermost loop that computes.
+    """
     if not isinstance(isa, str) or not isa.strip():
         raise ValueError(f"isa must be a non-empty string, got {isa!r}")
     key = isa.strip().lower()
     return PerformanceContract(
         kind="isa",
-        name=f"assert_isa({key!r})",
-        params={"isa": key},
+        name=f"assert_isa({key!r}" + ", ask_compiler=True" * bool(ask_compiler) + ")",
+        params={"isa": key, "ask_compiler": bool(ask_compiler)},
     )
+
+
+def assert_no_gathers() -> PerformanceContract:
+    """Assert that no innermost loop of the compiled C moves its numbers one by one.
+
+    The kernel is compiled for the host, without running it, and its machine code is
+    read: gather and scatter instructions, and loads of one number into a vector.
+    """
+    return PerformanceContract(kind="no_gathers", name="assert_no_gathers()")
+
+
+def assert_no_math_calls() -> PerformanceContract:
+    """Assert that no innermost loop of the compiled C calls the math library.
+
+    The kernel is compiled for the host, without running it, and its machine code is
+    read. A call of a vector math library is a call too.
+    """
+    return PerformanceContract(kind="no_math_calls", name="assert_no_math_calls()")
 
 
 def assert_zero_spills(
@@ -145,9 +184,12 @@ def assert_zero_spills(
     """Assert zero register spills and private scratch <= ``max_private_bytes``.
 
     The registers a thread needs are estimated. ``ask_compiler=True`` compiles the
-    kernel, without running it, and reads what ``ptxas`` or ``clang`` reports. Its
-    report then replaces the estimate. Where there is no compiler the estimate stands,
-    and ``report.details["compiler"]`` says so.
+    kernel, without running it. For a GPU it reads what ``ptxas`` reports, which then
+    replaces the estimate; without a compiler the estimate stands, and
+    ``report.details["compiler"]`` says so. For the C target it looks for vector
+    registers that the innermost loops of the compiled kernel move to or from the stack.
+    Where that cannot be read, ``clang`` is asked, and without it the contract is not
+    checked, and does not pass.
     """
     if (
         isinstance(max_private_bytes, bool)
@@ -628,6 +670,79 @@ def _ask_compiler(sched: Any) -> tuple[bool, str, str]:
     )
 
 
+#: The contracts that read the machine code whatever they are asked.
+_OF_MACHINE_CODE = ("no_gathers", "no_math_calls")
+
+
+def _machine_code_of(sched: Any, compiled: Any) -> tuple[Any, str]:
+    """The report on the machine code of the compiled C, or why there is none."""
+    from loopty.backends.native_c import NativeCUnavailableError
+    from loopty.perf.machine_code import read_machine_code
+
+    if compiled is None:
+        if (target := getattr(sched, "target", None)) != "c":
+            return None, f"it reads compiled C, and this schedule is for {target!r}"
+        try:
+            compiled = sched.compile_c()
+        except NativeCUnavailableError as error:
+            return None, str(error)
+    report = read_machine_code(compiled)
+    if report.not_checked:
+        return None, report.not_checked
+    if not report.loops:
+        return None, "no loop is left in the machine code"
+    return report, ""
+
+
+def _loop_named(loop: Any) -> str:
+    return "a loop" if loop.line is None else f"the loop at line {loop.line} of the C"
+
+
+def _check_machine_code(
+    contract: PerformanceContract, report: Any
+) -> tuple[str, str, str] | str | None:
+    """What was expected, what was found and where; a reason; or None if it holds."""
+    if contract.kind == "no_gathers":
+        counts = {o: o.gathers + o.scatters + o.lane_loads for o in report.loops}
+        expected, found = "0 gathers", "gathers"
+    elif contract.kind == "no_math_calls":
+        counts = {
+            o: sum(o.math_calls.values()) + sum(o.vector_math_calls.values())
+            for o in report.loops
+        }
+        expected, found = "0 calls of the math library", "math calls"
+    elif contract.kind == "zero_spills":
+        counts = {o: o.stack_loads + o.stack_stores for o in report.hot()}
+        expected, found = "no vector register on the stack", "stack"
+    else:
+        if contract.kind == "vector_width":
+            wanted = int(contract.params["min_bits"])
+            bad = [o for o in report.hot() if o.bits < wanted]
+            expected = f"vector width >= {wanted} bits"
+        else:
+            isa = contract.params["isa"]
+            if isa not in ("avx2", "avx512"):
+                return f"only 'avx2' and 'avx512' are looked for, not {isa!r}"
+            bad = [
+                o for o in report.hot()
+                if not (o.avx512 if isa == "avx512" else o.bits >= 256)
+            ]
+            expected = f"ISA {isa!r} present"
+        if not bad:
+            return None
+        worst = min(bad, key=lambda o: o.bits)
+        return (
+            expected,
+            f"{worst.bits} bits" if worst.bits else "no vectors",
+            f"{report.compiler} used {worst.bits}-bit vectors in {_loop_named(worst)}; "
+            f"the flags allow {report.vector_bits} bits",
+        )
+    if not any(counts.values()):
+        return None
+    said = [f.text for f in report.findings if f.kind == found]
+    return expected, f"{sum(counts.values())} in the innermost loops", " ".join(said)
+
+
 def check_contracts(
     sched: Any,
     contracts: Sequence[PerformanceContract],
@@ -637,15 +752,26 @@ def check_contracts(
     code: str | None = None,
     compiler_stats: Mapping[str, Any] | None = None,
 ) -> ContractReport:
-    """Verify every contract in ``contracts`` against ``sched`` and return a report."""
+    """Verify every contract in ``contracts`` against ``sched`` and return a report.
+
+    ``sched`` is a schedule, or a kernel that its ``compile_c()`` built. The contracts
+    that read machine code then read that build; for a schedule they compile it with the
+    options that ``compile_c()`` has by default.
+    """
+    from loopty.backends.native_c import NativeCKernel
     from loopty.perf.cost_model import analyze_schedule
     from loopty.perf.roofline import analyze_roofline, resolve_hardware_profile
+
+    compiled = sched if isinstance(sched, NativeCKernel) else None
+    if compiled is not None and compiled._unit is not None:
+        sched = compiled._unit.schedule
 
     target = getattr(sched, "target", "opencl")
     kname = getattr(getattr(sched, "term", None), "name", type(sched).__name__)
     hw = resolve_hardware_profile(profile, target=target)
 
     violations: list[ContractViolation] = []
+    not_checked: list[str] = []
     details: dict[str, Any] = {"profile": hw.name}
 
     # Lazily cached analyses so multiple contracts don't recompute
@@ -657,6 +783,11 @@ def check_contracts(
                 sched, device=hw.cost_model_device, shape_hints=shapes
             )
         return _cache["cm"]
+
+    def _get_machine() -> tuple[Any, str]:
+        if "machine" not in _cache:
+            _cache["machine"] = _machine_code_of(sched, compiled)
+        return _cache["machine"]
 
     def _get_roof(
         prof_override: Any = None,
@@ -690,6 +821,25 @@ def check_contracts(
             )
             if isinstance(res, ContractViolation):
                 violations.append(res)
+            continue
+
+        if c.kind in _OF_MACHINE_CODE or (
+            c.kind in ("vector_width", "isa") and c.params.get("ask_compiler")
+        ):
+            machine, why = _get_machine()
+            wrong = why if machine is None else _check_machine_code(c, machine)
+            if machine is not None:
+                details["machine_code"] = machine
+            if isinstance(wrong, str):
+                not_checked.append(f"{c.name}: {wrong}")
+            elif wrong is not None:
+                violations.append(ContractViolation(c.name, c.kind, *wrong))
+            continue
+
+        if isinstance(sched, NativeCKernel) and c.kind != "zero_spills":
+            not_checked.append(
+                f"{c.name}: the kernel was loaded from the cache without its schedule"
+            )
             continue
 
         if c.kind == "tiled":
@@ -769,8 +919,34 @@ def check_contracts(
             compiler_spoke = bool(compiler_stats) and any(
                 key in compiler_stats for key in ("spill_stores", "spill_loads")
             )
+            machine, why = None, ""
+            if c.params.get("ask_compiler") and target == "c" and not compiler_spoke:
+                machine, why = _get_machine()
+            if machine is not None:
+                compiler_spoke = True
+                details["machine_code"] = machine
+                details["compiler"] = f"the machine code of {machine.compiler} was read"
+                if (wrong := _check_machine_code(c, machine)) is not None:
+                    spill_fail = True
+                    actual_parts.append(wrong[1])
+                    witness_parts.append(wrong[2])
+            if isinstance(sched, NativeCKernel):
+                if machine is None:
+                    why = why or "ask_compiler=True reads the machine code"
+                    not_checked.append(f"{c.name}: {why}")
+                elif spill_fail:
+                    violations.append(
+                        ContractViolation(
+                            c.name, c.kind, "0 spills", ", ".join(actual_parts),
+                            "; ".join(witness_parts),
+                        )
+                    )
+                continue
             if c.params.get("ask_compiler") and not compiler_spoke:
                 compiler_spoke, said, spilled = _ask_compiler(sched)
+                if target == "c" and not compiler_spoke:
+                    not_checked.append(f"{c.name}: {why} {said}")
+                    continue
                 details["compiler"] = said
                 if spilled:
                     spill_fail = True
@@ -888,10 +1064,11 @@ def check_contracts(
 
     return ContractReport(
         kernel_name=kname,
-        passed=not violations,
+        passed=not violations and not not_checked,
         checked=len(contracts),
         violations=tuple(violations),
         details=details,
+        not_checked=tuple(not_checked),
     )
 
 
