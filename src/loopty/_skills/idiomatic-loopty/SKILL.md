@@ -121,6 +121,8 @@ to hand-tuning or benchmarking.
 - Write a recurrence over an array that keeps every value, upward or with
   `for k in reversed(c.dom)`, start values in front of the loop. `.ring_buffer(k.b, k.k)`
   keeps the last few in registers. Then `.simd` the lane loops and read the assembly.
+  `loopty.derive.downward_start(step, last=p, tol=..., bound=..., x=(lo, hi))` finds
+  where a downward (Miller) loop has to start. Do not guess that index.
 - Refine `Real`-polymorphic kernels and pipelines via checked
   `sched.precision("fp16", accum="fp32", bounds=..., tol=...)` or
   `pipe.precision("auto", tol=1e-5, bounds=...)` and inspect
