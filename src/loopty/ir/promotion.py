@@ -943,6 +943,8 @@ class Promotion:
         )
         if name in ("popcount", "clz") and len(operands) == 1:
             return native, (np.dtype(np.int32) if native is not None else None)
+        if name == "from_bf16" and len(operands) == 1:
+            return native, np.dtype(np.float32)
         if name == "isfinite" and len(operands) == 1:
             return native, (np.dtype(np.bool_) if native is not None else None)
         if name in MATH_FUNCTIONS:

@@ -36,6 +36,9 @@ from loopty.verify.isl_reading import affine_form
 if TYPE_CHECKING:
     from loopty.backends.lower import _Builder, _NullBuilder
 
+#: The functions of :mod:`loopty.math` that loopty defines in the generated code.
+_INTRINSICS = ("popcount", "clz", "from_bf16", "isfinite", "rint", "exp1")
+
 _BITWISE_LOWER: dict[str, Any] = {
     "bit_and": lambda ops: prim.BitwiseAnd(tuple(ops)),
     "bit_or": lambda ops: prim.BitwiseOr(tuple(ops)),
@@ -1192,7 +1195,7 @@ class ExpressionLowerer(Mapper):
         if promotion is None:
             lowered_name = (
                 f"loopty_{name}"
-                if name in ("popcount", "clz", "isfinite", "rint", "exp1")
+                if name in _INTRINSICS
                 else name
             )
             return prim.Call(prim.Variable(lowered_name), (self.rec(operand),))
@@ -1209,6 +1212,8 @@ class ExpressionLowerer(Mapper):
             ):
                 lowered = self._convert(lowered, np.dtype(np.int64))
             return prim.Call(prim.Variable(f"loopty_{name}"), (lowered,))
+        if name == "from_bf16":
+            return prim.Call(prim.Variable("loopty_from_bf16"), (self.rec(operand),))
         if name == "isfinite":
             lowered = self.rec(operand)
             if self._in_guard:

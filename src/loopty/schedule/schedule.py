@@ -437,6 +437,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._precision_runtime: Any = None
         #: What :meth:`split_complex` split, by which a call takes complex arrays.
         self._split_complex_meta: Any = getattr(kernel, "_split_complex_meta", None)
+        self._storage_metas: tuple[Any, ...] = ()
         self._derivation_facts: tuple[Any, ...] = tuple(
             getattr(kernel, "_derivation_facts", ())
         )
@@ -706,9 +707,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             inner = SymmetryGuardedCompiled(
                 inner, sym_guards, tuple(self._term.param_names)
             )
-        from loopty.schedule.split_complex import taking_complex
+        from loopty.schedule.split_complex import taking_arguments
 
-        return taking_complex(inner, self)
+        return taking_arguments(inner, self)
 
     def compile(
         self,
@@ -777,7 +778,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     extra_flags=extra_flags,
                 )
         from loopty.backends.native_c import compile_native_c
-        from loopty.schedule.split_complex import taking_complex
+        from loopty.schedule.split_complex import taking_arguments
 
         compiled = compile_native_c(
             self,
@@ -793,7 +794,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             extra_flags=extra_flags,
             explicit_cc=explicit_cc,
         )
-        return taking_complex(compiled, self)
+        return taking_arguments(compiled, self)
 
     def launch(
         self,
@@ -6098,6 +6099,36 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             k_tile=k_tile,
             name=name,
         )
+
+    def quantize_storage(
+        self,
+        array: Any,
+        storage_dtype: Any = "fp16",
+        *,
+        scale: str | None = "per_row",
+        compute_dtype: Any = "fp32",
+    ) -> Schedule:
+        """Keep an input in ``fp16``, ``bf16`` or ``int8``, and read it as a float.
+
+        ``schedule.quantize_storage(k.w)`` reads ``w_fp16[i, j] * w_scale[i]`` where
+        the kernel says ``w[i, j]``. ``scale`` is ``"per_row"``, one factor for each
+        run of the last index, ``"per_array"``, or ``None``. The build takes ``w``
+        and rounds it at every call, or takes what :meth:`store` made of it once.
+        ``facts()`` and ``precision_report()`` say how far a stored number is from
+        the one it was made from.
+        """
+        from loopty.schedule.quantize_storage import quantize_storage
+
+        return quantize_storage(
+            self, array, storage_dtype=storage_dtype, scale=scale,
+            compute_dtype=compute_dtype,
+        )
+
+    def store(self, **arrays: Any) -> Any:
+        """An array in the storage of :meth:`quantize_storage`, to pass many times."""
+        from loopty.schedule.quantize_storage import store
+
+        return store(self, arrays)
 
     def tile_waterfall(
         self,

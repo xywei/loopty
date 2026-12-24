@@ -244,15 +244,34 @@ def _call_with_empty_buffers(self: Any, *args: Any) -> Any:
     return _OWN["__call__"](self, *args)
 
 
+def _args_to_ctypes(kernel: Any, passed_names: Any) -> Any:
+    """The arguments of the C function, with a float16 one as the bits of it.
+
+    ctypes has no half-precision number, and the C declares such an array uint16_t.
+    """
+    from loopy.types import NumpyType
+
+    halves = {
+        arg.name: arg.copy(dtype=NumpyType(np.uint16))
+        for arg in kernel.args
+        if getattr(arg.dtype, "numpy_dtype", None) == np.float16
+    }
+    if halves:
+        kernel = kernel.copy(args=[halves.get(a.name, a) for a in kernel.args])
+    return _OWN["_args_to_ctypes"](kernel, passed_names)
+
+
 def _readings() -> tuple[tuple[Any, str, Any], ...]:
     """Each place a reading goes, as ``(owner, name, reading)``."""
     import loopy.kernel.instruction as instruction
     import loopy.symbolic as symbolic
     from loopy.check import _AccessCheckMapper
     from loopy.symbolic import PwAffEvaluationMapper
+    from loopy.target.c import c_execution
     from loopy.target.c.c_execution import CompiledCKernel
 
     both = (
+        (c_execution, "_args_to_ctypes", _args_to_ctypes),
         (CompiledCKernel, "__call__", _call_with_empty_buffers),
         (PwAffEvaluationMapper, "map_constant", _map_constant),
         (PwAffEvaluationMapper, "map_if", _map_if),

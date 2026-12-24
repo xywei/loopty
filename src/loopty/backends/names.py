@@ -291,9 +291,9 @@ _WASM_NAMES = re.compile(r"v128_t$|wasm_\w+$")
 #: compare-and-exchange loop.
 HELPER_FUNCTION = re.compile(
     r"loopt?y_(floor_div(_pos_b)?|mod(_pos_b)?|pow|lshift|rshift"
-    r"|popcount|clz|isfinite|rint|exp1)"
+    r"|popcount|clz|from_bf16|from_fp16|isfinite|rint|exp1)"
     r"(_(u?int|float|complex)\d+)+$"
-    r"|loopty_(table|wasm)_\w+$|LOOPTY_\w+$|lpy_(min|max)(_\w+)?$"
+    r"|loopty_(table|wasm)_\w+$|loopty_fp16_bits$|LOOPTY_\w+$|lpy_(min|max)(_\w+)?$"
     r"|loopy_(old|new)_val$"
 )
 

@@ -1209,6 +1209,7 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
         "rshift",
         "popcount",
         "clz",
+        "from_bf16",
     ):
         for operand, param, dtype in zip(
             operands, node.parameters, operand_types, strict=True

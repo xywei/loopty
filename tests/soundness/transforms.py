@@ -326,6 +326,13 @@ STEPS: dict[str, Step] = {
         *_each_loop("s.split({loop}, {w}).interchange({loop}.inner, {loop}.outer)")(x),
         *_each_sum("s.split({sum}, {w})")(x),
     ],
+    # the inputs are small whole numbers, which the first two formats hold
+    "quantize_storage": lambda x: [
+        f"s.quantize_storage(k.{name}, {kind!r}, scale={scale!r}, compute_dtype='fp64')"
+        for name in x.read_only
+        for kind in ("fp16", "bf16")
+        for scale in ("per_row", "per_array", None)
+    ] * x.has("Real"),
     "split_complex": lambda x: ["s.split_complex()"] * x.has("np.complex128"),
     "storage": _plans,
     "substitute": _own("s.substitute({a})"),
@@ -407,7 +414,8 @@ NOT_TRIED: dict[str, str] = {
             "artifact_facts", "certify", "check_contracts", "cross_check",
             "enforce_contracts", "example", "explain", "fact_id", "facts", "listing",
             "precision_report", "profile", "prove_value", "require_buildable",
-            "roofline", "scheduled_facts", "storage_facts", "suggest_optimizations",
+            "roofline", "scheduled_facts", "storage_facts", "store",
+            "suggest_optimizations",
         ),
         _READS,
     ),

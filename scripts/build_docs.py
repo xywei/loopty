@@ -102,6 +102,7 @@ GROUPS = {
         "streaming": "Streaming, derived",
         "pipelines-and-quantization": "Pipelines & quantization",
         "split-complex": "Complex kernels in real arithmetic",
+        "quantize-storage": "Inputs in 16 or 8 bits",
     },
     "Evidence & search": {
         "lean-checks": "Lean checks",
