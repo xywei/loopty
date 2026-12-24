@@ -162,6 +162,22 @@ All notable changes to loopty are recorded here. The format follows
   - `TransformEvidence`, `SeriesDerivationResult` and `RecurrenceCertificate` take no
     `verified=` any more. `derive(...)` still goes on with an assumed step, and still
     refuses one that failed a check. The message now names the check.
+- **The two facts of `quantize()` are decided by a check**
+  (docs/pipelines-and-quantization.md).
+  They said `decided`, and nothing had decided them.
+  - `quant-equivalence` is read off the kernel that was made: a polynomial identity for
+    one term of its sum, isl for the cells, and the packing code run on small arrays. It
+    rests on the layout and on the facts about `int32`. It now says that the kernel
+    computes the product of the stored numbers in exact arithmetic, also for `Q8_0`.
+  - `quant-error-bound` said `scale / 2`. That is not enough: `W / scale` is rounded in
+    fp32 first. It says `(1/2 + 2**-17) * scale` for `Q8_0`, `2**-18` for `W7A8` and
+    `2**-21` for `Q4_0`, and only for finite numbers. `max_step_error` in its provenance
+    has the new text. `quantize_storage()` says `(1/2 + 2**-46) * scale` for int8.
+  - A kernel, a layout or a packing step that does not match is refused. No generated
+    kernel and no stored number changed.
+- **The facts of `fast_math_facts` are `assumed`.** They were recorded as decided. They
+  state the error bounds written in a math policy, and nothing measures them. No
+  schedule carries these facts, so no gate changes.
 - **Five steps of `loopty.derive` refuse a body that computes something else**
   (docs/derive.md). `karatsuba`, `butterfly`, `morton_encode`, `morton_decode` and
   `decasteljau` put their algorithm in the place of the body without reading it. A body with
@@ -179,22 +195,6 @@ All notable changes to loopty are recorded here. The format follows
     were not in any source, or the kernel does not meet the conditions of the source.
   - `kahan_diff_of_products` says `2u`, and not `3u`.
   - A sum of a fixed length counts its own terms, and not `n_est`.
-- **The two facts of `quantize()` are decided by a check**
-  (docs/pipelines-and-quantization.md).
-  They said `decided`, and nothing had decided them.
-  - `quant-equivalence` is read off the kernel that was made: a polynomial identity for
-    one term of its sum, isl for the cells, and the packing code run on small arrays. It
-    rests on the layout and on the facts about `int32`. It now says that the kernel
-    computes the product of the stored numbers in exact arithmetic, also for `Q8_0`.
-  - `quant-error-bound` said `scale / 2`. That is not enough: `W / scale` is rounded in
-    fp32 first. It says `(1/2 + 2**-17) * scale` for `Q8_0`, `2**-18` for `W7A8` and
-    `2**-21` for `Q4_0`, and only for finite numbers. `max_step_error` in its provenance
-    has the new text. `quantize_storage()` says `(1/2 + 2**-46) * scale` for int8.
-  - A kernel, a layout or a packing step that does not match is refused. No generated
-    kernel and no stored number changed.
-- **The facts of `fast_math_facts` are `assumed`.** They were recorded as decided. They
-  state the error bounds written in a math policy, and nothing measures them. No
-  schedule carries these facts, so no gate changes.
 - **A streaming step whose claim cannot be looked up is refused.** The claim fell out of
   what the step rests on before, without a word. The message names the claim and the
   package that should have it.
