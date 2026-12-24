@@ -210,7 +210,7 @@ def test_it_tries_again_and_a_build_uses_what_it_found(nothing_else_here: Path) 
 def test_a_module_that_was_only_read(monkeypatch, capsys) -> None:
     from loopty.backends import wasm
 
-    here = wasm.WasmToolchain("clang+wasm-ld", "clang", "wasm-ld")
+    here = wasm.WasmToolchain("clang+wasm-ld", "/not/here/clang", "wasm-ld")
     wasm_fault = next(fault for fault in KNOWN_FAULTS if fault.target == "wasm")
     found = (known_faults.Finding(wasm_fault, Outcome("right"), ()),)
     monkeypatch.setattr(wasm, "detect_wasm_toolchain", lambda: here)
