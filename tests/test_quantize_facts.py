@@ -115,6 +115,83 @@ def test_the_least_scale_and_what_it_loses() -> None:
 # }}}
 
 
+# {{{ input that has no right answer
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_an_infinity_or_a_nan_is_refused_by_its_place(bad) -> None:
+    w = np.ones((8, 64), F32)
+    w[5, 40] = bad
+    for scheme, place in (
+        ("Q8_0", "row 5, block 1, because number 8"),
+        ("Q4_0", "row 5, block 1, because number 8"),
+        ("W7A8", "row 5, because number 40"),
+    ):
+        with pytest.raises(ValueError, match=f"pack_weights cannot store {place} in"):
+            pack_weights(w, scheme)
+    with pytest.raises(ValueError, match="pack_w7a8_r4k16 cannot store row 5,"):
+        quantize.pack_w7a8_r4k16(w)
+    for x, group, place in (
+        (w, None, "row 5, because number 40"), (w[5], None, "the row, because"),
+        (w, 32, "row 5, block 1, because"), (w[5], 32, "block 1, because number 8"),
+    ):
+        with pytest.raises(ValueError, match=f"activations_q8 cannot store {place}"):
+            quantize.quantize_activations_q8(x, group_size=group)
+
+
+def test_the_largest_numbers_come_back_finite() -> None:
+    top = np.finfo(F32).max
+    w = np.zeros((64, 32), F32)
+    w[:, 0] = top - np.arange(64) * np.spacing(np.nextafter(top, F32(0)))
+    w[:, 1:] = w[:, :1] * np.random.default_rng(2).uniform(-1, 1, (64, 31))
+    for scheme in ("Q8_0", "Q4_0", "W7A8"):
+        assert np.isfinite(pack_weights(w, scheme).dequantize()).all()
+        bound, _text = rounded_up(half_step(BlockQuant.from_spec(scheme).rounding))
+        assert _furthest(w, scheme) <= bound
+    x = quantize.quantize_activations_q8(w, group_size=32)
+    assert np.isfinite(x.dequantize()).all()
+
+
+def test_a_scale_changes_only_where_the_number_would_be_lost() -> None:
+    peak = np.random.default_rng(3).integers(0, 0x7F7FFFFF, 100_000, np.uint32)
+    peak = np.append(peak.view(F32), np.finfo(F32).max)
+    for bits in (7, 63, 127):
+        before = np.maximum(peak / F32(bits), F32(1e-30))
+        with np.errstate(over="ignore"):
+            lost = np.isinf(before * F32(bits))
+        now = Rounding(bits, -bits, bits).scale(peak)
+        np.testing.assert_array_equal(now[~lost], before[~lost])
+        assert np.isfinite(now * F32(bits)).all()
+
+
+def test_a_row_longer_than_the_int32_fact_is_refused() -> None:
+    q = made(one, "W7A8")
+    (fact,) = [f for f in q.dot_facts if f.kind == "dot-overflow"]
+    longest = fact.provenance["block_len"]
+    assert longest * 127 * 127 <= 2**31 - 1 < (longest + 1) * 127 * 127
+    assert f"up to k = {longest}" in q.equivalence_fact.statement
+    w = np.ones((4, longest), F32)
+    x = np.ones(longest, F32)
+    y = q.run(q.pack_weights(w), x)
+    np.testing.assert_allclose(y, longest, rtol=1e-5)
+    with pytest.raises(ValueError, match=f"rows of at most {longest} weights"):
+        q.pack_weights(np.ones((4, longest + 1), F32))
+    # group_size is no shorter sum: the kernel adds up the whole row
+    grouped = made(one, BlockQuant("W7A8", group_size=64))
+    assert grouped.dot_spec.block_len == longest
+
+
+def test_a_sum_of_activations_that_leaves_int32_is_refused() -> None:
+    fits = (2**31 - 1) // 127
+    x = np.ones(fits + 1, F32)
+    assert quantize.quantize_activations_q8(x[:-1], group_size=None).x_sum[0] > 0
+    with pytest.raises(ValueError, match="activations are too many"):
+        quantize.quantize_activations_q8(x, group_size=None)
+
+
+# }}}
+
+
 # {{{ planted: the kernel
 
 
