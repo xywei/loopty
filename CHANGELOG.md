@@ -115,6 +115,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
+  `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
+  told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
+  `__dmul_rn`, which are never fused, also when you compile the text yourself. The builds
+  that loopty makes have `-fmad=false` as well. Such a kernel can be slower than before.
+  Other kernels are written as they were.
 - **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
   before the first build on it. Only `loopty doctor` tried them there.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
