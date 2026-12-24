@@ -236,6 +236,40 @@ def test_an_unrolled_inner_loop_is_read_in_the_loop_around_it():
     assert (inner.line, inner.unrolled) == (6, False)
 
 
+def test_the_scalar_copy_of_an_unrolled_loop_is_left_out():
+    """gcc makes it for arrays that overlap, with the outer loop's lines in it."""
+    source = (
+        "for (int r = 0; r <= n; ++r)\n{\n  w[0] = c[r];\n"
+        "  for (int j = 0; j <= 7; ++j)\n    y[j] = y[j] + x[j] * w[0];\n}\n"
+    )
+    text = HEAD + (
+        "0000000000000008 <f>:\n/b/kernel.c:1\n   8:\tje 60 <f>\n"
+        "/b/kernel.c:3\n  10:\tvbroadcastsd (%rdx),%zmm1\n"
+        "/b/kernel.c:5\n  20:\tvmovupd (%rsi),%zmm2\n"
+        "  30:\tvfmadd213pd (%rdi),%zmm1,%zmm2\n  40:\tvmovupd %zmm2,(%rdi)\n"
+        "/b/kernel.c:1\n  50:\tjne 10 <f>\n  58:\tret\n"
+        "/b/kernel.c:3\n  60:\tvmovsd (%rdx),%xmm1\n  68:\tvmovsd (%rdx),%xmm3\n"
+        "/b/kernel.c:5\n  70:\tvmovsd (%rsi),%xmm2\n"
+        "  80:\tvfmadd213sd (%rdi),%xmm1,%xmm2\n  90:\tvmovsd %xmm2,(%rdi)\n"
+        "/b/kernel.c:1\n  a0:\tjne 60 <f>\n  b0:\tret\n"
+    )
+    report = report_of(text, source)
+    (loop,) = report.loops
+    assert (loop.line, loop.bits, loop.unrolled, loop.copies) == (5, 512, False, 1)
+    assert report.clean
+
+
+@pytest.mark.parametrize(("into", "advice"), [("s[0]", "tile_sums"), ("s[j]", "simd")])
+def test_only_a_sum_gets_the_advice_for_sums(into, advice):
+    source = f"for (int j = 0; j <= n; ++j)\n  {into} = {into} + x[j];\n"
+    text = HEAD + (
+        "0000000000000010 <f>:\n/b/kernel.c:2\n  10:\tvaddsd (%rsi),%xmm1,%xmm1\n"
+        "  20:\tjne 10 <f>\n  30:\tret\n"
+    )
+    (found,) = report_of(text, source).findings
+    assert found.kind == "scalar" and f"Schedule.{advice}" in str(found)
+
+
 # }}}
 
 

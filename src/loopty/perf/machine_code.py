@@ -489,14 +489,33 @@ def _of_statements(loop: Loop, source: Sequence[str]) -> Loop:
     return replace(loop, lines=kept or loop.lines)
 
 
+def _innermost_in_c(source: str) -> list[_CLoop]:
+    loops = _loops_in_c(source)
+    return [
+        c for c in loops
+        if not any(c.first < d.first and d.last <= c.last for d in loops)
+    ]
+
+
+def _of_c_loops(lines: Mapping[int, int], inner: Sequence[_CLoop]) -> Mapping[int, int]:
+    """The lines in an innermost loop of the C, if there are any; else all."""
+    kept = {
+        n: k for n, k in lines.items() if any(c.first <= n <= c.last for c in inner)
+    }
+    return kept or lines
+
+
 def _main_loops(loops: Sequence[Loop], source: str) -> tuple[Loop, ...]:
     """The loops of the machine code, without the narrower copies of each.
 
     A compiler makes several loops of one: the vector loop, a narrower one or a scalar
     one for the rest, and a copy for inputs that the vector loop cannot take. They come
-    from the same statements, and a statement has its line for itself.
+    from the same statements, and a statement has its line for itself. Where the
+    compiler unrolled a short loop, a copy also has statements of the loop around, and
+    those do not count.
     """
     text = source.splitlines()
+    inner = _innermost_in_c(source)
     kept: list[Loop] = []
     for loop in sorted(
         (_of_statements(o, text) for o in loops),
@@ -506,7 +525,7 @@ def _main_loops(loops: Sequence[Loop], source: str) -> tuple[Loop, ...]:
             # One or two stray instructions of a line do not stand for its statement.
             if all(
                 wider.lines.get(line, 0) >= (1 if loop.unrolled else min(count, 3))
-                for line, count in loop.lines.items()
+                for line, count in _of_c_loops(loop.lines, inner).items()
             ):
                 kept[n] = replace(wider, copies=wider.copies + 1)
                 break
@@ -522,11 +541,7 @@ def _loops_in(function: str, code: Sequence[Instruction], source: str) -> list[L
     Those are found by their lines.
     """
     frame = _has_frame(code)
-    c_loops = _loops_in_c(source)
-    inner = [
-        c for c in c_loops
-        if not any(c.first < d.first and d.last <= c.last for d in c_loops)
-    ]
+    inner = _innermost_in_c(source)
     out = []
     for body, around in _nested_loops(code):
         if not around:
@@ -640,6 +655,18 @@ def _names(calls: Iterable[str]) -> str:
 #: ``y = y + ...``: a line that adds to what it stores.
 _ADDS_UP = re.compile(r"^\s*(\S.*?) = \1 \+ ")
 
+
+def _adds_up(source: str, line: int) -> bool:
+    """Whether a line of the C adds each turn of its innermost loop to one number."""
+    text = source.splitlines()
+    into = _ADDS_UP.match(text[line - 1]) if line <= len(text) else None
+    around = [c for c in _loops_in_c(source) if c.first <= line <= c.last]
+    if into is None or not around:
+        return False
+    var = max(around, key=lambda c: c.first).var
+    return re.search(rf"\b{re.escape(var)}\b", into[1]) is None
+
+
 _FOR_A_SUM = (
     "Schedule.tile_sums keeps the order and runs several sums side by side; if the "
     "order may change, realize(..., tree=True) and simd(...) add with vectors."
@@ -681,7 +708,6 @@ def _findings_of(
     counts.
     """
     out: list[Finding] = []
-    text = source.splitlines()
 
     def add(kind: str, says: str, *where: str) -> None:
         """A finding on the statement at the first line of ``where`` that has one."""
@@ -764,7 +790,7 @@ def _findings_of(
                 loop.line,
             )
         )
-    sums = any(n <= len(text) and _ADDS_UP.match(text[n - 1]) for n in loop.lines)
+    sums = any(_adds_up(source, n) for n in loop.lines)
     if loop.bits and loop.single_adds >= loop.bits // 128:
         add(
             "scalar",
