@@ -49,6 +49,7 @@ from loopty import (
 )
 from loopty.backends.executor import LoopyExecutor
 from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
+from loopty.ir.layout import LayoutError
 from loopty.math import exp, sqrt
 from loopty.pipeline import SliceRef
 
@@ -705,6 +706,147 @@ def test_row_block_layout_isl_bijectivity_and_remapped_gemv() -> None:
     assert tile_lay.isl_proved is True
     A = np.arange(16 * 24, dtype=np.float64).reshape(16, 24)
     assert np.array_equal(tile_lay.unpack(tile_lay.pack(A)), A)
+
+
+def test_a_remapped_kernel_keeps_dependent_statements_in_one_loop() -> None:
+    """Each statement had a loop of its own, which gave 4, 4, 4, 4."""
+
+    @kernel
+    def carried(
+        a: Arr[Fin[n], Fin[m], Real],  # noqa: F821
+        z: Arr[Fin[n + 1], Real],  # noqa: F821
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = reduce_sum(a[i, j] for j in a.dom[i]) + z[i]
+            z[i + 1] = 2 * y[i]
+
+    layout = RowBlockLayout(tile_r=2, block_k=2)
+    packed = layout.remap_kernel(carried, "a")
+    a, z, y = layout.pack(np.ones((4, 4))), np.zeros(5), np.zeros(4)
+    packed(a, z, y)
+    np.testing.assert_array_equal(y, [4, 12, 28, 60])
+    assert packed.layout_source.count("for i in") == 1
+
+
+@pytest.mark.parametrize("etype", [Int4, UInt4])
+def test_a_read_of_half_a_byte_leaves_one_statement(etype: type) -> None:
+    """The choice between the halves cut the statement in two, and its loop."""
+
+    @kernel
+    def unpack(
+        weights: Arr[Fin[rows], Fin[columns], np.int8],  # noqa: F821
+        y: Arr[Fin[rows], Fin[columns], Real],  # noqa: F821
+    ):
+        for i, j in y.dom:
+            y[i, j] = weights[i, j]
+
+    layout = QuantBlockLayout(4, 32, element_type=etype)
+    weights = np.arange(etype.min_val, etype.max_val + 1).repeat(8).reshape(4, 32)
+    packed, y = layout.remap_kernel(unpack, "weights"), np.zeros((4, 32))
+    packed(layout.pack(weights.astype(np.int8)), y)
+    np.testing.assert_array_equal(y, weights)
+    assert len(packed.term.stmts) == 1
+
+
+def test_a_layout_with_two_values_in_a_byte_is_not_stored_into() -> None:
+    @kernel
+    def fill(
+        weights: Arr[Fin[rows], Fin[columns], np.int8],  # noqa: F821
+    ):
+        for i in weights.dom:
+            for j in weights.dom[i]:
+                weights[i, j] = 1
+
+    with pytest.raises(LayoutError, match="holds two values of weights in one byte"):
+        QuantBlockLayout(4, 32).remap_kernel(fill, "weights")
+
+
+@kernel
+def _plus_one(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    buf: Arr[Fin[n], Real],  # noqa: F821
+):
+    for i in buf.dom:
+        buf[i] = x[i] + 1
+
+
+@pytest.mark.parametrize("contract", [True, False])
+def test_a_fused_kernel_keeps_dependent_statements_in_one_loop(contract: bool) -> None:
+    @kernel
+    def carried(
+        buf: Arr[Fin[n], Real],  # noqa: F821
+        z: Arr[Fin[n + 1], Real],  # noqa: F821
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = buf[i] + z[i]
+            z[i + 1] = 2 * y[i]
+
+    fused = fuse_kernels(
+        _plus_one, carried, buffer="buf", contract_intermediate=contract
+    )
+    z, y = np.zeros(5), np.zeros(4)
+    fused.kernel(x=np.zeros(4), z=z, y=y)
+    np.testing.assert_array_equal(y, [1, 3, 7, 15])
+
+
+def test_fusion_refuses_what_the_consumer_overwrote_first() -> None:
+    """The producer was written out behind the statement that cleared its input."""
+
+    @kernel
+    def clear_then_read(
+        buf: Arr[Fin[n], Real],  # noqa: F821
+        x: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in x.dom:
+            x[i] = 0 * y[i]
+        for i in y.dom:
+            y[i] = buf[i]
+
+    with pytest.raises(FusionError, match=r"reads x\[0\], overwritten by") as refused:
+        fuse_kernels(_plus_one, clear_then_read, buffer="buf")
+    assert "contract_intermediate=False" in str(refused.value)
+    kept = fuse_kernels(
+        _plus_one, clear_then_read, buffer="buf", contract_intermediate=False
+    )
+    x, y = np.arange(3.0), np.zeros(3)
+    kept.kernel(x=x, y=y)
+    np.testing.assert_array_equal(y, [1, 2, 3])
+
+
+def test_fusion_refuses_a_value_that_may_not_be_stored() -> None:
+    @kernel
+    def large_only(
+        x: Arr[Fin[n], Real],  # noqa: F821
+        buf: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in buf.dom:
+            if x[i] > 2:
+                buf[i] = x[i]
+
+    @kernel
+    def copy(
+        buf: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            y[i] = buf[i]
+
+    @kernel
+    def where_large(
+        buf: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in y.dom:
+            if buf[i] > 2:
+                y[i] = 1
+
+    with pytest.raises(FusionError, match="stores buf only where"):
+        fuse_kernels(large_only, copy, buffer="buf")
+    with pytest.raises(FusionError, match="reads buf in the condition"):
+        fuse_kernels(_plus_one, where_large, buffer="buf")
 
 
 def test_layout_transform_rejects_non_bijective_maps() -> None:

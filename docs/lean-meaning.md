@@ -135,6 +135,11 @@ writes must come in the same order, and every bit of the result must agree. The 
 overwritten, nested sums, `float32` updates, a choice between two values and integer
 guards, at sizes 0, 1 and larger.
 
+`RowBlockLayout.remap_kernel` (with its two subclasses), `fuse_kernels` and
+`Pipeline.prune_dead_slices` take a kernel and return one. They are tested too: isl
+checks that every statement still runs once, and that no two that share a cell change
+places.
+
 ## The generated C, read back
 
 The program that runs is not the scheduled kernel but C text printed from it.

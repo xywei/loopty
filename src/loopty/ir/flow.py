@@ -143,6 +143,31 @@ def _free_names_frozen(text: str) -> frozenset[str]:
     return frozenset(_IDENT_RE.findall(text)) - _ISL_WORDS
 
 
+def holds_over(guard: Any, inames: Sequence[str], domain: isl.Set) -> bool:
+    """Whether every point of ``domain`` meets ``guard``, as far as isl can state it.
+
+    It does not where values decide the condition, and then a statement under it
+    may leave its cell as it was.
+    """
+    if guard is None:
+        return True
+    if isinstance(guard, prim.LogicalAnd):
+        return all(holds_over(part, inames, domain) for part in guard.children)
+    if not isinstance(guard, prim.Comparison):
+        return False
+    try:
+        left, right = (
+            expr_text(side, None, None) for side in (guard.left, guard.right)
+        )
+    except (NonAffine, ValueError):
+        return False
+    sizes = ", ".join(sorted(free_names(f"{left} {right}") - {*inames}))
+    relation = "=" if guard.operator == "==" else guard.operator
+    loops = ", ".join(inames)
+    held = isl.Set(f"[{sizes}] -> {{ [{loops}] : {left} {relation} {right} }}")
+    return bool(domain.is_subset(held))
+
+
 def free_names(text: str) -> set[str]:
     """The identifiers an isl constraint mentions."""
     return set(_free_names_frozen(text))

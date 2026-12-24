@@ -100,3 +100,24 @@ def test_run_opencl_launches():
     buffers = [ca.empty(q, x.shape, x.dtype) for _ in range(3)]
     steps.compiled(q)(x=ca.to_device(q, x), a=buffers[0], b=buffers[1], y=buffers[2])
     np.testing.assert_array_equal(buffers[2].get(), (x + 1) * 2 - 1)
+
+
+def test_a_phase_has_the_arrays_of_its_conditions() -> None:
+    """An array that only a condition reads was no argument of its phase."""
+
+    @kernel
+    def marks(
+        x: Arr[Fin[n], Real],  # noqa: F821
+        t: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in t.dom:
+            t[i] = 2 * x[i]
+        for i in y.dom:
+            if t[i] > 4:
+                y[i] = 1
+
+    plan = launch_plan(
+        Schedule(marks, target="opencl"), after=marks.t, schedules=[None, None]
+    )
+    assert [name for name, _typ in plan.phase_schedules[1].term.params] == ["t", "y"]

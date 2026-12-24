@@ -516,6 +516,41 @@ def _substitute_loop_var_in_nodes(
     )
 
 
+def _reads_a_dropped_value(term: Any, narrowed: Sequence[Any]) -> bool:
+    """Whether an instance that is left reads what one that is gone had stored.
+
+    The statements are cut back from the last to the first, which does not see
+    a value that a loop carries from a later statement to an earlier one, or
+    from one instance of a statement to the next.
+    """
+    from loopty.ir.flow import holds_over, statement_accesses
+    from loopty.schedule.nest import settled_nest_of
+
+    nest = settled_nest_of(term)
+    left = {stmt.id: stmt.domain for stmt in narrowed}
+    runs = None
+    for stmt in term.stmts:
+        here = nest.embed(stmt.id).intersect_domain(left[stmt.id]).range()
+        runs = here if runs is None else runs.union(here)
+    # Of a store that may not happen, the one before it may be the one read.
+    unsure = {
+        stmt.assignee.array
+        for stmt in term.stmts
+        if not holds_over(stmt.guard, stmt.inames, stmt.domain)
+    }
+    reads = [dep.relation.reverse() for dep in nest.deps
+             if dep.kind == "raw" and dep.array in unsure]
+    for stmt in term.stmts:
+        for access in statement_accesses(stmt, term):
+            if access[2] != "write" and access[0] not in unsure:
+                flow = nest.flow(stmt, access)
+                if flow is not None:
+                    reads.append(flow)
+    return any(
+        not flow.intersect_domain(runs).range().is_subset(runs) for flow in reads
+    )
+
+
 def _slice_single_stage(
     stage: Stage,
     demands: dict[str, isl.Set],
@@ -525,8 +560,10 @@ def _slice_single_stage(
     global_params: Sequence[str],
     hints: Mapping[str, int],
     slice_tag: str,
+    whole: bool = False,
 ) -> tuple[Stage, dict[str, isl.Set], bool, bool, float, float]:
-    from loopty.ir.flow import statement_accesses
+    """``stage`` with the instances the demands need, or all of them (``whole``)."""
+    from loopty.ir.flow import holds_over, statement_accesses
     from loopty.ir.term import ArrType
     from loopty.schedule import Schedule
 
@@ -599,7 +636,7 @@ def _slice_single_stage(
         dem_aligned = dem.align_params(w_map.get_space())
         w_aligned = w_map.align_params(dem_aligned.get_space())
         w_demanded = w_aligned.intersect_range(dem_aligned)
-        needed_canon = w_demanded.domain().coalesce()
+        needed_canon = (w_aligned if whole else w_demanded).domain().coalesce()
         needed_stage, stmt_narrowed = _rename_domain_to_stage_params(
             needed_canon, stmt.domain, stage_size_map
         )
@@ -623,7 +660,10 @@ def _slice_single_stage(
             new_stmt = stmt
         new_stmts_rev.append(new_stmt)
 
-        if pipe_buf is not None and not has_offset and stmt.kind == "assign":
+        stores = stmt.kind == "assign" and holds_over(
+            stmt.guard, stmt.inames, stmt.domain
+        )
+        if pipe_buf is not None and not has_offset and stores:
             w_range = w_narrow.range().coalesce()
             buf_shape_w = buffer_shapes.get(pipe_buf, arr_shape)
             written_buf_cells: isl.Set | None = None
@@ -657,7 +697,7 @@ def _slice_single_stage(
                     new_demands.pop(pipe_buf, None)
                 else:
                     new_demands[pipe_buf] = rem
-        elif is_local and stmt.kind == "assign" and assignee_arr in local_temp_demands:
+        elif is_local and stores and assignee_arr in local_temp_demands:
             a_c, a_w = _align_sets(local_temp_demands[assignee_arr], w_narrow.range())
             local_temp_demands[assignee_arr] = a_c.subtract(a_w).coalesce()
 
@@ -724,6 +764,12 @@ def _slice_single_stage(
 
     if not any_narrowed:
         return stage, new_demands, False, all_equiv, orig_work, orig_work
+    if _reads_a_dropped_value(term, new_stmts_rev):
+        return _slice_single_stage(
+            stage, demands, stage_size_map=stage_size_map,
+            buffer_shapes=buffer_shapes, global_params=global_params, hints=hints,
+            slice_tag=slice_tag, whole=True,
+        )
     new_term = dc_replace(
         term, name=f"{term.name}_{slice_tag}", stmts=tuple(reversed(new_stmts_rev))
     )

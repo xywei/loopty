@@ -1817,15 +1817,19 @@ class RowBlockLayout(LayoutTransform):
         from loopty.ir.term import ArrType
         from loopty.schedule import IllegalCast
         from loopty.schedule.fusion import (
+            FusionError,
+            _Body,
             _build_size_to_dom_expr,
             _compile_kernel_from_source,
             _discharge_obligations,
             _ExprSubstitutor,
+            _format_conditions,
+            _format_local_decls,
             _format_param_sig,
-            _isl_dim_bounds,
             _render_expr,
             _resolve_loop_iterable,
         )
+        from loopty.schedule.rewrites import Origin, kept, rewritten
 
         term = kernel.term
         param_map = dict(term.params)
@@ -1844,7 +1848,7 @@ class RowBlockLayout(LayoutTransform):
         existing_names = (
             set(term.sizes)
             | {p for p, _ in term.params}
-            | set(getattr(term, "scratch", ()))
+            | {t for t, _ in term.temporaries}
         )
 
         def _fresh(base: str) -> str:
@@ -1926,22 +1930,19 @@ class RowBlockLayout(LayoutTransform):
             else:
                 new_params.append((pname, ptype))
 
-        new_scratch: list[tuple[str, Any]] = []
-        sc_names = set(getattr(term, "scratch", ()))
-        for tname, ttype in getattr(term, "temporaries", ()):
-            if tname in sc_names:
-                new_scratch.append(
-                    (
-                        tname,
-                        ArrType(
-                            axes=tuple(sub_mapper.rec(ax) for ax in ttype.axes),
-                            dtype=ttype.dtype,
-                            ragged=ttype.ragged,
-                            domain=ttype.domain,
-                            layout=ttype.layout,
-                        ),
-                    )
-                )
+        new_scratch = [
+            (
+                tname,
+                ArrType(
+                    axes=tuple(sub_mapper.rec(ax) for ax in ttype.axes),
+                    dtype=ttype.dtype,
+                    ragged=ttype.ragged,
+                    domain=ttype.domain,
+                    layout=ttype.layout,
+                ),
+            )
+            for tname, ttype in term.temporaries
+        ]
 
         dom_lookup, size_lookup = _build_size_to_dom_expr(new_params, new_scratch)
         # Register original size expressions -> Fin.loop(tile * tiled_dim)
@@ -1970,19 +1971,30 @@ class RowBlockLayout(LayoutTransform):
 
             return re.sub(r"\b[A-Za-z_]\w*\b", repl, bstr)
 
-        body_lines: list[str] = []
+        body_lines = [
+            *_format_local_decls(new_scratch),
+            *_format_conditions([(term, size_sub)], size_lookup),
+        ]
+        body = _Body(
+            body_lines,
+            lambda high: _resolve_loop_iterable(
+                _subst_bound_str(high), dom_lookup, size_lookup
+            ),
+            [(term, {})],
+        )
         for stmt in term.stmts:
-            indent = "    "
-            for k_idx, vname in enumerate(stmt.inames):
-                _lo, hi_excl = _isl_dim_bounds(stmt.domain, k_idx)
-                if hi_excl is None:
-                    raise LayoutError(
-                        f"cannot reconstruct loop bound for {vname!r} in {term.name!r}"
-                    )
-                hi_sub = _subst_bound_str(hi_excl)
-                it = _resolve_loop_iterable(hi_sub, dom_lookup, size_lookup)
-                body_lines.append(f"{indent}for {vname} in {it}:")
-                indent += "    "
+            if stmt.assignee.array == arg_name and not isinstance(
+                self._packed_subscript_expr(arg_name, 0, 0), prim.Subscript
+            ):
+                raise LayoutError(
+                    f"{term.name} stores into {arg_name}, and {self.name} holds two "
+                    f"values of {arg_name} in one byte. Compute the values in an "
+                    "array of their own and pack that one"
+                )
+            try:
+                indent = body.enter(term, stmt)
+            except FusionError as exc:
+                raise LayoutError(str(exc.summary)) from exc
 
             if stmt.guard is not None:
                 g_sub = _rewrite_subscript_for_layout(
@@ -2021,7 +2033,7 @@ class RowBlockLayout(LayoutTransform):
             body_lines.append(f"{indent}{lhs_s} = {rhs_s}")
 
         remapped_name = name or f"{term.name}_{arg_name}_packed"
-        sig_str = _format_param_sig(new_params, new_scratch)
+        sig_str = _format_param_sig(new_params)
         source = (
             f"@kernel\n"
             f"def {remapped_name}(\n"
@@ -2044,6 +2056,33 @@ class RowBlockLayout(LayoutTransform):
             raise IllegalCast(
                 f"remapped kernel {remapped_name!r} failed obligation check: {details}"
             )
+        row, column = prim.Variable("_row"), prim.Variable("_column")
+        read = self._packed_subscript_expr(arg_name, row, column)
+        step = f"{self.name}.remap_kernel({term.name}, {arg_name!r})"
+        if len(term.stmts) != len(remapped.term.stmts):
+            raise IllegalCast(f"{step} lost a statement of {term.name}")
+        rewritten(
+            term,
+            remapped.term,
+            kept(
+                term,
+                remapped.term,
+                step,
+                {
+                    new.id: Origin(
+                        old.id,
+                        tuple(
+                            (loop, prim.Variable(made))
+                            for loop, made in zip(old.inames, new.inames, strict=True)
+                        ),
+                    )
+                    for old, new in zip(term.stmts, remapped.term.stmts, strict=True)
+                },
+                sizes=tuple(size_sub.items()),
+                laid=((arg_name, ("_row", "_column"), read),),
+                retyped=() if isinstance(read, prim.Subscript) else (arg_name,),
+            ),
+        )
         remapped.layout_transform = self
         remapped.layout_source = source
         remapped.layout_obligations = obligations
@@ -2153,5 +2192,5 @@ class QuantBlockLayout(RowBlockLayout):
         if self.element_type.bias:
             from loopty.ir.term import Difference
 
-            return Difference((nibble, float(self.element_type.bias)))
+            return Difference((nibble, -float(self.element_type.bias)))
         return nibble
