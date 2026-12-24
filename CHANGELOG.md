@@ -29,6 +29,14 @@ All notable changes to loopty are recorded here. The format follows
   If one is wrong, it says whether the compiler or loopty is at fault and which flag
   avoids it, and writes a small program that shows the fault without loopty.
   `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+- **`Schedule.split_complex()` takes every complex kernel it has a formula for**
+  (#860, `docs/split-complex.md`): `Ragged` loops, `scratch`, several arrays, `conj`,
+  `abs`, `exp`, quotients, powers, sums, and conditions on a part. The compiled kernel
+  takes the complex arrays of the kernel you wrote and copies their parts, or takes
+  `x=(x_re, x_im)` and copies nothing. A real number times a complex one is two
+  products. The step also works on a kernel for CUDA, where a complex array has no
+  type. The parameters of a call by position are those of the kernel you wrote, one
+  for each complex array; the longer list of real arrays still works.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
@@ -42,6 +50,11 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`split_complex()` divides complex numbers and takes `abs` without an overflow on the
+  way** (#860), and it no longer drops a product with zero, which is nan for an infinite
+  factor. `retarget`, `precision` and `check_against_native` work after the step.
+- **OpenCL kernels with a complex number and no complex array build** (#847), such as
+  `y[i] = (x[i] * (1j * x[i])).imag`.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 
