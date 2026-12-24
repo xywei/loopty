@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import threading
@@ -751,9 +752,17 @@ class LoopyExecutor:
         """Running is evidence, not proof: an execution is a test."""
         return "test"
 
-    @declining()
     def run(self, obj: Any, /, *args: Any, **kwargs: Any) -> dict[str, np.ndarray]:
         """Lower ``obj``, compile it for its target, and run it."""
+        if getattr(obj, "_split_complex_meta", None) is not None:
+            from loopty.schedule.split_complex import taking_complex
+
+            run = taking_complex(functools.partial(self._run, obj), obj)
+            return run(*args, **kwargs)
+        return self._run(obj, *args, **kwargs)
+
+    @declining()
+    def _run(self, obj: Any, /, *args: Any, **kwargs: Any) -> dict[str, np.ndarray]:
         term, kernel, lowering, target_name = _resolve(obj, self.target)
         names = [name for name, _ in term.params]
         supplied = {**dict(zip(names, args, strict=False)), **kwargs}

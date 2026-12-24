@@ -382,8 +382,10 @@ def check_against_native(
         _PolymorphicMultiPhaseCompiled,
     )
     from loopty.schedule import Schedule
+    from loopty.schedule.split_complex import SplitComplexCompiled
 
     native_fn = _unwrap_native_callable(obj)
+    whole: Mapping[str, str] = {}
     if isinstance(obj, Schedule):
         target, source = obj.target, obj.source
         is_generic = getattr(source, "is_generic", False)
@@ -401,7 +403,9 @@ def check_against_native(
             obj._pos_names,
             obj._source.qualname,
         )
-    elif isinstance(obj, Compiled | AdaptiveCompiled | _MultiPhaseCompiled):
+    elif isinstance(
+        obj, Compiled | AdaptiveCompiled | _MultiPhaseCompiled | SplitComplexCompiled
+    ):
         target = obj.target
         source = getattr(obj, "_source", None) or getattr(obj, "_schedule", obj)
         is_generic = False
@@ -417,6 +421,15 @@ def check_against_native(
             f"check_against_native expects a Schedule or Compiled object, "
             f"got {type(obj).__name__}"
         )
+
+    if isinstance(obj, SplitComplexCompiled) or (
+        isinstance(obj, Schedule)
+        and not is_generic
+        and getattr(obj, "_split_complex_meta", None) is not None
+    ):
+        pos_names = tuple(n for n, _ in source.term.params)
+        meta = getattr(obj, "_split_complex_meta", None) or obj._meta
+        whole = {part: n for n, pair in meta.split_map.items() for part in pair}
 
     runtime_args = dict(_bind_positional_args(pos_names, args, kwargs, display_name))
     const_vals: dict[str, Any] = {}
@@ -494,10 +507,10 @@ def check_against_native(
 
     native_fn(**native_args)
     results = {
-        out_name: compare_arrays(
-            out_name,
-            _extract_host_output(got_raw[out_name], queue=q),
-            _extract_host_output(native_args[out_name], queue=None),
+        (name := whole.get(out_name, out_name)): compare_arrays(
+            name,
+            _extract_host_output(got_raw[name], queue=q),
+            _extract_host_output(native_args[name], queue=None),
             exactness=exactness_of_output(term, sched_for_ex, out_name),
             rtol=rtol,
             atol=atol,

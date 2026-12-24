@@ -37,6 +37,14 @@ All notable changes to loopty are recorded here. The format follows
   If one is wrong, it says whether the compiler or loopty is at fault and which flag
   avoids it, and writes a small program that shows the fault without loopty.
   `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+- **`Schedule.split_complex()` takes every complex kernel it has a formula for**
+  (#860, `docs/split-complex.md`): `Ragged` loops, `scratch`, several arrays, `conj`,
+  `abs`, `exp`, quotients, powers, sums, and conditions on a part. The compiled kernel
+  takes the complex arrays of the kernel you wrote and copies their parts, or takes
+  `x=(x_re, x_im)` and copies nothing. A real number times a complex one is two
+  products. The step also works on a kernel for CUDA, where a complex array has no
+  type. The parameters of a call by position are those of the kernel you wrote, one
+  for each complex array; the longer list of real arrays still works.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
@@ -113,6 +121,18 @@ All notable changes to loopty are recorded here. The format follows
   loops, sums, calls and `require()` of one body could go to the trace of another
   thread. Mostly a right kernel was refused, but a sum could also lose a `for` clause,
   and the compiled kernel then gave wrong numbers.
+- **The record of `split_complex()` no longer says that its arithmetic is decided**
+  (#860). The fact `split-complex` had the status decided and spoke of exact complex
+  arithmetic, but the formulas are only compared at random numbers. It is `tested`
+  now, in `Schedule.facts()` and in a derivation, whose `all_proved` is then false
+  (`audit()` still accepts the step).
+  What isl does decide, that every part is stored and read where the complex number
+  was, is the new fact `split-complex-cells`.
+- **`split_complex()` divides complex numbers and takes `abs` without an overflow on the
+  way** (#860), and it no longer drops a product with zero, which is nan for an infinite
+  factor. `retarget`, `precision` and `check_against_native` work after the step.
+- **OpenCL kernels with a complex number and no complex array build** (#847), such as
+  `y[i] = (x[i] * (1j * x[i])).imag`.
 - **A tensor-core tile stores 0 for a sum over no terms** (#887). With `float16`
   factors and `k = 0`, `c` kept what was in it. A CUDA launch without any tile, as for
   `m = 0`, now does nothing instead of failing.
