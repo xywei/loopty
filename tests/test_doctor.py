@@ -228,6 +228,7 @@ def test_a_module_that_was_only_read(monkeypatch, capsys) -> None:
 
 
 def test_pocl_with_and_without_a_workaround(monkeypatch, capsys) -> None:
+    pytest.importorskip("pyopencl", reason="without it OpenCL is not looked for")
     _a_device(monkeypatch, POCL_72)
     assert main(["doctor"]) == 0
     said = _said(capsys)["PoCL 7.0, CPU"]
@@ -260,6 +261,7 @@ def test_pocl_on_a_gpu_gets_the_same_checks_and_workaround(monkeypatch, capsys) 
 
 
 def test_a_device_without_doubles_is_not_checked(monkeypatch, capsys) -> None:
+    pytest.importorskip("pyopencl", reason="without it OpenCL is not looked for")
     from dataclasses import replace
 
     _a_device(monkeypatch, {}, replace(POCL, has_doubles=False))

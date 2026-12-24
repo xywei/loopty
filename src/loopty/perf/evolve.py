@@ -277,19 +277,17 @@ def _cost_model_device_for(target: str, hw_profile: Any) -> str:
 
 
 def _has_spill_risk(cost_report: Any) -> bool:
-    if cost_report is None:
-        return False
-    for w in getattr(cost_report, "warnings", ()):
-        code = str(getattr(w, "code", "")).upper()
-        if "SPILL" in code or "REGISTER" in code:
-            return True
-    dev = getattr(cost_report, "device", None)
-    if dev is None:
-        return False
-    regs = int(getattr(cost_report, "estimated_registers_per_item", 0) or 0)
-    priv = int(getattr(cost_report, "private_mem_bytes", 0) or 0)
-    return regs > int(getattr(dev, "register_spill_threshold", 128)) or priv > int(
-        getattr(dev, "private_spill_threshold_bytes", 256)
+    """Whether a thread needs more registers than it has, by the estimate.
+
+    The same estimate and limits as :func:`loopty.verify.contracts.assert_zero_spills`.
+    WebAssembly has an estimate of its own, in the cost model.
+    """
+    device = cost_report.device
+    registers = cost_report.estimated_registers_per_item
+    return (
+        (device.kind == "gpu" and registers > device.max_registers_per_item)
+        or cost_report.private_mem_bytes > device.private_spill_threshold_bytes
+        or "V128_REGISTER_SPILL" in cost_report.warning_codes()
     )
 
 
