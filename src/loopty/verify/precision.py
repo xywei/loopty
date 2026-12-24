@@ -1055,8 +1055,9 @@ def _encode_e2m1_nibbles(x: np.ndarray) -> np.ndarray:
 
 
 def _round_truncated_f32(x: np.ndarray, shift: int, bias: int, mask: int) -> np.ndarray:
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        f32 = np.ascontiguousarray(np.asarray(x, dtype=np.float32))
+    from loopty.backends.c_isa_simd import as_float32
+
+    f32 = np.ascontiguousarray(as_float32(x))
     u32 = f32.view(np.uint32)
     is_nan = (u32 & np.uint32(0x7FFFFFFF)) > np.uint32(0x7F800000)
     lsb = (u32 >> np.uint32(shift)) & np.uint32(1)
@@ -4018,6 +4019,7 @@ def transform_schedule_precision(
         else:
             compile_accum_dt = np.float32
 
+    source = schedule._first_source  # the steps are taken again below
     if hasattr(source, "refine_precision"):
         unique_compile = set(compile_map.values())
         if len(unique_compile) == 1:
@@ -4103,6 +4105,10 @@ def schedule_precision_report(schedule: Any) -> PrecisionReport:
             dt = _compiled_param_dtype(typ)
             arr_specs[name] = get_precision_spec(dt if dt is not None else np.float64)
 
+    stored = getattr(schedule, "_storage_metas", ())
+    for meta in stored:  # bfloat16 and int8 numbers are kept in an integer dtype
+        arr_specs[meta.names[0]] = meta.spec
+
     primary_spec = (
         min(arr_specs.values(), key=lambda s: (s.mantissa_bits, s.storage_bits))
         if arr_specs
@@ -4140,6 +4146,10 @@ def schedule_precision_report(schedule: Any) -> PrecisionReport:
         per_block_scale=False,
         error_model="worst_case",
     )
+    if stored:
+        stage_report = replace(
+            stage_report, facts=(*stage_report.facts, *(meta.fact for meta in stored))
+        )
     return PrecisionReport(
         name=owner,
         target=schedule.target,
@@ -4199,6 +4209,7 @@ def transform_pipeline_precision(
         Pipeline,
         Stage,
         _binding_target,
+        _sizes_at,
     )
     from loopty.schedule import Schedule
 
@@ -4228,12 +4239,7 @@ def transform_pipeline_precision(
         # Map pipeline buffer bounds -> stage parameter bounds
         stage_bounds: dict[str, tuple[float, float]] = {}
         stage_smap = pipeline._stage_size_maps.get(flat.index, {})
-        stage_sizes = dict(merged_sizes)
-        for k_dim, mapped in stage_smap.items():
-            if mapped.isdigit():
-                stage_sizes[k_dim] = int(mapped)
-            elif mapped in merged_sizes:
-                stage_sizes[k_dim] = int(merged_sizes[mapped])
+        stage_sizes = {**merged_sizes, **_sizes_at(stage_smap, merged_sizes)}
 
         for pname, _ptype in flat.term.params:
             target_buf, _off, lit = _binding_target(flat.resolved_args[pname])

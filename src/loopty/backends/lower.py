@@ -101,6 +101,7 @@ from loopty.backends.targets import (  # noqa: F401
     OPENMP_FLAG,
     OPENMP_SIMD_FLAG,
     ExecutableCCode,
+    HalfRegistry,
     HostExecutor,
     HostLanes,
     HostThreads,
@@ -304,6 +305,9 @@ class InProcessCTarget(SafeNames, _ReadDeclining, _ProcessCTarget):
     wide_sizes = True
     narrows_sizes = False
 
+    def get_dtype_registry(self) -> Any:
+        return HalfRegistry(super().get_dtype_registry(), "loopty_fp16_bits")
+
     def get_host_ast_builder(self) -> Any:
         return _HostCodeWithoutConditionals(self)
 
@@ -324,6 +328,9 @@ class SourceCTarget(SafeNames, _ReadDeclining, lp.CTarget):
     #: one that isl bounds is declared in 32 (:mod:`loopty.backends.widths`).
     wide_sizes = True
     narrows_sizes = False
+
+    def get_dtype_registry(self) -> Any:
+        return HalfRegistry(super().get_dtype_registry(), "loopty_fp16_bits")
 
     def get_device_ast_builder(self) -> Any:
         return _CCode(self)
@@ -536,23 +543,6 @@ def _natural_power(base: Any, n: int) -> Any:
         square = prim.Product((square, square))
 
 
-class _DTypeRegistryWithFP16:
-    """Wrap an OpenCL DTypeRegistry so ``np.float16`` maps to OpenCL ``half``."""
-
-    def __init__(self, wrapped: Any) -> None:
-        self.wrapped_registry = wrapped
-
-    def dtype_to_ctype(self, dtype: Any) -> str:
-        if (isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16) or (
-            isinstance(dtype, np.dtype) and dtype == np.float16
-        ):
-            return "half"
-        return self.wrapped_registry.dtype_to_ctype(dtype)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.wrapped_registry, name)
-
-
 def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
     """Guard ``#pragma OPENCL EXTENSION cl_khr_fp16 : enable`` when half is used."""
     has_half = any(
@@ -667,7 +657,7 @@ class InKernelOpenCLTarget(SafeNames, _ReadDeclining, lp.PyOpenCLTarget):
         return _OpenCLCode(self)
 
     def get_dtype_registry(self) -> Any:
-        return _DTypeRegistryWithFP16(super().get_dtype_registry())
+        return HalfRegistry(super().get_dtype_registry(), "half")
 
 
 class CheckedOpenCLTarget(SafeNames, _ReadDeclining, lp.OpenCLTarget):

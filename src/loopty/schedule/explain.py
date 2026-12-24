@@ -140,7 +140,8 @@ def _prefixes(plan):
     saved[len(plan.history)] = plan
     current = saved.get(0)
     if current is None:
-        current = Schedule(plan.source, target=plan.target, sizes=dict(plan._sizes))
+        sizes = dict(plan._sizes)
+        current = Schedule(plan._first_source, target=plan.target, sizes=sizes)
     yield current
     for i, (edit, where) in enumerate(zip(plan._steps, plan._steps_at, strict=True), 1):
         if i in saved:

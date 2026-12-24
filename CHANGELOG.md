@@ -48,6 +48,14 @@ All notable changes to loopty are recorded here. The format follows
   products. The step also works on a kernel for CUDA, where a complex array has no
   type. The parameters of a call by position are those of the kernel you wrote, one
   for each complex array; the longer list of real arrays still works.
+- **`Schedule.quantize_storage(k.w, "fp16", scale="per_row")` keeps an input in fp16,
+  bf16 or int8** (#860, `docs/quantize-storage.md`) and reads it as a float. The kernel
+  stays as it is, and the call takes `w`, or `schedule.store(w=w)` made once. The scales
+  of fp16 and bf16 are powers of two, so only the rounding to 16 bits changes a number,
+  and `facts()` and `precision_report()` bound it. Rows of zeros, subnormals and
+  infinities are kept; a number that would become an infinity is refused.
+- **The C targets read `np.float16` arrays** (#860), and `loopty.math.from_bf16` reads
+  the bits of a bfloat16 on every target.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
@@ -131,6 +139,29 @@ All notable changes to loopty are recorded here. The format follows
   (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
   They now refuse a size that does not fit their `int` parameters. A CUDA call also
   refuses sizes that its schedule does not allow; it did not check them.
+- **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
+  helper functions that were not in it, so nvcc refused it. They give what NumPy gives
+  for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
+  `float16` are computed in `float32`, on OpenCL too, and the CUDA driver of a pipeline
+  holds each helper once.
+- **A complex scalar parameter keeps its imaginary part on the C target** (#904).
+  `compiled()`, `prepare()`, `launch(None, ...)` and what is built on them passed
+  `np.complex128(1 + 2j)` as `1 + 0j` and refused a Python complex. The native run,
+  `compile_c()` and OpenCL were right.
+- **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
+  does `Schedule(batched, target="opencl")`. They take the steps again, and began with
+  the batched kernel, so `batch` ran twice and was refused for its own axis. The same
+  goes for `fold_symmetric()`.
+- **`precision()` changes complex arrays too, and a sum of complex numbers keeps its
+  imaginary part** (#860). `precision("fp32")` left `Complex` arrays in double while the
+  report said fp32; they are `complex64` now, and a mapping may name one. Where a sum
+  multiplied real numbers with complex ones, `precision("fp64")` also added them up in a
+  real number: `reduce_sum(a[i] * z[i])` returned `4` in place of `4+6j`. Complex
+  numbers in fp16 are refused on a target that would store them.
+- **Rounding to bf16 is right for subnormal numbers and for float64** (#860). The
+  AVX-512 loop of the bf16 linear kernels rounded its result with `VCVTNEPS2BF16`, which
+  takes subnormal numbers for zero; the C loop beside it did not. And a float64
+  number was rounded to float32 first, so one just above a tie was rounded down.
 - **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
   `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
   told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
@@ -202,6 +233,16 @@ All notable changes to loopty are recorded here. The format follows
   consumers waited for ever. It now also arrives. The kernel also lacked
   `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
   row. The new kernel has been compiled but has not run on a device yet.
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
+  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
+  read and wrote past its end. The shapes are compared for all sizes now, for every
+  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
+  1.` A stage with its own name for the length takes the one that the buffer has, also
+  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
+  smaller than its shape.
+- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+  was taken for `2*(n//3)`.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
