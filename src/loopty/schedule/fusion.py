@@ -34,8 +34,8 @@ import linecache
 import math
 import numbers
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 import islpy as isl
@@ -46,7 +46,7 @@ from lanky.prelude import Bool, Complex, Int, Nat, Real
 from pymbolic.mapper import IdentityMapper
 
 from loopty.schedule import IllegalCast
-from loopty.schedule.rewrites import derived
+from loopty.schedule.rewrites import Origin, decided, kept, rewritten
 
 __all__ = [
     "FusedKernelResult",
@@ -756,7 +756,8 @@ def _pw_aff_to_py(pw: isl.PwAff) -> str | None:
             inner = inner[1:-1].strip()
     # Replace ISL floor(...) with //
     inner = re.sub(r"floor\(([^/]+)/(\d+)\)", r"((\1) // \2)", inner)
-    return inner
+    # and its 2n with 2*n
+    return re.sub(r"\b(\d+)([A-Za-z_(])", r"\1*\2", inner)
 
 
 def _plus_one_expr(hi_incl: str) -> str:
@@ -873,10 +874,12 @@ def _render_expr(
             offset = n_total - len(node.inames)
             for_parts: list[str] = []
             for k, vname in enumerate(node.inames):
-                lo, hi_excl = _isl_dim_bounds(node.domain, offset + k)
-                if lo == "0" and hi_excl is not None:
-                    it = _resolve_loop_iterable(hi_excl, dom_lkp, sz_lkp)
-                elif hi_excl is not None:
+                points = (
+                    node.domain if node.loop_domain is None else node.loop_domain
+                )
+                lo, hi_excl = _isl_dim_bounds(points, offset + k)
+                last = k + 1 == len(node.inames)
+                if hi_excl is not None and (lo == "0" or not last):
                     it = _resolve_loop_iterable(hi_excl, dom_lkp, sz_lkp)
                 else:
                     raise FusionError(
@@ -1026,6 +1029,82 @@ def _format_param_sig(
     return "\n".join(parts)
 
 
+class _Body:
+    """The lines of a body, with every statement in the loops it stands in.
+
+    Two statements share a loop where they did in the term they come from. A
+    loop of its own for each would run all of the first before the second.
+    """
+
+    def __init__(
+        self,
+        lines: list[str],
+        extent: Callable[[str], str],
+        terms: Sequence[tuple[Any, Mapping[str, str]]],
+    ) -> None:
+        self.lines = lines
+        self.extent = extent
+        self._open: list[tuple[Any, ...]] = []
+        #: Where each loop runs: wherever one of the statements in it does.
+        self._runs: dict[tuple[Any, ...], isl.Set] = {}
+        for term, size_ren in terms:
+            for stmt in term.stmts:
+                points = stmt.domain if stmt.loop_domain is None else stmt.loop_domain
+                points = _rename_isl_set_params(points, size_ren)
+                for loop in reversed(self._loops(term, stmt)):
+                    there = self._runs.get(loop)
+                    self._runs[loop] = (
+                        points if there is None else there.union(points).coalesce()
+                    )
+                    last = points.dim(isl.dim_type.set) - 1
+                    points = points.project_out(isl.dim_type.set, last, 1)
+
+    @staticmethod
+    def _loops(term: Any, stmt: Any) -> list[tuple[Any, ...]]:
+        from loopty.ir.term import own_places
+
+        places = own_places(stmt)
+        return [
+            (id(term), tuple(places[: k + 1]), tuple(stmt.inames[: k + 1]))
+            for k in range(len(stmt.inames))
+        ]
+
+    def enter(self, term: Any, stmt: Any) -> str:
+        """Open the loops of ``stmt`` that are not open, and say how far in it is."""
+        loops = self._loops(term, stmt)
+        shared = 0
+        while loops[shared:] and self._open[shared:][:1] == [loops[shared]]:
+            shared += 1
+        for k in range(shared, len(loops)):
+            # A loop that starts later is caught when the new kernel is compared.
+            runs = isl.Set.from_basic_set(self._runs[loops[k]].polyhedral_hull())
+            _low, high = _isl_dim_bounds(runs, k)
+            if high is None:
+                raise FusionError(
+                    f"cannot write the loop over {stmt.inames[k]!r} of {term.name!r} "
+                    f"as Fin.loop(...): it runs over {self._runs[loops[k]]}"
+                )
+            self.lines.append(
+                f"{'    ' * (k + 1)}for {stmt.inames[k]} in {self.extent(high)}:"
+            )
+        self._open = loops
+        return "    " * (len(loops) + 1)
+
+
+def _format_conditions(
+    terms: Iterable[tuple[Any, Mapping[str, Any]]], size_lookup: Mapping[str, str]
+) -> list[str]:
+    """The ``require(...)`` lines of ``terms``, each read in its new sizes."""
+    lines: list[str] = []
+    for term, sizes in terms:
+        for need in term.size_conditions:
+            expr = _ExprSubstitutor(sizes)(need.expr)
+            line = f"    require({_render_expr(expr, size_lookup=size_lookup)})"
+            if line not in lines:
+                lines.append(line)
+    return lines
+
+
 def _format_local_decls(scratch: Sequence[tuple[str, Any]]) -> list[str]:
     """Format body-level ``name: Arr[...]`` declarations for fused temporaries."""
     decls: list[str] = []
@@ -1048,6 +1127,7 @@ def _compile_kernel_from_source(
         reduce_max,
         reduce_min,
         reduce_sum,
+        require,
     )
     from loopty import math as lmath
 
@@ -1066,6 +1146,7 @@ def _compile_kernel_from_source(
         "reduce_sum": reduce_sum,
         "reduce_max": reduce_max,
         "reduce_min": reduce_min,
+        "require": require,
         "exp": lmath.exp,
         "exp2": lmath.exp2,
         "sqrt": lmath.sqrt,
@@ -1171,6 +1252,79 @@ def _build_read_domain(
     return r_dom
 
 
+def _one_after_the_other(
+    producer: Any,
+    consumer: Any,
+    params: Sequence[tuple[str, Any]],
+    temporaries: Sequence[tuple[str, Any]],
+    renamed: tuple[Mapping[str, str], Mapping[str, str], Mapping[str, str]],
+) -> tuple[Any, list[Any], list[Any]]:
+    """The kernel that runs ``producer`` and then ``consumer``, and their parts.
+
+    It is what a fused kernel has to compute, and is only compared with.
+    ``renamed`` has the names of the producer's arrays, of the consumer's, and
+    of the consumer's sizes.
+    """
+    from loopty.ir.compose import _rename_type, rename_expr, rename_set
+    from loopty.ir.size_conditions import SizeCondition
+    from loopty.ir.term import own_places
+
+    p_arrays, c_arrays, c_sizes = renamed
+    parts: list[list[Any]] = []
+    later = 1 + max(stmt.order[0] for stmt in producer.stmts)
+    for tag, term, arrays, sizes, start in (
+        ("p", producer, p_arrays, {}, 0), ("c", consumer, c_arrays, c_sizes, later),
+    ):
+        made = []
+        for stmt in term.stmts:
+            loops = {name: f"{name}_{tag}" for name in stmt.inames}
+            names = {**arrays, **sizes, **loops}
+
+            def said(value: Any, names: Mapping[str, str] = names) -> Any:
+                return None if value is None else rename_expr(value, names, {})
+
+            def over(points: Any, names: Mapping[str, str] = names) -> Any:
+                return None if points is None else rename_set(points, names, {})
+
+            first, *inner = own_places(stmt)
+            made.append(
+                replace(
+                    stmt,
+                    id=f"{tag}.{stmt.id}",
+                    inames=tuple(loops.values()),
+                    domain=over(stmt.domain),
+                    loop_domain=over(stmt.loop_domain),
+                    assignee=said(stmt.assignee),
+                    expr=said(stmt.expr),
+                    guard=said(stmt.guard),
+                    path=tuple((said(c), over(points)) for c, points in stmt.path),
+                    lets=tuple(said(value) for value in stmt.lets),
+                    order=(first[0] + start, *(place[0] for place in inner)),
+                )
+            )
+        parts.append(made)
+    size_names = {c_sizes.get(name, name) for name in consumer.sizes}
+    both = replace(
+        consumer,
+        name=f"{producer.name}, {consumer.name}",
+        params=tuple((n, _rename_type(t, c_sizes, {})) for n, t in params),
+        temporaries=tuple((n, _rename_type(t, c_sizes, {})) for n, t in temporaries),
+        scratch=(),
+        scoped_temporaries=(),
+        sizes=tuple(sorted({*producer.sizes, *size_names})),
+        stmts=tuple(parts[0] + parts[1]),
+        post=None,
+        size_conditions=(
+            *producer.size_conditions,
+            *(
+                SizeCondition.of(rename_expr(need.expr, c_sizes, {}), need.where)
+                for need in consumer.size_conditions
+            ),
+        ),
+    )
+    return both, parts[0], parts[1]
+
+
 def _infer_safe_size_unification(
     p_term: Any,
     c_term: Any,
@@ -1206,6 +1360,41 @@ def _infer_safe_size_unification(
                 continue
             rename[c_ax.name] = p_ax.name
     return rename
+
+
+def _check_written_out(
+    p_term: Any, p_stmt: Any, c_term: Any, c_buf: str, buffer: str
+) -> None:
+    """Refuse to replace a value of ``buffer`` that may not have been stored."""
+    from loopty.ir.flow import holds_over
+    from loopty.ir.trace import accesses_in
+
+    keep = (
+        f"Keep {buffer} with contract_intermediate=False, so that {p_term.name} "
+        "runs first"
+    )
+    why = None
+    if not holds_over(p_stmt.guard, p_stmt.inames, p_stmt.domain):
+        why = (
+            f"{p_term.name} stores {buffer} only where {p_stmt.guard}, which its "
+            f"values decide, and {c_term.name} reads it everywhere"
+        )
+    for stmt in c_term.stmts:
+        if stmt.guard is not None and any(
+            read.array == c_buf for read in accesses_in(stmt.guard)
+        ):
+            why = (
+                f"{c_term.name} reads {buffer} in the condition {stmt.guard}, where "
+                f"what {p_term.name} computes is not written out"
+            )
+    if why is not None:
+        raise FusionError(
+            f"cannot fuse {p_term.name!r} -> {c_term.name!r} over {buffer!r}: {why}. "
+            f"{keep}",
+            producer=p_term.name,
+            consumer=c_term.name,
+            buffer=buffer,
+        )
 
 
 def _check_cross_iteration_clobber(
@@ -1491,6 +1680,9 @@ def fuse_kernels(
             buffer=buffer,
         )
 
+    if contract_intermediate:
+        _check_written_out(p_term, p_stmt, c_term, c_buf, buffer)
+
     # Invert producer write indices and run Gate 3: Cross-iteration dependence check
     inv_map = _invert_write_indices(p_stmt.inames, p_stmt.assignee.indices)
     if contract_intermediate:
@@ -1634,9 +1826,8 @@ def fuse_kernels(
         *,
         size_ren: Mapping[str, str],
         arr_ren: Mapping[str, str],
-        term_name: str,
+        term: Any,
     ) -> None:
-        dom = _rename_isl_set_params(stmt.domain, size_ren)
         expr = _apply_arr_rename(
             _rename_term_sizes_expr(stmt.expr, size_ren), arr_ren, stmt.inames
         )
@@ -1653,19 +1844,7 @@ def fuse_kernels(
             )
             for e in stmt.assignee.indices
         )
-        indent = "    "
-        for k, vname in enumerate(stmt.inames):
-            _lo, hi_excl = _isl_dim_bounds(dom, k)
-            if hi_excl is None:
-                raise FusionError(
-                    f"cannot reconstruct loop bound for {vname!r} in {term_name!r}",
-                    producer=p_term.name,
-                    consumer=c_term.name,
-                    buffer=buffer,
-                )
-            it = _resolve_loop_iterable(hi_excl, dom_lookup, size_lookup)
-            body_lines.append(f"{indent}for {vname} in {it}:")
-            indent += "    "
+        indent = body.enter(term, stmt)
         if guard is not None:
             guard_s = _render_expr(
                 guard, dom_lookup=dom_lookup, size_lookup=size_lookup
@@ -1682,31 +1861,39 @@ def fuse_kernels(
         body_lines.append(f"{indent}{lhs_arr}[{lhs_idx}] {op_s} {rhs_s}")
 
     # --- Synthesize fused kernel body statements ---
-    body_lines: list[str] = _format_local_decls(fused_scratch)
+    renamed_sizes = {k: prim.Variable(v) for k, v in c_size_rename.items()}
+    body_lines: list[str] = [
+        *_format_local_decls(fused_scratch),
+        *_format_conditions([(p_term, {}), (c_term, renamed_sizes)], size_lookup),
+    ]
+    body = _Body(
+        body_lines,
+        lambda high: _resolve_loop_iterable(high, dom_lookup, size_lookup),
+        [(p_term, {}), (c_term, c_size_rename)],
+    )
 
     # Emit producer-internal local prologue statements (e.g. LayerNorm mu/inv_std)
     for p_pre in p_other_stmts:
         _emit_plain_stmt(
-            p_pre, size_ren={}, arr_ren=p_arr_rename, term_name=p_term.name
+            p_pre, size_ren={}, arr_ren=p_arr_rename, term=p_term
         )
 
     if keep_intermediate or not contract_intermediate:
         _emit_plain_stmt(
-            p_stmt, size_ren={}, arr_ren=p_arr_rename, term_name=p_term.name
+            p_stmt, size_ren={}, arr_ren=p_arr_rename, term=p_term
         )
         for c_stmt in c_term.stmts:
             _emit_plain_stmt(
                 c_stmt,
                 size_ren=c_size_rename,
                 arr_ren=c_arr_rename,
-                term_name=c_term.name,
+                term=c_term,
             )
     else:
         p_stmt_renamed_expr = _apply_arr_rename(
             p_stmt.expr, p_arr_rename, p_stmt.inames
         )
         for s_idx, c_stmt in enumerate(c_term.stmts):
-            c_dom = _rename_isl_set_params(c_stmt.domain, c_size_rename)
             c_expr = _apply_arr_rename(
                 _rename_term_sizes_expr(c_stmt.expr, c_size_rename),
                 c_arr_rename,
@@ -1730,22 +1917,7 @@ def fuse_kernels(
                 for e in c_stmt.assignee.indices
             )
 
-            # Open enclosing loops for this consumer statement
-            indent = "    "
-            for k, vname in enumerate(c_stmt.inames):
-                _lo, hi_excl = _isl_dim_bounds(c_dom, k)
-                if hi_excl is None:
-                    raise FusionError(
-                        f"cannot reconstruct loop bound for {vname!r} "
-                        f"in {c_term.name!r}",
-                        producer=p_term.name,
-                        consumer=c_term.name,
-                        buffer=buffer,
-                    )
-                it = _resolve_loop_iterable(hi_excl, dom_lookup, size_lookup)
-                body_lines.append(f"{indent}for {vname} in {it}:")
-                indent += "    "
-
+            indent = body.enter(c_term, c_stmt)
             if c_guard is not None:
                 guard_s = _render_expr(
                     c_guard, dom_lookup=dom_lookup, size_lookup=size_lookup
@@ -1832,8 +2004,69 @@ def fuse_kernels(
             consumer=c_term.name,
             buffer=buffer,
         )
-    pair = f"{p_term.name} and {c_term.name}"
-    derived(fused_term, pair, by=f"fusing them over {buffer}")
+
+    # The fused kernel runs what the two did, in an order their data allows.
+    stored = p_arr_rename.get(p_buf, buffer)
+    kept_buffer = keep_intermediate or not contract_intermediate
+    both, first, then = _one_after_the_other(
+        p_term,
+        c_term,
+        fused_params,
+        fused_scratch if kept_buffer else [*fused_scratch, (stored, p_params[p_buf])],
+        (p_arr_rename, c_arr_rename, c_size_rename),
+    )
+    gone = [stmt for stmt in first if stmt.assignee.array == stored]
+    ran = [*(first if kept_buffer else [s for s in first if s not in gone]), *then]
+    step = f"fuse_kernels({p_term.name}, {c_term.name}, buffer={buffer!r})"
+    if len(ran) != len(fused_term.stmts):
+        raise FusionError(
+            f"{step} cannot be compared with the two kernels: it makes "
+            f"{len(fused_term.stmts)} statements of their {len(ran)}, which happens "
+            f"where {c_term.name} reads a cell of {buffer} that may not be stored",
+            producer=p_term.name,
+            consumer=c_term.name,
+            buffer=buffer,
+        )
+    came_from = {
+        new.id: Origin(
+            old.id,
+            tuple(
+                (name, prim.Variable(made))
+                for name, made in zip(old.inames, new.inames, strict=True)
+            ),
+            decided(f"writing out {buffer} where it is read"),
+        )
+        for old, new in zip(ran, fused_term.stmts, strict=True)
+    }
+    try:
+        rewritten(
+            both,
+            fused_term,
+            kept(
+                both,
+                fused_term,
+                step,
+                came_from,
+                removed=()
+                if kept_buffer
+                else tuple((s.id, f"{buffer} is written out") for s in gone),
+                dropped=() if kept_buffer else (stored,),
+            ),
+        )
+    except IllegalCast as exc:
+        hint = (
+            ""
+            if kept_buffer
+            else f". Keep {buffer} with contract_intermediate=False, so that "
+            f"{p_term.name} runs first"
+        )
+        raise FusionError(
+            f"{exc.summary}{hint}",
+            witness=exc.witness,
+            producer=p_term.name,
+            consumer=c_term.name,
+            buffer=buffer,
+        ) from exc
 
     result = FusedKernelResult(
         kernel=fused_kernel,

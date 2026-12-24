@@ -126,6 +126,7 @@ def _stmt_names(stmt: Any) -> set[str]:
     for idx in stmt.assignee.indices:
         _names_in_expr(idx, out)
     _names_in_expr(stmt.expr, out)
+    _names_in_expr(stmt.guard, out)
     for name in stmt.domain.get_var_names(isl.dim_type.param):
         out.add(name)
     return out
@@ -136,7 +137,7 @@ def _stmt_inames(stmt: Any) -> set[str]:
     from loopty.ir.trace import _nodes
 
     out = set(stmt.inames)
-    for node in _nodes(stmt.expr):
+    for node in (*_nodes(stmt.expr), *_nodes(stmt.guard)):
         if isinstance(node, Reduction):
             out.update(node.inames)
     return out

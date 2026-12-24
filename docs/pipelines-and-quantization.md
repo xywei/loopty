@@ -59,9 +59,10 @@ fused = fuse_kernels(producer, consumer, buffer="tmp", name="fused_stage")
 chain = fuse_chain([stage_a, stage_b, stage_c], buffers=["t1", "t2"])
 ```
 
-If an intermediate buffer cannot be safely contracted (for example, due to an
-incompatible reduction or cross-iteration dependence), `fuse_kernels` raises
-`FusionError` with the conflicting access witness.
+The fused kernel has to run what the two kernels ran, one after the other. Where
+that is not possible, `fuse_kernels` raises `FusionError` and names the two
+instances that would change places. `contract_intermediate=False` keeps the buffer
+inside the fused kernel, and then the producer runs first.
 
 ## Bijective layout repacking & sub-byte types
 
