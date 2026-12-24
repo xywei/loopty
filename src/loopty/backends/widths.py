@@ -193,6 +193,13 @@ def _children(expr: Any) -> tuple[Any, ...] | None:
     return None
 
 
+def _bitwise_operands(expr: Any) -> tuple[Any, ...]:
+    """The operands of ``&``, ``|``, ``^`` and ``~``, whose widest one C computes in."""
+    if isinstance(expr, prim.BitwiseAnd | prim.BitwiseOr | prim.BitwiseXor):
+        return expr.children
+    return (expr.child,) if isinstance(expr, prim.BitwiseNot) else ()
+
+
 def _extremum(expr: Any) -> str | None:
     """``"min"`` or ``"max"`` where ``expr`` is a call of one."""
     if not isinstance(expr, prim.Call) or len(expr.parameters) != 2:
@@ -260,6 +267,8 @@ class WideAddresses:
             assert children is not None
             if any(self._bits(child) == 64 for child in children):
                 return 64
+        if any(self._bits(child) == 64 for child in _bitwise_operands(expr)):
+            return 64
         dtype = getattr(super().infer_type(expr), "numpy_dtype", None)
         return 64 if dtype is not None and dtype.itemsize >= 8 else 32
 
@@ -392,18 +401,30 @@ class WideAddresses:
     def _as_data(self, expr: Any) -> Any:
         """A sum or a product with 32-bit data, which numpy wraps in 32 bits.
 
-        ``z[i] * i`` has the type of ``z``, also where ``i`` is declared wider.
+        ``z[i] * i`` has the type of ``z``, also where ``i`` is declared wider. In
+        ``z[i] * i * y[i]`` that holds for the operands before the first wider one,
+        because both C and numpy take them from the left.
         """
-        found = super().infer_type(expr).numpy_dtype
-        if (
-            self.typed_operations or found.kind not in "iu" or found.itemsize != 4
-            or not self.codegen_state.ast_builder.target.narrows_sizes
-        ):
+        if self.typed_operations:
+            return expr
+        wide = [self._bits(child) == 64 for child in expr.children]
+        if not any(wide):
+            return expr
+        taken, dtype = 0, None
+        for k in range(1, len(expr.children) + 1):
+            front = expr.children[:k]
+            if all(map(self._whole, front)):
+                continue
+            part = front[0] if k == 1 else type(expr)(front)
+            found = getattr(super().infer_type(part), "numpy_dtype", None)
+            if found is None or found.kind not in "iu" or found.itemsize != 4:
+                break
+            taken, dtype = k, found
+        if taken < 2:
             return expr
         return type(expr)(tuple(
-            TypeCast(found, child)
-            if self._whole(child) and self._computed_bits(child) == 64 else child
-            for child in expr.children
+            TypeCast(dtype, child) if k < taken and wide[k] else child
+            for k, child in enumerate(expr.children)
         ))
 
     def map_sum(self, expr: Any, type_context: Any) -> Any:

@@ -257,10 +257,12 @@ def in_bounds_facts(
             tuple[str, str, str],
             list[tuple[tuple[Any, ...], tuple[str, ...], isl.Set]],
         ] = {}
+        early = _early_reads(stmt)
         selected = flow.row_selections(stmt, term) if implicit else ()
         for array, indices, kind, inames, domain in (
             *flow.statement_accesses(stmt, term),
             *(layout.read for layout in selected),
+            *(read for read, _why in early),
         ):
             if not isinstance(types.get(array), ArrType) or array == term.result:
                 # A rule's result is the one cell its value is written into,
@@ -454,6 +456,14 @@ def in_bounds_facts(
             exact = _exact_guard_places(stmt)
             wide = any(id(place[2]) not in exact for place in places)
             masks = masked.get((array, text), ())
+            order = [
+                why for read, why in early
+                if kind == "read" and read[0] == array
+                and _access_text(array, read[1]) == text
+            ]
+            description = f"cells {text} reaches are cells {array} has"
+            if order and not reached.is_subset(cells):
+                description = f"{description} ({order[0]})"
             facts.append(
                 Fact(
                     id=identifier,
@@ -462,7 +472,7 @@ def in_bounds_facts(
                     term=Subset(
                         reached,
                         cells,
-                        description=f"cells {text} reaches are cells {array} has",
+                        description=description,
                         labels=tuple(f"a{k}" for k in range(len(indices))),
                         lean=Stated(
                             partial(
@@ -488,6 +498,57 @@ def in_bounds_facts(
                 )
             )
     return facts
+
+
+def _early_reads(stmt: Any) -> list[tuple[Any, str]]:
+    """The reads a sum's conditions make before a later condition bounds the sum.
+
+    Each read is over the points at which Python makes it, with what to write
+    instead; see :func:`loopty.ir.trace.guards.asked_first`.
+    """
+    from loopty.ir.trace.guards import asked_first, constraints_of
+
+    out: list[tuple[Any, str]] = []
+    for reduction in reductions_in(stmt.expr):
+        early = asked_first(reduction)
+        if not early:
+            continue
+        points = _where_it_runs(reduction.loop_domain, stmt.domain)
+        inames = (*stmt.inames, *reduction.inames)
+        for part, why in early:
+            if why is None:
+                for text in constraints_of(part):
+                    points = _where(points, text)
+                continue
+            for access in accesses_in(part):
+                out.append(
+                    ((access.array, access.indices, "read", inames, points), why)
+                )
+    return out
+
+
+def _where_it_runs(points: isl.Set, statement: isl.Set) -> isl.Set:
+    """``points`` of a sum's loops at which its statement runs."""
+    names = points.get_var_names(isl.dim_type.set)
+    outer = statement.get_var_names(isl.dim_type.set)
+    if names[: len(outer)] != outer:
+        return points
+    runs = statement.add_dims(isl.dim_type.set, len(names) - len(outer))
+    for k in range(len(outer), len(names)):
+        runs = runs.set_dim_name(isl.dim_type.set, k, names[k])
+    runs, points = _align_both(runs, points)
+    narrowed = points.intersect(runs)
+    return points if narrowed.is_equal(points) else narrowed
+
+
+def _where(points: isl.Set, text: str) -> isl.Set:
+    """``points`` where the constraint ``text`` holds."""
+    dims = points.get_var_names(isl.dim_type.set)
+    params = dict.fromkeys(points.get_var_names(isl.dim_type.param))
+    params.update(dict.fromkeys(sorted(flow.free_names(text) - set(dims))))
+    held = isl.Set(f"[{', '.join(params)}] -> {{ [{', '.join(dims)}] : {text} }}")
+    points, held = _align_both(points, held)
+    return points.intersect(held)
 
 
 def _gathered_over_unrolled(
@@ -2379,24 +2440,33 @@ def _own_arrays(term: Term) -> frozenset[str]:
     They are those its body declares, ``s: Arr[...]``, and its ``scratch(...)``
     ones, except where a work group shares them (``memory="local"``).
     """
-    own = {
-        *term.scratch,
-        *(made.name for made in term.scoped_temporaries if made.memory != "local"),
-    }
+    own = _declared_inside(term)
     if term.scopes or set(dict(term.temporaries)) - own:
         return frozenset()
-    return frozenset(own)
+    return own
+
+
+def _declared_inside(term: Term) -> frozenset[str]:
+    """The arrays a kernel's body declares, except one that a work group shares."""
+    return frozenset({
+        *term.scratch,
+        *(made.name for made in term.scoped_temporaries if made.memory != "local"),
+    })
 
 
 def _private_arrays(term: Term) -> frozenset[str]:
     """The kernel's own arrays that only one run of it sees.
 
     Empty where that cannot be told: a kernel that calls another may pass its
-    array on, and storage chosen by a program can outlive a run.
+    array on, and storage chosen by a program can outlive a run. An array that a
+    step stores besides them, such as a running sum, takes nothing from them.
     """
-    if term.calls or term.callsites or term.fibers or term.temporary_storage:
+    if (
+        term.calls or term.callsites or term.fibers or term.temporary_storage
+        or term.scopes
+    ):
         return frozenset()
-    return _own_arrays(term)
+    return _declared_inside(term)
 
 
 def accumulating(term: Term) -> dict[str, tuple[str, ...]]:

@@ -14,7 +14,18 @@ from lanky.ledger import Fact, Status
 from lanky.rewrites import RewriteTerm
 from lanky.terms import Var, init_args, render
 
-from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt, Term
+from loopty.ir.term import (
+    Access,
+    ArrType,
+    Difference,
+    Reduction,
+    Stmt,
+    Term,
+    _shared,
+    numbered,
+    own_places,
+    sequenced,
+)
 from loopty.verify.rewriting import IllegalRewrite, Kept, Rewritten, Rows
 
 __all__ = [
@@ -259,11 +270,81 @@ def _replaced(expr: Any, old: Any, new: Any) -> Any:
     return expr
 
 
-def _renumber(stmts: Sequence[Stmt]) -> tuple[Stmt, ...]:
-    """The statements in sequence at the top of the loop tree, blocks numbered anew."""
-    from loopty.verify.rewriting import _renumbered
+def _replanted(
+    term: Term, old: Sequence[str], inside: Sequence[Stmt], apart: Sequence[Stmt] = ()
+) -> tuple[Stmt, ...]:
+    """The statements of ``term`` with new ones where those named ``old`` ran.
 
-    return _renumbered(stmts)
+    ``inside`` goes into the loops around the old statements, after what ran before
+    them there and before what ran after them. ``apart`` gets a nest of its own after
+    those loops, and so does each later statement that uses what ``apart`` computes.
+    The orders of ``inside`` and of ``apart`` say what comes first among themselves.
+    """
+    gone = [stmt for stmt in term.stmts if stmt.id in old]
+    others = [stmt for stmt in term.stmts if stmt.id not in old]
+    places = {other.id: own_places(other) for other in others}
+    first = min(gone, key=_order_of)
+    base, last = _order_of(first), max(map(_order_of, gone))
+    planted = sequenced(inside)
+    shared = min(_shared(first.inames, made.inames) for made in planted)
+    here = {made.order[:shared] for made in planted}
+    assert len(here) == 1, "the new statements are in one nest"
+    # A nest of the whole term: its number, then what runs in the loops shared (0),
+    # in the nest apart (1) or after it (2).
+    for place in places.values():
+        place[0] = (*place[0], 0)
+    for other in others:
+        at = _order_of(other)
+        if at[: shared + 1] == base[: shared + 1] and (
+            other.inames[:shared] == first.inames[:shared]
+        ):
+            places[other.id][shared] += (-1, 0) if at < base else (1, 0)
+    for made in planted:
+        places[made.id] = [
+            *((number,) for number in base[:shared]),
+            (base[shared],),
+            *((number,) for number in made.order[shared + 1 :]),
+        ]
+        places[made.id][0] += (0,)
+        places[made.id][shared] += (0, made.order[shared])
+    if apart:
+        for made in sequenced(apart):
+            places[made.id] = [
+                (base[0], 1, 0, made.order[0]),
+                *((number,) for number in made.order[1:]),
+            ]
+        stored, read = _touched(apart)
+        for other in sorted(others, key=_order_of):
+            if _order_of(other)[0] != base[0] or _order_of(other) < last:
+                continue
+            stores, reads = _touched([other])
+            if (stores | reads) & stored or stores & read:
+                places[other.id][0] = (base[0], 2, *places[other.id][0][2:])
+                stored |= stores
+                read |= reads
+    stmts = [*others, *inside, *apart]
+    return tuple(
+        sorted(numbered(stmts, [places[s.id] for s in stmts]), key=lambda s: s.order)
+    )
+
+
+def _order_of(stmt: Stmt) -> tuple[Any, ...]:
+    return tuple(at for (at,) in own_places(stmt))
+
+
+def _touched(stmts: Sequence[Stmt]) -> tuple[set[str], set[str]]:
+    """The arrays that ``stmts`` store, and those that they read."""
+    from loopty.ir.trace import accesses_in
+
+    stored = {stmt.assignee.array for stmt in stmts}
+    read = {
+        access.array
+        for stmt in stmts
+        for part in (stmt.expr, stmt.assignee.indices, stmt.guard)
+        if part is not None
+        for access in accesses_in(part)
+    }
+    return stored, read
 
 
 def _taken(term: Term) -> set[str]:
@@ -938,7 +1019,7 @@ def running_term(
                         assignee=stmt.assignee,
                         expr=nothing,
                         loop_domain=None,
-                        order=(stmt.order[0] if stmt.order else 0, *([0] * len(loops))),
+                        order=(0, *([0] * len(loops))),
                         spelled=tuple(spelled.get(loop, loop) for loop in loops),
                     )
                 )
@@ -962,31 +1043,23 @@ def running_term(
                         ),
                         expr=substitute(nothing, renamed),
                         loop_domain=None,
-                        order=(stmt.order[0] if stmt.order else 0, *([0] * len(loops))),
+                        order=(0, *([0] * len(loops))),
                         spelled=tuple(spelled.get(loop, loop) for loop in loops),
                     )
                 )
             made.append((identifier, made_by))
-    block = stmt.order[0] if stmt.order else 0
-    new = [*starts, *steps, *outputs]
-    placed = [
-        dataclasses.replace(other, order=(block, *([0] * len(walk)), position))
-        for position, other in enumerate(new)
-    ]
-    ordered: list[Stmt] = []
-    for other in term.stmts:
-        if other.id == stmt.id:
-            ordered.extend(placed)
-            ordered.extend(
-                dataclasses.replace(other_, order=(block + 0.5, *other_.order[1:]))
-                for other_ in empty
-            )
-        else:
-            ordered.append(other)
-    ordered = list(_renumber(ordered))
+    ordered = _replanted(
+        term,
+        (stmt.id,),
+        [
+            dataclasses.replace(other, order=(0, *([0] * len(walk)), position))
+            for position, other in enumerate([*starts, *steps, *outputs])
+        ],
+        empty,
+    )
     after = dataclasses.replace(
         term,
-        stmts=tuple(ordered),
+        stmts=ordered,
         temporaries=(*term.temporaries, *temporaries),
     )
     info = Walk(
@@ -1629,7 +1702,6 @@ def offset_term(
     walk_ids = set(walk.stmts) | {
         identifier for state in walk.states for identifier in (*state.start, state.step)
     }
-    old = [stmt for stmt in term.stmts if stmt.id in walk_ids]
     starts_now = [
         replaced[identifier] for state in walk.states for identifier in state.start
     ]
@@ -1666,14 +1738,13 @@ def offset_term(
             *steps_now,
             *outputs,
         ]
-    block = old[0].order[0] if old and old[0].order else 0
     if weights is not None and block_domain is not None:
         d_t = len(walk.rows) + 1
         placed = [
             dataclasses.replace(
                 stmt,
                 order=(
-                    block,
+                    0,
                     *([0] * len(walk.rows)),
                     position,
                     *([0] * max(0, len(stmt.inames) - d_t)),
@@ -1683,19 +1754,10 @@ def offset_term(
         ]
     else:
         placed = [
-            dataclasses.replace(stmt, order=(block, *([0] * len(walk.loops)), position))
+            dataclasses.replace(stmt, order=(0, *([0] * len(walk.loops)), position))
             for position, stmt in enumerate(new)
         ]
-    ordered: list[Stmt] = []
-    done = False
-    for stmt in term.stmts:
-        if stmt.id in walk_ids:
-            if not done:
-                ordered.extend(placed)
-                done = True
-            continue
-        ordered.append(stmt)
-    ordered = list(_renumber(ordered))
+    ordered = _replanted(term, tuple(walk_ids), placed)
     binders = (
         (*term.binders, *extra_binders)
         if (term.binders and extra_binders)
@@ -1703,7 +1765,7 @@ def offset_term(
     )
     after = dataclasses.replace(
         term,
-        stmts=tuple(ordered),
+        stmts=ordered,
         temporaries=(
             *term.temporaries,
             (keep, _dense_arr(shape, element)),
@@ -2631,19 +2693,12 @@ def split_reduce_term(
     if walk.rescale_stmt is not None:
         walk_ids.add(walk.rescale_stmt)
 
-    old_walk_stmts = [s for s in term.stmts if s.id in walk_ids]
-    block_s1 = (
-        old_walk_stmts[0].order[0]
-        if old_walk_stmts and old_walk_stmts[0].order
-        else 0
-    )
-    block_s2 = block_s1 + 0.5
     d_q = len(rows) + 2  # (*rows, p, q)
     placed_s1 = [
         dataclasses.replace(
             s,
             order=(
-                block_s1,
+                0,
                 *([0] * (len(rows) + 1)),
                 pos_i,
                 *([0] * max(0, len(s.inames) - d_q)),
@@ -2654,21 +2709,11 @@ def split_reduce_term(
     placed_s2 = [
         dataclasses.replace(
             s,
-            order=(block_s2, *([0] * len(s.inames)), pos_i),
+            order=(0, *([0] * len(s.inames)), pos_i),
         )
         for pos_i, s in enumerate(stage2_stmts)
     ]
-    ordered: list[Stmt] = []
-    inserted = False
-    for s in term.stmts:
-        if s.id in walk_ids:
-            if not inserted:
-                ordered.extend(placed_s1)
-                ordered.extend(placed_s2)
-                inserted = True
-            continue
-        ordered.append(s)
-    ordered = list(_renumber(ordered))
+    ordered = _replanted(term, tuple(walk_ids), placed_s1, placed_s2)
 
     # Update temporary shapes for local slice states and append new partial/merge temps.
     final_temps: list[tuple[str, ArrType]] = []
@@ -2686,7 +2731,7 @@ def split_reduce_term(
 
     after = dataclasses.replace(
         term,
-        stmts=tuple(ordered),
+        stmts=ordered,
         temporaries=tuple(final_temps),
         binders=binders,
         callsites=callsites,
