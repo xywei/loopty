@@ -1672,7 +1672,7 @@ def shared_sizes(
                 continue
             if not isinstance(expr, prim.Variable):
                 expected = _length_at(expr, sizes)
-                if expected is not None and extent != expected:
+                if expected is not None and extent != max(expected, 0):
                     named = sorted(free_variables(expr))
                     given = ", ".join(f"{size} = {sizes[size]}" for size in named)
                     raise ValueError(
