@@ -152,6 +152,15 @@ All notable changes to loopty are recorded here. The format follows
   `reduce_sum(x[p] for p in x.dom if x[p + 1] > 0 and p < n - 1)` Python reads `x[p + 1]`
   before it asks `p < n - 1`, and stops with `IndexError`. loopty called the read in
   bounds. The fact is now refuted, and the message says which condition to write first.
+- **`assume` takes a size that no loop uses** (#908), such as the first extent of an
+  array read at `a[0, i]`. It ended with an isl syntax error.
+- **A scalar may be an array without axes** (#910), such as `np.array(2.0)`, in a compiled
+  call too. An array with axes in place of a scalar is refused by name.
+- **`Schedule(k, target="wasm").compiled()` says what to call instead** (#914):
+  `compile_wasm(schedule)` or `WasmCompiled(schedule)`.
+- **A name that starts with an underscore can be used in a step** (#789), by its long
+  form: `f.arrays._x`, `f.loops._j`, `f.sizes._m`. The short form `f._x` says so.
+- **`tile_waterfall` runs at size 0 on arrays with two axes** (#781).
 - **`popcount`, `clz`, `isfinite`, `rint`, `exp1` and `arctan2` compile on CUDA**
   (#882). loopy stopped with `Unknown function 'loopty_popcount'` or `No type inference
   information`. Every function of `loopty.math` is now defined on C, OpenCL and CUDA,

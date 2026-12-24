@@ -2770,6 +2770,7 @@ class Compiled:
         """The kernel's arguments for one call, and the flags of its checked points."""
         from loopty.backends.executor import _as_scalar
         from loopty.ir.arr import Arr
+        from loopty.ir.term import ArrType
 
         plan, lowering = self._plan, self._lowering
         device = self._context is not None
@@ -2802,7 +2803,10 @@ class Compiled:
                     if offsets is not None and offsets not in supplied:
                         call[offsets] = value.offsets
                 call[name] = buffer
-            elif isinstance(value, np.ndarray) or on_a_device(value):
+            elif on_a_device(value) or (
+                isinstance(value, np.ndarray)
+                and (value.ndim or isinstance(plan.types.get(name), ArrType))
+            ):
                 call[name] = value
             else:
                 call[name] = _as_scalar(value, plan.dtypes.get(name))

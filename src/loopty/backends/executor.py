@@ -22,7 +22,7 @@ from loopty.ir.contract import (
     writeable_outputs,
 )
 from loopty.ir.quiet import ignored_warnings
-from loopty.ir.term import Term
+from loopty.ir.term import ArrType, Term
 from loopty.verify.isl_reading import declining
 from loopty.verify.tolerance import (
     TOLERANCE,
@@ -186,6 +186,8 @@ def _as_numpy(
 
 def _as_scalar(value: Any, dtype: np.dtype | None = None) -> Any:
     """A scalar argument as loopy's invoker takes it for a ``dtype`` argument."""
+    if isinstance(value, np.ndarray) and not value.ndim:
+        value = value[()]  # a pointer to it is no number
     if dtype is None:
         return value
     try:
@@ -359,7 +361,10 @@ class ArgumentPlan:
                     out[offsets] = _as_numpy(
                         value.offsets, dtypes.get(offsets), f"{name}.offsets"
                     )
-            if isinstance(value, np.ndarray | Arr):
+            scalar = np.ndim(value) == 0 and not isinstance(
+                self.types.get(name), ArrType
+            )
+            if isinstance(value, np.ndarray | Arr) and not scalar:
                 out[name] = _as_numpy(value, dtypes.get(name), name)
             else:
                 out[name] = _as_scalar(value, dtypes.get(name))

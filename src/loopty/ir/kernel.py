@@ -1221,9 +1221,12 @@ class _Decorated:
 
     def __getattr__(self, name: str) -> Any:
         """A loop, an array, a call or a size of the source, by its short form."""
-        if name.startswith("_") or "fn" not in self.__dict__:
+        if name.startswith("__") or "fn" not in self.__dict__:
             raise AttributeError(name)
-        from loopty.ir.handles import short_name
+        from loopty.ir.handles import short_name, underscored
+
+        if name.startswith("_"):
+            raise AttributeError(underscored(self, name))
 
         return short_name(self, name)
 

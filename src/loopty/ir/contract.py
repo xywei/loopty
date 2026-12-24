@@ -1526,8 +1526,14 @@ def _scalar_value(name: str, sort: Any, value: Any) -> None:
         number = np.asarray(value)
     except (TypeError, ValueError, OverflowError):
         return
-    if number.ndim or number.dtype.kind not in "iufc":
+    if number.dtype.kind not in "iufcb":
         return
+    if number.ndim:
+        raise ValueError(
+            f"the argument {name} is an array of shape {number.shape}, and "
+            f"{_shown_sort(sort)} is one number"
+            + (f"; pass {name}.item()" if number.size == 1 else "")
+        )
     if number.dtype.kind == "c" and want.kind != "c" and number.imag != 0:
         raise ValueError(
             f"the argument {name} is {value!r}, which is not a value of "

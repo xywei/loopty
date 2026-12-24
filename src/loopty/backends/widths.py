@@ -17,6 +17,7 @@ more cells is refused there.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -152,15 +153,26 @@ def argument_dtype(arg: Any, kernel: Any) -> np.dtype:
     return INT32 if narrows and widths.narrow(arg.name) else INT64
 
 
+def assume_sizes(kernel: Any, text: str, sizes: Iterable[str]) -> Any:
+    """``kernel`` with ``text`` assumed of ``sizes``.
+
+    loopy's ``assume`` reads a text in the sizes its loops use alone, and an extent
+    that no loop uses is a syntax error there.
+    """
+    import loopy as lp
+
+    names = ", ".join(sorted(sizes))
+    return lp.assume(kernel, isl.BasicSet(f"[{names}] -> {{ : {text} }}"))
+
+
 def within_int(kernel: Any, sizes: Iterable[Any], most: int = _MOST) -> Any:
     """``kernel``, for sizes up to ``most`` alone, which every call checks.
 
     For sizes passed to a helper that takes them as ``int``.
     """
-    import loopy as lp
-
     for size in sorted({str(size) for size in sizes if not _is_literal(size)}):
-        kernel = lp.assume(kernel, f"0 <= {size} <= {most}")
+        names = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", size))
+        kernel = assume_sizes(kernel, f"0 <= {size} <= {most}", names)
     return kernel
 
 

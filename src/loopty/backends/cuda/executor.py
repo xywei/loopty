@@ -402,6 +402,8 @@ class CudaKernel:
                     f"{self.name} needs the scalar {arg.name}; pass it by name"
                 )
             val = given[arg.name]
+            if isinstance(val, np.ndarray) and not val.ndim:
+                val = val[()]
             kind = arg.dtype.kind
             if kind == "f" and (
                 isinstance(val, bool)
@@ -427,6 +429,8 @@ class CudaKernel:
             ):
                 continue
             value = given[argument.name]
+            if isinstance(value, np.ndarray) and not value.ndim:
+                value = value[()]
             if not isinstance(value, numbers.Integral):
                 raise TypeError(f"{self.name} takes {argument.name} as an integer")
             info = np.iinfo(argument.dtype)
