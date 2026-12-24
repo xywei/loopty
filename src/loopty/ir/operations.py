@@ -273,8 +273,14 @@ def operation_name(operation: str, dtype: np.dtype) -> str:
     return f"{operation}_{np.dtype(dtype).name}"
 
 
+def for_device(code: str) -> str:
+    """The C text of a helper as CUDA's device code calls it, with ``__device__``."""
+    return code.replace("static inline", "static __device__ inline")
+
+
 def definition(operation: str, dtype: np.dtype, target: Any) -> str:
     """The C definition of ``operation`` on operands of ``dtype``, for ``target``."""
+    from loopy.target.cuda import CudaTarget
     from loopy.target.opencl import OpenCLTarget
 
     dtype = np.dtype(dtype)
@@ -290,6 +296,8 @@ def definition(operation: str, dtype: np.dtype, target: Any) -> str:
     )
     if opencl:
         return code
+    if isinstance(target, CudaTarget):
+        code = for_device(code)
     return "#include <stdint.h>\n#include <math.h>" + code
 
 
@@ -856,6 +864,10 @@ class NumpyArithmetic:
         if dtype.kind == "b":
             # C's integer promotion: a truth value is computed as an int.
             dtype = np.dtype(np.int32)
+        if dtype == np.float16:
+            # numpy computes these in float32 too, and rounds the result. The
+            # operands are float32 already where a target reads float16.
+            dtype = np.dtype(np.float32)
         if dtype.kind not in _DEFINITIONS[operation]:
             raise TypeError(
                 f"{_SPELLED[operation]} of {dtype} operands has no definition "

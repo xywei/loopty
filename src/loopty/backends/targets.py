@@ -36,6 +36,7 @@ from loopty.backends.toolchain import compiler_workarounds
 from loopty.ir.contract import array_storage, compiled_storage
 from loopty.ir.operations import (
     NumpyArithmetic,
+    for_device,
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
@@ -947,6 +948,23 @@ class _ReadDeclining:
         super().pre_codegen_entrypoint_check(kernel, callables_table)
 
 
+def _complex_argument(kind: Any) -> Any:
+    """loopy's ctypes structure for a complex number, made from the number.
+
+    loopy calls its structure with the number alone, which fills only the first
+    of the two fields: the imaginary part of a numpy scalar was dropped, and a
+    Python complex refused.
+    """
+
+    class Number(kind):
+        def __init__(self, value: Any) -> None:
+            value = complex(value)
+            super().__init__(value.real, value.imag)
+
+    Number.__name__ = Number.__qualname__ = kind.__name__
+    return Number
+
+
 class HostExecutor(CExecutor):
     """loopy's C executor, passing each scalar in the type the C declares it in."""
 
@@ -955,12 +973,18 @@ class HostExecutor(CExecutor):
         info = super().translation_unit_info(arg_to_dtype)
         kernel = info.t_unit[self.entrypoint]
         names = get_kernel_arg_info(kernel).passed_names
+
+        def passed(name: str, kind: Any) -> Any:
+            arg = kernel.arg_dict[name]
+            if not isinstance(arg, lp.ValueArg):
+                return kind
+            if arg.dtype.numpy_dtype == np.int32:
+                return np.ctypeslib.as_ctypes_type(argument_dtype(arg))
+            return _complex_argument(kind) if arg.dtype.is_complex() else kind
+
         for built in info.c_kernels:
             built._fn.argtypes = [
-                np.ctypeslib.as_ctypes_type(argument_dtype(kernel.arg_dict[name]))
-                if isinstance(kernel.arg_dict[name], lp.ValueArg)
-                and kernel.arg_dict[name].dtype.numpy_dtype == np.int32
-                else kind
+                passed(name, kind)
                 for name, kind in zip(names, built._fn.argtypes, strict=True)
             ]
         return info
@@ -1185,6 +1209,16 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
 
 class _LooptyCudaCode(_BaseCudaCode):
     """CUDA AST builder with NumPy arithmetic, warp-shuffle, and FP16 conversion."""
+
+    def preamble_generators(self) -> Any:
+        def on_device(info: Any) -> Any:
+            """loopy's own helpers, of an integer power, which it writes for C."""
+            for generate in inherited:
+                for tag, text in generate(info):
+                    yield tag, for_device(text)
+
+        inherited = super().preamble_generators()
+        return [on_device, numpy_arithmetic_preambles]
 
     @property
     def known_callables(self) -> Any:
