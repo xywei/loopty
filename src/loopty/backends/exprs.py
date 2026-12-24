@@ -838,6 +838,8 @@ class ExpressionLowerer(Mapper):
             result = self.map_access(expr)
         elif isinstance(expr, Reduction):
             result = self.map_term_reduction(expr)
+        elif (chosen := self._chosen_outside(expr)) is not None:
+            result = self.rec(chosen, *args, **kwargs)
         else:
             result = super().rec(expr, *args, **kwargs)
         if (
@@ -851,6 +853,19 @@ class ExpressionLowerer(Mapper):
         return result
 
     __call__ = rec
+
+    def _chosen_outside(self, expr: Any) -> Any:
+        """See :meth:`~loopty.ir.promotion.Promotion.outside`; an address keeps ints."""
+        promotion = self.lowering.promotion
+        if (
+            promotion is None or self.in_subscript
+            or not isinstance(expr, prim.ExpressionNode)
+        ):
+            return None
+        try:
+            return promotion.outside(expr)
+        except ValueError as error:
+            raise LoweringError(str(error)) from None
 
     def map_access(self, expr: Access) -> prim.Expression:
         """An array reference in index-type axes becomes one in flat storage."""
@@ -1416,9 +1431,15 @@ class ExpressionLowerer(Mapper):
 
     def map_if(self, expr: Any) -> prim.Expression:
         """A select, ``a if c else b``, which C computes with ``c ? a : b`` (#266)."""
-        return prim.If(
-            self.rec(expr.condition), self.rec(expr.then), self.rec(expr.else_)
-        )
+        then, other = self.rec(expr.then), self.rec(expr.else_)
+        promotion = self.lowering.promotion
+        if promotion is not None and not self.in_subscript:
+            wide = promotion.types(expr)[1]
+            kinds = [promotion.types(value)[1] for value in (expr.then, expr.else_)]
+            if wide in (np.float64, np.complex128) and wide not in kinds:
+                # An int32 and a float32, which C would make a float32.
+                then = self._convert(then, wide)
+        return prim.If(self.rec(expr.condition), then, other)
 
     def map_lanky_abs(self, expr: Any) -> prim.Expression:
         """lanky's ``Abs``, as a call of ``abs`` is (:meth:`_absolute`)."""

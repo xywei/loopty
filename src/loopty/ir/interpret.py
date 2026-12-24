@@ -47,6 +47,7 @@ from loopty.ir.term import (
     subtracted,
 )
 from loopty.ir.trace import Masked, accesses_in, reductions_in
+from loopty.ir.trace.guards import asked_first
 from loopty.math import (
     bit_and_native,
     bit_or_native,
@@ -1118,11 +1119,31 @@ class _Run:
             return float(value)
         return value
 
+    def _asks_conditions(
+        self, node: Reduction, known: Mapping[str, Any], env: Mapping[str, Any]
+    ) -> None:
+        """Read what the conditions of a sum read outside of the loops isl keeps."""
+        early = asked_first(node)
+        if not early:
+            return
+        for point in self.points(node.loop_domain, known):
+            self.spend()
+            at = {**env, **point}
+            for part, why in early:
+                try:
+                    if not self.truth(part, at):
+                        break
+                except IndexError as error:
+                    if why is None:
+                        raise
+                    raise IndexError(f"{error}. {why}") from error
+
     def reduction(self, node: Reduction, env: Mapping[str, Any]) -> Any:
         """A reduction, summed in the order the native ``reduce_sum`` sums it."""
         if node.op not in ("sum", "max", "min", "argmin", "argmax"):
             raise InterpretError(f"no meaning for a reduction of kind {node.op!r}")
         known = {**self._known(), **env}
+        self._asks_conditions(node, known, env)
         body = node.body
         # A term masked by the part of the clause isl cannot state is added
         # only at the points where that part holds, and evaluated nowhere
