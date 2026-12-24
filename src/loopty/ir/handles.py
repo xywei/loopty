@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 import textwrap
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -270,6 +271,8 @@ class _Index:
 
 def _shadowed(index: _Index, labels: tuple[str, ...], name: str) -> bool:
     """Whether the short form of ``name`` in a scope is an attribute instead."""
+    if name.startswith("_"):
+        return True
     if labels:
         return name in _CALL_ATTRIBUTES
     return name in _api_names(index.root)
@@ -537,9 +540,11 @@ class Loop(Handle, _IndexArithmetic):
     def path(self) -> str:
         if isinstance(self._binder, SumsKey):
             key = self._binder
-            head = f"{self._index.array_path(key.labels, key.array)}.{key.binder}"
+            array = self._index.array_path(key.labels, key.array)
+            head = f"{array}.{'sums.' * key.binder.startswith('_')}{key.binder}"
         elif self._via is not None and self._binder is not None:
-            head = f"{self._via}.{self._binder.binder}"
+            name = self._binder.binder
+            head = f"{self._via}.{'loops.' * name.startswith('_')}{name}"
         elif self._binder is not None:
             head = self._index.binder_path(self._binder)
         else:
@@ -762,7 +767,7 @@ class _ArrayNames:
         self._kind = kind
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
+        if name.startswith("__") or name in ("_array", "_kind"):
             raise AttributeError(name)
         array = self._array
         loops, sums = array_binders(array, name)
@@ -948,7 +953,10 @@ class _Scoped(Handle):
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
-            raise AttributeError(name)
+            known = "_index" in self.__dict__ and "_labels" in self.__dict__
+            raise AttributeError(
+                _underscored(self._index, self._labels, name) if known else name
+            )
         return _short(self._index, self._labels, name)
 
     def __dir__(self) -> list[str]:
@@ -1094,6 +1102,40 @@ class _Several:
         return []
 
 
+_NO_SHORT_FORM = (
+    "a name that starts with an underscore has no short form, because Python keeps "
+    "such attributes for itself; write"
+)
+
+
+def underscored(root: Any, name: str) -> str:
+    """Why ``k._x`` is refused where the source of a kernel says ``_x``.
+
+    It reads the source's names and traces nothing, because Python itself and loopty
+    ask a kernel for private attributes at any time.
+    """
+    fn = root.__dict__["fn"]
+    code = getattr(fn, "__code__", None)
+    said = " ".join(map(str, getattr(fn, "__annotations__", {}).values()))
+    if code is None or name not in (
+        *code.co_varnames, *code.co_names, *re.findall(r"\w+", said)
+    ):
+        return name
+    path = getattr(root, "__name__", root)
+    forms = [f"{path}.{kind}.{name}" for kind in ("arrays", "loops", "sizes")]
+    return f"{path}.{name}: {_NO_SHORT_FORM} {_joined(forms, 'or')}"
+
+
+def _underscored(index: _Index, labels: tuple[str, ...], name: str) -> str:
+    """Why ``k._x`` is refused where the source has an ``_x``, or ``name`` alone."""
+    kinds = () if name.startswith("__") else index.kinds(labels, name)
+    if not kinds:
+        return name
+    path = index.scope_path(labels)
+    forms = [f"{path}.{_PLURAL[kind]}.{name}" for kind in kinds]
+    return f"{path}.{name}: {_NO_SHORT_FORM} {_joined(forms, 'or')}"
+
+
 class Names:
     """The names of one kind in a scope: the long forms, ``k.loops.i``."""
 
@@ -1104,7 +1146,10 @@ class Names:
         self._kind = kind
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
+        if name.startswith("_") and (
+            name.startswith("__") or name in ("_index", "_labels", "_kind")
+            or name not in self._names()
+        ):
             raise AttributeError(name)
         return _named(self._index, self._labels, name, self._kind)
 

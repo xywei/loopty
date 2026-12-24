@@ -655,6 +655,14 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             _apply_static_inputs,
         )
 
+        if self._target == "wasm":
+            raise NotImplementedError(
+                f"{self._handles.name} is scheduled for WebAssembly, and compiled() "
+                "builds for this process. compile_wasm(schedule) builds the module, "
+                "and WasmCompiled(schedule) is a call on arrays that runs it; both "
+                "are in loopty.backends.wasm. schedule.retarget('c').compiled() "
+                "runs the kernel on the host"
+            )
         if self._target == "cuda":
             from loopty.backends.cuda import compiled as cuda_compiled
             from loopty.backends.executor import _resolve
@@ -3627,6 +3635,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         from lanky.ledger import Fact, Status
         from pymbolic import parse
 
+        from loopty.backends.widths import assume_sizes
+
         if isinstance(condition, str):
             raise TypeError(self._condition_wanted(condition))
         if not isinstance(condition, Condition):
@@ -3687,8 +3697,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             dataclasses.replace(dep, relation=narrowed(dep.relation))
             for dep in self._updates
         )
-        other._kernel = _transformed(self._kernel, lp.assume, text)
-        other._code = _transformed(self._code, lp.assume, text)
+        other._kernel = _transformed(self._kernel, assume_sizes, text, names)
+        other._code = _transformed(self._code, assume_sizes, text, names)
         if self._target in _GPU_TARGETS and self._term.scoped_temporaries:
             other._kernel = _materialize_scoped_temps(
                 other._kernel, self._term, other._scoped_memory
