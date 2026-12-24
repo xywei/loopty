@@ -7,6 +7,7 @@ import shutil
 from dataclasses import replace
 
 import numpy as np
+import pymbolic.primitives as prim
 import pytest
 
 from loopty import (
@@ -20,10 +21,14 @@ from loopty import (
     compile_pipeline,
     dims,
     kernel,
+    let,
     reduce_sum,
     table,
 )
+from loopty.ir.interpret import interpret
 from loopty.pipeline import edge_scales
+from loopty.pipeline.conditioning import _worse
+from loopty.pipeline.value_ranges import Leaves, Ranges
 
 needs_cc = pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
 
@@ -249,6 +254,126 @@ def test_two_readers_and_a_loop() -> None:
 # }}}
 
 
+# {{{ named values, and conditions on the table that takes the powers
+
+
+T = table(np.array([1.0, 3.0, 5.0, 7.0, 9.0, 11.0]) * 1e22)
+SMALL = table(np.array([3.0, 1.0, 7.0, 5.0, 9.0, 2.0]) * 1e-22)
+
+
+@kernel
+def tiny(x: Arr[n, P, np.float64], u: Arr[n, P, np.float64]):
+    for s, j in u.dom:
+        u[s, j] = SMALL[j] * x[s, j]
+
+
+@kernel
+def named(x: Arr[n, P, np.float64], u: Arr[n, P, np.float64],
+          y: Arr[n, P, np.float64]):
+    for s, j in y.dom:
+        a = let(T[j] * x[s, j])
+        y[s, j] = a * u[s, j] + a * u[s, j] * 3
+
+
+@kernel
+def named_and_used_again(x: Arr[n, P, np.float64], u: Arr[n, P, np.float64],
+                         y: Arr[n, P, np.float64], z: Arr[n, P, np.float64]):
+    for s, j in y.dom:
+        a = let(T[j] * x[s, j])
+        y[s, j] = a * u[s, j]
+        if a > 2e22:
+            z[s, j] = a + a / 3
+
+
+@kernel
+def named_in_a_sum(u: Arr[n, P, np.float64], y: Arr[n, P, np.float64]):
+    for s, j in y.dom:
+        a = let(reduce_sum(T[i] * u[s, i] for i in Fin.loop(P)))
+        y[s, j] = a * a + a if j < 0 else a + 2 * a
+
+
+@kernel
+def chosen(x: Arr[n, P, np.float64], u: Arr[n, P, np.float64],
+           y: Arr[n, P, np.float64]):
+    for s, j in y.dom:
+        if T[j] > 8e22:
+            y[s, j] = T[j] * u[s, j]
+        elif T[j] > 4e22:
+            y[s, j] = 2 * (T[j] * u[s, j])
+        else:
+            y[s, j] = x[s, j] + T[j] * u[s, j]
+
+
+def three_ways(pipe, x):
+    """The outputs of generated C on numpy, of native C, and of the terms by hand."""
+    found = []
+    for native_ in (False, True):
+        out = {name: np.zeros_like(x) for name in pipe.outputs}
+        compile_pipeline(pipe, target="c", native=native_)(x=x.copy(), **out)
+        found.append(out)
+    held = {name: np.zeros_like(x) for name in pipe.buffer_specs} | {"x": x.copy()}
+    for flat in pipe._flat_stages:
+        interpret(flat.term, {p: held[b] for p, b in flat.resolved_args.items()})
+    return [*found, {name: held[name] for name in pipe.outputs}]
+
+
+READERS = [named, named_and_used_again, named_in_a_sum, chosen]
+
+
+@needs_cc
+@pytest.mark.parametrize("reader", READERS, ids=lambda k: k.__name__)
+def test_a_table_in_a_named_value_or_a_condition(reader) -> None:
+    outputs = [p for p in reader.term.param_names if p in "yz"]
+    pipe = Pipeline("p", [tiny, reader], inputs=("x",), outputs=tuple(outputs))
+    out = pipe.equilibrate_edges()
+    assert out is not pipe
+    x = signal(np.float64, size=4)
+    want = three_ways(pipe, x)
+    for old, new in zip(want, three_ways(out, x), strict=True):
+        for name in outputs:
+            assert np.any(old[name])
+            np.testing.assert_array_equal(new[name], old[name])
+            np.testing.assert_array_equal(new[name], want[0][name])
+    # A value that had a name of its own in the C code still has one.
+    codes = [p.compile_c(native=False).c_source for p in (pipe, out)]
+    counts = [code.count("let_") for code in codes]
+    assert counts[1] >= counts[0], codes[1]
+
+
+@needs_cc
+def test_two_stages_with_one_name_are_judged_each_on_its_own() -> None:
+    def twin(scale):
+        A = table(np.full(P, scale))
+
+        @kernel
+        def twin(u: Arr[n, P, np.float64], y: Arr[n, P, np.float64]):
+            for s, j in y.dom:
+                y[s, j] += A[j] * u[s, j]
+
+        return twin
+
+    pipe = Pipeline(
+        "p", [tiny, twin(1e22), twin(1e23)], inputs=("x",), outputs=("y",),
+        size_hints={"n": 2},
+    )
+    found = pipe.audit_conditioning(magnitudes={"x": (1e-310, 1e-305)})
+    assert {leaf.index for leaf in found.leaves if leaf.stage == "twin"} == {1, 2}
+
+    def leaf(index, exponent):
+        return Leaves("twin", "s", "a", "f:1", "float64", exponent, True, index)
+
+    before = Ranges((leaf(1, 2000.0),), ())
+    moved = Ranges((leaf(2, 1500.0),), ())
+    assert _worse(before, moved, {1, 2}) is moved.leaves[0]
+    assert _worse(before, before, {1, 2}) is None
+    assert _worse(before, moved, {1}) is None
+    more = Ranges((leaf(1, 2000.0), leaf(1, 1500.0)), ())
+    assert _worse(before, more, {1, 2}) is more.leaves[1]
+
+
+# }}}
+
+
 # {{{ what is refused
 
 
@@ -335,6 +460,54 @@ def test_the_check_catches_a_wrong_table(bug) -> None:
         claims = {name: edge_scales.Absorber(claims[name].table, ((1, 1),))}
     with pytest.raises(edge_scales.Unscalable):
         edge_scales.check(old, new, {"u"}, 1, powers, claims)
+
+
+@pytest.mark.parametrize("field", ["lets", "path", "claim"])
+def test_the_check_reads_named_values_conditions_and_claims(field) -> None:
+    """A table scaled under its old name, where something else still reads it."""
+    term = (chosen if field == "path" else named).term
+    powers = np.full(P, 70)
+    new, claims = edge_scales.rewrite(term, {"u"}, "u", 1, powers)
+    edge_scales.check(term, new, {"u"}, 1, powers, claims)
+    (scaled_name,) = claims
+    first, *rest = new.stmts
+    old = term
+    if field == "path":
+        ((condition, on),) = first.path
+        wrong = type(condition)(
+            type(condition.left)(prim.Variable(scaled_name), condition.left.index),
+            condition.operator, condition.right,
+        )
+        new = replace(new, stmts=(replace(first, path=((wrong, on),)), *rest))
+    elif field == "lets":
+        (value,) = first.lets
+        new = replace(new, stmts=(replace(first, lets=(value * 2,)), *rest))
+        lost = replace(new, stmts=(replace(first, lets=()), *rest))
+        with pytest.raises(edge_scales.Unscalable, match="lost its name"):
+            edge_scales.check(old, lost, {"u"}, 1, powers, claims)
+    else:
+        event = replace(term.stmts[0], expr=first.lets[0], lets=())
+        old = replace(old, evaluations=(event,))
+        assert dict(edge_scales.rewrite(old, {"u"}, "u", 1, powers)[1]).keys() == {
+            "T_2"
+        }
+        new = replace(new, evaluations=(event,))
+    with pytest.raises(edge_scales.Unscalable):
+        edge_scales.check(old, new, {"u"}, 1, powers, claims)
+
+
+def test_a_named_value_outside_the_expression_keeps_its_table() -> None:
+    first = named.term.stmts[0]
+    term = replace(named.term, stmts=(
+        replace(first, lets=(*first.lets, prim.Subscript(
+            prim.Variable("T"), (first.assignee.indices[1],)
+        ) + 1)),
+    ))
+    powers = np.full(P, 70)
+    new, claims = edge_scales.rewrite(term, {"u"}, "u", 1, powers)
+    assert set(claims) == {"T_2"} and new.stmts[0].lets[-1] is not None
+    np.testing.assert_array_equal(dict(new.tables)["T"].values, T.values)
+    edge_scales.check(term, new, {"u"}, 1, powers, claims)
 
 
 # }}}

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import islpy as isl
@@ -59,6 +59,8 @@ class Leaves:
     #: The largest or the smallest it may be, as a power of two.
     exponent: float
     large: bool
+    #: The place of the stage in the pipeline; two stages may have one name.
+    index: int = 0
 
     def __str__(self) -> str:
         info = np.finfo(self.dtype)
@@ -516,6 +518,6 @@ def ranges_of(
         if flat.loop_stack:
             unknown += [f"what {b} holds after a round of a loop"
                         for b in sorted(flat.written_buffers)]
-        leaves += stage.leaves
+        leaves += [replace(leaf, index=flat.index) for leaf in stage.leaves]
         unknown += stage.unknown
     return Ranges(tuple(leaves), tuple(dict.fromkeys(unknown)))
