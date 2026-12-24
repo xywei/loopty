@@ -1611,11 +1611,12 @@ def fold_symmetric_schedule(
 
     recipe = ("fold_symmetric", (axis_name,), {"parity": parity})
     text = f"fold_symmetric({axis_name!r}, parity={parity!r})"
+    out._first_source = schedule._first_source
     out._made_at = schedule._made_at
     out._history = (*schedule._history, text)
     out._steps = (*schedule._steps, recipe)
     out._steps_at = (*schedule._steps_at, _called_at())
-    out._term_steps = len(out._steps)
+    out._term_steps = out._source_steps = len(out._steps)
     out._facts = (*schedule._facts, fact)
     out._symmetry_guards = all_guards
     out._symmetric_fold_meta = meta

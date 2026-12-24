@@ -220,6 +220,19 @@ def _kept(directory: Path) -> Build | None:
                  cached=True)
 
 
+def contraction_flags(source: str, given: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """``-fmad=false`` for the code of a kernel with an exact result.
+
+    A flag in ``given`` that says it, or ``-use_fast_math``, which nvcc defines as
+    ``-fmad=true`` and more, is left to the caller. The code guards itself then.
+    """
+    from loopty.backends.fast_math import CUDA_NO_CONTRACTION_NOTE
+
+    says = any(re.match(r"--?(fmad|use_fast_math)", flag) for flag in given)
+    exact = CUDA_NO_CONTRACTION_NOTE in source
+    return ("-fmad=false",) if exact and not says else ()
+
+
 def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
                 include_dirs: tuple[Path, ...] = (),
                 extra_flags: tuple[str, ...] = ()) -> Build:
@@ -230,7 +243,8 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
     nvcc_path = _program(nvcc, "CUDA compiler")
     ccbin, compat_flags = _select_host_compiler(nvcc_path)
     compat = tuple(f for f in compat_flags if f not in extra_flags)
-    flags = (*FLAGS, *compat, *extra_flags, f"-arch={arch}", "-ccbin", ccbin,
+    exact = contraction_flags(source, extra_flags)
+    flags = (*FLAGS, *compat, *exact, *extra_flags, f"-arch={arch}", "-ccbin", ccbin,
              *(flag for root in roots for flag in ("-I", str(root))))
     name = key(source, flags, nvcc=nvcc_path, ccbin=ccbin, include_dirs=roots)
 

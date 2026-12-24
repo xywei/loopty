@@ -2664,7 +2664,10 @@ def inspect_compiler_feedback(
                 failure="no nvcc on PATH",
                 raw_diagnostics="nvcc not found on PATH; skipping ptxas inspection",
             )
-        from loopty.backends.cuda.build import _select_host_compiler
+        from loopty.backends.cuda.build import (
+            _select_host_compiler,
+            contraction_flags,
+        )
         from loopty.backends.lower import cuda_arch_of
 
         sm = arch or cuda_arch_of(
@@ -2675,7 +2678,7 @@ def inspect_compiler_feedback(
         except FileNotFoundError as error:
             return CompilerFeedback(compiler="ptxas", failure=str(error))
         cmd = [nvcc, "-cubin", "-O3", f"-arch={sm}", "--ptxas-options=-v"]
-        cmd += [*compat, "-ccbin", ccbin]
+        cmd += [*compat, *contraction_flags(source), "-ccbin", ccbin]
         text, failure = _compile_and_diag(
             "loopty_ptxas_", "kernel.cu", "kernel.cubin", source, cmd
         )

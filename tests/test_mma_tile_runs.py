@@ -105,7 +105,7 @@ extern "C" void launch(int gx, int gy, int gz, {params})
     for (int lane = 0; lane < 32; ++lane)
       warp_threads.emplace_back([=] {{
         blockIdx = {{x, y, z}}; threadIdx = {{lane, 0, 0}};
-        f({names});
+        {f}({names});
       }});
     for (auto &t : warp_threads) t.join();
   }}
@@ -137,6 +137,14 @@ def _product(factor, out, trans_b=False, batch=False):
     return f
 
 
+@kernel
+def widened(a: Arr[m, k, f16], b: Arr[k, n, f16], c: Arr[m, n, f32]):
+    for i, j in c.dom:
+        c[i, j] = reduce_sum(
+            (np.float32(0) + a[i, r]) * (np.float32(0) + b[r, j]) for r in a.dom[i]
+        )
+
+
 def _tiled(knl, dtype, trans_b=False) -> Schedule:
     s = Schedule(knl, target="cuda:sm_90a")
     for size in (knl.m, knl.n, knl.k):
@@ -146,6 +154,7 @@ def _tiled(knl, dtype, trans_b=False) -> Schedule:
 
 CASES = {
     "float16": (_product(f16, f32), "float16", False),
+    "float16, widened": (widened, "float16", False),
     "float16, trans_b": (_product(f16, f32, True), "float16", True),
     "float32 to float16": (_product(f32, f32), "float16", False),
     "float32 to float16, trans_b": (_product(f32, f32, True), "float16", True),
@@ -164,11 +173,13 @@ def test_the_program_computes_the_kernel_also_at_size_zero(case, tmp_path) -> No
     # cp.async is PTX; its fallback in the same text copies the same 16 bytes
     code = re.sub(r"#if [^\n]*(?=\n[^\n]*_loopty_cp_async_cg_16\()", "#if 0", code)
     code = re.sub(r"#include <(mma|cuda_\w+)\.h>", "", code)
-    params = re.search(r"__global__.*?\bf\((.*?)\)\n", code, re.S)[1]
+    params = re.search(rf"__global__.*?\b{knl.__name__}\((.*?)\)\n", code, re.S)[1]
     names = re.findall(r"(\w+)(?:,|$)", params)
     source = tmp_path / "f.cpp"
     source.write_text(
-        CUDA + code + LAUNCH.format(params=params, names=", ".join(names))
+        CUDA + code + LAUNCH.format(
+            f=knl.__name__, params=params, names=", ".join(names)
+        )
     )
     library = tmp_path / "f.so"
     subprocess.run(
@@ -240,8 +251,21 @@ def test_the_ledger_says_how_the_roundings_differ() -> None:
     assert "adds the exact products in float32" in said
     said = _said(_tiled(_product(f32, f32), "bfloat16"))
     assert "factors are rounded to bfloat16" in said
-    said = _said(_tiled(_product(f64, f64), "float64"))
-    assert said.endswith("it adds in another order")
+    for only_the_order in (_tiled(_product(f64, f64), "float64"),
+                           _tiled(widened, "float16")):
+        assert _said(only_the_order).endswith("it adds in another order")
+
+
+def test_a_sum_in_another_type_than_the_tile_is_refused() -> None:
+    @kernel
+    def f(a: Arr[m, k, f16], b: Arr[k, n, f16], c: Arr[m, n, f32]):
+        for i, j in c.dom:
+            c[i, j] = reduce_sum(
+                (np.float64(0) + a[i, r]) * b[r, j] for r in a.dom[i]
+            )
+
+    with pytest.raises(IllegalCast, match="the kernel adds in float64, and a tile of"):
+        _tiled(f, "float16")
 
 
 def test_the_kernel_does_round_in_float16() -> None:

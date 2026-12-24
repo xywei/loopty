@@ -65,6 +65,7 @@ from loopty.backends.exprs import (  # noqa: F401
     reductions_of,
     walk,
 )
+from loopty.backends.fast_math import CUDA_NO_CONTRACTION_NOTE
 from loopty.backends.names import (
     C_LIBRARY_FUNCTIONS,
     C_LIBRARY_MACROS,
@@ -100,6 +101,7 @@ from loopty.backends.targets import (  # noqa: F401
     OPENMP_FLAG,
     OPENMP_SIMD_FLAG,
     ExecutableCCode,
+    HalfRegistry,
     HostExecutor,
     HostLanes,
     HostThreads,
@@ -248,6 +250,7 @@ NO_CONTRACTION_PRAGMAS = {
     "c-source": f"#pragma STDC FP_CONTRACT OFF\n{GCC_NO_CONTRACTION_PRAGMA}",
     "wasm": "#pragma STDC FP_CONTRACT OFF",
     "opencl": "#pragma OPENCL FP_CONTRACT OFF",
+    "cuda": CUDA_NO_CONTRACTION_NOTE,
 }
 
 #: Where the pragma sorts among loopy's own preambles: after OpenCL's extension
@@ -300,6 +303,9 @@ class InProcessCTarget(SafeNames, _ReadDeclining, _ProcessCTarget):
     arithmetic = CODE_DIGEST
     wide_sizes = True
 
+    def get_dtype_registry(self) -> Any:
+        return HalfRegistry(super().get_dtype_registry(), "loopty_fp16_bits")
+
     def get_host_ast_builder(self) -> Any:
         return _HostCodeWithoutConditionals(self)
 
@@ -318,6 +324,9 @@ class SourceCTarget(SafeNames, _ReadDeclining, lp.CTarget):
     arithmetic = CODE_DIGEST
     #: Whether sizes, offsets and strides are declared in 64 bits.
     wide_sizes = True
+
+    def get_dtype_registry(self) -> Any:
+        return HalfRegistry(super().get_dtype_registry(), "loopty_fp16_bits")
 
     def get_device_ast_builder(self) -> Any:
         return _CCode(self)
@@ -491,23 +500,6 @@ def _natural_power(base: Any, n: int) -> Any:
         square = prim.Product((square, square))
 
 
-class _DTypeRegistryWithFP16:
-    """Wrap an OpenCL DTypeRegistry so ``np.float16`` maps to OpenCL ``half``."""
-
-    def __init__(self, wrapped: Any) -> None:
-        self.wrapped_registry = wrapped
-
-    def dtype_to_ctype(self, dtype: Any) -> str:
-        if (isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16) or (
-            isinstance(dtype, np.dtype) and dtype == np.float16
-        ):
-            return "half"
-        return self.wrapped_registry.dtype_to_ctype(dtype)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.wrapped_registry, name)
-
-
 def _opencl_fp16_preamble_generator(preamble_info: Any) -> Any:
     """Guard ``#pragma OPENCL EXTENSION cl_khr_fp16 : enable`` when half is used."""
     has_half = any(
@@ -620,7 +612,7 @@ class InKernelOpenCLTarget(SafeNames, _ReadDeclining, lp.PyOpenCLTarget):
         return _OpenCLCode(self)
 
     def get_dtype_registry(self) -> Any:
-        return _DTypeRegistryWithFP16(super().get_dtype_registry())
+        return HalfRegistry(super().get_dtype_registry(), "half")
 
 
 class CheckedOpenCLTarget(SafeNames, _ReadDeclining, lp.OpenCLTarget):
@@ -3115,7 +3107,7 @@ def allows_contraction(term: Term) -> bool:
 
 def _no_contraction_preambles(target: str | None) -> tuple[tuple[str, str], ...]:
     """The preamble that asks the target's compiler not to contract, if any."""
-    pragma = NO_CONTRACTION_PRAGMAS.get(target or "c")
+    pragma = NO_CONTRACTION_PRAGMAS.get((target or "c").partition(":")[0])
     return () if pragma is None else ((_NO_CONTRACTION_TAG, pragma),)
 
 
