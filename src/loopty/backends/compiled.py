@@ -1920,15 +1920,15 @@ class Compiled:
                         checks=contract_call,
                     )
             sizes = resolve_sizes(dict(term.params), supplied)
-            if _extra_sizes:
-                for sname, sval in _extra_sizes.items():
-                    sizes.setdefault(sname, sval)
             if key is not None and key_owners:
                 self._checked_cache.set(
                     key,
                     (sizes, strided_ranks, offset_dtypes, index_dtypes),
                     owners=key_owners,
                 )
+        if _extra_sizes:
+            # After the cache, whose key has the shapes: two sizes can share one.
+            sizes = {**_extra_sizes, **sizes}
         sized = self._sized_at(sizes, supplied, run_q)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)

@@ -20,6 +20,7 @@ __all__ = [
     "INT64_RANGE",
     "INTEGRAL_RANGE",
     "INTEGRAL_STORAGE",
+    "agreed_sizes",
     "argument_array",
     "array_storage",
     "axis_extents",
@@ -37,6 +38,7 @@ __all__ = [
     "element_types",
     "explicit_offsets_message",
     "family_message",
+    "given_sizes",
     "holds_natively",
     "inherited_storage",
     "integral_range",
@@ -313,6 +315,144 @@ def resolve_sizes(
         if solved >= 0:
             sizes[name] = int(solved)
     return sizes
+
+
+def agreed_sizes(
+    owner: str,
+    lengths: Iterable[tuple[str, int, Any, int]],
+    given: Mapping[str, int] | None = None,
+    hints: Mapping[str, int] | None = None,
+) -> dict[str, int]:
+    """The sizes of a call, where the arrays and the caller agree on every one.
+
+    ``lengths`` lists ``(array, axis, declared length, length)``. ``given`` are sizes
+    that the caller passes by name. ``hints`` fill in what neither determines, and
+    never replace a length. A length that differs from the declared one is refused.
+    """
+    named = [
+        (array, axis, _parsed_length(declared), int(length))
+        for array, axis, declared, length in lengths
+    ]
+    sizes = {name: int(value) for name, value in (given or {}).items()}
+    source = {name: f"the call says {name} = {value}" for name, value in sizes.items()}
+    _solve_lengths(named, sizes, source)
+    open_hints = {k: int(v) for k, v in (hints or {}).items() if k not in sizes}
+    if open_hints:
+        sizes.update(open_hints)
+        source.update(
+            {name: f"size_hints says {name} = {v}" for name, v in open_hints.items()}
+        )
+        _solve_lengths(named, sizes, source)
+    for array, axis, declared, length in named:
+        expected = _length_at(declared, sizes)
+        if expected is not None and expected != length:
+            raise ValueError(_length_message(
+                owner, array, axis, declared, length, expected, source
+            ))
+    return sizes
+
+
+def given_sizes(supplied: Mapping[str, Any]) -> dict[str, int]:
+    """The integers a call passes by name."""
+    return {
+        name: int(value)
+        for name, value in supplied.items()
+        if isinstance(value, int | np.integer) and not isinstance(value, bool)
+    }
+
+
+def _parsed_length(declared: Any) -> Any:
+    """A declared length over lanky's names."""
+    from lanky.terms import Var
+
+    from loopty.ir.compose import rename_expr
+    from loopty.ir.flow import variables_in
+
+    if not isinstance(declared, prim.ExpressionNode):
+        return declared
+    return rename_expr(declared, {}, {n: Var(n) for n in variables_in(declared)})
+
+
+def _length_at(declared: Any, sizes: Mapping[str, int]) -> int | None:
+    """A declared length at ``sizes``, or ``None`` where a size is missing."""
+    from lanky.terms import evaluate
+
+    from loopty.ir.flow import variables_in
+
+    if isinstance(declared, int | np.integer):
+        return int(declared)
+    names = set(variables_in(declared))
+    if not names <= set(sizes):
+        return None  # or a row of an array: its counts have a check of their own
+    return _evaluate_bound(declared, sizes) if names else int(evaluate(declared, {}))
+
+
+def _rounds(expr: Any) -> bool:
+    """Whether ``expr`` divides, takes a maximum or chooses between two values."""
+    from lanky.terms import init_args
+
+    if isinstance(expr, prim.Sum | prim.Product):
+        return any(_rounds(child) for child in expr.children)
+    if isinstance(expr, prim.ExpressionNode) and not isinstance(expr, prim.Variable):
+        return bool(init_args(expr))
+    return False
+
+
+def _solve_lengths(
+    lengths: Iterable[tuple[str, int, Any, int]],
+    sizes: dict[str, int],
+    source: dict[str, str],
+) -> None:
+    """Add the sizes to ``sizes`` that a declared length determines by itself."""
+    from lanky.terms import free_variables
+
+    for array, _axis, declared, length in lengths:
+        if isinstance(declared, prim.Variable) and declared.name not in sizes:
+            sizes[declared.name] = length
+            source[declared.name] = f"{array} gives {declared.name} = {length}"
+    found = True
+    while found:
+        found = False
+        for array, _axis, declared, length in lengths:
+            if isinstance(declared, int | np.integer) or _rounds(declared):
+                continue
+            unknown = free_variables(declared) - set(sizes)
+            if len(unknown) != 1:
+                continue
+            (name,) = unknown
+            values = [_length_at(declared, {**sizes, name: at}) for at in range(4)]
+            if any(value is None for value in values):
+                continue
+            slope = values[1] - values[0]
+            if not slope or any(
+                value != values[0] + at * slope for at, value in enumerate(values)
+            ):
+                continue
+            # A remainder is reported by the comparison of all lengths.
+            sizes[name] = max((length - values[0]) // slope, 0)
+            source[name] = f"{array} gives {name} = {sizes[name]}"
+            found = True
+
+
+def _length_message(
+    owner: str, array: str, axis: int, declared: Any, length: int, expected: int,
+    source: Mapping[str, str],
+) -> str:
+    from lanky.terms import free_variables, render
+
+    text = f"{owner}: {array} has length {length} along axis {axis}"
+    if isinstance(declared, int | np.integer):
+        return f"{text}, and length {expected} is declared"
+    why = ", ".join(
+        source[name] for name in sorted(free_variables(declared)) if name in source
+    )
+    is_name = isinstance(declared, prim.Variable)
+    declared = render(declared)
+    return (
+        f"{text}, declared as {declared}, but {why}"
+        + ("" if is_name else f", so {declared} = {expected}")
+        + ". Arrays that share a size have to agree on it"
+    )
 
 
 def _sizes_from_binders(declared: Any, value: Any, sizes: dict[str, int]) -> None:
@@ -1516,8 +1656,8 @@ def no_tables(supplied: Mapping[str, Any]) -> None:
 def shared_sizes(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
-    """Every axis written as a size name has the extent the call gives that name."""
-    import pymbolic.primitives as prim
+    """Every axis has the extent that the call gives its size, or ``(n + 3) // 4``."""
+    from lanky.terms import free_variables, render
 
     first: dict[str, str] = {}
     for name, typ in types.items():
@@ -1530,7 +1670,17 @@ def shared_sizes(
         if typ.domain is not None:
             continue
         for expr, extent in _axis_extents_of(supplied[name], typ):
+            if isinstance(expr, int | np.integer):
+                continue
             if not isinstance(expr, prim.Variable):
+                expected = _length_at(expr, sizes)
+                if expected is not None and extent != max(expected, 0):
+                    named = sorted(free_variables(expr))
+                    given = ", ".join(f"{size} = {sizes[size]}" for size in named)
+                    raise ValueError(
+                        f"shape mismatch: {name} has extent {extent} on its axis "
+                        f"{render(expr)}, which is {expected} where {given}"
+                    )
                 continue
             expected = sizes.get(expr.name)
             if expected is None:

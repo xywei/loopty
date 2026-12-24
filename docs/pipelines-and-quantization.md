@@ -89,6 +89,48 @@ For asynchronous GPU TMA pipelines (`Step`, `Buffer`, `Protocol`, `check`,
 `require`), `loopty.pipeline` also provides the happens-before race-freedom
 checker documented in [CUDA](cuda.md#what-is-not-checked-yet).
 
+### `size_hints` plan memory
+
+`size_hints={"n": 1024}` and `sizes=` say which sizes you expect, so that the buffers
+get their places before the first call. They never decide what is computed. The arrays
+of a call do:
+
+```python
+import numpy as np
+
+from loopty import Arr, Fin, Pipeline, compile_pipeline, dims, kernel
+
+(n,) = dims("n")
+
+
+@kernel
+def twice(x: Arr[Fin[n], np.float64], t: Arr[Fin[n], np.float64]):
+    for i in t.dom:
+        t[i] = 2 * x[i]
+
+
+@kernel
+def plus_one(t: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
+    for i in y.dom:
+        y[i] = t[i] + 1
+
+
+pipe = Pipeline(
+    "two", [twice, plus_one], inputs=["x"], outputs=["y"], size_hints={"n": 3}
+)
+run = compile_pipeline(pipe)
+y = np.zeros(6)
+run(x=np.arange(6.0), y=y)
+assert y.tolist() == [1, 3, 5, 7, 9, 11]
+```
+
+- **C:** arrays that need more memory than was planned make loopty build the pipeline
+  once more, for any size. The C source by itself stops there with a trap.
+- **WebAssembly:** a module has the memory it was compiled with. Larger arrays are
+  refused, and the message has the `size_hints` to compile with.
+- **Arrays that disagree** are refused on every target: `two: y has length 4 along
+  axis 0, declared as n, but x gives n = 6.`
+
 ## Checked kernel fusion
 
 `loopty.fusion` fuses producer–consumer `@kernel` pairs (`fuse_kernels`) or
