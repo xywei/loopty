@@ -72,7 +72,7 @@ def test_one_launch_with_the_calls_on_separate_groups():
     assert len(plan.launches) == 1
     code = emit_code(placed())
     assert code.count("__kernel void") == 1
-    assert "gid(0)" in code and "gid(1)" in code
+    assert "gid(0)" in code and "get_group_id(1)" in code
 
 
 def test_facts_name_the_independence_and_the_placement():

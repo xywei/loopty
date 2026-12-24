@@ -418,11 +418,14 @@ jobs:
         run: uv run --no-sync pytest -q tests/test_certificate.py
 
       # The C of every kernel in the repository, read and compared with the
-      # schedule, and a few of both given to the checker.
+      # schedule, and a few of both given to the checker. The addresses in the C,
+      # the OpenCL C and the CUDA of every kernel are 64 bits wide where they have
+      # to be.
       - name: Read the generated C back
         working-directory: loopty
         run: |
           uv run --no-sync python scripts/read_back.py
+          uv run --no-sync python scripts/read_back.py --addresses
           uv run --no-sync pytest -q -m lean tests/test_read_back.py
 
       # The TLA+ models of barriers, arenas, streams and rings, made from the

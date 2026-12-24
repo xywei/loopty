@@ -968,7 +968,7 @@ an integer assignment it is not. A power with an integer exponent other than
 `0`, `1` or `2` is a call of a `loopy_pow_<base>_<exponent>` loopy defines in a
 preamble tagged `07_...`, which multiplies repeatedly and rounds at every
 step, where numpy calls the C library's `pow` (or `powf`) with the exponent
-converted; the definition's signature names `int32_t`, and loopy includes
+converted; the definition's signature names `int64_t`, and loopy includes
 `stdint.h` in a preamble tagged `10_stdint`, which sorts after it. A floating
 exponent is a call of `pow`, and loopy includes no `math.h` for it.
 
@@ -1041,10 +1041,11 @@ subscript with no division in its 32-bit index type; any other subscript is
 widened, a sum of loop variables and sizes in it included (`x[(i + n) // 2]`,
 #149, note 23). What the plan leaves in 32 bits, such a sum, stays there in a
 value and in a guard on the loops, as in a loop bound (`y[i] = i + n` past
-`2**31`, #162). The C target declares loop counters, sizes, offsets and strides
-in 64 bits (`targets.argument_dtype`, #810), so there these expressions are
-computed in 64. OpenCL and WebAssembly keep 32, and a call refuses an array with
-more cells than that counts. The interpreter's
+`2**31`, #162). The C, OpenCL and CUDA targets declare loop counters, sizes,
+offsets and strides in 64 bits (`widths.argument_dtype`, #810, #862), so there these
+expressions are computed in 64; OpenCL and CUDA keep 32 where isl bounds the value
+([large arrays](device-runs.md#large-arrays)). WebAssembly keeps 32, and a call
+refuses an array with more cells than that counts. The interpreter's
 functions (`sqrt`, `exp`, ...) are typed as numpy types them,
 and a call of anything else is not typed, nor is anything around it. On the
 OpenCL target a `float32` kernel that numpy computes partly in double is
@@ -1789,7 +1790,7 @@ and the C and the OpenCL loopy generated computed both at every term of the
 triangle, two divisions and four loads per term:
 
 ```c
-acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int32((tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale, a_1) * ...
+acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int64((tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale, a_1) * ...
 ```
 
 The loop form of `contracted` was 1.37x plain loopy's on the H200 at order
@@ -1813,7 +1814,7 @@ invariant_0 = (tx[off_cnt[box] + target] + -1.0 * cx[box]) / rscale;
 invariant_1 = (ty[off_cnt[box] + target] + -1.0 * cy[box]) / rscale;
 for (int32_t a_1 = 0; a_1 <= 10; ++a_1)
   for (int32_t b_1 = 0; b_1 <= 10 + -1 * a_1; ++b_1)
-    acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int32(invariant_0, a_1) * ...
+    acc_a_1_b_1 = acc_a_1_b_1 + R_window[11 * a_1 + b_1] * loopy_pow_float64_int64(invariant_0, a_1) * ...
 ```
 
 It runs on the kernel code is generated from, `Schedule.kernel` after every

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dis
+import re
 import warnings
 from collections import Counter
 
@@ -400,7 +401,7 @@ def test_outer_product_tile_zero_spill_and_roofline_gain(
     code = emit_code(tiled)
     # Single outer-product reduction loop with compile-time constant accumulator slots.
     if tile_k == 1:
-        assert code.count("for (int r =") == 1
+        assert len(re.findall(r"for \((?:int|long|int64_t) r =", code)) == 1
     acc_slots = tile_m * tile_n
     assert any(
         pat in code

@@ -101,16 +101,16 @@ def _wmma_fp64_helper_preamble(*, trans_b: bool = False) -> tuple[str, str]:
 
     if trans_b:
         b_rows, b_ldm, b_shift, b_mask = 8, 6, 1, 1
-        b_src_expr = "b_base + br * ldb + k_off + bc2 * 2"
-        scalar_b_idx = "c * ldb + k"
+        b_src_expr = "b_base + static_cast<size_t>(br) * ldb + k_off + bc2 * 2"
+        scalar_b_idx = "static_cast<size_t>(c) * ldb + k"
     else:
         b_rows, b_ldm, b_shift, b_mask = 4, 10, 2, 3
-        b_src_expr = "b_base + (k_off + br) * ldb + bc2 * 2"
-        scalar_b_idx = "k * ldb + c"
+        b_src_expr = "b_base + static_cast<size_t>(k_off + br) * ldb + bc2 * 2"
+        scalar_b_idx = "static_cast<size_t>(k) * ldb + c"
 
     def _stage_ab(use_cp: bool) -> str:
         a_dst = "&a_smem[stage][ar][ac2 * 2]"
-        a_src = "a_base + ar * lda + k_off + ac2 * 2"
+        a_src = "a_base + static_cast<size_t>(ar) * lda + k_off + ac2 * 2"
         b_dst = "&b_smem[stage][br][bc2 * 2]"
         a_load = (
             f"_loopty_cp_async_cg_16({a_dst}, {a_src});"
@@ -162,10 +162,11 @@ __device__ __forceinline__ void {fn_name}(
     const int lane = threadIdx.x & 31;
     for (int idx = lane; idx < 64; idx += 32) {{
         int r = idx >> 3, c = idx & 7;
-        double acc = accumulate ? c_tile[r * ldc + c] : 0.0;
+        double acc = accumulate ? c_tile[static_cast<size_t>(r) * ldc + c] : 0.0;
         #pragma unroll
-        for (int k = 0; k < 4; ++k) acc += a_tile[r * lda + k] * b_tile[{scalar_b_idx}];
-        c_tile[r * ldc + c] = acc;
+        for (int k = 0; k < 4; ++k)
+            acc += a_tile[static_cast<size_t>(r) * lda + k] * b_tile[{scalar_b_idx}];
+        c_tile[static_cast<size_t>(r) * ldc + c] = acc;
     }}
 #endif
 }}
@@ -209,7 +210,7 @@ __device__ __forceinline__ void {fn_name}_kloop(
     wmma::store_matrix_sync(c_tile, c_frag, ldc, wmma::mem_row_major);
 #else
     for (int idx = lane; idx < 64; idx += 32)
-        c_tile[(idx >> 3) * ldc + (idx & 7)] = 0.0;
+        c_tile[static_cast<size_t>(idx >> 3) * ldc + (idx & 7)] = 0.0;
     for (int tk = 0; tk < n_tiles; ++tk) {{
         const int stage = 0, k_off = tk * 4;
 {stage_fb}
@@ -274,7 +275,8 @@ __device__ __forceinline__ void {fn_name}_kloop(
     int k_dim)
 {{
 {acc}
-    for (int k0 = 0; k0 < k_dim; k0 += 16) {{
+    for (int tk = 0; tk < k_dim / 16; ++tk) {{
+        const int k0 = tk * 16;
 {frags}
         wmma::load_matrix_sync(a_frag, a_base + k0, lda);
         wmma::load_matrix_sync(b_frag, b_base + {b_at}, ldb);
@@ -291,12 +293,13 @@ __device__ __forceinline__ void {fn_name}_kloop_f32cast(
     {spec.c_type} *__restrict__ b_scratch, int lane)
 {{
 {acc}
-    for (int k0 = 0; k0 < k_dim; k0 += 16) {{
+    for (int tk = 0; tk < k_dim / 16; ++tk) {{
+        const int k0 = tk * 16;
         const float *a_tile = a_base + k0, *b_tile = b_base + {b_at};
         for (int idx = lane; idx < 256; idx += 32) {{
             int r = idx >> 4, c = idx & 15;
-            a_scratch[idx] = {spec.from_f32}(a_tile[r * lda + c]);
-            b_scratch[idx] = {spec.from_f32}(b_tile[r * ldb + c]);
+            a_scratch[idx] = {spec.from_f32}(a_tile[static_cast<size_t>(r) * lda + c]);
+            b_scratch[idx] = {spec.from_f32}(b_tile[static_cast<size_t>(r) * ldb + c]);
         }}
         __syncwarp();
 {frags}

@@ -222,9 +222,9 @@ def emit_fa2_mma_sync_cuda(
         return (
             f"{ind}const int _kv_row = {blk_expr} * {block_c};\n"
             f"{ind}const int _valid_kv = n_kv - _kv_row;\n"
-            f"{ind}{cp_load_fn}(k_smem{off}, k_head + _kv_row * D,\n"
+            f"{ind}{cp_load_fn}(k_smem{off}, k_head + (size_t)_kv_row * D,\n"
             f"{ind}    {block_c}, D, _valid_kv, tid, N_THREADS);\n"
-            f"{ind}{cp_load_fn}(v_smem{off}, v_head + _kv_row * D,\n"
+            f"{ind}{cp_load_fn}(v_smem{off}, v_head + (size_t)_kv_row * D,\n"
             f"{ind}    {block_c}, D, _valid_kv, tid, N_THREADS);"
         )
 
@@ -343,7 +343,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
     extern __shared__ unsigned char smem_raw[];
     {in_spec.c_type} *q_smem = reinterpret_cast<{in_spec.c_type} *>(smem_raw);
 
-    {cp_load_fn}(q_smem, q_head + q_row_base * D, B_R, D,
+    {cp_load_fn}(q_smem, q_head + static_cast<size_t>(q_row_base) * D, B_R, D,
                  n_q - q_row_base, tid, N_THREADS);
     cp_async_commit_group();
     cp_async_wait_all();

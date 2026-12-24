@@ -37,6 +37,9 @@ All notable changes to loopty are recorded here. The format follows
   If one is wrong, it says whether the compiler or loopty is at fault and which flag
   avoids it, and writes a small program that shows the fault without loopty.
   `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+- **`read_addresses(schedule)` lists the addresses in generated C, OpenCL or CUDA that
+  may leave their integer type** (#862, `loopty.verify.address_reader`). It reads the
+  text alone. `scripts/read_back.py --addresses` does this for every kernel here.
 - **`Schedule.split_complex()` takes every complex kernel it has a formula for**
   (#860, `docs/split-complex.md`): `Ragged` loops, `scratch`, several arrays, `conj`,
   `abs`, `exp`, quotients, powers, sums, and conditions on a part. The compiled kernel
@@ -100,6 +103,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **OpenCL and CUDA count cells in 64 bits** (#862, `docs/device-runs.md`). Sizes, loop
+  counters and addresses are `long` in the generated text, and an OpenCL call takes
+  arrays with more than 2^31 cells, which it refused before. They stay `int` where isl
+  proves that they fit: for fixed sizes, and with `schedule.assume(k.n <= 4096)`, which
+  each call checks. If you launch printed OpenCL or CUDA text yourself, pass sizes as
+  64-bit integers now, unless the text says `int`.
 - `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
   yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
 - **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
@@ -131,6 +140,11 @@ All notable changes to loopty are recorded here. The format follows
   compared on drawn inputs and tested, or assumed where they differ or there is nothing
   to compare. `audit().all_proved` is false after such a step, and `explain()` says
   `no (tested)` or `no (assumed)`.
+- **CUDA computed addresses in 32 bits** (#862). An array with more than 2^31 cells was
+  read and written at wrong places, without an error. The prepared CUDA templates
+  (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
+  They now refuse a size that does not fit their `int` parameters. A CUDA call also
+  refuses sizes that its schedule does not allow; it did not check them.
 - **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
   helper functions that were not in it, so nvcc refused it. They give what NumPy gives
   for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of

@@ -1926,7 +1926,7 @@ def test_an_index_array_computed_with_a_conversion_is_substituted() -> None:
     # for (t[j] * 3) % n, so it stays.
     for size in (1, 5, 8):
         code = substituted_agrees(rotated, "p", permuted_inputs(size))
-    assert "y[i] = x[loopty_mod_int64((int64_t) (t[i]) + 1, (int64_t) (n))]" in code
+    assert "y[i] = x[loopty_mod_int64((int64_t) (t[i]) + 1, n)]" in code
 
 
 def test_an_index_widened_by_its_store_is_read_unconverted_in_a_subscript() -> None:

@@ -18,7 +18,6 @@ from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends.executor import LoopyExecutor, emit_code
-from loopty.backends.lower import C_COUNTER_DTYPE
 
 pytest.importorskip("loopy")
 
@@ -55,7 +54,6 @@ def vectorizer_report(source: str, flags: list[str], tmp_path) -> str:
 
 
 def test_the_c_target_counts_its_loops_in_64_bits() -> None:
-    assert C_COUNTER_DTYPE == np.int64
     schedule = Schedule(update)
     code = emit_code(schedule)
     assert "for (int64_t t = 0;" in code and "for (int64_t i = 0;" in code
@@ -66,9 +64,11 @@ def test_the_c_target_counts_its_loops_in_64_bits() -> None:
     assert schedule.kernel.default_entrypoint.index_dtype.numpy_dtype == np.int32
 
 
-def test_a_device_kernel_keeps_32_bit_counters() -> None:
-    code = emit_code(Schedule(update, target="opencl"))
-    assert "for (int t = 0;" in code, code
+def test_a_device_kernel_counts_in_64_bits_unless_a_size_is_bounded() -> None:
+    plan = Schedule(update, target="opencl")
+    assert "for (long t = 0;" in emit_code(plan), emit_code(plan)
+    plan = plan.assume(update.nt <= 1000)
+    assert "for (int t = 0;" in emit_code(plan), emit_code(plan)
 
 
 @pytest.mark.parametrize("host", [False, True], ids=["plain", "host_isa"])

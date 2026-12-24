@@ -275,8 +275,8 @@ _HELPERS: tuple[tuple[str, str, str], ...] = (
     (r"loopty_lshift_uint(?P<b>\d+)", "<<", """
         static inline uint{b}_t {name}(uint{b}_t a, uint{b}_t b) {{
           return b < {b} ? a << b : 0; }}"""),
-    (r"loopy_pow_(?P<k>float64|complex128)_int32", "**", """
-        static inline {base} {name}({base} x, int32_t n) {{
+    (r"loopy_pow_(?P<k>float64|complex128)_int(?P<b>32|64)", "**", """
+        static inline {base} {name}({base} x, int{b}_t n) {{
           if (n == 0) return 1;
           if (n < 0) {{ x = 1.0/x; n = -n; }}
           {base} y = 1;
@@ -805,8 +805,8 @@ class _Parser:
                 raise self.fail(f"{name} by {show(args[1])}", line)
             return Op(kind, "//", (convert(args[0], kind), divisor))
         if name.startswith("loopy_pow_"):
-            kind = name.split("_")[2]
-            return Op(kind, "**", (convert(args[0], kind), _count(args[1])))
+            _, _, kind, exponent = name.split("_")
+            return Op(kind, "**", (convert(args[0], kind), _count(args[1], exponent)))
         kind = name.rpartition("_")[2]
         op = next(op for pattern, op, _ in _HELPERS if re.fullmatch(pattern, name))
         return Op(kind, op, tuple(convert(arg, kind) for arg in args))
@@ -814,11 +814,11 @@ class _Parser:
     # }}}
 
 
-def _count(node: Expr) -> Expr:
-    """An argument passed as an ``int32_t``; a literal such as ``3.0`` is exact."""
+def _count(node: Expr, kind: str) -> Expr:
+    """An argument passed as a whole number; a literal such as ``3.0`` is exact."""
     if isinstance(node, Num) and node.type in _FLOATS and node.value == int(node.value):
         node = Num("int64", int(node.value))
-    return convert(node, "int32")
+    return convert(node, kind)
 
 
 def truth(node: Expr) -> Expr:
