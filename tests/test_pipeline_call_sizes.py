@@ -9,7 +9,7 @@ from loopty import Arr, Fin, Schedule, dims, kernel
 from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
 from loopty.pipeline import LoopStage, Pipeline, Stage, compile_pipeline
 
-n = dims("n")
+(n,) = dims("n")
 
 
 @kernel

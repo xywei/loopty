@@ -53,7 +53,7 @@ import numpy as np
 
 from loopty import Arr, Fin, Pipeline, compile_pipeline, dims, kernel
 
-n = dims("n")
+(n,) = dims("n")
 
 
 @kernel
