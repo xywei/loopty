@@ -1284,12 +1284,12 @@ class Pipeline:
     def _name_sizes_alike(self, stage_smaps: Mapping[int, dict[str, str]]) -> bool:
         """Take ``(n + 3) // 4`` for a buffer of ``(m + 3) // 4``: ``n`` is ``m``.
 
-        A name stays where the pipeline or a binding has it, or where one stage has both.
-        Says whether it found one.
+        A name stays where the pipeline or a binding has it, or where one stage has
+        both. Says whether it found one.
         """
         from loopty.ir.compose import rename_expr
         from loopty.ir.term import ArrType
-        from loopty.pipeline.lengths import parsed, size_names
+        from loopty.pipeline.lengths import compare, parsed, size_names
 
         specs = (self._input_specs, self._output_specs, self._scratch_specs)
         declared = {
@@ -1329,7 +1329,7 @@ class Pipeline:
                         isinstance(parsed(want), prim.Variable)
                         or old in declared
                         or any({old, new} <= names for names in used)
-                        or renamed(want, old, new) != parsed(have)
+                        or compare(renamed(want, old, new), have) is not None
                     ):
                         continue
                     for known, stage in zip(
