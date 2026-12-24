@@ -761,6 +761,7 @@ def _verify_and_wrap(
     adjust: Callable[[dict[str, Any]], None] | None = None,
     slack: float = 0.0,
     not_compared: str = "",
+    reference: Any = None,
     provenance: Mapping[str, Any] | None = None,
     domain: tuple[float, float] | None = None,
     notes: str = "",
@@ -777,8 +778,10 @@ def _verify_and_wrap(
     writes down: ``new_term`` is compared with ``origin`` on drawn inputs, and the fact
     is tested, or assumed where they differ or there is no ``origin``. ``adjust`` and
     ``slack`` go to :func:`~loopty.verify.same_values.compare`, and ``not_compared``
-    says why the two kernels are not to be compared. What isl decided is a fact of its
-    own, and says nothing of the numbers.
+    says why the two kernels are not to be compared. ``reference`` is a term to compare
+    with in place of ``origin``'s, one that says where the step holds: where it gives
+    NaN nothing is compared. What isl decided is a fact of its own, and says nothing of
+    the numbers.
     ``claims`` are facts of their own, such as an error bound.
 
     A step that puts its algorithm in the place of a body it does not read gives the
@@ -817,7 +820,7 @@ def _verify_and_wrap(
     old = getattr(origin, "term", None)
     numbers = _values_fact(
         name,
-        old,
+        old if reference is None else reference,
         new_term,
         statement,
         prov,
