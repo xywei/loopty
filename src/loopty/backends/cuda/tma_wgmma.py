@@ -20,12 +20,14 @@ from loopty.backends.cuda._template_match import match_attention
 from loopty.backends.cuda.build import supports_wgmma_arch
 from loopty.backends.cuda.mma_ptx import EmittedCudaKernel, emit_fa2_mma_sync_cuda
 from loopty.backends.cuda.swizzle import SwizzleLayout
+from loopty.verify import mbarrier
 from loopty.verify.tcb_gate import verify_template_domain_contract
 
 __all__ = [
     "decode_smem_desc",
     "emit_fa3_wgmma_cuda",
     "encode_smem_desc",
+    "fa3_protocol",
     "supports_wgmma_arch",
     "verify_mbarrier_ring_protocol",
     "wgmma_m64n64k16_c_coords",
@@ -99,8 +101,11 @@ def verify_mbarrier_ring_protocol(
     n_consumer_wg: int = 1,
     pending_wgmma: int = 0,
 ) -> dict[str, Any]:
-    """Verify the ``mbarrier`` circular buffer via
-    :mod:`loopty.backends.cuda.hw_layout`."""
+    """Verify the plan of a ring via :mod:`loopty.backends.cuda.hw_layout`.
+
+    This is about a plan with ideal barriers. It says nothing about CUDA that is
+    emitted for it: :mod:`loopty.verify.mbarrier` checks that.
+    """
     from loopty.backends.cuda import hw_layout
 
     validate_in("stages", stages, (2, 3))
@@ -138,13 +143,21 @@ def verify_mbarrier_ring_protocol(
     }
 
 
-def wgmma_ptx_preamble(dtype: str = "float16") -> tuple[str, str]:
-    """Return ``(key, cuda_source)`` defining Hopper ``sm_90a`` WGMMA & ``mbarrier``."""
+def wgmma_ptx_preamble(
+    dtype: str = "float16", *, wait_limit: int | None = None
+) -> tuple[str, str]:
+    """Return ``(key, cuda_source)`` defining Hopper ``sm_90a`` WGMMA & ``mbarrier``.
+
+    With ``wait_limit`` a wait at a barrier stops the kernel with an error after so
+    many clock cycles.
+    """
     spec = resolve_half_dtype(dtype, context="FA3 WGMMA")
     key = f"06_loopty_sm90a_wgmma_{spec.ptx_tag}"
     d_decl = ", ".join(f"float &d{i}" for i in range(32))
     d_out_ptx = ", ".join(f"%{i}" for i in range(32))
     d_ops = ", ".join(f'"+f"(d{i})' for i in range(32))
+
+    barrier_helpers = "\n\n".join(mbarrier.helpers(wait_limit).values())
 
     code = f"""{spec.header}
 #include <cstdint>
@@ -162,47 +175,7 @@ __device__ __forceinline__ uint64_t make_smem_desc_128b(
          | (static_cast<uint64_t>(1u) << 62);
 }}
 
-__device__ __forceinline__ void wgmma_fence()
-{{ asm volatile("wgmma.fence.sync.aligned;\\n" ::: "memory"); }}
-
-__device__ __forceinline__ void wgmma_commit_group()
-{{ asm volatile("wgmma.commit_group.sync.aligned;\\n" ::: "memory"); }}
-
-template <int N>
-__device__ __forceinline__ void wgmma_wait_group()
-{{ asm volatile("wgmma.wait_group.sync.aligned %0;\\n" :: "n"(N) : "memory"); }}
-
-__device__ __forceinline__ void mbarrier_init(uint64_t *bar, uint32_t arrive_count)
-{{
-    unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-    asm volatile("mbarrier.init.shared.b64 [%0], %1;\\n"
-                 :: "r"(addr), "r"(arrive_count) : "memory");
-}}
-
-__device__ __forceinline__ void cp_async_mbarrier_arrive(uint64_t *bar)
-{{
-    unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-    asm volatile("cp.async.mbarrier.arrive.shared.b64 [%0];\\n"
-                 :: "r"(addr) : "memory");
-}}
-
-__device__ __forceinline__ void mbarrier_arrive(uint64_t *bar)
-{{
-    unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-    uint64_t state;
-    asm volatile("mbarrier.arrive.shared.b64 %0, [%1];\\n"
-                 : "=l"(state) : "r"(addr) : "memory");
-}}
-
-__device__ __forceinline__ void mbarrier_wait_parity(uint64_t *bar, uint32_t phase)
-{{
-    unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(bar));
-    asm volatile(
-        "{{\\n.reg .pred P1;\\nLAB_MBAR_WAIT_%=:\\n"
-        "mbarrier.try_wait.parity.shared.b64 P1, [%0], %1;\\n"
-        "@!P1 bra LAB_MBAR_WAIT_%=;\\n}}\\n"
-        :: "r"(addr), "r"(phase) : "memory");
-}}
+{barrier_helpers}
 
 template <int TNSP_A, int TNSP_B>
 __device__ __forceinline__ void wgmma_m64n64k16_{spec.ptx_tag}_ss(
@@ -226,6 +199,64 @@ __device__ __forceinline__ void wgmma_m64n64k16_{spec.ptx_tag}_rs(
     return (key, code)
 
 
+def fa3_protocol(
+    stages: int,
+    n_consumer_wg: int = 1,
+    *,
+    load_kv: str = "",
+    start: str = "",
+    scores: str = "",
+    softmax: str = "",
+    values: str = "",
+) -> mbarrier.Protocol:
+    """Who waits for whom in the FA3 kernel: one warp loads, warpgroups multiply.
+
+    The arguments are the CUDA statements between the waits. Tiles of ``K`` and ``V``
+    go through a ring of ``stages`` slots. ``bar_full[st]`` says that slot ``st`` is
+    loaded, and ``bar_empty[st]`` that nobody reads it any more.
+    """
+    consumers = 128 * n_consumer_wg
+    producer = (
+        mbarrier.wait("bar_empty", when="iter >= STAGES", parity="(epoch - 1) & 1"),
+        # Rows past the end of K and V are zeros, written by ordinary stores.
+        mbarrier.run(load_kv, copies=("k_smem", "v_smem"), stores=("k_smem", "v_smem")),
+        # The first call makes the phase wait for the copies. It is no arrival. The
+        # second one is, and it also hands over the zeros.
+        mbarrier.arrive_after_copies("bar_full"),
+        mbarrier.arrive("bar_full"),
+    )
+    consumer = (
+        mbarrier.wait("bar_full", parity="epoch & 1"),
+        # cp.async and stores write through the generic proxy, wgmma reads through
+        # the async one. The first round's fence covers Q as well.
+        mbarrier.fence_shared_memory(),
+        mbarrier.run(start),
+        mbarrier.fence_registers(),
+        mbarrier.run(scores, multiplies=("k_smem",)),
+        mbarrier.commit_group(),
+        mbarrier.wait_group(0),
+        mbarrier.run(softmax),
+        mbarrier.fence_registers(),
+        mbarrier.run(values, multiplies=("v_smem",)),
+        mbarrier.commit_group(),
+        mbarrier.wait_group(0),
+        mbarrier.arrive("bar_empty"),
+    )
+    return mbarrier.Protocol(
+        name=f"fa3_wgmma, {stages} stages, {n_consumer_wg} consumer warpgroup"
+        + "s" * (n_consumer_wg != 1),
+        stages=stages,
+        barriers=(
+            mbarrier.Barrier("bar_full", 32),
+            mbarrier.Barrier("bar_empty", consumers),
+        ),
+        roles=(
+            mbarrier.Role("producer", consumers, 32, producer),
+            mbarrier.Role("consumer", 0, consumers, consumer),
+        ),
+    )
+
+
 def emit_fa3_wgmma_cuda(
     term_or_sched: Any,
     *,
@@ -240,8 +271,15 @@ def emit_fa3_wgmma_cuda(
     arch: str = "sm_90a",
     kernel_name: str | None = None,
     verify: bool = True,
+    wait_limit: int | None = None,
 ) -> EmittedCudaKernel:
-    """Emit a Hopper ``sm_90a`` warp-specialized ``WGMMA`` + ``mbarrier`` FA3 kernel."""
+    """Emit a Hopper ``sm_90a`` warp-specialized ``WGMMA`` + ``mbarrier`` FA3 kernel.
+
+    The loops come from :func:`fa3_protocol`, which is checked for hangs and races
+    before anything is returned. The kernel has not run on a Hopper device since the
+    check found the hang of its first version. ``wait_limit`` makes a wait that lasts
+    longer than so many clock cycles stop the kernel with an error.
+    """
     _ = verify  # TCB domain-contract gate is permanent and unconditional.
     cert = verify_template_domain_contract(
         term_or_sched,
@@ -297,10 +335,6 @@ def emit_fa3_wgmma_cuda(
             },
         )
 
-    ring_cert = verify_mbarrier_ring_protocol(
-        stages, stages * 3 + 2, n_consumer_wg=n_consumer_wg
-    )
-
     in_spec = resolve_half_dtype(dtype, context="FA3 WGMMA")
     out_spec = resolve_out_dtype(out_dtype)
     extra_hdr = (
@@ -312,7 +346,7 @@ def emit_fa3_wgmma_cuda(
     swizzle = SwizzleLayout.smem_128b_f16(cols=64)
     assert swizzle.check_bijection(64)
     assert swizzle.check_bank_conflicts(rows=64)["conflict_free"]
-    _, wgmma_code = wgmma_ptx_preamble(in_spec.name)
+    _, wgmma_code = wgmma_ptx_preamble(in_spec.name, wait_limit=wait_limit)
 
     block_r = 64 * n_consumer_wg
     n_consumer_threads = 128 * n_consumer_wg
@@ -367,6 +401,54 @@ def emit_fa3_wgmma_cuda(
         "o_reg[db][4 * nb + 2]",
         "o_reg[db][4 * nb + 3]",
     )
+
+    protocol = fa3_protocol(
+        stages,
+        n_consumer_wg,
+        load_kv="""            const int kv_row = blk * 64, valid_kv = n_kv - kv_row;
+            _load_64xD_swizzled_128b(
+                k_smem + st * KV_STAGE_ELEMS, k_head + (size_t)kv_row * D,
+                valid_kv, prod_lane, 32);
+            _load_64xD_swizzled_128b(
+                v_smem + st * KV_STAGE_ELEMS, v_head + (size_t)kv_row * D,
+                valid_kv, prod_lane, 32);""",
+        start=f"""            const {in_spec.c_type} *k_cur =
+                k_smem + st * KV_STAGE_ELEMS;
+            const {in_spec.c_type} *v_cur = v_smem + st * KV_STAGE_ELEMS;
+
+            float s_reg[32];
+            #pragma unroll
+            for (int i = 0; i < 32; ++i) s_reg[i] = 0.0f;""",
+        scores=f"""            #pragma unroll
+            for (int db = 0; db < D_BLOCKS; ++db) {{
+                const uint64_t desc_q_base =
+                    make_smem_desc_128b(q_wg_smem + db * ATOM_ELEMS);
+                const uint64_t desc_k_base =
+                    make_smem_desc_128b(k_cur + db * ATOM_ELEMS);
+                #pragma unroll
+                for (int ks = 0; ks < 4; ++ks) {{
+                    const uint64_t k_off_shr4 = static_cast<uint64_t>(ks * 2);
+                    wgmma_m64n64k16_{in_spec.ptx_tag}_ss<0, 0>(
+                        {s_args}, desc_q_base + k_off_shr4, desc_k_base + k_off_shr4);
+                }}
+            }}""",
+        softmax=f"""            const int kv_col_base = blk * 64;
+{softmax_body}""",
+        values=f"""            #pragma unroll
+            for (int db = 0; db < D_BLOCKS; ++db) {{
+                const uint64_t desc_v_base =
+                    make_smem_desc_128b(v_cur + db * ATOM_ELEMS);
+                #pragma unroll
+                for (int ks = 0; ks < 4; ++ks) {{
+                    const uint64_t v_off_shr4 = static_cast<uint64_t>(ks * 128);
+                    wgmma_m64n64k16_{in_spec.ptx_tag}_rs<1>(
+                        {o_args},
+                        p_reg[ks][0], p_reg[ks][1], p_reg[ks][2], p_reg[ks][3],
+                        desc_v_base + v_off_shr4);
+                }}
+            }}""",
+    )
+    report = mbarrier.require(protocol)
 
     source = f"""{wgmma_code}
 {extra_hdr}#include <math.h>
@@ -435,13 +517,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
     uint64_t *bar_full = reinterpret_cast<uint64_t *>(v_smem + STAGES * KV_STAGE_ELEMS);
     uint64_t *bar_empty = bar_full + STAGES;
 
-    if (tid == 0) {{
-        #pragma unroll
-        for (int st = 0; st < STAGES; ++st) {{
-            mbarrier_init(&bar_full[st], 32u);
-            mbarrier_init(&bar_empty[st], static_cast<uint32_t>(N_CONS_THREADS));
-        }}
-    }}
+{protocol.setup_code()}
 
     #pragma unroll
     for (int wg = 0; wg < N_CONS_WG; ++wg) {{
@@ -458,20 +534,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
 
     if (tid >= N_CONS_THREADS) {{
         const int prod_lane = tid - N_CONS_THREADS;
-        for (int blk = blk_start; blk < blk_end; ++blk) {{
-            const int iter = blk - blk_start, st = iter % STAGES, epoch = iter / STAGES;
-            if (iter >= STAGES)
-                mbarrier_wait_parity(
-                    &bar_empty[st], static_cast<uint32_t>((epoch - 1) & 1));
-            const int kv_row = blk * 64, valid_kv = n_kv - kv_row;
-            _load_64xD_swizzled_128b(
-                k_smem + st * KV_STAGE_ELEMS, k_head + (size_t)kv_row * D,
-                valid_kv, prod_lane, 32);
-            _load_64xD_swizzled_128b(
-                v_smem + st * KV_STAGE_ELEMS, v_head + (size_t)kv_row * D,
-                valid_kv, prod_lane, 32);
-            cp_async_mbarrier_arrive(&bar_full[st]);
-        }}
+{protocol.role_code("producer", " " * 8)}
     }} else {{
         const int wg_id = tid >> 7, tid_in_wg = tid & 127;
         const int warp_in_wg = tid_in_wg >> 5, lane = tid_in_wg & 31;
@@ -490,54 +553,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
         float m_top = sink_val, m_bot = sink_val;
         float l_top = (isinf(sink_val) && sink_val < 0.0f) ? 0.0f : 1.0f, l_bot = l_top;
 
-        for (int blk = blk_start; blk < blk_end; ++blk) {{
-            const int iter = blk - blk_start, st = iter % STAGES, epoch = iter / STAGES;
-            mbarrier_wait_parity(&bar_full[st], static_cast<uint32_t>(epoch & 1));
-            const {in_spec.c_type} *k_cur = k_smem + st * KV_STAGE_ELEMS;
-            const {in_spec.c_type} *v_cur = v_smem + st * KV_STAGE_ELEMS;
-
-            float s_reg[32];
-            #pragma unroll
-            for (int i = 0; i < 32; ++i) s_reg[i] = 0.0f;
-
-            wgmma_fence();
-            #pragma unroll
-            for (int db = 0; db < D_BLOCKS; ++db) {{
-                const uint64_t desc_q_base =
-                    make_smem_desc_128b(q_wg_smem + db * ATOM_ELEMS);
-                const uint64_t desc_k_base =
-                    make_smem_desc_128b(k_cur + db * ATOM_ELEMS);
-                #pragma unroll
-                for (int ks = 0; ks < 4; ++ks) {{
-                    const uint64_t k_off_shr4 = static_cast<uint64_t>(ks * 2);
-                    wgmma_m64n64k16_{in_spec.ptx_tag}_ss<0, 0>(
-                        {s_args}, desc_q_base + k_off_shr4, desc_k_base + k_off_shr4);
-                }}
-            }}
-            wgmma_commit_group();
-            wgmma_wait_group<0>();
-
-            const int kv_col_base = blk * 64;
-{softmax_body}
-
-            wgmma_fence();
-            #pragma unroll
-            for (int db = 0; db < D_BLOCKS; ++db) {{
-                const uint64_t desc_v_base =
-                    make_smem_desc_128b(v_cur + db * ATOM_ELEMS);
-                #pragma unroll
-                for (int ks = 0; ks < 4; ++ks) {{
-                    const uint64_t v_off_shr4 = static_cast<uint64_t>(ks * 128);
-                    wgmma_m64n64k16_{in_spec.ptx_tag}_rs<1>(
-                        {o_args},
-                        p_reg[ks][0], p_reg[ks][1], p_reg[ks][2], p_reg[ks][3],
-                        desc_v_base + v_off_shr4);
-                }}
-            }}
-            wgmma_commit_group();
-            wgmma_wait_group<0>();
-            mbarrier_arrive(&bar_empty[st]);
-        }}
+{protocol.role_code("consumer", " " * 8)}
 
         const float inv_l_top = (l_top > 0.0f) ? (1.0f / l_top) : 0.0f;
         const float inv_l_bot = (l_bot > 0.0f) ? (1.0f / l_bot) : 0.0f;
@@ -552,6 +568,7 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
     }}
 }}
 """
+    mbarrier.check_source(source, protocol, fn_name, wait_limit)
     return EmittedCudaKernel(
         name=fn_name,
         source=source,
@@ -571,7 +588,11 @@ extern "C" __global__ __launch_bounds__({n_threads}) void {fn_name}(
             "stages": stages,
             "mask": eff_mask,
             "window": eff_window,
-            "ring_protocol": ring_cert,
+            "ring_protocol": {
+                "verified": report.ok,
+                "rounds_until_repeat": report.rounds,
+                "fact": report.fact,
+            },
             "fallback": None,
         },
     )

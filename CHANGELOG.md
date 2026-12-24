@@ -36,6 +36,11 @@ All notable changes to loopty are recorded here. The format follows
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
 
+- **The barriers of an emitted Hopper kernel are checked** (#861, `docs/cuda.md`).
+  `loopty.verify.mbarrier` describes who arrives and who waits. The CUDA loops are
+  printed from that description, and the description is checked for hangs, for tiles
+  that are read too early and for tiles that are overwritten too early.
+
 ### Changed
 
 - **OpenCL and CUDA count cells in 64 bits** (#862, `docs/device-runs.md`). Sizes, loop
@@ -56,8 +61,16 @@ All notable changes to loopty are recorded here. The format follows
   (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
   They now refuse a size that does not fit their `int` parameters. A CUDA call also
   refuses sizes that its schedule does not allow; it did not check them.
+- **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
+  `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
+  consumers waited for ever. It now also arrives. The kernel also lacked
+  `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
+  row. The new kernel has been compiled but has not run on a device yet.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
+- **A sum stored in the array it reads is no longer refuted where it has no terms**
+  (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
+  `n = 0`. A read of a cell that nothing wrote is refuted as before.
 
 ## [0.16.0] - 2026-12-23
 
