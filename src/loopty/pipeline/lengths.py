@@ -7,6 +7,7 @@ every size, and finds the smallest sizes where they are not.
 
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -69,32 +70,65 @@ def compare(one: Any, other: Any) -> Difference | None:
     if structurally_equal(one, other):
         return None
     names = sorted(size_names(one) | size_names(other))
-    space = f"[{', '.join(names)}] -> " if names else ""
-    sizes = " and ".join(f"{name} >= 0" for name in names) or "true"
+    space = isl.Space.create_from_names(isl.DEFAULT_CONTEXT, set=[], params=names)
     try:
-        lengths = [_isl_text(length) for length in (one, other)]
-        differ, agree = (
-            isl.Set(
-                f"{space}{{ : {sizes} and "
-                f"max(0, {lengths[0]}) {relation} max(0, {lengths[1]}) }}"
-            )
-            for relation in ("!=", "=")
-        )
-    except (isl.Error, ValueError):
+        lengths = [_at_least_0(_piecewise(length, space)) for length in (one, other)]
+    except NotImplementedError:
         return _tried(one, other, names)
+    sizes = isl.Set.universe(space)
+    for name in names:
+        sizes &= _piecewise(prim.Variable(name), space).ge_set(_constant(0, space))
+    differ, agree = (
+        (sizes & getattr(lengths[0], relation)(lengths[1])).params()
+        for relation in ("ne_set", "eq_set")
+    )
     if differ.is_empty():
         return None
     at = _smallest(differ, names)
     return Difference(at, (_at(one, at), _at(other, at)), _where(agree, names))
 
 
-def _isl_text(length: Any) -> str:
-    from loopty.ir.idx import isl_expr
+def _constant(value: int, space: isl.Space) -> isl.PwAff:
+    local = isl.LocalSpace.from_space(space)
+    value = isl.Val.int_from_si(isl.DEFAULT_CONTEXT, value)
+    return isl.PwAff.from_aff(isl.Aff.zero_on_domain(local).add_constant_val(value))
 
-    if isinstance(length, prim.Min | prim.Max):
-        name = "min" if isinstance(length, prim.Min) else "max"
-        return f"{name}({', '.join(_isl_text(child) for child in length.children)})"
-    return isl_expr(length)
+
+def _at_least_0(length: isl.PwAff) -> isl.PwAff:
+    return length.max(_constant(0, length.get_domain_space()))
+
+
+def _piecewise(length: Any, space: isl.Space) -> isl.PwAff:
+    """``length`` as isl has it. A product of two sizes is not one it has."""
+    if isinstance(length, int):
+        return _constant(length, space)
+    if isinstance(length, prim.Variable):
+        return isl.PwAff.from_aff(isl.Aff.var_on_domain(
+            isl.LocalSpace.from_space(space), _PARAM,
+            space.find_dim_by_name(_PARAM, length.name),
+        ))
+    if isinstance(length, prim.Sum | prim.Product | prim.Min | prim.Max):
+        parts = [_piecewise(child, space) for child in length.children]
+        if isinstance(length, prim.Product):
+            if sum(not part.is_cst() for part in parts) > 1:
+                raise NotImplementedError(length)
+            combine = isl.PwAff.mul
+        else:
+            combine = {
+                prim.Min: isl.PwAff.min, prim.Max: isl.PwAff.max,
+            }.get(type(length), isl.PwAff.add)
+        return functools.reduce(combine, parts)
+    if isinstance(length, prim.FloorDiv | prim.Remainder):
+        by = length.denominator
+        if not isinstance(by, int) or by <= 0:
+            raise NotImplementedError(length)
+        whole = _piecewise(length.numerator, space)
+        times = _constant(by, space)
+        rounded = whole.div(times).floor()
+        if isinstance(length, prim.FloorDiv):
+            return rounded
+        return whole.sub(rounded.mul(times))
+    raise NotImplementedError(length)
 
 
 def _at(length: Any, sizes: Mapping[str, int]) -> int:

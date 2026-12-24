@@ -835,6 +835,7 @@ def _resolve_stage_call_args(
         _check_pointer,
         _format_c_literal,
         _resolve_binding_c_offset,
+        _shape_expr_to_c,
     )
 
     stage_smap = pipeline._stage_size_maps[flat.index]
@@ -906,7 +907,7 @@ def _resolve_stage_call_args(
                 )
             )
         else:
-            mapped = stage_smap.get(aname, aname)
+            mapped = _shape_expr_to_c(stage_smap.get(aname, aname), {})
             rendered.append(_RenderedArg(f"({ctype})({mapped})", False, ctype, False))
     return rendered
 
