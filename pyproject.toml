@@ -135,6 +135,13 @@ identity-sums = "loopty.verify.tactic_strategies:IdentitySumStrategy"
 packages = ["src/loopty"]
 artifacts = ["src/loopty/_skills/**"]
 
+# The theorems Schedule.certify() gives to Lean.
+[tool.hatch.build.targets.wheel.force-include]
+"verified/Program.lean" = "loopty/_verified/Program.lean"
+"verified/Reorder.lean" = "loopty/_verified/Reorder.lean"
+"verified/Certificate.lean" = "loopty/_verified/Certificate.lean"
+"verified/Certify.lean" = "loopty/_verified/Certify.lean"
+
 [tool.hatch.build.targets.sdist]
 include = [
     "/src",
@@ -144,6 +151,7 @@ include = [
     "/scripts",
     "/benchmarks",
     "/skills",
+    "/verified",
     "/.agents/skills",
     "/CHANGELOG.md",
 ]

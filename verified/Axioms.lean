@@ -1,3 +1,4 @@
+import Certificate
 import Examples
 import Storage
 
@@ -16,6 +17,10 @@ open Loopty
 #print axioms Legal.same_exec
 #print axioms checkCode_sound
 #print axioms check_sound
+#print axioms Code.mem_trace
+#print axioms Certificate.sound
+#print axioms Certificate.same_memory
+#print axioms holds_of_open
 #print axioms Examples.matvec_accepted
 #print axioms Examples.waves_accepted
 #print axioms Examples.triangle_accepted

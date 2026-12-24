@@ -9,8 +9,9 @@ This page says what that sentence covers, which definitions you have to agree
 with, and what is outside. [isl decides, Lean checks](lean-checks.md) is about the
 separate facts in a kernel's ledger.
 
-No schedule step calls this checker yet. It checks the kernels written out in
-`verified/`, each at a size that is named there.
+The checker works at one size, on the kernels written out in `verified/`.
+`schedule.certify()` asks Lean about a schedule of yours, [for every size at
+once](#a-schedule-for-every-size).
 
 ## One example
 
@@ -103,10 +104,93 @@ theorem check_sound {source target : Kernel} {e : Env} (h : check source target 
 
 There is a version for all sizes at once, `Legal.same_memory`. Its conditions are
 linear facts about integers. `waves_legal` proves them for the stencil for every `n`
-and every number of steps. That proof is written by hand.
+and every number of steps. That proof is written by hand. For a schedule they are
+proved by machine, as the next section says.
 
 Lean's kernel evaluates `check` itself. No compiled code is trusted, no proof is left
 open, and CI tests that the theorems rest only on Lean's three standard axioms.
+
+## A schedule, for every size
+
+```python
+schedule = Schedule(matmul).tile(matmul.loops.i, matmul.loops.k, 8, 4)
+result = schedule.certify()
+
+result.certified        # True where Lean proved every step
+print(result)           # one line for each step, with the reason where it is not
+print(result.certificate)
+```
+
+The last line prints what was proved, in words:
+
+```text
+tile(matmul.i, matmul.k, 8, 4)
+  S0 at i = 8*i_outer + i_inner, k = 4*k_outer + k_inner, j = j
+  C: S0, then S0: kept by k_outer, k_inner
+```
+
+The first line is the map: which old instance each new one runs. The second is the
+reason the order is kept: of two updates of one cell of `C`, the loop `k_outer` or the
+loop `k_inner` runs the right one first.
+
+A certificate is made in three steps.
+
+1. Every step of a schedule leaves a record of where its statements come from. The
+   certificate is written from that record: the old and the new program, the map from
+   new to old instances, its inverse, a case for each piece, and for each two
+   statements with an array in common the loops that keep their order. isl finds the
+   inverse and the loops.
+2. [`Certificate.lean`](../verified/Certificate.lean) turns this into linear statements
+   about integers, with the sizes left open. Each new instance is an old one and
+   computes the same. Each old instance still runs, and runs once. Each pair that
+   conflicts keeps its order. `Certificate.sound` proves that these are enough.
+3. Lean's `omega` proves the statements one by one.
+
+So isl proposes and Lean decides. A map with one number changed, a reason given for
+another pair, or a piece of the map left out leaves a false statement, and Lean names it.
+[`test_certificate.py`](../tests/test_certificate.py) makes such changes after isl is done.
+
+The theorem that Lean ends with has this form. `source` and `target` are the two
+programs, and `given` says that the sizes are not negative and what `require` and
+`schedule.assume` say of them.
+
+```lean
+theorem same_memory {e : Env} (sizes : e.length = certificate.sizes)
+    (given : certificate.given.eval e = true) {V : Type} (I : Interp V)
+    {l : List (Time × Event)} (runs : Linearisation target e l) (m : Mem V) :
+    runAll I l m = source.exec I e m
+```
+
+Nothing is regrouped, so it holds for floating point as it does for exact numbers.
+
+Each step has one of four verdicts:
+
+| Verdict | Meaning |
+| --- | --- |
+| `certified` | Lean proved it for every size. |
+| `refused` | Lean did not prove the certificate. The reason names what is missing. |
+| `not certified` | No rule covers the step, or Lean's syntax cannot say the kernel. |
+| `not checked` | There is no `lean` on the path, or it did not finish in time. |
+
+There is a rule for steps that only choose the loops of statements and their order:
+`split`, `tile`, `tile_image`, `interchange`, `reorder`, `prioritize`, `skew`, `affine`,
+`assume`, and `tag` with an ordinary or a parallel tag. A parallel loop has to be right
+without barriers. These are not certified yet, and say so by name:
+
+- a step that changes statements, arrays or expressions, such as `expand_reduction`,
+  `contract` and `batch`;
+- a step that changes the loop of a sum;
+- a fusion of kernels and every other step that makes a kernel which computes something
+  else. Such a kernel says what it is derived from, not which instances it runs.
+
+Lean takes a few seconds for a kernel with one or two statements, and up to a minute or
+more for ten. Only `certify()` starts it, so a build takes as long as before. The first
+call also compiles the theorems, once for each version of Lean.
+
+You still trust two things: that the Lean programs say what the kernel and its schedule
+mean, and that the generated code runs the schedule. The first is [tested](#what-is-tested-not-proved)
+for kernels, and at one size for a tiled one. For plain C the second is compared, see
+[below](#the-generated-c-read-back).
 
 ## What you have to agree with
 

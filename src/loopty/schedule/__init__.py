@@ -11,6 +11,7 @@ _SUBMODULES = frozenset(
         "algebraic",
         "batch_lift",
         "buildable",
+        "certificate",
         "dependences",
         "explain",
         "footprints",
