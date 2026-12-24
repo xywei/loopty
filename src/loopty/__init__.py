@@ -100,6 +100,8 @@ _EXPORTS = {
     "check_conditioning": "loopty.verify.precision",
     "check_sparse_pack": "loopty.verify.precision",
     "clear_disk_cache": "loopty.backends.disk_cache",
+    # Importable, and not in __all__, which is held to its present size.
+    "compile_c_bundle": "loopty.backends.c_bundle",
     "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.backends.wasm",
     "compile_wasm_module": "loopty.backends.wasm",
@@ -448,6 +450,7 @@ if TYPE_CHECKING:
     type Real = float
 
     from loopty._skill import skill_path
+    from loopty.backends.c_bundle import compile_c_bundle as compile_c_bundle
     from loopty.backends.compiled import Rows
     from loopty.backends.device_contract import invalidate_checked
     from loopty.backends.disk_cache import (

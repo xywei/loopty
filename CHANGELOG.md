@@ -8,6 +8,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **Sparse and scaled tables in a kernel** (#858, #879).
+  `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
+  the table `W` that matter, column by column, and
+  `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
+  two and gives the scales back in the kernel. The rest of the kernel stays. A
+  kernel that reads the table in a way the step does not know is refused, with the
+  form to write. `check_conditioning` and `check_sparse_pack` report on a table,
+  each in its own number type (docs/derive.md).
 - **`schedule.certify()` proves that a schedule does what its kernel says, for all
   sizes** (#836, #853, `docs/lean-meaning.md`). isl proposes a certificate, and Lean
   checks it. Splits, tiles, interchanges, skews, fused loops, `unroll`, `simd` and
@@ -32,19 +40,51 @@ All notable changes to loopty are recorded here. The format follows
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
+- **A compile-time size in array annotations, without silencing a checker** (#863,
+  `docs/typing.md`): name it with `dims`, and give its value where it is a parameter,
+  `tile_b: Const[int] = 8`. CI reads an example with ruff, basedpyright and mypy.
+- **`compile_c_bundle([first, second])` compiles many schedules into one C library**
+  (#863, `docs/host.md`), several at a time, and returns a handle for each, as
+  `compile_c()` does. Every kernel keeps its own flags. The library is kept on disk.
 
 - **`Pipeline.audit_conditioning()` finds tables of two stages whose scales fight each
   other, and `Pipeline.equilibrate_edges()` moves powers of two between them** (#864,
   `docs/pipelines-and-quantization.md`). The buffer in between then holds numbers of an
   ordinary size, which keeps digits in `float32`. The results are the same bits as long
   as nothing overflows or is subnormal. Pass `magnitudes=` to have that checked.
+- **A register tile that does not fit in a GPU thread is named before it is compiled**
+  (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
+  estimate), and a thread has 255.` `outer_product_tile` warns by default,
+  `on_spill="refuse"` makes it an error, and `on_spill="shrink"` takes a tile that fits.
+  `assert_zero_spills(ask_compiler=True)` reads what `ptxas` or `clang` reports.
 - **The barriers of an emitted Hopper kernel are checked** (#861, `docs/cuda.md`).
   `loopty.verify.mbarrier` describes who arrives and who waits. The CUDA loops are
   printed from that description, and the description is checked for hangs, for tiles
   that are read too early and for tiles that are overwritten too early.
+- **`Schedule.use_tensor_core(kernel.c)` computes a sum of products of bytes with
+  AVX-512 VNNI** (#861, `docs/host-vectors.md`). The result is the kernel's own to the
+  last bit, for every mix of `int8` and `uint8`, and a processor without the instruction
+  runs a plain loop. A kernel that means something else is refused: `the sum is taken in
+  int16, as NumPy does for these numbers, and vpdpbusd adds in int32.`
 
 ### Changed
 
+- **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
+  WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
+  kernel with several statements, for a batch in `float16` and for a sum of other terms,
+  and the program stayed the plain loop. `warps` and `stages` had no effect. A tile of
+  `bfloat16` over `float16` arrays, or over arrays of two types, was recorded as well.
+  Each is an error now, which says what to write instead.
+- **`diff_roofline` speaks of a spill only where the registers do not fit** (#861). It
+  took more than 128 for a risk; a GPU thread has 255.
+- **An array of another shape than its type states is refused** (#863), by the native
+  run and by `compile_c()`, as `compiled()` did already:
+  `shape mismatch: x has extent 16 on its axis 1, and its type states 8 (with tile_b=8)`.
+  A handle of `compile_c()` also refuses a name that the kernel has not, and another
+  value of a `Const` than it was compiled with.
+- **The estimate of registers knows the width of a number** (#861). A `float64` counts
+  as two registers and a `complex128` as four. Before, a 4 x 4 x 2 and a 16 x 8 tile
+  got the same number, for `float32` and `float64` alike.
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
   wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
   does not help: a loop that changes an array it reads, beside a condition with another
@@ -52,6 +92,23 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`mma_tile` over `float32` arrays makes a program** (#804). The step was accepted,
+  and `emit_code` then failed. The factors are rounded to `float16` or `bfloat16`, and
+  the ledger says so.
+- **The import lines in the documentation work** (`docs/roofline.md`,
+  `docs/migrate.md`). `from loopty import assert_zero_spills` was one that did not; the
+  contracts are in `loopty.verify.contracts`. A test runs the import lines of every page.
+- **`compile_c()` read past the end of an array that was shorter than its type states**
+  (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
+- **A `Const[int]` in an element type or a domain has its value there** (#863). An index
+  array of `Fin[tile_b]` was not checked at the call, and `Where[i : Fin[tile_b], ...]`
+  asked for the size again.
+- **A kernel annotated with `Annotated[Arr, ...]` is kept for the next process** by
+  `kernel.compile_c()` (#863). It was checked and compiled again in each.
+- **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
+  `nvcc` got neither the host compiler that loopty builds with nor the architecture of
+  the schedule. The report now has a `failure`, and `zero_spills` is `None` where
+  there is no report.
 - **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
   `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
   consumers waited for ever. It now also arrives. The kernel also lacked
@@ -203,14 +260,6 @@ stands beside a large one (#852).
 - **Unified local arrays, stack-overflow guard, & static-typing ergonomics** (#717, #720, #744):
   - Added `loopty.local(...)` unified local-array declarations with automatic heap promotion when static stack usage exceeds 256 KiB.
   - Added `Annotated[Arr, ...]` kernel annotation support and `docs/typing.md` for clean static checking under `ruff`, `basedpyright`, and `mypy` without config overrides.
-- **Sparse and scaled tables in a kernel.**
-  `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
-  the table `W` that matter, column by column, and
-  `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
-  two and gives the scales back in the kernel. The rest of the kernel stays. A
-  kernel that reads the table in a way the step does not know is refused, with the
-  form to write. `check_conditioning` and `check_sparse_pack` report on a table,
-  each in its own number type (docs/derive.md).
 - **Models of the plans that use memory again** (#754, #809, `docs/plan-models.md`).
   `verified/plan_models.py` writes a small TLA+ model from a work group with
   barriers, the arena of a pipeline, an out-of-core stream or a ring buffer. TLC
