@@ -333,18 +333,20 @@ def test_a_damaged_library_is_built_again(
 
 def test_without_a_cache_on_disk(fresh, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOOPTY_NO_DISK_CACHE", "1")
-    given = arguments("four", 7)
-    compile_c_bundle(schedules())["four"](**given)
-    np.testing.assert_allclose(given["y"], given["x"].sum(1))
+    # Kernels of its own: one first used without a cache is never kept later.
+    of_size = {str(k): Schedule(sized.specialize(size=k)) for k in (5, 6)}
+    x, y = np.arange(12.0).reshape(2, 6), np.zeros(2)
+    compile_c_bundle(of_size)["6"](x=x, y=y)
+    np.testing.assert_array_equal(y, x.sum(1))
 
 
 def test_a_kernel_kept_after_a_bundle_is_found_again(fresh) -> None:
     compile_c_bundle([Schedule(turned), Schedule(counted)])
     for each in (turned, counted):
-        each.compile_c()
+        made = each.compile_c()
         fresh()
         kept = each.kept_c()
-        assert kept is not None
+        assert kept is not None, made.startup
         given = arguments(each.__name__, 5)
         expected = arguments(each.__name__, 5)
         kept(**given)
@@ -353,8 +355,10 @@ def test_a_kernel_kept_after_a_bundle_is_found_again(fresh) -> None:
 
 
 def test_threads_that_ask_at_once(fresh) -> None:
+    ours = schedules()  # one thread reads the kernels, and four compile them
+
     def ask(_k: int) -> bytes:
-        bundle = compile_c_bundle(schedules(), jobs=1)
+        bundle = compile_c_bundle(ours, jobs=1)
         given = arguments("nine", 7)
         bundle["nine"](**given)
         return given["y"].tobytes()
