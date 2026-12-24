@@ -119,6 +119,57 @@ class _TracedFin(FinType):
             tracer.leave_loop(owner, frame)
 
 
+class _LoopFin(_TracedFin):
+    """``Fin.loop(n)``: a loop in the kernel, which may also run downward."""
+
+    def __reversed__(self):
+        """``n - 1, ..., 0``. The loop counts its steps up, as every loop does."""
+        from loopty.ir.trace import current_tracer
+
+        if current_tracer() is None:
+            return iter(range(self.bound)[::-1])
+        return _Downward(self)
+
+
+class _Downward:
+    """The iterator of ``reversed(Fin.loop(n))`` in a trace: one generic point."""
+
+    def __init__(self, domain: _LoopFin) -> None:
+        self.domain = domain
+        self.done = False
+
+    def __iter__(self) -> _Downward:
+        return self
+
+    def __next__(self) -> Any:
+        from lanky.terms import current_trace
+
+        from loopty.ir.trace import (
+            TraceError,
+            _location,
+            _loop_targets,
+            current_tracer,
+        )
+
+        tracer = current_tracer()
+        frame = sys._getframe(1)
+        if self.done:
+            tracer.leave_loop(self, frame)
+            raise StopIteration
+        self.done = True
+        if current_trace() is not None:
+            raise TraceError(
+                f"a sum at {_location(frame)} runs over a reversed loop, and a sum "
+                "has no direction: write it without reversed()"
+            )
+        names = _loop_targets(frame)
+        bound = self.domain.bound
+        guard = tracer.guard()
+        count = bound if guard is None else prim.If(guard, bound, 0)
+        step = tracer.enter_loop(count, names[0] if names else None, self, frame)
+        return bound - 1 - step
+
+
 class _UnrolledFin(FinType):
     """``Fin[4]`` written in a kernel body: Python walks its points.
 
@@ -162,9 +213,9 @@ class Fin(metaclass=_FinMeta):
         if isinstance(bound, Integral) and not isinstance(bound, bool):
             if bound < 0:
                 raise ValueError("Fin.loop needs a nonnegative count")
-            return _TracedFin(int(bound))
+            return _LoopFin(int(bound))
         if isinstance(bound, prim.ExpressionNode):
-            return Fin[bound]
+            return Fin[bound] if _open_tracer() is None else _LoopFin(bound)
         raise TypeError("Fin.loop needs an integer or symbolic count")
 
     @staticmethod

@@ -1435,7 +1435,8 @@ class _Check:
                         break
                     stored = now.range().subtract(copies.domain())
                     now = now.intersect_range(stored).union(through)
-            place = _loops_map(names, domain, [env[loop] for loop in loops])
+            # b[0] is b[p] only where p is 0, and never b[p + 1]: no size is negative
+            place = _loops_map(names, self.sized(domain), [env[loop] for loop in loops])
             if not place.apply_range(then).is_subset(now.apply_range(acts)):
                 raise self.refuse(
                     f"{name} reads {after}, where another value has replaced the one "

@@ -333,7 +333,10 @@ def test_ring_buffer_3d_plane_compaction_op3_to_op2() -> None:
     np.testing.assert_allclose(out_mod, out_ref, atol=1e-14)
 
     # Also verify Wasm & OpenCL emission work on modulo ring buffer
-    assert "loopty_mod_int64" in emit_wasm_c(s_mod)
+    # The numerators count from 0, so no call that handles a negative one is needed.
+    c_wasm = emit_wasm_c(s_mod)
+    assert meta.ring_buffer_name in c_wasm
+    assert "loopty_mod_int64" not in c_wasm
     s_cl = Schedule(plane_3d_rec, target="opencl").ring_buffer("u", "k", mode="modulo")
     assert meta.ring_buffer_name in emit_code(s_cl)
 
@@ -364,7 +367,8 @@ def test_ring_buffer_window5_modulo_allowed_registers_refused() -> None:
 
 
 def test_ring_buffer_refuses_too_small_window() -> None:
-    with pytest.raises(IllegalCast, match="exceeds window - 1"):
+    said = r"reads u\[i, k - 2\], which was stored 2 steps back"
+    with pytest.raises(IllegalCast, match=said):
         Schedule(cheb_rec, target="c").ring_buffer("u", "k", window=2)
 
 
@@ -384,7 +388,7 @@ def test_ring_buffer_refuses_evicted_post_loop_read() -> None:
 
 
 def test_ring_buffer_refuses_caller_output_parameter() -> None:
-    with pytest.raises(IllegalCast, match="caller-visible"):
+    with pytest.raises(IllegalCast, match="nothing in loop 'k' stores into it"):
         Schedule(cheb_rec, target="c").ring_buffer("out", "k")
 
 

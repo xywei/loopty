@@ -115,6 +115,9 @@ to hand-tuning or benchmarking.
   `.interchange`, `.fuse`, `.contract`, `.cache_local`, `.running`,
   `.split_reduce`, `.vectorize`, `.unroll`, `.parallel_for`, `.parallel_reduce`,
   `.precision`, `.quantize`, `.tile_waterfall`, `.specialize_when`, `.compile_c`.
+- Write a recurrence over an array that keeps every value, upward or with
+  `for k in reversed(c.dom)`, start values in front of the loop. `.ring_buffer(k.b, k.k)`
+  keeps the last few in registers. Then `.simd` the lane loops and read the assembly.
 - Refine `Real`-polymorphic kernels and pipelines via checked
   `sched.precision("fp16", accum="fp32", bounds=..., tol=...)` or
   `pipe.precision("auto", tol=1e-5, bounds=...)` and inspect

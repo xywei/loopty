@@ -199,6 +199,22 @@ class SymDom:
             return _DomIterator(self)
         return _PieceIterator(self, pieces)
 
+    def __reversed__(self) -> _DomIterator:
+        """One generic point of a loop that runs from the last point to the first.
+
+        The loop counts its steps ``k = 0, 1, ...`` as every loop does, and the body
+        gets the index ``size - 1 - k``.
+        """
+        where = _location(sys._getframe(1))
+        self.array.tracer._check_scoped_live(self.array.name, where)
+        if self.array.type.domain is not None:
+            raise TraceError(
+                f"reversed({_domain_text(self)}) at {where}: {self.array.name} is "
+                "an array over a domain with conditions, and a downward loop needs "
+                "an axis with a size. Count up, and write the index in the body"
+            )
+        return _DomIterator(self, down=True)
+
     def __len__(self) -> int:
         """Refuse: the extent is symbolic, unless these are a union's pieces."""
         self.array.tracer._check_scoped_live(
@@ -279,10 +295,11 @@ def _open_levels(
 class _DomIterator:
     """The iterator of a symbolic domain: exactly one generic point."""
 
-    __slots__ = ("dom", "done", "levels", "loop")
+    __slots__ = ("dom", "done", "down", "levels", "loop")
 
-    def __init__(self, dom: SymDom) -> None:
+    def __init__(self, dom: SymDom, down: bool = False) -> None:
         self.dom = dom
+        self.down = down
         self.done = False
         self.loop = False
         self.levels = 1
@@ -306,6 +323,12 @@ class _DomIterator:
         self.done = True
         frame = sys._getframe(1)
         binder_trace = current_trace()
+        if self.down and binder_trace is not None:
+            raise TraceError(
+                f"a sum at {_location(frame)} runs over "
+                f"reversed({_domain_text(self.dom)}), and a sum has no direction: "
+                f"write it over {_domain_text(self.dom)}"
+            )
         if binder_trace is not None:
             # lanky is driving a generator expression: this is a reduction
             # binder, and lanky names it after the source's loop target.
@@ -338,6 +361,17 @@ class _DomIterator:
             )
         self.loop = True
         names = _loop_targets(frame)
+        if self.down:
+            if names is not None and len(names) > 1:
+                raise TraceError(
+                    f"'for {', '.join(names)} in reversed({_domain_text(self.dom)})' "
+                    f"at {_location(frame)} binds {len(names)} names, and a downward "
+                    "loop runs over one axis: write one loop per axis"
+                )
+            step = tracer.enter_loop(
+                self.dom.bound, names[0] if names else None, self, frame
+            )
+            return self.dom.size - 1 - step
         if names is not None and len(names) > 1:
             refused = _tuple_loop_message(self.dom, names, _location(frame))
             if refused is not None:
