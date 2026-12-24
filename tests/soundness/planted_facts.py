@@ -464,6 +464,7 @@ ELSEWHERE: dict[str, str] = {
         "test_oracle.py::test_a_refutation_over_a_wide_domain_names_what_was_left_out",
     "overwrites": "test_overwritten_locals.py::"
         "test_a_cast_that_changes_what_a_read_sees_is_refused",
+    "packed-rows": "test_packed_triangles.py::test_a_wrong_running_sum_is_refused",
     "pipeline": "test_pipeline.py::test_bug_stage_count_off_by_one",
     "postcondition":
         "test_travel.py::test_a_false_postcondition_is_refuted_by_a_native_run",
