@@ -71,6 +71,17 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`compile_c()` read past the end of an array that was shorter than its type states**
+  (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
+- **A `Const[int]` in an element type or a domain has its value there** (#863). An index
+  array of `Fin[tile_b]` was not checked at the call, and `Where[i : Fin[tile_b], ...]`
+  asked for the size again.
+- **A kernel annotated with `Annotated[Arr, ...]` is kept for the next process** by
+  `kernel.compile_c()` (#863). It was checked and compiled again in each.
+- **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
+  `nvcc` got neither the host compiler that loopty builds with nor the architecture of
+  the schedule. The report now has a `failure`, and `zero_spills` is `None` where
+  there is no report.
 - **A repacked kernel ran its statements in another order** (#870).
   `RowBlockLayout.remap_kernel` gave each statement of a loop a loop of its own, so
   `y[i] = a[i, 0] + z[i]; z[i + 1] = 2 * y[i]` read values of `z` that were not there
@@ -84,17 +95,6 @@ All notable changes to loopty are recorded here. The format follows
   stage now runs whole.
 - Both checks are the one that schedule steps have (`loopty.schedule.rewrites`): isl
   compares the new kernel with the old one, and a difference is refused.
-- **`compile_c()` read past the end of an array that was shorter than its type states**
-  (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
-- **A `Const[int]` in an element type or a domain has its value there** (#863). An index
-  array of `Fin[tile_b]` was not checked at the call, and `Where[i : Fin[tile_b], ...]`
-  asked for the size again.
-- **A kernel annotated with `Annotated[Arr, ...]` is kept for the next process** by
-  `kernel.compile_c()` (#863). It was checked and compiled again in each.
-- **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
-  `nvcc` got neither the host compiler that loopty builds with nor the architecture of
-  the schedule. The report now has a `failure`, and `zero_spills` is `None` where
-  there is no report.
 - **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
   `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
   consumers waited for ever. It now also arrives. The kernel also lacked
