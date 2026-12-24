@@ -57,7 +57,7 @@ A `SoundnessTier` says what kind of rewrite a step is. It does not say that the 
 | --- | --- | --- |
 | **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Clifford blade pruning. | isl decides where the kernel reads and stores. SymPy simplifies the built-in recurrences, or the numbers are compared on drawn inputs. |
 | **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | isl decides where the kernel reads and stores, and the numbers are compared on drawn inputs. The error bounds are from the literature (Higham) and are not checked. |
-| **`BOUNDED_APPROX`** | An approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | For minimax, Padé and Newton, interval arithmetic encloses the error of a built-in function. For a function of your own the error is estimated from samples. Other bounds are assumed. |
+| **`BOUNDED_APPROX`** | An approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | For minimax, Padé and Newton, interval arithmetic encloses the error of a built-in function. For a function of your own the error is estimated from samples. If it comes with an `interval_func`, the bound is assumed, because nothing checks that enclosure. Other bounds are assumed too. |
 
 ### What a step says it knows
 
@@ -70,10 +70,15 @@ those of [the glossary](glossary.md):
 | `decided` | A procedure settled the claim, such as interval arithmetic for an error bound, or a comparison of all entries of a table. |
 | `decided (heuristic)` | SymPy simplified the difference to zero, for the degrees that the fact names. |
 | `tested` | Two kernels gave the same numbers on a few drawn inputs, or an error was estimated from samples. An estimate is printed as `max_abs~1.2e-07 (estimated)`, and it is no bound. |
-| `assumed` | Nothing checked it here. The formula or the bound is from the literature, from your own `RecurrenceFamily`, or written down by Loopty. |
+| `assumed` | Nothing checked it here. The formula or the bound is from the literature, from your own `RecurrenceFamily` or `interval_func`, or written down by Loopty. A changed copy of a built-in family counts as your own. |
 
 isl decides where a derived kernel reads and stores. That is a fact of its own
 (`derive-cells`), and it says nothing of the identity behind the step.
+
+Some steps check a side quantity and never run the kernel. `golub_welsch` compares the
+sum of the weights, `christoffel_darboux` the recurrence coefficients, `olver` its
+truncation error, and `equilibrate(matrix=...)` and `sparse_matvec` the entries of the
+matrix. That check is a fact of its own. The step is assumed.
 
 The algebra of a transform such as `gauss_3m`, `kahan_heron` or `symmetric` is an identity
 that Loopty writes down. Loopty runs both kernels on a few drawn inputs, and the step is

@@ -1015,7 +1015,7 @@ def newton_refine(
                 f"{op} by {steps} {method} steps from a seed",
                 cert_bound,
                 (lo, hi),
-                sampled=False,
+                source="enclosed",
             ),
         ),
         adjust=_drawn_inside(arg_expr, (lo, hi)),
@@ -1107,36 +1107,68 @@ def _resolve_approx_func(
 #: How many points stand in for a domain, for a callable without an enclosure.
 _SAMPLES = 4097
 
+#: Where an error bound comes from: loopty's own enclosure of a built-in function,
+#: an ``interval_func`` that the caller gives, or samples. With each, the name of the
+#: number in the provenance and what found it.
+_BOUND_FROM = {
+    "enclosed": ("certified_max_error", "mean_value_dual_interval"),
+    "given": ("claimed_max_error", "the caller's interval_func"),
+    "sampled": ("estimated_max_error", "samples"),
+}
+
+
+def _bound_from(func: Any, dual_fn: Any) -> str:
+    """Which of :data:`_BOUND_FROM` the bound for ``func`` is."""
+    if dual_fn is None:
+        return "sampled"
+    return "enclosed" if isinstance(func, str) else "given"
+
 
 def _error_fact(
     name: str, term: Any, what: str, bound: float, domain: tuple[float, float],
-    *, sampled: bool,
+    *, source: str,
 ) -> Any:
-    """The fact of an error bound: enclosed by intervals, or estimated from samples."""
+    """The fact of an error bound, which is as good as its ``source``.
+
+    Interval arithmetic decides it for a built-in function. With an enclosure that the
+    caller gives, the bound is ``assumed``, as the word of a caller's verifier is.
+    """
     from lanky.ledger import Fact, Status
 
     lo, hi = domain
     where = f"on [{lo}, {hi}], in exact arithmetic"
-    if sampled:
+    given: dict[str, Any] = {}
+    status, decided_by = Status.DECIDED, "interval arithmetic"
+    if source == "sampled":
+        status, decided_by = Status.TESTED, f"{_SAMPLES} samples"
         words = (
             f"{what} is off by about {bound:.3e} {where}: estimated from {_SAMPLES} "
             "samples, which is no bound"
         )
+    elif source == "given":
+        status, decided_by = Status.ASSUMED, None
+        given["reason"] = "the enclosure came with the function, and nothing checks it"
+        words = (
+            f"{what} is off by at most {bound:.3e} {where}, only if the interval_func "
+            f"encloses the function: assumed, {given['reason']}"
+        )
     else:
         words = (
-            f"{what} is off by at most {bound:.3e} {where}, if the enclosure of the "
-            "function holds. For a built-in function it trusts the math library to a "
-            "few units in the last place"
+            f"{what} is off by at most {bound:.3e} {where}. This trusts the math "
+            "library to a few units in the last place"
         )
     return Fact(
         id=f"derive-bound:{name}:{term.name}",
         kind="derive-bound",
         statement=f"{words}. Rounding in the kernel is not counted",
-        status=Status.TESTED if sampled else Status.DECIDED,
-        decided_by=f"{_SAMPLES} samples" if sampled else "interval arithmetic",
+        status=status,
+        decided_by=decided_by,
         provenance={
-            ("estimated_max_error" if sampled else "certified_bound"): bound,
+            ("certified_bound" if source == "enclosed" else _BOUND_FROM[source][0]): (
+                bound
+            ),
             "domain": domain,
+            **given,
         },
         where=term.where or "<derive>",
         owner=term.name,
@@ -1210,9 +1242,9 @@ def minimax_approx(
     ``L_inf`` error on ``domain`` is ``<= tol``. Refuses cleanly with
     :class:`ApproximationCertificationError` if ``max_degree`` does not reach ``tol``.
 
-    Intervals enclose the error of a built-in ``func``, and of a callable that comes
-    with an ``interval_func``. The error of any other callable is estimated from
-    samples, and is no bound.
+    Intervals enclose the error of a built-in ``func``. For a callable that comes with
+    an ``interval_func`` the bound is assumed, since nothing checks that enclosure. The
+    error of any other callable is estimated from samples, and is no bound.
     """
     if eval_scheme not in ("horner", "estrin"):
         raise DerivationError(
@@ -1230,6 +1262,7 @@ def minimax_approx(
         )
 
     label, scalar_fn, dual_fn = _resolve_approx_func(func, interval_func)
+    source = _bound_from(func, dual_fn)
 
     chosen_deg: int | None = None
     chosen_coeffs: np.ndarray | None = None
@@ -1426,14 +1459,10 @@ def minimax_approx(
         "domain": (lo, hi),
         "shift": chosen_shift,
         "coefficients": tuple(float(c) for c in chosen_coeffs),
-        ("certified_max_error" if dual_fn is not None else "estimated_max_error"): (
-            chosen_bound
-        ),
+        _BOUND_FROM[source][0]: chosen_bound,
         "requested_tol": tol,
         "worst_subinterval": chosen_worst,
-        "certification_method": (
-            "mean_value_dual_interval" if dual_fn is not None else "samples"
-        ),
+        "certification_method": _BOUND_FROM[source][1],
         "dtype": dtype_label,
         "unit_roundoff": u,
     }
@@ -1455,7 +1484,7 @@ def minimax_approx(
                 f"the polynomial of degree {chosen_deg} for {label}",
                 chosen_bound,
                 (lo, hi),
-                sampled=dual_fn is None,
+                source=source,
             ),
         ),
         adjust=_drawn_inside(arg_expr, (lo, hi)),
@@ -1565,8 +1594,9 @@ def pade_approx(
 
     Outward-rounded interval arithmetic shows that the denominator does not vanish
     (``|Q_n(x)| >= delta > 0``), and that ``||f - P_m/Q_n||_inf <= tol`` for a built-in
-    ``func`` or one with an ``interval_func``. The error of any other callable is
-    estimated from samples, and is no bound.
+    ``func``. For a callable that comes with an ``interval_func`` the bound is assumed,
+    since nothing checks that enclosure. The error of any other callable is estimated
+    from samples, and is no bound.
     """
     if num_deg < 0 or den_deg < 1 or num_deg > 16 or den_deg > 16:
         raise DerivationError(
@@ -1583,6 +1613,7 @@ def pade_approx(
         )
 
     label, scalar_fn, dual_fn = _resolve_approx_func(func, interval_func)
+    source = _bound_from(func, dual_fn)
     p_coeffs, q_coeffs, shift = _fit_rational_sk(scalar_fn, (lo, hi), num_deg, den_deg)
 
     # 1. Certify |Q(x)| >= delta > 0 across entire domain
@@ -1724,9 +1755,7 @@ def pade_approx(
         "num_coeffs": tuple(float(c) for c in p_coeffs),
         "den_coeffs": tuple(float(c) for c in q_coeffs),
         "certified_min_abs_denominator": min_den,
-        ("certified_max_error" if dual_fn is not None else "estimated_max_error"): (
-            cert_bound
-        ),
+        _BOUND_FROM[source][0]: cert_bound,
         "requested_tol": tol,
         "worst_subinterval": worst_iv,
         "dtype": dtype_label,
@@ -1751,7 +1780,7 @@ def pade_approx(
                 f"least {min_den:.3e} in size,",
                 cert_bound,
                 (lo, hi),
-                sampled=dual_fn is None,
+                source=source,
             ),
         ),
         adjust=_drawn_inside(arg_expr, (lo, hi)),

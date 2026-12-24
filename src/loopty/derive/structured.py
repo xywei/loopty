@@ -1904,11 +1904,12 @@ def _packed_values(
     old: Any,
     new: Any,
     packed: PackedSparseBlock,
-    *,
-    measured: float | None = None,
 ) -> Any:
-    """What a comparison says of the numbers a kernel over packed rows computes."""
-    from loopty.derive.accuracy import _values_fact
+    """What a comparison says of the numbers a kernel over packed rows computes.
+
+    Without an ``old`` kernel only the entries were compared, and it is assumed.
+    """
+    from loopty.derive.accuracy import _ENTRIES_ONLY, _values_fact
 
     dropped = max(packed.max_col_rel_err, packed.frobenius_rel_err)
     return _values_fact(
@@ -1918,8 +1919,8 @@ def _packed_values(
         f"{new.name} multiplies by the entries that are kept",
         {"mode": packed.mode},
         {"term": None, "where": new.where or "<derive>", "owner": new.name},
-        measured,
         slack=dropped * packed.shape[1],
+        not_compared=_ENTRIES_ONLY if old is None else "",
     )
 
 
@@ -1996,9 +1997,7 @@ def sparse_matvec(
         metadata=meta,
         claims=(
             packed.certificate,
-            _packed_values(
-                "sparse_matvec", None, kern.term, packed, measured=bound
-            ),
+            _packed_values("sparse_matvec", None, kern.term, packed),
         ),
     )
     return DerivedKernel(

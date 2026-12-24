@@ -21,7 +21,7 @@ from soundness.transforms import public_methods
 pytest.importorskip("loopy")
 
 #: Kinds whose false statement passes today, with the issue.
-OPEN_FACTS = {"golub-welsch-gauss-rule": 774}
+OPEN_FACTS: dict[str, int] = {}
 
 
 def cases(table, open_issues) -> list:

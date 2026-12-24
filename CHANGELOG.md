@@ -116,15 +116,20 @@ All notable changes to loopty are recorded here. The format follows
   - Formulas from the literature were recorded as decided, proved or certified, and are
     `assumed` now where nothing checks them: the predicates, transforms, integrators,
     structured solvers, special-function reductions and series accelerations.
-  - What was compared on drawn inputs or at sample points is `tested`: `golub_welsch`,
-    `christoffel_darboux`, `olver`, `pde_taylor`, regime stitching, a sparse pack within
-    a tolerance, `equilibrate` with `radix2=False`, and the numbers of a derived kernel.
+  - What was compared on drawn inputs or at sample points is `tested`: `pde_taylor`,
+    regime stitching, a sparse pack within a tolerance, the entries that `equilibrate`
+    scales with `radix2=False`, and the numbers of a derived kernel.
+  - `golub_welsch`, `christoffel_darboux`, `olver`, `sparse_matvec` and `equilibrate` of
+    a `matrix=` or a `pair=` check a side quantity and never run the kernel. That check
+    is a fact of its own, and the step is `assumed`.
   - An error bound of a function of your own is estimated from samples. It is `tested`,
-    prints as `max_abs~1.2e-07 (estimated)`, and is no bound. Interval arithmetic still
-    decides the bound of a built-in function.
+    prints as `max_abs~1.2e-07 (estimated)`, and is no bound. With an `interval_func` of
+    yours the bound is `assumed`, because nothing checks that enclosure. Interval
+    arithmetic still decides the bound of a built-in function.
   - What SymPy simplified is `decided (heuristic)`. A `RecurrenceFamily` without a
-    verifier, or with one of your own, is `assumed`. `verify="lean"` finds an induction
-    certificate and says that Lean did not run on it.
+    verifier, with one of your own, or that is a changed copy of a built-in one, is
+    `assumed`. `verify="lean"` finds an induction certificate and says that Lean did not
+    run on it.
   - `equilibrate` with powers of two compares every entry, and is decided and not proved.
   - That isl decides where a derived kernel reads and stores is a fact of its own
     (`derive-cells`), and does not stand for the identity.
@@ -139,7 +144,9 @@ All notable changes to loopty are recorded here. The format follows
   one that you trust, and then give `derivation.facts` as the second argument to accept
   it. In the provenance, `certified_linf_bound` is `exact_linf_bound`, and
   `certified_error` and the `certified_max_error` of a sampled function are
-  `estimated_error` and `estimated_max_error`.
+  `estimated_error` and `estimated_max_error`. With an `interval_func` of yours,
+  `certified_max_error` is `claimed_max_error`. The `certified_bound` in the fact of the
+  bound has these new names in the same two cases.
 - **A streaming step whose claim cannot be looked up is refused.** The claim fell out of
   what the step rests on before, without a word. The message names the claim and the
   package that should have it.
