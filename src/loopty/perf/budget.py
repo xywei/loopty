@@ -356,6 +356,7 @@ def _profile_pipeline_stages(
     from loopty.ir.term import ArrType
     from loopty.perf.cost_model import analyze_schedule
     from loopty.pipeline import _binding_target, _estimate_term_work
+    from loopty.pipeline.arena import _sizes_at
 
     # Compute exact scratch arena bytes via Pipeline.arena_plan
     try:
@@ -397,12 +398,7 @@ def _profile_pipeline_stages(
             loop_mult *= _loop_trip_count(lp, hints)
 
         smap = pipeline._stage_size_maps.get(flat.index, {})
-        eff_hints = dict(hints)
-        for sp, cp in smap.items():
-            if cp in hints:
-                eff_hints[sp] = hints[cp]
-            elif cp.isdigit():
-                eff_hints[sp] = int(cp)
+        eff_hints = {**hints, **_sizes_at(smap, hints)}
 
         # Cross-check with cost_model.analyze_schedule on the stage schedule
         # (validates Wasm/CPU/GPU schedule cost metadata; exact active work
