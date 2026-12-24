@@ -37,8 +37,8 @@ Rather than exposing dozens of flat methods, `Derivation` organizes every mathem
 | --- | --- | --- | --- |
 | 1 | **`.evaluate(target, ..., method=...)`** | `horner`, `estrin`, `paterson_stockmeyer`, `horner_derivs`, `clenshaw`, `lentz`, `barycentric`, `decasteljau` | Polynomials, orthogonal series, continued fractions, splines |
 | 2 | **`.recurrence(target, axis, family=..., solver=...)`** | `auto`, `up`, `miller`, `olver`; `PDEOperator` multi-index Taylor recurrences | Bessel, Legendre, Chebyshev, Fourier, PDE multipole expansions |
-| 3 | **`.stabilize(target=None, method=...)`** | `auto`, `two_sum`, `two_prod`, `compensated_sum`, `dot2`, `kahan_fma`, `cancellation`, `cody_waite`, `double_double`, `shewchuk`, `log_semiring`, `qr_least_squares`, `welford`, `online_softmax`, `erfcx` | Catastrophic cancellation, exact geometric predicates, ill-conditioned sums |
-| 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce` | Certified fast transcendentals, inverse roots, regime-stitched specials |
+| 3 | **`.stabilize(target=None, method=...)`** | `auto`, `two_sum`, `two_prod`, `compensated_sum`, `dot2`, `kahan_fma`, `cancellation`, `cody_waite`, `double_double`, `shewchuk`, `log_semiring`, `qr_least_squares`, `welford`, `online_softmax`, `erfcx`, `equilibrate` | Catastrophic cancellation, exact geometric predicates, ill-conditioned sums, 0-ULP diagonal equilibration |
+| 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce`, `sparsify` | Certified fast transcendentals, inverse roots, regime-stitched specials, verified sparse-operator compression |
 | 5 | **`.factor(target, method=...)`** | `symmetric`, `complex_split`, `gauss_3m`, `winograd`, `karatsuba`, `butterfly`, `real_fft`, `two_real_fft`, `dct_via_fft`, `bluestein`, `wavelet_lifting`, `christoffel_darboux`, `addition_theorem`, `ozaki`, `regge_racah` | $2^d\times$ symmetry folding, SoA complex SIMD, INT8-to-FP64 Ozaki DGEMM |
 | 6 | **`.accelerate(target, method=...)`** | `euler`, `aitken`, `wynn`, `levin_u`, `richardson`, `euler_maclaurin`, `poisson_ewald` | Slowly convergent series, lattice sums, extrapolation |
 | 7 | **`.reduce_domain(target, rule=...)`** | `kummer`, `pfaff`, `euler_2f1`, `reflection`, `duplication`, `agm`, `carlson`, `exp_scale` | Hypergeometric/elliptic/special-function argument reduction |
@@ -109,6 +109,24 @@ assert orient.evidence.verified and orient.evidence.refuted_count == 0
 Use it for a product whose entries are of similar size in each row of `A` and each column of `B`, on hardware that is fast with small integers, or with 10 slices where large terms cancel. Entries much smaller than the largest of their row or column are cut off: 8 slices keep 56 bits below the largest one.
 
 The error is at most `max_error_bound * K * max|A[i, :]| * max|B[:, j]|` for a sum of `K` terms, where nothing over- or underflows. It is not relative to the result: `[1, 1e-20] @ [1e-20, 1]` gives 0. The matrix product that `compile_c()` calls refuses a NaN or an infinity. The code of the derived kernel gives a result that is not finite.
+
+### 4. Verified Sparse-Operator Compression, Conditioning Audits & Radix-2 Equilibration
+
+Absolute thresholding (e.g., `|A| > 1e-14`) silently zeroes out small-norm columns in high-degree operators (such as `1/p!` Taylor tables spanning `1.0` down to `1e-24`). Three composable primitives catch and prevent silent mode truncation:
+
+- **`pack_sparse_verified(matrix, tol=1e-14, mode="relative")`** (`loopty.derive.structured`, also `derive(k).approximate(..., method="sparsify")`): compresses a 2D operator using column-relative L2 error (`mode="relative"`, default, `BOUNDED_APPROX`), exact structural retention (`mode="structural"`, `EXACT`), `row_relative`, or `frobenius`, and refuses with `SparseCompressionError` whenever any nonzero column would be dropped (`allow_dropped_columns=False`).
+- **`check_conditioning(matrix_or_tables)` & `check_sparse_pack(dense, val, col, tol=1e-14)`** (`loopty.verify.precision`, also `d.audit(check_conditioning=True)`): reports dead columns/rows, column/row dynamic range, `cond_2`, subnormal/underflow hazards for `fp16`/`fp32`/`fp64`, and recommended radix-2 equilibration scales.
+- **`equilibrate_operator(A, radix2=True)` & `equilibrate_operator_pair(B, A, radix2=True)`** (`loopty.derive.accuracy`, also `derive(k).stabilize(..., method="equilibrate")`): exact (`SoundnessTier.EXACT`) diagonal scale rebalancing — using geometric-mean power-of-2 scales `d_j = 2^round(log2(sqrt(||A[j,:]|| / ||B[:,j]||)))` for **0-ULP** floating-point scaling of composed operators `B @ A = (B @ diag(d)) @ (diag(1/d) @ A)`.
+
+```python
+from loopty.derive import equilibrate_operator_pair, pack_sparse_verified
+from loopty.verify import check_conditioning, check_sparse_pack
+
+eq = equilibrate_operator_pair(B, A, radix2=True)          # 0-ULP exact rebalancing
+assert check_conditioning(eq.A_scaled).ok
+packed = pack_sparse_verified(A, tol=1e-14, mode="relative")
+assert check_sparse_pack(A, packed.val, packed.col, nnz_per_row=packed.nnz_per_row).ok
+```
 
 ---
 

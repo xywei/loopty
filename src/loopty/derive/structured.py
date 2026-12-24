@@ -50,18 +50,33 @@ from loopty import (
     reduce_max,
     reduce_sum,
 )
+from loopty.derive._core import DerivationRefusal, SoundnessTier
+from loopty.derive.accuracy import (
+    EquilibratedOperator,
+    EquilibratedOperatorPair,
+    equilibrate_operator,
+    equilibrate_operator_pair,
+)
 from loopty.math import cast, sqrt, where
 from loopty.verify.typing import decided_facts, refuted_text
 
 __all__ = [
     "DERIVE_METHODS",
     "DerivedKernel",
+    "EquilibratedOperator",
+    "EquilibratedOperatorPair",
+    "PackedSparseBlock",
+    "SparseCompressionError",
     "TransformEvidence",
     "cyclic_reduction",
+    "equilibrate_operator",
+    "equilibrate_operator_pair",
     "householder_reflect",
     "iterative_refine",
     "levinson_toeplitz",
     "low_rank_update",
+    "pack_sparse_verified",
+    "sparse_matvec",
 ]
 
 N, M, K, P = dims("N M K P")
@@ -1373,6 +1388,639 @@ def iterative_refine(
 
 
 # =========================================================================
+# 6. Verified Sparse-Operator Compression (pack_sparse_verified, sparse_matvec)
+# =========================================================================
+
+
+class SparseCompressionError(  # pyright: ignore[reportUnsafeMultipleInheritance]
+    DerivationRefusal, ValueError
+):
+    """Structured refusal raised when sparse packing would drop modes or breach tol."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        dropped_columns: tuple[int, ...] = (),
+        dropped_rows: tuple[int, ...] = (),
+        col_norms: np.ndarray | None = None,
+        min_col_norm: float = 0.0,
+        max_col_norm: float = 0.0,
+        dynamic_range: float = 1.0,
+        max_col_rel_err: float = 0.0,
+        tol: float = 0.0,
+        mode: str = "relative",
+        fact: Any = None,
+    ) -> None:
+        DerivationRefusal.__init__(self, message, fact=fact)
+        self.dropped_columns = dropped_columns
+        self.dropped_rows = dropped_rows
+        self.col_norms = col_norms
+        self.min_col_norm = min_col_norm
+        self.max_col_norm = max_col_norm
+        self.dynamic_range = dynamic_range
+        self.max_col_rel_err = max_col_rel_err
+        self.tol = tol
+        self.mode = mode
+
+
+@dataclass(frozen=True)
+class PackedSparseBlock:
+    """Verified row-packed sparse representation of a 2D linear operator.
+
+    Stores nonzeros in padded ELLPACK form ``(val, col, nnz_per_row)`` with
+    exact error certificates and dead-mode guards.
+    """
+
+    val: np.ndarray
+    col: np.ndarray
+    nnz_per_row: np.ndarray
+    nnz_total: int
+    shape: tuple[int, int]
+    mode: Literal["structural", "relative", "row_relative", "frobenius"]
+    tol: float
+    max_col_rel_err: float
+    max_row_rel_err: float
+    frobenius_rel_err: float
+    dropped_columns: tuple[int, ...]
+    dropped_rows: tuple[int, ...]
+    min_col_norm: float
+    max_col_norm: float
+    column_dynamic_range: float
+    tier: SoundnessTier
+    certificate: Any
+
+    @property
+    def max_nnz_per_row(self) -> int:
+        return int(self.val.shape[1])
+
+    @property
+    def density(self) -> float:
+        total = self.shape[0] * self.shape[1]
+        return self.nnz_total / total if total > 0 else 0.0
+
+    @property
+    def compression_ratio(self) -> float:
+        total = self.shape[0] * self.shape[1]
+        return total / max(self.nnz_total, 1)
+
+    def to_dense(self) -> np.ndarray:
+        """Reconstruct the dense matrix ``A_hat`` represented by this sparse block."""
+        n_rows, n_cols = self.shape
+        out = np.zeros((n_rows, n_cols), dtype=self.val.dtype)
+        for i in range(n_rows):
+            cnt = int(self.nnz_per_row[i])
+            if cnt > 0:
+                out[i, self.col[i, :cnt]] = self.val[i, :cnt]
+        return out
+
+    def matvec(self, x: Any) -> np.ndarray:
+        """Compute ``A_hat @ x`` directly from ``(val, col, nnz_per_row)``."""
+        x_arr = np.asarray(x)
+        n_rows, n_cols = self.shape
+        if x_arr.shape[0] != n_cols:
+            raise ValueError(
+                f"matvec input leading dimension {x_arr.shape[0]} != n_cols={n_cols}"
+            )
+        out_dtype = np.result_type(self.val.dtype, x_arr.dtype)
+        out = np.zeros((n_rows, *x_arr.shape[1:]), dtype=out_dtype)
+        if self.val.shape[1] == 0:
+            return out
+        # Padded entries have val == 0 and valid col == 0, so a masked sum is exact.
+        mask = np.arange(self.val.shape[1])[None, :] < self.nnz_per_row[:, None]
+        weights = np.where(mask, self.val, 0)
+        gathered = x_arr[self.col]
+        if x_arr.ndim == 1:
+            return np.asarray(np.sum(weights * gathered, axis=1), dtype=out_dtype)
+        expand = (slice(None), slice(None), *(None,) * (x_arr.ndim - 1))
+        return np.asarray(
+            np.sum(weights[expand] * gathered, axis=1), dtype=out_dtype
+        )
+
+    def summary(self) -> str:
+        n_rows, n_cols = self.shape
+        return (
+            f"PackedSparseBlock(shape=({n_rows}, {n_cols}), mode={self.mode!r}, "
+            f"tier={self.tier.value}, nnz={self.nnz_total}/{n_rows * n_cols} "
+            f"({self.density * 100.0:.1f}%), max_nnz_per_row={self.max_nnz_per_row}, "
+            f"max_col_rel_err={self.max_col_rel_err:.3e}, "
+            f"frobenius_rel_err={self.frobenius_rel_err:.3e}, "
+            f"dropped_columns={len(self.dropped_columns)}, "
+            f"col_dyn_range={self.column_dynamic_range:.3e})"
+        )
+
+
+def pack_sparse_verified(
+    matrix: Any,
+    *,
+    tol: float = 1e-14,
+    mode: Literal["structural", "relative", "row_relative", "frobenius"] = "relative",
+    structural_mask: Any = None,
+    allow_dropped_columns: bool = False,
+    allow_dropped_rows: bool = True,
+    name: str = "operator",
+) -> PackedSparseBlock:
+    """Compress a 2D dense operator into a verified sparse block.
+
+    Modes
+    -----
+    - ``"relative"`` (DEFAULT, ``SoundnessTier.BOUNDED_APPROX``):
+      drops smallest entries in each column ``j`` only while the column's
+      relative L2 error satisfies ``||A[:, j] - A_hat[:, j]||_2 <= tol * ||A[:, j]||_2``
+      (preserving small-norm high-degree columns such as ``1/p!``).
+    - ``"structural"`` (``SoundnessTier.EXACT``):
+      retains every entry where ``structural_mask`` is ``True`` (or ``A != 0.0``),
+      with zero numeric dropping.
+    - ``"row_relative"`` (``SoundnessTier.BOUNDED_APPROX``):
+      drops smallest entries per row ``i`` while
+      ``||A[i, :] - A_hat[i, :]||_2 <= tol * ||A[i, :]||_2``.
+    - ``"frobenius"`` (``SoundnessTier.BOUNDED_APPROX``):
+      drops smallest entries globally while ``||A - A_hat||_F <= tol * ||A||_F``.
+
+    Raises :class:`SparseCompressionError` (subclass of both
+    :class:`~loopty.derive.DerivationRefusal` and :class:`ValueError`) whenever
+    ``allow_dropped_columns=False`` and any nonzero column would be zeroed out,
+    or whenever the requested relative error bound cannot be satisfied.
+    """
+    from lanky.ledger import Fact, Status
+
+    if mode not in ("structural", "relative", "row_relative", "frobenius"):
+        raise ValueError(
+            f"unknown mode {mode!r}; expected one of 'structural', 'relative', "
+            "'row_relative', 'frobenius'"
+        )
+    if (
+        isinstance(tol, bool)
+        or not isinstance(tol, int | float)
+        or not math.isfinite(float(tol))
+        or float(tol) < 0.0
+    ):
+        raise ValueError(f"tol must be finite and >= 0, got {tol!r}")
+    tol_f = float(tol)
+
+    if hasattr(matrix, "values") and isinstance(matrix.values, np.ndarray):
+        raw = matrix.values
+    elif hasattr(matrix, "numpy") and callable(matrix.numpy):
+        raw = np.asarray(matrix.numpy())
+    else:
+        raw = np.asarray(matrix)
+
+    if raw.ndim != 2:
+        raise ValueError(f"{name} must be a 2D array, got shape {raw.shape}")
+    if raw.dtype.kind in ("i", "u", "b"):
+        arr = raw.astype(np.float64)
+    elif raw.dtype.kind in ("f", "c"):
+        arr = np.array(raw, copy=False)
+    else:
+        raise TypeError(f"{name} must have numeric dtype, got {raw.dtype}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name} contains non-finite (NaN/Inf) entries")
+
+    n_rows, n_cols = arr.shape
+    work = np.asarray(
+        arr, dtype=np.complex128 if np.iscomplexobj(arr) else np.float64
+    )
+
+    smask: np.ndarray | None = None
+    if structural_mask is not None:
+        smask = np.asarray(structural_mask, dtype=bool)
+        if smask.shape != (n_rows, n_cols):
+            raise ValueError(
+                f"structural_mask shape {smask.shape} does not match matrix "
+                f"shape {(n_rows, n_cols)}"
+            )
+
+    col_norms = np.linalg.norm(work, axis=0) if n_rows > 0 else np.zeros(n_cols)
+    row_norms = np.linalg.norm(work, axis=1) if n_cols > 0 else np.zeros(n_rows)
+    frob_norm = float(np.linalg.norm(work))
+
+    nz_cols = col_norms[col_norms > 0.0]
+    min_col_norm = float(np.min(nz_cols)) if nz_cols.size > 0 else 0.0
+    max_col_norm = float(np.max(nz_cols)) if nz_cols.size > 0 else 0.0
+    col_dyn = max_col_norm / min_col_norm if min_col_norm > 0.0 else 1.0
+
+    base_nz = arr != 0
+    keep = np.zeros((n_rows, n_cols), dtype=bool)
+
+    if mode == "structural":
+        keep = smask.copy() if smask is not None else base_nz.copy()
+    else:
+        cand = (base_nz & smask) if smask is not None else base_nz.copy()
+        keep = cand.copy()
+        sq = np.abs(work) ** 2
+
+        if mode == "relative":
+            for j in range(n_cols):
+                cn = float(col_norms[j])
+                if cn == 0.0:
+                    keep[:, j] = False
+                    continue
+                if tol_f == 0.0:
+                    continue
+                pre_dropped_sq = float(np.sum(sq[~cand[:, j], j]))
+                budget_sq = (tol_f * cn) ** 2
+                rem_sq = budget_sq - pre_dropped_sq
+                if rem_sq <= 0.0:
+                    continue
+                cand_rows = np.flatnonzero(cand[:, j])
+                if cand_rows.size == 0:
+                    continue
+                order = cand_rows[np.argsort(sq[cand_rows, j], kind="mergesort")]
+                acc_sq = 0.0
+                dropped_here: list[int] = []
+                for r in order:
+                    e = float(sq[r, j])
+                    if acc_sq + e <= rem_sq:
+                        keep[r, j] = False
+                        acc_sq += e
+                        dropped_here.append(int(r))
+                    else:
+                        break
+                # Guard against floating-point square-sum rounding exceeding tol.
+                while dropped_here:
+                    actual_err = float(np.linalg.norm(work[~keep[:, j], j]))
+                    if actual_err <= tol_f * cn:
+                        break
+                    restore_r = dropped_here.pop()
+                    keep[restore_r, j] = True
+        elif mode == "row_relative":
+            for i in range(n_rows):
+                rn = float(row_norms[i])
+                if rn == 0.0:
+                    keep[i, :] = False
+                    continue
+                if tol_f == 0.0:
+                    continue
+                pre_dropped_sq = float(np.sum(sq[i, ~cand[i, :]]))
+                budget_sq = (tol_f * rn) ** 2
+                rem_sq = budget_sq - pre_dropped_sq
+                if rem_sq <= 0.0:
+                    continue
+                cand_cols = np.flatnonzero(cand[i, :])
+                if cand_cols.size == 0:
+                    continue
+                order = cand_cols[np.argsort(sq[i, cand_cols], kind="mergesort")]
+                acc_sq = 0.0
+                dropped_here = []
+                for c in order:
+                    e = float(sq[i, c])
+                    if acc_sq + e <= rem_sq:
+                        keep[i, c] = False
+                        acc_sq += e
+                        dropped_here.append(int(c))
+                    else:
+                        break
+                while dropped_here:
+                    actual_err = float(np.linalg.norm(work[i, ~keep[i, :]]))
+                    if actual_err <= tol_f * rn:
+                        break
+                    restore_c = dropped_here.pop()
+                    keep[i, restore_c] = True
+        elif mode == "frobenius":
+            if frob_norm > 0.0 and tol_f > 0.0:
+                pre_dropped_sq = float(np.sum(sq[~cand]))
+                budget_sq = (tol_f * frob_norm) ** 2
+                rem_sq = budget_sq - pre_dropped_sq
+                if rem_sq > 0.0:
+                    cand_flat = np.flatnonzero(cand.ravel())
+                    if cand_flat.size > 0:
+                        sq_flat = sq.ravel()
+                        order = cand_flat[
+                            np.argsort(sq_flat[cand_flat], kind="mergesort")
+                        ]
+                        keep_flat = keep.ravel()
+                        acc_sq = 0.0
+                        dropped_flat: list[int] = []
+                        for idx in order:
+                            e = float(sq_flat[idx])
+                            if acc_sq + e <= rem_sq:
+                                keep_flat[idx] = False
+                                acc_sq += e
+                                dropped_flat.append(int(idx))
+                            else:
+                                break
+                        while dropped_flat:
+                            actual_err = float(np.linalg.norm(work[~keep]))
+                            if actual_err <= tol_f * frob_norm:
+                                break
+                            restore_idx = dropped_flat.pop()
+                            keep_flat[restore_idx] = True
+
+    hat = np.where(keep, work, 0.0)
+    hat_col_norms = np.linalg.norm(hat, axis=0) if n_rows > 0 else np.zeros(n_cols)
+    hat_row_norms = np.linalg.norm(hat, axis=1) if n_cols > 0 else np.zeros(n_rows)
+
+    dropped_columns = tuple(
+        int(j)
+        for j in range(n_cols)
+        if col_norms[j] > 0.0 and hat_col_norms[j] == 0.0
+    )
+    dropped_rows = tuple(
+        int(i)
+        for i in range(n_rows)
+        if row_norms[i] > 0.0 and hat_row_norms[i] == 0.0
+    )
+
+    diff = work - hat
+    diff_col_norms = np.linalg.norm(diff, axis=0) if n_rows > 0 else np.zeros(n_cols)
+    diff_row_norms = np.linalg.norm(diff, axis=1) if n_cols > 0 else np.zeros(n_rows)
+    nz_col_mask = col_norms > 0.0
+    nz_row_mask = row_norms > 0.0
+    max_col_rel_err = (
+        float(np.max(diff_col_norms[nz_col_mask] / col_norms[nz_col_mask]))
+        if np.any(nz_col_mask)
+        else 0.0
+    )
+    max_row_rel_err = (
+        float(np.max(diff_row_norms[nz_row_mask] / row_norms[nz_row_mask]))
+        if np.any(nz_row_mask)
+        else 0.0
+    )
+    frobenius_rel_err = (
+        float(np.linalg.norm(diff) / frob_norm) if frob_norm > 0.0 else 0.0
+    )
+
+    # Hard Refusals
+    if dropped_columns and not allow_dropped_columns:
+        col_details = ", ".join(
+            f"col {j} (norm={col_norms[j]:.3e})" for j in dropped_columns[:8]
+        )
+        more = (
+            f", ... (+{len(dropped_columns) - 8} more)"
+            if len(dropped_columns) > 8
+            else ""
+        )
+        msg = (
+            f"pack_sparse_verified({name!r}, mode={mode!r}, tol={tol_f:.3e}) "
+            f"refused: {len(dropped_columns)} nonzero column(s) would be silently "
+            f"dropped [{col_details}{more}]. Matrix column-norm dynamic range is "
+            f"{col_dyn:.3e} (min_col_norm={min_col_norm:.3e}, "
+            f"max_col_norm={max_col_norm:.3e}). Fix: equilibrate columns first "
+            f"(equilibrate_operator / equilibrate_operator_pair), or pack with "
+            f"mode='relative' or mode='structural' (or set "
+            f"allow_dropped_columns=True to explicitly waive)."
+        )
+        raise SparseCompressionError(
+            msg,
+            dropped_columns=dropped_columns,
+            dropped_rows=dropped_rows,
+            col_norms=col_norms,
+            min_col_norm=min_col_norm,
+            max_col_norm=max_col_norm,
+            dynamic_range=col_dyn,
+            max_col_rel_err=max_col_rel_err,
+            tol=tol_f,
+            mode=mode,
+        )
+
+    if dropped_rows and not allow_dropped_rows:
+        row_details = ", ".join(
+            f"row {i} (norm={row_norms[i]:.3e})" for i in dropped_rows[:8]
+        )
+        more = (
+            f", ... (+{len(dropped_rows) - 8} more)" if len(dropped_rows) > 8 else ""
+        )
+        msg = (
+            f"pack_sparse_verified({name!r}, mode={mode!r}, tol={tol_f:.3e}) "
+            f"refused: {len(dropped_rows)} nonzero row(s) would be silently "
+            f"dropped [{row_details}{more}]. Fix: equilibrate rows, or use "
+            f"mode='row_relative' or mode='structural'."
+        )
+        raise SparseCompressionError(
+            msg,
+            dropped_columns=dropped_columns,
+            dropped_rows=dropped_rows,
+            col_norms=col_norms,
+            min_col_norm=min_col_norm,
+            max_col_norm=max_col_norm,
+            dynamic_range=col_dyn,
+            max_col_rel_err=max_col_rel_err,
+            tol=tol_f,
+            mode=mode,
+        )
+
+    tol_slack = tol_f * (1.0 + 1e-12)
+    if mode == "relative" and max_col_rel_err > tol_slack:
+        raise SparseCompressionError(
+            f"pack_sparse_verified({name!r}, mode='relative', tol={tol_f:.3e}) "
+            f"refused: achieved max_col_rel_err={max_col_rel_err:.3e} > tol "
+            f"(column dynamic_range={col_dyn:.3e}, min_col_norm={min_col_norm:.3e}, "
+            f"max_col_norm={max_col_norm:.3e}); check structural_mask or "
+            f"equilibrate columns.",
+            dropped_columns=dropped_columns,
+            dropped_rows=dropped_rows,
+            col_norms=col_norms,
+            min_col_norm=min_col_norm,
+            max_col_norm=max_col_norm,
+            dynamic_range=col_dyn,
+            max_col_rel_err=max_col_rel_err,
+            tol=tol_f,
+            mode=mode,
+        )
+    if mode == "row_relative" and max_row_rel_err > tol_slack:
+        raise SparseCompressionError(
+            f"pack_sparse_verified({name!r}, mode='row_relative', tol={tol_f:.3e}) "
+            f"refused: achieved max_row_rel_err={max_row_rel_err:.3e} > tol.",
+            dropped_columns=dropped_columns,
+            dropped_rows=dropped_rows,
+            col_norms=col_norms,
+            min_col_norm=min_col_norm,
+            max_col_norm=max_col_norm,
+            dynamic_range=col_dyn,
+            max_col_rel_err=max_col_rel_err,
+            tol=tol_f,
+            mode=mode,
+        )
+    if mode == "frobenius" and frobenius_rel_err > tol_slack:
+        raise SparseCompressionError(
+            f"pack_sparse_verified({name!r}, mode='frobenius', tol={tol_f:.3e}) "
+            f"refused: achieved frobenius_rel_err={frobenius_rel_err:.3e} > tol.",
+            dropped_columns=dropped_columns,
+            dropped_rows=dropped_rows,
+            col_norms=col_norms,
+            min_col_norm=min_col_norm,
+            max_col_norm=max_col_norm,
+            dynamic_range=col_dyn,
+            max_col_rel_err=max_col_rel_err,
+            tol=tol_f,
+            mode=mode,
+        )
+
+    nnz_per_row = np.sum(keep, axis=1, dtype=np.int32)
+    nnz_total = int(np.sum(nnz_per_row))
+    max_nnz = int(np.max(nnz_per_row)) if n_rows > 0 else 0
+    val = np.zeros((n_rows, max_nnz), dtype=arr.dtype)
+    col = np.zeros((n_rows, max_nnz), dtype=np.int32)
+    for i in range(n_rows):
+        cols_i = np.flatnonzero(keep[i])
+        cnt = int(cols_i.size)
+        if cnt > 0:
+            col[i, :cnt] = cols_i.astype(np.int32)
+            val[i, :cnt] = arr[i, cols_i]
+
+    tier = (
+        SoundnessTier.EXACT
+        if mode == "structural"
+        else SoundnessTier.BOUNDED_APPROX
+    )
+    cert = Fact(
+        id=f"derive:pack_sparse_verified:{name}:{mode}",
+        kind=f"derive.{tier.value.lower()}",
+        statement=(
+            f"verified sparse pack of {name!r} (shape={(n_rows, n_cols)}, "
+            f"mode={mode!r}, nnz={nnz_total}, max_col_rel_err={max_col_rel_err:.3e}, "
+            f"frobenius_rel_err={frobenius_rel_err:.3e}, "
+            f"dropped_columns={len(dropped_columns)})"
+        ),
+        status=Status.PROVED if tier is SoundnessTier.EXACT else Status.CERTIFIED,
+        decided_by="loopty.derive.structured",
+        provenance={
+            "mode": mode,
+            "tol": tol_f,
+            "shape": (n_rows, n_cols),
+            "nnz_total": nnz_total,
+            "max_nnz_per_row": max_nnz,
+            "max_col_rel_err": max_col_rel_err,
+            "max_row_rel_err": max_row_rel_err,
+            "frobenius_rel_err": frobenius_rel_err,
+            "dropped_columns": dropped_columns,
+            "dropped_rows": dropped_rows,
+            "column_dynamic_range": col_dyn,
+        },
+        owner=name,
+    )
+    return PackedSparseBlock(
+        val=val,
+        col=col,
+        nnz_per_row=nnz_per_row,
+        nnz_total=nnz_total,
+        shape=(n_rows, n_cols),
+        mode=mode,
+        tol=tol_f,
+        max_col_rel_err=max_col_rel_err,
+        max_row_rel_err=max_row_rel_err,
+        frobenius_rel_err=frobenius_rel_err,
+        dropped_columns=dropped_columns,
+        dropped_rows=dropped_rows,
+        min_col_norm=min_col_norm,
+        max_col_norm=max_col_norm,
+        column_dynamic_range=col_dyn,
+        tier=tier,
+        certificate=cert,
+    )
+
+
+def _make_sparse_matvec_kernel(packed: PackedSparseBlock) -> Any:
+    """Build an ISL-verified ELLPACK sparse matvec kernel from ``packed``."""
+    from loopty import Complex, table
+
+    n_rows, n_cols = packed.shape
+    max_nnz = packed.max_nnz_per_row
+    is_cpx = np.iscomplexobj(packed.val)
+    elem_sort = Complex if is_cpx else Real
+    tbl_dtype = np.complex128 if is_cpx else np.float64
+    zero_val = complex(0.0, 0.0) if is_cpx else 0.0
+
+    if max_nnz == 0:
+
+        def sparse_matvec_zero_kernel(x, y):
+            for i in Fin.loop(n_rows):
+                y[i] = zero_val
+
+        sparse_matvec_zero_kernel.__annotations__ = {
+            "x": Arr[Fin[n_cols], elem_sort],
+            "y": Arr[Fin[n_rows], elem_sort],
+        }
+        return kernel(sparse_matvec_zero_kernel)
+
+    VAL = table(np.asarray(packed.val, dtype=tbl_dtype), dtype=tbl_dtype)
+    COL = table(packed.col, dtype=np.int32, sort=Fin[n_cols])
+    NNZ = table(packed.nnz_per_row, dtype=np.int32)
+
+    def sparse_matvec_kernel(x, y):
+        for i in Fin.loop(n_rows):
+            y[i] = reduce_sum(
+                where(k < NNZ[i], VAL[i, k] * x[COL[i, k]], zero_val)
+                for k in Fin.loop(max_nnz)
+            )
+
+    sparse_matvec_kernel.__annotations__ = {
+        "x": Arr[Fin[n_cols], elem_sort],
+        "y": Arr[Fin[n_rows], elem_sort],
+    }
+    return kernel(sparse_matvec_kernel)
+
+
+def sparse_matvec(
+    target: Any = None,
+    *,
+    matrix: Any,
+    tol: float = 1e-14,
+    mode: Literal["structural", "relative", "row_relative", "frobenius"] = "relative",
+    structural_mask: Any = None,
+    allow_dropped_columns: bool = False,
+    allow_dropped_rows: bool = True,
+    name: str = "sparse_matvec",
+) -> DerivedKernel:
+    """Derive a verified, ISL-checked ELLPACK sparse matrix-vector ``@kernel``.
+
+    Compresses ``matrix`` via :func:`pack_sparse_verified`, binds the column
+    index table with ``sort=Fin[n_cols]`` so ``IslOracle`` statically proves
+    every indirect ``x[COL[i, k]]`` read is in bounds (``0 REFUTED``), and
+    attaches the certified error bound to :class:`TransformEvidence`.
+    """
+    packed = pack_sparse_verified(
+        matrix,
+        tol=tol,
+        mode=mode,
+        structural_mask=structural_mask,
+        allow_dropped_columns=allow_dropped_columns,
+        allow_dropped_rows=allow_dropped_rows,
+        name=name,
+    )
+    kern = _make_sparse_matvec_kernel(packed)
+    tier_str = "Exact" if packed.tier is SoundnessTier.EXACT else "BoundedApprox"
+    if packed.tier is SoundnessTier.EXACT:
+        bound: float = 0.0
+    elif mode == "relative":
+        bound = packed.max_col_rel_err
+    elif mode == "row_relative":
+        bound = packed.max_row_rel_err
+    else:
+        bound = packed.frobenius_rel_err
+
+    meta = {
+        "mode": mode,
+        "tol": packed.tol,
+        "error_mode": "rel",
+        "nnz_total": packed.nnz_total,
+        "max_nnz_per_row": packed.max_nnz_per_row,
+        "max_col_rel_err": packed.max_col_rel_err,
+        "max_row_rel_err": packed.max_row_rel_err,
+        "frobenius_rel_err": packed.frobenius_rel_err,
+        "dropped_columns": packed.dropped_columns,
+        "dropped_rows": packed.dropped_rows,
+        "column_dynamic_range": packed.column_dynamic_range,
+        "packed_sparse": packed,
+        "source_kernel": getattr(getattr(target, "term", None), "name", None),
+    }
+    ev = _build_evidence(
+        kern,
+        name="sparse_matvec",
+        tier=tier_str,
+        statement=packed.certificate.statement,
+        max_error_bound=bound,
+        summary=packed.summary(),
+        metadata=meta,
+    )
+    return DerivedKernel(
+        kernel=kern,
+        evidence=ev,
+        auxiliary={"packed": packed, "packed_sparse": packed},
+    )
+
+
+# =========================================================================
 # Registry for wiring onto loopty.derive.Derivation
 # =========================================================================
 
@@ -1382,4 +2030,5 @@ DERIVE_METHODS: dict[str, Callable[..., Any]] = {
     "cyclic_reduction": _adapt_derivation_method(cyclic_reduction),
     "householder_reflect": _adapt_derivation_method(householder_reflect),
     "iterative_refine": _adapt_derivation_method(iterative_refine),
+    "sparse_matvec": _adapt_derivation_method(sparse_matvec),
 }

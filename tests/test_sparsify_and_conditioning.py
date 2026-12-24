@@ -1,0 +1,618 @@
+"""Tests for verified sparse-operator compression, conditioning, and equilibration.
+
+Covers:
+1. ``pack_sparse_verified`` and ``sparse_matvec`` (``loopty.derive.structured``)
+2. ``check_conditioning`` and ``check_sparse_pack`` (``loopty.verify.precision``)
+3. ``equilibrate_operator``, ``equilibrate_operator_pair``, and ``equilibrate``
+   (``loopty.derive.accuracy``)
+4. Unified ``Derivation`` 9-verb integration (``.approximate(..., method='sparsify')``,
+   ``.stabilize(..., method='equilibrate')``, ``.audit(check_conditioning=True)``),
+   pipeable ``rules``, ``0 REFUTED`` ISL verification, Native-C compilation, and
+   zero-heavy-dep lazy imports.
+5. Regression test reproducing the ``p=24`` ``1/p!`` dynamic-range ``1e-22``
+   silent column-truncation bug and proving all three primitives catch/prevent it.
+"""
+
+from __future__ import annotations
+
+import math
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+from lanky.ledger import Status
+
+import loopty
+from loopty import (
+    Arr,
+    Fin,
+    Real,
+    derive,
+    dims,
+    kernel,
+    reduce_sum,
+    table,
+)
+from loopty.derive import (
+    DerivationRefusal,
+    EquilibratedOperator,
+    EquilibratedOperatorPair,
+    PackedSparseBlock,
+    SoundnessTier,
+    SparseCompressionError,
+    equilibrate,
+    equilibrate_operator,
+    equilibrate_operator_pair,
+    pack_sparse_verified,
+    rules,
+    sparse_matvec,
+)
+from loopty.verify import (
+    ConditioningReport,
+    check_conditioning,
+    check_sparse_pack,
+)
+
+(N,) = dims("N")
+
+
+@kernel
+def _seed_kernel(x: Arr[Fin[N], Real], y: Arr[Fin[N], Real]) -> None:
+    for i in Fin[N]:
+        y[i] = x[i]
+
+
+def _make_factorial_taylor_operator(p: int = 24) -> np.ndarray:
+    """Build a ``(p+1, p+1)`` sparse operator whose col ``j`` scales as ``1/j!``.
+
+    Mimics high-degree Taylor/multipole translation tables where column norms span
+    ``1.0`` down to ``~1e-24`` (dynamic range ``> 1e23``), with true structural zeros
+    in the lower triangle and tiny high-degree entries in the upper triangle.
+    """
+    n = p + 1
+    rng = np.random.default_rng(2026)
+    A = np.zeros((n, n), dtype=np.float64)
+    for j in range(n):
+        inv_fact = 1.0 / math.factorial(j)
+        # Upper-triangular band with ~50% sparsity plus guaranteed diagonal entry
+        for i in range(j + 1):
+            if i == j or (i + j) % 2 == 0:
+                A[i, j] = (0.75 + 0.5 * rng.random()) * inv_fact
+    return A
+
+
+def _make_naive_abs_sparse_pack(
+    A: np.ndarray, tol: float = 1e-14
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Deliberately buggy absolute-threshold sparse pack that drops ``|A| <= tol``."""
+    n_rows = A.shape[0]
+    mask = np.abs(A) > tol
+    nnz_per_row = np.sum(mask, axis=1, dtype=np.int32)
+    max_nnz = int(np.max(nnz_per_row))
+    val = np.zeros((n_rows, max_nnz), dtype=A.dtype)
+    col = np.zeros((n_rows, max_nnz), dtype=np.int32)
+    for i in range(n_rows):
+        cols = np.flatnonzero(mask[i])
+        val[i, : cols.size] = A[i, cols]
+        col[i, : cols.size] = cols.astype(np.int32)
+    return val, col, nnz_per_row
+
+
+# ---------------------------------------------------------------------------
+# 1. Lazy import & public export checks
+# ---------------------------------------------------------------------------
+
+
+def test_lazy_imports_keep_heavy_deps_out() -> None:
+    code = """
+import sys
+import loopty
+import loopty.derive
+import loopty.derive.rules
+import loopty.verify
+
+for heavy in ("numpy", "sympy", "scipy", "loopy", "islpy"):
+    assert heavy not in sys.modules, f"{heavy} eagerly imported!"
+
+assert len(loopty.__all__) <= 100
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_top_level_and_submodule_lazy_exports() -> None:
+    assert loopty.pack_sparse_verified is pack_sparse_verified
+    assert loopty.PackedSparseBlock is PackedSparseBlock
+    assert loopty.SparseCompressionError is SparseCompressionError
+    assert loopty.check_conditioning is check_conditioning
+    assert loopty.check_sparse_pack is check_sparse_pack
+    assert loopty.ConditioningReport is ConditioningReport
+    assert loopty.equilibrate_operator is equilibrate_operator
+    assert loopty.equilibrate_operator_pair is equilibrate_operator_pair
+    assert loopty.EquilibratedOperator is EquilibratedOperator
+    assert loopty.EquilibratedOperatorPair is EquilibratedOperatorPair
+
+    from loopty.derive import structured
+    from loopty.verify import precision
+
+    assert structured.equilibrate_operator is equilibrate_operator
+    assert structured.equilibrate_operator_pair is equilibrate_operator_pair
+    assert precision.check_conditioning is check_conditioning
+    assert precision.check_sparse_pack is check_sparse_pack
+
+
+# ---------------------------------------------------------------------------
+# 2. Signature p=24 1/p! dynamic-range 1e-22 regression suite
+# ---------------------------------------------------------------------------
+
+
+def test_p24_factorial_silent_truncation_caught_and_prevented() -> None:
+    A = _make_factorial_taylor_operator(p=24)
+
+    # 1) Conditioning audit flags the 1e23+ column dynamic range of raw A
+    cond = check_conditioning(A, name="c2f_p24")
+    assert not cond.ok
+    assert cond.dynamic_range > 1e22
+    assert cond.min_col_norm < 1e-22
+    assert cond.max_col_norm > 0.5
+    assert cond.dead_columns == ()
+    assert cond.recommended_equilibration is not None
+    assert cond.facts[0].status is Status.REFUTED
+    assert "dynamic range" in cond.summary().lower()
+
+    # 2) Naive absolute tol=1e-14 silently zeroes out columns 17..24 (1/17! ~ 2.8e-15)
+    bad_val, bad_col, bad_nnz = _make_naive_abs_sparse_pack(A, tol=1e-14)
+    audit_bad = check_sparse_pack(
+        A, bad_val, bad_col, nnz_per_row=bad_nnz, tol=1e-14, name="naive_p24"
+    )
+    assert not audit_bad.ok
+    assert len(audit_bad.dead_columns) >= 7
+    assert 24 in audit_bad.dead_columns
+    assert audit_bad.max_col_rel_err is not None and audit_bad.max_col_rel_err == 1.0
+    assert audit_bad.recommended_equilibration is not None
+    assert any("dropped" in e.lower() for e in audit_bad.errors)
+
+    # 3) Frobenius global packing at tol=1e-14 would drop those columns -> HARD REFUSAL
+    with pytest.raises(SparseCompressionError) as exc_info:
+        pack_sparse_verified(A, tol=1e-14, mode="frobenius", name="c2f_p24")
+    err = exc_info.value
+    assert isinstance(err, ValueError)
+    assert isinstance(err, DerivationRefusal)
+    assert 24 in err.dropped_columns
+    assert err.dynamic_range > 1e22
+    assert err.min_col_norm < 1e-22
+    msg = str(err).lower()
+    assert "equilibrate" in msg
+    assert "structural" in msg
+
+    # 4) Default relative column-norm packing preserves ALL 25 modes to <= 1e-14!
+    packed = pack_sparse_verified(A, tol=1e-14, mode="relative", name="c2f_p24")
+    assert packed.dropped_columns == ()
+    assert packed.max_col_rel_err <= 1e-14
+    assert packed.tier is SoundnessTier.BOUNDED_APPROX
+    assert packed.certificate.status is Status.CERTIFIED
+
+    audit_good = check_sparse_pack(
+        A,
+        packed.val,
+        packed.col,
+        nnz_per_row=packed.nnz_per_row,
+        tol=1e-14,
+        name="verified_p24",
+    )
+    assert audit_good.ok
+    assert audit_good.dead_columns == ()
+    assert audit_good.max_col_rel_err is not None
+    assert audit_good.max_col_rel_err <= 1e-14
+
+    # High-degree unit mode e_24 scaled by 24! must be recovered to machine precision
+    x_high = np.zeros(25, dtype=np.float64)
+    x_high[24] = float(math.factorial(24))
+    y_ref = A @ x_high
+    y_got = packed.matvec(x_high)
+    rel_err = np.linalg.norm(y_got - y_ref) / np.linalg.norm(y_ref)
+    assert rel_err < 1e-14
+
+    # 5) Structural mode is SoundnessTier.EXACT with 0.0 error
+    packed_exact = pack_sparse_verified(A, mode="structural", name="c2f_p24")
+    assert packed_exact.tier is SoundnessTier.EXACT
+    assert packed_exact.max_col_rel_err == 0.0
+    assert packed_exact.frobenius_rel_err == 0.0
+    assert packed_exact.dropped_columns == ()
+    assert np.array_equal(packed_exact.to_dense(), A)
+
+
+def test_p24_composed_horner_c2f_pair_radix2_equilibration() -> None:
+    """Composed ``B @ A`` mimicking ``Horner(lam^d) @ C2F(1/d!)`` for ``p=24``."""
+    p = 24
+    k = p + 1
+    rng = np.random.default_rng(7)
+    lam = 4.0
+
+    # A: row j scales like 1/j! (maps source coeffs -> Taylor derivatives)
+    A = np.zeros((k, k), dtype=np.float64)
+    for j in range(k):
+        A[j, :] = (0.5 + rng.random(k)) / math.factorial(j)
+
+    # B: column j scales like lam^j (evaluates Horner powers lam^j)
+    B = np.zeros((16, k), dtype=np.float64)
+    for j in range(k):
+        B[:, j] = (0.5 + rng.random(16)) * (lam**j)
+
+    assert not check_conditioning(A, name="C2F").ok
+    assert not check_conditioning(B, name="Horner").ok
+
+    eq = equilibrate_operator_pair(B, A, radix2=True, name="horner_c2f")
+    assert eq.tier is SoundnessTier.EXACT
+    assert eq.certificate.status is Status.PROVED
+    # Exact 0-ULP power-of-2 scaling!
+    assert eq.max_scaling_ulp == 0
+    # Verify every scale factor is an exact power of 2
+    for s in eq.scale:
+        mant, _ = math.frexp(float(s))
+        assert mant == 0.5
+    # Both factors drop from >1e14 / >1e23 down to <1e6!
+    assert eq.original_A_dynamic_range > 1e22
+    assert eq.original_B_dynamic_range > 1e14
+    assert eq.equilibrated_A_dynamic_range < 1e6
+    assert eq.equilibrated_B_dynamic_range < 1e6
+    assert eq.max_pair_dynamic_range_after < 1e6
+    # Composition is preserved to machine precision
+    assert eq.max_composition_rel_err < 1e-14
+
+    # Both equilibrated matrices now pass check_conditioning cleanly!
+    assert check_conditioning(eq.A_scaled, name="C2F_eq").ok
+    assert check_conditioning(eq.B_scaled, name="Horner_eq").ok
+
+    # Even global Frobenius sparse packing of A_scaled succeeds without dropping modes
+    packed_a = pack_sparse_verified(eq.A_scaled, tol=1e-14, mode="frobenius")
+    assert packed_a.dropped_columns == ()
+    assert packed_a.max_col_rel_err <= 1e-8
+
+
+# ---------------------------------------------------------------------------
+# 3. Verified Sparse-Operator Compression unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_pack_sparse_verified_modes_and_refusals() -> None:
+    A = np.array(
+        [
+            [1.0, 1e-16, 0.0, 2.0],
+            [0.0, 1e-16, 3.0, 1e-18],
+            [1e-17, 0.0, 4.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+
+    # Relative mode drops 1e-17 in col 0 and 1e-18 in col 3, keeps BOTH 1e-16 in col 1
+    p_rel = pack_sparse_verified(A, tol=1e-14, mode="relative")
+    assert p_rel.dropped_columns == ()
+    assert p_rel.max_col_rel_err <= 1e-14
+    dense_rel = p_rel.to_dense()
+    assert dense_rel[2, 0] == 0.0
+    assert dense_rel[1, 3] == 0.0
+    assert dense_rel[0, 1] == 1e-16 and dense_rel[1, 1] == 1e-16
+
+    # Row-relative mode would drop col 1 completely -> refused unless allowed
+    with pytest.raises(SparseCompressionError) as exc_info:
+        pack_sparse_verified(A, tol=1e-14, mode="row_relative")
+    assert exc_info.value.dropped_columns == (1,)
+
+    p_row_ok = pack_sparse_verified(
+        A, tol=1e-14, mode="row_relative", allow_dropped_columns=True
+    )
+    assert p_row_ok.dropped_columns == (1,)
+    assert p_row_ok.max_row_rel_err <= 1e-14
+
+    # Structural mask test
+    smask = np.array(
+        [
+            [True, True, False, True],
+            [False, True, True, False],
+            [False, False, True, True],
+        ]
+    )
+    p_struct = pack_sparse_verified(A, mode="structural", structural_mask=smask)
+    assert p_struct.tier is SoundnessTier.EXACT
+    assert p_struct.nnz_total == int(smask.sum())
+    assert p_struct.dropped_columns == ()
+
+    # Bad structural mask dropping column 1 -> refused
+    bad_mask = smask.copy()
+    bad_mask[:, 1] = False
+    with pytest.raises(SparseCompressionError) as exc_mask:
+        pack_sparse_verified(A, mode="structural", structural_mask=bad_mask)
+    assert exc_mask.value.dropped_columns == (1,)
+
+    # Batched matvec (2D input) and summary
+    X = np.arange(12, dtype=np.float64).reshape(4, 3)
+    np.testing.assert_allclose(p_rel.matvec(X), p_rel.to_dense() @ X, rtol=1e-15)
+    assert "PackedSparseBlock" in p_rel.summary()
+
+
+def test_pack_sparse_verified_complex_and_zero_edge_cases() -> None:
+    Z = np.array(
+        [[1.0 + 2.0j, 0.0, 1e-20 + 0.0j], [0.0, 3.0 - 1.0j, 2e-20j]],
+        dtype=np.complex128,
+    )
+    packed = pack_sparse_verified(Z, tol=1e-14, mode="relative")
+    assert packed.dropped_columns == ()
+    assert packed.max_col_rel_err <= 1e-14
+    x = np.array([1.0 + 0.5j, -2.0 + 1.0j, 1e20 + 0.0j], dtype=np.complex128)
+    np.testing.assert_allclose(packed.matvec(x), Z @ x, rtol=1e-14)
+
+    # All-zero matrix packs cleanly with 0 nonzeros and 0 dropped columns
+    zero_mat = np.zeros((4, 3), dtype=np.float64)
+    p0 = pack_sparse_verified(zero_mat, mode="relative")
+    assert p0.nnz_total == 0
+    assert p0.max_nnz_per_row == 0
+    assert p0.dropped_columns == ()
+    np.testing.assert_array_equal(p0.matvec(np.ones(3)), np.zeros(4))
+
+    # Validation errors
+    with pytest.raises(ValueError, match="2D"):
+        pack_sparse_verified(np.ones(4))
+    with pytest.raises(ValueError, match="non-finite"):
+        pack_sparse_verified(np.array([[1.0, np.nan]]))
+    with pytest.raises(ValueError, match="unknown mode"):
+        pack_sparse_verified(np.eye(2), mode="absolute")  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# 4. Conditioning, Subnormal/Underflow & Dead-Mode Audit tests
+# ---------------------------------------------------------------------------
+
+
+def test_check_conditioning_hazards_and_equilibration_recommendation() -> None:
+    # Well-conditioned orthogonal-ish matrix passes cleanly
+    Q = np.array([[1.0, 0.0], [0.0, 2.0]], dtype=np.float64)
+    rep_ok = check_conditioning(Q, name="well_cond")
+    assert rep_ok.ok
+    assert rep_ok.warnings == ()
+    assert rep_ok.errors == ()
+    assert rep_ok.cond_2 == pytest.approx(2.0, rel=1e-12)
+    assert rep_ok.recommended_equilibration is None
+    assert rep_ok.to_dict()["ok"] is True
+
+    # Dead column & dead row detection
+    dead_col_mat = np.array([[1.0, 0.0, 2.0], [3.0, 0.0, 4.0]])
+    rep_dc = check_conditioning(dead_col_mat, check_dead_columns=True)
+    assert not rep_dc.ok
+    assert rep_dc.dead_columns == (1,)
+    assert check_conditioning(dead_col_mat, check_dead_columns=False).ok
+
+    dead_row_mat = np.array([[1.0, 2.0], [0.0, 0.0]])
+    assert check_conditioning(dead_row_mat, check_dead_rows=False).ok
+    rep_dr = check_conditioning(dead_row_mat, check_dead_rows=True)
+    assert not rep_dr.ok
+    assert rep_dr.dead_rows == (1,)
+
+    # Subnormal & underflow hazards in fp16 and fp32
+    small_mat = np.array([[1.0, 1e-6], [1e-10, 1e-40]], dtype=np.float64)
+    rep_fp16 = check_conditioning(small_mat, dtype=np.float16, name="fp16_op")
+    assert not rep_fp16.ok
+    assert rep_fp16.subnormal_risk is True
+    assert rep_fp16.subnormal_count >= 1  # 1e-6 is subnormal in fp16 (< 2^-14)
+    assert rep_fp16.underflow_count >= 2  # 1e-10 and 1e-40 flush to zero in fp16
+
+    rep_fp32 = check_conditioning(small_mat, dtype="fp32", name="fp32_op")
+    assert rep_fp32.subnormal_risk is True
+    assert rep_fp32.subnormal_count >= 1  # 1e-40 is subnormal in fp32
+
+    # Mapping of multiple tables
+    rep_map = check_conditioning({"good": Q, "bad": dead_col_mat}, name="bundle")
+    assert not rep_map.ok
+    assert set(rep_map.per_table.keys()) == {"good", "bad"}
+    assert rep_map.per_table["good"].ok
+    assert not rep_map.per_table["bad"].ok
+
+    # Recommended equilibration fixes ill-conditioned matrix to dynamic_range <= 4
+    A = _make_factorial_taylor_operator(p=20)
+    rep_ill = check_conditioning(A)
+    assert rep_ill.recommended_equilibration is not None
+    r, c = rep_ill.recommended_equilibration
+    A_eq = (r[:, None] * A) * c[None, :]
+    rep_fixed = check_conditioning(A_eq)
+    assert rep_fixed.ok
+    assert rep_fixed.dynamic_range <= 4.0
+
+
+def test_check_sparse_pack_1d_and_oob_detection() -> None:
+    A = np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0]], dtype=np.float64)
+    val_1d = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+    col_1d = np.array([0, 2, 1], dtype=np.int32)
+    nnz = np.array([2, 1], dtype=np.int32)
+    rep = check_sparse_pack(A, val_1d, col_1d, nnz_per_row=nnz, tol=1e-14)
+    assert rep.ok
+    assert rep.max_col_rel_err == 0.0
+    assert rep.frobenius_rel_err == 0.0
+
+    # Out-of-bounds column index caught
+    bad_col = np.array([0, 99, 1], dtype=np.int32)
+    rep_oob = check_sparse_pack(A, val_1d, bad_col, nnz_per_row=nnz, tol=1e-14)
+    assert not rep_oob.ok
+    assert any("out-of-bounds" in e for e in rep_oob.errors)
+
+
+# ---------------------------------------------------------------------------
+# 5. Diagonal Scale Equilibration unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_equilibrate_operator_axes_norms_and_zero_ulp() -> None:
+    A = _make_factorial_taylor_operator(p=20)
+    for axis in ("col", "row", "both"):
+        eq = equilibrate_operator(A, axis=axis, radix2=True)  # type: ignore[arg-type]
+        assert eq.tier is SoundnessTier.EXACT
+        assert eq.max_reconstruction_ulp == 0
+        assert eq.max_reconstruction_rel_err == 0.0
+        assert np.array_equal(eq.reconstruct(), A)
+        if axis == "col":
+            assert eq.equilibrated_dynamic_range <= 2.0 + 1e-12
+        assert "EquilibratedOperator" in eq.summary()
+
+    # Non-radix2 exact normalization gives dynamic range == 1.0
+    eq_exact = equilibrate_operator(A, axis="col", radix2=False, norm="linf")
+    assert eq_exact.equilibrated_dynamic_range == pytest.approx(1.0, rel=1e-12)
+    np.testing.assert_allclose(eq_exact.reconstruct(), A, rtol=1e-14)
+
+
+def test_equilibrate_operator_pair_optimality_and_zero_modes() -> None:
+    rng = np.random.default_rng(123)
+    k = 10
+    a_scales = np.geomspace(1.0, 1e-15, k)
+    b_scales = np.geomspace(1.0, 1e9, k)
+    A = rng.standard_normal((k, 8)) * a_scales[:, None]
+    B = rng.standard_normal((6, k)) * b_scales[None, :]
+    # Include an identically zero intermediate mode to test zero-safe handling
+    A[5, :] = 0.0
+    B[:, 5] = 0.0
+
+    eq_cont = equilibrate_operator_pair(B, A, radix2=False)
+    # Continuous geometric-mean equilibration equalizes B and A dynamic ranges exactly
+    assert eq_cont.equilibrated_B_dynamic_range == pytest.approx(
+        eq_cont.equilibrated_A_dynamic_range, rel=1e-12
+    )
+    assert eq_cont.max_composition_rel_err < 1e-14
+
+    eq_r2 = equilibrate_operator_pair(B, A, radix2=True)
+    assert eq_r2.max_scaling_ulp == 0
+    assert (
+        eq_r2.max_pair_dynamic_range_after
+        <= 2.0 * eq_cont.max_pair_dynamic_range_after
+    )
+    assert eq_r2.max_composition_rel_err < 1e-14
+
+
+# ---------------------------------------------------------------------------
+# 6. End-to-end Derivation, Rules, ISL (0 REFUTED), and Native C Compilation
+# ---------------------------------------------------------------------------
+
+
+def test_sparse_matvec_kernel_isl_and_compile_c() -> None:
+    A = _make_factorial_taylor_operator(p=16)
+    res = sparse_matvec(matrix=A, tol=1e-14, mode="relative")
+    facts = res.verify_isl()
+    assert len(facts) > 0
+    assert res.evidence.verified
+
+    x = np.arange(1, 18, dtype=np.float64)
+    x[16] = float(math.factorial(16))  # exercise high-degree 1/16! column
+    y_nat = np.zeros(17, dtype=np.float64)
+    res(x, y_nat)
+    y_ref = A @ x
+    np.testing.assert_allclose(y_nat, y_ref, rtol=1e-13)
+
+    fn_c = res.schedule(target="c").compile_c()
+    y_c = np.zeros(17, dtype=np.float64)
+    fn_c(x, y_c)
+    np.testing.assert_allclose(y_c, y_ref, rtol=1e-13)
+
+
+def test_derivation_sparsify_and_rules_integration() -> None:
+    A = _make_factorial_taylor_operator(p=12)
+
+    # Fluent verb: approximate(..., method="sparsify")
+    d_rel = derive(_seed_kernel).approximate(matrix=A, tol=1e-14, method="sparsify")
+    assert d_rel.soundness_tier is SoundnessTier.BOUNDED_APPROX
+    rep = d_rel.audit()
+    assert rep.refuted_count == 0
+    assert rep.all_proved
+    assert "sparse_matvec" in d_rel.explain()
+
+    # Exact structural mode requires no tol
+    d_exact = derive(_seed_kernel).approximate(
+        matrix=A, method="sparsify", mode="structural"
+    )
+    assert d_exact.soundness_tier is SoundnessTier.EXACT
+    assert d_exact.audit().refuted_count == 0
+
+    # Pipeable rule
+    d_pipe = derive(_seed_kernel) | rules.sparsify(matrix=A, tol=1e-14)
+    assert d_pipe.audit().refuted_count == 0
+    x = np.ones(13, dtype=np.float64)
+    y = np.zeros(13, dtype=np.float64)
+    d_pipe.kernel(x=x, y=y)
+    np.testing.assert_allclose(y, A @ x, rtol=1e-13)
+
+
+def test_derivation_equilibrate_table_rewrite_and_audit() -> None:
+    A = _make_factorial_taylor_operator(p=18)
+    W = table(A, dtype=np.float64)
+    n_dim = A.shape[0]
+
+    @kernel
+    def raw_taylor_apply(x: Arr[Fin[19], Real], y: Arr[Fin[19], Real]) -> None:
+        for i in Fin.loop(19):
+            y[i] = reduce_sum(W[i, j] * x[j] for j in Fin.loop(19))
+
+    # Before equilibration, Derivation.audit(check_conditioning=True) REFUSES!
+    with pytest.raises(DerivationRefusal, match="conditioning audit failed"):
+        derive(raw_taylor_apply).audit(check_conditioning=True)
+
+    # Equilibrate the embedded table via stabilize(..., method="equilibrate")
+    d_eq = derive(raw_taylor_apply).stabilize("W", method="equilibrate", radix2=True)
+    assert d_eq.soundness_tier is SoundnessTier.EXACT
+    assert d_eq.audit().refuted_count == 0
+
+    # The equilibrated 2D table W_eq passes check_conditioning with dynamic_range <= 2!
+    tbl_dict = dict(d_eq.term.tables)
+    assert "W_eq" in tbl_dict
+    w_eq_cond = check_conditioning(tbl_dict["W_eq"], name="W_eq")
+    assert w_eq_cond.ok
+    assert w_eq_cond.dynamic_range <= 2.0 + 1e-12
+
+    # Native & C-compiled parity with the original kernel
+    x = np.linspace(0.5, 2.5, n_dim, dtype=np.float64)
+    x[-1] = float(math.factorial(18))
+    y_orig = np.zeros(n_dim, dtype=np.float64)
+    y_eq_nat = np.zeros(n_dim, dtype=np.float64)
+    y_eq_c = np.zeros(n_dim, dtype=np.float64)
+    raw_taylor_apply(x, y_orig)
+    d_eq.kernel(x=x, y=y_eq_nat)
+    d_eq.schedule(target="c").compile_c()(x, y_eq_c)
+    np.testing.assert_allclose(y_eq_nat, y_orig, rtol=1e-14)
+    np.testing.assert_allclose(y_eq_c, y_orig, rtol=1e-14)
+
+    # Pipeable rule form works identically
+    d_pipe = derive(raw_taylor_apply) | rules.equilibrate("W", radix2=True)
+    assert d_pipe.audit().refuted_count == 0
+
+
+def test_derivation_equilibrate_pair_kernel_and_audit_conditioning() -> None:
+    p = 18
+    k = p + 1
+    rng = np.random.default_rng(99)
+    A = np.zeros((k, 8), dtype=np.float64)
+    B = np.zeros((6, k), dtype=np.float64)
+    for j in range(k):
+        A[j, :] = (0.5 + rng.random(8)) / math.factorial(j)
+        B[:, j] = (0.5 + rng.random(6)) * (3.0**j)
+
+    d_pair = derive(_seed_kernel).stabilize(
+        method="equilibrate", pair=(B, A), radix2=True
+    )
+    assert d_pair.soundness_tier is SoundnessTier.EXACT
+    # Full conditioning audit on the synthesized pair kernel passes!
+    rep = d_pair.audit(check_conditioning=True)
+    assert rep.refuted_count == 0
+    assert rep.conditioning is not None
+    assert rep.conditioning.ok
+
+    # Native and C-compiled execution match B @ (A @ x)
+    x = np.linspace(1.0, 2.0, 8, dtype=np.float64)
+    y_ref = B @ (A @ x)
+    y_nat = np.zeros(6, dtype=np.float64)
+    y_c = np.zeros(6, dtype=np.float64)
+    d_pair.kernel(x=x, y=y_nat)
+    d_pair.schedule(target="c").compile_c()(x, y_c)
+    np.testing.assert_allclose(y_nat, y_ref, rtol=1e-13)
+    np.testing.assert_allclose(y_c, y_ref, rtol=1e-13)
+
+    # Standalone equilibrate(matrix=...) synthesis also works
+    res_single = equilibrate(matrix=A, axis="row", radix2=True)
+    assert res_single.evidence.verified
+    y_s = np.zeros(k, dtype=np.float64)
+    res_single.kernel(x=x, y=y_s)
+    np.testing.assert_allclose(y_s, A @ x, rtol=1e-14)
