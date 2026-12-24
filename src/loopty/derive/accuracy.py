@@ -703,8 +703,8 @@ def _values_fact(
 
 #: What every bound here asks of the build. An exact output is compiled so.
 _AS_WRITTEN = (
-    "the compiler keeps each operation as written (a Real output allows it to fuse and "
-    "to reorder, and compile_wasm does both unless fast_math=False)"
+    "the compiler keeps each operation as written (a Real output allows it to fuse a "
+    "product and a sum)"
 )
 
 

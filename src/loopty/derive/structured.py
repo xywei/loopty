@@ -129,6 +129,11 @@ class DerivedKernel:
     evidence: TransformEvidence
     auxiliary: Mapping[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        from loopty.backends.fast_math import mark_rounding_step
+
+        mark_rounding_step(self.kernel, self.evidence.tier, self.evidence.name)
+
     def __iter__(self) -> Iterator[Any]:
         yield self.kernel
         yield self.evidence

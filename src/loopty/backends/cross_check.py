@@ -412,8 +412,11 @@ class _Builds:
     def _wasm(self, tool: WasmTool) -> list[Build]:
         from loopty.backends import wasm
 
-        term = self.stage("wasm").term
-        fast = wasm._infer_fast_math({term.name: term})
+        stage = self.stage("wasm")
+        name = stage.term.name
+        fast, _ = wasm._fast_math_for(
+            [(name, stage.schedule)], {name: stage.term}, None
+        )
         flags = ("-O3", *(["-ffast-math"] if fast else []))
         program = self.program("wasm", fast_math=fast)
         relaxed = self.program("wasm", fast_math=fast, relaxed_simd=True)

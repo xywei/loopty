@@ -1863,7 +1863,12 @@ def _resolve_compile_flags(
     extra_flags: Sequence[str],
 ) -> tuple[str, ...]:
     """Compute validated C99 compiler flags honoring exactness and host capabilities."""
-    from loopty.backends.fast_math import MathPolicy, c_compiler_flags, math_policy_for
+    from loopty.backends.fast_math import (
+        MathPolicy,
+        c_compiler_flags,
+        math_policy_for,
+        refuse_fast_math,
+    )
     from loopty.backends.lower import allows_contraction
     from loopty.backends.toolchain import build_flags
 
@@ -1945,6 +1950,7 @@ def _resolve_compile_flags(
         s = str(flag)
         if s and s not in flags:
             flags.append(s)
+    refuse_fast_math(sched, sched.term.name, flags)
 
     return tuple(flags)
 

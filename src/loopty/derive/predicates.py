@@ -163,6 +163,11 @@ class DerivedKernel:
     bound_args: dict[str, Any] = field(default_factory=dict)
     post_hook: Callable[[dict[str, Any]], None] | None = None
 
+    def __post_init__(self) -> None:
+        from loopty.backends.fast_math import mark_rounding_step
+
+        mark_rounding_step(self.kernel, self.evidence.tier, self.evidence.name)
+
     def schedule(self, target: str = "c") -> Schedule:
         """Hand the derived kernel off to :class:`~loopty.Schedule`."""
         return Schedule(self.kernel, target=target)

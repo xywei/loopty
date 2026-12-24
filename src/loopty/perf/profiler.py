@@ -2327,6 +2327,8 @@ class CompilerFeedback:
     vectorized_loops: tuple[dict[str, Any], ...] = ()
     missed_vectorizations: tuple[dict[str, Any], ...] = ()
     raw_diagnostics: str = ""
+    #: What the build did otherwise than its options say, and why.
+    note: str = ""
 
     @property
     def zero_spills(self) -> bool | None:
@@ -2346,6 +2348,8 @@ class CompilerFeedback:
             lines.append(f"- Kernel: `{self.kernel_name}`")
         if self.failure:
             lines.append(f"- No report: {self.failure}")
+        if self.note:
+            lines.append(f"- {self.note}")
         if self.spills is not None:
             lines.append(
                 f"- Spills: **{self.spills}** stores / **{self.reloads}** loads"
@@ -2620,12 +2624,15 @@ def inspect_compiler_feedback(
     """Invoke ``clang`` (host or ``wasm32``) or ``nvcc`` for real diagnostics."""
     kernel_name: str | None = None
     wasm_bytes: bytes | None = None
+    note = ""
     if _is_wasm_compiled(sched_or_code):
         mod = sched_or_code.module
+        note = str(getattr(mod, "fast_math_note", ""))
         source, wasm_bytes = str(mod.c_source), bytes(mod.wasm_bytes)
         kernel_name = str(getattr(sched_or_code, "kernel_name", "") or "") or None
         raw_target = target or _wasm_raw_target(mod)
     elif _is_wasm_module(sched_or_code):
+        note = str(getattr(sched_or_code, "fast_math_note", ""))
         source = str(sched_or_code.c_source)
         wasm_bytes = bytes(sched_or_code.wasm_bytes)
         kernel_name = next(iter(getattr(sched_or_code, "exports", {}) or {}), None)
@@ -2651,12 +2658,13 @@ def inspect_compiler_feedback(
 
     eff_target = _normalize_target(raw_target)
     if eff_target == "wasm":
-        return _inspect_wasm_compiler_feedback(
+        said = _inspect_wasm_compiler_feedback(
             source,
             raw_target=raw_target,
             kernel_name=kernel_name,
             wasm_bytes=wasm_bytes,
         )
+        return replace(said, note=note)
     if eff_target == "cuda":
         if (nvcc := shutil.which("nvcc")) is None:
             return CompilerFeedback(
