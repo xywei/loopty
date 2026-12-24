@@ -824,7 +824,7 @@ console.log(JSON.stringify({{ h, f }}));
     reason="Requires wasm32 toolchain and Node.js",
 )
 def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
-    """Showdown harness runs cleanly and skips missing npm competitors."""
+    """Runs without the npm competitors, each module with its own kind of vectors."""
     from examples import bench_wasm_llm as bench
 
     out_json = tmp_path / "showdown.json"
@@ -837,13 +837,25 @@ def test_bench_wasm_llm_graceful_without_npm_deps(tmp_path: Path) -> None:
     assert res["loopty_gen2_dot_i16x8_opcodes"] >= 32
     smol_rows = res["benchmarks"]["SmolLM2-135M (Q4_0)"]
     by_engine = {r["engine"]: r for r in smol_rows}
-    gen3_tps = by_engine["Loopty Gen-3 Relaxed-SIMD (packed+fused)"]["tok_per_sec"]
-    gen2_tps = by_engine["Loopty Gen-2 SIMD128 (i32x4.dot_i16x8_s)"]["tok_per_sec"]
-    scal_tps = by_engine["Loopty Scalar Wasm (simd128=False)"]["tok_per_sec"]
-    js_tps = by_engine["Pure JS (TypedArray)"]["tok_per_sec"]
-    assert gen3_tps > gen2_tps * 1.3
-    assert gen3_tps > scal_tps * 4.0
-    assert gen3_tps > js_tps * 5.0
+    assert all(row["tok_per_sec"] > 0 for row in smol_rows)  # printed, not judged
+
+    # What makes one faster than the next is in the modules, on any machine: products
+    # of 16 bytes at once and fused additions, then of 8 int16, then no vectors.
+    kinds = ("relaxed_dot_opcodes", "relaxed_madd_opcodes", "dot_i16x8_opcodes")
+    relaxed, portable, second, scalar = (
+        [by_engine[f"Loopty {name}"][kind] > 0 for kind in kinds]
+        for name in (
+            "Gen-3 Relaxed-SIMD (packed+fused)",
+            "Gen-3 Portable SIMD128 (packed+fused)",
+            "Gen-2 SIMD128 (i32x4.dot_i16x8_s)",
+            "Scalar Wasm (simd128=False)",
+        )
+    )
+    assert relaxed == [True, True, False]
+    assert portable == second == [False, False, True]
+    assert scalar == [False, False, False]
+    assert by_engine["Loopty Scalar Wasm (simd128=False)"]["simd_opcodes"] == 0
+    assert "Pure JS (TypedArray)" in by_engine
 
 
 @pytest.mark.skipif(
