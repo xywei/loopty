@@ -370,8 +370,25 @@ def outer_product_tile(
     wg_m: int = 8,
     wg_n: int = 8,
     vec_width: int | None = None,
+    on_spill: str = "warn",
 ) -> Schedule:
-    """Apply a verified, spill-free ``tile_m x tile_n`` outer-product register tile."""
+    """Compute a ``tile_m x tile_n`` block of sums at once, in a thread's registers.
+
+    A thread has 255 registers of 32 bits. A tile that needs more still computes the
+    right numbers, but the compiler keeps the rest in memory, which is slow. So the
+    number is estimated here, before anything is compiled: ``float64`` takes two
+    registers and ``complex128`` takes four. ``on_spill`` says what happens to a tile
+    that does not fit: ``"warn"`` about it, ``"refuse"`` it with a ``ValueError``, or
+    ``"shrink"`` it to a tile that fits.
+
+    The estimate is not a guarantee. ``enforce_contracts(s, [assert_zero_spills(
+    ask_compiler=True)])`` reads what the compiler reports.
+    """
+    if on_spill not in ("warn", "refuse", "shrink"):
+        raise ValueError(
+            "outer_product_tile expects on_spill to be 'warn', 'refuse' or 'shrink', "
+            f"got {on_spill!r}"
+        )
     if schedule.target not in ("opencl", "cuda"):
         raise ValueError(
             "outer_product_tile requires target='opencl' or target='cuda', "
@@ -401,6 +418,83 @@ def outer_product_tile(
                 f"vec_width ({vec_width})"
             )
 
+    def build(m: int, n: int, k: int) -> Schedule:
+        return _outer_product(
+            schedule, row, col, reduce, batch, (m, n, k), (wg_m, wg_n), vec_width
+        )
+
+    tiles = [(tile_m, tile_n, tile_k)]
+    s = build(*tiles[0])
+    needed, available = _registers(s)
+    if needed <= available:
+        return s
+    asked = needed
+    while needed > available and (smaller := _smaller_tile(tiles[-1], vec_width)):
+        tiles.append(smaller)
+        fits = build(*smaller)
+        needed, _ = _registers(fits)
+    if on_spill == "shrink" and needed <= available:
+        return fits
+    m, n, k = tiles[-1]
+    message = (
+        f"a tile of {tile_m} x {tile_n}{f' x {tile_k}' * (tile_k > 1)} needs about "
+        f"{asked} registers in each thread (an estimate), and a thread has "
+        f"{available}. The compiler would keep the rest in memory, which is slow. "
+    ) + (
+        f"A tile that fits: tile_m={m}, tile_n={n}, tile_k={k} (about {needed})."
+        + " on_spill='shrink' picks it for you." * (on_spill != "shrink")
+        if needed <= available
+        else "No smaller tile fits either: split the sum into kernels that read "
+        "fewer arrays."
+    )
+    if on_spill != "warn":
+        raise ValueError(f"outer_product_tile: {message}")
+    from loopty.perf.cost_model import warn_of_performance
+
+    warn_of_performance(f"outer_product_tile: {message}")
+    return s
+
+
+def _registers(s: Schedule) -> tuple[int, int]:
+    """The estimate of the registers a thread needs, and how many it has."""
+    from loopty.perf.cost_model import analyze_schedule
+
+    report = analyze_schedule(s, device="generic_gpu")
+    return report.estimated_registers_per_item, report.device.max_registers_per_item
+
+
+def _smaller_tile(
+    tile: tuple[int, int, int], vec_width: int | None
+) -> tuple[int, int, int] | None:
+    """The next tile to try, or None. Its sides divide those of ``tile``, so an array
+    whose size is a multiple of the old tile is a multiple of the new one."""
+    m, n, k = tile
+
+    def part(size: int) -> int:
+        return next((size // p for p in range(2, size + 1) if size % p == 0), 0)
+
+    if k > 1:
+        return m, n, part(k)
+    if n >= m and n > 1 and part(n) % (vec_width or 1) == 0:
+        return m, part(n), k
+    if m > 1:
+        return part(m), n, k
+    if n > 1 and part(n) % (vec_width or 1) == 0:
+        return m, part(n), k
+    return None
+
+
+def _outer_product(
+    schedule: Schedule,
+    row: Any,
+    col: Any,
+    reduce: Any,
+    batch: Any,
+    tile: tuple[int, int, int],
+    wg: tuple[int, int],
+    vec_width: int | None,
+) -> Schedule:
+    (tile_m, tile_n, tile_k), (wg_m, wg_n) = tile, wg
     s = schedule.split(reduce, tile_k) if tile_k > 1 else schedule
     s = s.tile(row, col, wg_m * tile_m, wg_n * tile_n)
     tag_map: dict[Any, str] = {col.outer: "g.0", row.outer: "g.1"}

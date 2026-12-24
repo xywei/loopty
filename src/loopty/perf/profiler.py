@@ -29,7 +29,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -2306,7 +2306,12 @@ def calibrate_device(
 
 @dataclass(frozen=True)
 class CompilerFeedback:
-    """Structured backend compiler diagnostics from ``ptxas`` or ``clang``."""
+    """Structured backend compiler diagnostics from ``ptxas`` or ``clang``.
+
+    ``ptxas`` counts the bytes that a kernel spills, ``clang`` the instructions that
+    do it (``spills`` and ``reloads``). ``failure`` says why there is no report, where
+    the compiler is missing or refused the source. Then the zeros mean nothing.
+    """
 
     compiler: str
     kernel_name: str | None = None
@@ -2316,14 +2321,35 @@ class CompilerFeedback:
     shared_mem_bytes: int = 0
     const_mem_bytes: int = 0
     stack_frame_bytes: int = 0
+    spills: int | None = None
+    reloads: int | None = None
+    failure: str | None = None
     vectorized_loops: tuple[dict[str, Any], ...] = ()
     missed_vectorizations: tuple[dict[str, Any], ...] = ()
     raw_diagnostics: str = ""
+
+    @property
+    def zero_spills(self) -> bool | None:
+        """Whether all values stayed in registers; None if the compiler did not say."""
+        if self.failure or (self.registers is None and self.spills is None):
+            return None
+        return not (
+            self.spill_stores_bytes
+            or self.spill_loads_bytes
+            or self.spills
+            or self.reloads
+        )
 
     def summary(self) -> str:
         lines = [f"### Compiler Feedback (`{self.compiler}`)"]
         if self.kernel_name:
             lines.append(f"- Kernel: `{self.kernel_name}`")
+        if self.failure:
+            lines.append(f"- No report: {self.failure}")
+        if self.spills is not None:
+            lines.append(
+                f"- Spills: **{self.spills}** stores / **{self.reloads}** loads"
+            )
         if self.registers is not None:
             lines.extend(
                 [
@@ -2405,12 +2431,28 @@ _CLANG_MISSED_RE = re.compile(
 )
 
 
+_CLANG_REGALLOC_RE = re.compile(
+    r"remark:.*generated in function \[-Rpass-missed=regalloc\]"
+)
+_CLANG_SPILLS_RE = re.compile(r"(\d+) (?:folded )?(spills|reloads)\b")
+
+
 def parse_clang_rpass(text: str) -> CompilerFeedback:
-    """Parse ``clang -Rpass=loop-vectorize -Rpass-missed=loop-vectorize`` output."""
+    """Parse the ``loop-vectorize`` and ``regalloc`` remarks of ``clang``.
+
+    ``regalloc`` counts are read from the lines "generated in function", which include
+    the loops of the function. Without any ``regalloc`` line the counts are ``None``.
+    """
     vectorized: list[dict[str, Any]] = []
     missed: list[dict[str, Any]] = []
+    counts = {"spills": 0, "reloads": 0}
+    counted = False
     for line in text.splitlines():
-        if m := _CLANG_VEC_RE.search(line):
+        if _CLANG_REGALLOC_RE.search(line):
+            counted = True
+            for number, what in _CLANG_SPILLS_RE.findall(line):
+                counts[what] += int(number)
+        elif m := _CLANG_VEC_RE.search(line):
             vectorized.append(
                 {
                     "line": int(m.group("line")),
@@ -2426,6 +2468,8 @@ def parse_clang_rpass(text: str) -> CompilerFeedback:
             missed.append({"line": int(m.group("line")), "reason": reason})
     return CompilerFeedback(
         compiler="clang",
+        spills=counts["spills"] if counted else None,
+        reloads=counts["reloads"] if counted else None,
         vectorized_loops=tuple(vectorized),
         missed_vectorizations=tuple(missed),
         raw_diagnostics=text,
@@ -2458,8 +2502,8 @@ def _find_clang_binary() -> str | None:
 
 def _compile_and_diag(
     prefix: str, src_name: str, obj_name: str, source: str, cmd_prefix: list[str]
-) -> str:
-    """Compile ``source`` in a temp directory and return combined diagnostics."""
+) -> tuple[str, str | None]:
+    """Compile ``source`` in a temp directory: the diagnostics, and why it failed."""
     with tempfile.TemporaryDirectory(prefix=prefix) as td:
         src_p, obj_p = Path(td) / src_name, Path(td) / obj_name
         src_p.write_text(source)
@@ -2469,7 +2513,13 @@ def _compile_and_diag(
             text=True,
             check=False,
         )
-        return done.stdout + "\n" + done.stderr
+        text = done.stdout + "\n" + done.stderr
+        if done.returncode == 0:
+            return text, None
+        name = Path(cmd_prefix[0]).name
+        why = next((ln for ln in text.splitlines() if "error" in ln), text.strip())
+        code = done.returncode
+        return text, f"{name} refused the source (exit {code}): {why.strip()}"
 
 
 def _inspect_wasm_compiler_feedback(
@@ -2540,22 +2590,24 @@ def _inspect_wasm_compiler_feedback(
         return CompilerFeedback(
             compiler="clang-wasm32",
             kernel_name=kernel_name,
+            failure="no clang or zig on PATH",
             raw_diagnostics=(
                 "wasm32 compiler (clang/zig) not found on PATH; "
                 "skipping wasm32 -Rpass inspection" + binary_note
             ),
         )
 
-    diag = (
-        _compile_and_diag(
-            "loopty_wasm_rpass_", "kernel.c", "kernel.o", source, cmd_builder
-        ).strip()
-        + binary_note
+    text, failure = _compile_and_diag(
+        "loopty_wasm_rpass_", "kernel.c", "kernel.o", source, cmd_builder
     )
+    diag = text.strip() + binary_note
     parsed = parse_clang_rpass(diag)
     return CompilerFeedback(
         compiler="clang-wasm32",
         kernel_name=kernel_name,
+        spills=parsed.spills,
+        reloads=parsed.reloads,
+        failure=failure,
         vectorized_loops=parsed.vectorized_loops,
         missed_vectorizations=parsed.missed_vectorizations,
         raw_diagnostics=diag,
@@ -2609,15 +2661,25 @@ def inspect_compiler_feedback(
         if (nvcc := shutil.which("nvcc")) is None:
             return CompilerFeedback(
                 compiler="ptxas",
+                failure="no nvcc on PATH",
                 raw_diagnostics="nvcc not found on PATH; skipping ptxas inspection",
             )
+        from loopty.backends.cuda.build import _select_host_compiler
         from loopty.backends.lower import cuda_arch_of
 
-        sm = arch or cuda_arch_of(target or "cuda")
-        cmd = [nvcc, "-cubin", "-O3", f"-arch={sm}", "--ptxas-options=-v"]
-        return parse_ptxas_output(
-            _compile_and_diag("loopty_ptxas_", "kernel.cu", "kernel.cubin", source, cmd)
+        sm = arch or cuda_arch_of(
+            target or getattr(sched_or_code, "__dict__", {}).get("_raw_target", "cuda")
         )
+        try:
+            ccbin, compat = _select_host_compiler(nvcc)
+        except FileNotFoundError as error:
+            return CompilerFeedback(compiler="ptxas", failure=str(error))
+        cmd = [nvcc, "-cubin", "-O3", f"-arch={sm}", "--ptxas-options=-v"]
+        cmd += [*compat, "-ccbin", ccbin]
+        text, failure = _compile_and_diag(
+            "loopty_ptxas_", "kernel.cu", "kernel.cubin", source, cmd
+        )
+        return replace(parse_ptxas_output(text), failure=failure)
     if (clang := _find_clang_binary()) is not None:
         cmd = [
             clang,
@@ -2627,13 +2689,19 @@ def inspect_compiler_feedback(
             *(["-fopenmp-simd"] if "#pragma omp" in source else []),
             "-Rpass=loop-vectorize",
             "-Rpass-missed=loop-vectorize",
+            "-Rpass-missed=regalloc",
             "-c",
         ]
-        return parse_clang_rpass(
-            _compile_and_diag("loopty_rpass_", "kernel.c", "kernel.o", source, cmd)
+        text, failure = _compile_and_diag(
+            "loopty_rpass_", "kernel.c", "kernel.o", source, cmd
         )
+        found = parse_clang_rpass(text)
+        if failure is None and found.spills is None:
+            found = replace(found, spills=0, reloads=0)  # nothing to remark on
+        return replace(found, failure=failure)
     return CompilerFeedback(
         compiler="clang",
+        failure="no clang on PATH",
         raw_diagnostics="clang not found on PATH; skipping -Rpass inspection",
     )
 

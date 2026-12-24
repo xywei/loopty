@@ -36,10 +36,20 @@ All notable changes to loopty are recorded here. The format follows
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
 
+- **A register tile that does not fit in a GPU thread is named before it is compiled**
+  (#861, `docs/cuda.md`): `a tile of 16 x 8 needs about 322 registers in each thread (an
+  estimate), and a thread has 255.` `outer_product_tile` warns by default,
+  `on_spill="refuse"` makes it an error, and `on_spill="shrink"` takes a tile that fits.
+  `assert_zero_spills(ask_compiler=True)` reads what `ptxas` or `clang` reports.
 - **The barriers of an emitted Hopper kernel are checked** (#861, `docs/cuda.md`).
   `loopty.verify.mbarrier` describes who arrives and who waits. The CUDA loops are
   printed from that description, and the description is checked for hangs, for tiles
   that are read too early and for tiles that are overwritten too early.
+- **`Schedule.use_tensor_core(kernel.c)` computes a sum of products of bytes with
+  AVX-512 VNNI** (#861, `docs/host-vectors.md`). The result is the kernel's own to the
+  last bit, for every mix of `int8` and `uint8`, and a processor without the instruction
+  runs a plain loop. A kernel that means something else is refused: `the sum is taken in
+  int16, as NumPy does for these numbers, and vpdpbusd adds in int32.`
 
 ### Changed
 
@@ -49,6 +59,9 @@ All notable changes to loopty are recorded here. The format follows
   proves that they fit: for fixed sizes, and with `schedule.assume(k.n <= 4096)`, which
   each call checks. If you launch printed OpenCL or CUDA text yourself, pass sizes as
   64-bit integers now, unless the text says `int`.
+- **The estimate of registers knows the width of a number** (#861). A `float64` counts
+  as two registers and a `complex128` as four. Before, a 4 x 4 x 2 and a 16 x 8 tile
+  got the same number, for `float32` and `float64` alike.
 - **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
   wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
   does not help: a loop that changes an array it reads, beside a condition with another
@@ -61,6 +74,10 @@ All notable changes to loopty are recorded here. The format follows
   (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
   They now refuse a size that does not fit their `int` parameters. A CUDA call also
   refuses sizes that its schedule does not allow; it did not check them.
+- **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
+  `nvcc` got neither the host compiler that loopty builds with nor the architecture of
+  the schedule. The report now has a `failure`, and `zero_spills` is `None` where
+  there is no report.
 - **`emit_fa3_wgmma_cuda` wrote a kernel that hangs** (#861). Its loader called
   `cp.async.mbarrier.arrive`, which is not an arrival unless it has `.noinc`, so the
   consumers waited for ever. It now also arrives. The kernel also lacked
