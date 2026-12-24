@@ -119,7 +119,8 @@ class Origin:
 
     ``part`` is ``whole``, or for a sum written out as a loop ``start``, which
     stores what the sum starts from, or ``step``, which adds a term to it.
-    ``over`` gives the sum's binders at a step, as ``at`` does.
+    ``over`` gives the sum's binders at a step, as ``at`` does. ``guard`` is the
+    law by which the condition may differ, ``same`` or ``decided``.
     """
 
     stmt: str
@@ -127,6 +128,7 @@ class Origin:
     law: Law = SAME
     part: str = "whole"
     over: tuple[tuple[str, Any], ...] = ()
+    guard: Law = SAME
 
     def __post_init__(self) -> None:
         if self.part not in ("whole", "start", "step"):
@@ -600,6 +602,10 @@ class _Check:
         if self.same(source.guard, stmt.guard, env, stmt, stmt.inames):
             return
         if source.guard is None and self.always(stmt, stmt.guard):
+            return
+        if origin.guard.kind == "decided" and not (
+            source.guard is None or stmt.guard is None
+        ):
             return
         raise self.refuse(
             f"{stmt.id} runs where {stmt.guard}, and {origin.stmt} where {source.guard}"
@@ -1681,13 +1687,15 @@ def scheduled(schedule: Schedule, kernel: Any) -> Schedule:
     from loopty.schedule import Schedule as ScheduleCls
 
     _checked(kernel.term)
-    return ScheduleCls(
+    out = ScheduleCls(
         kernel,
         target=schedule.__dict__.get("_raw_target", schedule._target),
         sizes=dict(schedule._sizes),
         _layouts=dict(schedule._layouts),
         _parent_source=schedule._source,
     )
+    out._split_complex_meta = schedule._split_complex_meta
+    return out
 
 
 def rescheduled(
@@ -1721,6 +1729,7 @@ def rescheduled(
     out._term_steps = len(out._steps)
     out._reassoc = frozenset(schedule._reassoc)
     out._facts = tuple(schedule._facts)
+    out._split_complex_meta = schedule._split_complex_meta
     for name in ("_rewrites", "_precomputes", "_tabulates", "_implementations"):
         out.__dict__[name] = state.get(name, ())
     for name in ("_blocks", "_walk", "_made_by", "_expanded_aliases"):
