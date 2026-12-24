@@ -14,6 +14,33 @@ All notable changes to loopty are recorded here. The format follows
   `expand_reduction` are covered. Where a step adds up a sum in another order, the
   report says that it holds in exact arithmetic. A step without a rule is named as
   not certified. The code generator and the compiler are still trusted.
+- **`Schedule.prove_value(x=x, w=w)` proves what a small kernel has to return** (#827,
+  #839, #840, #842, `docs/right-values.md`): `Proved: dot(x, w) = 272, exactly, in any
+  order of the sum.` `judge` of the result compares a compiled run with it, also one
+  with `-ffast-math`: `clang returned 326. That is wrong: it has to be 272.` Where steps
+  may round, it proves an interval for `+`, `-`, `*`, `/` and `sqrt`, and a result
+  outside of it is wrong. `loopty.verify.right_value.judge_runs` does it for several
+  compilers and backends at once. Without Lean the numbers are computed, and the
+  message says so.
+- **`loopty doctor` says whether the compilers and OpenCL devices on your machine give
+  right numbers** (#824, #843). `--minutes 5` also tries random kernels on them (#855).
+- **`Schedule.cross_check()` compares one kernel on every compiler and device here**
+  (#824, #855). It chooses small inputs and compares each result with the right value.
+  If one is wrong, it says whether the compiler or loopty is at fault and which flag
+  avoids it, and writes a small program that shows the fault without loopty.
+  `LOOPTY_CROSS_CHECK=1` does this before the first run of every compiled kernel.
+
+### Changed
+
+- **loopty tries PoCL before the first build on it** (#764, #843). Kernels that it gets
+  wrong are built with `-cl-opt-disable`. PoCL 7.0 now refuses the kernels where that
+  does not help: a loop that changes an array it reads, beside a condition with another
+  loop in it. The message says what to use instead. PoCL 7.2 refuses nothing.
+
+### Fixed
+
+- **A compiler whose programs cannot start on this machine is not called faulty**
+  (#855), for example where a library is missing.
 
 ## [0.16.0] - 2026-12-23
 

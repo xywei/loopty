@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 from lanky.ledger import Status
 
+from loopty.verify.random_kernels.kernels import load
 from soundness import planted_facts, planted_steps
 from soundness.check import is_refusal, names
 from soundness.fact_kinds import fact_kinds
-from soundness.kernels import load
 from soundness.transforms import public_methods
 
 pytest.importorskip("loopy")

@@ -24,10 +24,10 @@ from loopty import Schedule
 from loopty.schedule import certificate as cert
 from loopty.schedule.certificate import Certificate, certify, check, written
 from loopty.schedule.rewrites import evidence_of
+from loopty.verify.random_kernels.families import FITS, family_of, kernel_of
+from loopty.verify.random_kernels.kernels import load, parts
 from soundness import transforms
 from soundness.check import names
-from soundness.families import FITS, family_of, kernel_of
-from soundness.kernels import load, parts
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 

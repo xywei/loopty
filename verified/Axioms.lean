@@ -1,6 +1,7 @@
 import Certificate
 import Examples
 import Storage
+import Values
 
 /-!
 What the theorems rest on. `tests/test_lean_program.py` reads these lines and
@@ -46,3 +47,24 @@ open Loopty
 #print axioms Storage.some_step_is_ready
 #print axioms Storage.exchange_reads
 #print axioms Storage.exchange_goes_on
+#print axioms Code.run_eq
+#print axioms gives_sound
+#print axioms sum_in_any_order
+#print axioms Sums.regroups
+#print axioms exact_in_any_order
+#print axioms givesInAnyOrder_sound
+#print axioms enclosed
+#print axioms sum_within
+#print axioms numbers_within
+#print axioms dot_within
+#print axioms givesWithin_sound
+#print axioms Values.dot_value
+#print axioms Values.matvec_value
+#print axioms Values.heat_value
+#print axioms Values.lower_value
+#print axioms Values.mean_value
+#print axioms Values.mean_within
+#print axioms Values.tenths_value
+#print axioms Values.tenths_within
+#print axioms Values.norm_within
+#print axioms Values.rows_within

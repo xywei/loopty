@@ -135,9 +135,19 @@ identity-sums = "loopty.verify.tactic_strategies:IdentitySumStrategy"
 packages = ["src/loopty"]
 artifacts = ["src/loopty/_skills/**"]
 
-# The theorems Schedule.certify() gives to Lean.
+# The Lean files that `Schedule.prove_value` and `Schedule.certify` compile
+# (loopty.verify.lean_files).
 [tool.hatch.build.targets.wheel.force-include]
 "verified/Program.lean" = "loopty/_verified/Program.lean"
+"verified/Value.lean" = "loopty/_verified/Value.lean"
+"verified/Rounding.lean" = "loopty/_verified/Rounding.lean"
+"verified/Run.lean" = "loopty/_verified/Run.lean"
+"verified/Exact.lean" = "loopty/_verified/Exact.lean"
+"verified/Judge.lean" = "loopty/_verified/Judge.lean"
+"verified/Standard.lean" = "loopty/_verified/Standard.lean"
+"verified/Within.lean" = "loopty/_verified/Within.lean"
+"verified/Enclose.lean" = "loopty/_verified/Enclose.lean"
+"verified/Written.lean" = "loopty/_verified/Written.lean"
 "verified/Reorder.lean" = "loopty/_verified/Reorder.lean"
 "verified/Sums.lean" = "loopty/_verified/Sums.lean"
 "verified/Certificate.lean" = "loopty/_verified/Certificate.lean"

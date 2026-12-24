@@ -7,7 +7,8 @@ memory.
 
 This page says what that sentence covers, which definitions you have to agree
 with, and what is outside. [isl decides, Lean checks](lean-checks.md) is about the
-separate facts in a kernel's ledger.
+separate facts in a kernel's ledger. [The right value](right-values.md) uses the same
+meaning to prove what a small kernel has to return.
 
 The checker works at one size, on the kernels written out in `verified/`.
 `schedule.certify()` asks Lean about a schedule of yours, [for every size at

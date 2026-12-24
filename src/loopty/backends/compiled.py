@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from loopty.backends.hooks import PerformanceWarning
+from loopty.backends.hooks import PerformanceWarning, cross_check_asked
 
 __all__ = [
     "AdaptiveCompiled",
@@ -1300,6 +1300,25 @@ def _context_cache_key(
     return ("term", term_digest, dev_id)
 
 
+def _cross_check(obj: Any, kernel: Any, target: str, device: Any) -> Any:
+    """What to run before the first call, if ``LOOPTY_CROSS_CHECK=1`` asks for it."""
+    if not cross_check_asked():
+        return None
+    from loopty.schedule import Schedule
+    from loopty.verify.cross_check import InUse, at_first_call
+
+    schedule = obj if isinstance(obj, Schedule) else Schedule(obj, target=target)
+    if target == "opencl":
+        from loopty.backends.known_faults import device_of
+
+        return at_first_call(schedule, InUse("opencl", device_of(device).title))
+    from loopty.backends.toolchain import compiler_workarounds
+
+    options = kernel.default_entrypoint.options.build_options or ()
+    flags = ("-std=c99", "-O3", "-fPIC", *compiler_workarounds("gcc"), *options)
+    return at_first_call(schedule, InUse("c", "gcc", tuple(dict.fromkeys(flags))))
+
+
 class Compiled:
     """A kernel built once, called on arrays where they are."""
 
@@ -1470,6 +1489,8 @@ class Compiled:
                 from loopty.backends.lower import movable_temporaries
 
                 self._heap(frozenset(movable_temporaries(kernel, term)), None)
+        #: What ``LOOPTY_CROSS_CHECK=1`` runs before the first call.
+        self._before_first = _cross_check(obj, self._kernel, target, self._device)
         self._contract = CallContract(dict(self._term.params), self._queue)
         self._find_probes()
         if target == "opencl" and self._core is not None:
@@ -1844,6 +1865,9 @@ class Compiled:
         from loopty.verify.isl_reading import declining
         from loopty.verify.refusal import naming_the_fix
 
+        if self._before_first is not None:
+            before, self._before_first = self._before_first, None
+            before()
         tracer = ACTIVE_LAUNCH_OBSERVER.get()
         t_start_ns = time.perf_counter_ns() if tracer is not None else 0
         contract_check_ms = 0.0
