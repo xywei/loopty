@@ -4,7 +4,7 @@
 
 ```text
 Write the math, not the machine.
-Derive the algorithm from a fact; schedule the hardware with ISL.
+Derive the algorithm with a proof; schedule the hardware with ISL.
 Parameters are the contract; body locals are yours.
 Transform to go fast; never hand-roll what a schedule can prove.
 Fuse by composition, not by copy-paste.
