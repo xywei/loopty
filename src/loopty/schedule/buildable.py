@@ -254,6 +254,24 @@ def _full_simd_lanes(entry, iname, width):
     return True
 
 
+def _last_iteration_apart(kernel: Any, iname: str) -> Any | None:
+    """``kernel`` with code of its own for the last iteration of a loop.
+
+    ``None`` where loopy cannot write it: it needs one expression for each bound.
+    """
+    if kernel is None:
+        return None
+    entry = kernel.default_entrypoint
+    bounds = entry.get_iname_bounds(iname)
+    for bound in (bounds.lower_bound_pw_aff, bounds.upper_bound_pw_aff):
+        if len(bound.coalesce().get_pieces()) != 1:
+            return None
+    slabs = type(entry.iname_slab_increments)(
+        {**entry.iname_slab_increments, iname: (0, 1)}
+    )
+    return kernel.with_kernel(entry.copy(iname_slab_increments=slabs))
+
+
 def _materialize_scoped_temps(
     kernel: Any, term: Term, memory_overrides: Mapping[str, str]
 ) -> Any:

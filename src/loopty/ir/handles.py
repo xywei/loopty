@@ -1040,6 +1040,35 @@ class _Several:
         return iter(self._items)
 
     @property
+    def lanes(self) -> bool:
+        """Whether these are the loops over the axis of a ``batch``.
+
+        Each nest has one, and they are one loop to a user: a step that may take
+        them one after the other takes them all.
+        """
+        return self._kind == "loop" and all(
+            item.binder is not None and getattr(item.binder, "lanes", False)
+            for item in self._items
+        )
+
+    def _part_of_each(self, part: str) -> _Several:
+        if not self.lanes:
+            raise AttributeError(f"{self.message}, such as {self._path}[0].{part}")
+        path = f"{self._path}.{part}"
+        items = [getattr(item, part) for item in self._items]
+        return _Several(self._index, path, self._kind, items)
+
+    @property
+    def outer(self) -> _Several:
+        """The outer loops that a split of each of these makes."""
+        return self._part_of_each("outer")
+
+    @property
+    def inner(self) -> _Several:
+        """The inner loops that a split of each of these makes."""
+        return self._part_of_each("inner")
+
+    @property
     def message(self) -> str:
         """Why the name alone is refused, naming each of the things."""
         listed = [

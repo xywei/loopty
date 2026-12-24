@@ -40,6 +40,17 @@ All notable changes to loopty are recorded here. The format follows
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
+- **`tile_sums(k.i, 8)` runs eight iterations of a loop side by side inside their
+  sums** (#859, `docs/host-vectors.md`), also where the sums run over rows of different
+  lengths. The eight sums are a small array that fits in registers, no sum is added up
+  across lanes, and the result has the same bits as before. The last tile has code of its own.
+- **`expand_reduction(k.y, into="acc")` adds up in an array of its own** (#859), also
+  where the sum is a part of an expression, as in `y[i] = 2 * reduce_sum(...)`.
+- **`batch` takes kernels with rows of different lengths, index arrays and scratch**
+  (#859, `docs/idioms.md`). `translate.batch("rhs", 8)` shares the index arrays, the
+  row lengths and the operators without being told, and says what to write where
+  `shared_arrays` leaves one out. `simd(many.rhs)`, `split`, `unroll`, `vectorize`,
+  `on_items` and `tag` take the axis in every loop nest of the kernel at once.
 - **A compile-time size in array annotations, without silencing a checker** (#863,
   `docs/typing.md`): name it with `dims`, and give its value where it is a parameter,
   `tile_b: Const[int] = 8`. CI reads an example with ruff, basedpyright and mypy.
@@ -136,9 +147,17 @@ All notable changes to loopty are recorded here. The format follows
   row. The new kernel has been compiled but has not run on a device yet.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
+- **`batch` no longer runs without end on a sum with a condition** (#785), and no longer
+  returns a kernel that cannot be built where a loop stands between two statements of
+  one loop body (the `batch` part of #786).
 - **A sum stored in the array it reads is no longer refuted where it has no terms**
   (#854, #856): `t[0] = reduce_sum(t[0] * x[p] for p in Fin[n])` reads nothing at
   `n = 0`. A read of a cell that nothing wrote is refuted as before.
+- **`expand_reduction` and `interchange(accumulate=True)` take a sum inside a sum**
+  (#779). They no longer leave the old name of a loop in it, and a sum written out takes
+  the loops of the sum in it along.
+- **`certify()` certifies the steps on loops also where a `contract` is among them**, and
+  names the `contract` on its own as not certified.
 
 ## [0.16.0] - 2026-12-23
 
