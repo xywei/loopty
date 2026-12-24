@@ -203,6 +203,14 @@ stands beside a large one (#852).
 - **Unified local arrays, stack-overflow guard, & static-typing ergonomics** (#717, #720, #744):
   - Added `loopty.local(...)` unified local-array declarations with automatic heap promotion when static stack usage exceeds 256 KiB.
   - Added `Annotated[Arr, ...]` kernel annotation support and `docs/typing.md` for clean static checking under `ruff`, `basedpyright`, and `mypy` without config overrides.
+- **Sparse and scaled tables in a kernel.**
+  `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
+  the table `W` that matter, column by column, and
+  `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
+  two and gives the scales back in the kernel. The rest of the kernel stays. A
+  kernel that reads the table in a way the step does not know is refused, with the
+  form to write. `check_conditioning` and `check_sparse_pack` report on a table,
+  each in its own number type (docs/derive.md).
 - **Models of the plans that use memory again** (#754, #809, `docs/plan-models.md`).
   `verified/plan_models.py` writes a small TLA+ model from a work group with
   barriers, the arena of a pipeline, an out-of-core stream or a ring buffer. TLC

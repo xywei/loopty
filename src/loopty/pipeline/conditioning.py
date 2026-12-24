@@ -267,12 +267,7 @@ def _tables(pipeline: Pipeline) -> dict[str, Any]:
         while name in out:
             count += 1
             name = f"{label(flat.stage)} ({count})"
-        kinds = {t.values.real.dtype for t in tables.values()}
-        narrow = min(kinds, key=lambda dtype: dtype.itemsize)
-        out[name] = check_conditioning(
-            tables, name=name, dtype=narrow, compute_svd_cond=False,
-            check_dead_columns=False,
-        )
+        out[name] = check_conditioning(tables, name=name, compute_svd_cond=False)
     return out
 
 
