@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
+from unittest import mock
 
 import numpy as np
 
@@ -29,11 +30,18 @@ ELSEWHERE = {
 
 def run(pipe: Pipeline, x: np.ndarray, shapes: dict) -> dict[str, np.ndarray]:
     """The outputs of the kernels, called one after the other."""
-    held = {name: np.zeros(shape, x.dtype) for name, shape in shapes.items()}
-    held["x"] = x.copy()
+    held = {"x": x.copy()}
+    for name, spec in pipe.buffer_specs.items():
+        # What nobody wrote is not a number, unless the buffer starts as zeros.
+        if name != "x":
+            start = 0 if name in pipe.outputs or spec.zero_init else np.nan
+            held[name] = np.full(shapes[name], start, x.dtype)
     for flat in pipe._flat_stages:
         kernel = getattr(flat.stage.schedule, "_source", flat.stage.schedule)
-        kernel(**{param: held[name] for param, name in flat.resolved_args.items()})
+        # A body that says `n` reads the module's, if it runs as Python.
+        scope = getattr(getattr(kernel, "fn", None), "__globals__", {})
+        with mock.patch.dict(scope, n=len(x)):
+            kernel(**{param: held[name] for param, name in flat.resolved_args.items()})
     return {name: held[name] for name in pipe.outputs}
 
 
@@ -128,6 +136,91 @@ def test_a_scaled_pipeline_gives_the_same_bits() -> None:
 # }}}
 
 
+# {{{ propagate_layouts
+
+
+def copies(rng: random.Random) -> tuple[list[str], list[int]]:
+    """``u`` from ``x``, a copy ``v`` of it in tiles, and ``y`` from ``v``."""
+    axes = ["(n + 3) // 4", "3", "4"]
+    order = rng.sample(range(3), 3)
+
+    def tiled(*index: str) -> str:
+        return ", ".join(index[at] for at in order)
+
+    plain = "Arr[Fin[n], Fin[3], np.float32]"
+    tiles = f"Arr[{', '.join(f'Fin[{axes[at]}]' for at in order)}, np.float32]"
+    row = rng.choice(("i", "i", "n - 1 - i"))
+    write = rng.choice((
+        [f"    u[{row}, c] = 2.0 * x[i, c] + c"],
+        [f"    u[{row}, c] = 1.0", f"    u[{row}, c] += x[i, c]"],
+        [f"    if i > {rng.randint(0, 1)}:", f"        u[{row}, c] = x[i, c]"],
+    ))
+    lane = rng.choice(("i % 4", "i % 4", "3 - i % 4"))
+    cell = tiled("g", "c", "t")
+    loops = f"    for {cell} in v.dom:"
+    at = "4 * g + t"
+    copy = rng.choice((
+        ["    for i, c in u.dom:",
+         f"        v[{tiled('i // 4', 'c', lane)}] = u[i, c]"],
+        [loops, f"        if {at} < n:", f"            v[{cell}] = u[{at}, c]"],
+        [loops, f"        v[{cell}] = u[{at}, c] if {at} < n else 0.0"],
+        [loops, f"        v[{cell}] = u[{at}, 2 - c] if {at} < n else 0.0"],
+        [loops, "        if g < n:", f"            v[{cell}] = u[g, c]"],
+        ["    for i, c in u.dom:", "        if i > 0:",
+         f"            v[{tiled('i // 4', 'c', 'i % 4')}] = u[i, c]"],
+    ))
+    read = rng.choice((
+        ["    for i, c in y.dom:",
+         f"        y[i, c] += v[{tiled('i // 4', 'c', 'i % 4')}]"],
+        ["    for i, c in y.dom:",
+         f"        y[i, c] = reduce_sum(v[{tiled('i // 4', 'c', 't')}]"
+         " for t in Fin[4])"],
+    ))
+    texts = [
+        ["@kernel", f"def first(x: {plain}, u: {plain}):", "    for i, c in u.dom:",
+         *("    " + line for line in write)],
+        ["@kernel", f"def copy(u: {plain}, v: {tiles}):", *copy],
+        ["@kernel", f"def last(v: {tiles}, y: {plain}):", *read],
+    ]
+    if rng.random() < 0.15:
+        texts.append(["@kernel", f"def more(u: {plain}, y: {plain}):",
+                      "    for i, c in y.dom:", "        y[i, c] += u[i, c]"])
+    return ["\n".join(lines) + "\n" for lines in texts], order
+
+
+def test_a_pipeline_without_the_copy_gives_the_same_bits() -> None:
+    seen: Counter[str] = Counter()
+    for seed in range(PIPELINES):
+        texts, order = copies(random.Random(seed))
+        pipe = Pipeline(
+            "random", [Stage(load(text)) for text in texts],
+            inputs=("x",), outputs=("y",),
+        )
+        try:
+            out = pipe.propagate_layouts()
+        except IllegalCast:
+            seen["refused"] += 1
+            continue
+        assert len(out.stages) == len(pipe.stages) - 1
+        seen["taken"] += 1
+        for size in (0, 3, 4, 6):
+            x = np.random.default_rng(seed).uniform(-2, 2, (size, 3)).astype("f4")
+            sizes = ((size + 3) // 4, 3, 4)
+            shapes = {
+                **dict.fromkeys("uy", (size, 3)), "v": tuple(sizes[a] for a in order)
+            }
+            want, got = run(pipe, x, shapes)["y"], run(out, x, shapes)["y"]
+            # Where the old pipeline reads what nobody wrote, any value is right.
+            np.testing.assert_array_equal(
+                np.where(np.isnan(want), want, got), want,
+                err_msg=f"seed {seed}\n" + "\n".join(texts),
+            )
+    assert seen["taken"] >= TAKEN and seen["refused"] >= REFUSED, seen
+
+
+# }}}
+
+
 def test_every_step_of_a_pipeline_is_tried() -> None:
     makes = {
         name for name, method in vars(Pipeline).items()
@@ -135,4 +228,4 @@ def test_every_step_of_a_pipeline_is_tried() -> None:
         and "Pipeline" in getattr(method, "__annotations__", {}).get("return", "")
         .replace("PipelineConditioning", "")
     }
-    assert makes == {"equilibrate_edges", *ELSEWHERE}
+    assert makes == {"equilibrate_edges", "propagate_layouts", *ELSEWHERE}

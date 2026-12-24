@@ -291,6 +291,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `Pipeline.equilibrate_edges` | tested only | it changes tables and what a buffer holds; each kernel is compared with the old one, entry by entry |
 | `Pipeline.fuse_stages` | tested only | it makes one kernel of two |
 | `Pipeline.precision` | tested only | it computes with other types |
+| `Pipeline.propagate_layouts` | tested only | it puts values in other cells; isl compares each access with the copy that is left out |
 | `Pipeline.prune_dead_slices` | tested only | it leaves out what no output needs |
 
 ## What you have to agree with
