@@ -386,7 +386,7 @@ def test_the_kernels_that_do_not_compile_are_named(
 
     monkeypatch.setattr(native_c, "_emit_schedule_c_source", broken)
     kept = set(tmp_path.rglob("*.so"))
-    with pytest.raises(RuntimeError, match="2 of the 8 kernels do not") as said:
+    with pytest.raises(RuntimeError, match="Of the 8 kernels, these") as said:
         compile_c_bundle(schedules())
     assert "'tabled', with" in str(said.value) and "'other', with" in str(said.value)
     assert "'counted', with" not in str(said.value)

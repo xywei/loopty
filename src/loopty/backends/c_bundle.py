@@ -276,7 +276,7 @@ def _build(
         ]
         if wrong:
             raise RuntimeError(
-                f"{len(wrong)} of the {len(units)} kernels do not compile:\n"
+                f"Of the {len(units)} kernels, these do not compile:\n"
                 + "\n".join(wrong)
             )
         flags_of = {
