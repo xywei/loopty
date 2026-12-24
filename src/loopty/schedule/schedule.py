@@ -5806,6 +5806,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
 
     def facts(self) -> tuple:
         """Facts of the steps taken so far: term steps' rows, casts', and precision."""
+        from loopty.ir.packing import place_fact
+
         self._ensure_buildable()
         steps = (
             *self.__dict__.get("_rewrites", ()),
@@ -5816,6 +5818,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         rows = tuple(fact for step in steps for fact in step.facts(self))
         prec_facts = self.__dict__.get("_precision_facts", ())
         pack_facts = self.__dict__.get("_pack_facts", ())
+        domains = self._term.array_types
+        places = (
+            place_fact(name, domains[name].domain, self._handles.name)
+            for name, storage in self._layouts.items()
+            if isinstance(storage, str) and storage == "packed" and name in domains
+        )
         deriv_facts = self.__dict__.get("_derivation_facts", ())
         return (
             *deriv_facts,
@@ -5824,6 +5832,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             *self._float32_facts(),
             *prec_facts,
             *pack_facts,
+            *(fact for fact in places if fact is not None),
         )
 
     def prove_value(self, /, **inputs: Any) -> Any:

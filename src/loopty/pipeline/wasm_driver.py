@@ -1430,12 +1430,13 @@ def compile_pipeline_wasm(
     relaxed_simd: bool = True,
     relaxed_dot_mode: str = "auto",
     opt_level: int = 3,
-    fast_math: bool = True,
+    fast_math: bool | None = None,
     stack_size: int = 65536,
 ) -> WasmPipelineModule:
     """Compile a Loopty :class:`~loopty.pipeline.Pipeline` to freestanding ``.wasm``."""
     import numpy as np
 
+    from loopty.backends.fast_math import rounding_step
     from loopty.backends.wasm import WasmKernelSig, WasmParam, compile_wasm_module
 
     (
@@ -1446,6 +1447,8 @@ def compile_pipeline_wasm(
         alignment=alignment, weights=weights, weight_table_arg=weight_table_arg,
         deduplicate_layers=deduplicate_layers, dim_hooks=dim_hooks,
     )
+    if fast_math is None and not any(map(rounding_step, unique_schedules.values())):
+        fast_math = True
     wmod = compile_wasm_module(
         unique_schedules, simd128=simd128, relaxed_simd=relaxed_simd,
         relaxed_dot_mode=relaxed_dot_mode, opt_level=opt_level,

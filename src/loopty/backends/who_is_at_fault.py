@@ -202,6 +202,8 @@ class _Case:
         self, tool: Any, program: Program, flags: Sequence[str],
         judge: Callable[[Any, Sequence[str]], Answer],
     ) -> None:
+        #: The tool with its own time limit, for the sanitizers.
+        self.given = tool
         if isinstance(tool, CTool):  # small programs, and many of them may hang
             tool = replace(tool, limit=min(QUICK_LIMIT, tool.limit or QUICK_LIMIT))
         self.tool, self.program, self.flags = tool, program, list(flags)
@@ -237,17 +239,43 @@ _SANITIZE = (
 )
 
 
-def _sanitized(case: _Case, tools: Sequence[Any]) -> tuple[str, str, Any]:
-    """The compiler whose sanitizers ran the C, what they said, and that compiler."""
+@dataclass(frozen=True)
+class _Sanitized:
+    """What the sanitizers of the first compiler that has them say about the C."""
+
+    #: The compiler, or nothing where no run of theirs came to an answer.
+    tool: Any = None
+    #: Its name and the error it found, if any.
+    name: str = ""
+    error: str = ""
+    #: The compilers whose sanitizers were stopped before they came to an answer.
+    stopped: tuple[str, ...] = ()
+
+    @property
+    def unfinished(self) -> str:
+        """A sentence for a fault that no sanitizer checked for lack of time."""
+        if self.name or not self.stopped:
+            return ""
+        return (
+            f" The sanitizers of {' and '.join(self.stopped)} did not finish in time, "
+            "so an error in loopty's C is not ruled out."
+        )
+
+
+def _sanitized(case: _Case, tools: Sequence[Any]) -> _Sanitized:
+    """Asks the sanitizers. They make a program slow, so ``tools`` have a long limit."""
+    stopped = []
     std = [flag for flag in case.flags if flag.startswith("-std=")]
     for tool in tools:
         ran = tool.run(case.program, [*std, *_SANITIZE])
         if ran.state == "done":
-            return tool.name, "", tool
+            return _Sanitized(tool, tool.name)
         found = re.search(r"(runtime error|AddressSanitizer): (.*)", ran.said)
         if ran.state == "crashed" and found:
-            return tool.name, found[2].partition(" on address")[0], tool
-    return "", "", None
+            return _Sanitized(tool, tool.name, found[2].partition(" on address")[0])
+        if ran.state == "timed out":
+            stopped.append(tool.name)
+    return _Sanitized(stopped=tuple(stopped))
 
 
 def _message_of(ran: Ran, answer: Answer) -> str:
@@ -285,21 +313,22 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
     tool, language = case.tool, "C"
     ran, wrong = case.try_(case.flags)
     compilers = [t for t in (tool, *others) if isinstance(t, CTool)]
-    checked, said, sanitizer = "", "", None
+    sanitized = _Sanitized()
     if case.program.target == "c":
-        checked, said, sanitizer = _sanitized(case, compilers)
+        sanitized = _sanitized(case, [case.given, *compilers[1:]])
     make = _maker(case, kernel)
-    if said:
+    if sanitized.error:
         return make(
             "loopty",
-            f"Loopty's {language} for {kernel} has an error: {said} (found by the "
-            f"sanitizers of {checked}). That is loopty's fault, not the compiler's.",
+            f"Loopty's {language} for {kernel} has an error: {sanitized.error} (found "
+            f"by the sanitizers of {sanitized.name}). That is loopty's fault, not the "
+            "compiler's.",
         )
     if wrong.state != "wrong":
         return make(
             "unknown",
             f"{tool.name} gave a wrong result for {kernel} once, and a right one when "
-            "it was tried again.",
+            f"it was tried again.{sanitized.unfinished}",
         )
     plain = _plain(case.flags)
     base, base_answer = case.try_(plain)
@@ -316,7 +345,8 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
                     "compiler",
                     f"{tool.name} computes {kernel} wrongly at every level: "
                     f"{_message_of(base, base_answer)} at -O0, and it has to be "
-                    f"{wrong.right}. {other.name} is right for the same C.",
+                    f"{wrong.right}. {other.name} is right for the same C."
+                    + sanitized.unfinished,
                     needs=("-O0",),
                     what_to_do=f"set CC={other.path}, and use sched.compile_c().",
                 )
@@ -331,11 +361,13 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
     needs = _needed(case)
     avoided = _avoided(case)
     todo = _words(case, avoided)
-    case, base = _shrunk(case, needs, plain, base, sanitizer)
+    case, base = _shrunk(case, needs, plain, base, sanitized.tool)
     ran, _ = case.try_(needs)
     cell, gives, right = _first_difference(ran, base)
     level = needs[0] if needs and _is_level(needs[0]) else _shown_flags(needs)
-    clean = f", and the sanitizers of {checked} find no error in it" if checked else ""
+    clean = "."
+    if sanitized.name:
+        clean = f", and the sanitizers of {sanitized.name} find no error in it."
     what = f"computes {kernel} wrongly at"
     if ran.state != "done":
         does = "crashes" if ran.state == "crashed" else "does not end"
@@ -347,10 +379,10 @@ def _find_in_c(case: _Case, kernel: str, others: Sequence[Any]) -> Fault:
     numbers = f"{cell[0]}[{cell[1]}] = {right} at {slow}"
     if gives:
         numbers += f" and {gives} at {level}"
-    whose = f"Loopty's {language} is right: the same C gives {numbers}{clean}."
+    whose = f"Loopty's {language} is right: the same C gives {numbers}{clean}"
     return _maker(case, kernel)(
         "compiler",
-        f"{tool.name} {what} {_shown_flags(needs)}. {whose}",
+        f"{tool.name} {what} {_shown_flags(needs)}. {whose}{sanitized.unfinished}",
         needs=tuple(needs),
         avoided_by=avoided,
         what_to_do=todo,

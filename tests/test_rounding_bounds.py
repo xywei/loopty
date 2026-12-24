@@ -127,7 +127,7 @@ def test_a_bound_says_what_it_asks_and_is_assumed() -> None:
     assert fact.status is Status.ASSUMED
     assert "the sum has at most n_est = 50 terms" in fact.statement
     assert "nothing over- or underflows" in fact.statement
-    assert "fast_math=False" in fact.statement
+    assert "keeps each operation as written" in fact.statement
     assert "proposition 5.5" in fact.statement
     # the numbers were compared, and that is a fact of its own
     evidence = accuracy.compensated_dot(dot).evidence

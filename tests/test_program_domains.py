@@ -446,7 +446,7 @@ def test_temporary_clamps_negative_box_extents_and_schedules_packed(target) -> N
     assert boxed.lowering.storage["f"] == "box"
     assert packed.lowering.storage["f"] == "packed"
     assert "f" in boxed.lowering.temporary_sizes
-    assert "f" in packed.lowering.tables
+    assert packed.lowering.tables == {}
     for n in (0, 1, 4):
         x = np.arange(1.0, n + 1)
         expected = np.array([sum(x[i] + x[j] for j in range(i)) for i in range(n)])

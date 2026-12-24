@@ -33,7 +33,7 @@ from loopy.symbolic import (
 from loopy.types import NumpyType
 from pytools import memoize_on_first_arg
 
-from loopty.verify.named import as_isl_set
+from loopty.verify.named import as_isl_set, to_named_set
 
 __all__ = ["WideAddresses", "WideDeclarations", "Widths", "argument_dtype", "widths_of",
            "within_int"]
@@ -162,7 +162,8 @@ def assume_sizes(kernel: Any, text: str, sizes: Iterable[str]) -> Any:
     import loopy as lp
 
     names = ", ".join(sorted(sizes))
-    return lp.assume(kernel, isl.BasicSet(f"[{names}] -> {{ : {text} }}"))
+    assumed = isl.BasicSet(f"[{names}] -> {{ : {text} }}")
+    return lp.assume(kernel, to_named_set(assumed))
 
 
 def within_int(kernel: Any, sizes: Iterable[Any], most: int = _MOST) -> Any:

@@ -260,8 +260,10 @@ def _loop_bounds_uniform(
 ) -> bool:
     """True iff ``loop_name`` bounds do not depend on any local work-item axis."""
     bnds = entry.get_iname_bounds(loop_name)
-    for pw_raw in (bnds.lower_bound_pw_aff, bnds.upper_bound_pw_aff, bnds.size):
-        pw = as_isl(pw_raw)
+    for pw in (
+        as_isl(bnds.lower_bound_pw_aff), as_isl(bnds.upper_bound_pw_aff),
+        as_isl(bnds.size),
+    ):
         for dt in (isl.dim_type.in_, isl.dim_type.param):
             for i in range(pw.dim(dt)):
                 name = pw.get_dim_name(dt, i)

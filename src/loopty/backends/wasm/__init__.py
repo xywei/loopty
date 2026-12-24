@@ -170,6 +170,8 @@ class WasmModule:
     opt_level: int = 3
     fast_math: bool = False
     relaxed_simd: bool = False
+    #: Why fast math is off although the types of the outputs allow it.
+    fast_math_note: str = ""
     _terms: dict[str, Any] = field(default_factory=dict, repr=False)
     _lowerings: dict[str, Any] = field(default_factory=dict, repr=False)
     _kernels: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -700,9 +702,7 @@ def _generate_bundle_c(
             kernels[export_name] = lp_kernel
             resolved_items.append((export_name, term, lp_kernel, lowering))
 
-        use_fast_math = (
-            _infer_fast_math(terms) if fast_math is None else bool(fast_math)
-        )
+        use_fast_math, _ = _fast_math_for(items, terms, fast_math)
         noinline = bool(entry_glue)
         kernel_bodies: list[str] = []
         for export_name, term, lp_kernel, lowering in resolved_items:
@@ -1280,11 +1280,28 @@ def _compile_c_to_wasm(
         return wasm_bytes, tc.kind
 
 
-def _infer_fast_math(terms: Mapping[str, Any]) -> bool:
-    """Allow ``-ffast-math`` when every output permits non-exact rounding."""
+def _fast_math_for(
+    items: Sequence[tuple[str, Any]], terms: Mapping[str, Any], asked: bool | None
+) -> tuple[bool, str]:
+    """Whether a module of ``items`` gets ``-ffast-math``, and why not.
+
+    Without a choice of the caller it does where every output permits rounding that is
+    not exact. A kernel that corrects how operations round never gets it.
+    """
+    from loopty.backends.fast_math import _off_because, refuse_fast_math, rounding_step
     from loopty.backends.lower import allows_contraction
 
-    return bool(terms) and all(allows_contraction(t) for t in terms.values())
+    if asked is not None:
+        if asked:
+            for name, obj in items:
+                refuse_fast_math(obj, name)
+        return bool(asked), ""
+    if not terms or not all(allows_contraction(t) for t in terms.values()):
+        return False, ""
+    for name, obj in items:
+        if step := rounding_step(obj):
+            return False, f"Fast math is off: {_off_because(step, name)}."
+    return True, ""
 
 
 def compile_wasm(
@@ -1302,15 +1319,16 @@ def compile_wasm(
     """Compile Loopty kernel(s)/schedule(s) into a standalone ``.wasm`` module."""
     if relaxed_simd and not simd128:
         raise ValueError("relaxed_simd=True requires simd128=True")
+    items = _normalize_bundle(sched_or_list, name=name)
     c_source, exports, terms, lowerings, kernels = _generate_bundle_c(
-        _normalize_bundle(sched_or_list, name=name),
+        items,
         simd128=simd128,
         relaxed_simd=relaxed_simd,
         relaxed_dot_mode=relaxed_dot_mode,
         fast_math=fast_math,
         entry_glue=entry_glue,
     )
-    use_fast_math = _infer_fast_math(terms) if fast_math is None else bool(fast_math)
+    use_fast_math, note = _fast_math_for(items, terms, fast_math)
     wasm_bytes, tc_kind = _compile_c_to_wasm(
         c_source,
         simd128=simd128,
@@ -1324,7 +1342,7 @@ def compile_wasm(
     if cross_check_asked():
         flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
         flags += ("-mrelaxed-simd",) * relaxed_simd
-        before = _cross_checks(_normalize_bundle(sched_or_list, name=name), flags)
+        before = _cross_checks(items, flags)
     return WasmModule(
         wasm_bytes=wasm_bytes,
         c_source=c_source,
@@ -1336,6 +1354,7 @@ def compile_wasm(
         opt_level=opt_level,
         fast_math=use_fast_math,
         relaxed_simd=relaxed_simd,
+        fast_math_note=note,
         _terms=terms,
         _lowerings=lowerings,
         _kernels=kernels,

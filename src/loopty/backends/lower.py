@@ -168,6 +168,7 @@ from loopty.ir.operations import (
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
+from loopty.ir.packing import packed_place
 from loopty.ir.promotion import MATH_FUNCTIONS, Promotion
 from loopty.ir.term import (
     COUNT_PARAM,
@@ -1243,6 +1244,9 @@ class _Builder:
             base = self.piece_base(name, position, boxes, "box")
             flat = _plus(base, linearize(rest, boxes[position]))
             return prim.Subscript(variable, (flat,))
+        place = None if union else packed_place(domain)
+        if place is not None:
+            return prim.Subscript(variable, (_plain(place.at(rest)),))
         rows = [box[:-1] for box in boxes]
         base = self.piece_base(name, position, rows, "packed")
         entry = _plus(base, linearize(rest[:-1], rows[position]) if rest[:-1] else 0)

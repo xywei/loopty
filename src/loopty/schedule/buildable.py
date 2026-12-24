@@ -263,7 +263,9 @@ def _last_iteration_apart(kernel: Any, iname: str) -> Any | None:
         return None
     entry = kernel.default_entrypoint
     bounds = entry.get_iname_bounds(iname)
-    for bound in (bounds.lower_bound_pw_aff, bounds.upper_bound_pw_aff):
+    for bound in (
+        as_isl(bounds.lower_bound_pw_aff), as_isl(bounds.upper_bound_pw_aff)
+    ):
         if len(bound.coalesce().get_pieces()) != 1:
             return None
     slabs = type(entry.iname_slab_increments)(

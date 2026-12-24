@@ -28,10 +28,9 @@ it would be refused.
 *One type, two layouts.* ``Schedule(pairs)`` keeps ``f`` in the box of its
 binders, ``n x n`` cells of which the triangle uses fewer than half, at the
 affine address loopy computes itself. ``Schedule(pairs).pack(pairs.f)`` keeps the
-triangle's cells and no others, row after row, and reads ``f[i, j]`` as
-``f[off_f[i] + j]`` through a table of row starts the executor computes from
-the domain. Neither needs an index array, and the facts are the same for both,
-since they are about the cells and not about where the cells are kept.
+triangle's cells and no others, row after row, with ``f[i, j]`` at
+``i*(i - 1) // 2 + j``, which Loopty works out from the domain. Neither needs an
+index array, and what is decided about the cells is the same for both.
 
 *The interaction is softened.* ``q[i] q[j] / (1 + r^2)`` rather than a Coulomb
 ``1 / r``, so the body is arithmetic that traces as it is, with no call to
@@ -57,6 +56,7 @@ import numpy as np
 from lanky.prelude import Real
 
 from loopty import Arr, Fin, Schedule, Where, kernel, reduce_sum
+from loopty.ir.packing import packed_place
 
 #: How many particles. Tiny: the point is the ledger and the layouts.
 PARTICLES = 6
@@ -133,7 +133,7 @@ def main() -> int:
         f = data["f"]
         table = ""
         if storage == "packed":
-            table = f", and a table of row starts {f.table().tolist()}"
+            table = f", f[i, j] at {packed_place(TRIANGLE)}"
         print(f"f {storage}: {f.numpy().size} cells for {count} pairs{table}")
     print("energies =", np.array2string(energies, precision=3))
     print("dense    =", np.array2string(wanted, precision=3))

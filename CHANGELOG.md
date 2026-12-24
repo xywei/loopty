@@ -24,6 +24,14 @@ All notable changes to loopty are recorded here. The format follows
   installed lanky has it, and reads `assumed` elsewhere. Rounding is not part of it.
 - **`reversed(Fin[n])` and `reversed(Fin[4])` run downward** (#934), in a kernel and
   natively. It was a `TypeError`.
+- **Packed triangles without a lookup table** (#933, `docs/quickstart.md`).
+  `Schedule(k).pack(k.out)` stores `out[m, n]`, over `Where[m: Fin[p + 1], n: Fin[p + 1],
+  m <= n]`, at a formula in `m`, `n` and `p`, with rows by `m` or by `n`. A triangle for
+  each box, triangles of blocks, trapezoids and pyramids work too. The generated C,
+  OpenCL and CUDA code has no index array. isl and exact arithmetic with polynomials
+  decide the formula for every size, and `facts()` says where a cell is. Before, `pack`
+  filled a table of row starts at each call, 4 seconds for 135,168 rows, and
+  `compile_c` could not run such a schedule.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
@@ -260,6 +268,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`assume`, `specialize_when`, `fast_path` and `tile_sums` work on loopy's main branch
+  again.** `assume` ended with a `DeprecationWarning` of loopy where such warnings are
+  errors, and `tile_sums` with an `AttributeError`.
+- **A slow machine no longer hides an error in loopty's own C from `cross_check`.** The run
+  with the sanitizers was stopped after 3 seconds, as if they had nothing to say. It has
+  20 seconds now, and the message says when they did not finish.
 - **`cody_waite` was wrong for a `float32` output.** The parts of the period were split in
   fp64 and then rounded to fp32, which lost all but the first. The error was `4.4e-8` for
   each whole period taken off: `1.4e-4` at `x = 5000`. The parts are split in the type of the
@@ -268,6 +282,12 @@ All notable changes to loopty are recorded here. The format follows
   (#934). It stopped with `UnknownVariableError: start`.
 - **`ring_buffer` works with start values at `p` and `p + 1`** (#934). It stopped with
   `UnknownVariableError` where a size stood only in the index of a start value.
+- **A compensated sum stays one in WebAssembly** (#943). `compile_wasm` builds a `Real`
+  kernel with `-ffast-math`, which let the compiler cancel the correction: one sum came
+  back as `0.914` and not `0.75`. Fast math is off now for a kernel from a step that
+  corrects how operations round, and `fast_math_note` of the module and `inspect` say why.
+  So it is for `compile_c` of a dispatch and for a pipeline. `fast_math=True`, a policy or
+  a flag that asks for it is refused there, with the name of the step.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
   `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
   It ended with isl's `unbounded optimum`.
