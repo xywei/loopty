@@ -208,6 +208,7 @@ __all__ = [
     "HostThreads",
     "InKernelOpenCLTarget",
     "InProcessCTarget",
+    "LaunchWithoutConditionals",
     "LoweringError",
     "Lowering",
     "SourceCTarget",
@@ -333,7 +334,7 @@ class WasmCTarget(SourceCTarget):
     wide_sizes = False
 
 
-class _LaunchWithoutConditionals(PyOpenCLPythonASTBuilder):
+class LaunchWithoutConditionals(PyOpenCLPythonASTBuilder):
     """The host code of :class:`InKernelOpenCLTarget`, which holds no ``if``."""
 
     @property
@@ -652,7 +653,7 @@ class InKernelOpenCLTarget(SafeNames, _ReadDeclining, lp.PyOpenCLTarget):
     narrows_sizes = True
 
     def get_host_ast_builder(self) -> Any:
-        return _LaunchWithoutConditionals(self)
+        return LaunchWithoutConditionals(self)
 
     def get_device_ast_builder(self) -> Any:
         return _OpenCLCode(self)

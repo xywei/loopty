@@ -311,8 +311,15 @@ class WideAddresses:
     def _any_order_fits(self, expr: Any, children: tuple[Any, ...]) -> bool:
         """Whether 32 bits hold every partial result, in whatever order it is taken.
 
-        loopy may still sort the terms of an affine subscript.
+        loopy may still sort the terms of an affine subscript, and it leaves out a
+        ``0`` that is added and a ``1`` that is multiplied by.
         """
+        nothing = 0 if isinstance(expr, prim.Sum) else 1
+        children = tuple(
+            child for child in children if not (_is_literal(child) and child == nothing)
+        )
+        if len(children) <= 1:
+            return True
         sizes = []
         for child in children:
             found = self._interval(child)

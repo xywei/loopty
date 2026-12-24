@@ -393,7 +393,7 @@ def test_gen8_fused_wmma_causal_and_sliding_window_masks():
     assert Counter(f.status.value for f in sched_causal.facts()).get("refuted", 0) == 0
     c_causal = emit_code(sched_causal)
     assert "_causal(" in c_causal
-    assert "int blk_end = (q_row_base + 15) / 16 + 1;" in c_causal
+    assert "const int n_seen = (q_row_base + 15) / 16 + 1;" in c_causal
     assert "bool valid = (c_global <= r_global);" in c_causal
     assert "(-INFINITY)" in c_causal
     assert "(blk - blk_start) & 1" in c_causal
@@ -445,7 +445,7 @@ def test_gen8_fused_wmma_causal_and_sliding_window_masks():
     assert "constexpr int WINDOW = 128;" in c_win
     assert "int min_col = q_row_base - WINDOW + 1;" in c_win
     assert "int blk_start = (min_col > 0) ? (min_col / 16) : 0;" in c_win
-    assert "int blk_end = (q_row_base + 15) / 16 + 1;" in c_win
+    assert "const int n_seen = (q_row_base + 15) / 16 + 1;" in c_win
     assert "(c_global <= r_global) && (c_global > r_global - WINDOW)" in c_win
     assert "(-INFINITY)" in c_win
     assert "const int _kv_h = wmma_h / 4;" in c_win

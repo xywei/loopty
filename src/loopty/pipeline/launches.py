@@ -25,7 +25,7 @@ from loopy.target import DummyHostASTBuilder
 from loopty.backends.lower import (
     CheckedOpenCLTarget,
     InKernelOpenCLTarget,
-    PyOpenCLPythonASTBuilder,
+    LaunchWithoutConditionals,
 )
 from loopty.ir.handles import Array, Call, _call_statements
 from loopty.ir.term import ArrType, Reduction, Term
@@ -57,7 +57,7 @@ class _SourceHost(_Unconditional, DummyHostASTBuilder):
     pass
 
 
-class _DeviceHost(_Unconditional, PyOpenCLPythonASTBuilder):
+class _DeviceHost(_Unconditional, LaunchWithoutConditionals):
     pass
 
 

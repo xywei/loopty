@@ -229,12 +229,6 @@ class CudaKernel:
         kernel = t_unit.default_entrypoint
         self.name: str = kernel.name
         self.arguments = _arguments(kernel)
-        #: Whether an address is worked out in 64 bits: by loopty's own target for
-        #: its kernels, and in a loopy kernel whose index type is that wide.
-        self._wide: bool = (
-            getattr(kernel.target, "wide_sizes", False)
-            or kernel.index_dtype.numpy_dtype.itemsize == 8
-        )
         #: The parameters of the generated device function, in its order:
         #: what a launch passes (loopy leaves out an argument the body does
         #: not read).
@@ -298,6 +292,18 @@ class CudaKernel:
         grid, block = self.launch_shape(packed.sizes)
         core.launch(launch_stream, core.LaunchConfig(grid=grid, block=block),
                     kernel, *packed.values)
+
+    @property
+    def _wide(self) -> bool:
+        """Whether addresses are worked out in 64 bits.
+
+        They are by loopty's own target, and in a loopy kernel with a wide index type.
+        """
+        kernel = self.t_unit.default_entrypoint
+        return (
+            getattr(kernel.target, "wide_sizes", False)
+            or kernel.index_dtype.numpy_dtype.itemsize == 8
+        )
 
     def pack(self, views: Mapping[str, ArrayView], given: Mapping[str, Any], *,
              device: int | None) -> _Packed:

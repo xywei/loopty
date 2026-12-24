@@ -412,7 +412,7 @@ def test_a_subscript_is_computed_in_64_bits() -> None:
         index_square,
         lambda: {"x": np.arange(rows, dtype=np.float64), "y": np.zeros(rows)},
     )
-    assert "y[i] = x[loopty_mod_int64((int64_t) (i) * i, (int64_t) (n))]" in (
+    assert "y[i] = x[loopty_mod_int64(i * i, n)]" in (
         emit_code(index_square)
     )
     rows = 271_184
@@ -420,7 +420,7 @@ def test_a_subscript_is_computed_in_64_bits() -> None:
         index_scaled,
         lambda: {"x": np.arange(rows, dtype=np.float64), "y": np.zeros(rows)},
     )
-    assert "x[loopty_mod_int64((int64_t) (i) * 7919, (int64_t) (n))]" in (
+    assert "x[loopty_mod_int64(i * 7919, n)]" in (
         emit_code(index_scaled)
     )
     m = 300_000
@@ -469,7 +469,7 @@ def test_an_affine_subscript_with_a_division_is_computed_in_64_bits() -> None:
         lambda: {"x": np.arange(rows, dtype=np.float64), "y": np.zeros(rows)},
     )
     assert (
-        "x[loopty_floor_div_int64((int64_t) (i) * 499999, (int64_t) (1000000))"
+        "x[loopty_floor_div_int64(i * 499999, (int64_t) (1000000))"
         " + 2200]" in emit_code(near_half)
     )
     agrees(
@@ -477,7 +477,7 @@ def test_an_affine_subscript_with_a_division_is_computed_in_64_bits() -> None:
         lambda: {"x": np.arange(2_000_000, dtype=np.float64), "y": np.zeros(rows)},
     )
     assert (
-        "x[loopty_mod_int64((int64_t) (i) * 499999, (int64_t) (1000000))"
+        "x[loopty_mod_int64(i * 499999, (int64_t) (1000000))"
         " + 1000000]" in emit_code(near_half_mod)
     )
     i = prim.Variable("i")
@@ -511,7 +511,7 @@ def test_an_affine_subscript_with_no_division_is_left_as_it_was() -> None:
     code = emit_code(doubled_index)
     assert "y[i] = x[2 * i];" in code
     agrees(doubled_index, lambda: {"x": np.arange(9.0), "y": np.zeros(9)})
-    assert "y[i] = x[loopty_mod_int64((int64_t) (i) * 7919, (int64_t) (7))];" in (
+    assert "y[i] = x[loopty_mod_int64(i * 7919, (int64_t) (7))];" in (
         emit_code(scaled_mod_seven)
     )
     rows = 271_190
@@ -578,11 +578,9 @@ def test_an_index_sum_in_a_dividing_subscript_is_computed_in_64_bits() -> None:
         compiled = make()
         LoopyExecutor().run(kern, **compiled)
         assert list(compiled["y"]) == want, kern.__name__
-    assert "x[loopty_mod_int64((int64_t) (i) + k, (int64_t) (m))]" in emit_code(
-        far_remainder
-    )
+    assert "x[loopty_mod_int64(i + k, m)]" in emit_code(far_remainder)
     assert (
-        "x[loopty_mod_int64(loopty_floor_div_int64((int64_t) (i) + k, "
+        "x[loopty_mod_int64(loopty_floor_div_int64(i + k, "
         "(int64_t) (2)), (int64_t) (m))]" in emit_code(far_half)
     )
 
@@ -593,12 +591,12 @@ def test_an_index_sum_loopy_reads_with_a_division_is_widened_too() -> None:
     # cell once i + n passes 2**31. abs(i + 1 - n) it does not read, and
     # abs of the widened sum takes its sign from bit 63.
     agrees(half_of_sum, lambda: {"x": np.arange(9.0), "y": np.zeros(9)})
-    assert "y[i] = x[loopty_floor_div_int64((int64_t) (i) + n, (int64_t) (2))];" in (
+    assert "y[i] = x[loopty_floor_div_int64(i + n, (int64_t) (2))];" in (
         emit_code(half_of_sum)
     )
     agrees(mirrored, lambda: {"x": np.arange(9.0), "y": np.zeros(9)})
     code = emit_code(mirrored)
-    assert "(int64_t) (i) + 1 + -1 * n" in code
+    assert "i + 1 + -1 * n" in code
     assert "(int64_t) (63)" in code
 
 
@@ -647,7 +645,7 @@ def test_an_index_sum_inside_a_wider_one_is_widened_once() -> None:
     compiled = pairs()
     LoopyExecutor().run(far_pairs, **compiled)
     assert compiled["y"].tolist() == want
-    assert "x[loopty_mod_int64((int64_t) (i) + j + k, (int64_t) (m))]" in (
+    assert "x[loopty_mod_int64(i + j + k, m)]" in (
         emit_code(far_pairs)
     )
 

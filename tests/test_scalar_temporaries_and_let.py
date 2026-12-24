@@ -60,7 +60,7 @@ def _count_loopy_reductions(lowering) -> int:
 def _count_for_loops(code: str, iname_prefix: str) -> int:
     return len(
         re.findall(
-            rf"\bfor\s*\(\s*(?:int|int32_t|int64_t)\s+{re.escape(iname_prefix)}(?:_\d+)?\s*=",
+            rf"\bfor\s*\(\s*(?:int|long|int32_t|int64_t)\s+{re.escape(iname_prefix)}(?:_\d+)?\s*=",
             code,
         )
     )
