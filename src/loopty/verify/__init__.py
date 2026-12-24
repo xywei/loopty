@@ -14,7 +14,6 @@ _SUBMODULES = frozenset(
         "claim_bounds",
         "contracts",
         "cooperative",
-        "cross_check",
         "dataflow",
         "decided",
         "exact_run",
@@ -54,7 +53,6 @@ _SUBMODULES = frozenset(
         "typing",
         "unfolding",
         "upstream",
-        "who_is_at_fault",
         "window",
     }
 )

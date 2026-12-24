@@ -285,9 +285,12 @@ plan = Schedule(many, target="c").parallel(many.b).simd(many.rhs)
   first one.
 - **`"K"` in place of `8`** leaves the number open. `plan.vectorize(many.rhs, 8)` then
   takes strips of eight and a remainder.
-- **The result** has the bits of one call for each side, since each lane adds its terms
-  in the same order. With `with_host_isa()` or `compile_c()` the compiler may fuse a
-  product and a sum in one build and not in the other, and the last bits may differ.
+- **The result** comes from the operations of one call for each side, in the same order.
+  With arrays of `Real.exact` (`from loopty import Real`) it also has the same bits, on
+  the C target and on OpenCL. For other arrays, such as `np.float64`, a compiler may fuse
+  a product and a sum, which rounds once, and the last bits may then differ from the C
+  target and from a launch for each side. OpenCL compilers may do that by default, and
+  so may the C compiler after `with_host_isa()` or `compile_c()`.
 - **More than one loop nest** has a loop over the axis in each, and `many.rhs` is all of
   them. A step that takes one loop, such as `interchange`, wants `many.rhs[0]`.
 

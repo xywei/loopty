@@ -1347,8 +1347,8 @@ def _cross_checks(
     items: Sequence[tuple[str, Any]], flags: tuple[str, ...]
 ) -> dict[str, Any]:
     """What to run before the first call of each kernel of a module."""
+    from loopty.backends.cross_check import InUse, at_first_call
     from loopty.schedule import Schedule
-    from loopty.verify.cross_check import InUse, at_first_call
 
     here = detect_wasm_toolchain()
     if here is not None and {"-ffast-math", "-mrelaxed-simd"} <= set(flags):

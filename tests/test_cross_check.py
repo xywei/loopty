@@ -15,15 +15,22 @@ import numpy as np
 import pytest
 
 from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel, reduce_sum
-from loopty.backends import doctor, known_faults, native_c, standalone, wasm
+from loopty.backends import (
+    cross_check,
+    doctor,
+    known_faults,
+    native_c,
+    standalone,
+    trial,
+    wasm,
+    who_is_at_fault,
+)
 from loopty.backends.hooks import cross_check_asked
 from loopty.backends.known_faults import FaultyCompilerError
 from loopty.backends.standalone import Call, CTool, NotCovered, Program
+from loopty.backends.who_is_at_fault import Answer, find
 from loopty.cli import main
 from loopty.math import exp
-from loopty.verify import cross_check, who_is_at_fault
-from loopty.verify.random_kernels import trial
-from loopty.verify.who_is_at_fault import Answer, find
 from planted_optimizer import FLAG, commands_of, plant
 
 pytestmark = pytest.mark.skipif(

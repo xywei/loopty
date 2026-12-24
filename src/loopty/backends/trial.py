@@ -14,8 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from loopty.backends.cross_check import Case, Comparison
+from loopty.backends.who_is_at_fault import Fault
 from loopty.ir.trace import TraceError
-from loopty.verify.cross_check import Case, Comparison
 from loopty.verify.random_kernels.families import kernel_of
 from loopty.verify.random_kernels.kernels import (
     SIZES,
@@ -25,7 +26,6 @@ from loopty.verify.random_kernels.kernels import (
     plain,
     shrink,
 )
-from loopty.verify.who_is_at_fault import Fault
 
 __all__ = ["Trial", "run"]
 
@@ -70,7 +70,7 @@ def _comparison(
         try:
             schedule = Schedule(load(source), target="c")
             if getattr(schedule.source, "is_generic", False):
-                from loopty.verify.cross_check import _concrete
+                from loopty.backends.cross_check import _concrete
 
                 schedule = _concrete(schedule)
             stage = Stage.of(schedule, "c")

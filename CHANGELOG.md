@@ -101,6 +101,8 @@ All notable changes to loopty are recorded here. The format follows
   proves that they fit: for fixed sizes, and with `schedule.assume(k.n <= 4096)`, which
   each call checks. If you launch printed OpenCL or CUDA text yourself, pass sizes as
   64-bit integers now, unless the text says `int`.
+- `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
+  yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
 - **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
   WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
   kernel with several statements, for a batch in `float16` and for a sum of other terms,
@@ -129,6 +131,9 @@ All notable changes to loopty are recorded here. The format follows
   (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
   They now refuse a size that does not fit their `int` parameters. A CUDA call also
   refuses sizes that its schedule does not allow; it did not check them.
+- **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
+  name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
+  every example of the page now.
 - **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
   before the first build on it. Only `loopty doctor` tried them there.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,

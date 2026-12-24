@@ -1304,8 +1304,8 @@ def _cross_check(obj: Any, kernel: Any, target: str, device: Any) -> Any:
     """What to run before the first call, if ``LOOPTY_CROSS_CHECK=1`` asks for it."""
     if not cross_check_asked():
         return None
+    from loopty.backends.cross_check import InUse, at_first_call
     from loopty.schedule import Schedule
-    from loopty.verify.cross_check import InUse, at_first_call
 
     schedule = obj if isinstance(obj, Schedule) else Schedule(obj, target=target)
     if target == "opencl":
