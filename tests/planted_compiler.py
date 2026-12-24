@@ -26,6 +26,8 @@ _KINDS = {
     "hanging": "[ $avoided = 1 ] || sleep 60",
     "foreign": 'for arg; do program="$arg"; done; '
     'printf "\\177ELF of another machine" > "$program"; chmod +x "$program"; exit 0',
+    "unstartable": 'for arg; do program="$arg"; done; '
+    'printf "#!/bin/sh\nexit 127\n" > "$program"; chmod +x "$program"; exit 0',
 }
 
 

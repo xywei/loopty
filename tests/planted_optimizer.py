@@ -19,6 +19,10 @@ _KINDS = {
     "endless": f"[ $off = 1 ] || sed -i.bak '{_ENDLESS}' \"$source\"",
     # wrong at every level, whatever the flags
     "hopeless": f"sed -i.bak '{_WRONG}' \"$source\"",
+    # the loader cannot start its programs
+    "unstartable": """for arg; do program="$last"; last="$arg"; done
+  printf '#!/bin/sh\necho "$0: no libgomp.so.1" >&2; exit 127\n' > "$program"
+  chmod +x "$program"; exit 0""",
     "refusing": 'echo "kernel.c:1:1: error: no" >&2; exit 1',
 }
 

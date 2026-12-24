@@ -193,6 +193,7 @@ def test_a_compiler_that_is_not_there_gets_no_flag() -> None:
         ("crashing", "crashed"),
         ("hanging", "did not finish"),
         ("foreign", "cannot run here"),
+        ("unstartable", "cannot run here"),
     ],
 )
 def test_a_check_that_does_not_finish_is_said_once(

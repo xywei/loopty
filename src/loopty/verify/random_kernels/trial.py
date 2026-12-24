@@ -5,14 +5,16 @@ from __future__ import annotations
 import contextlib
 import io
 import random
+import sys
 import time
 import warnings
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from loopty.ir.trace import TraceError
 from loopty.verify.cross_check import Case, Comparison
 from loopty.verify.random_kernels.families import kernel_of
 from loopty.verify.random_kernels.kernels import (
@@ -91,6 +93,22 @@ def _comparison(
         return Comparison(schedule, cases, tools, pool)
 
 
+@contextlib.contextmanager
+def _without_traces() -> Iterator[None]:
+    """Keep Python from printing the refusal that a loop left early raises again."""
+    before = sys.unraisablehook
+
+    def hook(unraisable: Any) -> None:
+        if not isinstance(unraisable.exc_value, TraceError):
+            before(unraisable)
+
+    sys.unraisablehook = hook
+    try:
+        yield
+    finally:
+        sys.unraisablehook = before
+
+
 def _smaller(source: str, tool: Any) -> str:
     """The kernel shrunk while ``tool`` still computes it wrongly."""
     until = time.monotonic() + _SHRINK_LIMIT
@@ -139,7 +157,7 @@ def run(
     seeds = iter(seeds)
     waiting: deque[tuple[str, Comparison]] = deque()
     more = True
-    with ThreadPoolExecutor(_JOBS) as pool:
+    with _without_traces(), ThreadPoolExecutor(_JOBS) as pool:
         while left and (more or waiting):
             more = more and time.monotonic() < until
             if more and len(waiting) < _AHEAD:
@@ -155,6 +173,8 @@ def run(
                 if made is not None:
                     waiting.append((source, made))
                 continue
+            if not waiting:  # the time ended before a kernel was found
+                break
             source, made = waiting.popleft()
             rows = made.rows()
             ran = sum(row.state != "not checked" for row in rows)

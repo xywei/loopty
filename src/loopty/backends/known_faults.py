@@ -483,6 +483,11 @@ def limited_run(
     return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
+#: The exit code of a program that the loader could not start, because a library is
+#: missing or is made for a newer processor. The programs here never return it.
+NOT_STARTED = 127
+
+
 def _run_c(cc: str, fault: KnownFault, flags: tuple[str, ...]) -> Outcome:
     from loopty.backends.toolchain import C_FLAGS
 
@@ -507,6 +512,8 @@ def _run_c(cc: str, fault: KnownFault, flags: tuple[str, ...]) -> Outcome:
             raise
     if done.returncode in (-signal.SIGTERM, -9):
         return Outcome("not run")  # stopped from outside, for example for memory
+    if done.returncode == NOT_STARTED:
+        return Outcome("not run")
     if done.returncode != 0:
         return Outcome("crashed")
     return judged([int(line) for line in done.stdout.split()], fault)

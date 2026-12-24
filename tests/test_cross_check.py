@@ -175,6 +175,14 @@ def test_what_could_not_be_checked_is_named(only: Any) -> None:
     assert "clang 21.1.8      not checked: the program does not build." in str(found)
 
 
+def test_a_compiler_whose_programs_do_not_start_is_not_blamed(only: Any) -> None:
+    only(clang="unstartable", other="good")
+    found = Schedule(dot, target="c").cross_check()
+    assert found and not found.faults
+    assert states(found)["clang 21.1.8"] == "not checked"
+    assert "no libgomp.so.1" in str(found)
+
+
 def test_a_missing_backend_is_named() -> None:
     found = Schedule(dot, target="c").cross_check()
     assert states(found)["OpenCL"] == "not checked"
@@ -513,6 +521,21 @@ def test_random_kernels_are_right(only: Any) -> None:
     assert not found.faults, found.faults
     assert found.kernels == found.results >= 4
     assert str(found).endswith("all right.")
+
+
+def test_time_can_end_before_a_kernel_is_found(
+    only: Any, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    refused = (
+        "@kernel\ndef f(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
+        "    for i in Fin[n]:\n        y[i] = x[i + 1]\n        break\n"
+    )
+    clock = iter(range(100))
+    monkeypatch.setattr(trial, "kernel_of", lambda seed: refused)
+    monkeypatch.setattr(trial.time, "monotonic", lambda: next(clock))
+    found = trial.run(list(only(clang="good").values()), 5)
+    assert str(found) == "Random kernels: nothing here ran one."
+    assert not capfd.readouterr().err
 
 
 def test_random_kernels_find_a_fault(
