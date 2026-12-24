@@ -103,6 +103,43 @@ def _rebuilt(expr: Any, args: Sequence[Any]) -> Any:
     return type(expr)(*args)
 
 
+def _parts(expr: Any) -> tuple[Any, ...]:
+    """What ``expr`` is made of, in one order for expressions of one shape."""
+    if isinstance(expr, tuple):
+        return expr
+    if isinstance(expr, Reduction):
+        return (expr.body,) if expr.clause is None else (expr.body, expr.clause)
+    return tuple(init_args(expr)) if isinstance(expr, prim.ExpressionNode) else ()
+
+
+def _pairs(was: Any, now: Any) -> Iterator[tuple[Any, Any]]:
+    """Each part of ``was`` with the part of ``now`` at the same place."""
+    yield was, now
+    for a, b in zip(_parts(was), _parts(now), strict=True):
+        yield from _pairs(a, b)
+
+
+def _alike(a: Any, b: Any) -> bool:
+    """``structurally_equal``, which does not look into a reduction."""
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, Reduction):
+        if (a.op, a.inames, a.dtype) != (b.op, b.inames, b.dtype) or not (
+            a.domain.is_equal(b.domain) and (a.clause is None) == (b.clause is None)
+        ):
+            return False
+    elif not isinstance(a, tuple | prim.ExpressionNode):
+        return bool(a == b)
+    here, there = _parts(a), _parts(b)
+    return len(here) == len(there) and all(map(_alike, here, there))
+
+
+def _is_one_of(expr: Any, others: Sequence[Any]) -> bool:
+    return any(_alike(expr, other) for other in others)
+
+
 # {{{ finding the tables
 
 
@@ -152,7 +189,8 @@ class _Rewriter:
         if _is_zero(expr):
             return expr
         if isinstance(expr, tuple):
-            return tuple(self.carrying(item, want) for item in expr)
+            new = tuple(self.carrying(item, want) for item in expr)
+            return expr if all(a is b for a, b in zip(expr, new, strict=True)) else new
         if isinstance(expr, prim.Product | prim.Quotient) or _name(expr) is not None:
             return self._product(expr, want)
         if isinstance(expr, prim.Sum):
@@ -240,6 +278,27 @@ class _Rewriter:
         return rebuilt(expr)
 
 
+def _named_values(stmt: Stmt, expr: Any) -> tuple[Any, ...]:
+    """The ``let`` values of ``stmt`` as they stand in ``expr``, its new expression.
+
+    The generated code computes a value once only where it finds it in the
+    expression, so a value that kept an old table would no longer be shared.
+    """
+    pairs = list(_pairs(stmt.expr, expr)) if stmt.lets else []
+    values: list[Any] = []
+    for let in stmt.lets:
+        found = [now for was, now in pairs if _alike(was, let)] or [let]
+        for value in found:
+            if not _is_one_of(value, values):
+                values.append(value)
+    return tuple(values)
+
+
+def _claimed(term: Term) -> str:
+    """The text of what a kernel evaluates and claims without storing it."""
+    return repr((term.evaluations, term.post))
+
+
 def marked(
     term: Term, params: Collection[str], buffer: str, axis: int
 ) -> tuple[tuple[Stmt, ...], dict[str, Absorber]]:
@@ -257,14 +316,17 @@ def marked(
         want = ((to.indices[axis], 1),) if to.array in rewriter.params else ()
         try:
             expr = rewriter.carrying(stmt.expr, want)
-            guard = None if stmt.guard is None else rewriter.neutral(stmt.guard)
+            conditions = [stmt.guard, *(condition for condition, _on in stmt.path)]
+            changed = [
+                was is not None and rewriter.neutral(was) is not was
+                for was in conditions
+            ]
         except Unscalable as why:
             raise Unscalable(f"{why} ({stmt.where})") from None
-        if guard is not stmt.guard:
+        if any(changed):
             raise Unscalable(f"a condition reads {buffer} ({stmt.where})")
-        stmts.append(replace(stmt, expr=expr))
-    others = [*term.evaluations, *(let for s in term.stmts for let in s.lets)]
-    text = " ".join([repr(term.post), *map(repr, others)])
+        stmts.append(replace(stmt, expr=expr, lets=_named_values(stmt, expr)))
+    text = _claimed(term)
     for name in rewriter.params:
         if f"'{name}'" in text:
             raise Unscalable(f"a condition or a claim of {term.name} reads {buffer}")
@@ -354,8 +416,9 @@ def rewrite(
 
     stmts, markers = marked(term, params, buffer, axis)
     tables: dict[str, Table] = dict(term.tables)
-    text = " ".join(repr((s.expr, s.guard, s.assignee)) for s in stmts)
-    text += repr((term.evaluations, term.post))
+    text = " ".join(
+        repr((s.expr, s.lets, s.guard, s.path, s.assignee)) for s in stmts
+    ) + _claimed(term)
     used = {*term.array_types, *term.param_names, *term.sizes}
     names: dict[str, str] = {}
     made: dict[str, Table] = {}
@@ -373,7 +436,14 @@ def rewrite(
     kept = {n: t for n, t in tables.items() if n not in made and f"'{n}'" in text}
     changed = replace(
         term,
-        stmts=tuple(replace(s, expr=rename_expr(s.expr, names, {})) for s in stmts),
+        stmts=tuple(
+            replace(
+                s,
+                expr=rename_expr(s.expr, names, {}),
+                lets=tuple(rename_expr(let, names, {}) for let in s.lets),
+            )
+            for s in stmts
+        ),
         tables=tuple({**kept, **made}.items()),
     )
     return changed, claims
@@ -404,7 +474,9 @@ class _Check:
     def table(self, was: prim.Subscript, now: prim.Subscript) -> tuple[Power, ...]:
         """The powers the new table claims to hold, after a look at its entries."""
         mine, name = _name(was), _name(now)
-        old, new = self.old[mine], self.new[name]
+        old, new = self.old[mine], self.new.get(name)
+        if new is None:
+            raise Unscalable(f"`{shown(now)}` reads {name}, which is no table")
         claim = self.claims.get(name, Absorber(mine, ()))
         shift = _shift(old.shape, claim.axes, self.powers)
         # There and back again: an entry that lost a digit or left the range
@@ -496,6 +568,28 @@ class _Check:
         return found[0] if found else None
 
 
+def _check_named_values(checker: _Check, was: Stmt, now: Stmt) -> None:
+    """Each ``let`` value is a part of the new expression where the old one was.
+
+    :meth:`_Check.same` has compared the expressions already, so their parts at
+    one place are the old value times the power it has to carry.
+    """
+    pairs = list(_pairs(was.expr, now.expr)) if was.lets or now.lets else []
+    named = [(a, b) for a, b in pairs if _is_one_of(a, was.lets)]
+    for value in now.lets:
+        if _is_one_of(value, [b for _a, b in named]):
+            continue
+        old = [let for let in was.lets if _alike(let, value)]
+        if not old:
+            raise Unscalable(f"the named value `{shown(value)}` is not in the kernel")
+        if any(_name(node) in checker.params for node, _same in _pairs(value, value)):
+            raise Unscalable(f"the named value `{shown(value)}` reads the buffer")
+        checker.same(old[0], value)
+    for _a, b in named:
+        if not _is_one_of(b, now.lets):
+            raise Unscalable(f"`{shown(b)}` has lost its name")
+
+
 def _same_access(a: Access, b: Access) -> bool:
     return a.array == b.array and structurally_equal(a.indices, b.indices)
 
@@ -526,11 +620,27 @@ def check(
         ):
             raise Unscalable(f"statement {now.id} runs at other places")
         checker.same(was.guard, now.guard)
+        if len(was.path) != len(now.path):
+            raise Unscalable(f"statement {now.id} has other conditions")
+        for (a, there), (b, here) in zip(was.path, now.path, strict=True):
+            if not there.is_equal(here):
+                raise Unscalable(f"a condition of statement {now.id} has other places")
+            checker.same(a, b)
         to = was.assignee
         checker.same(
             was.expr, now.expr,
             ((to.indices[axis], 1),) if to.array in checker.params else (),
         )
+        _check_named_values(checker, was, now)
+    claimed = _claimed(old)
+    if claimed != _claimed(new):
+        raise Unscalable("the kernel claims something else")
+    for name, was_table in checker.old.items():
+        if f"'{name}'" in claimed and (
+            name not in checker.new
+            or not np.array_equal(was_table.values, checker.new[name].values)
+        ):
+            raise Unscalable(f"a claim of {old.name} reads {name}, which has changed")
 
 
 # }}}

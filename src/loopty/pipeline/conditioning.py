@@ -344,16 +344,27 @@ def _scaled(pipeline: Pipeline, plan: _Plan, powers: np.ndarray) -> Pipeline:
     return with_stages(pipeline, stages)
 
 
-def _worse(before: Ranges, after: Ranges, stages: set[str]) -> Leaves | None:
+def _worse(before: Ranges, after: Ranges, stages: set[int]) -> Leaves | None:
     """A result of a changed stage that is farther out of range than it was."""
-    was = {(e.stage, e.statement, e.large): e.exponent for e in before.leaves}
-    for leaf in after.leaves:
-        old = was.get((leaf.stage, leaf.statement, leaf.large))
-        if leaf.stage not in stages:
-            continue
-        farther = 0.0 if old is None else abs(leaf.exponent) - abs(old)
-        if old is None or farther > 1e-3:
-            return leaf
+    sides = []
+    for ranges in (before, after):
+        found: dict[tuple[int, str, bool], list[Leaves]] = {}
+        for leaf in ranges.leaves:
+            if leaf.index in stages:
+                key = (leaf.index, leaf.statement, leaf.large)
+                found.setdefault(key, []).append(leaf)
+        for leaves in found.values():
+            leaves.sort(key=lambda leaf: -abs(leaf.exponent))
+        sides.append(found)
+    was, now = sides
+    for key, leaves in now.items():
+        old = was.get(key, [])
+        for at, leaf in enumerate(leaves):
+            farther = at >= len(old) or (
+                abs(leaf.exponent) - abs(old[at].exponent) > 1e-3
+            )
+            if farther:
+                return leaf
     return None
 
 
@@ -406,7 +417,7 @@ def equilibrate(
         out = _scaled(out, plan, powers)
         scaled.append(edge)
         all_powers[edge.buffer, edge.axis] = powers
-        touched |= {label(out._flat_stages[index].stage) for index in plan.params}
+        touched |= set(plan.params)
         facts.append(Fact(
             id=fact_id("edge-scale", pipeline.name, detail=edge.buffer),
             kind="edge-scale",
@@ -440,11 +451,11 @@ def equilibrate(
             provenance={"unknown": list(after.unknown)},
             owner=pipeline.name,
         ))
-    here = [e for e in (*before.leaves, *after.leaves) if e.stage in touched]
+    here = [e for e in (*before.leaves, *after.leaves) if e.index in touched]
     out._conditioning = PipelineConditioning(
         pipeline.name, _tables(out), tuple(plan.edge for plan in _plans(out)),
         threshold,
-        leaves=tuple(e for e in after.leaves if e.stage in touched),
+        leaves=tuple(e for e in after.leaves if e.index in touched),
         unknown=after.unknown, scaled=tuple(scaled), powers=all_powers,
         facts=tuple(facts), same_bits=not here and not after.unknown,
     )

@@ -92,7 +92,15 @@ def cliffs(rng: random.Random) -> list[str]:
             f"def third(u: {array}, y: {array}):", "    for i, j in y.dom:",
             "        y[i, j] += reduce_sum(C[k, j] * u[i, k] for k in Fin[3])",
         ])
-    head = "from loopty import table\n"
+    if rng.random() < 0.3:
+        texts.append([
+            f"D = {_table(rng, sort)}", "@kernel",
+            f"def fourth(x: {array}, u: {array}, y: {array}):",
+            "    for i, j in y.dom:", "        a = let(D[j, 0] * x[i, j])",
+            "        y[i, j] += a * u[i, j]", "        if D[j, 0] > 0:",
+            "            y[i, j] += a + a / 4",
+        ])
+    head = "from loopty import let, table\n"
     return [head + "\n".join(lines) + "\n" for lines in texts]
 
 
