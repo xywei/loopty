@@ -734,14 +734,15 @@ def _is_concrete_dim(ax: Any) -> int | None:
 
 def _subst_axis(ax: Any, stage_smap: Mapping[str, str]) -> Any:
     from loopty.ir.compose import rename_expr
-    from loopty.pipeline.lengths import parsed
+    from loopty.pipeline.lengths import parsed, size_names
 
     if isinstance(ax, str):
         s = ax.strip()
         if s.isdigit():
             return int(s)
         return parsed(stage_smap[s]) if s in stage_smap else ax
-    return rename_expr(ax, {}, {k: parsed(v) for k, v in stage_smap.items()})
+    used = size_names(ax) & set(stage_smap)
+    return rename_expr(ax, {}, {name: parsed(stage_smap[name]) for name in used})
 
 
 def _sizes_at(
