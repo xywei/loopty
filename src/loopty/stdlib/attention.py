@@ -6,6 +6,8 @@ in Lean with Mathlib. Needs ``lanky.known.one_more_block``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any
 
 from lanky import by, claim, condition, exp, sum
@@ -20,6 +22,8 @@ except ImportError as error:
     ) from error
 
 __all__ = [
+    "compile_c_bf16_flash_attention",
+    "flash_attention_bf16_c",
     "merge_is_associative",
     "merge_is_commutative",
     "merge_with_nothing",
@@ -308,6 +312,113 @@ def sink_merge(
     == sum(exp(s[j] - m) * v[j] for j in Fin[n] if (start <= j) & (j < end))
 ):
     """Merge a partial softmax state carrying sink z with a following partial state."""
+
+
+# }}}
+
+
+# {{{ native-C AVX-512 BF16 FlashAttention-2 high-level entrypoints
+
+
+@lru_cache(maxsize=16)
+def _cached_c_bf16_flash_attention(
+    block_r: int,
+    block_c: int,
+    native: bool,
+    openmp: bool,
+    extra_flags: tuple[str, ...],
+) -> Any:
+    from loopty.backends.c_isa_simd import compile_c_bf16_flash_attention as _compile
+
+    return _compile(
+        block_r=block_r,
+        block_c=block_c,
+        native=native,
+        openmp=openmp,
+        extra_flags=extra_flags,
+    )
+
+
+def compile_c_bf16_flash_attention(
+    *,
+    block_r: int = 32,
+    block_c: int = 128,
+    is_causal: bool = False,
+    window_size: int | tuple[int, int] | None = None,
+    out_dtype: str = "fp32",
+    kernel: Any = None,
+    schedule: Any = None,
+    native: bool = True,
+    openmp: bool = True,
+    extra_flags: Sequence[str] = (),
+) -> Any:
+    """Compile a fused native-C AVX-512 BF16 FlashAttention-2 callable.
+
+    Supports dense, causal (``is_causal=True``), grouped-query attention
+    (``H != H_kv``), and sliding-window (``window_size``) masks, with
+    AVX-512 BF16 (``_mm512_dpbf16_ps`` + ``_mm512_cvtne2ps_pbh`` + vectorized
+    minimax ``exp2``), AVX2/FMA, and portable C99 fallbacks.
+
+    Optionally accepts a Loopty ``schedule`` or ``kernel`` for verified TCB
+    domain-contract dispatch (automatically inferring causal / sliding-window
+    masks from the proved attention domain).
+    """
+    from loopty.backends.c_isa_simd import compile_c_bf16_flash_attention as _compile
+
+    return _compile(
+        block_r=block_r,
+        block_c=block_c,
+        is_causal=is_causal,
+        window_size=window_size,
+        out_dtype=out_dtype,
+        kernel=kernel,
+        schedule=schedule,
+        native=native,
+        openmp=openmp,
+        extra_flags=extra_flags,
+    )
+
+
+def flash_attention_bf16_c(
+    q: Any,
+    k: Any,
+    v: Any,
+    *,
+    scale: float | None = None,
+    is_causal: bool = False,
+    window_size: int | tuple[int, int] | None = None,
+    out_dtype: str = "fp32",
+    out: Any = None,
+    block_r: int = 32,
+    block_c: int = 128,
+    native: bool = True,
+    openmp: bool = True,
+    extra_flags: Sequence[str] = (),
+) -> Any:
+    """Execute fused native-C AVX-512 BF16 FlashAttention-2 with cached compile.
+
+    ``q`` has shape ``[B, H, N, D]`` (or ``[H, N, D]``), ``k`` and ``v`` have
+    shape ``[B, H_kv, M, D]`` (or ``[H_kv, M, D]``) in BF16 ``uint16`` or
+    ``float32``. Returns ``O`` in ``float32`` (``out_dtype="fp32"``) or BF16
+    ``uint16`` (``out_dtype="bf16"``).
+    """
+    compiled = _cached_c_bf16_flash_attention(
+        int(block_r),
+        int(block_c),
+        bool(native),
+        bool(openmp),
+        tuple(extra_flags),
+    )
+    return compiled(
+        q,
+        k,
+        v,
+        scale=scale,
+        is_causal=is_causal,
+        window_size=window_size,
+        out_dtype=out_dtype,
+        out=out,
+    )
 
 
 # }}}

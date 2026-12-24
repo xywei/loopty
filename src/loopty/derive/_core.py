@@ -78,6 +78,8 @@ class ErrorBound:
     domain: str = ""
     norm: str = "linf"
     notes: str = ""
+    #: What ``max_abs`` is a multiple of, where it is no absolute number.
+    per: str = ""
 
     def __post_init__(self) -> None:
         if self.max_abs is None and self.max_rel is None:
@@ -148,7 +150,8 @@ class DerivationReport:
             if step.error_bound is not None:
                 parts = []
                 if step.error_bound.max_abs is not None:
-                    parts.append(f"max_abs<={step.error_bound.max_abs:.2e}")
+                    per = f" * {step.error_bound.per}" if step.error_bound.per else ""
+                    parts.append(f"max_abs<={step.error_bound.max_abs:.2e}{per}")
                 if step.error_bound.max_rel is not None:
                     parts.append(f"max_rel<={step.error_bound.max_rel:.2e}")
                 eb = f" [{', '.join(parts)}]"
