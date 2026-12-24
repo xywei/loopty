@@ -456,6 +456,8 @@ class _Integers:
         #: The cells and the quotients that stand as names of their own.
         self.cells: list[tuple[str, str, _Sum]] = []
         self.quotients: list[tuple[str, isl.PwAff]] = []
+        #: The halves of ``u * (u + odd)``, by their two factors.
+        self.halves: list[tuple[str, isl.PwAff, isl.PwAff]] = []
 
     # {{{ isl's functions
 
@@ -601,6 +603,8 @@ class _Integers:
             return {(): then.union_add(other.intersect_domain(test.complement()))}
         if not isinstance(node, c.Op):
             raise _NotAffine
+        if node.op in ("/", "%", "//", "mod"):
+            return self.divided(node, loops)
         args = [self.of(arg, loops) for arg in node.args]
         if node.op == "neg":
             return self.plus({}, args[0], -1)
@@ -608,12 +612,20 @@ class _Integers:
             return self.plus(args[0], args[1], 1 if node.op == "+" else -1)
         if node.op == "*":
             return self.times(*args)
-        if node.op not in ("/", "%", "//", "mod"):
-            raise _NotAffine
-        by = self.linear(self.whole(args[1]))
+        raise _NotAffine
+
+    def divided(self, node: c.Op, loops: Mapping[str, int]) -> _Sum:
+        """A quotient or a remainder by a positive literal."""
+        by = self.linear(self.whole(self.of(node.args[1], loops)))
         if by is None or {*by} != {""} or by[""] <= 0:
             raise _NotAffine
-        over, divisor = self.whole(args[0]), self.constant(by[""])
+        try:
+            over = self.whole(self.of(node.args[0], loops))
+        except _NotAffine:
+            if node.op in ("/", "//") and by[""] == 2:
+                return {(): self.named(self.half(node.args[0], loops))}
+            raise
+        divisor = self.constant(by[""])
         if node.op == "/":
             out = over.tdiv_q(divisor)
         elif node.op == "%":
@@ -624,6 +636,25 @@ class _Integers:
                 out = over.sub(out.scale_val(by[""]))
         # valid at the points kept so far, which hold every point asked about
         return {(): out.gist(self.points).coalesce()}
+
+    def half(self, node: c.Expr, loops: Mapping[str, int]) -> str:
+        """The name of ``u * v / 2``, where ``u - v`` is an odd number.
+
+        One of the two is even, so the division leaves nothing: C's quotient and the
+        kernel's floor are the same number, whatever its sign. Packed rows start there.
+        """
+        if not isinstance(node, c.Op) or node.op != "*":
+            raise _NotAffine
+        u, v = (self.whole(self.of(arg, loops)) for arg in node.args)
+        apart = self.linear(u.sub(v))
+        if apart is None or {*apart} != {""} or apart[""] % 2 == 0:
+            raise _NotAffine
+        for name, x, y in self.halves:
+            for a, b in ((x, y), (y, x)):
+                if self.vanishes(u.sub(a)) and self.vanishes(v.sub(b)):
+                    return name
+        self.halves.append((f"half__{len(self.halves)}", u, v))
+        return self.halves[-1][0]
 
     def cell(self, node: c.Read, loops: Mapping[str, int]) -> str:
         """The name of a cell read inside an integer expression."""

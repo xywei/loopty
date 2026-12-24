@@ -260,6 +260,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Reading the generated C back accepts packed triangles** (#933). A row starts at
+  `i*(i - 1)/2` in C and at `i*(i - 1)//2` in the kernel. They are the same number, since
+  the product is even, and the check did not know that.
 - **`assume`, `specialize_when`, `fast_path` and `tile_sums` work on loopy's main branch
   again.** `assume` ended with a `DeprecationWarning` of loopy where such warnings are
   errors, and `tile_sums` with an `AttributeError`.

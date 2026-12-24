@@ -222,6 +222,30 @@ def test_the_quotient_of_c_is_not_the_floor() -> None:
     assert read_back(halves, early.replace(guard, f"{floor} >= 0")).accepted
 
 
+def test_the_start_of_a_packed_row_is_a_whole_number() -> None:
+    """``i * (i - 1)`` is even, so C's quotient by 2 is the kernel's floor."""
+    from loopty import Where
+
+    @kernel
+    def below(f: Arr[Where[i: Fin[n], j: Fin[n], j < i], Real], x: Arr[Fin[n], Real]):
+        for i, j in f.dom:
+            f[i, j] = x[i] * x[j]
+
+    packed = Schedule(below).pack(below.f)
+    code = emit_code(packed, "c")
+    half = re.search(r"\(?i \* \(i \+ -1\)\)? / 2", code)
+    assert half, code
+    assert read_back(packed, code).accepted
+
+    def changed(new: str) -> Any:
+        return read_back(packed, code.replace(half.group(), new))
+
+    assert changed("(i + -1) * i / 2").accepted
+    # another product, one whose half C would cut, and another divisor
+    for new in ("i * (i + 1) / 2", "i * (i + -2) / 2", "i * (i + -1) / 3"):
+        assert changed(new).verdict == "refused", new
+
+
 def test_a_narrow_counter_that_fits_is_accepted() -> None:
     schedule = Schedule(two).split(two.i, 4)
     code = emit_code(schedule)
