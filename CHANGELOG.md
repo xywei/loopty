@@ -333,6 +333,9 @@ All notable changes to loopty are recorded here. The format follows
   the loops of the sum in it along.
 - **`certify()` certifies the steps on loops also where a `contract` is among them**, and
   names the `contract` on its own as not certified.
+- **A kernel over a type variable can be called after `pack`** (#923). The call takes the
+  steps again for its type, and ended with a `ValueError`. `simd_width_bits` and
+  `parallel` of `pack` are kept there too.
 
 ## [0.16.0] - 2026-12-23
 
