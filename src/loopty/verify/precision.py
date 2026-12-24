@@ -4209,6 +4209,7 @@ def transform_pipeline_precision(
         Pipeline,
         Stage,
         _binding_target,
+        _sizes_at,
     )
     from loopty.schedule import Schedule
 
@@ -4238,12 +4239,7 @@ def transform_pipeline_precision(
         # Map pipeline buffer bounds -> stage parameter bounds
         stage_bounds: dict[str, tuple[float, float]] = {}
         stage_smap = pipeline._stage_size_maps.get(flat.index, {})
-        stage_sizes = dict(merged_sizes)
-        for k_dim, mapped in stage_smap.items():
-            if mapped.isdigit():
-                stage_sizes[k_dim] = int(mapped)
-            elif mapped in merged_sizes:
-                stage_sizes[k_dim] = int(merged_sizes[mapped])
+        stage_sizes = {**merged_sizes, **_sizes_at(stage_smap, merged_sizes)}
 
         for pname, _ptype in flat.term.params:
             target_buf, _off, lit = _binding_target(flat.resolved_args[pname])
