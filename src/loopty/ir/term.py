@@ -1111,11 +1111,47 @@ def _adds_in_another_sort(red: Reduction, held: ArrType) -> bool:
     return None in sorts or sorts[0] != sorts[1]
 
 
-def held_sum_term(term: Term, stmt_id: str) -> tuple[Term, str]:
+def plain_sums(expr: Any) -> tuple[Reduction, ...]:
+    """The sums that ``expr`` always adds up: outermost, and under no condition."""
+    from loopty.ir.trace import init_args
+
+    if isinstance(expr, Reduction):
+        return (expr,) if expr.op == "sum" else ()
+    if isinstance(expr, prim.Subscript | prim.If | prim.LogicalAnd | prim.LogicalOr):
+        return ()
+    if isinstance(expr, tuple | list):
+        return tuple(red for child in expr for red in plain_sums(child))
+    if isinstance(expr, prim.ExpressionNode):
+        return plain_sums(init_args(expr))
+    return ()
+
+
+def _with_node(expr: Any, old: Any, new: Any) -> Any:
+    """``expr`` with ``new`` where the node ``old`` itself stands."""
+    from loopty.ir.trace import init_args
+
+    if expr is old:
+        return new
+    if isinstance(expr, tuple | list):
+        parts = [_with_node(child, old, new) for child in expr]
+        same = all(a is b for a, b in zip(parts, expr, strict=True))
+        return expr if same else type(expr)(parts)
+    if isinstance(expr, prim.ExpressionNode) and not isinstance(expr, Reduction):
+        args = tuple(init_args(expr))
+        parts = _with_node(args, old, new)
+        return expr if parts is args else type(expr)(*parts)
+    return expr
+
+
+def held_sum_term(
+    term: Term, stmt_id: str, into: str | None = None
+) -> tuple[Term, str]:
     """``term`` with the sum of ``stmt_id`` stored on its own first, in its sort.
 
     ``y[i] = reduce_sum(..., dtype=wide)`` becomes ``y_sum[i] = reduce_sum(...)``
     and ``y[i] = y_sum[i]``, where ``y_sum`` has the sort the sum adds in.
+    ``into`` names the array. The sum may then stand anywhere in the expression that
+    is always computed, and it is the first there.
     Returns the term and the id of the statement with the sum.
     """
     from dataclasses import replace
@@ -1123,17 +1159,34 @@ def held_sum_term(term: Term, stmt_id: str) -> tuple[Term, str]:
     from loopty.ir import flow
 
     stmt = term.stmt(stmt_id)
-    red = _extract_top_sum(stmt)[0]
     target = stmt.assignee
     typ = term.array_types[target.array]
+    if into is None:
+        red = _extract_top_sum(stmt)[0]
+    else:
+        found = plain_sums(stmt.expr)
+        if not found:
+            raise ValueError(
+                f"{stmt.text or stmt.id} has no reduce_sum(...) that is always "
+                f"computed, so there is nothing to keep in {into}"
+            )
+        red = found[0]
     why = (
         f"cannot expand reduction into {target.array}: it adds in "
         f"{getattr(red.dtype, 'name', red.dtype)}, and {target.array} holds "
         f"{getattr(typ.dtype, 'name', typ.dtype)}, so the sum needs an array of its "
         "own, and "
+        if into is None
+        else f"cannot keep the sum of {target.array} in {into}: "
     )
     if any(typ.ragged) or typ.domain is not None:
-        raise ValueError(f"{why}one with rows of their own lengths is not made here")
+        raise ValueError(
+            f"{why}one with rows of their own lengths is not made here"
+            if into is None
+            else f"{why}{target.array} has rows of their own lengths, and an array the "
+            "kernel makes for itself has not. Give its rows one length, such as "
+            "Arr[b, most, R]"
+        )
     try:
         cells = flow.access_relation(stmt.inames, stmt.domain, target.indices)
         apart = cells.is_injective()
@@ -1151,7 +1204,9 @@ def held_sum_term(term: Term, stmt_id: str) -> tuple[Term, str]:
         *(name for other in term.stmts for name in (other.id, *other.inames)),
         *(name for binder in term.binders for name in (binder.name, binder.binder)),
     }
-    array = _fresh_term_name(f"{target.array}_sum", taken)
+    if into is not None and into in taken:
+        raise ValueError(f"{why}{term.name} has something of that name already")
+    array = into or _fresh_term_name(f"{target.array}_sum", taken)
     made = _fresh_term_name(f"{stmt.id}_sum", taken)
     cell = prim.Subscript(prim.Variable(array), target.indices)
     summed = replace(
@@ -1162,15 +1217,11 @@ def held_sum_term(term: Term, stmt_id: str) -> tuple[Term, str]:
         kind="assign",
         exactness=red.exactness,
         unnarrowed=(),
-        role="sum in its own sort",
+        role="sum in its own sort" if into is None else f"the sum kept in {into}",
     )
     stored = replace(
         stmt,
-        expr=type(stmt.expr)(
-            tuple(cell if child is red else child for child in stmt.expr.children)
-        )
-        if stmt.expr is not red
-        else cell,
+        expr=_with_node(stmt.expr, red, cell),
     )
     stmts: list[Stmt] = []
     places: list[list[tuple[float, ...]]] = []
@@ -1197,12 +1248,81 @@ def held_sum_term(term: Term, stmt_id: str) -> tuple[Term, str]:
         stmts=numbered(stmts, places),
         temporaries=(
             *term.temporaries,
-            (array, ArrType(axes=typ.axes, dtype=red.dtype, ragged=typ.ragged)),
+            (
+                array,
+                ArrType(axes=typ.axes, dtype=red.dtype or typ.dtype, ragged=typ.ragged),
+            ),
         ),
         scopes=tuple(map(with_sum, term.scopes)),
         calls=tuple(map(with_sum, term.calls)),
     )
     return after, made
+
+
+def _sums_in_loops(expr: Any, old: tuple[str, ...], new: tuple[str, ...]) -> Any:
+    """``expr`` where its statement has the loops ``new``, and not ``old``.
+
+    The domain of a sum names the loops of its statement first. What is bound by a sum
+    around it is a parameter there, and becomes one of the loops with that sum.
+    """
+    from loopty.ir.trace import init_args
+
+    def moved(domain: isl.Set | None) -> isl.Set | None:
+        if domain is None:
+            return None
+        names = tuple(domain.get_var_names(isl.dim_type.set))
+        if names[: len(old)] != old:
+            return domain  # a term written by hand may leave them out
+        for loop in new:
+            at = domain.find_dim_by_name(isl.dim_type.param, loop)
+            if loop in names:
+                continue
+            count = domain.dim(isl.dim_type.set)
+            if at < 0:
+                domain = domain.add_dims(isl.dim_type.set, 1).set_dim_name(
+                    isl.dim_type.set, count, loop
+                )
+            else:
+                domain = domain.move_dims(
+                    isl.dim_type.set, count, isl.dim_type.param, at, 1
+                )
+        have = tuple(domain.get_var_names(isl.dim_type.set))
+        return _permute_isl_set(domain, have, (*new, *names[len(old):]))
+
+    if isinstance(expr, Reduction):
+        return replace(
+            expr,
+            domain=moved(expr.domain),
+            loop_domain=moved(expr.loop_domain),
+            body=_sums_in_loops(expr.body, old, new),
+        )
+    if isinstance(expr, tuple | list):
+        return type(expr)([_sums_in_loops(child, old, new) for child in expr])
+    if isinstance(expr, prim.ExpressionNode) and _has_reduction(expr):
+        return type(expr)(*_sums_in_loops(tuple(init_args(expr)), old, new))
+    return expr
+
+
+def _loops_read_by_bounds(term: Term, domain: isl.Set) -> set[str]:
+    """The loops that index what the bounds of ``domain`` read, as in ``near[t]``."""
+    reflected = dict(term.reflected)
+    out: set[str] = set()
+    for name in domain.get_var_names(isl.dim_type.param):
+        if name in reflected:
+            out |= _expr_var_names(reflected[name])
+    return out
+
+
+def bounds_need(
+    term: Term, red: Reduction, loop: str, binders: tuple[str, ...] | None = None
+) -> bool:
+    """Whether which terms ``red`` has depends on the loop ``loop`` around it."""
+    domain = red.loop_domain if red.loop_domain is not None else red.domain
+    if loop in _loops_read_by_bounds(term, domain):
+        return True
+    return not _isl_dims_independent(
+        domain, loop, red.inames if binders is None else binders
+    )
 
 
 def expand_reduction_term(
@@ -1211,18 +1331,25 @@ def expand_reduction_term(
     *,
     inner_loops: tuple[str, ...] | None = None,
     binders: tuple[str, ...] | None = None,
+    into: str | None = None,
 ) -> ExpandedReduction:
-    """Expand a top-level ``reduce_sum`` in ``stmt_id`` into explicit loops."""
+    """Expand a top-level ``reduce_sum`` in ``stmt_id`` into explicit loops.
+
+    ``into`` names an array that the sum gets of its own, :func:`held_sum_term`.
+    """
     from dataclasses import replace
 
     from loopty.ir.compose import rename_expr
     from loopty.ir.trace import accesses_in
 
     stmt = term.stmt(stmt_id)
-    red, is_accumulate, init_expr = _extract_top_sum(stmt)
-    if _adds_in_another_sort(red, term.array_types[stmt.assignee.array]):
+    if into is None:
+        red, is_accumulate, init_expr = _extract_top_sum(stmt)
+    if into is not None or _adds_in_another_sort(
+        red, term.array_types[stmt.assignee.array]
+    ):
         # The steps of the sum add in the cell they store it in.
-        held, summed = held_sum_term(term, stmt_id)
+        held, summed = held_sum_term(term, stmt_id, into)
         expanded = expand_reduction_term(
             held, summed, inner_loops=inner_loops, binders=binders
         )
@@ -1266,16 +1393,10 @@ def expand_reduction_term(
 
     # Determine which statement loops have reduction bounds depending on them.
     check_dom = red.loop_domain if red.loop_domain is not None else red.domain
-    reflected_map = dict(term.reflected)
-    reflected_deps: set[str] = set()
-    for pname in check_dom.get_var_names(isl.dim_type.param):
-        if pname in reflected_map:
-            reflected_deps |= _expr_var_names(reflected_map[pname])
+    reflected_deps = _loops_read_by_bounds(term, check_dom)
 
     def can_move_inside(loop: str) -> bool:
-        if loop in reflected_deps:
-            return False
-        return _isl_dims_independent(check_dom, loop, expanded_binders)
+        return not bounds_need(term, red, loop, expanded_binders)
 
     if inner_loops is None:
         last_dep = -1
@@ -1374,12 +1495,26 @@ def expand_reduction_term(
     for loop in inner:
         if loop in other_stmt_inames:
             exp_rename[loop] = _fresh_term_name(f"{loop}_acc", taken)
-    exp_sub = {old: prim.Variable(new) for old, new in exp_rename.items()}
+    # The statement leaves the loops it has with others at depth k. A loop of its new
+    # nests below that is no longer the one the others run in.
+    k = 0
+    while k < len(outer) and outer[k] == stmt.inames[k]:
+        k += 1
+    moved = tuple(loop for loop in outer[k:] if loop in other_stmt_inames)
+    for loop in moved:
+        if loop in reflected_deps:
+            raise ValueError(
+                f"expand_reduction: the reduction has a row of its own for each "
+                f"{loop}, and {', '.join(inner)} runs outside {loop}; write the loop "
+                f"over {loop} first, so that it is the outer one"
+            )
+        exp_rename[loop] = _fresh_term_name(f"{loop}_acc", taken)
     promoted_binders = tuple(exp_rename.get(b, b) for b in expanded_binders)
     acc_inner = tuple(exp_rename.get(loop, loop) for loop in inner)
 
     raw_acc_inames = (*outer, *expanded_binders, *inner)
-    acc_inames = (*outer, *promoted_binders, *acc_inner)
+    acc_outer = tuple(exp_rename.get(loop, loop) for loop in outer)
+    acc_inames = (*acc_outer, *promoted_binders, *acc_inner)
     red_dom_names = tuple(
         red.domain.get_dim_name(isl.dim_type.set, i)
         for i in range(red.domain.dim(isl.dim_type.set))
@@ -1395,13 +1530,15 @@ def expand_reduction_term(
     acc_assignee = (
         Access(
             stmt.assignee.array,
-            tuple(rename_expr(ix, {}, exp_sub) for ix in stmt.assignee.indices),
+            tuple(rename_expr(ix, exp_rename, {}) for ix in stmt.assignee.indices),
         )
-        if exp_sub
+        if exp_rename
         else stmt.assignee
     )
     lhs = prim.Subscript(prim.Variable(acc_assignee.array), acc_assignee.indices)
-    red_body = rename_expr(red.body, {}, exp_sub) if exp_sub else red.body
+    red_body = _sums_in_loops(red.body, stmt.inames, raw_acc_inames)
+    if exp_rename:
+        red_body = rename_expr(red_body, exp_rename, {})
     if not remaining_binders:
         acc_domain = _permute_isl_set(red.domain, red_dom_names, raw_acc_inames)
         acc_loop_domain = (
@@ -1451,8 +1588,6 @@ def expand_reduction_term(
         acc_expr = Add((lhs, inner_red))
         acc_unnarrowed = stmt.unnarrowed
 
-    # The statement moves at depth k = len(outer).
-    k = len(outer)
     orig_order = stmt.order or (0,) * (len(stmt.inames) + 1)
     prefix = orig_order[:k]
     slot = orig_order[k] if k < len(orig_order) else 0
@@ -1463,7 +1598,8 @@ def expand_reduction_term(
     if not is_accumulate:
         for loop in inner:
             zero_rename[loop] = _fresh_term_name(f"{loop}_zero", taken)
-        zero_inames = (*outer, *(zero_rename[loop] for loop in inner))
+        zero_inames = (*acc_outer, *zero_rename.values())
+        zero_rename |= {loop: exp_rename[loop] for loop in moved}
         stmt_dom_names = tuple(
             stmt.domain.get_dim_name(isl.dim_type.set, i)
             for i in range(stmt.domain.dim(isl.dim_type.set))
@@ -1488,17 +1624,16 @@ def expand_reduction_term(
                 zero_rename,
             )
         )
-        sub_map = {old: prim.Variable(new) for old, new in zero_rename.items()}
         zero_assignee = Access(
             stmt.assignee.array,
-            tuple(rename_expr(ix, {}, sub_map) for ix in stmt.assignee.indices),
+            tuple(rename_expr(ix, zero_rename, {}) for ix in stmt.assignee.indices),
         )
         zero_guard = (
-            None if stmt.guard is None else rename_expr(stmt.guard, {}, sub_map)
+            None if stmt.guard is None else rename_expr(stmt.guard, zero_rename, {})
         )
         zero_path = tuple(
             (
-                rename_expr(cond, {}, sub_map),
+                rename_expr(cond, zero_rename, {}),
                 _rename_isl_set_dims(
                     _permute_isl_set(
                         pdom,
@@ -1515,7 +1650,7 @@ def expand_reduction_term(
         )
         zero_id = _fresh_term_name(f"{stmt.id}_zero", taken)
         zero_expr = (
-            0 if init_expr == 0 else rename_expr(init_expr, {}, sub_map)
+            0 if init_expr == 0 else rename_expr(init_expr, zero_rename, {})
         )
         s_zero = Stmt(
             id=zero_id,
@@ -1549,14 +1684,14 @@ def expand_reduction_term(
     acc_guard = (
         None
         if stmt.guard is None
-        else (rename_expr(stmt.guard, {}, exp_sub) if exp_sub else stmt.guard)
+        else (rename_expr(stmt.guard, exp_rename, {}) if exp_rename else stmt.guard)
     )
     acc_path: tuple[tuple[Expression, isl.Set], ...] = ()
     if stmt.path:
         # Intersect each path condition with acc_domain's extra dims when present.
         acc_path = tuple(
             (
-                rename_expr(cond, {}, exp_sub) if exp_sub else cond,
+                rename_expr(cond, exp_rename, {}) if exp_rename else cond,
                 acc_domain,
             )
             for cond, _pdom in stmt.path
@@ -1592,10 +1727,9 @@ def expand_reduction_term(
         name for s in term.stmts[stmt_pos + 1 :] for name in s.inames
     }
     pre_rename: dict[str, str] = {}
-    for loop in inner:
+    for loop in (*inner, *moved):
         if loop in before_inames and loop in after_inames:
             pre_rename[loop] = _fresh_term_name(f"{loop}_pre", taken)
-    pre_sub = {old: prim.Variable(new) for old, new in pre_rename.items()}
 
     new_stmts: list[Stmt] = []
     for idx_other, other in enumerate(term.stmts):
@@ -1610,9 +1744,6 @@ def expand_reduction_term(
                 other_ren = {
                     n: pre_rename[n] for n in other.inames if n in pre_rename
                 }
-                other_sub = {
-                    old: pre_sub[old] for old in other_ren
-                }
                 other_inames = tuple(other_ren.get(n, n) for n in other.inames)
                 other_dom = _rename_isl_set_dims(other.domain, other_ren)
                 other_ldom = (
@@ -1623,19 +1754,19 @@ def expand_reduction_term(
                 other_assignee = Access(
                     other.assignee.array,
                     tuple(
-                        rename_expr(ix, {}, other_sub)
+                        rename_expr(ix, other_ren, {})
                         for ix in other.assignee.indices
                     ),
                 )
-                other_expr = rename_expr(other.expr, {}, other_sub)
+                other_expr = rename_expr(other.expr, other_ren, {})
                 other_guard = (
                     None
                     if other.guard is None
-                    else rename_expr(other.guard, {}, other_sub)
+                    else rename_expr(other.guard, other_ren, {})
                 )
                 other_path = tuple(
                     (
-                        rename_expr(cond, {}, other_sub),
+                        rename_expr(cond, other_ren, {}),
                         _rename_isl_set_dims(pdom, other_ren),
                     )
                     for cond, pdom in other.path
@@ -1661,8 +1792,11 @@ def expand_reduction_term(
             places[other.id][k] = (slot, -1 if at < orig_order else 2)
     for made, position in ((s_zero, 0), (s_acc, 1)):
         if made is not None:
-            places[made.id] = [*((n,) for n in prefix), (slot, position)]
+            places[made.id] = [*((n,) for n in prefix), (slot, 0)]
             places[made.id] += [(0,)] * (len(made.inames) - k)
+            places[made.id][len(outer)] = (
+                *places[made.id][len(outer)][:1], position
+            )
     new_stmts = list(numbered(new_stmts, [places[other.id] for other in new_stmts]))
 
     # Update binders: flip expanded sum binders from sum=True -> sum=False and
@@ -1699,7 +1833,9 @@ def expand_reduction_term(
                         scope=stmt_scope,
                     )
                 )
-        for orig_in, new_in in zip(inner, acc_inner, strict=True):
+        for orig_in, new_in in zip(
+            (*outer, *inner), (*acc_outer, *acc_inner), strict=True
+        ):
             if new_in != orig_in:
                 new_binders.append(
                     Binder(
@@ -1711,6 +1847,8 @@ def expand_reduction_term(
                     )
                 )
         for zname in zero_rename.values():
+            if zname in acc_outer:
+                continue
             new_binders.append(
                 Binder(
                     name=zname,

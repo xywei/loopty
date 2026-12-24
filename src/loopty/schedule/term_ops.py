@@ -1012,13 +1012,26 @@ class _ScheduleTermMixin:
         stmt_or_out: Any,
         *,
         over: Any = None,
+        into: str | None = None,
     ) -> Schedule:
-        """Expand a ``reduce_sum`` statement into explicit accumulation loops."""
-        from loopty.ir.term import Reduction, expand_reduction_term
+        """Expand a ``reduce_sum`` statement into explicit accumulation loops.
+
+        ``into="acc"`` adds up in an array of that name, ``schedule.acc``, and not in
+        the output's own cells. The sum may then stand inside an expression, as in
+        ``y[i] = 2 * reduce_sum(...)``; of several, the first is taken.
+        """
+        from loopty.ir.term import Reduction, expand_reduction_term, plain_sums
 
         kwargs: dict[str, Any] = {}
         if over is not None:
             kwargs["over"] = over
+        if into is not None:
+            if not isinstance(into, str) or not into.isidentifier():
+                raise ValueError(
+                    f"expand_reduction: into= is the name of the new array, such as "
+                    f"into='acc', not {into!r}"
+                )
+            kwargs["into"] = into
         recipe = ("expand_reduction", (stmt_or_out,), kwargs)
         text = _call_text(recipe)
         self._term_step_refused(text, text)
@@ -1047,7 +1060,8 @@ class _ScheduleTermMixin:
                 for s in self._term.stmts
                 if s.assignee.array == array
                 and (
-                    (isinstance(s.expr, Reduction) and s.expr.op == "sum")
+                    (into is not None and plain_sums(s.expr))
+                    or (isinstance(s.expr, Reduction) and s.expr.op == "sum")
                     or (
                         isinstance(s.expr, prim.Sum)
                         and len(s.expr.children) == 2
@@ -1098,7 +1112,9 @@ class _ScheduleTermMixin:
                 key0 = f"{stmt_id}:0"
                 lowered_names = self._lowering.reduction_inames.get(key0)
                 red_node = (
-                    stmt.expr
+                    plain_sums(stmt.expr)[0]
+                    if into is not None
+                    else stmt.expr
                     if isinstance(stmt.expr, Reduction)
                     else next(
                         c
@@ -1124,6 +1140,7 @@ class _ScheduleTermMixin:
             stmt_id,
             inner_loops=inner_loops,
             binders=binders,
+            into=into,
         )
 
         # Apply the exactness gate when expanding reassociates floating-point sums.
@@ -1154,6 +1171,8 @@ class _ScheduleTermMixin:
         if expanded.held is not None:
             # Two steps: the sum stored on its own, and then written out.
             by = "the sum in an array of its own, in the sort it adds in"
+            if into is not None:
+                by = f"the sum in {into}, an array of its own"
             before = self._checked_step(expanded.held, text, recipe, by=by)
         rewrites.rewritten(
             before,

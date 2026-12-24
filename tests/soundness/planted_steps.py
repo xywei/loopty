@@ -258,6 +258,18 @@ PLANTED: dict[str, Pair] = {
         "Real", "Real.exact", SUM,
         "s.split(k.j, 4).simd(k.j.inner).realize(k.y)", "exact",
     ),
+    "tile_sums": Pair(
+        "z", "y", _kernel(
+            "for i in Fin[n]:", "    if i > 0:",
+            "        y[i] = @@[i - 1] + reduce_sum(W[i, j] * x[j] for j in Fin[n])",
+        ), "s.tile_sums(k.i, 4)", "illegal",
+    ),
+    "tile_sums, a sum of its own rows": Pair(
+        "n", "i", _kernel(
+            "for i in Fin[n]:",
+            "    y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[@@])",
+        ), "s.tile_sums(k.i, 4)", "other terms",
+    ),
     "reorder": Pair(*_SWAP, "s.reorder(k.j, k.i)", "illegal"),
     "retarget": Pair(*_ORDER, "s.retarget('opencl').on_items(k.i)", "illegal"),
     "require_buildable": Pair(
