@@ -138,16 +138,17 @@ extern "C" __global__ __launch_bounds__({n_threads}, 1) void {stage1_name}(
     const int split_idx = static_cast<int>(blockIdx.x);
     const int kv_head = static_cast<int>(blockIdx.y);
     const int batch_idx = static_cast<int>(blockIdx.z);
-    const int bh_kv = batch_idx * n_kv_heads + kv_head, bh_q_base = bh_kv * GROUP;
+    const long long bh_kv = static_cast<long long>(batch_idx) * n_kv_heads + kv_head;
+    const long long bh_q_base = bh_kv * GROUP;
     const int tid = static_cast<int>(threadIdx.x);
     const int slot_id = tid / LANES_PER_TOK, lane_in_tok = tid % LANES_PER_TOK;
     const int d_off = lane_in_tok * 8;
 
 {window_clamp}
-    const int active_kv = n_kv - kv_win_start;
-    const int kv_per_split = (active_kv + n_splits - 1) / n_splits;
-    const int kv_start = kv_win_start + split_idx * kv_per_split;
-    int kv_end = kv_start + kv_per_split;
+    const long long active_kv = n_kv - kv_win_start;
+    const long long kv_per_split = (active_kv + n_splits - 1) / n_splits;
+    const long long kv_start = kv_win_start + split_idx * kv_per_split;
+    long long kv_end = kv_start + kv_per_split;
     if (kv_end > n_kv) kv_end = n_kv;
 
     float q_reg[GROUP][8], o_reg[GROUP][8], m_reg[GROUP], l_reg[GROUP];
@@ -163,7 +164,7 @@ extern "C" __global__ __launch_bounds__({n_threads}, 1) void {stage1_name}(
     const {in_spec.c_type} *k_base = K + static_cast<size_t>(bh_kv) * n_kv * D + d_off;
     const {in_spec.c_type} *v_base = V + static_cast<size_t>(bh_kv) * n_kv * D + d_off;
 
-    for (int j = kv_start + slot_id; j < kv_end; j += N_SLOTS) {{
+    for (long long j = kv_start + slot_id; j < kv_end; j += N_SLOTS) {{
         float k_vec[8], v_vec[8];
         _loopty_ldg_half8_{in_spec.ptx_tag}(k_vec, k_base + static_cast<size_t>(j) * D);
         _loopty_ldg_half8_{in_spec.ptx_tag}(v_vec, v_base + static_cast<size_t>(j) * D);
@@ -241,7 +242,8 @@ extern "C" __global__ __launch_bounds__({head_dim}) void {stage2_name}(
     constexpr float LOG2E = 1.4426950408889634f;
     const int h_idx = static_cast<int>(blockIdx.x);
     const int batch_idx = static_cast<int>(blockIdx.y);
-    const int bh_q = batch_idx * n_q_heads + h_idx, d = static_cast<int>(threadIdx.x);
+    const long long bh_q = static_cast<long long>(batch_idx) * n_q_heads + h_idx;
+    const int d = static_cast<int>(threadIdx.x);
     if (d >= D) return;
 
     const float sink_val = (sink != nullptr) ? sink[h_idx] : (-INFINITY);

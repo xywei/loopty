@@ -427,7 +427,8 @@ def test_emit_code_prints_a_device_schedules_code_where_pyopencl_is_not_installe
     assert header in out
     printed = out[out.index(header) + len(header) : out.index("  not run here: ")]
     assert "__kernel void" in printed, out
-    assert "y[gid(0)] = 2.0 * x[gid(0)];" in printed, out
+    group = "((long) get_group_id(0))"
+    assert f"y[{group}] = 2.0 * x[{group}];" in printed, out
     assert "difference" not in out
 
 

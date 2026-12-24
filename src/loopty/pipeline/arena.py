@@ -2132,7 +2132,6 @@ def _emit_pipeline_c_bundle(
     import loopy as lp
     import numpy as np
 
-    from loopty.backends.targets import argument_dtype
     from loopty.backends.wasm import (
         _build_math_preamble,
         _cached_loopy_device_code,
@@ -2141,6 +2140,7 @@ def _emit_pipeline_c_bundle(
         _split_helpers_and_body,
         _strip_headers_and_pragmas,
     )
+    from loopty.backends.widths import argument_dtype
     from loopty.verify.isl_reading import declining
 
     if target not in ("c", "wasm"):
@@ -2380,8 +2380,7 @@ def _emit_pipeline_c_bundle(
                 else:
                     mapped = stage_smap.get(aname, aname)
                     ctype = _numpy_dtype_to_c(
-                        argument_dtype(lp_arg)
-                        if wide_sizes else lp_arg.dtype.numpy_dtype
+                        argument_dtype(lp_arg, lp_kernel.default_entrypoint)
                     )
                     call_args.append(f"({ctype})({_shape_expr_to_c(mapped, {})})")
             body_lines.append(f"{indent}{inline_name}({', '.join(call_args)});")

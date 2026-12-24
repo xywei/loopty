@@ -128,15 +128,16 @@ __device__ __forceinline__ void {fn_name}_stage_kv(
         prefetch_init = f"""
     if (blk_start < blk_end) {{
         {fn_name}_stage_kv(k_f32_buf[0], v_f32_buf[0],
-            k_base + blk_start * 16 * D, v_base + blk_start * 16 * D, lane);
+            k_base + static_cast<size_t>(blk_start) * 16 * D,
+            v_base + static_cast<size_t>(blk_start) * 16 * D, lane);
     }}"""
         prefetch_next = f"""
         int cur = (blk - blk_start) & 1;
         int nxt = cur ^ 1;
         if (blk + 1 < blk_end) {{
             {fn_name}_stage_kv(k_f32_buf[nxt], v_f32_buf[nxt],
-                k_base + (blk + 1) * 16 * {head_dim},
-                v_base + (blk + 1) * 16 * {head_dim}, lane);
+                k_base + static_cast<size_t>(blk + 1) * 16 * {head_dim},
+                v_base + static_cast<size_t>(blk + 1) * 16 * {head_dim}, lane);
             _loopty_cp_async_wait_group<1>();
         }} else {{
             _loopty_cp_async_wait_all();
@@ -148,8 +149,8 @@ __device__ __forceinline__ void {fn_name}_stage_kv(
         prefetch_next = f"""
         int cur = 0;
         {fn_name}_stage_kv(k_f32_buf[0], v_f32_buf[0],
-            k_base + blk * 16 * {head_dim},
-            v_base + blk * 16 * {head_dim}, lane);{wait_line}
+            k_base + static_cast<size_t>(blk) * 16 * {head_dim},
+            v_base + static_cast<size_t>(blk) * 16 * {head_dim}, lane);{wait_line}
         __syncwarp();"""
 
     code = f"""{spec.header}
@@ -569,6 +570,7 @@ def lower_cuda_fused_wmma_stages(
 
     from loopty.backends.backend import _clone_schedule_with_code
     from loopty.backends.cuda.wmma import check_wmma_contract
+    from loopty.backends.widths import within_int
     from loopty.verify.isl_reading import declining
     from loopty.verify.named import with_domains
     from loopty.verify.tcb_gate import (
@@ -636,9 +638,10 @@ def lower_cuda_fused_wmma_stages(
     c_code = (
         f"const int _kv_h = wmma_h / {resolved_group};\n"
         f"const int _q_row_base = wmma_i_blk * 16;\n"
-        f"const int _q_off = ((wmma_b * ({nh_expr}) + wmma_h) * {n_expr} "
-        f"+ _q_row_base) * {d_expr};\n"
-        f"const int _kv_off = (wmma_b * ({nkv_expr}) + _kv_h) * {n_expr} * {d_expr};\n"
+        f"const long long _q_off = ((static_cast<long long>(wmma_b) * ({nh_expr}) "
+        f"+ wmma_h) * ({n_expr}) + _q_row_base) * ({d_expr});\n"
+        f"const long long _kv_off = (static_cast<long long>(wmma_b) * ({nkv_expr}) "
+        f"+ _kv_h) * ({n_expr}) * ({d_expr});\n"
         f"{fn_name}(o + _q_off, q + _q_off, k + _kv_off, v + _kv_off, "
         f"sink[wmma_h], scale, {n_expr}, _q_row_base, wmma_lane);"
     )
@@ -689,5 +692,8 @@ def lower_cuda_fused_wmma_stages(
                 "write_race(wmma_fused_attn)",
             ],
         )
+        # the helper counts rows and columns as int, up to one tile past them
+        if not n_expr.isdigit():
+            new_entry = within_int(new_entry, (n_expr,), 2**31 - 4096)
         new_unit = t_unit.with_kernel(new_entry)
     return _clone_schedule_with_code(sched, new_unit)

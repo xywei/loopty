@@ -675,7 +675,7 @@ def test_ipow_agrees_bit_for_bit_and_calls_no_pow() -> None:
     compiled = LoopyExecutor().run(powers, x=x, y=np.zeros((5, 9)))["y"]
     assert np.array_equal(compiled, native["y"].numpy())
     code = emit_code(powers)
-    assert "loopy_pow_float64_int32(x[i], j + -2)" in code
+    assert "loopy_pow_float64_int64(x[i], j + -2)" in code
     # loopy writes the literal in the double's context, 11.0, which C converts
     # into the helper's int32_t
     assert "loopy_pow_float64_int32(x[i], 11" in code
@@ -691,7 +691,7 @@ def test_ipow_of_a_single_stays_single_and_agrees() -> None:
     powers32(**native)
     compiled = LoopyExecutor().run(powers32, x=x, y=np.zeros((3, 6), np.float32))
     assert np.array_equal(compiled["y"], native["y"].numpy())
-    assert "loopy_pow_float32_int32(" in emit_code(powers32)
+    assert "loopy_pow_float32_int64(" in emit_code(powers32)
 
 
 # }}}

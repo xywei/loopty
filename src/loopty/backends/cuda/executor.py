@@ -7,15 +7,18 @@ shapes, strides, alignment, and writeability before launching via ``cuda.core``.
 
 from __future__ import annotations
 
+import math
 import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import islpy as isl
 import numpy as np
 
 from loopty.backends.cuda.build import Build
+from loopty.backends.executor import require_cells
 
 __all__ = ["ArrayView", "CudaKernel", "compiled"]
 
@@ -114,11 +117,13 @@ class _Argument:
 def _arguments(kernel: Any) -> tuple[_Argument, ...]:
     import loopy as lp
 
+    from loopty.backends.widths import argument_dtype
+
     out = []
     for arg in kernel.args:
         dtype = np.dtype(arg.dtype.numpy_dtype)
         if isinstance(arg, lp.ValueArg):
-            out.append(_Argument(arg.name, dtype, False))
+            out.append(_Argument(arg.name, argument_dtype(arg, kernel), False))
             continue
         if getattr(arg, "address_space", None) not in (None, lp.AddressSpace.GLOBAL):
             raise ValueError(f"{arg.name} is not in global memory; a call passes it")
@@ -290,6 +295,18 @@ class CudaKernel:
         core.launch(launch_stream, core.LaunchConfig(grid=grid, block=block),
                     kernel, *packed.values)
 
+    @property
+    def _wide(self) -> bool:
+        """Whether addresses are worked out in 64 bits.
+
+        They are by loopty's own target, and in a loopy kernel with a wide index type.
+        """
+        kernel = self.t_unit.default_entrypoint
+        return (
+            getattr(kernel.target, "wide_sizes", False)
+            or kernel.index_dtype.numpy_dtype.itemsize == 8
+        )
+
     def pack(self, views: Mapping[str, ArrayView], given: Mapping[str, Any], *,
              device: int | None) -> _Packed:
         """Check each array against its argument and lay out the launch's values.
@@ -306,8 +323,11 @@ class CudaKernel:
             if not argument.array:
                 continue
             view = views[argument.name]
+            if not self._wide:
+                require_cells(argument.name, math.prod(view.shape), "this CUDA kernel")
             read[argument.name] = self._as_read(argument, view, device)
         sizes = self._sizes(read, given)
+        self._check_assumed(sizes)
         scalars = self._scalars(given)
         value_of: dict[str, Any] = {}
         for argument in self.arguments:
@@ -321,6 +341,24 @@ class CudaKernel:
                 value_of[argument.name] = scalars[argument.name]
         # Every argument is checked; only the generated function's are passed.
         return _Packed(tuple(value_of[name] for name in self.signature), sizes)
+
+    def _check_assumed(self, sizes: Mapping[str, int]) -> None:
+        """Refuse sizes outside what the code was generated for."""
+        from loopty.verify.named import as_isl_set
+
+        assumed = as_isl_set(self.t_unit.default_entrypoint.assumptions).params()
+        here = assumed
+        for name, value in sizes.items():
+            at = assumed.find_dim_by_name(isl.dim_type.param, name)
+            if at >= 0:
+                here = here.fix_val(
+                    isl.dim_type.param, at, isl.Val.int_from_si(here.get_ctx(), value)
+                )
+        if here.is_empty():
+            raise ValueError(
+                f"{self.name} was generated for sizes in {assumed}, and here "
+                f"{_sizes_text(sizes)}. Drop the assumption, or pass sizes it allows"
+            )
 
     def _as_read(self, argument: _Argument, view: ArrayView,
                  device: int | None) -> ArrayView:

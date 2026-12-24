@@ -805,7 +805,7 @@ def test_integer_arithmetic_is_64_bits_wide_compiled_too():
     code = emit_code(index_squares)
     assert "int32_t const *__restrict__ col" in code
     assert "(int64_t) (col[i]) * col[i] + 1" in code
-    assert "(int64_t) (i) * i" in code
+    assert "i * i" in code
     assert "y[i] = x[col[i]]" in code
     agrees(index_squares, indices)
 
@@ -818,14 +818,13 @@ def test_integer_arithmetic_is_64_bits_wide_compiled_too():
     assert native["c"][0] == 300
     agrees(counted, truths)
 
-    # A sum of loop variables and literals is index arithmetic, left in 32
-    # bits, but where its literals total 2**30 or more: i + 2**31 - 1 wrapped
-    # round at i = 1 compiled, and so did i + 2**29 + ... + 2**29, which
-    # lanky builds as sums of one literal each.
+    # A sum of loop variables and literals is index arithmetic, in the 64 bits
+    # of the loop variable: i + 2**31 - 1 does not wrap round at i = 1, and
+    # neither does i + 2**29 + ... + 2**29.
     code = emit_code(past_the_index)
-    assert "y[i] = (int64_t) (i) + 2147483647" in code
-    assert "z[i] = (int64_t) (i + 1)" in code
-    assert "w[i] = (int64_t) (i + 536870912) + 536870912 + 536870912" in code
+    assert "y[i] = i + 2147483647" in code
+    assert "z[i] = i + 1;" in code
+    assert "w[i] = i + 536870912 + 536870912 + 536870912 + 536870912;" in code
     native = {name: np.zeros(3, np.int64) for name in "yzw"}
     past_the_index(**native)
     assert native["w"][0] == 2**31

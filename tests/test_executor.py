@@ -83,7 +83,7 @@ def test_a_device_schedule_is_checked_without_pyopencl_and_not_run(
     assert {fact.status.value for fact in on_device.facts()} == {"decided"}
     assert on_device.buildable == (True, "")
     code = emit_code(on_device)
-    assert "__kernel void" in code and "gid(0)" in code, code
+    assert "__kernel void" in code and "get_group_id(0)" in code, code
     x = np.arange(4, dtype=np.float64)
     with pytest.raises(
         ImportError, match="running OpenCL code needs pyopencl, which is not"

@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import functools
 import sys
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from loopty import Arr, Fin, Pipeline, Schedule, Stage, compile_pipeline, kernel
 from loopty.backends import wasm
-from loopty.backends.compiled import Compiled
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.pipeline import BufferSpec
 from loopty.schedule.guards import Divisible
@@ -148,20 +146,6 @@ def test_webassembly_refuses_more_cells_than_it_counts() -> None:
     x = np.broadcast_to(np.int8(1), (9, M, N))  # one cell in memory
     with pytest.raises(ValueError, match=f"x spans {x.size} cells, and WebAssembly"):
         module.run("corners", x=x, y=np.zeros(9, np.int8))
-
-
-def test_opencl_refuses_more_cells_than_it_counts() -> None:
-    check = Compiled._require_device_offset
-    dtype = np.dtype(np.float32)
-    small = SimpleNamespace(size=6, shape=(2, 3), strides=(12, 4), offset=0)
-    check("x", small, dtype)
-    # few cells, far apart
-    wide = SimpleNamespace(size=2, shape=(2,), strides=(2**33,), offset=0)
-    with pytest.raises(ValueError, match="x spans 2147483649 cells, and an OpenCL"):
-        check("x", wide, dtype)
-    backwards = SimpleNamespace(size=2, shape=(2,), strides=(-(2**33),), offset=0)
-    with pytest.raises(ValueError, match="x spans 2147483649 cells"):
-        check("x", backwards, dtype)
 
 
 def test_a_loop_of_one_step_keeps_a_wide_counter() -> None:

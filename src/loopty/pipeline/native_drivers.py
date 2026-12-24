@@ -834,6 +834,50 @@ def _rename_cuda_global_fn(code: str, new_name: str) -> str:
     return replaced
 
 
+#: ``dim3`` holds 32 bits an axis, and CUDA launches at most 2**31 - 1 blocks along one.
+_DRIVER_HELPERS = {
+    "loopty_refuse": """static inline void loopty_refuse(char const *what)
+{
+  fprintf(stderr, "%s\\n", what);
+  abort();
+}""",
+    "loopty_extent": """static inline unsigned int loopty_extent(int64_t n)
+{
+  if (n > 2147483647LL) {
+    fprintf(stderr, "a launch of %lld blocks along one axis: CUDA takes 2147483647\\n",
+            (long long)n);
+    abort();
+  }
+  return n > 0 ? (unsigned int)n : 1u;
+}""",
+}
+
+
+def _assumed_c(kernel: Any) -> tuple[list[str], str] | None:
+    """The sizes that ``kernel``'s code is for, as a C condition on 64-bit integers.
+
+    Nothing else checks them: the driver's caller is not loopty.
+    """
+    import islpy as isl
+
+    from loopty.verify.named import as_isl_set
+
+    assumed = as_isl_set(kernel.assumptions).params().coalesce()
+    names = [
+        assumed.get_dim_name(isl.dim_type.param, axis)
+        for axis in range(assumed.dim(isl.dim_type.param))
+    ]
+    extents = isl.Set.universe(assumed.get_space())
+    for axis in range(len(names)):
+        extents = extents.lower_bound_val(
+            isl.dim_type.param, axis, isl.Val.zero(assumed.get_ctx())
+        )
+    if extents.is_subset(assumed):
+        return None
+    build = isl.AstBuild.from_context(isl.Set.universe(assumed.get_space()))
+    return names, build.expr_from_set(assumed).to_C_str()
+
+
 def _without_repeated_helpers(code: str, seen: set[str]) -> str:
     """The code of one kernel without the helper functions of an earlier one."""
     start = _CUDA_GLOBAL_DEF_RE.search(code)
@@ -862,7 +906,7 @@ def _cuda_dim3_expr(exprs: Sequence[Any], stage_smap: Mapping[str, str]) -> str:
     for axis_i in range(3):
         if axis_i < len(exprs):
             c_e = _shape_expr_to_c(exprs[axis_i], stage_smap)
-            parts.append(f"(unsigned int)(({c_e}) > 0 ? ({c_e}) : 1)")
+            parts.append(f"loopty_extent({c_e})")
         else:
             parts.append("1u")
     return f"dim3({', '.join(parts)})"
@@ -882,6 +926,7 @@ def emit_cuda_driver(
     import numpy as np
 
     from loopty.backends.cuda.target import detect_cuda_arch
+    from loopty.backends.widths import argument_dtype
     from loopty.pipeline.arena import (
         LoopStage,
         _check_pointer,
@@ -994,8 +1039,8 @@ def emit_cuda_driver(
     for sname in pipeline.size_params:
         if sname not in seen_p:
             seen_p.add(sname)
-            c_params.append(f"int32_t const {sname}")
-            sig_params.append((sname, "size", False, np.dtype(np.int32)))
+            c_params.append(f"int64_t const {sname}")
+            sig_params.append((sname, "size", False, np.dtype(np.int64)))
 
     for lname in pipeline.loop_count_params:
         if lname not in seen_p:
@@ -1098,13 +1143,32 @@ def emit_cuda_driver(
                         assert target is not None
                         call_args.append(target)
                     else:
-                        ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
+                        ctype = _numpy_dtype_to_c(argument_dtype(lp_arg, knl))
                         call_args.append(f"({ctype})({target})")
                 else:
                     mapped = _shape_expr_to_c(stage_smap.get(aname, aname), {})
-                    ctype = _numpy_dtype_to_c(lp_arg.dtype.numpy_dtype)
+                    ctype = _numpy_dtype_to_c(argument_dtype(lp_arg, knl))
                     call_args.append(f"({ctype})({mapped})")
 
+            assumed = _assumed_c(knl)
+            if assumed is not None:
+                names, holds = assumed
+                moved = [size for size in names if stage_smap.get(size, size) != size]
+                # first all values, then all names: a stage may swap two sizes
+                sizes_c = "".join(
+                    f"int64_t const given_{size} = "
+                    f"{_shape_expr_to_c(stage_smap[size], {})}; "
+                    for size in moved
+                )
+                body_lines.append(f"{indent}{{ {sizes_c}{{")
+                body_lines.extend(
+                    f"{indent}  int64_t const {size} = given_{size};" for size in moved
+                )
+                body_lines.append(
+                    f"{indent}  if (!({holds})) loopty_refuse(\n"
+                    f'{indent}    "{knl.name} is generated for sizes where {holds}");'
+                )
+                body_lines.append(f"{indent}}} }}")
             grid_s = _cuda_dim3_expr(grid_exprs, stage_smap)
             block_s = _cuda_dim3_expr(local_exprs, stage_smap)
             body_lines.append(
@@ -1120,16 +1184,21 @@ def emit_cuda_driver(
         "#include <stddef.h>",
         "#include <stdbool.h>",
         "#include <math.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
     ]
     extra_hdrs = [d for d in seen_defines if d not in headers]
     driver_fn = (
         f'extern "C" void {fn_entry}({", ".join(c_params)})\n'
         "{\n" + "\n".join(body_lines) + "\n}"
     )
+    helpers = [
+        text for name, text in _DRIVER_HELPERS.items() if f"{name}(" in driver_fn
+    ]
     cuda_source = (
         "\n".join([*headers, *extra_hdrs])
         + "\n\n"
-        + "\n\n".join([*stage_fn_defs, driver_fn])
+        + "\n\n".join([*helpers, *stage_fn_defs, driver_fn])
         + "\n"
     )
     return CudaPipelineDriver(

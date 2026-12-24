@@ -205,7 +205,7 @@ def test_fp64_dmma_batched_gemm_and_shared_operator():
     assert s_shared.buildable[0], s_shared.buildable[1]
     assert _refuted_count(s_shared) == 0
     code_shared = emit_code(s_shared)
-    assert "bIdx(z)" in code_shared  # batch mapped to g.2
+    assert "blockIdx.z" in code_shared  # batch mapped to g.2
     assert "wmma::mma_sync" in code_shared
     assert "_loopty_wmma_f64_nn_8x8x4_kloop(" in code_shared
 
@@ -213,7 +213,7 @@ def test_fp64_dmma_batched_gemm_and_shared_operator():
     assert s_both.buildable[0], s_both.buildable[1]
     assert _refuted_count(s_both) == 0
     code_both = emit_code(s_both)
-    assert "bIdx(z)" in code_both
+    assert "blockIdx.z" in code_both
     assert "wmma::mma_sync" in code_both
 
 

@@ -209,7 +209,7 @@ def test_contraction_has_to_stay_off() -> None:
 def test_the_quotient_of_c_is_not_the_floor() -> None:
     """At ``i = 2``, ``(i - 3) / 2`` is 0 in C, and ``(i - 3) // 2`` is -1."""
     code = emit_code(halves, "c")
-    floor = "loopty_floor_div_int64((int64_t) (i) + -3, (int64_t) (2))"
+    floor = "loopty_floor_div_int64(i + -3, (int64_t) (2))"
     start, guard = "int64_t i = 3", "(i + -3) / 2 >= 0"
     assert all(part in code for part in (floor, start, guard)), code
 

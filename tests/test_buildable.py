@@ -486,7 +486,7 @@ WRONG_CODE = {
         r"\bint i\b",
     ),
     "a-row-length-in-a-vectorized-loop": (
-        r"\bint8 (nl_\w+);[\s\S]*if \(-1 \+ \1 >= 0\)",
+        r"\b(?:int|long)8 (nl_\w+);[\s\S]*if \(-1 \+ \1 >= 0\)",
         r"\bint nl_",
     ),
 }
@@ -579,7 +579,7 @@ def test_a_vector_of_ragged_row_lengths_cannot_bound_one_fiber(plain_opencl):
     (fact,) = [f for f in schedule.facts() if f.kind == "buildable"]
     assert fact.status.value == "refuted" and fact.provenance["reason"] == reason
     code = loopy_says_code(plain_opencl, schedule)
-    (length,) = re.findall(r"\bint8 (nl_\w+);", code)
+    (length,) = re.findall(r"\b(?:int|long)8 (nl_\w+);", code)
     assert re.search(rf"\bj <= -1 \+ {length};", code), code
 
 
