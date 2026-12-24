@@ -37,7 +37,7 @@ Rather than exposing dozens of flat methods, `Derivation` organizes every mathem
 | --- | --- | --- | --- |
 | 1 | **`.evaluate(target, ..., method=...)`** | `horner`, `estrin`, `paterson_stockmeyer`, `horner_derivs`, `clenshaw`, `lentz`, `barycentric`, `decasteljau` | Polynomials, orthogonal series, continued fractions, splines |
 | 2 | **`.recurrence(target, axis, family=..., solver=...)`** | `auto`, `up`, `miller`, `olver`; `PDEOperator` multi-index Taylor recurrences | Bessel, Legendre, Chebyshev, Fourier, PDE multipole expansions |
-| 3 | **`.stabilize(target=None, method=...)`** | `auto`, `two_sum`, `two_prod`, `compensated_sum`, `dot2`, `kahan_fma`, `cancellation`, `cody_waite`, `double_double`, `shewchuk`, `log_semiring`, `qr_least_squares`, `welford`, `online_softmax`, `erfcx`, `equilibrate` | Catastrophic cancellation, exact geometric predicates, ill-conditioned sums, 0-ULP diagonal equilibration |
+| 3 | **`.stabilize(target=None, method=...)`** | `auto`, `two_sum`, `two_prod`, `compensated_sum`, `dot2`, `kahan_fma`, `cancellation`, `cody_waite`, `double_double`, `shewchuk`, `log_semiring`, `qr_least_squares`, `welford`, `online_softmax`, `erfcx`, `equilibrate` | Catastrophic cancellation, exact geometric predicates, ill-conditioned sums, tables scaled by powers of two |
 | 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce`, `sparsify` | Certified fast transcendentals, inverse roots, regime-stitched specials, verified sparse-operator compression |
 | 5 | **`.factor(target, method=...)`** | `symmetric`, `complex_split`, `gauss_3m`, `winograd`, `karatsuba`, `butterfly`, `real_fft`, `two_real_fft`, `dct_via_fft`, `bluestein`, `wavelet_lifting`, `christoffel_darboux`, `addition_theorem`, `ozaki`, `regge_racah` | $2^d\times$ symmetry folding, SoA complex SIMD, INT8-to-FP64 Ozaki DGEMM |
 | 6 | **`.accelerate(target, method=...)`** | `euler`, `aitken`, `wynn`, `levin_u`, `richardson`, `euler_maclaurin`, `poisson_ewald` | Slowly convergent series, lattice sums, extrapolation |
@@ -110,22 +110,49 @@ Use it for a product whose entries are of similar size in each row of `A` and ea
 
 The error is at most `max_error_bound * K * max|A[i, :]| * max|B[:, j]|` for a sum of `K` terms, where nothing over- or underflows. It is not relative to the result: `[1, 1e-20] @ [1e-20, 1]` gives 0. The matrix product that `compile_c()` calls refuses a NaN or an infinity. The code of the derived kernel gives a result that is not finite.
 
-### 4. Verified Sparse-Operator Compression, Conditioning Audits & Radix-2 Equilibration
+### 4. Sparse and scaled tables
 
-Absolute thresholding (e.g., `|A| > 1e-14`) silently zeroes out small-norm columns in high-degree operators (such as `1/p!` Taylor tables spanning `1.0` down to `1e-24`). Three composable primitives catch and prevent silent mode truncation:
-
-- **`pack_sparse_verified(matrix, tol=1e-14, mode="relative")`** (`loopty.derive.structured`, also `derive(k).approximate(..., method="sparsify")`): compresses a 2D operator using column-relative L2 error (`mode="relative"`, default, `BOUNDED_APPROX`), exact structural retention (`mode="structural"`, `EXACT`), `row_relative`, or `frobenius`, and refuses with `SparseCompressionError` whenever any nonzero column would be dropped (`allow_dropped_columns=False`).
-- **`check_conditioning(matrix_or_tables)` & `check_sparse_pack(dense, val, col, tol=1e-14)`** (`loopty.verify.precision`, also `d.audit(check_conditioning=True)`): reports dead columns/rows, column/row dynamic range, `cond_2`, subnormal/underflow hazards for `fp16`/`fp32`/`fp64`, and recommended radix-2 equilibration scales.
-- **`equilibrate_operator(A, radix2=True)` & `equilibrate_operator_pair(B, A, radix2=True)`** (`loopty.derive.accuracy`, also `derive(k).stabilize(..., method="equilibrate")`): exact (`SoundnessTier.EXACT`) diagonal scale rebalancing — using geometric-mean power-of-2 scales `d_j = 2^round(log2(sqrt(||A[j,:]|| / ||B[:,j]||)))` for **0-ULP** floating-point scaling of composed operators `B @ A = (B @ diag(d)) @ (diag(1/d) @ A)`.
+A threshold such as `|A| > 1e-14` for a whole matrix zeroes its small columns. A Taylor table has columns as small as `1/24!`, near `1e-24`, and each belongs to a high-degree mode. Two steps rewrite the table of a kernel without that loss, and the rest of the kernel stays:
 
 ```python
-from loopty.derive import equilibrate_operator_pair, pack_sparse_verified
-from loopty.verify import check_conditioning, check_sparse_pack
+import math
 
-eq = equilibrate_operator_pair(B, A, radix2=True)          # 0-ULP exact rebalancing
-assert check_conditioning(eq.A_scaled).ok
-packed = pack_sparse_verified(A, tol=1e-14, mode="relative")
-assert check_sparse_pack(A, packed.val, packed.col, nnz_per_row=packed.nnz_per_row).ok
+import numpy as np
+
+from loopty import Arr, Fin, Real, derive, kernel, reduce_sum, table
+
+n = 25
+A = np.triu([[(1.0 + r) / math.factorial(c) for c in range(n)] for r in range(n)])
+W = table(A)
+
+@kernel
+def f(x: Arr[Fin[25], Real], y: Arr[Fin[25], Real]) -> None:
+    for i in Fin.loop(n):
+        y[i] = 5 + 2 * reduce_sum(W[i, j] * x[j] for j in Fin.loop(n))
+
+sparse = derive(f).approximate("W", 1e-14, method="sparsify")
+scaled = derive(f).stabilize("W", method="equilibrate")
+print([name for name, _ in sparse.term.tables])   # ['W_val', 'W_col', 'W_nnz']
+print([name for name, _ in scaled.term.tables])   # ['W_eq', 'W_col_scale']
+
+sparse.audit()
+report = scaled.audit(check_conditioning=True).conditioning
+print(report.per_table["W_eq"].dynamic_range < 2)  # True
+```
+
+- **`method="sparsify"`** sums over the entries that are kept. With `tol`, each column of the table is within `tol` of what it was, in the 2-norm. This says nothing about a result whose terms cancel. `mode="structural"` leaves out only entries that are 0. The step rewrites `reduce_sum(W[i, j] * ... for j in Fin[n])` over all columns, and refuses a kernel that reads `W` in another way. An infinite `x[j]` beside an entry that is left out no longer gives a NaN.
+- **`method="equilibrate"`** scales each column (or row, or both, with `axis`) by a power of two, and multiplies the scale back in the kernel. The scales times the scaled table give the old table bit for bit. A column whose entries are too far apart is scaled only as far as that holds. The step adds no digits: in double precision the kernel gives the bits it gave before, unless a scale times an entry of `x` leaves the range. Scale a table before you apply one threshold to it, or store it in a narrower type. `radix2=False` gives norms of 1, and rounds each entry: this is a bounded approximation.
+
+The functions behind them take matrices. `pack_sparse_verified(A, tol=1e-14)` gives the packed arrays, `equilibrate_operator(A)` and `equilibrate_operator_pair(B, A)` the scaled ones, and `sparse_matvec(matrix=A)` a kernel for the product alone.
+
+`check_conditioning` reports the range of the norms, zero columns and rows, and entries that the type of the table does not hold. Only the last make `ok` false. A wide range is a warning, unless you set a limit with `dynamic_range_fail=1e12`; for zero columns ask with `check_dead_columns=True`. `check_sparse_pack` compares a packed table that you made yourself with the dense one:
+
+```python
+from loopty.verify import check_sparse_pack
+
+val, col = A[:, :1], np.zeros((n, 1), dtype=np.int32)
+print(check_sparse_pack(A, val, col).errors[0])
+# sparse_operator: sparse pack silently dropped 24 nonzero column(s): [col 1 ...
 ```
 
 ---
