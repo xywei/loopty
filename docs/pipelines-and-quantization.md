@@ -131,8 +131,11 @@ assert y.tolist() == [1, 3, 5, 7, 9, 11]
   once more, for any size. The C source by itself stops there with a trap.
 - **WebAssembly:** a module has the memory it was compiled with. Larger arrays are
   refused, and the message has the `size_hints` to compile with.
-- **Arrays that disagree** are refused on every target: `two: y has length 4 along
-  axis 0, declared as n, but x gives n = 6.`
+- **Arrays that disagree** are refused wherever loopty makes the call: `two: y has
+  length 4 along axis 0, declared as n, but x gives n = 6.`
+- **An emitted CUDA driver** cannot check this. It takes pointers and the sizes, so
+  whoever calls it has to give arrays of these sizes. Two names that the pipeline takes
+  for one size are one parameter there.
 
 ## Checked kernel fusion
 

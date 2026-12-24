@@ -24,7 +24,7 @@ did not build.
   stage now runs whole.
 - Both checks are the one that schedule steps have (`loopty.schedule.rewrites`): isl
   compares the new kernel with the old one, and a difference is refused.
-- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#872,
   `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
   `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
   read and wrote past its end. The shapes are compared for all sizes now, for every
@@ -32,9 +32,9 @@ did not build.
   1.` A stage with its own name for the length takes the one that the buffer has, also
   where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
   smaller than its shape.
-- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+- **A pipeline length written as text is read as Python reads it** (#872). `"2*n//3"`
   was taken for `2*(n//3)`.
-- **`size_hints` no longer decide how much of an array is computed** (#872,
+- **`size_hints` no longer decide how much of an array is computed** (#871,
   `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
   compiled pipeline computed the first 3 elements and said nothing. The arrays decide
   now, on every target. Arrays that disagree are refused, also by a compiled C or
