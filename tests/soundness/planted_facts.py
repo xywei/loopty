@@ -190,6 +190,53 @@ def _range(wrong: bool) -> list:
         100_000 if wrong else 100, Fraction(1, 10), "fp16", name="f"))]
 
 
+def _conditioning(wrong: bool) -> Iterable[Any]:
+    import numpy as np
+
+    from loopty.verify.precision import check_conditioning
+
+    mat = np.array([[1.0, 1e-10], [0.0, 1.0]]) if wrong else np.eye(2)
+    return check_conditioning(mat, dtype="fp16", name="f").facts
+
+
+def _equilibrate_approx(wrong: bool) -> Iterable[Any]:
+    import numpy as np
+
+    from loopty.derive.accuracy import equilibrate_operator
+
+    mat = (
+        np.array([[1.0, np.nan], [0.0, 1.0]])
+        if wrong
+        else np.array([[1.0, 3.0], [0.0, 5.0]])
+    )
+    return [equilibrate_operator(mat, radix2=False, name="f").certificate]
+
+
+def _sparse_pack_audit(wrong: bool) -> Iterable[Any]:
+    import numpy as np
+
+    from loopty.verify.precision import check_sparse_pack
+
+    dense = np.eye(2)
+    val = np.array([[1.0], [0.0]]) if wrong else np.array([[1.0], [1.0]])
+    col = (
+        np.array([[0], [0]], dtype=np.int32)
+        if wrong
+        else np.array([[0], [1]], dtype=np.int32)
+    )
+    return check_sparse_pack(dense, val, col, tol=1e-14, name="f").facts
+
+
+def _sparse_pack(wrong: bool) -> Iterable[Any]:
+    import numpy as np
+
+    from loopty.derive.structured import pack_sparse_verified
+
+    mat = np.array([[1.0, 1e-20], [0.0, 1e-20]])
+    mode = "frobenius" if wrong else "relative"
+    return [pack_sparse_verified(mat, tol=1e-14, mode=mode, name="f").certificate]
+
+
 def _fact(result: Any) -> Any:
     return getattr(result, "fact", result)
 
@@ -358,6 +405,7 @@ PLANTED: dict[str, Case] = {
         "i", "i + 1", "for i in Fin[n]:", "    p[i] = @@",
         head="p: Arr[Fin[n], Fin[n]]",
     ),
+    "equilibrate-approx": _equilibrate_approx,
     "exactness": _of_step("parallel_reduce"),
     "fusion": _fused,
     "golub-welsch-gauss-rule": _family("golub-welsch-gauss-rule"),
@@ -377,6 +425,7 @@ PLANTED: dict[str, Case] = {
     "nonempty": _of_kernel(
         "n", "i", "for i in Fin[n]:", "    y[i] = reduce_max(x[j] for j in Fin[@@])",
     ),
+    "operator-conditioning": _conditioning,
     "out-of-core-partition": _chunks,
     "pack-bounds": _packing(buffer_capacity_elems=8),
     "precision-budget": _of_step("precision"),
@@ -384,6 +433,8 @@ PLANTED: dict[str, Case] = {
     "regime-coverage": _regimes(0.75, 0.0),
     "regime-uniform-error": _regimes(0.5, 1e-3),
     "ring-buffer": _of_step("ring_buffer"),
+    "sparse-pack": _sparse_pack,
+    "sparse-pack-audit": _sparse_pack_audit,
     "swizzle-bijection": _swizzle("swizzle-bijection"),
     "swizzle-layout": _of_step("swizzle_local"),
     "tabulation-table": _of_step("tabulate"),
@@ -499,7 +550,6 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "ir/kernel.py:_postcondition": (),
     "ir/layout.py:_make_facts": (
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
-    "schedule/mma.py:apply_mma_tile": (),
     "verify/reals.py:cited_over_the_reals": (),
     "verify/reals.py:proved_over_the_reals": (),
     "verify/typing.py:_argument_fact": (),
