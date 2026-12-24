@@ -274,6 +274,8 @@ class Tracer:
         self.effects: list[tuple[str, str]] = []
         #: The thread running the body; calls on any other are not its effects.
         self.thread = threading.get_ident()
+        #: The kernel whose body runs. :func:`trace` sets it.
+        self.kernel: Any = None
         #: The names a guard may hand isl as integers: the sizes, the scalar
         #: parameters of an integral sort (filled in by :func:`trace` from the
         #: signature), and every loop variable, added as it is made. isl holds
@@ -839,7 +841,7 @@ class Tracer:
     def _owned(self) -> set[int]:
         """The containers the tracer keeps for itself, by identity."""
         run = vars(self._run).values()
-        return {id(value) for value in (*vars(self).values(), *run, _TRACERS)}
+        return {id(value) for value in (*vars(self).values(), *run, _TRACERS.items)}
 
     def leave_loop(self, owner: Any = None, frame: Any = None) -> None:
         """Close the innermost loop level, refusing to close somebody else's."""
@@ -3444,6 +3446,7 @@ def trace(
     all_specs = {**types, **body_specs}
     explicit_offsets = explicit_ragged_offsets(all_specs)
     tracer = Tracer(name, all_specs)
+    tracer.kernel = kernel
     tracer.own = _own_of(exec_fn)
     outside = _outside(exec_fn, tracer._owned(), tracer.own)
     arguments: list[Any] = []

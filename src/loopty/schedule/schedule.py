@@ -430,6 +430,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._precision_report: Any = None
         self._precision_facts: tuple[Any, ...] = ()
         self._precision_runtime: Any = None
+        #: What :meth:`split_complex` split, by which a call takes complex arrays.
+        self._split_complex_meta: Any = getattr(kernel, "_split_complex_meta", None)
         self._derivation_facts: tuple[Any, ...] = tuple(
             getattr(kernel, "_derivation_facts", ())
         )
@@ -696,10 +698,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         if sym_guards:
             from loopty.schedule.algebraic import SymmetryGuardedCompiled
 
-            return SymmetryGuardedCompiled(
+            inner = SymmetryGuardedCompiled(
                 inner, sym_guards, tuple(self._term.param_names)
             )
-        return inner
+        from loopty.schedule.split_complex import taking_complex
+
+        return taking_complex(inner, self)
 
     def compile(
         self,
@@ -768,8 +772,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     extra_flags=extra_flags,
                 )
         from loopty.backends.native_c import compile_native_c
+        from loopty.schedule.split_complex import taking_complex
 
-        return compile_native_c(
+        compiled = compile_native_c(
             self,
             native=native,
             openmp=openmp,
@@ -783,6 +788,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             extra_flags=extra_flags,
             explicit_cc=explicit_cc,
         )
+        return taking_complex(compiled, self)
 
     def launch(
         self,
@@ -5981,12 +5987,13 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         )
 
     def split_complex(self) -> Schedule:
-        """Lower complex arrays and arithmetic into real-split SoA ``(re, im)``.
+        """Compute a complex kernel in real arithmetic, on two arrays for each one.
 
-        Exposes pure real SIMD/FMA vectorization without AoS shuffle overhead,
-        verified by ISL and algebraic equivalence (0 REFUTED).
+        The build takes the arrays of the kernel as it is written. ``run(w=w)``
+        copies the parts of a complex ``w`` in, and out again where the kernel
+        stores into ``w``. ``run(w=(w_re, w_im))`` copies nothing.
         """
-        from loopty.schedule.algebraic import split_complex_schedule
+        from loopty.schedule.split_complex import split_complex_schedule
 
         return split_complex_schedule(self)
 

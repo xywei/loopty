@@ -42,6 +42,7 @@ from loopty.verify.isl_quota import (
     IslQuotaExceeded,
     default_isl_max_ops,
     isl_quota,
+    limit_in_force,
 )
 
 __all__ = [
@@ -297,7 +298,7 @@ def _disk_isl_key(op: str, *objs: Any) -> str | None:
         return None
     # Respect active/tightened ISL quotas so quota tests always run real ISL ops.
     try:
-        ctx_max = objs[0].get_ctx().get_max_operations()
+        ctx_max = limit_in_force(objs[0].get_ctx())
     except Exception:  # noqa: BLE001
         ctx_max = 0
     if 0 < ctx_max < DEFAULT_ISL_MAX_OPS:

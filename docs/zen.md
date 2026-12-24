@@ -179,6 +179,7 @@ gemm_sched = (
 
 # Split complex kernels into SoA (re, im) for pure real SIMD/FMA, or fold
 # centrosymmetric 1D/ND contractions to halve FLOPs per folded axis (2x/4x/8x):
+# (call it with the complex arrays, or without a copy as x=(x_re, x_im)):
 soa_sched = Schedule(cmatvec, target="c").split_complex()
 sym_sched = Schedule(matvec, target="c").fold_symmetric(matvec.j, parity="even_odd")
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import operator
-import warnings
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +19,7 @@ from loopty.ir.contract import (
 )
 from loopty.ir.description import fast_init_args as init_args
 from loopty.ir.library import library_types
+from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtracted
 from loopty.math import FUNCTIONS as _MATH
 
@@ -107,8 +107,7 @@ def _apply(function: Callable[..., Any], *operands: Native) -> Native:
         combinations = [(*done, sample) for done in combinations for sample in samples]
     out: list[Any] = []
     kinds: list[tuple[np.dtype, bool]] = []
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
+    with ignored_warnings(), np.errstate(all="ignore"):
         for arguments in combinations:
             try:
                 value = function(*arguments)
