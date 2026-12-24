@@ -821,6 +821,9 @@ class _CallWatch:
     tool: int | None = None
     tried = False
     depth = 0
+    #: Guards the three above. The events are the process's, and are on while any
+    #: thread traces.
+    lock = threading.Lock()
 
     @classmethod
     def start(cls) -> bool:
@@ -828,29 +831,31 @@ class _CallWatch:
         monitoring = getattr(sys, "monitoring", None)
         if monitoring is None:  # pragma: no cover - Python 3.11 and older
             return False
-        if not cls.tried:
-            cls.tried = True
-            for tool in cls.IDS:
-                if monitoring.get_tool(tool) is None:
-                    monitoring.use_tool_id(tool, cls.NAME)
-                    monitoring.register_callback(
-                        tool, monitoring.events.CALL, cls.on_call
-                    )
-                    cls.tool = tool
-                    break
-        if cls.tool is None:
-            return False
-        if cls.depth == 0:
-            monitoring.set_events(cls.tool, monitoring.events.CALL)
-        cls.depth += 1
-        return True
+        with cls.lock:
+            if not cls.tried:
+                cls.tried = True
+                for tool in cls.IDS:
+                    if monitoring.get_tool(tool) is None:
+                        monitoring.use_tool_id(tool, cls.NAME)
+                        monitoring.register_callback(
+                            tool, monitoring.events.CALL, cls.on_call
+                        )
+                        cls.tool = tool
+                        break
+            if cls.tool is None:
+                return False
+            if cls.depth == 0:
+                monitoring.set_events(cls.tool, monitoring.events.CALL)
+            cls.depth += 1
+            return True
 
     @classmethod
     def stop(cls) -> None:
         """Turn the events off again when the outermost trace ends."""
-        cls.depth -= 1
-        if cls.depth == 0 and cls.tool is not None:
-            sys.monitoring.set_events(cls.tool, sys.monitoring.events.NO_EVENTS)
+        with cls.lock:
+            cls.depth -= 1
+            if cls.depth == 0 and cls.tool is not None:
+                sys.monitoring.set_events(cls.tool, sys.monitoring.events.NO_EVENTS)
 
     @staticmethod
     def on_call(code: CodeType, offset: int, function: Any, first: Any) -> Any:

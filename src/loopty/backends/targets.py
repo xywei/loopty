@@ -7,7 +7,6 @@ import copy
 import os
 import shutil
 import tempfile
-import warnings
 from typing import Any
 
 import loopy as lp
@@ -39,6 +38,7 @@ from loopty.ir.operations import (
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
+from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import require_active
 
@@ -984,11 +984,10 @@ class _ProcessCompiler(CCompiler):
     def build(self, *args: Any, **kwargs: Any) -> Any:
         # Loopy 2025.2 calls codepy's deprecated Toolchain.copy internally.
         # Keep every other diagnostic, including compiler warnings.
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore", r"'.*Toolchain\.copy' is deprecated",
-                DeprecationWarning, r"loopy\.target\.c\.c_execution$",
-            )
+        with ignored_warnings(
+            r"'.*Toolchain\.copy' is deprecated",
+            DeprecationWarning, r"loopy\.target\.c\.c_execution$",
+        ):
             return self._build_in_process(*args, **kwargs)
 
     def _disk_cache_key(

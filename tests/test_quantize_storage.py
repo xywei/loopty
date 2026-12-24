@@ -338,4 +338,4 @@ def test_the_page_runs(capsys) -> None:
     page = (Path(__file__).parents[1] / "docs/quantize-storage.md").read_text()
     code = "\n".join(re.findall(r"^```python\n(.*?)^```$", page, flags=re.M | re.S))
     exec(compile(code, "quantize-storage.md", "exec"), {"__name__": "page"})
-    assert "w is stored in fp16" in capsys.readouterr().out
+    assert "stores w in fp16" in capsys.readouterr().out

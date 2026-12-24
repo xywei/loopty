@@ -22,16 +22,21 @@ try:
 except ImportError:  # lanky < 0.8.0
     _DIM_TYPE = None  # type: ignore[assignment,misc]
 
+from loopty.ir.per_thread import Stack, separate_lankys_sums
 from loopty.ir.term import (
     subtracted,
 )
 
-_TRACERS: list[Any] = []
+separate_lankys_sums()
+
+#: The tracers of this thread's bodies, innermost last.
+_TRACERS = Stack()
 
 
 def current_tracer() -> Any:
     """The tracer of the innermost :func:`loopty.ir.trace.trace` call, or ``None``."""
-    return _TRACERS[-1] if _TRACERS else None
+    open_ = _TRACERS.items
+    return open_[-1] if open_ else None
 
 
 def _location(frame: Any) -> str:
