@@ -17,6 +17,8 @@ __all__ = [
     "freestanding_math_preamble",
     "math_policy_for",
     "opencl_fp_pragma",
+    "refuse_fast_math",
+    "rounding_step",
 ]
 
 EXACTNESS_LEVELS: tuple[str, ...] = ("exact", "reassoc", "approx")
@@ -230,6 +232,77 @@ def _infer_term_exactness(term: Any, schedule: Any = None) -> str:
     return min(known, key=EXACTNESS_LEVELS.index)
 
 
+#: Flags that let a C compiler treat a sum of rounded numbers as an exact one.
+_REORDERING = (
+    "-ffast-math", "-Ofast", "-funsafe-math-optimizations", "-fassociative-math",
+)
+
+
+def rounding_step(source: Any) -> str:
+    """The step of ``loopty.derive`` in ``source`` that fast math would undo, or ``""``.
+
+    It is a step that corrects how operations round, such as a compensated sum: one
+    with a ``rounding-bound`` fact, or of the tier ``ACCURACY_RESCUE``. A compiler that
+    may treat the sums as exact cancels the correction. ``source`` is a schedule or a
+    kernel, and the kernels it was made from count too.
+    """
+    waiting, seen = [source], set()
+    while waiting:
+        each = waiting.pop()
+        if each is None or id(each) in seen:
+            continue
+        seen.add(id(each))
+        # not getattr: a kernel answers an unknown name with one of its loops
+        known = getattr(each, "__dict__", {})
+        if known.get("_rounding_step"):
+            return str(known["_rounding_step"])
+        evidence, report = known.get("evidence"), known.get("_derivation_report")
+        for step in (evidence, *getattr(report, "steps", ())):
+            if is_accuracy_rescue(getattr(step, "tier", None)):
+                return str(step.name)
+        facts = (
+            *(known.get("_derivation_facts") or ()),
+            *getattr(evidence, "ledger_facts", ()),
+        )
+        for fact in facts:
+            if getattr(fact, "kind", "") == "rounding-bound":
+                return str(fact.id).split(":")[1]
+        waiting += [
+            known.get(name)
+            for name in ("_source", "_first_source", "_origin", "_kernel", "kernel")
+        ]
+    return ""
+
+
+def is_accuracy_rescue(tier: Any) -> bool:
+    """Whether ``tier``, in one of its spellings, is that of a step for accuracy."""
+    return "accuracy" in str(getattr(tier, "value", tier)).lower()
+
+
+def mark_rounding_step(kernel: Any, tier: Any, name: str) -> None:
+    """Let ``kernel`` say itself that it comes from such a step."""
+    if is_accuracy_rescue(tier):
+        kernel._rounding_step = name
+
+
+def _off_because(step: str, name: str) -> str:
+    return (
+        f"{name} comes from the step {step}, which corrects how operations round, and "
+        "fast math lets the compiler cancel the correction"
+    )
+
+
+def refuse_fast_math(source: Any, name: str, flags: Collection[str] = ()) -> None:
+    """Refuse fast math for ``source``, or those of ``flags`` that turn it on."""
+    asked = [flag for flag in flags if flag in _REORDERING]
+    if flags and not asked:
+        return
+    step = rounding_step(source)
+    if step:
+        leave = " ".join(asked) or "fast_math=True"
+        raise ValueError(f"{_off_because(step, name)}. Leave out {leave}.")
+
+
 def math_policy_for(
     source: Any,
     *,
@@ -274,6 +347,10 @@ def math_policy_for(
             f"exactness string, got {type(source).__name__}"
         )
     inferred = _infer_term_exactness(term, schedule)
+    if inferred == "approx" and rounding_step(source):
+        inferred = "reassoc"
+    if exactness == "approx" and inferred != "exact":
+        refuse_fast_math(source, getattr(term, "name", "the kernel"))
     if exactness is not None:
         if exactness not in EXACTNESS_LEVELS:
             raise ValueError(

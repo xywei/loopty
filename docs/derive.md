@@ -89,8 +89,13 @@ refused, and the message gives the formula that the body has to compute.
 
 A rounding bound is a fact of its own (`rounding-bound`), and it is assumed. It names its
 source and what it asks: how many terms the sum has, that nothing over- or underflows, and
-that the compiler keeps each operation as written. A `Real` output lets the compiler reorder,
-and `compile_wasm` does so by default: pass `fast_math=False` for a compensated sum.
+that the compiler keeps each operation as written.
+
+A step that corrects how operations round, such as `compensated_sum`, is undone by fast math:
+the compiler treats the sums as exact and cancels the correction. So Loopty builds such a
+kernel without it. `compile_wasm` uses fast math for other `Real` outputs. For this kernel it
+turns it off, and `fast_math_note` of the module and `inspect(module)` say why. `compile_c`
+and `compile_wasm` refuse `fast_math=True` for it, and name the step.
 
 | Step | What `max_error_bound` says | Source |
 | --- | --- | --- |

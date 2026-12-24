@@ -272,6 +272,12 @@ All notable changes to loopty are recorded here. The format follows
   output now. The numbers for fp64 did not change.
 - **`ring_buffer` works with start values at `p` and `p + 1`** (#934). It stopped with
   `UnknownVariableError` where a size stood only in the index of a start value.
+- **A compensated sum stays one in WebAssembly** (#943). `compile_wasm` builds a `Real`
+  kernel with `-ffast-math`, which let the compiler cancel the correction: one sum came
+  back as `0.914` and not `0.75`. Fast math is off now for a kernel from a step that
+  corrects how operations round, and `fast_math_note` of the module and `inspect` say why.
+  So it is for `compile_c` of a dispatch and for a pipeline. `fast_math=True`, a policy or
+  a flag that asks for it is refused there, with the name of the step.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
   `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
   It ended with isl's `unbounded optimum`.

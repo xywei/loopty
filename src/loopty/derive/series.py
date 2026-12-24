@@ -94,6 +94,11 @@ class SeriesDerivationResult(Checked):
     expr: Callable[..., Any] | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        from loopty.backends.fast_math import mark_rounding_step
+
+        mark_rounding_step(self.kernel, self.tier, self.kernel.term.name)
+
     def schedule(self, target: str = "c") -> Any:
         """Create a :class:`loopty.Schedule` for :attr:`kernel`."""
         from loopty import Schedule

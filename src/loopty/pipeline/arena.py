@@ -2040,7 +2040,7 @@ class Pipeline:
         relaxed_simd: bool = True,
         relaxed_dot_mode: str = "auto",
         opt_level: int = 3,
-        fast_math: bool = True,
+        fast_math: bool | None = None,
         stack_size: int = 65536,
     ) -> Any:
         """Compile this pipeline into a freestanding WebAssembly module."""
@@ -2770,6 +2770,12 @@ def _build_pipeline(
     """:func:`compile_pipeline`, with the places of the buffers fixed or computed."""
     import ctypes
     import tempfile
+
+    from loopty.backends.fast_math import refuse_fast_math
+
+    fast = _host_c_math_flags(fast_math=fast_math, math_policy=math_policy)
+    for flat in pipeline._flat_stages:
+        refuse_fast_math(flat.stage.schedule, flat.term.name, fast)
 
     c_source, sig_params, static_plan = _emit_pipeline_c_bundle(
         pipeline, target=target, sizes=sizes, alignment=alignment,
