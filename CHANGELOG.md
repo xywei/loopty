@@ -47,6 +47,10 @@ All notable changes to loopty are recorded here. The format follows
   (#863, `docs/host.md`), several at a time, and returns a handle for each, as
   `compile_c()` does. Every kernel keeps its own flags. The library is kept on disk.
 
+- **`Pipeline.propagate_layouts()` leaves out stages that only copy a buffer into
+  another layout** (#864, `docs/pipelines-and-quantization.md`). The stage before it
+  writes the new layout at once, checked with isl, partial tiles included. A stage that
+  still reads the old layout is named.
 - **`Pipeline.audit_conditioning()` finds tables of two stages whose scales fight each
   other, and `Pipeline.equilibrate_edges()` moves powers of two between them** (#864,
   `docs/pipelines-and-quantization.md`). The buffer in between then holds numbers of an
