@@ -211,6 +211,9 @@ class WideAddresses:
     #: Whether the next expression written is the address of a cell.
     _address = False
 
+    #: Whether the sum or product being written is a part of an address.
+    _counting = False
+
     @property
     def _wide(self) -> bool:
         return self.codegen_state.ast_builder.target.wide_sizes
@@ -350,7 +353,7 @@ class WideAddresses:
         if not self._wide or not isinstance(expr, prim.Sum | prim.Product):
             return expr
         if not address and not self._whole(expr):
-            return self._as_data(expr)
+            return expr if self._counting else self._as_data(expr)
         if super().infer_type(expr).numpy_dtype.kind != "i":
             return expr
         children = tuple(
@@ -410,10 +413,17 @@ class WideAddresses:
         return super().map_call(expr, type_context)
 
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
-        if self._address:
+        address, counting = self._address, self._counting
+        if address:
             self._address = False
             expr = self._converted(expr, address=True)
-        return super().rec(expr, *args, **kwargs)
+        self._counting = (
+            (address or counting) and isinstance(expr, prim.Sum | prim.Product)
+        )
+        try:
+            return super().rec(expr, *args, **kwargs)
+        finally:
+            self._counting = counting
 
     def map_subscript(self, expr: Any, type_context: Any) -> Any:
         # loopy hands the whole address, strides included, to the next rec
