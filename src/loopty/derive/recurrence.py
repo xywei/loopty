@@ -3,7 +3,7 @@
 Provides :class:`RecurrenceFamily`, built-in stdlib recurrence families
 (:data:`MonomialPower`, :data:`FourierCosSin`, :data:`ChebyshevT`,
 :data:`ChebyshevU`, :data:`LegendreP`, :data:`AssocLegendreP`,
-:data:`SphericalBesselK`, :data:`SphericalBesselI`), and the verified
+:data:`SphericalBesselK`, :data:`SphericalBesselI`), and the
 mathematical derivation transforms wired onto :class:`~loopty.derive.Derivation`:
 
 - :meth:`~loopty.derive.Derivation.to_recurrence`
@@ -81,6 +81,9 @@ class RecurrenceFamily:
     clenshaw_beta: Callable[[Any, Any], Any] | None = None
     clenshaw_epilogue: Callable[[Any, Any, Any], Any] | None = None
     closed_form_names: tuple[str, ...] = ()
+    #: Returns whether the family's recurrence holds, and what was checked in words.
+    #: loopty knows what its own verifiers do, by SymPy. The word of another one is
+    #: written down, and the fact stays ``assumed``.
     cas_verifier: Callable[[], tuple[bool, str]] | None = None
 
     def direction_at(
@@ -210,7 +213,7 @@ def _cas_verify_monomial() -> tuple[bool, str]:
     step_ok = sp.simplify(x * x ** (k - 1) - x**k) == 0
     return (
         bool(base_ok and step_ok),
-        "base x^0 = 1 and inductive step x * x^(k-1) = x^k verified symbolically",
+        "x^0 = 1 and x * x^(k-1) = x^k for a symbolic k and x > 0",
     )
 
 
@@ -269,7 +272,7 @@ def _cas_verify_fourier() -> tuple[bool, str]:
     )
     return (
         bool(c0 and c1 and c_step and s0 and s1 and s_step),
-        "cos(k*phi) and sin(k*phi) 2-term Chebyshev/Goertzel recurrences verified",
+        "the two-term recurrences of cos(k*phi) and sin(k*phi) for a symbolic k",
     )
 
 
@@ -337,7 +340,7 @@ def _cas_verify_chebyshev_t() -> tuple[bool, str]:
     )
     return (
         bool(b0 and b1 and step),
-        "Chebyshev T_k(x) base cases and T_k = 2x T_{k-1} - T_{k-2} verified",
+        "T_0, T_1 and T_k = 2x T_{k-1} - T_{k-2} for a symbolic k and |x| <= 1",
     )
 
 
@@ -359,7 +362,7 @@ def _cas_verify_chebyshev_u() -> tuple[bool, str]:
     )
     return (
         bool(b0 and b1 and step),
-        "Chebyshev U_k(x) base cases and U_k = 2x U_{k-1} - U_{k-2} verified",
+        "U_0, U_1 and U_k = 2x U_{k-1} - U_{k-2} for a symbolic k and |x| <= 1",
     )
 
 
@@ -381,8 +384,8 @@ def _cas_verify_legendre_p() -> tuple[bool, str]:
             break
     return (
         ok,
-        "Legendre P_k(x) Bonnet recurrence k*P_k = (2k-1)*x*P_{k-1} - (k-1)*P_{k-2} "
-        "verified symbolically",
+        "the Bonnet recurrence k*P_k = (2k-1)*x*P_{k-1} - (k-1)*P_{k-2} of the "
+        "Legendre P_k(x), for k = 2..7 only",
     )
 
 
@@ -465,8 +468,8 @@ def _cas_verify_assoc_legendre_p() -> tuple[bool, str]:
             break
     return (
         ok,
-        "orthonormalized AssocLegendreP recurrence (O(1) coefficients, zero "
-        "(2n-1)!! overflow) verified symbolically",
+        "the recurrence of the orthonormal associated Legendre functions, for "
+        "m = 0..3 and n = m..m+4 only",
     )
 
 
@@ -492,8 +495,8 @@ def _cas_verify_spherical_bessel_k() -> tuple[bool, str]:
         prev2, prev1 = prev1, cur
     return (
         ok,
-        "SphericalBesselK upward recurrence k_n(x) = ((2n-1)/x)*k_{n-1} + k_{n-2} "
-        "verified symbolically",
+        "the recurrence k_n(x) = ((2n-1)/x)*k_{n-1} + k_{n-2} of the spherical "
+        "Bessel K, for n = 2..5 only",
     )
 
 
@@ -518,8 +521,8 @@ def _cas_verify_spherical_bessel_i() -> tuple[bool, str]:
             break
     return (
         ok,
-        "SphericalBesselI downward Miller ratio identity "
-        "r_n = x / ((2n+1) + x*r_{n+1}) verified symbolically",
+        "the ratio r_n = x / ((2n+1) + x*r_{n+1}) of the spherical Bessel I, for "
+        "n = 1..4 only",
     )
 
 
@@ -908,8 +911,8 @@ def _cas_verify_legendre_q() -> tuple[bool, str]:
             break
     return (
         ok,
-        "Legendre Q_k(x) Bonnet recurrence (k+1)*Q_{k+1} = (2k+1)*x*Q_k - k*Q_{k-1} "
-        "and backward Miller ratio r_k = k / ((2k+1)*x - (k+1)*r_{k+1}) verified",
+        "the backward ratio r_k = k / ((2k+1)*x - (k+1)*r_{k+1}) of the sequence "
+        "that the Bonnet recurrence makes from Q_0 and Q_1, for k = 1..3 only",
     )
 
 
@@ -1099,8 +1102,11 @@ LegendreQ = RecurrenceFamily(
 # ---------------------------------------------------------------------------
 
 
-def _run_lean_case_check(case: Any, label: str) -> tuple[str, str, dict[str, Any]]:
-    """Run ``lanky.induction.find_certificate`` (and ``LeanOracle`` if installed)."""
+def _run_lean_case_check(case: Any, label: str) -> dict[str, Any]:
+    """What ``lanky.induction.find_certificate`` found for ``case``.
+
+    Lean is not asked, so this is no proof and it raises no status.
+    """
     from lanky.induction import find_certificate
 
     cert = find_certificate(case)
@@ -1120,6 +1126,11 @@ def _run_lean_case_check(case: Any, label: str) -> tuple[str, str, dict[str, Any
     prov: dict[str, Any] = {
         "lanky_induction_certificate": cert_repr,
         "lanky_certificate_uses": len(cert),
+        "lean_ran": False,
+        "lean_note": (
+            f"lanky.induction found a certificate that two sequences with the "
+            f"recurrence of {case.name!r} for {label} stay equal; Lean did not run"
+        ),
     }
 
     # If LeanOracle (lanky[lean] + lean_interact) is available, record availability.
@@ -1135,36 +1146,71 @@ def _run_lean_case_check(case: Any, label: str) -> tuple[str, str, dict[str, Any
         prov["lean_oracle_available"] = False
         prov["lean_oracle_note"] = str(exc)
 
-    return ("decided", "lanky.induction+cas", prov)
+    return prov
+
+
+#: The verifiers whose work loopty knows: each simplifies the recurrence by SymPy.
+_SYMPY_VERIFIERS = (
+    _cas_verify_monomial,
+    _cas_verify_fourier,
+    _cas_verify_chebyshev_t,
+    _cas_verify_chebyshev_u,
+    _cas_verify_legendre_p,
+    _cas_verify_assoc_legendre_p,
+    _cas_verify_spherical_bessel_k,
+    _cas_verify_spherical_bessel_i,
+    _cas_verify_legendre_q,
+)
 
 
 def _verify_family(
     family: RecurrenceFamily,
     verify: Literal["cas", "lean"],
-) -> tuple[str, str, dict[str, Any]]:
-    """Verify a :class:`RecurrenceFamily` via CAS or ``lanky.induction`` + Lean."""
+) -> tuple[str, str | None, dict[str, Any]]:
+    """What is known of a :class:`RecurrenceFamily`: a status, by whom, and the words.
+
+    SymPy simplifies the recurrence of a built-in family, which is ``decided`` by a
+    heuristic. Without SymPy a few of them are tested at sample points. The rest,
+    and a custom family, are taken as given.
+    """
     if verify not in ("cas", "lean"):
         raise ValueError(f"verify must be 'cas' or 'lean', got {verify!r}")
 
     prov: dict[str, Any] = {"family": family.name, "verify": verify}
-    if family.cas_verifier is not None:
+    status, decided_by = "assumed", None
+    if family.cas_verifier is None:
+        prov["reason"] = f"{family.name} has no verifier, so its recurrence is taken"
+        prov["cas_summary"] = f"the custom family {family.name} was not checked"
+    else:
+        own = family.cas_verifier in _SYMPY_VERIFIERS
         try:
             ok, msg = family.cas_verifier()
-        except ModuleNotFoundError as exc:
-            if exc.name == "sympy":
-                ok, msg = _fallback_verify_family_without_sympy(family)
+            if own:
+                status, decided_by = "decided", "sympy"
+                prov["trust_class"] = "heuristic"
+                msg = f"SymPy simplifies to zero {msg}"
             else:
+                prov["reason"] = (
+                    f"the verifier that came with {family.name} accepts it, and "
+                    "nothing here checks that verifier"
+                )
+                msg = f"the family's own verifier says: {msg}"
+        except ModuleNotFoundError as exc:
+            if exc.name != "sympy":
                 raise
+            ok, status, msg = _fallback_verify_family_without_sympy(family)
+            if status == "tested":
+                decided_by = "sample points"
+            else:
+                prov["reason"] = "SymPy is not installed to check the recurrence"
         if not ok:
             raise DerivationRefusal(
-                f"CAS symbolic verification failed for {family.name}: {msg}"
+                f"the recurrence of {family.name} failed its check: {msg}"
             )
         prov["cas_summary"] = msg
-    else:
-        prov["cas_summary"] = f"custom family {family.name} accepted"
 
     if verify == "cas":
-        return ("decided", "cas+isl", prov)
+        return (status, decided_by, prov)
 
     # verify == "lean"
     if family.lanky_case_builder is None:
@@ -1172,15 +1218,18 @@ def _verify_family(
             f"verify='lean' requires {family.name}.lanky_case_builder to be defined"
         )
     case = family.lanky_case_builder()
-    status, decided_by, lean_prov = _run_lean_case_check(case, family.name)
-    prov.update(lean_prov)
+    prov.update(_run_lean_case_check(case, family.name))
     return (status, decided_by, prov)
 
 
 def _fallback_verify_family_without_sympy(
     family: RecurrenceFamily,
-) -> tuple[bool, str]:
-    """Zero-dependency exact rational / multi-point fallback when sympy is absent."""
+) -> tuple[bool, str, str]:
+    """Whether a family passes at a few points, its status, and what was checked.
+
+    This is what is left when SymPy is absent. A family with no check here is
+    ``assumed``.
+    """
     from fractions import Fraction
 
     if family.name == "MonomialPower":
@@ -1189,8 +1238,12 @@ def _fallback_verify_family_without_sympy(
             for k in range(1, 8):
                 p_cur = x * p_cur
                 if p_cur != x**k:
-                    return (False, "MonomialPower exact rational check failed")
-        return (True, "MonomialPower base & step verified over Q")
+                    return (False, "refuted", "x * x^(k-1) is not x^k")
+        return (
+            True,
+            "tested",
+            "x * x^(k-1) = x^k at 3 rational points, for k = 1..7",
+        )
 
     if family.name == "FourierCosSin":
         for phi in (0.37, 1.13, -2.05):
@@ -1201,12 +1254,17 @@ def _fallback_verify_family_without_sympy(
                 c_k = tc * c_prev1 - c_prev2
                 s_k = tc * s_prev1 - s_prev2
                 if abs(c_k - math.cos(k * phi)) > 1e-13:
-                    return (False, "FourierCosSin cos check failed")
+                    return (False, "refuted", "FourierCosSin cos check failed")
                 if abs(s_k - math.sin(k * phi)) > 1e-13:
-                    return (False, "FourierCosSin sin check failed")
+                    return (False, "refuted", "FourierCosSin sin check failed")
                 c_prev2, c_prev1 = c_prev1, c_k
                 s_prev2, s_prev1 = s_prev1, s_k
-        return (True, "FourierCosSin 2-term recurrence verified (fallback)")
+        return (
+            True,
+            "tested",
+            "the recurrences of cos(k*phi) and sin(k*phi) in floating point at 3 "
+            "angles, for k = 2..7",
+        )
 
     if family.name in ("ChebyshevT", "ChebyshevU"):
         for theta in (0.41, 1.27, 2.31):
@@ -1221,20 +1279,16 @@ def _fallback_verify_family_without_sympy(
                     else math.sin((k + 1) * theta) / math.sin(theta)
                 )
                 if abs(pk - ref) > 1e-13:
-                    return (False, f"{family.name} check failed")
+                    return (False, "refuted", f"{family.name} check failed")
                 p2, p1 = p1, pk
-        return (True, f"{family.name} recurrence verified (fallback)")
+        return (
+            True,
+            "tested",
+            f"the recurrence of {family.name} in floating point at 3 points, for "
+            "k = 2..7",
+        )
 
-    if family.name in (
-        "LegendreP",
-        "LegendreQ",
-        "AssocLegendreP",
-        "SphericalBesselK",
-        "SphericalBesselI",
-    ):
-        return (True, f"{family.name} recurrence verified (no-sympy fallback)")
-
-    return (True, f"{family.name} accepted")
+    return (True, "assumed", f"the recurrence of {family.name} was not checked")
 
 
 def _fallback_verify_polynomial_scheme_without_sympy(
@@ -1244,8 +1298,8 @@ def _fallback_verify_polynomial_scheme_without_sympy(
     family: RecurrenceFamily | None = None,
     has_cos: bool = True,
     has_sin: bool = False,
-) -> dict[str, Any]:
-    """Exact rational Q (and trig-probe) verifier when sympy is not installed."""
+) -> tuple[str, str | None, dict[str, Any]]:
+    """What a few sample points say of a scheme, when SymPy is not installed."""
     from fractions import Fraction
 
     prov: dict[str, Any] = {"scheme": scheme, "verify": "cas"}
@@ -1260,8 +1314,10 @@ def _fallback_verify_polynomial_scheme_without_sympy(
                     acc = acc * x + cs[deg - 1 - t]
                 if acc != direct:
                     raise DerivationRefusal(f"Horner exact Q check failed at p={deg}")
-        prov["cas_summary"] = "Horner verified exactly over Q for p = 0..6"
-        return prov
+        prov["cas_summary"] = (
+            "exact rational arithmetic agrees at 3 points, for p = 0..6"
+        )
+        return ("tested", "sample points", prov)
     if scheme == "estrin":
         for deg in range(0, 10):
             cs = [Fraction(d * 5 - 2, d + 3) for d in range(deg)]
@@ -1281,8 +1337,10 @@ def _fallback_verify_polynomial_scheme_without_sympy(
                     acc = acc * x4 + (lo + x2 * hi)
                 if acc != direct:
                     raise DerivationRefusal(f"Estrin exact Q check failed at p={deg}")
-        prov["cas_summary"] = "Estrin verified exactly over Q for p = 0..9"
-        return prov
+        prov["cas_summary"] = (
+            "exact rational arithmetic agrees at 3 points, for p = 0..9"
+        )
+        return ("tested", "sample points", prov)
     if scheme == "paterson_stockmeyer":
         m = block_size or 4
         for deg in range(0, 2 * m + 3):
@@ -1302,9 +1360,9 @@ def _fallback_verify_polynomial_scheme_without_sympy(
                         f"Paterson-Stockmeyer exact Q check failed at p={deg}, m={m}"
                     )
         prov["cas_summary"] = (
-            f"Paterson-Stockmeyer (m={m}) verified exactly over Q"
+            f"exact rational arithmetic agrees at 3 points, for p = 0..{2 * m + 2}"
         )
-        return prov
+        return ("tested", "sample points", prov)
     # clenshaw fallback
     assert family is not None
     if family.name == "FourierCosSin":
@@ -1339,10 +1397,13 @@ def _fallback_verify_polynomial_scheme_without_sympy(
                     raise DerivationRefusal(
                         f"Goertzel-Clenshaw check failed at p={deg}"
                     )
-        prov["cas_summary"] = "Fourier Goertzel-Clenshaw verified (fallback)"
-        return prov
-    prov["cas_summary"] = f"Clenshaw({family.name}) verified (fallback)"
-    return prov
+        prov["cas_summary"] = (
+            "floating-point arithmetic agrees at 2 angles, for p = 1..5"
+        )
+        return ("tested", "sample points", prov)
+    prov["cas_summary"] = f"the backward recurrence of {family.name} was not checked"
+    prov["reason"] = "SymPy is not installed to check the backward recurrence"
+    return ("assumed", None, prov)
 
 
 def _verify_polynomial_scheme(
@@ -1353,8 +1414,8 @@ def _verify_polynomial_scheme(
     family: RecurrenceFamily | None = None,
     has_cos: bool = True,
     has_sin: bool = False,
-) -> tuple[str, str, dict[str, Any]]:
-    """Symbolically verify polynomial/Clenshaw equivalence via SymPy + lanky."""
+) -> tuple[str, str | None, dict[str, Any]]:
+    """What SymPy says of a scheme for the first few lengths of the sum."""
     if verify not in ("cas", "lean"):
         raise ValueError(f"verify must be 'cas' or 'lean', got {verify!r}")
 
@@ -1365,17 +1426,18 @@ def _verify_polynomial_scheme(
             raise DerivationRefusal(
                 "verify='lean' requires sympy (lanky[cas]) for certificate search"
             ) from None
-        prov = _fallback_verify_polynomial_scheme_without_sympy(
+        return _fallback_verify_polynomial_scheme_without_sympy(
             scheme,
             block_size=block_size,
             family=family,
             has_cos=has_cos,
             has_sin=has_sin,
         )
-        return ("decided", "exact-q+isl", prov)
 
     x = sp.Symbol("x", real=True)
     prov: dict[str, Any] = {"scheme": scheme, "verify": verify}
+    status, decided_by = "decided", "sympy"
+    prov["trust_class"] = "heuristic"
 
     if scheme == "horner":
         for deg in range(0, 7):
@@ -1387,8 +1449,8 @@ def _verify_polynomial_scheme(
             if sp.expand(acc - direct) != 0:
                 raise DerivationRefusal(f"Horner CAS check failed at degree {deg}")
         prov["cas_summary"] = (
-            "Horner backward recurrence sum_{d=0}^{p-1} c_d x^d verified symbolically "
-            "for p = 0..6 and general inductive step"
+            "SymPy expands the difference to zero for p = 0..6, and no longer sum "
+            "is checked"
         )
     elif scheme == "estrin":
         for deg in range(0, 10):
@@ -1410,8 +1472,8 @@ def _verify_polynomial_scheme(
             if sp.expand(acc - direct) != 0:
                 raise DerivationRefusal(f"Estrin CAS check failed at degree {deg}")
         prov["cas_summary"] = (
-            "Estrin radix-4/binary-tree polynomial evaluation verified symbolically "
-            "for p = 0..9"
+            "SymPy expands the difference to zero for p = 0..9, and no longer sum "
+            "is checked"
         )
     elif scheme == "paterson_stockmeyer":
         m = block_size or 4
@@ -1431,8 +1493,8 @@ def _verify_polynomial_scheme(
                     f"Paterson-Stockmeyer CAS check failed at degree {deg}, m={m}"
                 )
         prov["cas_summary"] = (
-            f"Paterson-Stockmeyer baby-step/giant-step (block_size={m}) "
-            f"verified symbolically for p = 0..{2 * m + 2}"
+            f"SymPy expands the difference to zero for p = 0..{2 * m + 2}, and no "
+            "longer sum is checked"
         )
     elif scheme == "clenshaw":
         assert family is not None
@@ -1471,11 +1533,17 @@ def _verify_polynomial_scheme(
                         f"Goertzel-Clenshaw CAS check failed at degree {deg}"
                     )
             prov["cas_summary"] = (
-                "Fourier Goertzel-Clenshaw recurrence verified symbolically "
-                "for M = 1..5"
+                "SymPy simplifies the difference to zero for p = 1..5, and no "
+                "longer sum is checked"
+            )
+        elif family.name not in ("ChebyshevT", "ChebyshevU", "LegendreP"):
+            status, decided_by = "assumed", None
+            del prov["trust_class"]
+            prov["reason"] = f"no check is written for the family {family.name}"
+            prov["cas_summary"] = (
+                f"the backward recurrence of {family.name} was not checked"
             )
         else:
-            # Verify ChebyshevT, ChebyshevU, LegendreP Clenshaw symbolically
             for deg in range(1, 6):
                 cs = [sp.Symbol(f"c{d}") for d in range(deg)]
                 if family.name == "ChebyshevT":
@@ -1488,13 +1556,11 @@ def _verify_polynomial_scheme(
                     alpha_f = lambda k: 2 * x  # noqa: E731
                     beta_f = lambda k: sp.Integer(-1)  # noqa: E731
                     epi_f = lambda b0, b1: b0  # noqa: E731
-                elif family.name == "LegendreP":
+                else:
                     basis = [sp.legendre(d, x) for d in range(deg)]
                     alpha_f = lambda k: sp.Rational(2 * k + 1, k + 1) * x  # noqa: E731
                     beta_f = lambda k: -sp.Rational(k + 1, k + 2)  # noqa: E731
                     epi_f = lambda b0, b1: b0  # noqa: E731
-                else:
-                    break
                 direct = sum(cs[d] * basis[d] for d in range(deg))
                 b_arr = [sp.Integer(0)] * deg
                 for t in range(deg):
@@ -1519,12 +1585,12 @@ def _verify_polynomial_scheme(
                         f"Clenshaw({family.name}) CAS check failed at degree {deg}"
                     )
             prov["cas_summary"] = (
-                f"Clenshaw({family.name}) backward evaluation verified symbolically "
-                "for p = 1..5"
+                "SymPy simplifies the difference to zero for p = 1..5, and no "
+                "longer sum is checked"
             )
 
     if verify == "cas":
-        return ("decided", "cas+isl", prov)
+        return (status, decided_by, prov)
 
     # verify == "lean": run lanky.induction certificate finder on step case
     case = (
@@ -1532,8 +1598,7 @@ def _verify_polynomial_scheme(
         if (family is not None and family.lanky_case_builder is not None)
         else _lanky_case_monomial()
     )
-    status, decided_by, lean_prov = _run_lean_case_check(case, scheme)
-    prov.update(lean_prov)
+    prov.update(_run_lean_case_check(case, scheme))
     return (status, decided_by, prov)
 
 
@@ -2133,20 +2198,21 @@ def _make_fact(
     kind: str,
     statement: str,
     status_str: str,
-    decided_by: str,
+    decided_by: str | None,
     provenance: Mapping[str, Any],
     where: str,
     owner: str,
 ) -> Any:
     from lanky.ledger import Fact, Status
 
-    st = Status.PROVED if status_str == "proved" else Status.DECIDED
+    if "lean_note" in provenance:
+        statement = f"{statement}. {provenance['lean_note']}"
     return Fact(
         id=fact_id,
         kind=kind,
         statement=statement,
         term=None,
-        status=st,
+        status=Status(status_str),
         decided_by=decided_by,
         provenance=dict(provenance),
         where=where or "<loopty.derive>",
@@ -2258,9 +2324,8 @@ def apply_horner(
         fact_id=f"derive:horner:{term.name}:{target_name}:{axis_name}",
         kind="derive-horner",
         statement=(
-            f"Horner lowering of {target_name} along {axis_name} eliminates "
-            f"power evaluation and preserves sum_d c_d x^d "
-            f"({prov['cas_summary']})"
+            f"Horner's rule gives the sum_d c_d x^d of {target_name} along "
+            f"{axis_name}: {prov['cas_summary']}"
         ),
         status_str=status_str,
         decided_by=decided_by,
@@ -2273,7 +2338,7 @@ def apply_horner(
         tier=SoundnessTier.EXACT,
         target=target_name,
         axis=axis_name,
-        proof_mode=verify,
+        proof_mode="cas" if decided_by == "sympy" else "algebraic",
         status=status_str,
         summary=(
             f"lowered polynomial sum {target_name} along {axis_name} via Horner's rule"
@@ -2550,8 +2615,8 @@ def apply_estrin(
         fact_id=f"derive:estrin:{term.name}:{target_name}:{axis_name}",
         kind="derive-estrin",
         statement=(
-            f"Estrin tree lowering of {target_name} along {axis_name} breaks "
-            f"serial FMA chains for 2-4x ILP ({prov['cas_summary']})"
+            f"Estrin's tree gives the sum_d c_d x^d of {target_name} along "
+            f"{axis_name}: {prov['cas_summary']}"
         ),
         status_str=status_str,
         decided_by=decided_by,
@@ -2564,7 +2629,7 @@ def apply_estrin(
         tier=SoundnessTier.EXACT,
         target=target_name,
         axis=axis_name,
-        proof_mode=verify,
+        proof_mode="cas" if decided_by == "sympy" else "algebraic",
         status=status_str,
         summary=(
             f"lowered polynomial sum {target_name} along {axis_name} "
@@ -2808,9 +2873,8 @@ def apply_paterson_stockmeyer(
         fact_id=f"derive:paterson_stockmeyer:{term.name}:{target_name}:{axis_name}",
         kind="derive-paterson-stockmeyer",
         statement=(
-            f"Paterson-Stockmeyer (block_size={m}) lowering of {target_name} "
-            f"along {axis_name} reduces non-scalar multiplications to O(sqrt(p)) "
-            f"({prov['cas_summary']})"
+            f"the Paterson-Stockmeyer scheme (block_size={m}) gives the sum_d c_d x^d "
+            f"of {target_name} along {axis_name}: {prov['cas_summary']}"
         ),
         status_str=status_str,
         decided_by=decided_by,
@@ -2823,7 +2887,7 @@ def apply_paterson_stockmeyer(
         tier=SoundnessTier.EXACT,
         target=target_name,
         axis=axis_name,
-        proof_mode=verify,
+        proof_mode="cas" if decided_by == "sympy" else "algebraic",
         status=status_str,
         summary=(
             f"lowered polynomial sum {target_name} along {axis_name} via "
@@ -3307,9 +3371,8 @@ def apply_clenshaw(
         fact_id=f"derive:clenshaw:{term.name}:{target_name}:{axis_name}:{family.name}",
         kind="derive-clenshaw",
         statement=(
-            f"Clenshaw({family.name}) lowering of {target_name} along {axis_name} "
-            f"eliminates basis materialization via backward recurrence buffers "
-            f"{rec_buffers} along {t_name!r} ({prov['cas_summary']})"
+            f"Clenshaw's backward recurrence gives the {family.name} series of "
+            f"{target_name} along {axis_name}: {prov['cas_summary']}"
         ),
         status_str=status_str,
         decided_by=decided_by,
@@ -3329,7 +3392,7 @@ def apply_clenshaw(
         tier=SoundnessTier.EXACT,
         target=target_name,
         axis=axis_name,
-        proof_mode=verify,
+        proof_mode="cas" if decided_by == "sympy" else "algebraic",
         status=status_str,
         summary=(
             f"lowered {family.name} series {target_name} along {axis_name} via "
@@ -3369,7 +3432,7 @@ def apply_to_recurrence(
     verify: Literal["cas", "lean"] = "cas",
     domain: Mapping[str, Any] | tuple[float, float] | None = None,
 ) -> Derivation:
-    """Lower a closed-form indexed family evaluation into a verified recurrence."""
+    """Lower a closed-form indexed family evaluation into a recurrence."""
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
@@ -4130,8 +4193,8 @@ def apply_to_recurrence(
         ),
         kind="derive-recurrence",
         statement=(
-            f"to_recurrence({family.name}, direction={chosen_dir!r}) lowered "
-            f"{target_name} along {axis_name} ({prov['cas_summary']}; {guard_note})"
+            f"the recurrence of {family.name} gives {target_name} along {axis_name}, "
+            f"direction {chosen_dir!r}: {prov['cas_summary']}"
         ),
         status_str=status_str,
         decided_by=decided_by,
@@ -4140,6 +4203,7 @@ def apply_to_recurrence(
             "target": target_name,
             "axis": axis_name,
             "recurrence_buffer": rec_buf_name,
+            "stability_guard": guard_note,
         },
         where=stmt.where,
         owner=new_term.name,
@@ -4149,7 +4213,7 @@ def apply_to_recurrence(
         tier=tier,
         target=target_name,
         axis=axis_name,
-        proof_mode=verify,
+        proof_mode="cas" if decided_by == "sympy" else "algebraic",
         status=status_str,
         summary=(
             f"lowered {family.name} for {target_name} along {axis_name} "

@@ -189,7 +189,7 @@ from loopty.derive import FourierCosSin, rules
 
 az_recipe = rules.clenshaw("out", axis="m", family=FourierCosSin)
 d = derive(azimuthal_t2e) | az_recipe
-d.audit()  # asserts 0 REFUTED and every BOUNDED_APPROX certified <= tol
+d.audit()  # refuses a refuted fact; d.explain() says what is tested or assumed
 
 az_fn = (
     d.schedule(target="c")

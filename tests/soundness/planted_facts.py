@@ -499,8 +499,9 @@ ELSEWHERE: dict[str, str] = {
 }
 
 _FIXED = (
-    "an identity loopty itself writes down: it is recorded as decided whatever the "
-    "arguments, and test_library_kernels compares the kernel with a definition"
+    "an identity or a bound loopty itself writes down: where nothing compares it, it "
+    "is recorded as assumed, so there is nothing for a caller to refute; "
+    "test_library_kernels compares the kernel with a definition"
 )
 _CHECKED = (
     "loopty compares the kernel it made with the one it was given before it records "
@@ -523,9 +524,9 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     **dict.fromkeys((
         "batch-lift", "derivation", "derive-clenshaw", "derive-estrin", "derive-horner",
         "derive-paterson-stockmeyer", "derive-recurrence", "derive-transform",
-        "derive-cells", "fold-symmetric", "fold-symmetric-cells", "pack-bijection",
-        "pack-tail-zero", "quant-equivalence",
-        "quant-error-bound", "split-complex", "split-complex-cells", "tabulation-bound",
+        "derive-bound", "derive-cells", "fold-symmetric", "fold-symmetric-cells",
+        "pack-bijection", "pack-tail-zero", "quant-equivalence", "quant-error-bound",
+        "split-complex", "split-complex-cells", "tabulation-bound",
         "waterfall-disjoint",
     ), _CHECKED),
     **dict.fromkeys((

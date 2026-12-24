@@ -16,13 +16,13 @@ C glue around a missing compiler primitive.
 Know which layer owns each concern before writing a single line:
 
 ```text
-Textbook @kernel  ──▶  loopty.derive (9 math verbs + proofs)  ──▶  Schedule / Pipeline (ISL + hardware)  ──▶  Compiled
+Textbook @kernel  ──▶  loopty.derive (9 math verbs + evidence)  ──▶  Schedule / Pipeline (ISL + hardware)  ──▶  Compiled
 ```
 
 | Scope | Mathematical specification | Mathematical derivation (`loopty.derive`) | Checked execution & memory plan |
 | --- | --- | --- | --- |
 | **Single kernel** | `@kernel` — declarative index-space math over `Arr[Fin[...], T]` or `dim_generic` (`Axes[dim]`, `nd_domain`, `tensor_apply`); runs natively on NumPy as the reference oracle | `derive(knl)` — **9 orthogonal verbs** (`evaluate`, `recurrence`, `stabilize`, `approximate`, `factor`, `accelerate`, `reduce_domain`, `solve_structured`, `integrate` / `parallelize_math`) + pipeable `rules` (`\|`) + `clifford` across 3 soundness tiers (`EXACT`, `ACCURACY_RESCUE`, `BOUNDED_APPROX`) | `Schedule` — polyhedral loop transforms, `ring_buffer`, storage contraction, precision/quantization, SIMD/GPU/Wasm mapping, guarded dispatch, `compile_c()` |
-| **Multi-kernel** | `@program` — typed call graph composing multiple `@kernel`s | Compose derived kernels with `.explain()` / `.audit()` proof ledgers (`0 REFUTED`) | `Pipeline` — auto-inferred internal buffers, liveness-colored arena, ISL demand slicing, single zero-glue C/OpenCL/CUDA/Wasm binary |
+| **Multi-kernel** | `@program` — typed call graph composing multiple `@kernel`s | Compose derived kernels with `.explain()` / `.audit()`, which say what is proved, tested or assumed | `Pipeline` — auto-inferred internal buffers, liveness-colored arena, ISL demand slicing, single zero-glue C/OpenCL/CUDA/Wasm binary |
 
 `src/loopty/` is organized into **9 acyclic packages** (`ir` → `verify` → `backends` → `schedule` → `derive` / `pipeline` → `perf` → `migrate` / `stdlib`), with minimal root entrypoints (`__init__.py`, `cli.py`, `math.py`, `plugin.py`):
 
@@ -38,7 +38,7 @@ Textbook @kernel  ──▶  loopty.derive (9 math verbs + proofs)  ──▶  S
 
 Rules of thumb:
 - Put **what** to compute in `@kernel` / `@program` (parameterize by `dim` with `loopty.ir.dim_generic` whenever writing 1D/2D/3D algorithms).
-- Put **verified mathematical reformulations** (recurrences, Clenshaw, Horner/Estrin, EFTs/Shewchuk, minimax, Ozaki, PDE Taylor, Clifford `Cl(p, q, r)`) in `loopty.derive`.
+- Put **mathematical reformulations** (recurrences, Clenshaw, Horner/Estrin, EFTs/Shewchuk, minimax, Ozaki, PDE Taylor, Clifford `Cl(p, q, r)`) in `loopty.derive`.
 - Put **how** and **where** to run it in `Schedule` / `Pipeline` (including `Schedule.ring_buffer` to compact recurrence history into shift registers and `Schedule.compile_c()` for zero-copy host C).
 - Keep `@kernel` parameter lists **I/O-only**; declare kernel-local arrays in
   the body (`tmp: Arr[Fin[...], T]`) or per-iteration temporaries with
@@ -89,13 +89,14 @@ to hand-tuning or benchmarking.
   first.
 
 ### Step 4 — Derive math (`loopty.derive`) & transform via checked `Schedule` / `Pipeline` passes
-- Apply verified mathematical derivations via the **9 verbs** on `derive(knl)`
+- Apply mathematical derivations via the **9 verbs** on `derive(knl)`
   (`.evaluate`, `.recurrence`, `.stabilize`, `.approximate`, `.factor`,
   `.accelerate`, `.reduce_domain`, `.solve_structured`, `.integrate`,
   `.parallelize_math`; plus shortcuts `.clenshaw`, `.horner`, `.to_recurrence`)
   or pipeable rules (`derive(knl) | rules.clenshaw(...) | rules.compensated_sum(...)`).
-- Inspect `d.explain()` and assert `d.audit()` (`0 REFUTED`, every `BOUNDED_APPROX`
-  certified `<= tol`), then hand off via `d.schedule(target=...)`.
+- Inspect `d.explain()`: it says for each step whether its numbers are decided, tested or
+  assumed. `d.audit()` refuses a refuted fact and passes the others; read
+  `d.audit().all_proved` for the weakest link. Hand off via `d.schedule(target=...)`.
 - For geometric algebra in any dimension, use `loopty.derive.clifford`
   (`CliffordAlgebra(p, q, r)`, `derive_clifford_kernel`).
 - Apply checked single-kernel transformations on `Schedule`:

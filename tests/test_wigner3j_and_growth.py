@@ -355,7 +355,8 @@ def test_legendre_q_to_recurrence_guard_compile_and_lean() -> None:
             domain={"x": (1.5, 5.0)},
             verify="lean",
         )
-        assert d_lean.facts[-1].provenance["lanky_certificate_uses"] >= 2
+        uses = [f.provenance.get("lanky_certificate_uses", 0) for f in d_lean.facts]
+        assert max(uses) >= 2
     except ImportError:
         pass
 

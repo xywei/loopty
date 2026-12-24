@@ -89,15 +89,16 @@ class TransformEvidence:
     tier:
         Soundness tier: ``"Exact"``, ``"AccuracyRescue"``, or ``"BoundedApprox"``.
     verified:
-        Whether all ISL obligations (``0 REFUTED``) and algebraic/error
-        certificates succeeded.
+        Whether no ISL obligation is refuted. It says nothing of the mathematics:
+        ``ledger_facts`` do.
     max_error_bound:
-        Certified upper bound on approximation error (``0.0`` for ``"Exact"``
+        The approximation error the transform claims (``0.0`` for ``"Exact"``
         or ``"AccuracyRescue"`` over exact reals; finite positive float for
         ``"BoundedApprox"``).
     ledger_facts:
-        Tuple of :class:`lanky.ledger.Fact` records (both algebraic/bound
-        certificate facts and ISL domain/bounds facts).
+        Tuple of :class:`lanky.ledger.Fact` records: what is known of the
+        mathematics, ``assumed`` where it is taken from the literature, and the ISL
+        domain and bounds facts.
     summary:
         Human-readable summary of the mathematical rewrite.
     metadata:
@@ -165,9 +166,14 @@ def _build_evidence(
     summary: str = "",
     metadata: Mapping[str, Any] | None = None,
     extra_kernels: tuple[Any, ...] = (),
+    claims: tuple[Any, ...] = (),
 ) -> TransformEvidence:
-    """Verify ``kern`` (and any ``extra_kernels``) with ``IslOracle`` and build
-    :class:`TransformEvidence` with Lanky ledger :class:`Fact` objects.
+    """Check the indexing of ``kern`` (and any ``extra_kernels``) with isl, and write
+    down what is known of the mathematics.
+
+    Nothing here checks ``statement``, so it is ``assumed`` from the literature.
+    ``claims`` are the facts of a transform that did check something, and take its
+    place.
     """
     from lanky.ledger import Fact, Status
 
@@ -182,23 +188,25 @@ def _build_evidence(
             )
         isl_facts.extend(checked)
 
-    cert_status = (
-        Status.CERTIFIED if tier == "BoundedApprox" else Status.PROVED
-    )
-    cert_fact = Fact(
-        id=f"derive:{name}:{kern.term.name}",
-        kind=f"derive.{tier.lower()}",
-        statement=statement,
-        status=cert_status,
-        decided_by="loopty.derive.structured",
-        provenance={
-            "tier": tier,
-            "max_error_bound": max_error_bound,
-            **dict(metadata or {}),
-        },
-        owner=kern.term.name,
-    )
-    all_facts = (cert_fact, *isl_facts)
+    reason = "from the literature, and nothing here checks it"
+    if not claims:
+        claims = (
+            Fact(
+                id=f"derive:{name}:{kern.term.name}",
+                kind=f"derive.{tier.lower()}",
+                statement=f"{statement}: assumed, {reason}",
+                status=Status.ASSUMED,
+                decided_by=None,
+                provenance={
+                    "tier": tier,
+                    "max_error_bound": max_error_bound,
+                    **dict(metadata or {}),
+                    "reason": reason,
+                },
+                owner=kern.term.name,
+            ),
+        )
+    all_facts = (*claims, *isl_facts)
     return TransformEvidence(
         name=name,
         tier=tier,
@@ -231,6 +239,7 @@ def _adapt_derivation_method(fn: Callable[..., DerivedKernel]) -> Callable[..., 
                     ErrorBound,
                     SoundnessTier,
                 )
+                from loopty.derive._evidence import bound_fact, weakest_evidence
 
                 tier_map = {
                     "Exact": SoundnessTier.EXACT,
@@ -238,11 +247,13 @@ def _adapt_derivation_method(fn: Callable[..., DerivedKernel]) -> Callable[..., 
                     "BoundedApprox": SoundnessTier.BOUNDED_APPROX,
                 }
                 s_tier = tier_map.get(ev.tier, SoundnessTier.EXACT)
+                own = bound_fact(ev.ledger_facts)
                 eb = (
                     ErrorBound(
                         max_abs=float(ev.max_error_bound or 0.0),
                         domain=str(ev.metadata.get("domain", "")),
                         notes=ev.summary,
+                        evidence="assumed" if own is None else own.status.value,
                     )
                     if s_tier is SoundnessTier.BOUNDED_APPROX
                     else None
@@ -253,9 +264,7 @@ def _adapt_derivation_method(fn: Callable[..., DerivedKernel]) -> Callable[..., 
                     target=res.kernel.term.name,
                     axis=None,
                     proof_mode="algebraic",
-                    status="certified"
-                    if s_tier is SoundnessTier.BOUNDED_APPROX
-                    else "proved",
+                    status=weakest_evidence(ev.ledger_facts)[0],
                     summary=ev.summary,
                     facts=ev.ledger_facts,
                     error_bound=eb,
@@ -1417,10 +1426,10 @@ class SparseCompressionError(  # pyright: ignore[reportUnsafeMultipleInheritance
 
 @dataclass(frozen=True)
 class PackedSparseBlock:
-    """Verified row-packed sparse representation of a 2D linear operator.
+    """Row-packed sparse representation of a 2D linear operator, checked by entry.
 
     Stores nonzeros in padded ELLPACK form ``(val, col, nnz_per_row)`` with
-    exact error certificates and dead-mode guards.
+    the errors that were measured and dead-mode guards.
     """
 
     val: np.ndarray
@@ -1511,7 +1520,7 @@ def pack_sparse_verified(
     allow_dropped_rows: bool = True,
     name: str = "operator",
 ) -> PackedSparseBlock:
-    """Compress a 2D dense operator into a verified sparse block.
+    """Compress a 2D dense operator into a checked sparse block.
 
     Modes
     -----
@@ -1800,13 +1809,19 @@ def pack_sparse_verified(
         id=f"derive:pack_sparse_verified:{name}:{mode}",
         kind="sparse-pack",
         statement=(
-            f"verified sparse pack of {name!r} (shape={(n_rows, n_cols)}, "
-            f"mode={mode!r}, nnz={nnz_total}, max_col_rel_err={max_col_rel_err:.3e}, "
+            (
+                f"every nonzero entry of {name!r} is kept"
+                if tier is SoundnessTier.EXACT
+                else f"what is left of {name!r} is within tol={tol_f:.3e} of it by the "
+                f"norm of mode {mode!r}, computed in floating point"
+            )
+            + f" (shape={(n_rows, n_cols)}, nnz={nnz_total}, "
+            f"max_col_rel_err={max_col_rel_err:.3e}, "
             f"frobenius_rel_err={frobenius_rel_err:.3e}, "
             f"dropped_columns={len(dropped_columns)})"
         ),
-        status=Status.PROVED if tier is SoundnessTier.EXACT else Status.CERTIFIED,
-        decided_by="loopty.derive.structured",
+        status=Status.DECIDED if tier is SoundnessTier.EXACT else Status.TESTED,
+        decided_by="comparison of the entries",
         provenance={
             "mode": mode,
             "tol": tol_f,
@@ -1884,6 +1899,30 @@ def _make_sparse_matvec_kernel(packed: PackedSparseBlock) -> Any:
     return kernel(sparse_matvec_kernel)
 
 
+def _packed_values(
+    name: str,
+    old: Any,
+    new: Any,
+    packed: PackedSparseBlock,
+    *,
+    measured: float | None = None,
+) -> Any:
+    """What a comparison says of the numbers a kernel over packed rows computes."""
+    from loopty.derive.accuracy import _values_fact
+
+    dropped = max(packed.max_col_rel_err, packed.frobenius_rel_err)
+    return _values_fact(
+        name,
+        old,
+        new,
+        f"{new.name} multiplies by the entries that are kept",
+        {"mode": packed.mode},
+        {"term": None, "where": new.where or "<derive>", "owner": new.name},
+        measured,
+        slack=dropped * packed.shape[1],
+    )
+
+
 def sparse_matvec(
     target: Any = None,
     *,
@@ -1895,12 +1934,12 @@ def sparse_matvec(
     allow_dropped_rows: bool = True,
     name: str = "sparse_matvec",
 ) -> DerivedKernel:
-    """Derive a verified, ISL-checked ELLPACK sparse matrix-vector ``@kernel``.
+    """Derive an ISL-checked ELLPACK sparse matrix-vector ``@kernel``.
 
     Compresses ``matrix`` via :func:`pack_sparse_verified`, binds the column
     index table with ``sort=Fin[n_cols]`` so ``IslOracle`` statically proves
     every indirect ``x[COL[i, k]]`` read is in bounds (``0 REFUTED``), and
-    attaches the certified error bound to :class:`TransformEvidence`.
+    attaches the measured error to :class:`TransformEvidence`.
 
     Refuses a kernel as ``target``: the product would replace all it computes.
     """
@@ -1955,6 +1994,12 @@ def sparse_matvec(
         max_error_bound=bound,
         summary=packed.summary(),
         metadata=meta,
+        claims=(
+            packed.certificate,
+            _packed_values(
+                "sparse_matvec", None, kern.term, packed, measured=bound
+            ),
+        ),
     )
     return DerivedKernel(
         kernel=kern,
@@ -2277,6 +2322,10 @@ def sparsify_table(
         max_error_bound=bound,
         summary=packed.summary(),
         metadata=meta,
+        claims=(
+            packed.certificate,
+            _packed_values(f"sparsify_table({tbl_name})", term, new_kern.term, packed),
+        ),
     )
     return DerivedKernel(
         kernel=new_kern,

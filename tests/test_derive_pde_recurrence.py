@@ -401,7 +401,9 @@ def test_lean_induction_certificate_generation() -> None:
         assert res.certificate.mode == "lean"
         lcert = res.certificate.lean_certificate
         assert lcert is not None
-        assert lcert.verified_algebraically
+        # the algebra was done where the recurrence is a single one in three dimensions
+        checked = op.name in ("laplace_3d", "biharmonic_3d")
+        assert lcert.verified_algebraically is (True if checked else None)
         assert isinstance(lcert.base_case, Case)
         assert isinstance(lcert.step_case, Case)
         assert all(isinstance(lem, Lemma) for lem in lcert.lemmas)

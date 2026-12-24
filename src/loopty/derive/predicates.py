@@ -96,7 +96,7 @@ _EPS64: float = float(np.finfo(np.float64).eps) * 0.5
 #: Veltkamp splitter 2^27 + 1 for exact Dekker TwoProd in IEEE-754 FP64.
 _SPLIT64: float = float((1 << 27) + 1)
 
-# Shewchuk (1997) certified static Stage-1 filter bounds (Theorem 18 & Sec. 4).
+# Shewchuk (1997) static Stage-1 filter bounds (Theorem 18 & Sec. 4).
 _CCWERRBOUND_A: float = (3.0 + 16.0 * _EPS64) * _EPS64
 _O3DERRBOUND_A: float = (7.0 + 56.0 * _EPS64) * _EPS64
 _ICCERRBOUND_A: float = (10.0 + 96.0 * _EPS64) * _EPS64
@@ -210,19 +210,29 @@ def _unwrap_kernel(obj: Any) -> Kernel | TermKernel | None:
 def _make_fact(
     kind: str,
     label: str,
+    statement: str,
     *,
-    status: Status = Status.DECIDED,
+    status: Status = Status.ASSUMED,
+    decided_by: str | None = None,
     provenance: Mapping[str, Any] | None = None,
 ) -> Fact:
-    """Build a lightweight :class:`lanky.ledger.Fact` for derivation evidence."""
+    """The fact of ``kind`` and ``label`` that says ``statement``.
+
+    Without a ``status`` nothing checked it, and it is assumed from the literature. A
+    stronger one names what ``decided_by`` it.
+    """
     fid = fact_id(kind, label)
+    said = {"label": label, **(provenance or {})}
+    if status is Status.ASSUMED:
+        said["reason"] = "from the literature, and nothing here checks it"
+        statement = f"{statement}: assumed, {said['reason']}"
     return Fact(
         id=fid,
         kind=kind,
-        statement=label,
+        statement=statement,
         status=status,
-        decided_by="loopty.derive.predicates",
-        provenance=dict(provenance) if provenance is not None else {"label": label},
+        decided_by=decided_by,
+        provenance=said,
     )
 
 
@@ -927,7 +937,7 @@ def _shewchuk_insphere_kernel(
     ez: Arr[Fin[n], Real],  # noqa: F821
     out: Arr[Fin[n], Real],  # noqa: F821
 ):
-    # Stage 1: Full-throughput IEEE-754 filter with certified Shewchuk bound;
+    # Stage 1: Full-throughput IEEE-754 filter with the Shewchuk bound;
     # marks uncertain lanes (|det| <= errbound * permanent) as NaN so Stage 2
     # executes exact EFT expansion only on the <0.1% degenerate lanes.
     for i in out.dom:
@@ -1145,7 +1155,7 @@ def shewchuk_predicate(
 ) -> DerivedKernel:
     """Synthesize a 2-stage Shewchuk adaptive-precision exact geometric predicate.
 
-    Stage 1 evaluates the determinant and certified static Shewchuk error bound
+    Stage 1 evaluates the determinant and static Shewchuk error bound
     ``delta = errbound * permanent`` in pure FP64; Stage 2 falls back only when
     ``|det| <= delta`` to exact non-overlapping floating-point expansion
     arithmetic (``TwoSum``, ``TwoProd``, ``grow_expansion``), guaranteeing 100%
@@ -1218,7 +1228,9 @@ def shewchuk_predicate(
     eft_fact = _make_fact(
         "shewchuk-eft-sign",
         f"shewchuk_{kind}_exact_sign",
-        status=Status.DECIDED,
+        f"the {kind} kernel returns the exact sign of its determinant: the filter with "
+        f"error {errbound_map[kind]:.3e} is right where it decides, and the exact "
+        "expansions of Shewchuk (1997) are right elsewhere",
         provenance={
             "predicate": kind,
             "stages": tuple(stages),
@@ -1478,7 +1490,10 @@ def orthogonal_family(
 def _verify_cd_induction(
     fam: OrthogonalPolyFamily, degree: int
 ) -> tuple[bool, float, dict[str, Any]]:
-    """Verify Christoffel–Darboux telescoping induction + build lanky.induction cert."""
+    """Compare the coefficients of the telescoping sum, and write its induction down.
+
+    The certificate is written by hand. Neither lanky.induction nor Lean checks it.
+    """
     max_favard_err = 0.0
     for k in range(1, degree + 1):
         lhs = fam.C(k) / (fam.A(k) * fam.h(k))
@@ -1694,7 +1709,12 @@ def christoffel_darboux(
     ind_fact = _make_fact(
         "christoffel-darboux-induction",
         f"cd_{fam.name}_deg{n_deg}",
-        status=Status.DECIDED if ind_ok else Status.REFUTED,
+        "the Christoffel-Darboux sum telescopes: its recurrence coefficients satisfy "
+        f"C_k / (A_k h_k) = 1 / (A_(k-1) h_(k-1)) to {favard_err:.1e} in floating "
+        f"point for {fam.name} and k = 1..{n_deg}. The sum itself is not proved from "
+        "that here",
+        status=Status.TESTED if ind_ok else Status.REFUTED,
+        decided_by="comparison in floating point",
         provenance={
             "family": fam.name,
             "degree": n_deg,
@@ -2067,7 +2087,12 @@ def log_semiring(
     homo_fact = _make_fact(
         "semiring-homomorphism",
         f"log_semiring_{mode}_{term.name}",
-        status=Status.DECIDED,
+        (
+            f"{new_term.name} computes the logarithm of what {term.name} does, for "
+            "inputs that are not negative"
+            if mode == "logsumexp"
+            else f"{new_term.name} is the {mode} relaxation of {term.name}"
+        ),
         provenance={
             "mode": mode,
             "homomorphism": (
@@ -2300,7 +2325,9 @@ def barycentric_interp(
     bary_fact = _make_fact(
         "barycentric-higham-stability",
         f"barycentric_{weights}_d{order}",
-        status=Status.DECIDED,
+        f"the second barycentric formula with {weights} weights gives the interpolant "
+        "through the nodes, and is stable for good nodes (Berrut and Trefethen 2004, "
+        "Higham 2004)",
         provenance={
             "weights_kind": weights,
             "order": order,
@@ -2522,7 +2549,9 @@ def qr_least_squares(
     cond_fact = _make_fact(
         "qr-conditioning-rescue",
         f"householder_qr_{'tikhonov' if tikhonov else 'standard'}",
-        status=Status.DECIDED,
+        "Householder QR gives the least-squares solution, with an error that grows "
+        "with the condition number and not with its square (Golub and Van Loan, "
+        "Theorem 5.3.1)",
         provenance={
             "method": method,
             "tikhonov": tikhonov,
@@ -2633,7 +2662,11 @@ def golub_welsch(
     gw_fact = _make_fact(
         "golub-welsch-gauss-rule",
         f"golub_welsch_{fam.name}_n{n}",
-        status=Status.DECIDED if moment_err <= 1e-13 else Status.REFUTED,
+        f"the {n} weights for {fam.name} add up to the integral of 1 to "
+        f"{moment_err:.1e} in floating point. No other moment was compared: that the "
+        f"rule is exact up to degree {2 * n - 1} is from Golub and Welsch (1969)",
+        status=Status.TESTED if moment_err <= 1e-13 else Status.REFUTED,
+        decided_by="comparison in floating point",
         provenance={
             "family": fam.name,
             "n": n,
@@ -2846,7 +2879,8 @@ def singularity_subtract(
     sub_fact = _make_fact(
         "singularity-subtraction-identity",
         f"singularity_subtract_{kind}",
-        status=Status.DECIDED,
+        f"the kernel adds back u(x) times the exact integral of the {kind} "
+        f"singularity over [{a_lo}, {b_hi}] that it subtracts",
         provenance={
             "kernel_kind": kind,
             "interval": (a_lo, b_hi),
@@ -2983,7 +3017,8 @@ def branchless_bsearch(
     bs_fact = _make_fact(
         "branchless-bsearch-depth",
         f"branchless_bsearch_N{n_tbl}_{side}",
-        status=Status.DECIDED,
+        f"{total_steps} halvings find the place of a key in a sorted table of {n_tbl} "
+        f"entries (side={side!r})",
         provenance={
             "size": n_tbl,
             "depth": total_steps,

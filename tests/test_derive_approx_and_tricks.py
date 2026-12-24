@@ -395,7 +395,7 @@ def test_newton_refine_certified_bounds_and_c_execution(
 
 
 def test_newton_refine_refuses_uncertifiable_tol() -> None:
-    with pytest.raises(ApproximationCertificationError, match="certified L_inf error"):
+    with pytest.raises(ApproximationCertificationError, match="L_inf error"):
         newton_refine(
             k_rsqrt,
             op="rsqrt",
@@ -463,7 +463,7 @@ def test_minimax_approx_certified_and_compiled(
 
 
 def test_minimax_approx_refuses_when_max_degree_insufficient() -> None:
-    with pytest.raises(ApproximationCertificationError, match="could not certify"):
+    with pytest.raises(ApproximationCertificationError, match="could not reach"):
         minimax_approx(k_exp, func="exp", domain=(-3.0, 3.0), tol=1e-10, max_degree=3)
 
 
@@ -480,7 +480,7 @@ def test_pade_approx_certified_pole_free_and_refusal() -> None:
     dk.compile_c()(x=xs, out=out)
     assert float(np.max(np.abs(out - np.tanh(xs)))) <= ev.max_error_bound
 
-    with pytest.raises(ApproximationCertificationError, match="certified L_inf error"):
+    with pytest.raises(ApproximationCertificationError, match="L_inf error"):
         pade_approx(
             k_tanh, func="tanh", domain=(-3.0, 3.0), num_deg=1, den_deg=1, tol=1e-8
         )

@@ -4,7 +4,9 @@ Distilled from **NIST DLMF (Ch. 2, 3, 19)** and **Numerical Recipes (Ch. 4, 5, 6
 this module provides standalone functional derivation transforms that lower classical
 special-function and series algorithms into ``Real``-polymorphic Loopty ``@kernel``s
 with structured evidence metadata (``tier``, ``verified``, ``max_error_bound``,
-``ledger_facts``) and zero ``REFUTED`` ISL obligations.
+``ledger_facts``) and zero ``REFUTED`` ISL obligations. isl checks the indexing. The
+mathematics is taken from those books, and a fact says ``assumed`` where nothing here
+checks it.
 
 Exports both standalone functions and :data:`DERIVE_METHODS` for clean wiring into
 ``loopty.derive.Derivation``.
@@ -71,10 +73,11 @@ class SeriesDerivationResult:
         kernel: Derived Loopty ``@kernel`` (or primary kernel).
         tier: Soundness classification (``"EXACT"``, ``"ACCURACY_RESCUE"``, or
             ``"BOUNDED_APPROX"``).
-        verified: ``True`` iff all mathematical checks passed and ISL reported 0 refuted
-            obligations.
-        max_error_bound: Certified upper bound on approximation error (``0.0`` for exact
-            algebraic identities and accuracy rescues).
+        verified: ``True`` iff no check that ran failed and ISL reported 0 refuted
+            obligations. :attr:`ledger_facts` say what was checked, and how.
+        max_error_bound: The approximation error the transform claims (``0.0`` for exact
+            algebraic identities and accuracy rescues). It is a bound, or an estimate
+            from samples, as the facts say.
         ledger_facts: Tuple of ``lanky.ledger.Fact`` obligations (ISL + derivation).
         expr: Optional inline scalar expression builder usable inside ``@kernel`` bodies
             or directly on Python/NumPy scalars.
@@ -142,15 +145,23 @@ def _make_fact(
     kind: str,
     statement: str,
     *,
-    status_name: str = "proved",
-    decided_by: str = "loopty.derive.series",
+    status_name: str = "assumed",
+    decided_by: str | None = None,
+    reason: str = "from the literature, and nothing here checks it",
     provenance: Mapping[str, Any] | None = None,
     owner: str = "loopty.derive.series",
 ) -> Any:
-    """Create a ``lanky.ledger.Fact`` lazily."""
+    """Create a ``lanky.ledger.Fact`` lazily.
+
+    Without a ``status_name`` nothing checked the statement: the fact is ``assumed``,
+    for the ``reason``. A stronger one names what ``decided_by`` it.
+    """
     from lanky.ledger import Fact, Status
 
     status = Status(status_name)
+    if status is Status.ASSUMED:
+        statement = f"{statement}: assumed, {reason}"
+        provenance = {**(provenance or {}), "reason": reason}
     return Fact(
         id=fact_id,
         kind=kind,
@@ -158,6 +169,17 @@ def _make_fact(
         status=status,
         decided_by=decided_by,
         provenance=dict(provenance or {}),
+        owner=owner,
+    )
+
+
+def _kernel_fact(owner: str, statement: str) -> Any:
+    """That a kernel does what a check of its formulas was about: nobody compared it."""
+    return _make_fact(
+        f"derive:series:{owner}",
+        "derive-transform",
+        statement,
+        reason="the kernel itself was not run and compared",
         owner=owner,
     )
 
@@ -637,11 +659,10 @@ def continued_fraction(
         f"series:cf:{cf_name}:{contraction}:{n_steps}",
         "continued-fraction-lentz",
         (
-            f"Modified Lentz lowering of {cf_name} ({n_steps} steps, "
-            f"contraction={contraction}, tiny={tiny_val:.1e}) "
-            "is overflow/underflow-guarded"
+            f"{n_steps} steps of the modified Lentz method give the continued fraction "
+            f"{cf_name} (contraction={contraction}, tiny={tiny_val:.1e}), and "
+            f"{n_steps} steps are enough"
         ),
-        status_name="proved",
         provenance={
             "algorithm": "modified_lentz",
             "contraction": contraction,
@@ -757,7 +778,7 @@ def economize(
     eval_mode: Literal["clenshaw", "horner"] = "clenshaw",
     name: str = "economized_poly",
 ) -> SeriesDerivationResult:
-    """Chebyshev economization with exact certified ``l_inf`` bound (NR §5.11).
+    """Chebyshev economization with an exact ``l_inf`` bound (NR §5.11).
 
     Converts a polynomial ``p(x) = sum_{k=0}^N c_k x^k`` on ``[a, b]`` exactly into the
     Chebyshev basis ``sum_{k=0}^N d_k T_k(u)`` (``u = (2x - a - b)/(b - a)``), truncates
@@ -858,21 +879,29 @@ def economize(
         f"series:economize:{name}:{deg_before}->{deg_after}",
         "chebyshev-economization-bound",
         (
-            f"Chebyshev economization on [{a}, {b}] reduces degree {deg_before} -> "
-            f"{deg_after} with certified l_inf error <= "
-            f"{certified_bound:.3e} <= {tol_val:.3e}"
+            f"the polynomial cut from degree {deg_before} to {deg_after} is within "
+            f"{certified_bound:.3e} <= {tol_val:.3e} of the first on [{a}, {b}], in "
+            "exact arithmetic: the absolute Chebyshev coefficients left out add up to "
+            "that, and rounding in the kernel is not counted"
         ),
-        status_name="proved",
+        status_name="decided",
+        decided_by="exact rational arithmetic",
         provenance={
             "domain": (a, b),
             "degree_before": deg_before,
             "degree_after": deg_after,
-            "certified_linf_bound": certified_bound,
+            "exact_linf_bound": certified_bound,
             "tol": tol_val,
             "eval_mode": eval_mode,
         },
     )
-    ok, all_facts = _verify_kernel_isl(econ_kernel, extra_facts=(fact,))
+    ok, all_facts = _verify_kernel_isl(
+        econ_kernel,
+        extra_facts=(
+            fact,
+            _kernel_fact(name, f"{name} evaluates the shortened polynomial"),
+        ),
+    )
     return SeriesDerivationResult(
         kernel=econ_kernel,
         tier=tier,
@@ -983,13 +1012,21 @@ def horner_with_derivs(
         f"series:horner_derivs:{name}:deg{deg}:k{order}",
         "horner-synthetic-division",
         (
-            f"Fused Horner synthetic division of degree-{deg} polynomial "
-            f"produces exact derivatives 0..{order} over R in a single pass"
+            f"in exact arithmetic one pass of synthetic division gives this "
+            f"polynomial of degree {deg} and its derivatives up to {order}: they agree "
+            f"at {deg + 2} rational points, more than the degree"
         ),
-        status_name="proved" if algebraically_exact else "refuted",
+        status_name="decided" if algebraically_exact else "refuted",
+        decided_by="exact rational arithmetic",
         provenance={"degree": deg, "order": order, "points_verified": deg + 2},
     )
-    ok, all_facts = _verify_kernel_isl(horner_derivs_kernel, extra_facts=(fact,))
+    ok, all_facts = _verify_kernel_isl(
+        horner_derivs_kernel,
+        extra_facts=(
+            fact,
+            _kernel_fact(name, f"{name} runs that pass of synthetic division"),
+        ),
+    )
     return SeriesDerivationResult(
         kernel=horner_derivs_kernel,
         tier="EXACT",
@@ -1276,8 +1313,8 @@ def accelerate(
     fact = _make_fact(
         f"series:accelerate:{method}:m{m}",
         "sequence-acceleration",
-        f"Compiled {method} accelerator over {m} terms/entries ({resolved_kind})",
-        status_name="proved",
+        f"the {method} transform of {m} {resolved_kind} has the limit of the sequence "
+        "it is given, and is nearer to it",
         provenance={
             "method": method,
             "n_terms": m,
@@ -1303,7 +1340,7 @@ def accelerate(
 # }}}
 
 
-# {{{ 5. Verified Piecewise Regime Stitching (DLMF Ch. 2-3 / NR Ch. 6 / Herbie)
+# {{{ 5. Piecewise Regime Stitching (DLMF Ch. 2-3 / NR Ch. 6 / Herbie)
 
 
 @dataclass(frozen=True)
@@ -1641,7 +1678,8 @@ def stitch_regimes(
         "regime-coverage",
         f"Regimes {[r.name for _, _, r in selected]} cover "
         f"[{dom_lo}, {dom_hi}] with zero gaps",
-        status_name="proved",
+        status_name="decided",
+        decided_by="comparison of the end points",
         provenance={
             "domain": (dom_lo, dom_hi),
             "intervals": [(lo, hi, r.name) for lo, hi, r in selected],
@@ -1651,10 +1689,12 @@ def stitch_regimes(
         f"series:stitch:{name}:accuracy",
         "regime-uniform-error",
         (
-            f"Stitched {name} verified worst-case {error_mode} error "
-            f"{worst_err:.3e} <= {tol_val:.3e} on [{dom_lo}, {dom_hi}]"
+            f"the largest {error_mode} error of {name} at sample points of "
+            f"[{dom_lo}, {dom_hi}] is {worst_err:.3e} <= {tol_val:.3e}: an estimate "
+            "of the error, and no bound"
         ),
         status_name="tested",
+        decided_by="sample points",
         provenance={
             "worst_error": worst_err,
             "worst_x": worst_x,
@@ -1889,7 +1929,7 @@ def olver_recurrence(
     ``n = 0, ..., max_order`` without upward-recurrence blowup:
 
     1. Automatically determines minimal truncation index ``N > max_order`` meeting
-       Olver's rigorous truncation error bound ``<= tol`` over ``domain``.
+       Olver's truncation error estimate ``<= tol`` at sample points of ``domain``.
     2. Lowers the overflow-free forward-elimination + backward-substitution sweep into a
        ``Real``-polymorphic Loopty ``@kernel`` writing ``out[i, 0..max_order]``.
 
@@ -1913,7 +1953,7 @@ def olver_recurrence(
         )
 
     samples = [dom_lo] if dom_lo == dom_hi else _sample_interval(dom_lo, dom_hi, 32)
-    olver_N, certified_err = _olver_find_truncation(
+    olver_N, estimated_err = _olver_find_truncation(
         a_fn, b_fn, m, samples, y0_fn if normalization == "y0" else None, tol_val, max_N
     )
     # Add 2 extra guard steps for Neumann ratio stability when close to roots
@@ -2003,16 +2043,18 @@ def olver_recurrence(
         f"series:olver:{name}:M{m}:N{n_trunc}",
         "olver-truncation-bound",
         (
-            f"Olver BVP algorithm on [{dom_lo}, {dom_hi}] determined truncation index "
-            f"N={olver_N} (kernel N={n_trunc}) with certified error "
-            f"<= {certified_err:.3e} <= {tol_val:.3e}"
+            f"Olver's formula puts the truncation error at N={olver_N} at "
+            f"{estimated_err:.3e} <= {tol_val:.3e}, at {len(samples)} points of "
+            f"[{dom_lo}, {dom_hi}] in floating point: an estimate over the interval, "
+            f"and no bound (the kernel uses N={n_trunc})"
         ),
-        status_name="proved",
+        status_name="tested",
+        decided_by="sample points",
         provenance={
             "max_order": m,
             "olver_N": olver_N,
             "kernel_N": n_trunc,
-            "certified_error": certified_err,
+            "estimated_error": estimated_err,
             "tol": tol_val,
             "normalization": normalization,
         },
@@ -2021,8 +2063,8 @@ def olver_recurrence(
     return SeriesDerivationResult(
         kernel=olver_kernel,
         tier="ACCURACY_RESCUE",
-        verified=ok and certified_err <= tol_val,
-        max_error_bound=certified_err,
+        verified=ok and estimated_err <= tol_val,
+        max_error_bound=estimated_err,
         ledger_facts=all_facts,
         metadata={
             "max_order": m,
@@ -2187,10 +2229,11 @@ def agm_reduce(
         f"series:agm:{kern_name}:s{n_steps}",
         "agm-quadratic-convergence",
         (
-            f"Gauss AGM ({n_steps} steps) achieves certified relative truncation bound "
-            f"{rel_bound:.3e} for initial ratio <= {max_ratio:g}"
+            f"{n_steps} steps of the arithmetic-geometric mean leave a relative "
+            f"truncation error of at most {rel_bound:.3e} for a first ratio of at most "
+            f"{max_ratio:g}"
         ),
-        status_name="proved",
+        reason="by the inequality between the means, computed in floating point",
         provenance={"steps": n_steps, "max_ratio": max_ratio, "rel_bound": rel_bound},
     )
     ok, all_facts = _verify_kernel_isl(agm_kernel, extra_facts=(fact,))
@@ -2303,10 +2346,10 @@ def carlson_rf(
         f"series:carlson_rf:{name}:s{n_steps}",
         "carlson-duplication-bound",
         (
-            f"Carlson R_F duplication ({n_steps} steps + 7th-order tail) has certified "
-            f"relative error <= {rel_bound:.3e} for aspect ratio <= {max_ratio:g}"
+            f"{n_steps} steps of Carlson's duplication and the series give R_F "
+            f"within a relative {rel_bound:.3e} for an aspect ratio of at most "
+            f"{max_ratio:g}"
         ),
-        status_name="proved",
         provenance={"steps": n_steps, "max_ratio": max_ratio, "rel_bound": rel_bound},
     )
     ok, all_facts = _verify_kernel_isl(rf_kernel, extra_facts=(fact,))
@@ -2388,9 +2431,8 @@ def real_fft_pack(
     fact = _make_fact(
         f"series:real_fft_pack:{name}",
         "hermitian-symmetry-dft",
-        "Exact N-point real DFT <-> N/2-point complex DFT packing "
-        "via Hermitian symmetry (NR §12.3.2)",
-        status_name="proved",
+        "the two kernels give the DFT of N real numbers from one of N/2 complex "
+        "numbers, by its Hermitian symmetry (NR §12.3.2)",
         provenance={"theorem": "hermitian_symmetry_half_size_real_dft"},
     )
     ok_p, facts_p = _verify_kernel_isl(pack_kernel)
@@ -2462,8 +2504,8 @@ def two_real_fft(
     fact = _make_fact(
         f"series:two_real_fft:{name}",
         "hermitian-symmetry-two-real-dft",
-        "Exact 2-for-1 real DFT packing via Hermitian symmetry (NR §12.3.1)",
-        status_name="proved",
+        "the two kernels give the DFTs of two real sequences from one of a complex "
+        "sequence, by its Hermitian symmetry (NR §12.3.1)",
         provenance={"theorem": "hermitian_symmetry_two_real_dft"},
     )
     ok_p, facts_p = _verify_kernel_isl(pack_kernel)
@@ -2664,10 +2706,10 @@ def de_quadrature(
         f"series:de_quad:{name}:n{m}",
         "de-tanh-sinh-quadrature",
         (
-            f"Double-exponential Tanh-Sinh quadrature on [{a}, {b}] with {m} nodes "
-            f"(t_max={t_max}, boundary weight={tail_weight:.3e})"
+            f"the tanh-sinh rule with {m} nodes on [{a}, {b}] (t_max={t_max}) gives "
+            f"the integral to about its last weight, {tail_weight:.3e}"
         ),
-        status_name="proved",
+        reason="the error depends on the integrand, which nothing here looks at",
         provenance={
             "domain": (a, b),
             "n_nodes": m,

@@ -372,7 +372,24 @@ def _rests_on(made: loopty.Derivation, known: str) -> None:
     report = made.audit()
     assert report.refuted_count == 0
     assert not report.all_proved
-    assert f"no ({known})" in made.explain()
+    assert made.steps[-1].evidence == known
+    assert known in made.explain()
+
+
+def _audited(made: loopty.Derivation) -> str:
+    """What the last step of ``made`` says it knows, after an audit it passes.
+
+    The status is that of the weakest fact about the numbers, and nothing below
+    ``decided`` lets the report say that all is proved.
+    """
+    report = made.audit()
+    assert report.refuted_count == 0
+    if not made.steps:
+        return "proved" if report.all_proved else "open"
+    evidence = made.steps[-1].evidence
+    assert not report.all_proved
+    assert evidence in made.explain()
+    return evidence
 
 
 def test_verb_evaluate_all_methods() -> None:
@@ -404,23 +421,23 @@ def test_verb_evaluate_all_methods() -> None:
     d_hd = derive(_seed_kernel).evaluate(
         [1.0, -2.0, 3.0, 0.5], method="horner_with_derivs", order=2
     )
-    assert d_hd.audit().all_proved
+    assert _audited(d_hd) == "assumed"
     assert d_hd.soundness_tier is SoundnessTier.EXACT
 
     d_lentz = derive(_seed_kernel).evaluate("exp1", method="lentz", steps=12)
-    assert d_lentz.audit().all_proved
+    assert _audited(d_lentz) == "assumed"
 
     # Wave E: barycentric
     d_bary = derive(_seed_kernel).evaluate(
         "out", method="barycentric", weights="chebyshev_2nd", n=8
     )
-    assert d_bary.audit().all_proved
+    assert _audited(d_bary) == "assumed"
 
     # Wave B: decasteljau
     d_decast = derive(_poly_sum_kernel).evaluate(
         "out", method="decasteljau", degree=4, from_monomial=True
     )
-    _rests_on(d_decast, "assumed")
+    _rests_on(d_decast, "tested")
 
 
 # ---------------------------------------------------------------------------
@@ -432,12 +449,12 @@ def test_verb_recurrence_all_solvers() -> None:
     d_auto = derive(_cos_table_kernel).recurrence(
         "tbl", "k", family=FourierCosSin, solver="auto"
     )
-    assert d_auto.audit().all_proved
+    assert _audited(d_auto) == "tested"
 
     d_up = derive(_bessel_i_kernel).recurrence(
         "out", "k", family=MonomialPower, solver="up"
     )
-    assert d_up.audit().all_proved
+    assert _audited(d_up) == "tested"
 
     # Miller / down on SphericalBesselI
     d_miller = derive(_sph_bessel_i_kernel).recurrence(
@@ -447,7 +464,7 @@ def test_verb_recurrence_all_solvers() -> None:
         solver="miller",
         domain=(0.5, 10.0),
     )
-    assert d_miller.audit().all_proved
+    assert _audited(d_miller) == "tested"
 
     # Wave D: Olver BVP
     d_olver = derive(_seed_kernel).recurrence(
@@ -457,14 +474,14 @@ def test_verb_recurrence_all_solvers() -> None:
         domain=(0.5, 4.0),
         tol=1e-10,
     )
-    assert d_olver.audit().all_proved
+    assert _audited(d_olver) == "tested"
 
     # Wave C: PDE-Taylor symbolic recurrence (requires optional sympy)
     if importlib.util.find_spec("sympy") is not None:
         d_pde = derive(_seed_kernel).recurrence(
             "laplace_3d", solver="pde_taylor", order=3
         )
-        assert d_pde.audit().all_proved
+        assert _audited(d_pde) == "tested"
         assert "pde_result" in d_pde.metadata
         assert "ring_buffer_hint" in d_pde.metadata
 
@@ -484,7 +501,7 @@ def test_verb_stabilize_all_methods() -> None:
     # Auto on clean kernel is a safe no-op
     d_noop = derive(_seed_kernel).stabilize()
     assert len(d_noop.steps) == 0
-    assert d_noop.audit().all_proved
+    assert _audited(d_noop) == "proved"
 
     # Explicit cancellation & kahan_fma
     _rests_on(
@@ -492,10 +509,8 @@ def test_verb_stabilize_all_methods() -> None:
         "tested",
     )
     assert (
-        derive(_cancel_and_dop_kernel)
-        .stabilize("y2", method="kahan_fma")
-        .audit()
-        .all_proved
+        _audited(derive(_cancel_and_dop_kernel).stabilize("y2", method="kahan_fma"))
+        == "tested"
     )
 
     # Compensated sum (via verb AND direct shortcut)
@@ -503,46 +518,46 @@ def test_verb_stabilize_all_methods() -> None:
         d_cs = derive(_row_sum_kernel).stabilize(
             "out", method="compensated_sum", scheme=scheme
         )
-        assert d_cs.audit().all_proved
+        assert _audited(d_cs) == "tested"
     d_klein = derive(_row_sum_kernel).compensated_sum("out", method="klein")
-    assert d_klein.audit().all_proved
+    assert _audited(d_klein) == "tested"
 
     # Dot2, cody_waite, double_double
-    assert derive(_dot_kernel).stabilize("out", method="dot2").audit().all_proved
+    assert _audited(derive(_dot_kernel).stabilize("out", method="dot2")) == "tested"
     assert (
-        derive(_trig_kernel).stabilize("out", method="cody_waite").audit().all_proved
+        _audited(derive(_trig_kernel).stabilize("out", method="cody_waite"))
+        == "assumed"
     )
     assert (
-        derive(_row_sum_kernel)
-        .stabilize("out", method="double_double")
-        .audit()
-        .all_proved
+        _audited(derive(_row_sum_kernel).stabilize("out", method="double_double"))
+        == "tested"
     )
 
     # Wave E: shewchuk, log_semiring, qr
     assert (
-        derive(_seed_kernel)
-        .stabilize("orient2d", method="shewchuk")
-        .audit()
-        .all_proved
+        _audited(derive(_seed_kernel).stabilize("orient2d", method="shewchuk"))
+        == "assumed"
     )
     assert (
-        derive(_log_semi_kernel)
-        .stabilize("out", method="log_semiring", mode="logsumexp")
-        .audit()
-        .all_proved
+        _audited(
+            derive(_log_semi_kernel).stabilize(
+                "out", method="log_semiring", mode="logsumexp"
+            )
+        )
+        == "assumed"
     )
-    assert derive(_seed_kernel).stabilize("A", method="qr").audit().all_proved
+    assert _audited(derive(_seed_kernel).stabilize("A", method="qr")) == "assumed"
 
     # Wave B tricks: welford, online_softmax, erfcx, kahan_angle/heron, stable_givens
     assert (
-        derive(_variance_kernel).stabilize("var", method="welford").audit().all_proved
+        _audited(derive(_variance_kernel).stabilize("var", method="welford"))
+        == "tested"
     )
     _rests_on(
         derive(_softmax_kernel).stabilize("out", method="online_softmax"),
         "tested",
     )
-    assert derive(_erfcx_kernel).stabilize("out", method="erfcx").audit().all_proved
+    assert _audited(derive(_erfcx_kernel).stabilize("out", method="erfcx")) == "tested"
     _rests_on(derive(_angle_kernel).stabilize("out", method="kahan_angle"), "tested")
     _rests_on(derive(_heron_kernel).stabilize("out", method="kahan_heron"), "tested")
     _rests_on(derive(_givens_kernel).stabilize("c", method="stable_givens"), "tested")
@@ -594,7 +609,7 @@ def test_verb_approximate_all_methods_and_mandatory_tol() -> None:
         steps=2,
         domain=(0.5, 2.0),
     )
-    assert d_newt.audit().all_proved
+    assert _audited(d_newt) == "tested"
 
     d_hal = derive(_rcp_kernel).approximate(
         "out",
@@ -604,7 +619,7 @@ def test_verb_approximate_all_methods_and_mandatory_tol() -> None:
         steps=2,
         domain=(0.5, 2.0),
     )
-    assert d_hal.audit().all_proved
+    assert _audited(d_hal) == "tested"
 
     # Economize
     coeffs = [1.0 / math.factorial(k) for k in range(12)]
@@ -617,7 +632,7 @@ def test_verb_approximate_all_methods_and_mandatory_tol() -> None:
     d_stitch = derive(_seed_kernel).approximate(
         "erfc", tol=1e-11, method="stitch", domain=(0.0, 10.0)
     )
-    assert d_stitch.audit().all_proved
+    assert _audited(d_stitch) == "tested"
 
     # Exact Tier 1 base_change & strength_reduce
     d_bc = derive(_exp_kernel).approximate("out", method="base_change")
@@ -645,7 +660,7 @@ def test_verb_factor_all_methods() -> None:
     d_cs = derive(_complex_scale_kernel).factor(method="complex_split")
     assert d_cs.audit().refuted_count == 0
     assert not d_cs.audit().all_proved  # its formulas are tested
-    assert "no (tested)" in d_cs.explain()
+    assert "tested" in d_cs.explain()
 
     # Wave B tricks: gauss_3m, winograd, karatsuba, butterfly
     d_3m = derive(_complex_mul_real_kernel).factor("cr", method="gauss_3m")
@@ -658,41 +673,40 @@ def test_verb_factor_all_methods() -> None:
     _rests_on(derive(_wht8_kernel).factor("out", method="butterfly", size=8), "assumed")
 
     # Wave D: real_fft, two_real_fft
-    assert derive(_seed_kernel).factor(method="real_fft").audit().all_proved
-    assert derive(_seed_kernel).factor(method="two_real_fft").audit().all_proved
+    assert _audited(derive(_seed_kernel).factor(method="real_fft")) == "assumed"
+    assert _audited(derive(_seed_kernel).factor(method="two_real_fft")) == "assumed"
 
     # Wave F: dct_via_fft, bluestein, wavelet_lifting, addition_theorem, regge_racah
+    assert _audited(derive(_seed_kernel).factor(method="dct_via_fft", n=8)) == "assumed"
+    assert _audited(derive(_seed_kernel).factor(method="bluestein", n=7)) == "assumed"
     assert (
-        derive(_seed_kernel).factor(method="dct_via_fft", n=8).audit().all_proved
+        _audited(derive(_seed_kernel).factor(method="wavelet_lifting", family="db2"))
+        == "assumed"
     )
     assert (
-        derive(_seed_kernel).factor(method="bluestein", n=7).audit().all_proved
+        _audited(
+            derive(_seed_kernel).factor(
+                method="addition_theorem", theorem="legendre_3d", order=6
+            )
+        )
+        == "assumed"
     )
-    assert (
-        derive(_seed_kernel)
-        .factor(method="wavelet_lifting", family="db2")
-        .audit()
-        .all_proved
-    )
-    assert (
-        derive(_seed_kernel)
-        .factor(method="addition_theorem", theorem="legendre_3d", order=6)
-        .audit()
-        .all_proved
-    )
-    assert derive(_seed_kernel).factor(method="regge_racah").audit().all_proved
+    assert _audited(derive(_seed_kernel).factor(method="regge_racah")) == "assumed"
 
     # Wave E: christoffel_darboux
     assert (
-        derive(_seed_kernel)
-        .factor("legendre", method="christoffel_darboux", degree=6)
-        .audit()
-        .all_proved
+        _audited(
+            derive(_seed_kernel).factor(
+                "legendre", method="christoffel_darboux", degree=6
+            )
+        )
+        == "tested"
     )
 
     # Wave B accuracy: ozaki
     assert (
-        derive(_dot_kernel).factor("out", method="ozaki", slices=4).audit().all_proved
+        _audited(derive(_dot_kernel).factor("out", method="ozaki", slices=4))
+        == "tested"
     )
 
 
@@ -704,19 +718,23 @@ def test_verb_factor_all_methods() -> None:
 def test_verb_accelerate_all_methods() -> None:
     for m in ("auto", "euler", "aitken", "wynn", "levin_u", "richardson"):
         d = derive(_seed_kernel).accelerate("S", method=m, n_terms=8)
-        assert d.audit().all_proved
+        assert _audited(d) == "assumed"
 
     assert (
-        derive(_seed_kernel)
-        .accelerate("S", method="euler_maclaurin", mode="zeta", cutoff=8, order=4)
-        .audit()
-        .all_proved
+        _audited(
+            derive(_seed_kernel).accelerate(
+                "S", method="euler_maclaurin", mode="zeta", cutoff=8, order=4
+            )
+        )
+        == "assumed"
     )
     assert (
-        derive(_seed_kernel)
-        .accelerate("S", method="poisson_ewald", mode="theta3_modular")
-        .audit()
-        .all_proved
+        _audited(
+            derive(_seed_kernel).accelerate(
+                "S", method="poisson_ewald", mode="theta3_modular"
+            )
+        )
+        == "assumed"
     )
 
 
@@ -736,25 +754,19 @@ def test_verb_reduce_domain_all_rules() -> None:
         "exp_scale",
     ):
         d = derive(_seed_kernel).reduce_domain("f", rule=r)
-        assert d.audit().all_proved
+        assert _audited(d) == "assumed"
 
     assert (
-        derive(_seed_kernel)
-        .reduce_domain("K", rule="agm", steps=5)
-        .audit()
-        .all_proved
+        _audited(derive(_seed_kernel).reduce_domain("K", rule="agm", steps=5))
+        == "assumed"
     )
     assert (
-        derive(_seed_kernel)
-        .reduce_domain("RF", rule="carlson", steps=4)
-        .audit()
-        .all_proved
+        _audited(derive(_seed_kernel).reduce_domain("RF", rule="carlson", steps=4))
+        == "assumed"
     )
     assert (
-        derive(_trig_kernel)
-        .reduce_domain("out", rule="cody_waite")
-        .audit()
-        .all_proved
+        _audited(derive(_trig_kernel).reduce_domain("out", rule="cody_waite"))
+        == "assumed"
     )
 
 
@@ -777,7 +789,7 @@ def test_verb_solve_structured_all_structures() -> None:
         "iterative_refine",
     ):
         d = derive(_seed_kernel).solve_structured("A", structure=s)
-        assert d.audit().all_proved
+        assert _audited(d) == "assumed"
 
 
 # ---------------------------------------------------------------------------
@@ -793,44 +805,47 @@ def test_verb_integrate_and_parallelize_math_all_methods() -> None:
         domain=(-1.0, 1.0),
         n_nodes=25,
     )
-    assert d_de.audit().all_proved
+    assert _audited(d_de) == "assumed"
 
     assert (
-        derive(_seed_kernel)
-        .integrate("legendre", method="golub_welsch", n=6)
-        .audit()
-        .all_proved
+        _audited(derive(_seed_kernel).integrate("legendre", method="golub_welsch", n=6))
+        == "tested"
     )
     for m in ("filon", "levin"):
         assert (
-            derive(_seed_kernel)
-            .integrate("I", method=m, num_nodes=12)
-            .audit()
-            .all_proved
+            _audited(derive(_seed_kernel).integrate("I", method=m, num_nodes=12))
+            == "assumed"
         )
     assert (
-        derive(_seed_kernel)
-        .integrate("I", method="singularity_subtract", kernel_kind="log")
-        .audit()
-        .all_proved
+        _audited(
+            derive(_seed_kernel).integrate(
+                "I", method="singularity_subtract", kernel_kind="log"
+            )
+        )
+        == "assumed"
     )
     for m in ("verlet", "strang", "yoshida4", "adi", "phase_amplitude"):
-        assert derive(_seed_kernel).integrate("y", method=m).audit().all_proved
+        assert _audited(derive(_seed_kernel).integrate("y", method=m)) == "assumed"
 
     # parallelize_math
     for m in ("counter_rng", "sobol_gray", "montgomery", "bit_reversal"):
-        assert derive(_seed_kernel).parallelize_math("p", method=m).audit().all_proved
+        assert (
+            _audited(derive(_seed_kernel).parallelize_math("p", method=m))
+            == "assumed"
+        )
     assert (
-        derive(_seed_kernel)
-        .parallelize_math("p", method="sorting_network", n=8)
-        .audit()
-        .all_proved
+        _audited(
+            derive(_seed_kernel).parallelize_math("p", method="sorting_network", n=8)
+        )
+        == "assumed"
     )
     assert (
-        derive(_seed_kernel)
-        .parallelize_math("p", method="branchless_bsearch", size=16)
-        .audit()
-        .all_proved
+        _audited(
+            derive(_seed_kernel).parallelize_math(
+                "p", method="branchless_bsearch", size=16
+            )
+        )
+        == "assumed"
     )
     _rests_on(
         derive(_morton_seed).parallelize_math("out", method="morton_encode", dims=2),
@@ -862,7 +877,7 @@ def test_rules_pipe_immutability_explain_and_audit() -> None:
 
     # Readable explain table
     table = d_final.explain()
-    for col in ("Step", "Method", "Tier", "Verified", "Max Error Bound", "Notes"):
+    for col in ("Step", "Method", "Tier", "Evidence", "Max Error Bound", "Notes"):
         assert col in table
     assert "ACCURACY_RESCUE" in table
     assert "0 steps" in d0.explain()
@@ -967,7 +982,7 @@ def test_end_to_end_derive_clenshaw_ring_buffer_compile_c() -> None:
         .stabilize()
         .evaluate("out", axis="k", method="clenshaw", family=FourierCosSin)
     )
-    assert d.audit().all_proved
+    assert _audited(d) == "tested"
     sched = d.schedule().ring_buffer("u", "t", mode="registers")
     compiled = sched.compile_c()
 
@@ -988,7 +1003,7 @@ def test_end_to_end_derive_clenshaw_compile_c() -> None:
         .stabilize()
         .evaluate("out", axis="k", method="clenshaw", family=FourierCosSin)
     )
-    assert d.audit().all_proved
+    assert _audited(d) == "tested"
     compiled = d.schedule().compile_c()
 
     rng = np.random.default_rng(99)

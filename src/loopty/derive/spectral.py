@@ -8,7 +8,7 @@ Recipes* (3rd Ed., Ch. 4, 12, 13):
 - :func:`poisson_ewald_split`: Jacobi modular transformation ``tau -> -1/tau``
   and ``SL(2, Z)`` fundamental-domain reduction for theta series
   (``theta_3(z|tau)`` reaches FP64 in 3--4 terms everywhere) plus 1D/3D Ewald
-  Gaussian lattice splitting with certified tail bounds.
+  Gaussian lattice splitting with tail bounds.
 - :func:`functional_reduce`: Declarative algebraic domain reductions:
   Kummer's first transformation ``M(a, b, z) = exp(z) M(b - a, b, -z)``,
   Pfaff/Euler/Möbius maps for ``_2F_1``, Gamma reflection & Legendre
@@ -20,15 +20,18 @@ Recipes* (3rd Ed., Ch. 4, 12, 13):
   factorizations for Haar, CDF 5/3 (integer-reversible), Daubechies D4
   (``db2``), and CDF 9/7, with exact forward and inverse kernels.
 - :func:`euler_maclaurin`: Sum-to-integral + Bernoulli endpoint corrections
-  (and alternating Boole--Euler variant) with certified Peano remainder bound.
+  (and alternating Boole--Euler variant) with a Peano remainder bound.
 - :func:`oscillatory_quadrature`: Filon--Clenshaw--Curtis and Levin collocation
   for ``int_a^b f(x) exp(i omega g(x)) dx`` at O(1) nodes independent of
   frequency ``omega``.
 - :func:`addition_theorem_factor`: 2D Graf/Bessel and 3D Legendre/spherical-
-  harmonic addition-theorem separation reducing ``O(N^2) -> O(p N)`` with
-  certified multipole truncation bound.
+  harmonic addition-theorem separation reducing ``O(N^2) -> O(p N)`` with a
+  multipole truncation bound.
 - :func:`regge_racah_fold`: 72-symmetry Regge canonicalization of Wigner ``3j``
   symbols + Schulten--Gordon midpoint-matched bidirectional 3-term recurrence.
+
+isl checks the indexing of these kernels. The identities and the error bounds are taken
+from the literature: nothing here checks them, and their facts say ``assumed``.
 """
 
 from __future__ import annotations
@@ -312,7 +315,7 @@ def poisson_ewald_split(
     """Derive a dual-space Poisson / Jacobi modular / Ewald splitting kernel.
 
     Implements DLMF Ch. 1 (§1.8(iv)), Ch. 20 (§20.7), Ch. 21 (§21.5), and
-    Ch. 23 (§23.15) at soundness tier ``BoundedApprox`` with a certified
+    Ch. 23 (§23.15) at soundness tier ``BoundedApprox`` with a
     super-exponential tail bound.
     """
     if mode == "theta3_modular":
@@ -329,7 +332,7 @@ def poisson_ewald_split(
         bound = max(tail_direct, tail_dual)
         stmt = (
             f"Jacobi modular transform tau -> -1/tau guarantees |q| <= exp(-pi) "
-            f"so {num_terms}-term sum has certified tail bound <= {bound:.2e}"
+            f"so {num_terms}-term sum leaves a tail of at most {bound:.2e}"
         )
         summary = (
             f"Jacobi theta_3 modular dual-space kernel ({num_terms} terms, "
@@ -378,7 +381,7 @@ def poisson_ewald_split(
         bound = float(real_tail + rec_tail)
         stmt = (
             f"3D Ewald Gaussian splitting (L={box_length}, alpha={alpha}, "
-            f"n_cut={n_cut}, k_cut={k_cut}) with certified tail <= {bound:.2e}"
+            f"n_cut={n_cut}, k_cut={k_cut}) with a tail of at most {bound:.2e}"
         )
         summary = (
             f"3D Ewald real+reciprocal+self Coulomb kernel (tail <= {bound:.2e})"
@@ -1702,7 +1705,7 @@ def euler_maclaurin(
     n_min: float = 10.0,
 ) -> DerivedKernel:
     """Derive an Euler--Maclaurin (or Boole--Euler) summation kernel with a
-    certified Peano remainder bound.
+    Peano remainder bound.
 
     Precomputed Bernoulli/Boole coefficient array is returned in
     ``result.auxiliary["coeffs"]``.
@@ -1730,8 +1733,8 @@ def euler_maclaurin(
             poch *= s_min + r
         bound = (b_m / math.factorial(m2)) * poch * (cutoff ** (-(s_min + m2 - 1)))
         stmt = (
-            f"Euler-Maclaurin zeta(s,a) (N={cutoff}, m={order}) certified Peano "
-            f"remainder <= {bound:.2e} for s >= {s_min}, a >= 1"
+            f"Euler-Maclaurin zeta(s,a) (N={cutoff}, m={order}) has a Peano "
+            f"remainder of at most {bound:.2e} for s >= {s_min}, a >= 1"
         )
         summary = (
             f"Euler-Maclaurin Hurwitz/Riemann zeta kernel (N={cutoff}, m={order})"
@@ -1747,8 +1750,8 @@ def euler_maclaurin(
         b_m = abs(_BERNOULLI_EVEN[order - 1])
         bound = (b_m / m2) * (n_min ** (-m2))
         stmt = (
-            f"Euler-Maclaurin harmonic H_n (m={order}) certified Peano "
-            f"remainder <= {bound:.2e} for n >= {n_min}"
+            f"Euler-Maclaurin harmonic H_n (m={order}) has a Peano "
+            f"remainder of at most {bound:.2e} for n >= {n_min}"
         )
         summary = f"Euler-Maclaurin harmonic number kernel (m={order})"
         eff_cutoff = int(cutoff)
@@ -1774,8 +1777,8 @@ def euler_maclaurin(
             * (eff_cutoff ** (-(s_min + m2 - 1)))
         )
         stmt = (
-            f"Boole-Euler alternating sum (N={eff_cutoff}, m={order}) certified "
-            f"remainder <= {bound:.2e} for s >= {s_min}, a >= 1"
+            f"Boole-Euler alternating sum (N={eff_cutoff}, m={order}) has a "
+            f"remainder of at most {bound:.2e} for s >= {s_min}, a >= 1"
         )
         summary = (
             f"Boole-Euler alternating summation kernel (N={eff_cutoff}, m={order})"
@@ -2409,7 +2412,7 @@ def addition_theorem_factor(
 
     Implements DLMF Ch. 10 (§10.23, Graf) and Ch. 14 (§14.18, §14.30, 3D
     Legendre/spherical-harmonic) at soundness tier ``BoundedApprox`` with a
-    certified multipole truncation bound.
+    multipole truncation bound.
     """
     if order < 1:
         raise ValueError(f"order must be >= 1, got {order}")
@@ -2449,7 +2452,7 @@ def addition_theorem_factor(
         bound = float(4.0 * tail_term * tail_term)
         stmt = (
             f"2D Graf Bessel addition theorem (p={order}) cuts O(NS*NT) -> "
-            f"O(p*(NS+NT)) with certified tail <= {bound:.2e} for k*r <= {max_kr}"
+            f"O(p*(NS+NT)) with a tail of at most {bound:.2e} for k*r <= {max_kr}"
         )
         summary = f"2D Graf/Bessel addition-theorem separation (p={order})"
         meta = {

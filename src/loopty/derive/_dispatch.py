@@ -21,6 +21,7 @@ from loopty.derive._core import (
     ErrorBound,
     SoundnessTier,
 )
+from loopty.derive._evidence import bound_fact, weakest_evidence
 
 if TYPE_CHECKING:
     pass
@@ -59,7 +60,10 @@ _KNOWN_SHEWCHUK_PREDICATES = frozenset(
     {"orient2d", "orient3d", "incircle", "insphere"}
 )
 
-_VERIFIED_STATUSES = frozenset({"decided", "proved", "certified", "verified"})
+#: The statuses of lanky that a step may have and pass an audit.
+_AUDITED_STATUSES = frozenset(
+    {"assumed", "tested", "runtime-checked", "decided", "proved", "certified"}
+)
 
 
 def _normalize_tier(raw: Any) -> SoundnessTier:
@@ -194,7 +198,7 @@ def ingest_result(
         tier = SoundnessTier.EXACT
         verified = bool(getattr(cert, "verified", False))
         max_err = None
-        facts = ()
+        facts = tuple(getattr(cert, "ledger_facts", ()))
         op = getattr(result, "operator", None)
         op_name = getattr(op, "name", "pde")
         pde_dim = getattr(result, "dim", "?")
@@ -203,11 +207,8 @@ def ingest_result(
             f"PDE Taylor recurrence for {op_name} (dim={pde_dim}, order={pde_ord})"
         )
         domain_str = ""
-        proof_mode = (
-            "lean"
-            if getattr(cert, "lean_certificate", None) is not None
-            else "cas"
-        )
+        # lanky.induction may have found a certificate, but Lean does not run here
+        proof_mode = "cas"
         extra_meta["pde_result"] = result
         rb_hint = getattr(result, "ring_buffer_hint", None)
         if isinstance(rb_hint, Mapping):
@@ -220,7 +221,7 @@ def ingest_result(
 
     if not verified:
         raise DerivationRefusal(
-            f"{step_name} failed mathematical or ISL verification"
+            f"{step_name} failed a check of its numbers or of its indexing"
         )
 
     eb: ErrorBound | None = None
@@ -234,28 +235,32 @@ def ingest_result(
         ):
             raise DerivationRefusal(
                 f"{step_name} has tier=BOUNDED_APPROX without a finite "
-                f"non-negative certified error bound (got {max_err!r})"
+                f"non-negative error bound (got {max_err!r})"
             )
         bound_val = float(max_err)
         if tol is not None and bound_val > float(tol):
             raise DerivationRefusal(
-                f"{step_name} certified error {bound_val:.3e} exceeds "
+                f"{step_name} error {bound_val:.3e} exceeds "
                 f"requested tol={float(tol):.3e}"
             )
         report = extra_meta.get("higham_report", {})
         err_mode = str(
             extra_meta.get("error_mode", report.get("error_mode", "abs"))
         ).lower()
+        own = bound_fact(facts)
+        known = "assumed" if own is None else own.status.value
         if err_mode == "rel":
-            eb = ErrorBound(max_rel=bound_val, domain=domain_str, notes=summary)
+            eb = ErrorBound(
+                max_rel=bound_val, domain=domain_str, notes=summary, evidence=known
+            )
         else:
             eb = ErrorBound(
                 max_abs=bound_val, domain=domain_str, notes=summary,
                 per=str(report.get("bound_per", "")),
+                evidence=known,
             )
 
-    status = "certified" if tier is SoundnessTier.BOUNDED_APPROX else "proved"
-    status = _least_known(facts) or status
+    status, heuristic = weakest_evidence(facts)
     step_meta: dict[str, Any] = {"verb": verb, "method": method}
     if tol is not None:
         step_meta["tol"] = float(tol)
@@ -273,6 +278,7 @@ def ingest_result(
         facts=facts,
         error_bound=eb,
         metadata=step_meta,
+        heuristic=heuristic,
     )
     return deriv._with_step(
         new_term,
@@ -282,16 +288,6 @@ def ingest_result(
     )
 
 
-def _least_known(facts: tuple[Any, ...]) -> str | None:
-    """``assumed`` or ``tested`` where a transform's own fact is no more than that."""
-    from lanky.ledger import Status
-
-    own = {f.status for f in facts if f.kind in ("derive-transform", "derive-cells")}
-    if Status.ASSUMED in own:
-        return "assumed"
-    return "tested" if Status.TESTED in own else None
-
-
 # ---------------------------------------------------------------------------
 # Inspection & Audit
 # ---------------------------------------------------------------------------
@@ -299,20 +295,13 @@ def _least_known(facts: tuple[Any, ...]) -> str | None:
 
 def explain_derivation(deriv: Derivation) -> str:
     """Format a readable audit table for all steps in ``deriv``."""
-    headers = ("Step", "Method", "Tier", "Verified", "Max Error Bound", "Notes")
+    headers = ("Step", "Method", "Tier", "Evidence", "Max Error Bound", "Notes")
     rows: list[tuple[str, str, str, str, str, str]] = []
     for idx, step in enumerate(deriv.steps, start=1):
-        verified = "yes" if step.status in _VERIFIED_STATUSES else f"no ({step.status})"
         if step.error_bound is not None:
-            parts: list[str] = []
-            if step.error_bound.max_abs is not None:
-                per = f" * {step.error_bound.per}" if step.error_bound.per else ""
-                parts.append(f"abs<={step.error_bound.max_abs:.2e}{per}")
-            if step.error_bound.max_rel is not None:
-                parts.append(f"rel<={step.error_bound.max_rel:.2e}")
-            err_str = ", ".join(parts)
+            err_str = step.error_bound.text()
         else:
-            err_str = "0 (exact)"
+            err_str = "none claimed"
         method_label = step.name
         if step.target and step.target != "*":
             method_label = f"{step.name}({step.target}" + (
@@ -322,7 +311,7 @@ def explain_derivation(deriv: Derivation) -> str:
         if len(notes) > 72:
             notes = notes[:69] + "..."
         rows.append(
-            (str(idx), method_label, step.tier.value, verified, err_str, notes)
+            (str(idx), method_label, step.tier.value, step.evidence, err_str, notes)
         )
 
     if not rows:
@@ -353,7 +342,7 @@ def audit_derivation(
     check_dead_rows: bool = False,
     dtype: Any | None = None,
 ) -> DerivationReport:
-    """Audit all ledger facts, certified bounds, and optional operator conditioning.
+    """Audit all ledger facts, error bounds, and optional operator conditioning.
 
     A step that is only tested, such as ``split_complex``, or that rests on an
     assumption is no failure. The report has ``all_proved`` false then, and
@@ -376,16 +365,16 @@ def audit_derivation(
         )
 
     for step in report.steps:
-        if step.status not in {*_VERIFIED_STATUSES, "tested", "assumed"}:
+        if step.status not in _AUDITED_STATUSES:
             raise DerivationRefusal(
-                f"Derivation audit failed: step {step.name!r} has unverified "
-                f"status {step.status!r}"
+                f"Derivation audit failed: step {step.name!r} has the "
+                f"status {step.status!r}, which is none of lanky's"
             )
         if step.tier is SoundnessTier.BOUNDED_APPROX:
             if step.error_bound is None:
                 raise DerivationRefusal(
                     f"Derivation audit failed: BOUNDED_APPROX step {step.name!r} "
-                    "is missing a certified ErrorBound"
+                    "is missing an ErrorBound"
                 )
             tol = step.metadata.get("tol")
             if tol is not None:

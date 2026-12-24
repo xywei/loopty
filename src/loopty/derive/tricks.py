@@ -1,4 +1,4 @@
-"""High-impact cross-domain verified mathematical & numerical tricks.
+"""High-impact cross-domain mathematical & numerical tricks.
 
 Curated gems spanning ML/statistics, signal/algebra, computational geometry,
 graphics/CAD, robotics/linear algebra, spatial hashing/FMM, and finance:
@@ -622,15 +622,14 @@ def welford_variance(
         higham_report=higham,
         statement=(
             f"welford_variance(ddof={ddof}) replaced two-moment variance with "
-            "single-pass Welford recurrence (eliminating O(kappa^2) cancellation)"
+            "the single-pass Welford recurrence, the same over R"
         ),
-        decided_by="isl+higham",
         provenance={"ddof": ddof, "input": input_arr, "output": out_arr},
     )
 
 
 def chan_parallel_merge(kernel: Any = None) -> DerivedResult:
-    """Build a verified Chan-Golub-LeVeque parallel variance block combiner kernel.
+    """Build a Chan-Golub-LeVeque parallel variance block combiner kernel.
 
     Merges arrays of block statistics ``(n_a, mean_a, m2_a)`` and
     ``(n_b, mean_b, m2_b)`` into ``(n_out, mean_out, m2_out)`` using:
@@ -2891,7 +2890,7 @@ def erfcx_tail_safe(
 
     - For ``x <= crossover`` (default ``4.0``): evaluates ``exp(x * x) * erfc(x)``
       directly (``exp(16) ~ 8.9e6``, zero overflow).
-    - For ``x > crossover``: evaluates a certified degree-(5, 5) rational
+    - For ``x > crossover``: evaluates a degree-(5, 5) rational
       approximant in ``u = crossover / x in (0, 1]`` of
       ``g(u) = x * sqrt(pi) * erfcx(x)``, giving
       ``erfcx(x) = g(u) / (x * sqrt(pi))`` accurate to ``< 1e-13`` relative
@@ -3080,9 +3079,8 @@ def erfcx_tail_safe(
         statement=(
             f"erfcx_tail_safe replaced exp(x^2)*erfc(x) with overflow-free "
             f"rational tail approximation for x > {crossover} "
-            f"(rel err <= {max_rel_err:.2e})"
+            f"(relative error about {max_rel_err:.2e}, estimated at sample points)"
         ),
-        decided_by="isl+higham",
         provenance={"crossover": crossover, "tail_max_rel_err": max_rel_err},
     )
 

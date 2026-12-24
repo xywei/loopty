@@ -55,7 +55,7 @@ def _assert_zero_refuted(sched_or_deriv) -> None:
     if isinstance(sched_or_deriv, Derivation):
         rep = sched_or_deriv.report()
         assert rep.refuted_count == 0
-        assert rep.all_proved
+        assert not rep.all_proved  # nothing here is proved of the numbers
         term = sched_or_deriv.term
     else:
         facts = sched_or_deriv.facts()
@@ -320,7 +320,7 @@ def test_top_level_lazy_exports_and_bounded_approx_contract() -> None:
     assert loopty.derive is derive
     assert loopty.Derivation is Derivation
 
-    # BOUNDED_APPROX requires a mandatory certified ErrorBound
+    # BOUNDED_APPROX requires a mandatory ErrorBound
     with pytest.raises(DerivationRefusal, match="ErrorBound"):
         DerivationStep(
             name="approx_step",
@@ -691,9 +691,16 @@ def test_verify_lean_produces_lanky_induction_certificates() -> None:
         ),
     ):
         _assert_zero_refuted(d_obj)
-        fact = d_obj.facts[-1]
+        fact = next(
+            f for f in d_obj.facts if "lanky_certificate_uses" in f.provenance
+        )
         assert fact.provenance["lanky_certificate_uses"] >= 2
         assert isinstance(fact.provenance["lanky_induction_certificate"], list)
+        # the cases Lean would be asked about were found, and Lean was not asked
+        assert fact.provenance["lean_ran"] is False
+        assert "lean" not in fact.decided_by.lower()
+        assert fact.status is Status.DECIDED
+        assert fact.is_heuristic  # by SymPy
 
 
 # ---------------------------------------------------------------------------

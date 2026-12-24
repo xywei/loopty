@@ -1,19 +1,22 @@
-"""Tier 3 certified bounded approximations and algebraic strength reduction.
+"""Tier 3 bounded approximations and algebraic strength reduction.
 
-Provides interval-certified polynomial/rational/iterative approximations with
-mandatory worst-case ``L_inf`` error bounds on a declared ``[lo, hi]`` domain,
-plus verified base-change and strength-reduction transforms:
+Provides polynomial/rational/iterative approximations with a mandatory ``L_inf``
+error bound on a declared ``[lo, hi]`` domain, plus base-change and
+strength-reduction transforms:
 
 - :class:`Interval`, :class:`DualInterval`, :func:`certify_max_error`:
   outward-rounded IEEE-754 interval arithmetic with Mean-Value Form adaptive
-  subdivision for mathematically sound ``L_inf`` error certification.
+  subdivision, which encloses the ``L_inf`` error of an approximation in exact
+  arithmetic. It trusts the math library to be within a few units in the last place.
+  Without an interval function, as for a Python callable, the error is estimated from
+  samples instead, and the fact says ``tested``.
 - :func:`newton_refine`: fast initial seed + ``k`` FMA Newton-Raphson or Halley
-  refinement steps for ``rcp``, ``rsqrt``, and ``cbrt`` with certified error.
+  refinement steps for ``rcp``, ``rsqrt``, and ``cbrt`` with an enclosed error.
 - :func:`minimax_approx`: Chebyshev/Remez minimax polynomial synthesis in
-  Horner or Estrin FMA form with certified error ``<= tol`` (clean refusal if
-  ``max_degree`` cannot certify ``tol``).
-- :func:`pade_approx`: rational ``P_m(x) / Q_n(x)`` approximant with certified
-  denominator non-vanishing (``|Q_n(x)| >= delta > 0``) and certified ``L_inf``
+  Horner or Estrin FMA form with an error ``<= tol`` (clean refusal if
+  ``max_degree`` does not reach ``tol``).
+- :func:`pade_approx`: rational ``P_m(x) / Q_n(x)`` approximant with a
+  denominator that does not vanish (``|Q_n(x)| >= delta > 0``) and an ``L_inf``
   error ``<= tol``.
 - :func:`base_change`: exact-over-R base-2 transcendental rewrites
   (``exp -> exp2``, ``pow -> exp2(b * log2(a))``, ``log -> log2 * ln(2)``).
@@ -91,7 +94,7 @@ _GELU_MIN_Y = -0.1700404271894442
 
 
 class ApproximationCertificationError(DerivationError):
-    """Raised when an approximation cannot be certified within ``tol`` or pole-free."""
+    """Raised when an approximation is not shown within ``tol`` or free of poles."""
 
 
 # ---------------------------------------------------------------------------
@@ -496,11 +499,11 @@ def certify_max_error(
 ) -> tuple[float, tuple[float, float]]:
     """Sound Mean-Value Form adaptive interval certification of ``||f - f_tilde||_inf``.
 
-    Returns ``(certified_upper_bound, worst_subinterval)``.
-    Because every subinterval bound is proved by outward-rounded Mean-Value
-    interval arithmetic ``e(x) in e(m) + e'(I) * [-h, h]``, the returned number
-    is a guaranteed mathematical upper bound on
-    ``sup_{x in [lo, hi]} |f(x) - f_tilde(x)|``.
+    Returns ``(upper_bound, worst_subinterval)``. Every subinterval is bounded by
+    outward-rounded Mean-Value interval arithmetic ``e(x) in e(m) + e'(I) * [-h, h]``,
+    so the number bounds ``sup_{x in [lo, hi]} |f(x) - f_tilde(x)|`` in exact
+    arithmetic where ``exact_dual_fn`` encloses ``f``. For the built-in functions that
+    rests on the math library being within the few units the enclosure allows.
     """
     lo, hi = float(domain[0]), float(domain[1])
     if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
@@ -725,7 +728,7 @@ def _build_poly_expr_estrin(
 
 
 # ---------------------------------------------------------------------------
-# 2. newton_refine: Fast Seed + k NR / Halley FMA Steps (Interval-Certified)
+# 2. newton_refine: Fast Seed + k NR / Halley FMA Steps (Interval-Enclosed)
 # ---------------------------------------------------------------------------
 
 
@@ -775,10 +778,10 @@ def newton_refine(
 ) -> DerivedResult:
     """Replace ``rcp``/``rsqrt``/``cbrt`` with seed + ``steps`` NR/Halley FMA steps.
 
-    Certifies the exact worst-case ``L_inf`` error on ``domain`` using outward-rounded
-    Mean-Value Dual-Interval arithmetic. Refuses cleanly via
-    :class:`ApproximationCertificationError` if ``tol`` is provided and cannot
-    be certified after ``steps`` iterations.
+    Encloses the worst ``L_inf`` error on ``domain`` in exact arithmetic by
+    outward-rounded Mean-Value Dual-Interval arithmetic. Refuses cleanly via
+    :class:`ApproximationCertificationError` if ``tol`` is provided and is
+    not reached after ``steps`` iterations.
     """
     if op not in ("rcp", "rsqrt", "cbrt"):
         raise DerivationError(f"op must be 'rcp', 'rsqrt', or 'cbrt'; got {op!r}")
@@ -830,7 +833,7 @@ def newton_refine(
     if tol is not None and cert_bound > tol:
         raise ApproximationCertificationError(
             f"newton_refine(op={op!r}, method={method!r}, steps={steps}) on "
-            f"[{lo}, {hi}] achieved certified L_inf error {cert_bound:.3e} > "
+            f"[{lo}, {hi}] has an L_inf error of up to {cert_bound:.3e} > "
             f"tol={tol:.3e} "
             f"(worst subinterval {worst_iv}); increase steps or seed_degree"
         )
@@ -1002,22 +1005,32 @@ def newton_refine(
         max_error_bound=cert_bound,
         higham_report=higham,
         statement=(
-            f"newton_refine({op}, {method}, steps={steps}) certified L_inf error "
-            f"<= {cert_bound:.3e} on [{lo}, {hi}]"
+            f"{new_term.name} computes {op} by {steps} {method} steps from a seed, on "
+            f"[{lo}, {hi}]"
         ),
-        decided_by="isl+interval",
+        claims=(
+            _error_fact(
+                f"newton_refine({op},{method},steps={steps})",
+                new_term,
+                f"{op} by {steps} {method} steps from a seed",
+                cert_bound,
+                (lo, hi),
+                sampled=False,
+            ),
+        ),
+        adjust=_drawn_inside(arg_expr, (lo, hi)),
+        slack=cert_bound,
         provenance={
             "op": op,
             "method": method,
             "steps": steps,
-            "certified_bound": cert_bound,
         },
         domain=(lo, hi),
     )
 
 
 # ---------------------------------------------------------------------------
-# 3. minimax_approx: Certified Chebyshev/Remez Polynomial Synthesis
+# 3. minimax_approx: Chebyshev/Remez Polynomial Synthesis
 # ---------------------------------------------------------------------------
 
 
@@ -1091,14 +1104,81 @@ def _resolve_approx_func(
     raise DerivationError(f"func must be a function name or callable, got {func!r}")
 
 
-def _certify_custom_callable(
+#: How many points stand in for a domain, for a callable without an enclosure.
+_SAMPLES = 4097
+
+
+def _error_fact(
+    name: str, term: Any, what: str, bound: float, domain: tuple[float, float],
+    *, sampled: bool,
+) -> Any:
+    """The fact of an error bound: enclosed by intervals, or estimated from samples."""
+    from lanky.ledger import Fact, Status
+
+    lo, hi = domain
+    where = f"on [{lo}, {hi}], in exact arithmetic"
+    if sampled:
+        words = (
+            f"{what} is off by about {bound:.3e} {where}: estimated from {_SAMPLES} "
+            "samples, which is no bound"
+        )
+    else:
+        words = (
+            f"{what} is off by at most {bound:.3e} {where}, if the enclosure of the "
+            "function holds. For a built-in function it trusts the math library to a "
+            "few units in the last place"
+        )
+    return Fact(
+        id=f"derive-bound:{name}:{term.name}",
+        kind="derive-bound",
+        statement=f"{words}. Rounding in the kernel is not counted",
+        status=Status.TESTED if sampled else Status.DECIDED,
+        decided_by=f"{_SAMPLES} samples" if sampled else "interval arithmetic",
+        provenance={
+            ("estimated_max_error" if sampled else "certified_bound"): bound,
+            "domain": domain,
+        },
+        where=term.where or "<derive>",
+        owner=term.name,
+    )
+
+
+def _drawn_inside(
+    arg: Any, domain: tuple[float, float]
+) -> Callable[[dict[str, Any]], None]:
+    """Draws the array or number that ``arg`` reads again, inside ``domain``."""
+    import pymbolic.primitives as prim
+
+    node = arg.aggregate if isinstance(arg, prim.Subscript) else arg
+    name = node.name if isinstance(node, prim.Variable) else None
+
+    def adjust(given: dict[str, Any]) -> None:
+        value = given.get(name) if name is not None else None
+        if value is None:
+            return
+        rng = np.random.default_rng(0)
+        lo, hi = domain
+        cells = value.numpy() if hasattr(value, "numpy") else value
+        if isinstance(cells, np.ndarray):
+            cells[...] = lo + (hi - lo) * rng.random(cells.shape)
+        elif isinstance(cells, float | np.floating):
+            given[name] = type(cells)(lo + (hi - lo) * rng.random())
+
+    return adjust
+
+
+def _estimate_custom_callable(
     scalar_fn: Callable[[float], float],
     approx_fn: Callable[[float], float],
     domain: tuple[float, float],
     *,
-    samples: int = 4097,
+    samples: int = _SAMPLES,
 ) -> tuple[float, tuple[float, float]]:
-    """Lipschitz-enclosed bound on dense grid for opaque custom callables."""
+    """An estimate of the error for a callable that nothing encloses, from samples.
+
+    The slope is the largest between neighbouring samples, so a peak between two of
+    them is missed. This is no bound.
+    """
     lo, hi = float(domain[0]), float(domain[1])
     xs = np.linspace(lo, hi, samples)
     h = (hi - lo) / (samples - 1)
@@ -1106,7 +1186,7 @@ def _certify_custom_callable(
     diffs = np.abs(np.diff(errs)) / h
     max_slope = float(np.max(diffs)) if len(diffs) else 0.0
     worst_i = int(np.argmax(errs))
-    # Conservative 2x slope margin over half grid spacing
+    # twice the slope seen, over half the spacing
     bound = float(errs[worst_i]) + max_slope * h
     wa = float(xs[max(0, worst_i - 1)])
     wb = float(xs[min(samples - 1, worst_i + 1)])
@@ -1124,12 +1204,15 @@ def minimax_approx(
     eval_scheme: Literal["horner", "estrin"] = "horner",
     interval_func: Callable[[Interval], DualInterval] | None = None,
 ) -> DerivedResult:
-    """Synthesize a certified Chebyshev/Remez minimax polynomial approximation.
+    """Synthesize a Chebyshev/Remez minimax polynomial approximation.
 
     Searches for the minimal polynomial degree ``d <= max_degree`` whose
-    interval-certified ``L_inf`` error on ``domain`` is ``<= tol``. Refuses
-    cleanly with :class:`ApproximationCertificationError` if ``max_degree``
-    cannot certify ``tol``.
+    ``L_inf`` error on ``domain`` is ``<= tol``. Refuses cleanly with
+    :class:`ApproximationCertificationError` if ``max_degree`` does not reach ``tol``.
+
+    Intervals enclose the error of a built-in ``func``, and of a callable that comes
+    with an ``interval_func``. The error of any other callable is estimated from
+    samples, and is no bound.
     """
     if eval_scheme not in ("horner", "estrin"):
         raise DerivationError(
@@ -1174,7 +1257,7 @@ def minimax_approx(
                 tol=tol,
             )
         else:
-            bound, worst = _certify_custom_callable(
+            bound, worst = _estimate_custom_callable(
                 scalar_fn,
                 lambda x, c=coeffs, s=shift: float(np.polyval(c[::-1], x - s)),
                 (lo, hi),
@@ -1189,8 +1272,8 @@ def minimax_approx(
     if chosen_deg is None or chosen_coeffs is None:
         raise ApproximationCertificationError(
             f"minimax_approx(func={label!r}, max_degree={max_degree}) on [{lo}, {hi}] "
-            f"could not certify L_inf error <= {tol:.3e} "
-            f"(best certified bound at degree {max_degree}: {chosen_bound:.3e} "
+            f"could not reach an L_inf error <= {tol:.3e} "
+            f"(best at degree {max_degree}: {chosen_bound:.3e} "
             f"on {chosen_worst}); increase max_degree or narrow domain"
         )
 
@@ -1202,6 +1285,7 @@ def minimax_approx(
 
     match_idx: int | None = None
     arg_expr: Any = None
+    called = False
     for idx, stmt in enumerate(term.stmts):
         if not _matches_target(stmt, target_name):
             continue
@@ -1211,6 +1295,7 @@ def minimax_approx(
         if extracted is not None:
             match_idx = idx
             arg_expr = extracted
+            called = isinstance(func, str)
             break
         if target_name is not None:
             # Explicit target statement with custom function: use expr directly
@@ -1341,11 +1426,13 @@ def minimax_approx(
         "domain": (lo, hi),
         "shift": chosen_shift,
         "coefficients": tuple(float(c) for c in chosen_coeffs),
-        "certified_max_error": chosen_bound,
+        ("certified_max_error" if dual_fn is not None else "estimated_max_error"): (
+            chosen_bound
+        ),
         "requested_tol": tol,
         "worst_subinterval": chosen_worst,
         "certification_method": (
-            "mean_value_dual_interval" if dual_fn is not None else "lipschitz_grid"
+            "mean_value_dual_interval" if dual_fn is not None else "samples"
         ),
         "dtype": dtype_label,
         "unit_roundoff": u,
@@ -1358,22 +1445,33 @@ def minimax_approx(
         max_error_bound=chosen_bound,
         higham_report=higham,
         statement=(
-            f"minimax_approx({label}, deg={chosen_deg}, {eval_scheme}) certified "
-            f"L_inf error <= {chosen_bound:.3e} <= tol={tol:.3e} on [{lo}, {hi}]"
+            f"{new_term.name} computes {label} by a polynomial of degree {chosen_deg}, "
+            f"on [{lo}, {hi}]"
         ),
-        decided_by="isl+interval" if dual_fn is not None else "isl+lipschitz",
+        claims=(
+            _error_fact(
+                f"minimax_approx({label},deg={chosen_deg},{eval_scheme})",
+                new_term,
+                f"the polynomial of degree {chosen_deg} for {label}",
+                chosen_bound,
+                (lo, hi),
+                sampled=dual_fn is None,
+            ),
+        ),
+        adjust=_drawn_inside(arg_expr, (lo, hi)),
+        slack=chosen_bound,
+        not_compared="" if called else f"{term.name} does not call {label}",
         provenance={
             "func": label,
             "degree": chosen_deg,
             "eval_scheme": eval_scheme,
-            "certified_bound": chosen_bound,
         },
         domain=(lo, hi),
     )
 
 
 # ---------------------------------------------------------------------------
-# 4. pade_approx: Certified Pole-Free Rational P_m(x) / Q_n(x) Approximant
+# 4. pade_approx: Pole-Free Rational P_m(x) / Q_n(x) Approximant
 # ---------------------------------------------------------------------------
 
 
@@ -1463,10 +1561,12 @@ def pade_approx(
     tol: float = 1e-5,
     interval_func: Callable[[Interval], DualInterval] | None = None,
 ) -> DerivedResult:
-    """Synthesize a certified pole-free rational ``P_m(x) / Q_n(x)`` approximant.
+    """Synthesize a pole-free rational ``P_m(x) / Q_n(x)`` approximant.
 
-    Certifies BOTH denominator non-vanishing (``|Q_n(x)| >= delta > 0``)
-    and ``||f - P_m/Q_n||_inf <= tol`` via outward-rounded interval arithmetic.
+    Outward-rounded interval arithmetic shows that the denominator does not vanish
+    (``|Q_n(x)| >= delta > 0``), and that ``||f - P_m/Q_n||_inf <= tol`` for a built-in
+    ``func`` or one with an ``interval_func``. The error of any other callable is
+    estimated from samples, and is no bound.
     """
     if num_deg < 0 or den_deg < 1 or num_deg > 16 or den_deg > 16:
         raise DerivationError(
@@ -1497,7 +1597,7 @@ def pade_approx(
     if dual_fn is not None:
         cert_bound, worst_iv = certify_max_error(dual_fn, _rat_dual, (lo, hi), tol=tol)
     else:
-        cert_bound, worst_iv = _certify_custom_callable(
+        cert_bound, worst_iv = _estimate_custom_callable(
             scalar_fn,
             lambda x: float(
                 np.polyval(p_coeffs[::-1], x - shift)
@@ -1509,7 +1609,7 @@ def pade_approx(
     if cert_bound > tol:
         raise ApproximationCertificationError(
             f"pade_approx({label!r}, {num_deg}/{den_deg}) on [{lo}, {hi}] achieved "
-            f"certified L_inf error {cert_bound:.3e} > tol={tol:.3e} "
+            f"an L_inf error of {cert_bound:.3e} > tol={tol:.3e} "
             f"(worst subinterval {worst_iv}); increase num_deg/den_deg or narrow domain"
         )
 
@@ -1523,6 +1623,7 @@ def pade_approx(
 
     match_idx: int | None = None
     arg_expr: Any = None
+    called = False
     for idx, stmt in enumerate(term.stmts):
         if not _matches_target(stmt, target_name):
             continue
@@ -1532,6 +1633,7 @@ def pade_approx(
         if extracted is not None:
             match_idx = idx
             arg_expr = extracted
+            called = isinstance(func, str)
             break
         if target_name is not None:
             match_idx = idx
@@ -1622,7 +1724,9 @@ def pade_approx(
         "num_coeffs": tuple(float(c) for c in p_coeffs),
         "den_coeffs": tuple(float(c) for c in q_coeffs),
         "certified_min_abs_denominator": min_den,
-        "certified_max_error": cert_bound,
+        ("certified_max_error" if dual_fn is not None else "estimated_max_error"): (
+            cert_bound
+        ),
         "requested_tol": tol,
         "worst_subinterval": worst_iv,
         "dtype": dtype_label,
@@ -1636,17 +1740,28 @@ def pade_approx(
         max_error_bound=cert_bound,
         higham_report=higham,
         statement=(
-            f"pade_approx({label}, {num_deg}/{den_deg}) certified pole-free "
-            f"(|Q(x)| >= {min_den:.3e}) and L_inf error <= {cert_bound:.3e} "
-            f"on [{lo}, {hi}]"
+            f"{new_term.name} computes {label} by a quotient of polynomials of degrees "
+            f"{num_deg} and {den_deg}, on [{lo}, {hi}]"
         ),
-        decided_by="isl+interval" if dual_fn is not None else "isl+lipschitz",
+        claims=(
+            _error_fact(
+                f"pade_approx({label},{num_deg}/{den_deg})",
+                new_term,
+                f"the quotient of polynomials for {label}, whose denominator is at "
+                f"least {min_den:.3e} in size,",
+                cert_bound,
+                (lo, hi),
+                sampled=dual_fn is None,
+            ),
+        ),
+        adjust=_drawn_inside(arg_expr, (lo, hi)),
+        slack=cert_bound,
+        not_compared="" if called else f"{term.name} does not call {label}",
         provenance={
             "func": label,
             "num_deg": num_deg,
             "den_deg": den_deg,
             "min_abs_den": min_den,
-            "certified_bound": cert_bound,
         },
         domain=(lo, hi),
     )
@@ -1745,7 +1860,7 @@ def base_change(
 # 6. strength_reduce: Optimal Addition Chains, Reciprocals, Granlund-Montgomery
 # ---------------------------------------------------------------------------
 
-# Shortest addition chains for 2 <= n <= 36 (verified optimal!)
+# Shortest addition chains for 2 <= n <= 36 (known to be optimal)
 # Each entry maps n -> tuple of (a, b) pairs producing a + b in sequence.
 _OPTIMAL_CHAINS: Mapping[int, tuple[int, ...]] = {
     1: (1,),
@@ -1826,7 +1941,7 @@ def addition_chain(n: int) -> tuple[tuple[int, int, int], ...]:
 
 @dataclass(frozen=True)
 class GranlundMontgomeryPlan:
-    """Verified unsigned 32-bit constant division ``u // d`` via multiply-shift."""
+    """Unsigned 32-bit constant division ``u // d`` via multiply-shift."""
 
     divisor: int
     magic: int
@@ -1923,7 +2038,7 @@ def strength_reduce(
     kernel: Any,
     target: Any = None,
 ) -> DerivedResult:
-    """Apply verified algebraic strength reductions to ``kernel``.
+    """Apply algebraic strength reductions to ``kernel``.
 
     1. **Optimal addition-chain integer powers**: ``x ** n`` / ``ipow(x, n)``
        (for integer ``n >= 2``) -> shortest addition chain materialized via

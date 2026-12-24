@@ -197,7 +197,7 @@ def test_p24_factorial_silent_truncation_caught_and_prevented() -> None:
     assert packed.dropped_columns == ()
     assert packed.max_col_rel_err <= 1e-14
     assert packed.tier is SoundnessTier.BOUNDED_APPROX
-    assert packed.certificate.status is Status.CERTIFIED
+    assert packed.certificate.status is Status.TESTED
 
     audit_good = check_sparse_pack(
         A,
@@ -249,7 +249,7 @@ def test_p24_composed_horner_c2f_pair_radix2_equilibration() -> None:
 
     eq = equilibrate_operator_pair(B, A, radix2=True, name="horner_c2f")
     assert eq.tier is SoundnessTier.EXACT
-    assert eq.certificate.status is Status.PROVED
+    assert eq.certificate.status is Status.DECIDED
     assert eq.max_scaling_ulp == 0
     for s in eq.scale:
         mant, _ = math.frexp(float(s))
@@ -335,7 +335,7 @@ def test_equilibrate_extreme_exponents_mixed_dtypes_and_radix2_false() -> None:
         np.array([[1.0, 3.0], [2.0, 5.0]], dtype=np.float64), radix2=False
     )
     assert eq_approx.tier is SoundnessTier.BOUNDED_APPROX
-    assert eq_approx.certificate.status is Status.CERTIFIED
+    assert eq_approx.certificate.status is Status.TESTED
 
     eq_pair_approx = equilibrate_operator_pair(
         np.array([[1.0, 3.0]], dtype=np.float64),
@@ -343,7 +343,7 @@ def test_equilibrate_extreme_exponents_mixed_dtypes_and_radix2_false() -> None:
         radix2=False,
     )
     assert eq_pair_approx.tier is SoundnessTier.BOUNDED_APPROX
-    assert eq_pair_approx.certificate.status is Status.CERTIFIED
+    assert eq_pair_approx.certificate.status is Status.TESTED
 
     res_approx = equilibrate(
         matrix=np.array([[1.0, 3.0], [2.0, 5.0]], dtype=np.float64), radix2=False

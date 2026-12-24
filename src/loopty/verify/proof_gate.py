@@ -18,9 +18,15 @@ _DERIVATION_KINDS = ("derivation", "derivation-decided")
 def proof_gate(
     schedule: Any, baseline: Sequence[Fact], *, minimum: str | None = None
 ) -> tuple[str | None, str, list[DecidedFact]]:
-    """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts."""
+    """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
+
+    ``minimum`` holds for each rewrite and each derivation step, with what it rests on.
+    That includes the steps ``loopty.derive`` took before the kernel was scheduled:
+    what is known of their numbers has to reach ``minimum`` too.
+    """
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
+    from loopty.verify.decided import about_the_numbers
     from loopty.verify.oracle import settle
 
     facts = [settle(fact) for fact in schedule.facts()]
@@ -56,6 +62,11 @@ def proof_gate(
                 for f in facts
             ]
     ledger = Ledger(facts)
+    derived = {
+        fact.id
+        for fact in getattr(schedule, "__dict__", {}).get("_derivation_facts", ())
+        if about_the_numbers(fact)
+    }
     known = {
         (fact.kind, fact.statement)
         for fact in baseline
@@ -91,14 +102,16 @@ def proof_gate(
             "tabulation-bound",
             "tabulation-table",
             *_DERIVATION_KINDS,
-        )
+        ) or (minimum is not None and fact.id in derived)
         if not own:
             continue
         support = ledger.support(fact)
         effective = support.effective
         if STATUS_STRENGTH[effective] < STATUS_STRENGTH[weakest]:
             weakest = effective
-        if minimum is not None and fact.kind in ("rewrite", *_DERIVATION_KINDS):
+        if minimum is not None and (
+            fact.kind in ("rewrite", *_DERIVATION_KINDS) or fact.id in derived
+        ):
             if STATUS_STRENGTH[effective] < STATUS_STRENGTH[Status(minimum)]:
                 word = "rewrite" if fact.kind == "rewrite" else "derivation"
                 reason = (

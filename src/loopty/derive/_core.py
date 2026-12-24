@@ -42,7 +42,10 @@ class SoundnessTier(StrEnum):
     - ``ACCURACY_RESCUE``: Exact real identity specifically chosen to cure a
       floating-point catastrophe (cancellation, overflow, parasitic instability).
     - ``BOUNDED_APPROX``: Controlled mathematical approximation carrying a
-      mandatory certified interval error bound over a declared domain.
+      mandatory error bound over a declared domain.
+
+    A tier says what kind of rewrite a step is. It is no evidence that the step is
+    right: :attr:`DerivationStep.status` says what is known of that.
     """
 
     EXACT = "EXACT"
@@ -71,7 +74,13 @@ class DerivationRefusal(DerivationError):
 
 @dataclass(frozen=True)
 class ErrorBound:
-    """Certified error bound required for ``SoundnessTier.BOUNDED_APPROX`` steps."""
+    """Error bound required for ``SoundnessTier.BOUNDED_APPROX`` steps.
+
+    ``evidence`` is the lanky status of the number: ``decided`` where interval or
+    exact arithmetic settled it, ``tested`` where it is the largest error seen at
+    sample points, an estimate and no bound, and ``assumed`` where nothing here
+    checked it, as for a bound taken from the literature.
+    """
 
     max_abs: float | None = None
     max_rel: float | None = None
@@ -80,6 +89,20 @@ class ErrorBound:
     notes: str = ""
     #: What ``max_abs`` is a multiple of, where it is no absolute number.
     per: str = ""
+    #: What is known of the number, as a lanky status.
+    evidence: str = "assumed"
+
+    def text(self) -> str:
+        """The bound in one line, with what is known of it."""
+        parts = []
+        relation = "~" if self.evidence == "tested" else "<="
+        if self.max_abs is not None:
+            per = f" * {self.per}" if self.per else ""
+            parts.append(f"max_abs{relation}{self.max_abs:.2e}{per}")
+        if self.max_rel is not None:
+            parts.append(f"max_rel{relation}{self.max_rel:.2e}")
+        word = "estimated" if self.evidence == "tested" else self.evidence
+        return f"{', '.join(parts)} ({word})"
 
     def __post_init__(self) -> None:
         if self.max_abs is None and self.max_rel is None:
@@ -103,7 +126,14 @@ class ErrorBound:
 
 @dataclass(frozen=True)
 class DerivationStep:
-    """Immutable audit record of one mathematical rewrite applied to a kernel."""
+    """Immutable audit record of one mathematical rewrite applied to a kernel.
+
+    ``status`` is what the step's ``facts`` support, whatever is passed for it: the
+    status of the weakest fact about the numbers, and ``assumed`` without one. A
+    lower status that is passed stays. ``heuristic`` is whether that evidence is the
+    word of a simplifier such as SymPy. A word that is no lanky status stays as it
+    is, and ``audit()`` refuses it.
+    """
 
     name: str
     tier: SoundnessTier
@@ -115,19 +145,51 @@ class DerivationStep:
     facts: tuple[Any, ...] = ()
     error_bound: ErrorBound | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    heuristic: bool = False
+
+    @property
+    def evidence(self) -> str:
+        """The status in words, such as ``tested`` or ``decided (heuristic)``."""
+        from loopty.derive._evidence import in_words
+
+        return in_words(self.status, self.heuristic)
 
     def __post_init__(self) -> None:
+        self._settle_status()
         if self.tier is SoundnessTier.BOUNDED_APPROX:
             if self.error_bound is None:
                 raise DerivationRefusal(
                     f"derivation step {self.name!r} has tier=BOUNDED_APPROX "
-                    "and must supply a certified ErrorBound"
+                    "and must supply an ErrorBound"
                 )
+
+    def _settle_status(self) -> None:
+        """Lower ``status`` to what the facts support."""
+        from lanky.ledger import STATUS_STRENGTH, Status
+
+        from loopty.derive._evidence import weakest_evidence
+
+        try:
+            said = Status(self.status)
+        except ValueError:
+            return
+        known, heuristic = weakest_evidence(self.facts)
+        have = STATUS_STRENGTH[Status(known)]
+        if have < STATUS_STRENGTH[said]:
+            object.__setattr__(self, "status", known)
+            object.__setattr__(self, "heuristic", heuristic)
+        elif have == STATUS_STRENGTH[said]:
+            object.__setattr__(self, "heuristic", self.heuristic or heuristic)
 
 
 @dataclass(frozen=True)
 class DerivationReport:
-    """Summary of all mathematical derivation steps and proof obligations."""
+    """Summary of all mathematical derivation steps and proof obligations.
+
+    ``all_proved`` is whether every step, every fact and what they rest on is
+    ``decided`` or more, and by no heuristic. It follows the weakest link. One step
+    that is tested or assumed makes it false.
+    """
 
     kernel_name: str
     origin_name: str
@@ -149,17 +211,11 @@ class DerivationReport:
         for idx, step in enumerate(self.steps, start=1):
             eb = ""
             if step.error_bound is not None:
-                parts = []
-                if step.error_bound.max_abs is not None:
-                    per = f" * {step.error_bound.per}" if step.error_bound.per else ""
-                    parts.append(f"max_abs<={step.error_bound.max_abs:.2e}{per}")
-                if step.error_bound.max_rel is not None:
-                    parts.append(f"max_rel<={step.error_bound.max_rel:.2e}")
-                eb = f" [{', '.join(parts)}]"
+                eb = f" [{step.error_bound.text()}]"
             lines.append(
                 f"  {idx}. [{step.tier.value}] {step.name}({step.target}"
                 + (f", axis={step.axis}" if step.axis else "")
-                + f") via {step.proof_mode}: {step.status}{eb}"
+                + f") via {step.proof_mode}: {step.evidence}{eb}"
             )
         return "\n".join(lines)
 
@@ -231,6 +287,22 @@ def _count_refuted(facts: Sequence[Any]) -> int:
     return count
 
 
+def _all_shown(steps: Sequence[DerivationStep], facts: Sequence[Any]) -> bool:
+    """Whether the weakest link of ``steps`` and ``facts`` is decided or more."""
+    from loopty.derive._evidence import shown, weakest_evidence
+    from loopty.verify.decided import DecidedFact, _rested_on, about_the_numbers
+
+    if _count_refuted(facts) or not all(shown(s.status, s.heuristic) for s in steps):
+        return False
+    if any(about_the_numbers(fact) for fact in facts):
+        if not shown(*weakest_evidence(facts)):
+            return False
+    typed = [fact for fact in facts if isinstance(fact, DecidedFact)]
+    return not _rested_on(typed, checked_by_calls=False) and all(
+        shown(fact.status.value) for fact in facts if fact.kind.endswith("-cells")
+    )
+
+
 def _overall_tier(steps: Sequence[DerivationStep]) -> SoundnessTier:
     if not steps:
         return SoundnessTier.EXACT
@@ -296,6 +368,16 @@ class Derivation:
         """All ledger :class:`~lanky.ledger.Fact` objects accumulated so far."""
         return self._facts
 
+    # ``Schedule(derivation)`` reads these two, as it does from a derived kernel, so
+    # that it says what ``derivation.schedule()`` says of the steps.
+    @property
+    def _derivation_facts(self) -> tuple[Any, ...]:
+        return self._facts
+
+    @property
+    def _derivation_report(self) -> DerivationReport | None:
+        return self.report() if self._steps else None
+
     @property
     def soundness_tier(self) -> SoundnessTier:
         """Weakest (most permissive) :class:`SoundnessTier` across all steps."""
@@ -317,9 +399,6 @@ class Derivation:
             "__name__",
             getattr(self._origin, "qualname", self._term.name),
         )
-        all_proved = refuted == 0 and all(
-            s.status in ("decided", "proved", "certified") for s in self._steps
-        )
         return DerivationReport(
             kernel_name=self._term.name,
             origin_name=str(origin_name),
@@ -328,7 +407,7 @@ class Derivation:
             error_bounds=error_bounds,
             soundness_tier=self.soundness_tier,
             refuted_count=refuted,
-            all_proved=all_proved,
+            all_proved=_all_shown(self._steps, self._facts),
         )
 
     def _with_step(
@@ -344,8 +423,13 @@ class Derivation:
 
         With ``same_loops`` each statement stores what an old one stored, at the
         same loops, and is checked against it. A term that was checked against
-        the one it comes from is not checked again.
+        the one it comes from is not checked again. The step then has a fact of
+        what isl found of the indexing, and one of what a comparison of the two
+        kernels on drawn inputs says of the numbers.
         """
+        from dataclasses import replace as replaced_step
+
+        from loopty.derive.accuracy import _cells_fact, _values_fact
         from loopty.schedule.helpers import IllegalCast
         from loopty.schedule.rewrites import (
             derived,
@@ -365,6 +449,22 @@ class Derivation:
                     derived(new_term, old, by=step.name)
             except IllegalCast as exc:
                 raise DerivationRefusal(str(exc), fact=exc.fact) from exc
+            if same_loops:
+                said = {
+                    "term": None,
+                    "where": new_term.where or "<derive>",
+                    "owner": new_term.name,
+                }
+                step = replaced_step(
+                    step,
+                    facts=(
+                        *step.facts,
+                        _cells_fact(step.name, old, new_term, said),
+                        _values_fact(
+                            step.name, old, new_term, step.summary, {}, said, None
+                        ),
+                    ),
+                )
 
         origin_qual = getattr(
             self._kernel,
@@ -454,7 +554,7 @@ class Derivation:
             target="*",
             axis=None,
             proof_mode="algebraic",
-            status="tested",
+            status=meta.fact.status.value,
             summary=(
                 f"split complex symbols {sorted(meta.split_map)} into real-split "
                 "SoA (re, im) buffers"
@@ -479,6 +579,7 @@ class Derivation:
         atol: float | None = None,
     ) -> Derivation:
         """Fold a symmetric contraction along ``axis`` into even/odd halves."""
+        from loopty.derive._evidence import weakest_evidence
         from loopty.ir.handles import Loop
         from loopty.schedule.algebraic import _fold_symmetric_term
 
@@ -507,7 +608,7 @@ class Derivation:
             target="*",
             axis=axis_name,
             proof_mode="algebraic",
-            status="tested",
+            status=weakest_evidence(facts)[0],
             summary=(
                 f"folded symmetric contraction along {axis_name!r} (parity={parity!r})"
             ),
@@ -535,7 +636,7 @@ class Derivation:
         verify: Literal["cas", "lean"] = "cas",
         domain: Mapping[str, Any] | tuple[float, float] | None = None,
     ) -> Derivation:
-        """Lower a closed-form indexed family into a verified recurrence."""
+        """Lower a closed-form indexed family into a recurrence."""
         from loopty.derive.recurrence import apply_to_recurrence
 
         return apply_to_recurrence(
@@ -650,7 +751,7 @@ class Derivation:
         domain: Mapping[str, Any] | tuple[float, float] | None = None,
         **kwargs: Any,
     ) -> Derivation:
-        """Lower a closed-form family or PDE Green function into a verified recurrence.
+        """Lower a closed-form family or PDE Green function into a recurrence.
 
         Supported ``solver`` values: ``"auto"``, ``"up"``, ``"down"`` /
         ``"miller"``, ``"olver"``, ``"pde_taylor"``.
@@ -698,7 +799,7 @@ class Derivation:
         method: str = "auto",
         **kwargs: Any,
     ) -> Derivation:
-        """Apply certified bounded approximations or strength-reduction rewrites.
+        """Apply bounded approximations or strength-reduction rewrites.
 
         ``tol`` is mandatory for bounded approximation methods (``"minimax"``,
         ``"economize"``, ``"pade"``, ``"newton"``, ``"halley"``, ``"stitch"``,
@@ -844,7 +945,11 @@ class Derivation:
         check_dead_rows: bool = False,
         dtype: Any | None = None,
     ) -> DerivationReport:
-        """Assert ``0 REFUTED`` facts, certified bounds, and optional conditioning."""
+        """Assert ``0 REFUTED`` facts, error bounds, and optional conditioning.
+
+        A step that is only tested or assumed passes. ``all_proved`` of the report
+        says whether there is one, and ``explain()`` names it.
+        """
         from loopty.derive._dispatch import audit_derivation
 
         return audit_derivation(

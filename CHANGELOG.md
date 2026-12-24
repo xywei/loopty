@@ -104,6 +104,38 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **A step of `loopty.derive` says what was checked of it, and no more**
+  (docs/derive.md). No number, bound or generated kernel changed, only the labels:
+  - Formulas from the literature were recorded as decided, proved or certified, and are
+    `assumed` now where nothing checks them: the predicates, transforms, integrators,
+    structured solvers, special-function reductions and series accelerations.
+  - What was compared on drawn inputs or at sample points is `tested`: `golub_welsch`,
+    `christoffel_darboux`, `olver`, `pde_taylor`, regime stitching, a sparse pack within
+    a tolerance, `equilibrate` with `radix2=False`, and the numbers of a derived kernel.
+  - An error bound of a function of your own is estimated from samples. It is `tested`,
+    prints as `max_abs~1.2e-07 (estimated)`, and is no bound. Interval arithmetic still
+    decides the bound of a built-in function.
+  - What SymPy simplified is `decided (heuristic)`. A `RecurrenceFamily` without a
+    verifier, or with one of your own, is `assumed`. `verify="lean"` finds an induction
+    certificate and says that Lean did not run on it.
+  - `equilibrate` with powers of two compares every entry, and is decided and not proved.
+  - That isl decides where a derived kernel reads and stores is a fact of its own
+    (`derive-cells`), and does not stand for the identity.
+  - `all_proved` follows the weakest link, with what it rests on, so it is false for most
+    derivations now. A `DerivationStep` made without facts is `assumed`, whatever status
+    is passed. `explain()` shows the evidence in the place of `yes` and `no`.
+
+  `proof_gate(schedule, [], minimum=...)` holds for these steps too, and
+  `Schedule(derivation)` keeps their facts, as `derivation.schedule()` does. If a gate
+  refuses a schedule now, ask for `minimum="tested"` where a comparison is enough for
+  you. The gate refuses an assumed step with or without a minimum. Compare its kernel with
+  one that you trust, and then give `derivation.facts` as the second argument to accept
+  it. In the provenance, `certified_linf_bound` is `exact_linf_bound`, and
+  `certified_error` and the `certified_max_error` of a sampled function are
+  `estimated_error` and `estimated_max_error`.
+- **A streaming step whose claim cannot be looked up is refused.** The claim fell out of
+  what the step rests on before, without a word. The message names the claim and the
+  package that should have it.
 - **OpenCL and CUDA count cells in 64 bits** (#862, `docs/device-runs.md`). Sizes, loop
   counters and addresses are `long` in the generated text, and an OpenCL call takes
   arrays with more than 2^31 cells, which it refused before. They stay `int` where isl

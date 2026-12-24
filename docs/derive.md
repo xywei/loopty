@@ -3,38 +3,61 @@
 Loopty separates **what** you compute from **which mathematical reformulation** you use and **how** you execute it on hardware:
 
 ```text
-Textbook @kernel  ──▶  loopty.derive (math + proofs)  ──▶  Schedule / Pipeline (hardware + ISL)  ──▶  Compiled
+Textbook @kernel  ──▶  loopty.derive (math + evidence)  ──▶  Schedule / Pipeline (hardware + ISL)  ──▶  Compiled
 ```
 
-Write a short, textbook `@kernel` that runs directly on NumPy as your reference oracle. Derive faster or numerically safer algorithms through immutable, checked `Derivation` steps — carrying explicit soundness tiers, error bounds, and Lanky/ISL facts (`0 REFUTED`) straight into `Schedule` and native C / OpenCL / CUDA / WebAssembly compilation.
+Write a short, textbook `@kernel` that runs directly on NumPy as your reference oracle. Derive faster or numerically safer algorithms through immutable, checked `Derivation` steps — carrying soundness tiers, error bounds, and Lanky/ISL facts that say what was checked straight into `Schedule` and native C / OpenCL / CUDA / WebAssembly compilation.
 
 ---
 
 ## Three Soundness Tiers
 
-Every derivation step records its mathematical guarantee in a `SoundnessTier` ledger:
+A `SoundnessTier` says what kind of rewrite a step is. It does not say that the step is right. What is known of that is the `evidence` of the step, below.
 
-| Tier | Meaning | Verification |
+| Tier | Meaning | What Loopty checks |
 | --- | --- | --- |
-| **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Clifford blade pruning. | CAS / `lanky.induction` + ISL `0 REFUTED`. |
-| **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | Higham forward-error / ULP bound + ISL `0 REFUTED`. |
-| **`BOUNDED_APPROX`** | Certified approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., interval-certified minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | Certified `max_error_bound <= tol` + domain guard + ISL `0 REFUTED`. |
+| **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Clifford blade pruning. | isl decides where the kernel reads and stores. SymPy simplifies the built-in recurrences, or the numbers are compared on drawn inputs. |
+| **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | isl decides where the kernel reads and stores, and the numbers are compared on drawn inputs. The error bounds are from the literature (Higham) and are not checked. |
+| **`BOUNDED_APPROX`** | An approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | For minimax, Padé and Newton, interval arithmetic encloses the error of a built-in function. For a function of your own the error is estimated from samples. Other bounds are assumed. |
 
-Inspect any derivation or assert full soundness at any time:
+Inspect any derivation at any time:
 
 ```python
-print(d.explain())   # table: step | tier | proof | error_bound | notes
-d.audit()            # asserts 0 REFUTED and every BOUNDED_APPROX certified <= tol
+print(d.explain())            # table: step | tier | evidence | error bound | notes
+report = d.audit()            # refuses a refuted fact or a missing error bound
+print(report.all_proved)      # whether every step is decided or proved
 ```
 
-isl decides where a derived kernel reads and stores. The algebra of a transform such as
-`gauss_3m`, `kahan_heron` or `symmetric` is an identity that loopty writes down, and
-nothing decides it for your kernel. Loopty runs both kernels on a few drawn inputs, and
-`explain()` prints `no (tested)` if they agree. It prints `no (assumed)` if they do not,
-or if there is nothing to compare with. `karatsuba`, `butterfly`, `morton_encode`,
-`morton_decode` and `decasteljau` put their algorithm in the place of the body without
-reading it, so look at the fact: it says when your body computes something else.
-`d.audit().all_proved` is false in all of these cases.
+`audit()` passes a step that is only tested or assumed. `all_proved` is true only if every
+step, and all that it rests on, is decided or proved. One weaker step makes it false.
+
+### What a step says it knows
+
+The evidence of a step is that of its weakest fact about the numbers. The words are
+those of [the glossary](glossary.md):
+
+| Evidence | What was checked |
+| --- | --- |
+| `proved` | A proof checker accepted a proof of the claim. No step of `loopty.derive` has this today: `verify="lean"` finds an induction certificate, and Lean does not run on it. |
+| `decided` | A procedure settled the claim, such as interval arithmetic for an error bound, or a comparison of all entries of a table. |
+| `decided (heuristic)` | SymPy simplified the difference to zero, for the degrees that the fact names. |
+| `tested` | Two kernels gave the same numbers on a few drawn inputs, or an error was estimated from samples. An estimate is printed as `max_abs~1.2e-07 (estimated)`, and it is no bound. |
+| `assumed` | Nothing checked it here. The formula or the bound is from the literature, from your own `RecurrenceFamily`, or written down by Loopty. |
+
+isl decides where a derived kernel reads and stores. That is a fact of its own
+(`derive-cells`), and it says nothing of the identity behind the step.
+
+The algebra of a transform such as `gauss_3m`, `kahan_heron` or `symmetric` is an identity
+that Loopty writes down. Loopty runs both kernels on a few drawn inputs, and the step is
+tested if they agree. It is assumed if they do not, or if there is nothing to compare with.
+`karatsuba`, `butterfly`, `morton_encode`, `morton_decode` and `decasteljau` put their
+algorithm in the place of the body without reading it, so look at the fact: it says when
+your body computes something else.
+
+`proof_gate(schedule, [], minimum="decided")` of `loopty.verify.proof_gate` holds for
+these steps too. Ask for `minimum="tested"` if a comparison is enough for you. The gate
+refuses an assumed step with or without a minimum. Compare its kernel with one that you
+trust, and then say that you accept it: `proof_gate(schedule, derivation.facts)`.
 
 ---
 
@@ -47,7 +70,7 @@ Rather than exposing dozens of flat methods, `Derivation` organizes every mathem
 | 1 | **`.evaluate(target, ..., method=...)`** | `horner`, `estrin`, `paterson_stockmeyer`, `horner_derivs`, `clenshaw`, `lentz`, `barycentric`, `decasteljau` | Polynomials, orthogonal series, continued fractions, splines |
 | 2 | **`.recurrence(target, axis, family=..., solver=...)`** | `auto`, `up`, `miller`, `olver`; `PDEOperator` multi-index Taylor recurrences | Bessel, Legendre, Chebyshev, Fourier, PDE multipole expansions |
 | 3 | **`.stabilize(target=None, method=...)`** | `auto`, `two_sum`, `two_prod`, `compensated_sum`, `dot2`, `kahan_fma`, `cancellation`, `cody_waite`, `double_double`, `shewchuk`, `log_semiring`, `qr_least_squares`, `welford`, `online_softmax`, `erfcx`, `equilibrate` | Catastrophic cancellation, exact geometric predicates, ill-conditioned sums, tables scaled by powers of two |
-| 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce`, `sparsify` | Certified fast transcendentals, inverse roots, regime-stitched specials, verified sparse-operator compression |
+| 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce`, `sparsify` | Fast transcendentals with an error bound, inverse roots, regime-stitched specials, sparse-operator compression |
 | 5 | **`.factor(target, method=...)`** | `symmetric`, `complex_split`, `gauss_3m`, `winograd`, `karatsuba`, `butterfly`, `real_fft`, `two_real_fft`, `dct_via_fft`, `bluestein`, `wavelet_lifting`, `christoffel_darboux`, `addition_theorem`, `ozaki`, `regge_racah` | $2^d\times$ symmetry folding, SoA complex SIMD, INT8-to-FP64 Ozaki DGEMM |
 | 6 | **`.accelerate(target, method=...)`** | `euler`, `aitken`, `wynn`, `levin_u`, `richardson`, `euler_maclaurin`, `poisson_ewald` | Slowly convergent series, lattice sums, extrapolation |
 | 7 | **`.reduce_domain(target, rule=...)`** | `kummer`, `pfaff`, `euler_2f1`, `reflection`, `duplication`, `agm`, `carlson`, `exp_scale` | Hypergeometric/elliptic/special-function argument reduction |
