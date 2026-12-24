@@ -209,7 +209,7 @@ def runner(tool: Tool) -> Any:
 
 def try_random_kernels(found: Sequence[Tool], seconds: float, say: Any) -> Any:
     """Random kernels on every tool that is not wrong already."""
-    from loopty.verify.random_kernels import trial
+    from loopty.backends import trial
 
     good = [runner(tool) for tool in found if tool.verdict in ("good", "workaround")]
     return trial.run([tool for tool in good if tool is not None], seconds, say=say)

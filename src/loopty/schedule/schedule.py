@@ -5715,9 +5715,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         WebAssembly toolchain and OpenCL device here, and compares the results. If one
         is wrong it says whether the compiler or loopty is at fault and what avoids it,
         and writes a small file that shows the fault without loopty. The answer is true
-        if no result is wrong. See :mod:`loopty.verify.cross_check`.
+        if no result is wrong. See :mod:`loopty.backends.cross_check`.
         """
-        from loopty.verify.cross_check import cross_check
+        from loopty.backends.cross_check import cross_check
 
         return cross_check(self, inputs)
 
