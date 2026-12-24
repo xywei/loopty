@@ -87,9 +87,9 @@ tested if they agree. It is assumed if they do not, or if there is nothing to co
 algorithm in the place of the body without reading it. If the numbers differ, the step is
 refused, and the message gives the formula that the body has to compute.
 
-A rounding bound is a fact of its own (`rounding-bound`), and it is assumed. It names its
-source and what it asks: how many terms the sum has, that nothing over- or underflows, and
-that the compiler keeps each operation as written.
+A rounding bound is a fact of its own (`rounding-bound`), and it is assumed for the steps
+below. It names its source and what it asks: how many terms the sum has, that nothing over-
+or underflows, and that the compiler keeps each operation as written.
 
 A step that corrects how operations round, such as `compensated_sum`, is undone by fast math:
 the compiler treats the sums as exact and cancels the correction. So Loopty builds such a
@@ -161,7 +161,7 @@ The methods are grouped under a few verbs. `.horner()`, `.clenshaw()` and `.to_r
 | 1 | **`.evaluate(target, ..., method=...)`** | `horner`, `estrin`, `paterson_stockmeyer`, `horner_derivs`, `clenshaw`, `lentz`, `barycentric`, `decasteljau` | Polynomials, orthogonal series, continued fractions, splines |
 | 2 | **`.recurrence(target, axis, family=..., solver=...)`** | `auto`, `up`, `miller`, `olver`; `PDEOperator` multi-index Taylor recurrences | Bessel, Legendre, Chebyshev, Fourier, PDE multipole expansions |
 | 3 | **`.stabilize(target=None, method=...)`** | `auto`, `two_sum`, `two_prod`, `compensated_sum`, `dot2`, `kahan_fma`, `cancellation`, `cody_waite`, `double_double`, `shewchuk`, `log_semiring`, `qr_least_squares`, `welford`, `online_softmax`, `erfcx`, `equilibrate` | Catastrophic cancellation, exact geometric predicates, ill-conditioned sums, tables scaled by powers of two |
-| 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce`, `sparsify` | Fast transcendentals with an error bound, inverse roots, regime-stitched specials, sparse-operator compression |
+| 4 | **`.approximate(target, tol=..., method=...)`** | `auto`, `call`, `minimax`, `economize`, `pade`, `newton`, `halley`, `stitch_regimes`, `base_change`, `strength_reduce`, `sparsify` | Fast transcendentals with an error bound, inverse roots, regime-stitched specials, sparse-operator compression |
 | 5 | **`.factor(target, method=...)`** | `symmetric`, `complex_split`, `gauss_3m`, `winograd`, `karatsuba`, `butterfly`, `real_fft`, `two_real_fft`, `dct_via_fft`, `bluestein`, `wavelet_lifting`, `christoffel_darboux`, `addition_theorem`, `ozaki`, `regge_racah` | $2^d\times$ symmetry folding, SoA complex SIMD, INT8-to-FP64 Ozaki DGEMM |
 | 6 | **`.accelerate(target, method=...)`** | `euler`, `aitken`, `wynn`, `levin_u`, `richardson`, `euler_maclaurin`, `poisson_ewald` | Slowly convergent series, lattice sums, extrapolation |
 | 7 | **`.reduce_domain(target, rule=...)`** | `kummer`, `pfaff`, `euler_2f1`, `reflection`, `duplication`, `agm`, `carlson`, `exp_scale` | Hypergeometric/elliptic/special-function argument reduction |
@@ -234,7 +234,59 @@ Use it for a product whose entries are of similar size in each row of `A` and ea
 
 The error is at most `max_error_bound * K * max|A[i, :]| * max|B[:, j]|` for a sum of `K` terms, where nothing over- or underflows. It is not relative to the result: `[1, 1e-20] @ [1e-20, 1]` gives 0. The matrix product that `compile_c()` calls refuses a NaN or an infinity. The code of the derived kernel gives a result that is not finite.
 
-### 4. Sparse and scaled tables
+### 4. `exp`, `cos` and `sin` without a library call
+
+A near-field kernel calls `exp(-kappa * r)` for every pair. This step replaces the call by a
+polynomial, inside the formula where it stands:
+
+```python
+from loopty import let
+from loopty.math import exp, sqrt
+
+@kernel
+def yukawa(
+    x: Arr[Fin[nt], Fin[3], Real], y: Arr[Fin[ns], Fin[3], Real], w: Arr[Fin[ns], Real],
+    kappa: Real, pot: Arr[Fin[nt], Real],
+):
+    for t in pot.dom:
+        pot[t] = 0.0
+        for s in w.dom:
+            r = let(sqrt(
+                (x[t, 0] - y[s, 0]) ** 2 + (x[t, 1] - y[s, 1]) ** 2 + (x[t, 2] - y[s, 2]) ** 2
+            ))
+            pot[t] += exp(-kappa * r) / r * w[s]
+
+fast = derive(yukawa).approximate("exp", 1e-12, domain=(-8.0, 0.0))
+for fact in fast.facts[:2]:
+    print(fact.status, fact.statement)
+```
+
+`domain` is the interval of the argument, here of `-kappa * r`. The C code is products and
+`fma`, with no library call and no table. Write `let` for a value the call uses, such as `r`,
+so that C computes it once. The same step takes `"cos"` and `"sin"`:
+`derive(k).approximate("cos", 1e-12, domain=(0.0, 50.0)).approximate("sin", 1e-12, domain=(0.0, 50.0))`.
+Both then share the reduction of the angle.
+
+**How far off it is** has two parts, and each is a fact with its own label:
+
+- *approximation*, in exact arithmetic: here `5.53e-13`. A Lanky newer than 0.11 decides it
+  for the whole interval, with the error of the reduction inside. An older one cannot, and
+  the fact says `tested`, estimated from samples, which is no bound.
+- *rounding*: here `9.27e-15`, for IEEE numbers and the operations as written or fused.
+  Fast math would void it, and the NaN below, so Loopty builds such a kernel without it.
+  The rounding of the argument, `-kappa * r`, is not in it, nor is that of the rest of the
+  kernel.
+
+Together they stay below the tolerance, or the step refuses. Both are absolute, for the
+function alone.
+
+**Outside the interval** the result is NaN. With `outside="call"` the kernel calls the library
+there instead, which keeps a compiler from using vector instructions for the loop.
+
+Compile for the machine that runs it, with `.with_host_isa()` or `compile_c(native=True)`.
+Without the `fma` instruction each `fma` is a slow library call, with the same result.
+
+### 5. Sparse and scaled tables
 
 A threshold such as `|A| > 1e-14` for a whole matrix zeroes its small columns. A Taylor table has columns as small as `1/24!`, near `1e-24`, and each belongs to a high-degree mode. Two steps rewrite the table of a kernel without that loss, and the rest of the kernel stays:
 

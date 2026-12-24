@@ -856,6 +856,14 @@ def _require_tol(tol: float | None, method: str) -> float:
     return float(tol)
 
 
+def _names_a_call(kernel: Any, target: Any) -> bool:
+    """Whether ``target`` is a function the kernel calls, and nothing of its own."""
+    from loopty.derive.accuracy import _all_term_names, _resolve_term
+    from loopty.derive.approx_calls import CALLS
+
+    return target in CALLS and target not in _all_term_names(_resolve_term(kernel)[0])
+
+
 def dispatch_approximate(
     deriv: Derivation,
     target: Any = None,
@@ -878,6 +886,8 @@ def dispatch_approximate(
             m = "newton"
         elif "num_deg" in kwargs or "den_deg" in kwargs:
             m = "pade"
+        elif _names_a_call(deriv.kernel, target) and "func" not in kwargs:
+            m = "call"
         else:
             m = "minimax"
 
@@ -931,6 +941,13 @@ def dispatch_approximate(
 
     tol_f = _require_tol(tol, m)
 
+    if m == "call":
+        from loopty.derive.approx_calls import approximate_calls
+
+        res = approximate_calls(deriv.kernel, target, tol_f, **kwargs)
+        return ingest_result(
+            deriv, res, verb="approximate", method=m, target=target, tol=tol_f
+        )
     if m == "minimax":
         from loopty.derive import approx
 
@@ -1000,7 +1017,7 @@ def dispatch_approximate(
         )
 
     raise DerivationError(
-        f"unknown approximate() method {method!r}; expected one of 'auto', "
+        f"unknown approximate() method {method!r}; expected one of 'auto', 'call', "
         "'minimax', 'economize', 'pade', 'newton', 'halley', 'stitch', "
         "'base_change', 'strength_reduce', 'sparsify'"
     )

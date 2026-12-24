@@ -24,6 +24,12 @@ All notable changes to loopty are recorded here. The format follows
   decide the formula for every size, and `facts()` says where a cell is. Before, `pack`
   filled a table of row starts at each call, 4 seconds for 135,168 rows, and
   `compile_c` could not run such a schedule.
+- **`exp`, `cos` and `sin` in a kernel become polynomials, with a bound that is checked**
+  (#935, docs/derive.md). `derive(k).approximate("exp", 1e-12, domain=(-8.0, 0.0))`
+  replaces every call of `exp`, also inside a formula or a sum. The code has no library
+  call and no table. The bound has two parts, each with its own label: the approximation,
+  which a Lanky newer than 0.11 decides for the whole interval, and the rounding. Outside of
+  the interval the result is NaN, or the library's with `outside="call"`.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
@@ -281,6 +287,9 @@ All notable changes to loopty are recorded here. The format follows
   corrects how operations round, and `fast_math_note` of the module and `inspect` say why.
   So it is for `compile_c` of a dispatch and for a pipeline. `fast_math=True`, a policy or
   a flag that asks for it is refused there, with the name of the step.
+- **`approximate` refuses a statement that calls the function inside a formula.** With
+  `func="exp"` on `out[i] = exp(x[i]) / x[i]` it put the polynomial in place of the whole
+  statement, and called the step `assumed`. The message now gives the call that works.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
   `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
   It ended with isl's `unbounded optimum`.
