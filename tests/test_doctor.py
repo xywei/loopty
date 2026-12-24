@@ -243,6 +243,22 @@ def test_pocl_with_and_without_a_workaround(monkeypatch, capsys) -> None:
     )
 
 
+def test_pocl_on_a_gpu_gets_the_same_checks_and_workaround(monkeypatch, capsys) -> None:
+    from dataclasses import replace
+
+    gpu = replace(POCL, index=1, name="a GPU", is_cpu=False)
+    _a_device(monkeypatch, POCL_72, gpu)
+    assert main(["doctor"]) == 0
+    assert _said(capsys)["PoCL 7.0, a GPU"] == (
+        "good, with a workaround that loopty uses (stores that run twice, #764)"
+    )
+    assert [finding.fault for finding in examine_opencl_device(gpu)] == [
+        TWICE, HELD_LOOP
+    ]
+    other = replace(gpu, runtime="Another OpenCL")
+    assert examine_opencl_device(other) == ()
+
+
 def test_a_device_without_doubles_is_not_checked(monkeypatch, capsys) -> None:
     from dataclasses import replace
 
