@@ -68,6 +68,7 @@ GROUPS = {
         "tiles": "Register tiles and packing",
         "explain": "Explain a schedule",
         "host-vectors": "Explicit CPU vectors",
+        "compiler-faults": "Faulty compilers",
         "studies": "Optimization studies",
         "resources": "Hardware limits",
         "observations": "Compare results",
@@ -104,6 +105,7 @@ GROUPS = {
     "Evidence & search": {
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",
+        "right-values": "The right value",
         "plan-models": "Models of shared memory",
         "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",

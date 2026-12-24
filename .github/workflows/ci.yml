@@ -191,6 +191,15 @@ jobs:
           uv pip install mypy==1.18.2
           uv run --no-sync pytest -q tests/test_undecided_facts.py -k type_checker
 
+      # ruff reads the file with the rest, above.
+      - name: Check that a compile-time size needs no silenced type checker
+        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+        working-directory: loopty
+        run: |
+          uv pip install basedpyright==1.40.3
+          uv run --no-sync mypy tests/data/compile_time_size.py
+          uv run --no-sync basedpyright --level error tests/data/compile_time_size.py
+
       - name: Smoke the crossing
         if: ${{ matrix.smoke }}
         working-directory: loopty
@@ -395,6 +404,18 @@ jobs:
       - name: Check the kernel semantics and the reordering checker in Lean
         working-directory: loopty
         run: uv run --no-sync pytest -q tests/test_lean_program.py
+
+      # The right values of small kernels: proved on fractions, and compared with
+      # what compiled programs return.
+      - name: Prove the right values of small kernels
+        working-directory: loopty
+        run: uv run --no-sync pytest -q tests/test_right_value.py
+
+      # Schedules certified for every size, and certificates changed after isl
+      # wrote them, which Lean has to refuse.
+      - name: Certify schedules for all sizes in Lean
+        working-directory: loopty
+        run: uv run --no-sync pytest -q tests/test_certificate.py
 
       # The C of every kernel in the repository, read and compared with the
       # schedule, and a few of both given to the checker.

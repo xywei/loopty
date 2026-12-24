@@ -15,8 +15,8 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
+from loopty.verify.random_kernels.kernels import load, parts, plain
 from soundness.check import _failed
-from soundness.kernels import load, parts, plain
 from soundness.known import expected_failures, known
 
 pytest.importorskip("loopy")

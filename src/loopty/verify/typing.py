@@ -2490,10 +2490,10 @@ def kernel_definedness_facts(
         places = [
             (stmt, tuple(indices), inames, domain)
             for stmt in term.stmts
-            for name, indices, kind, inames, domain in flow.statement_accesses(
+            for name, indices, _kind, inames, domain in flow.reading_accesses(
                 stmt, term
             )
-            if name == array and kind in ("read", "acc")
+            if name == array
         ]
         if not places:
             continue

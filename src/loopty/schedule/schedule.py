@@ -1262,6 +1262,20 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             stages=stages,
         )
 
+    def use_tensor_core(self, output: Any, *, isa: str = "avx512_vnni") -> Schedule:
+        """Compute a sum of products of bytes with the processor's own instruction.
+
+        ``output`` is the array of ``c[i, j] = reduce_sum((np.int32(0) + a[i, r]) *
+        (np.int32(0) + b[j, r]) for r in ...)``, with ``a`` and ``b`` in ``int8`` or
+        ``uint8``. ``isa="avx512_vnni"`` takes 64 products at a time with ``vpdpbusd``.
+        The result is the same to the last bit, also where the sum wraps. A processor
+        without the instruction runs the plain loop. A kernel that means something else
+        than the instruction computes is refused, and the message says what differs.
+        """
+        from loopty.schedule.tensor_core import apply_use_tensor_core
+
+        return apply_use_tensor_core(self, output, isa=isa)
+
     def swizzle_local(
         self,
         array: Any,
@@ -5603,6 +5617,31 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         deriv_facts = self.__dict__.get("_derivation_facts", ())
         return (*deriv_facts, *rows, *self._facts, *prec_facts, *pack_facts)
 
+    def prove_value(self, /, **inputs: Any) -> Any:
+        """The right value of the scheduled kernel on small inputs, proved by Lean.
+
+        ``print(sched.prove_value(x=x, w=w))`` says what the kernel has to give, and
+        whether every compiler has to return exactly that. ``judge`` of the result
+        compares a compiled run with it. See :mod:`loopty.verify.right_value`.
+        """
+        from loopty.verify.right_value import right_value
+
+        return right_value(self, inputs)
+
+    def cross_check(self, /, **inputs: Any) -> Any:
+        """Compare what every compiler and device here makes of the schedule.
+
+        ``print(sched.cross_check())`` chooses small whole numbers that fit the types
+        of the kernel, runs plain Python, loopty's interpreter, and every C compiler,
+        WebAssembly toolchain and OpenCL device here, and compares the results. If one
+        is wrong it says whether the compiler or loopty is at fault and what avoids it,
+        and writes a small file that shows the fault without loopty. The answer is true
+        if no result is wrong. See :mod:`loopty.verify.cross_check`.
+        """
+        from loopty.verify.cross_check import cross_check
+
+        return cross_check(self, inputs)
+
     @property
     def tile_plan(self) -> Any:
         """Return the :class:`~loopty.perf.autotile.TilePlan` from :meth:`auto_tile`."""
@@ -5921,6 +5960,16 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             verify_equivalence=verify_equivalence,
             require_disjoint=require_disjoint,
         )
+
+    def certify(self, *, timeout: float = 600) -> Any:
+        """What Lean proves of this schedule for all sizes, one verdict a step.
+
+        Nothing else calls this, so a build does not wait for Lean. See
+        :mod:`loopty.schedule.certificate`.
+        """
+        from loopty.schedule.certificate import certify
+
+        return certify(self, timeout=timeout)
 
     def roofline(
         self,

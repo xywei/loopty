@@ -60,32 +60,11 @@ vector instruction. Neither changes a value. Both are in
 build cache's key. `with_host_isa()` adds `-march=native`,
 `-fno-trapping-math` and the contraction choice below.
 
-## Known faults of compilers
+## Known faults of compilers and drivers
 
-A compiler can give wrong numbers for right C. loopty tries a compiler before the
-first build with it: it compiles and runs a small program for each known fault,
-and compares whole numbers. A compiler with a fault gets the flag that avoids it.
-You see nothing and set nothing.
-
-| Fault | Seen in | Flag |
-| --- | --- | --- |
-| [#777](https://github.com/xywei/loopty/issues/777): a loop whose first two rounds are special | GCC 14, 15, 16 | `-fno-split-loops` |
-| [#821](https://github.com/xywei/loopty/pull/821): `acc + x * w` in relaxed WebAssembly with fast math | clang 21, also inside `ziglang` 0.16.0 | `-ffp-contract=off` |
-
-This takes a fraction of a second, once. The answer is kept on disk, and a compiler
-that was updated is tried again. `loopty cache clear --tier compiler_checks` forgets
-the answers.
-
-You get a message in two cases:
-
-- **The check did not finish**, or this machine cannot run what the compiler makes.
-  loopty then uses the flag and says so. You need to do nothing.
-- **No flag avoids the fault.** loopty refuses to build with that compiler and says
-  what to do, with the name of a compiler on your machine that is right, if there
-  is one.
-
-A pass means that the compiler does not have the faults in the table. It can have
-others. The table is `KNOWN_FAULTS` in `loopty.backends.known_faults`.
+loopty tries each compiler before the first build with it, and avoids the faults it knows.
+`loopty doctor` shows the result, and `sched.cross_check()` compares one kernel on every
+compiler and device here: [when a compiler is wrong](compiler-faults.md).
 
 ## Keep rounding separate from instruction selection
 
@@ -156,6 +135,37 @@ in a plain variable. A damaged file in the cache counts as no file.
 
 `loopty cache stats` shows what is kept and `loopty cache clear` removes it.
 The files are in `$XDG_CACHE_HOME/loopty`, or where `LOOPTY_CACHE_DIR` says.
+
+## Compile many kernels in one build
+
+`compile_c_bundle` takes schedules and gives back a handle for each, by the name of
+its kernel:
+
+```python
+from loopty import compile_c_bundle, reduce_sum
+
+@kernel
+def total(y: Arr[Fin[n], Fin[r], Real], sums: Arr[Fin[n], Real]):
+    for i in sums.dom:
+        sums[i] = reduce_sum(y[i, j] for j in y.dom[i])
+
+fast = compile_c_bundle([Schedule(scale), Schedule(total)])
+fast["scale"](**args)
+fast["total"](y=args["y"], sums=np.empty(8))
+```
+
+Name them yourself with a dictionary, `compile_c_bundle({"wide": s, "plain":
+Schedule(scale)})`. You need this for two schedules of one kernel.
+
+A handle is what `compile_c()` returns, with the same code, flags and checks. Each
+kernel is compiled as its own file with its own flags, several at a time, and one
+library is linked from all of them. So `-ffast-math` or `-march=native` of one kernel
+does not reach another. The library is kept on disk. If you change one kernel,
+all of them are compiled again.
+
+What this saves is waiting for the compiler. The checks still run one after another,
+and in every process. If a kernel does not compile, the error names it and gives the
+compiler's message, and nothing is kept.
 
 ## Bind the buffers once
 

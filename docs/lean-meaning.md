@@ -7,10 +7,12 @@ memory.
 
 This page says what that sentence covers, which definitions you have to agree
 with, and what is outside. [isl decides, Lean checks](lean-checks.md) is about the
-separate facts in a kernel's ledger.
+separate facts in a kernel's ledger. [The right value](right-values.md) uses the same
+meaning to prove what a small kernel has to return.
 
-No schedule step calls this checker yet. It checks the kernels written out in
-`verified/`, each at a size that is named there.
+The checker works at one size, on the kernels written out in `verified/`.
+`schedule.certify()` asks Lean about a schedule of yours, [for every size at
+once](#a-schedule-for-every-size).
 
 ## One example
 
@@ -103,10 +105,185 @@ theorem check_sound {source target : Kernel} {e : Env} (h : check source target 
 
 There is a version for all sizes at once, `Legal.same_memory`. Its conditions are
 linear facts about integers. `waves_legal` proves them for the stencil for every `n`
-and every number of steps. That proof is written by hand.
+and every number of steps. That proof is written by hand. For a schedule they are
+proved by machine, as the next section says.
 
 Lean's kernel evaluates `check` itself. No compiled code is trusted, no proof is left
 open, and CI tests that the theorems rest only on Lean's three standard axioms.
+
+## A schedule, for every size
+
+```python
+schedule = Schedule(matmul).tile(matmul.loops.i, matmul.loops.k, 8, 4)
+result = schedule.certify()
+
+result.certified        # True where Lean proved every step
+print(result)           # one line for each step, with the reason where it is not
+print(result.certificate)
+```
+
+The last line prints what was proved, in words:
+
+```text
+tile(matmul.i, matmul.k, 8, 4)
+  S0 at i = 8*i_outer + i_inner, k = 4*k_outer + k_inner, j = j
+  C: S0, then S0: kept by k_outer, k_inner
+```
+
+The first line is the map: which old instance each new one runs. The second is the
+reason the order is kept: of two updates of one cell of `C`, the loop `k_outer` or the
+loop `k_inner` runs the right one first.
+
+A certificate is made in three steps.
+
+1. Every step of a schedule leaves a record of where its statements come from. The
+   certificate is written from that record: the old and the new program, the map from
+   new to old instances, its inverse, a case for each piece, and for each two
+   statements with an array in common the loops that keep their order. isl finds the
+   inverse and the loops.
+2. [`Certificate.lean`](../verified/Certificate.lean) turns this into linear statements
+   about integers, with the sizes left open. Each new instance is an old one and
+   computes the same. Each old instance still runs, and runs once. Each pair that
+   conflicts keeps its order. `Certificate.reorders_sound` proves that these are enough.
+3. Lean's `omega` proves the statements one by one.
+
+So isl proposes and Lean decides. A map with one number changed, a reason given for
+another pair, or a piece of the map left out leaves a false statement, and Lean names it.
+[`test_certificate.py`](../tests/test_certificate.py) makes such changes after isl is done.
+
+The theorem that Lean ends with has this form. `source` and `target` are the two
+programs, and `given` says that the sizes are not negative and what `require` and
+`schedule.assume` say of them.
+
+```lean
+theorem same_memory {e : Env} (sizes : e.length = certificate.sizes)
+    (given : certificate.given.eval e = true) {V : Type} (I : Interp V)
+    {l : List (Time × Event)} (runs : Linearisation target e l) (m : Mem V) :
+    runAll I l m = source.exec I e m
+```
+
+Nothing is regrouped, so it holds for floating point as it does for exact numbers.
+
+Two kinds of steps do more than reorder, and have a weaker theorem,
+`Certificate.same_memory_but`:
+
+- **A sum written out or added up in another order.** `expand_reduction` adds the terms
+  up where the sum is stored. For `y[i] = sum(...)` the additions stay as they were, and
+  the theorem asks that a value stored in `y` is the same as one stored in the old
+  accumulator, which holds where both have one type. For `y[i] += sum(...)`, and where
+  a later step moves the terms, the additions change places. Then the theorem holds for
+  every `+` that is associative and commutative, has 0, and is stored without rounding.
+  **That is a claim about exact arithmetic.** A `float32` or `float64` sum may round
+  otherwise, and the report says so at the step:
+
+  ```text
+  split(matvec.j, 4).interchange(matvec.j.inner, matvec.j.outer): certified in exact
+  arithmetic, since the sum in y is regrouped; in floating point it may round otherwise
+  ```
+
+  Two additions to one cell still run one after the other, in either order. Lean proves
+  that too, so none of them is lost.
+- **Zeros left out.** `Arr.zeros_like` fills an array of a program, and Loopty drops the
+  fill where no read sees a zero. The certificate names, for each read, a store that ran
+  after the last fill before the read.
+
+The result is then compared in every array but the ones named here: the accumulators of
+the sums, and the arrays that lost their zeros. No caller sees either.
+
+Each step has one of four verdicts:
+
+| Verdict | Meaning |
+| --- | --- |
+| `certified` | Lean proved it for every size. |
+| `refused` | Lean did not prove the certificate. The reason names what is missing. |
+| `not certified` | No rule covers the step, or Lean's syntax cannot say the kernel. |
+| `not checked` | There is no `lean` on the path, or it did not finish in time. |
+
+[The table below](#every-transform) says which steps have a rule. A parallel loop has to
+be right without barriers. Also not certified are a step that changes the loop of a sum
+that is not written out, a sum whose skipped terms `expand_reduction` adds as zeros, and
+a fusion of kernels or another step that makes a kernel which computes something else.
+Such a kernel says what it is derived from, not which instances it runs.
+
+Lean takes a few seconds for a kernel with one or two statements, and up to a minute or
+more for ten. Only `certify()` starts it, so a build takes as long as before. The first
+call also compiles the theorems, once for each version of Lean.
+
+[`scripts/certify_sweep.py`](../scripts/certify_sweep.py) certifies a tile, an
+interchange, a fusion or a sum written out of every kernel of the standard library, the
+examples and the test kernels, and counts the verdicts. It runs once a week in CI, and by
+hand. It fails where Lean refuses a schedule that Loopty took, or where fewer are
+certified than before.
+
+You still trust two things: that the Lean programs say what the kernel and its schedule
+mean, and that the generated code runs the schedule. The first is [tested](#what-is-tested-not-proved)
+for kernels, and at one size for a tiled one. For plain C the second is compared, see
+[below](#the-generated-c-read-back).
+
+### Every transform
+
+*Certified*: `certify` covers the step. *Tested only*: no rule covers it, and random
+kernels are run before and after it and [compared](../tests/soundness). *Not covered*:
+neither, because it needs a CUDA device. A test keeps this table and the code the same.
+
+| Transform | Status | Why, or what to know |
+| --- | --- | --- |
+| `affine` | certified | for all sizes |
+| `alias_scratchpads` | tested only | it puts values in other cells |
+| `assume` | certified | what is assumed is a premise of the theorem |
+| `atomic` | tested only | it lets two updates of one cell run at once |
+| `auto_tile` | certified | as the `split`, `tile`, `parallel` and `simd` it takes; not where it takes `pack` |
+| `batch` | tested only | it runs a copy of the kernel for each index of a new axis |
+| `beside` | tested only | it runs calls at the same time in groups of their own |
+| `cache_local` | tested only | it puts values in other cells |
+| `cache_private` | tested only | it puts values in other cells |
+| `contract` | tested only | it puts values in other cells |
+| `expand_reduction` | certified | a sum added to what is there is regrouped: exact arithmetic |
+| `fast_path` | tested only | it makes several programs and a check that chooses one |
+| `fold_symmetric` | tested only | it computes with other operations |
+| `fuse` | certified | the zeros of an array that no read sees are left out |
+| `fuse_stages` | tested only | it is a `fuse`, then a `contract` of the arrays in between |
+| `implement` | tested only | it computes with other operations |
+| `interchange` | certified | a sum whose terms change places: exact arithmetic |
+| `materialize` | tested only | it puts values in other cells |
+| `mma_tile` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
+| `offset` | tested only | it computes with other operations; compared within a bound |
+| `on_groups` | certified | without barriers |
+| `on_items` | certified | without barriers |
+| `pack` | tested only | it puts values in other cells |
+| `parallel` | certified | without barriers |
+| `parallel_for` | certified | as `split`, `on_groups` and `on_items`; not where the size is chosen at the launch |
+| `parallel_reduce` | tested only | it adds up the parts of a sum on their own |
+| `precision` | tested only | it computes with other types |
+| `precompute` | tested only | it computes with other operations |
+| `prioritize` | certified | as `interchange` |
+| `quantize` | tested only | it computes with other operations; compared within a bound |
+| `realize` | tested only | it computes with other operations |
+| `reorder` | certified | as `interchange` |
+| `retarget` | certified | the same steps for another target |
+| `rewrite` | tested only | it computes with other operations |
+| `ring_buffer` | tested only | it puts values in other cells |
+| `running` | tested only | it computes with other operations |
+| `set_memory` | tested only | it puts values in other cells |
+| `simd` | certified | for all sizes |
+| `skew` | certified | for all sizes |
+| `specialize` | tested only | it starts from another kernel, and `certify` is about that one |
+| `specialize_when` | tested only | it makes several programs and a check that chooses one |
+| `split` | certified | not of a sum that is not written out |
+| `split_complex` | tested only | it puts values in other cells |
+| `split_reduce` | tested only | it adds up the parts of a sum on their own |
+| `substitute` | tested only | it computes with other operations |
+| `swizzle_local` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
+| `tabulate` | tested only | it computes with other operations; compared within a bound |
+| `tag` | certified | for loop tags; not of a sum's own loop |
+| `tile` | certified | for all sizes |
+| `tile_image` | certified | for all sizes |
+| `tile_waterfall` | tested only | it gives a statement a loop for each part of its domain |
+| `unroll` | certified | as a `split` and a tag |
+| `use_tensor_core` | tested only | it asks for a processor instruction that the Lean syntax does not have |
+| `vectorize` | certified | as `split` and `simd` |
+| `warp_specialize` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
+| `with_host_isa` | certified | it changes how C is compiled, which is trusted |
 
 ## What you have to agree with
 
@@ -200,8 +377,9 @@ How C rounds `x ** n` is not compared: loopy prints a call of `pow` or a loop of
   long as `cnt[i]`. The syntax has no place for them, and the exporter refuses them by
   name. It also refuses `argmin` and `argmax`, arrays over a union of domains, and
   programs that check their data as they run.
-- **Regrouped sums.** Adding the terms of a sum in another order is refused, also for
-  integers.
+- **Regrouped sums in the checker for fixed sizes.** `check` refuses the terms of a sum
+  in another order, also for integers. A [certificate](#a-schedule-for-every-size) allows
+  it, as a claim about exact arithmetic.
 - **Renamed storage.** If the target gives each row a scratch array of its own, it
   writes other cells, and the checker refuses it.
 - **Accesses in bounds, and integer overflow.** Lean's memory has no end and its
@@ -209,7 +387,8 @@ How C rounds `x ** n` is not compared: loopy prints a call of `pow` or a loop of
 - **Threads inside an instance.** In Lean one instance runs as a whole. Real threads
   mix the reads and writes of two instances. In an accepted program two instances
   without an order never write a cell the other touches, so there is nothing for them
-  to race on. This last step is an argument, not a proof.
+  to race on. For a certificate `Certificate.one_at_a_time` proves the absence of such
+  pairs. That real threads then give the result of one order is an argument, not a proof.
 - **Barriers, messages and caches of a device.** A parallel loop that something else
   waits for needs a barrier in the generated code, and nothing here looks for it.
 - **The generated OpenCL, CUDA and WebAssembly, the compilers and the hardware.** For
