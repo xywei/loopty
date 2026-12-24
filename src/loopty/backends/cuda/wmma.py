@@ -237,6 +237,15 @@ def wmma_helper_preamble(dtype: Any, *, trans_b: bool = False) -> tuple[str, str
     layout_tag = "nt" if trans_b else "nn"
     fn_name = f"_loopty_wmma_{spec.ptx_tag}_{layout_tag}_16x16x16"
     key = f"05_loopty_wmma_{spec.ptx_tag}_{layout_tag}"
+    b_at = "k0" if trans_b else "static_cast<long long>(k0) * ldb"
+    # The sum starts at 0, so a product over no terms stores 0.
+    acc = """    using namespace nvcuda;
+    wmma::fragment<wmma::accumulator, 16, 16, 16, float> c_frag;
+    wmma::fill_fragment(c_frag, 0.0f);"""
+    frags = f"""\
+        wmma::fragment<wmma::matrix_a, 16, 16, 16, {spec.c_type}, wmma::row_major>
+            a_frag;
+        wmma::fragment<wmma::matrix_b, 16, 16, 16, {spec.c_type}, {b_layout}> b_frag;"""
     code = f"""{spec.header}
 #include <mma.h>
 
@@ -258,21 +267,45 @@ __device__ __forceinline__ void {fn_name}(
     wmma::store_matrix_sync(c_tile, c_frag, ldc, wmma::mem_row_major);
 }}
 
-__device__ __forceinline__ void {fn_name}_f32cast(
+__device__ __forceinline__ void {fn_name}_kloop(
     float *__restrict__ c_tile, int ldc,
-    const float *__restrict__ a_tile, int lda,
-    const float *__restrict__ b_tile, int ldb,
-    {spec.c_type} *__restrict__ a_scratch,
-    {spec.c_type} *__restrict__ b_scratch,
-    int lane, int accumulate)
+    const {spec.c_type} *__restrict__ a_base, int lda,
+    const {spec.c_type} *__restrict__ b_base, int ldb,
+    int k_dim)
 {{
-    for (int idx = lane; idx < 256; idx += 32) {{
-        int r = idx >> 4, c = idx & 15;
-        a_scratch[idx] = {spec.from_f32}(a_tile[r * lda + c]);
-        b_scratch[idx] = {spec.from_f32}(b_tile[r * ldb + c]);
+{acc}
+    for (int k0 = 0; k0 < k_dim; k0 += 16) {{
+{frags}
+        wmma::load_matrix_sync(a_frag, a_base + k0, lda);
+        wmma::load_matrix_sync(b_frag, b_base + {b_at}, ldb);
+        wmma::mma_sync(c_frag, a_frag, b_frag, c_frag);
     }}
-    __syncwarp();
-    {fn_name}(c_tile, ldc, a_scratch, 16, b_scratch, 16, accumulate);
+    wmma::store_matrix_sync(c_tile, c_frag, ldc, wmma::mem_row_major);
+}}
+
+__device__ __forceinline__ void {fn_name}_kloop_f32cast(
+    float *__restrict__ c_tile, int ldc,
+    const float *__restrict__ a_base, int lda,
+    const float *__restrict__ b_base, int ldb,
+    int k_dim, {spec.c_type} *__restrict__ a_scratch,
+    {spec.c_type} *__restrict__ b_scratch, int lane)
+{{
+{acc}
+    for (int k0 = 0; k0 < k_dim; k0 += 16) {{
+        const float *a_tile = a_base + k0, *b_tile = b_base + {b_at};
+        for (int idx = lane; idx < 256; idx += 32) {{
+            int r = idx >> 4, c = idx & 15;
+            a_scratch[idx] = {spec.from_f32}(a_tile[r * lda + c]);
+            b_scratch[idx] = {spec.from_f32}(b_tile[r * ldb + c]);
+        }}
+        __syncwarp();
+{frags}
+        wmma::load_matrix_sync(a_frag, a_scratch, 16);
+        wmma::load_matrix_sync(b_frag, b_scratch, 16);
+        wmma::mma_sync(c_frag, a_frag, b_frag, c_frag);
+        __syncwarp();
+    }}
+    wmma::store_matrix_sync(c_tile, c_frag, ldc, wmma::mem_row_major);
 }}"""
     return (key, code)
 

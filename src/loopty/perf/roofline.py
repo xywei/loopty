@@ -1461,15 +1461,15 @@ def _detect_emitted_and_best_pipe(
             warning = (
                 f"Scalar {emitted_pipe.upper()} contraction leaves ~{gap:.1f}x "
                 f"Tensor Core pipe ceiling unused ({emitted_peak / 1e3:.1f} vs "
-                f"{best_peak / 1e3:.1f} TFLOP/s); consider mma_tile / "
-                "mixed-precision FP16/BF16."
+                f"{best_peak / 1e3:.1f} TFLOP/s); see "
+                "suggest_optimizations for a step that takes this kernel."
             )
         elif best_pipe == "tensor_fp64":
             warning = (
                 f"Scalar {emitted_pipe.upper()} contraction leaves ~{gap:.1f}x "
                 f"FP64 DMMA Tensor Core pipe ceiling unused "
                 f"({emitted_peak / 1e3:.1f} vs {best_peak / 1e3:.1f} TFLOP/s); "
-                "consider mma_tile(..., m=8, n=8, k=4, dtype=np.float64)."
+                "see suggest_optimizations for a step that takes this kernel."
             )
         elif best_pipe in ("wasm_relaxed_dot", "dp4a", "int8_tensor"):
             warning = (
@@ -2497,6 +2497,52 @@ def _suggest_pipeline_fusion(
     ]
 
 
+def _accepted_mma_tile(
+    given: Any, output: str, is_f64: bool, hw: HardwareProfile, sizes: Mapping[str, int]
+) -> str | None:
+    """The ``mma_tile`` call that this kernel takes at ``sizes``, or ``None``.
+
+    The step itself is asked, so what it refuses is not advised.
+    """
+    from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
+
+    kernel = given.source if isinstance(given, Schedule) else given
+    handle = getattr(kernel, output, None)
+    if handle is None:
+        return None
+    if isinstance(given, Schedule) and given.target == "cuda":
+        target = given._raw_target
+        starts = [("sched", given), (f"Schedule(kernel, target={target!r})", None)]
+    else:
+        # A name of its own: "cuda" alone would look for a device here.
+        target = {"hopper_gpu": "cuda:sm_90a", "blackwell_gpu": "cuda:sm_100a"}.get(
+            hw.name, "cuda:sm_80"
+        )
+        starts = [(f"Schedule(kernel, target={target!r})", None)]
+    m, n, k = (8, 8, 4) if is_f64 else (16, 16, 16)
+    options: dict[str, Any] = {"m": m, "n": n, "k": k}
+    shown = f"m={m}, n={n}, k={k}"
+    if is_f64:
+        options["dtype"] = np.float64
+        shown += ", dtype=np.float64"
+    for text, sched in starts:
+        for trans_b in (False, True):
+            try:
+                tried = sched or Schedule(kernel, target=target)
+                said = text
+                for name, value in sizes.items():
+                    size = getattr(kernel, name, None)
+                    if size is not None and value % m == 0:
+                        tried = tried.assume(size % m == 0)
+                        said += f".assume(kernel.{name} % {m} == 0)"
+                tried.mma_tile(handle, trans_b=trans_b, **options)
+            except (IllegalCast, UnbuildableSchedule, ValueError):
+                continue
+            also = ", trans_b=True" if trans_b else ""
+            return f"{said}.mma_tile(kernel.{output}, {shown}{also})"
+    return None
+
+
 def suggest_optimizations(
     term_or_sched_or_pipeline: Any,
     profile: HardwareProfile | str | Any = "hopper_gpu",
@@ -2570,6 +2616,7 @@ def suggest_optimizations(
             "pipe_gap": gap,
             "best_pipe": isa_c.best_eligible_pipe,
         }
+        tile = None
         if c0.is_widening_int:
             isa_hint = (
                 "wasm_relaxed_simd"
@@ -2596,6 +2643,11 @@ def suggest_optimizations(
             and hw.supports_tensor_core
             and isa_c.best_eligible_pipe in ("tensor_fp64", "tensor_fp16")
         ):
+            tile = _accepted_mma_tile(
+                sched or term_or_sched_or_pipeline, c0.out_array,
+                isa_c.best_eligible_pipe == "tensor_fp64", hw, shape_map,
+            )
+        if tile is not None:
             is_f64 = isa_c.best_eligible_pipe == "tensor_fp64"
             em_tf = isa_c.emitted_pipe_peak_gflops / 1e3
             best_tf = isa_c.best_eligible_pipe_peak_gflops / 1e3
@@ -2615,17 +2667,14 @@ def suggest_optimizations(
                     f"'{isa_c.emitted_pipe}' ({em_tf:.1f} TFLOP/s) vs "
                     f"{'FP64 DMMA' if is_f64 else 'Tensor Core'} peak "
                     f"({best_tf:.1f} TFLOP/s, ~{gap:.1f}x headroom).",
-                    (
-                        f"sched.mma_tile(kernel.{c0.out_array}, "
-                        "m=8, n=8, k=4, dtype=np.float64)"
-                        if is_f64
-                        else f"sched.mma_tile(kernel.{c0.out_array}, m=16, n=16, k=16)"
-                    ),
+                    tile,
                     1,
                     meta,
                 )
             )
-        elif isa_c.best_eligible_pipe not in ("scalar_fp32", "scalar_fp64"):
+        elif not c0.is_widening_int and isa_c.best_eligible_pipe not in (
+            "scalar_fp32", "scalar_fp64", "tensor_fp64", "tensor_fp16",
+        ):
             ax = (
                 c0.output_axes[-1]
                 if c0.output_axes

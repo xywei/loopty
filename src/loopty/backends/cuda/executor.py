@@ -285,6 +285,8 @@ class CudaKernel:
         }
         packed = self.pack(views, given, device=device.device_id)
         grid, block = self.launch_shape(packed.sizes)
+        if 0 in grid or 0 in block:
+            return  # no thread has anything to do, and CUDA refuses an empty launch
         core.launch(launch_stream, core.LaunchConfig(grid=grid, block=block),
                     kernel, *packed.values)
 

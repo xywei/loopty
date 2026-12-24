@@ -385,7 +385,8 @@ def test_derivation_handoff_to_schedule_precision_and_trace_precision() -> None:
 def test_derivation_split_complex_fold_symmetric_and_extension_hook() -> None:
     # split_complex on Derivation
     d_c = derive(cmatvec_c128).split_complex()
-    _assert_zero_refuted(d_c)
+    assert d_c.report().refuted_count == 0
+    assert not d_c.report().all_proved  # the formulas are tested
     assert d_c.steps[0].name == "split_complex"
     assert d_c.steps[0].tier is SoundnessTier.EXACT
     sc_c = d_c.schedule(target="c")

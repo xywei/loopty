@@ -12,12 +12,14 @@ import inspect
 import os
 import sys
 import textwrap
+import threading
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Annotated, Any, overload
 
 from loopty import _lazy_module
+from loopty.ir.quiet import ignored_warnings
 from loopty.ir.size_conditions import check_size_conditions, sizes_of_call
 
 if TYPE_CHECKING:
@@ -59,16 +61,23 @@ __all__ = [
 ]
 
 
+#: Guards the choice of the one term a kernel keeps (:meth:`_Decorated._keep`).
+_KEEPING = threading.Lock()
+
+
+def _quiet_hashes() -> Any:
+    """Ignore what pymbolic 2025.1 says of itself where typing hashes a lanky name.
+
+    ``typing.Annotated`` keeps its arguments by their hash.
+    """
+    return ignored_warnings(
+        r"Attribute 'init_arg_names' of .* is deprecated", DeprecationWarning
+    )
+
+
 def _annotations(fn: Any) -> dict[str, Any]:
     """Retain finite binders in the postcondition when reading annotations."""
-    with warnings.catch_warnings():
-        # typing.Annotated caches arguments via hash(), which triggers a
-        # third-party pymbolic 2025.1 DeprecationWarning on lanky Dim/Var.
-        warnings.filterwarnings(
-            "ignore",
-            message=r"Attribute 'init_arg_names' of .* is deprecated",
-            category=DeprecationWarning,
-        )
+    with _quiet_hashes():
         if (
             "quantified"
             in inspect.signature(_lanky_terms.evaluate_annotations).parameters
@@ -316,12 +325,7 @@ def _eval_body_arr_specs(
         probe.__kwdefaults__ = eval_fn.__kwdefaults__
         probe.__annotations__ = {name: expr_str}
         try:
-            with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore",
-                    message=r"Attribute 'init_arg_names' of .* is deprecated",
-                    category=DeprecationWarning,
-                )
+            with _quiet_hashes():
                 evaluated = _lanky_terms.evaluate_annotations(probe)
         except AttributeError as exc:
             if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
@@ -1340,7 +1344,7 @@ class _Decorated:
         """The traced term, built once and kept. A trace error names its source."""
         if self._term is None:
             try:
-                self.trace()
+                self._keep(self._traced(), again=False)
             except AttributeError as exc:
                 # An AttributeError escaping a property invokes handle lookup,
                 # which needs this very term. Keep the original body error.
@@ -1348,6 +1352,21 @@ class _Decorated:
                 raise _trace.TraceError(message) from exc
         assert self._term is not None
         return self._term
+
+    def _traced(self) -> Term:
+        raise NotImplementedError
+
+    def trace(self) -> Term:
+        """Trace the body against a generic point, keep its term and return it."""
+        return self._keep(self._traced(), again=True)
+
+    def _keep(self, traced: Term, *, again: bool) -> Term:
+        """Keep a term. Of several threads that trace at once, all get the first's."""
+        with _KEEPING:
+            if again or self._term is None:
+                self._facts = None
+                self._term = traced
+            return self._term
 
     @property
     def unbound_type_params(self) -> tuple[DType, ...]:
@@ -1834,8 +1853,9 @@ class Kernel(_Decorated):
             specs, parsed = _eval_body_arr_specs(
                 self.fn, self._annotation_locals, self.qualname
             )
-            self._raw_body_annotations_cache = specs
+            # In this order: another thread that finds the first needs the second.
             self._body_parsed_cache = parsed
+            self._raw_body_annotations_cache = specs
         return dict(self._raw_body_annotations_cache)
 
     @property
@@ -1845,8 +1865,8 @@ class Kernel(_Decorated):
             return dict(self._body_annotations_cache)
         raw = self._raw_body_annotations
         if not raw:
-            self._body_annotations_cache = {}
             self._body_size_errors_cache = {}
+            self._body_annotations_cache = {}
             return {}
         const_values = self._effective_const_values_for_annotations()
         out = _specialize.substitute_annotations(
@@ -1869,8 +1889,8 @@ class Kernel(_Decorated):
                 const_values,
                 origin._annotation_locals,
             )
-        self._body_annotations_cache = out
         self._body_size_errors_cache = size_errors
+        self._body_annotations_cache = out
         return dict(out)
 
     @property
@@ -2703,8 +2723,7 @@ class Kernel(_Decorated):
 
     # {{{ the term
 
-    def trace(self) -> Term:
-        """Trace the body against a generic point and return its term."""
+    def _traced(self) -> Term:
         self._first_read()
         params = (*self.arg_types.items(), *self.local_types.items())
         found = _term.free_name_sorts(params)
@@ -2716,33 +2735,24 @@ class Kernel(_Decorated):
         effective_types = {
             dt: self._type_bindings.get(dt, dt.default) for dt in self.type_params
         }
-        # A body that calls this kernel is refused, not traced without end
-        # (loopty.ir.calls).
-        self._tracing = True
-        try:
-            with _specialize.push_specialization(effective_types, effective_consts):
-                traced = _trace.trace(
-                    self, self.annotations, const_values=effective_consts
-                )
-                if self._accum_dtype is not None:
-                    traced = _rewrite_term_accum_dtype(traced, self._accum_dtype)
-                self._term = traced
-        finally:
-            self._tracing = False
-        self._facts = None
-        return self._term
+        with _specialize.push_specialization(effective_types, effective_consts):
+            traced = _trace.trace(self, self.annotations, const_values=effective_consts)
+            if self._accum_dtype is not None:
+                traced = _rewrite_term_accum_dtype(traced, self._accum_dtype)
+        return traced
 
     # }}}
 
     def facts(self) -> tuple[Fact, ...]:
         """The obligations this kernel owes, from the typing rules."""
-        if self._facts is not None:
-            return self._facts
+        known = self._facts
+        if known is not None:
+            return known
         try:
             term = self.term
         except Exception as exc:  # noqa: BLE001 - reported as a fact, not raised
             error = f"{type(exc).__name__}: {exc}"
-            self._facts = (
+            self._facts = known = (
                 _lanky_ledger.Fact(
                     id=_lanky_ledger.fact_id(
                         "trace", self.qualname, module=self.module, line=self.line
@@ -2757,7 +2767,7 @@ class Kernel(_Decorated):
                     owner=self.qualname,
                 ),
             )
-            return self._facts
+            return known
         from loopty.verify.faithful import (
             LayoutRuns,
             collision_fact,
@@ -2801,8 +2811,10 @@ class Kernel(_Decorated):
             else fact
             for fact in stated
         ]
-        self._facts = (*self._applied(term, self._decided(term, tested)), faithful)
-        return self._facts
+        self._facts = known = (
+            *self._applied(term, self._decided(term, tested)), faithful
+        )
+        return known
 
     def _applied(self, term: Term, facts: list[Fact]) -> list[Fact]:
         """``facts`` with what each cited theorem gives, after the postcondition."""
@@ -2996,7 +3008,13 @@ class Kernel(_Decorated):
         layout: str = "trailing",
         shared_arrays: Iterable[Any] | None = None,
     ) -> Any:
-        """Lift this single-RHS kernel by a batch axis ``axis_name: Fin[size_sym]``."""
+        """This kernel for ``size_sym`` right-hand sides at once.
+
+        The arrays in ``shared_arrays`` keep their shape, and every other one gets
+        the axis ``axis_name``, last or, with ``layout="leading"``, first. Without
+        ``shared_arrays`` the index arrays, the row lengths and the operators are
+        shared, and ``shared_arrays`` of the result says which those are.
+        """
         from loopty.schedule.batch_lift import batch_kernel
 
         return batch_kernel(
@@ -3215,13 +3233,11 @@ class Program(_Decorated):
         with _specialize.push_specialization(effective_types, effective_consts):
             return self.fn(*call_args, **call_kwargs)
 
-    def trace(self) -> Term:
+    def _traced(self) -> Term:
         """Run the body against placeholders and compose the calls it makes."""
         effective_consts = self._effective_const_values()
         with _specialize.push_specialization(self._type_bindings, effective_consts):
-            self._term = _compose.trace_program(self)
-        self._facts = None
-        return self._term
+            return _compose.trace_program(self)
 
     def callees(self) -> tuple[Kernel, ...]:
         """The kernels this program's body names, and those of the programs it names."""
@@ -3250,8 +3266,9 @@ class Program(_Decorated):
 
     def facts(self) -> tuple[Fact, ...]:
         """The restatements, the requirements, then the ``trace-faithful`` fact."""
-        if self._facts is not None:
-            return self._facts
+        known = self._facts
+        if known is not None:
+            return known
         out: list[Fact] = []
         for callee in self.callees():
             try:
@@ -3333,8 +3350,8 @@ class Program(_Decorated):
             out.extend(rules.definedness_facts(term, self.qualname, **key))
             out.extend(self._postcondition(term, observed or []))
             out.append(faithful)
-        self._facts = tuple(out)
-        return self._facts
+        self._facts = known = tuple(out)
+        return known
 
     def _postcondition(self, term: Term, observed: list[Any]) -> list[Fact]:
         """The program's postcondition: tested on its runs, decided or stated for Lean.
