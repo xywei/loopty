@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BLOCK = re.compile(r"^```python\n(.*?)^```$", re.M | re.S)
 
 #: Each page, and how many blocks of it run at least.
-PAGES = {"README.md": 3, "docs/index.md": 2, "docs/layers.md": 1, "docs/derive.md": 8}
+PAGES = {"README.md": 3, "docs/index.md": 2, "docs/layers.md": 1, "docs/derive.md": 9}
 
 
 @pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")

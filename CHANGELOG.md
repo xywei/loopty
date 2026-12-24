@@ -147,6 +147,24 @@ All notable changes to loopty are recorded here. The format follows
   `estimated_error` and `estimated_max_error`. With an `interval_func` of yours,
   `certified_max_error` is `claimed_max_error`. The `certified_bound` in the fact of the
   bound has these new names in the same two cases.
+- **`verified` of a derived result is true only if a check covers its claim**
+  (docs/derive.md). It was true wherever no check failed, also for a formula that is only
+  assumed, such as `predicates.shewchuk_predicate`. It is read off the facts of the
+  result now and cannot be set: the numbers have to be `tested` or more, and a bounded
+  approximation needs a fact for its bound too. `refuted_count` is 0 for an assumed result
+  and not for one that failed a check. No number, bound or generated kernel changed.
+  - It is false now for all of `predicates`, `structured`, `spectral` and `dynamics` but
+    `sparsify_table`, and for all of `series` but `stitch_regimes`.
+  - It is also false for `ozaki_slice`, for `cody_waite`, for `equilibrate` of a `matrix=`
+    or a `pair=`, for `equilibrate` with `radix2=False`, for a `strength_reduce` that
+    rounds, for an approximation with an `interval_func` of yours, and wherever the
+    derived kernel was not compared with yours or gave other numbers.
+  - `TransformEvidence`, `SeriesDerivationResult` and `RecurrenceCertificate` take no
+    `verified=` any more. `derive(...)` still goes on with an assumed step, and still
+    refuses one that failed a check. The message now names the check.
+- **The facts of `fast_math_facts` are `assumed`.** They were recorded as decided. They
+  state the error bounds written in a math policy, and nothing measures them. No
+  schedule carries these facts, so no gate changes.
 - **A streaming step whose claim cannot be looked up is refused.** The claim fell out of
   what the step rests on before, without a word. The message names the claim and the
   package that should have it.

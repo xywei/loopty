@@ -14,8 +14,10 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 __all__ = [
+    "Checked",
     "bound_fact",
     "in_words",
+    "refuted_facts",
     "shown",
     "weakest_evidence",
 ]
@@ -89,3 +91,46 @@ def bound_fact(facts: Iterable[Any]) -> Any | None:
     return next(
         (fact for fact in facts if getattr(fact, "kind", "") in _BOUNDS), None
     )
+
+
+def refuted_facts(facts: Iterable[Any]) -> tuple[Any, ...]:
+    """The facts among ``facts`` that a check found false."""
+    from lanky.ledger import Status
+
+    return tuple(f for f in facts if getattr(f, "status", None) is Status.REFUTED)
+
+
+class Checked:
+    """What the results of ``loopty.derive`` say of their own ``ledger_facts``.
+
+    ``verified`` is read off the facts and is never stored, so it cannot say more than
+    they do.
+    """
+
+    @property
+    def refuted_count(self) -> int:
+        """How many checks failed. An assumed result has none, and is not verified."""
+        return len(refuted_facts(self.ledger_facts))  # type: ignore[attr-defined]
+
+    @property
+    def verified(self) -> bool:
+        """Whether a check that ran covers the claim, and every check passed.
+
+        The claim is what the kernel computes. It is covered if the weakest fact about
+        the numbers, with what it rests on, is ``tested`` or more. A comparison on a
+        few drawn inputs is enough, so this is no proof. A bounded approximation also
+        claims its error bound, and needs a fact of its own for it. An ``assumed``
+        claim gives False, and so does a refuted fact: ``refuted_count`` tells the two
+        apart.
+
+        This says nothing of the indexing, which isl decides in facts of its own, nor
+        of the rounding error that an exact or accuracy-rescue result states in
+        ``max_error_bound``, which is from the literature.
+        """
+        facts = self.ledger_facts  # type: ignore[attr-defined]
+        if refuted_facts(facts):
+            return False
+        if weakest_evidence(facts)[0] in ("assumed", "refuted"):
+            return False
+        tier = str(getattr(self, "tier", "")).replace("_", "").lower()
+        return tier != "boundedapprox" or bound_fact(facts) is not None

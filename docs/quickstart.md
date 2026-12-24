@@ -5,7 +5,7 @@ Coming from CUDA, OpenCL, or Loopy? Start with the [GPU experts guide](for-gpu-e
 for generated OpenCL C, `__local` tiling, coalescing/occupancy checks, and a side-by-side cheat sheet.
 Looking for a one-page cheat sheet of modern v0.10+ patterns (`dims`,
 `Arr[n, m, T]`, `DType`/`Const`, count-free `Ragged("fam")`, `scratch()`,
-`parallel_for(..., device="auto")`, `Schedule.launch`, and `loopty.tools`)?
+`parallel_for(..., device="auto")`, `Schedule.launch`, and `loopty.perf.tools`)?
 Jump straight to [Canonical Loopty Recipes](idioms.md).
 This guide uses a checkout so you can run the same commands as the
 examples and inspect their output. The [glossary](glossary.md) explains the
@@ -408,7 +408,7 @@ A call whose kernel has an access the facts leave undecided at its sizes, an
 index read from an array whose element type is longer than the axis, say,
 checks it by running the body in Python on the arguments first, at every
 call. That can cost thousands of times the kernel, so the call says it once,
-with a `loopty.compiled.SlowCall` warning naming the access and the fix:
+with a `loopty.backends.compiled.SlowCall` warning naming the access and the fix:
 declare the index array's element type as the axis's, or a shorter one.
 
 An index computed in a numpy integer, `x[i + k]` with an `Int` scalar `k` or
@@ -698,7 +698,7 @@ target's compiled. A kernel for a Helmholtz-type problem needs Bessel and
 Hankel functions, which numpy has not and the targets' libraries have:
 glibc's `jn` and `yn` on C, pyopencl's `bessel_jn` and `bessel_yn` on
 OpenCL. `loopty.math` has `bessel_j` and `bessel_y` of an integer order,
-and `expm1` and `log1p`, and `loopty.library` has `hankel1`, written in
+and `expm1` and `log1p`, and `loopty.ir.library` has `hankel1`, written in
 Python as `bessel_j + 1j * bessel_y`:
 
 ```python

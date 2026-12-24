@@ -144,9 +144,7 @@ What stays tested, and why:
   remainder of the size), which a sum's range is not read from; the row says
   which set or sum;
 - the row of an output read through a log (a log-sum-exp), and the row of a
-  statement with a row that has no block, which are not stated for Lean yet;
-- with a lanky that takes no script on a part (0.6.0), every row, which says
-  so.
+  statement with a row that has no block, which are not stated for Lean yet.
 
 isl decides the index conditions: blocks with a key, consecutive blocks, the
 states' bounds and distinct writes, and the no-clobber of a contraction.

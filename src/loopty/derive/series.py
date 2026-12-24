@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Literal
 
+from loopty.derive._evidence import Checked
+
 __all__ = [
     "CFRecipe",
     "DERIVE_METHODS",
@@ -66,15 +68,16 @@ class SeriesRefusal(ValueError):
 
 
 @dataclass(frozen=True)
-class SeriesDerivationResult:
+class SeriesDerivationResult(Checked):
     """Structured result and verification evidence from a ``series`` transform.
 
     Attributes:
         kernel: Derived Loopty ``@kernel`` (or primary kernel).
         tier: Soundness classification (``"EXACT"``, ``"ACCURACY_RESCUE"``, or
             ``"BOUNDED_APPROX"``).
-        verified: ``True`` iff no check that ran failed and ISL reported 0 refuted
-            obligations. :attr:`ledger_facts` say what was checked, and how.
+        verified: Read off :attr:`ledger_facts`. True only if a check that ran covers
+            the claim and none failed (:class:`~loopty.derive._evidence.Checked`).
+            False for an assumed claim, with :attr:`refuted_count` 0.
         max_error_bound: The approximation error the transform claims (``0.0`` for exact
             algebraic identities and accuracy rescues). It is a bound, or an estimate
             from samples, as the facts say.
@@ -86,22 +89,10 @@ class SeriesDerivationResult:
 
     kernel: Any
     tier: SoundnessTierName
-    verified: bool
     max_error_bound: float
     ledger_facts: tuple[Any, ...]
     expr: Callable[..., Any] | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    @property
-    def refuted_count(self) -> int:
-        """Number of ``REFUTED`` facts in :attr:`ledger_facts`."""
-        count = 0
-        for fact in self.ledger_facts:
-            status = getattr(fact, "status", None)
-            val = getattr(status, "value", status)
-            if val == "refuted":
-                count += 1
-        return count
 
     def schedule(self, target: str = "c") -> Any:
         """Create a :class:`loopty.Schedule` for :attr:`kernel`."""
@@ -120,13 +111,11 @@ def _verify_kernel_isl(
     knl: Any,
     *,
     extra_facts: Sequence[Any] = (),
-) -> tuple[bool, tuple[Any, ...]]:
-    """The decided facts of ``knl`` with ``extra_facts``, and whether none is refuted.
+) -> tuple[Any, ...]:
+    """The decided facts of ``knl`` with ``extra_facts``.
 
     A kernel with a refuted fact is refused.
     """
-    from lanky.ledger import Status
-
     from loopty.verify.typing import decided_facts, refuted_text
 
     isl_facts = decided_facts(knl.term)
@@ -135,9 +124,7 @@ def _verify_kernel_isl(
         raise SeriesRefusal(
             f"the derived kernel {knl.term.name!r} failed ISL verification: {details}"
         )
-    all_facts = (*isl_facts, *extra_facts)
-    refuted = sum(1 for f in all_facts if getattr(f, "status", None) is Status.REFUTED)
-    return (refuted == 0, all_facts)
+    return (*isl_facts, *extra_facts)
 
 
 def _make_fact(
@@ -670,11 +657,10 @@ def continued_fraction(
             "tiny": tiny_val,
         },
     )
-    ok, all_facts = _verify_kernel_isl(cf_kernel, extra_facts=(fact,))
+    all_facts = _verify_kernel_isl(cf_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=cf_kernel,
         tier="ACCURACY_RESCUE",
-        verified=ok,
         max_error_bound=0.0,
         ledger_facts=all_facts,
         expr=cf_expr,
@@ -895,7 +881,7 @@ def economize(
             "eval_mode": eval_mode,
         },
     )
-    ok, all_facts = _verify_kernel_isl(
+    all_facts = _verify_kernel_isl(
         econ_kernel,
         extra_facts=(
             fact,
@@ -905,7 +891,6 @@ def economize(
     return SeriesDerivationResult(
         kernel=econ_kernel,
         tier=tier,
-        verified=ok and certified_bound <= tol_val,
         max_error_bound=certified_bound,
         ledger_facts=all_facts,
         expr=eval_expr,
@@ -1020,7 +1005,7 @@ def horner_with_derivs(
         decided_by="exact rational arithmetic",
         provenance={"degree": deg, "order": order, "points_verified": deg + 2},
     )
-    ok, all_facts = _verify_kernel_isl(
+    all_facts = _verify_kernel_isl(
         horner_derivs_kernel,
         extra_facts=(
             fact,
@@ -1030,7 +1015,6 @@ def horner_with_derivs(
     return SeriesDerivationResult(
         kernel=horner_derivs_kernel,
         tier="EXACT",
-        verified=ok and algebraically_exact,
         max_error_bound=0.0,
         ledger_facts=all_facts,
         expr=eval_tuple,
@@ -1321,11 +1305,10 @@ def accelerate(
             "input_kind": resolved_kind,
         },
     )
-    ok, all_facts = _verify_kernel_isl(accel_kernel, extra_facts=(fact,))
+    all_facts = _verify_kernel_isl(accel_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=accel_kernel,
         tier="ACCURACY_RESCUE",
-        verified=ok,
         max_error_bound=0.0,
         ledger_facts=all_facts,
         expr=accel_expr,
@@ -1704,13 +1687,12 @@ def stitch_regimes(
             "mode": mode,
         },
     )
-    ok, all_facts = _verify_kernel_isl(
+    all_facts = _verify_kernel_isl(
         stitched_kernel, extra_facts=(fact_cov, fact_err)
     )
     return SeriesDerivationResult(
         kernel=stitched_kernel,
         tier="BOUNDED_APPROX",
-        verified=ok and worst_err <= tol_val,
         max_error_bound=worst_err,
         ledger_facts=all_facts,
         expr=stitched_expr,
@@ -2064,11 +2046,10 @@ def olver_recurrence(
         f"{name} computes the minimal solution of the recurrence for the orders "
         f"0..{m}, by Olver's method",
     )
-    ok, all_facts = _verify_kernel_isl(olver_kernel, extra_facts=(fact, computes))
+    all_facts = _verify_kernel_isl(olver_kernel, extra_facts=(fact, computes))
     return SeriesDerivationResult(
         kernel=olver_kernel,
         tier="ACCURACY_RESCUE",
-        verified=ok and estimated_err <= tol_val,
         max_error_bound=estimated_err,
         ledger_facts=all_facts,
         metadata={
@@ -2241,11 +2222,10 @@ def agm_reduce(
         reason="by the inequality between the means, computed in floating point",
         provenance={"steps": n_steps, "max_ratio": max_ratio, "rel_bound": rel_bound},
     )
-    ok, all_facts = _verify_kernel_isl(agm_kernel, extra_facts=(fact,))
+    all_facts = _verify_kernel_isl(agm_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=agm_kernel,
         tier="BOUNDED_APPROX",
-        verified=ok,
         max_error_bound=rel_bound,
         ledger_facts=all_facts,
         expr=expr_fn,
@@ -2357,11 +2337,10 @@ def carlson_rf(
         ),
         provenance={"steps": n_steps, "max_ratio": max_ratio, "rel_bound": rel_bound},
     )
-    ok, all_facts = _verify_kernel_isl(rf_kernel, extra_facts=(fact,))
+    all_facts = _verify_kernel_isl(rf_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=rf_kernel,
         tier="BOUNDED_APPROX",
-        verified=ok,
         max_error_bound=rel_bound,
         ledger_facts=all_facts,
         expr=rf_expr,
@@ -2440,12 +2419,11 @@ def real_fft_pack(
         "numbers, by its Hermitian symmetry (NR §12.3.2)",
         provenance={"theorem": "hermitian_symmetry_half_size_real_dft"},
     )
-    ok_p, facts_p = _verify_kernel_isl(pack_kernel)
-    ok_u, facts_u = _verify_kernel_isl(unpack_kernel, extra_facts=(fact,))
+    facts_p = _verify_kernel_isl(pack_kernel)
+    facts_u = _verify_kernel_isl(unpack_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=unpack_kernel,
         tier="EXACT",
-        verified=ok_p and ok_u,
         max_error_bound=0.0,
         ledger_facts=(*facts_p, *facts_u),
         metadata={
@@ -2513,12 +2491,11 @@ def two_real_fft(
         "sequence, by its Hermitian symmetry (NR §12.3.1)",
         provenance={"theorem": "hermitian_symmetry_two_real_dft"},
     )
-    ok_p, facts_p = _verify_kernel_isl(pack_kernel)
-    ok_u, facts_u = _verify_kernel_isl(unpack_kernel, extra_facts=(fact,))
+    facts_p = _verify_kernel_isl(pack_kernel)
+    facts_u = _verify_kernel_isl(unpack_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=unpack_kernel,
         tier="EXACT",
-        verified=ok_p and ok_u,
         max_error_bound=0.0,
         ledger_facts=(*facts_p, *facts_u),
         metadata={
@@ -2724,11 +2701,10 @@ def de_quadrature(
             "batched": batched,
         },
     )
-    ok, all_facts = _verify_kernel_isl(de_kernel, extra_facts=(fact,))
+    all_facts = _verify_kernel_isl(de_kernel, extra_facts=(fact,))
     return SeriesDerivationResult(
         kernel=de_kernel,
         tier="BOUNDED_APPROX",
-        verified=ok,
         max_error_bound=tail_weight,
         ledger_facts=all_facts,
         expr=_run_helper,

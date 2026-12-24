@@ -16,7 +16,7 @@ toolchain as described in Lanky's README.
 
 Loopty builds each theorem from its own description of the kernel.
 The inputs include loop names, bounds, guards, recorded array indices,
-the source order encoded by the `2d+1` vectors in `loopty.flow`, and
+the source order encoded by the `2d+1` vectors in `loopty.ir.flow`, and
 the maps for each schedule step. Lean can therefore check the same
 question independently of how isl computed or simplified the answer.
 
@@ -172,7 +172,7 @@ its own, in parallel.
 | an assumption of a schedule | (a hypothesis of every later cast) | |
 
 The points of a call of a kernel inside another kernel's loop
-(`loopty.calls`) are the caller's loops around it and the binders of the
+(`loopty.ir.calls`) are the caller's loops around it and the binders of the
 sums it is made inside, cut by the guards around it, as loopty wrote them
 for isl; the facts of the callee's body are the caller's own, inlined, and
 are stated as any statement's are. `matvec` calls `dot(A[i], x)` at every
@@ -200,7 +200,7 @@ the first, which runs first, has a hypothesis that is `False` as written, and is
 it again.
 
 A kernel's postcondition is decided from what its statements store
-(`loopty.dataflow`). A cell written several times can use a `last-writer`
+(`loopty.verify.dataflow`). A cell written several times can use a `last-writer`
 fact. For each selected region Lean checks the source instance and cell, that
 every competing same-cell writer precedes it, and that the regions cover
 every source store. The cell's final equation uses the value at that
@@ -256,7 +256,7 @@ where `linarith` closes it; core Lean has no reals, and says so.
 An equation of reals in a postcondition that rounds, a closed form the kernel
 computes another way, is compared after each native run at the class of what
 it reads, as the compiled run is compared with the native one
-(`loopty.reals`): `examples/assembly.py`'s `mass_ffc` promises `A[0, 0] ==
+(`loopty.verify.reals`): `examples/assembly.py`'s `mass_ffc` promises `A[0, 0] ==
 abs(J) / 12` and the rest of `|J| (1 + delta_jk) / 24` from FFC's 15-digit
 tables, to the approx tolerance. isl reads none of it, and the runs test it.
 Where its cells are stored once by statements whose sums run over concrete
@@ -272,7 +272,7 @@ and applies it to the claim with the arrays loopty matched to its families,
 does not prove.
 
 A claim about a series is applied to the terms a kernel adds
-(`loopty.summands`): `examples/layer_potential.py`'s `single_layer` adds
+(`loopty.verify.summands`): `examples/layer_potential.py`'s `single_layer` adds
 `coefficient(-beta / alpha, k)`, `-(-beta / alpha)**k / k`, for `k` from 1
 to 5, and `line_taylor` concludes `a(n) == -(-beta / alpha)**n / n`. Each
 term is a part with the claim as a hypothesis, restated from the text the
@@ -297,7 +297,7 @@ stays `decided`.
   split Lean checks piece by piece.
 - **Instances of a universal hypothesis.** `omega` never instantiates `∀ r,
   off (r + 1) = off r + cnt r`; the points isl's discharge took it at
-  (`loopty.hypotheses`) are given as `have` lines, with an equation between
+  (`loopty.verify.hypotheses`) are given as `have` lines, with an equation between
   any cell they read and the claim's that is the same cell written otherwise
   (`off (q - 1 + 1) = off q`).
 - **The inverse of a layout,** isl's `lexmin` of it in pieces, with `//` and
@@ -369,7 +369,7 @@ stays `decided`.
   postcondition keeps its execution evidence. Rounded arithmetic is compared
   at its class when the numerical claim calls for that tolerance.
 - The gap between the model and the code: lowering, the operands of a sum
-  the generated code computes once before it (`loopty.hoist`), loopy and the
+  the generated code computes once before it (`loopty.schedule.hoist`), loopy and the
   compiler, which the native and compiled differential covers, by sampling.
 
 ## Cost

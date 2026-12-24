@@ -58,6 +58,8 @@ import numpy as np
 import pymbolic.primitives as prim
 import sympy as sp
 
+from loopty.derive._evidence import Checked, refuted_facts
+
 __all__ = [
     "CompressedBasis",
     "ConeDispersionResult",
@@ -2038,17 +2040,17 @@ class LeanInductionCertificate:
 
 
 @dataclass(frozen=True)
-class RecurrenceCertificate:
+class RecurrenceCertificate(Checked):
     """What was checked of a derived PDE Taylor recurrence, and with what result.
 
     SymPy reduced the identities to zero, the compiled kernel was compared with SymPy's
     derivatives at one point up to ``symbolic_parity_order``, and isl checked the
-    indexing. ``verified`` is whether all of that passed. It is no proof:
-    ``ledger_facts`` give the status of each part.
+    indexing. ``ledger_facts`` give the status of each part. ``verified`` is read off
+    them (:class:`~loopty.derive._evidence.Checked`): it is whether all of that ran and
+    passed, and it is no proof.
     """
 
     mode: Literal["cas", "lean"]
-    verified: bool
     algebraic_base_verified: bool
     algebraic_step_verified: bool
     pde_identity_verified: bool
@@ -2901,7 +2903,6 @@ def derive_pde_taylor_recurrence(
     # Build temporary result object to invoke compiled C evaluation
     placeholder_cert = RecurrenceCertificate(
         mode=verify,
-        verified=False,
         algebraic_base_verified=base_ok,
         algebraic_step_verified=step_ok,
         pde_identity_verified=pde_ok,
@@ -2949,17 +2950,8 @@ def derive_pde_taylor_recurrence(
         lean_cert = _build_lean_certificate(operator, spec, compressed_basis)
         lean_ok = lean_cert.verified_algebraically is not False
 
-    verified = (
-        base_ok
-        and step_ok
-        and pde_ok
-        and (isl_refuted == 0)
-        and (max_rel_err < 1e-13)
-        and lean_ok
-    )
     cert = RecurrenceCertificate(
         mode=verify,
-        verified=verified,
         algebraic_base_verified=base_ok,
         algebraic_step_verified=step_ok,
         pde_identity_verified=pde_ok,
@@ -2969,14 +2961,17 @@ def derive_pde_taylor_recurrence(
         isl_facts_decided=isl_decided,
         isl_facts_refuted=isl_refuted,
         lean_certificate=lean_cert,
-        ledger_facts=_pde_facts(
-            knl,
-            operator,
-            spec,
-            identities=base_ok and step_ok and pde_ok,
-            max_rel_err=max_rel_err,
-            order=v_order,
-            point=test_point,
+        ledger_facts=(
+            *_pde_facts(
+                knl,
+                operator,
+                spec,
+                identities=base_ok and step_ok and pde_ok and lean_ok,
+                max_rel_err=max_rel_err,
+                order=v_order,
+                point=test_point,
+            ),
+            *refuted_facts(facts),
         ),
     )
     return TaylorRecurrenceResult(

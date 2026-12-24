@@ -230,7 +230,7 @@ caller sees. Pass `stages=["to_tiles"]` to choose the copies.
 
 ## Checked kernel fusion
 
-`loopty.fusion` fuses producer–consumer `@kernel` pairs (`fuse_kernels`) or
+`loopty.schedule.fusion` fuses producer–consumer `@kernel` pairs (`fuse_kernels`) or
 chains (`fuse_chain`) into a single `@kernel`, contracting the intermediate
 buffer and checking dataflow legality with ISL before emitting the fused body:
 
@@ -248,7 +248,7 @@ inside the fused kernel, and then the producer runs first.
 
 ## Bijective layout repacking & sub-byte types
 
-`loopty.layout` pairs offline weight packing with ISL-proved bijective index
+`loopty.ir.layout` pairs offline weight packing with ISL-proved bijective index
 remapping (`LayoutTransform`):
 
 - **Sub-byte storage types (`UInt4`, `Int4`):** Pack two 4-bit integers per
@@ -305,11 +305,11 @@ print(wf.facts)  # ISL partition & coverage proofs
 
 ## Hardware-budget advisor & composable blocks
 
-- **`loopty.blocks`:** High-level `@kernel` / `Pipeline` builders for common
+- **`loopty.pipeline.blocks`:** High-level `@kernel` / `Pipeline` builders for common
   neural-network stages (`linear_block`, `residual_norm_block`, `mlp_block`,
   `attention_block`, and full multi-layer `encoder_stack`) that lower through
   ordinary checked Loopty IR.
-- **`loopty.budget.fit_budget` / `Pipeline.fit_budget`:** Combines exact
+- **`loopty.perf.budget.fit_budget` / `Pipeline.fit_budget`:** Combines exact
   `ArenaPlan` memory footprints with roofline latency models to select
   per-layer precision assignments (`BudgetPlan`) meeting caller-specified
   `max_ms` and `max_mem_mb` constraints (such as Cloudflare Workers' 10 ms CPU
@@ -326,18 +326,18 @@ print(plan.summary())
 
 ## Widening dot-product ISA lowering & shared `fast_math`
 
-- **`loopty.dot_isa`:** Detects integer widening dot reductions directly from
+- **`loopty.backends.dot_isa`:** Detects integer widening dot reductions directly from
   Loopty IR (`detect_widening_dots`), proves intermediate accumulator bounds
   cannot overflow (`check_dot_obligations` via `lanky`), and lowers to native
   ISA helpers (`emit_isa_dot_helper`, `lower_widening_dot`) across
   `"wasm_simd128"`, `"wasm_relaxed_simd"`, `"x86_avx2"`, `"x86_avx_vnni"`,
   `"x86_avx512_vnni"`, `"arm_neon"`, and `"cuda_dp4a"`.
-- **`loopty.fast_math`:** Derives an immutable `MathPolicy` from a kernel or
+- **`loopty.backends.fast_math`:** Derives an immutable `MathPolicy` from a kernel or
   schedule's exactness level (`"exact"`, `"reassoc"`, `"approx"`), generates
   `-INFINITY`/`NaN`-preserving compiler flags (`c_compiler_flags`, keeping
   `reduce_max` and online softmax sound), emits freestanding vectorizable math
-  helpers on demand (`freestanding_math_preamble`), and records transparent
-  ULP-bound ledger facts (`fast_math_facts`).
+  helpers on demand (`freestanding_math_preamble`), and states the
+  ULP bounds of the policy as `assumed` facts (`fast_math_facts`): nothing measures them.
 
 See [WebAssembly & SIMD128](wasm.md) for live edge benchmarks built from these
 primitives and [Roofline, profiler & contracts](roofline.md) for static and

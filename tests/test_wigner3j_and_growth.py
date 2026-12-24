@@ -146,7 +146,7 @@ def _exact_legendre_q(n: int, x: float) -> np.ndarray:
 def test_wigner3j_issue739_reproducers_and_exhaustive_1296() -> None:
     """All 1,296 valid (j2, j3, m2, m3) cases with 0 <= j2, j3 <= 5 pass (< 1e-13)."""
     res = regge_racah_fold()
-    assert res.evidence.verified
+    assert not res.evidence.verified  # assumed from the literature: compared below
     refuted = [f for f in decided_facts(res.kernel.term) if f.status == Status.REFUTED]
     assert not refuted, refuted
 

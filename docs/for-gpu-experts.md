@@ -11,7 +11,7 @@ Four properties explain the separation between `@kernel` and `Schedule`:
 1. **Declarative index space, not execution order.** Writing `for m, n in C.dom:` declares the set of output coordinates `(m, n)`. It does not commit you to row-major traversal, CPU execution, or scalar code.
 2. **Parallel-by-default semantics.** Iterations have no implied ordering except where a true data dependence (RAW/WAR/WAW) exists in the array accesses — for example, a time-stepped stencil or a prefix scan. Any schedule step (`.tile`, `.interchange`, `.on_groups`, `.on_items`, `.cache_local`, `.contract`) is checked as a polyhedral cast (`bijective` + `monotone` via `isl`); if it violates a dependence, Loopty refuses it with a concrete counterexample pair of iterations.
 3. **Explicit floating-point reassociation tracking.** Splitting or parallelizing a floating-point `reduce_sum` changes summation order. Loopty records `exactness` / `reassoc` facts in the schedule ledger so tolerances in differential testing are derived from the actual transformations applied, never silently relaxed.
-4. **Native NumPy execution as the reference oracle.** Calling a `@kernel` directly (`gemm(A, B, C)`) runs plain Python/NumPy with zero Loopy import or compilation. Every compiled schedule can be checked against that exact specification with `loopty.tools.check_against_native(...)`.
+4. **Native NumPy execution as the reference oracle.** Calling a `@kernel` directly (`gemm(A, B, C)`) runs plain Python/NumPy with zero Loopy import or compilation. Every compiled schedule can be checked against that exact specification with `loopty.perf.tools.check_against_native(...)`.
 
 ## CUDA / OpenCL ↔ Loopty cheat sheet
 
@@ -28,7 +28,7 @@ Four properties explain the separation between `@kernel` and `Schedule`:
 | Split-K parallel reduction | `.split(...).running(...).split_reduce(..., parts=4)` | Lowers via `launch_plan` into 2 kernels + pooled buffers |
 | Async H2D double-buffered streaming | `stream_batches(sched, q, batches, slots=2, pinned=True)` | Overlaps PCIe transfers with compute on 2 queues |
 | Static occupancy & coalescing check | `analyze_schedule(sched, device="generic_gpu")` / `assert_perf_budget(...)` | Runs offline without a GPU |
-| Inspect generated OpenCL C | `loopty.tools.inspect(sched)` / `loopty.executor.emit_code(sched)` | Prints barriers, `__local`/`__private` bytes, full source |
+| Inspect generated OpenCL C | `loopty.perf.tools.inspect(sched)` / `loopty.backends.executor.emit_code(sched)` | Prints barriers, `__local`/`__private` bytes, full source |
 | Drop-in Loopy / PyOpenCL interop | `sched.kernel` (`loopy.TranslationUnit`) / `sched.launch(queue, ...)` | Uses caller's `cl.CommandQueue` & `cla.Array` zero-copy |
 
 ## Hardware-control cookbook
@@ -307,7 +307,7 @@ You never need to rewrite an application or commit to one front-end style to use
 
 - **Adopt one kernel at a time in PyOpenCL:** `sched.launch(queue, A=A_d, B=B_d, C=C_d, checking_once=..., auto_events=True)` runs directly on your existing `pyopencl.CommandQueue` and `pyopencl.array.Array` buffers with zero host copies and weak per-context compilation caching. Pass `checking_once=("col", "val")` for static index/CSR buffers so device contract checks run once per buffer.
 - **Drop into Loopy anytime (`sched.kernel`):** Every built schedule exposes its underlying `loopy.TranslationUnit` on `sched.kernel` (`assert isinstance(sched.kernel, lp.TranslationUnit)`). Hand it to your own Loopy passes, custom targets, or `loopy.generate_code_v2(sched.kernel).device_code()` whenever you need a backend feature Loopty does not wrap yet (see [Loopty ❤️ Loopy](loopy.md)).
-- **Prefer array expressions over explicit loops?** Write NumPy/einsum-style functions with an array namespace (`def heat(xp, u): ...`) and translate them via `loopty.xp.program_source` (backed by Pytato at generation time) into an ordinary typed Loopty `@program` that schedules and verifies identically. See [Tracing an array expression](array-expressions.md).
+- **Prefer array expressions over explicit loops?** Write NumPy/einsum-style functions with an array namespace (`def heat(xp, u): ...`) and translate them via `loopty.ir.xp.program_source` (backed by Pytato at generation time) into an ordinary typed Loopty `@program` that schedules and verifies identically. See [Tracing an array expression](array-expressions.md).
 - **Migrating existing CUDA, OpenCL, Loopy, NumPy/JAX/SciPy, Numba/Cython, or Julia kernels?** Use `loopty.migrate` (`from_opencl`, `from_cuda`, `from_loopy`, `from_numpy`, `from_jax`, `from_numba`, `from_cython`, `from_julia`) + `verify_migration(...)` or `loopty migrate <file> --verify` to auto-lift kernels and emit proof-backed `MigrationCertificate` review cards. See [Verified migration](migrate.md).
 - **Targeting NVIDIA CUDA / Tensor Cores?** See [GPU schedules and generated code](gpu.md) and [CUDA](cuda.md) for `CudaTarget`, warp collectives, and Hopper SM90 benchmarks against cuBLAS and cuBLASLt.
 - **Targeting Browsers or Cloudflare Workers?** See [WebAssembly & SIMD128](wasm.md) (`target="wasm"`) for standalone `v128` `.wasm` compilation, ES module / Worker emitters, and the 6.77 KB verified Edge-LLM showcase.

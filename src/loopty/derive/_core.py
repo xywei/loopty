@@ -715,7 +715,7 @@ class Derivation:
         )
 
     # ------------------------------------------------------------------
-    # Unified 9-Verb Mathematical Derivation Surface (+ parallelize_math)
+    # The verbs
     # ------------------------------------------------------------------
 
     def evaluate(

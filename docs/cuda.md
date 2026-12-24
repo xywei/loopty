@@ -13,7 +13,7 @@ Loopty supports two complementary CUDA workflows:
    (`vector_load_preamble`), `sm_80+` `cp.async` double-buffering helpers
    (`cp_async_preamble`), and real `ptxas` register/spill inspection
    (`inspect_compiler_feedback`).
-2. **Explicit `loopty.cuda.CudaTarget(arch)` + `@collective` calls:** Bind
+2. **Explicit `loopty.backends.cuda.CudaTarget(arch)` + `@collective` calls:** Bind
    custom C++/CuTe device functions (such as warp shuffles or Hopper
    warpgroup MMAs) with checked thread-group, alignment, and layout contracts
    on top of Loopy's CUDA code generator.
@@ -63,13 +63,13 @@ Key capabilities wired into `target="cuda"` schedules:
   round trips.
 - **Checked WMMA tensor-core lowering (`Schedule.mma_tile`):** Validates tile
   dimensions `(m, n, k)`, operand/accumulator dtypes (`float16`/`bfloat16`
-  and `float32`), and SM architecture via `loopty.cuda.wmma.check_wmma_contract`
+  and `float32`), and SM architecture via `loopty.backends.cuda.wmma.check_wmma_contract`
   before emitting `nvcuda::wmma` helpers (`wmma_helper_preamble`,
   `wmma_fused_attention_preamble`). The tiles replace the whole program, so the kernel
   is one plain product, `c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in ...)`. A
   factor may be widened, `np.float32(0) + a[i, r]`.
   Anything else is refused, and the message says what to write.
-- **128-bit vector loads & `cp.async` double-buffering:** `loopty.cuda`
+- **128-bit vector loads & `cp.async` double-buffering:** `loopty.backends.cuda`
   provides aligned `float4`/`uint4` load helpers (`vector_load_preamble`) and
   `sm_80+` `cp.async.cg.shared.global` / `commit_group` / `wait_group` helpers
   (`cp_async_preamble`), emitted on demand by `CudaTarget`'s AST builder.
@@ -170,7 +170,7 @@ worker a thread and groups 32 threads into a warp. Within a warp, a
 shuffle lets one thread read a value supplied by another. See the
 [worker diagram](glossary.md#workers) for how threads fit into a launch.
 
-Use `loopty.cuda.CudaTarget(arch)` to generate CUDA through loopy.
+Use `loopty.backends.cuda.CudaTarget(arch)` to generate CUDA through loopy.
 The target supplies device types and an architecture for nvcc. Use
 `@collective` to declare an external device function, its thread and
 array contract, and a Python reference. Pass its header directories
@@ -461,7 +461,7 @@ the result must equal the exact product bit for bit.
 
 ## Calling a kernel
 
-`loopty.cuda.compiled(t_unit)` builds the kernel and returns a callable that
+`loopty.backends.cuda.compiled(t_unit)` builds the kernel and returns a callable that
 takes its arguments by name. Nothing is copied and nothing is converted; each
 array is checked against the kernel's argument and refused in words where it
 differs:

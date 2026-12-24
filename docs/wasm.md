@@ -48,7 +48,7 @@ For standard Loopty differential testing against the native Python/NumPy specifi
 1. **Checked polyhedral schedules first.** `Schedule(k, target="wasm")` reuses Loopty's `isl` dependence checker, `lanky` proof ledger, and C99 lowering (`SourceCTarget`). Any illegal cast, data race, or out-of-bounds access is refused before code generation.
 2. **Freestanding C99 post-processing (`emit_wasm_c` / `emit_code`).** Host headers (`<stdlib.h>`, `<stdio.h>`, `<math.h>`, `<omp.h>`) are stripped. Elementary intrinsics (`sqrtf`, `fabsf`, `floorf`, `ceilf`, `rintf`, and `float64` variants) lower directly to single native Wasm instructions (`__builtin_sqrtf` → `f32.sqrt` / `f32x4.sqrt`). Transcendentals (`expf`, `logf`, `sinf`, `cosf`, `tanhf`, `powf`, etc.) are emitted selectively as self-contained inline minimax approximations (branchless for `expf` so LLVM vectorizes SwiGLU and Softmax into `f32x4` lanes), verified to `< 1e-5` (f32) against NumPy.
 3. **WebAssembly 2.0 + SIMD128 + optional Relaxed SIMD (`relaxed_simd=True`).** Compilation enables baseline WebAssembly 2.0 features (`+simd128+nontrapping_fptoint+bulk_memory+sign_ext`). Setting `relaxed_simd=True` (supported natively in V8 / Node.js, Chrome, and Cloudflare Workers; `False` by default for maximum portability across Safari/Firefox/older engines) adds `+relaxed_simd` (`-mrelaxed-simd`) and hardware FMA contraction (`f32x4.relaxed_madd` → `vfmadd231ps`). Pointer parameters carry `__restrict__`, and `.vectorize(...)` / `#pragma omp simd` lowers to `#pragma clang loop vectorize(enable)`. When `fast_math=None` (default), Loopty checks every kernel's output exactness via `allows_contraction`: non-exact schedules enable associative FP math + FMA contraction (preserving `INFINITY` for `reduce_max`/`running_max`), while `exact` outputs keep strict IEEE rounding (`-fno-fast-math`).
-4. **Bit-exact SIMD128 & Relaxed-SIMD quantized block-dot lowering.** LLVM's wasm32 backend does not reliably auto-match integer dot-product instructions from scalar loops. When `simd128=True`, `loopty.wasm` lowers exact 32-element `int8 × int8` and 32/64-element packed 4-bit `uint8 × int8` block reductions — and fuses contiguous 4-row packed tiles into vector-transposed `v128` accumulators:
+4. **Bit-exact SIMD128 & Relaxed-SIMD quantized block-dot lowering.** LLVM's wasm32 backend does not reliably auto-match integer dot-product instructions from scalar loops. When `simd128=True`, `loopty.backends.wasm` lowers exact 32-element `int8 × int8` and 32/64-element packed 4-bit `uint8 × int8` block reductions — and fuses contiguous 4-row packed tiles into vector-transposed `v128` accumulators:
    - **`relaxed_simd=True`**: Unsigned 4-bit nibbles `w_u4 ∈ [0, 15] ⊂ [0, 127]` lower in `relaxed_dot_mode="auto"` (default) to `i16x8.relaxed_dot_i8x16_i7x16_s` (`0x112`, `vpmaddubsw`) with an overflow-free 4-row `int16` fold (`16 × 127 × 15 = 30,480 < 32,767`) feeding a single `i32x4.extadd_pairwise_i16x8_s` for 32-element blocks, and to `i32x4.relaxed_dot_i8x16_i7x16_add_s` (`0x113`, `vpdpbusd`) accumulating 4 × 16-byte chunks directly into one `i32x4` for 64-element blocks (plus `f32x4.relaxed_madd`; pass `relaxed_dot_mode="i32x4"` or `"i16x8"` to override). Signed `int8 × int8` lowers to `v128.load8x8_s + i32x4.dot_i16x8_s + f32x4.relaxed_madd`, empirically **2.0× faster** on production Cloudflare edge CPUs than sign-splitting.
    - **`relaxed_simd=False` (portable baseline)**: Lowers identically verified schedules to `i32x4.dot_i16x8_s` + `v128.load8x8_s` + 4×4 vector transpose.
    - **`simd128=False` (scalar)**: Leaves generated C99 completely untouched.
@@ -59,13 +59,13 @@ For standard Loopty differential testing against the native Python/NumPy specifi
 
 `emit_code(Schedule(k, target="wasm"))` and `emit_wasm_c(...)` need **no external tools**.
 
-To compile `.wasm` binaries, `loopty.wasm` auto-detects toolchains in priority order:
+To compile `.wasm` binaries, `loopty.backends.wasm` auto-detects toolchains in priority order:
 
 1. `clang` + `wasm-ld` (from `PATH`, `LLVM_PATH`, or `LLVM_BIN`)
 2. `zig cc` (`zig` on `PATH` or the PyPI `ziglang` wheel: `pip install "loopty[wasm]"`)
 3. `emcc` (`-sSTANDALONE_WASM=1`)
 
-To execute compiled modules from Python (`WasmModule.run`, `WasmModule.benchmark`, `WasmCompiled`, `LoopyExecutor(target="wasm")`), `loopty.wasm` auto-detects runtimes in priority order:
+To execute compiled modules from Python (`WasmModule.run`, `WasmModule.benchmark`, `WasmCompiled`, `LoopyExecutor(target="wasm")`), `loopty.backends.wasm` auto-detects runtimes in priority order:
 
 1. `wasmtime` (in-process Python binding, included in `pip install "loopty[wasm]"`)
 2. `node` (Node.js V8 with native SIMD128)
@@ -209,7 +209,7 @@ With a **`9.46 KiB` gzipped** total Cloudflare Worker upload (`28.24 KiB` raw), 
 
 Three general-purpose, zero-accuracy-loss optimizations bring full 12-layer FinBERT inside Cloudflare Workers' **10 ms Free Plan CPU cap**:
 
-1. **Auto-fused register-tiled single-weight-pass GEMM** (`loopty_wasm_dot4_u4_i8_32_kbatch` / `loopty_wasm_dot4_i8_32_kbatch` in `loopty.wasm`): hoists 4-row weight loads and nibble unpacking across the inner token loop (`8`-token register tiles + single-pass hoisted loop for `9 <= T <= 15`), eliminating redundant weight passes and token padding.
+1. **Auto-fused register-tiled single-weight-pass GEMM** (`loopty_wasm_dot4_u4_i8_32_kbatch` / `loopty_wasm_dot4_i8_32_kbatch` in `loopty.backends.wasm`): hoists 4-row weight loads and nibble unpacking across the inner token loop (`8`-token register tiles + single-pass hoisted loop for `9 <= T <= 15`), eliminating redundant weight passes and token padding.
 2. **Exact `[CLS]`-only Layer 12** (`cls_only_mha` + single-token `gemv_r4_bias`): `BertForSequenceClassification` only consumes token `0` (`[CLS]`) after Layer 12, cutting >75% of Layer 12 FLOPs with **`0.00e+00`** live V8 logit difference (`3.33e-16` in FP32).
 3. **Exact dynamic sequence length**: scores exact headline WordPiece length `T` without fixed `T=16` padding.
 
@@ -243,6 +243,6 @@ python examples/bench_wasm_llm.py --deps /tmp/loopty_wasm_bench_deps
 lanky check examples/wasm_edge_llm.py examples/wasm_jev_decision.py examples/wasm_finbert_worker.py
 ```
 
-For a step-by-step walkthrough building a zero-glue WebAssembly Relaxed-SIMD transformer classifier—and the full 6-layer `MiniLM-L6` FinBERT edge case study in [TapePulse](https://github.com/xywei/tape-pulse) (`13.73 KiB` gz `.wasm`, `0` lines of C, `6–9 ms` CPU on Cloudflare Workers Free Plan)—see [Step 7. Compiling a transformer classifier to WebAssembly](step-7.md).
+For a step-by-step walkthrough building a zero-glue WebAssembly Relaxed-SIMD transformer classifier—and the full 6-layer `MiniLM-L6` FinBERT edge case study in [TapePulse](https://github.com/xywei/tape-pulse)—see [Step 7. Compiling a transformer classifier to WebAssembly](step-7.md).
 
 For GPU backends (OpenCL and CUDA), see [GPU schedules and generated code](gpu.md) and [CUDA](cuda.md).

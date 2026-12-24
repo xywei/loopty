@@ -26,8 +26,10 @@ from loopty.derive import (
     approx,
     predicates,
     recurrence,
+    series,
     structured,
 )
+from loopty.derive._dispatch import ingest_result
 from loopty.ir.library import library
 from loopty.math import cos, exp, ipow
 from loopty.schedule.streaming import IllegalStreaming, cited_fact, cited_facts_for
@@ -398,6 +400,85 @@ def test_a_minimum_holds_for_a_derived_step_too() -> None:
     # and accepted where the caller names it
     assert "was not checked" in proof_gate(schedule, [])[0]
     assert proof_gate(schedule, schedule.facts())[0] is None
+
+
+# }}}
+
+
+# {{{ ``verified`` of a result
+
+
+def evidence(*facts: Fact, tier: str = "Exact") -> structured.TransformEvidence:
+    return structured.TransformEvidence(name="planted", tier=tier, ledger_facts=facts)
+
+
+def test_verified_says_no_more_than_the_facts() -> None:
+    cells = fact(Status.DECIDED, "derive-cells", decided_by="isl")
+    assert not evidence().verified
+    assert not evidence(cells).verified  # the indexing is not the claim
+    assert not evidence(cells, fact(Status.ASSUMED)).verified
+    assert not evidence(
+        fact(Status.DECIDED, "sparse-pack"), fact(Status.ASSUMED)
+    ).verified
+    for status in (Status.TESTED, Status.DECIDED, Status.PROVED):
+        assert evidence(cells, fact(status)).verified
+    resting = fact(Status.PROVED, rests_on=("claim:nowhere",))
+    assert not evidence(resting).verified
+
+
+def test_a_failed_check_is_told_apart_from_a_missing_one() -> None:
+    assumed = evidence(fact(Status.ASSUMED))
+    failed = evidence(fact(Status.TESTED), fact(Status.REFUTED, "derive-cells"))
+    assert (assumed.verified, assumed.refuted_count) == (False, 0)
+    assert (failed.verified, failed.refuted_count) == (False, 1)
+
+
+@pytest.mark.parametrize("tier", ["BoundedApprox", "bounded_approx", "BOUNDED_APPROX"])
+def test_a_bounded_approximation_needs_a_fact_for_its_bound(tier: str) -> None:
+    values = fact(Status.TESTED)
+    assert not evidence(values, tier=tier).verified
+    assert evidence(values, fact(Status.TESTED, "derive-bound"), tier=tier).verified
+    assert not evidence(
+        values, fact(Status.ASSUMED, "derive-bound"), tier=tier
+    ).verified
+
+
+def test_verified_cannot_be_set() -> None:
+    with pytest.raises(TypeError, match="verified"):
+        structured.TransformEvidence(  # type: ignore[call-arg]
+            name="planted", tier="Exact", verified=True
+        )
+
+
+def test_results_from_the_literature_are_not_verified() -> None:
+    for made in (
+        predicates.shewchuk_predicate("orient2d").evidence,
+        predicates.golub_welsch(n=4).evidence,  # its check is on the weights alone
+        structured.cyclic_reduction().evidence,
+        series.agm_reduce(),
+    ):
+        assert not made.verified
+        assert made.refuted_count == 0
+
+
+def test_a_compared_result_is_verified() -> None:
+    @kernel
+    def total(x: Arr[Fin[n], Real], out: Arr[Fin[1], Real]):
+        out[0] = reduce_sum(x[i] for i in x.dom)
+
+    _, said = accuracy.compensated_sum(total)
+    assert said.verified
+
+
+def test_derive_goes_on_with_an_assumed_step_and_stops_at_a_failed_one() -> None:
+    made = predicates.golub_welsch(n=4)
+    given = {"verb": "integrate", "method": "golub_welsch"}
+    step_ = ingest_result(derive(seed), made, **given).steps[-1]
+    assert step_.status == "assumed"
+    wrong = fact(Status.REFUTED, statement="the weights add up")
+    planted = replace(made, evidence=replace(made.evidence, ledger_facts=(wrong,)))
+    with pytest.raises(DerivationRefusal, match="the weights add up"):
+        ingest_result(derive(seed), planted, **given)
 
 
 # }}}

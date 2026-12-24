@@ -68,3 +68,18 @@ def test_a_wrong_import_is_seen() -> None:
     (line,) = _imports(page)
     with pytest.raises(ImportError):
         exec(line, {})
+
+
+def test_no_page_names_a_module_by_its_old_path() -> None:
+    """The text too, and not only the code. A few names are also exported."""
+    old = set(loopty._MOVED) - set(loopty._EXPORTS)
+    wrong = [
+        f"{page.relative_to(ROOT)}:{number}: loopty.{name}"
+        for page in PAGES
+        for number, line in enumerate(page.read_text().splitlines(), 1)
+        # the table of docs/layers.md lists the old names on purpose
+        if not (page.name == "layers.md" and line.startswith("| `"))
+        for name in re.findall(r"(?<![\w./-])loopty\.(\w+)", line)
+        if name in old
+    ]
+    assert not wrong, "\n".join(wrong)

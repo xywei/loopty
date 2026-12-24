@@ -42,6 +42,7 @@ from loopty import (
     reduce_sum,
 )
 from loopty.derive._core import DerivationRefusal
+from loopty.derive._evidence import Checked
 from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt, placed
 from loopty.math import (
     abs as l_abs,
@@ -115,25 +116,19 @@ class SoundnessTier(StrEnum):
 
 
 @dataclass(frozen=True)
-class TransformEvidence:
-    """Structured verification evidence produced by a ``loopty.derive`` pass."""
+class TransformEvidence(Checked):
+    """What a ``loopty.derive`` pass claims, and the facts of what was checked.
+
+    ``verified`` and ``refuted_count`` are read off ``ledger_facts``
+    (:class:`~loopty.derive._evidence.Checked`). An assumed claim is not verified.
+    """
 
     name: str
     tier: str
-    verified: bool
     max_error_bound: float | None
     ledger_facts: tuple[Any, ...]
     summary: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def refuted_count(self) -> int:
-        """Number of refuted Lanky/ISL facts recorded in this evidence."""
-        return sum(
-            1
-            for fact in self.ledger_facts
-            if getattr(fact, "status", None) is Status.REFUTED
-        )
 
 
 class _BoundCompiled:
@@ -1241,7 +1236,6 @@ def shewchuk_predicate(
     evidence = TransformEvidence(
         name="shewchuk_predicate",
         tier=SoundnessTier.ACCURACY_RESCUE.value,
-        verified=True,
         max_error_bound=0.0,
         ledger_facts=(*isl_facts, eft_fact),
         summary=(
@@ -1734,7 +1728,6 @@ def christoffel_darboux(
     evidence = TransformEvidence(
         name="christoffel_darboux",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
-        verified=bool(ind_ok),
         max_error_bound=max(favard_err, 1e-14),
         ledger_facts=(*isl_facts, ind_fact, sum_fact),
         summary=(
@@ -2114,7 +2107,6 @@ def log_semiring(
     evidence = TransformEvidence(
         name="log_semiring",
         tier=SoundnessTier.ACCURACY_RESCUE.value,
-        verified=True,
         max_error_bound=0.0 if mode == "logsumexp" else None,
         ledger_facts=(*isl_facts, homo_fact),
         summary=(
@@ -2345,7 +2337,6 @@ def barycentric_interp(
     evidence = TransformEvidence(
         name="barycentric_interp",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
-        verified=True,
         max_error_bound=1e-14,
         ledger_facts=(*isl_facts, bary_fact),
         summary=(
@@ -2571,7 +2562,6 @@ def qr_least_squares(
     evidence = TransformEvidence(
         name="qr_least_squares",
         tier=SoundnessTier.ACCURACY_RESCUE.value,
-        verified=True,
         max_error_bound=None,
         ledger_facts=(*isl_facts, cond_fact),
         summary=(
@@ -2691,7 +2681,6 @@ def golub_welsch(
     evidence = TransformEvidence(
         name="golub_welsch",
         tier=SoundnessTier.EXACT.value,
-        verified=bool(moment_err <= 1e-13),
         max_error_bound=max(moment_err, 1e-14),
         ledger_facts=(*isl_facts, gw_fact, exact_fact),
         summary=(
@@ -2910,7 +2899,6 @@ def singularity_subtract(
     evidence = TransformEvidence(
         name="singularity_subtract",
         tier=SoundnessTier.EXACT_ACCURACY_RESCUE.value,
-        verified=True,
         max_error_bound=0.0,
         ledger_facts=(*isl_facts, sub_fact),
         summary=f"Exact singularity subtraction for {kind} kernel on [{a_lo}, {b_hi}]",
@@ -3044,7 +3032,6 @@ def branchless_bsearch(
     evidence = TransformEvidence(
         name="branchless_bsearch",
         tier=SoundnessTier.EXACT.value,
-        verified=True,
         max_error_bound=0.0,
         ledger_facts=(*isl_facts, bs_fact),
         summary=(

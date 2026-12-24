@@ -268,7 +268,7 @@ Quantized ml.linear -> W7A8 (15 facts, 0 REFUTED) | cosine vs FP32: 0.999955
 
 `Schedule.quantize("w", "W7A8", k_tile=16)` proves the `[m/4, k/16, 4, 16]`
 packing bijection with ISL, checks `int32` accumulator non-overflow through
-`loopty.dot_isa`, records a quantization error bound, and lowers directly to a
+`loopty.backends.dot_isa`, records a quantization error bound, and lowers directly to a
 spill-free Relaxed-SIMD `0x113` microkernel.
 
 ## 4. Compose, fuse, and ISL-slice a Transformer classifier `Pipeline`
@@ -803,9 +803,9 @@ Public financial RSS feeds  ──(1-min Cron)──→  Cloudflare Worker (Free
 
 ### Live Cloudflare Workers Free Plan measurements (`TapePulse`)
 
-Every resource below was measured live via `wrangler tail --format json`
-server-side `cpuTime` on Cloudflare Workers Free Plan (`HTTP 200`,
-`outcome: "ok"`):
+These numbers were written here on 2026-12-21, for the TapePulse deployment of
+that time. Nothing in this repository builds that binary or repeats the timing. The CPU time is the server-side `cpuTime` of
+`wrangler tail --format json` on the Free Plan (`HTTP 200`, `outcome: "ok"`):
 
 | Metric / Resource | Free Plan Limit | TapePulse (Pure-Idiomatic Loopty `W7A8`) |
 | --- | --- | --- |
@@ -827,7 +827,8 @@ Plan constraints (`<= 3 MiB` gzipped bundle, `<= 128 MiB` RAM,
 its own model family (TapePulse's 6-layer `MiniLM-L6` encoder,
 `all-MiniLM-L6-v2` INT8, and `Stories-15M` 6-layer decoder from the
 [WebAssembly & SIMD128 benchmarks](wasm.md)), the scope column states
-the exact workload measured for each row.
+the exact workload measured for each row. The TapePulse row is the record of
+2026-12-21 above.
 
 | Engine | Measured Workload | `.wasm` Gzip | RAM / Wasm Mem | Live CF Free Plan (`<= 10 ms` CPU) | Free Plan Fit (`3 MiB` gz / `128 MiB` / Static Wasm) |
 | --- | --- | ---: | ---: | --- | :---: |

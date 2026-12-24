@@ -126,9 +126,8 @@ def case(title, fn) -> bool:
 def main() -> int:
     show_device()
 
-    from loopty.executor import LoopyExecutor
-
     from loopty import Arr, IllegalCast
+    from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import Schedule
 
     ex = LoopyExecutor(target="opencl")

@@ -94,6 +94,41 @@ trust, and then say that you accept it: `proof_gate(schedule, derivation.facts)`
 
 ---
 
+### `verified`
+
+The functions in the modules of `loopty.derive`, such as `predicates.shewchuk_predicate`,
+return a result whose evidence has a field `verified`. It is read off the facts of the
+result, and it is true only if
+
+- a check ran on what the kernel computes and passed, so that the weakest fact about the
+  numbers is `tested` or more,
+- a bounded approximation also has a fact for its error bound, and
+- no check failed.
+
+An assumed step gives `False`. So does a step that failed a check. `refuted_count` tells
+them apart: it is 0 for the assumed one. `derive(...)` refuses a step that failed a check,
+and goes on with an assumed one.
+
+`verified` is no proof, because a comparison on a few drawn inputs is enough for it. It
+says nothing of the rounding error that a step of tier `EXACT` or `ACCURACY_RESCUE` states
+from the literature, and nothing of the indexing.
+
+```python
+from loopty import Fin
+from loopty.derive import accuracy, predicates
+
+@kernel
+def total(x: Arr[n, Real], out: Arr[Fin[1], Real]):
+    out[0] = reduce_sum(x[i] for i in x.dom)
+
+_, compared = accuracy.compensated_sum(total)
+assert compared.verified                                    # two kernels were compared
+sign = predicates.shewchuk_predicate("orient2d").evidence
+assert not sign.verified and sign.refuted_count == 0        # from the literature
+```
+
+---
+
 ## The verbs
 
 The methods are grouped under a few verbs. `.horner()`, `.clenshaw()` and `.to_recurrence()` are shortcuts:

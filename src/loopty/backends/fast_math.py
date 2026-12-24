@@ -510,7 +510,11 @@ def fast_math_facts(
     *,
     used_ops: Collection[str] | None = None,
 ) -> tuple[Any, ...]:
-    """Emit lanky ledger :class:`~lanky.ledger.Fact` entries for ``policy``."""
+    """The facts that say what ``policy`` asks for, and the error it allows.
+
+    They are ``assumed``: the error bounds are the numbers written in the policy, and
+    nothing here measures the generated code.
+    """
     from lanky.ledger import Fact, Status, fact_id
 
     eff_policy = policy if policy is not None else math_policy_for(schedule)
@@ -527,6 +531,7 @@ def fast_math_facts(
         if used_ops is not None
         else _detect_used_ops_from_source(schedule)
     )
+    reason = "the numbers are those of the policy, and nothing here measures them"
     flags = list(c_compiler_flags(eff_policy))
     pragma = fp_contract_pragma(eff_policy)
 
@@ -543,12 +548,13 @@ def fast_math_facts(
                 f"exactness={eff_policy.exactness!r}, "
                 f"allow_fma={eff_policy.allow_fma}, "
                 f"fast_transcendentals={eff_policy.fast_transcendentals}, "
-                f"max_ulp={eff_policy.max_ulp_bound:g}"
+                f"max_ulp={eff_policy.max_ulp_bound:g}: assumed, {reason}"
             ),
             term=None,
-            status=Status.DECIDED,
-            decided_by="fast_math_policy",
+            status=Status.ASSUMED,
+            decided_by=None,
             provenance={
+                "reason": reason,
                 "exactness": eff_policy.exactness,
                 "target": eff_policy.target,
                 "allow_fma": eff_policy.allow_fma,
@@ -577,12 +583,14 @@ def fast_math_facts(
                     kind="exactness",
                     statement=(
                         f"{owner} lowers {op} via approx fast-math helper on "
-                        f"{eff_policy.target} (max_ulp<={op_ulp:g})"
+                        f"{eff_policy.target} (max_ulp<={op_ulp:g}): assumed, "
+                        f"{reason}"
                     ),
                     term=None,
-                    status=Status.DECIDED,
-                    decided_by="fast_math_policy",
+                    status=Status.ASSUMED,
+                    decided_by=None,
                     provenance={
+                        "reason": reason,
                         "exactness": eff_policy.exactness,
                         "target": eff_policy.target,
                         "op": op,

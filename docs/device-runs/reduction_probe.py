@@ -60,8 +60,8 @@ def banner(title: str) -> None:
 def main() -> int:
     import loopy as lp
     import pyopencl as cl
-    from loopty.executor import LoopyExecutor, _call_arguments
 
+    from loopty.backends.executor import LoopyExecutor, _call_arguments
     from loopty.schedule import Schedule
 
     ctx = cl.create_some_context(interactive=False)

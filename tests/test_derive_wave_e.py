@@ -49,7 +49,8 @@ def _sign(val: float) -> int:
 
 
 def _assert_zero_refuted(derived: P.DerivedKernel) -> None:
-    assert derived.evidence.verified is True
+    # what these compute is from the literature: assumed, and not refuted
+    assert derived.evidence.verified is False
     assert derived.evidence.refuted_count == 0
     isl_facts = decided_facts(derived.kernel.term)
     refuted = [f for f in isl_facts if f.status is Status.REFUTED]
@@ -81,7 +82,7 @@ def test_derive_methods_registry_and_evidence_schema() -> None:
         assert isinstance(ev, P.TransformEvidence)
         assert ev.name == name
         assert isinstance(ev.tier, str) and len(ev.tier) > 0
-        assert ev.verified is True
+        assert ev.verified is False
         assert ev.refuted_count == 0
         assert len(ev.ledger_facts) >= 1
 

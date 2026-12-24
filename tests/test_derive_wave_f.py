@@ -87,7 +87,8 @@ def _assert_valid_evidence(
     assert isinstance(ev, TransformEvidence)
     assert ev.name == expected_name
     assert ev.tier == expected_tier
-    assert ev.verified is True
+    # each of these formulas is assumed from the literature
+    assert ev.verified is False
     assert len(ev.ledger_facts) >= 1
     refuted = [
         f

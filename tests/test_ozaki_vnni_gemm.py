@@ -386,7 +386,8 @@ def test_ozaki_slice_triangular_isl_and_vnni_integration() -> None:
     dk, ev = ozaki_slice(
         _gemm_nn_fp64, slices=8, slice_dtype="int8", triangular=True
     )
-    assert ev.verified is True
+    # the numbers are compared, and nothing checks the error bound
+    assert ev.verified is False and ev.refuted_count == 0
     assert ev.higham_report["truncate_triangular"] is True
     assert ev.higham_report["slice_products_computed"] == 36
     assert all(f.status is not Status.REFUTED for f in dk.facts())

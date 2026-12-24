@@ -1,8 +1,8 @@
-"""Cross-wave integration tests for the unified 9-verb ``loopty.derive`` API.
+"""Cross-wave integration tests for the unified ``loopty.derive`` API.
 
 Verifies:
 - 100% lazy import boundary (zero eager heavy dependencies).
-- All 9 orthogonal verbs (+ ``parallelize_math`` & ``.compensated_sum()``).
+- All verbs, and ``.compensated_sum()``.
 - Pipeable ``loopty.derive.rules`` composition (``|``) and immutability.
 - Uniform ``.explain()`` table output and ``.audit()`` verification gate.
 - End-to-end multi-step composition into ``Schedule`` + ``ring_buffer`` +

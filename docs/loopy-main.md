@@ -32,7 +32,7 @@ loopty --version
 are namedisl sets:
 
 ```text
-loopty 0.6.0 on loopy 2026.1 (namedisl domains)
+loopty 0.16.1 on loopy 2026.1 (namedisl domains)
 ```
 
 On loopy 2025.2 it says `(islpy domains)`. In a development checkout, put the
@@ -61,7 +61,7 @@ has it anyway, the first name of loopty that needs loopy refuses, in words,
 before loopy can fail from inside:
 
 ```text
-loopty.named.UnsupportedPair: loopy 2025.2 needs islpy below 2026.2, which
+loopty.verify.named.UnsupportedPair: loopy 2025.2 needs islpy below 2026.2, which
 removed a method it calls; this environment has islpy 2026.2.2. Install
 islpy<2026.2 (pip install 'islpy<2026.2'), or loopy from its main branch.
 ```
@@ -84,21 +84,21 @@ every leg but the smoke, and are the same on both loopies.
 
 ## How loopty tells which loopy it runs on
 
-`loopty.named.NAMEDISL` is decided once, when loopty first imports loopy:
+`loopty.verify.named.NAMEDISL` is decided once, when loopty first imports loopy:
 loopy's version (2026.1 or later) and whether namedisl imports. When the two
 disagree, or loopy's version cannot be read, a tiny kernel's domain is asked
 for its type. namedisl is imported only when `NAMEDISL` holds.
 
 ## Where loopty meets namedisl
 
-`loopty.named` is the one module that does, and the one that asks which loopy
+`loopty.verify.named` is the one module that does, and the one that asks which loopy
 this is. loopty's own analysis (`flow`, `typing`, `hypotheses`, `oracle`,
 `domain`, `dataflow`) stays on islpy: it builds isl objects from text, reasons
 by position where it means to (the padded instance space, with the
 statement's index in it), and wants a mismatch of dimensions to fail, where
 namedisl aligns two objects by name and gives a name one side lacks an
 unconstrained dimension. Its objects already keep namedisl's invariants,
-every dimension named and no two alike (`loopty.names`), so they cross without
+every dimension named and no two alike (`loopty.ir.names`), so they cross without
 loss.
 
 | | what it does |
@@ -117,7 +117,7 @@ is. A domain comes back as an `isl.Set` on loopy main, where loopy 2025.2
 keeps an `isl.BasicSet`; `as_isl_set` gives a set on both.
 
 Code that reads a kernel's domains or bounds, or calls loopy's reader, goes
-through `loopty.named`, and its tests run on both legs. A test that compares
+through `loopty.verify.named`, and its tests run on both legs. A test that compares
 generated code or a message loopy writes accepts each loopy's form, chosen by
 `NAMEDISL`.
 
@@ -125,15 +125,15 @@ generated code or a message loopy writes accepts each loopy's form, chosen by
 
 1. **Domains and assumptions are namedisl sets**, and `lp.assume` deprecates
    a raw islpy set (to stop working in 2028). loopty crosses at
-   `loopty.named`, in `lower.lower_generic` (the kernel's domains, its
+   `loopty.verify.named`, in `lower.lower_generic` (the kernel's domains, its
    assumptions, a narrowed statement's predicate), in the affine rewrite and
    the counted loops of `schedule`, in the buildability checks that read a
    kernel's domains, and in the hoisting of a sum's invariant operands
-   (`loopty.hoist`, item 10).
+   (`loopty.schedule.hoist`, item 10).
 2. **loopy's reader takes a mapping of names**, `aff_from_expr(vars_to_aff,
    expr)` where 2025.2 takes a space, and its guard,
    `with_aff_conversion_guard`, no longer catches a `TypeError`. On loopy
-   main the readings of `loopty.isl_reading` (note 23) decline with loopy's
+   main the readings of `loopty.verify.isl_reading` (note 23) decline with loopy's
    own `ExpressionToAffineConversionError`, as loopy declines a call, and a
    fourth reading turns the `TypeError` an operator isl has none of raises
    back into a decline: `if i < i ^ 1:` failed in loopy's bounds check
@@ -199,7 +199,7 @@ generated code or a message loopy writes accepts each loopy's form, chosen by
     [loopy-notes.md](loopy-notes.md)). It reads the instruction's domain,
     the kernel's assumptions and the loops' domains with `as_isl`, gives
     the instances to `get_access_map` with `to_named_set`, and builds the
-    array's box with `loopty.named.slab`, `0 <= cell < extent` on each axis,
+    array's box with `loopty.verify.named.slab`, `0 <= cell < extent` on each axis,
     reading the extent with loopy's reader, which declines `n * m` as
     `make_slab`'s reading did. The same operands move on both loopies.
 
@@ -258,5 +258,5 @@ statements, on each loopy.
 
 When a loopy release whose domains are namedisl sets is on PyPI, loopty's
 floor moves to it, the islpy ceiling and the 2025.2 legs of CI go, and
-`loopty.named` keeps only its loopy main side: `NAMEDISL` is then always true
+`loopty.verify.named` keeps only its loopy main side: `NAMEDISL` is then always true
 and the identities go with it.
