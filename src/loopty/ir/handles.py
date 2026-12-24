@@ -306,7 +306,7 @@ def _index(root: Any) -> _Index:
             return cached[1]
         index = _Index(root, root)
         if len(_TERM_INDEX) >= 64:
-            _TERM_INDEX.pop(next(iter(_TERM_INDEX)))
+            _TERM_INDEX.clear()
         _TERM_INDEX[id(root)] = (root, index)
         return index
     term = root.term
@@ -336,7 +336,7 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
         except Exception:  # noqa: BLE001 - named by labels and names, then
             named = Named(term.stmts, binders=term.binders)
         if len(_NAMED) >= 16:
-            _NAMED.pop(next(iter(_NAMED)))
+            _NAMED.clear()
         _NAMED[id(term)] = (term, named)
         return named
     calls: dict[str, tuple[str, ...]] = {}
@@ -1038,6 +1038,35 @@ class _Several:
 
     def __iter__(self) -> Iterator[Any]:
         return iter(self._items)
+
+    @property
+    def lanes(self) -> bool:
+        """Whether these are the loops over the axis of a ``batch``.
+
+        Each nest has one, and they are one loop to a user: a step that may take
+        them one after the other takes them all.
+        """
+        return self._kind == "loop" and all(
+            item.binder is not None and getattr(item.binder, "lanes", False)
+            for item in self._items
+        )
+
+    def _part_of_each(self, part: str) -> _Several:
+        if not self.lanes:
+            raise AttributeError(f"{self.message}, such as {self._path}[0].{part}")
+        path = f"{self._path}.{part}"
+        items = [getattr(item, part) for item in self._items]
+        return _Several(self._index, path, self._kind, items)
+
+    @property
+    def outer(self) -> _Several:
+        """The outer loops that a split of each of these makes."""
+        return self._part_of_each("outer")
+
+    @property
+    def inner(self) -> _Several:
+        """The inner loops that a split of each of these makes."""
+        return self._part_of_each("inner")
 
     @property
     def message(self) -> str:

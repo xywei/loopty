@@ -270,7 +270,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `specialize` | tested only | it starts from another kernel, and `certify` is about that one |
 | `specialize_when` | tested only | it makes several programs and a check that chooses one |
 | `split` | certified | not of a sum that is not written out |
-| `split_complex` | tested only | it puts values in other cells |
+| `split_complex` | tested only | it puts values in other cells, and computes them with other operations |
 | `split_reduce` | tested only | it adds up the parts of a sum on their own |
 | `substitute` | tested only | it computes with other operations |
 | `swizzle_local` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
@@ -278,12 +278,23 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `tag` | certified | for loop tags; not of a sum's own loop |
 | `tile` | certified | for all sizes |
 | `tile_image` | certified | for all sizes |
+| `tile_sums` | tested only | it is an `expand_reduction` and steps on the loops, then a `contract` of the sums; the report certifies the steps before the `contract` |
 | `tile_waterfall` | tested only | it gives a statement a loop for each part of its domain |
 | `unroll` | certified | as a `split` and a tag |
 | `use_tensor_core` | tested only | it asks for a processor instruction that the Lean syntax does not have |
 | `vectorize` | certified | as `split` and `simd` |
 | `warp_specialize` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
 | `with_host_isa` | certified | it changes how C is compiled, which is trusted |
+
+`certify()` is about one kernel. These make another pipeline, and none is certified:
+
+| Step of a pipeline | | |
+|---|---|---|
+| `Pipeline.equilibrate_edges` | tested only | it changes tables and what a buffer holds; each kernel is compared with the old one, entry by entry |
+| `Pipeline.fuse_stages` | tested only | it makes one kernel of two |
+| `Pipeline.precision` | tested only | it computes with other types |
+| `Pipeline.propagate_layouts` | tested only | it puts values in other cells; isl compares each access with the copy that is left out |
+| `Pipeline.prune_dead_slices` | tested only | it leaves out what no output needs |
 
 | Step of a derivation on a table | | |
 |---|---|---|

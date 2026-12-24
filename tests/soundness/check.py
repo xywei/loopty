@@ -207,7 +207,7 @@ def _adapted(source: str, sizes: dict, seed: int, result: Any, step: str) -> tup
 
         meta = result._split_complex_meta
         return split_complex_args(given, meta), want, (
-            lambda arrays: join_complex_outputs(arrays, meta)
+            lambda arrays: given | join_complex_outputs(arrays, meta)
         )
     if ".precision('fp32'" in step:
         given = {name: value.astype(np.float32) for name, value in given.items()}

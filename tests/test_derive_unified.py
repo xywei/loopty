@@ -648,7 +648,9 @@ def test_verb_factor_all_methods() -> None:
     assert d_sym.audit().all_proved
 
     d_cs = derive(_complex_scale_kernel).factor(method="complex_split")
-    assert d_cs.audit().all_proved
+    assert d_cs.audit().refuted_count == 0
+    assert not d_cs.audit().all_proved  # its formulas are tested
+    assert "no (tested)" in d_cs.explain()
 
     # Wave B tricks: gauss_3m, winograd, karatsuba, butterfly
     d_3m = derive(_complex_mul_real_kernel).factor("cr", method="gauss_3m")

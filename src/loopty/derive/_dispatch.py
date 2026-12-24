@@ -342,7 +342,11 @@ def audit_derivation(
     check_dead_rows: bool = False,
     dtype: Any | None = None,
 ) -> DerivationReport:
-    """Audit all ledger facts, certified bounds, and optional operator conditioning."""
+    """Audit all ledger facts, certified bounds, and optional operator conditioning.
+
+    A step that is only tested, such as ``split_complex``, is no failure. The report
+    has ``all_proved`` false then, and ``explain()`` names the step.
+    """
     from dataclasses import replace
 
     report = deriv.report()
@@ -360,7 +364,7 @@ def audit_derivation(
         )
 
     for step in report.steps:
-        if step.status not in _VERIFIED_STATUSES:
+        if step.status not in {*_VERIFIED_STATUSES, "tested"}:
             raise DerivationRefusal(
                 f"Derivation audit failed: step {step.name!r} has unverified "
                 f"status {step.status!r}"

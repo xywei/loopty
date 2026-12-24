@@ -88,6 +88,97 @@ assert y.tolist() == [1, 3, 5, 7, 9, 11]
 - **Arrays that disagree** are refused on every target: `two: y has length 4 along
   axis 0, declared as n, but x gives n = 6.`
 
+## Tables whose scales fight each other
+
+A producer that multiplies by `1/k!` and a consumer that multiplies by `h**-k` leave a
+buffer of tiny numbers between them. In `float32` they may be subnormal, which costs
+digits. `audit_conditioning()` finds such places, and `equilibrate_edges()` moves powers
+of two from one table to the other:
+
+```python
+import math
+import numpy as np
+from loopty import Arr, Fin, Pipeline, dims, kernel, reduce_sum, table
+
+(n,) = dims("n",)
+P, f32 = 24, np.float32
+INVERSE = table(np.array([1 / math.factorial(k) for k in range(P)], dtype=f32))
+POWERS = table(np.array([6.0**k for k in range(P)], dtype=f32))
+
+@kernel
+def moments(x: Arr[n, P, f32], u: Arr[n, P, f32]):
+    for i, k in u.dom:
+        u[i, k] = INVERSE[k] * x[i, k]
+
+@kernel
+def total(u: Arr[n, P, f32], y: Arr[n, f32]):
+    for i in y.dom:
+        y[i] = reduce_sum(POWERS[k] * u[i, k] for k in Fin.loop(P))
+
+pipe = Pipeline("expansion", [moments, total], inputs=("x",), outputs=("y",))
+print(pipe.audit_conditioning())
+# expansion: 1 scale cliff
+#   u, from moments to total: at index 23 of axis 1 the producer's table has 3.9e-23
+#   and the consumer's 7.9e+17, a factor 2.0e+40 apart
+#     equilibrate_edges() divides the difference between the two
+#   ...
+pipe = pipe.equilibrate_edges()
+```
+
+A power of two changes no digit, and no operation is added. So the results are the same
+bits, as long as no product or sum overflows or is subnormal, before or after. Without
+more, that is an assumption, and `pipe.conditioning_report()` says so. With
+`equilibrate_edges(magnitudes={"x": (1e-3, 10.0)}, sizes={"n": 1000})`, the smallest and
+the largest nonzero entry of `x`, it is checked. A result that the scaling would push out
+of range is refused. A build with `fast_math=True` may differ all the same.
+
+A buffer is scaled only if nobody can tell. An output is refused, and so is a stage that
+squares the buffer, or reads it where no table can give the power back.
+
+## Leaving out a transpose
+
+A stage that only copies an array into another layout is easy to write and to read. It
+does not have to run. `propagate_layouts()` lets the stage before it write the new layout
+at once:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Pipeline, dims, kernel, reduce_sum
+
+(n,) = dims("n",)
+f32 = np.float32
+Points = Arr[Fin[n], Fin[3], f32]
+Tiles = Arr[Fin[(n + 7) // 8], Fin[3], Fin[8], f32]
+
+@kernel
+def shift(x: Points, u: Points):
+    for i, c in u.dom:
+        u[i, c] = x[i, c] - 0.5
+
+@kernel
+def to_tiles(u: Points, v: Tiles):
+    for g, c, t in v.dom:
+        v[g, c, t] = u[8 * g + t, c] if 8 * g + t < n else 0.0
+
+@kernel
+def squares(v: Tiles, y: Arr[Fin[(n + 7) // 8], Fin[8], f32]):
+    for g, t in y.dom:
+        y[g, t] = reduce_sum(v[g, c, t] * v[g, c, t] for c in Fin[3])
+
+pipe = Pipeline("norms", [shift, to_tiles, squares], inputs=("x",), outputs=("y",))
+pipe = pipe.propagate_layouts()   # shift, squares
+print(pipe.stages[0].schedule.term.stmts[0].assignee)
+# u[i // 8, c, i % 8]
+```
+
+The zeros at the end of the last tile stay: `v` starts as zeros now. isl checks that the
+copy is one cell for one cell, and that every access of `shift` is now at the cell that
+the copy would have brought it to.
+
+A copy that somebody needs is refused, with the reader: `propagate_layouts cannot leave
+out to_tiles: norm reads u in the old layout`. So is one whose source or whose zeros the
+caller sees. Pass `stages=["to_tiles"]` to choose the copies.
+
 ## Checked kernel fusion
 
 `loopty.fusion` fuses producer–consumer `@kernel` pairs (`fuse_kernels`) or

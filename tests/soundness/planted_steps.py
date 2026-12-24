@@ -150,6 +150,10 @@ PLANTED: dict[str, Pair] = {
         "out-of-bounds",
     ),
     "batch": Pair("i", "i + 1", BOUND, "s.batch('copy', 3)", "x[i + 1"),
+    "batch, shared output": Pair(
+        "x", "y", BOUND.replace("@@", "i"),
+        "s.batch('copy', 3, shared_arrays=(k.@@,))", "race on the same output cells",
+    ),
     "beside": Pair(
         "x[j]", "t[j]", _kernel(
             "t: Arr[Fin[n], Real]", "for i in Fin[n]:", "    t[i] = 2.0 * x[i]",
@@ -253,6 +257,18 @@ PLANTED: dict[str, Pair] = {
     "realize": Pair(
         "Real", "Real.exact", SUM,
         "s.split(k.j, 4).simd(k.j.inner).realize(k.y)", "exact",
+    ),
+    "tile_sums": Pair(
+        "z", "y", _kernel(
+            "for i in Fin[n]:", "    if i > 0:",
+            "        y[i] = @@[i - 1] + reduce_sum(W[i, j] * x[j] for j in Fin[n])",
+        ), "s.tile_sums(k.i, 4)", "illegal",
+    ),
+    "tile_sums, a sum of its own rows": Pair(
+        "n", "i", _kernel(
+            "for i in Fin[n]:",
+            "    y[i] = reduce_sum(W[i, j] * x[j] for j in Fin[@@])",
+        ), "s.tile_sums(k.i, 4)", "other terms",
     ),
     "reorder": Pair(*_SWAP, "s.reorder(k.j, k.i)", "illegal"),
     "retarget": Pair(*_ORDER, "s.retarget('opencl').on_items(k.i)", "illegal"),

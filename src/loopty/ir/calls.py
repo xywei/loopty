@@ -31,6 +31,7 @@ from loopty.ir.trace import (
     _unstated,
     constraints_of,
 )
+from loopty.ir.trace.messages import _TRACERS
 
 __all__ = ["inline", "takes_a_function"]
 
@@ -246,7 +247,7 @@ class _Inlining:
             entry[0] is kernel and entry[1] == codes
             for _label, entry in self.tracer.inlining
         )
-        if getattr(kernel, "_tracing", False) or repeated:
+        if repeated or any(open_.kernel is kernel for open_ in _TRACERS):
             given = " with the same functions" if codes else ""
             self.refuse(
                 f"{self.callee} is already being called there{given}, so the call "
@@ -460,8 +461,6 @@ class _Inlining:
 
     def literal(self, param: str, sort: Any, value: Any, want: np.dtype) -> None:
         """Refuse a literal the callee's contract refuses natively, or numpy does."""
-        import warnings
-
         from loopty.ir.contract import (
             _integral_range_message,
             _scalar_value,
@@ -484,10 +483,9 @@ class _Inlining:
         except ValueError as exc:
             self.refuse(f"natively its contract refuses the call: {exc}")
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error")
+            with np.errstate(over="raise", invalid="raise", divide="raise"):
                 native_scalar(sort, value)
-        except (ArithmeticError, ValueError, TypeError, RuntimeWarning) as exc:
+        except (ArithmeticError, ValueError, TypeError) as exc:
             self.refuse(
                 f"its scalar parameter {param} is declared {_sort_text(sort)}, and "
                 f"it is given {value!r}, which natively its contract converts into "

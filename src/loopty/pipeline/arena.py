@@ -40,6 +40,7 @@ _DTYPE_C_NAME: dict[str, str] = {
 }
 
 if TYPE_CHECKING:
+    from loopty.pipeline.conditioning import PipelineConditioning
     from loopty.pipeline.slicing import SliceReport
 
 __all__ = [
@@ -759,10 +760,9 @@ def _subst_axis(ax: Any, stage_smap: Mapping[str, str]) -> Any:
             if v.isdigit() or v.isidentifier()
         }
         if repl:
-            try:
-                return substitute(ax, repl)
-            except Exception:  # noqa: BLE001
-                pass
+            from loopty.ir.compose import rename_expr
+
+            return rename_expr(ax, {}, repl)
     return ax
 
 
@@ -830,6 +830,7 @@ class Pipeline:
         ] = {}
         self._lifetimes: dict[str, tuple[int, int]] | None = None
         self._precision_report: Any = None
+        self._conditioning: Any = None
         self._analyze()
 
     def _analyze(self) -> None:
@@ -1799,6 +1800,77 @@ class Pipeline:
         from loopty.verify.precision import pipeline_precision_report
 
         return pipeline_precision_report(self)
+
+    def audit_conditioning(
+        self,
+        *,
+        threshold: float = 1e8,
+        magnitudes: Mapping[str, tuple[float, float]] | None = None,
+        sizes: Mapping[str, int] | None = None,
+    ) -> PipelineConditioning:
+        """Look for tables of two stages whose scales fight each other.
+
+        An edge is a cliff where the producer's table and the consumer's are more
+        than ``threshold`` times apart. ``print`` of the result names both and the
+        index. The tables of each stage are checked too, as
+        :func:`~loopty.verify.check_conditioning` does.
+
+        ``magnitudes={"x": (1e-6, 1.0)}`` says how small and how large the nonzero
+        entries of an input are. Then the result also lists every product and sum
+        that may overflow or be subnormal.
+        """
+        from loopty.pipeline.conditioning import audit
+
+        return audit(self, threshold=threshold, magnitudes=magnitudes, sizes=sizes)
+
+    def equilibrate_edges(
+        self,
+        *,
+        threshold: float = 1e8,
+        buffers: Sequence[str] | None = None,
+        magnitudes: Mapping[str, tuple[float, float]] | None = None,
+        sizes: Mapping[str, int] | None = None,
+        radix2: bool = True,
+    ) -> Pipeline:
+        """Remove the scale cliffs that :meth:`audit_conditioning` finds.
+
+        For each index the producer's table is multiplied by a power of two and
+        the consumer's is divided by it, so the buffer between them holds numbers
+        of an ordinary size. No operation is added. A power of two changes no
+        digit, so the results are the same bits, as long as no product or sum
+        overflows or is subnormal, before or after. Pass ``magnitudes`` to have
+        that checked. Without them it is an assumption, which the report names.
+
+        A cliff that cannot be moved is refused with the reason: a stage that is
+        not linear in the buffer, a value that no table multiplies, a buffer that
+        the caller sees. ``buffers=[...]`` picks the ones to scale.
+        """
+        from loopty.pipeline.conditioning import equilibrate
+
+        return equilibrate(
+            self, threshold=threshold, buffers=buffers, magnitudes=magnitudes,
+            sizes=sizes, radix2=radix2,
+        )
+
+    def conditioning_report(self) -> PipelineConditioning:
+        """What :meth:`equilibrate_edges` did, or an audit where it was not used."""
+        return self._conditioning or self.audit_conditioning()
+
+    def propagate_layouts(self, *, stages: Sequence[str] | None = None) -> Pipeline:
+        """Leave out the stages that only copy a buffer into another layout.
+
+        The stage that makes the buffer then writes the new layout at once. isl
+        checks that the copy is one cell for one cell, and that each access of the
+        new kernel is at the cell that the copy would have brought it to. A copy
+        may fill a partial tile with zeros: the new buffer then starts as zeros.
+
+        A copy that somebody needs is refused, with the stage that still reads the
+        old layout. ``stages=[...]`` picks the copies to leave out. Without it these
+        are all copies of what another stage made.
+        """
+        from loopty.pipeline.layouts import propagate
+
+        return propagate(self, stages=stages)
 
     def _symbolic_arena_bytes(
         self, sizes: Mapping[str, int], alignment: int | None = None
