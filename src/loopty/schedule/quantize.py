@@ -8,10 +8,19 @@ from __future__ import annotations
 
 import fnmatch
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Literal
 
 import numpy as np
+
+from loopty.schedule.quantize_facts import (
+    NotSo,
+    Rounding,
+    check_kernel,
+    check_packed,
+    half_step,
+    rounded_up,
+)
 
 __all__ = [
     "BlockQuant",
@@ -35,6 +44,8 @@ _SCHEME_INFO: dict[str, tuple[int, int, int, int, int | None]] = {
     "W7A8": (7, 64, -64, 63, None),
 }
 _VALID_SCHEMES = frozenset(_SCHEME_INFO)
+#: How activations are rounded.
+_ACTIVATION = Rounding(127, -127, 127)
 
 
 @dataclass(frozen=True)
@@ -116,6 +127,11 @@ class BlockQuant:
     @property
     def qmax(self) -> int:
         return _SCHEME_INFO[self.scheme][3]
+
+    @property
+    def rounding(self) -> Rounding:
+        """How :func:`pack_weights` rounds a row or a block."""
+        return Rounding(self.qmax, self.qmin, self.qmax)
 
     @property
     def packed_k_inner(self) -> int | None:
@@ -205,10 +221,8 @@ def _q8_quantize_blocks(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
         if arr.shape[-1] > 0
         else np.zeros(arr.shape[:-1], dtype=np.float32)
     )
-    x_scale = np.maximum(max_abs / np.float32(127.0), np.float32(1e-30)).astype(
-        np.float32
-    )
-    x_q = np.clip(np.rint(arr / x_scale[..., None]), -127.0, 127.0).astype(np.int8)
+    x_scale = _ACTIVATION.scale(max_abs)
+    x_q = _ACTIVATION.stored(arr, x_scale[..., None])
     return x_q, x_scale, x_q.astype(np.int32).sum(axis=-1, dtype=np.int32)
 
 
@@ -421,11 +435,11 @@ def _quantize_w7a8_2d(
             f"{caller} requires M > 0 divisible by {row_tile} and K {k_req}, "
             f"got shape {arr.shape}"
         )
-    scales_1d = np.maximum(
-        np.max(np.abs(arr), axis=-1) / np.float32(63.0), np.float32(1e-30)
-    ).astype(np.float32)
-    w_s7 = np.clip(np.rint(arr / scales_1d[:, None]), -64.0, 63.0).astype(np.int8)
-    w_u7_2d = (w_s7.astype(np.int16) + np.int16(64)).astype(np.uint8)
+    scheme = BlockQuant.W7A8
+    scales_1d = scheme.rounding.scale(np.max(np.abs(arr), axis=-1))
+    w_s7 = scheme.rounding.stored(arr, scales_1d[:, None])
+    shift = np.int16(scheme.zero_point_shift)
+    w_u7_2d = (w_s7.astype(np.int16) + shift).astype(np.uint8)
     w_scale = np.ascontiguousarray(
         scales_1d.reshape(m // row_tile, row_tile), dtype=np.float32
     )
@@ -492,12 +506,8 @@ def pack_weights(
         )
     nb, m_tiles = k // g, m // rt
     blks = arr.reshape(m, nb, g)
-    scales_2d = np.maximum(
-        np.max(np.abs(blks), axis=-1) / np.float32(bq.qmax), np.float32(1e-30)
-    ).astype(np.float32)
-    q_int = np.clip(
-        np.rint(blks / scales_2d[:, :, None]), float(bq.qmin), float(bq.qmax)
-    ).astype(np.int8)
+    scales_2d = bq.rounding.scale(np.max(np.abs(blks), axis=-1))
+    q_int = bq.rounding.stored(blks, scales_2d[:, :, None])
     layout = _layout_for_scheme(bq)
     w_scale = np.ascontiguousarray(
         scales_2d.reshape(m_tiles, rt, nb).transpose(0, 2, 1), dtype=np.float32
@@ -894,6 +904,23 @@ def _reshape_xq_k_tile(x_q: np.ndarray, k_tile: int, batched: bool) -> np.ndarra
     return np.ascontiguousarray(x_q.reshape(shape))
 
 
+def _activations_for(
+    scheme: BlockQuant, k_tile: int | None, x: Any,
+    *, batched_layout: Literal["nb_nt", "nt_nb"] = "nb_nt",
+) -> QuantizedActivations:
+    """``x`` as the quantized kernel of ``scheme`` reads it."""
+    made = quantize_activations_q8(
+        x, group_size=scheme.group_size if not scheme.is_w7a8 else None,
+        batched_layout=batched_layout,
+    )
+    if not scheme.is_w7a8 or k_tile is None:
+        return made
+    return replace(
+        made, x_q=_reshape_xq_k_tile(made.x_q, k_tile, len(made.orig_shape) == 2),
+        group_size=k_tile,
+    )
+
+
 @dataclass(frozen=True)
 class QuantizedSchedule:
     """Result of :meth:`Schedule.quantize` / :func:`quantize_kernel`."""
@@ -931,21 +958,8 @@ class QuantizedSchedule:
     def quantize_activations(
         self, x_fp32: Any, *, batched_layout: Literal["nb_nt", "nt_nb"] = "nb_nt"
     ) -> QuantizedActivations:
-        if self.scheme.is_w7a8:
-            qact = quantize_activations_q8(x_fp32, group_size=None)
-            if self.k_tile is not None:
-                x_q_tiled = _reshape_xq_k_tile(
-                    qact.x_q, self.k_tile, len(qact.orig_shape) == 2
-                )
-                return QuantizedActivations(
-                    x_q=x_q_tiled, x_scale=qact.x_scale, x_sum=qact.x_sum,
-                    group_size=self.k_tile, orig_shape=qact.orig_shape,
-                    batched_layout=qact.batched_layout, sum_x_i32=qact.sum_x_i32,
-                )
-            return qact
-        assert self.scheme.group_size is not None
-        return quantize_activations_q8(
-            x_fp32, group_size=self.scheme.group_size, batched_layout=batched_layout
+        return _activations_for(
+            self.scheme, self.k_tile, x_fp32, batched_layout=batched_layout
         )
 
     def _build_call_kwargs(
@@ -1109,6 +1123,113 @@ class QuantizedSchedule:
         return tile_waterfall(self, loop, widths=widths, hoist=hoist)
 
 
+def _error_bound_fact(
+    q_name: str, arg: str, bq: BlockQuant, k_tile: int | None
+) -> Any:
+    """How far a weight is from the number stored for it, worked out from the code."""
+    from lanky.ledger import Fact, Status, fact_id
+
+    provenance: dict[str, Any] = {
+        "arg": arg, "scheme": bq.scheme, "group_size": bq.group_size,
+        "row_tile": bq.row_tile, "k_tile": k_tile, "symmetric": bq.symmetric,
+        "bits_per_weight": bq.bits_per_weight, "qmin": bq.qmin, "qmax": bq.qmax,
+        "zero_point_shift": bq.zero_point_shift, "max_rel_step": bq.max_rel_step,
+    }
+    rounding = bq.rounding
+    per = "row" if bq.group_size is None or bq.is_w7a8 else f"block of {bq.group_size}"
+    try:
+        _step, text = rounded_up(half_step(rounding))
+    except NotSo as found:
+        status = Status.REFUTED
+        statement = f"the rounding of {arg} under {bq.scheme} has no bound: {found}"
+    else:
+        status = Status.DECIDED
+        provenance["max_step_error"] = f"{text} * scale"
+        statement = (
+            f"every finite fp32 {arg} is stored under {bq.scheme} as a whole number q "
+            f"with |{arg} - w_scale * q| <= {text} * w_scale, the product taken "
+            f"exactly. w_scale is the largest |{arg}| of the {per} / "
+            f"{rounding.divisor} in fp32, and at least {rounding.least}. Half a step "
+            f"is the rounding, the rest that of {arg} / w_scale in fp32"
+        )
+    return Fact(
+        id=fact_id("quant-error-bound", q_name, detail=f"{arg}:{bq.scheme}"),
+        kind="quant-error-bound", statement=statement, status=status,
+        decided_by="interval-arithmetic", owner=q_name, provenance=provenance,
+    )
+
+
+def _equivalence_fact(
+    term: Any, q_name: str, arg: str, bq: BlockQuant, pattern: _LinearPattern,
+    layout: Any, k_tile: int | None, dot_spec: Any, dot_facts: tuple[Any, ...],
+) -> Any:
+    """What the kernel ``term`` computes, checked on the kernel and on the packers."""
+    from lanky.ledger import Fact, Status, fact_id
+
+    known = {
+        "w_u7": "weight", "w_q4": "weight", "w_q": "weight", "w_scale": "w_scale",
+        "x_q": "x", "x_scale": "x_scale", "x_sum": "x_sum", "sum_x_i32": "x_sum",
+        pattern.out_name: "out",
+    }
+    if pattern.bias_name is not None:
+        known[pattern.bias_name] = "bias"
+    names = {name: known[name] for name, _type in term.params if name in known}
+    weight, total = (
+        next((name for name, role in names.items() if role == wanted), "")
+        for wanted in ("weight", "x_sum")
+    )
+    shift = bq.zero_point_shift
+    provenance: dict[str, Any] = {
+        "arg": arg, "scheme": bq.scheme, "row_tile": bq.row_tile, "k_tile": k_tile,
+        "zero_point_shift": shift,
+        "layout": getattr(layout, "name", type(layout).__name__),
+    }
+    batched = pattern.is_batched
+    try:
+        low, high = dot_spec.rhs_range
+        if not (low <= bq.qmin + shift and bq.qmax + shift <= high):
+            raise NotSo(f"stored weights leave {low}..{high}, which the dot facts take")
+        provenance |= check_kernel(
+            term, bq, layout, k_tile=k_tile, batched=batched, names=names,
+            words=dot_spec.block_len,
+        )
+        step, x_step = (
+            rounded_up(half_step(how))[0] for how in (bq.rounding, _ACTIVATION)
+        )
+        m, wide = check_packed(
+            bq, k_tile=k_tile, step=step, x_step=x_step,
+            pack=lambda w: pack_weights(w, bq, k_tile=k_tile),
+            quantize=lambda x: _activations_for(bq, k_tile, x),
+        )
+    except NotSo as found:
+        status = Status.REFUTED
+        statement = f"{q_name} does not compute the product of {arg}: {found}"
+    else:
+        status = Status.DECIDED
+        provenance["packed"] = [m, wide]
+        p, stored = ("[p]" if batched else ""), f"{weight} - {shift}" if shift else ""
+        begin = f"{pattern.bias_name}[row] + " if pattern.bias_name else ""
+        where = "[p, row]" if batched else "[row]"
+        statement = (
+            f"in exact arithmetic {q_name} stores {pattern.out_name}{where} = {begin}"
+            f"the sum over k of w_scale * {f'({stored})' if shift else weight} * "
+            f"x_scale * x_q, each of cell (row, k) of {arg} or {p and 'p, '}k of "
+            f"{pattern.act_name}"
+            + (f", if {total} is the sum of its x_q" if shift else "")
+            + ". The int32 sums do not wrap "
+            + (f"up to k = {dot_spec.block_len}" if bq.is_w7a8 else "in a block")
+            + f". pack_weights and quantize_activations_q8 stored arrays of {m} x "
+            f"{wide} and 3 x {wide} numbers where the kernel reads them"
+        )
+    return Fact(
+        id=fact_id("quant-equivalence", q_name, detail=f"{arg}:{bq.scheme}"),
+        kind="quant-equivalence", statement=statement, status=status,
+        decided_by="isl+polynomial-identity", owner=q_name,
+        rests_on=tuple(f.id for f in (*layout.facts, *dot_facts)),
+        provenance=provenance,
+    )
+
+
 def quantize_kernel(
     kernel_or_sched: Any,
     arg: str,
@@ -1119,7 +1240,7 @@ def quantize_kernel(
     name: str | None = None,
 ) -> QuantizedSchedule:
     """Lower a pure FP32 Loopty ``@kernel``/``Schedule`` to a quantized schedule."""
-    from lanky.ledger import Fact, Status, fact_id
+    from lanky.ledger import Status
 
     from loopty.backends.dot_isa import DotSpec, check_dot_obligations
     from loopty.schedule import IllegalCast, Schedule
@@ -1204,63 +1325,13 @@ def quantize_kernel(
         )
     derived(q_kernel.term, term, by=f"quantize({arg!r}, {bq.scheme!r})")
 
-    granularity = (
-        "per-row" if bq.group_size is None else f"group_size={bq.group_size}"
+    error_bound_fact = _error_bound_fact(q_name, arg, bq, k_tile)
+    equivalence_fact = _equivalence_fact(
+        q_kernel.term, q_name, arg, bq, pattern, layout, k_tile, dot_spec, dot_facts
     )
-    error_bound_fact = Fact(
-        id=fact_id("quant-error-bound", q_name, detail=f"{arg}:{bq.scheme}"),
-        kind="quant-error-bound",
-        statement=(
-            f"per-element quantization error of {arg} under {bq.scheme} "
-            f"({granularity}, row_tile={bq.row_tile}, "
-            f"bits_per_weight={bq.bits_per_weight:.2f}) is bounded by "
-            f"|W - dequant(W)| <= scale / 2 "
-            f"(max relative step {bq.max_rel_step:.6f} of "
-            f"{'row' if bq.group_size is None else 'block'} max)"
-        ),
-        status=Status.DECIDED, decided_by="interval-arithmetic", owner=q_name,
-        provenance={
-            "arg": arg, "scheme": bq.scheme, "group_size": bq.group_size,
-            "row_tile": bq.row_tile, "k_tile": k_tile, "symmetric": bq.symmetric,
-            "bits_per_weight": bq.bits_per_weight, "qmin": bq.qmin, "qmax": bq.qmax,
-            "zero_point_shift": bq.zero_point_shift,
-            "max_step_error": "scale / 2", "max_rel_step": bq.max_rel_step,
-        },
-    )
-
-    if bq.is_w7a8:
-        tile_desc = (
-            f" under ISL-bijective 4D packing (m4, nk, {bq.row_tile}, {k_tile})"
-            if k_tile is not None
-            else f" under ISL-bijective 3D packing (m_t, {bq.row_tile}, k)"
-        )
-        equiv_stmt = (
-            f"sum_j (w_u7[r, j] - {bq.zero_point_shift}) * x_q[p, j] == "
-            f"sum_j w_u7[r, j] * x_q[p, j] - {bq.zero_point_shift} * sum_j x_q[p, j]"
-            f"{tile_desc}"
-        )
-    elif bq.is_q4:
-        equiv_stmt = (
-            f"sum_j (u4[r, b, j] - 8) * x_q[b, p, j] == "
-            f"sum_j u4[r, b, j] * x_q[b, p, j] - 8 * x_sum[b, p] "
-            f"(group_size={bq.group_size}, row_tile={bq.row_tile})"
-        )
-    else:
-        equiv_stmt = (
-            f"block-tiled Q8_0 dot product over (nb, {bq.group_size}) equals "
-            f"dequantized row dot product (row_tile={bq.row_tile})"
-        )
-    equivalence_fact = Fact(
-        id=fact_id("quant-equivalence", q_name, detail=f"{arg}:{bq.scheme}"),
-        kind="quant-equivalence", statement=equiv_stmt, status=Status.DECIDED,
-        decided_by="algebraic-identity", owner=q_name,
-        rests_on=tuple(f.id for f in getattr(layout, "facts", ())),
-        provenance={
-            "arg": arg, "scheme": bq.scheme, "row_tile": bq.row_tile,
-            "k_tile": k_tile, "zero_point_shift": bq.zero_point_shift,
-            "layout": getattr(layout, "name", type(layout).__name__),
-        },
-    )
+    for fact in (error_bound_fact, equivalence_fact):
+        if fact.status == Status.REFUTED:
+            raise IllegalCast(f"quantized kernel {q_name!r}: {fact.statement}")
 
     return QuantizedSchedule(
         kernel=q_kernel, schedule=Schedule(q_kernel, target=resolved_target),

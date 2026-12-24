@@ -164,7 +164,9 @@ def test_schedule_quantize_1d_gemv_all_schemes(
     assert qsched.error_bound_fact.provenance["bits_per_weight"] == pytest.approx(
         expected_bpw
     )
-    assert qsched.error_bound_fact.provenance["max_step_error"] == "scale / 2"
+    assert qsched.error_bound_fact.provenance["max_step_error"] == (
+        "(1/2 + 2**-17) * scale" if scheme_name == "Q8_0" else "(1/2 + 2**-21) * scale"
+    )
 
     # Wasm Relaxed-SIMD / SIMD128 dot lowering check
     wasm_c = qsched.emit_code(simd128=True, relaxed_simd=True)
