@@ -257,17 +257,29 @@ def _over_sizes(domain: Any, term: Term) -> Any:
     """``domain`` as an isl set that knows every size of ``term``, none negative.
 
     A statement such as ``b[p] = 0.0`` runs whatever ``p`` is, so its domain does
-    not mention ``p``, and its index is an expression of ``p``.
+    not mention ``p``, and its index is an expression of ``p``. A whole number that
+    the kernel takes, ``start: Nat``, may be in an index too. It is known by name
+    only: what is known of its value is in the domain.
     """
     import islpy as isl
 
+    from loopty.ir.contract import integral_sort
+    from loopty.ir.term import ArrType
     from loopty.verify.isl_bridge import as_isl_set
 
-    if not term.sizes:
+    numbers = [
+        name
+        for name, typ in term.params
+        if name not in term.sizes
+        and not isinstance(typ, ArrType)
+        and integral_sort(typ)
+    ]
+    names = [*term.sizes, *numbers]
+    if not names:
         return as_isl_set(domain)
-    said = " and ".join(f"{size} >= 0" for size in term.sizes)
-    sizes = isl.Set(f"[{', '.join(term.sizes)}] -> {{ : {said} }}").params()
-    return as_isl_set(domain).intersect_params(sizes)
+    said = " and ".join(f"{size} >= 0" for size in term.sizes) or "true"
+    known = isl.Set(f"[{', '.join(names)}] -> {{ : {said} }}").params()
+    return as_isl_set(domain).intersect_params(known)
 
 
 def _domain_dim_extreme_aff(

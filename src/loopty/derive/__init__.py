@@ -33,6 +33,7 @@ _LAZY_SUBMODULES: frozenset[str] = frozenset(
         "accuracy",
         "approx",
         "clifford",
+        "downward",
         "dynamics",
         "pde_recurrence",
         "predicates",
@@ -64,6 +65,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SphericalBesselK": "loopty.derive.recurrence",
     "analyze_point_direction": "loopty.derive.recurrence",
     "growth": "loopty.derive.recurrence",
+    # The first index of a downward (Miller) recurrence
+    "DownwardStart": "loopty.derive.downward",
+    "downward_start": "loopty.derive.downward",
     # Pipeable rule types
     "Rule": "loopty.derive.rules",
     "RulePipeline": "loopty.derive.rules",
@@ -99,6 +103,7 @@ __all__ = [
     "DerivationRefusal",
     "DerivationReport",
     "DerivationStep",
+    "DownwardStart",
     "EquilibratedOperator",
     "EquilibratedOperatorPair",
     "ErrorBound",
@@ -130,6 +135,8 @@ __all__ = [
     "derive_clifford_kernel",
     "derive_cone_dispersion",
     "derive_pde_taylor_recurrence",
+    "downward",
+    "downward_start",
     "dynamics",
     "equilibrate",
     "equilibrate_operator",
@@ -173,6 +180,7 @@ if TYPE_CHECKING:
         accuracy,
         approx,
         clifford,
+        downward,
         dynamics,
         pde_recurrence,
         predicates,
@@ -196,6 +204,7 @@ if TYPE_CHECKING:
         Signature,
         derive_clifford_kernel,
     )
+    from loopty.derive.downward import DownwardStart, downward_start
     from loopty.derive.pde_recurrence import (
         PDEOperator,
         derive_cone_dispersion,

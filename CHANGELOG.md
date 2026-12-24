@@ -16,6 +16,14 @@ All notable changes to loopty are recorded here. The format follows
   `assert_zero_spills`, `assert_vector_width` and `assert_isa` take `ask_compiler=True`
   for C. What could not be read is `not checked`, in `ContractReport.not_checked`, and
   does not pass. It reads x86-64 code of gcc and clang.
+- **`downward_start` says where a downward recurrence has to start** (#934,
+  `docs/recurrences.md`), as for Bessel functions by Miller's method. It reads the step
+  that the kernel calls, bounds it on a range of points and gives the lowest start it can
+  show to keep a tolerance, in exact numbers. An index of your own that is too low is
+  refused. The rule is `lanky.known.downward_recurrence_start`, proved in Lean, where the
+  installed lanky has it, and reads `assumed` elsewhere. Rounding is not part of it.
+- **`reversed(Fin[n])` and `reversed(Fin[4])` run downward** (#934), in a kernel and
+  natively. It was a `TypeError`.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
@@ -256,6 +264,8 @@ All notable changes to loopty are recorded here. The format follows
   fp64 and then rounded to fp32, which lost all but the first. The error was `4.4e-8` for
   each whole period taken off: `1.4e-4` at `x = 5000`. The parts are split in the type of the
   output now. The numbers for fp64 did not change.
+- **`ring_buffer` works with start values at an index the kernel takes**, `start: Nat`
+  (#934). It stopped with `UnknownVariableError: start`.
 - **`ring_buffer` works with start values at `p` and `p + 1`** (#934). It stopped with
   `UnknownVariableError` where a size stood only in the index of a start value.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
