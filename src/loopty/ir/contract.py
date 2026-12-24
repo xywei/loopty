@@ -22,7 +22,6 @@ __all__ = [
     "INTEGRAL_STORAGE",
     "agreed_sizes",
     "argument_array",
-    "array_lengths",
     "array_storage",
     "axis_extents",
     "check_arguments",
@@ -452,30 +451,6 @@ def _length_message(
         + ("" if is_name else f", so {declared} = {expected}")
         + ". Arrays that share a size have to agree on it"
     )
-
-
-def array_lengths(
-    types: Mapping[str, Any], supplied: Mapping[str, Any]
-) -> list[tuple[str, int, Any, int]]:
-    """The declared and the actual length of each dense axis of a call's arrays."""
-    out: list[tuple[str, int, Any, int]] = []
-    for name, typ in types.items():
-        value = supplied.get(name)
-        if not isinstance(typ, ArrType) or typ.domain is not None or value is None:
-            continue
-        shape = _index_shape(value, typ)
-        if shape is None:
-            continue
-        if not any(typ.ragged) and len(shape) != len(typ.axes):
-            raise ValueError(
-                f"{name} has {len(shape)} axes, and {len(typ.axes)} are declared"
-            )
-        out += [
-            (name, axis, declared, shape[axis])
-            for axis, declared in enumerate(typ.axes)
-            if not typ.ragged[axis] and axis < len(shape)
-        ]
-    return out
 
 
 def _sizes_from_binders(declared: Any, value: Any, sizes: dict[str, int]) -> None:
@@ -1679,8 +1654,8 @@ def no_tables(supplied: Mapping[str, Any]) -> None:
 def shared_sizes(
     types: Mapping[str, Any], supplied: Mapping[str, Any], sizes: Mapping[str, int]
 ) -> None:
-    """Every axis written as a size name has the extent the call gives that name."""
-    import pymbolic.primitives as prim
+    """Every axis has the extent that the call gives its size, or ``(n + 3) // 4``."""
+    from lanky.terms import free_variables, render
 
     first: dict[str, str] = {}
     for name, typ in types.items():
@@ -1693,7 +1668,17 @@ def shared_sizes(
         if typ.domain is not None:
             continue
         for expr, extent in _axis_extents_of(supplied[name], typ):
+            if isinstance(expr, int | np.integer):
+                continue
             if not isinstance(expr, prim.Variable):
+                expected = _length_at(expr, sizes)
+                if expected is not None and extent != expected:
+                    named = sorted(free_variables(expr))
+                    given = ", ".join(f"{size} = {sizes[size]}" for size in named)
+                    raise ValueError(
+                        f"shape mismatch: {name} has extent {extent} on its axis "
+                        f"{render(expr)}, which is {expected} where {given}"
+                    )
                 continue
             expected = sizes.get(expr.name)
             if expected is None:

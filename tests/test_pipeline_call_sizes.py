@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Schedule, dims, kernel
-from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
-from loopty.pipeline import LoopStage, Pipeline, Stage, compile_pipeline
+from loopty import Arr, Fin, dims, kernel
+from loopty.backends.wasm import (
+    compile_wasm_module,
+    detect_wasm_runtime,
+    detect_wasm_toolchain,
+)
+from loopty.pipeline import (
+    LoopStage,
+    Pipeline,
+    Stage,
+    compile_pipeline,
+    emit_pipeline_c,
+)
 
 (n,) = dims("n")
 
@@ -48,7 +60,8 @@ def test_the_pipeline_is_built_once_more_and_only_once() -> None:
 
 
 def test_the_c_source_stops_where_a_buffer_has_outgrown_its_place() -> None:
-    assert "__builtin_trap(); /* t has 24 bytes */" in two_stages(3).emit_c()
+    source = emit_pipeline_c(two_stages(3))
+    assert "__builtin_trap(); /* t has 24 bytes */" in source
 
 
 def test_arrays_that_disagree_are_named() -> None:
@@ -61,11 +74,29 @@ def test_arrays_that_disagree_are_named() -> None:
         run(x=np.zeros(6), y=np.zeros(6), n=3)
 
 
-@pytest.mark.parametrize("given", [{}, {"n": 3}])
-def test_a_compiled_kernel_checks_the_lengths_too(given: dict[str, int]) -> None:
-    run = Schedule(twice, target="c").compiled()
-    with pytest.raises(ValueError, match="has length . along axis 0, declared as n"):
-        run(np.zeros(6), np.zeros(6 if given else 4), **given)
+@kernel
+def every_fourth(x: Arr[Fin[n], np.float64], t: Arr[Fin[(n + 3) // 4], np.float64]):
+    for i in t.dom:
+        t[i] = x[4 * i]
+
+
+@pytest.mark.parametrize("target", ["c", "wasm"])
+def test_a_compiled_kernel_checks_the_lengths_too(target: str) -> None:
+    def run(knl: Any, **arguments: Any) -> None:
+        if target == "c":
+            knl.compile_c()(**arguments)
+        elif detect_wasm_toolchain() and detect_wasm_runtime():
+            compile_wasm_module([knl]).run(knl.__name__, **arguments)
+        else:
+            pytest.skip("no WebAssembly toolchain or runtime")
+
+    six = np.zeros(6)
+    with pytest.raises(ValueError, match="mismatch.*4"):
+        run(twice, x=six, t=np.zeros(4))
+    with pytest.raises(ValueError, match="shape mismatch.*n = 3"):
+        run(twice, x=six, t=np.zeros(6), n=3)
+    with pytest.raises(ValueError, match="which is 2 where n = 8"):
+        run(every_fourth, x=np.zeros(8), t=np.zeros(3))
 
 
 def test_a_module_says_which_hint_it_needs() -> None:

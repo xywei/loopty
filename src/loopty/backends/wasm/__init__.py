@@ -1403,11 +1403,10 @@ def _bind_wasm_arguments(
 
     from loopty.backends.executor import require_cells
     from loopty.ir.contract import (
-        agreed_sizes,
         argument_array,
-        array_lengths,
         given_sizes,
         resolve_sizes,
+        shape_checks,
         stored_number,
     )
 
@@ -1421,8 +1420,8 @@ def _bind_wasm_arguments(
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}
     )
     if term is not None:
-        lengths = array_lengths(dict(term.params), supplied)
-        sizes.update(agreed_sizes(sig.name, lengths, given_sizes(supplied)))
+        sizes.update(given_sizes(supplied))
+        shape_checks(dict(term.params), supplied, sizes)
     if term is not None and term.size_conditions:
         from loopty.ir.size_conditions import check_size_conditions
 
