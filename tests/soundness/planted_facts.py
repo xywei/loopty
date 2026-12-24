@@ -499,7 +499,6 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "ir/kernel.py:_postcondition": (),
     "ir/layout.py:_make_facts": (
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
-    "schedule/mma.py:apply_mma_tile": (),
     "verify/reals.py:cited_over_the_reals": (),
     "verify/reals.py:proved_over_the_reals": (),
     "verify/typing.py:_argument_fact": (),

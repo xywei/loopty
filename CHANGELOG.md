@@ -65,6 +65,14 @@ All notable changes to loopty are recorded here. The format follows
   proves that they fit: for fixed sizes, and with `schedule.assume(k.n <= 4096)`, which
   each call checks. If you launch printed OpenCL or CUDA text yourself, pass sizes as
   64-bit integers now, unless the text says `int`.
+- **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
+  WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
+  kernel with several statements, for a batch in `float16` and for a sum of other terms,
+  and the program stayed the plain loop. `warps` and `stages` had no effect. A tile of
+  `bfloat16` over `float16` arrays, or over arrays of two types, was recorded as well.
+  Each is an error now, which says what to write instead.
+- **`diff_roofline` speaks of a spill only where the registers do not fit** (#861). It
+  took more than 128 for a risk; a GPU thread has 255.
 - **An array of another shape than its type states is refused** (#863), by the native
   run and by `compile_c()`, as `compiled()` did already:
   `shape mismatch: x has extent 16 on its axis 1, and its type states 8 (with tile_b=8)`.
@@ -85,6 +93,12 @@ All notable changes to loopty are recorded here. The format follows
   (attention, GEMM on tensor cores) and `Pipeline.emit_cuda_driver` had the same fault.
   They now refuse a size that does not fit their `int` parameters. A CUDA call also
   refuses sizes that its schedule does not allow; it did not check them.
+- **`mma_tile` over `float32` arrays makes a program** (#804). The step was accepted,
+  and `emit_code` then failed. The factors are rounded to `float16` or `bfloat16`, and
+  the ledger says so.
+- **The import lines in the documentation work** (`docs/roofline.md`,
+  `docs/migrate.md`). `from loopty import assert_zero_spills` was one that did not; the
+  contracts are in `loopty.verify.contracts`. A test runs the import lines of every page.
 - **`compile_c()` read past the end of an array that was shorter than its type states**
   (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
 - **A `Const[int]` in an element type or a domain has its value there** (#863). An index
