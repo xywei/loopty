@@ -73,6 +73,12 @@ All notable changes to loopty are recorded here. The format follows
   AVX-512 loop of the bf16 linear kernels rounded its result with `VCVTNEPS2BF16`, which
   takes subnormal numbers for zero; the C loop beside it did not. And a float64
   number was rounded to float32 first, so one just above a tie was rounded down.
+- **The record of `split_complex()` no longer says that its arithmetic is decided**
+  (#860). The fact `split-complex` had the status decided and spoke of exact complex
+  arithmetic, but the formulas are only compared at random numbers. It is `tested`
+  now, in `Schedule.facts()` and in a derivation, whose `all_proved` is then false.
+  What isl does decide, that every part is stored and read where the complex number
+  was, is the new fact `split-complex-cells`.
 - **`split_complex()` divides complex numbers and takes `abs` without an overflow on the
   way** (#860), and it no longer drops a product with zero, which is nan for an infinite
   factor. `retarget`, `precision` and `check_against_native` work after the step.

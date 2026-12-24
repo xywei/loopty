@@ -46,7 +46,10 @@ class SplitComplexMeta:
     complex_temporaries: tuple[str, ...]
     split_map: Mapping[str, tuple[str, str]]
     real_dtypes: Mapping[str, Any]
+    #: That the formulas are right, which is only tested.
     fact: Any = None
+    #: That each part is where the complex number was, which isl decides.
+    cells: Any = None
     #: The parts that the kernel does not read, and does not take.
     unused: frozenset[str] = frozenset()
 
@@ -802,25 +805,45 @@ def _split_complex_term(
         term, split_term, record, schedule=schedule, recipe=("split_complex", (), {})
     )
     evidence = rewrites.evidence_of(split_term)
+    where = term.where or "<split_complex>"
+    left = len(evidence.facts) - evidence.proved
+    cells = Fact(
+        id=f"split-complex-cells:{term.name}",
+        kind="split-complex-cells",
+        statement=(
+            f"{split_name} stores and reads the two parts of "
+            f"{', '.join(sorted(names))} where {term.name} stores and reads the "
+            "complex numbers, in the same order"
+        ),
+        term=None,
+        status=Status.ASSUMED if left else Status.DECIDED,
+        decided_by=None if left else "isl",
+        provenance={
+            "oracle": "isl",
+            **({"reason": f"isl left {left} of the checks undecided"} if left else {}),
+            "split_map": split_map,
+            "verified_obligations": evidence.proved,
+        },
+        where=where,
+        owner=split_name,
+    )
     fact = Fact(
         id=f"split-complex:{term.name}",
         kind="split-complex",
         statement=(
-            f"splitting complex symbols {sorted(names)} of {term.name} into "
-            "SoA (re, im) real buffers preserves exact complex arithmetic "
-            f"(max algebraic probe err {worst:.2e}; "
-            f"{len(evidence.facts)} ISL obligations, 0 refuted)"
+            f"the real formulas of {split_name} give what the complex ones of "
+            f"{term.name} do: compared at random numbers, largest difference "
+            f"{worst:.1e}, and not proved"
         ),
         term=None,
-        status=Status.DECIDED,
-        decided_by="isl+algebraic",
+        status=Status.TESTED,
+        decided_by="random numbers",
         provenance={
-            "oracle": "isl+algebraic",
-            "split_map": split_map,
+            "oracle": "random numbers",
+            "detail": "the formulas are compared at random numbers, not proved",
             "max_probe_err": worst,
-            "verified_obligations": evidence.proved,
         },
-        where=term.where or "<split_complex>",
+        where=where,
         owner=split_name,
     )
     return split_term, SplitComplexMeta(
@@ -829,6 +852,7 @@ def _split_complex_term(
         split_map=split_map,
         real_dtypes=names,
         fact=fact,
+        cells=cells,
         unused=unused,
     )
 
@@ -852,7 +876,7 @@ def split_complex_schedule(schedule: Schedule) -> Schedule:
     for binder in schedule._term.binders:
         if binder.name in out._order:
             out._loops.setdefault((binder, None, ()), (binder.name,))
-    out._facts = (*schedule._facts, meta.fact)
+    out._facts = (*schedule._facts, meta.cells, meta.fact)
     out._split_complex_meta = meta
     return out
 
