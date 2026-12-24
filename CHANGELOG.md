@@ -79,6 +79,12 @@ the right numbers or refuses with the reason.
   an array named `M`, `FLT`, `DBL`, `INT` or `LONG`, or with a name that starts
   with one of these and an underscore. Such an array could be read at a wrong
   index, which gave NaN, garbage or a crash. The C target was right (#733, #735).
+- **An integer computed inside a floating-point expression, on OpenCL**, such as
+  `x[i] * (1 - i)` or `0.5 * (n - 1 - i)`. The code wrote the integer constants of
+  the sum or product as reals, and OpenCL does not say what a negative real becomes
+  as an unsigned integer. PoCL makes it 0, so both examples gave a wrong number for
+  most `i`; another device may give the right one. An integer that is only an index
+  was right, and so were C, WebAssembly and CUDA (#846).
 - **`Schedule.alias_scratchpads`**, on two `__local` windows that a loop inside the
   group uses in turn, where a round reads the first window as an earlier round left
   it. The two got the same cells, and the second overwrote the first. Without the
@@ -113,7 +119,10 @@ wrong (#736).
 
 The wrong Wigner 3j symbols of #739 were never in a release: `loopty.derive` is new
 since 0.15.0. The same goes for the shift registers of #762: `Schedule.ring_buffer`
-is new too.
+is new too. `derive(...).factor(..., method="ozaki")` is new as well, and it was
+corrected before the release: it gave numbers for a NaN, dropped imaginary parts, and
+stated an error bound relative to the result, which does not hold where a small entry
+stands beside a large one (#852).
 
 ### Added
 

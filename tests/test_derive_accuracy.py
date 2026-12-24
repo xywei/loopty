@@ -478,8 +478,8 @@ def test_ozaki_slice_fp64_grade_dot_via_low_precision_slices(
     slice_dtype: str, slices: int
 ) -> None:
     dk, ev = ozaki_slice(ill_dot, slices=slices, slice_dtype=slice_dtype)
-    _assert_verified(dk, ev, expected_tier="accuracy_rescue")
-    assert ev.higham_report["exact_reconstruction"] is True
+    _assert_verified(dk, ev, expected_tier="bounded_approx")
+    assert ev.higham_report["bound_per"] == "length * max|a| * max|b| of the sum"
 
     rng = np.random.default_rng(7)
     a = rng.standard_normal(32)

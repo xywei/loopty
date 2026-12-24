@@ -2654,6 +2654,29 @@ def double_double(
     )
 
 
+def _at_most(term: Any, extents: Sequence[Any], longest: int, where: str) -> Any:
+    """``term`` for sums over ``extents`` of at most ``longest`` terms."""
+    from lanky.terms import Comparison
+
+    from loopty.ir.size_conditions import SizeCondition
+
+    fixed = math.prod(ext for ext in extents if isinstance(ext, int))
+    free = [ext for ext in extents if not isinstance(ext, int)]
+    each = longest // max(fixed, 1)
+    if free:
+        # a product of two sizes is no condition isl can state
+        each = int(each ** (1.0 / len(free)) + 1e-9)
+    if each < 1:
+        raise DerivationError(
+            f"ozaki_slice: the sum has {fixed} terms, and its slices are summed "
+            f"exactly up to {longest}"
+        )
+    fits = tuple(SizeCondition.of(Comparison(ext, "<=", each), where) for ext in free)
+    return dataclasses.replace(
+        term, size_conditions=(*term.size_conditions, *fits)
+    )
+
+
 def ozaki_slice(
     kernel: Any,
     target: Any = None,
@@ -2671,14 +2694,23 @@ def ozaki_slice(
     accumulated in ``fp32``), reconstructing the inner product from smallest
     scale to largest scale.
 
+    The slices of ``a`` count in steps of the largest ``|a|`` of the sum, and those
+    of ``b`` in steps of the largest ``|b|``. An entry much smaller than the largest
+    one is cut off: with 8 slices, what lies ``2**-56`` below it is lost. So the
+    error is bounded by ``max_error_bound`` times the length of the sum times
+    ``max|a| * max|b|``, and not by a multiple of the result. The bound holds where
+    nothing over- or underflows. A NaN or an infinity in the sum gives a result that
+    is not finite.
+
+    The sums of the slices are exact up to 524287 terms for ``int8`` and 1024 for
+    ``fp16``. A longer sum is refused at the call.
+
     Pass ``triangular=True`` (or ``truncate_triangular=True``) to restrict the
     slice contraction to upper-triangular pairs ``p + q < slices``
     (``slices*(slices+1)//2`` exact products instead of ``slices**2``).
 
-    With ``slices=8, slice_dtype="int8"`` (``8 * 7 = 56 > 53`` bits), every
-    FP64 operand is represented **bit-exactly** across the 8 ``int8`` slices
-    and accumulated via exact ``int32`` dot products — delivering FP64-grade
-    (or better!) accuracy on INT8 hardware.
+    ``slices=8, slice_dtype="int8"`` keeps ``8 * 7 = 56`` bits below the largest
+    entry. More slices give a smaller error where large terms cancel.
     """
     if triangular is not None:
         truncate_triangular = bool(triangular)
@@ -2724,12 +2756,20 @@ def ozaki_slice(
 
     # Per-slice mantissa bits (exact power-of-two quantization step)
     # int8: beta = 7 -> digits in [-64, 64] strictly inside int8 [-128, 127],
-    #       products in [-4096, 4096] -> exact int32 accumulation up to K=524288!
+    #       products in [-4096, 4096] -> exact int32 accumulation up to K=524287
     # fp16: beta = 8 -> digits in [-128, 128] exact in fp16 (10-bit mantissa),
-    #       products in [-16384, 16384] exact in fp32!
+    #       products in [-16384, 16384] -> exact fp32 accumulation up to K=1024
     beta = 7 if slice_dtype == "int8" else 8
     scale_step = float(1 << beta)
     inv_step = 1.0 / scale_step
+
+    def _kept_max(top: Any, size: Any) -> Any:
+        """The larger of the two, or NaN where one of them is; fmax drops a NaN."""
+        return _make_where(
+            Comparison(size, ">", top),
+            size,
+            _make_add(top, _make_sub_expr(size, size)),
+        )
 
     outer_type, outer_indices, outer_sub = _outer_temp_spec(term, stmt, dtype)
     loop_dom = red.domain
@@ -2895,7 +2935,7 @@ def ozaki_slice(
                 inames=scan_inames,
                 domain=scan_dom,
                 assignee=max_a_acc,
-                expr=_make_call("fmax", max_a_ref, _make_abs(ra_scan_ref)),
+                expr=_kept_max(max_a_ref, _make_abs(ra_scan_ref)),
                 kind="assign",
                 guard=stmt.guard,
                 where=stmt.where,
@@ -2906,25 +2946,25 @@ def ozaki_slice(
                 inames=scan_inames,
                 domain=scan_dom,
                 assignee=max_b_acc,
-                expr=_make_call("fmax", max_b_ref, _make_abs(rb_scan_ref)),
+                expr=_kept_max(max_b_ref, _make_abs(rb_scan_ref)),
                 kind="assign",
                 guard=stmt.guard,
                 where=stmt.where,
                 order=_next_ord(),
             ),
-            # Ea = exp2(ceil(log2(max_a))) if max_a > 0 else 1.0
+            # Ea = 1.0 if max_a == 0 else exp2(ceil(log2(max_a))), NaN where it is NaN
             Stmt(
                 id=_sid(f"{stmt.id}_oz_ea"),
                 inames=stmt.inames,
                 domain=stmt.domain,
                 assignee=ea_acc,
                 expr=_make_where(
-                    Comparison(max_a_ref, ">", zero),
+                    Comparison(max_a_ref, "==", zero),
+                    _typed_const(1.0, dtype),
                     _make_call(
                         "exp2",
                         _make_call("ceil", _make_call("log2", max_a_ref)),
                     ),
-                    _typed_const(1.0, dtype),
                 ),
                 kind="assign",
                 guard=stmt.guard,
@@ -2937,12 +2977,12 @@ def ozaki_slice(
                 domain=stmt.domain,
                 assignee=eb_acc,
                 expr=_make_where(
-                    Comparison(max_b_ref, ">", zero),
+                    Comparison(max_b_ref, "==", zero),
+                    _typed_const(1.0, dtype),
                     _make_call(
                         "exp2",
                         _make_call("ceil", _make_call("log2", max_b_ref)),
                     ),
-                    _typed_const(1.0, dtype),
                 ),
                 kind="assign",
                 guard=stmt.guard,
@@ -3276,35 +3316,45 @@ def ozaki_slice(
         extra_temporaries=extra_temps,
         extra_binders=extra_binders,
     )
+    longest = 524287 if slice_dtype == "int8" else 1024
+    new_term = _at_most(new_term, red_axes, longest, stmt.where)
     n_pairs = (
         slices * (slices + 1) // 2 if truncate_triangular else slices * slices
     )
     covered_bits = slices * beta
-    trunc_err = 2.0 ** (-covered_bits) if covered_bits < 53 else u
+    # With E the power of two above the largest entry, E <= 2 max: slice p is at
+    # most E * 2**(-beta*p), and what is left after S slices E * 2**(-beta*S).
+    # That leaves 2 E_a E_b * 2**(-beta*S) for each term, and the pairs p + q >= S
+    # another S - 1 of them. The sum of the pairs, smallest first, rounds by less
+    # than 1.25 u for each E_a E_b.
+    cut = (slices + 3) if truncate_triangular else 3
+    bound = 4.0 * (cut * 2.0 ** (-covered_bits) + 1.25 * u)
+    bound_per = "length * max|a| * max|b| of the sum"
     higham = {
         "slices": slices,
         "slice_dtype": slice_dtype,
         "bits_per_slice": beta,
-        "covered_mantissa_bits": covered_bits,
-        "exact_reconstruction": covered_bits >= (53 if dtype_label == "fp64" else 24),
+        "bits_below_largest_entry": covered_bits,
         "truncate_triangular": bool(truncate_triangular),
         "slice_products_computed": n_pairs,
+        "longest_sum": longest,
         "inv_step": inv_step,
         "dtype": dtype_label,
-        "estimated_relative_bound": trunc_err,
+        "bound_per": bound_per,
     }
     return _verify_and_wrap(
         new_term,
         origin,
         name=f"ozaki_slice(slices={slices},{slice_dtype})",
-        tier="accuracy_rescue",
-        max_error_bound=trunc_err,
+        tier="bounded_approx",
+        max_error_bound=bound,
         higham_report=higham,
         statement=(
             f"ozaki_slice split {stmt.id} ({stmt.assignee.array}) into {slices} "
             f"non-overlapping {slice_dtype} slices ({beta} bits/slice = "
             f"{covered_bits} bits, "
-            f"{n_pairs} exact low-precision dot products)"
+            f"{n_pairs} exact low-precision dot products); the error is at most "
+            f"{bound:.2e} * {bound_per}"
         ),
         decided_by="isl+higham",
         provenance={
