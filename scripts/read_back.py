@@ -9,6 +9,11 @@ every one that is not accepted is listed with its reason::
     uv run python scripts/read_back.py
 
 It fails where the C and the kernel differ, and where plain C is not read.
+
+``--addresses`` looks for subscripts that may leave their integer type instead
+(:mod:`loopty.verify.address_reader`), in the C, the OpenCL and the CUDA of every
+kernel and in the code of every schedule. It fails where it finds one, and where it
+cannot read the text.
 """
 
 from __future__ import annotations
@@ -72,6 +77,42 @@ def library() -> Iterator[tuple[str, Any]]:
                 yield f"{path.relative_to(ROOT)}: {name}", value
 
 
+def addresses() -> int:
+    from loopty.backends.executor import emit_code
+    from loopty.verify.address_reader import NotParsed, read_addresses
+
+    warnings.simplefilter("ignore")
+    count: Counter[str] = Counter()
+    for name, value in library():
+        own = getattr(value, "target", None)
+        targets = [None] if own else ["c", "opencl", "cuda:sm_80"]
+        for target in targets:
+            where = f"{own or target}"
+            if where == "wasm":  # its memory has 32-bit addresses
+                continue
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = emit_code(value, target)
+            except Exception as exc:  # noqa: BLE001 - this target does not take it
+                count[f"{where}: no code"] += 1
+                if "-v" in sys.argv:
+                    print(f"no code: {where}: {name}: {str(exc).splitlines()[:1]}")
+                continue
+            try:
+                found = read_addresses(value, target, code)
+            except (NotParsed, IndexError, TypeError) as exc:
+                verdict = "not read"
+                print(f"not read: {where}: {name}: {exc}", flush=True)
+            else:
+                verdict = "narrow" if found else "wide enough"
+                for each in found:
+                    print(f"narrow: {where}: {name}: {each}", flush=True)
+            count[f"{where}: {verdict}"] += 1
+    for verdict, n in sorted(count.items()):
+        print(f"{verdict} {n}")
+    return int(any("narrow" in k or "not read" in k for k in count))
+
+
 def main() -> int:
     from loopty.verify.read_back import read_back
 
@@ -101,4 +142,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(addresses() if "--addresses" in sys.argv[1:] else main())
