@@ -384,6 +384,11 @@ def welford_variance(
 
     Eliminates catastrophic cancellation when ``mean >> std`` (where naive
     ``sum(x^2)/n - (sum(x)/n)^2`` loses all digits or produces negative values).
+
+    The relative error grows like ``n * kappa * u``, against ``n * kappa**2 * u`` for
+    the formula above (Chan, Golub and LeVeque 1983, as quoted by Pebay and others 2016,
+    table 3). ``kappa`` is ``sqrt(sum(x**2) / sum((x - mean)**2))``. It depends on the
+    data, and the source leaves the constants out, so there is no ``max_error_bound``.
     """
     import islpy as isl
     import pymbolic.primitives as prim
@@ -607,7 +612,10 @@ def welford_variance(
         "ddof": ddof,
         "non_negative_guaranteed": True,
         "cancellation_free": True,
-        "condition_number_dependence": "O(kappa * u) vs O(kappa^2 * u) naive",
+        "condition_number_dependence": "n * kappa * u vs n * kappa^2 * u naive",
+        "condition_number_source": (
+            "Chan, Golub and LeVeque (1983), leading terms without their constants"
+        ),
         "dtype": dtype_label,
         "unit_roundoff": u,
         "exact_over_reals": True,
@@ -618,11 +626,12 @@ def welford_variance(
         name="welford_variance",
         same_loops=False,
         tier="accuracy_rescue",
-        max_error_bound=8.0 * u,
+        max_error_bound=None,
         higham_report=higham,
         statement=(
             f"welford_variance(ddof={ddof}) replaced two-moment variance with "
-            "the single-pass Welford recurrence, the same over R"
+            "the single-pass Welford recurrence, the same over R, and states no bound "
+            "of the error"
         ),
         provenance={"ddof": ddof, "input": input_arr, "output": out_arr},
     )
@@ -1460,6 +1469,11 @@ def karatsuba_poly(
         same_loops=False,
         tier="exact",
         max_error_bound=0.0,
+        formula=(
+            f"the product of two polynomials with {length} coefficients: {out_arr}[k] "
+            f"is the sum of {a_nm}[i] * {b_nm}[k - i], and {out_arr} has "
+            f"{2 * length - 1} cells"
+        ),
         higham_report=higham,
         statement=(
             f"karatsuba_poly(L={length}) reduced polynomial product from "
@@ -1601,6 +1615,10 @@ def factor_butterfly(
         same_loops=False,
         tier="exact",
         max_error_bound=0.0,
+        formula=(
+            f"the Walsh-Hadamard transform of {in_arr}: {out_arr}[i] is the sum of "
+            f"(-1)**popcount(i & j) * {in_arr}[j] over j < {size}"
+        ),
         higham_report=higham,
         statement=(
             f"factor_butterfly factored N={size} Walsh-Hadamard into {stages} "
@@ -2530,6 +2548,7 @@ def morton_encode(
         where=out_stmt.where,
         order=(0,),
     )
+    bits = 16 if dims == 2 else 10
     new_term = _rebuild_term(
         term,
         name=f"{term.name}_morton{dims}d_enc",
@@ -2541,10 +2560,15 @@ def morton_encode(
         name=f"morton_encode({dims}D)",
         tier="exact",
         max_error_bound=0.0,
+        formula=(
+            f"the Morton code of the low {bits} bits of "
+            f"{', '.join(coord_params[:dims])}: bit b of input number c goes to bit "
+            f"{dims} * b + c of {out_arr}"
+        ),
         higham_report={
             "algorithm": f"Magic-bit-mask {dims}D Morton Z-order encode",
             "dims": dims,
-            "coord_bits": 16 if dims == 2 else 10,
+            "coord_bits": bits,
             "code_bits": 32 if dims == 2 else 30,
             "bit_exact": True,
         },
@@ -2624,6 +2648,7 @@ def morton_decode(
             )
         )
 
+    bits = 16 if dims == 2 else 10
     new_term = _rebuild_term(
         term,
         name=f"{term.name}_morton{dims}d_dec",
@@ -2635,6 +2660,11 @@ def morton_decode(
         name=f"morton_decode({dims}D)",
         tier="exact",
         max_error_bound=0.0,
+        formula=(
+            f"the coordinates of the Morton code {code_nm}: bit b of output number c, "
+            f"in the order {', '.join(out_arrs)}, is bit {dims} * b + c of {code_nm}, "
+            f"for b < {bits}, and the other bits are 0"
+        ),
         higham_report={
             "algorithm": f"Magic-bit-mask {dims}D Morton Z-order decode",
             "dims": dims,
@@ -2871,6 +2901,13 @@ def decasteljau(
         name=f"decasteljau(deg={degree})",
         tier="accuracy_rescue",
         max_error_bound=2.0 * degree * u,
+        formula=(
+            f"the sum of {ctrl_nm}[k] * {t_nm}**k over k <= {degree}"
+            if from_monomial
+            else f"the sum of comb({degree}, k) * {t_nm}**k * "
+            f"(1 - {t_nm})**({degree} - k) * {ctrl_nm}[k] over k <= {degree}. For the "
+            f"coefficients of powers of {t_nm} pass from_monomial=True"
+        ),
         higham_report=higham,
         statement=(
             f"decasteljau lowered degree-{degree} polynomial into convex-combination "
@@ -2893,8 +2930,11 @@ def erfcx_tail_safe(
     - For ``x > crossover``: evaluates a degree-(5, 5) rational
       approximant in ``u = crossover / x in (0, 1]`` of
       ``g(u) = x * sqrt(pi) * erfcx(x)``, giving
-      ``erfcx(x) = g(u) / (x * sqrt(pi))`` accurate to ``< 1e-13`` relative
-      error all the way up to ``x = 1e200`` with zero overflow!
+      ``erfcx(x) = g(u) / (x * sqrt(pi))`` without overflow up to ``x = 1e200``.
+
+    There is no ``max_error_bound``. ``tail_max_relative_error`` in the report is the
+    largest error of the approximant at sample points, in fp64. The first branch rounds
+    ``x * x`` before ``exp``, which alone can cost about ``x * x`` units of roundoff.
     """
     import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient
@@ -3074,12 +3114,14 @@ def erfcx_tail_safe(
         origin,
         name="erfcx_tail_safe",
         tier="accuracy_rescue",
-        max_error_bound=max(max_rel_err, 4.0 * u),
+        max_error_bound=None,
+        formula="exp(x*x) * erfc(x), with one x",
         higham_report=higham,
         statement=(
             f"erfcx_tail_safe replaced exp(x^2)*erfc(x) with overflow-free "
             f"rational tail approximation for x > {crossover} "
-            f"(relative error about {max_rel_err:.2e}, estimated at sample points)"
+            f"(relative error about {max_rel_err:.2e}, estimated at sample points), "
+            "and states no bound of the error"
         ),
         provenance={"crossover": crossover, "tail_max_rel_err": max_rel_err},
     )

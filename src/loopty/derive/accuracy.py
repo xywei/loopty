@@ -124,10 +124,10 @@ class DerivationError(ValueError):
 class TransformEvidence(Checked):
     """What a transform claims, and the ledger facts of what was checked.
 
-    ``max_error_bound`` is the error the transform claims, and ``ledger_facts`` say what
-    is known of it and of the numbers. ``verified`` is read off those facts
-    (:class:`~loopty.derive._evidence.Checked`): it is true only if a check that ran
-    covers the claim.
+    ``max_error_bound`` is the error the transform claims, or None where it claims none,
+    and ``ledger_facts`` say what is known of it and of the numbers. ``verified`` is
+    read off those facts (:class:`~loopty.derive._evidence.Checked`): it is true only if
+    a check that ran covers the claim.
     """
 
     name: str
@@ -701,6 +701,53 @@ def _values_fact(
     )
 
 
+#: What every bound here asks of the build. An exact output is compiled so.
+_AS_WRITTEN = (
+    "the compiler keeps each operation as written (a Real output allows it to fuse and "
+    "to reorder, and compile_wasm does both unless fast_math=False)"
+)
+
+
+def _rounding_bound(
+    name: str, new: Any, bound: str, source: str, asks: Sequence[str]
+) -> Any:
+    """The rounding bound of a step, which is assumed, with the conditions it asks.
+
+    ``asks`` are the conditions that depend on the numbers or on the build. A condition
+    on the kernel itself that does not hold is no condition: the step has no bound then.
+    """
+    from lanky.ledger import Fact, Status
+
+    return Fact(
+        id=f"rounding-bound:{name}:{new.name}",
+        kind="rounding-bound",
+        statement=f"{bound}, if {'; '.join(asks)}: assumed, {source}",
+        term=None,
+        status=Status.ASSUMED,
+        provenance={
+            "bound": bound,
+            "source": source,
+            "asks": list(asks),
+            "reason": "nothing here checks what the bound asks",
+        },
+        where=new.where or "<derive>",
+        owner=new.name,
+    )
+
+
+def _terms_of(red: Any, n_est: int) -> tuple[int, tuple[str, ...]]:
+    """How many terms a bound of the sum ``red`` counts, and what that asks.
+
+    A sum of a fixed length says it itself. ``n_est`` stands for the others.
+    """
+    extents = [_domain_iname_extent(red.domain, iname) for iname in red.inames]
+    if all(isinstance(ext, int | np.integer) for ext in extents):
+        return max(1, math.prod(int(ext) for ext in extents)), ()
+    if n_est < 1:
+        raise DerivationError(f"n_est must be at least 1, got {n_est}")
+    return n_est, (f"the sum has at most n_est = {n_est} terms",)
+
+
 def _verify_and_wrap(
     new_term: Any,
     origin: Any,
@@ -718,6 +765,7 @@ def _verify_and_wrap(
     domain: tuple[float, float] | None = None,
     notes: str = "",
     same_loops: bool = True,
+    formula: str = "",
 ) -> DerivedResult:
     """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result.
 
@@ -731,7 +779,10 @@ def _verify_and_wrap(
     ``slack`` go to :func:`~loopty.verify.same_values.compare`, and ``not_compared``
     says why the two kernels are not to be compared. What isl decided is a fact of its
     own, and says nothing of the numbers.
-    ``claims`` are facts that something else did decide, such as an error bound.
+    ``claims`` are facts of their own, such as an error bound.
+
+    A step that puts its algorithm in the place of a body it does not read gives the
+    ``formula`` the body has to compute. It is refused where the numbers differ.
     """
     from loopty.schedule.helpers import IllegalCast
     from loopty.schedule.rewrites import (
@@ -764,20 +815,27 @@ def _verify_and_wrap(
         "owner": new_term.name,
     }
     old = getattr(origin, "term", None)
+    numbers = _values_fact(
+        name,
+        old,
+        new_term,
+        statement,
+        prov,
+        said,
+        adjust=adjust,
+        slack=slack,
+        not_compared=not_compared,
+    )
+    if formula and numbers.provenance["compared_inputs"] and not numbers.decided_by:
+        raise DerivationError(
+            f"{name} would change what {old.name} computes: on drawn inputs the "
+            f"numbers differ by up to {numbers.provenance['max_difference']:.1e}. The "
+            f"body has to compute {formula}"
+        )
     facts = (
         *claims,
         _cells_fact(name, old if same_loops else None, new_term, said),
-        _values_fact(
-            name,
-            old,
-            new_term,
-            statement,
-            prov,
-            said,
-            adjust=adjust,
-            slack=slack,
-            not_compared=not_compared,
-        ),
+        numbers,
     )
     evidence = TransformEvidence(
         name=name,
@@ -975,9 +1033,18 @@ def compensated_sum(
 ) -> DerivedResult:
     """Transform ``reduce_sum`` into Kahan, Neumaier, or Klein compensated summation.
 
-    Reduces worst-case forward summation error from ``O(N * eps)`` to
-    ``2*eps + O(N * eps^2)`` (Kahan/Neumaier) or ``2*eps + O(N * eps^3)``
-    (Klein), with exact algebraic equivalence over the reals.
+    The result is the same over the reals. With ``u`` the unit roundoff, ``n`` terms,
+    ``g = (n-1)*u / (1 - (n-1)*u)`` and ``S = sum(|x|)``, the error is at most
+
+    - ``u * |sum(x)| + g**2 * S`` for ``neumaier`` (Ogita, Rump and Oishi 2005,
+      proposition 4.5),
+    - about ``2*u * |sum(x)| + g**3 * S`` for ``klein``, worked out by hand,
+    - ``(2*u + O(n * u**2)) * S`` for ``kahan`` (Higham 1993, equation 3.11). The source
+      gives no constant for the second term, so ``max_error_bound`` is None.
+
+    ``max_error_bound`` is relative to ``S``, and not to the result. It counts the terms
+    of a sum of a fixed length, and ``n_est`` terms of another. The bounds ask that the
+    compiler keeps each operation as written, and nothing checks that.
     """
     if method not in ("kahan", "neumaier", "klein"):
         raise DerivationError(
@@ -1011,6 +1078,9 @@ def compensated_sum(
     out_typ = term.array_types[stmt.assignee.array]
     dtype = red.dtype if red.dtype is not None else out_typ.dtype
     u, dtype_label, zero = _dtype_info(dtype)
+    n_terms, asks = _terms_of(red, n_est)
+    g = _higham_gamma(n_terms - 1, u)
+    derived_bound: float | None
 
     temp_arr_type, temp_indices, temp_sub = _outer_temp_spec(term, stmt, dtype)
     loop_inames = (*stmt.inames, *red.inames)
@@ -1123,7 +1193,10 @@ def compensated_sum(
                 ),
             ]
         )
-        derived_bound = 2.0 * u + n_est * (u * u)
+        derived_bound = None
+        bound = "the error is at most (2*u + O(n * u**2)) * sum(|x|)"
+        source = "from Higham (1993), The accuracy of floating point summation, (3.11)"
+        asks = (*asks, "n * u is at most 1")
     elif method == "neumaier":
         c_name, c_ref, c_acc = _alloc("_neumaier_c")
         t_name, t_ref, t_acc = _alloc("_neumaier_t")
@@ -1207,7 +1280,16 @@ def compensated_sum(
                 ),
             ]
         )
-        derived_bound = 2.0 * u + n_est * (u * u)
+        # Neumaier's step has the error of TwoSum, by a comparison and FastTwoSum
+        derived_bound = u + g * g
+        bound = (
+            f"the error is at most u * |sum(x)| + g**2 * sum(|x|), which is within "
+            f"{derived_bound:.2e} * sum(|x|)"
+        )
+        source = (
+            "from Ogita, Rump and Oishi (2005), Accurate sum and dot product, "
+            "proposition 4.5"
+        )
     else:  # klein (2nd-order Kahan-Babuska-Klein)
         cs_name, cs_ref, cs_acc = _alloc("_klein_cs")
         ccs_name, ccs_ref, ccs_acc = _alloc("_klein_ccs")
@@ -1364,7 +1446,14 @@ def compensated_sum(
                 ),
             ]
         )
-        derived_bound = 2.0 * u + n_est * (u**3)
+        # Two exact passes leave s + cs + (the errors of the second pass), and those
+        # add up to at most g**2 * S. Their plain sum is off by g**3 * S, and the two
+        # additions of the output by (2u + u**2) |s + cs| and u g**2 S.
+        derived_bound = (
+            2.0 * u + u * u + g * g * (3.0 * u + u * u) + (1.0 + u) * g**3
+        )
+        bound = f"the error is at most {derived_bound:.2e} * sum(|x|)"
+        source = "worked out by hand, and not the bound of Klein (2006)"
 
     all_stmts: list[Any] = []
     for idx, st in enumerate(term.stmts):
@@ -1379,17 +1468,16 @@ def compensated_sum(
         stmts=all_stmts,
         extra_temporaries=extra_temps,
     )
-    naive_bound = _higham_gamma(n_est, u)
+    naive_bound = _higham_gamma(n_terms, u)
     higham = {
         "method": method,
         "dtype": dtype_label,
         "unit_roundoff": u,
-        "n_est": n_est,
+        "n_est": n_terms,
+        "bound_per": "sum(|x|)",
         "naive_error_bound": naive_bound,
         "derived_error_bound": derived_bound,
-        "improvement_factor": naive_bound / derived_bound
-        if derived_bound > 0
-        else math.inf,
+        "improvement_factor": naive_bound / derived_bound if derived_bound else None,
         "exact_over_reals": True,
         "target_stmt": stmt.id,
         "target_array": stmt.assignee.array,
@@ -1403,9 +1491,16 @@ def compensated_sum(
         higham_report=higham,
         statement=(
             f"compensated_sum({method}) replaces reduce_sum in {stmt.id} "
-            f"({stmt.assignee.array}) with {method} compensation, the same sum over R. "
-            f"The error bounds {naive_bound:.2e} before and {derived_bound:.2e} after, "
-            f"at N={n_est}, are from the literature (Higham) and not checked here"
+            f"({stmt.assignee.array}) with {method} compensation, the same sum over R"
+        ),
+        claims=(
+            _rounding_bound(
+                f"compensated_sum({method})",
+                new_term,
+                bound,
+                source,
+                (*asks, "nothing overflows", _AS_WRITTEN),
+            ),
         ),
         provenance={"method": method, "target_stmt": stmt.id},
     )
@@ -1431,8 +1526,12 @@ def compensated_dot(
 ) -> DerivedResult:
     """Ogita-Rump-Oishi ``Dot2`` compensated dot product using ``TwoProd`` + ``TwoSum``.
 
-    Achieves ``|fl(x^T y) - x^T y| <= u |x^T y| + gamma_n^2 (|x|^T |y|)``,
-    yielding effectively double working precision (FP64-grade accuracy in FP32).
+    The error is at most ``u |x^T y| + gamma_n^2 (|x|^T |y|)`` for ``n`` terms (Ogita,
+    Rump and Oishi 2005, proposition 5.5), as if the sum ran in twice the precision and
+    was rounded once. The bound asks that nothing over- or underflows and that the
+    compiler keeps each operation as written, and nothing checks that.
+    ``max_error_bound`` is relative to ``|x|^T |y|``. It counts the terms of a sum of a
+    fixed length, and ``n_est`` terms of another.
     """
     from loopty.ir.term import Access, Stmt
 
@@ -1465,6 +1564,7 @@ def compensated_dot(
     out_typ = term.array_types[stmt.assignee.array]
     dtype = red.dtype if red.dtype is not None else out_typ.dtype
     u, dtype_label, zero = _dtype_info(dtype)
+    n_terms, asks = _terms_of(red, n_est)
 
     temp_arr_type, temp_indices, temp_sub = _outer_temp_spec(term, stmt, dtype)
     loop_inames = (*stmt.inames, *red.inames)
@@ -1648,14 +1748,15 @@ def compensated_dot(
         stmts=all_stmts,
         extra_temporaries=extra_temps,
     )
-    gamma_n = _higham_gamma(n_est, u)
+    gamma_n = _higham_gamma(n_terms, u)
     dot2_cond_coeff = gamma_n * gamma_n
     derived_bound = u + dot2_cond_coeff
     higham = {
         "algorithm": "Ogita-Rump-Oishi Dot2",
         "dtype": dtype_label,
         "unit_roundoff": u,
-        "n_est": n_est,
+        "n_est": n_terms,
+        "bound_per": "sum(|x * y|)",
         "naive_error_bound": gamma_n,
         "derived_error_bound": derived_bound,
         "condition_number_coeff_naive": gamma_n,
@@ -1672,9 +1773,18 @@ def compensated_dot(
         higham_report=higham,
         statement=(
             f"compensated_dot applies Ogita-Rump-Oishi Dot2 to {stmt.id} "
-            f"({stmt.assignee.array}), the same sum over R. That the factor of the "
-            f"condition number falls from {gamma_n:.2e} to {dot2_cond_coeff:.2e} is "
-            "from the literature and not checked here"
+            f"({stmt.assignee.array}), the same sum over R"
+        ),
+        claims=(
+            _rounding_bound(
+                "compensated_dot",
+                new_term,
+                f"the error is at most u * |sum(x*y)| + {dot2_cond_coeff:.2e} * "
+                "sum(|x*y|)",
+                "from Ogita, Rump and Oishi (2005), Accurate sum and dot product, "
+                "proposition 5.5",
+                (*asks, "nothing over- or underflows", _AS_WRITTEN),
+            ),
         ),
         provenance={"algorithm": "Dot2", "target_stmt": stmt.id},
     )
@@ -1712,11 +1822,15 @@ def kahan_diff_of_products(
     kernel: Any,
     target: Any = None,
 ) -> DerivedResult:
-    """Rewrite ``a * b - c * d`` into Kahan's FMA algorithm (<= 1.5 ulp).
+    """Rewrite ``a * b - c * d`` into Kahan's FMA algorithm.
 
     Materializes ``cd = c * d`` into a temporary so the exact same rounded
     product feeds both FMA instructions:
     ``fma(a, b, -cd) + fma(-c, d, cd)``.
+
+    The error is at most 1.5 ulp and at most ``2*u`` of the exact value (Jeannerod,
+    Louvet and Muller 2013), where nothing over- or underflows. That holds for each
+    ``a * b - c * d`` with the numbers that go into it, and not for what stands around.
     """
     from loopty.ir.term import Access, Stmt
 
@@ -1798,7 +1912,7 @@ def kahan_diff_of_products(
         "dtype": dtype_label,
         "unit_roundoff": u,
         "max_ulp_bound": 1.5,
-        "derived_error_bound": 1.5 * (2.0 * u),
+        "derived_error_bound": 2.0 * u,
         "naive_error_bound": "unbounded relative error under catastrophic cancellation",
         "rewrites_applied": rewrites,
         "exact_over_reals": True,
@@ -1808,12 +1922,27 @@ def kahan_diff_of_products(
         origin,
         name="kahan_diff_of_products",
         tier="accuracy_rescue",
-        max_error_bound=3.0 * u,
+        max_error_bound=2.0 * u,
         higham_report=higham,
         statement=(
             f"kahan_diff_of_products rewrote {rewrites} `a*b - c*d` site(s) into "
-            "fma(a, b, -cd) + fma(-c, d, cd), the same over R. The bound of 1.5 ulp is "
-            "from the literature and not checked here"
+            "fma(a, b, -cd) + fma(-c, d, cd), the same over R"
+        ),
+        claims=(
+            _rounding_bound(
+                "kahan_diff_of_products",
+                new_term,
+                "the error of each a*b - c*d is at most 1.5 ulp and at most "
+                f"{2.0 * u:.2e} of its exact value",
+                "from Jeannerod, Louvet and Muller (2013), Further analysis of Kahan's "
+                "algorithm for the accurate computation of 2 x 2 determinants, as "
+                "quoted in arXiv:2611.30415, (3)",
+                (
+                    "a, b, c and d are numbers of the type of the result",
+                    "nothing over- or underflows",
+                    _AS_WRITTEN,
+                ),
+            ),
         ),
         provenance={"rewrites": rewrites, "max_ulp": 1.5},
     )
@@ -2246,9 +2375,13 @@ _HIGH_PRECISION_PERIODS: Mapping[str, str] = {
 
 
 def _split_period_fma(
-    period: str | float, parts: int
+    period: str | float, parts: int, dtype: Any = None
 ) -> tuple[float, tuple[float, ...], float]:
-    """Split ``period`` into ``parts`` exact FMA-chained float64 chunks."""
+    """Split ``period`` into ``parts`` numbers of ``dtype``, each next to the rest."""
+    from loopty.ir.contract import native_storage
+
+    kind = np.dtype(native_storage(dtype) or np.float64)
+    nearest = kind.type if kind.kind == "f" else np.float64
     if parts not in (2, 3):
         raise DerivationError(f"cody_waite parts must be 2 or 3, got {parts}")
     with decimal.localcontext() as ctx:
@@ -2269,7 +2402,7 @@ def _split_period_fma(
         chunks: list[float] = []
         rem = p_dec
         for _ in range(parts):
-            c_i = float(rem)
+            c_i = float(nearest(float(rem)))
             chunks.append(c_i)
             rem = rem - decimal.Decimal.from_float(c_i)
         tail_err = abs(float(rem))
@@ -2294,10 +2427,15 @@ def cody_waite(
     ``r1 = fma(-k, C1, x)``
     ``r2 = fma(-k, C2, r1)``
     ``r3 = fma(-k, C3, r2)``  (when ``parts == 3``)
+
+    The parts are numbers of the type of the result, and their sum is off from the
+    period by ``constant_truncation_error`` for each ``k``. There is no
+    ``max_error_bound``: the theorem for a first step without rounding (Boldo, Daumas
+    and Li 2009, theorem 5) asks for a ``C1`` of two bits less than the format, and this
+    one has all of them.
     """
     from loopty.ir.term import Access, Stmt
 
-    inv_p, chunks, tail_err = _split_period_fma(period, parts)
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
     used = _all_term_names(term)
@@ -2314,6 +2452,7 @@ def cody_waite(
     out_typ = term.array_types[stmt.assignee.array]
     dtype = out_typ.dtype
     u, dtype_label, _ = _dtype_info(dtype)
+    inv_p, chunks, tail_err = _split_period_fma(period, parts, dtype)
 
     # Extract the argument x to reduce:
     # If stmt.expr is `x - rint(x / P) * P` or `x - floor(x / P) * P`, extract x;
@@ -2440,7 +2579,7 @@ def cody_waite(
         stmts=all_stmts,
         extra_temporaries=extra_temps,
     )
-    effective_bits = 53 * parts if dtype_label == "fp64" else 24 * parts
+    effective_bits = round(-math.log2(u)) * parts
     higham = {
         "period": period,
         "parts": parts,
@@ -2456,11 +2595,12 @@ def cody_waite(
         origin,
         name=f"cody_waite({period},parts={parts})",
         tier="accuracy_rescue",
-        max_error_bound=max(u, tail_err),
+        max_error_bound=None,
         higham_report=higham,
         statement=(
             f"cody_waite({period!r}, parts={parts}) splits period into {parts} "
-            f"FMA-chained chunks, about {effective_bits} bits of it"
+            f"FMA-chained chunks, about {effective_bits} bits of it, and states no "
+            "bound of the error"
         ),
         provenance={"period": str(period), "parts": parts, "chunks": list(chunks)},
     )
@@ -2472,8 +2612,13 @@ def double_double(
 ) -> DerivedResult:
     """Promote chosen scalar/reduction accumulators to ``(hi, lo)`` double-double pairs.
 
-    Uses exact Knuth ``TwoSum`` + FMA ``TwoProd`` + Dekker renormalization to
-    deliver ~106-bit mantissa accuracy from FP64 FMAs (~48-bit from FP32).
+    Uses exact Knuth ``TwoSum`` + FMA ``TwoProd`` + Dekker renormalization, so that a
+    sum runs with about 106 bits in FP64 (48 in FP32), and the output is rounded once
+    more.
+
+    There is no ``max_error_bound``. One addition of two pairs of the same sign is
+    within ``3 * u**2`` (Boldo, Jeannerod, Melquiond and Muller 2023, algorithm 12). Two
+    pairs of opposite signs may cancel, and then nothing relative to the result holds.
     """
     from loopty.ir.term import Access, Stmt
 
@@ -2762,12 +2907,11 @@ def double_double(
         origin,
         name="double_double",
         tier="accuracy_rescue",
-        max_error_bound=4.0 * dd_u,
+        max_error_bound=None,
         higham_report=higham,
         statement=(
             f"double_double promoted accumulator(s) {promoted} to (hi, lo) "
-            f"double-double pairs. The unit roundoff of a pair, {dd_u:.2e}, is from "
-            "the literature and not checked here"
+            "double-double pairs, the same sum over R, and states no bound of the error"
         ),
         provenance={"promoted": promoted, "effective_u": dd_u},
     )
@@ -3472,8 +3616,17 @@ def ozaki_slice(
             f"ozaki_slice split {stmt.id} ({stmt.assignee.array}) into {slices} "
             f"non-overlapping {slice_dtype} slices ({beta} bits/slice = "
             f"{covered_bits} bits, "
-            f"{n_pairs} low-precision dot products). The error bound {bound:.2e} * "
-            f"{bound_per} is worked out by hand and not checked here"
+            f"{n_pairs} low-precision dot products)"
+        ),
+        claims=(
+            _rounding_bound(
+                f"ozaki_slice(slices={slices},{slice_dtype})",
+                new_term,
+                f"the error is at most {bound:.2e} * {bound_per}",
+                "worked out by hand, and not the bound of Ozaki, Ogita, Oishi and Rump "
+                "(2012), whose slices are others",
+                ("nothing over- or underflows", _AS_WRITTEN),
+            ),
         ),
         provenance={
             "slices": slices,

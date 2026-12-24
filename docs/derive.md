@@ -56,7 +56,7 @@ A `SoundnessTier` says what kind of rewrite a step is. It does not say that the 
 | Tier | Meaning | What Loopty checks |
 | --- | --- | --- |
 | **`EXACT`** | Algebraically identical over exact reals ($\mathbb{R}$ / $\mathbb{C}$), e.g., Clenshaw, Horner, symmetric butterfly, complex split, Clifford blade pruning. | isl decides where the kernel reads and stores. SymPy simplifies the built-in recurrences, or the numbers are compared on drawn inputs. |
-| **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | isl decides where the kernel reads and stores, and the numbers are compared on drawn inputs. The error bounds are from the literature (Higham) and are not checked. |
+| **`ACCURACY_RESCUE`** | Same mathematical value over $\mathbb{R}$, strictly smaller floating-point forward/cancellation error (e.g., EFT `two_sum`/`two_prod`, Kahan/Neumaier/Klein `compensated_sum`, `Dot2`, Kahan FMA `ab - cd`, Shewchuk exact predicates, Miller backward recurrence). | isl decides where the kernel reads and stores, and the numbers are compared on drawn inputs. The error bounds are from the literature and are assumed. |
 | **`BOUNDED_APPROX`** | An approximation within a user-specified tolerance `tol` on an explicit domain $[a, b]$ (e.g., minimax Remez/Chebyshev, Padé, Newton/Halley, Levin/Wynn series acceleration, quadrature). | For minimax, Padé and Newton, interval arithmetic encloses the error of a built-in function. For a function of your own the error is estimated from samples. If it comes with an `interval_func`, the bound is assumed, because nothing checks that enclosure. Other bounds are assumed too. |
 
 ### What a step says it knows
@@ -84,8 +84,26 @@ The algebra of a transform such as `gauss_3m`, `kahan_heron` or `symmetric` is a
 that Loopty writes down. Loopty runs both kernels on a few drawn inputs, and the step is
 tested if they agree. It is assumed if they do not, or if there is nothing to compare with.
 `karatsuba`, `butterfly`, `morton_encode`, `morton_decode` and `decasteljau` put their
-algorithm in the place of the body without reading it, so look at the fact: it says when
-your body computes something else.
+algorithm in the place of the body without reading it. If the numbers differ, the step is
+refused, and the message gives the formula that the body has to compute.
+
+A rounding bound is a fact of its own (`rounding-bound`), and it is assumed. It names its
+source and what it asks: how many terms the sum has, that nothing over- or underflows, and
+that the compiler keeps each operation as written. A `Real` output lets the compiler reorder,
+and `compile_wasm` does so by default: pass `fast_math=False` for a compensated sum.
+
+| Step | What `max_error_bound` says | Source |
+| --- | --- | --- |
+| `compensated_sum`, `neumaier` | $u + g^2$, relative to $\sum \lvert x \rvert$, with $g = (n-1)u / (1 - (n-1)u)$ | Ogita, Rump and Oishi (2005), proposition 4.5 |
+| `compensated_sum`, `klein` | about $2u + g^3$, relative to $\sum \lvert x \rvert$ | worked out by hand |
+| `compensated_sum`, `kahan` | None: the source says $2u + O(n u^2)$ without the constant | Higham (1993), (3.11) |
+| `compensated_dot` | $u + (nu / (1 - nu))^2$, relative to $\sum \lvert x y \rvert$ | Ogita, Rump and Oishi (2005), proposition 5.5 |
+| `kahan_diff_of_products` | $2u$, relative to each $ab - cd$ | Jeannerod, Louvet and Muller (2013) |
+| `ozaki_slice` | see the example below | worked out by hand |
+| `cody_waite`, `double_double`, `welford_variance`, `erfcx_tail_safe` | None | the published bounds do not fit these kernels, or depend on the data |
+
+`proof_gate` refuses a kernel with an assumed rounding bound until you accept the bound,
+as it does for every assumed fact: `proof_gate(schedule, derivation.facts)`.
 
 `proof_gate(schedule, [], minimum="decided")` of `loopty.verify.proof_gate` holds for
 these steps too. Ask for `minimum="tested"` if a comparison is enough for you. The gate

@@ -236,14 +236,25 @@ def conv3(x: Arr[Fin[n + 2], Real], w: Arr[Fin[3], Real], out: Arr[Fin[n], Real]
 
 @kernel
 def poly4(a: Arr[Fin[4], Real], b: Arr[Fin[4], Real], out: Arr[Fin[7], Real]):
-    for k in Fin[7]:
-        out[k] = 0.0
+    for k in out.dom:
+        out[k] = reduce_sum(a[i] * b[j] for i in a.dom for j in b.dom if i + j == k)
+
+
+def both_set(i, j, bit):
+    """1 where ``i`` and ``j`` both have the bit worth ``bit``."""
+    return ((i // bit) % 2) * ((j // bit) % 2)
 
 
 @kernel
 def wht8(x: Arr[Fin[8], Real], out: Arr[Fin[8], Real]):
-    for i in Fin[8]:
-        out[i] = x[i]
+    for i in out.dom:
+        out[i] = reduce_sum(
+            (1 - 2 * both_set(i, j, 1))
+            * (1 - 2 * both_set(i, j, 2))
+            * (1 - 2 * both_set(i, j, 4))
+            * x[j]
+            for j in x.dom
+        )
 
 
 @kernel
@@ -286,6 +297,28 @@ def naive_givens(
         r[i] = rr
 
 
+def moved(value, frm, to):
+    """The bit number ``frm`` of ``value``, at the place ``to``."""
+    bit = bit_and(rshift(value, np.uint32(frm)), np.uint32(1))
+    return lshift(bit, np.uint32(to))
+
+
+def spread(value, bits, dims, axis):
+    """The first ``bits`` bits of ``value``, one at every place ``dims * b + axis``."""
+    out = moved(value, 0, axis)
+    for b in range(1, bits):
+        out = bit_or(out, moved(value, b, dims * b + axis))
+    return out
+
+
+def gather(code, bits, dims, axis):
+    """What ``spread`` put into ``code``."""
+    out = moved(code, axis, 0)
+    for b in range(1, bits):
+        out = bit_or(out, moved(code, dims * b + axis, b))
+    return out
+
+
 @kernel
 def m2_enc(
     x: Arr[Fin[n], np.uint32],
@@ -293,7 +326,7 @@ def m2_enc(
     out: Arr[Fin[n], np.uint32],
 ):
     for i in Fin[n]:
-        out[i] = bit_or(x[i], y[i])
+        out[i] = bit_or(spread(x[i], 16, 2, 0), spread(y[i], 16, 2, 1))
 
 
 @kernel
@@ -303,8 +336,8 @@ def m2_dec(
     y: Arr[Fin[n], np.uint32],
 ):
     for i in Fin[n]:
-        x[i] = bit_and(code[i], np.uint32(1))
-        y[i] = rshift(code[i], np.uint32(1))
+        x[i] = gather(code[i], 16, 2, 0)
+        y[i] = gather(code[i], 16, 2, 1)
 
 
 @kernel
@@ -315,7 +348,10 @@ def m3_enc(
     out: Arr[Fin[n], np.uint32],
 ):
     for i in Fin[n]:
-        out[i] = bit_or(bit_or(x[i], y[i]), lshift(z[i], np.uint32(1)))
+        out[i] = bit_or(
+            bit_or(spread(x[i], 10, 3, 0), spread(y[i], 10, 3, 1)),
+            spread(z[i], 10, 3, 2),
+        )
 
 
 @kernel
@@ -326,15 +362,27 @@ def m3_dec(
     z: Arr[Fin[n], np.uint32],
 ):
     for i in Fin[n]:
-        x[i] = code[i]
-        y[i] = code[i]
-        z[i] = code[i]
+        x[i] = gather(code[i], 10, 3, 0)
+        y[i] = gather(code[i], 10, 3, 1)
+        z[i] = gather(code[i], 10, 3, 2)
 
 
 @kernel
 def bezier3(t: Arr[Fin[n], Real], ctrl: Arr[Fin[4], Real], out: Arr[Fin[n], Real]):
     for i in Fin[n]:
-        out[i] = ctrl[0]
+        s = 1.0 - t[i]
+        out[i] = (
+            s * s * s * ctrl[0]
+            + 3.0 * t[i] * s * s * ctrl[1]
+            + 3.0 * t[i] * t[i] * s * ctrl[2]
+            + t[i] * t[i] * t[i] * ctrl[3]
+        )
+
+
+@kernel
+def cubic(t: Arr[Fin[n], Real], ctrl: Arr[Fin[4], Real], out: Arr[Fin[n], Real]):
+    for i in Fin[n]:
+        out[i] = reduce_sum(ctrl[k] * t[i] ** k for k in ctrl.dom)
 
 
 def _assert_verified(
@@ -680,9 +728,7 @@ def test_gauss_3m_winograd_karatsuba_butterfly() -> None:
         np.testing.assert_allclose(out, want, rtol=1e-14)
 
     dk_k, ev_k = karatsuba_poly(poly4, length=4)
-    _assert_verified(
-        dk_k, ev_k, expected_tier="exact", values=Status.ASSUMED
-    )
+    _assert_verified(dk_k, ev_k, expected_tier="exact")
     assert ev_k.higham_report["muls_after"] == 9
     pa = np.array([1.5, -2.0, 3.25, 0.5], dtype=np.float64)
     pb = np.array([-0.5, 4.0, -1.0, 2.0], dtype=np.float64)
@@ -691,9 +737,7 @@ def test_gauss_3m_winograd_karatsuba_butterfly() -> None:
     np.testing.assert_allclose(po, np.convolve(pa, pb), rtol=1e-14)
 
     dk_b, ev_b = factor_butterfly(wht8, size=8)
-    _assert_verified(
-        dk_b, ev_b, expected_tier="exact", values=Status.ASSUMED
-    )
+    _assert_verified(dk_b, ev_b, expected_tier="exact")
     assert ev_b.higham_report["muls_after"] == 0
     h2 = np.array([[1.0, 1.0], [1.0, -1.0]])
     h8 = np.kron(np.kron(h2, h2), h2)
@@ -774,12 +818,8 @@ def test_decasteljau_tells_the_points_from_the_coefficients() -> None:
 def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
     dk_e2, ev_e2 = morton_encode(m2_enc, dims=2)
     dk_d2, ev_d2 = morton_decode(m2_dec, dims=2)
-    _assert_verified(
-        dk_e2, ev_e2, expected_tier="exact", values=Status.ASSUMED
-    )
-    _assert_verified(
-        dk_d2, ev_d2, expected_tier="exact", values=Status.ASSUMED
-    )
+    _assert_verified(dk_e2, ev_e2, expected_tier="exact")
+    _assert_verified(dk_d2, ev_d2, expected_tier="exact")
     ux = np.array([0, 1, 2, 3, 5, 12345, 65535], dtype=np.uint32)
     uy = np.array([0, 0, 1, 3, 7, 54321, 65535], dtype=np.uint32)
     code2 = np.zeros_like(ux)
@@ -792,12 +832,8 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
 
     dk_e3, ev_e3 = morton_encode(m3_enc, dims=3)
     dk_d3, ev_d3 = morton_decode(m3_dec, dims=3)
-    _assert_verified(
-        dk_e3, ev_e3, expected_tier="exact", values=Status.ASSUMED
-    )
-    _assert_verified(
-        dk_d3, ev_d3, expected_tier="exact", values=Status.ASSUMED
-    )
+    _assert_verified(dk_e3, ev_e3, expected_tier="exact")
+    _assert_verified(dk_d3, ev_d3, expected_tier="exact")
     ux3 = np.array([0, 1, 5, 511, 1023], dtype=np.uint32)
     uy3 = np.array([0, 2, 7, 256, 1023], dtype=np.uint32)
     uz3 = np.array([0, 3, 9, 777, 1023], dtype=np.uint32)
@@ -810,9 +846,7 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
     np.testing.assert_array_equal(rz3, uz3)
 
     dk_dc, ev_dc = decasteljau(bezier3, degree=3)
-    _assert_verified(
-        dk_dc, ev_dc, expected_tier="accuracy_rescue", values=Status.ASSUMED
-    )
+    _assert_verified(dk_dc, ev_dc, expected_tier="accuracy_rescue")
     ts = np.linspace(0.0, 1.0, 17, dtype=np.float64)
     ctrl = np.array([0.0, 1.0, -0.5, 2.0], dtype=np.float64)
     out_dc = np.zeros_like(ts)
@@ -825,10 +859,8 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
     )
     np.testing.assert_allclose(out_dc, want_dc, rtol=1e-14, atol=1e-15)
 
-    dk_dcm, ev_dcm = decasteljau(bezier3, degree=3, from_monomial=True)
-    _assert_verified(
-        dk_dcm, ev_dcm, expected_tier="accuracy_rescue", values=Status.ASSUMED
-    )
+    dk_dcm, ev_dcm = decasteljau(cubic, degree=3, from_monomial=True)
+    _assert_verified(dk_dcm, ev_dcm, expected_tier="accuracy_rescue")
     mono = np.array([1.0, -2.5, 3.0, -1.25], dtype=np.float64)
     out_dcm = np.zeros_like(ts)
     dk_dcm.compile_c()(t=ts, ctrl=mono, out=out_dcm)
@@ -837,6 +869,7 @@ def test_morton_2d_3d_decasteljau_and_erfcx_tail_safe() -> None:
 
     dk_ex, ev_ex = erfcx_tail_safe(k_erfcx)
     _assert_verified(dk_ex, ev_ex, expected_tier="accuracy_rescue")
+    assert ev_ex.max_error_bound is None
     ex = np.array(
         [-1.0, 0.0, 2.0, 4.0, 5.0, 30.0, 1000.0, 1e50, 1e100], dtype=np.float64
     )
