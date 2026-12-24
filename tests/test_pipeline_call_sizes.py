@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import numpy as np
@@ -21,7 +22,7 @@ from loopty.pipeline import (
     emit_pipeline_c,
 )
 
-(n,) = dims("n")
+n, m = dims("n m")
 
 
 @kernel
@@ -80,6 +81,12 @@ def every_fourth(x: Arr[Fin[n], np.float64], t: Arr[Fin[(n + 3) // 4], np.float6
         t[i] = x[4 * i]
 
 
+@kernel
+def spread(t: Arr[Fin[(m + 3) // 4], np.float64], y: Arr[Fin[m], np.float64]):
+    for i in y.dom:
+        y[i] = t[i // 4]
+
+
 @pytest.mark.parametrize("target", ["c", "wasm"])
 def test_a_compiled_kernel_checks_the_lengths_too(target: str) -> None:
     def run(knl: Any, **arguments: Any) -> None:
@@ -99,6 +106,46 @@ def test_a_compiled_kernel_checks_the_lengths_too(target: str) -> None:
         return  # compile_c does not compare a length like (n + 3) // 4 in 0.16
     with pytest.raises(ValueError, match="which is 2 where n = 8"):
         run(every_fourth, x=np.zeros(8), t=np.zeros(3))
+
+
+@pytest.mark.parametrize("route", ["c", "native c", "opencl", "wasm"])
+def test_two_names_for_one_size_need_two_equal_arrays(route: str) -> None:
+    """``x`` has ``n`` cells and ``y`` ``m``, and ``t`` says that they are one size."""
+    pipe = Pipeline(
+        "names", [every_fourth, spread], inputs=["x"], outputs=["y"],
+        size_hints={"n": 8},
+    )
+    if route == "c":
+        run = compile_pipeline(pipe, target="c")
+    elif route == "native c":
+        run = pipe.compile_c()
+    elif route == "opencl":
+        cl = pytest.importorskip("pyopencl")
+        try:
+            queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+        except cl.Error as error:
+            pytest.skip(f"no OpenCL device: {error}")
+        run = pipe.compile_opencl(queue)
+    elif detect_wasm_toolchain() and detect_wasm_runtime():
+        run = pipe.compile_wasm(weight_table_arg=False).run
+    else:
+        pytest.skip("no WebAssembly toolchain or runtime")
+    y = np.zeros(6)
+    run(x=np.arange(6.0), y=y)
+    np.testing.assert_array_equal(y, [0, 0, 0, 0, 4, 4])
+    for wrong in (5, 7, 8):  # t has two cells for each of them
+        with pytest.raises(ValueError, match="have to agree"):
+            run(x=np.arange(6.0), y=np.zeros(wrong))
+
+
+def test_a_cuda_driver_has_one_parameter_for_the_two_names() -> None:
+    """The text takes pointers and ``n``. It has no ``m`` that could differ from it."""
+    source = Pipeline(
+        "names", [every_fourth, spread], inputs=["x"], outputs=["y"]
+    ).emit_cuda_driver().cuda_source
+    entry = source[source.index("void names("):]
+    assert "int32_t const n" in entry and ")(n), t, y)" in entry
+    assert "m" not in re.findall(r"\w+", entry)
 
 
 def test_a_module_says_which_hint_it_needs() -> None:
