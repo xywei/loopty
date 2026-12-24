@@ -387,6 +387,7 @@ PLANTED: dict[str, Case] = {
     "swizzle-bijection": _swizzle("swizzle-bijection"),
     "swizzle-layout": _of_step("swizzle_local"),
     "tabulation-table": _of_step("tabulate"),
+    "tensor-core": _of_step("use_tensor_core"),
     "tma-ring-safety": _ring,
     "mbarrier-protocol": _barriers,
     "trace": _trace,
