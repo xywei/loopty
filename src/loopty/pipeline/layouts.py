@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from lanky.terms import FloorDiv, Remainder, Var, render
+from lanky.terms import FloorDiv, Remainder, Var
 
 from loopty.ir.term import ArrType
 from loopty.pipeline.stage_rewrites import label, source_term, with_stages, with_term
@@ -153,9 +153,9 @@ def _copy_of(flat: _FlatStage, old: str, new: str) -> _Copy:
         return found
 
     for stmt in term.stmts:
-        # isl has the conditions on indices in the domain; this is one on values.
-        if stmt.guard is not None:
-            raise _Needed(f"it copies a cell only where `{render(stmt.guard)}`")
+        # The domain has the conditions that isl can state, and not these.
+        if stmt.unnarrowed:
+            raise _Needed(f"it copies a cell only where `{stmt.unnarrowed[0][0]}`")
         if any(
             a[0] not in (old, new) or (a[0] == new) != (a[2] == "write")
             for a in statement_accesses(stmt, term)
@@ -293,7 +293,10 @@ def _own_sizes(pipeline: Pipeline, copy: _Copy, flat: _FlatStage) -> dict[str, s
 def _cells_used(
     pipeline: Pipeline, copy: _Copy, flat: _FlatStage, buffer: str, writes: bool
 ) -> isl.Set | None:
-    """The cells of ``buffer`` that a stage reads or writes, in the copy's sizes."""
+    """The cells of ``buffer`` that a stage reads or writes, in the copy's sizes.
+
+    Of the writes only those that surely happen: a condition on a value may not hold.
+    """
     used = None
     mine = pipeline._stage_size_maps[copy.flat.index]
     names = {outer: own for own, outer in mine.items()}
@@ -302,7 +305,11 @@ def _cells_used(
         for own, outer in pipeline._stage_size_maps[flat.index].items()
         if outer.isdigit() or outer in names
     }
-    for kind, relation in _used(flat.term, _parameters(flat, buffer)):
+    term = flat.term
+    if writes:
+        sure = tuple(stmt for stmt in term.stmts if not stmt.unnarrowed)
+        term = replace(term, stmts=sure)
+    for kind, relation in _used(term, _parameters(flat, buffer)):
         if (kind != "read") == writes:
             cells = _in_sizes(relation.range(), names)
             used = cells if used is None else used.union(cells)
@@ -345,6 +352,8 @@ def _output_is_filled(
         if cells is not None:
             left = left.subtract(cells)
     if not left.is_empty():
+        for at in range(left.dim(isl.dim_type.set)):
+            left = left.set_dim_name(isl.dim_type.set, at, f"i{at}")
         raise _Needed(
             f"no stage surely writes {cells_text(left.coalesce(), copy.old)}, and "
             f"{copy.new} is an output"

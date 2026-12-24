@@ -218,10 +218,17 @@ def test_an_output_that_is_not_written_everywhere() -> None:
             if i > 0:
                 u[i, c] = x[i]
 
-    pipe = Pipeline(
-        "p", [some, transpose], inputs=("x",), outputs=("v",), buffers=("u",)
-    )
-    refused(pipe, "no stage surely writes")
+    @kernel
+    def positive(x: Arr[Fin[n], f32], u: Plain):
+        for i, c in u.dom:
+            if x[i] > 0:
+                u[i, c] = x[i]
+
+    for first in (some, positive):
+        pipe = Pipeline(
+            "p", [first, transpose], inputs=("x",), outputs=("v",), buffers=("u",)
+        )
+        refused(pipe, "no stage surely writes")
     pipe = Pipeline(
         "p", [expand, transpose], inputs=("x",), outputs=("v",),
         buffers={"u": BufferSpec("u", zero_init=True)},
