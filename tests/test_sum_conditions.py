@@ -14,6 +14,8 @@ natively, interpreted and compiled, which have to agree.
 
 from __future__ import annotations
 
+import re
+
 import lanky.terms
 import numpy as np
 import pytest
@@ -23,6 +25,7 @@ from lanky.terms import evaluate_annotations
 
 import loopty.math
 from loopty import Arr, Fin, Schedule, kernel, reduce_sum
+from loopty.backends.compiled import SlowCall
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.backends.lower import lower_generic
 from loopty.ir.interpret import interpret
@@ -35,6 +38,8 @@ from loopty.ir.trace import (
     reductions_in,
     trace,
 )
+from loopty.verify.decided import Outcome
+from loopty.verify.typing import decided_facts
 
 pytest.importorskip("loopy")
 
@@ -726,6 +731,75 @@ def test_where_inside_a_sum_is_a_select_in_its_term() -> None:
         return args
 
     agrees(counted_near, made, "hits", [1.0, 0.0])
+
+
+# }}}
+
+
+def reads_past_the_end(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[1], Real],
+):
+    s: Arr[Fin[n], Real]  # noqa: F821
+    for q in x.dom:
+        s[q] = x[q]  # noqa: F821
+    y[0] = reduce_sum(s[p] for p in x.dom if x[p + 1] > 0.0 and p < n - 1)  # noqa: F821
+
+
+def bounded_first(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[1], Real],
+):
+    s: Arr[Fin[n], Real]  # noqa: F821
+    for q in x.dom:
+        s[q] = x[q]  # noqa: F821
+    y[0] = reduce_sum(s[p] for p in x.dom if p < n - 1 and x[p + 1] > 0.0)  # noqa: F821
+
+
+def bounded_on_both_sides(
+    x: Arr[Fin[n], Real],  # noqa: F821
+    y: Arr[Fin[1], Real],
+):
+    s: Arr[Fin[n], Real]  # noqa: F821
+    for q in x.dom:
+        s[q] = x[q]  # noqa: F821
+    # On one line, or lanky refuses the second pair of conditions.
+    y[0] = reduce_sum(s[p] for p in x.dom if p > 0 and x[p - 1] > 0.0 and p < n - 1 and x[p + 1] > 0.0)  # noqa: E501, F821
+
+
+def in_bounds(kern, text):
+    (fact,) = [
+        fact for fact in decided_facts(kern.term)
+        if fact.kind == "in-bounds" and fact.statement.startswith(f"{text} is in")
+    ]
+    return fact
+
+
+def test_a_condition_that_reads_before_a_later_one_bounds_the_sum() -> None:
+    """Python asks ``x[p + 1] > 0.0`` first, and reads ``x[n]`` (#865)."""
+    kern = kernel(reads_past_the_end)
+    said = "x[p + 1] > 0.0 comes before p < n - 1; write p < n - 1 first"
+    fact = in_bounds(kern, "x[p + 1]")
+    assert fact.outcome is Outcome.REFUTED
+    assert said in str(fact)
+    x = np.ones(4)
+    with pytest.raises(IndexError):
+        kern(x=x, y=np.zeros(1))
+    with pytest.raises(IndexError, match=re.escape(said)):
+        interpret(kern.term, {"x": x, "y": np.zeros(1)})
+    with (
+        pytest.warns(SlowCall), pytest.raises(IndexError, match=re.escape(said))
+    ):
+        Schedule(kern, target="c").compiled()(x=x, y=np.zeros(1))
+
+
+@pytest.mark.parametrize("source", [bounded_first, bounded_on_both_sides])
+def test_a_bound_that_comes_first_guards_the_reads_after_it(source) -> None:
+    kern = kernel(source)
+    for text in ("x[p + 1]", "x[p - 1]")[: 1 + (source is bounded_on_both_sides)]:
+        assert in_bounds(kern, text).outcome is Outcome.PROVED
+    agrees(kern, dense(x=np.ones(4), y=np.zeros(1)), "y",
+           [2.0 if source is bounded_on_both_sides else 3.0])
 
 
 # }}}

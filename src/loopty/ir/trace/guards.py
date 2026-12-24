@@ -27,9 +27,7 @@ from loopty.ir.flow import (
     expr_text,
     free_names,
 )
-from loopty.ir.term import (
-    ArrType,
-)
+from loopty.ir.term import ArrType, Reduction
 from loopty.ir.trace.messages import TraceError, _location, _shown
 
 
@@ -127,6 +125,49 @@ def _conjuncts(
         (condition, f"{left} {operator} {right}", ""),
         *((condition, f"{name} >= 0", "") for name in lengths),
     ]
+
+
+def asked_first(reduction: Reduction) -> list[tuple[Any, str | None]]:
+    """The conditions of a sum that Python asks before the last one bounding its loops.
+
+    In ``x[p + 1] > 0.0 and p < n - 1`` Python reads ``x[p + 1]`` at every ``p``, and
+    the compiled sum only where ``p < n - 1``. A condition that reads before such a
+    bound comes with what to write instead, and a bound comes with ``None``. The list
+    is empty where no condition reads too early.
+    """
+    from loopty.ir.trace import Masked, accesses_in
+
+    body, clause = reduction.body, reduction.clause
+    if clause is None or reduction.loop_domain is None or not isinstance(body, Masked):
+        return []
+    masks = {_shown(part) for part in _conditions(body.condition)}
+    parts = _conditions(clause)
+    bounds = [_shown(part) not in masks for part in parts]
+    if True not in bounds:
+        return []
+    last = len(bounds) - 1 - bounds[::-1].index(True)
+    out: list[tuple[Any, str | None]] = []
+    for k, part in enumerate(parts[:last]):
+        if bounds[k]:
+            out.append((part, None))
+            continue
+        later = " and ".join(
+            _shown(other) for other, bound in list(zip(parts, bounds))[k:] if bound
+        )
+        out.append((part, (
+            f"Python asks the conditions of a sum from the left, and {_shown(part)} "
+            f"comes before {later}; write {later} first"
+        )))
+    if not any(why is not None and accesses_in(part) for part, why in out):
+        return []
+    return out
+
+
+def _conditions(condition: Any) -> list[Any]:
+    """The conditions that ``and`` joins, from the left."""
+    if isinstance(condition, prim.LogicalAnd):
+        return [part for child in condition.children for part in _conditions(child)]
+    return [condition]
 
 
 def _past_64_bits(expr: Any) -> bool:
