@@ -316,19 +316,6 @@ def _family(kind: str) -> Case:
 # }}}
 
 
-def _sparse_pack(wrong: bool) -> Iterable[Any]:
-    """A packed matrix, with one column index past the end."""
-    import numpy as np
-
-    from loopty.verify.precision import check_sparse_pack
-
-    dense = np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0]])
-    columns = np.array([0, 9 if wrong else 2, 1], dtype=np.int32)
-    return check_sparse_pack(
-        dense, np.array([1.0, 2.0, 3.0]), columns, nnz_per_row=np.array([2, 1])
-    ).facts
-
-
 PLANTED: dict[str, Case] = {
     "argument": _called(
         "j", "j + 1", _PICK, "x: Arr[Fin[3], Real], y: Arr[Fin[3], Real]",
@@ -397,7 +384,6 @@ PLANTED: dict[str, Case] = {
     "regime-coverage": _regimes(0.75, 0.0),
     "regime-uniform-error": _regimes(0.5, 1e-3),
     "ring-buffer": _of_step("ring_buffer"),
-    "sparse-pack-audit": _sparse_pack,
     "swizzle-bijection": _swizzle("swizzle-bijection"),
     "swizzle-layout": _of_step("swizzle_local"),
     "tabulation-table": _of_step("tabulate"),
@@ -428,8 +414,6 @@ ELSEWHERE: dict[str, str] = {
         "test_pipeline_conditioning.py::test_the_check_catches_a_wrong_table",
     "layout": "test_declared_layout.py::"
         "test_a_start_written_past_the_end_refutes_the_layout",
-    "operator-conditioning": "test_sparsify_and_conditioning.py::"
-        "test_p24_factorial_silent_truncation_caught_and_prevented",
     "ordering":
         "test_oracle.py::test_a_refutation_over_a_wide_domain_names_what_was_left_out",
     "overwrites": "test_overwritten_locals.py::"
@@ -478,8 +462,7 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "agm-quadratic-convergence", "barycentric-higham-stability",
         "branchless-bsearch-depth", "carlson-duplication-bound",
         "chebyshev-economization-bound", "continued-fraction-lentz",
-        "de-tanh-sinh-quadrature", "derive.accuracyrescue", "derive.bounded_approx",
-        "derive.exact",
+        "de-tanh-sinh-quadrature", "derive.accuracyrescue", "derive.exact",
         "hermitian-symmetry-dft", "hermitian-symmetry-two-real-dft",
         "horner-synthetic-division", "olver-truncation-bound", "qr-conditioning-rescue",
         "semiring-homomorphism", "sequence-acceleration", "shewchuk-eft-sign",
@@ -513,8 +496,6 @@ NOTHING_TO_REFUTE: dict[str, str] = {
 #: they decide a fact again under the kind it has.
 UNREAD: dict[str, tuple[str, ...]] = {
     "derive/structured.py:_build_evidence": ("derive.exact", "derive.accuracyrescue"),
-    "derive/structured.py:pack_sparse_verified":
-        ("derive.exact", "derive.bounded_approx"),
     "ir/kernel.py:_decided": (),
     "ir/kernel.py:_postcondition": (),
     "ir/layout.py:_make_facts": (
