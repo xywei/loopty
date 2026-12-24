@@ -79,6 +79,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **A tensor-core tile stores 0 for a sum over no terms** (#887). With `float16`
+  factors and `k = 0`, `c` kept what was in it. A CUDA launch without any tile, as for
+  `m = 0`, now does nothing instead of failing.
+- **The ledger says how a tile of `float16` rounds** (#887): the kernel rounds each
+  product and each partial sum to `float16`, and the tile adds the exact products in
+  `float32`. An output of `Real.exact` is refused, whatever its factors are.
+- **`suggest_optimizations` advises `mma_tile` only where the step takes the kernel**
+  (#887). The advice has the `assume` steps and `trans_b=True` where they are needed.
 - **`mma_tile` over `float32` arrays makes a program** (#804). The step was accepted,
   and `emit_code` then failed. The factors are rounded to `float16` or `bfloat16`, and
   the ledger says so.
