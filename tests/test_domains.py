@@ -41,16 +41,19 @@ off_f = table([2.0, 3.0, 5.0])
 def test_a_packed_offset_argument_keeps_its_name_apart_from_a_constant_table():
     from loopty.backends.executor import LoopyExecutor
 
+    # A band has no one formula for its row starts, and keeps their table.
+    band = Where[i : Fin[n], j : Fin[n], (i - j <= 1) & (j - i <= 1)]
+
     @kernel
-    def fill(f: Arr[TRIANGLE, Real]):
+    def fill(f: Arr[band, Real]):
         for i, j in f.dom:
             f[i, j] = off_f[j % 3]
 
     packed = Schedule(fill).pack(fill.f)
     assert packed.lowering.tables == {"f": "off_f_"}
-    storage = Arr.zeros(TRIANGLE, n=4, storage="packed")
+    storage = Arr.zeros(band, n=3, storage="packed")
     LoopyExecutor().run(packed, f=storage)
-    assert storage.cells().tolist() == [2.0, 2.0, 3.0, 2.0, 3.0, 5.0]
+    assert storage.cells().tolist() == [2.0, 3.0, 2.0, 3.0, 5.0, 3.0, 5.0]
 
 
 def settled(facts):
@@ -822,14 +825,15 @@ def test_the_run_writes_back_into_the_callers_layout_and_answers_cells() -> None
     assert np.array_equal(out["f"], f.cells())
 
 
-def test_the_packed_triangle_is_read_through_its_table_of_row_starts() -> None:
+def test_the_packed_triangle_is_read_at_a_formula_without_a_table() -> None:
     from loopty.backends.executor import emit_code
 
     boxed = emit_code(Schedule(K.pairs))
     packed = emit_code(Schedule(K.pairs).pack(K.pairs.f))
     assert "off_f" not in boxed
-    assert "f[off_f[i] + j]" in packed
-    assert "f[off_f[k] + p]" in packed
+    assert "f[(i * (i + -1)) / 2 + j]" in packed
+    assert "off_f" not in packed
+    assert "f[(k * (k + -1)) / 2 + p]" in packed
 
 
 def test_an_extent_that_can_be_negative_is_found_by_isl() -> None:
@@ -916,7 +920,7 @@ def test_pack_is_a_step_of_the_schedule() -> None:
     assert schedule.key.endswith(".pack(pairs.f)")
     assert repr(schedule).endswith(".pack(pairs.f)")
     assert schedule.lowering.storage == {"f": "packed"}
-    assert schedule.lowering.tables == {"f": "off_f"}
+    assert schedule.lowering.tables == {}
     assert Schedule(K.pairs).lowering.storage == {"f": "box"}
     with pytest.raises(ValueError, match="not an array over"):
         Schedule(K.pairs).pack(K.pairs.x)

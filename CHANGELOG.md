@@ -16,6 +16,14 @@ All notable changes to loopty are recorded here. The format follows
   `assert_zero_spills`, `assert_vector_width` and `assert_isa` take `ask_compiler=True`
   for C. What could not be read is `not checked`, in `ContractReport.not_checked`, and
   does not pass. It reads x86-64 code of gcc and clang.
+- **Packed triangles without a lookup table** (#933, `docs/quickstart.md`).
+  `Schedule(k).pack(k.out)` stores `out[m, n]`, over `Where[m: Fin[p + 1], n: Fin[p + 1],
+  m <= n]`, at a formula in `m`, `n` and `p`, with rows by `m` or by `n`. A triangle for
+  each box, triangles of blocks, trapezoids and pyramids work too. The generated C,
+  OpenCL and CUDA code has no index array. isl and exact arithmetic with polynomials
+  decide the formula for every size, and `facts()` says where a cell is. Before, `pack`
+  filled a table of row starts at each call, 4 seconds for 135,168 rows, and
+  `compile_c` could not run such a schedule.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of

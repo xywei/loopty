@@ -1245,6 +1245,11 @@ class Fixed:
                 return point
             box = self.boxes[position]
             return self.box_bases[position] + int(np.ravel_multi_index(point, box))
+        from loopty.ir.packing import packed_place
+
+        place = None if self.union else packed_place(self.pieces[0])
+        if place is not None:
+            return int(place.at([int(index) for index in point], self.sizes))
         table = self.table()
         return int(table[self.table_index(position, point[:-1])]) + point[-1]
 
