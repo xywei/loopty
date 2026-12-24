@@ -136,6 +136,37 @@ in a plain variable. A damaged file in the cache counts as no file.
 `loopty cache stats` shows what is kept and `loopty cache clear` removes it.
 The files are in `$XDG_CACHE_HOME/loopty`, or where `LOOPTY_CACHE_DIR` says.
 
+## Compile many kernels in one build
+
+`compile_c_bundle` takes schedules and gives back a handle for each, by the name of
+its kernel:
+
+```python
+from loopty import compile_c_bundle, reduce_sum
+
+@kernel
+def total(y: Arr[Fin[n], Fin[r], Real], sums: Arr[Fin[n], Real]):
+    for i in sums.dom:
+        sums[i] = reduce_sum(y[i, j] for j in y.dom[i])
+
+fast = compile_c_bundle([Schedule(scale), Schedule(total)])
+fast["scale"](**args)
+fast["total"](y=args["y"], sums=np.empty(8))
+```
+
+Name them yourself with a dictionary, `compile_c_bundle({"wide": s, "plain":
+Schedule(scale)})`. You need this for two schedules of one kernel.
+
+A handle is what `compile_c()` returns, with the same code, flags and checks. Each
+kernel is compiled as its own file with its own flags, several at a time, and one
+library is linked from all of them. So `-ffast-math` or `-march=native` of one kernel
+does not reach another. The library is kept on disk. If you change one kernel,
+all of them are compiled again.
+
+What this saves is waiting for the compiler. The checks still run one after another,
+and in every process. If a kernel does not compile, the error names it and gives the
+compiler's message, and nothing is kept.
+
 ## Bind the buffers once
 
 For many small calls, Python argument processing can cost more than the

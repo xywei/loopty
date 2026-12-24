@@ -34,7 +34,7 @@ import textwrap
 import types
 from collections.abc import Iterator, Mapping
 from fractions import Fraction
-from typing import Any
+from typing import Annotated, Any, get_args, get_origin
 
 __all__ = ["NoKey", "kernel_key", "seen_as"]
 
@@ -161,6 +161,11 @@ class _Reader:
                 self.value(item, name)
         elif kind is range:
             self._word("range", repr(obj))
+        elif obj is Annotated:
+            self._word("Annotated")
+        elif get_origin(obj) is Annotated:
+            self._word("annotated")
+            self.value(get_args(obj), name)
         elif isinstance(obj, types.ModuleType):
             raise NoKey(
                 f"{name} is the module {obj.__name__}, used as a whole; name what "
