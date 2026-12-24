@@ -424,7 +424,8 @@ class WasmPipelineModule:
             shape = shapes.get(slot.name)
             need = math.prod(shape or ()) * _DTYPE_ITEMSIZE.get(slot.dtype, 1)
             if slot.shape and shape and need > slot.nbytes:
-                planned = {n: self._size_hints[n] for n in sizes if n in self._size_hints}
+                hints = self._size_hints
+                planned = {n: hints[n] for n in sizes if n in hints}
                 now = {n: sizes[n] for n in planned}
                 raise ValueError(
                     f"{self.pipeline_name}: this module was compiled for {planned}, "

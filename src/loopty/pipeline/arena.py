@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 import pymbolic.primitives as prim
 from pymbolic.mapper.substitutor import substitute
 
-from loopty.pipeline.expr import align_up, eval_dim_expr
+from loopty.pipeline.expr import align_up, eval_dim_expr, parse_dim
 
 _eval_dim_expr = eval_dim_expr
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -396,6 +396,8 @@ def _shape_expr_to_c(expr: Any, size_map: Mapping[str, str]) -> str:
     if isinstance(expr, numbers.Integral):
         return str(int(expr))
     if isinstance(expr, str):
+        if "//" in expr:  # which starts a comment in C
+            return _shape_expr_to_c(parse_dim(expr), size_map)
         return size_map.get(expr, expr)
     if isinstance(expr, prim.Variable):
         return size_map.get(expr.name, expr.name)
@@ -1456,8 +1458,8 @@ class Pipeline:
                     f"{len(declared)} are declared"
                 )
             lengths += [
-                (name, axis, *pair)
-                for axis, pair in enumerate(zip(declared, shape, strict=True))
+                (name, axis, parse_dim(one) if isinstance(one, str) else one, length)
+                for axis, (one, length) in enumerate(zip(declared, shape, strict=True))
             ]
         return agreed_sizes(
             self.name, lengths, given_sizes(arguments),
@@ -1952,8 +1954,7 @@ def _stop_where_outgrown(
         f"  if ({pipeline._scratch_nbytes_c(spec, 'uint64_t')} > {nbytes}ULL) "
         f"__builtin_trap(); /* {name} has {nbytes} bytes */"
         for name, (spec, nbytes) in planned.items()
-        if spec.nbytes is None
-        and any(_is_concrete_dim(ax) is None for ax in spec.shape)
+        if any(_is_concrete_dim(ax) is None for ax in spec.shape)
     ]
 
 

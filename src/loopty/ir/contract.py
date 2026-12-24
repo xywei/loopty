@@ -363,21 +363,15 @@ def given_sizes(supplied: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _parsed_length(declared: Any) -> Any:
-    """A declared length over lanky's names. A pipeline may write it as text."""
+    """A declared length over lanky's names."""
     from lanky.terms import Var
-    from pymbolic import parse
-    from pymbolic.mapper.dependency import DependencyMapper
 
     from loopty.ir.compose import rename_expr
+    from loopty.ir.flow import variables_in
 
-    if isinstance(declared, str):
-        declared = parse(declared)
     if not isinstance(declared, prim.ExpressionNode):
         return declared
-    names = DependencyMapper(composite_leaves=False)(declared)
-    return rename_expr(
-        declared, {}, {n.name: Var(n.name) for n in names if type(n) is prim.Variable}
-    )
+    return rename_expr(declared, {}, {n: Var(n) for n in variables_in(declared)})
 
 
 def _length_at(declared: Any, sizes: Mapping[str, int]) -> int | None:

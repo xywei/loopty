@@ -60,6 +60,13 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`size_hints` no longer decide how much of an array is computed** (#872,
+  `docs/pipelines-and-quantization.md`). With `size_hints={"n": 3}` and arrays of 6, a
+  compiled pipeline computed the first 3 elements and said nothing. The arrays decide
+  now, on every target. Arrays that disagree are refused, also by a compiled C or
+  WebAssembly kernel: `two: y has length 4 along axis 0, declared as n, but x gives
+  n = 6.` A WebAssembly module that is too small for its arrays names the `size_hints`
+  it needs. Lengths such as `(n + 3) // 4` now work in every pipeline target.
 - **`inspect_compiler_feedback` no longer reads a failed build as "no spills"** (#861).
   `nvcc` got neither the host compiler that loopty builds with nor the architecture of
   the schedule. The report now has a `failure`, and `zero_spills` is `None` where

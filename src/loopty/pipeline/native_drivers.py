@@ -623,10 +623,15 @@ class CompiledOpenCLPipeline:
                         else:
                             call_args[pname] = binding
 
-                if last_events:
-                    ret = comp(wait_for=last_events, **call_args)
-                else:
-                    ret = comp(**call_args)
+                # The arrays of the stage do not say n where they have (n + 3) // 4.
+                stage_sizes = {
+                    size: _eval_int_expr(stage_smap[size], loop_env)
+                    for size in flat.term.sizes
+                    if size in stage_smap
+                }
+                ret = comp._invoke(
+                    None, last_events or None, call_args, _extra_sizes=stage_sizes
+                )
                 if isinstance(ret, cl.Event):
                     last_events[:] = [ret]
                 else:
