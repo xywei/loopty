@@ -1,8 +1,8 @@
 """A compiled kernel computes each operation in the type numpy computes it in.
 
 The kernels here mix 32-bit data with loop counters (#909), choose between values of
-two types (#848), or divide an integer by a float32. Each result is stored in a
-float64 or an int64 array, where a wrong type shows.
+two types (#848), add such values up (#916), or divide an integer by a float32. Each
+result is stored in a float64 or an int64 array, where a wrong type shows.
 """
 
 from __future__ import annotations
@@ -33,14 +33,15 @@ DATA = {
 def stores(expression: str, dtype: str = "float64"):
     """A kernel that stores ``expression`` in ``out``, and the arrays it reads."""
     names = [name for name in DATA if f"{name}[" in expression]
+    size = "m" if "reduce_sum" in expression else "n"
     parameters = "".join(
-        f"{name}: Arr[Fin[n], np.{DATA[name].dtype}], " for name in names
+        f"{name}: Arr[Fin[{size}], np.{DATA[name].dtype}], " for name in names
     )
     made: dict = {}
     exec(
         "from __future__ import annotations\n"
         "import numpy as np\n"
-        "from loopty import Arr, Fin, kernel\n"
+        "from loopty import Arr, Fin, kernel, reduce_sum\n"
         "from loopty.math import *\n"
         "@kernel\n"
         f"def stored({parameters}out: Arr[Fin[n], np.{dtype}]):\n"
@@ -152,6 +153,59 @@ def test_a_sum_of_too_many_choices_is_refused() -> None:
     kernel, _arrays = stores(total)
     with pytest.raises(LoweringError, match=f"more than {MAX_CHOICES} ways; give both"):
         emit_code(Schedule(kernel))
+
+
+#: Sums of a float32 array or a plain zero, which numpy adds up in float32.
+SUMS_IN_FLOAT32 = [
+    "where(x[j] > 0, x[j], 0.0)",
+    "where(x[j] > 0, 0, x[j])",
+    "where(x[j] > 0, x[j] * x[j], 0.0) * 0.3",
+    "-where(x[j] > 0, x[j], 0.0)",
+    "abs(where(x[j] > 0, x[j], 0.0))",
+    "where(x[j] > 0, where(x[j] < 1, x[j], 0), np.float32(0.1))",
+    "where(x[j] > 0, x[j], np.float32(0.1))",
+]
+
+
+@pytest.mark.parametrize("target", ["c", "opencl"])
+@pytest.mark.parametrize("terms", SUMS_IN_FLOAT32)
+def test_a_sum_of_chosen_values_is_added_up_in_float32(terms, target) -> None:
+    """A plain number does not widen a float32, so numpy's total is one (#916)."""
+    kernel, arrays = stores(f"reduce_sum({terms} for j in x.dom)")
+    native, compiled = np.zeros(1), np.zeros(1)
+    kernel(**arrays, out=native)
+    if target == "c":
+        Schedule(kernel, target=target).compiled()(**arrays, out=compiled)
+    else:
+        cl = pytest.importorskip("pyopencl")
+        arrays_of = pytest.importorskip("pyopencl.array")
+        queue = cl.CommandQueue(cl.create_some_context(interactive=False))
+        out = arrays_of.to_device(queue, compiled)
+        there = {name: arrays_of.to_device(queue, a) for name, a in arrays.items()}
+        Schedule(kernel, target=target).compiled(queue=queue)(**there, out=out)
+        compiled = out.get()
+    np.testing.assert_array_equal(native, compiled)
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [
+        "where(x[j] > 0, x[j], 0.1)",
+        "where(x[j] > 0, x[j], 1)",
+        "where(x[j] > 0, x[j], r[j])",
+        "where(x[j] > 0, x[j], 0.0) + where(x[j] > 1, x[j], 0.1)",
+    ],
+)
+def test_a_sum_whose_type_depends_on_its_terms_is_refused(terms) -> None:
+    """The total is a float64 up to the first float32 term, and a float32 after it."""
+    kernel, _arrays = stores(f"reduce_sum({terms} for j in x.dom)")
+    with pytest.raises(LoweringError, match=r"such as where\(c, x\[i\], np.float32"):
+        emit_code(Schedule(kernel))
+
+
+def test_a_sum_of_chosen_float64_values_stays_as_it_is() -> None:
+    kernel, _arrays = stores("reduce_sum(where(r[j] > 1.5, r[j], 1) for j in r.dom)")
+    assert "float)" not in emit_code(Schedule(kernel))
 
 
 @pytest.mark.parametrize(
