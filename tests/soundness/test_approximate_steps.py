@@ -199,6 +199,8 @@ CASES: dict[str, tuple[Callable, tuple[str, ...], Callable]] = {
 
 @pytest.mark.parametrize("method", sorted(CASES))
 def test_an_approximate_step_stays_within_its_bound(method) -> None:
+    if method == "tabulate":
+        pytest.importorskip("mpmath")
     make, steps, differs = CASES[method]
     counts: collections.Counter = collections.Counter()
     wrong = []

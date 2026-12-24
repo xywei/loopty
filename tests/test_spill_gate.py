@@ -253,13 +253,14 @@ def test_the_spills_that_clang_reports():
 
 @pytest.mark.skipif(profiler._find_clang_binary() is None, reason="needs clang")
 def test_clang_here_reports_spills():
+    # A call may change the registers, so what is needed after it goes to the stack.
+    # The cells do not lie side by side: a processor with wide registers would keep
+    # all of the numbers in a few of them.
     live = range(48)
-    body = "".join(f"s{i} = s{(i + 1) % 48} * t + b[r] * s{i * 7 % 48};" for i in live)
     source = (
-        "void f(double *restrict c, const double *a, const double *b, int n) {"
-        + "".join(f"double s{i} = a[{i}];" for i in live)
-        + "for (int r = 0; r < n; r++) { double t = a[r];" + body + "}"
-        + "".join(f"c[{i}] = s{i};" for i in live) + "}"
+        "void g(void); void f(double *restrict c, const double *a) {"
+        + "".join(f"double s{i} = a[{i * i}];" for i in live) + "g();"
+        + "".join(f"c[{i * i}] = s{i};" for i in live) + "}"
     )
     assert inspect_compiler_feedback(source).zero_spills is False
     small = "void g(double *c, int n) { for (int i = 0; i < n; i++) c[i] += 1; }"

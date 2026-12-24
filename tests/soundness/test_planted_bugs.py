@@ -57,6 +57,8 @@ def take(pair: planted_steps.Pair, good: bool, start: str) -> None:
 
 @pytest.mark.parametrize("method", planted_steps.PLANTED)
 def test_a_step_without_the_bug_is_taken(method, start) -> None:
+    if method == "tabulate":
+        pytest.importorskip("mpmath")
     take(planted_steps.PLANTED[method], True, start)
 
 
@@ -85,6 +87,8 @@ def test_every_public_method_has_a_planted_bug_or_a_reason() -> None:
 
 @pytest.mark.parametrize("kind", planted_facts.PLANTED)
 def test_a_fact_that_holds_is_not_refuted(kind) -> None:
+    if kind == "tabulation-table":
+        pytest.importorskip("mpmath")
     facts = [fact for fact in planted_facts.PLANTED[kind](False) if fact.kind == kind]
     assert bool(facts) == (kind not in planted_facts.ONLY_REFUTED)
     assert not [fact for fact in facts if fact.status is Status.REFUTED]

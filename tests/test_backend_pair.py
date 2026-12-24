@@ -10,11 +10,13 @@ namedisl side are in ``tests/test_loopy_main.py``.
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
 import textwrap
 from importlib import metadata
+from pathlib import Path
 
 import islpy as isl
 import pymbolic.primitives as prim
@@ -122,6 +124,40 @@ def test_version_names_the_refused_pair_instead_of_failing() -> None:
     first, second = result.stdout.strip().splitlines()
     assert first.startswith("loopty ")
     assert second == named.pair_problem("2025.2", "2026.2.2")
+
+
+# }}}
+
+
+# {{{ the two places where a raw isl object has slipped through
+
+
+def test_isl_objects_cross_to_loopy_and_back_through_the_helpers() -> None:
+    # On loopy 2025.2 the helpers change nothing, so a forgotten one shows only on
+    # loopy main. This reads the source, and finds it on every loopy.
+    root = Path(named.__file__).parents[1]
+    slipped = []
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "_bound_pw_aff" not in text and ".assume(" not in text:
+            continue
+        tree = ast.parse(text)
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        given = {id(each) for call in calls for each in call.args}
+        slipped += [
+            f"{path.relative_to(root)}:{node.lineno}: pass {node.attr} to as_isl"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and node.attr in ("lower_bound_pw_aff", "upper_bound_pw_aff")
+            and id(node) not in given
+        ]
+        slipped += [
+            f"{path.relative_to(root)}:{call.lineno}: give lp.assume a to_named_set"
+            for call in calls
+            if ast.unparse(call.func) in ("lp.assume", "loopy.assume")
+            and "to_named_set(" not in ast.unparse(call.args[1])
+        ]
+    assert not slipped, "\n".join(slipped)
 
 
 # }}}

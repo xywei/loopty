@@ -10,6 +10,7 @@ import pytest
 from loopty import Arr, Fin, Real, Schedule, kernel, program
 from loopty.backends.executor import LoopyExecutor
 from loopty.backends.widths import within_int
+from loopty.verify.named import as_isl_set
 
 
 @kernel
@@ -83,7 +84,7 @@ def test_an_assumption_on_an_extent_no_loop_uses(kern) -> None:
 
 def test_a_helper_with_int_sizes_takes_an_extent_no_loop_uses() -> None:
     unit = within_int(Schedule(first_row, target="c").kernel, ["m", "n + 1"])
-    assumed = unit.default_entrypoint.assumptions.to_set()
+    assumed = as_isl_set(unit.default_entrypoint.assumptions)
     assert not assumed.is_empty()
     assert set(assumed.get_var_names_not_none(isl.dim_type.param)) >= {
         "m", "n"
