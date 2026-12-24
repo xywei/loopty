@@ -46,7 +46,7 @@ arrays of your own, for example on a device.
 |---|---|---|
 | `"fp16"` | 11 bits | `2**-11 * abs(w)`, or `2**-25 * scale` for the smallest ones |
 | `"bf16"` | 8 bits | `2**-8 * abs(w)`, or `2**-134 * scale` |
-| `"int8"` | -127 to 127 | `scale / 2`, which is 1/254 of the largest number of the row |
+| `"int8"` | -127 to 127 | `scale / 2` |
 
 All three round to nearest, and a tie to the even neighbour. `int8` clips to
 [-127, 127] and never stores -128.
@@ -57,9 +57,14 @@ round. A row of zeros has the factor 1. An infinity or nan stays one, and `int8`
 has none, refuses it. A finite number that would become an infinity is refused, and the
 message names it. `compute_dtype` is `"fp32"` or `"fp64"`.
 
-The bound is about the stored numbers. `schedule.precision_report()` carries it into its
-estimate for the sum. A condition that reads `w` is refused, because a rounded number
-can decide it the other way, and so is an array the kernel stores into.
+The scale of an int8 row is its largest number divided by 127, unless that is below the
+smallest normal number, which is then the scale.
+
+The bound is about the stored numbers, as `store` or the call makes them. An array that
+you pass in their place is not checked against `w`. `schedule.precision_report()`
+carries the bound into its estimate for the sum. A condition that reads `w` is refused,
+because a rounded number can decide it the other way, and so is an array the kernel
+stores into.
 
 ## What runs
 

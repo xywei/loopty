@@ -71,8 +71,7 @@ class StorageMeta:
         w = self.array
         if self.storage == "int8":
             return (
-                f"|stored - {w}| <= {w}_scale / 2, or max|{w}| / 254, and the "
-                "rounding of the product"
+                f"|stored - {w}| <= {w}_scale / 2, and the rounding of the product"
             )
         bits, least = (11, 25) if self.storage == "fp16" else (8, 134)
         return f"|stored - {w}| <= max(2**-{bits} * |{w}|, 2**-{least}{s})"
@@ -397,9 +396,11 @@ def quantize_storage(
         id=fact_id("quant-error-bound", made.name, detail=f"{name}:{storage}"),
         kind="quant-error-bound",
         statement=(
-            f"{name} is stored in {storage}, rounded to nearest, ties to even"
+            f"where store() or the call itself stores {name} in {storage}, it is "
+            "rounded to nearest, ties to even"
             + (", and clipped to [-127, 127]" if storage == "int8" else "")
-            + f": {meta.bound}"
+            + f": {meta.bound}. Arrays that a caller passes in its place are not "
+            "checked"
         ),
         status=Status.DECIDED, decided_by="format", owner=made.name,
         provenance={

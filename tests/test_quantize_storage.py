@@ -254,7 +254,9 @@ def test_the_bound_is_in_the_reports() -> None:
     for storage, unit in (("fp16", 2.0**-11), ("bf16", 2.0**-8), ("int8", 1 / 254)):
         schedule = Schedule(matvec, target="c").quantize_storage(matvec.w, storage)
         (fact,) = [f for f in schedule.facts() if f.kind == "quant-error-bound"]
-        assert f"w is stored in {storage}, rounded to nearest" in fact.statement
+        said = fact.statement
+        assert said.startswith("where store() or the call itself stores w in "), said
+        assert "a caller passes in its place are not checked" in said
         assert fact.provenance["tier"] == "BOUNDED_APPROX"
         report = schedule.precision_report()
         assert fact in report.facts
