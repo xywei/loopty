@@ -42,6 +42,11 @@ All notable changes to loopty are recorded here. The format follows
   `loopty.verify.mbarrier` describes who arrives and who waits. The CUDA loops are
   printed from that description, and the description is checked for hangs, for tiles
   that are read too early and for tiles that are overwritten too early.
+- **`Schedule.use_tensor_core(kernel.c)` computes a sum of products of bytes with
+  AVX-512 VNNI** (#861, `docs/host-vectors.md`). The result is the kernel's own to the
+  last bit, for every mix of `int8` and `uint8`, and a processor without the instruction
+  runs a plain loop. A kernel that means something else is refused: `the sum is taken in
+  int16, as NumPy does for these numbers, and vpdpbusd adds in int32.`
 
 ### Changed
 
