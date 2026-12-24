@@ -991,6 +991,7 @@ def running_term(
                 domain=piece,
                 expr=expr,
                 loop_domain=None,
+                **_condition_at(stmt, {}, walk),
                 spelled=tuple(spelled_walk.get(loop, loop) for loop in walk),
                 role=AFTER_LAST,
             )
@@ -1042,6 +1043,7 @@ def running_term(
                             ),
                         ),
                         expr=substitute(nothing, renamed),
+                        **_condition_at(stmt, renamed),
                         loop_domain=None,
                         order=(0, *([0] * len(loops))),
                         spelled=tuple(spelled.get(loop, loop) for loop in loops),
@@ -1856,6 +1858,26 @@ def _slice_domain(
     return _over(lifted, target_dims).coalesce()
 
 
+def _condition_at(
+    stmt: Stmt, renamed: Mapping[str, Any], loops: Sequence[str] | None = None
+) -> dict[str, Any]:
+    """The condition of ``stmt`` for a copy of it in other loops, for ``replace``.
+
+    ``renamed`` has the variable for each loop with a new name, and ``loops`` are
+    those of the copy where they are not the renamed ones.
+    """
+    from loopty.verify.hypotheses import substitute
+
+    names = {old: new.name for old, new in renamed.items()}
+    path = []
+    for asked, at in stmt.path:
+        at = _rename_set_dims(at, names)
+        path.append(
+            (substitute(asked, renamed), at if loops is None else _over(at, loops))
+        )
+    return {"guard": substitute(stmt.guard, renamed), "path": tuple(path)}
+
+
 def _rename_set_dims(domain: isl.Set, mapping: Mapping[str, str]) -> isl.Set:
     """Rename set dimensions of ``domain`` according to ``mapping``."""
     out = domain
@@ -2635,6 +2657,7 @@ def split_reduce_term(
                 domain=piece,
                 assignee=out_assignee_2,
                 expr=out_expr_2,
+                **_condition_at(out_orig, rename_s2, out_loops_2),
                 loop_domain=None,
                 spelled=out_spelled_2,
                 role="merge slices into final output",
@@ -2676,6 +2699,7 @@ def split_reduce_term(
                     tuple(substitute(ix, e_rename) for ix in estmt.assignee.indices),
                 ),
                 expr=substitute(estmt.expr, e_rename),
+                **_condition_at(estmt, e_rename),
                 loop_domain=None,
                 spelled=e_spelled,
             )

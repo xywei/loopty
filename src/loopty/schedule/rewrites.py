@@ -729,6 +729,9 @@ class _Check:
             return
         if source.guard is None and self.always(stmt, stmt.guard):
             return
+        # ``i % 2 == 0`` holds wherever ``i`` is ``4 * g``, and is left out there
+        if stmt.guard is None and self.always(stmt, _substituted(source.guard, env)):
+            return
         if origin.guard.kind == "decided" and not (
             source.guard is None or stmt.guard is None
         ):

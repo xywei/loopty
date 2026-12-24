@@ -350,8 +350,13 @@ def _collect_hoistable_subscripts(
     expr: Any,
     loop_var: str,
     hoist_filter: set[str] | None,
+    written: str,
 ) -> list[Any]:
-    """Find array reads inside ``expr`` that do NOT depend on ``loop_var``."""
+    """Find array reads inside ``expr`` that do NOT depend on ``loop_var``.
+
+    A read of ``written``, the array the statement stores, is not one: a lane may
+    store the cell that the next one reads.
+    """
     import pymbolic.primitives as prim
 
     from loopty.ir.term import Reduction
@@ -367,7 +372,7 @@ def _collect_hoistable_subscripts(
                 else None
             )
             if (
-                arr_name is not None
+                arr_name not in (None, written)
                 and not _expr_uses_var(node, loop_var)
                 and (hoist_filter is None or arr_name in hoist_filter)
             ):
@@ -475,9 +480,29 @@ def _stmt_loop_match(stmt: Any, loop_var: str) -> tuple[int, str] | None:
     return None
 
 
+def _points(node: Any) -> Any:
+    """What the loops of a statement or a sum run over, its condition left out."""
+    return node.domain if node.loop_domain is None else node.loop_domain
+
+
+def _bounds_follow(points: Any, loop_var: str, first: int) -> bool:
+    """Whether a loop from the ``first`` on runs as far as ``loop_var`` says."""
+    import islpy as isl
+
+    from loopty.schedule.fusion import _isl_dim_bounds
+
+    names = re.compile(rf"\b{re.escape(loop_var)}\b")
+    return any(
+        bound is not None and names.search(bound)
+        for position in range(first, points.dim(isl.dim_type.set))
+        for bound in _isl_dim_bounds(points, position)
+    )
+
+
 def _hoists_reduction(stmt: Any, loop_var: str, hoist_filter: set[str] | None) -> bool:
     """Whether ``stmt`` is a sum its lanes accumulate side by side."""
     red, init_expr = _split_top_level_sum_reduction(stmt.expr)
+    inside = stmt.inames.index(loop_var) + 1
     return (
         stmt.kind == "assign"
         and stmt.guard is None
@@ -485,7 +510,12 @@ def _hoists_reduction(stmt: Any, loop_var: str, hoist_filter: set[str] | None) -
         and len(red.inames) == 1
         and red.clause is None
         and not _expr_uses_var(init_expr, loop_var)
-        and bool(_collect_hoistable_subscripts(red.body, loop_var, hoist_filter))
+        and bool(_collect_hoistable_subscripts(
+            red.body, loop_var, hoist_filter, stmt.assignee.array
+        ))
+        # the lanes share the loops inside, which then have to be the same for each
+        and not _bounds_follow(_points(stmt), loop_var, inside)
+        and not _bounds_follow(_points(red), loop_var, inside)
     )
 
 
@@ -496,14 +526,16 @@ def _emit_waterfall_body(
     dom_lookup: Mapping[str, str],
     size_lookup: Mapping[str, str],
     hoist_filter: set[str] | None,
+    step: str,
 ) -> tuple[list[str], tuple[str, ...], list[_Emitted]]:
     """Synthesize zero-padding waterfall loop body for every statement in ``term``.
 
-    The last value has, for each statement of the body in order, the one of
-    ``term`` it runs, the strip and lane, and which part of it.
+    The last value has, for each statement of the body in order, its line, the
+    statement of ``term`` it runs, the strip and lane, and which part of it.
     """
     import pymbolic.primitives as prim
 
+    from loopty.schedule import IllegalCast
     from loopty.schedule.fusion import (
         _ExprSubstitutor,
         _isl_dim_bounds,
@@ -522,11 +554,19 @@ def _emit_waterfall_body(
         if arr not in hoisted_arrays:
             hoisted_arrays.append(arr)
 
-    def _bound_iterable(dom: Any, dim_idx: int) -> str:
-        _lo, hi_excl = _isl_dim_bounds(dom, dim_idx)
-        if hi_excl is None:
-            raise ValueError(f"cannot extract affine loop bound at dim {dim_idx}")
-        return _resolve_loop_iterable(hi_excl, dom_lookup, size_lookup)
+    def _bound_iterable(
+        node: Any, dim_idx: int, loops: Mapping[str, str] | None = None
+    ) -> str:
+        low, hi_excl = _isl_dim_bounds(_points(node), dim_idx)
+        if hi_excl is None or low != "0":
+            raise IllegalCast(
+                f"{step} illegal: a loop beside {loop_var!r} runs over "
+                f"{_points(node)}, and a strip can only repeat a loop from 0 to one "
+                "bound. Split the loop or its statement first"
+            )
+        return _resolve_loop_iterable(
+            hi_excl, dom_lookup, {**size_lookup, **(loops or {})}
+        )
 
     for s_idx, stmt in enumerate(term.stmts):
         match = _stmt_loop_match(stmt, loop_var)
@@ -534,7 +574,7 @@ def _emit_waterfall_body(
             # Statement does not iterate over `loop_var`: emit verbatim
             indent = "    "
             for k_i, vname in enumerate(stmt.inames):
-                it = _bound_iterable(stmt.domain, k_i)
+                it = _bound_iterable(stmt, k_i)
                 body_lines.append(f"{indent}for {vname} in {it}:")
                 indent += "    "
             if stmt.guard is not None:
@@ -551,7 +591,7 @@ def _emit_waterfall_body(
                 stmt.expr, dom_lookup=dom_lookup, size_lookup=size_lookup
             )
             body_lines.append(f"{indent}{stmt.assignee.array}[{lhs_idx}] = {rhs_s}")
-            emitted.append((stmt, None, 0, "whole"))
+            emitted.append((len(body_lines), stmt, None, 0, "whole"))
             continue
 
         loop_pos, stmt_loop_var = match
@@ -564,7 +604,7 @@ def _emit_waterfall_body(
             assert red is not None
             red_iname = red.inames[0]
             hoist_subs = _collect_hoistable_subscripts(
-                red.body, stmt_loop_var, hoist_filter
+                red.body, stmt_loop_var, hoist_filter, stmt.assignee.array
             )
             hoist_repl: dict[str, Any] = {}
             hoist_defs: list[tuple[str, Any]] = []
@@ -579,7 +619,7 @@ def _emit_waterfall_body(
             red_n_total = red.domain.dim(
                 __import__("islpy").dim_type.set
             )
-            red_it = _bound_iterable(red.domain, red_n_total - 1)
+            red_it = _bound_iterable(red, red_n_total - 1)
             out_arr = stmt.assignee.array
             out_dt = all_types[out_arr].dtype
             init_s = (
@@ -597,7 +637,7 @@ def _emit_waterfall_body(
                 for k_i, vname in enumerate(stmt.inames):
                     if k_i == loop_pos:
                         continue
-                    it = _bound_iterable(stmt.domain, k_i)
+                    it = _bound_iterable(stmt, k_i)
                     body_lines.append(f"{indent}for {vname} in {it}:")
                     indent += "    "
 
@@ -623,7 +663,10 @@ def _emit_waterfall_body(
                         for idx_e in stmt.assignee.indices
                     )
                     body_lines.append(f"{indent}{out_arr}[{lhs_idx}] = {init_s}")
-                emitted += [(stmt, st_i, n, "start") for n in range(strip.width)]
+                first = len(body_lines) - strip.width + 1
+                emitted += [
+                    (first + n, stmt, st_i, n, "start") for n in range(strip.width)
+                ]
 
                 # 2. Inner reduction loop: load hoisted W[r, k] ONCE for all `w` lanes!
                 body_lines.append(f"{indent}for {red_iname} in {red_it}:")
@@ -650,20 +693,26 @@ def _emit_waterfall_body(
                         inc_expr, dom_lookup=dom_lookup, size_lookup=size_lookup
                     )
                     body_lines.append(f"{k_indent}{out_arr}[{lhs_idx}] += {inc_s}")
-                emitted += [(stmt, st_i, n, "step") for n in range(strip.width)]
+                first = len(body_lines) - strip.width + 1
+                emitted += [
+                    (first + n, stmt, st_i, n, "step") for n in range(strip.width)
+                ]
             continue
 
         # Case B: General statement (elementwise map, init, or quantized GEMM accum)
         # Keep outer loops outside the waterfall strips; unroll `w` lanes inside.
         indent = "    "
         for k_i, vname in enumerate(outer_inames):
-            it = _bound_iterable(stmt.domain, k_i)
+            it = _bound_iterable(stmt, k_i)
             body_lines.append(f"{indent}for {vname} in {it}:")
             indent += "    "
 
+        # A loop inside that runs as far as `loop_var` says is another for each lane
+        own_loops = _bounds_follow(_points(stmt), stmt_loop_var, loop_pos + 1)
+
         # Detect loop_var-invariant array reads to hoist once across the `w` lanes
-        hoist_subs = _collect_hoistable_subscripts(
-            stmt.expr, stmt_loop_var, hoist_filter
+        hoist_subs = [] if own_loops else _collect_hoistable_subscripts(
+            stmt.expr, stmt_loop_var, hoist_filter, stmt.assignee.array
         )
         hoist_repl_b: dict[str, Any] = {}
         hoist_defs_b: list[tuple[str, Any]] = []
@@ -707,8 +756,8 @@ def _emit_waterfall_body(
                 f"{s_indent}for {g_var} in Fin.loop({strip.count_py}):"
             )
             s_indent += "    "
-            for inner_off, vname in enumerate(inner_inames):
-                it = _bound_iterable(stmt.domain, loop_pos + 1 + inner_off)
+            for inner_off, vname in enumerate(() if own_loops else inner_inames):
+                it = _bound_iterable(stmt, loop_pos + 1 + inner_off)
                 body_lines.append(f"{s_indent}for {vname} in {it}:")
                 s_indent += "    "
 
@@ -742,12 +791,18 @@ def _emit_waterfall_body(
                 l_expr = _lane_index_str(strip, g_var, lane)
                 l_var = prim.Variable(l_expr)
                 l_sub = _ExprSubstitutor({stmt_loop_var: l_var})
+                at_lane = {stmt_loop_var: l_expr}
                 cur_indent = s_indent
+                for inner_off, vname in enumerate(inner_inames if own_loops else ()):
+                    it = _bound_iterable(stmt, loop_pos + 1 + inner_off, at_lane)
+                    body_lines.append(f"{cur_indent}for {vname} in {it}:")
+                    cur_indent += "    "
                 if stmt.guard is not None:
                     gs = _render_expr(
                         l_sub.rec(stmt.guard),
                         dom_lookup=dom_lookup,
                         size_lookup=size_lookup,
+                        loops=at_lane,
                     )
                     body_lines.append(f"{cur_indent}if {gs}:")
                     cur_indent += "    "
@@ -764,18 +819,20 @@ def _emit_waterfall_body(
                     l_sub.rec(active_expr),
                     dom_lookup=dom_lookup,
                     size_lookup=size_lookup,
+                    loops=at_lane,
                 )
                 op_s = "+=" if acc_inc_expr is not None else "="
                 body_lines.append(
                     f"{cur_indent}{stmt.assignee.array}[{lhs_idx}] {op_s} {rhs_s}"
                 )
-                emitted.append((stmt, st_i, lane, "whole"))
+                emitted.append((len(body_lines), stmt, st_i, lane, "whole"))
 
     return body_lines, tuple(hoisted_arrays), emitted
 
 
-#: A statement of the body: the one it runs, its strip and lane, and the part.
-_Emitted = tuple[Any, int | None, int, str]
+#: A statement of the body: its line in it, counted from 1, the one it runs, its
+#: strip and lane, and the part.
+_Emitted = tuple[int, Any, int | None, int, str]
 
 
 def _strip_record(
@@ -786,21 +843,29 @@ def _strip_record(
     widths: Sequence[int],
     extent: str,
     step: str,
+    above: int,
 ) -> Any:
-    """What each statement of the waterfall kernel runs, for the checks of a step."""
+    """What each statement of the waterfall kernel runs, for the checks of a step.
+
+    ``above`` is the number of lines before the body. A statement whose condition no
+    iteration of its lane meets, as ``i % 2 == 0`` in an odd lane, is not in ``new``.
+    """
     from pymbolic import parse
     from pymbolic.primitives import Variable
 
     from loopty.schedule import IllegalCast, rewrites
 
-    if len(new.stmts) != len(emitted):
+    written = {above + line: rest for line, *rest in emitted}
+    lines = [int(made.where.rpartition(":")[2]) for made in new.stmts]
+    if len(set(lines)) != len(lines) or not set(lines) <= set(written):
         raise IllegalCast(
             f"{step} wrote {len(emitted)} statements, and its kernel has "
             f"{len(new.stmts)}: a statement with a condition has to be split first"
         )
     strips, _isl = _build_strip_expressions(f"({extent})", extent, tuple(widths))
     origins = {}
-    for made, (stmt, strip, lane, part) in zip(new.stmts, emitted, strict=True):
+    for made, line in zip(new.stmts, lines, strict=True):
+        stmt, strip, lane, part = written[line]
         loops = [Variable(name) for name in made.inames]
         places = dict(zip(stmt.inames, loops, strict=False))
         over = {}
@@ -857,6 +922,7 @@ def tile_waterfall(
 
     from loopty.schedule import IllegalCast, Schedule
     from loopty.schedule.fusion import (
+        SOURCE_STARTS,
         _build_size_to_dom_expr,
         _discharge_obligations,
         _format_param_sig,
@@ -899,7 +965,7 @@ def tile_waterfall(
         if m is None:
             continue
         pos, _actual_iname = m
-        lo_s, hi_s = _isl_dim_bounds(stmt.domain, pos)
+        lo_s, hi_s = _isl_dim_bounds(_points(stmt), pos)
         if lo_s != "0" or hi_s is None:
             raise IllegalCast(
                 f"tile_waterfall requires zero-based affine loop 0 <= {loop_var} < T; "
@@ -954,15 +1020,11 @@ def tile_waterfall(
 
     # 2. Synthesize waterfall @kernel body
     body_lines, hoisted_arrays, emitted = _emit_waterfall_body(
-        term, loop_var, strips, dom_lookup, size_lookup, hoist_filter
+        term, loop_var, strips, dom_lookup, size_lookup, hoist_filter, step
     )
     sig_str = _format_param_sig(term.params, scratch_list)
-    source = (
-        f"@kernel\n"
-        f"def {wf_name}(\n"
-        f"{sig_str}\n"
-        f"):\n" + "\n".join(body_lines)
-    )
+    head = f"@kernel\ndef {wf_name}(\n{sig_str}\n):\n"
+    source = head + "\n".join(body_lines)
 
     extra_ns: dict[str, Any] = {}
     fn = getattr(orig_kernel, "fn", None)
@@ -984,7 +1046,10 @@ def tile_waterfall(
 
     # 4. The strips run what the loop ran, in an order its dependences allow
     made = wf_kernel.term
-    record = _strip_record(term, made, emitted, loop_var, widths, extent_str, step)
+    above = SOURCE_STARTS + head.count("\n")
+    record = _strip_record(
+        term, made, emitted, loop_var, widths, extent_str, step, above
+    )
     rewritten(term, made, record)
 
     wf_sched = Schedule(wf_kernel, target=resolved_target)

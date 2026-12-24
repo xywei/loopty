@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import collections
 import itertools
-import os
 import random
 
 import pytest
@@ -15,7 +14,7 @@ import pytest
 from loopty.verify.random_kernels.families import FAMILIES, FITS, family_of, kernel_of
 from loopty.verify.random_kernels.kernels import parts
 from soundness import transforms
-from soundness.check import check, open_queue, report, smallest
+from soundness.check import check, report, smallest
 from soundness.known import expected_failures, known
 
 pytest.importorskip("loopy")
@@ -24,22 +23,6 @@ pytest.importorskip("loopy")
 SEEDS = range(4 * len(FAMILIES))
 #: Of each method, how many accepted steps are run, and how many are tried for it.
 ACCEPTED, TRIED = 3, 80
-
-
-@pytest.fixture(scope="module")
-def queue():
-    cl = pytest.importorskip("pyopencl")
-    with pytest.MonkeyPatch.context() as patch:
-        # the option for PoCL is not for the tests of other files
-        name = "PYOPENCL_BUILD_OPTIONS"
-        patch.setenv(name, os.environ.get(name, ""))
-        try:
-            made = open_queue()
-        except cl.Error as error:
-            pytest.skip(f"no OpenCL device: {error}")
-        if "PoCL 7.0" in made.device.platform.version:
-            pytest.skip("this PoCL has stores run twice under any option: issue 764")
-        yield made
 
 
 def fail(source: str, step: str, device) -> None:
