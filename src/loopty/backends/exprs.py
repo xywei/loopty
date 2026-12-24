@@ -949,7 +949,10 @@ class ExpressionLowerer(Mapper):
         """The body of a sum, converted where numpy adds its terms in more bits."""
         body = self.rec(expr.body)
         promotion = self.lowering.promotion
-        steps = () if promotion is None else promotion.steps(expr)
+        try:
+            steps = () if promotion is None else promotion.of_sum(expr)
+        except ValueError as error:
+            raise LoweringError(str(error)) from None
         for step in steps:
             if step.right is not None:
                 body = self._convert(body, step.right)

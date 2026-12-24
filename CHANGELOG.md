@@ -318,6 +318,14 @@ All notable changes to loopty are recorded here. The format follows
   the loops of the sum in it along.
 - **`certify()` certifies the steps on loops also where a `contract` is among them**, and
   names the `contract` on its own as not certified.
+- **A sum of `where(c, x[j], 0.0)` with `x` in float32 is added up in float32** (#916),
+  as NumPy does. Compiled code added it up in float64. With another number, such as
+  `where(c, x[j], 0.1)`, NumPy's total is a float64 up to the first float32 term and a
+  float32 after it. Compiled code has one type for a total, so it refuses such a sum now
+  and asks for `np.float32(0.1)`.
+- **`sobol_direction_numbers` returns Joe and Kuo's direction numbers** (#792). Dimensions
+  2 to 8 had others, so `sobol_gray_recurrence` gave points that were not the published
+  Sobol sequence.
 
 ## [0.16.0] - 2026-12-23
 

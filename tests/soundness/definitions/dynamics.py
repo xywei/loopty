@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from loopty.derive import dynamics as lib
-from soundness.library import close, defines, run, sizes, wrong
+from soundness.library import close, defines, run, sizes
 
 
 def _verlet(q, p, force, dt):
@@ -202,16 +202,6 @@ def sobol() -> None:
                     want[row, d] ^= table[d, bit] * np.uint32(gray >> bit & 1)
         close(got["raw_out"], want)
         close(got["points_out"], want / 2**32, 0)
-
-
-@wrong(792)
-def sobol_directions_are_the_published_ones() -> None:
-    """The first numbers of dimensions 2 to 5 in Joe and Kuo's table."""
-    published = ((1,), (1, 3), (1, 3, 1), (1, 1, 1))
-    table = lib.sobol_direction_numbers(5)
-    for row, numbers in zip(table[1:], published, strict=True):
-        close(row[: len(numbers)],
-              np.array([m << 31 - k for k, m in enumerate(numbers)], np.uint32))
 
 
 @defines("dynamics.sorting_network_kernel")

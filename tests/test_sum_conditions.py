@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 
+import lanky.prelude
 import lanky.terms
 import numpy as np
 import pytest
@@ -803,3 +804,30 @@ def test_a_bound_that_comes_first_guards_the_reads_after_it(source) -> None:
 
 
 # }}}
+
+
+def test_a_condition_with_and_may_stand_on_its_own_line() -> None:
+    """Python 3.12 compiles it differently there, and lanky read it wrongly (#917)."""
+    try:
+        lanky.terms.sum_(
+            i for i in lanky.prelude.Fin[lanky.terms.Var("n")]
+            if (i > 0) and (i < 3)
+        )
+    except lanky.terms.SymbolicBoolError:
+        pytest.skip("this lanky does not read the condition on Python 3.12")
+
+    @kernel
+    def after_a_positive(
+        x: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[1], Real],
+    ):
+        y[0] = reduce_sum(
+            x[p] for p in x.dom
+            if p > 0 and x[p - 1] > 0.0
+        )
+
+    x = np.array([1.0, 2.0, -3.0, 4.0, 5.0])
+    native, compiled = np.zeros(1), np.zeros(1)
+    after_a_positive(x, native)
+    Schedule(after_a_positive, target="c").compiled()(x=x, y=compiled)
+    assert native[0] == compiled[0] == 2.0 - 3.0 + 5.0
