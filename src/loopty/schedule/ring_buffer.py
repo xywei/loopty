@@ -9,7 +9,12 @@ safety (``0 REFUTED``), and lowers a temporary buffer into either:
   temporaries (``buf_r0, buf_r1, ...``) for ``window <= 4`` with zero array
   indexing and zero modulo overhead.
 - ``mode="modulo"``: a compacted modulo ring buffer ``buf_ring[k % window, ...]``
-  (e.g. reducing ``O(p^3)`` scratch to ``O(p^2)`` or ``O(p)`` to ``O(1)``).
+  (e.g. reducing ``O(p^3)`` scratch to ``O(p^2)`` or ``O(p)`` to ``O(1)``). ``k``
+  counts the steps of the loop, also where the recurrence runs downward, so
+  ``unroll(k, window)`` leaves no modulo.
+
+An array of the caller's keeps every value that the loop stores. Its reads in the
+loop take the value from the window.
 
 Heavy imports (``islpy``, ``pymbolic``, ``lanky``, ``numpy``) remain strictly
 lazy so importing this module preserves Loopty's zero-heavy-import startup
@@ -49,6 +54,8 @@ class _ReadSite:
     min_distance: int
     max_distance: int
     after_write_same_iter: bool
+    #: It reads a start value in front of the loop, before the window moves.
+    before_loop: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,6 +80,8 @@ class RingBufferAnalysis:
     read_sites: tuple[_ReadSite, ...]
     no_clobber_verified: bool
     clobber_witness: str | None = None
+    #: Step ``k`` of the loop stores cell ``stride * k + offset``.
+    offset: Any = 0
 
 
 @dataclass(frozen=True)
@@ -170,6 +179,18 @@ def _collect_stmt_reads(stmt: Stmt, target: str) -> list[tuple[Any, ...]]:
     return reads
 
 
+def _cell_text(array: str, indices: Any) -> str:
+    """A cell as the body of a kernel writes it, ``b[i, k + 2]``."""
+    from lanky.terms import render
+
+    parts = indices if isinstance(indices, tuple) else (indices,)
+    return f"{array}[{', '.join(render(part) for part in parts)}]"
+
+
+def _stmt_text(stmt: Stmt) -> str:
+    return stmt.text or stmt.id
+
+
 def _stmt_order_key(stmt: Stmt, fallback_idx: int) -> tuple[int, ...]:
     return stmt.order if stmt.order else (fallback_idx,)
 
@@ -230,6 +251,23 @@ def _isl_pw_aff_bounds(
         if max_v.is_int():
             hi = int(max_v.to_python())
     return (lo, hi)
+
+
+def _over_sizes(domain: Any, term: Term) -> Any:
+    """``domain`` as an isl set that knows every size of ``term``, none negative.
+
+    A statement such as ``b[p] = 0.0`` runs whatever ``p`` is, so its domain does
+    not mention ``p``, and its index is an expression of ``p``.
+    """
+    import islpy as isl
+
+    from loopty.verify.isl_bridge import as_isl_set
+
+    if not term.sizes:
+        return as_isl_set(domain)
+    said = " and ".join(f"{size} >= 0" for size in term.sizes)
+    sizes = isl.Set(f"[{', '.join(term.sizes)}] -> {{ : {said} }}").params()
+    return as_isl_set(domain).intersect_params(sizes)
 
 
 def _domain_dim_extreme_aff(
@@ -347,7 +385,6 @@ def analyze_ring_buffer(
     from loopty.verify.isl_bridge import (
         aff_from_expr,
         aff_to_expr,
-        as_isl_set,
     )
 
     if window is not None:
@@ -362,8 +399,8 @@ def analyze_ring_buffer(
     if buf in param_names:
         raise IllegalCast(
             f"ring_buffer({buf!r}, {axis!r}): {buf!r} is a caller-visible kernel "
-            "parameter, not a local temporary; ring-buffering would discard "
-            "output cells needed after the kernel returns"
+            "parameter, not a local temporary; the window of an output array is "
+            "made by Schedule.ring_buffer, which keeps its stores"
         )
     if buf not in temp_map:
         raise IllegalCast(
@@ -417,7 +454,7 @@ def analyze_ring_buffer(
     write_c0_expr: Any = None
 
     for w in axis_writers:
-        w_space = as_isl_set(w.domain).get_space()
+        w_space = _over_sizes(w.domain, term).get_space()
         varying_dims: list[tuple[int, int, Any]] = []
         for d, idx_expr in enumerate(w.assignee.indices):
             try:
@@ -465,7 +502,7 @@ def analyze_ring_buffer(
     # k_min and k_last along `axis`.
     union_w_dom: Any = None
     for w in axis_writers:
-        wd = as_isl_set(w.domain)
+        wd = _over_sizes(w.domain, term)
         if union_w_dom is None:
             union_w_dom = wd
         else:
@@ -560,14 +597,15 @@ def analyze_ring_buffer(
 
     for r in reader_stmts:
         r_reads = _collect_stmt_reads(r, buf)
-        r_dom = as_isl_set(r.domain)
+        r_dom = _over_sizes(r.domain, term)
         r_space = r_dom.get_space()
         in_axis = axis in r.inames
         r_ord = _stmt_order_key(r, stmt_idx_map[r.id])
 
-        if not in_axis and r_ord < max_axis_writer_ord:
+        in_front = not in_axis and r_ord < min_axis_writer_ord
+        if not in_axis and not in_front and r_ord < max_axis_writer_ord:
             raise IllegalCast(
-                f"ring_buffer({buf!r}, {axis!r}): statement {r.id!r} reads "
+                f"ring_buffer({buf!r}, {axis!r}): '{_stmt_text(r)}' reads "
                 f"{buf!r} outside loop {axis!r} before the loop completes"
             )
 
@@ -591,6 +629,22 @@ def analyze_ring_buffer(
                 kr_aff = aff_from_expr(r_space, prim.Variable(axis))
                 delta_aff = kr_aff.sub(kw_aff)
                 min_d, max_d = _isl_pw_aff_bounds(r_dom, delta_aff)
+            elif in_front:
+                # A start value, read before the first step: age at that step.
+                if k_min_aff is None:
+                    raise IllegalCast(
+                        f"ring_buffer({buf!r}, {axis!r}): '{_stmt_text(r)}' reads "
+                        f"{buf!r} in front of loop {axis!r}, whose first step has "
+                        "no single place"
+                    )
+                delta_aff = _embed_aff_into_space(k_min_aff, r_space).sub(kw_aff)
+                min_d, max_d = _isl_pw_aff_bounds(r_dom, delta_aff)
+                if min_d is not None and min_d < 1:
+                    raise IllegalCast(
+                        f"ring_buffer({buf!r}, {axis!r}): '{_stmt_text(r)}' reads "
+                        f"{_cell_text(buf, idx_tuple)} in front of loop {axis!r}, "
+                        "which stores it later"
+                    )
             else:
                 # Post-loop read: age relative to k_last!
                 if k_last_aff is None:
@@ -611,15 +665,17 @@ def analyze_ring_buffer(
 
             if min_d is None or max_d is None:
                 raise IllegalCast(
-                    f"ring_buffer({buf!r}, {axis!r}): read of {buf}{idx_tuple!r} "
-                    f"in {r.id!r} has non-bounded lookback distance along {axis!r} "
+                    f"ring_buffer({buf!r}, {axis!r}): read of "
+                    f"{_cell_text(buf, idx_tuple)} in {r.id!r} has "
+                    f"non-bounded lookback distance along {axis!r} "
                     f"(min={min_d}, max={max_d}); cannot compact into a finite "
                     "ring buffer"
                 )
             if min_d < 0:
                 raise IllegalCast(
-                    f"ring_buffer({buf!r}, {axis!r}): read of {buf}{idx_tuple!r} "
-                    f"in {r.id!r} has negative lookback distance ({min_d}) along "
+                    f"ring_buffer({buf!r}, {axis!r}): read of "
+                    f"{_cell_text(buf, idx_tuple)} in {r.id!r} has "
+                    f"negative lookback distance ({min_d}) along "
                     f"{axis!r} (reads a future iteration not yet written)"
                 )
 
@@ -632,18 +688,19 @@ def analyze_ring_buffer(
                 if r.assignee.array == buf:
                     raise IllegalCast(
                         f"ring_buffer({buf!r}, {axis!r}): statement {r.id!r} "
-                        f"reads {buf}{idx_tuple!r} at lookback distance 0 while "
-                        f"writing {buf!r} in the same iteration"
+                        f"reads {_cell_text(buf, idx_tuple)} at lookback distance 0 "
+                        f"while writing {buf!r} in the same iteration"
                     )
                 if r_ord <= max_axis_writer_ord:
                     # Check if r runs before any writer whose domain overlaps r
                     for w in axis_writers:
                         if _stmt_order_key(w, stmt_idx_map[w.id]) >= r_ord:
-                            w_al, r_al = isl.align_two(as_isl_set(w.domain), r_dom)
+                            w_dom = _over_sizes(w.domain, term)
+                            w_al, r_al = isl.align_two(w_dom, r_dom)
                             if not w_al.intersect(r_al).is_empty():
                                 raise IllegalCast(
                                     f"ring_buffer({buf!r}, {axis!r}): statement "
-                                    f"{r.id!r} reads {buf}{idx_tuple!r} at "
+                                    f"{r.id!r} reads {_cell_text(buf, idx_tuple)} at "
                                     f"distance 0 before writer {w.id!r} runs"
                                 )
                 after_write_same = True
@@ -660,6 +717,7 @@ def analyze_ring_buffer(
                     min_distance=min_d,
                     max_distance=max_d,
                     after_write_same_iter=after_write_same,
+                    before_loop=in_front,
                 )
             )
             global_min_dist = (
@@ -677,7 +735,7 @@ def analyze_ring_buffer(
                 f"iteration of loop {axis!r} for pre-loop writers"
             )
         for pw in pre_writers:
-            pw_dom = as_isl_set(pw.domain)
+            pw_dom = _over_sizes(pw.domain, term)
             pw_space = pw_dom.get_space()
             w_aff = aff_from_expr(pw_space, pw.assignee.indices[buf_axis])
             c0_aff_pw = aff_from_expr(pw_space, write_c0_expr)
@@ -708,13 +766,25 @@ def analyze_ring_buffer(
     chosen_window = inferred_window if window is None else window
 
     if chosen_window < inferred_window:
-        worst = max(read_sites, key=lambda rs: rs.max_distance)
+        worst = max(read_sites, key=lambda rs: rs.max_distance, default=None)
+        keeps = (
+            f"and a window of {chosen_window} keeps the {chosen_window} newest "
+            f"ones, 0 to {chosen_window - 1} steps back. The smallest window is "
+            f"{inferred_window}"
+        )
+        if worst is None or worst.max_distance < chosen_window:
+            raise IllegalCast(
+                f"ring_buffer({buf!r}, {axis!r}, window={chosen_window}): a start "
+                f"value of {buf!r} is stored {inferred_window - 1} steps before the "
+                f"first step of the loop, {keeps}"
+            )
+        reader = next(s for s in reader_stmts if s.id == worst.stmt_id)
+        # ``for k in reversed(...)``: the source says k + 2, the term p - 1 - k + 2.
+        counts = f" ({axis} counts the steps from 0)" if stride == -1 else ""
         raise IllegalCast(
             f"ring_buffer({buf!r}, {axis!r}, window={chosen_window}): "
-            f"read of {buf}{worst.indices!r} in statement {worst.stmt_id!r} "
-            f"requires lookback distance {worst.max_distance}, which exceeds "
-            f"window - 1 = {chosen_window - 1} (minimum safe window is "
-            f"{inferred_window})"
+            f"'{_stmt_text(reader)}' reads {_cell_text(buf, worst.indices)}{counts}, "
+            f"which was stored {worst.max_distance} steps back, {keeps}"
         )
 
     no_clobber_ok, witness = _check_isl_no_clobber(
@@ -748,6 +818,7 @@ def analyze_ring_buffer(
         read_sites=tuple(read_sites),
         no_clobber_verified=True,
         clobber_witness=None,
+        offset=write_c0_expr,
     )
 
 
@@ -836,6 +907,7 @@ def _lower_modulo_term(
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Term
+    from loopty.verify.isl_bridge import aff_from_expr, aff_to_expr
 
     buf = analysis.buffer
     w = analysis.chosen_window
@@ -867,26 +939,47 @@ def _lower_modulo_term(
         ragged=(False,) * len(new_axes),
     )
 
-    def _compact_indices(idx_tuple: tuple[Any, ...]) -> tuple[Any, ...]:
+    def _slot(stmt: Stmt, idx_expr: Any) -> Any:
+        """The slot of a cell: the step of the loop that stores it, modulo ``w``.
+
+        Counting steps, and not cells, gives a downward recurrence the slots of an
+        upward one. The constant is made one of ``0, ..., w - 1``.
+        """
+        if w == 1:
+            return 0
+        space = _over_sizes(stmt.domain, term).get_space()
+        step = aff_from_expr(space, idx_expr).sub(
+            aff_from_expr(space, analysis.offset)
+        )
+        if analysis.stride == -1:
+            step = step.neg()
+        ahead = int(step.get_constant_val().to_python())
+        step = step.set_constant_val(ahead % w)
+        return ahead % w if step.is_cst() else prim.Remainder(aff_to_expr(step), w)
+
+    def _compact_indices(stmt: Stmt, idx_tuple: tuple[Any, ...]) -> tuple[Any, ...]:
         out: list[Any] = []
         for d, idx_expr in enumerate(idx_tuple):
             if d in dropped:
                 continue
             if d == buf_axis:
-                out.append(0 if w == 1 else prim.Remainder(idx_expr, w))
+                out.append(_slot(stmt, idx_expr))
             else:
                 out.append(idx_expr)
         return tuple(out) if out else (0,)
 
-    def _replace_sub(idx_tuple: tuple[Any, ...]) -> Any:
-        cidx = _compact_indices(idx_tuple)
-        return prim.Subscript(Var(ring_name), cidx if len(cidx) > 1 else cidx[0])
-
     new_stmts = []
     for stmt in term.stmts:
+
+        def _replace_sub(idx_tuple: tuple[Any, ...], stmt: Stmt = stmt) -> Any:
+            cidx = _compact_indices(stmt, idx_tuple)
+            return prim.Subscript(Var(ring_name), cidx if len(cidx) > 1 else cidx[0])
+
         new_assignee = stmt.assignee
         if stmt.assignee.array == buf:
-            new_assignee = Access(ring_name, _compact_indices(stmt.assignee.indices))
+            new_assignee = Access(
+                ring_name, _compact_indices(stmt, stmt.assignee.indices)
+            )
         else:
             new_a_idx = tuple(
                 _rewrite_expr_subscripts(ix, buf, _replace_sub)
@@ -996,6 +1089,7 @@ def _lower_registers_term(
     import pymbolic.primitives as prim
     from lanky.terms import Var
 
+    from loopty.ir.flow import holds_over
     from loopty.ir.term import (
         Access,
         ArrType,
@@ -1006,7 +1100,7 @@ def _lower_registers_term(
         own_places,
     )
     from loopty.schedule.helpers import IllegalCast
-    from loopty.verify.isl_bridge import aff_from_expr, as_isl_set
+    from loopty.verify.isl_bridge import aff_from_expr
 
     buf = analysis.buffer
     axis = analysis.axis
@@ -1038,7 +1132,8 @@ def _lower_registers_term(
             raise IllegalCast(
                 f"ring_buffer({buf!r}, {axis!r}, mode='registers'): "
                 f"slice along {axis!r} has {total_elems} elements (> "
-                f"{_MAX_REGISTER_SLICE_ELEMS}); use mode='modulo'"
+                f"{_MAX_REGISTER_SLICE_ELEMS}); use mode='modulo' and unroll loop "
+                f"{axis!r} by {w}, which leaves no modulo"
             )
 
     # Every read site must have a single constant lookback distance (min == max)
@@ -1048,11 +1143,14 @@ def _lower_registers_term(
         if rs.min_distance != rs.max_distance:
             raise IllegalCast(
                 f"ring_buffer({buf!r}, {axis!r}, mode='registers'): read of "
-                f"{buf}{rs.indices!r} in {rs.stmt_id!r} has varying lookback "
+                f"{_cell_text(buf, rs.indices)} in {rs.stmt_id!r} has varying lookback "
                 f"distance [{rs.min_distance}, {rs.max_distance}]; "
                 "use mode='modulo'"
             )
-        site_dist[(rs.stmt_id, tuple(str(ix) for ix in rs.indices))] = rs.min_distance
+        # The registers have not moved yet where a start value is read.
+        site_dist[(rs.stmt_id, tuple(str(ix) for ix in rs.indices))] = (
+            rs.min_distance - rs.before_loop
+        )
 
     taken = (
         {n for n, _ in term.params}
@@ -1113,23 +1211,6 @@ def _lower_registers_term(
         else [(0,)]
     )
 
-    init_stmts: list[Stmt] = []
-    for r_idx, rname in enumerate(reg_names):
-        for c_idx, coord in enumerate(slice_coords):
-            init_stmts.append(
-                Stmt(
-                    id=_fresh_sid(f"{rname}_init_{c_idx}"),
-                    inames=outer_inames,
-                    domain=outer_dom,
-                    assignee=Access(rname, coord),
-                    expr=zero_val,
-                    kind="assign",
-                    guard=None,
-                    where=term.where,
-                    order=(*base_prefix, first_axis_slot - 2, r_idx, c_idx),
-                )
-            )
-
     shift_stmts: list[Stmt] = []
     for step_idx, d in enumerate(range(w - 1, 0, -1)):
         dst = reg_names[d]
@@ -1157,7 +1238,7 @@ def _lower_registers_term(
 
         union_w_dom: Any = None
         for aw in axis_writers:
-            wd = as_isl_set(aw.domain)
+            wd = _over_sizes(aw.domain, term)
             union_w_dom = (
                 wd
                 if union_w_dom is None
@@ -1167,7 +1248,7 @@ def _lower_registers_term(
             )
         k_min_aff = _domain_dim_min_aff(union_w_dom, axis)
         w0 = axis_writers[0]
-        w0_space = as_isl_set(w0.domain).get_space()
+        w0_space = _over_sizes(w0.domain, term).get_space()
         w0_aff = aff_from_expr(w0_space, w0.assignee.indices[analysis.buf_axis])
         axis_aff = aff_from_expr(w0_space, prim.Variable(axis))
         from loopty.verify.isl_bridge import aff_to_expr
@@ -1175,7 +1256,7 @@ def _lower_registers_term(
         c0_expr = aff_to_expr(w0_aff.sub(axis_aff.scale_val(analysis.stride)))
         for pid in analysis.pre_writer_ids:
             pw = stmt_by_id[pid]
-            pw_dom = as_isl_set(pw.domain)
+            pw_dom = _over_sizes(pw.domain, term)
             pw_space = pw_dom.get_space()
             wa = aff_from_expr(pw_space, pw.assignee.indices[analysis.buf_axis])
             c0a = aff_from_expr(pw_space, c0_expr)
@@ -1194,6 +1275,49 @@ def _lower_registers_term(
                     f"(age=[{lo_a}, {hi_a}]); use mode='modulo'"
                 )
             pre_writer_reg[pid] = lo_a - 1
+
+    def _stores_everywhere(starts: Sequence[Stmt], coord: tuple[int, ...]) -> bool:
+        """Whether the start values fill a register wherever the loop starts."""
+        import islpy as isl
+
+        left = outer_dom
+        for pw in starts:
+            at = _over_sizes(pw.domain, term)
+            if pw.guard is not None and not holds_over(pw.guard, pw.inames, at):
+                continue
+            if rem_axes:
+                for d, value in zip(rem_axes, coord, strict=True):
+                    index = aff_from_expr(at.get_space(), pw.assignee.indices[d])
+                    fixed = isl.Aff.zero_on_domain(index.get_domain_space())
+                    at = at.intersect(index.eq_set(fixed.add_constant_val(value)))
+            for name in pw.inames:
+                if name not in outer_inames:
+                    k = at.find_dim_by_name(isl.dim_type.set, name)
+                    at = at.project_out(isl.dim_type.set, k, 1)
+            left = left.subtract(at)
+        return bool(left.is_empty())
+
+    init_stmts: list[Stmt] = []
+    for r_idx, rname in enumerate(reg_names):
+        if 0 < r_idx == w - 1:
+            continue  # the registers move before this one is read
+        started = [stmt_by_id[p] for p, reg in pre_writer_reg.items() if reg == r_idx]
+        for c_idx, coord in enumerate(slice_coords):
+            if _stores_everywhere(started, coord):
+                continue
+            init_stmts.append(
+                Stmt(
+                    id=_fresh_sid(f"{rname}_init_{c_idx}"),
+                    inames=outer_inames,
+                    domain=outer_dom,
+                    assignee=Access(rname, coord),
+                    expr=zero_val,
+                    kind="assign",
+                    guard=None,
+                    where=term.where,
+                    order=(*base_prefix, first_axis_slot - 2, r_idx, c_idx),
+                )
+            )
 
     def _slice_indices(idx_tuple: tuple[Any, ...]) -> tuple[Any, ...]:
         if not rem_axes:
@@ -1331,6 +1455,164 @@ def _lower_registers_term(
     return new_term, reg_names
 
 
+def _without_settled_guards(term: Term) -> Term:
+    """``term`` without the conditions that hold wherever their statement runs.
+
+    ``if n >= m + 2`` is where the loop over ``n`` starts. Asked again at each step,
+    it makes the C compiler plan for a step that stores nothing, and then it keeps
+    the window in memory.
+    """
+    from loopty.ir.flow import holds_over
+
+    return dataclasses.replace(
+        term,
+        stmts=tuple(
+            dataclasses.replace(stmt, guard=None)
+            if stmt.guard is not None
+            and holds_over(stmt.guard, stmt.inames, _over_sizes(stmt.domain, term))
+            else stmt
+            for stmt in term.stmts
+        ),
+    )
+
+
+def _with_window_copy(term: Term, buf: str, axis: str) -> tuple[Term, str]:
+    """``term`` with each value that loop ``axis`` stores in ``buf`` stored twice.
+
+    ``buf`` is an array of the caller's. The start values and the values of the loop
+    go into a new array first, and from there into ``buf``. The loop reads the new
+    array, which :func:`_lower_registers_term` or :func:`_lower_modulo_term` then
+    makes small. isl decides that every value the loop reads from ``buf`` is one of
+    those: one that the caller stored, or that is stored after the loop, is not.
+    """
+    from lanky.terms import Var
+
+    from loopty.ir.flow import statement_accesses
+    from loopty.ir.term import Access, ArrType, numbered, own_places
+    from loopty.schedule import rewrites
+    from loopty.schedule.helpers import IllegalCast
+    from loopty.schedule.nest import settled_nest_of
+
+    step = f"ring_buffer({buf!r}, {axis!r})"
+    at = {stmt.id: k for k, stmt in enumerate(term.stmts)}
+    writers = [s for s in term.stmts if s.assignee.array == buf]
+    inside = [s for s in writers if axis in s.inames]
+    if not inside:
+        raise IllegalCast(
+            f"{step}: {buf!r} is an array of the caller's, and nothing in loop "
+            f"{axis!r} stores into it, so no recurrence of {buf!r} runs there"
+        )
+    first = min(_stmt_order_key(s, at[s.id]) for s in inside)
+    copied = [
+        s for s in writers if axis in s.inames or _stmt_order_key(s, at[s.id]) < first
+    ]
+    for stmt in copied:
+        if stmt.kind != "assign":
+            raise IllegalCast(
+                f"{step}: '{_stmt_text(stmt)}' adds to {buf!r}, an array of the "
+                "caller's; a window needs the whole value stored at once"
+            )
+        if stmt.guard is not None and _collect_reads(stmt.guard, buf):
+            raise IllegalCast(
+                f"{step}: '{_stmt_text(stmt)}' runs under a condition on {buf!r}; "
+                "keep the recurrence in an array of the kernel's own"
+            )
+
+    nest = settled_nest_of(term)
+    moved = {
+        s.id for s in term.stmts if axis in s.inames and _collect_stmt_reads(s, buf)
+    }
+    for stmt in term.stmts:
+        if stmt.id not in moved:
+            continue
+        for access in statement_accesses(stmt, term):
+            if access[0] != buf or access[2] == "write":
+                continue
+            found = nest.sources(stmt, access)
+            points = _over_sizes(access[4], term)
+            if found is None or not points.is_subset(found.domain()):
+                raise IllegalCast(
+                    f"{step}: '{_stmt_text(stmt)}' reads "
+                    f"{_cell_text(buf, access[1])}, and isl does not show that the "
+                    f"kernel stored it before. {buf!r} is an array of the caller's, "
+                    "and the window would miss what the caller put there. Store the "
+                    f"start values in front of loop {axis!r}"
+                )
+            others = found.intersect_domain(points).range()
+            for writer in copied:
+                others = others.subtract(nest.embed(writer.id).range())
+            if not others.is_empty():
+                raise IllegalCast(
+                    f"{step}: '{_stmt_text(stmt)}' reads "
+                    f"{_cell_text(buf, access[1])}, which a statement after loop "
+                    f"{axis!r} may have changed, and the window would miss that"
+                )
+
+    taken = (
+        {n for n, _ in term.params}
+        | {n for n, _ in term.temporaries}
+        | {n for n, _ in term.tables}
+        | set(term.sizes)
+    )
+    copy = _fresh_name(f"{buf}_window", taken)
+    ids = set(at)
+
+    def read(idx_tuple: tuple[Any, ...]) -> Any:
+        import pymbolic.primitives as prim
+
+        return prim.Subscript(
+            Var(copy), idx_tuple if len(idx_tuple) > 1 else idx_tuple[0]
+        )
+
+    def from_copy(expr: Any) -> Any:
+        return _rewrite_expr_subscripts(expr, buf, read)
+
+    stmts: list[Stmt] = []
+    places: list[list[tuple[float, ...]]] = []
+    again = {stmt.id for stmt in copied}
+    for stmt in term.stmts:
+        *outer, last = own_places(stmt)
+        if stmt.id in moved:
+            stmt = dataclasses.replace(
+                stmt,
+                assignee=Access(
+                    stmt.assignee.array,
+                    tuple(from_copy(index) for index in stmt.assignee.indices),
+                ),
+                expr=from_copy(stmt.expr),
+                guard=None if stmt.guard is None else from_copy(stmt.guard),
+                lets=tuple(from_copy(let) for let in stmt.lets),
+            )
+        if stmt.id in again:
+            indices = stmt.assignee.indices
+            stmts.append(
+                dataclasses.replace(
+                    stmt,
+                    id=_fresh_name(f"{stmt.id}_window", ids),
+                    assignee=Access(copy, indices),
+                )
+            )
+            places.append([*outer, (*last, 0)])
+            stmt = dataclasses.replace(stmt, expr=read(indices), lets=())
+        stmts.append(stmt)
+        places.append([*outer, (*last, 1)])
+
+    typ = dict(term.params)[buf]
+    new = dataclasses.replace(
+        term,
+        stmts=numbered(stmts, places),
+        temporaries=(
+            *term.temporaries,
+            (copy, ArrType(axes=typ.axes, dtype=typ.dtype, ragged=typ.ragged)),
+        ),
+        scratch=(*term.scratch, copy),
+    )
+    record = rewrites.replaced(
+        term, new, step, f"every value read from {buf} was stored in {copy} before it"
+    )
+    return rewrites.rewritten(term, new, record), copy
+
+
 def ring_buffer_schedule(
     schedule: Schedule,
     buf: str | Any,
@@ -1364,33 +1646,42 @@ def ring_buffer_schedule(
     buf_name = _resolve_buf_name(buf)
     axis_name = _resolve_axis_name(axis)
 
-    analysis = analyze_ring_buffer(schedule._term, buf_name, axis_name, window=window)
+    term, kept_name = schedule._term, buf_name
+    is_output = buf_name in {name for name, _ in term.params}
+    if is_output:
+        term, kept_name = _with_window_copy(term, buf_name, axis_name)
+
+    analysis = analyze_ring_buffer(term, kept_name, axis_name, window=window)
 
     if mode == "registers":
-        new_term, reg_names = _lower_registers_term(schedule._term, analysis)
+        new_term, reg_names = _lower_registers_term(term, analysis)
         ring_name = ""
     else:
-        new_term, ring_name = _lower_modulo_term(schedule._term, analysis)
+        new_term, ring_name = _lower_modulo_term(term, analysis)
         reg_names = ()
 
-    old_ids = {stmt.id for stmt in schedule._term.stmts}
+    new_term = _without_settled_guards(new_term)
+
+    old_ids = {stmt.id for stmt in term.stmts}
     added = {
         stmt.id: (
             rewrites.Added("the registers move on by one iteration", copy=True)
-            if stmt.id.startswith(f"{buf_name}_shift_")
+            if stmt.id.startswith(f"{kept_name}_shift_")
             else rewrites.Added("a register nothing was stored into yet")
         )
         for stmt in new_term.stmts
         if stmt.id not in old_ids
     }
     record = rewrites.kept(
-        schedule._term,
+        term,
         new_term,
         f"ring_buffer({buf_name!r}, {axis_name!r})",
         added,
-        contracted=((buf_name, reg_names or (ring_name,)),),
+        contracted=((kept_name, reg_names or (ring_name,)),),
     )
-    rewrites.rewritten(schedule._term, new_term, record, schedule=schedule)
+    # A refusal names instances of the schedule's own term, if it is that one.
+    shown = None if is_output else schedule
+    rewrites.rewritten(term, new_term, record, schedule=shown)
     checked = rewrites.evidence_of(new_term).facts
 
     storage_desc = (
@@ -1406,6 +1697,7 @@ def ring_buffer_schedule(
             f"(window={analysis.chosen_window}, lookback=[{analysis.min_distance}, "
             f"{analysis.max_distance}]) has 0 clobbers "
             f"({len(checked)} ISL obligations, 0 refuted)"
+            + (f"; every value is still stored in {buf_name}" if is_output else "")
         ),
         term=None,
         status=Status.DECIDED,

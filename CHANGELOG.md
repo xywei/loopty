@@ -102,6 +102,14 @@ All notable changes to loopty are recorded here. The format follows
   runs a plain loop. A kernel that means something else is refused: `the sum is taken in
   int16, as NumPy does for these numbers, and vpdpbusd adds in int32.`
 
+- **A recurrence of short memory runs downward, and keeps a few values** (#934, #719,
+  `docs/recurrences.md`). `for k in reversed(c.dom)` and `reversed(Fin.loop(n))` run a
+  loop from the last index to the first. `Schedule.ring_buffer` takes it, takes start
+  values stored in front of the loop, and takes an output array, which keeps every
+  value. A window that is too short is refused with the read that breaks it. Slots
+  count the steps of the loop, so `unroll(k, window)` leaves no modulo, also for a
+  downward loop. Whether a recurrence is stable is not checked.
+
 ### Changed
 
 - **The front pages start with the product** (README, `docs/index.md`,
@@ -233,6 +241,8 @@ All notable changes to loopty are recorded here. The format follows
   fp64 and then rounded to fp32, which lost all but the first. The error was `4.4e-8` for
   each whole period taken off: `1.4e-4` at `x = 5000`. The parts are split in the type of the
   output now. The numbers for fp64 did not change.
+- **`ring_buffer` works with start values at `p` and `p + 1`** (#934). It stopped with
+  `UnknownVariableError` where a size stood only in the index of a start value.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
   `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
   It ended with isl's `unbounded optimum`.
