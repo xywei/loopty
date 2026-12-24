@@ -37,6 +37,14 @@ All notable changes to loopty are recorded here. The format follows
   products. The step also works on a kernel for CUDA, where a complex array has no
   type. The parameters of a call by position are those of the kernel you wrote, one
   for each complex array; the longer list of real arrays still works.
+- **`Schedule.quantize_storage(k.w, "fp16", scale="per_row")` keeps an input in fp16,
+  bf16 or int8** (#860, `docs/quantize-storage.md`) and reads it as a float. The kernel
+  stays as it is, and the call takes `w`, or `schedule.store(w=w)` made once. The scales
+  of fp16 and bf16 are powers of two, so only the rounding to 16 bits changes a number,
+  and `facts()` and `precision_report()` bound it. Rows of zeros, subnormals and
+  infinities are kept; a number that would become an infinity is refused.
+- **The C targets read `np.float16` arrays** (#860), and `loopty.math.from_bf16` reads
+  the bits of a bfloat16 on every target.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.

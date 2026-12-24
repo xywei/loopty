@@ -86,6 +86,24 @@ def array_dtype(term: Term, name: str, sort: Any) -> np.dtype:
     return dtype
 
 
+class HalfRegistry:
+    """A registry of C types where ``numpy.float16`` has the name ``half``."""
+
+    def __init__(self, wrapped: Any, half: str) -> None:
+        self.wrapped_registry = wrapped
+        self.half = half
+
+    def dtype_to_ctype(self, dtype: Any) -> str:
+        if (isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16) or (
+            isinstance(dtype, np.dtype) and dtype == np.float16
+        ):
+            return self.half
+        return self.wrapped_registry.dtype_to_ctype(dtype)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped_registry, name)
+
+
 class _HostCodeWithoutConditionals(CFamilyASTBuilder):
     """The host code of :class:`InProcessCTarget`, which holds no ``if``."""
 
@@ -116,6 +134,19 @@ class _CExpressions(NumpyArithmetic, ExpressionToCExpressionMapper):
                 if any(a is not b for a, b in zip(index, wide, strict=True)):
                     expr = prim.Subscript(expr.aggregate, wide)
         return super().map_subscript(expr, type_context)
+
+    def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
+        """A cell, converted to ``float`` where the array holds ``float16``."""
+        from loopy.codegen import SeenFunction
+
+        cell = super().make_subscript(array, base_expr, subscript)
+        if getattr(array.dtype, "numpy_dtype", None) != np.float16:
+            return cell
+        self.codegen_state.seen_functions.add(SeenFunction(
+            "loopty_from_fp16", "loopty_from_fp16_uint16",
+            (array.dtype,), (NumpyType(np.float32),),
+        ))
+        return prim.Variable("loopty_from_fp16_uint16")(cell)
 
     def _map_integer_div_operator(self, name: str, *rest: Any) -> Any:
         """loopy's rounding quotient, whose function took a counter as an ``int``.
@@ -602,6 +633,17 @@ class _CCode(CASTBuilder):
     def preamble_generators(self) -> Any:
         return [*super().preamble_generators(), numpy_arithmetic_preambles]
 
+    def emit_assignment(self, codegen_state: Any, insn: Any) -> Any:
+        for name in insn.assignee_var_names():
+            dtype = codegen_state.kernel.get_var_descriptor(name).dtype
+            if getattr(dtype, "numpy_dtype", None) == np.float16:
+                raise LoweringError(
+                    f"the kernel stores into {name}, which is float16: the C target "
+                    "reads float16 arrays and does not store them; make "
+                    f"{name} float32"
+                )
+        return super().emit_assignment(codegen_state, insn)
+
     def emit_sequential_loop(
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
     ):
@@ -1080,6 +1122,11 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
 
 class _LooptyCudaCode(_BaseCudaCode):
     """CUDA AST builder with NumPy arithmetic, warp-shuffle, and FP16 conversion."""
+
+    @property
+    def known_callables(self) -> Any:
+        name = "loopty_from_bf16"
+        return super().known_callables | {name: intrinsic_callables(opencl=False)[name]}
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CudaExpressions(codegen_state)

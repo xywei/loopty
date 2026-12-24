@@ -299,6 +299,9 @@ PLANTED: dict[str, Pair] = {
     "split": Pair(
         *_ORDER, _INSIDE_OUT, "illegal",
     ),
+    "quantize_storage": Pair(
+        "i", "i + 1", BOUND, "s.quantize_storage(k.x, scale=None)", "x_fp16[i + 1]",
+    ),
     "split_complex": Pair(
         "i", "i + 1", BOUND.replace("Real", "np.complex128"), "s.split_complex()",
         "x_re[i + 1]",

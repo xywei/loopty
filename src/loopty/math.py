@@ -19,7 +19,7 @@ __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
     "bessel_j", "bessel_y", "bit_and", "bit_or", "bit_xor", "cast", "ceil", "clz",
     "conj", "cos", "cosh", "erf", "erfc", "exp", "exp1", "exp2", "expm1", "floor",
-    "fmax", "fmin", "hypot", "imag", "integer_power", "ipow", "isfinite", "let",
+    "fmax", "fmin", "from_bf16", "hypot", "imag", "integer_power", "ipow", "isfinite", "let",
     "log", "log1p", "log2", "log10", "lshift", "popcount", "pow", "real", "rint",
     "rshift", "sin", "sinh", "sqrt", "tan", "tanh", "where",
 ]
@@ -185,6 +185,14 @@ def clz_native(x: Any) -> Any:
     return np.int32(bits - (int(x) & mask).bit_length())
 
 
+def from_bf16_native(x: Any) -> Any:
+    """The float32 number whose bfloat16 bits a uint16 ``x`` holds."""
+    bits = np.asarray(x)
+    if bits.dtype != np.uint16:
+        raise TypeError(f"from_bf16 takes the bits as a uint16, not {bits.dtype}")
+    return (bits.astype(np.uint32) << np.uint32(16)).view(np.float32)[()]
+
+
 def _real_part(x: Any) -> Any:
     """``numpy.real``: the real part, as a plain function a claim's check copies."""
     try:
@@ -230,6 +238,7 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "rshift": rshift_native,
     "popcount": popcount_native,
     "clz": clz_native,
+    "from_bf16": from_bf16_native,
     "log2": np.log2,
     "log10": np.log10,
     "floor": np.floor,
@@ -657,6 +666,11 @@ def popcount(a: Any) -> Any:
 def clz(a: Any) -> Any:
     """Count leading zero bits of fixed-width integer ``a`` (width when ``a == 0``)."""
     return _applied_bitwise("clz", a)
+
+
+def from_bf16(bits: Any) -> Any:
+    """The float32 number that the 16 bits of a bfloat16 mean, given as a uint16."""
+    return _applied_bitwise("from_bf16", bits)
 
 
 def isfinite(x: Any) -> Any:

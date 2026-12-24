@@ -4100,6 +4100,10 @@ def schedule_precision_report(schedule: Any) -> PrecisionReport:
             dt = _compiled_param_dtype(typ)
             arr_specs[name] = get_precision_spec(dt if dt is not None else np.float64)
 
+    stored = getattr(schedule, "_storage_metas", ())
+    for meta in stored:  # bfloat16 and int8 numbers are kept in an integer dtype
+        arr_specs[meta.names[0]] = meta.spec
+
     primary_spec = (
         min(arr_specs.values(), key=lambda s: (s.mantissa_bits, s.storage_bits))
         if arr_specs
@@ -4137,6 +4141,10 @@ def schedule_precision_report(schedule: Any) -> PrecisionReport:
         per_block_scale=False,
         error_model="worst_case",
     )
+    if stored:
+        stage_report = replace(
+            stage_report, facts=(*stage_report.facts, *(meta.fact for meta in stored))
+        )
     return PrecisionReport(
         name=owner,
         target=schedule.target,
