@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-from loopty import Arr, IllegalCast, Schedule, dims, kernel, reduce_sum
+from loopty import Arr, Fin, IllegalCast, Schedule, dims, kernel, reduce_sum
 from loopty.backends.executor import emit_code
 from loopty.schedule import tensor_core
 from loopty.verify.tcb_gate import UnsupportedTemplateLowering
@@ -103,6 +103,24 @@ def test_an_int64_array_gets_the_int32_sum_as_in_the_kernel() -> None:
     s.compiled()(a=a, b=b, c=plain)
     s.use_tensor_core(knl.c).compiled()(a=a, b=b, c=fast)
     assert plain[0, 0] == fast[0, 0] == _wrapped(a, b)[0, 0]
+
+
+def test_a_sum_over_a_part_of_a_row() -> None:
+    @kernel
+    def shifted(a: Arr[m, k, np.uint8], b: Arr[k, np.int8], c: Arr[m, np.int32]):
+        for i in c.dom:
+            c[i] = reduce_sum(
+                (I32(0) + a[i, r + 2]) * (I32(0) + b[r]) for r in Fin[k - 2]
+            )
+
+    s = Schedule(shifted, target="c").assume(shifted.k >= 2)
+    run = s.use_tensor_core(shifted.c).compiled()
+    rng = np.random.default_rng(8)
+    for terms in (2, 3, 66, 90, 300):
+        a, b = _bytes(rng, (3, terms), np.uint8), _bytes(rng, (terms,), np.int8)
+        fast = np.zeros(3, np.int32)
+        run(a=a, b=b, c=fast)
+        assert np.array_equal(fast, _wrapped(a[:, 2:], b[None, :terms - 2])[:, 0])
 
 
 def test_loop_steps_before_and_after() -> None:

@@ -199,7 +199,7 @@ def _length(entry: Any, inames: frozenset[str], over: str) -> tuple[Any, str]:
 
     around, inside = outer(around), outer(inside)
     # What the kernel knows of the outer loops, which now are parameters.
-    known = around.params() if around.dim(isl.dim_type.set) else around.params()
+    known = around.params()
     last = inside.dim_max(0).add_constant_val(1).coalesce()
     if last.n_piece() != 1:
         return None, f"{over} ends in different ways for different values of the loops"
