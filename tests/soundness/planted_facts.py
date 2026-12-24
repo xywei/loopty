@@ -261,6 +261,17 @@ def _ring(wrong: bool) -> list:
         stages=1 if wrong else 2, pending=1, release_policy="retired")))]
 
 
+def _barriers(wrong: bool) -> list:
+    """The barriers of the Hopper attention kernel, or without the real arrival."""
+    from loopty.backends.cuda.tma_wgmma import fa3_protocol
+    from loopty.verify import mbarrier
+
+    protocol = fa3_protocol(2)
+    if wrong:
+        protocol = protocol.change("producer", lambda r: replace(r, body=r.body[:-1]))
+    return [mbarrier.check(protocol).fact]
+
+
 # }}}
 
 
@@ -377,6 +388,7 @@ PLANTED: dict[str, Case] = {
     "swizzle-layout": _of_step("swizzle_local"),
     "tabulation-table": _of_step("tabulate"),
     "tma-ring-safety": _ring,
+    "mbarrier-protocol": _barriers,
     "trace": _trace,
     "warp-specialize": _of_step("warp_specialize"),
     "waterfall-partition": _of_step("tile_waterfall"),
