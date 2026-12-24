@@ -70,7 +70,7 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("CC", raising=False)
     monkeypatch.setattr(wasm, "detect_wasm_toolchain", lambda: None)
     monkeypatch.setattr(known_faults, "opencl_devices", lambda: ([], "done"))
-    monkeypatch.setattr(standalone, "RUN_LIMIT", 1.0)
+    monkeypatch.setattr(standalone, "RUN_LIMIT", 3.0)
     monkeypatch.setattr(who_is_at_fault, "QUICK_LIMIT", 0.5)
     monkeypatch.setattr(who_is_at_fault, "SHRINK_LIMIT", 5.0)
     here = tmp_path / "here"
@@ -345,7 +345,65 @@ def real() -> CTool:
     return CTool("the compiler", "gcc", path)
 
 
-def test_loopty_is_at_fault_when_the_sanitizers_say_so(real: CTool) -> None:
+def _slow_sanitizers(folder: Path, real: CTool, seconds: float) -> CTool:
+    """The compiler, whose programs with sanitizers take ``seconds`` more."""
+    path = folder / "slow"
+    path.write_text(f"""#!/bin/sh
+'{real.path}' "$@" || exit
+case "$*" in *-fsanitize=*) ;; *) exit;; esac
+for arg; do [ "$last" = -o ] && built="$arg"; last="$arg"; done
+mv "$built" "$built.real"
+printf '#!/bin/sh\nsleep {seconds}; exec "$0.real"\n' > "$built"
+chmod +x "$built"
+""")
+    path.chmod(0o755)
+    return CTool("the slow compiler", "gcc", str(path))
+
+
+def test_the_sanitizers_get_more_time_than_the_other_runs(
+    real: CTool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(standalone, "RUN_LIMIT", 20.0)
+    if real.run(_program(SUM), who_is_at_fault._SANITIZE).state != "done":
+        pytest.skip("no sanitizers here")
+    slow = _slow_sanitizers(tmp_path, real, 2 * who_is_at_fault.QUICK_LIMIT)
+    program = _program(SUM.replace("i < n", "i <= n + 20"))
+    fault = find(slow, program, ["-O3"], _seven, kernel="f")
+    assert fault.whose == "loopty"
+    assert "has an error: " in fault.sentence
+
+
+def test_a_fault_says_when_the_sanitizers_did_not_finish(
+    real: CTool, tmp_path: Path
+) -> None:
+    if real.run(_program(SUM), who_is_at_fault._SANITIZE).state == "not built":
+        pytest.skip("no sanitizers here")
+    slow = _slow_sanitizers(tmp_path, real, 60)
+    late = (
+        " The sanitizers of the slow compiler did not finish in time, so an error in "
+        "loopty's C is not ruled out."
+    )
+    fault = find(slow, _program(SUM), ["-O3"], _seven, kernel="f")
+    assert fault.whose == "unknown"
+    assert fault.sentence == (
+        "the slow compiler gave a wrong result for f once, and a right one when it was "
+        "tried again." + late
+    )
+    # wrong with optimization alone
+    code = SUM.replace("  y[0] = s;", """\
+#ifdef __OPTIMIZE__
+  s = 8;
+#endif
+  y[0] = s;""")
+    fault = find(slow, _program(code), ["-O3"], _seven, kernel="f")
+    assert fault.whose == "compiler"
+    assert fault.sentence.endswith(" at -O0 and 8 at -O3." + late)
+
+
+def test_loopty_is_at_fault_when_the_sanitizers_say_so(
+    real: CTool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(standalone, "RUN_LIMIT", 20.0)
     program = _program(SUM.replace("i < n", "i <= n + 20"))
     probe = real.run(_program(SUM), who_is_at_fault._SANITIZE)
     if probe.state != "done":

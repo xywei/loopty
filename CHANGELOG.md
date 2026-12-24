@@ -252,6 +252,12 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`assume`, `specialize_when`, `fast_path` and `tile_sums` work on loopy's main branch
+  again.** `assume` ended with a `DeprecationWarning` of loopy where such warnings are
+  errors, and `tile_sums` with an `AttributeError`.
+- **A slow machine no longer hides an error in loopty's own C from `cross_check`.** The run
+  with the sanitizers was stopped after 3 seconds, as if they had nothing to say. It has
+  20 seconds now, and the message says when they did not finish.
 - **`cody_waite` was wrong for a `float32` output.** The parts of the period were split in
   fp64 and then rounded to fp32, which lost all but the first. The error was `4.4e-8` for
   each whole period taken off: `1.4e-4` at `x = 5000`. The parts are split in the type of the
