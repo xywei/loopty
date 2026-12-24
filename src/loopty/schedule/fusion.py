@@ -757,7 +757,9 @@ def _pw_aff_to_py(pw: isl.PwAff) -> str | None:
     # Replace ISL floor(...) with //
     inner = re.sub(r"floor\(([^/]+)/(\d+)\)", r"((\1) // \2)", inner)
     # and its 2n with 2*n
-    return re.sub(r"\b(\d+)([A-Za-z_(])", r"\1*\2", inner)
+    inner = re.sub(r"\b(\d+)([A-Za-z_(])", r"\1*\2", inner)
+    # a remainder, or a floor of a floor, is not Python as isl writes it
+    return None if re.search(r"\bfloor\b|\bmod\b", inner) else inner
 
 
 def _plus_one_expr(hi_incl: str) -> str:
@@ -838,12 +840,18 @@ def _render_expr(
     *,
     dom_lookup: Mapping[str, str] | None = None,
     size_lookup: Mapping[str, str] | None = None,
+    loops: Mapping[str, str] | None = None,
 ) -> str:
-    """Render a Loopty/pymbolic/lanky expression into clean Python source."""
+    """Render a Loopty/pymbolic/lanky expression into clean Python source.
+
+    ``loops`` has the text of each loop around ``expr`` that is written in another way
+    than by its name. The range of a sum is an isl set, where it still has its name.
+    """
     from loopty.ir.term import Access, Difference, Reduction
 
     dom_lkp = dom_lookup or {}
     sz_lkp = size_lookup or {}
+    range_lkp = {**sz_lkp, **(loops or {})}
 
     def rec(node: Any) -> str:
         if isinstance(node, numbers.Number | bool | np.bool_ | np.generic):
@@ -880,7 +888,7 @@ def _render_expr(
                 lo, hi_excl = _isl_dim_bounds(points, offset + k)
                 last = k + 1 == len(node.inames)
                 if hi_excl is not None and (lo == "0" or not last):
-                    it = _resolve_loop_iterable(hi_excl, dom_lkp, sz_lkp)
+                    it = _resolve_loop_iterable(hi_excl, dom_lkp, range_lkp)
                 else:
                     raise FusionError(
                         f"cannot reconstruct reduction loop bound for {vname!r} "
@@ -1000,6 +1008,9 @@ def _render_expr(
 
 
 _SYNTH_COUNTER = itertools.count(1)
+_SOURCE_HEAD = "from __future__ import annotations\n\n"
+#: How many lines are before the source of a kernel that is written as text.
+SOURCE_STARTS = _SOURCE_HEAD.count("\n")
 
 
 def _format_param_sig(
@@ -1177,7 +1188,7 @@ def _compile_kernel_from_source(
 
         ns["Scratch"] = Scratch
 
-    full_src = f"from __future__ import annotations\n\n{source}\n"
+    full_src = f"{_SOURCE_HEAD}{source}\n"
     filename = f"<loopty:{fn_name}:{next(_SYNTH_COUNTER)}>"
     linecache.cache[filename] = (
         len(full_src),

@@ -134,6 +134,21 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **A condition on an outer loop compiles beside other loops** (#783), such as
+  `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
+  It ended with isl's `unbounded optimum`.
+- **A sum over `Fin[i]` compiles beside a statement with a condition, and after `fuse`**
+  (#784). It ended with loopy's `CannotBranchDomainTree`.
+- **`fuse` works on a loop with an `if` and an `else` where one branch holds a sum**
+  (#787). It ended with loopy's `VariableAccessNotOrdered`.
+- **`running` and `split_reduce` work on a sum under a condition** (#788), also under one
+  that reads an array. The new statements lost the condition on the outer loop, and the
+  step was refused with a message that made no sense.
+- **`tile_waterfall` takes loops and sums whose range grows with the tiled loop** (#780),
+  such as `for j in Fin[i + 1]`, and conditions on the loop. The strips it wrote named a
+  loop they did not have, or were not valid Python. It also reads an array that the same
+  statement writes in every lane now, and no longer before the strip. A range it cannot
+  write is refused by name.
 - **`loopty.math.fmin` and `fmax` say that the sign of a zero is not fixed** (#837, #797)
   where both numbers are zero. NumPy's own sign depends on the CPU. The numbers a kernel
   gives have not changed. `exact` still compares bits, so it can tell the two zeros apart.

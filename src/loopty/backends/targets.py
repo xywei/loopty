@@ -861,7 +861,9 @@ class _ReadDeclining:
 
     def preprocess(self, kernel: Any) -> Any:
         require_active(repr(kernel.name))
-        return super().preprocess(kernel)
+        from loopty.backends.preprocess import prepared
+
+        return prepared(super().preprocess(kernel))
 
     def pre_codegen_entrypoint_check(self, kernel: Any, callables_table: Any) -> None:
         require_active(repr(kernel.name))

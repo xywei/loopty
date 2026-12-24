@@ -2157,12 +2157,17 @@ def _depth_cuts(
     return {key: frozenset(value) for key, value in cuts.items()}
 
 
-def _outer_part(domain: isl.Set, keep: int) -> isl.Set:
-    """``domain`` over its first ``keep`` dimensions: the loops outside the rest."""
+def _outer_part(domain: isl.Set, keep: int, exactly: bool = False) -> isl.Set:
+    """``domain`` over its first ``keep`` dimensions: the loops outside the rest.
+
+    It keeps the constraints on those loops alone, unless ``exactly`` is asked.
+    """
     total = domain.dim(isl.dim_type.set)
     if keep >= total:
         return domain
     inner = total - keep
+    if exactly:
+        return domain.project_out(isl.dim_type.set, keep, inner)
     dropped = (
         domain.drop_constraints_involving_dims(isl.dim_type.set, keep, inner)
         .project_out(isl.dim_type.set, keep, inner)
@@ -2177,6 +2182,7 @@ def _statement_domains(
     stmt: Stmt,
     ragged_bounds: Mapping[str, tuple[str, str]],
     cuts: frozenset[int] = frozenset(),
+    exactly: bool = False,
 ) -> list[isl.Set]:
     """The domains a statement contributes, one per stretch of its loop nest."""
     inames = tuple(stmt.inames)
@@ -2194,7 +2200,7 @@ def _statement_domains(
     out: list[isl.Set] = []
     start = 0
     for end in ends:
-        stretch = _outer_part(full, end + 1)
+        stretch = _outer_part(full, end + 1, exactly)
         # A row length whose row is not one of these loops at all is forgotten
         # too: no loop around this statement assigns it.
         stretch = _forget_params(
@@ -2624,6 +2630,8 @@ def lower_generic(
 
     #: The domains each statement contributed, kept so that a statement whose
     own_domains: dict[str, list[isl.Set]] = {}
+    #: The same loops with every bound their statements give them.
+    exact_domains: list[isl.Set] = []
     #: Each instruction that computes a sum of a statement once, before it
     sum_statements: dict[str, str] = {}
     #: Instruction id that computes each hoisted shared reduction temporary.
@@ -2646,6 +2654,9 @@ def lower_generic(
             and isinstance(target_type.domain, Union)
         )
         own_domains[_sanitize(stmt.id)] = list(mine)
+        exact_domains += _statement_domains(
+            loop_stmt, ragged_bounds, cuts[stmt.id], exactly=True
+        )
         if zeroes_union:
             # Independently sized pieces need not form one convex loop.
             for points in mine:
@@ -3030,7 +3041,7 @@ def lower_generic(
         insns = count_insns + insns
 
     insns = _hoist_lets(insns, term, builder, insn_ids, own_domains, sum_statements)
-    merged = _nest_domains(_merge_domains(domains))
+    merged = _nest_domains(_bounded(_merge_domains(domains), exact_domains))
     merged = _detach_branching_domains(merged, insns, set(ragged_bounds))
     _refuse_redefined_inames(merged, term)
     insns = _restore_narrower_domains(insns, own_domains, merged)
@@ -3337,6 +3348,24 @@ def _merge_domains(domains: Sequence[isl.Set]) -> list[isl.Set]:
         else:
             merged.append(domain)
     return merged
+
+
+def _bounded(merged: Sequence[isl.Set], exact: Sequence[isl.Set]) -> list[isl.Set]:
+    """``merged`` with bounds for the loops the merge has left without one.
+
+    A guard such as ``i == 0`` turns the bound ``i < n`` into ``0 < n``, which names
+    no loop, so :func:`_outer_part` leaves it out. The hull of ``i == 0`` for every
+    ``n`` and of ``0 <= i < n`` has no upper bound. With ``0 < n`` it has.
+    """
+    out = []
+    for domain in merged:
+        if not domain.is_bounded():
+            names = domain.get_var_names(isl.dim_type.set)
+            same = [d for d in exact if d.get_var_names(isl.dim_type.set) == names]
+            if same:
+                (domain,) = _merge_domains(same)
+        out.append(domain)
+    return out
 
 
 def _nest_domains(domains: Sequence[isl.Set]) -> list[isl.Set]:
