@@ -9,7 +9,17 @@ import sys
 import numpy as np
 import pytest
 
-from loopty import Arr, Const, DType, Fin, Schedule, kernel, reduce_sum, scratch
+from loopty import (
+    Arr,
+    Const,
+    DType,
+    Fin,
+    Schedule,
+    emit_code,
+    kernel,
+    reduce_sum,
+    scratch,
+)
 from loopty.perf.cost_model import DeviceProfile, analyze_schedule
 from loopty.perf.roofline import (
     HARDWARE_PROFILES,
@@ -263,9 +273,68 @@ def test_cuda_fp64_recommends_dmma_and_cuda_fp16_recommends_wmma() -> None:
     opps_cuda_f16 = suggest_optimizations(
         sched_cuda_f16, profile="hopper_gpu", shapes=shapes
     )
-    pipe_f16 = [o for o in opps_cuda_f16 if o.kind == "contraction_pipe"]
-    assert len(pipe_f16) == 1
-    assert "m=16, n=16, k=16" in pipe_f16[0].suggested_api
+    # The step refuses it: a tile adds in float32, and C is float16
+    assert not any("mma_tile" in o.suggested_api for o in opps_cuda_f16)
+
+
+@kernel
+def _half(
+    A: Arr[Fin[M], Fin[K], np.float16],  # noqa: F821
+    B: Arr[Fin[K], Fin[N], np.float16],  # noqa: F821
+    C: Arr[Fin[M], Fin[N], np.float32],  # noqa: F821
+):
+    for i, j in C.dom:
+        C[i, j] = reduce_sum(A[i, k] * B[k, j] for k in A.dom[i])
+
+
+@kernel
+def _half_transposed(
+    A: Arr[Fin[M], Fin[K], np.float16],  # noqa: F821
+    B: Arr[Fin[N], Fin[K], np.float16],  # noqa: F821
+    C: Arr[Fin[M], Fin[N], np.float32],  # noqa: F821
+):
+    for i, j in C.dom:
+        C[i, j] = reduce_sum(A[i, k] * B[j, k] for k in A.dom[i])
+
+
+@kernel
+def _half_and_more(
+    A: Arr[Fin[M], Fin[K], np.float16],  # noqa: F821
+    B: Arr[Fin[K], Fin[N], np.float16],  # noqa: F821
+    C: Arr[Fin[M], Fin[N], np.float32],  # noqa: F821
+    D: Arr[Fin[M], np.float32],  # noqa: F821
+):
+    for i, j in C.dom:
+        C[i, j] = reduce_sum(A[i, k] * B[k, j] for k in A.dom[i])
+    for i in D.dom:
+        D[i] = 1.0
+
+
+def _tile_advice(given, **shapes) -> list[str]:
+    opps = suggest_optimizations(given, profile="hopper_gpu", shapes=shapes)
+    return [o.suggested_api for o in opps if "mma_tile" in o.suggested_api]
+
+
+@pytest.mark.parametrize("knl", [_half, _half_transposed], ids=lambda k: k.__name__)
+def test_the_advice_of_mma_tile_can_be_run(knl) -> None:
+    sizes = {"M": 512, "N": 512, "K": 512}
+    fresh = Schedule(knl, target="cuda:sm_90a")
+    (advice,) = _tile_advice(fresh, **sizes)
+    assert advice.startswith("sched.assume(")
+    names = {"sched": fresh, "kernel": knl, "np": np, "Schedule": Schedule}
+    assert "wmma" in emit_code(eval(advice, names))
+    # the tiles replace what another step made, so the advice starts again
+    split = fresh.split(knl.C.i, 32)
+    (advice,) = _tile_advice(split, **sizes)
+    assert advice.startswith("Schedule(kernel, target='cuda:sm_90a').assume(")
+    assert "wmma" in emit_code(eval(advice, names | {"sched": split}))
+
+
+def test_mma_tile_is_not_advised_where_it_refuses_the_kernel() -> None:
+    more = Schedule(_half_and_more, target="cuda:sm_90a")
+    assert not _tile_advice(more, M=512, N=512, K=512)
+    # a tile of 16 does not divide 500
+    assert not _tile_advice(Schedule(_half, target="cuda:sm_90a"), M=500, N=512, K=512)
 
 
 def test_assert_min_roofline_fraction_uses_dtype_target_eligible_pipe() -> None:

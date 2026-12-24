@@ -294,6 +294,10 @@ STEPS: dict[str, Step] = {
             for name in x.sums for out in x.parts.written
         ),
     ],
+    "tile_sums": lambda x: [
+        *_each_loop("s.tile_sums({loop}, {w})")(x),
+        *_each_loop("s.tile_sums({loop}, 4).parallel({loop}.outer)")(x),
+    ],
     "reorder": _each_pair("s.reorder({b}, {a})"),
     "retarget": _each_loop("s.split({loop}, {w}).retarget('opencl').retarget('c')"),
     "ring_buffer": _rings,
@@ -354,6 +358,10 @@ DEVICE: dict[str, Step] = {
     "atomic": lambda x: [
         f"s.atomic(k.{name}).on_items(k.{loop})"
         for name in x.parts.written for loop in x.outer
+    ],
+    "batch": lambda x: [
+        f"s.batch('copy', 3, layout={layout!r}).on_groups(k.{loop})"
+        for loop in x.outer for layout in ("trailing", "leading")
     ],
     "beside": lambda x: [
         f"s.beside(k.{a}, k.{b})"
