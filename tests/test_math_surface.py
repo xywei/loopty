@@ -83,6 +83,11 @@ def test_scalar_functions_in_numpys_type(dtype, target):
 
 @pytest.mark.parametrize("dtype", [np.float64, np.complex128])
 def test_extrema_preserve_scalar_ties_and_ignore_one_nan(dtype):
+    """numpy fixes the sign of a zero for complex numbers alone (#837, #797).
+
+    For two real zeros of opposite sign it returns one or the other, depending on the
+    CPU and on the length of the array, so either is right.
+    """
     if dtype == np.complex128:
         x = np.array([complex(-0.0, 0.0), complex(3.0, np.nan), complex(np.nan, 4)])
         b = np.array([complex(0.0, -0.0), complex(2.0, 1.0), complex(np.nan, 3)])
@@ -96,10 +101,10 @@ def test_extrema_preserve_scalar_ties_and_ignore_one_nan(dtype):
         ufunc = getattr(np, name)
         expected = np.array([ufunc(p, q) for p, q in zip(x, b, strict=True)])
         np.testing.assert_array_equal(actual[:, col], expected)
-        np.testing.assert_array_equal(
-            np.signbit(actual[:, col].real), np.signbit(expected.real)
-        )
         if dtype == np.complex128:
+            np.testing.assert_array_equal(
+                np.signbit(actual[:, col].real), np.signbit(expected.real)
+            )
             np.testing.assert_array_equal(actual[:, col].imag, expected.imag)
             assert np.signbit(actual[0, col].imag) == np.signbit(expected[0].imag)
 

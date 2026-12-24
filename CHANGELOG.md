@@ -134,6 +134,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`loopty.math.fmin` and `fmax` say that the sign of a zero is not fixed** (#837, #797)
+  where both numbers are zero. NumPy's own sign depends on the CPU. The numbers a kernel
+  gives have not changed. `exact` still compares bits, so it can tell the two zeros apart.
 - **An int32 array times a loop counter wraps in compiled C as it does in NumPy**
   (#909). `z[i] * i` was computed in 64 bits, so an overflow gave another number, also
   in a condition. The generated code converts the counter to the type of the data. On
