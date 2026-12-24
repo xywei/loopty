@@ -1052,8 +1052,9 @@ def _encode_e2m1_nibbles(x: np.ndarray) -> np.ndarray:
 
 
 def _round_truncated_f32(x: np.ndarray, shift: int, bias: int, mask: int) -> np.ndarray:
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        f32 = np.ascontiguousarray(np.asarray(x, dtype=np.float32))
+    from loopty.backends.c_isa_simd import as_float32
+
+    f32 = np.ascontiguousarray(as_float32(x))
     u32 = f32.view(np.uint32)
     is_nan = (u32 & np.uint32(0x7FFFFFFF)) > np.uint32(0x7F800000)
     lsb = (u32 >> np.uint32(shift)) & np.uint32(1)

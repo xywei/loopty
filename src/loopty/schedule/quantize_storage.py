@@ -97,22 +97,6 @@ class StoredArray:
 # {{{ the numbers
 
 
-def _bf16_bits(x: np.ndarray) -> np.ndarray:
-    """The nearest bfloat16 numbers, ties to even, of float32 or float64 ones."""
-    from loopty.backends.c_isa_simd import encode_bf16_u16
-
-    if x.dtype != np.float64:
-        return encode_bf16_u16(x)
-    # Rounded to float32 first, a float64 number can become a tie it was not.
-    # Rounded toward zero with the last bit set where it is inexact, it cannot.
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        near = x.astype(np.float32)
-    bits = near.view(np.uint32) - (np.abs(near.astype(np.float64)) > np.abs(x))
-    inexact = (near != x) & ~np.isnan(x)
-    odd = (bits | inexact).astype(np.uint32).view(np.float32)
-    return encode_bf16_u16(np.where(np.isnan(x), near, odd))
-
-
 def _row_of_each(value: Any, cells: np.ndarray) -> tuple[Any, tuple[int, ...]]:
     """The row of each cell, as an index into the peaks, and the shape of those."""
     if _is_ragged(value):
@@ -134,7 +118,7 @@ def _at(value: Any, cells: np.ndarray, where: np.ndarray) -> str:
 
 def stored(meta: StorageMeta, value: Any) -> StoredArray:
     """``value`` rounded into the storage ``meta`` describes."""
-    from loopty.backends.c_isa_simd import decode_bf16_u16
+    from loopty.backends.c_isa_simd import decode_bf16_u16, encode_bf16_u16
 
     name, compute = meta.array, np.dtype(meta.compute)
     cells = _cells(value)
@@ -197,7 +181,7 @@ def stored(meta: StorageMeta, value: Any) -> StoredArray:
             kept = scaled.astype(np.float16)
             read = kept.astype(compute)
         else:
-            kept = _bf16_bits(np.ascontiguousarray(scaled)).reshape(scaled.shape)
+            kept = encode_bf16_u16(np.ascontiguousarray(scaled)).reshape(scaled.shape)
             read = decode_bf16_u16(kept).reshape(kept.shape).astype(compute)
         read = read * each.astype(compute)
         if np.any(lost := finite & ~np.isfinite(read)):

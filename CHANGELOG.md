@@ -63,6 +63,16 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`precision()` changes complex arrays too, and a sum of complex numbers keeps its
+  imaginary part** (#860). `precision("fp32")` left `Complex` arrays in double while the
+  report said fp32; they are `complex64` now, and a mapping may name one. Where a sum
+  multiplied real numbers with complex ones, `precision("fp64")` also added them up in a
+  real number: `reduce_sum(a[i] * z[i])` returned `4` in place of `4+6j`. Complex
+  numbers in fp16 are refused on a target that would store them.
+- **Rounding to bf16 is right for subnormal numbers and for float64** (#860). The
+  AVX-512 loop of the bf16 linear kernels rounded its result with `VCVTNEPS2BF16`, which
+  takes subnormal numbers for zero; the C loop beside it did not. And a float64
+  number was rounded to float32 first, so one just above a tie was rounded down.
 - **`split_complex()` divides complex numbers and takes `abs` without an overflow on the
   way** (#860), and it no longer drops a product with zero, which is nan for an infinite
   factor. `retarget`, `precision` and `check_against_native` work after the step.

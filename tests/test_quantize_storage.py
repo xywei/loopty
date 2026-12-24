@@ -22,9 +22,9 @@ from loopty import (
     kernel,
     reduce_sum,
 )
+from loopty.backends.c_isa_simd import encode_bf16_u16
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.schedule.helpers import IllegalCast
-from loopty.schedule.quantize_storage import _bf16_bits
 
 n, m = dims("n m")
 F32 = np.float32
@@ -119,7 +119,7 @@ def test_bf16_rounds_once_to_nearest_even() -> None:
         middle, np.nextafter(middle, np.inf), np.nextafter(middle, -np.inf),
         middle * (1 + 2.0**-40), low + (high - low) * 0.3,
     ])
-    bits = _bf16_bits(tried)
+    bits = encode_bf16_u16(tried)
     got = (bits.astype(np.uint32) << 16).view(F32).astype(np.float64)
     for value, found, code in zip(tried, got, bits, strict=True):
         k = int(np.searchsorted(values, value))
@@ -127,7 +127,7 @@ def test_bf16_rounds_once_to_nearest_even() -> None:
         gaps = [abs(Fraction(v) - Fraction(value)) for v in around]
         assert abs(Fraction(found) - Fraction(value)) == min(gaps)
         assert len(set(gaps)) > 1 or len(gaps) == 1 or code % 2 == 0
-    np.testing.assert_array_equal(_bf16_bits(-tried), bits | 0x8000)
+    np.testing.assert_array_equal(encode_bf16_u16(-tried), bits | 0x8000)
 
 
 # }}}

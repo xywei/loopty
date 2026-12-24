@@ -487,3 +487,77 @@ def test_c_w7a8_r4k_odd_k_gemv_and_q8_0_bit_exact_parity() -> None:
     y8_port = q8.compile_c(native=False, extra_flags=port_flags)(pw8, qa8, bias=b16)
     assert float(np.max(np.abs(y8_port - y8_py))) == 0.0
     assert _cos_sim(y8_c, X16 @ W16.T + b16[None, :]) > 0.999
+
+
+# ---------------------------------------------------------------------------
+# Rounding to bfloat16
+# ---------------------------------------------------------------------------
+
+
+def _bf16_exactly(x: np.ndarray) -> np.ndarray:
+    """The nearest bfloat16 numbers of float64 ones, ties to even, by search."""
+    every = np.arange(0x7F80, dtype=np.uint32)
+    size = (every << 16).view(np.float32).astype(np.float64)
+    above = np.clip(np.searchsorted(size, np.abs(x)), 1, size.size - 1)
+    low, high = np.abs(x) - size[above - 1], size[above] - np.abs(x)
+    up = (high < low) | ((high == low) & (above % 2 == 0))
+    return np.where(up, above, above - 1) | (np.signbit(x) * 0x8000)
+
+
+def test_float64_is_rounded_to_bf16_once() -> None:
+    rng = np.random.default_rng(5)
+    bits = rng.integers(1, 0x7F00, 400, dtype=np.uint32) << 16
+    low = bits.view(np.float32).astype(np.float64)
+    high = (bits + 0x10000).view(np.float32).astype(np.float64)
+    tie = (low + high) / 2  # and its two neighbours, which float32 cannot tell from it
+    tried = np.concatenate(
+        [tie, tie * (1 + 2.0**-40), tie * (1 - 2.0**-40), [0.0, 1e-60]]
+    )
+    tried = np.concatenate([tried, -tried])
+    want = _bf16_exactly(tried)
+    np.testing.assert_array_equal(encode_bf16_u16(tried), want)
+    np.testing.assert_array_equal(
+        _round_bf16_f32(tried).view(np.uint32), want.astype(np.uint32) << 16
+    )
+    assert encode_bf16_u16(np.array([1e300]))[0] == 0x7F80
+
+
+def test_the_avx512_rounding_to_bf16_is_the_scalar_one(tmp_path) -> None:
+    """Also for subnormal numbers, which VCVTNEPS2BF16 takes for zero."""
+    from loopty.backends import c_isa_simd
+
+    helpers = c_isa_simd._C_BF16_COMMON_HELPERS
+    assert "_mm512_cvtneps_pbh" not in helpers
+    if not c_isa_simd.detect_host_c_isa().avx512bf16:
+        pytest.skip("this CPU has no AVX512_BF16")
+    source = helpers + """
+#include <stdio.h>
+int main(void) {
+  /* every upper half, with lower halves around a tie */
+  uint32_t const low[8] = {0, 1, 0x7fff, 0x8000, 0x8001, 0xffff, 0x4000, 0xc000};
+  for (uint32_t h = 0; h < 0x10000; h += 2) {
+    float x[16], y[16];
+    for (int i = 0; i < 16; ++i) {
+      uint32_t u = ((h + i / 8) << 16) | low[i % 8];
+      memcpy(x + i, &u, 4);
+    }
+    _mm512_storeu_ps(y, loopty_round_m512_bf16(_mm512_loadu_ps(x)));
+    for (int i = 0; i < 16; ++i) {
+      float const want = loopty_round_f32_bf16(x[i]);
+      if (memcmp(&want, y + i, 4)) {
+        printf("%a: %a, not %a\\n", x[i], want, y[i]);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+"""
+    (tmp_path / "bf16.c").write_text(source, encoding="utf-8")
+    flags = ["-mavx512f", "-mavx512bw", "-mavx512vl", "-mavx512bf16"]
+    command = [_find_c_compiler(), "-O2", *flags, "bf16.c", "-o", "bf16"]
+    built = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    if built.returncode:
+        pytest.skip(f"this compiler does not build AVX512_BF16: {built.stderr}")
+    ran = subprocess.run([tmp_path / "bf16"], capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stdout

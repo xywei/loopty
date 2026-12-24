@@ -59,6 +59,32 @@ def normalize_dtype(value: Any) -> Any:
     return value
 
 
+_COMPLEX_OF = {np.float32: np.complex64, np.float64: np.complex128}
+
+
+def is_complex_sort(sort: Any) -> bool:
+    """Whether ``sort`` is ``Complex`` or a complex dtype."""
+    if getattr(sort, "name", None) == "Complex" or sort is complex:
+        return True
+    if isinstance(sort, np.dtype):
+        return sort.kind == "c"
+    return isinstance(sort, type) and issubclass(sort, np.complexfloating)
+
+
+def in_precision(sort: Any, precision: Any, name: str = "") -> Any:
+    """The dtype of ``name`` in ``precision``: two of it where ``sort`` is complex."""
+    if not is_complex_sort(sort) or is_complex_sort(precision):
+        return precision
+    kept = _COMPLEX_OF.get(precision)
+    if kept is None:
+        raise TypeError(
+            f"{name} is complex, and there are no complex numbers of two "
+            f"{getattr(precision, '__name__', precision)}: keep it in single "
+            f"precision, .precision({{{name!r}: 'fp32', '*': ...}})"
+        )
+    return kept
+
+
 def _check_dtype_kind(dt: np.dtype, kind: str | None, owner: str, value: Any) -> None:
     if kind is None:
         return

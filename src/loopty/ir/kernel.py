@@ -1514,8 +1514,10 @@ def _is_real_sort(sort: Any) -> bool:
     return getattr(sort, "name", None) == "Real"
 
 
-def _is_refinable_real_sort(sort: Any) -> bool:
-    """Whether ``sort`` can be refined by precision lowering (Real or float dtype)."""
+def _is_refinable_sort(sort: Any) -> bool:
+    """Whether precision lowering refines ``sort``: a real or a complex number."""
+    if _specialize.is_complex_sort(sort):
+        return True
     if isinstance(sort, _specialize.DType):
         return sort.kind in (None, "floating", "inexact", "signed")
     name = getattr(sort, "name", None)
@@ -1545,26 +1547,30 @@ def _apply_precision_overrides(
         explicit = overrides.get(name)
         if isinstance(ann, _arr.ArrSpec):
             if explicit is not None:
-                if not _is_refinable_real_sort(ann.dtype):
+                if not _is_refinable_sort(ann.dtype):
                     raise TypeError(
                         f"{qualname}: cannot override non-floating array "
                         f"{name!r} (dtype={ann.dtype!r}) to {explicit!r}"
                     )
-                out[name] = dataclasses.replace(ann, dtype=explicit)
-            elif wildcard is not None and _is_refinable_real_sort(ann.dtype):
-                out[name] = dataclasses.replace(ann, dtype=wildcard)
+                out[name] = dataclasses.replace(
+                    ann, dtype=_specialize.in_precision(ann.dtype, explicit, name)
+                )
+            elif wildcard is not None and _is_refinable_sort(ann.dtype):
+                out[name] = dataclasses.replace(
+                    ann, dtype=_specialize.in_precision(ann.dtype, wildcard, name)
+                )
             else:
                 out[name] = ann
         else:
             if explicit is not None:
-                if not _is_refinable_real_sort(ann):
+                if not _is_refinable_sort(ann):
                     raise TypeError(
                         f"{qualname}: cannot override non-floating scalar "
                         f"{name!r} (sort={ann!r}) to {explicit!r}"
                     )
-                out[name] = explicit
-            elif wildcard is not None and _is_refinable_real_sort(ann):
-                out[name] = wildcard
+                out[name] = _specialize.in_precision(ann, explicit, name)
+            elif wildcard is not None and _is_refinable_sort(ann):
+                out[name] = _specialize.in_precision(ann, wildcard, name)
             else:
                 out[name] = ann
     return out
@@ -1606,8 +1612,21 @@ def _normalize_precision_dtype(spec: Any) -> Any:
 
 
 def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
-    """Attach explicit ``accum_dtype`` to floating-point sum reductions in ``term``."""
+    """Attach explicit ``accum_dtype`` to floating-point sum reductions in ``term``.
+
+    A sum of complex numbers gets the complex dtype of that precision.
+    """
     from pymbolic.mapper import IdentityMapper
+
+    from loopty.ir.promotion import Promotion
+
+    promotion = Promotion(term)
+
+    def _sum_dtype(body: Any, assignee_name: str) -> Any | None:
+        _native, compiled = promotion.types(body)
+        if compiled is not None and compiled.kind == "c":
+            return _specialize.in_precision(np.complex128, accum_dtype, "the sum")
+        return accum_dtype if _body_is_floating(body, assignee_name) else None
 
     arr_sorts = {
         name: typ.dtype
@@ -1621,8 +1640,9 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
     }
 
     def _is_float_sort(sort: Any) -> bool:
+        # abs(z[i]) of a complex z is floating too
         st = _contract.compiled_storage(sort)
-        return st is not None and st.kind == "f"
+        return st is not None and st.kind in "fc"
 
     def _body_is_floating(expr: Any, assignee_name: str) -> bool:
         has_float = False
@@ -1675,12 +1695,13 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
                 return expr
             if isinstance(expr, _term.Reduction):
                 new_body = self.rec(expr.body)
-                if expr.op == "sum" and expr.dtype is None and _body_is_floating(
-                    expr.body, self._assignee
-                ):
-                    return dataclasses.replace(
-                        expr, body=new_body, dtype=accum_dtype
-                    )
+                kept = (
+                    _sum_dtype(expr.body, self._assignee)
+                    if expr.op == "sum" and expr.dtype is None
+                    else None
+                )
+                if kept is not None:
+                    return dataclasses.replace(expr, body=new_body, dtype=kept)
                 if new_body is not expr.body:
                     return dataclasses.replace(expr, body=new_body)
                 return expr
@@ -1972,12 +1993,13 @@ class Kernel(_Decorated):
                         merged_types[dt] = dt.check(norm_dt)
                         bound_any_dt = True
                 if not bound_any_dt or any(
-                    _is_real_sort(
-                        ann.dtype if isinstance(ann, _arr.ArrSpec) else ann
-                    )
-                    for k, ann in (
-                        *origin._raw_annotations.items(),
-                        *origin._raw_body_annotations.items(),
+                    _is_real_sort(sort) or _specialize.is_complex_sort(sort)
+                    for k, sort in (
+                        (k, ann.dtype if isinstance(ann, _arr.ArrSpec) else ann)
+                        for k, ann in (
+                            *origin._raw_annotations.items(),
+                            *origin._raw_body_annotations.items(),
+                        )
                     )
                     if k != "return"
                 ):
@@ -2309,6 +2331,19 @@ class Kernel(_Decorated):
                 and next(iter(real_arr_dtypes)).type in (np.float16, np.float32)
             ):
                 chosen_dt = next(iter(real_arr_dtypes)).type
+                every = {**self._raw_annotations, **self._raw_body_annotations}
+                refined = {
+                    name: chosen_dt
+                    for name, ann in every.items()
+                    if name != "return"
+                    and _is_refinable_sort(sort := getattr(ann, "dtype", ann))
+                    and not _specialize.is_complex_sort(sort)
+                }
+                if any(
+                    _specialize.is_complex_sort(getattr(ann, "dtype", ann))
+                    for ann in every.values()
+                ):
+                    return self.refine_precision(refined)(*args, **kwargs)
                 return self.refine_precision(chosen_dt)(*args, **kwargs)
         filled = None
         if self.returns is not None:
