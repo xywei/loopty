@@ -44,7 +44,10 @@ def _calm(rng: random.Random) -> str:
 
 
 def _complex(rng: random.Random) -> str:
-    """Any complex kernel, or one with products of a cell stored into itself."""
+    """Any complex kernel, or one with products of a cell stored into itself.
+
+    Some factors are real or imaginary, and some stores ask for the sign of a part.
+    """
     if rng.random() < 0.4:
         return write(rng, "np.complex128", calm=rng.random() < 0.3)
     body = ["for i in Fin[n]:"]
@@ -53,8 +56,13 @@ def _complex(rng: random.Random) -> str:
         terms = [f"{into}[i]", f"{other}[i]"]
         rng.shuffle(terms)
         store = rng.choice(("=", "=", "+="))
+        factor = rng.choice(("", "", "1j * ", "b[i].real * ", "2.0 * "))
         more = rng.choice(("", "", " - b[i]", f" + 0.5 * {into}[i]"))
-        body.append(f"    {into}[i] {store} {' * '.join(terms)}{more}")
+        store = f"{into}[i] {store} {factor}{' * '.join(terms)}{more}"
+        if rng.random() < 0.3:
+            body.append(f"    if b[i].{rng.choice(('real', 'imag'))} > 0:")
+            store = f"    {store}"
+        body.append(f"    {store}")
     line = "Arr[Fin[n], np.complex128]"
     return _text(", ".join(f"{name}: {line}" for name in "abxy"), [], body)
 

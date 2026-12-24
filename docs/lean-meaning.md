@@ -270,7 +270,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `specialize` | tested only | it starts from another kernel, and `certify` is about that one |
 | `specialize_when` | tested only | it makes several programs and a check that chooses one |
 | `split` | certified | not of a sum that is not written out |
-| `split_complex` | tested only | it puts values in other cells |
+| `split_complex` | tested only | it puts values in other cells, and computes them with other operations |
 | `split_reduce` | tested only | it adds up the parts of a sum on their own |
 | `substitute` | tested only | it computes with other operations |
 | `swizzle_local` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
