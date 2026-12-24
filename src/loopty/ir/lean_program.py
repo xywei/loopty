@@ -10,6 +10,10 @@ A reduction becomes an accumulator of its own, set once and updated once for
 each term, in the order the interpreter adds the terms. A scalar argument is an
 array of one cell with no subscript. A condition that Python evaluated and no
 statement uses changes no memory, and is left out.
+
+A term made from another one is written beside it with the labels of the old
+statements and, as the point of each instance, the old loops there: see
+:class:`Placed`. :mod:`loopty.schedule.certificate` compares the two.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ from loopty.ir.promotion import _integer_literal, _subtrahend
 from loopty.ir.term import Access, Reduction, Stmt, Term, subtracted
 from loopty.ir.trace import Masked
 
-__all__ = ["LeanProgram", "NotExpressible", "export"]
+__all__ = ["LeanProgram", "NotExpressible", "Placed", "export"]
 
 
 class NotExpressible(ValueError):
@@ -45,12 +49,19 @@ class LeanProgram:
         scratch: The arrays no caller sees, the accumulators among them.
         statements: For each label the statement it came from, and what it does
             there: ``"store"``, or ``"start"`` or ``"add"`` of an accumulator.
+        code: The part of ``text`` of type ``Loopty.Code``.
+        loops: The names of the loops and binders around the assignment with
+            each label.
+        accumulators: The accumulators of each statement.
     """
 
     text: str
     sizes: tuple[str, ...]
     scratch: tuple[str, ...]
     statements: tuple[tuple[str, str], ...]
+    code: str = ""
+    loops: tuple[tuple[int, tuple[str, ...]], ...] = ()
+    accumulators: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def definition(self, name: str) -> str:
         """The Lean definition of this program under ``name``."""
@@ -59,16 +70,43 @@ class LeanProgram:
         return f"{said}\ndef {name} : Kernel :=\n{self.text}\n"
 
 
-def export(term: Term) -> LeanProgram:
-    """``term`` as a Lean program, or :class:`NotExpressible`."""
-    return _Export(term).program()
+@dataclass(frozen=True)
+class Placed:
+    """The old statement that a statement runs, and the old loops there.
+
+    ``at`` gives each old loop, outermost first, in the new loops and the sizes.
+    With ``unchanged`` the expressions of the statement are still written in the
+    old loops, and only its domain is in the new ones. ``part`` is ``"start"`` or
+    ``"step"`` where the statement runs that part of the old one's sum, and ``at``
+    then ends with the binders of the sum at a step.
+    """
+
+    stmt: str
+    at: tuple[tuple[str, Any], ...]
+    unchanged: bool = False
+    part: str = "whole"
+
+
+def export(
+    term: Term,
+    source: LeanProgram | None = None,
+    placed: Mapping[str, Placed] | None = None,
+    parallel: Set[str] = frozenset(),
+) -> LeanProgram:
+    """``term`` as a Lean program, or :class:`NotExpressible`.
+
+    With ``source``, the program of the term it was made from, ``placed`` has the
+    old statement of each statement, and the two programs share their labels and
+    accumulators. The loops in ``parallel`` promise no order.
+    """
+    return _Export(term, source, placed, parallel).program()
 
 
 #: An affine expression: the coefficient of each atom's Lean text, and the
 #: constant under the empty text.
 _Affine = dict[str, int]
-#: The integer variable each name in scope stands for.
-_Scope = Mapping[str, int]
+#: What each name in scope stands for: an integer variable, or an expression in them.
+_Scope = Mapping[str, int | _Affine]
 
 _COMPARED = ("==", "!=", "<", "<=", ">", ">=")
 
@@ -154,7 +192,7 @@ def _of_aff(aff: isl.Aff, scope: _Scope, what: str) -> _Affine:
             coefficient = whole(aff.get_coefficient_val(kind, k))
             if coefficient:
                 name = aff.get_dim_name(kind, k)
-                out = _plus(out, {_var(_in_scope(name, scope, what)): coefficient})
+                out = _plus(out, _in_scope(name, scope, what), coefficient)
     for k in range(aff.dim(isl.dim_type.div)):
         coefficient = whole(aff.get_coefficient_val(isl.dim_type.div, k))
         if coefficient:
@@ -165,12 +203,13 @@ def _of_aff(aff: isl.Aff, scope: _Scope, what: str) -> _Affine:
     return {f"(.div {_ix(out)} {scale.to_python()})": 1}
 
 
-def _in_scope(name: str, scope: _Scope, what: str) -> int:
+def _in_scope(name: str, scope: _Scope, what: str) -> _Affine:
     if name not in scope:
         raise NotExpressible(
             f"{what} uses {name}, which is neither a size nor a loop around it"
         )
-    return scope[name]
+    found = scope[name]
+    return {_var(found): 1} if isinstance(found, int) else found
 
 
 def _constraints(domain: isl.Set, scope: _Scope, what: str) -> list[list[str]]:
@@ -259,10 +298,26 @@ def _range(
 
 
 class _Export:
-    def __init__(self, term: Term) -> None:
+    def __init__(
+        self,
+        term: Term,
+        source: LeanProgram | None = None,
+        placed: Mapping[str, Placed] | None = None,
+        parallel: Set[str] = frozenset(),
+    ) -> None:
         self.term = term
+        self.source = source
+        self.placed = placed or {}
+        self.parallel = parallel
         self.statements: list[tuple[str, str]] = []
         self.accumulators: list[str] = []
+        #: The accumulators and the assignments of each statement so far.
+        self.own: dict[str, list[str]] = {}
+        self.count: dict[str, int] = {}
+        #: The loops and binders around what is being written, and around each
+        #: assignment written.
+        self.inside: tuple[str, ...] = ()
+        self.loops: list[tuple[int, tuple[str, ...]]] = []
         self.around: Set[str] = frozenset()
         self.arrays = term.array_types
         self.scalars = {name for name, _ in term.params if name not in self.arrays}
@@ -290,7 +345,15 @@ class _Export:
         )
         named = ", ".join(map(_quoted, scratch))
         text = f"  {{ scratch := [{named}], code :=\n{code} }}"
-        return LeanProgram(text, sizes, scratch, tuple(self.statements))
+        statements = tuple(self.statements)
+        accumulators = tuple((name, tuple(own)) for name, own in self.own.items())
+        if self.source is not None:
+            scratch, statements = self.source.scratch, self.source.statements
+            text = f"  {{ scratch := [{', '.join(map(_quoted, scratch))}], code :=\n"
+            text += f"{code} }}"
+        return LeanProgram(
+            text, sizes, scratch, statements, code, tuple(self.loops), accumulators
+        )
 
     # {{{ the loop tree
 
@@ -329,7 +392,10 @@ class _Export:
             for stmt, scope, known in members
         ]
         body = self.block(inside, level + 1, depth + 1, indent + 1)
-        return _loop(low, high, body, indent)
+        parallel = {stmt.inames[level] in self.parallel for stmt, _, _ in members}
+        if len(parallel) > 1:
+            raise NotExpressible("one loop is parallel for some of its statements")
+        return _loop(low, high, body, indent, parallel.pop())
 
     # }}}
 
@@ -345,12 +411,22 @@ class _Export:
         what = f"the domain of {self.said(stmt)}"
         pieces = _constraints(stmt.domain, scope, what)
         conditions = [_membership(pieces, implied)]
+        self.inside = stmt.inames
+        placed = self.placed.get(stmt.id)
+        # The loops around the statement, by their variables, or the old ones there.
+        point = [_var(k) for k in range(len(self.term.sizes), depth)]
+        if placed is not None:
+            old = {
+                name: self.integer(value, scope, f"the old loop {name}")
+                for name, value in placed.at
+            }
+            point = [_ix(value) for value in old.values()]
+            if placed.unchanged:
+                scope = {name: scope[name] for name in self.term.sizes} | old
         if stmt.guard is not None:
             conditions.append(self.condition(stmt.guard, scope, stmt))
         # What holds around the reductions, which their domains say again.
         self.around = implied.union(*pieces) if len(pieces) == 1 else implied
-        # The loops around the statement, by their variables.
-        point = [_var(k) for k in range(len(self.term.sizes), depth)]
         before: list[str] = []
         inner = indent + any(conditions)
         value = self.value(stmt.expr, scope, stmt, point, before, inner)
@@ -365,11 +441,47 @@ class _Export:
     ) -> str:
         label = len(self.statements)
         self.statements.append((stmt.id, role))
+        if self.source is not None:
+            count = self.count[stmt.id] = self.count.get(stmt.id, 0) + 1
+            label = self.label(stmt, role, count - 1)
+        self.loops.append((label, self.inside))
         pad = "  " * (indent + 1)
         return (
             f"{pad}(.assign ⟨{label}, [{', '.join(point)}],\n"
             f"{pad}  {value},\n{pad}  {target}⟩)"
         )
+
+    def label(self, stmt: Stmt, role: str, k: int) -> int:
+        """The label of the old assignment that this one, the ``k``-th, runs."""
+        assert self.source is not None
+        old, part = self.placed[stmt.id].stmt, self.placed[stmt.id].part
+        labels = [
+            label for label, (name, _) in enumerate(self.source.statements)
+            if name == old
+        ]
+        if part != "whole" and role == "store":
+            # The sum starts, takes a step and is stored last in its statement.
+            return labels[-3 if part == "start" else -2]
+        if k >= len(labels) or self.source.statements[labels[k]][1] != role:
+            raise NotExpressible(
+                f"{self.said(stmt)} has other reductions than the statement it runs"
+            )
+        return labels[k]
+
+    def accumulator(self, stmt: Stmt, op: str) -> str:
+        """The name of the next accumulator of a statement."""
+        own = self.own.setdefault(stmt.id, [])
+        name = f"{stmt.id}.{op}{len(self.accumulators)}"
+        if self.source is not None:
+            old = self.placed[stmt.id]
+            names = dict(self.source.accumulators).get(old.stmt, ())
+            # The sum that is written out has the first, and needs none now.
+            names = names[old.part == "step":]
+            if len(own) < len(names):
+                name = names[len(own)]
+        self.accumulators.append(name)
+        own.append(name)
+        return name
 
     def access(
         self, array: str, indices: Sequence[Any], scope: _Scope, stmt: Stmt
@@ -395,7 +507,7 @@ class _Export:
         if _integer_literal(node):
             return {"": int(node)} if node else {}
         if isinstance(node, prim.Variable):
-            return {_var(_in_scope(node.name, scope, what)): 1}
+            return _in_scope(node.name, scope, what)
         if isinstance(node, prim.Sum):
             out: _Affine = {}
             for child in node.children:
@@ -479,7 +591,7 @@ class _Export:
             return f"(.lit {_quoted(repr(node))})"
         if isinstance(node, prim.Variable):
             if node.name in scope:
-                return f"(.index {_var(scope[node.name])})"
+                return f"(.index {_ix(_in_scope(node.name, scope, node.name))})"
             if node.name in self.scalars:
                 return f"(.read ⟨{_quoted(node.name)}, []⟩)"
             raise NotExpressible(
@@ -558,8 +670,7 @@ class _Export:
         """The read of an accumulator, filled by code added to ``before``."""
         if node.op not in ("sum", "max", "min"):
             raise NotExpressible(f"{self.said(stmt)} takes an {node.op}")
-        name = f"{stmt.id}.{node.op}{len(self.accumulators)}"
-        self.accumulators.append(name)
+        name = self.accumulator(stmt, node.op)
         cell = f"⟨{_quoted(name)}, [{', '.join(point)}]⟩"
         if node.op == "sum":
             start, op = "(.index (.const 0))", "+"
@@ -579,7 +690,7 @@ class _Export:
         names = node.domain.get_var_names(isl.dim_type.set)
         free = [each for each in names if each not in scope]
         what = f"the domain of a {node.op} in {self.said(stmt)}"
-        depth = len(self.term.sizes) + len(point)
+        depth = len(self.term.sizes) + len(self.inside)
         inner_scope, bounds, implied = dict(scope), [], set(around)
         for k, each in enumerate(free):
             ends = _ends(node.domain, each, free[k + 1:], inner_scope, what)
@@ -596,16 +707,21 @@ class _Export:
         inner_point = [*point, *(_var(depth + k) for k in range(len(free)))]
         inner = indent + len(free) + any(conditions)
         nested: list[str] = []
+        outside = self.inside
+        self.inside = (*outside, *free)
         self.around = implied.union(*pieces) if len(pieces) == 1 else implied
         item = self.value(body, inner_scope, stmt, inner_point, nested, inner)
         self.around = around
         if kept is not None:
             item = f'(.bin "cast" {item} {kept})'
+        self.inside = outside
         first = self.assign(stmt, "start", point, start, cell, indent)
+        self.inside = (*outside, *free)
         update = self.assign(
             stmt, "add", inner_point, f"(.bin {_quoted(op)} (.read {cell}) {item})",
             cell, inner,
         )
+        self.inside = outside
         code = _sequence([*nested, update], inner)
         code = _guarded(conditions, code, inner - any(conditions))
         for k, (low, high) in reversed(list(enumerate(bounds))):
@@ -643,8 +759,11 @@ def _sequence(parts: Sequence[str], indent: int) -> str:
     return out
 
 
-def _loop(low: str, high: str, body: str, indent: int) -> str:
-    return f"{'  ' * (indent + 1)}(.loop false {low} {high}\n{body})"
+def _loop(
+    low: str, high: str, body: str, indent: int, parallel: bool = False
+) -> str:
+    said = "true" if parallel else "false"
+    return f"{'  ' * (indent + 1)}(.loop {said} {low} {high}\n{body})"
 
 
 def _guarded(conditions: Sequence[str | None], code: str, indent: int) -> str:
