@@ -8,6 +8,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **Sparse and scaled tables in a kernel** (#858, #879).
+  `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
+  the table `W` that matter, column by column, and
+  `derive(k).stabilize("W", method="equilibrate")` scales its columns by powers of
+  two and gives the scales back in the kernel. The rest of the kernel stays. A
+  kernel that reads the table in a way the step does not know is refused, with the
+  form to write. `check_conditioning` and `check_sparse_pack` report on a table,
+  each in its own number type (docs/derive.md).
 - **`schedule.certify()` proves that a schedule does what its kernel says, for all
   sizes** (#836, #853, `docs/lean-meaning.md`). isl proposes a certificate, and Lean
   checks it. Splits, tiles, interchanges, skews, fused loops, `unroll`, `simd` and
@@ -58,6 +66,14 @@ All notable changes to loopty are recorded here. The format follows
 
 - `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
   yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
+- **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
+  WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
+  kernel with several statements, for a batch in `float16` and for a sum of other terms,
+  and the program stayed the plain loop. `warps` and `stages` had no effect. A tile of
+  `bfloat16` over `float16` arrays, or over arrays of two types, was recorded as well.
+  Each is an error now, which says what to write instead.
+- **`diff_roofline` speaks of a spill only where the registers do not fit** (#861). It
+  took more than 128 for a risk; a GPU thread has 255.
 - **An array of another shape than its type states is refused** (#863), by the native
   run and by `compile_c()`, as `compiled()` did already:
   `shape mismatch: x has extent 16 on its axis 1, and its type states 8 (with tile_b=8)`.
@@ -76,6 +92,12 @@ All notable changes to loopty are recorded here. The format follows
 - **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
   name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
   every example of the page now.
+- **`mma_tile` over `float32` arrays makes a program** (#804). The step was accepted,
+  and `emit_code` then failed. The factors are rounded to `float16` or `bfloat16`, and
+  the ledger says so.
+- **The import lines in the documentation work** (`docs/roofline.md`,
+  `docs/migrate.md`). `from loopty import assert_zero_spills` was one that did not; the
+  contracts are in `loopty.verify.contracts`. A test runs the import lines of every page.
 - **`compile_c()` read past the end of an array that was shorter than its type states**
   (#863), as with `np.ones((4, 3))` for `Arr[Fin[n], Fin[8], Real]`.
 - **A `Const[int]` in an element type or a domain has its value there** (#863). An index

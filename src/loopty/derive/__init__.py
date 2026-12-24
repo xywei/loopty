@@ -76,6 +76,17 @@ _LAZY_EXPORTS: dict[str, str] = {
     "Multivector": "loopty.derive.clifford",
     "Signature": "loopty.derive.clifford",
     "derive_clifford_kernel": "loopty.derive.clifford",
+    # Verified sparse-operator compression & diagonal scale equilibration
+    "EquilibratedOperator": "loopty.derive.accuracy",
+    "EquilibratedOperatorPair": "loopty.derive.accuracy",
+    "PackedSparseBlock": "loopty.derive.structured",
+    "SparseCompressionError": "loopty.derive.structured",
+    "equilibrate": "loopty.derive.accuracy",
+    "equilibrate_operator": "loopty.derive.accuracy",
+    "equilibrate_operator_pair": "loopty.derive.accuracy",
+    "pack_sparse_verified": "loopty.derive.structured",
+    "sparse_matvec": "loopty.derive.structured",
+    "sparsify_table": "loopty.derive.structured",
 }
 
 __all__ = [
@@ -88,6 +99,8 @@ __all__ = [
     "DerivationRefusal",
     "DerivationReport",
     "DerivationStep",
+    "EquilibratedOperator",
+    "EquilibratedOperatorPair",
     "ErrorBound",
     "FourierCosSin",
     "GrowthHotspot",
@@ -98,6 +111,7 @@ __all__ = [
     "MonomialPower",
     "Multivector",
     "PDEOperator",
+    "PackedSparseBlock",
     "PointDirectionReport",
     "PointRecurrenceResult",
     "RecurrenceFamily",
@@ -105,6 +119,7 @@ __all__ = [
     "RulePipeline",
     "Signature",
     "SoundnessTier",
+    "SparseCompressionError",
     "SphericalBesselI",
     "SphericalBesselK",
     "accuracy",
@@ -116,13 +131,19 @@ __all__ = [
     "derive_cone_dispersion",
     "derive_pde_taylor_recurrence",
     "dynamics",
+    "equilibrate",
+    "equilibrate_operator",
+    "equilibrate_operator_pair",
     "growth",
+    "pack_sparse_verified",
     "pde_recurrence",
     "predicates",
     "recurrence",
     "register_derivation_method",
     "rules",
     "series",
+    "sparse_matvec",
+    "sparsify_table",
     "spectral",
     "structured",
     "tricks",
@@ -162,6 +183,13 @@ if TYPE_CHECKING:
         structured,
         tricks,
     )
+    from loopty.derive.accuracy import (
+        EquilibratedOperator,
+        EquilibratedOperatorPair,
+        equilibrate,
+        equilibrate_operator,
+        equilibrate_operator_pair,
+    )
     from loopty.derive.clifford import (
         CliffordAlgebra,
         Multivector,
@@ -193,3 +221,10 @@ if TYPE_CHECKING:
         growth,
     )
     from loopty.derive.rules import Rule, RulePipeline
+    from loopty.derive.structured import (
+        PackedSparseBlock,
+        SparseCompressionError,
+        pack_sparse_verified,
+        sparse_matvec,
+        sparsify_table,
+    )

@@ -111,6 +111,7 @@ def test_derive_methods_registries_complete() -> None:
         "cyclic_reduction",
         "householder_reflect",
         "iterative_refine",
+        "sparse_matvec",
     }
     assert set(spectral.DERIVE_METHODS) == {
         "poisson_ewald_split",
