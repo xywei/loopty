@@ -85,6 +85,9 @@ pipe = Pipeline("two", [every_fourth, twice], inputs=["x"], outputs=["y"])
 assert str(pipe.buffer_specs["y"].shape[0]) == "(n + 3) // 4"
 ```
 
+A stage that declares `t` with `(m + 3) // 4` where the buffer has `(n + 3) // 4` means
+one size by both names, so its `m` is `n`.
+
 For asynchronous GPU TMA pipelines (`Step`, `Buffer`, `Protocol`, `check`,
 `require`), `loopty.pipeline` also provides the happens-before race-freedom
 checker documented in [CUDA](cuda.md#what-is-not-checked-yet).

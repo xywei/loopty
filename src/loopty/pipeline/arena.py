@@ -1220,7 +1220,7 @@ class Pipeline:
                     if did_refine:
                         self._buffer_shapes[target] = tuple(refined)
                         changed = True
-            if not changed:
+            if not changed and not self._name_sizes_alike(stage_smaps):
                 break
 
         # Pass 3: register canonical size parameters deterministically
@@ -1280,6 +1280,37 @@ class Pipeline:
                 alignment=sspec.alignment, zero_init=sspec.zero_init,
             )
         _validate_views(self, self.size_hints)
+
+    def _name_sizes_alike(self, stage_smaps: Mapping[int, dict[str, str]]) -> bool:
+        """Take ``(n + 3) // 4`` for a buffer of ``(m + 3) // 4``: ``n`` is ``m``.
+
+        Only for a size of a stage that no array gives alone. Says whether it found one.
+        """
+        from loopty.ir.compose import rename_expr
+        from loopty.ir.term import ArrType
+        from loopty.pipeline.lengths import parsed, size_names
+
+        for flat in self._flat_stages:
+            known = stage_smaps[flat.index]
+            for pname, ptype in flat.term.params:
+                binding = flat.resolved_args[pname]
+                if not isinstance(ptype, ArrType) or not isinstance(binding, str):
+                    continue
+                target, off, _lit = _binding_target(binding)
+                if target not in self._buffer_shapes or off is not None:
+                    continue
+                for have, want in zip(
+                    self._buffer_shapes[target], ptype.axes, strict=True
+                ):
+                    ours, theirs = size_names(want), size_names(have)
+                    if len(ours) != 1 or len(theirs) != 1 or ours & set(known):
+                        continue
+                    (our,), (their,) = ours, theirs
+                    renamed = rename_expr(parsed(want), {}, {our: prim.Variable(their)})
+                    if our != their and renamed == parsed(have):
+                        known[our] = their
+                        return True
+        return False
 
     def _compare_shapes(self, declared_by: Mapping[str, str]) -> None:
         """Refuse a stage that declares another shape for a buffer than it has."""
