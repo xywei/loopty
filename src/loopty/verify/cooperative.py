@@ -1,4 +1,8 @@
-"""Verify cooperative work-group exchanges in Loopy's linearized launch order."""
+"""Verify cooperative work-group exchanges in Loopy's linearized launch order.
+
+The hardware barriers of a Hopper kernel (``mbarrier``) are checked in
+:mod:`loopty.verify.mbarrier`.
+"""
 
 from __future__ import annotations
 
