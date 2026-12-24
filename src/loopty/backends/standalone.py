@@ -552,6 +552,8 @@ class CTool:
                 return Ran("not run", said=str(exc.strerror))
         if done.returncode in (-signal.SIGTERM, -9):
             return Ran("not run", said="something stopped it from outside")
+        if done.returncode == known_faults.NOT_STARTED:
+            return Ran("not run", said=_first_error(done.stderr))
         if done.returncode != 0:
             return Ran("crashed", said=_first_error(done.stderr))
         numbers = [
