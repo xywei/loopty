@@ -125,6 +125,11 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`popcount`, `clz`, `isfinite`, `rint` and `exp1` compile on CUDA** (#882). They
+  were known to C and OpenCL and stopped for CUDA with `Unknown function
+  'loopty_popcount'`. Every function of `loopty.math` is now defined on all three. A
+  complex array is still refused there, and the message now names the step that helps:
+  `Schedule(k, target="cuda").split_complex()`.
 - **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
   helper functions that were not in it, so nvcc refused it. They give what NumPy gives
   for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of

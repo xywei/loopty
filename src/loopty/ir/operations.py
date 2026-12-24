@@ -328,13 +328,23 @@ def _intrinsic_signature(
 
 
 def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
-    """The C99 / OpenCL C inline helper definition for a loopty math intrinsic."""
+    """The C99, OpenCL C or CUDA helper that computes a loopty math intrinsic.
+
+    ``__popc`` and ``__clz`` and their ``ll`` forms are in NVIDIA's "CUDA Math API
+    Reference", "Integer Intrinsics". It does not say what ``__clz(0)`` is, and as
+    for C the helper does not ask.
+    """
     from loopy.target.cuda import CudaTarget
     from loopy.target.opencl import OpenCLTarget
 
     dtype = np.dtype(dtype)
     opencl = isinstance(target, OpenCLTarget)
+    cuda = isinstance(target, CudaTarget)
     qualifier = "inline" if opencl else "static inline"
+    if cuda:
+        qualifier = "static __device__ inline"
+    popcount = "__popc" if cuda else "__builtin_popcount"
+    clz = "__clz" if cuda else "__builtin_clz"
     t_name = target.dtype_to_typename(NumpyType(dtype))
     c_name = operation_name(operation, dtype)
 
@@ -345,23 +355,22 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
                 "{\n  return (int) popcount(x);\n}"
             )
         if dtype.itemsize == 8:
-            body = "return __builtin_popcountll((unsigned long long) (uint64_t) x);"
+            body = f"return {popcount}ll((unsigned long long) (uint64_t) x);"
         elif dtype.itemsize == 4:
-            body = "return __builtin_popcount((uint32_t) x);"
+            body = f"return {popcount}((uint32_t) x);"
         elif dtype.itemsize == 2:
-            body = "return __builtin_popcount((unsigned int) (uint16_t) x);"
+            body = f"return {popcount}((unsigned int) (uint16_t) x);"
         else:
-            body = "return __builtin_popcount((unsigned int) (uint8_t) x);"
+            body = f"return {popcount}((unsigned int) (uint8_t) x);"
         return (
-            f"#include <stdint.h>\nstatic inline int32_t {c_name}({t_name} x)\n"
+            f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
             f"{{\n  {body}\n}}"
         )
 
     if operation == "loopty_from_bf16":
         if opencl:
             body = "return as_float(((uint) h) << 16);"
-        elif isinstance(target, CudaTarget):
-            qualifier = "static __device__ __forceinline__"
+        elif cuda:
             body = "return __uint_as_float(((unsigned int) h) << 16);"
         else:
             body = (
@@ -369,7 +378,7 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
                 "  memcpy(&f, &u, sizeof f);\n  return f;"
             )
         text = f"{qualifier} float {c_name}({t_name} h)\n{{\n  {body}\n}}"
-        plain = not opencl and not isinstance(target, CudaTarget)
+        plain = not opencl and not cuda
         return ("#include <stdint.h>\n#include <string.h>\n" if plain else "") + text
 
     if operation == "loopty_clz":
@@ -378,25 +387,25 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
         if dtype.itemsize == 8:
             body = (
                 "uint64_t u = (uint64_t) x;\n"
-                "  return u == 0 ? 64 : __builtin_clzll((unsigned long long) u);"
+                f"  return u == 0 ? 64 : {clz}ll((unsigned long long) u);"
             )
         elif dtype.itemsize == 4:
             body = (
                 "uint32_t u = (uint32_t) x;\n"
-                "  return u == 0 ? 32 : __builtin_clz(u);"
+                f"  return u == 0 ? 32 : {clz}(u);"
             )
         elif dtype.itemsize == 2:
             body = (
                 "uint16_t u = (uint16_t) x;\n"
-                "  return u == 0 ? 16 : __builtin_clz((unsigned int) u) - 16;"
+                f"  return u == 0 ? 16 : {clz}((unsigned int) u) - 16;"
             )
         else:
             body = (
                 "uint8_t u = (uint8_t) x;\n"
-                "  return u == 0 ? 8 : __builtin_clz((unsigned int) u) - 24;"
+                f"  return u == 0 ? 8 : {clz}((unsigned int) u) - 24;"
             )
         return (
-            f"#include <stdint.h>\nstatic inline int32_t {c_name}({t_name} x)\n"
+            f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
             f"{{\n  {body}\n}}"
         )
 
@@ -408,7 +417,7 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
             )
         return (
             "#include <stdbool.h>\n#include <math.h>\n"
-            f"static inline bool {c_name}({t_name} x)\n"
+            f"{qualifier} bool {c_name}({t_name} x)\n"
             "{\n  return isfinite(x) != 0;\n}"
         )
 
