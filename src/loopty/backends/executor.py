@@ -6,7 +6,6 @@ import math
 import os
 import re
 import threading
-import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -22,6 +21,7 @@ from loopty.ir.contract import (
     stored_row_counts,
     writeable_outputs,
 )
+from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Term
 from loopty.verify.isl_reading import declining
 from loopty.verify.tolerance import (
@@ -387,8 +387,7 @@ def _quiet_parameter_finder() -> Iterator[None]:
     """Silence loopy's ``ParameterFinderWarning`` while a kernel is called."""
     from loopy.diagnostic import ParameterFinderWarning
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=ParameterFinderWarning)
+    with ignored_warnings(category=ParameterFinderWarning):
         yield
 
 

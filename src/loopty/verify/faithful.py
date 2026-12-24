@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ from lanky.terms import evaluate, free_variables
 
 from loopty.ir.arr import Arr, LayoutError
 from loopty.ir.interpret import CheckFailed, InterpretError, TooLarge, Touch, interpret
+from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import ArrType, Term, declared_layout
 from loopty.ir.trace import TraceError
 from loopty.verify.tolerance import disagreement, output_class
@@ -283,8 +283,7 @@ def postcondition_fact(
             context.setdefault(name, function)
         failure: str | None = None
         try:
-            with np.errstate(all="ignore"), warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with np.errstate(all="ignore"), ignored_warnings():
                 failure = _at_class(post, context, term)
                 holds = failure is None
         except Exception as exc:  # noqa: BLE001 - said in the provenance
@@ -1338,8 +1337,7 @@ def _compare(
     """Run both meanings on one input; ``None`` when they agree."""
     native = {name: _copy(value) for name, value in arguments.items()}
     interpreted = {name: _copy(value) for name, value in arguments.items()}
-    with np.errstate(all="ignore"), warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with np.errstate(all="ignore"), ignored_warnings():
         failure: Exception | None = None
         try:
             interpret(term, interpreted, limit=MAX_INSTANCES, log=log)

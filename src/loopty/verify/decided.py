@@ -246,13 +246,13 @@ def _content_key(term: Any, assumed: tuple[Any, ...]) -> tuple[Any, ...] | None:
 
     from loopty.backends.build_cache import _term_digest_bytes
     from loopty.ir.library import _VERSION
-    from loopty.verify.isl_quota import default_isl_max_ops
+    from loopty.verify.isl_quota import default_isl_max_ops, limit_in_force
 
     content = _term_digest_bytes(term)
     if content is None:
         return None
     # A fact left undecided at a time limit may be decided under a longer one.
-    limits = (default_isl_max_ops(), isl.DEFAULT_CONTEXT.get_max_operations())
+    limits = (default_isl_max_ops(), limit_in_force(isl.DEFAULT_CONTEXT))
     return (content, tuple(map(str, assumed)), _VERSION[0], *limits)
 
 

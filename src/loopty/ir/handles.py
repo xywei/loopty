@@ -306,7 +306,7 @@ def _index(root: Any) -> _Index:
             return cached[1]
         index = _Index(root, root)
         if len(_TERM_INDEX) >= 64:
-            _TERM_INDEX.pop(next(iter(_TERM_INDEX)))
+            _TERM_INDEX.clear()
         _TERM_INDEX[id(root)] = (root, index)
         return index
     term = root.term
@@ -336,7 +336,7 @@ def statement_names(term: Term, index: _Index | None = None) -> Named:
         except Exception:  # noqa: BLE001 - named by labels and names, then
             named = Named(term.stmts, binders=term.binders)
         if len(_NAMED) >= 16:
-            _NAMED.pop(next(iter(_NAMED)))
+            _NAMED.clear()
         _NAMED[id(term)] = (term, named)
         return named
     calls: dict[str, tuple[str, ...]] = {}
