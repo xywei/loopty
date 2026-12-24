@@ -946,6 +946,8 @@ class NativeCKernel:
             tuple[str, int, tuple[tuple[str, int], ...], int, str]
         ] = (),
         size_expr_refs: Mapping[str, tuple[tuple[str, int, str], ...]] | None = None,
+        const_values: Mapping[str, Any] | None = None,
+        unused_names: tuple[str, ...] = (),
     ) -> None:
         #: What the kernel requires of its sizes, and what its schedule assumed;
         #: no default, so that no way of making a kernel can leave it out.
@@ -961,6 +963,11 @@ class NativeCKernel:
         self._size_expr_refs = (
             dict(size_expr_refs) if size_expr_refs is not None else {}
         )
+        #: What the kernel's ``Const`` parameters were when it was compiled.
+        self._const_values = dict(const_values or {})
+        #: The kernel's sizes and local arrays, which a call may give although
+        #: this schedule's code may need none of them.
+        self._unused_names = tuple(unused_names)
         self._offset_to_ragged = dict(offset_to_ragged_param)
         self._term_param_names = term_param_names
         self._term_params = dict(term_params)
@@ -1137,6 +1144,17 @@ class NativeCKernel:
                 }
             )
         )
+        self._call_names = frozenset(
+            {
+                *term_param_names,
+                *explicit_override_names,
+                *self._size_sources,
+                *size_checks,
+                *self._size_expr_refs,
+                *self._const_values,
+                *self._unused_names,
+            }
+        )
         # Single-slot shape-binding fast-path cache: (shape_sig, cached_scalars_map)
         self._last_shape_plan: tuple[Any, dict[str, Any], dict[str, int]] | None = None
 
@@ -1183,6 +1201,8 @@ class NativeCKernel:
             size_conditions=self._size_conditions,
             affine_extents=self._affine_extents,
             size_expr_refs=self._size_expr_refs,
+            const_values=self._const_values,
+            unused_names=self._unused_names,
         )
         clone.basis = self.basis
         return clone
@@ -1233,8 +1253,25 @@ class NativeCKernel:
             merged[pname] = val
         return merged
 
-    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
-        assert self._contract is not None
+    def _check_names(self, kwargs: Mapping[str, Any]) -> None:
+        """Refuse a name the kernel has not, and another value of a constant."""
+        if not self._call_names.issuperset(kwargs):
+            unknown = next(name for name in kwargs if name not in self._call_names)
+            raise TypeError(
+                f"{self.name} has no parameter {unknown}; its parameters are "
+                f"{', '.join((*self._term_param_names, *self._const_values))}"
+            )
+        for name, value in self._const_values.items():
+            if name in kwargs and kwargs[name] != value:
+                raise TypeError(
+                    f"{self.name} was compiled with {name}={value!r}, and this call "
+                    f"gives {name}={kwargs[name]!r}. Compile that one too, with "
+                    f".specialize({name}={kwargs[name]!r}) on the kernel or the "
+                    "schedule before compile_c()"
+                )
+
+    def _supplied(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
+        """The arguments by parameter, rows given in two parts put together."""
         from loopty.backends.compiled import Rows
 
         supplied: dict[str, Any] = {}
@@ -1249,9 +1286,13 @@ class NativeCKernel:
                 ):
                     val = Rows(val, offsets=kwargs[off_name])
             supplied[pname] = val
+        return supplied
+
+    def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
+        assert self._contract is not None
         self._contract.check(
             self._term_params,
-            supplied,
+            self._supplied(kwargs),
             self._ragged_map,
             self._written_names,
         )
@@ -1460,11 +1501,17 @@ class NativeCKernel:
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
-        from loopty.ir.contract import argument_array, stored_number
+        from loopty.ir.contract import (
+            argument_array,
+            shape_checks,
+            stated_shapes,
+            stored_number,
+        )
 
         if self._before_first is not None:
             before, self._before_first = self._before_first, None
             before()
+        self._check_names(kwargs)
         if self._has_contract_checks:
             self._validate_contract(kwargs)
 
@@ -1491,6 +1538,7 @@ class NativeCKernel:
                             arr.dtype,
                             arr.flags.writeable,
                             off_shape,
+                            getattr(val, "domain", None),
                         )
                     )
                 else:
@@ -1514,6 +1562,10 @@ class NativeCKernel:
             if not has_overrides:
                 self._verify_size_consistency(unwrapped)
             sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
+            supplied = self._supplied(kwargs)
+            if self._const_values:
+                stated_shapes(self._term_params, supplied, self._const_values)
+            shape_checks(self._term_params, supplied, sizes_map)
 
         if self._size_conditions:
             from loopty.ir.contract import resolve_sizes
@@ -1891,6 +1943,12 @@ def _resolve_compile_flags(
     return tuple(flags)
 
 
+def _constants_of(sched: Schedule) -> dict[str, Any]:
+    """The values of the kernel's ``Const`` parameters in this schedule."""
+    values = getattr(sched._source, "_effective_const_values", None)
+    return {} if values is None else values()
+
+
 def _build_contract(
     sched: Schedule,
     *,
@@ -1914,6 +1972,309 @@ def _build_contract(
     if once_key:
         return base.checking_once(once_key)
     return base
+
+
+# {{{ from a schedule to a handle: its C, a library that holds it, and the call
+
+
+@dataclass(frozen=True)
+class _Unit:
+    """The C of one schedule, and all that decides what a compiler makes of it."""
+
+    schedule: Schedule
+    compiler: CompilerCapabilities
+    #: What ``emit_code`` gives, which the handle shows.
+    c_source: str
+    c_params: tuple[CParamSpec, ...]
+    #: The kernel's name, and the function that is called: the kernel itself, or
+    #: what puts its complex scalars together.
+    name: str
+    symbol: str
+    compiled_source: str
+    argtypes: tuple[Any, ...]
+    flags: tuple[str, ...]
+    #: Of the text, the flags, the compiler and the processor.
+    key: str
+
+
+#: A loaded library, its function, its file, and the flags it was built with.
+_Loaded = tuple[Any, Any, Path, tuple[str, ...]]
+
+
+def _unit_of(
+    sched: Schedule,
+    *,
+    native: bool | None = True,
+    openmp: bool = True,
+    contract: bool | None = None,
+    opt_level: int = 3,
+    fast_math: bool | None = None,
+    math_policy: Any = None,
+    strided: bool | Sequence[str] = False,
+    extra_flags: Sequence[str] = (),
+    explicit_cc: str | None = None,
+    env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+) -> _Unit:
+    """Check and print a schedule, and choose its flags."""
+    if sched.target != "c":
+        sched = sched.retarget("c")
+    ok, reason = sched.buildable
+    if not ok:
+        raise RuntimeError(f"Loopty C schedule is not buildable: {reason}")
+
+    caps = probe_c_compiler(explicit_cc, env_vars=env_vars)
+    if caps is None:
+        raise NativeCUnavailableError(
+            "No working C99 compiler found for native C execution; "
+            "install gcc or clang, or set LOOPTY_CC/CC."
+        )
+
+    c_source = _emit_schedule_c_source(sched, strided=strided)
+    name, c_params = parse_c_entrypoint(c_source)
+    flags = _resolve_compile_flags(
+        sched,
+        c_source,
+        caps,
+        native=native,
+        openmp=openmp,
+        contract=contract,
+        opt_level=opt_level,
+        fast_math=fast_math,
+        math_policy=math_policy,
+        extra_flags=extra_flags,
+    )
+    symbol, shim, argtypes = _called(name, c_params)
+
+    from loopty.backends.disk_cache import native_lib_key
+
+    return _Unit(
+        schedule=sched,
+        compiler=caps,
+        c_source=c_source,
+        c_params=c_params,
+        name=name,
+        symbol=symbol,
+        compiled_source=c_source + shim,
+        argtypes=argtypes,
+        flags=flags,
+        key=native_lib_key(
+            cc=caps.compiler,
+            c_source=c_source + shim,
+            cflags=flags,
+            libraries=("m",),
+            fn_name=symbol,
+            kind="native_c_so",
+            extra={
+                "cpu": host_cpu_fingerprint() if "-march=native" in flags else "generic"
+            },
+        ),
+    )
+
+
+def _called(
+    name: str, c_params: Sequence[CParamSpec]
+) -> tuple[str, str, tuple[Any, ...]]:
+    """The function a call uses, the C to add for it, and its argument types."""
+    shim = _build_complex_scalar_shim(name, c_params)
+    if shim is not None:
+        symbol, code, argtypes = shim
+        return symbol, code, tuple(argtypes)
+    return name, "", tuple(
+        ctypes.c_void_p if p.is_pointer else _DTYPE_NAME_TO_CTYPES[p.dtype.name]
+        for p in c_params
+    )
+
+
+def _place(unit: _Unit) -> tuple[Any, ...]:
+    from loopty.backends.disk_cache import cache_root
+
+    root = cache_root()
+    return (str(root) if root is not None else None, unit.key, unit.symbol)
+
+
+def _in_this_process(unit: _Unit) -> _Loaded | None:
+    with _CACHE_LOCK:
+        return _LOADED_LIB_CACHE.get(_place(unit))
+
+
+def _hold(
+    unit: _Unit, lib: Any, symbol: str, path: Path, flags: tuple[str, ...]
+) -> _Loaded:
+    """Take the function of ``unit`` out of ``lib``, for this process."""
+    c_fn = getattr(lib, symbol)
+    c_fn.restype = None
+    c_fn.argtypes = list(unit.argtypes)
+    loaded = (lib, c_fn, path, flags)
+    with _CACHE_LOCK:
+        _LOADED_LIB_CACHE[_place(unit)] = loaded
+    return loaded
+
+
+def _from_disk(unit: _Unit) -> _Loaded | None:
+    """The library an earlier process built for ``unit`` alone."""
+    from loopty.backends.disk_cache import cache_root, get_native_lib
+
+    if cache_root() is None:
+        return None
+    path = get_native_lib(unit.key, suffix=_SHARED_LIB_SUFFIX)
+    if path is None:
+        return None
+    flags = unit.flags
+    try:
+        lib = ctypes.CDLL(str(path))
+        meta_path = path.with_suffix(".meta.json")
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta.get("effective_flags"), list):
+                flags = tuple(str(f) for f in meta["effective_flags"])
+    except OSError:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        return None
+    return _hold(unit, lib, unit.symbol, path, flags)
+
+
+def _run_compiler(
+    unit: _Unit, command: Callable[[tuple[str, ...]], list[str]], cwd: Path
+) -> tuple[subprocess.CompletedProcess[str], tuple[str, ...]]:
+    """Compile with the unit's flags; the result, and the flags it was made with."""
+
+    def run(flags: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            command(flags), cwd=cwd, capture_output=True, text=True, check=False,
+            timeout=120,
+        )
+
+    flags = unit.flags
+    done = run(flags)
+    if (
+        done.returncode != 0
+        and "-fopenmp-simd" in flags
+        and unit.compiler.supports_openmp
+    ):
+        other = tuple("-fopenmp" if f == "-fopenmp-simd" else f for f in flags)
+        again = run(other)
+        if again.returncode == 0:
+            return again, other
+        done = again
+    return done, flags
+
+
+def _file_name(unit: _Unit) -> str:
+    return re.sub(r"[^A-Za-z0-9_]+", "_", unit.name)[:48] or "kernel"
+
+
+def _stored(
+    key: str, built: Path, name: str, meta: dict[str, Any]
+) -> tuple[ctypes.CDLL, Path]:
+    """Load a built library from where later processes find it, or this one alone."""
+    from loopty.backends.disk_cache import cache_root, put_native_lib
+
+    if cache_root() is not None:
+        kept = put_native_lib(key, built, suffix=_SHARED_LIB_SUFFIX, meta=meta)
+        if kept is not None:
+            # A small cache may have dropped it again, and another process may.
+            with contextlib.suppress(OSError):
+                return ctypes.CDLL(str(kept)), kept
+    path = _ephemeral_build_dir() / f"{name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
+    shutil.copy2(built, path)
+    return ctypes.CDLL(str(path)), path
+
+
+def _build_alone(unit: _Unit) -> _Loaded:
+    """Compile ``unit`` into a library of its own."""
+    name = _file_name(unit)
+    with tempfile.TemporaryDirectory(prefix="loopty_native_c_") as build_dir:
+        source = Path(build_dir) / f"{name}.c"
+        built = Path(build_dir) / f"{name}{_SHARED_LIB_SUFFIX}"
+        source.write_text(unit.compiled_source, encoding="utf-8")
+        done, flags = _run_compiler(
+            unit,
+            lambda flags: [
+                unit.compiler.compiler, *flags, str(source), "-o", str(built), "-lm",
+            ],
+            Path(build_dir),
+        )
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"Native-C compilation failed for {unit.name!r} "
+                f"with {' '.join(done.args)}:\n{done.stderr}"
+            )
+        lib, path = _stored(
+            unit.key,
+            built,
+            name,
+            {
+                "fn_name": unit.symbol,
+                "cc": unit.compiler.compiler,
+                "effective_flags": list(flags),
+            },
+        )
+    return _hold(unit, lib, unit.symbol, path, flags)
+
+
+def _handle(
+    unit: _Unit, loaded: _Loaded, *, checking_once: Any, check_contract: bool
+) -> NativeCKernel:
+    """What a call needs beside the compiled function: sizes, checks and facts."""
+    sched = unit.schedule
+    lib, c_fn, so_path, eff_flags = loaded
+    (
+        size_sources,
+        size_checks,
+        affine_extents,
+        size_expr_refs,
+        offset_to_ragged,
+        term_param_names,
+        heap_temps,
+        written_names,
+    ) = _build_schedule_binding_metadata(sched, unit.c_params)
+
+    call_contract = _build_contract(
+        sched,
+        checking_once=checking_once,
+        check_contract=check_contract,
+    )
+
+    from loopty.ir.size_conditions import assumed
+    from loopty.verify.decided import basis_of
+
+    made = NativeCKernel(
+        name=unit.name,
+        c_source=unit.c_source,
+        so_path=so_path,
+        compile_flags=eff_flags,
+        c_params=unit.c_params,
+        size_sources=size_sources,
+        size_checks=size_checks,
+        offset_to_ragged_param=offset_to_ragged,
+        term_param_names=term_param_names,
+        term_params=dict(sched.term.params),
+        ragged_map=dict(getattr(sched.lowering, "ragged", {}) or {}),
+        written_names=written_names,
+        heap_temps=heap_temps,
+        lib=lib,
+        c_fn=c_fn,
+        contract=call_contract,
+        check_contract=check_contract,
+        size_conditions=assumed(sched.term, sched.assumptions),
+        affine_extents=affine_extents,
+        size_expr_refs=size_expr_refs,
+        const_values=_constants_of(sched),
+        unused_names=(*sched.term.sizes, *(name for name, _ in sched.term.temporaries)),
+    )
+    made.basis = basis_of(sched)
+    if cross_check_asked():
+        from loopty.backends.cross_check import InUse, at_first_call
+
+        flags = tuple(flag for flag in eff_flags if flag != "-shared")
+        made._before_first = at_first_call(
+            sched, InUse("c", unit.compiler.compiler, flags)
+        )
+    return made
+
+
+# }}}
 
 
 def compile_native_c(
@@ -1978,226 +2339,23 @@ def compile_native_c(
     env_vars:
         Environment variable names checked for compiler discovery.
     """
-    if sched.target != "c":
-        sched = sched.retarget("c")
-    ok, reason = sched.buildable
-    if not ok:
-        raise RuntimeError(f"Loopty C schedule is not buildable: {reason}")
-
-    caps = probe_c_compiler(explicit_cc, env_vars=env_vars)
-    if caps is None:
-        raise NativeCUnavailableError(
-            "No working C99 compiler found for native C execution; "
-            "install gcc or clang, or set LOOPTY_CC/CC."
-        )
-
-    c_source = _emit_schedule_c_source(sched, strided=strided)
-    func_name, c_params = parse_c_entrypoint(c_source)
-
-    flags_tuple = _resolve_compile_flags(
+    unit = _unit_of(
         sched,
-        c_source,
-        caps,
         native=native,
         openmp=openmp,
         contract=contract,
         opt_level=opt_level,
         fast_math=fast_math,
         math_policy=math_policy,
+        strided=strided,
         extra_flags=extra_flags,
+        explicit_cc=explicit_cc,
+        env_vars=env_vars,
     )
-
-    shim_info = _build_complex_scalar_shim(func_name, c_params)
-    if shim_info is not None:
-        abi_fn_name, shim_code, argtypes = shim_info
-        compile_source = c_source + shim_code
-    else:
-        abi_fn_name = func_name
-        compile_source = c_source
-        argtypes = [
-            ctypes.c_void_p if p.is_pointer else _DTYPE_NAME_TO_CTYPES[p.dtype.name]
-            for p in c_params
-        ]
-
-    from loopty.backends.disk_cache import (
-        cache_root,
-        get_native_lib,
-        native_lib_key,
-        put_native_lib,
+    loaded = _in_this_process(unit) or _from_disk(unit) or _build_alone(unit)
+    return _handle(
+        unit, loaded, checking_once=checking_once, check_contract=check_contract
     )
-
-    cpu_tag = host_cpu_fingerprint() if ("-march=native" in flags_tuple) else "generic"
-    disk_key = native_lib_key(
-        cc=caps.compiler,
-        c_source=compile_source,
-        cflags=flags_tuple,
-        libraries=("m",),
-        fn_name=abi_fn_name,
-        kind="native_c_so",
-        extra={"cpu": cpu_tag},
-    )
-    root = cache_root()
-    mem_key = (str(root) if root is not None else None, disk_key, abi_fn_name)
-
-    with _CACHE_LOCK:
-        loaded = _LOADED_LIB_CACHE.get(mem_key)
-
-    if loaded is not None:
-        lib, c_fn, so_path, eff_flags = loaded
-    else:
-        eff_flags = flags_tuple
-        so_path_opt: Path | None = (
-            get_native_lib(disk_key, suffix=_SHARED_LIB_SUFFIX)
-            if root is not None
-            else None
-        )
-        lib = None
-        if so_path_opt is not None:
-            try:
-                lib = ctypes.CDLL(str(so_path_opt))
-                meta_path = so_path_opt.with_suffix(".meta.json")
-                if meta_path.is_file():
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                    if isinstance(meta.get("effective_flags"), list):
-                        eff_flags = tuple(str(f) for f in meta["effective_flags"])
-            except OSError:
-                with contextlib.suppress(OSError):
-                    so_path_opt.unlink(missing_ok=True)
-                so_path_opt = None
-                lib = None
-
-        if lib is None:
-            with tempfile.TemporaryDirectory(prefix="loopty_native_c_") as build_dir:
-                bdir = Path(build_dir)
-                safe_prefix = re.sub(r"[^A-Za-z0-9_]+", "_", func_name)[:48] or "kernel"
-                c_tmp = bdir / f"{safe_prefix}.c"
-                so_tmp = bdir / f"{safe_prefix}{_SHARED_LIB_SUFFIX}"
-                c_tmp.write_text(compile_source, encoding="utf-8")
-
-                cmd = [
-                    caps.compiler,
-                    *eff_flags,
-                    str(c_tmp),
-                    "-o",
-                    str(so_tmp),
-                    "-lm",
-                ]
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=120,
-                )
-                if proc.returncode != 0 and "-fopenmp-simd" in eff_flags:
-                    fallback_flags = tuple(
-                        "-fopenmp" if f == "-fopenmp-simd" else f for f in eff_flags
-                    )
-                    if caps.supports_openmp:
-                        cmd = [
-                            caps.compiler,
-                            *fallback_flags,
-                            str(c_tmp),
-                            "-o",
-                            str(so_tmp),
-                            "-lm",
-                        ]
-                        proc = subprocess.run(
-                            cmd,
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                            timeout=120,
-                        )
-                        if proc.returncode == 0:
-                            eff_flags = fallback_flags
-                if proc.returncode != 0:
-                    raise RuntimeError(
-                        f"Native-C compilation failed for {func_name!r} "
-                        f"with {' '.join(cmd)}:\n{proc.stderr}"
-                    )
-
-                stored = (
-                    put_native_lib(
-                        disk_key,
-                        so_tmp,
-                        suffix=_SHARED_LIB_SUFFIX,
-                        meta={
-                            "fn_name": abi_fn_name,
-                            "cc": caps.compiler,
-                            "effective_flags": list(eff_flags),
-                        },
-                    )
-                    if root is not None
-                    else None
-                )
-                if stored is not None:
-                    so_path_opt = stored
-                else:
-                    eph_dir = _ephemeral_build_dir()
-                    so_path_opt = (
-                        eph_dir / f"{safe_prefix}_{disk_key[:16]}{_SHARED_LIB_SUFFIX}"
-                    )
-                    shutil.copy2(so_tmp, so_path_opt)
-                lib = ctypes.CDLL(str(so_path_opt))
-
-        assert so_path_opt is not None
-        so_path = so_path_opt
-        c_fn = getattr(lib, abi_fn_name)
-        c_fn.restype = None
-        c_fn.argtypes = argtypes
-        with _CACHE_LOCK:
-            _LOADED_LIB_CACHE[mem_key] = (lib, c_fn, so_path, eff_flags)
-
-    (
-        size_sources,
-        size_checks,
-        affine_extents,
-        size_expr_refs,
-        offset_to_ragged,
-        term_param_names,
-        heap_temps,
-        written_names,
-    ) = _build_schedule_binding_metadata(sched, c_params)
-
-    call_contract = _build_contract(
-        sched,
-        checking_once=checking_once,
-        check_contract=check_contract,
-    )
-
-    from loopty.ir.size_conditions import assumed
-    from loopty.verify.decided import basis_of
-
-    made = NativeCKernel(
-        name=func_name,
-        c_source=c_source,
-        so_path=so_path,
-        compile_flags=eff_flags,
-        c_params=c_params,
-        size_sources=size_sources,
-        size_checks=size_checks,
-        offset_to_ragged_param=offset_to_ragged,
-        term_param_names=term_param_names,
-        term_params=dict(sched.term.params),
-        ragged_map=dict(getattr(sched.lowering, "ragged", {}) or {}),
-        written_names=written_names,
-        heap_temps=heap_temps,
-        lib=lib,
-        c_fn=c_fn,
-        contract=call_contract,
-        check_contract=check_contract,
-        size_conditions=assumed(sched.term, sched.assumptions),
-        affine_extents=affine_extents,
-        size_expr_refs=size_expr_refs,
-    )
-    made.basis = basis_of(sched)
-    if cross_check_asked():
-        from loopty.backends.cross_check import InUse, at_first_call
-
-        flags = tuple(flag for flag in eff_flags if flag != "-shared")
-        made._before_first = at_first_call(sched, InUse("c", caps.compiler, flags))
-    return made
 
 
 def cached_native_c_kernel(
@@ -2368,6 +2526,7 @@ def _keep(entry: str, kernel: NativeCKernel) -> bool:
             if contract is None
             else (contract.types, tuple(sorted(contract.once))),
             "library": (library.stem, _digest_of(library)),
+            "symbol": kernel._c_fn.__name__,
             "basis": None if kernel.basis is None else kept_basis(kernel.basis),
         }
         data = _pickled(values)
@@ -2418,15 +2577,9 @@ def _load_kept(entry: str) -> NativeCKernel | None:
         if _digest_of(library) != digest:
             library.unlink(missing_ok=True)  # damaged, and no use to a build either
             return None
-        shim = _build_complex_scalar_shim(values["name"], values["c_params"])
-        if shim is None:
-            symbol = values["name"]
-            argtypes = [
-                ctypes.c_void_p if p.is_pointer else _DTYPE_NAME_TO_CTYPES[p.dtype.name]
-                for p in values["c_params"]
-            ]
-        else:
-            symbol, _code, argtypes = shim
+        # A library made for several kernels has names of its own for them.
+        symbol = values.pop("symbol")
+        _name, _shim, argtypes = _called(values["name"], values["c_params"])
         lib = ctypes.CDLL(str(library))
         c_fn = getattr(lib, symbol)
         c_fn.restype = None
