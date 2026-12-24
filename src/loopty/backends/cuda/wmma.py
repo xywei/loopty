@@ -275,7 +275,8 @@ __device__ __forceinline__ void {fn_name}_kloop(
     int k_dim)
 {{
 {acc}
-    for (int k0 = 0; k0 < k_dim; k0 += 16) {{
+    for (int tk = 0; tk < k_dim / 16; ++tk) {{
+        const int k0 = tk * 16;
 {frags}
         wmma::load_matrix_sync(a_frag, a_base + k0, lda);
         wmma::load_matrix_sync(b_frag, b_base + {b_at}, ldb);
@@ -292,7 +293,8 @@ __device__ __forceinline__ void {fn_name}_kloop_f32cast(
     {spec.c_type} *__restrict__ b_scratch, int lane)
 {{
 {acc}
-    for (int k0 = 0; k0 < k_dim; k0 += 16) {{
+    for (int tk = 0; tk < k_dim / 16; ++tk) {{
+        const int k0 = tk * 16;
         const float *a_tile = a_base + k0, *b_tile = b_base + {b_at};
         for (int idx = lane; idx < 256; idx += 32) {{
             int r = idx >> 4, c = idx & 15;
