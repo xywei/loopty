@@ -36,6 +36,7 @@ from loopty.backends.toolchain import compiler_workarounds
 from loopty.ir.contract import array_storage, compiled_storage
 from loopty.ir.operations import (
     NumpyArithmetic,
+    for_device,
     intrinsic_callables,
     numpy_arithmetic_preambles,
 )
@@ -1143,6 +1144,16 @@ class _CudaExpressions(NumpyArithmetic, ExpressionToCudaCExpressionMapper):
 
 class _LooptyCudaCode(_BaseCudaCode):
     """CUDA AST builder with NumPy arithmetic, warp-shuffle, and FP16 conversion."""
+
+    def preamble_generators(self) -> Any:
+        def on_device(info: Any) -> Any:
+            """loopy's own helpers, of an integer power, which it writes for C."""
+            for generate in inherited:
+                for tag, text in generate(info):
+                    yield tag, for_device(text)
+
+        inherited = super().preamble_generators()
+        return [on_device, numpy_arithmetic_preambles]
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CudaExpressions(codegen_state)

@@ -117,6 +117,11 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`//`, `%`, `<<`, `>>` and integer powers compile on CUDA** (#902). The code called
+  helper functions that were not in it, so nvcc refused it. They give what NumPy gives
+  for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
+  `float16` are computed in `float32`, on OpenCL too, and the CUDA driver of a pipeline
+  holds each helper once.
 - **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
   `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
   told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
