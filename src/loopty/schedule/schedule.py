@@ -1743,6 +1743,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     def _loop_names(self, handle: Any, text: str, what: str = "loop") -> tuple:
         """The loops of the kernel a loop handle names now, by the steps so far."""
         if isinstance(handle, _Several):
+            if handle.lanes:
+                found = [
+                    self._loop_names(item, text, what)
+                    for item in self._lane_handles(handle)
+                ]
+                return tuple(dict.fromkeys(itertools.chain.from_iterable(found)))
             raise ValueError(f"{text}: {handle.message}")
         if not isinstance(handle, Loop):
             raise TypeError(self._wanted(handle, text, "loop", what))
@@ -1779,9 +1785,23 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             "it is no loop of its kernel"
         )
 
+    def _lane_handles(self, handle: _Several) -> list[Loop]:
+        """The loops over the axis of a ``batch`` that still run something."""
+        live = {*self._order, *self._reductions}
+
+        def runs(item: Loop) -> bool:
+            whole = self._loops.get((item.binder, item.made, ()))
+            if isinstance(whole, _Gone):
+                return bool(whole.made)
+            return whole is None or not live.isdisjoint(whole)
+
+        return [item for item in handle if runs(item)] or list(handle)
+
     def _loop(self, handle: Any, text: str, what: str = "loop") -> str:
         """The one loop of the kernel a loop handle names now; see :meth:`_loop_na..."""
         names = self._loop_names(handle, text, what)
+        if len(names) > 1 and isinstance(handle, _Several):
+            raise ValueError(f"{text}: {handle.message}")
         if len(names) > 1:
             raise ValueError(
                 f"{text}: {handle!r} binds a sum that {len(names)} statements "
@@ -2365,7 +2385,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             token = _REPLAYED_AT.set(_called_at())
             try:
                 split_sched = self.split(loop, width)
-                inner_name = split_sched._loop(
+                inner_names = split_sched._loop_names(
                     loop.inner, f"vectorize({loop!r}, width={width})"
                 )
                 entry = (
@@ -2373,7 +2393,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     if split_sched._kernel is None
                     else split_sched._kernel.default_entrypoint
                 )
-                if entry is not None and _full_simd_lanes(entry, inner_name, width):
+                if entry is not None and all(
+                    _full_simd_lanes(entry, name, width) for name in inner_names
+                ):
                     return split_sched.tag(loop.inner, "omp_simd")
                 return split_sched.simd(loop.inner)
             finally:
@@ -2488,6 +2510,11 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             )
         if isinstance(loop, Loop) and loop.sums and not loop.part:
             return self._split_sums(loop, factor)
+        if isinstance(loop, _Several) and loop.lanes:
+            out = self
+            for one in self._lane_handles(loop):
+                out = out.split(one, factor)
+            return out
         text = f"split({loop!r}, {factor})"
         recipe = ("split", (loop, factor), {})
         iname = self._loop(loop, text)
@@ -5778,9 +5805,11 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
     ) -> Schedule:
         """Lift this schedule by a new batch axis ``axis_name: Fin[size_sym]``.
 
-        Keeps invariant matrix/operator arrays (``shared_arrays``, auto-inferred
-        or explicit) unbatched so every matrix load is shared across all batch
-        elements, while preserving full ISL verification (0 REFUTED).
+        The kernel then computes ``size_sym`` right-hand sides in one call. The
+        arrays in ``shared_arrays`` keep their shape, and every other one gets the
+        axis, last or, with ``layout="leading"``, first. Without ``shared_arrays``
+        the index arrays, the row lengths and the operators are shared, and
+        ``source.shared_arrays`` says which those are.
         """
         from loopty.schedule.batch_lift import batch_schedule
 
