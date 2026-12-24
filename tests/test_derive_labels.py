@@ -224,6 +224,7 @@ def test_a_changed_copy_of_a_built_in_family_is_assumed() -> None:
 
 
 def test_a_changed_clenshaw_coefficient_is_assumed() -> None:
+    pytest.importorskip("sympy")
     family = replace(ChebyshevT, clenshaw_alpha=lambda k, x: 3 * x)
     changed, own = (
         next(

@@ -464,6 +464,7 @@ def test_verb_evaluate_all_methods() -> None:
 
 
 def test_verb_recurrence_all_solvers() -> None:
+    pytest.importorskip("scipy")
     d_auto = derive(_cos_table_kernel).recurrence(
         "tbl", "k", family=FourierCosSin, solver="auto"
     )
