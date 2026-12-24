@@ -20,7 +20,7 @@ import pytest
 from lanky.prelude import Real
 
 from loopty import library
-from soundness.kernels import (
+from loopty.verify.random_kernels.kernels import (
     ELEMENT,
     SIZES,
     Invalid,

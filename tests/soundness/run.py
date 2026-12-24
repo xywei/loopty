@@ -25,9 +25,9 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path[:0] = [str(up) for up in Path(__file__).resolve().parents[1:3]]
 
+from loopty.verify.random_kernels.families import FITS, family_of, kernel_of
+from loopty.verify.random_kernels.kernels import parts
 from soundness.check import check, open_queue, report, smallest
-from soundness.families import FITS, family_of, kernel_of
-from soundness.kernels import parts
 from soundness.known import known
 from soundness.transforms import DEVICE, STEPS, steps_for
 

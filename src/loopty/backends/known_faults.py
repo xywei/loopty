@@ -1,4 +1,4 @@
-"""Known faults of compilers, each a small program with the numbers it must give.
+"""Known faults of compilers and drivers, each a small program and its right numbers.
 
 Loopty's C can be right and the compiled numbers wrong, because the compiler is at
 fault. :data:`KNOWN_FAULTS` lists the cases found so far. Before the first build
@@ -22,10 +22,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import warnings
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -60,23 +61,29 @@ class KnownFault:
     """A fault of a compiler, and a program that shows it.
 
     ``code`` is C that defines ``int check(int i)``. The number ``check(i)`` has to
-    return is the sum of ``terms[i]``.
+    return is the sum of ``terms[i]``. In OpenCL C it is a kernel,
+    ``check(int i, __global double *y, __global double *z)``, run by one work item,
+    and the number is the sum of all cells of ``y`` and ``z``, eight zeros each before.
     """
 
     name: str
     issue: int
     #: What goes wrong, as a sentence that begins with the compiler: "computes ...".
     summary: str
-    #: ``"c"``, or ``"wasm"`` for modules with relaxed operations and fast math.
+    #: ``"c"``, ``"opencl"``, or ``"wasm"`` for modules with relaxed operations and
+    #: fast math.
     target: str
-    #: :func:`~loopty.backends.toolchain.compiler_kind` of the compilers to try.
+    #: :func:`~loopty.backends.toolchain.compiler_kind` of the compilers to try, or
+    #: ``"pocl"`` for PoCL on a CPU. ``loopty doctor`` tries every entry on all.
     kinds: tuple[str, ...]
     code: str
     terms: tuple[tuple[int, ...], ...]
     #: The flags to try, one build each. The fault may need vector loops, or none.
     builds: tuple[tuple[str, ...], ...]
-    #: The flags that avoid the fault.
+    #: The flags that avoid the fault. Empty if none do.
     workaround: tuple[str, ...]
+    #: Whether generated code has what the fault needs. Without it every kernel may.
+    can_hit: Callable[[str], bool] | None = None
     #: What the user can do when they do not.
     otherwise: str = ""
     #: Judges the compiled bytes when there is nothing here to run them with.
@@ -85,6 +92,82 @@ class KnownFault:
     @property
     def expected(self) -> tuple[int, ...]:
         return tuple(map(sum, self.terms))
+
+
+def _has_a_condition(code: str) -> bool:
+    """Whether there is an ``if``, or a work-group whose size the kernel leaves open.
+
+    PoCL makes a loop with conditions of its own for such a group.
+    """
+    return " if (" in code or "reqd_work_group_size" not in code
+
+
+@dataclass
+class _Statement:
+    """A statement of generated C with those under it, read from the indentation."""
+
+    text: str
+    under: list[_Statement]
+
+    @property
+    def is_loop(self) -> bool:
+        return re.match(r"(for|while|do)\b", self.text) is not None
+
+    def walk(self) -> Iterator[_Statement]:
+        for statement in self.under:
+            yield statement
+            yield from statement.walk()
+
+
+def _statements(code: str) -> _Statement:
+    root = _Statement("", [])
+    open_ = [(-1, root)]
+    for line in code.splitlines():
+        text = line.lstrip()
+        if not text or text[0] in "{}#":
+            continue
+        indent = len(line) - len(text)
+        while open_[-1][0] >= indent:
+            open_.pop()
+        statement = _Statement(text, [])
+        open_[-1][1].under.append(statement)
+        open_.append((indent, statement))
+    return root
+
+
+def _changes_what_it_reads(loop: _Statement) -> bool:
+    """Whether running a statement of ``loop`` twice can give another number."""
+    written, read = set(), set()
+    for statement in loop.walk():
+        arrays = re.findall(r"(\w+)\[", statement.text)
+        if arrays and statement.text.startswith(f"{arrays[0]}[") and (
+            " = " in statement.text
+        ):
+            written.add(arrays.pop(0))
+        read.update(arrays)
+    return bool(written & read)
+
+
+def _has_a_loop_under_a_condition(code: str) -> bool:
+    """Whether a loop holds a condition with another loop, and other statements.
+
+    It is no problem if the condition is of the sizes alone, like those that loopy puts
+    around loops, or if the outer loop reads nothing that it writes.
+    """
+    sizes = {*re.findall(r"\bconst (\w+)[,)]", code), "if"}
+    for loop in filter(lambda each: each.is_loop, _statements(code).walk()):
+        if len(loop.under) < 2 or not _changes_what_it_reads(loop):
+            continue
+        for held in loop.under:
+            # a name before a parenthesis is a function, and only these two differ
+            names = {*re.findall(r"\b[A-Za-z_]\w*\b(?!\()|\b[gl]id\b", held.text)}
+            if (
+                re.match(r"(if|else)\b", held.text)
+                and not names <= sizes
+                and any(inner.is_loop for inner in held.walk())
+            ):
+                return True
+    return False
 
 
 def _adds_the_first_parameter(wasm: bytes) -> bool:
@@ -97,6 +180,11 @@ def _adds_the_first_parameter(wasm: bytes) -> bool:
     first = re.findall(rb"\x20\x00" + relaxed, wasm)
     return len(re.findall(relaxed, wasm)) == len(first)
 
+
+_ANOTHER_DEVICE = (
+    "Use target='c', another OpenCL device, or PoCL 7.2: "
+    "pip install 'pyopencl[pocl]'."
+)
 
 KNOWN_FAULTS: tuple[KnownFault, ...] = (
     KnownFault(
@@ -173,6 +261,63 @@ __attribute__((export_name("check"))) int check(int i)
         otherwise="Build with relaxed_simd=False, which avoids the fault.",
         reads_right=_adds_the_first_parameter,
     ),
+    KnownFault(
+        name="stores that run twice",
+        issue=764,
+        summary="runs a store under a condition twice",
+        target="opencl",
+        kinds=("pocl",),
+        code="""\
+__kernel void check(int i, __global double *restrict y, __global double *restrict z)
+{
+  int const m = i / 3, n = i % 3;
+  double s;
+  for (int k = 0; k < m; ++k) {
+    s = 0;
+    for (int j = 0; j < n; ++j) s = s + 1;
+    z[k] = s;
+  }
+  if (n > 0) y[0] = y[0] + 1;
+}
+""",
+        terms=((), (1,), (1,), (), (1, 1), (1, 2)),
+        builds=((),),
+        workaround=("-cl-opt-disable",),
+        can_hit=_has_a_condition,
+        otherwise=_ANOTHER_DEVICE,
+    ),
+    KnownFault(
+        name="a loop under a condition",
+        issue=764,
+        summary="can run an update twice in a loop that also has a condition with "
+        "another loop in it",
+        target="opencl",
+        kinds=("pocl",),
+        code="""\
+__kernel void check(int n, __global double *restrict y, __global double *restrict z)
+{
+  double s;
+  for (int i = 0; i < n; ++i) {
+    if (i % 2 == 0) s = 0;
+    if (i == 0) {
+      for (int j = 0; j < n; ++j)
+        if (i % 2 == 0) s = s + 1;
+      if (i % 2 == 0)
+        y[n - 1] = y[n - 1] + s;
+      if (i % 2 == 0) y[i] = 1;
+    }
+    if (i > 1 && i % 2 == 0) y[i] = 1;
+  }
+}
+""",
+        # the last cell gets n, and then every other one is set to 1
+        terms=((), (1,), (1, 2), (1, 1), (1, 1, 4)),
+        # The other fault's workaround brings this one out in more kernels.
+        builds=((), ("-cl-opt-disable",)),
+        workaround=(),
+        can_hit=_has_a_loop_under_a_condition,
+        otherwise=_ANOTHER_DEVICE,
+    ),
 )
 
 
@@ -237,16 +382,16 @@ class Finding:
     outcome: Outcome
     #: The flags of that build.
     build: tuple[str, ...]
-    #: What the same build did with the workaround. ``None`` where it needs none.
+    #: What the same build did with the workaround. ``None`` where it needs none or
+    #: there is none.
     avoided: Outcome | None = None
 
     @property
     def is_refused(self) -> bool:
         """Wrong as it is, and no better with the workaround."""
-        return (
-            self.outcome.state in ("wrong", "crashed")
-            and self.avoided is not None
-            and self.avoided.state in ("wrong", "crashed", "not built")
+        return self.outcome.state in ("wrong", "crashed") and (
+            self.avoided is None
+            or self.avoided.state in ("wrong", "crashed", "not built")
         )
 
     @property
@@ -282,7 +427,7 @@ def _try(
 
 def _find(fault: KnownFault, run: Runner) -> Finding:
     outcome, build = _try(fault, run)
-    if outcome.state == "right":
+    if outcome.state == "right" or not fault.workaround:
         return Finding(fault, outcome, build)
     return Finding(fault, outcome, build, _try(fault, run, fault.workaround)[0])
 
@@ -307,7 +452,7 @@ int main(void)
 
 
 def limited_run(
-    command: Sequence[str], *, timeout: float
+    command: Sequence[str], *, timeout: float, stdout: Any = subprocess.PIPE
 ) -> subprocess.CompletedProcess[str]:
     """Run ``command`` like ``subprocess.run`` and stop it with all it started.
 
@@ -317,7 +462,7 @@ def limited_run(
     process = subprocess.Popen(
         list(command),
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=stdout,
         stderr=subprocess.PIPE,
         text=True,
         errors="replace",
@@ -336,6 +481,11 @@ def limited_run(
         process.communicate()
         raise
     return subprocess.CompletedProcess(command, process.returncode, out, err)
+
+
+#: The exit code of a program that the loader could not start, because a library is
+#: missing or is made for a newer processor. The programs here never return it.
+NOT_STARTED = 127
 
 
 def _run_c(cc: str, fault: KnownFault, flags: tuple[str, ...]) -> Outcome:
@@ -362,6 +512,8 @@ def _run_c(cc: str, fault: KnownFault, flags: tuple[str, ...]) -> Outcome:
             raise
     if done.returncode in (-signal.SIGTERM, -9):
         return Outcome("not run")  # stopped from outside, for example for memory
+    if done.returncode == NOT_STARTED:
+        return Outcome("not run")
     if done.returncode != 0:
         return Outcome("crashed")
     return judged([int(line) for line in done.stdout.split()], fault)
@@ -399,30 +551,42 @@ def _key(target: str, identity: Sequence[Any], faults: Sequence[KnownFault]) -> 
 
 
 def examine(
-    target: str, name: str, version: str, identity: Sequence[Any], run: Runner
+    target: str,
+    name: str,
+    kind: str,
+    identity: Sequence[Any],
+    run: Runner,
+    *,
+    again: bool = False,
 ) -> tuple[Finding, ...]:
     """Try the known faults of ``target`` on a compiler, or recall the answers.
 
-    ``name`` is what a message calls the compiler, ``version`` its ``--version``
-    line, and ``identity`` all that changes when the compiler does. ``run`` builds
-    and runs one entry. A warning says when a check did not finish.
-    """
-    from loopty.backends.toolchain import compiler_kind
+    ``name`` is what a message calls the compiler, ``kind`` one of the kinds of
+    :attr:`KnownFault.kinds`, and ``identity`` all that changes when the compiler
+    does. ``run`` builds and runs one entry. A warning says when a check did not
+    finish.
 
-    kind = compiler_kind(version)
-    faults = [f for f in KNOWN_FAULTS if f.target == target and kind in f.kinds]
+    ``again`` is for ``loopty doctor``: it tries every entry of the target, whatever
+    the kind, recalls nothing, and leaves it to the caller to say what it found.
+    """
+    faults = [
+        f for f in KNOWN_FAULTS if f.target == target and (again or kind in f.kinds)
+    ]
     if not faults:
         return ()
-    key = _key(target, identity, faults)
+    key = _key(target, identity, [f for f in faults if kind in f.kinds])
     with _LOCK:
-        found = _FOUND.get(key)
+        found = None if again else _FOUND.get(key) or _recalled(key, faults)
         if found is None:
-            found = _recalled(key, faults)
-            if found is None:
-                found = tuple(_find(fault, run) for fault in faults)
+            found = tuple(_find(fault, run) for fault in faults)
+            if not again:
                 _say_what_did_not_finish(name, found)
-                if all(finding.is_settled for finding in found):
-                    _remember(key, found)
+            # what a build asks for
+            asked = tuple(finding for finding in found if kind in finding.fault.kinds)
+            if asked and all(finding.is_settled for finding in asked):
+                _remember(key, asked)
+                _FOUND[key] = asked
+        if not again:
             _FOUND[key] = found
     return found
 
@@ -477,9 +641,10 @@ def _remember(key: str, found: Sequence[Finding]) -> None:
     )
 
 
-def examine_c_compiler(cc: str) -> tuple[Finding, ...]:
+def examine_c_compiler(cc: str, *, again: bool = False) -> tuple[Finding, ...]:
     """What loopty knows about the C compiler that ``cc`` runs."""
     from loopty.backends.disk_cache import compiler_identity
+    from loopty.backends.toolchain import compiler_kind
 
     path = shutil.which(cc)
     if path is None:
@@ -490,7 +655,137 @@ def examine_c_compiler(cc: str) -> tuple[Finding, ...]:
         return _run_c(path, fault, flags)
 
     name = f"{path} ({identity[1]})" if identity[1] else path
-    return examine("c", name, identity[1], identity, run)
+    kind = compiler_kind(identity[1])
+    return examine("c", name, kind, identity, run, again=again)
+
+
+# }}}
+
+
+# {{{ OpenCL devices
+
+#: Seconds for the checks of a device. They stop at the first that hangs.
+DEVICE_LIMIT = 60.0
+
+_OPENCL_CHECK = Path(__file__).with_name("_opencl_check.py")
+
+
+@dataclass(frozen=True)
+class OpenCLDevice:
+    """A device as another process finds it, and what names its driver."""
+
+    platform: int
+    index: int
+    runtime: str
+    version: str
+    name: str
+    driver: str
+    is_cpu: bool
+    has_doubles: bool = True
+
+    @property
+    def kind(self) -> str:
+        pocl = self.runtime == "Portable Computing Language"
+        return "pocl" if pocl and self.is_cpu else "opencl"
+
+    @property
+    def title(self) -> str:
+        """``PoCL 7.0, CPU`` or ``NVIDIA CUDA, NVIDIA H200``."""
+        pocl = re.search(r"PoCL \d+\.\d+", self.version)
+        runtime = pocl[0] if pocl else self.runtime.strip()
+        return f"{runtime}, {'CPU' if self.is_cpu else self.name.strip()}"
+
+
+def device_of(device: Any) -> OpenCLDevice:
+    """The same for a device that pyopencl has here."""
+    import pyopencl as cl  # noqa: PLC0415 - deliberately local
+
+    platform = device.platform
+    return OpenCLDevice(
+        platform=cl.get_platforms().index(platform),
+        index=platform.get_devices().index(device),
+        runtime=platform.name,
+        version=platform.version,
+        name=device.name,
+        driver=device.driver_version,
+        is_cpu=bool(device.type & cl.device_type.CPU),
+        has_doubles="cl_khr_fp64" in device.extensions,
+    )
+
+
+def _ask_opencl(*words: str) -> tuple[list[Any], str]:
+    """The answers that ``_opencl_check.py`` prints, and how it ended."""
+    # ``-P``: this folder has modules named like those of the standard library's
+    command = [sys.executable, "-P", str(_OPENCL_CHECK), *words]
+    with tempfile.TemporaryFile("w+") as output:
+        try:
+            ended = limited_run(command, timeout=DEVICE_LIMIT, stdout=output)
+            state = "done" if ended.returncode == 0 else "crashed"
+        except subprocess.TimeoutExpired:
+            state = "timed out"
+        output.seek(0)
+        lines = output.read().splitlines()
+    ours = "loopty "
+    return [json.loads(x[len(ours) :]) for x in lines if x.startswith(ours)], state
+
+
+def opencl_devices() -> tuple[list[OpenCLDevice], str]:
+    """The devices here, asked in another process, and how that ended.
+
+    A driver can crash or hang when it is asked.
+    """
+    answers, state = _ask_opencl("list")
+    return [OpenCLDevice(**answer) for answer in answers], state
+
+
+def _device_runner(device: OpenCLDevice, faults: Sequence[KnownFault]) -> Runner:
+    """Runs entries on ``device`` in another process, all builds in one start."""
+    done: dict[tuple[str, tuple[str, ...]], Outcome] = {}
+    jobs = [
+        (fault, (*build, *extra))
+        for fault in faults
+        for extra in dict.fromkeys(((), fault.workaround))
+        for build in fault.builds
+    ]
+
+    def run(fault: KnownFault, flags: tuple[str, ...]) -> Outcome:
+        while (fault.name, flags) not in done:
+            left = [(f, build) for f, build in jobs if (f.name, build) not in done]
+            text = json.dumps([[f.code, " ".join(b), len(f.terms)] for f, b in left])
+            answers, state = _ask_opencl(
+                "run", str(device.platform), str(device.index), text
+            )
+            for (tried, build), numbers in zip(left, answers, strict=False):
+                done[tried.name, build] = (
+                    Outcome("not built")
+                    if numbers is None
+                    else judged(numbers, tried)
+                )
+            # A crash is of the one it was at, and the next start goes on after it. The
+            # others are not waited for if one hangs.
+            stopped = len(answers)
+            end = stopped + 1 if state == "crashed" else None
+            for tried, build in left[stopped:end]:
+                done[tried.name, build] = Outcome(
+                    "not run" if state == "done" else state
+                )
+        return done[fault.name, flags]
+
+    return run
+
+
+def examine_opencl_device(
+    device: OpenCLDevice, *, again: bool = False
+) -> tuple[Finding, ...]:
+    """What loopty knows about an OpenCL device and its driver."""
+    faults = [
+        fault
+        for fault in KNOWN_FAULTS
+        if fault.target == "opencl" and (again or device.kind in fault.kinds)
+    ]
+    identity = (device.runtime, device.version, device.name, device.driver)
+    run = _device_runner(device, faults)
+    return examine("opencl", device.title, device.kind, identity, run, again=again)
 
 
 # }}}
@@ -534,30 +829,44 @@ def _say_what_did_not_finish(name: str, found: Sequence[Finding]) -> None:
         "not run": "cannot run here",
     }
     for finding in found:
+        fault = finding.fault
         why = whys.get(finding.outcome.state)
         if why is None or finding.is_refused:
             continue
+        text = f"loopty's check of {name} for a known fault {why}. "
+        if fault.workaround:
+            text += (
+                f"loopty builds with {' '.join(fault.workaround)}, which avoids the "
+                "fault. You need to do nothing."
+            )
+        else:
+            text += f"If it has the fault, it {fault.summary}. {fault.otherwise}"
         warnings.warn(
-            f"loopty's check of {name} for a known fault {why}. loopty builds with "
-            f"{' '.join(finding.fault.workaround)}, which avoids the fault. You need "
-            f"to do nothing. The fault: {_issue(finding.fault)}",
+            f"{text} The fault: {_issue(fault)}",
             UncheckedCompiler,
             stacklevel=2,
             skip_file_prefixes=_NOT_THE_USERS,
         )
 
 
-def flags_that_avoid(found: Sequence[Finding], cc: str) -> tuple[str, ...]:
-    """The flags to build with, or a :class:`FaultyCompilerError`."""
+def flags_that_avoid(
+    found: Sequence[Finding], cc: str, *, refused: str = "loopty does not build with it"
+) -> tuple[str, ...]:
+    """The flags to build with, or a :class:`FaultyCompilerError`.
+
+    ``refused`` says what does not happen because of the fault.
+    """
     for finding in found:
         fault = finding.fault
         if finding.is_refused:
             what = fault.summary
             if finding.outcome.state == "crashed":
                 what = "makes a program that crashes of a small correct one"
+            help_ = "no flag avoids it"
+            if fault.workaround:
+                help_ = f"{' '.join(fault.workaround)} does not help"
             raise FaultyCompilerError(
-                f"{cc} {what}, and {' '.join(fault.workaround)} does not "
-                f"help. loopty does not build with it. {_what_to_do(fault, cc)} "
+                f"{cc} {what}, and {help_}. {refused}. {_what_to_do(fault, cc)} "
                 f"The fault: {_issue(fault)}"
             )
     return tuple(dict.fromkeys(flag for finding in found for flag in finding.flags))

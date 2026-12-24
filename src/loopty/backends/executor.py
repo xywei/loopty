@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import re
 import threading
 import warnings
 from collections.abc import Iterator, Mapping
@@ -513,27 +512,35 @@ def process_queue() -> Any:
         return _PROCESS_QUEUE[0][1]
 
 
-#: Whether a device's CPU optimizer is one that miscompiles a guarded sum
-_LOSES_GUARDED_LOOPS: dict[Any, bool] = {}
+#: What the drivers seen so far are known to get wrong, by the device.
+_DEVICE_FAULTS: dict[Any, tuple[str, tuple[Any, ...]]] = {}
 
 
-def _loses_guarded_loops(device: Any) -> bool:
-    """Whether ``device`` is a PoCL 7.x CPU device, asked once per device."""
+def _device_faults(device: Any) -> tuple[str, tuple[Any, ...]]:
+    """What a message calls ``device``, and the known faults tried on it.
+
+    Only PoCL on a CPU has known faults, so no other driver is asked anything.
+    """
     key = getattr(device, "int_ptr", device)
-    known = _LOSES_GUARDED_LOOPS.get(key)
+    known = _DEVICE_FAULTS.get(key)
     if known is None:
         import pyopencl as cl  # noqa: PLC0415 - deliberately local
 
-        known = bool(
+        from loopty.backends.known_faults import device_of, examine_opencl_device
+
+        platform = device.platform
+        known = ("", ())
+        if platform.name == "Portable Computing Language" and (
             device.type & cl.device_type.CPU
-            and re.search(r"\bPoCL 7\.\d+\b", device.platform.version)
-        )
-        _LOSES_GUARDED_LOOPS[key] = known
+        ):
+            asked = device_of(device)
+            known = (asked.title, examine_opencl_device(asked))
+        _DEVICE_FAULTS[key] = known
     return known
 
 
 def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
-    """Whether ``kernel`` hits a PoCL 7.x CPU optimizer miscompilation."""
+    """Whether ``kernel`` has a sum that PoCL 7.x is known to get wrong."""
     import islpy as isl
     import loopy as lp
     import pymbolic.primitives as prim
@@ -663,18 +670,67 @@ def _adapt_vectorized_opencl_call(
     return adapted, orig_shapes
 
 
+def device_flags(
+    kernel: Any, lowering: Lowering, name: str, found: tuple[Any, ...]
+) -> list[str]:
+    """The options that keep ``kernel`` from the faults ``found`` on device ``name``."""
+    if all(finding.outcome.state == "right" for finding in found):
+        return []
+    from loopty.backends.known_faults import flags_that_avoid
+    from loopty.backends.wasm import _cached_loopy_device_code
+
+    with declining():
+        code = _cached_loopy_device_code(kernel, lowering)
+    hits = [f for f in found if f.fault.can_hit is None or f.fault.can_hit(code)]
+    entry = kernel.default_entrypoint
+    refused = f"{entry.name} is such a kernel, so loopty does not build it there"
+    flags = flags_that_avoid(hits, name, refused=refused)
+    if not hits and _pocl_needs_opt_disable(kernel, lowering):
+        flags = tuple(flag for finding in found for flag in finding.flags)
+    return [flag for flag in flags if flag not in entry.options.build_options]
+
+
 def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
-    """``kernel`` as it is built for ``device``."""
-    if not _loses_guarded_loops(device) or not _pocl_needs_opt_disable(
-        kernel, lowering
-    ):
-        return kernel
+    """``kernel`` as it is built for ``device``.
+
+    A kernel that a known fault of the driver can hit is built with the flag that
+    avoids it, which makes it slower, or refused if no flag does. Other kernels are
+    built as they are.
+    """
     import loopy as lp
 
+    new = device_flags(kernel, lowering, *_device_faults(device))
     options = kernel.default_entrypoint.options.build_options
-    if "-cl-opt-disable" in options:
-        return kernel
-    return lp.set_options(kernel, build_options=[*options, "-cl-opt-disable"])
+    return lp.set_options(kernel, build_options=[*options, *new]) if new else kernel
+
+
+def check_call(
+    obj: Any, term: Term, kernel: Any, lowering: Lowering, supplied: dict[str, Any]
+) -> Any:
+    """Raise what a call of ``obj`` on ``supplied`` raises before it runs.
+
+    What comes back is ``None``, or the refusal of a call that a program makes after a
+    checked point, which is raised only if the program gets there.
+    """
+    from loopty.verify.refusal import refuse_where_native_does_cached
+
+    check_arguments(
+        dict(term.params),
+        supplied,
+        _entry_offsets(term, lowering),
+        written=lowering.results,
+        deferred_counts=term.deferred_counts,
+    )
+    # The differential runs on copies; a run writes in place.
+    writeable_outputs(dict(term.params), supplied, lowering.results)
+    inherited_storage(term.array_types, term.temporaries_like, supplied)
+    checked_storage(term, supplied)
+    _check_assumptions(obj, term, supplied)
+    if term.temporaries:
+        _check_allocations(term, supplied)
+    return refuse_where_native_does_cached(
+        term, supplied, kernel=kernel, lowering=lowering
+    )
 
 
 class LoopyExecutor:
@@ -709,28 +765,7 @@ class LoopyExecutor:
 
             kwargs = {**kwargs, term.result: with_result(term, {})[term.result]}
             supplied[term.result] = kwargs[term.result]
-        check_arguments(
-            dict(term.params),
-            supplied,
-            _entry_offsets(term, lowering),
-            written=lowering.results,
-            deferred_counts=term.deferred_counts,
-        )
-        # The differential runs on copies; this run writes in place.
-        writeable_outputs(dict(term.params), supplied, lowering.results)
-        inherited_storage(term.array_types, term.temporaries_like, supplied)
-        checked_storage(term, supplied)
-        _check_assumptions(obj, term, supplied)
-        if term.temporaries:
-            _check_allocations(term, supplied)
-        from loopty.verify.refusal import (
-            naming_the_fix,
-            refuse_where_native_does_cached,
-        )
-
-        refused = refuse_where_native_does_cached(
-            term, supplied, kernel=kernel, lowering=lowering
-        )
+        refused = check_call(obj, term, kernel, lowering, supplied)
         if refused is not None:
             # A program's call refused after a checked point (#176): natively
             from loopty.ir.compose import stopped_at
@@ -739,6 +774,8 @@ class LoopyExecutor:
             term, kernel, lowering, _target = _resolve(stopped, target_name)
             supplied[flag] = np.ones(1, dtype=np.int64)
             kwargs = {**kwargs, flag: supplied[flag]}
+        from loopty.verify.refusal import naming_the_fix
+
         layouts = _declared_layouts(term, lowering, supplied)
         call = _call_arguments(term, lowering, args, kwargs, layouts)
         call, empty = _pad_empty_arrays(call, lowering)

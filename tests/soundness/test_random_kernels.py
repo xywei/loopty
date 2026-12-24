@@ -12,10 +12,10 @@ import random
 
 import pytest
 
+from loopty.verify.random_kernels.families import FAMILIES, FITS, family_of, kernel_of
+from loopty.verify.random_kernels.kernels import parts
 from soundness import transforms
 from soundness.check import check, open_queue, report, smallest
-from soundness.families import FAMILIES, FITS, family_of, kernel_of
-from soundness.kernels import parts
 from soundness.known import expected_failures, known
 
 pytest.importorskip("loopy")
