@@ -220,14 +220,22 @@ def _conv3_kernel(
 
 @kernel
 def _poly4_kernel(a: Arr[4, Real], b: Arr[4, Real], out: Arr[7, Real]) -> None:
-    for k in Fin.loop(7):
-        out[k] = 0.0
+    for k in out.dom:
+        out[k] = reduce_sum(a[i] * b[j] for i in a.dom for j in b.dom if i + j == k)
+
+
+def _wht_sign(i, j):
+    """-1 to the number of bits that ``i`` and ``j`` share, below 8."""
+    out = 1
+    for bit in (1, 2, 4):
+        out = out * (1 - 2 * ((i // bit) % 2) * ((j // bit) % 2))
+    return out
 
 
 @kernel
 def _wht8_kernel(x: Arr[8, Real], out: Arr[8, Real]) -> None:
     for i in Fin.loop(8):
-        out[i] = x[i]
+        out[i] = reduce_sum(_wht_sign(i, j) * x[j] for j in x.dom)
 
 
 @kernel
@@ -271,12 +279,22 @@ def _givens_kernel(
         r[i] = rr
 
 
+def _spread(value):
+    """The low 16 bits of ``value``, at the even places."""
+    return sum(((value // 2**b) % 2) * 4**b for b in range(16))
+
+
+def _every_other_bit(code):
+    """The 16 bits at the even places of ``code``."""
+    return sum(((code // 4**b) % 2) * 2**b for b in range(16))
+
+
 @kernel
 def _morton_seed(
     x: Arr[N, Int], y: Arr[N, Int], out: Arr[N, Int]
 ) -> None:
     for i in Fin.loop(N):
-        out[i] = x[i] + y[i]
+        out[i] = _spread(x[i]) + 2 * _spread(y[i])
 
 
 @kernel
@@ -284,8 +302,8 @@ def _morton_decode_seed(
     code: Arr[N, Int], out_x: Arr[N, Int], out_y: Arr[N, Int]
 ) -> None:
     for i in Fin.loop(N):
-        out_x[i] = code[i]
-        out_y[i] = code[i]
+        out_x[i] = _every_other_bit(code[i])
+        out_y[i] = _every_other_bit(code[i] // 2)
 
 
 @kernel
@@ -668,9 +686,9 @@ def test_verb_factor_all_methods() -> None:
     _rests_on(derive(_conv3_kernel).factor("out", method="winograd"), "tested")
     _rests_on(
         derive(_poly4_kernel).factor("out", method="karatsuba", length=4),
-        "assumed",
+        "tested",
     )
-    _rests_on(derive(_wht8_kernel).factor("out", method="butterfly", size=8), "assumed")
+    _rests_on(derive(_wht8_kernel).factor("out", method="butterfly", size=8), "tested")
 
     # Wave D: real_fft, two_real_fft
     assert _audited(derive(_seed_kernel).factor(method="real_fft")) == "assumed"
@@ -849,13 +867,13 @@ def test_verb_integrate_and_parallelize_math_all_methods() -> None:
     )
     _rests_on(
         derive(_morton_seed).parallelize_math("out", method="morton_encode", dims=2),
-        "assumed",
+        "tested",
     )
     _rests_on(
         derive(_morton_decode_seed).parallelize_math(
             "out_x", method="morton_decode", dims=2
         ),
-        "assumed",
+        "tested",
     )
 
 

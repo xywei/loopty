@@ -513,6 +513,7 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "gauss-rule-exactness",
         "hermitian-symmetry-dft", "hermitian-symmetry-two-real-dft",
         "horner-synthetic-division", "olver-truncation-bound", "qr-conditioning-rescue",
+        "rounding-bound",
         "semiring-homomorphism", "sequence-acceleration", "shewchuk-eft-sign",
         "singularity-subtraction-identity",
     ), _FIXED),

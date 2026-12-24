@@ -162,6 +162,23 @@ All notable changes to loopty are recorded here. The format follows
   - `TransformEvidence`, `SeriesDerivationResult` and `RecurrenceCertificate` take no
     `verified=` any more. `derive(...)` still goes on with an assumed step, and still
     refuses one that failed a check. The message now names the check.
+- **Five steps of `loopty.derive` refuse a body that computes something else**
+  (docs/derive.md). `karatsuba`, `butterfly`, `morton_encode`, `morton_decode` and
+  `decasteljau` put their algorithm in the place of the body without reading it. A body with
+  another formula was replaced all the same, and only the fact said `assumed`. Both kernels
+  run on drawn inputs, and where the numbers differ the step raises a `DerivationError` that
+  gives the formula. `erfcx_tail_safe` does the same: it took `exp` of anything for `exp(x*x)`.
+- **A rounding bound is a fact of its own, and says no more than its source**
+  (docs/derive.md). The new fact is of kind `rounding-bound` and is assumed. It names the
+  source and what the bound asks. `proof_gate` refuses a derived kernel with such a fact
+  until the fact is accepted.
+  - `compensated_sum(method="neumaier")` said `2u + n u**2`. That is less than the source
+    allows for long sums. It says `u + g**2` now, and `klein` a bound worked out by hand.
+  - `max_error_bound` is None for `compensated_sum(method="kahan")`, `cody_waite`,
+    `double_double`, `welford_variance` and `erfcx_tail_safe`. The numbers they gave before
+    were not in any source, or the kernel does not meet the conditions of the source.
+  - `kahan_diff_of_products` says `2u`, and not `3u`.
+  - A sum of a fixed length counts its own terms, and not `n_est`.
 - **The two facts of `quantize()` are decided by a check**
   (docs/pipelines-and-quantization.md).
   They said `decided`, and nothing had decided them.
@@ -212,6 +229,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **`cody_waite` was wrong for a `float32` output.** The parts of the period were split in
+  fp64 and then rounded to fp32, which lost all but the first. The error was `4.4e-8` for
+  each whole period taken off: `1.4e-4` at `x = 5000`. The parts are split in the type of the
+  output now. The numbers for fp64 did not change.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
   `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
   It ended with isl's `unbounded optimum`.

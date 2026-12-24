@@ -9,6 +9,7 @@ from lanky.ledger import Status
 
 from loopty import Arr, Fin, Real, Schedule, kernel, reduce_sum
 from loopty.derive import accuracy, tricks
+from loopty.math import bit_or, erfc, exp
 from loopty.schedule import algebraic
 from loopty.schedule.helpers import IllegalCast
 from loopty.verify.same_values import compare
@@ -63,12 +64,68 @@ def test_a_wrong_identity_is_not_tested(monkeypatch: pytest.MonkeyPatch) -> None
     assert "gives other numbers" in fact.statement
 
 
+@kernel
+def identity(x: Arr[Fin[8], Real], out: Arr[Fin[8], Real]):
+    for i in out.dom:
+        out[i] = x[i]
+
+
+@kernel
+def joined(
+    x: Arr[Fin[n], np.uint32], y: Arr[Fin[n], np.uint32], out: Arr[Fin[n], np.uint32]
+):
+    for i in out.dom:
+        out[i] = bit_or(x[i], y[i])
+
+
+@kernel
+def copied(
+    code: Arr[Fin[n], np.uint32], x: Arr[Fin[n], np.uint32], y: Arr[Fin[n], np.uint32]
+):
+    for i in x.dom:
+        x[i] = code[i]
+        y[i] = code[i]
+
+
+@kernel
+def cubic(t: Arr[Fin[n], Real], a: Arr[Fin[4], Real], out: Arr[Fin[n], Real]):
+    for i in out.dom:
+        out[i] = reduce_sum(a[k] * t[i] ** k for k in a.dom)
+
+
+@kernel
+def bell_times_erfc(x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):
+    for i in out.dom:
+        out[i] = exp(-x[i] * x[i]) * erfc(x[i])
+
+
 def test_an_algorithm_put_in_the_place_of_a_body() -> None:
-    """karatsuba_poly() never reads the body, so the body may ask for something else."""
-    asked = tricks.karatsuba_poly(convolution).evidence.ledger_facts
-    assert known(asked)["derive-transform"].status is Status.TESTED
-    other = tricks.karatsuba_poly(first_only).evidence.ledger_facts
-    assert known(other)["derive-transform"].status is Status.ASSUMED
+    asked = tricks.karatsuba_poly(convolution).evidence
+    assert known(asked.ledger_facts)["derive-transform"].status is Status.TESTED
+    assert asked.verified
+    assert tricks.decasteljau(cubic, from_monomial=True).evidence.verified
+
+
+@pytest.mark.parametrize(
+    ("step", "body", "formula"),
+    [
+        (tricks.karatsuba_poly, first_only,
+         r"out\[k\] is the sum of a\[i\] \* b\[k - i\], and out has 7 cells"),
+        (tricks.factor_butterfly, identity,
+         r"out\[i\] is the sum of \(-1\)\*\*popcount\(i & j\) \* x\[j\] over j < 8"),
+        (tricks.morton_encode, joined,
+         r"16 bits of x, y: bit b of input number c goes to bit 2 \* b \+ c of out"),
+        (tricks.morton_decode, copied,
+         r"output number c, in the order x, y, is bit 2 \* b \+ c of code, for b < 16"),
+        (tricks.decasteljau, cubic, r"comb\(3, k\) .* pass from_monomial=True"),
+        (tricks.erfcx_tail_safe, bell_times_erfc, r"exp\(x\*x\) \* erfc\(x\)"),
+    ],
+)
+def test_a_body_that_computes_something_else_is_refused(step, body, formula) -> None:
+    """These steps do not read the body, so they run it and say what it has to be."""
+    with pytest.raises(accuracy.DerivationError, match=formula) as refused:
+        step(body)
+    assert "on drawn inputs the numbers differ" in str(refused.value)
 
 
 def test_a_matrix_compared_entry_by_entry_is_decided() -> None:

@@ -299,6 +299,7 @@ _INFORMATION: Mapping[str, str] = {
     "postcondition": "it says what the result is, not how it is computed",
     "postcondition-in-scope": "it says what a call leaves behind",
     "exactness": "it says how a sum may be rounded",
+    "rounding-bound": "it says how far rounding may move a result",
     "buildable": "require_buildable refuses it",
 }
 
