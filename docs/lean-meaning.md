@@ -294,6 +294,11 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `Pipeline.propagate_layouts` | tested only | it puts values in other cells; isl compares each access with the copy that is left out |
 | `Pipeline.prune_dead_slices` | tested only | it leaves out what no output needs |
 
+| Step of a derivation on a table | | |
+|---|---|---|
+| `stabilize(method="equilibrate")` | tested only | it scales a table by powers of two and is compared bit by bit; not exact with `radix2=False` |
+| `approximate(method="sparsify")` | tested only | it leaves out terms that hold a cell of the table as a factor; without `mode="structural"` within a bound for each column of the table |
+
 ## What you have to agree with
 
 A proof is about definitions. These are in

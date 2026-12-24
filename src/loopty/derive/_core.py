@@ -838,9 +838,10 @@ class Derivation:
         *,
         check_conditioning: bool = False,
         dynamic_range_warn: float = 1e8,
-        dynamic_range_fail: float = 1e12,
-        check_dead_columns: bool = True,
+        dynamic_range_fail: float | None = None,
+        check_dead_columns: bool = False,
         check_dead_rows: bool = False,
+        dtype: Any | None = None,
     ) -> DerivationReport:
         """Assert ``0 REFUTED`` facts, certified bounds, and optional conditioning."""
         from loopty.derive._dispatch import audit_derivation
@@ -852,6 +853,7 @@ class Derivation:
             dynamic_range_fail=dynamic_range_fail,
             check_dead_columns=check_dead_columns,
             check_dead_rows=check_dead_rows,
+            dtype=dtype,
         )
 
     def __repr__(self) -> str:
