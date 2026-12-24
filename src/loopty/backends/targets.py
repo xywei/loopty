@@ -89,6 +89,24 @@ def array_dtype(term: Term, name: str, sort: Any) -> np.dtype:
     return dtype
 
 
+class HalfRegistry:
+    """A registry of C types where ``numpy.float16`` has the name ``half``."""
+
+    def __init__(self, wrapped: Any, half: str) -> None:
+        self.wrapped_registry = wrapped
+        self.half = half
+
+    def dtype_to_ctype(self, dtype: Any) -> str:
+        if (isinstance(dtype, NumpyType) and dtype.numpy_dtype == np.float16) or (
+            isinstance(dtype, np.dtype) and dtype == np.float16
+        ):
+            return self.half
+        return self.wrapped_registry.dtype_to_ctype(dtype)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped_registry, name)
+
+
 class _HostCodeWithoutConditionals(CFamilyASTBuilder):
     """The host code of :class:`InProcessCTarget`, which holds no ``if``."""
 
@@ -119,6 +137,19 @@ class _CExpressions(NumpyArithmetic, ExpressionToCExpressionMapper):
                 if any(a is not b for a, b in zip(index, wide, strict=True)):
                     expr = prim.Subscript(expr.aggregate, wide)
         return super().map_subscript(expr, type_context)
+
+    def make_subscript(self, array: Any, base_expr: Any, subscript: Any) -> Any:
+        """A cell, converted to ``float`` where the array holds ``float16``."""
+        from loopy.codegen import SeenFunction
+
+        cell = super().make_subscript(array, base_expr, subscript)
+        if getattr(array.dtype, "numpy_dtype", None) != np.float16:
+            return cell
+        self.codegen_state.seen_functions.add(SeenFunction(
+            "loopty_from_fp16", "loopty_from_fp16_uint16",
+            (array.dtype,), (NumpyType(np.float32),),
+        ))
+        return prim.Variable("loopty_from_fp16_uint16")(cell)
 
     def _map_integer_div_operator(self, name: str, *rest: Any) -> Any:
         """loopy's rounding quotient, whose function took a counter as an ``int``.
@@ -624,6 +655,17 @@ class _CCode(CASTBuilder):
             _last_tile_preambles,
         ]
 
+    def emit_assignment(self, codegen_state: Any, insn: Any) -> Any:
+        for name in insn.assignee_var_names():
+            dtype = codegen_state.kernel.get_var_descriptor(name).dtype
+            if getattr(dtype, "numpy_dtype", None) == np.float16:
+                raise LoweringError(
+                    f"the kernel stores into {name}, which is float16: the C target "
+                    "reads float16 arrays and does not store them; make "
+                    f"{name} float32"
+                )
+        return super().emit_assignment(codegen_state, insn)
+
     def emit_sequential_loop(
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
     ):
@@ -906,6 +948,23 @@ class _ReadDeclining:
         super().pre_codegen_entrypoint_check(kernel, callables_table)
 
 
+def _complex_argument(kind: Any) -> Any:
+    """loopy's ctypes structure for a complex number, made from the number.
+
+    loopy calls its structure with the number alone, which fills only the first
+    of the two fields: the imaginary part of a numpy scalar was dropped, and a
+    Python complex refused.
+    """
+
+    class Number(kind):
+        def __init__(self, value: Any) -> None:
+            value = complex(value)
+            super().__init__(value.real, value.imag)
+
+    Number.__name__ = Number.__qualname__ = kind.__name__
+    return Number
+
+
 class HostExecutor(CExecutor):
     """loopy's C executor, passing each scalar in the type the C declares it in."""
 
@@ -914,12 +973,18 @@ class HostExecutor(CExecutor):
         info = super().translation_unit_info(arg_to_dtype)
         kernel = info.t_unit[self.entrypoint]
         names = get_kernel_arg_info(kernel).passed_names
+
+        def passed(name: str, kind: Any) -> Any:
+            arg = kernel.arg_dict[name]
+            if not isinstance(arg, lp.ValueArg):
+                return kind
+            if arg.dtype.numpy_dtype == np.int32:
+                return np.ctypeslib.as_ctypes_type(argument_dtype(arg))
+            return _complex_argument(kind) if arg.dtype.is_complex() else kind
+
         for built in info.c_kernels:
             built._fn.argtypes = [
-                np.ctypeslib.as_ctypes_type(argument_dtype(kernel.arg_dict[name]))
-                if isinstance(kernel.arg_dict[name], lp.ValueArg)
-                and kernel.arg_dict[name].dtype.numpy_dtype == np.int32
-                else kind
+                passed(name, kind)
                 for name, kind in zip(names, built._fn.argtypes, strict=True)
             ]
         return info
@@ -1154,6 +1219,11 @@ class _LooptyCudaCode(_BaseCudaCode):
 
         inherited = super().preamble_generators()
         return [on_device, numpy_arithmetic_preambles]
+
+    @property
+    def known_callables(self) -> Any:
+        name = "loopty_from_bf16"
+        return super().known_callables | {name: intrinsic_callables(opencl=False)[name]}
 
     def get_expression_to_c_expression_mapper(self, codegen_state: Any) -> Any:
         return _CudaExpressions(codegen_state)

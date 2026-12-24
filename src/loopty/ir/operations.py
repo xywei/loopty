@@ -39,6 +39,7 @@ OPERATIONS = (
     "loopty_rshift",
     "loopty_popcount",
     "loopty_clz",
+    "loopty_from_bf16",
     "loopty_isfinite",
     "loopty_rint",
     "loopty_exp1",
@@ -48,10 +49,42 @@ OPERATIONS = (
 _INTRINSIC_NAMES = frozenset({
     "loopty_popcount",
     "loopty_clz",
+    "loopty_from_bf16",
     "loopty_isfinite",
     "loopty_rint",
     "loopty_exp1",
 })
+
+#: The float32 number the bits of a binary16 number mean. clang turns a loop over the
+#: first form into VCVTPH2PS, which has no mode that flushes a subnormal (Intel SDM,
+#: volume 2, VCVTPH2PS: "MXCSR.DAZ is ignored"). gcc converts one number at a time with
+#: it, and vectorizes the second form instead, which is C99: the exponent is moved from
+#: a bias of 15 to one of 127, once more for an infinity or a nan, and a subnormal is
+#: put behind the leading bit of 2**-14, which is then taken away.
+_FROM_FP16 = """#include <stdint.h>
+#include <string.h>
+typedef uint16_t loopty_fp16_bits;
+static inline float {name}(loopty_fp16_bits h)
+{{
+#if defined(__F16C__) && defined(__clang__) && __clang_major__ >= 15
+  _Float16 x;
+  memcpy(&x, &h, sizeof x);
+  return (float) x;
+#else
+  uint32_t const m = (uint32_t) (h & 0x7fffu) << 13;
+  uint32_t const small = 0u - (uint32_t) (m < 0x00800000u);
+  uint32_t const top = 0u - (uint32_t) (m >= 0x0f800000u);
+  uint32_t low = m + 0x38800000u, u;
+  float f;
+  memcpy(&f, &low, sizeof f);
+  f -= 6.103515625e-05f;
+  memcpy(&low, &f, sizeof f);
+  u = (low & small) | ((m + 0x38000000u + (top & 0x38000000u)) & ~small);
+  u |= (uint32_t) (h & 0x8000u) << 16;
+  memcpy(&f, &u, sizeof f);
+  return f;
+#endif
+}}"""
 
 #: numpy's integer floor division (``floor_div_@TYPE@``): ``0`` for a zero
 #: divisor, and the smallest integer for the smallest integer by ``-1``, which
@@ -277,6 +310,10 @@ def _intrinsic_signature(
         if arg_dtype.kind not in "iu":
             raise TypeError(f"{name} requires an integer operand, got {arg_dtype}")
         return arg_dtype, np.dtype(np.int32), operation_name(name, arg_dtype)
+    if name == "loopty_from_bf16":
+        if arg_dtype != np.uint16:
+            raise TypeError(f"from_bf16 takes the bits as a uint16, not {arg_dtype}")
+        return arg_dtype, np.dtype(np.float32), operation_name(name, arg_dtype)
     if name == "loopty_isfinite":
         real = arg_dtype if arg_dtype.kind == "f" else np.dtype(np.float64)
         return real, np.dtype(np.bool_), operation_name(name, real)
@@ -292,6 +329,7 @@ def _intrinsic_signature(
 
 def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
     """The C99 / OpenCL C inline helper definition for a loopty math intrinsic."""
+    from loopy.target.cuda import CudaTarget
     from loopy.target.opencl import OpenCLTarget
 
     dtype = np.dtype(dtype)
@@ -318,6 +356,21 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
             f"#include <stdint.h>\nstatic inline int32_t {c_name}({t_name} x)\n"
             f"{{\n  {body}\n}}"
         )
+
+    if operation == "loopty_from_bf16":
+        if opencl:
+            body = "return as_float(((uint) h) << 16);"
+        elif isinstance(target, CudaTarget):
+            qualifier = "static __device__ __forceinline__"
+            body = "return __uint_as_float(((unsigned int) h) << 16);"
+        else:
+            body = (
+                "uint32_t const u = (uint32_t) h << 16;\n  float f;\n"
+                "  memcpy(&f, &u, sizeof f);\n  return f;"
+            )
+        text = f"{qualifier} float {c_name}({t_name} h)\n{{\n  {body}\n}}"
+        plain = not opencl and not isinstance(target, CudaTarget)
+        return ("#include <stdint.h>\n#include <string.h>\n" if plain else "") + text
 
     if operation == "loopty_clz":
         if opencl:
@@ -488,6 +541,9 @@ def numpy_arithmetic_preambles(preamble_info: Any) -> Iterator[tuple[str, str]]:
     """The definitions of the operations a kernel's code calls."""
     target = preamble_info.kernel.target
     for function in sorted(preamble_info.seen_functions, key=lambda f: f.c_name):
+        if function.name == "loopty_from_fp16":
+            yield f"{_TAG}_{function.c_name}", _FROM_FP16.format(name=function.c_name)
+            continue
         if function.name == "loopty_complex_sqrt":
             dtype = function.result_dtypes[0].numpy_dtype
             part = "float" if dtype == np.dtype(np.complex64) else "double"

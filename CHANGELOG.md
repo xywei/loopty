@@ -45,6 +45,14 @@ All notable changes to loopty are recorded here. The format follows
   products. The step also works on a kernel for CUDA, where a complex array has no
   type. The parameters of a call by position are those of the kernel you wrote, one
   for each complex array; the longer list of real arrays still works.
+- **`Schedule.quantize_storage(k.w, "fp16", scale="per_row")` keeps an input in fp16,
+  bf16 or int8** (#860, `docs/quantize-storage.md`) and reads it as a float. The kernel
+  stays as it is, and the call takes `w`, or `schedule.store(w=w)` made once. The scales
+  of fp16 and bf16 are powers of two, so only the rounding to 16 bits changes a number,
+  and `facts()` and `precision_report()` bound it. Rows of zeros, subnormals and
+  infinities are kept; a number that would become an infinity is refused.
+- **The C targets read `np.float16` arrays** (#860), and `loopty.math.from_bf16` reads
+  the bits of a bfloat16 on every target.
 - **A page about faulty compilers** (#824, #857, `docs/compiler-faults.md`): what loopty
   does by itself, and how to look for a fault. A weekly job tries several versions of
   GCC, clang, zig and PoCL.
@@ -122,6 +130,24 @@ All notable changes to loopty are recorded here. The format follows
   for negative numbers, signed zeros, infinities, NaN and zero divisors. `//` and `%` of
   `float16` are computed in `float32`, on OpenCL too, and the CUDA driver of a pipeline
   holds each helper once.
+- **A complex scalar parameter keeps its imaginary part on the C target** (#904).
+  `compiled()`, `prepare()`, `launch(None, ...)` and what is built on them passed
+  `np.complex128(1 + 2j)` as `1 + 0j` and refused a Python complex. The native run,
+  `compile_c()` and OpenCL were right.
+- **`retarget()`, `precision()` and `specialize()` work after `batch()`** (#881), and so
+  does `Schedule(batched, target="opencl")`. They take the steps again, and began with
+  the batched kernel, so `batch` ran twice and was refused for its own axis. The same
+  goes for `fold_symmetric()`.
+- **`precision()` changes complex arrays too, and a sum of complex numbers keeps its
+  imaginary part** (#860). `precision("fp32")` left `Complex` arrays in double while the
+  report said fp32; they are `complex64` now, and a mapping may name one. Where a sum
+  multiplied real numbers with complex ones, `precision("fp64")` also added them up in a
+  real number: `reduce_sum(a[i] * z[i])` returned `4` in place of `4+6j`. Complex
+  numbers in fp16 are refused on a target that would store them.
+- **Rounding to bf16 is right for subnormal numbers and for float64** (#860). The
+  AVX-512 loop of the bf16 linear kernels rounded its result with `VCVTNEPS2BF16`, which
+  takes subnormal numbers for zero; the C loop beside it did not. And a float64
+  number was rounded to float32 first, so one just above a tie was rounded down.
 - **A `Real.exact` result on CUDA has no fused multiply-add** (#899). nvcc fuses
   `a * b + c` by default, which rounds once where the kernel rounds twice, and nothing
   told it not to. The code of such a kernel now adds and multiplies with `__dadd_rn` and
