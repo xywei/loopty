@@ -436,7 +436,7 @@ def test_a_subscript_is_computed_in_64_bits() -> None:
     col_scaled(**native)
     assert native["y"][0] == 271_183 * 7919 % m
     agrees(col_scaled, entries)
-    assert "x[loopty_mod_int64((int64_t) (col[i]) * 7919, (int64_t) (m))]" in (
+    assert "x[loopty_mod_int64((int64_t) (col[i]) * 7919, m)]" in (
         emit_code(col_scaled)
     )
 
@@ -581,7 +581,7 @@ def test_an_index_sum_in_a_dividing_subscript_is_computed_in_64_bits() -> None:
     assert "x[loopty_mod_int64(i + k, m)]" in emit_code(far_remainder)
     assert (
         "x[loopty_mod_int64(loopty_floor_div_int64(i + k, "
-        "(int64_t) (2)), (int64_t) (m))]" in emit_code(far_half)
+        "(int64_t) (2)), m)]" in emit_code(far_half)
     )
 
 
