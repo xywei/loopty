@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ __all__ = [
     "DeviceProfile",
     "PerfDiagnostic",
     "PerformanceWarning",
+    "warn_of_performance",
     "analyze_schedule",
     "assert_perf_budget",
     "rank_schedules",
@@ -63,6 +65,12 @@ def _perf_warnings_disabled() -> bool:
         "yes",
         "on",
     }
+
+
+def warn_of_performance(message: str, *, stacklevel: int = 2) -> None:
+    """Issue a :class:`PerformanceWarning`, unless :data:`PERF_WARNINGS_ENV` is set."""
+    if not _perf_warnings_disabled():
+        warnings.warn(message, PerformanceWarning, stacklevel=stacklevel + 1)
 
 
 # {{{ Device profiles
@@ -641,6 +649,56 @@ def _count_expr_flops(expr: Any, iname_extents: Mapping[str, int]) -> float | No
 
 def _collect_reduction_nodes(expr: Any) -> list[Any]:
     return [n for n in _walk_expr(expr) if hasattr(n, "inames") and hasattr(n, "expr")]
+
+
+def _tile_registers(
+    sub: Any,
+    dtypes: Mapping[str, Any],
+    global_arrays: Mapping[str, Any],
+    unrolled: Mapping[str, int],
+) -> int:
+    """Registers of 32 bits that the sums of an unrolled tile keep alive at once.
+
+    A sum keeps one running value for each copy of its statement. Each element that
+    the copies read is loaded once and kept: ``a[i, r]`` of a ``4 x 8`` tile is 4
+    values, not 32. A ``float64`` takes two registers and a ``complex128`` takes four.
+    The statements of one loop nest are alive together, those of different nests are
+    not.
+    """
+    import loopy as lp
+
+    def words(dtype: Any) -> int:
+        return max(1, math.ceil((_dtype_itemsize(dtype) or 4) / 4))
+
+    def copies(names: Iterable[str]) -> int:
+        return math.prod(unrolled[n] for n in set(names) if n in unrolled)
+
+    running: dict[frozenset[str], int] = {}
+    loaded: dict[frozenset[str], dict[str, int]] = {}
+    for insn in sub.instructions:
+        if not isinstance(insn, lp.Assignment):
+            continue
+        sums = _collect_reduction_nodes(insn.expression)
+        if not sums:
+            continue
+        nest = frozenset(insn.within_inames)
+        width = words(dtypes.get(getattr(insn, "assignee_name", "")))
+        inner = {id(n) for s in sums for n in _collect_reduction_nodes(s.expr)}
+        outermost = sum(id(s) not in inner for s in sums)
+        running[nest] = running.get(nest, 0) + outermost * width * copies(nest)
+        # Two sums over the same range name its index differently and read the same.
+        summed = [name for s in sums for name in s.inames if name not in unrolled]
+        reads = loaded.setdefault(nest, {})
+        for node in _collect_subscripts(insn.expression):
+            name = getattr(node.aggregate, "name", "")
+            if name in global_arrays:
+                key = re.sub(
+                    r"\w+", lambda w: "_" if w[0] in summed else w[0], str(node)
+                )
+                reads[key] = words(dtypes.get(name)) * copies(
+                    _expr_vars(node.index)
+                )
+    return max((running[n] + sum(loaded[n].values()) for n in running), default=0)
 
 
 def _collect_transcendental_calls(expr: Any) -> list[str]:
@@ -1247,7 +1305,7 @@ def analyze_tunit(
             if any(isinstance(t, GroupInameTag) for t in tags):
                 g_inames.add(name)
             if any(isinstance(t, UnrollTag | IlpBaseTag | VectorizeTag) for t in tags):
-                unr_ilp_inames[name] = max(1, min(iname_extents.get(name, 2), 32))
+                unr_ilp_inames[name] = max(1, iname_extents.get(name, 2))
             elif not any(isinstance(t, GroupInameTag | LocalInameTag) for t in tags):
                 seq_inames.add(name)
         sub_regs += len(seq_inames)
@@ -1272,9 +1330,7 @@ def analyze_tunit(
                 if ln in unr_ilp_inames:
                     unr_factor = min(32, unr_factor * unr_ilp_inames[ln])
             n_red = len(_collect_reduction_nodes(insn.expression))
-            if n_red:
-                sub_regs += 2 * n_red * unr_factor
-            elif unr_factor > 1:
+            if not n_red and unr_factor > 1:
                 sub_regs += min(16, unr_factor)
 
             read_subs = _collect_subscripts(insn.expression)
@@ -1339,6 +1395,7 @@ def analyze_tunit(
                         math.prod(e for e in a_exts if e is not None) * itemsize
                     )
 
+        sub_regs += _tile_registers(sub, arg_dtypes, global_arrays, unr_ilp_inames)
         est_regs = max(est_regs, sub_regs + min(16, max(0, n_assign - 4)))
 
     if barrier_count_override is not None and barrier_count_override > barrier_count:
@@ -1498,17 +1555,27 @@ def analyze_tunit(
         private_mem_bytes > profile.private_spill_threshold_bytes
         or est_regs > profile.register_spill_threshold
     ):
+        spills = (
+            private_mem_bytes > profile.private_spill_threshold_bytes
+            or est_regs > profile.max_registers_per_item
+        )
         diags.append(
             PerfDiagnostic(
                 "REGISTER_SPILL_RISK",
-                "high" if profile.kind == "gpu" else "medium",
-                f"High per-item private/register footprint "
-                f"(__private={private_mem_bytes} B, est_regs={est_regs})",
-                f"Thresholds are __private <= "
-                f"{profile.private_spill_threshold_bytes} B and est_regs <= "
-                f"{profile.register_spill_threshold}; exceeding them risks spills.",
+                "high" if profile.kind == "gpu" and spills else "medium",
+                f"A thread needs about {est_regs} registers of 32 bits (an estimate) "
+                f"and {private_mem_bytes} B of __private arrays",
+                f"A thread has {profile.max_registers_per_item} registers. What does "
+                "not fit, or is over "
+                f"{profile.private_spill_threshold_bytes} B of __private, goes to "
+                "memory."
+                if spills
+                else f"It fits in the {profile.max_registers_per_item} registers of a "
+                f"thread. Over {profile.register_spill_threshold}, fewer threads run "
+                "at once.",
                 "Flatten per-item scratch arrays into work-group/global parallelism "
-                "or move shared scratch into a tiled __local buffer.",
+                "or move shared scratch into a tiled __local buffer; take a smaller "
+                "register tile.",
             )
         )
 
