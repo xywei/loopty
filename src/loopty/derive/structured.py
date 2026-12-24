@@ -1535,6 +1535,7 @@ def pack_sparse_verified(
     """
     from lanky.ledger import Fact, Status
 
+    from loopty.derive.accuracy import _unwrap_matrix_2d
     from loopty.verify.precision import _safe_l2_norm
 
     if mode not in ("structural", "relative", "row_relative", "frobenius"):
@@ -1551,23 +1552,7 @@ def pack_sparse_verified(
         raise ValueError(f"tol must be finite and >= 0, got {tol!r}")
     tol_f = float(tol)
 
-    if hasattr(matrix, "values") and isinstance(matrix.values, np.ndarray):
-        raw = matrix.values
-    elif hasattr(matrix, "numpy") and callable(matrix.numpy):
-        raw = np.asarray(matrix.numpy())
-    else:
-        raw = np.asarray(matrix)
-
-    if raw.ndim != 2:
-        raise ValueError(f"{name} must be a 2D array, got shape {raw.shape}")
-    if raw.dtype.kind in ("i", "u", "b"):
-        arr = raw.astype(np.float64)
-    elif raw.dtype.kind in ("f", "c"):
-        arr = np.array(raw, copy=False)
-    else:
-        raise TypeError(f"{name} must have numeric dtype, got {raw.dtype}")
-    if not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite (NaN/Inf) entries")
+    arr = _unwrap_matrix_2d(matrix, label=name)
 
     n_rows, n_cols = int(arr.shape[0]), int(arr.shape[1])
     work = np.asarray(
@@ -1916,7 +1901,17 @@ def sparse_matvec(
     index table with ``sort=Fin[n_cols]`` so ``IslOracle`` statically proves
     every indirect ``x[COL[i, k]]`` read is in bounds (``0 REFUTED``), and
     attaches the certified error bound to :class:`TransformEvidence`.
+
+    Refuses a kernel as ``target``: the product would replace all it computes.
     """
+    source = getattr(target, "term", None)
+    if source is not None:
+        raise DerivationRefusal(
+            f"sparse_matvec makes a kernel of its own and would drop what "
+            f"{source.name!r} computes. Write sparse_matvec(matrix=...) without it, "
+            f"or embed the matrix as a loopty.table W in the kernel and write "
+            f"derive(k).approximate('W', tol, method='sparsify')"
+        )
     packed = pack_sparse_verified(
         matrix,
         tol=tol,
@@ -1981,9 +1976,10 @@ def sparsify_table(
 ) -> DerivedKernel:
     """Sparsify a 2D constant :class:`~loopty.ir.table.Table` in-place in a kernel.
 
-    Rewrites homogeneous ``reduce_sum`` contractions of ``W[row_expr, j]`` over
-    ``0 <= j < n_cols`` into ELLPACK table reads ``(W_val, W_col, W_nnz)``,
-    preserving all surrounding arithmetic, statements, and kernel parameters.
+    Rewrites each ``reduce_sum`` over ``0 <= j < n_cols`` whose terms have
+    ``W[row_expr, j]`` as a factor into a sum over the ELLPACK tables
+    ``(W_val, W_col, W_nnz)``. The terms that stay keep their order and their
+    arithmetic, and so does everything around the sum.
     Refuses with :class:`~loopty.derive.DerivationRefusal` whenever ``W`` cannot
     be safely rewritten without changing the kernel's semantics.
     """
@@ -1991,18 +1987,20 @@ def sparsify_table(
 
     import islpy as isl
     import pymbolic.primitives as prim
-    from lanky.terms import Comparison, Product, Var
+    from lanky.terms import Comparison, Var, render, structurally_equal
 
     from loopty.derive.accuracy import (
         _all_term_names,
         _fresh_name,
         _rebuild_children,
         _rebuild_term,
+        _refuse_reads_left,
         _resolve_target_name,
         _resolve_term,
     )
     from loopty.ir.table import Table, table
     from loopty.ir.term import Binder, Reduction
+    from loopty.ir.trace import _nodes
     from loopty.schedule.helpers import IllegalCast
     from loopty.schedule.rewrites import derived, made_kernel
     from loopty.verify.isl_bridge import find_dim_by_name
@@ -2051,7 +2049,8 @@ def sparsify_table(
         name=name or tbl_name,
     )
     n_rows, n_cols = packed.shape
-    max_nnz = packed.max_nnz_per_row
+    # One unused slot where every entry is 0, so that the kernel still reads x.
+    width = max(packed.max_nnz_per_row, 1)
 
     used_names = _all_term_names(term)
     val_name = _fresh_name(used_names, f"{tbl_name}_val")
@@ -2088,170 +2087,132 @@ def sparsify_table(
             return any(_mentions_var(arg, var_name) for arg in init_args(node))
         return False
 
-    def _subst_var(node: Any, var_name: str, replacement: Any) -> Any:
-        if isinstance(node, prim.Variable) and node.name == var_name:
-            return replacement
-        if isinstance(node, Reduction) and var_name in node.inames:
-            return node
-        return _rebuild_children(
-            node, lambda ch: _subst_var(ch, var_name, replacement)
+    def _refused(why: str) -> DerivationRefusal:
+        return DerivationRefusal(
+            f"cannot use a sparse {tbl_name!r} in {term.name!r}: {why}. The step "
+            f"rewrites reduce_sum({tbl_name}[i, j] * ... for j in Fin[n]) with "
+            f"n = {n_cols}, the columns of {tbl_name!r}. Write the reads that way, "
+            f"or leave the table dense"
         )
 
-    def _is_tbl_col_read(node: Any, j_name: str) -> Any | None:
-        if (
-            isinstance(node, prim.Subscript)
-            and isinstance(node.aggregate, prim.Variable)
-            and node.aggregate.name == tbl_name
-            and isinstance(node.index, tuple)
-            and len(node.index) == 2
-            and isinstance(node.index[1], prim.Variable)
-            and node.index[1].name == j_name
-            and not _mentions_var(node.index[0], j_name)
-            and not _mentions_var(node.index[0], tbl_name)
-        ):
-            return node.index[0]
-        return None
+    def _reads(node: Any) -> list[Any]:
+        return [
+            sub
+            for sub in _nodes(node)
+            if isinstance(sub, prim.Subscript)
+            and isinstance(sub.aggregate, prim.Variable)
+            and sub.aggregate.name == tbl_name
+        ]
+
+    def _zero_with(node: Any, read: Any) -> bool:
+        """Whether ``node`` is 0 where ``read`` is, if all else is finite."""
+        if isinstance(node, prim.Product):
+            return any(_zero_with(child, read) for child in node.children)
+        if isinstance(node, prim.Sum):
+            return all(_zero_with(child, read) for child in node.children)
+        if isinstance(node, prim.Quotient):
+            return _zero_with(node.numerator, read)
+        return structurally_equal(node, read)
 
     extra_binders: list[Binder] = []
     rewrote_count = 0
 
-    def _rewrite_reduction(red: Reduction, stmt_where: str) -> Any:
+    def _rewrite_reduction(red: Reduction, reads: list[Any], stmt_where: str) -> Any:
         nonlocal rewrote_count
+        read = reads[0]
+        row_expr, column = read.index
+        what, j_name = render(read), column.name
+        if not all(structurally_equal(other, read) for other in reads):
+            raise _refused("one sum reads several of its cells")
+        if red.op != "sum":
+            raise _refused(f"{what} is read by a reduction with {red.op!r}")
         if (
-            red.op != "sum"
-            or len(red.inames) != 1
-            or red.clause is not None
+            red.clause is not None
+            or red.loop_domain is not None
+            or red.outer is not None
             or red.unnarrowed
-            or not _mentions_var(red.body, tbl_name)
         ):
-            return dataclasses.replace(
-                red, body=_rewrite_expr(red.body, stmt_where)
+            raise _refused(f"the sum over {j_name} or a loop around it has conditions")
+        if len(red.inames) != 1:
+            raise _refused(f"the sum over {j_name} runs over other indices as well")
+        if _mentions_var(row_expr, j_name):
+            raise _refused(f"the row in {what} depends on {j_name}")
+        if any(isinstance(node, Reduction) for node in _nodes(red.body)):
+            raise _refused(f"the sum over {j_name} holds another reduction")
+        if not _zero_with(red.body, read):
+            raise _refused(f"a term of the sum is not 0 where {what} is 0")
+
+        j_pos = find_dim_by_name(red.domain, isl.dim_type.set, j_name)
+        outer_dom = red.domain.project_out(isl.dim_type.set, j_pos, 1)
+
+        def _over(name: str, count: int) -> Any:
+            dom = outer_dom.insert_dims(isl.dim_type.set, j_pos, 1)
+            dom = dom.set_dim_name(isl.dim_type.set, j_pos, name)
+            ctx = dom.get_ctx()
+            dom = dom.lower_bound_val(
+                isl.dim_type.set, j_pos, isl.Val.int_from_si(ctx, 0)
+            )
+            return dom.upper_bound_val(
+                isl.dim_type.set, j_pos, isl.Val.int_from_si(ctx, count - 1)
             )
 
-        j_name = red.inames[0]
-        j_pos = find_dim_by_name(red.domain, isl.dim_type.set, j_name)
-        if j_pos < 0:
-            return red
-
-        outer_dom = red.domain.project_out(isl.dim_type.set, j_pos, 1)
-        ctx = outer_dom.get_ctx()
-        expected_j = outer_dom.insert_dims(isl.dim_type.set, j_pos, 1)
-        expected_j = expected_j.set_dim_name(isl.dim_type.set, j_pos, j_name)
-        expected_j = expected_j.lower_bound_val(
-            isl.dim_type.set, j_pos, isl.Val.int_from_si(ctx, 0)
-        )
-        expected_j = expected_j.upper_bound_val(
-            isl.dim_type.set, j_pos, isl.Val.int_from_si(ctx, n_cols - 1)
-        )
-        if not red.domain.is_equal(expected_j):
-            return red
-
-        # Require red.body to be homogeneous (a single factor or product with
-        # W[row_expr, j]) so skipping zero entries of W preserves semantics.
-        row_expr: Any = None
-        other_factors: list[Any] = []
-        direct_row = _is_tbl_col_read(red.body, j_name)
-        if direct_row is not None:
-            row_expr = direct_row
-        elif isinstance(red.body, prim.Product):
-            tbl_hits = 0
-            for ch in red.body.children:
-                cand_row = _is_tbl_col_read(ch, j_name)
-                if cand_row is not None:
-                    tbl_hits += 1
-                    row_expr = cand_row
-                else:
-                    if _mentions_var(ch, tbl_name):
-                        return red
-                    other_factors.append(ch)
-            if tbl_hits != 1:
-                return red
-        else:
-            return red
+        if not red.domain.is_equal(_over(j_name, n_cols)):
+            raise _refused(f"{j_name} does not run over every column at every point")
 
         rewrote_count += 1
-        if max_nnz == 0:
-            return zero_lit
-
         k_name = _fresh_name(used_names, f"{j_name}_sp")
         used_names.add(k_name)
         extra_binders.append(Binder(name=k_name, binder=k_name, where=stmt_where))
-
-        red_dom_k = outer_dom.insert_dims(isl.dim_type.set, j_pos, 1)
-        red_dom_k = red_dom_k.set_dim_name(isl.dim_type.set, j_pos, k_name)
-        red_dom_k = red_dom_k.lower_bound_val(
-            isl.dim_type.set, j_pos, isl.Val.int_from_si(ctx, 0)
-        )
-        red_dom_k = red_dom_k.upper_bound_val(
-            isl.dim_type.set, j_pos, isl.Val.int_from_si(ctx, max_nnz - 1)
-        )
-
         k_var = Var(k_name)
         col_read = prim.Subscript(Var(col_name), (row_expr, k_var))
         val_read = prim.Subscript(Var(val_name), (row_expr, k_var))
-        nnz_read = prim.Subscript(Var(nnz_name), row_expr)
 
-        rewritten_others = [
-            _subst_var(f, j_name, col_read) for f in other_factors
-        ]
-        new_inner: Any = (
-            val_read
-            if not rewritten_others
-            else Product((val_read, *rewritten_others))
-        )
-        guarded_body = prim.If(Comparison(k_var, "<", nnz_read), new_inner, zero_lit)
-        return Reduction(
-            op=red.op,
+        def _packed(node: Any) -> Any:
+            if structurally_equal(node, read):
+                return val_read
+            if isinstance(node, prim.Variable) and node.name == j_name:
+                return col_read
+            return _rebuild_children(node, _packed)
+
+        stored = Comparison(k_var, "<", prim.Subscript(Var(nnz_name), row_expr))
+        return dataclasses.replace(
+            red,
             inames=(k_name,),
-            domain=red_dom_k,
-            body=guarded_body,
-            exactness=red.exactness,
-            loop_domain=red_dom_k,
-            unnarrowed=(),
-            clause=None,
-            outer=red.outer,
-            dtype=red.dtype,
+            domain=_over(k_name, width),
+            body=prim.If(stored, _packed(red.body), zero_lit),
         )
 
     def _rewrite_expr(node: Any, stmt_where: str) -> Any:
+        reads = _reads(node)
+        if not reads:
+            return node
         if isinstance(node, Reduction):
-            return _rewrite_reduction(node, stmt_where)
+            for read in reads:
+                column = read.index[1]
+                if isinstance(column, prim.Variable) and column.name in node.inames:
+                    return _rewrite_reduction(node, [read, *reads], stmt_where)
+        if structurally_equal(node, reads[0]):
+            raise _refused(f"{render(node)} is read outside a sum over its column")
         return _rebuild_children(node, lambda ch: _rewrite_expr(ch, stmt_where))
 
     new_stmts = [
         dataclasses.replace(
             st,
             expr=_rewrite_expr(st.expr, st.where),
-            guard=_rewrite_expr(st.guard, st.where) if st.guard is not None else None,
+            lets=tuple(_rewrite_expr(let, st.where) for let in st.lets),
         )
         for st in term.stmts
     ]
 
-    if rewrote_count == 0:
-        raise DerivationRefusal(
-            f"sparsify_table({tbl_name!r}) found no homogeneous reduce_sum "
-            f"contraction over table {tbl_name!r}[row, j] (0 <= j < {n_cols}) "
-            f"in {term.name!r}; cannot rewrite safely"
-        )
-    if any(
-        _mentions_var(st.expr, tbl_name)
-        or (st.guard is not None and _mentions_var(st.guard, tbl_name))
-        for st in new_stmts
-    ):
-        raise DerivationRefusal(
-            f"sparsify_table({tbl_name!r}) refused: table {tbl_name!r} is still "
-            f"referenced outside a linear contraction in {term.name!r}"
-        )
-
-    extra_tables: list[tuple[str, Table]] = []
-    if max_nnz > 0:
-        extra_tables.extend(
-            [
-                (val_name, table(packed.val, dtype=tbl_obj.dtype)),
-                (col_name, table(packed.col, dtype=np.int32, sort=Fin[n_cols])),
-                (nnz_name, table(packed.nnz_per_row, dtype=np.int32)),
-            ]
-        )
+    fill = ((0, 0), (0, width - packed.max_nnz_per_row))
+    extra_tables: list[tuple[str, Table]] = [
+        (val_name, table(np.pad(packed.val, fill), dtype=tbl_obj.dtype)),
+        (
+            col_name,
+            table(np.pad(packed.col, fill), dtype=np.int32, sort=Fin[n_cols]),
+        ),
+        (nnz_name, table(packed.nnz_per_row, dtype=np.int32)),
+    ]
     new_tables = [
         *(pair_t for pair_t in term.tables if pair_t[0] != tbl_name),
         *extra_tables,
@@ -2263,6 +2224,9 @@ def sparsify_table(
         extra_binders=extra_binders,
         tables=new_tables,
     )
+    _refuse_reads_left(new_term, tbl_name, "sparsify_table")
+    if rewrote_count == 0:
+        raise _refused("no statement reads it")
     try:
         derived(new_term, origin if origin is not None else term, by="sparsify_table")
     except IllegalCast as exc:

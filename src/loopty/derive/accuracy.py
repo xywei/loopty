@@ -3425,6 +3425,7 @@ def _nonzero_dynamic_range(norms: np.ndarray) -> float:
 
 
 def _unwrap_matrix_2d(obj: Any, *, label: str) -> np.ndarray:
+    """``obj`` as a finite matrix of floats, with every entry as it was."""
     if hasattr(obj, "values") and isinstance(obj.values, np.ndarray):
         raw = obj.values
     elif hasattr(obj, "numpy") and callable(obj.numpy):
@@ -3433,15 +3434,90 @@ def _unwrap_matrix_2d(obj: Any, *, label: str) -> np.ndarray:
         raw = np.asarray(obj)
     if raw.ndim != 2:
         raise ValueError(f"{label} must be a 2D array, got shape {raw.shape}")
-    if raw.dtype.kind in ("i", "u", "b"):
-        arr = raw.astype(np.float64)
-    elif raw.dtype.kind in ("f", "c"):
-        arr = np.array(raw, copy=False)
-    else:
+    if raw.dtype.kind not in "iubfc":
         raise TypeError(f"{label} must have numeric dtype, got {raw.dtype}")
-    if not np.all(np.isfinite(arr)):
+    if not np.all(np.isfinite(raw)):
         raise ValueError(f"{label} contains non-finite (NaN/Inf) entries")
+    double = np.complex128 if raw.dtype.kind == "c" else np.float64
+    if raw.dtype.kind in "fc" and raw.dtype.itemsize <= np.dtype(double).itemsize:
+        return raw
+    with np.errstate(over="ignore", under="ignore"):
+        arr = raw.astype(double)
+    lost = (
+        arr.astype(raw.dtype) != raw
+        if raw.dtype.kind in "fc"
+        else np.frompyfunc(lambda a, b: int(a) != int(b), 2, 1)(arr, raw).astype(bool)
+    )
+    if np.any(lost):
+        at = np.argwhere(lost)[0].tolist()
+        raise ValueError(
+            f"{label} has entries that double precision does not hold, the first at "
+            f"{at} = {raw[tuple(at)]}; round it yourself, with .astype"
+        )
     return arr
+
+
+def _divided(
+    arr: np.ndarray, rows: np.ndarray, cols: np.ndarray, *, label: str
+) -> np.ndarray:
+    """``arr[i, j] / (rows[i] * cols[j])``, each part within two roundings.
+
+    Mantissas and exponents are kept apart, so that nothing on the way overflows
+    or loses digits. A result outside the normal range is refused.
+    """
+    from loopty.derive._core import DerivationRefusal
+
+    row_m, row_e = np.frexp(rows.astype(np.float64))
+    col_m, col_e = np.frexp(cols.astype(np.float64))
+    mantissa = row_m[:, None] * col_m[None, :]
+    exponent = row_e.astype(np.int64)[:, None] + col_e.astype(np.int64)[None, :]
+    info = np.finfo(arr.dtype)
+    unscaled = (rows[:, None] == 1) & (cols[None, :] == 1)
+
+    def part(values: np.ndarray) -> np.ndarray:
+        value_m, value_e = np.frexp(values.astype(np.float64))
+        with np.errstate(over="ignore", under="ignore"):
+            out = np.ldexp(value_m / mantissa, value_e - exponent).astype(values.dtype)
+        out = np.where(unscaled, values, out)
+        size = np.abs(out)
+        if np.any((values != 0) & ~unscaled & ~((size >= info.tiny) & (size < np.inf))):
+            raise DerivationRefusal(
+                f"{label!r} has entries too far apart to be scaled without leaving "
+                "the normal range; use radix2=True, which scales as far as it is exact"
+            )
+        return out
+
+    if arr.dtype.kind != "c":
+        return part(arr)
+    scaled = np.empty_like(arr)
+    scaled.real, scaled.imag = part(arr.real), part(arr.imag)
+    return scaled
+
+
+def _refuse_reads_left(term: Any, table: str, step: str) -> None:
+    """Refuse ``term`` where it still reads ``table``, and say in what."""
+    import pymbolic.primitives as prim
+
+    from loopty.derive._core import DerivationRefusal
+    from loopty.ir.trace import _nodes
+
+    for st in term.stmts:
+        for where, parts in (
+            ("a condition", (st.guard, *(pair[0] for pair in st.path))),
+            ("an index that is written", st.assignee.indices),
+            ("a statement", (st.expr, *st.lets)),
+        ):
+            if any(
+                isinstance(node, prim.Variable) and node.name == table
+                for part in parts
+                if part is not None
+                for node in _nodes(part)
+            ):
+                raise DerivationRefusal(
+                    f"{step}({table!r}) refused: {term.name!r} still reads {table!r} "
+                    f"in {where}, which the step does not rewrite. Read a second "
+                    "table with the same values there"
+                )
 
 
 @dataclass(frozen=True)
@@ -3475,6 +3551,9 @@ class EquilibratedOperator:
     max_reconstruction_ulp: int
     tier: Any
     certificate: Any
+    #: Each entry of ``A`` is the product of its scales and its entry of
+    #: ``scaled`` within this relative error, for each real and imaginary part.
+    error_bound: float = 0.0
 
     def reconstruct(self) -> np.ndarray:
         """Reconstruct ``A`` from ``scaled`` and the diagonal scale factor(s)."""
@@ -3529,6 +3608,9 @@ class EquilibratedOperatorPair:
     max_scaling_ulp: int
     tier: Any
     certificate: Any
+    #: Each term ``B[i, j] * A[j, k]`` is ``B_scaled[i, j] * A_scaled[j, k]`` within
+    #: this relative error, for real matrices and for each part of complex ones.
+    error_bound: float = 0.0
 
     def summary(self) -> str:
         return (
@@ -3777,6 +3859,17 @@ def equilibrate_operator(
         scale_out = c_s
         inv_scale_out = inv_c
 
+    error_bound = 0.0
+    if not radix2:
+        # From the scales as they are stored: two roundings, whatever the search did.
+        scaled = _divided(
+            arr,
+            np.ones(m) if row_scale is None else row_scale,
+            np.ones(n) if col_scale is None else col_scale,
+            label=name,
+        )
+        error_bound = 2.0 * float(np.finfo(real_dtype).eps)
+
     if not np.all(np.isfinite(scaled)):
         raise DerivationRefusal(
             f"equilibrate_operator({name!r}) produced non-finite scaled entries"
@@ -3821,6 +3914,7 @@ def equilibrate_operator(
         "equilibrated_dynamic_range": eq_dyn,
         "max_reconstruction_rel_err": rel_err,
         "max_reconstruction_ulp": max_ulp,
+        "error_bound": error_bound,
     }
     if radix2:
         tier = SoundnessTier.EXACT
@@ -3845,8 +3939,8 @@ def equilibrate_operator(
             statement=(
                 f"bounded-approx diagonal equilibration of {name!r} "
                 f"(axis={axis!r}, radix2=False): dynamic_range "
-                f"{orig_dyn:.3e} -> {eq_dyn:.3e}, "
-                f"max_reconstruction_ulp={max_ulp}, rel_err={rel_err:.3e}"
+                f"{orig_dyn:.3e} -> {eq_dyn:.3e}, each entry within a relative "
+                f"{error_bound:.3e}"
             ),
             status=Status.CERTIFIED,
             decided_by="loopty.derive.accuracy",
@@ -3868,6 +3962,7 @@ def equilibrate_operator(
         max_reconstruction_ulp=max_ulp,
         tier=tier,
         certificate=cert,
+        error_bound=error_bound,
     )
 
 
@@ -3957,8 +4052,6 @@ def equilibrate_operator_pair(
     else:
         d = np.ones(k, dtype=np.float64)
         inv_d = np.ones(k, dtype=np.float64)
-        B_scaled = np.array(B_arr, copy=True)
-        A_scaled = np.array(A_arr, copy=True)
         for j in range(k):
             kb_min, kb_max = _slice_safe_shift_bounds(
                 B_arr[:, j], min_norm_exp=b_min_exp, max_norm_exp=b_max_exp
@@ -3977,8 +4070,10 @@ def equilibrate_operator_pair(
             inv_val = math.pow(2.0, -clamped)
             d[j] = d_val
             inv_d[j] = inv_val
-            B_scaled[:, j] = (B_arr[:, j] * d_val).astype(B_arr.dtype, copy=False)
-            A_scaled[j, :] = (A_arr[j, :] * inv_val).astype(A_arr.dtype, copy=False)
+        B_scaled = _divided(B_arr, np.ones(B_arr.shape[0]), inv_d, label=f"{name}.B")
+        A_scaled = _divided(
+            A_arr, d, np.ones(A_arr.shape[1]), label=f"{name}.A"
+        )
         B_rt = (B_scaled * inv_d[None, :]).astype(B_arr.dtype, copy=False)
         A_rt = (A_scaled * d[:, None]).astype(A_arr.dtype, copy=False)
 
@@ -4022,6 +4117,14 @@ def equilibrate_operator_pair(
     ulp_a = _max_ulp_distance(A_arr, A_rt)
     max_ulp = max(ulp_b, ulp_a)
 
+    # Two roundings in each matrix, and one in d against 1 / inv_d.
+    error_bound = (
+        0.0
+        if radix2
+        else 2.0
+        * sum(float(np.finfo(matrix.dtype).eps) for matrix in (B_arr, A_arr))
+        + 4.0 * 2.0**-52
+    )
     if radix2 and max_ulp != 0:
         raise DerivationRefusal(
             f"equilibrate_operator_pair({name!r}, radix2=True) failed exact 0-ULP "
@@ -4039,6 +4142,7 @@ def equilibrate_operator_pair(
         "equilibrated_A_dynamic_range": eq_a_dyn,
         "max_composition_rel_err": comp_rel_err,
         "max_scaling_ulp": max_ulp,
+        "error_bound": error_bound,
     }
     if radix2:
         tier = SoundnessTier.EXACT
@@ -4065,7 +4169,8 @@ def equilibrate_operator_pair(
                 f"bounded-approx geometric-mean diagonal equilibration of "
                 f"{name!r} (B @ A, radix2=False): max_dyn "
                 f"{max(orig_b_dyn, orig_a_dyn):.3e} -> "
-                f"{max(eq_b_dyn, eq_a_dyn):.3e}, max_scaling_ulp={max_ulp}"
+                f"{max(eq_b_dyn, eq_a_dyn):.3e}, each term B[i, j] * A[j, k] within "
+                f"a relative {error_bound:.3e}"
             ),
             status=Status.CERTIFIED,
             decided_by="loopty.derive.accuracy",
@@ -4089,6 +4194,7 @@ def equilibrate_operator_pair(
         max_scaling_ulp=max_ulp,
         tier=tier,
         certificate=cert,
+        error_bound=error_bound,
     )
 
 
@@ -4236,11 +4342,6 @@ def equilibrate(
         )
         knl = _make_equilibrated_pair_kernel(eq_pair)
         is_exact = eq_pair.tier is SoundnessTier.EXACT
-        bound = (
-            0.0
-            if is_exact
-            else max(float(eq_pair.max_composition_rel_err), 4.0 * 2.0**-52)
-        )
         higham = {
             "mode": "pair",
             "radix2": radix2,
@@ -4261,7 +4362,7 @@ def equilibrate(
             None,
             name="equilibrate",
             tier="exact" if is_exact else "bounded_approx",
-            max_error_bound=bound,
+            max_error_bound=eq_pair.error_bound,
             higham_report=higham,
             statement=eq_pair.certificate.statement,
             decided_by="isl+algebraic",
@@ -4277,11 +4378,6 @@ def equilibrate(
         )
         knl = _make_equilibrated_single_kernel(eq_single)
         is_exact = eq_single.tier is SoundnessTier.EXACT
-        bound = (
-            0.0
-            if is_exact
-            else max(float(eq_single.max_reconstruction_rel_err), 4.0 * 2.0**-52)
-        )
         higham = {
             "mode": "single",
             "axis": axis,
@@ -4299,7 +4395,7 @@ def equilibrate(
             None,
             name="equilibrate",
             tier="exact" if is_exact else "bounded_approx",
-            max_error_bound=bound,
+            max_error_bound=eq_single.error_bound,
             higham_report=higham,
             statement=eq_single.certificate.statement,
             decided_by="isl+algebraic",
@@ -4431,7 +4527,7 @@ def equilibrate(
         dataclasses.replace(
             st,
             expr=_rewrite_expr(st.expr),
-            guard=_rewrite_expr(st.guard) if st.guard is not None else None,
+            lets=tuple(_rewrite_expr(let) for let in st.lets),
         )
         for st in term.stmts
     ]
@@ -4450,13 +4546,8 @@ def equilibrate(
         stmts=new_stmts,
         tables=new_tables,
     )
+    _refuse_reads_left(new_term, tbl_name, "equilibrate")
     is_exact = eq_tbl.tier is SoundnessTier.EXACT
-    eps_dt = float(np.finfo(real_dtype).eps)
-    bound = (
-        0.0
-        if is_exact
-        else max(float(eq_tbl.max_reconstruction_rel_err), 4.0 * eps_dt)
-    )
     higham = {
         "mode": "table_rewrite",
         "table": tbl_name,
@@ -4476,7 +4567,7 @@ def equilibrate(
         origin,
         name=f"equilibrate({tbl_name})",
         tier="exact" if is_exact else "bounded_approx",
-        max_error_bound=bound,
+        max_error_bound=eq_tbl.error_bound,
         higham_report=higham,
         statement=eq_tbl.certificate.statement,
         decided_by="isl+algebraic",

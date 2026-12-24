@@ -5296,6 +5296,8 @@ def check_sparse_pack(
 
     val_arr = _unwrap_array(val)
     col_arr = _unwrap_array(col)
+    if col_arr.dtype.kind not in "iu" and col_arr.size:
+        raise TypeError(f"col must hold integers, got {col_arr.dtype}")
 
     errors_list: list[str] = []
     warnings_list: list[str] = []
@@ -5486,7 +5488,9 @@ def check_sparse_pack(
     bad_rel_cols = tuple(
         int(j)
         for j in range(n_cols)
-        if (col_has_nz[j] or hat_col_has_nz[j]) and not (col_rel_errs[j] <= tol_slack)
+        if (col_has_nz[j] or hat_col_has_nz[j])
+        and not (allow_dropped_columns and j in dropped_cols)
+        and not (col_rel_errs[j] <= tol_slack)
     )
     if bad_rel_cols:
         errors_list.append(

@@ -703,7 +703,7 @@ def test_derivation_sparsify_preserves_semantics_and_refuses_mismatches() -> Non
         for i in Fin.loop(2):
             y[i] = reduce_sum(W[i, j] + x[j] for j in Fin.loop(2))
 
-    with pytest.raises(DerivationRefusal, match="no homogeneous reduce_sum"):
+    with pytest.raises(DerivationRefusal, match="is not 0 where"):
         derive(non_homogeneous).approximate("W", tol=1e-14, method="sparsify")
 
 

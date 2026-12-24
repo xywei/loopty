@@ -242,11 +242,13 @@ def ingest_result(
                 f"{step_name} certified error {bound_val:.3e} exceeds "
                 f"requested tol={float(tol):.3e}"
             )
-        err_mode = str(extra_meta.get("error_mode", "abs")).lower()
+        report = extra_meta.get("higham_report", {})
+        err_mode = str(
+            extra_meta.get("error_mode", report.get("error_mode", "abs"))
+        ).lower()
         if err_mode == "rel":
             eb = ErrorBound(max_rel=bound_val, domain=domain_str, notes=summary)
         else:
-            report = extra_meta.get("higham_report", {})
             eb = ErrorBound(
                 max_abs=bound_val, domain=domain_str, notes=summary,
                 per=str(report.get("bound_per", "")),

@@ -18,7 +18,6 @@ from loopty.derive import (
     equilibrate_operator,
     equilibrate_operator_pair,
     pack_sparse_verified,
-    sparse_matvec,
 )
 from loopty.derive.structured import DERIVE_METHODS
 from loopty.verify import check_conditioning, check_sparse_pack
@@ -81,7 +80,7 @@ def test_the_error_of_a_pack_is_within_tol_in_rationals():
 
 def test_a_mask_that_leaves_out_an_entry_is_not_exact():
     A = np.array([[1.0, 0.5], [0.5, 1.0]])
-    with pytest.raises(SparseCompressionError, match=r"\[0, 1\] = 0.5"):
+    with pytest.raises(SparseCompressionError, match="omits 2 nonzero"):
         pack_sparse_verified(A, mode="structural", structural_mask=np.eye(2))
     packed = pack_sparse_verified(
         np.eye(2), mode="structural", structural_mask=np.ones((2, 2))
@@ -141,7 +140,7 @@ def test_check_sparse_pack_reads_the_padding_as_the_kernel_does():
 def test_check_sparse_pack_sees_entries_in_an_empty_column():
     A = np.array([[1.0, 0.0]])
     report = check_sparse_pack(A, [[1.0, 5.0]], np.array([[0, 1]]))
-    assert not report.ok and "the dense matrix is 0" in report.errors[0]
+    assert not report.ok and report.max_col_rel_err == math.inf
 
 
 def test_check_sparse_pack_wants_whole_columns():
@@ -213,6 +212,14 @@ def test_scales_that_are_no_powers_of_two_have_a_bound(axis, dtype):
     assert step.tier == "bounded_approx" and step.max_error_bound == eq.error_bound
 
 
+def test_the_bound_of_a_rounded_table_is_a_relative_one():
+    step = derive(more_than_a_product).stabilize(
+        "W", method="equilibrate", radix2=False
+    )
+    bound = step.steps[-1].error_bound
+    assert bound.max_abs is None and 0 < bound.max_rel < 4 * np.finfo(float).eps
+
+
 def test_a_pair_that_is_rounded_has_a_bound():
     rng = np.random.default_rng(4)
     B, A = rng.random((3, 5)).astype(np.float32), rng.random((5, 4)) * 1e-9
@@ -224,10 +231,13 @@ def test_a_pair_that_is_rounded_has_a_bound():
         assert abs(new / old - 1) <= Fraction(eq.error_bound)
 
 
-def test_rounding_out_of_the_normal_range_is_refused():
+def test_rounded_scales_stop_at_the_normal_range():
     A = np.array([[3e200], [1e-150]])
-    with pytest.raises(ValueError, match="radix2=True"):
-        equilibrate_operator(A, radix2=False)
+    eq = equilibrate_operator(A, radix2=False)
+    assert np.all(np.abs(eq.scaled) >= np.finfo(float).tiny)
+    for i in range(2):
+        product = Fraction(float(eq.scaled[i, 0])) * Fraction(float(eq.scale[0]))
+        assert abs(product / Fraction(float(A[i, 0])) - 1) <= Fraction(eq.error_bound)
 
 
 # }}}
@@ -270,14 +280,11 @@ def _run(knl, *shapes):
 )
 def test_a_step_on_a_table_keeps_the_rest_of_the_kernel(knl, shapes, name):
     wanted = _run(knl, *shapes)
-    values = dict(knl.term.tables)[name].values
     for step in (
         derive(knl).approximate(name, method="sparsify", mode="structural"),
         derive(knl).approximate(name, 1e-12, method="sparsify"),
-        derive(knl).approximate(method="sparsify", matrix=values, tol=1e-12),
-        DERIVE_METHODS["sparse_matvec"](derive(knl), matrix=values),
         derive(knl).stabilize(name, method="equilibrate"),
-        derive(knl).stabilize(method="equilibrate", matrix=values, axis="both"),
+        derive(knl).stabilize(name, method="equilibrate", axis="both"),
     ):
         assert step.audit().refuted_count == 0
         compiled = step.schedule(target="c").compile_c()
@@ -347,21 +354,32 @@ def test_a_read_that_has_no_sparse_form_is_refused(knl, why):
     assert "reduce_sum(W[i, j] * ... for j in Fin[n])" in str(refused.value)
 
 
-def test_a_matrix_that_the_kernel_does_not_read_is_refused():
-    other = np.ones((2, 3))
+@kernel
+def in_a_condition(x: Arr[Fin[3], Real], y: Arr[Fin[2], Real]) -> None:
+    for i in Fin.loop(2):
+        if W[i, 1] > 1:
+            y[i] = reduce_sum(W[i, j] * x[j] for j in Fin.loop(3))
+
+
+def test_a_table_in_a_condition_is_refused():
     for step in (
-        lambda d: d.approximate(method="sparsify", matrix=other, tol=1e-9),
-        lambda d: DERIVE_METHODS["sparse_matvec"](d, matrix=other),
-        lambda d: d.stabilize(method="equilibrate", matrix=other),
+        lambda d: d.approximate("W", method="sparsify", mode="structural"),
+        lambda d: d.stabilize("W", method="equilibrate"),
     ):
-        with pytest.raises(ValueError, match="reads no table equal to `matrix`"):
-            step(derive(more_than_a_product))
-    with pytest.raises(ValueError, match="makes a kernel of its own"):
-        derive(more_than_a_product).stabilize(
-            method="equilibrate", pair=(np.eye(2), np.ones((2, 3)))
-        )
-    with pytest.raises(DerivationRefusal, match=r"needs matrix=\.\.\."):
-        sparse_matvec()
+        with pytest.raises(DerivationRefusal, match="in a condition|has conditions"):
+            step(derive(in_a_condition))
+
+
+def test_a_matrix_of_its_own_does_not_replace_a_kernel():
+    other, d = np.ones((2, 3)), derive(more_than_a_product)
+    for step in (
+        lambda: d.approximate(method="sparsify", matrix=other, tol=1e-9),
+        lambda: d.stabilize(method="equilibrate", matrix=other),
+        lambda: d.stabilize(method="equilibrate", pair=(np.eye(2), other)),
+        lambda: DERIVE_METHODS["sparse_matvec"](d, matrix=other),
+    ):
+        with pytest.raises(DerivationRefusal, match="kernel"):
+            step()
 
 
 # }}}
