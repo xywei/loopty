@@ -1304,8 +1304,8 @@ def _cross_check(obj: Any, kernel: Any, target: str, device: Any) -> Any:
     """What to run before the first call, if ``LOOPTY_CROSS_CHECK=1`` asks for it."""
     if not cross_check_asked():
         return None
+    from loopty.backends.cross_check import InUse, at_first_call
     from loopty.schedule import Schedule
-    from loopty.verify.cross_check import InUse, at_first_call
 
     schedule = obj if isinstance(obj, Schedule) else Schedule(obj, target=target)
     if target == "opencl":
@@ -1944,15 +1944,15 @@ class Compiled:
                         checks=contract_call,
                     )
             sizes = resolve_sizes(dict(term.params), supplied)
-            if _extra_sizes:
-                for sname, sval in _extra_sizes.items():
-                    sizes.setdefault(sname, sval)
             if key is not None and key_owners:
                 self._checked_cache.set(
                     key,
                     (sizes, strided_ranks, offset_dtypes, index_dtypes),
                     owners=key_owners,
                 )
+        if _extra_sizes:
+            # After the cache, whose key has the shapes: two sizes can share one.
+            sizes = {**_extra_sizes, **sizes}
         sized = self._sized_at(sizes, supplied, run_q)
         if sized["refusal"] is _NEEDS_VALUES:
             self._say_slow(sized, sizes)

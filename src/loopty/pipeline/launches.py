@@ -692,6 +692,7 @@ class _MultiPhaseCompiled:
         *,
         auto_events: bool = False,
         return_outputs: bool = True,
+        _extra_sizes: Mapping[str, int] | None = None,
     ) -> Any:
         from lanky.terms import evaluate
 
@@ -788,7 +789,10 @@ class _MultiPhaseCompiled:
                 queue=q,
                 wait_for=call_wait,
             )
-        sizes = resolve_sizes(dict(self._term.params), arguments)
+        sizes = {
+            **(_extra_sizes or {}),
+            **resolve_sizes(dict(self._term.params), arguments),
+        }
         if self._term.size_conditions:
             from loopty.ir.size_conditions import check_size_conditions
 

@@ -27,6 +27,7 @@ from loopty.pipeline.arena import (
     Stage,
     SubView,
     _binding_target,
+    _sizes_at,
     _stage_rw_params,
     _stage_term,
 )
@@ -383,12 +384,7 @@ def _estimate_term_work(
 ) -> float:
     from loopty.ir.term import Reduction
 
-    eff_hints = dict(hints)
-    for stage_p, canon_p in stage_size_map.items():
-        if canon_p in hints:
-            eff_hints[stage_p] = hints[canon_p]
-        elif canon_p.isdigit():
-            eff_hints[stage_p] = int(canon_p)
+    eff_hints = {**hints, **_sizes_at(stage_size_map, hints)}
     total = 0.0
     for stmt in term.stmts:
         pts = _estimate_domain_points(stmt.domain, eff_hints)
@@ -973,7 +969,7 @@ def _prune_dead_slices(
                     if isinstance(node.count, int)
                     else int(hints.get(str(node.count), 4))
                 )
-                if loop_count <= 0:
+                if isinstance(node.count, int) and loop_count <= 0:
                     out_rev.append(node)
                     continue
                 last_expr = (

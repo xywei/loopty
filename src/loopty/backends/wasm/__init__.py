@@ -1347,8 +1347,8 @@ def _cross_checks(
     items: Sequence[tuple[str, Any]], flags: tuple[str, ...]
 ) -> dict[str, Any]:
     """What to run before the first call of each kernel of a module."""
+    from loopty.backends.cross_check import InUse, at_first_call
     from loopty.schedule import Schedule
-    from loopty.verify.cross_check import InUse, at_first_call
 
     here = detect_wasm_toolchain()
     if here is not None and {"-ffast-math", "-mrelaxed-simd"} <= set(flags):
@@ -1402,7 +1402,13 @@ def _bind_wasm_arguments(
     from pymbolic import evaluate
 
     from loopty.backends.executor import require_cells
-    from loopty.ir.contract import argument_array, resolve_sizes, stored_number
+    from loopty.ir.contract import (
+        argument_array,
+        given_sizes,
+        resolve_sizes,
+        shape_checks,
+        stored_number,
+    )
 
     for p in sig.params:
         if p.is_pointer and p.name in supplied:
@@ -1413,6 +1419,9 @@ def _bind_wasm_arguments(
     sizes: dict[str, int] = (
         dict(resolve_sizes(dict(term.params), supplied)) if term is not None else {}
     )
+    if term is not None:
+        sizes.update(given_sizes(supplied))
+        shape_checks(dict(term.params), supplied, sizes)
     if term is not None and term.size_conditions:
         from loopty.ir.size_conditions import check_size_conditions
 
