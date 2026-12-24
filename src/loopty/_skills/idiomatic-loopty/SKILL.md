@@ -105,6 +105,9 @@ to hand-tuning or benchmarking.
   `.accelerate`, `.reduce_domain`, `.solve_structured`, `.integrate`,
   `.parallelize_math`; plus shortcuts `.clenshaw`, `.horner`, `.to_recurrence`)
   or pipeable rules (`derive(knl) | rules.clenshaw(...) | rules.compensated_sum(...)`).
+- `exp`, `cos` or `sin` in a hot loop: `derive(knl).approximate("exp", 1e-12, domain=(lo, hi))`
+  replaces each call by a polynomial, with the approximation and the rounding bounded apart.
+  Outside of `domain` the result is NaN.
 - Inspect `d.explain()`: it says for each step whether its numbers are decided, tested or
   assumed. `d.audit()` refuses a refuted fact and passes the others; read
   `d.audit().all_proved` for the weakest link. Hand off via `d.schedule(target=...)`.
