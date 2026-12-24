@@ -402,7 +402,8 @@ def _shape_expr_to_c(expr: Any, size_map: Mapping[str, str]) -> str:
             return _shape_expr_to_c(parse_dim(expr), {})
         return expr
     if isinstance(expr, prim.Variable):
-        return size_map.get(expr.name, expr.name)
+        mapped = size_map.get(expr.name, expr.name)
+        return mapped if mapped == expr.name else _shape_expr_to_c(mapped, {})
     if isinstance(expr, prim.Sum):
         return (
             "(" + " + ".join(_shape_expr_to_c(c, size_map) for c in expr.children) + ")"
@@ -456,7 +457,8 @@ def _subst_c_expr(expr: str, stage_smap: Mapping[str, str]) -> str:
     out = expr
     for k, v in stage_smap.items():
         if k != v and k in out:
-            out = re.sub(rf"\b{re.escape(k)}\b", f"({v})", out)
+            c_text = _shape_expr_to_c(v, {})
+            out = re.sub(rf"\b{re.escape(k)}\b", f"({c_text})", out)
     return out
 
 
@@ -725,6 +727,12 @@ def _normalize_buffer_specs(
     raise TypeError(f"expected mapping or sequence of buffer specs, got {raw!r}")
 
 
+def _shape_text(shape: Sequence[Any]) -> str:
+    """A shape as Python writes it."""
+    texts = [str(axis) for axis in shape]
+    return f"({', '.join(texts)}{',' if len(texts) == 1 else ''})"
+
+
 def _is_concrete_dim(ax: Any) -> int | None:
     if isinstance(ax, numbers.Integral) and not isinstance(ax, bool):
         return int(ax)
@@ -736,34 +744,31 @@ def _is_concrete_dim(ax: Any) -> int | None:
 
 
 def _subst_axis(ax: Any, stage_smap: Mapping[str, str]) -> Any:
-    if isinstance(ax, numbers.Integral) and not isinstance(ax, bool):
-        return int(ax)
-    if isinstance(ax, prim.Variable):
-        mapped = stage_smap.get(ax.name)
-        if mapped is None:
-            return ax
-        if mapped.isdigit():
-            return int(mapped)
-        return prim.Variable(mapped) if mapped.isidentifier() else mapped
+    from loopty.ir.compose import rename_expr
+    from loopty.pipeline.lengths import parsed, size_names
+
     if isinstance(ax, str):
         s = ax.strip()
         if s.isdigit():
             return int(s)
-        mapped = stage_smap.get(s)
-        if mapped is None:
-            return ax
-        return int(mapped) if mapped.isdigit() else mapped
-    if stage_smap:
-        repl = {
-            k: (int(v) if v.isdigit() else prim.Variable(v))
-            for k, v in stage_smap.items()
-            if v.isdigit() or v.isidentifier()
-        }
-        if repl:
-            from loopty.ir.compose import rename_expr
+        return parsed(stage_smap[s]) if s in stage_smap else ax
+    used = size_names(ax) & set(stage_smap)
+    return rename_expr(ax, {}, {name: parsed(stage_smap[name]) for name in used})
 
-            return rename_expr(ax, {}, repl)
-    return ax
+
+def _sizes_at(
+    stage_smap: Mapping[str, str], sizes: Mapping[str, int]
+) -> dict[str, int]:
+    """The sizes of a stage where the pipeline has ``sizes``."""
+    from lanky.terms import evaluate
+
+    from loopty.pipeline.lengths import parsed, size_names
+
+    return {
+        name: int(evaluate(parsed(length), dict(sizes)))
+        for name, length in stage_smap.items()
+        if size_names(length) <= set(sizes)
+    }
 
 
 @dataclass
@@ -835,6 +840,7 @@ class Pipeline:
 
     def _analyze(self) -> None:
         from loopty.ir.term import ArrType
+        from loopty.pipeline.lengths import size_names
 
         def flatten(
             nodes: Sequence[Stage | LoopStage], loop_stack: tuple[LoopStage, ...]
@@ -1131,17 +1137,11 @@ class Pipeline:
                             continue
                         if not isinstance(st_ax, prim.Variable):
                             continue
-                        cand = (
-                            str(ex_c)
-                            if ex_c is not None
-                            else (
-                                ex_ax.name
-                                if isinstance(ex_ax, prim.Variable)
-                                else (ex_ax.strip() if isinstance(ex_ax, str) else None)
-                            )
-                        )
-                        if cand is None:
-                            continue
+                        cand = str(ex_ax if ex_c is None else ex_c).strip()
+                        if not (cand.isidentifier() or cand.isdigit()):
+                            cand = f"({cand})"
+                        if not cand.isidentifier() and st_ax.name in size_names(cand):
+                            continue  # one name is one size: they are compared below
                         prev = stage_smap.get(st_ax.name)
                         if prev is None or (not prev.isdigit() and cand.isdigit()):
                             stage_smap[st_ax.name] = cand
@@ -1212,6 +1212,9 @@ class Pipeline:
                         elif ex_c is None and inf_c is not None:
                             refined.append(inf_c)
                             did_refine = True
+                            shape_source[target] = (
+                                f"stage {stage_label!r} param {pname!r}"
+                            )
                         else:
                             refined.append(ex_ax)
                     if did_refine:
@@ -1257,9 +1260,11 @@ class Pipeline:
                 if sname not in stage_smap:
                     stage_smap[sname] = sname
                     reg_size(sname)
-                elif stage_smap[sname].isidentifier():
-                    reg_size(stage_smap[sname])
+                else:
+                    for used in sorted(size_names(stage_smap[sname])):
+                        reg_size(used)
             self._stage_size_maps[flat.index] = stage_smap
+        self._compare_shapes(shape_source)
 
         self._size_params = canonical_sizes
         for name, sspec in list(self._scratch_specs.items()):
@@ -1275,6 +1280,48 @@ class Pipeline:
                 alignment=sspec.alignment, zero_init=sspec.zero_init,
             )
         _validate_views(self, self.size_hints)
+
+    def _compare_shapes(self, declared_by: Mapping[str, str]) -> None:
+        """Refuse a stage that declares another shape for a buffer than it has."""
+        from loopty.ir.term import ArrType
+        from loopty.pipeline.lengths import compare
+
+        for flat in self._flat_stages:
+            label = flat.stage.name or flat.term.name
+            names = dict(self._stage_size_maps[flat.index])
+            for pname, ptype in flat.term.params:
+                bound = flat.resolved_args[pname]
+                if not isinstance(ptype, ArrType) and isinstance(bound, int | str):
+                    names[pname] = f"({bound})"
+            for pname, ptype in flat.term.params:
+                if not isinstance(ptype, ArrType) or not ptype.axes:
+                    continue
+                binding = flat.resolved_args[pname]
+                target, off, _lit = _binding_target(binding)
+                have = getattr(binding, "shape", None)
+                what = f"the view of {target!r}"
+                if have is None:
+                    if target not in self._buffer_shapes:
+                        continue
+                    have, what = self._buffer_shapes[target], f"the buffer {target!r}"
+                    if isinstance(binding, IndexView):
+                        have, what = have[1:], f"a row of {target!r}"
+                    elif off is not None or isinstance(binding, SubView):
+                        continue  # any part of the buffer
+                want = tuple(_subst_axis(ax, names) for ax in ptype.axes)
+                for axis, (one, other) in enumerate(zip(have, want, strict=True)):
+                    if ptype.ragged[axis]:
+                        continue
+                    found = compare(one, other)
+                    if found is not None:
+                        source = declared_by.get(target or "", "")
+                        raise ValueError(
+                            f"{self.name}: {what} has shape {_shape_text(have)}"
+                            + (f" (from {source})" if source else "")
+                            + f", and stage {label!r} declares {pname!r} with shape "
+                            f"{_shape_text(want)}. The lengths of axis {axis} are "
+                            f"{found}."
+                        )
 
     @property
     def inputs(self) -> tuple[str, ...]:
@@ -1335,7 +1382,11 @@ class Pipeline:
         self, spec: BufferSpec, sizes: Mapping[str, int]
     ) -> tuple[int, tuple[int, ...]]:
         if spec.nbytes is not None:
-            return int(spec.nbytes), ()
+            # A request for more: the cells of the shape have their place anyway.
+            needed = 0
+            if spec.shape and spec.dtype is not None:
+                needed, _ = self._scratch_nbytes(replace(spec, nbytes=None), sizes)
+            return max(int(spec.nbytes), needed), ()
         if not spec.shape:
             raise ValueError(
                 f"internal buffer {spec.name!r} has neither nbytes nor shape"
@@ -1351,7 +1402,11 @@ class Pipeline:
 
     def _scratch_nbytes_c(self, spec: BufferSpec) -> str:
         if spec.nbytes is not None:
-            return f"((size_t){int(spec.nbytes)}ULL)"
+            least = f"((size_t){int(spec.nbytes)}ULL)"
+            if not spec.shape or spec.dtype is None:
+                return least
+            needed = self._scratch_nbytes_c(replace(spec, nbytes=None))
+            return f"({needed} > {least} ? {needed} : {least})"
         if not spec.shape or spec.dtype is None:
             raise ValueError(
                 f"internal buffer {spec.name!r} needs shape+dtype or nbytes"
@@ -2330,7 +2385,7 @@ def _emit_pipeline_c_bundle(
                         argument_dtype(lp_arg)
                         if wide_sizes else lp_arg.dtype.numpy_dtype
                     )
-                    call_args.append(f"({ctype})({mapped})")
+                    call_args.append(f"({ctype})({_shape_expr_to_c(mapped, {})})")
             body_lines.append(f"{indent}{inline_name}({', '.join(call_args)});")
 
     emit_nodes(pipeline.stages, "  ")

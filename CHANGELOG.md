@@ -92,6 +92,8 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- `loopty.verify.cross_check` and `loopty.verify.who_is_at_fault`, which no release had
+  yet, are in `loopty.backends`: they run compilers, and `loopty.verify` imports none.
 - **`mma_tile` refuses what it does not write** (#804). It recorded `satisfies CUDA
   WMMA 16x16x16` as decided also for `level="mma_sync"` and `level="wgmma"`, for a
   kernel with several statements, for a batch in `float16` and for a sum of other terms,
@@ -115,6 +117,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Examples of the Zen page did not run**: `dims("N")` returns a tuple also for one
+  name, and `tile` takes the loop of a batch as a handle, not as text. A test runs
+  every example of the page now.
 - **PoCL on a GPU is checked for the known faults of PoCL** (#764), as it is on a CPU,
   before the first build on it. Only `loopty doctor` tried them there.
 - **Kernels can be traced, checked and run in several threads at once** (#886). Before,
@@ -165,6 +170,16 @@ All notable changes to loopty are recorded here. The format follows
   consumers waited for ever. It now also arrives. The kernel also lacked
   `fence.proxy.async` before `wgmma`, and nothing handed over the zeros behind the last
   row. The new kernel has been compiled but has not run on a device yet.
+- **A pipeline refuses a buffer that two stages declare with two shapes** (#871,
+  `docs/pipelines-and-quantization.md`). A buffer that one stage writes with
+  `(n + 3) // 4` cells and the next one reads with `n` was compiled, and the program
+  read and wrote past its end. The shapes are compared for all sizes now, for every
+  target: `The lengths of axis 0 are 1 and 2 at n = 2. They agree only for n = 0 and
+  1.` A stage with its own name for the length takes the one that the buffer has, also
+  where that is an expression. `BufferSpec(nbytes=...)` can no longer make a buffer
+  smaller than its shape.
+- **A pipeline length written as text is read as Python reads it** (#871). `"2*n//3"`
+  was taken for `2*(n//3)`.
 - **A compiler whose programs cannot start on this machine is not called faulty**
   (#855), for example where a library is missing.
 - **`batch` no longer runs without end on a sum with a condition** (#785), and no longer

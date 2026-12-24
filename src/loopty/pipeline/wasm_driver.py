@@ -568,17 +568,14 @@ def _classify_weight_names(
 def _pipeline_kernel_temp_specs(
     pipeline: Pipeline, sizes: Mapping[str, int]
 ) -> list[tuple[str, int, str, tuple[int, ...], int]]:
+    from loopty.pipeline.arena import _sizes_at
+
     out: list[tuple[str, int, str, tuple[int, ...], int]] = []
     for flat in pipeline._flat_stages:
         if not getattr(flat.term, "temporaries", ()):
             continue
         smap = pipeline._stage_size_maps.get(flat.index, {})
-        local_sizes = dict(sizes)
-        for stage_p, canon_p in smap.items():
-            if canon_p in sizes:
-                local_sizes[stage_p] = sizes[canon_p]
-            elif canon_p.isdigit():
-                local_sizes[stage_p] = int(canon_p)
+        local_sizes = {**sizes, **_sizes_at(smap, sizes)}
         for tname, ttype in flat.term.temporaries:
             dt_name = _dtype_name(ttype.dtype)
             shape = tuple(_eval_extent(ax, local_sizes) for ax in ttype.axes)
@@ -862,6 +859,7 @@ def _resolve_stage_call_args(
         _check_pointer,
         _format_c_literal,
         _resolve_binding_c_offset,
+        _shape_expr_to_c,
     )
 
     stage_smap = pipeline._stage_size_maps[flat.index]
@@ -933,7 +931,7 @@ def _resolve_stage_call_args(
                 )
             )
         else:
-            mapped = stage_smap.get(aname, aname)
+            mapped = _shape_expr_to_c(stage_smap.get(aname, aname), {})
             rendered.append(_RenderedArg(f"({ctype})({mapped})", False, ctype, False))
     return rendered
 
