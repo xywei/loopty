@@ -6055,6 +6055,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         slot is clobbered (``0 REFUTED``), and lowers into either explicit
         shift-register temporaries (``mode="registers"``, ``window <= 4``) or a
         modulo ring buffer ``scratch[k % window, ...]`` (``mode="modulo"``).
+        ``unroll(axis, window)`` after that one leaves no modulo.
+
+        The loop may run upward or downward, ``for k in reversed(x.dom)``, and start
+        values may be stored in front of it. An array of the caller's keeps every
+        value the loop stores; only the loop's reads take the window. A window that
+        is too short is refused with the read that breaks it (docs/recurrences.md).
         """
         from loopty.schedule.ring_buffer import ring_buffer_schedule
 

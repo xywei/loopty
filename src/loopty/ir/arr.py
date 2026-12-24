@@ -361,6 +361,10 @@ class Dom:
             )
         return self._points(len(names))
 
+    def __reversed__(self) -> Iterator[Any]:
+        """The points of this axis from the last to the first."""
+        return iter(list(self.array._fiber(self.prefix))[::-1])
+
     def _points(self, depth: int) -> Iterator[tuple[int, ...]]:
         """The points of the next ``depth`` axes, in the order nested loops visit."""
         for index in self.array._fiber(self.prefix):
