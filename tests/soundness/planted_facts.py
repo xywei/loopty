@@ -534,8 +534,8 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "intervals decide it for a function loopty knows; for a caller's function it "
         "is tested or assumed, so nothing a caller gives makes a decided one false",
     "packed-rows":
-        "made only where the formula was decided; test_packed_triangles.py plants a wrong "
-        "sum of the rows, and the array then keeps its table of row starts",
+        "made only where the formula was decided; test_packed_triangles.py plants a "
+        "wrong sum of the rows, and the array then keeps its table of row starts",
     "golub-welsch-gauss-rule":
         "the weights are h(0)/p0^2 times the squares of a unit vector, so they add up "
         "to that for every family; what the rule integrates is gauss-rule-exactness",
