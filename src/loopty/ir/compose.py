@@ -430,6 +430,8 @@ class ProgramValue:
             raise AttributeError(attribute)
         if attribute == "dom":
             return _ProgramDom(self, ())
+        if attribute == "shape":
+            return _ProgramShape(self)
         self._refuse(f"asks for .{attribute} of")
 
     def __repr__(self) -> str:
@@ -479,6 +481,33 @@ class _ProgramDom:
 
     def __bool__(self) -> bool:
         self.value._refuse("branches on the domain of")
+
+
+#: ``u.shape[1]`` in a program's body, before the type of ``u`` is known.
+_SHAPE_OF = "@shape"
+
+
+class _ProgramShape:
+    """``x.shape`` of a program's placeholder: ``x.shape[k]`` sizes an ``Arr.zeros``.
+
+    It has a value where an outer axis is empty, and ``x.dom[0].size`` has none.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: ProgramValue) -> None:
+        self.value = value
+
+    def __getitem__(self, axis: Any) -> Var:
+        if not _is_int_leaf(axis):
+            self.value._refuse("takes more than one axis of the shape of")
+        return Var(f"{_SHAPE_OF}:{self.value.name}:{int(axis)}")
+
+    def __iter__(self) -> Any:
+        self.value._refuse("iterates over the shape of")
+
+    def __len__(self) -> int:
+        self.value._refuse("asks for the length of the shape of")
 
 
 def _refusing(what: str) -> Any:
@@ -1182,6 +1211,10 @@ class _Composer:
             )
         exprs = {}
         for found in _names_in(value):
+            if found.startswith(_SHAPE_OF + ":"):
+                _tag, array, axis = found.split(":")
+                exprs[found] = self.shape_axis(array, int(axis), made)
+                continue
             if not found.startswith(_SIZE_OF + ":"):
                 raise TraceError(
                     f"{self.program} gives Arr.zeros at {made.where} a size "
@@ -1192,6 +1225,28 @@ class _Composer:
             index = tuple(int(k) for k in fixed.split(",") if k)
             exprs[found] = self.axis_size(array, index, made)
         return self.resolve(_tidy(rename_expr(value, {}, exprs)))
+
+    def shape_axis(self, array: str, axis: int, made: _Made) -> Any:
+        typ = self.types.get(array)
+        spelled = f"{array}.shape[{axis}]"
+        if not isinstance(typ, ArrType):
+            raise TraceError(
+                f"{self.program} sizes the array it makes at {made.where} by "
+                f"{spelled}, and {array} is passed to no kernel, which would "
+                "give it a type to read the size off"
+            )
+        if typ.domain is not None or any(typ.ragged):
+            raise TraceError(
+                f"{self.program} reads {spelled} at {made.where}, and only a dense "
+                f"array has a shape; {array} is {_shape_text(typ)}"
+            )
+        axes = _rename_type(typ, {}, self.resolved).axes
+        if not -len(axes) <= axis < len(axes):
+            raise TraceError(
+                f"{self.program} reads {spelled} at {made.where}, and {array} has "
+                f"{len(axes)} axes: natively it raises IndexError at every size"
+            )
+        return axes[axis]
 
     def axis_size(self, array: str, index: tuple[int, ...], made: _Made) -> Any:
         axis = len(index)
