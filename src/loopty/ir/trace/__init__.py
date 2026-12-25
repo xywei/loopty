@@ -664,6 +664,7 @@ class Tracer:
         memory: str = "auto",
         init: Any = 0,
         caller: str = "scratch()",
+        name_hint: str | None = None,
     ) -> SymArr:
         """Allocate a loop-scoped (or top-level) dense scratch array."""
         from loopty.ir.compose import _stored_name
@@ -707,7 +708,7 @@ class Tracer:
         place = self.site("scratch")
         name = self._named.get(place)
         if name is None:
-            stem = _stored_name(frame) or "scratch"
+            stem = name_hint or _stored_name(frame) or "scratch"
             name = self._fresh_binder(stem) if self._binder_clashes(stem) else stem
             self._named[place] = name
             self.reflections.reserve((name,))
@@ -1263,6 +1264,15 @@ class Tracer:
     def path_guard(self) -> Any:
         """The path condition of what the body records now, or ``None``."""
         return self.guard_of(self.path())
+
+    def attach_loop_guard(self, term: Any, where: str) -> None:
+        """Attach a dynamic guard to the innermost open loop without branching."""
+        if not self.loops:
+            return
+        index = self.condition_index(term, where, self._epoch(term))
+        self._literals.append(
+            (index, True, tuple(id(loop) for loop in self.loops), where, term)
+        )
 
     def path_text(self, path: Sequence[tuple[Any, Any, Any]] | None = None) -> str:
         """A path condition as the source says it: ``a >= 2 and x[i] > 0``."""

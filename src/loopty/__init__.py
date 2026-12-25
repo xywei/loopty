@@ -149,12 +149,16 @@ _EXPORTS = {
     "stream_batches": "loopty.pipeline.launches",
     # Importable, and not in __all__, which is held to its present size.
     "strict": "loopty.verify.decided",
+    "subgroup_ballot": "loopty.ir.subgroup",
+    "subgroup_lane_id": "loopty.ir.subgroup",
+    "subgroup_size": "loopty.ir.subgroup",
     "table": "loopty.ir.table",
     "tested": "loopty.verify.tested",
     "trace": "loopty.ir.trace",
     "trace_precision": "loopty.verify.precision",
     "upstream": "loopty.verify.upstream",
     "waive": "loopty.verify.decided",
+    "while_bounded": "loopty.ir.idx",
     # Removed in 0.4: kept importable so that using it raises with the if to
     # write (loopty.trace.when), but omitted from __all__.
     "when": "loopty.ir.trace",
@@ -508,6 +512,7 @@ if TYPE_CHECKING:
     from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
     from loopty.ir.handles import scope
     from loopty.ir.idx import Distinct, Fin
+    from loopty.ir.idx import while_bounded as while_bounded
     from loopty.ir.kernel import Kernel, Program, kernel, program
     from loopty.ir.layout import (
         Int4,
@@ -522,6 +527,15 @@ if TYPE_CHECKING:
     from loopty.ir.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
     from loopty.ir.size_conditions import require as require
     from loopty.ir.specialize import DType
+    from loopty.ir.subgroup import (
+        subgroup_ballot as subgroup_ballot,
+    )
+    from loopty.ir.subgroup import (
+        subgroup_lane_id as subgroup_lane_id,
+    )
+    from loopty.ir.subgroup import (
+        subgroup_size as subgroup_size,
+    )
     from loopty.ir.table import Table, table
     from loopty.ir.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
     from loopty.ir.trace import TraceError, trace

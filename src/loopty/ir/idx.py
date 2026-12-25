@@ -39,6 +39,7 @@ __all__ = [
     "size_params",
     "strides_of",
     "to_set",
+    "while_bounded",
 ]
 
 
@@ -243,6 +244,123 @@ class Fin(metaclass=_FinMeta):
         if count < 0:
             raise ValueError("Fin.unrolled needs a nonnegative count")
         return LankyFin[int(count)]
+
+
+def _eval_while_cond(cond: Any) -> Any:
+    """Evaluate a ``while_bounded`` condition callable (supporting double-wrapped)."""
+    val = (
+        cond()
+        if callable(cond) and not isinstance(cond, prim.ExpressionNode)
+        else cond
+    )
+    if callable(val) and not isinstance(val, prim.ExpressionNode):
+        val = val()
+    return val
+
+
+class _WhileBoundedIterator:
+    """Tracer iterator for ``for step in while_bounded(max_steps, cond):``."""
+
+    def __init__(self, max_steps: Any, cond: Any) -> None:
+        self.max_steps = max_steps
+        self.cond = cond
+        self.done = False
+
+    def __iter__(self) -> _WhileBoundedIterator:
+        return self
+
+    def __next__(self) -> Any:
+        import numpy as np
+
+        from loopty.ir.trace import _location, _loop_targets, current_tracer
+        from loopty.math import where
+
+        tracer = current_tracer()
+        assert tracer is not None
+        frame = sys._getframe(1)
+        if self.done:
+            tracer.leave_loop(self, frame)
+            raise StopIteration
+        self.done = True
+        _refuse_a_sum(frame)
+        wb_active = tracer.scoped_temporary(
+            (1,),
+            np.int8,
+            frame,
+            memory="private",
+            init=1,
+            caller="while_bounded()",
+            name_hint="wb_active",
+        )
+        names = _loop_targets(frame)
+        guard = tracer.guard()
+        count = self.max_steps if guard is None else prim.If(guard, self.max_steps, 0)
+        step = tracer.enter_loop(count, names[0] if names else None, self, frame)
+        cond_expr = _eval_while_cond(self.cond)
+        if isinstance(cond_expr, bool | np.bool_):
+            cond_bool: Any = prim.Comparison(1 if cond_expr else 0, "!=", 0)
+        elif isinstance(
+            cond_expr,
+            prim.Comparison | prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot,
+        ):
+            cond_bool = cond_expr
+        else:
+            cond_bool = prim.Comparison(cond_expr, "!=", 0)
+        latch_cond = prim.LogicalAnd(
+            (prim.Comparison(wb_active[0], "!=", 0), cond_bool)
+        )
+        wb_active[0] = where(latch_cond, np.int8(1), np.int8(0))
+        tracer.attach_loop_guard(
+            prim.Comparison(wb_active[0], "!=", 0),
+            _location(frame),
+        )
+        return step
+
+
+class _WhileBounded:
+    """Iterable returned by :func:`while_bounded`."""
+
+    __slots__ = ("max_steps", "cond")
+
+    def __init__(self, max_steps: Any, cond: Any) -> None:
+        self.max_steps = max_steps
+        self.cond = cond
+
+    def __iter__(self) -> Any:
+        if _open_tracer() is not None:
+            return _WhileBoundedIterator(self.max_steps, self.cond)
+        return self._native_iter()
+
+    def _native_iter(self) -> Any:
+        for step in range(int(self.max_steps)):
+            if not bool(_eval_while_cond(self.cond)):
+                break
+            yield step
+
+
+def while_bounded(max_steps: Any, cond: Any) -> _WhileBounded:
+    """Statically bounded step loop with dynamic early-exit condition ``cond``.
+
+    Enables data-dependent stack traversal (e.g. ``while_bounded(max_steps,
+    top[0] > 0)`` or ``while_bounded(max_steps, lambda: top[0] > 0)``) inside
+    ``@kernel`` bodies while preserving static termination (``0 <= step <
+    max_steps``) and ISL in-bounds verification.
+    """
+    if isinstance(max_steps, Integral) and not isinstance(max_steps, bool):
+        if int(max_steps) < 0:
+            raise ValueError("while_bounded needs a nonnegative max_steps")
+        bound: Any = int(max_steps)
+    elif isinstance(max_steps, prim.ExpressionNode):
+        bound = max_steps
+    else:
+        raise TypeError("while_bounded needs an integer or symbolic max_steps")
+    if _open_tracer() is None and not callable(cond):
+        raise TypeError(
+            "while_bounded(max_steps, cond) outside a @kernel requires a "
+            "zero-argument callable such as `lambda: top[0] > 0` so the "
+            "condition is re-evaluated on every step"
+        )
+    return _WhileBounded(bound, cond)
 
 
 def translation_offset(

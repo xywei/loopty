@@ -15,7 +15,7 @@ import textwrap
 import threading
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from types import FunctionType, ModuleType
+from types import CodeType, FunctionType, ModuleType
 from typing import TYPE_CHECKING, Annotated, Any, overload
 
 from loopty import _lazy_module
@@ -920,6 +920,92 @@ def _bare_body_size_symbols(
     return tuple(sorted(bare))
 
 
+def _is_while_bounded_call(node: ast.AST) -> bool:
+    """Whether ``node`` is a call to ``while_bounded(...)`` (bare or attribute)."""
+    if not isinstance(node, ast.Call):
+        return False
+    fn = node.func
+    if isinstance(fn, ast.Name) and fn.id == "while_bounded":
+        return True
+    return isinstance(fn, ast.Attribute) and fn.attr == "while_bounded"
+
+
+def _needs_while_bounded_rewrite(func_node: ast.FunctionDef) -> bool:
+    """Whether ``func_node`` calls ``while_bounded`` with a non-lambda condition."""
+    for node in ast.walk(func_node):
+        if not _is_while_bounded_call(node):
+            continue
+        if len(node.args) >= 2 and not isinstance(node.args[1], ast.Lambda):
+            return True
+        for kw in node.keywords:
+            if kw.arg == "cond" and not isinstance(kw.value, ast.Lambda):
+                return True
+    return False
+
+
+def _rewrite_while_bounded_ast(func_node: ast.FunctionDef) -> None:
+    """Wrap non-lambda ``while_bounded(max_steps, cond)`` conditions in ``lambda:``."""
+
+    class _Rewriter(ast.NodeTransformer):
+        def visit_Call(self, node: ast.Call) -> ast.AST:
+            self.generic_visit(node)
+            if not _is_while_bounded_call(node):
+                return node
+            if len(node.args) >= 2 and not isinstance(node.args[1], ast.Lambda):
+                cond_expr = node.args[1]
+                lam = ast.Lambda(
+                    args=ast.arguments(
+                        posonlyargs=[],
+                        args=[],
+                        kwonlyargs=[],
+                        kw_defaults=[],
+                        defaults=[],
+                    ),
+                    body=cond_expr,
+                )
+                ast.copy_location(lam, cond_expr)
+                ast.fix_missing_locations(lam)
+                node.args[1] = lam
+            for kw in node.keywords:
+                if kw.arg == "cond" and not isinstance(kw.value, ast.Lambda):
+                    cond_expr = kw.value
+                    lam = ast.Lambda(
+                        args=ast.arguments(
+                            posonlyargs=[],
+                            args=[],
+                            kwonlyargs=[],
+                            kw_defaults=[],
+                            defaults=[],
+                        ),
+                        body=cond_expr,
+                    )
+                    ast.copy_location(lam, cond_expr)
+                    ast.fix_missing_locations(lam)
+                    kw.value = lam
+            return node
+
+    _Rewriter().visit(func_node)
+
+
+def _parse_kernel_def_ast(fn: Any) -> tuple[ast.FunctionDef, int, int] | None:
+    """Parse ``fn``'s ``def`` AST with ``(func_node, start_lineno, indent)``."""
+    try:
+        raw_src, start_lineno = inspect.getsourcelines(fn)
+    except (OSError, TypeError):
+        return None
+    source = "".join(raw_src)
+    dedented = textwrap.dedent(source)
+    first_raw = next((ln for ln in raw_src if ln.strip()), "")
+    indent = len(first_raw) - len(first_raw.lstrip())
+    try:
+        tree = ast.parse(dedented)
+    except SyntaxError:
+        return None
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        return None
+    return tree.body[0], start_lineno, indent
+
+
 def _compile_body_locals_fn(
     fn: Any,
     parsed: tuple[ast.FunctionDef, int, int],
@@ -1016,6 +1102,7 @@ def _compile_body_locals_fn(
         else:
             new_body.append(stmt)
     func_copy.body = new_body
+    _rewrite_while_bounded_ast(func_copy)
 
     builder_args = [
         ast.arg(
@@ -2076,19 +2163,31 @@ class Kernel(_Decorated):
         return self._local_types_cache
 
     def _exec_function(self) -> Any:
-        """Callable body, injecting top-level ``name: Arr[...]`` bindings if any."""
+        """Callable body, injecting body locals and ``while_bounded`` lambdas."""
         if self._origin is not None:
             return self._origin._exec_function()
         if self._exec_fn_cache is None:
             raw = self._raw_body_annotations
-            if not raw or self._body_parsed_cache is None:
+            parsed = self._body_parsed_cache
+            need_wb = False
+            if (
+                "while_bounded" in self.fn.__code__.co_names
+                or "while_bounded" in self.fn.__code__.co_freevars
+            ):
+                if parsed is None:
+                    parsed = _parse_kernel_def_ast(self.fn)
+                    if parsed is not None:
+                        self._body_parsed_cache = parsed
+                if parsed is not None:
+                    need_wb = _needs_while_bounded_rewrite(parsed[0])
+            if (not raw and not need_wb) or parsed is None:
                 self._exec_fn_cache = self.fn
             else:
                 self._exec_fn_cache = _compile_body_locals_fn(
                     self.fn,
-                    self._body_parsed_cache,
+                    parsed,
                     frozenset(raw),
-                    self._bare_size_symbols,
+                    self._bare_size_symbols if raw else (),
                 )
         return self._exec_fn_cache
 
@@ -2486,6 +2585,38 @@ class Kernel(_Decorated):
             check_size_conditions(
                 self.__name__, self._size_conditions(), call_sizes()
             )
+
+        def _code_mentions_subgroup(code: CodeType) -> bool:
+            names = set(code.co_names) | set(code.co_freevars)
+            if "subgroup_ballot" in names or "subgroup_lane_id" in names:
+                return True
+            return any(
+                isinstance(c, CodeType) and _code_mentions_subgroup(c)
+                for c in code.co_consts
+            )
+
+        if self.returns is None and _code_mentions_subgroup(self.fn.__code__):
+            from loopty.ir.subgroup import uses_subgroup
+
+            if uses_subgroup(self.term):
+                from loopty.ir.interpret import interpret
+
+                written = self._written_parameters()
+                out = interpret(self.term, bound)
+                for pname in written:
+                    if pname in out and pname in bound:
+                        dst = bound[pname]
+                        src_val = out[pname]
+                        src_arr = (
+                            src_val.numpy()
+                            if isinstance(src_val, _arr.Arr)
+                            else src_val
+                        )
+                        if isinstance(dst, _arr.Arr):
+                            dst.numpy()[...] = src_arr
+                        elif isinstance(dst, np.ndarray):
+                            dst[...] = src_arr
+                return None
         stored, widened = self._storage_copies(bound)
         declared = self._over_declared_domains(bound, stored)
         written = self._written_parameters() if declared else set()

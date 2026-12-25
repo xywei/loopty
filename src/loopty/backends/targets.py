@@ -581,6 +581,36 @@ def _last_tile_preambles(info: Any) -> Any:
 """
 
 
+def _inject_while_bounded_break(inner: Any) -> Any:
+    """Insert ``if (!(wb_active[0])) break;`` after a ``while_bounded`` latch.
+
+    Skips early-exit insertion whenever the loop body contains a workgroup
+    barrier or subgroup ballot so GPU synchronization stays convergent.
+    """
+    import re
+
+    from cgen import Assign, Block, If, Statement
+
+    if not isinstance(inner, Block) or not inner.contents:
+        return inner
+    contents = list(inner.contents)
+    first = contents[0]
+    if not isinstance(first, Assign):
+        return inner
+    lhs = str(first.lvalue).strip()
+    if not re.fullmatch(r"(?:v_)?wb_active(?:_\d+)?\[0\]", lhs):
+        return inner
+    rest_text = "\n".join(str(item) for item in contents[1:])
+    if (
+        "barrier(" in rest_text
+        or "__syncthreads(" in rest_text
+        or "loopty_subgroup_ballot(" in rest_text
+    ):
+        return inner
+    contents.insert(1, If(f"!({lhs})", Statement("break")))
+    return Block(contents)
+
+
 class _CCode(WideDeclarations, CASTBuilder):
     """The device code of loopty's C targets: loopy's, with numpy's arithmetic."""
 
@@ -613,6 +643,7 @@ class _CCode(WideDeclarations, CASTBuilder):
     def emit_sequential_loop(
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
     ):
+        inner = _inject_while_bounded_break(inner)
         pragma = _host_pragma(codegen_state, iname)
         if pragma is not None:
             from cgen import Pragma
@@ -862,7 +893,9 @@ class _ReadDeclining:
     def preprocess(self, kernel: Any) -> Any:
         require_active(repr(kernel.name))
         from loopty.backends.preprocess import prepared
+        from loopty.ir.subgroup import lower_subgroup_ops
 
+        kernel = lower_subgroup_ops(kernel)
         return prepared(super().preprocess(kernel))
 
     def pre_codegen_entrypoint_check(self, kernel: Any, callables_table: Any) -> None:
@@ -1164,6 +1197,14 @@ class _LooptyCudaCode(WideDeclarations, _BaseCudaCode):
 
     def get_c_expression_to_code_mapper(self) -> Any:
         return _CText()
+
+    def emit_sequential_loop(
+        self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
+    ):
+        inner = _inject_while_bounded_break(inner)
+        return super().emit_sequential_loop(
+            codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
+        )
 
     def get_temporary_var_declarator(self, codegen_state: Any, tv: Any) -> Any:
         if (

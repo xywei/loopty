@@ -37,7 +37,18 @@ if TYPE_CHECKING:
     from loopty.backends.lower import _Builder, _NullBuilder
 
 #: The functions of :mod:`loopty.math` that loopty defines in the generated code.
-_INTRINSICS = ("popcount", "clz", "from_bf16", "isfinite", "rint", "exp1")
+_INTRINSICS = (
+    "popcount",
+    "popcount32",
+    "popcount64",
+    "clz",
+    "clz32",
+    "clz64",
+    "from_bf16",
+    "isfinite",
+    "rint",
+    "exp1",
+)
 
 _BITWISE_LOWER: dict[str, Any] = {
     "bit_and": lambda ops: prim.BitwiseAnd(tuple(ops)),
@@ -1139,6 +1150,21 @@ class ExpressionLowerer(Mapper):
         function = expr.function
         if (
             isinstance(function, prim.Variable)
+            and function.name == "subgroup_lane_id"
+            and not expr.parameters
+        ):
+            return prim.Call(prim.Variable("loopty_subgroup_lane_id"), ())
+        if (
+            isinstance(function, prim.Variable)
+            and function.name == "subgroup_ballot"
+            and len(expr.parameters) == 1
+        ):
+            return prim.Call(
+                prim.Variable("loopty_subgroup_ballot"),
+                (self.rec(expr.parameters[0]),),
+            )
+        if (
+            isinstance(function, prim.Variable)
             and function.name == "abs"
             and len(expr.parameters) == 1
         ):
@@ -1219,7 +1245,7 @@ class ExpressionLowerer(Mapper):
             return prim.Call(prim.Variable(lowered_name), (self.rec(operand),))
         native_arg, compiled = promotion.types(operand)
         target = promotion.types(expr)[1]
-        if name in ("popcount", "clz"):
+        if name in ("popcount", "popcount32", "popcount64", "clz", "clz32", "clz64"):
             from loopty.ir.promotion import _weak_integers
 
             lowered = self.rec(operand)

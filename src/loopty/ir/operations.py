@@ -38,7 +38,11 @@ OPERATIONS = (
     "loopty_lshift",
     "loopty_rshift",
     "loopty_popcount",
+    "loopty_popcount32",
+    "loopty_popcount64",
     "loopty_clz",
+    "loopty_clz32",
+    "loopty_clz64",
     "loopty_from_bf16",
     "loopty_isfinite",
     "loopty_rint",
@@ -48,11 +52,22 @@ OPERATIONS = (
 #: Unary math/bitwise intrinsics lowered through LooptyIntrinsicCallable and preambles.
 _INTRINSIC_NAMES = frozenset({
     "loopty_popcount",
+    "loopty_popcount32",
+    "loopty_popcount64",
     "loopty_clz",
+    "loopty_clz32",
+    "loopty_clz64",
     "loopty_from_bf16",
     "loopty_isfinite",
     "loopty_rint",
     "loopty_exp1",
+    "loopty_subgroup_lane_id",
+    "loopty_subgroup_ballot",
+})
+
+#: Zero-argument intrinsics (no input operand).
+_ZERO_ARG_INTRINSICS = frozenset({
+    "loopty_subgroup_lane_id",
 })
 
 #: The float32 number the bits of a binary16 number mean. clang turns a loop over the
@@ -234,6 +249,7 @@ _SOURCES = (
     "ir/operations.py",
     "ir/library.py",
     "ir/promotion.py",
+    "ir/subgroup.py",
     "backends/lower.py",
     "backends/names.py",
     "backends/targets.py",
@@ -307,7 +323,18 @@ def _intrinsic_signature(
 ) -> tuple[np.dtype, np.dtype, str]:
     """Return ``(arg_dtype, result_dtype, name_in_target)`` for a loopty intrinsic."""
     arg_dtype = np.dtype(arg_dtype)
-    if name in ("loopty_popcount", "loopty_clz"):
+    if name in _ZERO_ARG_INTRINSICS:
+        return np.dtype(np.int32), np.dtype(np.int32), name
+    if name == "loopty_subgroup_ballot":
+        return np.dtype(np.int32), np.dtype(np.uint32), name
+    if name in (
+        "loopty_popcount",
+        "loopty_popcount32",
+        "loopty_popcount64",
+        "loopty_clz",
+        "loopty_clz32",
+        "loopty_clz64",
+    ):
         if arg_dtype.kind not in "iu":
             raise TypeError(f"{name} requires an integer operand, got {arg_dtype}")
         return arg_dtype, np.dtype(np.int32), operation_name(name, arg_dtype)
@@ -371,6 +398,30 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
             f"{{\n  {body}\n}}"
         )
 
+    if operation == "loopty_popcount32":
+        if opencl:
+            return (
+                f"\ninline int {c_name}({t_name} x)\n"
+                "{\n  return (int) popcount((uint) x);\n}"
+            )
+        body = f"return {popcount}((unsigned int) (uint32_t) x);"
+        return (
+            f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
+            f"{{\n  {body}\n}}"
+        )
+
+    if operation == "loopty_popcount64":
+        if opencl:
+            return (
+                f"\ninline int {c_name}({t_name} x)\n"
+                "{\n  return (int) popcount((ulong) x);\n}"
+            )
+        body = f"return {popcount}ll((unsigned long long) (uint64_t) x);"
+        return (
+            f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
+            f"{{\n  {body}\n}}"
+        )
+
     if operation == "loopty_from_bf16":
         if opencl:
             body = "return as_float(((uint) h) << 16);"
@@ -407,6 +458,48 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
             body = (
                 "uint8_t u = (uint8_t) x;\n"
                 f"  return u == 0 ? 8 : {clz}((unsigned int) u) - 24;"
+            )
+        return (
+            f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
+            f"{{\n  {body}\n}}"
+        )
+
+    if operation == "loopty_clz32":
+        if opencl:
+            return (
+                f"\ninline int {c_name}({t_name} x)\n"
+                "{\n  return (int) clz((uint) x);\n}"
+            )
+        if cuda:
+            body = (
+                "uint32_t u = (uint32_t) x;\n"
+                "  return u == 0 ? 32 : __clz((int) u);"
+            )
+        else:
+            body = (
+                "uint32_t u = (uint32_t) x;\n"
+                "  return u == 0 ? 32 : __builtin_clz(u);"
+            )
+        return (
+            f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
+            f"{{\n  {body}\n}}"
+        )
+
+    if operation == "loopty_clz64":
+        if opencl:
+            return (
+                f"\ninline int {c_name}({t_name} x)\n"
+                "{\n  return (int) clz((ulong) x);\n}"
+            )
+        if cuda:
+            body = (
+                "uint64_t u = (uint64_t) x;\n"
+                "  return u == 0 ? 64 : __clzll((long long) u);"
+            )
+        else:
+            body = (
+                "uint64_t u = (uint64_t) x;\n"
+                "  return u == 0 ? 64 : __builtin_clzll((unsigned long long) u);"
             )
         return (
             f"#include <stdint.h>\n{qualifier} int32_t {c_name}({t_name} x)\n"
@@ -484,6 +577,72 @@ def intrinsic_definition(operation: str, dtype: np.dtype, target: Any) -> str:
             "}"
         )
 
+    if operation == "loopty_subgroup_lane_id":
+        if opencl:
+            return (
+                "\nstatic inline __attribute__((always_inline)) "
+                "int loopty_subgroup_lane_id(void)\n"
+                "{\n  return (int) (get_local_id(0) & 31);\n}"
+            )
+        if cuda:
+            return (
+                "#include <stdint.h>\n"
+                "static __device__ inline int32_t loopty_subgroup_lane_id(void)\n"
+                "{\n  return (int32_t) (threadIdx.x & 31);\n}"
+            )
+        return (
+            "#include <stdint.h>\n"
+            "static inline int32_t loopty_subgroup_lane_id(void)\n"
+            "{\n  return 0;\n}"
+        )
+
+    if operation == "loopty_subgroup_ballot":
+        if opencl:
+            return (
+                "\nstatic inline __attribute__((always_inline)) "
+                "uint loopty_subgroup_ballot(int pred, __local uint *sg_buf)\n"
+                "{\n"
+                "  uint mask = 0u;\n"
+                "#if defined(cl_khr_subgroup_ballot) && defined(cl_khr_subgroups) "
+                "&& !defined(LOOPTY_OPENCL_NO_SUBGROUP_BALLOT)\n"
+                "  if (get_sub_group_size() == 32u) {\n"
+                "    mask = sub_group_ballot(pred).x;\n"
+                "  } else {\n"
+                "#endif\n"
+                "    uint sg_lid = (uint) get_local_id(0);\n"
+                "    uint warp = sg_lid >> 5;\n"
+                "    uint lane = sg_lid & 31u;\n"
+                "    sg_buf[sg_lid] = (pred != 0) ? (1u << lane) : 0u;\n"
+                "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+                "    uint base = warp << 5;\n"
+                "    uint active = (uint) get_local_size(0) - base;\n"
+                "    if (active > 32u) {\n"
+                "      active = 32u;\n"
+                "    }\n"
+                "    for (uint l = 0u; l < active; ++l) {\n"
+                "      mask |= sg_buf[base + l];\n"
+                "    }\n"
+                "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+                "#if defined(cl_khr_subgroup_ballot) && defined(cl_khr_subgroups) "
+                "&& !defined(LOOPTY_OPENCL_NO_SUBGROUP_BALLOT)\n"
+                "  }\n"
+                "#endif\n"
+                "  return mask;\n"
+                "}"
+            )
+        if cuda:
+            return (
+                "#include <stdint.h>\n"
+                "static __device__ inline uint32_t "
+                "loopty_subgroup_ballot(int32_t pred)\n"
+                "{\n  return (uint32_t) __ballot_sync(0xFFFFFFFFu, (int) pred);\n}"
+            )
+        return (
+            "#include <stdint.h>\n"
+            "static inline uint32_t loopty_subgroup_ballot(int32_t pred)\n"
+            "{\n  return pred != 0 ? 1u : 0u;\n}"
+        )
+
     raise ValueError(f"no preamble definition for intrinsic {operation!r}")
 
 
@@ -512,6 +671,15 @@ class LooptyIntrinsicCallable(ScalarCallable):
     def with_types(
         self, arg_id_to_dtype: Mapping[Any, Any], clbl_inf_ctx: Any
     ) -> tuple[LooptyIntrinsicCallable, Any]:
+        if self.name in _ZERO_ARG_INTRINSICS:
+            _, res_dtype, c_name = _intrinsic_signature(
+                self.name, np.dtype(np.int32), self.opencl
+            )
+            typed = {-1: NumpyType(res_dtype)}
+            return (
+                self.copy(name_in_target=c_name, arg_id_to_dtype=constantdict(typed)),
+                clbl_inf_ctx,
+            )
         given = {
             key: value
             for key, value in arg_id_to_dtype.items()
@@ -534,6 +702,12 @@ class LooptyIntrinsicCallable(ScalarCallable):
                 yield ("50_cmath", "#include <math.h>")
             return
         if self.arg_id_to_dtype is None or self.name_in_target is None:
+            return
+        if self.name in _ZERO_ARG_INTRINSICS:
+            yield (
+                f"{_TAG}_{self.name_in_target}",
+                intrinsic_definition(self.name, np.dtype(np.int32), target),
+            )
             return
         arg_dtype = self.arg_id_to_dtype[0].numpy_dtype
         yield (
@@ -612,7 +786,11 @@ inline {signed} {function.c_name}({signed} value, {exponent} power)
                 if not isinstance(target, OpenCLTarget):
                     yield ("50_cmath", "#include <math.h>")
                 continue
-            arg_dtype = function.arg_dtypes[0].numpy_dtype
+            arg_dtype = (
+                np.dtype(np.int32)
+                if function.name in _ZERO_ARG_INTRINSICS or not function.arg_dtypes
+                else function.arg_dtypes[0].numpy_dtype
+            )
             yield (
                 f"{_TAG}_{function.c_name}",
                 intrinsic_definition(function.name, arg_dtype, target),
@@ -685,6 +863,17 @@ class NumpyArithmetic:
         )
 
     def map_call(self, expr: Any, type_context: Any) -> Any:
+        if (
+            isinstance(expr.function, prim.Variable)
+            and expr.function.name in _ZERO_ARG_INTRINSICS
+            and not expr.parameters
+        ):
+            name = expr.function.name
+            res_type = NumpyType(np.dtype(np.int32))
+            self.codegen_state.seen_functions.add(
+                SeenFunction(name, name, (), (res_type,))
+            )
+            return var(name)()
         if (
             isinstance(expr.function, prim.Variable)
             and expr.function.name in _INTRINSIC_NAMES

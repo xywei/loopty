@@ -1253,7 +1253,11 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
         "lshift",
         "rshift",
         "popcount",
+        "popcount32",
+        "popcount64",
         "clz",
+        "clz32",
+        "clz64",
         "from_bf16",
     ):
         for operand, param, dtype in zip(

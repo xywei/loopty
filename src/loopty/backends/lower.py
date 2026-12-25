@@ -476,6 +476,32 @@ class _OpenCLExpressions(
     def map_call(self, expr: Any, type_context: Any) -> Any:
         """Retain the side of the complex sqrt cut indicated by signed zero."""
         from loopy.codegen import SeenFunction
+        from loopy.symbolic import ResolvedFunction
+
+        fn_var = (
+            expr.function.function
+            if isinstance(expr.function, ResolvedFunction)
+            else expr.function
+        )
+        if (
+            isinstance(fn_var, prim.Variable)
+            and fn_var.name == "loopty_subgroup_ballot"
+            and len(expr.parameters) == 1
+        ):
+            i32 = NumpyType(np.dtype(np.int32))
+            u32 = NumpyType(np.dtype(np.uint32))
+            self.codegen_state.seen_functions.add(
+                SeenFunction(
+                    "loopty_subgroup_ballot",
+                    "loopty_subgroup_ballot",
+                    (i32,),
+                    (u32,),
+                )
+            )
+            pred = self.rec(expr.parameters[0], "i", i32)
+            return prim.Variable("loopty_subgroup_ballot")(
+                pred, prim.Variable("_loopty_sg_ballot")
+            )
 
         # loopy writes complex products only in a kernel with a complex array, and
         # ``(1j * x[i]).imag`` has one where every array is real (#847).
@@ -581,6 +607,53 @@ class _OpenCLCode(WideDeclarations, PyOpenCLCASTBuilder):
 
     def get_c_expression_to_code_mapper(self) -> Any:
         return _CText()
+
+    def emit_sequential_loop(
+        self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
+    ):
+        from loopty.backends.targets import _inject_while_bounded_break
+
+        inner = _inject_while_bounded_break(inner)
+        return super().emit_sequential_loop(
+            codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
+        )
+
+    def get_function_definition(
+        self,
+        codegen_state: Any,
+        codegen_result: Any,
+        schedule_index: int,
+        function_decl: Any,
+        function_body: Any,
+    ) -> Any:
+        seen = {
+            getattr(f, "name", "")
+            for f in getattr(codegen_state, "seen_functions", ())
+        }
+        if "loopty_subgroup_ballot" in seen:
+            from cgen import Block, Statement
+
+            buf_size = 32
+            try:
+                _gsize, lsize = (
+                    codegen_state.kernel.get_grid_size_upper_bounds_as_exprs(
+                        codegen_state.callables_table, ignore_auto=True
+                    )
+                )
+                if lsize and isinstance(lsize[0], int | np.integer):
+                    buf_size = max(32, int(lsize[0]))
+                else:
+                    buf_size = 1024
+            except Exception:  # noqa: BLE001 - dynamic workgroup bound
+                buf_size = 1024
+            decl = Statement(f"__local unsigned int _loopty_sg_ballot[{buf_size}]")
+            if isinstance(function_body, Block):
+                function_body = Block([decl, *function_body.contents])
+            else:
+                function_body = Block([decl, function_body])
+        return super().get_function_definition(
+            codegen_state, codegen_result, schedule_index, function_decl, function_body
+        )
 
     def get_temporary_var_declarator(self, codegen_state: Any, tv: Any) -> Any:
         if (

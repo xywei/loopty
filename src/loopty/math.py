@@ -18,10 +18,12 @@ from loopty.ir.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
 __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",
     "bessel_j", "bessel_y", "bit_and", "bit_or", "bit_xor", "cast", "ceil", "clz",
+    "clz32", "clz64",
     "conj", "cos", "cosh", "erf", "erfc", "exp", "exp1", "exp2", "expm1", "floor",
     "fmax", "fmin", "from_bf16",
     "hypot", "imag", "integer_power", "ipow", "isfinite", "let",
-    "log", "log1p", "log2", "log10", "lshift", "popcount", "pow", "real", "rint",
+    "log", "log1p", "log2", "log10", "lshift", "popcount", "popcount32", "popcount64",
+    "pow", "real", "rint",
     "rshift", "sin", "sinh", "sqrt", "tan", "tanh", "where",
 ]
 
@@ -186,6 +188,34 @@ def clz_native(x: Any) -> Any:
     return np.int32(bits - (int(x) & mask).bit_length())
 
 
+def _fixed_width_bit_intrinsic(name: str, bits: int, *, leading_zeros: bool):
+    """Build a native fixed-width ``clz32``/``clz64``/``popcount32``/``popcount64``."""
+    mask = (1 << bits) - 1
+
+    def native(x: Any) -> Any:
+        _check_integer_value(name, x)
+        if isinstance(x, np.ndarray):
+            if leading_zeros:
+                vals = [bits - (int(v) & mask).bit_length() for v in x.reshape(-1)]
+            else:
+                vals = [(int(v) & mask).bit_count() for v in x.reshape(-1)]
+            out = np.array(vals, dtype=np.int32).reshape(x.shape)
+            return out[()] if out.ndim == 0 else out
+        masked = int(x) & mask
+        res = (bits - masked.bit_length()) if leading_zeros else masked.bit_count()
+        return np.int32(res)
+
+    native.__name__ = f"{name}_native"
+    native.__qualname__ = f"{name}_native"
+    return native
+
+
+clz32_native = _fixed_width_bit_intrinsic("clz32", 32, leading_zeros=True)
+clz64_native = _fixed_width_bit_intrinsic("clz64", 64, leading_zeros=True)
+popcount32_native = _fixed_width_bit_intrinsic("popcount32", 32, leading_zeros=False)
+popcount64_native = _fixed_width_bit_intrinsic("popcount64", 64, leading_zeros=False)
+
+
 def from_bf16_native(x: Any) -> Any:
     """The float32 number whose bfloat16 bits a uint16 ``x`` holds."""
     bits = np.asarray(x)
@@ -238,7 +268,11 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "lshift": lshift_native,
     "rshift": rshift_native,
     "popcount": popcount_native,
+    "popcount32": popcount32_native,
+    "popcount64": popcount64_native,
     "clz": clz_native,
+    "clz32": clz32_native,
+    "clz64": clz64_native,
     "from_bf16": from_bf16_native,
     "log2": np.log2,
     "log10": np.log10,
@@ -673,9 +707,29 @@ def popcount(a: Any) -> Any:
     return _applied_bitwise("popcount", a)
 
 
+def popcount32(a: Any) -> Any:
+    """32-bit population count (``0..32``) of integer ``a``."""
+    return _applied_bitwise("popcount32", a)
+
+
+def popcount64(a: Any) -> Any:
+    """64-bit population count (``0..64``) of integer ``a``."""
+    return _applied_bitwise("popcount64", a)
+
+
 def clz(a: Any) -> Any:
     """Count leading zero bits of fixed-width integer ``a`` (width when ``a == 0``)."""
     return _applied_bitwise("clz", a)
+
+
+def clz32(a: Any) -> Any:
+    """Count leading zero bits of 32-bit integer ``a`` (``32`` when ``a == 0``)."""
+    return _applied_bitwise("clz32", a)
+
+
+def clz64(a: Any) -> Any:
+    """Count leading zero bits of 64-bit integer ``a`` (``64`` when ``a == 0``)."""
+    return _applied_bitwise("clz64", a)
 
 
 def from_bf16(bits: Any) -> Any:

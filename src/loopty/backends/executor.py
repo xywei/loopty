@@ -701,8 +701,20 @@ def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
     """
     import loopy as lp
 
-    new = device_flags(kernel, lowering, *_device_faults(device))
-    options = kernel.default_entrypoint.options.build_options
+    new = list(device_flags(kernel, lowering, *_device_faults(device)))
+    options = list(kernel.default_entrypoint.options.build_options)
+    combined = [*options, *new]
+    if (
+        "-cl-opt-disable" in combined
+        and "-DLOOPTY_OPENCL_NO_SUBGROUP_BALLOT" not in combined
+    ):
+        from loopty.ir.subgroup import _insn_uses_subgroup_ir
+
+        if any(
+            _insn_uses_subgroup_ir(insn)
+            for insn in kernel.default_entrypoint.instructions
+        ):
+            new.append("-DLOOPTY_OPENCL_NO_SUBGROUP_BALLOT")
     return lp.set_options(kernel, build_options=[*options, *new]) if new else kernel
 
 

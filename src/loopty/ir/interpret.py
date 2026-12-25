@@ -52,6 +52,8 @@ from loopty.math import (
     bit_and_native,
     bit_or_native,
     bit_xor_native,
+    clz32_native,
+    clz64_native,
     clz_native,
     erf_native,
     erfc_native,
@@ -59,6 +61,8 @@ from loopty.math import (
     from_bf16_native,
     integer_power,
     lshift_native,
+    popcount32_native,
+    popcount64_native,
     popcount_native,
     rshift_native,
 )
@@ -116,7 +120,11 @@ _FUNCTIONS = {
     "lshift": lshift_native,
     "rshift": rshift_native,
     "popcount": popcount_native,
+    "popcount32": popcount32_native,
+    "popcount64": popcount64_native,
     "clz": clz_native,
+    "clz32": clz32_native,
+    "clz64": clz64_native,
     "from_bf16": from_bf16_native,
     "sinh": np.sinh,
     "cosh": np.cosh,
@@ -270,6 +278,8 @@ class _Run:
         #: the instance running now, ``(statement id, coordinates)``.
         self.log = log
         self.current: tuple[str, tuple[int, ...]] | None = None
+        self._subgroup_lane: int = 0
+        self._subgroup_ballot_values: dict[int, np.uint32] = {}
         written = {stmt.assignee.array for stmt in term.stmts}
         self.arrays: dict[str, Arr] = {}
         self.scalars: dict[str, Any] = {}
@@ -684,7 +694,11 @@ class _Run:
             candidates = {value for (value,) in self.enumerate(shadow, [level])}
             values.update(candidates)
             prepared.append((member, candidates))
-        for value in sorted(values):
+        sorted_values = sorted(values)
+        if self._is_subgroup_lane_loop(members, level):
+            self._run_subgroup_loop(prepared, sorted_values, level)
+            return
+        for value in sorted_values:
             inside: list[_Member] = []
             for member, at in prepared:
                 if value not in at:
@@ -697,6 +711,95 @@ class _Run:
                     space = member.space.fix_val(isl.dim_type.set, level, value)
                     inside.append(member.at(env, space=space))
             self.block(inside, level + 1)
+
+    @staticmethod
+    def _subgroup_ballot_calls(expr: Any) -> list[prim.Call]:
+        if expr is None:
+            return []
+        from loopty.backends.exprs import walk
+
+        return [
+            node
+            for node in walk(expr)
+            if isinstance(node, prim.Call)
+            and isinstance(node.function, prim.Variable)
+            and node.function.name == "subgroup_ballot"
+            and len(node.parameters) == 1
+        ]
+
+    @staticmethod
+    def _is_subgroup_lane_loop(members: Sequence[_Member], level: int) -> bool:
+        from loopty.ir.subgroup import _expr_uses_subgroup
+
+        return any(
+            len(member.stmt.inames) == level + 1
+            and (
+                _expr_uses_subgroup(member.stmt.expr)
+                or _expr_uses_subgroup(member.stmt.guard)
+            )
+            for member in members
+        )
+
+    def _run_subgroup_loop(
+        self,
+        prepared: Sequence[tuple[_Member, Any]],
+        sorted_values: Sequence[int],
+        level: int,
+    ) -> None:
+        """Execute a subgroup lane loop in 32-lane lockstep chunks."""
+        from loopty.ir.subgroup import SUBGROUP_SIZE
+
+        ordered_members = sorted(
+            prepared,
+            key=lambda item: (
+                item[0].order[level + 1]
+                if level + 1 < len(item[0].order)
+                else 0
+            ),
+        )
+        prev_lane = self._subgroup_lane
+        prev_ballots = self._subgroup_ballot_values
+        try:
+            for start in range(0, len(sorted_values), SUBGROUP_SIZE):
+                chunk = sorted_values[start : start + SUBGROUP_SIZE]
+                for member, at in ordered_members:
+                    active_lanes: list[tuple[int, _Member]] = []
+                    for lane_idx, value in enumerate(chunk):
+                        if value not in at:
+                            continue
+                        env = {**member.env, member.stmt.inames[level]: value}
+                        if isinstance(at, dict):
+                            sub = member.at(env, points=at[value])
+                        else:
+                            assert member.space is not None
+                            space = member.space.fix_val(isl.dim_type.set, level, value)
+                            sub = member.at(env, space=space)
+                        active_lanes.append((lane_idx, sub))
+                    if not active_lanes:
+                        continue
+                    ballots = [
+                        *self._subgroup_ballot_calls(member.stmt.expr),
+                        *self._subgroup_ballot_calls(member.stmt.guard),
+                    ]
+                    masks: dict[int, np.uint32] = {}
+                    for call_node in ballots:
+                        if id(call_node) in masks:
+                            continue
+                        pred_expr = call_node.parameters[0]
+                        mask = 0
+                        for lane_idx, sub in active_lanes:
+                            self._subgroup_lane = lane_idx & 31
+                            point = {**sub.read, **sub.env}
+                            if self.truth(pred_expr, point):
+                                mask |= 1 << (lane_idx & 31)
+                        masks[id(call_node)] = np.uint32(mask)
+                    self._subgroup_ballot_values = masks
+                    for lane_idx, sub in active_lanes:
+                        self._subgroup_lane = lane_idx & 31
+                        self.block([sub], level + 1)
+        finally:
+            self._subgroup_lane = prev_lane
+            self._subgroup_ballot_values = prev_ballots
 
     def read_bounds(self, member: _Member, level: int) -> None:
         """Read the reflected bounds of ``member`` that are due at ``level``."""
@@ -1100,6 +1203,14 @@ class _Run:
         """A call of a library function, by the name the term gives it."""
         function = node.function
         name = function.name if isinstance(function, prim.Variable) else None
+        if name == "subgroup_lane_id" and not node.parameters:
+            return np.int32(self._subgroup_lane & 31)
+        if name == "subgroup_size" and not node.parameters:
+            return np.int32(32)
+        if name == "subgroup_ballot" and len(node.parameters) == 1:
+            if id(node) in self._subgroup_ballot_values:
+                return self._subgroup_ballot_values[id(node)]
+            return np.uint32(1 if self.truth(node.parameters[0], env) else 0)
         given = self.scalars.get(name) if name is not None else None
         if callable(given) and not isinstance(given, np.generic):
             return given(*(self.value(arg, env) for arg in node.parameters))
