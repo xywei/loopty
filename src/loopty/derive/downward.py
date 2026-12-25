@@ -218,15 +218,10 @@ def _say(x: Fraction, up: bool = True) -> str:
 
 @functools.cache
 def _evidence() -> str:
-    """Who checked the rule, as far as the installed lanky can tell."""
-    from lanky import check, known
+    """Who checked the rule, as lanky says it."""
+    from lanky import check
+    from lanky.known import downward_recurrence_start as rule
 
-    rule = getattr(known, "downward_recurrence_start", None)
-    if rule is None:
-        return (
-            "assumed. The lanky installed here does not have it; a newer one has it "
-            "with a proof, as lanky.known.downward_recurrence_start"
-        )
     ledger = check(rule)
     status = str(ledger[rule.fact().id].status.value)
     said = "proved in Lean" if status == "proved" else status

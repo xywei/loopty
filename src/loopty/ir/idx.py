@@ -171,13 +171,6 @@ class _Downward:
         return bound - 1 - step
 
 
-class _FixedFin(FinType):
-    """``Fin[4]`` outside a trace: lanky's points, which ``reversed`` can walk too."""
-
-    def __reversed__(self):
-        return reversed(range(self.bound))
-
-
 class _UnrolledFin(FinType):
     """``Fin[4]`` written in a kernel body: Python walks its points.
 
@@ -212,8 +205,8 @@ class _FinMeta(type):
 
     def __getitem__(cls, bound: Any) -> FinType:
         if isinstance(bound, Integral):
-            count = LankyFin[int(bound)].bound
-            return (_FixedFin if _open_tracer() is None else _UnrolledFin)(count)
+            plain = LankyFin[int(bound)]
+            return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
         from loopty.ir.trace import current_tracer
 
         if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
@@ -250,7 +243,7 @@ class Fin(metaclass=_FinMeta):
             )
         if count < 0:
             raise ValueError("Fin.unrolled needs a nonnegative count")
-        return _FixedFin(int(count))
+        return LankyFin[int(count)]
 
 
 def _eval_while_cond(cond: Any) -> Any:

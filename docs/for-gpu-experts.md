@@ -293,7 +293,7 @@ Hand-written CUDA/OpenCL bugs — a missing `__syncthreads()`, a cross-lane race
   tag({reverse_rows.fill_8.j: 'l.0', reverse_rows.rev_8.j: 'l.0'}) illegal: fill_8.S0[i=0, j=7] writes buf[0, 7], read by rev_8.S0[i_0=0, j_0=0] on another work item (at M=1, isl's choice): the loops reverse_rows.fill_8.j and reverse_rows.rev_8.j on l.0 run them on work items 7 and 0 of it, and each work item keeps a window of reverse_rows.buf of its own, which no other work item sees
   ```
 - **Illegal loop tiling (`IllegalCast`):** Tiling a 1D Jacobi stencil `(t, i)` without skewing first fails with the exact pair of iterations that invert a dependence: `t=0, i=8 writes u[1, 8], read by the same statement at t=1, i=7, scheduled earlier` (see [quickstart](quickstart.md#the-stencil-and-a-transformation-that-is-refused)).
-- **Out-of-bounds access (`refuted` in `lanky check`):** Forgetting the interior guard on `out[i] = 0.5 * (u[i - 1] + u[i + 1])` refutes both reads before any kernel is compiled:
+- **Out-of-bounds access (`refuted` in `loopty check --table`):** Forgetting the interior guard on `out[i] = 0.5 * (u[i - 1] + u[i + 1])` refutes both reads before any kernel is compiled:
   ```text
   REFUTED: u[i - 1] is in bounds for every instance of S0
     cells u[i - 1] reaches are cells u has, except [a0=-1] at [N=1]

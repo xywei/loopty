@@ -148,15 +148,14 @@ If you work with a coding agent, `loopty install-skill --global` gives it
 
 ## Run it
 
-The examples are in the repository. Clone Lanky next to Loopty, so that uv finds it:
+The examples are in the repository:
 
 ```sh
-git clone https://github.com/xywei/lanky.git
 git clone https://github.com/xywei/loopty.git
 cd loopty
 uv sync --group dev --python 3.13
 uv run python examples/spmv.py         # run a sparse matrix product on NumPy
-uv run lanky check examples/spmv.py    # list what is checked, and by what
+uv run lanky check examples/spmv.py    # say what holds, and what decided it
 uv run loopty run examples/spmv.py     # compile it and compare with NumPy
 ```
 

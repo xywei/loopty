@@ -16,8 +16,7 @@ the table stays:
   one ends.
 
 That rows laid end to end use every place of the buffer once is then an induction over
-the rows. Lanky states it as ``rows_covered_once`` in ``lanky.known``, from the release
-after 0.11.0 on.
+the rows. Lanky has it with a proof, as ``lanky.known.rows_covered_once``.
 """
 
 from __future__ import annotations
@@ -286,5 +285,6 @@ def place_fact(array: str, domain: Any, owner: str) -> Any:
             "array": array,
             "domain": str(domain),
             "method": "isl for the rows, exact polynomial arithmetic for their starts",
+            "each place is used once": "lanky.known.rows_covered_once",
         },
     )

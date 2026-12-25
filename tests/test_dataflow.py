@@ -22,6 +22,7 @@ from lanky.plugins import registry
 from lanky.prelude import Fn, Int, Nat, Real
 from lanky.terms import render
 
+from checked import check
 from conftest import close_lean
 from lines import named, where
 from loopty import Arr, Fin, kernel
@@ -762,9 +763,8 @@ def test_a_theorems_variable_in_a_power_is_never_the_kernels_of_its_spelling(
 # {{{ lanky check lists the casts of a file's schedules (#191)
 
 
-def test_lanky_check_lists_the_casts_of_the_files_schedules_once(capsys: Any) -> None:
+def test_lanky_check_lists_the_casts_of_the_files_schedules_once() -> None:
     """Two schedules that share their first step share its facts: one claim each."""
-    from lanky import cli
     from lanky.check import check_path
 
     ledger = check_path(KERNELS / "dataflow.py")
@@ -779,13 +779,10 @@ def test_lanky_check_lists_the_casts_of_the_files_schedules_once(capsys: Any) ->
         if "split(scan.r, 2" in fact.id and "split(scan.r.outer" not in fact.id
     ]
     assert len(first) == 2  # bijective and monotone, once
-    assert not [fact for fact in ledger if fact.provenance.get("duplicate_claims")]
-    assert (
-        cli.main(["check", str(KERNELS / "dataflow.py")]) == 1
-    )  # the refuted postcondition
-    out = capsys.readouterr().out
-    assert "DUPLICATE" not in out
-    assert "split(scan.r, 2)" in out
+    assert not ledger.duplicated()
+    code, facts = check(KERNELS / "dataflow.py")
+    assert code == 1  # the refuted postcondition
+    assert any("split(scan.r, 2)" in fact["statement"] for fact in facts)
 
 
 # }}}

@@ -928,9 +928,8 @@ def test_identities_import_where_lanky_has_no_one_more_block(monkeypatch):
 # {{{ the ledger, pinned
 
 
-def _check() -> tuple[list[dict], str]:
-    """The ledger of ``lanky check examples/attention.py`` without Lean, and what
-    it printed."""
+def _check() -> list[dict]:
+    """The ledger of ``lanky check examples/attention.py`` without Lean."""
     with tempfile.TemporaryDirectory() as directory:
         ledger = Path(directory) / "ledger.json"
         env = {**os.environ, "LANKY_LEAN_DISABLE": "1"}
@@ -940,7 +939,7 @@ def _check() -> tuple[list[dict], str]:
             command, capture_output=True, text=True, timeout=600, env=env
         )
         assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
-        return json.loads(ledger.read_text()), result.stdout
+        return json.loads(ledger.read_text())
 
 
 #: The rows that tell the story, as ``lanky check examples/attention.py``
@@ -1020,13 +1019,13 @@ STORY = [
     ),
 ]
 
-#: How many rows the ledger has of each status, without Lean: every row
-#: decided or tested, none assumed, nothing cited beside a program.
-COUNTS = {"decided": 107, "tested": 14}
+#: How many rows of this file the ledger has of each status, without Lean:
+#: every row decided or tested, none assumed, nothing cited beside a program.
+COUNTS = {"decided": 107, "tested": 10}
 
 
 def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
-    facts, printed = _check()
+    facts = _check()
     rows = {
         (
             fact["status"],
@@ -1038,19 +1037,18 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
     }
     for row in STORY:
         assert row in rows, row
-    statuses = Counter(fact["status"] for fact in facts)
-    import lanky.known
-
-    if hasattr(lanky.known, "running_sum_between"):
-        assert statuses == COUNTS, statuses
-        assert "121 facts: 107 decided, 14 tested" in printed
-    else:
-        # a lanky without the facts the rows apply (0.6.0): no row cites them
-        assert statuses == {"decided": 107, "tested": 10}, statuses
-        assert "117 facts: 107 decided, 10 tested" in printed
+    # The rows of the two facts it applies are lanky's: each is proved when lanky
+    # is released, and its term is tested.
+    library = [fact for fact in facts if fact["where"].startswith("lanky.known")]
+    counted = Counter(fact["status"] for fact in library)
+    assert counted == {"proved": 2, "tested": 2}
+    statuses = Counter(fact["status"] for fact in facts if fact not in library)
+    assert statuses == COUNTS, statuses
     # nothing rests on a fact of another file that this ledger does not hold
-    assert "UNRESOLVED" not in printed
-    assert "online_softmax" not in printed and "window_stream" not in printed
+    held = {fact["id"] for fact in facts}
+    assert all(set(fact["rests_on"]) <= held for fact in facts)
+    said = " ".join(f"{fact['owner']} {fact['statement']}" for fact in facts)
+    assert "online_softmax" not in said and "window_stream" not in said
 
 
 # }}}

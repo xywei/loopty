@@ -542,6 +542,11 @@ def build_parser() -> argparse.ArgumentParser:
         "check", help="check a file's obligations (an alias of 'lanky check')"
     )
     check_p.add_argument("file", help="the Python file to check")
+    check_p.add_argument(
+        "--table",
+        action="store_true",
+        help="print a table of all facts and who decided them",
+    )
     check_p.add_argument("--json", dest="json_out", help="write the ledger as JSON")
     check_p.add_argument(
         "--verbose", action="store_true", help="say why an oracle was skipped"
@@ -900,6 +905,7 @@ def check(args: Any) -> int:
     code = CheckVerb().run(
         argparse.Namespace(
             file=args.file,
+            table=getattr(args, "table", False),
             json=getattr(args, "json_out", None),
             verbose=getattr(args, "verbose", False),
             show_lean=getattr(args, "show_lean", None),
