@@ -2,6 +2,7 @@
 
 from soundness.definitions import (  # noqa: F401
     dynamics,
+    methods,
     networks,
     predicates,
     scan,
