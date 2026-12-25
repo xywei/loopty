@@ -57,6 +57,8 @@ open Loopty
 #print axioms sum_within
 #print axioms numbers_within
 #print axioms dot_within
+#print axioms numbers_diff_within
+#print axioms dot_diff_within
 #print axioms givesWithin_sound
 #print axioms Values.dot_value
 #print axioms Values.matvec_value

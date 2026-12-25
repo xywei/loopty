@@ -81,6 +81,21 @@ class _Dep:
     # A sum inside the same instance reports the written cell at both ends.
     # Keep the actual read expression to select its independent Lean part.
     within_read: tuple[Any, ...] | None = None
+    #: Dependence role: ``"value"`` (true flow), ``"storage"`` (WAR/WAW reuse),
+    #: ``"update"`` (commuting update), or ``""`` (inferred from :attr:`kind`).
+    role: str = ""
+
+    @property
+    def is_value(self) -> bool:
+        """Whether this dependence is required by the mathematics (true value flow)."""
+        return (self.role or ("value" if self.kind == "raw" else "storage")) == "value"
+
+    @property
+    def is_storage(self) -> bool:
+        """Whether this dependence arises only from reusing storage (WAR/WAW)."""
+        if self.role:
+            return self.role == "storage"
+        return self.kind in ("war", "waw")
 
     def verbs(self) -> tuple[str, str]:
         """How to say, in the rejection message, what each end did."""

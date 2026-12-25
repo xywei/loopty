@@ -183,6 +183,7 @@ class Rewrite:
     dropped: tuple[str, ...] = ()
     split: tuple[tuple[str, tuple[str, ...]], ...] = ()
     contracted: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    renamed: tuple[tuple[str, tuple[str, ...]], ...] = ()
     lanes: tuple[tuple[str, str], ...] = ()
     lane_count: Any = None
     lane_axis: int = -1
@@ -492,6 +493,7 @@ class _Check:
         self.names: dict[str, tuple[str, ...]] = {
             **dict(record.split),
             **dict(record.contracted),
+            **dict(record.renamed),
         }
         self.source_of = {
             name: old_name for old_name, made in self.names.items() for name in made
@@ -499,6 +501,10 @@ class _Check:
         self.contracted = {
             name for _old, made in record.contracted for name in made
         }
+        self.renamed = {
+            name for _old, made in record.renamed for name in made
+        }
+        self.renamed_old = {old for old, _made in record.renamed}
         self.made = {name for name, _why in record.arrays}
         #: Each origin of a new statement, with the map to its instances.
         self.pieces: list[tuple[str, Origin, isl.Map]] = []
@@ -513,6 +519,10 @@ class _Check:
         self.moved: list[
             tuple[str, Stmt, dict[str, Any], tuple[str, ...], Any, Any]
         ] = []
+        #: The reads of renamed arrays, checked by exact value flow.
+        self.moved_renamed: list[
+            tuple[str, Stmt, dict[str, Any], tuple[str, ...], Any, Any]
+        ] = []
 
     def refuse(self, why: str) -> IllegalCast:
         return _refuse(self.step, why)
@@ -524,6 +534,7 @@ class _Check:
         self.coverage()
         self.order()
         self.contraction()
+        self.renaming()
 
     # the record names everything
 
@@ -576,6 +587,36 @@ class _Check:
                 raise self.refuse(f"its record does not say what became of {name}")
         for name in self.contracted_old - own:
             raise self.refuse(f"{name} is not the kernel's own, to be contracted")
+        new_params = dict(self.new.params)
+        new_temps = dict(self.new.temporaries)
+        for old_name, made_names in self.record.renamed:
+            if old_name not in old:
+                raise self.refuse(f"{old_name} is not an array of the old kernel")
+            old_typ = old[old_name]
+            for made in made_names:
+                if made not in new:
+                    raise self.refuse(
+                        f"renamed array {made} of {old_name} is missing in new kernel"
+                    )
+                if not _same_field(old_typ.dtype, new[made].dtype):
+                    raise self.refuse(
+                        f"{made} changed the element type of {old_name}"
+                    )
+            if old_name not in own:
+                if old_name not in made_names or old_name not in new_params:
+                    raise self.refuse(
+                        f"caller parameter {old_name} must remain in the kernel"
+                    )
+                if not _same_type(old_typ, new_params[old_name]):
+                    raise self.refuse(
+                        f"caller parameter {old_name} changed its type"
+                    )
+                for made in made_names:
+                    if made != old_name and made not in new_temps:
+                        raise self.refuse(
+                            f"renamed copy {made} of parameter {old_name} "
+                            "must be a temporary"
+                        )
         for name in new:
             if name in self.made or name in self.source_of:
                 continue
@@ -699,7 +740,7 @@ class _Check:
         name = stmt.assignee.array
         if name not in self.names.get(array, (array,)):
             return False
-        if name in self.contracted:
+        if name in self.contracted or name in self.renamed:
             return True
         indices = self.unwidened(array, stmt.id, stmt.assignee.indices)
         if indices is None or len(indices) != len(source.assignee.indices):
@@ -997,6 +1038,11 @@ class _Check:
             before, after = _indices_of(old), _indices_of(new)
             if made in self.contracted:
                 self.moved.append(
+                    (stmt.id, self.source, dict(env), tuple(names), old, new)
+                )
+                return True
+            if made in self.renamed:
+                self.moved_renamed.append(
                     (stmt.id, self.source, dict(env), tuple(names), old, new)
                 )
                 return True
@@ -1441,6 +1487,109 @@ class _Check:
                 raise self.refuse(
                     f"{name} reads {after}, where another value has replaced the one "
                     f"that {source.id} read from {before}"
+                )
+
+    def renaming(self) -> None:
+        """Check that renamed arrays preserve every read's value and final outputs."""
+        if not self.record.renamed:
+            return
+        old, new = settled_nest_of(self.old), settled_nest_of(self.new)
+        acts = self.runs(old, new)
+        moved = list(self.moved_renamed)
+        for name, origin, _mapping in self.pieces:
+            source = self.before[origin.stmt]
+            if (
+                source.assignee.array in self.renamed_old
+                and source.kind == "accumulate"
+            ):
+                moved.append(self.own_read(self.after[name], source, origin))
+        for name, source, env, names, before, after in moved:
+            old_arr = _array_of(before)
+            new_arr = _array_of(after)
+            was = self.found(old, source, before)
+            reading = self.found(new, self.after[name], after, names)
+            if was is None:
+                if new_arr != old_arr:
+                    raise self.refuse(
+                        f"{name} reads {after}, which has no store in the new kernel "
+                        f"(original {source.id} read initial {before})"
+                    )
+                if reading is not None:
+                    raise self.refuse(
+                        f"{name} reads {after} after a store, where {source.id} read "
+                        f"initial {before}"
+                    )
+                continue
+            then, old_domain, loops = was
+            if reading is None:
+                raise self.refuse(f"no statement stores what {name} reads, {after}")
+            now, new_domain, _loops = reading
+            place = _loops_map(
+                names, self.sized(new_domain), [env[loop] for loop in loops]
+            )
+            if not place.apply_range(then).is_subset(now.apply_range(acts)):
+                raise self.refuse(
+                    f"{name} reads {after}, which sees a different store than "
+                    f"{source.id} read from {before}"
+                )
+            # Any point that read initial caller memory in `old` must still read
+            # initial memory on the original parameter in `new`.
+            unwritten = old_domain.subtract(then.domain())
+            if not unwritten.is_empty():
+                if new_arr != old_arr:
+                    raise self.refuse(
+                        f"{name} reads {after}, missing initial values of {before}"
+                    )
+                new_unwritten = new_domain.subtract(now.domain())
+                if not place.intersect_range(unwritten).domain().is_subset(
+                    new_unwritten
+                ):
+                    raise self.refuse(
+                        f"{name} reads {after} after an extra store on points that "
+                        f"read initial {before}"
+                    )
+
+        # Caller-visible parameters must keep their exact final values at every cell.
+        own = {n for n, _ in self.old.temporaries} - {self.old.result}
+        for old_name in self.renamed_old - own:
+            old_stores = old.stores(old_name)
+            if old_stores is None or old_stores.is_empty():
+                continue
+            if not all(
+                old._told(s.assignee.indices)
+                for s in self.old.stmts
+                if s.assignee.array == old_name and s.kind != "evaluate"
+            ):
+                raise self.refuse(
+                    f"cannot verify final values of caller parameter {old_name} "
+                    "(non-affine subscripts)"
+                )
+            new_stores = new.stores(old_name)
+            if new_stores is None or new_stores.is_empty():
+                raise self.refuse(
+                    f"caller parameter {old_name} lost its final stores after rename"
+                )
+            last_old = (
+                old_stores.reverse()
+                .apply_range(old.time)
+                .lexmax()
+                .apply_range(old.time.reverse())
+                .intersect_range(old.instances)
+                .coalesce()
+            )
+            last_new = (
+                new_stores.reverse()
+                .apply_range(new.time)
+                .lexmax()
+                .apply_range(new.time.reverse())
+                .intersect_range(new.instances)
+                .coalesce()
+            )
+            mapped_new = last_new.apply_range(acts).coalesce()
+            if not mapped_new.is_equal(last_old):
+                raise self.refuse(
+                    f"caller parameter {old_name} does not keep its final values "
+                    "after rename"
                 )
 
     @staticmethod

@@ -1082,4 +1082,44 @@ theorem dot_within {p : Nat} (hp : 0 < p) {xs : List ((Int × Int) × (Int × In
     rw [Rat.pow_succ]
     grind
 
+theorem diff_le_two {a b e B : Rat} (h1 : (a - e).abs ≤ B) (h2 : (b - e).abs ≤ B) :
+    (a - b).abs ≤ 2 * B := by
+  have hsub : a - b = (a - e) + -(b - e) := by grind
+  rw [hsub]
+  have htri := abs_add (a - e) (-(b - e))
+  rw [Rat.abs_neg] at htri
+  grind
+
+/-- **Difference between two reorderings of a sum** of `n` numbers (for example, the
+    original order and a split, reordered, or vector reduction): at most
+    `2 * ((1 + u)^(n - 1) - 1)` times the sum of absolute values. -/
+theorem numbers_diff_within {p : Nat} (hp : 0 < p) {xs : List (Int × Int)}
+    {c₁ c₂ : Work} {r₁ r₂ : Rat} (digits : ∀ x ∈ xs, x.1.natAbs < 2 ^ p)
+    (hc₁ : Adds (xs.map fun x => .number x.1 x.2) c₁)
+    (hc₂ : Adds (xs.map fun x => .number x.1 x.2) c₂)
+    (hr₁ : Runs p c₁ r₁) (hr₂ : Runs p c₂ r₂) :
+    (r₁ - r₂).abs ≤
+      2 * ((1 + unit p) ^ (xs.length - 1) - 1) * (xs.map fun x => (scaled x.1 x.2).abs).sum := by
+  have h1 := numbers_within hp digits hc₁ hr₁
+  have h2 := numbers_within hp digits hc₂ hr₂
+  have h := diff_le_two h1 h2
+  grind
+
+/-- **Difference between two reorderings of a dot product** of `n` products (with each
+    product rounded or fused): at most `2 * ((1 + u)^n - 1)` times the sum of absolute
+    values of the products. -/
+theorem dot_diff_within {p : Nat} (hp : 0 < p) {xs : List ((Int × Int) × (Int × Int))}
+    {c₁ c₂ : Work} {r₁ r₂ : Rat}
+    (digits : ∀ x ∈ xs, x.1.1.natAbs < 2 ^ p ∧ x.2.1.natAbs < 2 ^ p)
+    (hc₁ : Adds (xs.map fun x => .mul (.number x.1.1 x.1.2) (.number x.2.1 x.2.2)) c₁)
+    (hc₂ : Adds (xs.map fun x => .mul (.number x.1.1 x.1.2) (.number x.2.1 x.2.2)) c₂)
+    (hr₁ : Runs p c₁ r₁) (hr₂ : Runs p c₂ r₂) :
+    (r₁ - r₂).abs ≤
+      2 * ((1 + unit p) ^ xs.length - 1) *
+        (xs.map fun x => (scaled x.1.1 x.1.2 * scaled x.2.1 x.2.2).abs).sum := by
+  have h1 := dot_within hp digits hc₁ hr₁
+  have h2 := dot_within hp digits hc₂ hr₂
+  have h := diff_le_two h1 h2
+  grind
+
 end Loopty
