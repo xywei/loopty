@@ -25,8 +25,13 @@ _EXPORTS = {
     "Access": "loopty.ir.term",
     "Arr": "loopty.ir.arr",
     "ArrType": "loopty.ir.term",
+    # Importable, and not in __all__, which is held to its present size.
+    "BackendDiagnosis": "loopty.diagnose",
+    "BackendRun": "loopty.diagnose",
     "Bool": "lanky.prelude",
     "BufferSpec": "loopty.pipeline",
+    # Importable, and not in __all__, which is held to its present size.
+    "CastFinding": "loopty.diagnose",
     "Complex": "lanky.prelude",
     # Importable, and not in __all__, which is held to its present size.
     "ConditioningReport": "loopty.verify.precision",
@@ -58,6 +63,8 @@ _EXPORTS = {
     # Importable, and not in __all__, which is held to its present size.
     "NotKept": "loopty.backends.native_c",
     "PackedSparseBlock": "loopty.derive.structured",
+    # Importable, and not in __all__, which is held to its present size.
+    "PerfAdvice": "loopty.diagnose",
     "PerformanceWarning": "loopty.perf.cost_model",
     "Pipeline": "loopty.pipeline",
     "PrecisionBudgetError": "loopty.verify.precision",
@@ -90,6 +97,8 @@ _EXPORTS = {
     "WasmCompiled": "loopty.backends.wasm",
     "WasmModule": "loopty.backends.wasm",
     "Where": "loopty.ir.domain",
+    # Importable, and not in __all__, which is held to its present size.
+    "advise_schedule": "loopty.diagnose",
     "argmax": "loopty.ir.reduction",
     "argmin": "loopty.ir.reduction",
     "atomic_max": "loopty.ir.arr",
@@ -97,6 +106,7 @@ _EXPORTS = {
     "atomic_or": "loopty.ir.arr",
     "auto_tile": "loopty.perf.autotile",
     # Importable, and not in __all__, which is held to its present size.
+    "check_cast_safety": "loopty.diagnose",
     "check_conditioning": "loopty.verify.precision",
     "check_sparse_pack": "loopty.verify.precision",
     "clear_disk_cache": "loopty.backends.disk_cache",
@@ -110,6 +120,8 @@ _EXPORTS = {
     "declare_domain": "loopty.ir.domain",
     "default_isl_max_ops": "loopty.verify.isl_quota",
     "derive": "loopty.derive",
+    # Importable, and not in __all__, which is held to its present size.
+    "diagnose_backend_miscompile": "loopty.diagnose",
     "dims": "lanky.terms",
     "disk_cache_stats": "loopty.backends.disk_cache",
     "domain_product": "loopty.ir.domain",
@@ -494,6 +506,27 @@ if TYPE_CHECKING:
     )
     from loopty.derive.structured import (
         pack_sparse_verified as pack_sparse_verified,
+    )
+    from loopty.diagnose import (
+        BackendDiagnosis as BackendDiagnosis,
+    )
+    from loopty.diagnose import (
+        BackendRun as BackendRun,
+    )
+    from loopty.diagnose import (
+        CastFinding as CastFinding,
+    )
+    from loopty.diagnose import (
+        PerfAdvice as PerfAdvice,
+    )
+    from loopty.diagnose import (
+        advise_schedule as advise_schedule,
+    )
+    from loopty.diagnose import (
+        check_cast_safety as check_cast_safety,
+    )
+    from loopty.diagnose import (
+        diagnose_backend_miscompile as diagnose_backend_miscompile,
     )
     from loopty.ir.arr import (
         Arr,
