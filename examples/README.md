@@ -4346,7 +4346,7 @@ tested             tested     interpreter  attention.py:159  decode             
 
 121 facts: 107 decided, 2 proved at release, 12 tested
 
-WITHOUT LEAN: 48 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT LEAN: 89 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: 3 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 [idiom] attention.py:89: parameter 's' uses deprecated Scratch[...]; declare kernel-local arrays in the body (`name: Arr[...]`) or let Pipeline infer buffers (see `loopty skill` / docs/zen.md).
 [idiom] attention.py:110: parameter 's' uses deprecated Scratch[...]; declare kernel-local arrays in the body (`name: Arr[...]`) or let Pipeline infer buffers (see `loopty skill` / docs/zen.md).
@@ -4501,6 +4501,6 @@ tested                                     tested     loopy        attention.py:
 
 63 facts: 51 decided, 12 tested
 
-WITHOUT LEAN: 4 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT LEAN: 45 rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: 3 rows are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```

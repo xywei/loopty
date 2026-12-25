@@ -65,6 +65,15 @@ from loopty.backends.wasm.math import (
 from loopty.backends.wasm.math import (
     _needed_math_symbols as _needed_math_symbols,
 )
+from loopty.backends.wasm.recognize import (
+    WasmLoweringMatch as WasmLoweringMatch,
+)
+from loopty.backends.wasm.recognize import (
+    recognize_wasm_lowering as recognize_wasm_lowering,
+)
+from loopty.backends.wasm.w7a8 import (
+    _detect_template_kind as _detect_template_kind,
+)
 from loopty.backends.wasm.w7a8 import (
     _expr_contains_tanh as _expr_contains_tanh,
 )
@@ -75,6 +84,7 @@ from loopty.backends.wasm.w7a8 import (
 __all__ = [
     "WasmCompiled",
     "WasmKernelSig",
+    "WasmLoweringMatch",
     "WasmModule",
     "WasmParam",
     "WasmToolchain",
@@ -85,6 +95,7 @@ __all__ = [
     "emit_wasm_c",
     "inspect_wasm_binary",
     "postprocess_wasm_c",
+    "recognize_wasm_lowering",
 ]
 
 _STRIPPED_HEADERS = frozenset(
@@ -172,6 +183,8 @@ class WasmModule:
     relaxed_simd: bool = False
     #: Why fast math is off although the types of the outputs allow it.
     fast_math_note: str = ""
+    #: Specialized SIMD128 lowering taken for each exported kernel (#921).
+    specialized_lowerings: dict[str, str] = field(default_factory=dict)
     _terms: dict[str, Any] = field(default_factory=dict, repr=False)
     _lowerings: dict[str, Any] = field(default_factory=dict, repr=False)
     _kernels: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -674,7 +687,12 @@ def _generate_bundle_c(
     fast_math: bool | None = False,
     entry_glue: str | None = None,
 ) -> tuple[
-    str, dict[str, WasmKernelSig], dict[str, Any], dict[str, Any], dict[str, Any]
+    str,
+    dict[str, WasmKernelSig],
+    dict[str, Any],
+    dict[str, Any],
+    dict[str, Any],
+    dict[str, str],
 ]:
     """Generate one freestanding Wasm C99 translation unit for one or more kernels."""
     from loopty.verify.isl_reading import declining
@@ -687,7 +705,8 @@ def _generate_bundle_c(
     lowerings: dict[str, Any] = {}
     kernels: dict[str, Any] = {}
     seen_helpers: dict[str, str] = {}
-    resolved_items: list[tuple[str, Any, Any, Any]] = []
+    resolved_items: list[tuple[str, Any, Any, Any, Any]] = []
+    specialized_lowerings: dict[str, str] = {}
 
     with declining():
         for export_name, obj in items:
@@ -700,16 +719,30 @@ def _generate_bundle_c(
             terms[export_name] = term
             lowerings[export_name] = lowering
             kernels[export_name] = lp_kernel
-            resolved_items.append((export_name, term, lp_kernel, lowering))
+            unwrapped = _unwrap_sched_or_kernel(obj)
+            sched_obj = unwrapped if hasattr(unwrapped, "_layouts") else None
+            resolved_items.append((export_name, term, lp_kernel, lowering, sched_obj))
 
         use_fast_math, _ = _fast_math_for(items, terms, fast_math)
         noinline = bool(entry_glue)
         kernel_bodies: list[str] = []
-        for export_name, term, lp_kernel, lowering in resolved_items:
+        for export_name, term, lp_kernel, lowering, sched_obj in resolved_items:
             ikey = (id(lp_kernel), export_name, simd128, use_fast_math, noinline)
             cached = _WASM_ITEM_CACHE.get(ikey)
             if cached is not None and cached[0] is lp_kernel:
                 helpers, lowered_body = cached[1], cached[2]
+                if simd128:
+                    match = recognize_wasm_lowering(
+                        sched_obj if sched_obj is not None else term,
+                        simd128=simd128,
+                        fast_math=use_fast_math,
+                    )
+                    if match is not None:
+                        specialized_lowerings[export_name] = match.kind
+                    elif "loopty_wasm_" in lowered_body:
+                        specialized_lowerings[export_name] = _detect_template_kind(
+                            lowered_body
+                        )
             else:
                 fn_name = lp_kernel.default_entrypoint.name
                 raw_c = _cached_loopy_device_code(lp_kernel, lowering)
@@ -724,7 +757,19 @@ def _generate_bundle_c(
                     fast_math=use_fast_math,
                     term=term,
                     export_name=export_name,
+                    schedule=sched_obj,
                 )
+                if simd128 and lowered_body != annotated:
+                    match = recognize_wasm_lowering(
+                        sched_obj if sched_obj is not None else term,
+                        simd128=simd128,
+                        fast_math=use_fast_math,
+                    )
+                    specialized_lowerings[export_name] = (
+                        match.kind
+                        if match is not None
+                        else _detect_template_kind(lowered_body)
+                    )
                 if len(_WASM_ITEM_CACHE) >= _MAX_STAGE_CACHE:
                     _WASM_ITEM_CACHE.clear()
                 _WASM_ITEM_CACHE[ikey] = (lp_kernel, helpers, lowered_body)
@@ -741,7 +786,14 @@ def _generate_bundle_c(
     preamble = _build_math_preamble(
         combined_body, relaxed_simd=relaxed_simd, relaxed_dot_mode=relaxed_dot_mode
     )
-    return f"{preamble}\n\n{combined_body}\n", exports, terms, lowerings, kernels
+    return (
+        f"{preamble}\n\n{combined_body}\n",
+        exports,
+        terms,
+        lowerings,
+        kernels,
+        specialized_lowerings,
+    )
 
 
 def _normalize_bundle(obj: Any, *, name: str | None = None) -> list[tuple[str, Any]]:
@@ -1320,7 +1372,7 @@ def compile_wasm(
     if relaxed_simd and not simd128:
         raise ValueError("relaxed_simd=True requires simd128=True")
     items = _normalize_bundle(sched_or_list, name=name)
-    c_source, exports, terms, lowerings, kernels = _generate_bundle_c(
+    c_source, exports, terms, lowerings, kernels, specialized = _generate_bundle_c(
         items,
         simd128=simd128,
         relaxed_simd=relaxed_simd,
@@ -1355,6 +1407,7 @@ def compile_wasm(
         fast_math=use_fast_math,
         relaxed_simd=relaxed_simd,
         fast_math_note=note,
+        specialized_lowerings=specialized,
         _terms=terms,
         _lowerings=lowerings,
         _kernels=kernels,

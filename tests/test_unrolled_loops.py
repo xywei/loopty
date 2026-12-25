@@ -164,3 +164,67 @@ def test_unrolled_needs_a_fixed_count():
         Fin.unrolled(n)
     with pytest.raises(ValueError, match="nonnegative"):
         Fin.unrolled(-1)
+
+
+def test_unroll_with_outer_only_guard_on_inner_loop():
+    """Outer unroll handles inner loops that are empty in some lane (#924)."""
+    from loopty import emit_code
+
+    @kernel
+    def guard_inside_inner(
+        x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]
+    ):
+        for i in x.dom:
+            x[i] = 2.0
+            for j in Fin[i]:
+                if i <= 1:
+                    y[j] = 1.0
+
+    @kernel
+    def guard_around_inner(
+        x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]
+    ):
+        for i in x.dom:
+            x[i] = 2.0
+            if i == 0:
+                for j in y.dom:
+                    y[j] = 1.0
+
+    for factor in (2, 3, 4):
+        for target in ("c", "wasm"):
+            assert emit_code(
+                Schedule(guard_inside_inner, target=target).unroll(
+                    guard_inside_inner.i, factor
+                )
+            )
+            assert emit_code(
+                Schedule(guard_around_inner, target=target).unroll(
+                    guard_around_inner.i, factor
+                )
+            )
+
+        compiled_in = (
+            Schedule(guard_inside_inner, target="c")
+            .unroll(guard_inside_inner.i, factor)
+            .compile_c()
+        )
+        compiled_out = (
+            Schedule(guard_around_inner, target="c")
+            .unroll(guard_around_inner.i, factor)
+            .compile_c()
+        )
+        for length in range(1, 9):
+            x1 = np.zeros(length, dtype=np.float64)
+            y1 = np.zeros(length, dtype=np.float64)
+            compiled_in(x=x1, y=y1)
+            np.testing.assert_allclose(x1, np.full(length, 2.0))
+            expected_y1 = np.zeros(length, dtype=np.float64)
+            if length >= 2:
+                expected_y1[0] = 1.0
+            np.testing.assert_allclose(y1, expected_y1)
+
+            x2 = np.zeros(length, dtype=np.float64)
+            y2 = np.zeros(length, dtype=np.float64)
+            compiled_out(x=x2, y=y2)
+            np.testing.assert_allclose(x2, np.full(length, 2.0))
+            np.testing.assert_allclose(y2, np.ones(length, dtype=np.float64))
