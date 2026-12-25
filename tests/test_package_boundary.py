@@ -28,7 +28,6 @@ ALLOWED_ROOT_PY_FILES: frozenset[str] = frozenset(
         "__init__.py",
         "_skill.py",
         "cli.py",
-        "diagnose.py",
         "math.py",
         "plugin.py",
     }
@@ -36,7 +35,7 @@ ALLOWED_ROOT_PY_FILES: frozenset[str] = frozenset(
 
 #: Exact allowed top-level package/data directories at ``src/loopty/`` root.
 ALLOWED_ROOT_DIRS: frozenset[str] = frozenset(
-    {*PACKAGE_LAYERS.keys(), "_skills", "__pycache__"}
+    {*PACKAGE_LAYERS.keys(), "diagnose", "_skills", "__pycache__"}
 )
 
 
