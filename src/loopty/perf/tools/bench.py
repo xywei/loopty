@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.protocol import get_target_caps
 from loopty.perf.roofline import (
     _dtype_itemsize_and_kind,
     _isl_set_cardinality,
@@ -535,7 +536,7 @@ def _snapshot_buffer(value: Any, *, target: str, queue: Any = None) -> Any:
     from loopty.backends.compiled import Rows, on_a_device
     from loopty.ir.arr import Arr
 
-    if target == "opencl":
+    if get_target_caps(target).requires_queue:
         import pyopencl.array as cla
 
         inner = value.values if isinstance(value, Rows) else value
@@ -556,7 +557,7 @@ def _restore_buffer(
 
     if snap is None:
         return
-    if target == "opencl":
+    if get_target_caps(target).requires_queue:
         import pyopencl as cl
 
         dst = target_buf.values if isinstance(target_buf, Rows) else target_buf
@@ -579,7 +580,7 @@ def _run_compiled(
     target: str,
     prof_queue: Any,
 ) -> None:
-    if target == "opencl":
+    if get_target_caps(target).requires_queue:
         compiled(queue=prof_queue, **call_args, **const_vals)
         if (ev := compiled.last_event) is not None:
             ev.wait()
@@ -617,7 +618,7 @@ def _prepare_runnable(
         sched = obj._checked_schedule()
         obj = (
             obj.compiled(queue if queue is not None else process_queue())
-            if sched.target == "opencl"
+            if get_target_caps(sched.target).requires_queue
             else sched.compiled()
         )
 
@@ -676,8 +677,9 @@ def _prepare_runnable(
             type_bindings, **const_vals
         )
 
+    needs_queue = get_target_caps(target).requires_queue
     prof_queue = None
-    if target == "opencl":
+    if needs_queue:
         base_q = (
             queue
             or getattr(obj, "queue", None)
@@ -690,9 +692,7 @@ def _prepare_runnable(
     if isinstance(obj, Schedule):
         run_sched = spec_sched if spec_sched is not None else obj
         compiled = (
-            run_sched.compiled(prof_queue)
-            if target == "opencl"
-            else run_sched.compiled()
+            run_sched.compiled(prof_queue) if needs_queue else run_sched.compiled()
         )
         term, lowering = compiled._term, compiled._lowering
     elif isinstance(obj, PolymorphicCompiled):
@@ -704,10 +704,10 @@ def _prepare_runnable(
     offsets_dtypes = getattr(compiled, "offsets_dtypes", {})
     call_args: dict[str, Any] = {}
     for k, v in runtime_args.items():
-        if target == "opencl":
+        if needs_queue:
             arr_obj = v.values if isinstance(v, Rows) else v
             call_args[k] = (
-                _copy_for_compiled(v, target="opencl", queue=prof_queue)
+                _copy_for_compiled(v, target=target, queue=prof_queue)
                 if not on_a_device(arr_obj)
                 and (isinstance(v, np.ndarray | Rows) or hasattr(v, "numpy"))
                 else v
@@ -737,7 +737,9 @@ def _run_one_timed(
 ) -> tuple[float, float | None, float, tuple[str, ...]]:
     from loopty.perf.tools.launch_trace import trace_launches
 
-    with trace_launches(prof_queue, profile=(target == "opencl")) as tr:
+    with trace_launches(
+        prof_queue, profile=get_target_caps(target).requires_queue
+    ) as tr:
         t0 = time.perf_counter()
         _run_compiled(
             compiled, call_args, const_vals, target=target, prof_queue=prof_queue
@@ -860,7 +862,7 @@ def bench(
             return
         for out_name, snap in snapshots.items():
             _restore_buffer(call_args[out_name], snap, target=target, queue=prof_queue)
-        if target == "opencl" and prof_queue is not None:
+        if get_target_caps(target).requires_queue and prof_queue is not None:
             prof_queue.finish()
 
     for _ in range(warmup):
@@ -1131,7 +1133,7 @@ def compare_schedules(
                 target=p["target"],
                 queue=p["prof_queue"],
             )
-        if p["target"] == "opencl" and p["prof_queue"] is not None:
+        if get_target_caps(p["target"]).requires_queue and p["prof_queue"] is not None:
             p["prof_queue"].finish()
 
     for _ in range(warmup):

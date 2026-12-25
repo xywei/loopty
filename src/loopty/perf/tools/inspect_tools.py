@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from loopty.backends.protocol import get_target_caps
+
 if TYPE_CHECKING:
     from loopty.perf.cost_model import CostModelReport
 
@@ -301,7 +303,7 @@ def _copy_for_compiled(
     from loopty.backends.executor import _copy
     from loopty.ir.arr import Arr
 
-    if target == "opencl":
+    if get_target_caps(target).requires_queue:
         import pyopencl.array as cla
 
         def _copy_dev(arr: Any) -> Any:
@@ -458,6 +460,7 @@ def check_against_native(
         spec_sched = base_sched.specialize(type_bindings, **const_vals)
         native_fn = _unwrap_native_callable(spec_sched)
 
+    needs_queue = get_target_caps(target).requires_queue
     q = (
         (
             queue
@@ -465,13 +468,13 @@ def check_against_native(
             or _infer_queue_from_args(runtime_args)
             or process_queue()
         )
-        if target == "opencl"
+        if needs_queue
         else queue
     )
     comp_obj: Any = obj
     if isinstance(obj, Schedule):
         run_sched = spec_sched if spec_sched is not None else obj
-        comp_obj = run_sched.compiled(q) if target == "opencl" else run_sched.compiled()
+        comp_obj = run_sched.compiled(q) if needs_queue else run_sched.compiled()
     offsets_dtypes = getattr(comp_obj, "offsets_dtypes", {})
 
     compiled_args = {
@@ -483,7 +486,7 @@ def check_against_native(
     native_args = {k: _to_host_copy(v, queue=q) for k, v in runtime_args.items()}
 
     def _exec(runner: Any, extra: Mapping[str, Any]) -> Any:
-        if target == "opencl":
+        if needs_queue:
             res = runner(queue=q, **compiled_args, **extra)
             if runner.last_event is not None:
                 runner.last_event.wait()
@@ -718,7 +721,7 @@ def _inspect_tunit(
         code = lp.generate_code_v2(t_unit).device_code()
     local_b, private_b = _static_temp_memory(t_unit)
     barriers = _find_barriers_in_code(code)
-    if not barriers and target != "opencl":
+    if not barriers and not get_target_caps(target).requires_queue:
         barriers = tuple(
             f"ir:{insn.id} ({getattr(insn, 'synchronization_kind', 'local')})"
             for insn in t_unit.default_entrypoint.instructions
@@ -856,7 +859,7 @@ def inspect_schedule(obj: Any, queue: Any = None) -> Any:
                 "Cannot inspect a generic Schedule with unbound DType/Const "
                 "parameters; call schedule.specialize(...) first."
             )
-        if queue is not None and obj.target == "opencl":
+        if queue is not None and get_target_caps(obj.target).requires_queue:
             return inspect_schedule(obj.compiled(queue))
         obj.require_buildable()
         return _inspect_tunit(obj.kernel, kernel_name=obj.term.name, target=obj.target)

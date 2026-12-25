@@ -52,7 +52,9 @@ class WaterfallSchedule:
 
     def emit_code(self, *, simd128: bool = True, relaxed_simd: bool = False) -> str:
         """Emit C99 or freestanding Wasm C99 code for the waterfall schedule."""
-        if self.target == "wasm":
+        from loopty.backends.protocol import get_target_caps
+
+        if get_target_caps(self.target).is_wasm:
             from loopty.backends.wasm import emit_wasm_c
 
             return emit_wasm_c(
@@ -71,11 +73,12 @@ class WaterfallSchedule:
         fast_math: bool | None = None,
     ) -> Any:
         """Compile this waterfall schedule into a standalone ``.wasm`` module."""
+        from loopty.backends.protocol import get_target_caps
         from loopty.backends.wasm import compile_wasm
 
         sched = (
             self.schedule
-            if self.schedule.target == "wasm"
+            if get_target_caps(self.schedule.target).is_wasm
             else self.schedule.retarget("wasm")
         )
         return compile_wasm(
