@@ -927,9 +927,14 @@ here. For most of the others we read the abstract or the introduction.
 
 == Where the code is not yet what it should be
 
-We found the first three while writing this report. At the commit described here no test covers
+We found the first four while writing this report. At the commit described here no test covers
 them.
 
++ *A legal-looking reorder that is wrong.* The code asks of two updates only that each commutes
+  with itself. It does not compare their operators. So a `+=` and an `atomic_max` on one cell
+  give no dependence, and an interchange that changes the result is accepted. The second
+  computation has the same fault. This breaks @eq-dep, where $Upd(p)$ holds only pairs with one
+  operator, and it must be fixed before a release (#issue(966)).
 + *A quota refusal looks like a counterexample.* If isl runs out of its quota while a step is
   checked, the step is refused, which is safe. But the fact gets the status `refuted`, has no
   witness, and the message says that the map is not a bijection. It should say undecided. The order check
