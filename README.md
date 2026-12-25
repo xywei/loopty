@@ -1,5 +1,7 @@
 # Loopty
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25638406.svg)](https://doi.org/10.5281/zenodo.25638406)
+
 **Pythonic HPC.** Write a numerical kernel in Python and run it on NumPy.
 Then schedule it and compile it for a CPU, a GPU or the browser.
 
@@ -188,8 +190,21 @@ should assume AI involvement throughout.
 
 ## Citing
 
-To cite Loopty, use the data in [CITATION.cff](https://github.com/xywei/loopty/blob/main/CITATION.cff).
-GitHub's "Cite this repository" button gives it as BibTeX or APA.
+If you use Loopty in your work, please cite it via its permanent Zenodo concept
+DOI ([`10.5281/zenodo.25638406`](https://doi.org/10.5281/zenodo.25638406), which
+always resolves to the latest release) or the metadata in
+[CITATION.cff](https://github.com/xywei/loopty/blob/main/CITATION.cff) (also
+available from GitHub's "Cite this repository" button):
+
+```bibtex
+@software{wei_loopty,
+  author  = {Wei, Xiaoyu},
+  title   = {Loopty},
+  doi     = {10.5281/zenodo.25638406},
+  url     = {https://github.com/xywei/loopty},
+  year    = {2026}
+}
+```
 
 ## License
 
