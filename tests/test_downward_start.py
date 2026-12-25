@@ -375,6 +375,15 @@ def test_reversed_points_outside_a_kernel() -> None:
     assert list(reversed(Fin[0])) == []
 
 
+def test_a_fixed_range_outside_a_kernel_is_lankys_own() -> None:
+    """A claim with a subclass of it has no Lean statement."""
+    from lanky.lean import lean_type
+    from lanky.prelude import FinType
+
+    assert type(Fin[3]) is type(Fin.unrolled(3)) is FinType
+    assert lean_type(Fin[3]) == "Int"
+
+
 def test_a_sum_has_no_direction() -> None:
     from loopty import reduce_sum
 

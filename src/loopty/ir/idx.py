@@ -170,11 +170,15 @@ class _Downward:
         return bound - 1 - step
 
 
-class _FixedFin(FinType):
-    """``Fin[4]`` outside a trace: lanky's points, which ``reversed`` can walk too."""
+def _walk_backwards(self: FinType) -> Any:
+    if not isinstance(self.bound, Integral):
+        raise TypeError(f"{self} has no last point: its bound is symbolic")
+    return reversed(range(self.bound))
 
-    def __reversed__(self):
-        return reversed(range(self.bound))
+
+if not hasattr(FinType, "__reversed__"):
+    # lanky up to 0.11. A subclass here will not do: lanky asks for FinType itself.
+    FinType.__reversed__ = _walk_backwards  # type: ignore[attr-defined]
 
 
 class _UnrolledFin(FinType):
@@ -211,8 +215,8 @@ class _FinMeta(type):
 
     def __getitem__(cls, bound: Any) -> FinType:
         if isinstance(bound, Integral):
-            count = LankyFin[int(bound)].bound
-            return (_FixedFin if _open_tracer() is None else _UnrolledFin)(count)
+            plain = LankyFin[int(bound)]
+            return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
         from loopty.ir.trace import current_tracer
 
         if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
@@ -249,7 +253,7 @@ class Fin(metaclass=_FinMeta):
             )
         if count < 0:
             raise ValueError("Fin.unrolled needs a nonnegative count")
-        return _FixedFin(int(count))
+        return LankyFin[int(count)]
 
 
 def translation_offset(
