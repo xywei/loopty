@@ -2153,6 +2153,36 @@ class Pipeline:
             alignment=alignment,
         )
 
+    def overlap_mpi_halo(
+        self,
+        axis: int = 0,
+        *,
+        halo: int | tuple[int, int] = (0, 0),
+        periodic: bool = False,
+        distributed_inputs: Sequence[str] | None = None,
+        halo_inputs: Sequence[str] | None = None,
+        distributed_outputs: Sequence[str] | None = None,
+        reduce_op: str | None = None,
+        compile_kwargs: Mapping[str, Any] | None = None,
+        use_isl: bool = True,
+    ) -> Any:
+        """Wrap this compiled C pipeline in a 3-stage overlapped MPI halo runtime."""
+        from loopty.pipeline.mpi import DistributedMPISchedule
+
+        compiled_pipe = self.compile_c(**dict(compile_kwargs or {}))
+        return DistributedMPISchedule(
+            compiled_pipe,
+            axis=axis,
+            halo=halo,
+            periodic=periodic,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            reduce_op=reduce_op,
+            backend="native_c",
+            use_isl=use_isl,
+        )
+
 
 def _rewrite_stage_to_static_inline(
     c_body: str, orig_name: str, inline_name: str
