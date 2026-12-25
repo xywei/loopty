@@ -200,6 +200,16 @@ INTEGERS += [np.uint8, np.uint16, np.uint32, np.uint64]
 #: The functions that loopty defines itself, whose numbers have to be NumPy's.
 EXACT = [
     *((name, t) for name in ("popcount", "clz") for t in INTEGERS),
+    *(
+        (name, t)
+        for name in ("clz32", "popcount32")
+        for t in (np.int32, np.uint32)
+    ),
+    *(
+        (name, t)
+        for name in ("clz64", "popcount64")
+        for t in (np.int64, np.uint64)
+    ),
     *(("isfinite", t) for t in (np.float16, np.float32, np.float64, np.int32)),
     *(("rint", t) for t in (np.float32, np.float64, np.int32)),
     ("from_bf16", np.uint16),

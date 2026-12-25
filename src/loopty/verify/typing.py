@@ -102,6 +102,15 @@ def render_instance(term: Term, coordinates: Sequence[int]) -> str:
 # {{{ in bounds
 
 
+_INTRINSIC_INDEX_BOUNDS: dict[str, int] = {
+    "clz32": 33,
+    "popcount32": 33,
+    "clz64": 65,
+    "popcount64": 65,
+    "subgroup_lane_id": 32,
+}
+
+
 def _index_type(expr: Any, types: dict[str, Any]) -> Any:
     """The index type of a value used as a subscript, when its type says one."""
     if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
@@ -112,6 +121,22 @@ def _index_type(expr: Any, types: dict[str, Any]) -> Any:
     if isinstance(expr, prim.Variable):
         declared = types.get(expr.name)
         return declared if isinstance(declared, FinType) else None
+    if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
+        bound = _INTRINSIC_INDEX_BOUNDS.get(expr.function.name)
+        if bound is not None:
+            return FinType(bound)
+        if expr.function.name in ("clz", "popcount") and len(expr.parameters) == 1:
+            arg = expr.parameters[0]
+            if isinstance(arg, prim.Subscript) and isinstance(
+                arg.aggregate, prim.Variable
+            ):
+                declared = types.get(arg.aggregate.name)
+                if isinstance(declared, ArrType):
+                    from loopty.ir.contract import compiled_storage
+
+                    dt = compiled_storage(declared.dtype)
+                    if dt is not None and dt.kind in "iu":
+                        return FinType(8 * dt.itemsize + 1)
     return None
 
 
@@ -171,6 +196,110 @@ def _sort_reason(index: Any, declared: FinType, size: Any) -> str:
     if structurally_equal(declared.bound, size):
         return f"{render(index)} : {declared}"
     return f"{render(index)} : {declared}, inside Fin({render(size)})"
+
+
+def _guard_conjuncts(guard: Any) -> tuple[Any, ...]:
+    """Flatten top-level ``LogicalAnd`` conjuncts of ``guard``."""
+    if guard is None:
+        return ()
+    if isinstance(guard, prim.LogicalAnd):
+        out: list[Any] = []
+        for child in guard.children:
+            out.extend(_guard_conjuncts(child))
+        return tuple(out)
+    return (guard,)
+
+
+def _guard_bounds_axis(index: Any, size: Any, conjuncts: tuple[Any, ...]) -> str | None:
+    """Return a proof reason if ``conjuncts`` directly bound ``0 <= index < size``."""
+    has_lower = False
+    upper_reason: str | None = None
+    for cond in conjuncts:
+        if not isinstance(cond, prim.Comparison):
+            continue
+        left, op, right = cond.left, cond.operator, cond.right
+        if structurally_equal(left, index):
+            if (
+                op == ">="
+                and isinstance(right, int)
+                and not isinstance(right, bool)
+                and right >= 0
+            ) or (
+                op == ">"
+                and isinstance(right, int)
+                and not isinstance(right, bool)
+                and right >= -1
+            ):
+                has_lower = True
+            elif op == "<" and _within(right, size):
+                upper_reason = f"{render(index)} < {render(right)}"
+            elif (
+                op == "<="
+                and isinstance(right, int)
+                and not isinstance(right, bool)
+                and _within(right + 1, size)
+            ):
+                upper_reason = f"{render(index)} <= {right}"
+        elif structurally_equal(right, index):
+            if (
+                op == "<="
+                and isinstance(left, int)
+                and not isinstance(left, bool)
+                and left >= 0
+            ) or (
+                op == "<"
+                and isinstance(left, int)
+                and not isinstance(left, bool)
+                and left >= -1
+            ):
+                has_lower = True
+            elif op == ">" and _within(left, size):
+                upper_reason = f"{render(index)} < {render(left)}"
+            elif (
+                op == ">="
+                and isinstance(left, int)
+                and not isinstance(left, bool)
+                and _within(left + 1, size)
+            ):
+                upper_reason = f"{render(index)} <= {left}"
+    if has_lower and upper_reason is not None:
+        return f"0 <= {upper_reason}"
+    return None
+
+
+def _justified_by_guard(
+    indices: Sequence[Any], arrtype: ArrType, guard: Any, types: dict[str, Any]
+) -> str | None:
+    """Explain why every index is in bounds from explicit guard bounds + types."""
+    if guard is None:
+        return None
+    conjuncts = _guard_conjuncts(guard)
+    if not conjuncts:
+        return None
+    reasons: list[str] = []
+    used_guard = False
+    for axis, index in enumerate(indices):
+        if axis >= len(arrtype.axes) or arrtype.ragged[axis]:
+            return None
+        size = arrtype.axes[axis]
+        declared = _index_type(index, types)
+        if isinstance(declared, FinType) and _within(declared.bound, size):
+            reasons.append(_sort_reason(index, declared, size))
+            continue
+        if (
+            isinstance(index, int)
+            and not isinstance(index, bool)
+            and index >= 0
+            and _within(index + 1, size)
+        ):
+            reasons.append(f"0 <= {index} < {render(size)}")
+            continue
+        g_reason = _guard_bounds_axis(index, size, conjuncts)
+        if g_reason is None:
+            return None
+        used_guard = True
+        reasons.append(g_reason)
+    return ", ".join(reasons) if (reasons and used_guard) else None
 
 
 def _justified_by_type(
@@ -343,6 +472,31 @@ def in_bounds_facts(
                         where=stmt.where,
                         owner=owner,
                         rests_on=rests_on,
+                    )
+                )
+                continue
+            guard_reasons = [
+                _justified_by_guard(place[0], arrtype, stmt.guard, types)
+                for place in places
+            ]
+            guard_reason = guard_reasons[0] if None not in guard_reasons else None
+            if guard_reason is not None:
+                facts.append(
+                    Fact(
+                        id=identifier,
+                        kind="in-bounds",
+                        statement=f"{subject} is in bounds by guard ({guard_reason})",
+                        term=None,
+                        status=Status.DECIDED,
+                        decided_by="guard",
+                        provenance={
+                            "rule": "guard bounds",
+                            "reason": guard_reason,
+                            **layout,
+                        },
+                        where=stmt.where,
+                        owner=owner,
+                        rests_on=layouts.get(array, ()),
                     )
                 )
                 continue

@@ -1152,6 +1152,11 @@ class Promotion:
         from loopty.ir.interpret import _FUNCTIONS
 
         numpy_function = _FUNCTIONS.get(name) if name is not None else None
+        if name == "subgroup_lane_id" and not expr.parameters:
+            return (_sample(np.dtype(np.int32), False),), np.dtype(np.int32)
+        if name == "subgroup_ballot" and len(expr.parameters) == 1:
+            self.types(expr.parameters[0])
+            return (_sample(np.dtype(np.uint32), False),), np.dtype(np.uint32)
         if name == "abs" and len(expr.parameters) == 1:
             # Python's abs, which keeps a Python int one, as the native run
             # calls it; numpy's would make it a strong int64.
@@ -1188,7 +1193,14 @@ class Promotion:
             if numpy_function is None
             else _apply(numpy_function, *(native for native, _ in operands))
         )
-        if name in ("popcount", "clz") and len(operands) == 1:
+        if name in (
+            "popcount",
+            "popcount32",
+            "popcount64",
+            "clz",
+            "clz32",
+            "clz64",
+        ) and len(operands) == 1:
             return native, (np.dtype(np.int32) if native is not None else None)
         if name == "from_bf16" and len(operands) == 1:
             return native, np.dtype(np.float32)

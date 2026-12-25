@@ -180,6 +180,7 @@ def _verify_pair_barriers(
     *,
     check_waw: bool = False,
     cross_temp_only: bool = False,
+    required_pairs: set[tuple[str, str]] | None = None,
 ) -> BarrierWitness:
     """Verify intra-iteration and loop-reuse barriers for one storage group."""
     _require(bool(writers) and bool(readers), f"writers and readers for {label}")
@@ -190,16 +191,28 @@ def _verify_pair_barriers(
                 continue
             if cross_temp_only and w.temp_name == r.temp_name:
                 continue
-            pairs.append((w, r) if w.pos < r.pos else (r, w))
+            first, second = (w, r) if w.pos < r.pos else (r, w)
+            if (
+                required_pairs is not None
+                and (first.insn_id, second.insn_id) not in required_pairs
+            ):
+                continue
+            pairs.append((first, second))
     for idx_a, w1 in enumerate(writers):
         for w2 in writers[idx_a + 1 :]:
             if w1.pos == w2.pos:
                 continue
+            first, second = (w1, w2) if w1.pos < w2.pos else (w2, w1)
+            if (
+                required_pairs is not None
+                and (first.insn_id, second.insn_id) not in required_pairs
+            ):
+                continue
             if cross_temp_only:
                 if w1.temp_name != w2.temp_name:
-                    pairs.append((w1, w2) if w1.pos < w2.pos else (w2, w1))
+                    pairs.append((first, second))
             elif check_waw or w1.temp_name != w2.temp_name:
-                pairs.append((w1, w2) if w1.pos < w2.pos else (w2, w1))
+                pairs.append((first, second))
 
     intra_witnesses: list[tuple[str, str, int]] = []
     reuse_witnesses: list[tuple[str, str, str, int]] = []
@@ -294,6 +307,13 @@ def _domain_has_full_local_axis(
 
 def _resolve_temp_name(schedule: Schedule, entry: Any, array: str) -> str:
     """Resolve logical scratchpad ``array`` to its Loopy ``LOCAL`` temporary."""
+    if array not in schedule.windows:
+        tv = entry.temporary_variables.get(array)
+        _require(
+            tv is not None and tv.address_space == lp.AddressSpace.LOCAL,
+            f"a single local temporary implementing {array}",
+        )
+        return array
     window = schedule.windows[array]
     ids = schedule.lowering.insn_ids
     candidates: set[str] = set()
@@ -338,6 +358,48 @@ def _bind_exchange(
     )
 
 
+def _cross_item_insn_pairs(schedule: Schedule, array: str) -> set[tuple[str, str]]:
+    """Return Loopy instruction-ID pairs with cross-work-item deps on ``array``."""
+    from loopty.schedule.schedule import _apart, _work_items
+
+    ids = schedule.lowering.insn_ids
+    sums: dict[str, list[str]] = {}
+    for name, key in schedule._reductions.items():
+        sums.setdefault(key.rsplit(":", 1)[0], []).append(name)
+    work = _work_items(
+        schedule._layout,
+        schedule._tags,
+        schedule._code,
+        set(schedule._params) | set(schedule._term.sizes),
+        sums,
+        ids,
+        schedule._parallel_reduce_axes,
+    )
+    if work is None:
+        return set()
+    reindex = schedule._reindex
+    pairs: set[tuple[str, str]] = set()
+    for dep in schedule._deps:
+        if dep.array != array or dep.source == dep.sink:
+            continue
+        for axis in work.axes:
+            if not axis.startswith("l."):
+                continue
+            apart = _apart(
+                reindex,
+                *work.placements(dep, axis),
+                source_index=schedule._layout.index(dep.source),
+                sink_index=schedule._layout.index(dep.sink),
+            )
+            if not dep.relation.intersect(apart).is_empty():
+                u_id = ids.get(dep.source)
+                v_id = ids.get(dep.sink)
+                if u_id is not None and v_id is not None:
+                    pairs.add((u_id, v_id))
+                    pairs.add((v_id, u_id))
+    return pairs
+
+
 def verify_local_barriers(
     schedule: Schedule,
     arrays: Sequence[str] = (),
@@ -363,8 +425,10 @@ def verify_local_barriers(
     )
     for array in array_names:
         window = schedule.windows.get(array)
+        scoped = schedule.term.scoped_temp(array)
         _require(
-            window is not None and window.scratchpad,
+            (window is not None and window.scratchpad)
+            or (scoped is not None and scoped.memory == "local"),
             f"a local scratchpad window for {array}",
         )
 
@@ -503,6 +567,11 @@ def verify_local_barriers(
         for array in array_names:
             temp_name = array_to_temp[array]
             writes, reads = collect_sites({temp_name})
+            req_pairs = (
+                None
+                if array in schedule.windows
+                else _cross_item_insn_pairs(schedule, array)
+            )
             witness = _verify_pair_barriers(
                 array,
                 temp_name,
@@ -510,6 +579,7 @@ def verify_local_barriers(
                 reads,
                 uniform_fences,
                 check_waw=_has_cross_statement_waw(schedule, array),
+                required_pairs=req_pairs,
             )
             witnesses.append(witness)
             used_barriers.update(pos for _, _, pos in witness.intra_barriers)

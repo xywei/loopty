@@ -4411,7 +4411,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 instances=self._witnessed(witness),
             )
         self._check_host_iterations(text, recipe, layout, draft, reindex, deps, total)
-        concurrent = self._concurrent_updates(text, schedule, reindex, work, draft)
+        concurrent = self._concurrent_updates(
+            text, schedule, reindex, work, draft, exchanges=exchanges
+        )
         if concurrent is not None:
             message, witness, detail, oracle, array = concurrent
             facts.append(
@@ -5067,6 +5069,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         reindex: isl.Map,
         work: _WorkItems | None,
         draft: _Draft,
+        *,
+        exchanges: set[str] | None = None,
     ) -> tuple[str, tuple, str, str, str] | None:
         """Updates of one cell the step runs at the same time, or reorders."""
         if not self._updates:
@@ -5084,6 +5088,13 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 src_idx = self._layout.index(dep.source)
                 sink_idx = self._layout.index(dep.sink)
                 for axis in work.axes:
+                    if (
+                        exchanges
+                        and dep.array in exchanges
+                        and axis.startswith("l.")
+                        and dep.source != dep.sink
+                    ):
+                        continue
                     crossing = relation.intersect(
                         _apart(
                             reindex,
@@ -5515,10 +5526,15 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     continue
                 # Defer only inter-statement, intra-group scratchpad
                 window = self._windows.get(dep.array)
+                scoped = self._term.scoped_temp(dep.array)
+                is_local_scratchpad = (window is not None and window.scratchpad) or (
+                    self._target in _GPU_TARGETS
+                    and scoped is not None
+                    and scoped.memory == "local"
+                )
                 if (
                     exchanges is not None
-                    and window is not None
-                    and window.scratchpad
+                    and is_local_scratchpad
                     and axis.startswith("l.")
                     and dep.source != dep.sink
                     and dep.source_part in ("", "sum")
