@@ -10,10 +10,14 @@ than built in process because that is what the command actually does.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+from checked import check, reasons, refuted
 from loopty.cli import RunVerb, build_parser, main
+
+KERNELS = Path(__file__).resolve().parent / "kernels"
 
 pytest.importorskip("loopy")
 
@@ -139,9 +143,7 @@ def test_run_reports_an_oracle_error_on_an_otherwise_settled_cast(
     assert "  lean raised ValueError: bad term" in out
 
 
-def test_check_accepts_factory_scoped_arr_in_a_postponed_annotation(
-    tmp_path, capsys
-) -> None:
+def test_check_accepts_factory_scoped_arr_in_a_postponed_annotation(tmp_path) -> None:
     path = write_fixture(
         tmp_path,
         """
@@ -157,14 +159,14 @@ def make():
 copy = make()
 """,
     )
-    assert main(["check", str(path)]) == 0
-    out = capsys.readouterr().out
-    assert "make.<locals>.copy" in out
-    assert "REFUTED" not in out
+    code, facts = check(path, main)
+    assert code == 0
+    assert {fact["owner"] for fact in facts} == {"make.<locals>.copy"}
+    assert "refuted" not in {fact["status"] for fact in facts}
 
 
 def test_check_names_the_missing_constructor_in_a_postponed_annotation(
-    tmp_path, capsys
+    tmp_path,
 ) -> None:
     path = write_fixture(
         tmp_path,
@@ -181,8 +183,9 @@ def make():
 copy = make()
 """,
     )
-    assert main(["check", str(path)]) == 1
-    out = capsys.readouterr().out
+    code, facts = check(path, main)
+    assert code == 1
+    out = "\n".join(refuted(facts, "make.<locals>.copy")[1])
     assert "the annotation of x in make.<locals>.copy uses MissingArr" in out
     assert "Import MissingArr at module level" in out
     assert "RecursionError" not in out
@@ -250,13 +253,21 @@ def test_check_takes_proofs_and_steps_as_lanky_check_does() -> None:
     assert (args.proofs, args.steps) == (None, None)
 
 
-def test_check_is_an_alias_of_lanky_check(tmp_path, capsys) -> None:
-    path = tmp_path / "empty.py"
-    path.write_text("x = 1\n", encoding="utf-8")
-    assert main(["check", str(path)]) == 0
-    # Nothing in the file claims anything, so lanky prints an empty ledger; the
-    # point of the test is that the verb reaches lanky at all.
-    assert "ledger" in capsys.readouterr().out.lower()
+def test_check_is_an_alias_of_lanky_check(capsys) -> None:
+    from lanky.cli import main as lanky_main
+
+    path = str(KERNELS / "spmv_min.py")
+    assert main(["check", path]) == 0
+    printed = capsys.readouterr().out
+    assert lanky_main(["check", path]) == 0
+    assert printed == capsys.readouterr().out
+
+
+def test_check_prints_the_table_of_the_ledger(capsys) -> None:
+    path = str(KERNELS / "spmv_min.py")
+    assert main(["check", "--table", path]) == 0
+    printed = capsys.readouterr().out
+    assert all(word in printed for word in ("STATUS", "decided", "isl", "type"))
 
 
 DECORATED = '''
@@ -464,32 +475,25 @@ def example_inputs():
 '''
 
 
-def test_check_refuses_a_loop_carried_name_and_prints_the_fix(
-    tmp_path, capsys
-) -> None:
+def test_check_refuses_a_loop_carried_name_and_says_the_fix(tmp_path) -> None:
     """``lanky check`` exits 1 with the message, not a ledger about a wrong term.
 
     The body used to trace to ``y[0] = 0.0 + x[i]`` and the ledger decided
     facts about that. Now tracing refuses it, the kernel's one fact is the
-    refuted ``trace`` fact, and the message that names the fix is printed under
-    it rather than left in the JSON: the line right under ``REFUTED`` is the
-    error, with no counterexample line and no ``no witness recorded``.
+    refuted ``trace`` fact, and what refutes it is the message that names the
+    fix: its first line is the error, with no counterexample line and no ``no
+    witness recorded``.
     """
-    from lanky.cli import main as lanky_main
-
-    path = write_fixture(tmp_path, CARRIED)
-    out_path = tmp_path / "ledger.json"
-    code = lanky_main(["check", str(path), "--json", str(out_path)])
-    out = capsys.readouterr().out
+    code, facts = check(write_fixture(tmp_path, CARRIED))
     assert code == 1
-    lines, header = refutation_block(out, "running_sum at ")
-    assert lines[header + 1].startswith("  TraceError: ")
+    _, lines = refuted(facts, "running_sum")
+    assert lines[0].startswith("TraceError: ")
+    out = "\n".join(lines)
     assert "counterexample" not in out
     assert "no witness recorded" not in out
     assert "carries 's'" in out
     assert "reduce_sum" in out
     assert "indexed cell" in out
-    facts = json.loads(out_path.read_text(encoding="utf-8"))
     assert [(fact["kind"], fact["status"]) for fact in facts] == [
         ("trace", "refuted")
     ]
@@ -520,50 +524,40 @@ def collide(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
 '''
 
 
-def test_check_prints_the_witness_of_an_isl_refutation_under_its_line(
-    tmp_path, capsys
-) -> None:
-    """What isl refuted is explained under the ``REFUTED`` line, in words.
+def test_check_says_the_witness_of_an_isl_refutation(tmp_path) -> None:
+    """What isl refuted is explained in words, with the witness.
 
     The isl oracle recorded the cell that escapes, and the two instances that
     write one cell, as ``witness`` and ``witness_text``, which lanky does not
     print, and no ``reason``, which it does. So both lines came out bare. Now
     the reason names the question and the labelled witness.
     """
-    from lanky.cli import main as lanky_main
-
-    path = write_fixture(tmp_path, OUT_OF_BOUNDS)
-    out_path = tmp_path / "ledger.json"
-    code = lanky_main(["check", str(path), "--json", str(out_path)])
-    out = capsys.readouterr().out
+    code, facts = check(write_fixture(tmp_path, OUT_OF_BOUNDS))
     assert code == 1
-    lines, header = refutation_block(out, "shift at ")
-    assert lines[header].endswith(
-        "u[i + 1] is in bounds for every instance of v[i] = u[i + 1] (fixture.py:14)"
-    )
-    facts = json.loads(out_path.read_text(encoding="utf-8"))
-    refuted = {fact["owner"]: fact for fact in facts if fact["status"] == "refuted"}
     assert [f["owner"] for f in facts if f["status"] == "refuted"] == [
         "shift",
         "collide",
     ]
-    escapes = refuted["shift"]
+    escapes, lines = refuted(facts, "shift")
+    assert escapes["statement"] == (
+        "u[i + 1] is in bounds for every instance of v[i] = u[i + 1] (fixture.py:14)"
+    )
     reason = escapes["provenance"]["reason"]
     assert reason.startswith("cells u[i + 1] reaches are cells u has, except [a0=")
     assert escapes["provenance"]["witness_text"] in reason
-    assert f"  {reason}" in lines[header + 1 : header + 3]
+    assert reason in lines[:2]
 
-    lines, header = refutation_block(out, "collide at ")
+    collides, lines = refuted(facts, "collide")
     written = "y[0] = x[i] (fixture.py:20)"
-    assert lines[header].endswith(
+    assert collides["statement"] == (
         f"distinct instances of {written} write distinct cells of y"
     )
-    reason = refuted["collide"]["provenance"]["reason"]
+    reason = collides["provenance"]["reason"]
     assert f" is one of the pairs of instances of {written} writing the same cell" in (
         reason
     )
     assert reason.startswith("[s=0, d0=")
-    assert f"  {reason}" in lines[header + 1 : header + 3]
+    assert reason in lines[:2]
 
 
 def test_run_reports_a_body_that_reads_past_the_end_instead_of_a_traceback(
@@ -611,10 +605,6 @@ def test_run_prints_what_refuted_a_run_under_its_line(tmp_path, capsys) -> None:
     :func:`lanky.cli.refutation_lines` of the fact: its reason, naming the
     output that disagreed. ``loopty run`` used to print the bare line.
     """
-    from types import SimpleNamespace
-
-    from lanky.cli import refutation_lines
-
     body = FIXTURE.replace("y[...] = 2.0 * x", "y[...] = 3.0 * x")
     path = write_fixture(tmp_path, body)
     out_path = tmp_path / "ledger.json"
@@ -636,8 +626,7 @@ def test_run_prints_what_refuted_a_run_under_its_line(tmp_path, capsys) -> None:
     assert fact["provenance"]["reason"] == (
         "y differs from the native run: difference 7, allowed 2.2e-05 (approx)"
     )
-    # ``refutation_lines`` reads nothing but the provenance.
-    expected = refutation_lines(SimpleNamespace(provenance=fact["provenance"]))
+    expected = reasons(fact)
     assert lines[header + 1 : header + 1 + len(expected)] == [
         f"  {line}" for line in expected
     ]
@@ -1434,46 +1423,39 @@ def stated(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):
 '''
 
 
-def test_check_says_a_witness_may_be_one_the_guard_masks(tmp_path, capsys) -> None:
-    """The conjuncts a domain leaves out are printed under the ``REFUTED`` line.
+def test_check_says_a_witness_may_be_one_the_guard_masks(tmp_path) -> None:
+    """The conjuncts a domain leaves out are part of what refutes the fact.
 
     ``x[i]`` is refuted at an ``i >= m``, which the guard masks for every real
     ``a``. The provenance said so under ``unnarrowed``, and the screen did
     not, so the refutation read as an out-of-bounds read. ``stated`` is
     refuted over a domain its guard narrowed whole, and says nothing more.
     """
-    from lanky.cli import main as lanky_main
-
-    path = write_fixture(tmp_path, CLIPPED)
-    out_path = tmp_path / "ledger.json"
-    code = lanky_main(["check", str(path), "--json", str(out_path)])
-    out = capsys.readouterr().out
+    code, facts = check(write_fixture(tmp_path, CLIPPED))
     assert code == 1
-    lines, header = refutation_block(out, "clipped at ")
-    assert lines[header].endswith(
+    masked, block = refuted(facts, "clipped")
+    assert masked["statement"] == (
         "x[i] is in bounds for every instance of y[i] = x[i] (fixture.py:15)"
     )
-    block = lines[header + 1 : header + 6]
-    assert block[0].startswith("  witness: ")
-    assert block[1].startswith("  cells x[i] reaches are cells x has, except")
-    assert block[2].startswith("  the domain is wider than the instances that write")
+    assert block[0].startswith("witness: ")
+    assert block[1].startswith("cells x[i] reaches are cells x has, except")
+    assert block[2].startswith("the domain is wider than the instances that write")
     assert block[3] == (
-        "    i < a, which compares with the scalar a of sort Real, which is not "
+        "  i < a, which compares with the scalar a of sort Real, which is not "
         "a loop variable, a size or a scalar of an integral sort (Nat, Int, "
         "Fin[...]), and isl would read every name of a constraint as an integer"
     )
-    assert block[4].startswith("    a < m, which compares with the scalar a")
+    assert block[4].startswith("  a < m, which compares with the scalar a")
 
-    lines, header = refutation_block(out, "stated at ")
-    assert lines[header].endswith(
+    stated, block = refuted(facts, "stated")
+    assert stated["statement"] == (
         "u[i + 1] is in bounds for every instance of v[i] = u[i + 1] (fixture.py:22)"
     )
-    assert lines[header + 2].startswith("  cells u[i + 1] reaches are cells u has")
-    assert "the domain is wider" not in "\n".join(lines[header:])
+    assert block[1].startswith("cells u[i + 1] reaches are cells u has")
+    assert "the domain is wider" not in "\n".join(block)
 
-    facts = json.loads(out_path.read_text(encoding="utf-8"))
-    refuted = [fact for fact in facts if fact["status"] == "refuted"]
-    assert [fact["owner"] for fact in refuted] == ["clipped", "stated"]
+    owners = [fact["owner"] for fact in facts if fact["status"] == "refuted"]
+    assert owners == ["clipped", "stated"]
     # A decided fact over the same wide domain carries its note in the
     # provenance only, and needs nothing on the screen.
     decided = [

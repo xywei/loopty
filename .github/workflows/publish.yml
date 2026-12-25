@@ -46,9 +46,8 @@ jobs:
             exit 1
           fi
 
-      # --no-sources: [tool.uv.sources] points lanky at a sibling checkout for
-      # development, and what is published must not depend on it. The
-      # distributions name the requirement on PyPI, lanky>=..., either way.
+      # --no-sources: a [tool.uv.sources] entry would be for development, and
+      # what is published must not depend on it.
       - name: Build sdist and wheel
         run: uv build --no-sources
 

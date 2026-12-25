@@ -22,8 +22,8 @@ loopty run examples/spmv.py
 ```
 
 The checker can inspect the kernel without compiling it. The C execution
-step needs a compiler available as `gcc`. To run a development checkout
-against its matching Lanky source, use the [README commands](../README.md#run-it).
+step needs a compiler available as `gcc`. To run a development checkout,
+use the [README commands](../README.md#run-it).
 
 ## The build cache
 

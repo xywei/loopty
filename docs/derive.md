@@ -269,9 +269,9 @@ Both then share the reduction of the angle.
 
 **How far off it is** has two parts, and each is a fact with its own label:
 
-- *approximation*, in exact arithmetic: here `5.53e-13`. A Lanky newer than 0.11 decides it
-  for the whole interval, with the error of the reduction inside. An older one cannot, and
-  the fact says `tested`, estimated from samples, which is no bound.
+- *approximation*, in exact arithmetic: here `5.53e-13`. Lanky decides it for the
+  whole interval, with the error of the reduction inside. Where Lanky cannot, the fact says
+  `tested`, estimated from samples, which is no bound.
 - *rounding*: here `9.27e-15`, for IEEE numbers and the operations as written or fused.
   Fast math would void it, and the NaN below, so Loopty builds such a kernel without it.
   The rounding of the argument, `-kappa * r`, is not in it, nor is that of the rest of the

@@ -150,16 +150,16 @@ wheels = [
 
 [[package]]
 name = "lanky"
-version = "0.11.0"
+version = "0.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle", marker = "sys_platform == 'win32'" },
     { name = "numpy" },
     { name = "pymbolic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/52/f9/40eb18463abe2b9d0030d1bd71df04d76a286ca8dd882698bac88752cc75/lanky-0.11.0.tar.gz", hash = "sha256:ffb8d2225a3014065f573a05bab95d334357b1243acce2048531606a8e9ea17a", size = 1015623, upload-time = "2026-12-22T19:15:06.542Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/31/c6/c5c1f9931d4c9886d70b31557c2da2587def19474a8dabfce66177a2553f/lanky-0.12.0.tar.gz", hash = "sha256:72e500f37bc812ec084c99c2cc75847da457916b8147df53ad9e26ca711eb545", size = 1123527, upload-time = "2026-12-25T02:25:18.299Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/eb/db3ddb3ae2625e0f09d7ae46277c051e6c701204ced14f81dfaf24d46b6f/lanky-0.11.0-py3-none-any.whl", hash = "sha256:8af82a72c5ab6eb77fa2a6a24a7649102c6ebf6cd9bc57cc0b70da3d11c02368", size = 429004, upload-time = "2026-12-22T19:15:04.731Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/6e/2226adb74fa76dffff5dbaaf4909cf1314071b201be1a00b52389cbfb467/lanky-0.12.0-py3-none-any.whl", hash = "sha256:c91a96d2abe7f3f8f0842bdd327a09436d6743e000e671e0051fdfe8fe420803", size = 485688, upload-time = "2026-12-25T02:25:16.871Z" },
 ]
 
 [package.optional-dependencies]
@@ -210,7 +210,7 @@ dev = [
 requires-dist = [
     { name = "cuda-core", extras = ["minimal-sysctk13"], marker = "extra == 'cuda'", specifier = ">=1.3" },
     { name = "islpy", specifier = ">=2025.2.5,<2026.2" },
-    { name = "lanky", specifier = ">=0.11.0" },
+    { name = "lanky", specifier = ">=0.12.0" },
     { name = "loopy", specifier = ">=2025.2,<2026.2" },
     { name = "ml-dtypes", marker = "extra == 'cuda'", specifier = ">=0.5" },
     { name = "mpmath", marker = "extra == 'precision'", specifier = ">=1.3" },

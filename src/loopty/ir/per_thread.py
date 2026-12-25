@@ -11,7 +11,7 @@ import threading
 from collections.abc import Iterator
 from typing import Any
 
-__all__ = ["Stack", "separate_lankys_sums"]
+__all__ = ["Stack"]
 
 
 class Stack(threading.local):
@@ -40,15 +40,3 @@ class Stack(threading.local):
 
     def __setitem__(self, index: Any, value: Any) -> None:
         self.items[index] = value
-
-
-def separate_lankys_sums() -> None:
-    """Give each thread its own stack of the sums lanky is reading.
-
-    lanky up to 0.11 has one list for the process, so that a sum in one thread takes
-    the ``for`` clauses of a sum in another.
-    """
-    import lanky.terms
-
-    if type(getattr(lanky.terms, "_TRACE_STACK", None)) is list:
-        lanky.terms._TRACE_STACK = Stack()

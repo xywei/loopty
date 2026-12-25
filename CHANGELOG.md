@@ -8,6 +8,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **`loopty check --table`** prints the table of all facts and who decided them.
 - **`inspect(schedule.compile_c())` reads the machine code of a compiled C kernel** (#936,
   `docs/roofline.md`). For each innermost loop it names gathers, calls of the math
   library, vectors on the stack, missing vectors, and values that stay the same and are
@@ -20,8 +21,8 @@ All notable changes to loopty are recorded here. The format follows
   `docs/recurrences.md`), as for Bessel functions by Miller's method. It reads the step
   that the kernel calls, bounds it on a range of points and gives the lowest start it can
   show to keep a tolerance, in exact numbers. An index of your own that is too low is
-  refused. The rule is `lanky.known.downward_recurrence_start`, proved in Lean, where the
-  installed lanky has it, and reads `assumed` elsewhere. Rounding is not part of it.
+  refused. The rule is `lanky.known.downward_recurrence_start`, proved in Lean. Rounding is
+  not part of it.
 - **`reversed(Fin[n])` and `reversed(Fin[4])` run downward** (#934), in a kernel and
   natively. It was a `TypeError`.
 - **Packed triangles without a lookup table** (#933, `docs/quickstart.md`).
@@ -36,7 +37,7 @@ All notable changes to loopty are recorded here. The format follows
   (#935, docs/derive.md). `derive(k).approximate("exp", 1e-12, domain=(-8.0, 0.0))`
   replaces every call of `exp`, also inside a formula or a sum. The code has no library
   call and no table. The bound has two parts, each with its own label: the approximation,
-  which a Lanky newer than 0.11 decides for the whole interval, and the rounding. Outside of
+  which Lanky decides for the whole interval, and the rounding. Outside of
   the interval the result is NaN, or the library's with `outside="call"`.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
@@ -142,6 +143,10 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
+- **Requires Lanky 0.12.** `lanky check FILE` and `loopty check FILE` now answer with one
+  plain sentence for each fact. A script that reads the printed table needs `--table`;
+  `--json` still writes every fact. A condition of a sum with `and` may stand on a line of
+  its own on Python 3.12 (#917).
 - **The front pages start with the product** (README, `docs/index.md`,
   `docs/layers.md`, `docs/derive.md`): write a kernel, run it on NumPy, schedule it,
   compile it. `loopty.derive` comes after that, as a library of methods. Numbers that no

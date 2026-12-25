@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from fractions import Fraction
-from importlib.util import find_spec
 
 import numpy as np
 import pytest
@@ -18,10 +17,6 @@ from loopty.derive.approx_calls import Plan, approximate_calls, bounds, make_pla
 from loopty.math import cos, exp, sin, sqrt
 
 n, m = dims("n m")
-
-#: Whether this Lanky decides how far a polynomial is from ``exp``. 0.11 does not.
-DECIDES = find_spec("lanky.oracles.series") is not None
-KNOWN = "decided" if DECIDES else "tested"
 
 
 @kernel
@@ -106,7 +101,7 @@ def _parts(derivation):
 def test_the_largest_error_seen_is_below_the_two_parts(knl, func, domain, tol, scheme):
     fast = derive(knl).approximate(func, tol, domain=domain, eval_scheme=scheme)
     approximation, rounding = _parts(fast)
-    assert approximation.status is Status(KNOWN)
+    assert approximation.status is Status.DECIDED
     assert rounding.status is Status.DECIDED
     bound = approximation.provenance["approximation"] + rounding.provenance["rounding"]
     assert bound <= tol * 1.01
@@ -224,7 +219,7 @@ def test_a_changed_coefficient_is_caught(func, domain):
         changed[index] += 1e-10
         wrong = replace(plan, coefficients=tuple(changed))
         assert not _known(wrong, 1e-12) or abs(1e-10 * plan.center**index) < 1e-13
-        if DECIDES and index < 3:
+        if index < 3:
             inner = Fraction(found.approximation)
             assert not approx_calls._decided_by_lanky(wrong, inner)
 
@@ -323,7 +318,7 @@ def test_rounding_alone_stays_below_its_part(knl, func, domain):
     assert 0 < seen <= found.rounding <= 60 * seen
 
 
-def test_without_a_lanky_that_decides_it_says_tested(monkeypatch):
+def test_what_lanky_does_not_decide_says_tested(monkeypatch):
     monkeypatch.setattr(approx_calls, "_decided_by_lanky", lambda plan, bound: "")
     approximation, rounding = _parts(
         derive(plain_exp).approximate("exp", 1e-9, domain=(-8.0, 0.0))
@@ -346,7 +341,7 @@ def test_the_two_parts_are_never_one_number():
     assert "Rounding is not counted here" in approximation.statement
     assert "-ffast-math, voids it" in rounding.statement
     assert (
-        f"({KNOWN})" in fast.steps[-1].summary and "rounding" in fast.steps[-1].summary
+        "(decided)" in fast.steps[-1].summary and "rounding" in fast.steps[-1].summary
     )
 
 
