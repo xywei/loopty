@@ -61,6 +61,7 @@ __all__ = [
     "NoRule",
     "Place",
     "Reason",
+    "RoundingBound",
     "Seen",
     "Verdict",
     "certify",
@@ -891,7 +892,8 @@ def written(
     for field, what in (
         ("arrays", "makes the array"),
         ("dropped", "drops the array"), ("split", "splits the array"),
-        ("contracted", "contracts the array"), ("lanes", "batches"),
+        ("contracted", "contracts the array"), ("renamed", "renames the array"),
+        ("lanes", "batches"),
         ("retyped", "changes the type of"), ("laid", "lays out in another way"),
     ):
         for entry in getattr(record, field):
@@ -991,7 +993,8 @@ _CUDA = "it asks for a CUDA instruction that the Lean syntax does not have"
 NO_RULE = {
     **dict.fromkeys((
         "alias_scratchpads", "cache_local", "cache_private", "contract",
-        "materialize", "pack", "ring_buffer", "set_memory", "split_complex",
+        "materialize", "pack", "rename", "ring_buffer", "set_memory",
+        "split_complex",
     ), _CELLS),
     **dict.fromkeys((
         "fold_symmetric", "implement", "offset", "precompute",
@@ -1194,6 +1197,302 @@ def _compiled(lean: str, timeout: float) -> Path:
 
 
 @dataclass(frozen=True)
+class RoundingBound:
+    """Proved rounding difference bound for a regrouped sum or dot product (#755).
+
+    Bounds ``|r_new - r_old|`` between two addition orders under the standard
+    floating-point rounding model (``verified/Standard.lean``,
+    ``verified/Within.lean``): relative error at most ``u = 2^-digits`` per
+    operation, no overflow or underflow, and exact inputs.
+    """
+
+    array: str
+    kind: str  # "sum" or "dot"
+    precision: str
+    digits: int
+    unit: str
+    terms: str
+    expression: str
+    theorem: str
+    applies: bool = True
+    inapplicable_reason: str = ""
+    assumptions: str = (
+        "standard rounding model (relative error at most u per operation, "
+        "no overflow or underflow, exact inputs)"
+    )
+
+    def evaluate(
+        self, magnitudes: Sequence[float] | Any, *, count: int | None = None
+    ) -> float:
+        """Numerical upper bound on ``|r_new - r_old|`` for concrete term magnitudes."""
+        from fractions import Fraction
+
+        if not self.applies:
+            raise ValueError(
+                self.inapplicable_reason
+                or "rounding bound does not apply under these compiler flags"
+            )
+        vals = [abs(float(v)) for v in magnitudes]
+        n = len(vals) if count is None else int(count)
+        if n == 0:
+            return 0.0
+        exp = max(n - 1, 0) if self.kind == "sum" else n
+        u = Fraction(1, 1 << self.digits)
+        factor = 2 * ((1 + u) ** exp - 1)
+        total_abs = sum(Fraction(v) for v in vals)
+        return float(factor * total_abs)
+
+    def __str__(self) -> str:
+        if not self.applies:
+            return (
+                f"rounding bound for {self.array}: does not apply "
+                f"({self.inapplicable_reason})"
+            )
+        return (
+            f"rounding bound for {self.array} ({self.precision}, u = {self.unit}): "
+            f"|r_new - r_old| <= {self.expression} "
+            f"(proved in Lean: {self.theorem}; assumes {self.assumptions})"
+        )
+
+
+def _loose_flags(flags: Sequence[str] | str) -> tuple[str, ...]:
+    """Return compiler flags in ``flags`` that break the standard rounding model."""
+    from loopty.verify.right_value import _LOOSE
+
+    tokens: list[str] = []
+    if isinstance(flags, str):
+        tokens.extend(flags.split())
+    else:
+        for item in flags:
+            tokens.extend(str(item).split())
+    return tuple(dict.fromkeys(tok for tok in tokens if tok in _LOOSE))
+
+
+def _dtype_name(dtype: Any) -> str | None:
+    """Canonical NumPy dtype name (e.g. ``'float32'``, ``'float64'``), or ``None``."""
+    import numpy as np
+
+    from loopty.ir.contract import native_storage
+
+    try:
+        return str(np.dtype(native_storage(dtype)).name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _classify_sum_body(body: Any, types: dict[str, Any]) -> tuple[str, set[str]]:
+    """Classify a reduction body as ``'sum'``, ``'dot'``, or ``'other'``."""
+    import pymbolic.primitives as prim
+    from lanky.terms import Product as LankyProduct
+    from lanky.terms import Subscript as LankySubscript
+    from lanky.terms import Var as LankyVar
+
+    from loopty.ir.term import ArrType, ExplicitProduct
+
+    def leaf_dtypes(node: Any) -> set[str] | None:
+        if (
+            isinstance(node, prim.Product | LankyProduct | ExplicitProduct)
+            and len(node.children) == 2
+            and type(node.children[0]) in (int, float)
+            and node.children[0] in (-1, -1.0)
+        ):
+            return leaf_dtypes(node.children[1])
+        if isinstance(node, prim.Subscript | LankySubscript) and isinstance(
+            node.aggregate, prim.Variable | LankyVar
+        ):
+            typ = types.get(node.aggregate.name)
+            if isinstance(typ, ArrType):
+                name = _dtype_name(typ.dtype)
+                return {name} if name is not None else None
+        if isinstance(node, prim.Variable | LankyVar):
+            typ = types.get(node.name)
+            if typ is not None and not isinstance(typ, ArrType):
+                name = _dtype_name(typ)
+                return {name} if name is not None else None
+        return None
+
+    plain = leaf_dtypes(body)
+    if plain is not None:
+        return "sum", plain
+    if (
+        isinstance(body, prim.Product | LankyProduct | ExplicitProduct)
+        and len(body.children) == 2
+    ):
+        left = leaf_dtypes(body.children[0])
+        right = leaf_dtypes(body.children[1])
+        if left is not None and right is not None:
+            return "dot", left | right
+    return "other", set()
+
+
+def _reduction_terms_text(stmt: Stmt, inames: Sequence[str]) -> str:
+    """Symbolic or concrete count of terms over ``inames`` on ``stmt``."""
+    from loopty.schedule.values import _loop_upper_extent
+
+    if not inames:
+        return "n"
+    parts: list[str] = []
+    const_prod = 1
+    for name in inames:
+        ext = _loop_upper_extent(stmt, name)
+        if ext is None:
+            parts.append(f"|{name}|")
+        elif isinstance(ext, int):
+            const_prod *= ext
+        else:
+            parts.append(str(ext))
+    if not parts:
+        return str(const_prod)
+    if const_prod == 1:
+        return " * ".join(parts)
+    return f"{const_prod} * {' * '.join(parts)}"
+
+
+def _rounding_bounds_for(
+    term: Term, arrays: Sequence[str], flags: Sequence[str] | str
+) -> tuple[RoundingBound, ...]:
+    """Build proved :class:`RoundingBound` entries for regrouped ``arrays``."""
+    import pymbolic.primitives as prim
+    from lanky.terms import Add as LankyAdd
+    from lanky.terms import Subscript as LankySubscript
+    from lanky.terms import Var as LankyVar
+
+    from loopty.ir.term import ArrType, Reduction
+
+    if not arrays:
+        return ()
+    loose = _loose_flags(flags)
+    types = dict((*term.params, *term.temporaries, *term.tables))
+    precisions = {"float32": (24, "2^-24"), "float64": (53, "2^-53")}
+    out: list[RoundingBound] = []
+
+    for array in dict.fromkeys(arrays):
+        arr_typ = types.get(array)
+        if not isinstance(arr_typ, ArrType):
+            continue
+        dtype_name = _dtype_name(arr_typ.dtype) or str(arr_typ.dtype)
+        # Inspect statements writing `array` (either unexpanded reduce_sum or
+        # accumulated steps) to classify sum vs dot product and term count.
+        kind = "other"
+        body_dtypes: set[str] = {dtype_name}
+        terms_text = "n"
+        for stmt in term.stmts:
+            if stmt.assignee.array != array:
+                continue
+            red = None
+            if isinstance(stmt.expr, Reduction) and stmt.expr.op == "sum":
+                red = stmt.expr
+            elif isinstance(stmt.expr, prim.Sum | LankyAdd):
+                for child in stmt.expr.children:
+                    if isinstance(child, Reduction) and child.op == "sum":
+                        red = child
+                        break
+            if red is not None:
+                kind, dts = _classify_sum_body(red.body, types)
+                body_dtypes |= dts
+                # Extract term count from the reduction's own domain.
+                red_stmt = dataclasses.replace(
+                    stmt, inames=tuple(red.inames), domain=red.domain, loop_domain=None
+                )
+                terms_text = _reduction_terms_text(red_stmt, red.inames)
+                break
+            if stmt.kind == "accumulate" and isinstance(
+                stmt.expr, prim.Sum | LankyAdd
+            ):
+                # Expanded accumulation `arr[...] = arr[...] + term`.
+                added = [
+                    c
+                    for c in stmt.expr.children
+                    if not (
+                        isinstance(c, prim.Subscript | LankySubscript)
+                        and isinstance(c.aggregate, prim.Variable | LankyVar)
+                        and c.aggregate.name == array
+                    )
+                ]
+                if len(added) == 1:
+                    kind, dts = _classify_sum_body(added[0], types)
+                    body_dtypes |= dts
+                    # Loops not indexing the assignee are the reduction loops.
+                    from loopty.ir.flow import free_names
+
+                    idx_vars: set[str] = set()
+                    for ix in stmt.assignee.indices:
+                        idx_vars |= free_names(str(ix))
+                    red_loops = [i for i in stmt.inames if i not in idx_vars]
+                    terms_text = _reduction_terms_text(stmt, red_loops)
+                    break
+
+        if kind not in ("sum", "dot"):
+            continue
+        if dtype_name not in precisions or body_dtypes != {dtype_name}:
+            label = (
+                f"mixed precision ({', '.join(sorted(body_dtypes))})"
+                if len(body_dtypes) > 1
+                else dtype_name
+            )
+            out.append(
+                RoundingBound(
+                    array=array,
+                    kind=kind,
+                    precision=label,
+                    digits=0,
+                    unit="",
+                    terms=terms_text,
+                    expression="",
+                    theorem="",
+                    applies=False,
+                    inapplicable_reason=(
+                        f"no rounding bound is proved for {label} yet"
+                    ),
+                )
+            )
+            continue
+
+        digits, unit = precisions[dtype_name]
+        if kind == "sum":
+            exp_text = f"({terms_text} - 1)" if terms_text != "1" else "0"
+            expr = f"2 * ((1 + u)^{exp_text} - 1) * sum |term|"
+            theorem = "Loopty.numbers_diff_within"
+        else:
+            expr = f"2 * ((1 + u)^{terms_text} - 1) * sum |a * b|"
+            theorem = "Loopty.dot_diff_within"
+
+        if loose:
+            out.append(
+                RoundingBound(
+                    array=array,
+                    kind=kind,
+                    precision=dtype_name,
+                    digits=digits,
+                    unit=unit,
+                    terms=terms_text,
+                    expression=expr,
+                    theorem=theorem,
+                    applies=False,
+                    inapplicable_reason=(
+                        f"{loose[0]} breaks the standard rounding model, so the "
+                        "rounding bound does not apply"
+                    ),
+                )
+            )
+        else:
+            out.append(
+                RoundingBound(
+                    array=array,
+                    kind=kind,
+                    precision=dtype_name,
+                    digits=digits,
+                    unit=unit,
+                    terms=terms_text,
+                    expression=expr,
+                    theorem=theorem,
+                    applies=True,
+                )
+            )
+    return tuple(out)
+
+
+@dataclass(frozen=True)
 class Verdict:
     """What Lean says of one step.
 
@@ -1208,6 +1507,7 @@ class Verdict:
     reason: str = ""
     certificate: Certificate | None = None
     seconds: float = 0.0
+    rounding_bounds: tuple[RoundingBound, ...] = ()
 
     @property
     def certified(self) -> bool:
@@ -1225,7 +1525,10 @@ class Verdict:
                 f" in exact arithmetic, since the sum in {', '.join(self.exact)} is "
                 "regrouped; in floating point it may round otherwise"
             )
-        return said + (f", {self.reason}" if self.reason else "")
+        said += f", {self.reason}" if self.reason else ""
+        for bound in self.rounding_bounds:
+            said += f"\n    {bound}"
+        return said
 
 
 def check(certificate: Certificate, *, timeout: float = 600) -> Verdict:
@@ -1273,6 +1576,7 @@ class Certified:
     name: str
     sizes: tuple[str, ...]
     steps: tuple[Verdict, ...]
+    rounding_bounds: tuple[RoundingBound, ...] = ()
 
     @property
     def certified(self) -> bool:
@@ -1288,6 +1592,14 @@ class Certified:
         sizes = ", ".join(self.sizes)
         said = [f"{self.name}, for all sizes" + (f" {sizes}" if sizes else "")]
         said += [f"  {step}" for step in self.steps]
+        step_bound_arrays = {
+            bound.array for step in self.steps for bound in step.rounding_bounds
+        }
+        extra_bounds = [
+            b for b in self.rounding_bounds if b.array not in step_bound_arrays
+        ]
+        for bound in extra_bounds:
+            said.append(f"  {bound}")
         if not self.steps:
             said.append("  no step was taken")
         elif self.certified:
@@ -1300,23 +1612,35 @@ class Certified:
         return "\n".join(said)
 
 
-def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
+def certify(
+    schedule: Schedule,
+    *,
+    timeout: float = 600,
+    flags: Sequence[str] | str = (),
+) -> Certified:
     """The certificate of each step of ``schedule``, and what Lean says of it."""
     verdicts: list[Verdict] = []
-
-    def one(step: str, write: Any) -> None:
-        try:
-            certificate = write()
-        except (NoRule, NotExpressible) as exc:
-            verdicts.append(Verdict(step, "not certified", str(exc)))
-        else:
-            verdicts.append(check(certificate, timeout=timeout))
 
     made = []
     term: Term | None = schedule._term
     while term is not None and (evidence := evidence_of(term)) is not None:
         made.append((term, evidence))
         term = evidence.source
+    origin_term: Term = term if term is not None else schedule._term
+
+    def one(step: str, write: Any, ref_term: Term) -> None:
+        try:
+            certificate = write()
+        except (NoRule, NotExpressible) as exc:
+            verdicts.append(Verdict(step, "not certified", str(exc)))
+        else:
+            verdict = check(certificate, timeout=timeout)
+            if verdict.exact:
+                bounds = _rounding_bounds_for(ref_term, verdict.exact, flags)
+                if bounds:
+                    verdict = dataclasses.replace(verdict, rounding_bounds=bounds)
+            verdicts.append(verdict)
+
     for new, evidence in reversed(made):
         if evidence.record is None:
             verdicts.append(Verdict(
@@ -1325,7 +1649,7 @@ def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
             ))
             continue
         old, record = evidence.source, evidence.record
-        one(record.step, lambda: written(old, new, record))  # noqa: B023
+        one(record.step, lambda: written(old, new, record), old)  # noqa: B023
     if schedule._precision_report is not None:  # a kernel of its own, with no record
         verdicts.append(Verdict(
             "precision", "not certified",
@@ -1353,12 +1677,46 @@ def certify(schedule: Schedule, *, timeout: float = 600) -> Certified:
                 assumptions=schedule._assumptions,
             )
 
-        one(_loop_text(schedule, steps), write)
+        one(_loop_text(schedule, steps), write, origin_term)
     verdicts += [
         Verdict(text, "not certified", f"no rule covers {name}: {NO_RULE[name]}")
         for name, text in every if name in _STORAGE_STEPS
     ]
-    return Certified(schedule._term.name, tuple(schedule._term.sizes), tuple(verdicts))
+    # Collect rounding bounds from certified exact steps plus any schedule-level
+    # reassociated sums (such as split_reduce, parallel_reduce, or vectorize).
+    all_bounds: list[RoundingBound] = [
+        bound for verdict in verdicts for bound in verdict.rounding_bounds
+    ]
+    covered = {bound.array for bound in all_bounds}
+    regrouped_arrays: list[str] = list(sorted(schedule._reassoc))
+    for new_term, evidence in reversed(made):
+        record = evidence.record
+        if record is None:
+            continue
+        if not record.step.startswith((
+            "split(", "split_reduce(", "parallel_reduce(", "running(", "vectorize("
+        )):
+            continue
+        old_stmts = {s.id: s for s in evidence.source.stmts}
+        for _name, said in record.stmts:
+            if isinstance(said, Added):
+                continue
+            for origin in said:
+                if origin.law.kind in ("reassociated", "decided"):
+                    src_stmt = old_stmts.get(origin.stmt)
+                    if src_stmt is not None:
+                        regrouped_arrays.append(src_stmt.assignee.array)
+    extra_arrays = [
+        arr for arr in dict.fromkeys(regrouped_arrays) if arr not in covered
+    ]
+    if extra_arrays:
+        all_bounds.extend(_rounding_bounds_for(origin_term, extra_arrays, flags))
+    return Certified(
+        schedule._term.name,
+        tuple(schedule._term.sizes),
+        tuple(verdicts),
+        rounding_bounds=tuple(all_bounds),
+    )
 
 
 # }}}

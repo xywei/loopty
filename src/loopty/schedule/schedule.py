@@ -4352,13 +4352,25 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         )
         # Attribution costs one isl question per dependence, and is only needed
         # to explain a refusal, so it is asked only when there is one to explain.
-        bad = None if overall.ok else self._first_violation(schedule, deps)
+        violated_value = False
+        if overall.ok:
+            bad = None
+        else:
+            from loopty.schedule.nest import settled_nest_of
+
+            val_order = settled_nest_of(self._term).value_order
+            if val_order is not None and schedule is not None:
+                val_verdict = isl_oracle.is_monotone(schedule, val_order)
+                violated_value = not val_verdict.ok
+            bad = self._first_violation(schedule, deps)
         refused = bad is not None or not overall.ok
         refusal = None if bad is None else (bad[0], bad[1])
         witness = overall.witness if bad is None else bad[1]
         detail = overall.detail if bad is None else bad[2]
         if bad is not None:
-            message = self._render_violation(text, *bad, step=recipe[0])
+            message = self._render_violation(
+                text, *bad, step=recipe[0], violated_value=violated_value
+            )
         elif refused:
             message = f"{text} illegal: {overall.detail}"
         else:
@@ -4919,7 +4931,25 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                         else "different iterations run in no order"
                     )
                 )
-                detail = f"{reason}. On {draft.show(name)}, {why}"
+                storage_note = ""
+                if (
+                    dep is not None
+                    and not lost
+                    and dep.window is None
+                    and dep.kind in ("war", "waw")
+                ):
+                    from loopty.schedule.nest import settled_nest_of
+                    from loopty.schedule.values import storage_refusal_hint
+
+                    val_order = settled_nest_of(self._term).value_order
+                    has_val = (
+                        val_order is not None
+                        and not val_order.intersect(siblings).is_empty()
+                    )
+                    storage_note = storage_refusal_hint(
+                        self, dep, violated_value=has_val
+                    )
+                detail = f"{reason}. On {draft.show(name)}, {why}{storage_note}"
                 message = f"{text} illegal: {detail}"
                 raise IllegalCast(
                     message,
@@ -5384,6 +5414,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         _: str,
         found: Any = None,
         step: str = "",
+        *,
+        violated_value: bool = True,
     ) -> str:
         """The rejection message: which instance, which cell, which way round."""
         if not witness:  # pragma: no cover - a violation always has a witness
@@ -5415,9 +5447,16 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         first, second = self._named(
             (source_id, source_coords), (sink_id, sink_coords)
         )
+        storage_note = ""
+        if not violated_value and dep.kind in ("war", "waw"):
+            from loopty.schedule.values import storage_refusal_hint
+
+            storage_note = storage_refusal_hint(
+                self, dep, violated_value=violated_value
+            )
         return (
             f"{text} illegal: {first} {source_verb} {cell}, {sink_verb} by "
-            f"{second}, scheduled earlier{at}{note}"
+            f"{second}, scheduled earlier{at}{note}{storage_note}"
         )
 
     def _cell_and_sizes(
@@ -5753,9 +5792,24 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             )
         if window is not None and window.scratchpad:
             why = "scratchpad transfers between work items require synchronization"
+        storage_note = ""
+        if dep.window is None and dep.kind in ("war", "waw"):
+            from loopty.schedule.nest import settled_nest_of
+            from loopty.schedule.values import storage_refusal_hint
+
+            val_order = settled_nest_of(self._term).value_order
+            has_val = (
+                val_order is not None
+                and not val_order.intersect(
+                    _apart(reindex, work.spread[axis])
+                ).is_empty()
+            )
+            storage_note = storage_refusal_hint(
+                self, dep, violated_value=has_val
+            )
         message = (
             f"{text} illegal: {pair} on another work item{at}: {how}, and {why}"
-            f"{note}{''.join(hints)}"
+            f"{note}{storage_note}{''.join(hints)}"
         )
         detail = (
             f"a {dep.kind} dependence on {dep.array} joins two work items of {axis}"
@@ -6234,15 +6288,47 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             require_disjoint=require_disjoint,
         )
 
-    def certify(self, *, timeout: float = 600) -> Any:
+    def minimal_order(self) -> Any:
+        """The minimal order the mathematics requires, separated from storage reuse.
+
+        Always computed on the kernel as written (before loop steps). Print the
+        result to see which pairs are required by values, which come only from
+        storage reuse (with ``sched.rename(...)`` hints), and which loops are free.
+        """
+        from loopty.schedule.values import minimal_order
+
+        return minimal_order(self)
+
+    def rename(
+        self,
+        array: Any,
+        *,
+        along: Any = None,
+        name: str | None = None,
+    ) -> Schedule:
+        """Give reused storage of ``array`` its own array (checked by ISL).
+
+        Works on scratch arrays (splitting disjoint writes or expanding along an
+        enclosing loop via ``along=``) and on output parameters whose earlier
+        values are only used inside (keeping the parameter's final values intact).
+        """
+        from loopty.schedule.values import rename_schedule
+
+        return rename_schedule(self, array, along=along, name=name)
+
+    def certify(
+        self, *, timeout: float = 600, flags: Sequence[str] = ()
+    ) -> Any:
         """What Lean proves of this schedule for all sizes, one verdict a step.
 
-        Nothing else calls this, so a build does not wait for Lean. See
+        Nothing else calls this, so a build does not wait for Lean. ``flags``
+        names any extra compiler flags (such as ``"-ffast-math"``) so rounding
+        bounds can report when a flag breaks the standard rounding model. See
         :mod:`loopty.schedule.certificate`.
         """
         from loopty.schedule.certificate import certify
 
-        return certify(self, timeout=timeout)
+        return certify(self, timeout=timeout, flags=flags)
 
     def roofline(
         self,

@@ -299,6 +299,7 @@ STEPS: dict[str, Step] = {
         *_each_loop("s.tile_sums({loop}, 4).parallel({loop}.outer)")(x),
     ],
     "reorder": _each_pair("s.reorder({b}, {a})"),
+    "rename": _own("s.rename({a})"),
     "retarget": _each_loop("s.split({loop}, {w}).retarget('opencl').retarget('c')"),
     "ring_buffer": _rings,
     "rewrite": lambda x: [
@@ -413,9 +414,10 @@ NOT_TRIED: dict[str, str] = {
         (
             "artifact_facts", "certify", "check_contracts", "cross_check",
             "distribute_mpi", "enforce_contracts", "example", "explain",
-            "fact_id", "facts", "listing", "precision_report", "profile",
-            "prove_value", "require_buildable", "roofline", "scheduled_facts",
-            "storage_facts", "store", "suggest_optimizations",
+            "fact_id", "facts", "listing", "minimal_order", "precision_report",
+            "profile", "prove_value", "require_buildable", "roofline",
+            "scheduled_facts", "storage_facts", "store",
+            "suggest_optimizations",
         ),
         _READS,
     ),

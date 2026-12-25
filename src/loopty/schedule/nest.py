@@ -187,6 +187,37 @@ class Nest:
         return _within_instances(self.term, self.layout, self.instances, self.params)
 
     @cached_property
+    def value_deps(self) -> tuple[_Dep, ...]:
+        """Minimal value-flow dependences (each read after the store it reads)."""
+        from loopty.schedule.values import value_dependences
+
+        return value_dependences(self)
+
+    @cached_property
+    def storage_deps(self) -> tuple[_Dep, ...]:
+        """Storage-reuse dependences (WAR and WAW)."""
+        from loopty.schedule.values import storage_dependences
+
+        return storage_dependences(self)
+
+    @cached_property
+    def value_order(self) -> isl.Map | None:
+        """Union of minimal value-flow dependences, or ``None`` when there are none."""
+        return _union(dep.relation for dep in self.value_deps)
+
+    @cached_property
+    def storage_order(self) -> isl.Map | None:
+        """Storage-reuse pairs not already ordered by :attr:`value_order`."""
+        sto = _union(dep.relation for dep in self.storage_deps)
+        if sto is None:
+            return None
+        val = self.value_order
+        if val is None:
+            return sto
+        left = sto.subtract(val).coalesce()
+        return None if left.is_empty() else left
+
+    @cached_property
     def checked(self) -> tuple[isl.Map | None, str]:
         """All dependences, those :mod:`loopty.ir.flow` finds too, and a note."""
         return _cross_check(self.term, _union(dep.relation for dep in self.deps))

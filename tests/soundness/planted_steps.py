@@ -293,6 +293,15 @@ PLANTED: dict[str, Pair] = {
             also="B",
         ), "s.rewrite(k.Y, by=two_passes, keep=('V',))", "illegal",
     ),
+    "rename": Pair(
+        "t", "y", _kernel(
+            "t: Arr[Fin[n], Real]",
+            "for i in Fin[n]:", "    t[i] = 2.0 * x[i]",
+            "for i in Fin[n]:", "    y[i] = t[i] + 1.0",
+            "for i in Fin[n]:", "    t[i] = 3.0 * x[i]",
+            "for i in Fin[n]:", "    z[i] = t[i] + 2.0",
+        ), "s.rename(k.@@)", "illegal",
+    ),
     "ring_buffer": Pair(
         "j - 1", "0", _kernel(
             "u: Arr[Fin[n], Real]", "for i in Fin[1]:", "    for j in Fin[n]:",
@@ -409,8 +418,9 @@ NO_BUG_TO_PLANT: dict[str, str] = {
         (
             "artifact_facts", "cross_check",
             "example", "explain", "fact_id", "facts", "listing",
-            "precision_report", "profile", "prove_value", "roofline", "scheduled_facts",
-            "storage_facts", "suggest_optimizations",
+            "minimal_order", "precision_report", "profile", "prove_value",
+            "roofline", "scheduled_facts", "storage_facts",
+            "suggest_optimizations",
         ),
         _READS,
     ),

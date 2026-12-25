@@ -39,6 +39,7 @@ _SUBMODULES = frozenset(
         "tabulate",
         "term_ops",
         "transforms",
+        "values",
         "waterfall",
     }
 )
