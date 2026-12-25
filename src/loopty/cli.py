@@ -126,9 +126,10 @@ def _function_parameter(kernel: Any) -> str | None:
 
 def _retargeted(schedules: list, target: str) -> tuple[list, int]:
     """Rebuild every schedule for ``target``, keeping the ones that survive."""
-    from loopty.backends.lower import pyopencl_installed
+    from loopty.backends.protocol import get_backend
     from loopty.schedule import IllegalCast, UnbuildableSchedule
 
+    backend = get_backend(target)
     out: list = []
     failures = 0
     for schedule in schedules:
@@ -136,10 +137,10 @@ def _retargeted(schedules: list, target: str) -> tuple[list, int]:
             out.append(schedule)
             continue
         try:
-            if target == "opencl" and not pyopencl_installed():
-                raise ImportError(
-                    "running on a device needs pyopencl, which is not installed"
-                )
+            if backend.caps.requires_queue:
+                avail, reason = backend.is_available()
+                if not avail:
+                    raise ImportError(reason)
             out.append(schedule.retarget(target))
         except (
             UnbuildableSchedule,
@@ -354,7 +355,7 @@ class RunVerb:
         from lanky.plugins import registry
 
         from loopty.backends.executor import LoopyExecutor, differences, emit_code
-        from loopty.backends.lower import pyopencl_installed
+        from loopty.backends.protocol import get_backend
         from loopty.ir.trace import TraceError
         from loopty.schedule import Schedule, definition_of
         from loopty.verify.obligations import prove
@@ -379,11 +380,13 @@ class RunVerb:
                 )
                 continue
             try:
-                if target == "opencl" and not pyopencl_installed():
-                    raise ImportError(
-                        "running on a device needs pyopencl, which is not installed"
-                    )
-                schedules.append(Schedule(kernel, target=target or "c"))
+                eff_target = target or "c"
+                backend = get_backend(eff_target)
+                if backend.caps.requires_queue:
+                    avail, reason = backend.is_available()
+                    if not avail:
+                        raise ImportError(reason)
+                schedules.append(Schedule(kernel, target=eff_target))
             except (TypeError, ValueError, ImportError, TraceError) as exc:
                 print(
                     f"cannot schedule {_name_of(kernel)} for {target or 'c'}: "
@@ -420,19 +423,22 @@ class RunVerb:
             if not ok:
                 print(f"  not buildable for the {schedule.target} target: {reason}")
                 continue
-            if schedule.target == "opencl" and not pyopencl_installed():
-                if args.emit_code:
-                    try:
-                        print(emit_code(schedule))
-                    except Exception as exc:  # noqa: BLE001
-                        print(f"  {type(exc).__name__}: {exc}")
-                        failures += 1
-                        continue
-                print(
-                    "  not run here: running on a device needs pyopencl, which "
-                    "is not installed; its facts are checked all the same"
-                )
-                continue
+            sched_backend = get_backend(schedule.target)
+            if sched_backend.caps.requires_queue:
+                avail, avail_reason = sched_backend.is_available()
+                if not avail:
+                    if args.emit_code:
+                        try:
+                            print(emit_code(schedule))
+                        except Exception as exc:  # noqa: BLE001
+                            print(f"  {type(exc).__name__}: {exc}")
+                            failures += 1
+                            continue
+                    print(
+                        f"  not run here: {avail_reason}; "
+                        "its facts are checked all the same"
+                    )
+                    continue
             try:
                 if args.emit_code:
                     print(emit_code(schedule))

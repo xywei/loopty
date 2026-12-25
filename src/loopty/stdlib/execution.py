@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 
+from loopty.backends.protocol import get_target_caps
 from loopty.ir.flow import statement_accesses
 from loopty.pipeline.effects import Event
 from loopty.pipeline.execution import ExecutionPlan
@@ -49,7 +50,7 @@ def host(calls: Mapping[str, Schedule | LaunchPlan | Callable]):
             call = bindings[event.name]
             if isinstance(call, Schedule | LaunchPlan):
                 schedule = _schedule_of(call)
-                if schedule.target != "c":
+                if not get_target_caps(schedule.target).host_callable:
                     raise ValueError("host requires a C schedule")
                 actual = call_event(event.name, event.agent, schedule)
                 if set(actual.reads) != set(event.reads) or set(actual.writes) != set(
@@ -189,7 +190,7 @@ def evaluate(computation, /, **inputs) -> np.ndarray:
         from loopty.stdlib.distributed import _evaluate
 
         return _evaluate(computation, inputs.pop("workers"), inputs)
-    if s.target != "c":
+    if not get_target_caps(s.target).host_callable:
         raise ValueError("evaluate needs a C schedule")
     effects = call_event("evaluate", "host", s)
     if len(effects.writes) != 1 or effects.writes[0] in effects.reads:

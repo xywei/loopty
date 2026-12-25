@@ -25,13 +25,28 @@ _SUBMODULES = frozenset(
         "lower",
         "native_c",
         "opencl_vec",
+        "protocol",
         "targets",
         "toolchain",
         "wasm",
     }
 )
 
-__all__ = sorted(_SUBMODULES)
+_PROTOCOL_EXPORTS = frozenset(
+    {
+        "Backend",
+        "BackendRegistry",
+        "DEFAULT_REGISTRY",
+        "TargetCaps",
+        "get_backend",
+        "get_target_caps",
+        "is_target_available",
+        "list_targets",
+        "register_backend",
+    }
+)
+
+__all__ = sorted(_SUBMODULES | _PROTOCOL_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
@@ -39,4 +54,9 @@ def __getattr__(name: str) -> Any:
         mod = importlib.import_module(f"loopty.backends.{name}")
         globals()[name] = mod
         return mod
+    if name in _PROTOCOL_EXPORTS:
+        mod = importlib.import_module("loopty.backends.protocol")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

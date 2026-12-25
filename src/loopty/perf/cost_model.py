@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.protocol import get_target_caps
 from loopty.perf.roofline import (
     _PROFILE_ALIASES,
     HARDWARE_PROFILES,
@@ -213,10 +214,11 @@ def resolve_device_profile(
     if isinstance(device, str):
         return DeviceProfile.preset(device)
     if device is None:
+        caps = get_target_caps(target)
         return DeviceProfile.preset(
             "wasm_simd128"
-            if target == "wasm"
-            else ("generic_cpu" if target == "c" else "generic_gpu")
+            if caps.is_wasm
+            else ("generic_cpu" if caps.is_cpu else "generic_gpu")
         )
     return DeviceProfile.from_opencl_device(device)
 
@@ -1161,7 +1163,7 @@ def _resolve_wg_size(
             if isinstance(tag, LocalInameTag):
                 local_by_axis.setdefault(tag.axis, []).append(name)
     if not local_by_axis:
-        return 1 if (device.kind == "gpu" and target in ("opencl", "cuda")) else None
+        return 1 if (device.kind == "gpu" and get_target_caps(target).is_gpu) else None
 
     try:
         _g, local_dims = sub.get_grid_size_upper_bounds_as_exprs(t_unit.callables_table)
@@ -1257,7 +1259,7 @@ def analyze_tunit(
         )
         if sub_wg is not None:
             wg_sizes.append(sub_wg)
-        elif profile.kind == "gpu" and target in ("opencl", "cuda"):
+        elif profile.kind == "gpu" and get_target_caps(target).is_gpu:
             any_sym_wg = True
 
         sub_regs = 8
@@ -2256,7 +2258,7 @@ def emit_perf_warnings_for_kernel(
     stacklevel: int = 3,
 ) -> CostModelReport | None:
     """Run fast static analysis once per compiled GPU core and warn on high cliffs."""
-    if _perf_warnings_disabled() or target not in ("opencl", "cuda"):
+    if _perf_warnings_disabled() or not get_target_caps(target).is_gpu:
         return None
     try:
         profile = resolve_device_profile(device, target=target)

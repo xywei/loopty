@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from loopty.backends.protocol import get_target_caps
 from loopty.ir.handles import Handle
 from loopty.stdlib._common import check_int, check_ints
 from loopty.stdlib.contracts import Trial, _trial
@@ -258,7 +259,7 @@ def tile_2d_local(
     local_b: bool = True,
 ) -> Schedule:
     """Apply verified 2D ``__local`` K-tiled GEMM/reduction scheduling on OpenCL."""
-    if schedule.target != "opencl":
+    if not get_target_caps(schedule.target).requires_queue:
         raise ValueError(
             "tile_2d_local requires an OpenCL schedule (target='opencl')"
         )
@@ -389,7 +390,8 @@ def outer_product_tile(
             "outer_product_tile expects on_spill to be 'warn', 'refuse' or 'shrink', "
             f"got {on_spill!r}"
         )
-    if schedule.target not in ("opencl", "cuda"):
+    caps = get_target_caps(schedule.target)
+    if not caps.is_gpu:
         raise ValueError(
             "outer_product_tile requires target='opencl' or target='cuda', "
             f"got {schedule.target!r}"
@@ -410,7 +412,7 @@ def outer_product_tile(
                 "outer_product_tile expects vec_width in (2, 4, 8, 16) or None, "
                 f"got {vec_width!r}"
             )
-        if schedule.target != "opencl":
+        if not (caps.is_gpu and caps.supports_simd):
             raise ValueError("outer_product_tile vec_width requires target='opencl'")
         if tile_n % vec_width != 0:
             raise ValueError(
