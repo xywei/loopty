@@ -170,17 +170,6 @@ class _Downward:
         return bound - 1 - step
 
 
-def _walk_backwards(self: FinType) -> Any:
-    if not isinstance(self.bound, Integral):
-        raise TypeError(f"{self} has no last point: its bound is symbolic")
-    return reversed(range(self.bound))
-
-
-if not hasattr(FinType, "__reversed__"):
-    # lanky up to 0.11. A subclass here will not do: lanky asks for FinType itself.
-    FinType.__reversed__ = _walk_backwards  # type: ignore[attr-defined]
-
-
 class _UnrolledFin(FinType):
     """``Fin[4]`` written in a kernel body: Python walks its points.
 

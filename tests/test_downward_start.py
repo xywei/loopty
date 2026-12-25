@@ -234,19 +234,11 @@ def test_numbers_are_said_rounded_to_the_safe_side(x, up: bool, text: str) -> No
     assert downward._say(x, up) == text
 
 
-def test_the_rule_is_proved_or_said_to_be_assumed(monkeypatch) -> None:
-    from lanky import known
-
+def test_the_rule_is_proved() -> None:
     found = downward_start(step, last=8, tol=1e-15, bound=1, z2=(0, 4))
-    if hasattr(known, "downward_recurrence_start"):
-        assert found.evidence.startswith("proved in Lean")
-        monkeypatch.delattr(known, "downward_recurrence_start")
-    downward._evidence.cache_clear()
-    try:
-        assert found.evidence.startswith("assumed. The lanky installed here")
-        assert "rule: assumed" in str(found)
-    finally:
-        downward._evidence.cache_clear()
+    said = "proved in Lean, lanky.known.downward_recurrence_start"
+    assert found.evidence == said
+    assert f"rule: {said}" in str(found)
 
 
 # {{{ the kernel of the page

@@ -263,8 +263,7 @@ def test_check_is_an_alias_of_lanky_check(capsys) -> None:
     assert printed == capsys.readouterr().out
 
 
-def test_check_prints_the_table_of_the_ledger_on_every_lanky(capsys) -> None:
-    # lanky 0.11 prints the table always, and a later one with --table
+def test_check_prints_the_table_of_the_ledger(capsys) -> None:
     path = str(KERNELS / "spmv_min.py")
     assert main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out

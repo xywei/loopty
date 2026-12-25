@@ -48,22 +48,16 @@ $ uv run loopty check --table examples/spmv.py   # the ledger: every obligation 
 $ uv run loopty run examples/spmv.py       # through loopy onto the C target, compared
 ```
 
-`uv run` is for a checkout made for work on loopty, with lanky cloned beside
-it, which `[tool.uv.sources]` resolves it from (the README's
-[Install](../README.md#install)). In a clone of a release's tag, with loopty
-and lanky installed from PyPI as the README's [Run it](../README.md#run-it)
-says, the commands are the same without `uv run`: `python
-examples/spmv.py`, `lanky check examples/spmv.py` and `loopty run
-examples/spmv.py`. There, `uv run` stops at once, with `Distribution not
-found at: file:///.../lanky`, since no lanky is beside the clone.
+`uv run` uses the environment that `uv sync --group dev` makes, with the Lanky
+release of `uv.lock`. If you installed Loopty with pip, the commands are the same
+without `uv run` (the README's [Run it](../README.md#run-it)).
 
-The transcripts below are made as CI makes them: with the Lanky checkout beside this
-one, with its `cas` extra, sympy, which "Run it" installs, and without Lean. A
-`WITHOUT LEAN` line under a ledger names the rows Lean would prove. The newest Lanky
-settles a few rows that Lanky 0.11 does not.
+The transcripts below are made as CI makes them: with that Lanky, with its `cas`
+extra, sympy, which the development group installs, and without Lean. A
+`WITHOUT LEAN` line under a ledger names the rows Lean would prove.
 
-`loopty check` is `lanky check`. `--table` prints all facts in a table. A Lanky newer
-than 0.11 prints one plain sentence for each fact without it.
+`loopty check` is `lanky check`. It prints one plain sentence for each fact. With
+`--table` it prints every fact in a table.
 
 `lanky check` exits non-zero if any fact is refuted, and `loopty run` exits
 non-zero if a compiled run disagrees with the native one, so both are usable in
@@ -3065,8 +3059,7 @@ mesh. With Mathlib the first and the last are proved; the element's mass,
 stated of the rule's tables, reads `tested`, since lanky's ladder proves each
 of its nine equations alone and not the nine together (lanky#180). The
 transcripts below have no Lean: lanky's exact arithmetic with polynomials decides that the
-rule is exact on quadratics (Lanky 0.11 leaves this to sympy, `decided (heuristic)` by
-`cas`), and the other two read `tested`.
+rule is exact on quadratics, and the other two read `tested`.
 
 `mass_ffc` promises the element's mass in closed form, `|J| (1 + delta_jk) /
 24`, by `element_mass`, which it cites (`@kernel(uses=[element_mass])`). The

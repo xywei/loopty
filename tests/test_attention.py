@@ -1037,11 +1037,11 @@ def test_the_ledger_tells_the_story_and_nothing_is_refuted(attention):
     }
     for row in STORY:
         assert row in rows, row
-    # The rows of the facts it applies are lanky's. Lanky 0.11 tests those facts
-    # without Lean, and a later lanky has them proved when it is released.
+    # The rows of the two facts it applies are lanky's: each is proved when lanky
+    # is released, and its term is tested.
     library = [fact for fact in facts if fact["where"].startswith("lanky.known")]
-    assert len(library) == 4
-    assert {fact["status"] for fact in library} <= {"tested", "proved"}
+    counted = Counter(fact["status"] for fact in library)
+    assert counted == {"proved": 2, "tested": 2}
     statuses = Counter(fact["status"] for fact in facts if fact not in library)
     assert statuses == COUNTS, statuses
     # nothing rests on a fact of another file that this ledger does not hold

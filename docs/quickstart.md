@@ -13,18 +13,17 @@ notation as you go.
 
 For a project of your own, install Loopty with `pip install loopty`. See
 [Install](../README.md#install) for dependencies and compiler requirements.
-To follow this guide, clone both repositories side by side.
+To follow this guide, clone the repository.
 
 ```sh
-git clone https://github.com/xywei/lanky.git       # next to this checkout
 git clone https://github.com/xywei/loopty.git
 cd loopty
 uv sync --group dev
 ```
 
-Loopty looks for Lanky in `../lanky`. If you are using a release checkout
-with both libraries installed from PyPI, follow the README's
-[Run it](../README.md#run-it) instructions and omit `uv run` below.
+`uv sync` installs Lanky from PyPI. If you installed Loopty with pip and use a
+checkout of its release, follow the README's [Run it](../README.md#run-it)
+instructions and omit `uv run` below.
 
 The [output checker](../scripts/refresh_example_outputs.py) runs in CI
 and checks each single-command console block against actual output.
@@ -141,6 +140,23 @@ row per work group, is the schedule for this shape that does build and did run.
 ### Check it
 
 ```console
+$ uv run lanky check examples/spmv.py
+...
+scan_monotone is not proved: true at all 200 points tried here.
+spmv (y[r] is in bounds for every instance of y[r] = reduce_sum(...) (spmv.py:114)) holds: isl decided it.
+...
+spmv (x[col[r, j]] is in bounds by type (col[r, j] : Fin(m))) holds: type decided it.
+...
+spmv (distinct instances of y[r] = reduce_sum(...) (spmv.py:114) write distinct cells of y) holds: isl decided it.
+...
+spmv (the traced term computes what the body computes) is not proved: it was only tried on numbers.
+...
+```
+
+There is one line for each fact. isl is a library that decides questions about whole
+numbers. Add `--table` to see the same facts in a table, with file and line:
+
+```console
 $ uv run loopty check --table examples/spmv.py
 STATUS   BY             WHERE        OWNER          STATEMENT
 -------  -------------  -----------  -------------  ---------------------------------------------------------------------------------------------------
@@ -182,9 +198,6 @@ tested   interpreter    spmv.py:117  solve          the traced term computes wha
 
 WITHOUT LEAN: scan_monotone and 18 more rows are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 ```
-
-`--table` prints the table of every fact. A Lanky newer than 0.11 prints one plain
-sentence for each fact without it. Lanky 0.11 always prints the table.
 
 Read the `BY` column.
 
@@ -479,9 +492,6 @@ hits[i] = reduce_sum(1.0 if abs(x[i] - nodes[j]) < tol else 0.0 for j in nodes.d
 The trace runs the term both ways and joins the two sums into one whose term
 chooses between them; `min(a, b)` and an `if` in a helper the term calls work
 the same way. Each such condition doubles the runs, as one in the body does.
-This needs a lanky that tells a generator's `if` clause from the term's own
-questions (`lanky.terms.asked_by_if_clause`); with an older one the trace
-refuses the branch and says what to write instead.
 
 The dependences are the classic pair, `(1, 1)` and `(1, -1)`. A rectangular tile
 of the `(t, i)` nest cuts both.
@@ -660,8 +670,7 @@ isl decides, for every size, that each row is an interval with ends that are one
 expression of the sizes and the indices before. Exact arithmetic with polynomials
 decides that each row starts where the one before it ends. That such rows use every
 place of the buffer once is a theorem about all row starts, `rows_covered_once` in
-Lanky's library after 0.11.0; with an older Lanky it is a short argument by induction
-that no program checked. A domain without such rows, a band cut off at both corners or
+`lanky.known`, proved in Lean. A domain without such rows, a band cut off at both corners or
 a union of pieces, keeps the table of row starts that `pack` used before, filled when
 the kernel is called. `Schedule.compile_c` does not fill that table, and works with the
 formula alone.
