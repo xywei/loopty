@@ -169,6 +169,22 @@ def _mpi_domain_partition(wrong: bool) -> list:
     return [part.fact]
 
 
+def _mpi_nd_domain_partition(wrong: bool) -> list:
+    from loopty.pipeline.mpi_nd import (
+        CartesianProcessGrid,
+        DomainDecompositionND,
+    )
+
+    middle = 6 if wrong else 8
+    decomp = DomainDecompositionND(
+        (16, 16),
+        CartesianProcessGrid((2, 2)),
+        halo=1,
+        axis_splits=[[(0, 8), (middle, 16)], [(0, 8), (8, 16)]],
+    )
+    return [decomp.fact]
+
+
 def _mpi_csr_halo_partition(wrong: bool) -> list:
     from loopty.pipeline.mpi import (
         CSRRankHalo,
@@ -458,6 +474,7 @@ PLANTED: dict[str, Case] = {
     "monotone": _of_step("affine"),
     "mpi-csr-halo-partition": _mpi_csr_halo_partition,
     "mpi-domain-partition": _mpi_domain_partition,
+    "mpi-nd-domain-partition": _mpi_nd_domain_partition,
     "no-clobber": _of_step("contract"),
     "nonempty": _of_kernel(
         "n", "i", "for i in Fin[n]:", "    y[i] = reduce_max(x[j] for j in Fin[@@])",
