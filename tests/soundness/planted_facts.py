@@ -513,7 +513,6 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "gauss-rule-exactness",
         "hermitian-symmetry-dft", "hermitian-symmetry-two-real-dft",
         "horner-synthetic-division", "olver-truncation-bound", "qr-conditioning-rescue",
-        "rounding-bound",
         "semiring-homomorphism", "sequence-acceleration", "shewchuk-eft-sign",
         "singularity-subtraction-identity",
     ), _FIXED),
@@ -525,9 +524,18 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "split-complex", "split-complex-cells", "tabulation-bound",
         "waterfall-disjoint",
     ), _CHECKED),
+    "claim":
+        "a question to Lanky about a polynomial that loopty made; no ledger keeps it, "
+        "and test_approx_calls asks it with a changed polynomial",
+    "rounding-bound":
+        "assumed from a paper, or worked out from the numbers of a polynomial that "
+        "loopty made; test_approx_calls changes those numbers",
     "derive-bound":
         "intervals decide it for a function loopty knows; for a caller's function it "
         "is tested or assumed, so nothing a caller gives makes a decided one false",
+    "packed-rows":
+        "made only where the formula was decided; test_packed_triangles.py plants a "
+        "wrong sum of the rows, and the array then keeps its table of row starts",
     "golub-welsch-gauss-rule":
         "the weights are h(0)/p0^2 times the squares of a unit vector, so they add up "
         "to that for every family; what the rule integrates is gauss-rule-exactness",

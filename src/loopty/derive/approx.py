@@ -1104,6 +1104,35 @@ def _resolve_approx_func(
     raise DerivationError(f"func must be a function name or callable, got {func!r}")
 
 
+def _refuse_a_call_inside(term: Any, stmt: Any, func: Any, method: str) -> None:
+    """Refuse to replace a whole statement that calls ``func`` somewhere inside.
+
+    The polynomial would be put in place of the statement, and be wrong everywhere.
+    """
+    if not isinstance(func, str):
+        return
+    found: list[Any] = []
+
+    def look(node: Any) -> Any:
+        if _is_call(node, func):
+            found.append(node)
+        return node
+
+    _walk_bottom_up(stmt.expr, look)
+    if found:
+        from loopty.derive.approx_calls import CALLS
+
+        instead = (
+            f'derive({term.name}).approximate("{func}", tol, domain=(low, high))'
+            if func in CALLS
+            else f"a statement of its own for {func}(...)"
+        )
+        raise DerivationError(
+            f"{method}: {stmt.assignee.array} is a formula with {func}(...) inside, "
+            f"and this step replaces whole statements. Use {instead}"
+        )
+
+
 #: How many points stand in for a domain, for a callable without an enclosure.
 _SAMPLES = 4097
 
@@ -1348,6 +1377,9 @@ def minimax_approx(
             )
 
     stmt = term.stmts[match_idx]
+    if arg_expr is stmt.expr:
+        for held in term.stmts:
+            _refuse_a_call_inside(term, held, func, "minimax_approx")
     out_typ = term.array_types[stmt.assignee.array]
     dtype = out_typ.dtype
     u, dtype_label, _ = _dtype_info(dtype)
@@ -1681,6 +1713,9 @@ def pade_approx(
             )
 
     stmt = term.stmts[match_idx]
+    if arg_expr is stmt.expr:
+        for held in term.stmts:
+            _refuse_a_call_inside(term, held, func, "pade_approx")
     out_typ = term.array_types[stmt.assignee.array]
     dtype = out_typ.dtype
     u, dtype_label, _ = _dtype_info(dtype)

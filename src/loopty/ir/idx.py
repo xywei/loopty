@@ -118,23 +118,34 @@ class _TracedFin(FinType):
         finally:
             tracer.leave_loop(owner, frame)
 
-
-class _LoopFin(_TracedFin):
-    """``Fin.loop(n)``: a loop in the kernel, which may also run downward."""
-
     def __reversed__(self):
         """``n - 1, ..., 0``. The loop counts its steps up, as every loop does."""
-        from loopty.ir.trace import current_tracer
-
-        if current_tracer() is None:
-            return iter(range(self.bound)[::-1])
+        if _open_tracer() is None:
+            return reversed(range(self.bound))
         return _Downward(self)
 
 
-class _Downward:
-    """The iterator of ``reversed(Fin.loop(n))`` in a trace: one generic point."""
+class _LoopFin(_TracedFin):
+    """``Fin.loop(n)``: a loop in the kernel, also for a fixed count."""
 
-    def __init__(self, domain: _LoopFin) -> None:
+
+def _refuse_a_sum(frame: Any) -> None:
+    """A binder of a sum is one point of a set, and a set has no last point."""
+    from lanky.terms import current_trace
+
+    from loopty.ir.trace import TraceError, _location
+
+    if current_trace() is not None:
+        raise TraceError(
+            f"a sum at {_location(frame)} runs over a reversed loop, and a sum "
+            "has no direction: write it without reversed()"
+        )
+
+
+class _Downward:
+    """The iterator of ``reversed(Fin[n])`` in a trace: one generic point."""
+
+    def __init__(self, domain: _TracedFin) -> None:
         self.domain = domain
         self.done = False
 
@@ -142,14 +153,7 @@ class _Downward:
         return self
 
     def __next__(self) -> Any:
-        from lanky.terms import current_trace
-
-        from loopty.ir.trace import (
-            TraceError,
-            _location,
-            _loop_targets,
-            current_tracer,
-        )
+        from loopty.ir.trace import _loop_targets, current_tracer
 
         tracer = current_tracer()
         frame = sys._getframe(1)
@@ -157,17 +161,20 @@ class _Downward:
             tracer.leave_loop(self, frame)
             raise StopIteration
         self.done = True
-        if current_trace() is not None:
-            raise TraceError(
-                f"a sum at {_location(frame)} runs over a reversed loop, and a sum "
-                "has no direction: write it without reversed()"
-            )
+        _refuse_a_sum(frame)
         names = _loop_targets(frame)
         bound = self.domain.bound
         guard = tracer.guard()
         count = bound if guard is None else prim.If(guard, bound, 0)
         step = tracer.enter_loop(count, names[0] if names else None, self, frame)
         return bound - 1 - step
+
+
+class _FixedFin(FinType):
+    """``Fin[4]`` outside a trace: lanky's points, which ``reversed`` can walk too."""
+
+    def __reversed__(self):
+        return reversed(range(self.bound))
 
 
 class _UnrolledFin(FinType):
@@ -189,14 +196,23 @@ class _UnrolledFin(FinType):
 
         return walk(tracer, self.bound, points, sys._getframe(1))
 
+    def __reversed__(self):
+        """The points from the last to the first, written out as ``Fin[4]`` is.
+
+        A long unrolling is not reported here: the ``for`` has not started yet.
+        """
+        if _open_tracer() is not None:
+            _refuse_a_sum(sys._getframe(1))
+        return reversed(range(self.bound))
+
 
 class _FinMeta(type):
     """Metaclass enabling typed value-level ``Fin[n]`` / ``Fin[2]`` indexing."""
 
     def __getitem__(cls, bound: Any) -> FinType:
         if isinstance(bound, Integral):
-            plain = LankyFin[int(bound)]
-            return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
+            count = LankyFin[int(bound)].bound
+            return (_FixedFin if _open_tracer() is None else _UnrolledFin)(count)
         from loopty.ir.trace import current_tracer
 
         if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
@@ -233,7 +249,7 @@ class Fin(metaclass=_FinMeta):
             )
         if count < 0:
             raise ValueError("Fin.unrolled needs a nonnegative count")
-        return LankyFin[int(count)]
+        return _FixedFin(int(count))
 
 
 def translation_offset(

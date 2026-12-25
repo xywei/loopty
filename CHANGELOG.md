@@ -19,6 +19,14 @@ All notable changes to loopty are recorded here. The format follows
   `assert_zero_spills`, `assert_vector_width` and `assert_isa` take `ask_compiler=True`
   for C. What could not be read is `not checked`, in `ContractReport.not_checked`, and
   does not pass. It reads x86-64 code of gcc and clang.
+- **`downward_start` says where a downward recurrence has to start** (#934,
+  `docs/recurrences.md`), as for Bessel functions by Miller's method. It reads the step
+  that the kernel calls, bounds it on a range of points and gives the lowest start it can
+  show to keep a tolerance, in exact numbers. An index of your own that is too low is
+  refused. The rule is `lanky.known.downward_recurrence_start`, proved in Lean, where the
+  installed lanky has it, and reads `assumed` elsewhere. Rounding is not part of it.
+- **`reversed(Fin[n])` and `reversed(Fin[4])` run downward** (#934), in a kernel and
+  natively. It was a `TypeError`.
 - **Packed triangles without a lookup table** (#933, `docs/quickstart.md`).
   `Schedule(k).pack(k.out)` stores `out[m, n]`, over `Where[m: Fin[p + 1], n: Fin[p + 1],
   m <= n]`, at a formula in `m`, `n` and `p`, with rows by `m` or by `n`. A triangle for
@@ -27,6 +35,12 @@ All notable changes to loopty are recorded here. The format follows
   decide the formula for every size, and `facts()` says where a cell is. Before, `pack`
   filled a table of row starts at each call, 4 seconds for 135,168 rows, and
   `compile_c` could not run such a schedule.
+- **`exp`, `cos` and `sin` in a kernel become polynomials, with a bound that is checked**
+  (#935, docs/derive.md). `derive(k).approximate("exp", 1e-12, domain=(-8.0, 0.0))`
+  replaces every call of `exp`, also inside a formula or a sum. The code has no library
+  call and no table. The bound has two parts, each with its own label: the approximation,
+  which a Lanky newer than 0.11 decides for the whole interval, and the rounding. Outside of
+  the interval the result is NaN, or the library's with `outside="call"`.
 - **A citation file**, `CITATION.cff`, for citing Loopty in a paper.
 - **Sparse and scaled tables in a kernel** (#858, #879).
   `derive(k).approximate("W", 1e-14, method="sparsify")` sums over the entries of
@@ -263,6 +277,9 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Fixed
 
+- **Reading the generated C back accepts packed triangles** (#933). A row starts at
+  `i*(i - 1)/2` in C and at `i*(i - 1)//2` in the kernel. They are the same number, since
+  the product is even, and the check did not know that.
 - **`assume`, `specialize_when`, `fast_path` and `tile_sums` work on loopy's main branch
   again.** `assume` ended with a `DeprecationWarning` of loopy where such warnings are
   errors, and `tile_sums` with an `AttributeError`.
@@ -273,6 +290,8 @@ All notable changes to loopty are recorded here. The format follows
   fp64 and then rounded to fp32, which lost all but the first. The error was `4.4e-8` for
   each whole period taken off: `1.4e-4` at `x = 5000`. The parts are split in the type of the
   output now. The numbers for fp64 did not change.
+- **`ring_buffer` works with start values at an index the kernel takes**, `start: Nat`
+  (#934). It stopped with `UnknownVariableError: start`.
 - **`ring_buffer` works with start values at `p` and `p + 1`** (#934). It stopped with
   `UnknownVariableError` where a size stood only in the index of a start value.
 - **A compensated sum stays one in WebAssembly** (#943). `compile_wasm` builds a `Real`
@@ -281,6 +300,9 @@ All notable changes to loopty are recorded here. The format follows
   corrects how operations round, and `fast_math_note` of the module and `inspect` say why.
   So it is for `compile_c` of a dispatch and for a pipeline. `fast_math=True`, a policy or
   a flag that asks for it is refused there, with the name of the step.
+- **`approximate` refuses a statement that calls the function inside a formula.** With
+  `func="exp"` on `out[i] = exp(x[i]) / x[i]` it put the polynomial in place of the whole
+  statement, and called the step `assumed`. The message now gives the call that works.
 - **A condition on an outer loop compiles beside other loops** (#783), such as
   `if i == 0:` inside `for j in Fin[m]:` with another statement next to the inner loop.
   It ended with isl's `unbounded optimum`.

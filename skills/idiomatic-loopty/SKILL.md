@@ -105,6 +105,9 @@ to hand-tuning or benchmarking.
   `.accelerate`, `.reduce_domain`, `.solve_structured`, `.integrate`,
   `.parallelize_math`; plus shortcuts `.clenshaw`, `.horner`, `.to_recurrence`)
   or pipeable rules (`derive(knl) | rules.clenshaw(...) | rules.compensated_sum(...)`).
+- `exp`, `cos` or `sin` in a hot loop: `derive(knl).approximate("exp", 1e-12, domain=(lo, hi))`
+  replaces each call by a polynomial, with the approximation and the rounding bounded apart.
+  Outside of `domain` the result is NaN.
 - Inspect `d.explain()`: it says for each step whether its numbers are decided, tested or
   assumed. `d.audit()` refuses a refuted fact and passes the others; read
   `d.audit().all_proved` for the weakest link. Hand off via `d.schedule(target=...)`.
@@ -118,6 +121,8 @@ to hand-tuning or benchmarking.
 - Write a recurrence over an array that keeps every value, upward or with
   `for k in reversed(c.dom)`, start values in front of the loop. `.ring_buffer(k.b, k.k)`
   keeps the last few in registers. Then `.simd` the lane loops and read the assembly.
+  `loopty.derive.downward_start(step, last=p, tol=..., bound=..., x=(lo, hi))` finds
+  where a downward (Miller) loop has to start. Do not guess that index.
 - Refine `Real`-polymorphic kernels and pipelines via checked
   `sched.precision("fp16", accum="fp32", bounds=..., tol=...)` or
   `pipe.precision("auto", tol=1e-5, bounds=...)` and inspect
