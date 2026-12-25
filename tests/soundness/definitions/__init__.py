@@ -4,6 +4,7 @@ from soundness.definitions import (  # noqa: F401
     dynamics,
     networks,
     predicates,
+    scan,
     series,
     spectral,
     structured,

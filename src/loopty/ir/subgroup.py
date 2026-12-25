@@ -180,10 +180,17 @@ def _predicate_as_int32(pred: Any) -> Any:
     return prim.If(_predicate_cond(pred), np.int32(1), np.int32(0))
 
 
+def _as_isl(dom: Any) -> Any:
+    """Unwrap a ``namedisl`` domain to its underlying ``islpy`` object."""
+    if type(dom).__module__.split(".")[0] == "namedisl":
+        return dom.as_isl()
+    return dom
+
+
 def _static_upper_bound(kernel: Any, iname: str) -> int | None:
     """Return the static integer extent of ``iname`` if constant, else ``None``."""
     try:
-        dom = kernel.get_inames_domain(frozenset({iname}))
+        dom = _as_isl(kernel.get_inames_domain(frozenset({iname})))
         pos = dom.get_var_dict()[iname][1]
         lo = dom.dim_min_val(pos)
         hi = dom.dim_max_val(pos)
@@ -200,7 +207,8 @@ def _pick_lane_iname(kernel: Any, within_inames: frozenset[str]) -> str | None:
         return None
     # Preserve domain nesting order: outermost domains appear first.
     ordered: list[str] = []
-    for dom in kernel.domains:
+    for raw_dom in kernel.domains:
+        dom = _as_isl(raw_dom)
         for name in dom.get_var_names(isl.dim_type.set):
             if name in within_inames and name not in ordered:
                 ordered.append(name)

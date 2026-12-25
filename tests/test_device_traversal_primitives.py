@@ -62,12 +62,19 @@ pytest.importorskip("loopy")
 n, nw, n_nodes, n_q = dims("n nw n_nodes n_q")
 
 
-def _require_opencl() -> None:
-    cl = pytest.importorskip("pyopencl")
+def _has_opencl() -> bool:
     try:
-        if not any(platform.get_devices() for platform in cl.get_platforms()):
-            pytest.skip("no OpenCL device")
+        import pyopencl as cl
+    except ImportError:
+        return False
+    try:
+        return any(platform.get_devices() for platform in cl.get_platforms())
     except cl.LogicError:
+        return False
+
+
+def _require_opencl() -> None:
+    if not _has_opencl():
         pytest.skip("no OpenCL device")
 
 
@@ -222,19 +229,19 @@ def test_bitwise_isl_bounds_native_c_opencl_and_cuda() -> None:
     assert "clz((uint)" in ocl_code
     assert "popcount((ulong)" in ocl_code
     assert "popcount((uint)" in ocl_code
-    _require_opencl()
-    res_ocl = LoopyExecutor(target="opencl").run(
-        _bitwise_width_pinned,
-        k1=k1,
-        k2=k2,
-        m32=m32,
-        hist64=np.zeros(65, np.int32),
-        hist32=np.zeros(33, np.int32),
-        out=np.zeros((len(k1), 4), np.int32),
-    )
-    np.testing.assert_array_equal(res_ocl["out"], out_nat.numpy())
-    np.testing.assert_array_equal(res_ocl["hist64"], h64_nat.numpy())
-    np.testing.assert_array_equal(res_ocl["hist32"], h32_nat.numpy())
+    if _has_opencl():
+        res_ocl = LoopyExecutor(target="opencl").run(
+            _bitwise_width_pinned,
+            k1=k1,
+            k2=k2,
+            m32=m32,
+            hist64=np.zeros(65, np.int32),
+            hist32=np.zeros(33, np.int32),
+            out=np.zeros((len(k1), 4), np.int32),
+        )
+        np.testing.assert_array_equal(res_ocl["out"], out_nat.numpy())
+        np.testing.assert_array_equal(res_ocl["hist64"], h64_nat.numpy())
+        np.testing.assert_array_equal(res_ocl["hist32"], h32_nat.numpy())
 
 
 # =========================================================================
@@ -470,15 +477,15 @@ def test_subgroup_primitives_python_isl_c_opencl_and_cuda() -> None:
     assert "sub_group_ballot" in ocl_code
     assert "__local unsigned int _loopty_sg_ballot[32]" in ocl_code
     assert "barrier(CLK_LOCAL_MEM_FENCE)" in ocl_code
-    _require_opencl()
-    res_ocl = LoopyExecutor(target="opencl").run(
-        sched_ocl,
-        flags=flags,
-        out_lane=np.zeros((4, 32), np.int32),
-        out_mask=np.zeros((4, 32), np.uint32),
-    )
-    np.testing.assert_array_equal(res_ocl["out_lane"], exp_lanes)
-    np.testing.assert_array_equal(res_ocl["out_mask"], exp_masks)
+    if _has_opencl():
+        res_ocl = LoopyExecutor(target="opencl").run(
+            sched_ocl,
+            flags=flags,
+            out_lane=np.zeros((4, 32), np.int32),
+            out_mask=np.zeros((4, 32), np.uint32),
+        )
+        np.testing.assert_array_equal(res_ocl["out_lane"], exp_lanes)
+        np.testing.assert_array_equal(res_ocl["out_mask"], exp_masks)
 
 
 # =========================================================================
@@ -610,18 +617,18 @@ def test_while_bounded_stack_walk_and_cap() -> None:
     # OpenCL PoCL execution.
     sched_ocl = Schedule(knl, target="opencl").tag(knl.q, "g.0")
     assert "break;" in emit_code(sched_ocl)
-    _require_opencl()
-    res_ocl = LoopyExecutor(target="opencl").run(
-        sched_ocl,
-        left=left,
-        right=right,
-        val=val,
-        roots=roots,
-        out=np.zeros(4, np.float64),
-        steps_taken=np.zeros(4, np.int32),
-    )
-    np.testing.assert_allclose(res_ocl["out"], expected_out)
-    np.testing.assert_array_equal(res_ocl["steps_taken"], expected_steps)
+    if _has_opencl():
+        res_ocl = LoopyExecutor(target="opencl").run(
+            sched_ocl,
+            left=left,
+            right=right,
+            val=val,
+            roots=roots,
+            out=np.zeros(4, np.float64),
+            steps_taken=np.zeros(4, np.int32),
+        )
+        np.testing.assert_allclose(res_ocl["out"], expected_out)
+        np.testing.assert_array_equal(res_ocl["steps_taken"], expected_steps)
 
 
 def test_while_bounded_outside_kernel_and_validation() -> None:
@@ -836,8 +843,8 @@ def test_end_to_end_karras_scan_ballot_and_dual_tree_walk() -> None:
     for src in (cuda_s1, cuda_s2_b, cuda_s2_a, cuda_s3, cuda_s4):
         _nvcc_check(src)
 
-    # Full OpenCL PoCL end-to-end parity!
-    _require_opencl()
-    ocl_res = run_pipeline("opencl")
-    for k in ref:
-        np.testing.assert_allclose(ocl_res[k], ref[k])
+    # Full OpenCL PoCL end-to-end parity when an OpenCL device is available.
+    if _has_opencl():
+        ocl_res = run_pipeline("opencl")
+        for k in ref:
+            np.testing.assert_allclose(ocl_res[k], ref[k])
