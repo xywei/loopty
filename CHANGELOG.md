@@ -8,6 +8,13 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **Sums and maxima over named sizes in array expressions** (`docs/array-expressions.md`).
+  `program_source` takes `xp.sum`, `xp.max` and `xp.einsum` over an axis whose length is
+  a Pytato size parameter, and `axis=-1`. It was a `TypeError`. The length is read and
+  checked at each call. A sum over an empty axis is 0, and a maximum over one is refused,
+  as in NumPy.
+- **`u.shape[1]` in a kernel and in a program** is the length of an axis of a dense array,
+  also where the array has no rows, for which `u.dom[0].size` has no answer.
 - **`loopty check --table`** prints the table of all facts and who decided them.
 - **`inspect(schedule.compile_c())` reads the machine code of a compiled C kernel** (#936,
   `docs/roofline.md`). For each innermost loop it names gathers, calls of the math

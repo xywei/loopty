@@ -39,8 +39,8 @@ integer accumulator, and a sum of narrow unsigned values uses its unsigned
 counterpart. An explicit `dtype` chooses the accumulator.
 
 Operations include elementwise arithmetic, basic slices, broadcasting,
-reshape, transpose, comparisons, where, elementary functions, and maximum/sum/einsum
-reductions with zero-based concrete limits. A scalar occupies one array cell.
+reshape, transpose, comparisons, where, elementary functions, and maximum, sum and
+einsum over axes whose length is a number or a name. A scalar occupies one array cell.
 Sum reductions follow the generated Loopty iteration order. Pytato is needed
 only at generation time. Tests compare a heat stencil, a batched derivative
 matrix contraction, a broadcast conditional and a scalar sum against NumPy
@@ -48,7 +48,7 @@ through both native Loopty and compiled C execution.
 
 A shared Pytato size parameter keeps a dimension symbolic in the generated
 annotations. To allocate a temporary with that dimension, the translator
-reads it from an input with the same leading extent. For example, this
+reads it from an axis of an input, as in `u.shape[1]`. For example, this
 program accepts different row counts across invocations:
 
 ```python
@@ -66,10 +66,29 @@ Path("blend_program.py").write_text(program_source(blend, u=u, weights=weights))
 
 The generated program exposes `scaled` as a temporary and `scaled_kernel`
 as its producer. Source comments record the array function and line when
-Python profiling hooks are available. Maximum reductions require a nonempty
-concrete reduction axis. The maximum propagates NaNs and selects the later
-value for equal signed zeros in traversal order.
+Python profiling hooks are available. The maximum propagates NaNs and selects
+the later value for equal signed zeros in traversal order.
 
+### Reductions over a named size
+
+A sum, a maximum or an einsum may run over an axis whose length is a name. The
+length is read at each call:
+
+```python
+def matvec(xp, matrix, vector):
+    return xp.einsum("ij,j->i", matrix, vector)
+
+rows, cols = pt.make_size_param("rows"), pt.make_size_param("cols")
+matrix = pt.make_placeholder("matrix", (rows, cols), np.float64)
+vector = pt.make_placeholder("vector", (cols,), np.float64)
+print(program_source(matvec, matrix=matrix, vector=vector))
+```
+
+The sum in the generated kernel runs over `Fin[arg_0.shape[1]]`. A call whose arrays
+disagree on `cols` raises `ValueError` before anything is written. As in NumPy, a sum
+over an empty axis is 0 and a maximum over one raises `ValueError`. The type of the
+maximum's kernel says that the axis is not empty: its length is `cols_less_one + 1`.
+Pytato takes `initial` only where the length is a number.
 
 An integer array can gather from a concrete axis. For example, `u[indices]`
 accepts negative indices down to `-len(u)`. The generated kernel interprets

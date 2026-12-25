@@ -448,6 +448,17 @@ class SymArr:
         """Number of index axes."""
         return self.type.ndim
 
+    @property
+    def shape(self) -> tuple[Any, ...]:
+        """The length of each axis of a dense array, as numpy spells it."""
+        self.tracer._check_scoped_live(self.name, _location(sys._getframe(1)))
+        if self.type.domain is not None or any(self.type.ragged):
+            raise TraceError(
+                f"{self.name}.shape: only a dense array has a shape. Write "
+                f"{self.name}.dom[i].size for the length of one row"
+            )
+        return tuple(self.type.axes)
+
     def _loopty_zeros_like(self, frame: Any, dtype: Any = None) -> SymArr:
         if self.type.domain is not None or any(self.type.ragged):
             raise TraceError("kernel-local Arr.zeros_like needs a dense array")

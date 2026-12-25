@@ -211,6 +211,11 @@ select = ["E", "F", "I", "UP", "W"]
 "benchmarks/experiments/microbench.py" = ["F821"]
 "benchmarks/fixtures/halo_exchange.py" = ["F821"]
 
+# CI asks basedpyright for errors only. Without this line a warning, which
+# `--level error` hides, still ends the run with exit code 1.
+[tool.basedpyright]
+failOnWarnings = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
