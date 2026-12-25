@@ -510,9 +510,9 @@ At the end Loopty checks that the new kernel is well formed and that none of its
 refuted.
 
 *Kernels that compute something else.* Quantization, sparsification and some derivation steps do
-not keep the values, so @eq-cover to @eq-flow do not apply. They use `derived`. Only the final
-check is done, and the new kernel says what it was derived from. That is a label, not a check
-of the result.
+not keep the values, so @eq-cover to @eq-flow do not apply. They use `derived`. It
+does only the final check, and the new kernel says what it was derived from. That is a label,
+not a check of the result. A step may add checks of its own, see `quantize` in @tab-steps.
 
 = Checks on storage <sec-storage>
 
@@ -606,7 +606,7 @@ read it. So the distance vectors are $(1, 1)$ and $(1, -1)$.
 
 #listing("/examples/stencil_skew.py", "schedule = Schedule(jacobi", "except IllegalCast")
 
-Left without the constant statement positions, the new time vector is
+Without the constant statement positions, the new time vector is
 $ Theta(rho(t, i)) = (floor(t \/ 8), floor(i \/ 8), t mod 8, i mod 8). $
 Take the writer $(0, 8)$ and the reader $(1, 7)$. Their distance is $(1, -1)$. The times are
 $(0, 1, 0, 0)$ and $(0, 0, 1, 7)$. The second entry of the reader is smaller, so the reader
@@ -869,7 +869,7 @@ and a witness when the answer is no.
 Exo is the closest in spirit. A schedule there is a sequence of rewrites, and each one keeps the
 program equivalent @exo. Its questions are also asked for all sizes: the effects of the code
 become formulas in linear integer arithmetic for an SMT solver, and an answer "unknown" is a
-refusal. Users can describe the instructions of an accelerator, which Loopty does not offer.
+refusal. Users can also describe the instructions of an accelerator, and use them in a schedule.
 Exo 2 lets users build new scheduling operations from trusted ones @exo2. Loopty has the same
 aim, and it is not more exact. It differs in the representation: a cast in Loopty is an affine
 map on instances, compared with the source kernel as a whole, and not a local rewrite of a
@@ -895,7 +895,7 @@ no map between the two programs is given @verdoolaege-eq.
 generation for the polyhedral model covers sequential code @courant. A verified validator for
 affine schedules followed @li-affine. PolCert joins such validators with verified extraction
 and code generation, and covers tiling and parallel loops, with Pluto as an untrusted
-source @polcert. The proof holds for all sizes, and the tool found wrong results of Pluto. That is a stronger result than ours for affine loop nests on a CPU. Loopty
+source @polcert. The proof holds for all sizes, and the tool found 13 miscompilations by Pluto. That is a stronger result than ours for affine loop nests on a CPU. Loopty
 covers more kinds of steps, among them storage, sums and devices, and proves much less about
 them. Liu and others prove scheduling rewrites for tensor programs in Coq @liu-popl, and a
 compiler for such a language @liu-pldi. HaliVer connects Halide with a deductive verifier. It
