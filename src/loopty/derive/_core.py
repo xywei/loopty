@@ -388,6 +388,27 @@ class Derivation:
         """Copy of auxiliary derivation metadata (e.g. generated buffer names)."""
         return dict(self._metadata)
 
+    @property
+    def lanky_known_refs(self) -> tuple[str, ...]:
+        """Deduplicated ``lanky.known`` theorem references across all steps."""
+        refs: list[str] = []
+        seen: set[str] = set()
+        for step in self._steps:
+            sources: list[Any] = [step.metadata.get("lanky_known_refs", ())]
+            ev = step.metadata.get("evidence")
+            if ev is not None:
+                sources.append(getattr(ev, "lanky_known_refs", ()))
+            for fact in step.facts:
+                prov = getattr(fact, "provenance", None)
+                if isinstance(prov, Mapping):
+                    sources.append(prov.get("lanky_known_refs", ()))
+            for group in sources:
+                for ref in group:
+                    if isinstance(ref, str) and ref not in seen:
+                        seen.add(ref)
+                        refs.append(ref)
+        return tuple(refs)
+
     def report(self) -> DerivationReport:
         """Build a :class:`DerivationReport` summarizing all steps and proofs."""
         refuted = _count_refuted(self._facts)

@@ -2399,6 +2399,10 @@ def stable_givens(
             "stable_givens replaced direct a^2+b^2 Givens rotation with scaled "
             "|tau| <= 1 formulation safe across [1e-300, 1e300]"
         ),
+        lanky_known_refs=(
+            "orthogonal_preserves_condition",
+            "orthogonal_preserves_norm",
+        ),
     )
 
 

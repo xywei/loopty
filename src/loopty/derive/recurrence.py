@@ -2366,6 +2366,17 @@ def apply_horner(
         extra_temps=((acc_name, acc_type),),
         extra_scoped=(acc_scoped,),
     )
+    from loopty.derive.accuracy import _resolve_lanky_known_refs
+
+    horner_refs, horner_fact_ids = _resolve_lanky_known_refs("horner_rounding_bound")
+    horner_prov: dict[str, Any] = {
+        **prov,
+        "target": target_name,
+        "axis": axis_name,
+        "lanky_known_refs": horner_refs,
+    }
+    if horner_fact_ids:
+        horner_prov["lanky_known_fact_ids"] = horner_fact_ids
     fact = _make_fact(
         fact_id=f"derive:horner:{term.name}:{target_name}:{axis_name}",
         kind="derive-horner",
@@ -2375,7 +2386,7 @@ def apply_horner(
         ),
         status_str=status_str,
         decided_by=decided_by,
-        provenance={**prov, "target": target_name, "axis": axis_name},
+        provenance=horner_prov,
         where=stmt.where,
         owner=new_term.name,
     )
@@ -2390,14 +2401,23 @@ def apply_horner(
             f"lowered polynomial sum {target_name} along {axis_name} via Horner's rule"
         ),
         facts=(fact,),
-        metadata={"accumulator": acc_name, "loop": t_name},
+        metadata={
+            "accumulator": acc_name,
+            "loop": t_name,
+            "lanky_known_refs": horner_refs,
+            **(
+                {"lanky_known_fact_ids": horner_fact_ids}
+                if horner_fact_ids
+                else {}
+            ),
+        },
     )
     return deriv._with_step(
         new_term,
         step,
         same_loops=True,
         qualname_suffix=f"horner({target_name}, {axis_name})",
-        extra_metadata={"horner_loop": t_name},
+        extra_metadata={"horner_loop": t_name, "lanky_known_refs": horner_refs},
     )
 
 
@@ -2657,6 +2677,17 @@ def apply_estrin(
         extra_temps=extra_temps,
         extra_scoped=extra_scoped,
     )
+    from loopty.derive.accuracy import _resolve_lanky_known_refs
+
+    estrin_refs, estrin_fact_ids = _resolve_lanky_known_refs("estrin_rounding_bound")
+    estrin_prov: dict[str, Any] = {
+        **prov,
+        "target": target_name,
+        "axis": axis_name,
+        "lanky_known_refs": estrin_refs,
+    }
+    if estrin_fact_ids:
+        estrin_prov["lanky_known_fact_ids"] = estrin_fact_ids
     fact = _make_fact(
         fact_id=f"derive:estrin:{term.name}:{target_name}:{axis_name}",
         kind="derive-estrin",
@@ -2666,7 +2697,7 @@ def apply_estrin(
         ),
         status_str=status_str,
         decided_by=decided_by,
-        provenance={**prov, "target": target_name, "axis": axis_name},
+        provenance=estrin_prov,
         where=stmt.where,
         owner=new_term.name,
     )
@@ -2682,13 +2713,22 @@ def apply_estrin(
             "via Estrin's scheme"
         ),
         facts=(fact,),
-        metadata={"static_degree": p_const},
+        metadata={
+            "static_degree": p_const,
+            "lanky_known_refs": estrin_refs,
+            **(
+                {"lanky_known_fact_ids": estrin_fact_ids}
+                if estrin_fact_ids
+                else {}
+            ),
+        },
     )
     return deriv._with_step(
         new_term,
         step,
         same_loops=True,
         qualname_suffix=f"estrin({target_name}, {axis_name})",
+        extra_metadata={"lanky_known_refs": estrin_refs},
     )
 
 
@@ -3413,6 +3453,23 @@ def apply_clenshaw(
         extra_temps=extra_temps,
         extra_scoped=extra_scoped,
     )
+    from loopty.derive.accuracy import _resolve_lanky_known_refs
+
+    clenshaw_refs, clenshaw_fact_ids = _resolve_lanky_known_refs(
+        "downward_recurrence_rounding_all",
+        "downward_recurrence_rounding",
+    )
+    clenshaw_prov: dict[str, Any] = {
+        **prov,
+        "target": target_name,
+        "axis": axis_name,
+        "family": family.name,
+        "recurrence_buffers": tuple(rec_buffers),
+        "recurrence_axis": t_name,
+        "lanky_known_refs": clenshaw_refs,
+    }
+    if clenshaw_fact_ids:
+        clenshaw_prov["lanky_known_fact_ids"] = clenshaw_fact_ids
     fact = _make_fact(
         fact_id=f"derive:clenshaw:{term.name}:{target_name}:{axis_name}:{family.name}",
         kind="derive-clenshaw",
@@ -3422,14 +3479,7 @@ def apply_clenshaw(
         ),
         status_str=status_str,
         decided_by=decided_by,
-        provenance={
-            **prov,
-            "target": target_name,
-            "axis": axis_name,
-            "family": family.name,
-            "recurrence_buffers": tuple(rec_buffers),
-            "recurrence_axis": t_name,
-        },
+        provenance=clenshaw_prov,
         where=stmt.where,
         owner=new_term.name,
     )
@@ -3449,6 +3499,12 @@ def apply_clenshaw(
             "family": family.name,
             "recurrence_buffers": tuple(rec_buffers),
             "recurrence_axis": t_name,
+            "lanky_known_refs": clenshaw_refs,
+            **(
+                {"lanky_known_fact_ids": clenshaw_fact_ids}
+                if clenshaw_fact_ids
+                else {}
+            ),
         },
     )
     return deriv._with_step(
@@ -3459,6 +3515,7 @@ def apply_clenshaw(
         extra_metadata={
             "recurrence_buffers": tuple(rec_buffers),
             "recurrence_axis": t_name,
+            "lanky_known_refs": clenshaw_refs,
         },
     )
 
@@ -4233,6 +4290,33 @@ def apply_to_recurrence(
         extra_temps=extra_temps,
         extra_scoped=extra_scoped,
     )
+    from loopty.derive.accuracy import _resolve_lanky_known_refs
+
+    rec_ref_names: tuple[str, ...] = (
+        (
+            "downward_recurrence_rounding_all",
+            "downward_recurrence_start",
+            "downward_recurrence_divisor",
+            "downward_recurrence_rounding",
+            "quotient_perturbation_bound",
+        )
+        if chosen_dir == "down"
+        else ()
+    )
+    rec_refs, rec_fact_ids = (
+        _resolve_lanky_known_refs(*rec_ref_names) if rec_ref_names else ((), {})
+    )
+    rec_prov: dict[str, Any] = {
+        **prov,
+        "target": target_name,
+        "axis": axis_name,
+        "recurrence_buffer": rec_buf_name,
+        "stability_guard": guard_note,
+    }
+    if rec_refs:
+        rec_prov["lanky_known_refs"] = rec_refs
+        if rec_fact_ids:
+            rec_prov["lanky_known_fact_ids"] = rec_fact_ids
     fact = _make_fact(
         fact_id=(
             f"derive:to_recurrence:{term.name}:{target_name}:{axis_name}:{family.name}"
@@ -4244,16 +4328,21 @@ def apply_to_recurrence(
         ),
         status_str=status_str,
         decided_by=decided_by,
-        provenance={
-            **prov,
-            "target": target_name,
-            "axis": axis_name,
-            "recurrence_buffer": rec_buf_name,
-            "stability_guard": guard_note,
-        },
+        provenance=rec_prov,
         where=stmt.where,
         owner=new_term.name,
     )
+    step_meta: dict[str, Any] = {
+        "family": family.name,
+        "direction": chosen_dir,
+        "recurrence_buffer": rec_buf_name,
+        "recurrence_axis": axis_name,
+        "stability_guard": guard_note,
+    }
+    if rec_refs:
+        step_meta["lanky_known_refs"] = rec_refs
+        if rec_fact_ids:
+            step_meta["lanky_known_fact_ids"] = rec_fact_ids
     step = DerivationStep(
         name="to_recurrence",
         tier=tier,
@@ -4266,13 +4355,7 @@ def apply_to_recurrence(
             f"(direction={chosen_dir!r}, buffer={rec_buf_name!r})"
         ),
         facts=(fact,),
-        metadata={
-            "family": family.name,
-            "direction": chosen_dir,
-            "recurrence_buffer": rec_buf_name,
-            "recurrence_axis": axis_name,
-            "stability_guard": guard_note,
-        },
+        metadata=step_meta,
     )
     return deriv._with_step(
         new_term,
