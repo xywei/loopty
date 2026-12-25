@@ -6,6 +6,7 @@ abstract: "Pythonic HPC. Typed numerical kernels and checked schedules."
 authors:
   - family-names: "Wei"
     given-names: "Xiaoyu"
+    email: "xywei@illinois.edu"
 version: "0.16.1"
 date-released: "2026-12-25"
 license: MIT
