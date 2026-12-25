@@ -19,6 +19,7 @@ import pymbolic.primitives as prim
 
 from loopty.ir.description import fast_init_args
 from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term, count_param_names
+from loopty.ir.visitor import ExprVisitor
 
 __all__ = ["RULES", "IllFormed", "validate"]
 
@@ -424,24 +425,33 @@ class _Check:
         return bool(writer.inames) and bool(reader.inames)
 
 
+class _VariableCollector(ExprVisitor):
+    """Collect variable/array names, skipping call targets and reduction clauses."""
+
+    def __init__(self) -> None:
+        self.found: list[str] = []
+
+    def visit_Variable(self, node: prim.Variable) -> None:
+        self.found.append(node.name)
+
+    def visit_Call(self, node: prim.Call) -> None:
+        for param in node.parameters:
+            self.visit(param)
+
+    def visit_Access(self, node: Access) -> None:
+        self.found.append(node.array)
+        for index in node.indices:
+            self.visit(index)
+
+    def visit_Reduction(self, node: Reduction) -> None:
+        self.visit(node.body)
+
+
 def _variables(expr: Any) -> Iterator[str]:
     """The names in ``expr``, less those that only name a function."""
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, prim.Variable):
-            yield node.name
-        elif isinstance(node, prim.Call):
-            stack.append(node.parameters)
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(fast_init_args(node))
-        elif isinstance(node, Access):
-            yield node.array
-            stack.extend(node.indices)
-        elif isinstance(node, Reduction):
-            stack.append(node.body)
-        elif isinstance(node, tuple | list):
-            stack.extend(node)
+    collector = _VariableCollector()
+    collector.visit(expr)
+    return iter(collector.found)
 
 
 def _arrays_read(stmt: Stmt) -> Iterator[str]:
@@ -449,31 +459,55 @@ def _arrays_read(stmt: Stmt) -> Iterator[str]:
     return _variables((stmt.expr, stmt.guard, stmt.assignee.indices, stmt.lets))
 
 
+class _IntegralChecker(ExprVisitor):
+    """Single-dispatch check that nothing in an index makes it non-integral."""
+
+    def __init__(
+        self, arrays: Mapping[str, ArrType], scalars: Mapping[str, Any]
+    ) -> None:
+        self._arrays = arrays
+        self._scalars = scalars
+
+    def visit_Quotient(self, _node: prim.Quotient) -> bool:
+        return False
+
+    def visit_Subscript(self, node: prim.Subscript) -> bool:
+        typ = self._arrays.get(node.aggregate.name)
+        return typ is None or _whole(typ.dtype)
+
+    def visit_Access(self, node: Access) -> bool:
+        typ = self._arrays.get(node.array)
+        return typ is None or _whole(typ.dtype)
+
+    def visit_Variable(self, node: prim.Variable) -> bool:
+        return node.name not in self._scalars or _whole(self._scalars[node.name])
+
+    def visit_Sum(self, node: prim.Sum) -> bool:
+        return all(self.visit(child) for child in node.children)
+
+    def visit_Product(self, node: prim.Product) -> bool:
+        return all(self.visit(child) for child in node.children)
+
+    def visit_FloorDiv(self, node: prim.FloorDiv) -> bool:
+        return self.visit(node.numerator) and self.visit(node.denominator)
+
+    def visit_Remainder(self, node: prim.Remainder) -> bool:
+        return self.visit(node.numerator) and self.visit(node.denominator)
+
+    def visit_If(self, node: prim.If) -> bool:
+        return self.visit(node.then) and self.visit(node.else_)
+
+    def generic_visit(self, node: Any) -> bool:
+        if isinstance(node, float | complex | np.inexact | bool | np.bool_):
+            return False
+        return True
+
+
 def _integral(
     index: Any, arrays: Mapping[str, ArrType], scalars: Mapping[str, Any]
 ) -> bool:
     """Whether nothing in ``index`` makes it a real number."""
-    if isinstance(index, float | complex | np.inexact | bool | np.bool_):
-        return False
-    if isinstance(index, prim.Quotient):
-        return False
-    if isinstance(index, prim.Subscript | Access):
-        array = index.array if isinstance(index, Access) else index.aggregate.name
-        typ = arrays.get(array)
-        return typ is None or _whole(typ.dtype)
-    if isinstance(index, prim.Variable):
-        return index.name not in scalars or _whole(scalars[index.name])
-    if isinstance(index, prim.Sum | prim.Product):
-        return all(_integral(child, arrays, scalars) for child in index.children)
-    if isinstance(index, prim.FloorDiv | prim.Remainder):
-        return _integral(index.numerator, arrays, scalars) and _integral(
-            index.denominator, arrays, scalars
-        )
-    if isinstance(index, prim.If):
-        return _integral(index.then, arrays, scalars) and _integral(
-            index.else_, arrays, scalars
-        )
-    return True
+    return bool(_IntegralChecker(arrays, scalars).visit(index))
 
 
 def _whole(sort: Any) -> bool:

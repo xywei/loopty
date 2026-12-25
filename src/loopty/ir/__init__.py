@@ -33,7 +33,9 @@ _SUBMODULES = frozenset(
         "table",
         "term",
         "trace",
+        "traits",
         "validate",
+        "visitor",
         "xp",
     }
 )

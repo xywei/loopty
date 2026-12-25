@@ -1601,50 +1601,16 @@ class LayoutTransform:
 
 def _map_term_expr(expr: Any, on_subscript: Any) -> Any:
     """Rewrite a Loopty term expression, applying ``on_subscript(mapper, node)``."""
-    import numbers
+    from loopty.ir.visitor import ExprRewriter
 
-    from pymbolic.mapper import IdentityMapper
+    class _Mapper(ExprRewriter):
+        def rec(self, node: Any) -> Any:
+            return self.visit(node)
 
-    from loopty.ir.term import Reduction
-
-    class _Mapper(IdentityMapper):
-        def rec_arith(self, node: Any, *args: Any, **kwargs: Any) -> Any:
-            return self.rec(node)
-
-        def map_subscript(self, node: prim.Subscript) -> Any:
+        def visit_Subscript(self, node: prim.Subscript) -> Any:
             return on_subscript(self, node)
 
-        def map_call(self, node: prim.Call) -> Any:
-            return type(node)(
-                node.function, tuple(self.rec(p) for p in node.parameters)
-            )
-
-        def map_if(self, node: prim.If) -> Any:
-            return type(node)(
-                self.rec(node.condition), self.rec(node.then), self.rec(node.else_)
-            )
-
-        def rec(self, node: Any) -> Any:
-            if isinstance(node, Reduction):
-                return Reduction(
-                    op=node.op,
-                    inames=node.inames,
-                    domain=node.domain,
-                    body=self.rec(node.body),
-                    exactness=node.exactness,
-                    loop_domain=node.loop_domain,
-                    unnarrowed=node.unnarrowed,
-                    clause=self.rec(node.clause) if node.clause is not None else None,
-                    outer=node.outer,
-                    dtype=node.dtype,
-                )
-            if isinstance(node, tuple):
-                return tuple(self.rec(x) for x in node)
-            if isinstance(node, numbers.Number | str | bool | type(None)):
-                return node
-            return super().rec(node)
-
-    return _Mapper().rec(expr)
+    return _Mapper().visit(expr)
 
 
 def _rewrite_subscript_for_layout(
@@ -1660,7 +1626,7 @@ def _rewrite_subscript_for_layout(
         ):
             raw_idx = node.index if isinstance(node.index, tuple) else (node.index,)
             return index_fn(tuple(mapper.rec(i) for i in raw_idx))
-        return type(node)(mapper.rec(node.aggregate), mapper.rec(node.index))
+        return mapper.generic_visit(node)
 
     return _map_term_expr(expr, _on_sub)
 
