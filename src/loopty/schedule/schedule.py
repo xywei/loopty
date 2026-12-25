@@ -6338,3 +6338,43 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             repeats=repeats,
             collect_compiler_feedback=collect_compiler_feedback,
         )
+
+    def distribute_mpi(
+        self,
+        axis: int = 0,
+        *,
+        halo: int | tuple[int, int] = (0, 0),
+        periodic: bool = False,
+        distributed_inputs: Sequence[str] | None = None,
+        halo_inputs: Sequence[str] | None = None,
+        distributed_outputs: Sequence[str] | None = None,
+        halo_offset_arg: str | None = None,
+        reduce_op: str | None = None,
+        backend: str = "native_c",
+        compile_kwargs: Mapping[str, Any] | None = None,
+        use_isl: bool = True,
+    ) -> Any:
+        """Schedule multi-node MPI domain decomposition and overlapped halo exchange.
+
+        Returns a :class:`loopty.pipeline.mpi.DistributedMPISchedule` that leaves
+        the underlying ``@kernel`` mathematics unchanged while partitioning
+        ``axis`` across MPI ranks, statically proving interior/boundary overlap
+        safety in ISL, and executing the 3-stage overlapped latency-hiding
+        pipeline (``Isend/Irecv || Interior -> Waitall -> Boundary``).
+        """
+        from loopty.pipeline.mpi import DistributedMPISchedule
+
+        return DistributedMPISchedule(
+            self,
+            axis=axis,
+            halo=halo,
+            periodic=periodic,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            halo_offset_arg=halo_offset_arg,
+            reduce_op=reduce_op,
+            backend=backend,
+            compile_kwargs=compile_kwargs,
+            use_isl=use_isl,
+        )

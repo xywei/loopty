@@ -161,6 +161,47 @@ def _chunks(wrong: bool) -> list:
     return [verify_partition([ChunkSpec(0, 0, 40), ChunkSpec(1, middle, 70)], 70)]
 
 
+def _mpi_domain_partition(wrong: bool) -> list:
+    from loopty.pipeline.mpi import compute_halo_regions
+
+    middle = 8 if wrong else 10
+    part = compute_halo_regions(20, 2, halo=(1, 1), rank_splits=[(0, 10), (middle, 20)])
+    return [part.fact]
+
+
+def _mpi_csr_halo_partition(wrong: bool) -> list:
+    from loopty.pipeline.mpi import (
+        CSRRankHalo,
+        compute_csr_halo_plan,
+        verify_csr_halo_plan,
+    )
+
+    row_ptr = [0, 2, 4, 6, 8]
+    col_idx = [0, 1, 1, 2, 1, 2, 2, 3]
+    plan = compute_csr_halo_plan(4, 2, row_ptr, col_idx)
+    if not wrong:
+        return [plan.fact]
+    r0, r1 = plan.ranks
+    bad_r0 = CSRRankHalo(
+        rank=r0.rank,
+        comm_size=r0.comm_size,
+        owned=r0.owned,
+        interior_rows=(0, 1),  # row 1 reads remote ghost col 2!
+        boundary_rows=(),
+        ghost_global_indices=r0.ghost_global_indices,
+        ghost_slot_map=r0.ghost_slot_map,
+        sends=r0.sends,
+        recvs=r0.recvs,
+        interior_row_ptr=r0.interior_row_ptr,
+        interior_col_idx=r0.interior_col_idx,
+        interior_edge_indices=r0.interior_edge_indices,
+        boundary_row_ptr=r0.boundary_row_ptr,
+        boundary_col_idx=r0.boundary_col_idx,
+        boundary_edge_indices=r0.boundary_edge_indices,
+    )
+    return [verify_csr_halo_plan(plan.partition, (bad_r0, r1), row_ptr, col_idx)]
+
+
 def _fused(wrong: bool) -> list:
     from loopty.schedule.fusion import fuse_kernels
 
@@ -415,6 +456,8 @@ PLANTED: dict[str, Case] = {
     "local-scope": _of_step("set_memory"),
     "mma-fragment-partition": _warps,
     "monotone": _of_step("affine"),
+    "mpi-csr-halo-partition": _mpi_csr_halo_partition,
+    "mpi-domain-partition": _mpi_domain_partition,
     "no-clobber": _of_step("contract"),
     "nonempty": _of_kernel(
         "n", "i", "for i in Fin[n]:", "    y[i] = reduce_max(x[j] for j in Fin[@@])",

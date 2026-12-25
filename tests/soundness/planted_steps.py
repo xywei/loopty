@@ -421,6 +421,8 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     "alias_scratchpads": "windows it finds in use together keep their own cells, "
     "which is no refusal; the random kernels compare what it returns",
     "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
+    "distribute_mpi": "it wraps an unchanged schedule in an MPI runtime; "
+    "test_mpi_distributed checks partition and overlap refusals",
     "launch": "it needs a device, and builds what compiled builds",
     "store": "it changes no kernel; test_quantize_storage compares what it rounds",
 }

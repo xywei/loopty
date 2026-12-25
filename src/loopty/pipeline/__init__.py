@@ -22,6 +22,7 @@ _SUBMODULES = frozenset(
         "instructions",
         "launches",
         "layouts",
+        "mpi",
         "native_drivers",
         "out_of_core",
         "protocol",
