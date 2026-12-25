@@ -4,9 +4,10 @@ type: software
 title: "Loopty"
 abstract: "Pythonic HPC. Typed numerical kernels and checked schedules."
 authors:
-  - name: "The Loopty maintainers"
+  - family-names: "Wei"
+    given-names: "Xiaoyu"
 version: "0.16.1"
-date-released: "2026-12-24"
+date-released: "2026-12-25"
 license: MIT
 repository-code: "https://github.com/xywei/loopty"
 url: "https://xywei.github.io/loopty/"
