@@ -6,8 +6,19 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-25
+
 ### Added
 
+- **Device tree-traversal primitives** (#952): bitwise operations, prefix scans,
+  subgroup collectives, and `while_bounded` loops for GPU and CPU tree traversals.
+- **Multi-node MPI distribution with ISL-verified halos and 3-stage overlap** (#954):
+  Phase 1 distributed `Schedule` and `Pipeline` lowering with checked halo regions and
+  overlapped communication/computation stages.
+- **`loopty.diagnose`** (#955): cast-signedness verifier, cross-backend bisector, and
+  static performance advisor for compiled kernels.
+- **Human author metadata in `CITATION.cff`** (#956): populated author names and
+  citation metadata for academic citation.
 - **Sums and maxima over named sizes in array expressions** (`docs/array-expressions.md`).
   `program_source` takes `xp.sum`, `xp.max` and `xp.einsum` over an axis whose length is
   a Pytato size parameter, and `axis=-1`. It was a `TypeError`. The length is read and
