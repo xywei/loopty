@@ -526,7 +526,13 @@ def storage_refusal_hint(
     schedule: Schedule, dep: _Dep, *, violated_value: bool
 ) -> str:
     """Diagnostic suffix when a refusal is caused purely by storage reuse."""
-    if violated_value or dep.window is not None or dep.kind not in ("war", "waw"):
+    if (
+        violated_value
+        or dep.window is not None
+        or dep.through
+        or dep.within_read is not None
+        or dep.kind not in ("war", "waw")
+    ):
         return ""
     from loopty.schedule.nest import settled_nest_of
 

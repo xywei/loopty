@@ -4362,13 +4362,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             if val_order is not None and schedule is not None:
                 val_verdict = isl_oracle.is_monotone(schedule, val_order)
                 violated_value = not val_verdict.ok
-            # Prefer reporting a violated value dependence before a storage one.
-            ordered_deps = (
-                sorted(deps, key=lambda d: not d.is_value)
-                if violated_value
-                else deps
-            )
-            bad = self._first_violation(schedule, ordered_deps)
+            bad = self._first_violation(schedule, deps)
         refused = bad is not None or not overall.ok
         refusal = None if bad is None else (bad[0], bad[1])
         witness = overall.witness if bad is None else bad[1]
