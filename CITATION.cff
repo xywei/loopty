@@ -9,6 +9,7 @@ authors:
     email: "xywei@illinois.edu"
 version: "0.16.2"
 date-released: "2026-12-25"
+doi: "10.5281/zenodo.25638406"
 license: MIT
 repository-code: "https://github.com/xywei/loopty"
 url: "https://xywei.github.io/loopty/"
