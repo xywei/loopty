@@ -225,10 +225,12 @@
   *Abstract.* Loopty is a Python library for numerical kernels. A kernel says what to
   compute. A separate schedule says in which order, on which hardware and in which memory.
   A schedule can be wrong without looking wrong: the program still runs, and returns other
-  numbers. Loopty therefore checks each step of a schedule before it generates code. Most
-  steps become a question about sets of integers, with the array sizes left open. The
-  Integer Set Library answers it. A step that fails is refused, and usually with a
-  counterexample: two statement instances, with numbers, that would run in the wrong order.
+  numbers. Loopty therefore checks the steps of a schedule before it generates code. A step
+  that moves statement instances becomes a question about sets of integers, with the array
+  sizes left open. The Integer Set Library answers it. A step that fails is refused, usually
+  with a counterexample: two statement instances, with numbers, that would run in the wrong
+  order. Steps that rebuild expressions are checked less completely, and some of them rest on
+  a reason that the caller gives.
   This report says which steps are checked and by what, and gives each obligation as a
   formula. It says what has to be trusted, and lists the gaps we know. It does not discuss
   speed.
@@ -277,9 +279,9 @@ the author's step says so. A kernel can also ask for exact sums, and then such a
 refused (@sec-exact).
 
 A schedule is a value. `Schedule(jacobi, target="c")` runs the source order. Each method
-returns a new schedule, or raises an `IllegalCast` and leaves the old one as it
-was#ev("intact"). So a schedule is a list of steps, and each step was checked when it was
-added.
+returns a new schedule, or raises an error and leaves the old one as it was#ev("intact"). For
+a failed check the error is usually an `IllegalCast`. So a schedule is a list of steps, and
+each step had its check when it was added. @tab-steps says which check.
 
 There are two kinds of steps, and they are checked in two ways.
 
@@ -318,8 +320,9 @@ $Theta_k$*#ev("unordered"). Two instances that differ only in a parallel loop th
 times. That is what makes parallel loops part of the same check.
 
 *Where the sets come from.* The domains and subscripts come from the trace of the Python
-function. Loopty computes the dependences in two modules and compares the results. Where they
-differ, it checks against the union#ev("deps"). A subscript that is not affine, such as
+function. Loopty computes the dependences in two modules and compares the results#ev("deps"). Where
+they differ, it checks against the union. If the second module cannot answer, the first one
+is used alone, and the fact says so. A subscript that is not affine, such as
 `x[col[i]]`, has no exact set. It is then taken to touch any cell of the array. This adds
 dependences, so it can refuse a legal step. It does not accept an illegal one for that
 reason. Sizes may occur in subscripts#ev("sizedep").
@@ -333,8 +336,10 @@ trace, so a fault in the trace is not seen by comparing them.
 = Checks on casts <sec-casts>
 
 Every cast passes through one function, `_commit` in `src/loopty/schedule/schedule.py`. It
-asks the questions below in this order. Each answer becomes a *fact* with a status, and the
-schedule keeps it.
+asks the questions below: first the bijection, then the order, then work items, host loops and
+updates. The first two answers become *facts* with a status, and the schedule keeps them. So do
+a barrier that was found and a change of the exactness class. The other checks leave a fact
+only when they refuse.
 
 == Nothing is lost, nothing runs twice
 
@@ -423,14 +428,15 @@ not say by how much. Bounds for this are open work (#issue(755)).
 
 = Checks on rewrites <sec-rewrites>
 
-A rewrite builds a new kernel, so it can go wrong in more ways. In version 0.15.0 five faults
-of this kind returned wrong numbers without a message (#issue(729) to #issue(733)). One moved
+A rewrite builds a new kernel, so it can go wrong in more ways. In version 0.15.0 four faults
+of this kind returned wrong numbers without a message (#issue(729) to #issue(732)). One moved
 a sum past a statement that overwrote its input. One took the new real part of a complex
-number to compute the imaginary part. The dependence check was sound for casts, but nothing
-forced a rewrite to use it.
+number to compute the imaginary part. Casts had a dependence check, but nothing forced a
+rewrite to use one.
 
-Now there is one way to make a kernel from a kernel, the function `rewritten` in
-`src/loopty/schedule/rewrites.py`. It needs a record. For each new statement the record names
+Now one module makes kernels from kernels, `src/loopty/schedule/rewrites.py`. It has two
+functions. `derived` is for a kernel that computes something else, see the end of this
+section. All other rewrites use `rewritten`, which needs a record. For each new statement the record names
 one or more *origins*: an old statement, an affine map $o$ from new loops to old ones, and a
 *law* that says why the expression is the same. The record also names what was added, removed
 or stored elsewhere. Without evidence no kernel is made#ev("noevidence"). A test reads the
@@ -472,7 +478,8 @@ Two values that are both still needed may not share a cell#ev("share").
 )
 
 The last two rows are the weak point. For `decided` and `bounded` the function `lawful`
-checks only that the new expression reads no contracted array. The equality itself comes from
+checks only that the new expression reads no contracted array. If the changed statement is a
+step of a written-out sum, the check that every term is there is skipped too. The equality itself comes from
 somewhere else: a polynomial identity decided by Lanky, or a comparison on drawn inputs. The
 record keeps its name and status. A caller that gives a false reason is not caught here.
 
@@ -520,8 +527,9 @@ they are never live together.
 `distribute_mpi`, which wraps a finished schedule. The last column says what Lean can do with a schedule that
 has such a step. It is from the table on that page, which a test compares with
 the code#ev("table"). *Certified* there means that a rule exists. Lean has to be installed and
-asked. *Tested* means that no rule exists, and that random kernels are run before and after
-the step.
+asked. *Tested* means that no rule exists, and that the step is compared by running. For most
+steps these are random kernels, before and after the step. Steps that change the values have
+their own comparisons within a bound.
 
 #figure(
   caption: [Steps, obligations and Lean support. All steps also check exactness where they
@@ -535,19 +543,27 @@ the step.
     [`split`, `tile`, `skew`, `affine`, `tile_image`], [@eq-bij, @eq-mono], [certified],
     [`interchange`, `reorder`, `prioritize`], [@eq-mono], [certified],
     [`fuse`], [@eq-bij, @eq-mono, one map for each statement], [certified],
-    [`parallel`, `parallel_for`, `simd`, `vectorize`, `unroll`, `tag`], [@eq-mono, @eq-host], [certified],
+    [`parallel`, `simd`], [@eq-mono, @eq-host], [certified],
+    [`vectorize`], [@eq-bij, @eq-mono, @eq-host], [certified],
+    [`unroll`], [@eq-bij, @eq-mono; the order stays], [certified],
     [`on_groups`, `on_items`], [@eq-mono, @eq-item, fences for scratch], [certified, without barriers],
+    [`parallel_for`], [@eq-bij, @eq-mono, @eq-item], [certified, unless the launch chooses the size],
+    [`tag`], [@eq-mono, and @eq-host or @eq-item by the tag], [certified],
     [`auto_tile`], [those of the steps it takes], [certified, unless it packs],
     [`with_host_isa`, `retarget`], [no instance moves; the steps are replayed], [certified],
     [`assume`], [none; the condition is checked at each call], [a premise],
     [`atomic`, `realize`, `split_reduce`, `parallel_reduce`], [exactness, concurrent updates], [tested],
     [`expand_reduction`], [@eq-cover, @eq-order], [certified; exact arithmetic if regrouped],
-    [`fold_symmetric`, `split_complex`, `ring_buffer`, `tile_waterfall`, `quantize_storage`, `cache_private`, `cache_local`],
-      [@eq-cover, @eq-order, @eq-flow, with laws], [tested],
+    [`tile_waterfall`], [@eq-cover, @eq-order, @eq-flow, law `same`], [tested],
+    [`fold_symmetric`, `split_complex`], [@eq-cover, @eq-order; the values rest on the law `decided`], [tested],
+    [`ring_buffer`], [as above for its copy step, then those of `contract`], [tested],
+    [`quantize_storage`], [@eq-cover, @eq-order; the values rest on the law `bounded`], [tested],
+    [`cache_private`, `cache_local`], [@eq-cover, @eq-order, @eq-flow for the copy], [tested],
     [`contract`], [definedness, @eq-clobber], [tested],
     [`alias_scratchpads`, `substitute`], [live ranges; unchanged inputs], [tested],
     [`rewrite`], [record check with the law `decided`; with `into=` only `derived`], [tested],
-    [`quantize`, `sparsify_table`], [well formed only; `derived`], [tested],
+    [`quantize`], [`derived`; dense domains, no overflow of the integer sum, an error bound], [tested],
+    [`sparsify_table`], [`derived`; compared within a bound], [tested],
     [`mma_tile`, `swizzle_local`, `warp_specialize`], [the gate of @sec-gate for `mma_tile`; needs a CUDA device to run], [not covered],
     table.hline(),
   )),
@@ -660,8 +676,10 @@ it gets#ev("callchecks"). In strict mode, `LOOPTY_STRICT=1`, a build on an undec
 refused until the author waives it by name and gives a reason#ev("strict"). Strict mode is off
 by default in the version described here.
 
-A refused step has a witness exactly when isl gave one#ev("witness"). A refusal without
-numbers is possible. It then says why.
+A refused step has a witness when isl gave one, or when a native run on the example inputs
+found one#ev("witness"). A refusal without numbers is possible. It then says why. For a
+subscript that is not affine, the pair from isl may only be a possible conflict: the two
+instances could share a cell, and with the real data they may not.
 
 = What has to be trusted <sec-trust>
 
@@ -725,8 +743,9 @@ inside a sum, or a union of domains is refused with the constraint that was not
 recognized#ev("gatedenies"). There is no "close enough".
 
 The gate has a clear limit: *it compares domains, not arithmetic*. A kernel with a box domain
-passes, whatever it computes. The CUDA emitters therefore also match the statements of the
-kernel against the formula of the template, and refuse another one#ev("cudamatch"). Not every
+passes, whatever it computes. The CUDA emitters for attention therefore also match the
+statements of the kernel against the formula of the template, and refuse another
+one#ev("cudamatch"). Not every
 template does that. We tried it for this report. The C template for half-precision attention,
 `compile_c_bf16_flash_attention`, accepted a quantized dot-product kernel and returned its
 attention routine. It is one of the gaps in @sec-gaps.
@@ -752,7 +771,8 @@ cases#ev("certified"). If one number of the map is changed after isl is done, Le
 it#ev("leanrefuses"). When a sum is regrouped the theorem is weaker. It holds for exact
 arithmetic, and the report says so at the step.
 
-A certificate moves isl out of the trusted base for that schedule. It does not move the trace
+A certificate moves isl out of the trusted base for the order of that schedule. The loop
+bounds in the generated code still come from isl. It does not move the trace
 out. The program Lean sees is written by Loopty from the same trace, and that is tested, not
 proved. Outside its reach are subscripts read from data, renamed storage, bounds and overflow,
 barriers, and everything after the schedule. That two threads which never conflict give the
@@ -762,7 +782,9 @@ result of one order is an argument, not a proof.
 
 For plain C there is a check on the generated text. `read_back` parses the C with a reader that
 shares no code with the printer. It compares loops, order, subscripts, operations and types
-with the scheduled kernel, for all sizes. Planted changes in the text, such as a loop bound
+with the scheduled kernel, for all sizes. Acceptance also has conditions: the integers that
+the C program computes, such as products of sizes, must fit their types. The result lists
+them as `needs`. Planted changes in the text, such as a loop bound
 that is off by one, a transposed access or a narrower counter, are refused#ev("readback").
 This is Python and isl, not a proof. It does not read OpenMP pragmas or vector intrinsics. It
 does not take OpenCL, CUDA or WebAssembly#ev("readtarget"). For those targets nothing compares
@@ -869,22 +891,28 @@ section we read the abstract and not the full text.
 
 == Where the code is not yet what it should be
 
-We found the first four while writing this report. No test covers them yet.
+We found the first three while writing this report. At the commit described here no test covers
+them.
 
 + *A quota refusal looks like a counterexample.* If isl runs out of its quota while a step is
   checked, the step is refused, which is safe. But the fact gets the status `refuted`, has no
-  witness, and the message says that the map is not a bijection. It should say undecided. We
-  saw this with a quota of 40 operations on the tiling of @sec-example.
+  witness, and the message says that the map is not a bijection. It should say undecided. The order check
+  has the same fault. We saw this with a quota of 40 operations on the tiling of @sec-example
+  (#issue(958)).
 + *A sliding window fails in one C template.* `compile_c_bf16_flash_attention` with a kernel that
-  has a sliding window ends in an `AttributeError`. It reads a field that the certificate does
-  not have. The dense and the causal kernel work.
+  has a
+  sliding window ends in an `AttributeError`, unless the caller also passes `window_size`. It
+  reads a field that the certificate does not have. The dense and the causal kernel work
+  (#issue(959)).
 + *The same template checks domains only.* It accepts kernels that are not attention
-  (@sec-gate). Called with neither a kernel nor a schedule, it runs without the gate.
+  (@sec-gate). Called with neither a kernel nor a schedule, it runs without the gate
+  (#issue(960)).
 + *Laws taken on trust.* `decided` and `bounded` rest on what the caller says (@sec-rewrites).
 + *WebAssembly.* That backend recognizes kernels with regular expressions on C text
   (#issue(921)). For one path the gate runs only if the original kernel is still at hand.
 + *Too many dependences.* An order that only serves the reuse of a cell is kept as if it carried
-  a value (#issue(828)). Legal steps are refused for this reason.
+  a value (#issue(828)). It is needed for the storage as written. But steps that would be legal
+  with other storage are refused.
 + *Limits of the tools.* Some checks take minutes (#issue(805)). One unrolling ends in an error
   inside Loopy instead of a refusal (#issue(924)).
 
