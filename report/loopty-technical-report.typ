@@ -855,52 +855,63 @@ status. A rewrite with the law `decided` rests on both.
 
 = Related work <sec-related>
 
-*Languages with separate schedules.* Halide made the split popular @halide. Its bounds
-inference and semantics were formalized later, and that work found flaws in the system
-@halide-sem. Its term rewriting system was checked and extended with program synthesis
+*Languages with separate schedules.* Halide made the split popular @halide. It is designed so
+that a schedule cannot change the result. This was later proved for a core of the language, and
+that work found and fixed faults in the system @halide-sem. Its term rewriting system was checked and extended with program synthesis
 @newcomb. TVM brings schedules to tensor programs for many devices @tvm. Tiramisu has a
-scheduling language on a polyhedral representation @tiramisu. The MLIR Transform dialect
-expresses such steps as operations of a compiler @transform-dialect. Loopy, on which Loopty is
-built, introduced this style in Python for GPUs and CPUs @loopy. Loopty adds a
-question to isl at each step, and a witness when the answer is no.
+scheduling language on a polyhedral representation, and checks schedules with exact dependence
+analysis @tiramisu. The MLIR Transform dialect expresses such steps as operations of a
+compiler, with conditions before and after each @transform-dialect. Loopy, on which Loopty is
+built, introduced this style in Python for GPUs and CPUs @loopy. Its dependences are given by
+the user or found by a heuristic. Loopty adds exact dependences to it, a question at each step,
+and a witness when the answer is no.
 
-Exo is the closest in spirit. A schedule there is a sequence of rewrites, and effect analyses
-are used to keep program equivalence and memory safety @exo. Exo 2 lets users build new
-scheduling operations from trusted ones @exo2. Loopty has the same aim. It differs in the
-representation: a cast in Loopty is an affine map on instances, compared with the source
-kernel as a whole, and not a local rewrite of a syntax tree. It also differs in what it shows,
-since a refusal of a cast comes with a pair of instances when isl finds one.
+Exo is the closest in spirit. A schedule there is a sequence of rewrites, and each one keeps the
+program equivalent @exo. Its questions are also asked for all sizes: the effects of the code
+become formulas in linear integer arithmetic for an SMT solver, and an answer "unknown" is a
+refusal. Users can describe the instructions of an accelerator, which Loopty does not offer.
+Exo 2 lets users build new scheduling operations from trusted ones @exo2. Loopty has the same
+aim, and it is not more exact. It differs in the representation: a cast in Loopty is an affine
+map on instances, compared with the source kernel as a whole, and not a local rewrite of a
+syntax tree. It also covers threads and device work items, which the Exo paper leaves out, and
+a refused cast comes with a pair of instances when isl finds one.
 
 *Polyhedral legality.* The condition @eq-mono is classical @feautrier. The Omega test made
-exact answers practical @omega. Pluto finds legal tilings by itself @pluto. We search for
-little and check what the author asks for.
+exact answers practical @omega. Pluto finds legal tilings by itself @pluto, and isl has a
+scheduler too @isl. Loopty does not use that scheduler. We search for little and check what the
+author asks for.
 
 *Checking one run of a compiler.* Translation validation checks each result and not the
-compiler @pnueli @necula. The validator can itself be proved @tristan. Alive2 does this for
-LLVM within bounds @alive2. A cast in Loopty is a small case of this idea, with a validator
+compiler @pnueli @necula. Alive2 validates optimizations of LLVM within bounds @alive2. The
+validator can itself be proved @tristan. A cast in Loopty is a small case of this idea, with a validator
 that is not proved, and a certificate is one with a checker that is. PolyCheck puts checks into the
-transformed affine program and runs them, for a given size @polycheck. Loopty asks before it
-generates code and for all sizes, but it says less about the final code than a check that runs
-there. Static equivalence checking of affine programs is a harder question than ours, because
+transformed program and runs them. The verdict holds for one size and for any data
+@polycheck. It covers tiles whose size is a parameter, which Loopty does not have. Loopty asks
+before it generates code and for all sizes, but it says less about the final code than a check
+that runs there. Static equivalence checking of affine programs is a harder question than ours, because
 no map between the two programs is given @verdoolaege-eq.
 
 *Verified compilers.* CompCert is proved once for all inputs @compcert. Verified code
 generation for the polyhedral model covers sequential code @courant. A verified validator for
 affine schedules followed @li-affine. PolCert joins such validators with verified extraction
 and code generation, and covers tiling and parallel loops, with Pluto as an untrusted
-source @polcert. That is a stronger result than ours for affine loop nests on a CPU. Loopty
+source @polcert. The proof holds for all sizes, and the tool found wrong results of Pluto. That is a stronger result than ours for affine loop nests on a CPU. Loopty
 covers more kinds of steps, among them storage, sums and devices, and proves much less about
 them. Liu and others prove scheduling rewrites for tensor programs in Coq @liu-popl, and a
-compiler for such a language @liu-pldi. HaliVer connects Halide schedules with a deductive
-verifier, and also checks the generated code against annotations @haliver.
+compiler for such a language @liu-pldi. HaliVer connects Halide with a deductive verifier. It
+checks the algorithm against annotations, and also the generated C code @haliver.
 
 *Recent tools for tensor compilers.* HEC checks code transformations with e-graphs and found
 faults in `mlir-opt` @hec. A hybrid of concrete and symbolic interpretation checks pairs of
-MLIR programs @peqc. CIVIC checks index maps in compilers with Presburger sets and returns
-integer counterexamples @civic, close to our use of isl. Two recent systems use Lean or SMT on
-device code: LePallas for TPU kernels @lepallas and TensorLean for compiled GPU kernels
-@tensorlean. They reach the device code, which our checks do not. For most of the papers in this
-section we read the abstract and not the full text.
+MLIR programs at fixed sizes @peqc. CIVIC checks index maps in compilers with Presburger sets and returns
+integer counterexamples @civic, close to our use of isl. Two recent systems use
+Lean for kernels on accelerators. LePallas works on TPU kernels in a compiler representation,
+before code generation @lepallas. TensorLean checks compiled GPU kernels with an SMT solver, on
+a semantics written in Lean @tensorlean. It reaches the device code, which our checks do not.
+
+We read the papers on Exo, Exo 2, PolCert, PolyCheck, Halide's semantics, HaliVer, Tiramisu,
+the Transform dialect, CIVIC, HEC, LePallas and TensorLean in full or in the parts that matter
+here. For most of the others we read the abstract or the introduction.
 
 = Limits and known gaps <sec-gaps>
 
