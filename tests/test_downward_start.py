@@ -186,9 +186,9 @@ def test_a_loop_that_may_leave_the_range_of_fp64_is_said() -> None:
         (lambda n, x, y1, y2: y1 - x * y2 + 1, "it adds a term without"),
         (lambda n, x, y1, y2: y1 / x, "it divides by a number that may be 0"),
         (lambda n, x, y1, y2: y1 if x > 1 else y2, "it compares values"),
-        (lambda n, x, y1, y2: y1 - np.sqrt(x) * y2, "it stops with: "),
+        (lambda n, x, y1, y2: y1 - np.sin(x) * y2, "it stops with: "),
         (lambda n, x, y1, y2: y1 - abs(x) * y2, "it calls a function"),
-        (lambda n, x, y1, y2: y1 - x**0.5 * y2, "it raises to the power 0.5"),
+        (lambda n, x, y1, y2: y1 - x**0.25 * y2, "it raises to the power 0.25"),
         (lambda n, x, y1, y2: y1 - float("nan") * y2, "it uses nan"),
     ],
 )
@@ -386,6 +386,102 @@ def test_a_sum_has_no_direction() -> None:
 
     with pytest.raises(TraceError, match="has no direction"):
         Schedule(total, target="c")
+
+
+# }}}
+
+
+# {{{ #934: sqrt coefficients, safe y[0]/y[1] divisor, rounding growth, SIMD window
+
+
+def test_downward_start_supports_sqrt_coefficients() -> None:
+    from loopty.math import sqrt as lsqrt
+
+    def sqrt_np(n, x, y1, y2):
+        return y1 - np.sqrt(x) / ((2 * n + 1) * (2 * n + 3)) * y2
+
+    def sqrt_loopty(n, x, y1, y2):
+        return y1 - lsqrt(x) / ((2 * n + 1) * (2 * n + 3)) * y2
+
+    def sqrt_pow(n, x, y1, y2):
+        return y1 - (x**0.5) / ((2 * n + 1) * (2 * n + 3)) * y2
+
+    def sqrt_frac(n, x, y1, y2):
+        return y1 - (x ** Fraction(1, 2)) / ((2 * n + 1) * (2 * n + 3)) * y2
+
+    # For x in [0, 16], sqrt(x) is in [0, 4], matching step with z2=(0, 4)
+    ref = downward_start(step, last=8, tol=1e-15, bound=1, z2=(0, 4))
+    for fn in (sqrt_np, sqrt_loopty, sqrt_pow, sqrt_frac):
+        got = downward_start(fn, last=8, tol=1e-15, bound=1, x=(0, 16))
+        assert got.index == ref.index
+
+    # Negative interval under sqrt is refused cleanly
+    with pytest.raises(DerivationRefusal, match="may be negative"):
+        downward_start(sqrt_np, last=4, tol=1e-8, bound=1, x=(-1, 4))
+
+
+@pytest.mark.usefixtures("digits")
+def test_downward_start_auto_selects_y1_divisor_where_y0_may_be_zero() -> None:
+    # Around z = pi (z2 in [9, 11]), y[0] ~ sin(z)/z crosses 0, while y[1] stays safe
+    with pytest.raises(DerivationRefusal, match=r"y\[0\] may be 0"):
+        downward_start(step, last=8, tol=1e-15, bound=1, z2=(9, 11))
+
+    auto = downward_start(
+        step, last=8, tol=1e-15, bound=1, divisor_index="auto", z2=(9, 11)
+    )
+    assert auto.divisor_index == 1
+    assert auto.divisor > 0
+    assert "f[1] / y[1]" in str(auto)
+
+    # Verify normalized loop y[n] * f[1] / y[1] stays within tol for n = 0..8
+    for x in np.linspace(9, 11, 9):
+        x_mp = mpmath.mpf(x)
+        y = [mpmath.mpf(0), mpmath.mpf(1)]
+        for n in range(auto.index, 0, -1):
+            y.append(step(mpmath.mpf(n), x_mp, y[-1], y[-2]))
+        y.reverse()
+        ref_vals = [f(n, x_mp) for n in range(9)]
+        err = max(abs(y[n] * ref_vals[1] / y[1] - ref_vals[n]) for n in range(9))
+        assert err <= 1e-15
+
+
+@pytest.mark.usefixtures("digits")
+def test_downward_start_rounding_growth_bound() -> None:
+    # FP64 rounding bound for scaled Bessel step on z2 in [0, 4]
+    found64 = downward_start(step, last=8, tol=1e-12, bound=1, bits=53, z2=(0, 4))
+    assert found64.rounding is not None
+    assert found64.bits == 53
+    assert found64.rounding > 0
+    assert float(found64.tail / found64.divisor + found64.rounding) <= 1e-12
+    assert "rounding (FP64):" in str(found64)
+    # Empirical FP64 kernel error stays strictly below the certified rounding+tail bound
+    seen = _bessel(
+        Schedule(bessel, target="c").ring_buffer(bessel.t, bessel.n[0]).compiled(),
+        found64.index,
+    )
+    assert seen <= float(found64.tail / found64.divisor + found64.rounding)
+
+    # FP32 rounding cannot meet 1e-10 -> refused clearly
+    with pytest.raises(DerivationRefusal, match="rounding growth in 24-bit"):
+        downward_start(step, last=8, tol=1e-10, bound=1, bits=24, z2=(0, 4))
+
+
+def test_ring_buffer_simd_register_window_lowering_check() -> None:
+    from loopty.perf.budget import assert_hardware_budget
+
+    window_simd = (
+        Schedule(bessel, target="c")
+        .ring_buffer(bessel.t, bessel.n[0])
+        .simd(bessel.v[1])
+    )
+    assert window_simd.buildable == (True, "")
+    code = emit_code(window_simd)
+    assert "#pragma omp simd" in code
+    assert "t_r2[" in code and "%" not in code and "alloc" not in code
+    report = assert_hardware_budget(
+        window_simd, target="avx512_cpu", allow_spills=False
+    )
+    assert report.fits
 
 
 # }}}

@@ -30,8 +30,14 @@ from loopty.verify.precision import PrecisionSpec
 __all__ = [
     "ROOFLINE_PROFILES",
     "BudgetPlan",
+    "HardwareBudgetReport",
+    "HardwareBudgetViolation",
     "HardwareRoofline",
+    "PingPongLocalPlan",
+    "assert_hardware_budget",
     "fit_budget",
+    "plan_ping_pong_local",
+    "suggest_l2_stripe_tile",
 ]
 
 
@@ -768,3 +774,496 @@ def fit_budget(
         slice_report=fallback.slice_report,
         pruned_pipeline=fallback.pruned_pipeline,
     )
+
+
+# {{{ Compile-time hardware register / SMEM / L2 budget gate (#861)
+
+
+class HardwareBudgetViolation(AssertionError):
+    """Raised by :func:`assert_hardware_budget` when a hardware limit is exceeded."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        report: HardwareBudgetReport,
+        violations: tuple[str, ...],
+    ) -> None:
+        super().__init__(message)
+        self.report = report
+        self.violations = violations
+
+
+@dataclass(frozen=True)
+class HardwareBudgetReport:
+    """Result of checking a schedule against register, SMEM, and L2 budgets."""
+
+    kernel_name: str
+    target: str
+    device_name: str
+    fits: bool
+    est_regs: int
+    smem_kb: float
+    private_mem_kb: float
+    est_l2_kb: float | None
+    estimated_occupancy_pct: float | None
+    max_regs: int | None
+    max_smem_kb: float | None
+    max_l2_kb: float | None
+    min_occupancy_pct: float | None
+    cost_report: Any
+    advice: tuple[Any, ...] = ()
+    violations: tuple[str, ...] = ()
+
+    def summary(self) -> str:
+        """Crisp single-block summary of hardware resource usage and budget status."""
+        status = "PASS" if self.fits else "VIOLATION"
+        occ_s = (
+            f"{self.estimated_occupancy_pct:.1f}%"
+            if self.estimated_occupancy_pct is not None
+            else "n/a"
+        )
+        l2_s = f"{self.est_l2_kb:.2f} KiB" if self.est_l2_kb is not None else "n/a"
+        lines = [
+            f"HardwareBudgetReport({self.kernel_name}, target={self.target}, "
+            f"device={self.device_name}): {status}",
+            f"  registers/item: {self.est_regs}"
+            + (f" / {self.max_regs}" if self.max_regs is not None else ""),
+            f"  shared/__local: {self.smem_kb:.2f} KiB"
+            + (
+                f" / {self.max_smem_kb:.2f} KiB"
+                if self.max_smem_kb is not None
+                else ""
+            ),
+            f"  __private:      {self.private_mem_kb:.2f} KiB",
+            f"  est L2 working: {l2_s}"
+            + (f" / {self.max_l2_kb:.2f} KiB" if self.max_l2_kb is not None else ""),
+            f"  occupancy:      {occ_s}"
+            + (
+                f" (min {self.min_occupancy_pct:.1f}%)"
+                if self.min_occupancy_pct is not None
+                else ""
+            ),
+        ]
+        if self.violations:
+            lines.append("  violations:")
+            for v in self.violations:
+                lines.append(f"    * {v}")
+        return "\n".join(lines)
+
+
+def _estimate_schedule_working_set_kb(
+    sched: Any,
+    shape_hints: Mapping[str, int] | None,
+) -> float | None:
+    """Estimate active working-set footprint (KiB) from schedule arrays/tables."""
+    from loopty.ir.contract import compiled_storage
+    from loopty.ir.term import ArrType
+    from loopty.perf.roofline import _eval_symbolic_int
+
+    term = getattr(sched, "term", None)
+    if term is None:
+        return None
+    hints = {str(k): int(v) for k, v in (shape_hints or {}).items()}
+    total_bytes = 0
+    resolved_any = False
+
+    def _add_array(axes: Sequence[Any], dtype_like: Any) -> bool:
+        nonlocal total_bytes, resolved_any
+        elems = 1
+        for ax in axes:
+            if isinstance(ax, int) and not isinstance(ax, bool):
+                val: int | None = int(ax)
+            else:
+                val = _eval_symbolic_int(ax, hints)
+            if val is None or val < 0:
+                return False
+            elems *= val
+        dt = compiled_storage(dtype_like)
+        itemsize = int(dt.itemsize) if dt is not None else 8
+        total_bytes += elems * itemsize
+        resolved_any = True
+        return True
+
+    all_resolved = True
+    for _pname, typ in getattr(term, "params", ()):
+        if isinstance(typ, ArrType):
+            if any(typ.ragged):
+                continue
+            if not _add_array(typ.axes, typ.dtype):
+                all_resolved = False
+    for _tname, typ in getattr(term, "temporaries", ()):
+        if isinstance(typ, ArrType) and not any(typ.ragged):
+            if not _add_array(typ.axes, typ.dtype):
+                all_resolved = False
+    for _name, tbl in getattr(term, "tables", ()):
+        arr = getattr(tbl, "values", tbl)
+        nbytes = getattr(arr, "nbytes", None)
+        if isinstance(nbytes, int):
+            total_bytes += nbytes
+            resolved_any = True
+
+    if not resolved_any or not all_resolved:
+        return None
+    return total_bytes / 1024.0
+
+
+def suggest_l2_stripe_tile(
+    working_set_kb: float,
+    *,
+    max_l2_kb: float,
+    current_tile: int,
+) -> int:
+    """Return the largest tile <= ``current_tile`` that fits inside ``max_l2_kb``."""
+    if max_l2_kb <= 0.0:
+        raise ValueError(f"max_l2_kb must be positive, got {max_l2_kb}")
+    if current_tile < 1:
+        raise ValueError(f"current_tile must be >= 1, got {current_tile}")
+    if working_set_kb <= max_l2_kb:
+        return current_tile
+    ratio = working_set_kb / max_l2_kb
+    target = max(1, int(math.floor(current_tile / ratio)))
+    # Prefer a clean divisor or power of two <= target when current_tile is one
+    if current_tile & (current_tile - 1) == 0:
+        tile = 1
+        while tile * 2 <= target:
+            tile *= 2
+        return tile
+    return target
+
+
+def assert_hardware_budget(
+    sched: Any,
+    *,
+    target: Any = None,
+    max_regs: int | None = None,
+    max_smem_kb: float | None = None,
+    max_l2_kb: float | None = None,
+    min_occupancy_pct: float | None = None,
+    max_private_kb: float | None = None,
+    shape_hints: Mapping[str, int] | None = None,
+    allow_spills: bool = False,
+    check_advice: bool = True,
+) -> HardwareBudgetReport:
+    """Fail loudly in CI if a schedule violates register, SMEM, or L2 budgets.
+
+    Combines :func:`loopty.perf.cost_model.analyze_schedule` (aware of ``fp64``
+    and ``complex128`` register doubling/quadrupling) with
+    :func:`loopty.diagnose.advise_schedule` to catch register spills, shared
+    memory overflows, occupancy cliffs, and L2 working-set overruns before
+    hardware execution.
+    """
+    from loopty.perf.cost_model import analyze_schedule
+
+    if max_regs is not None and max_regs <= 0:
+        raise ValueError(f"max_regs must be positive, got {max_regs}")
+    if max_smem_kb is not None and max_smem_kb <= 0.0:
+        raise ValueError(f"max_smem_kb must be positive, got {max_smem_kb}")
+    if max_l2_kb is not None and max_l2_kb <= 0.0:
+        raise ValueError(f"max_l2_kb must be positive, got {max_l2_kb}")
+    if max_private_kb is not None and max_private_kb < 0.0:
+        raise ValueError(f"max_private_kb must be >= 0, got {max_private_kb}")
+
+    cost_report = analyze_schedule(
+        sched,
+        device=target,
+        shape_hints=shape_hints,
+    )
+    est_regs = int(cost_report.estimated_registers_per_item)
+    smem_kb = cost_report.local_mem_bytes / 1024.0
+    private_mem_kb = cost_report.private_mem_bytes / 1024.0
+    est_l2_kb = _estimate_schedule_working_set_kb(sched, shape_hints)
+    if est_l2_kb is None and cost_report.estimated_memory_mb is not None:
+        est_l2_kb = cost_report.estimated_memory_mb * 1024.0
+
+    advice_items: tuple[Any, ...] = ()
+    if check_advice:
+        from loopty.diagnose import advise_schedule
+
+        local_limit_bytes = (
+            int(max_smem_kb * 1024)
+            if max_smem_kb is not None
+            else max(1, int(cost_report.device.local_mem_bytes or 49152))
+        )
+        adv_target = (
+            "gpu"
+            if cost_report.device.kind == "gpu"
+            or getattr(sched, "target", None) in ("opencl", "cuda")
+            else "cpu"
+        )
+        try:
+            advice_items = tuple(
+                advise_schedule(
+                    sched,
+                    target=adv_target,
+                    local_mem_bytes=local_limit_bytes,
+                    shapes=shape_hints,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            advice_items = ()
+
+    violations: list[str] = []
+    if not cost_report.buildable:
+        violations.append(f"schedule is not buildable ({cost_report.error})")
+
+    if max_regs is not None and est_regs > max_regs:
+        violations.append(
+            f"estimated registers/item {est_regs} exceeds max_regs={max_regs} "
+            f"(target={cost_report.device.name}); down-tile unrolled/outer-product "
+            "accumulators to avoid local-memory register spills"
+        )
+
+    if not allow_spills:
+        for diag in cost_report.warnings:
+            if diag.code in (
+                "REGISTER_SPILL",
+                "REGISTER_PRESSURE",
+                "HIGH_REGISTER_PRESSURE",
+                "PRIVATE_MEM_SPILL",
+                "PRIVATE_ARRAY_SPILL",
+            ):
+                violations.append(
+                    f"register/private spill risk ({diag.code}): {diag.summary}"
+                )
+        if (
+            cost_report.device.kind == "gpu"
+            and max_regs is None
+            and est_regs > cost_report.device.register_spill_threshold
+        ):
+            violations.append(
+                f"estimated registers/item {est_regs} exceeds device spill "
+                f"threshold {cost_report.device.register_spill_threshold} "
+                f"on {cost_report.device.name}"
+            )
+
+    if max_smem_kb is not None and smem_kb > max_smem_kb:
+        violations.append(
+            f"shared/__local memory {smem_kb:.2f} KiB exceeds "
+            f"max_smem_kb={max_smem_kb:.2f} KiB; alias ping-pong stages via "
+            "plan_ping_pong_local() or reduce tile size"
+        )
+
+    if max_private_kb is not None and private_mem_kb > max_private_kb:
+        violations.append(
+            f"__private memory {private_mem_kb:.2f} KiB exceeds "
+            f"max_private_kb={max_private_kb:.2f} KiB"
+        )
+
+    if max_l2_kb is not None:
+        if est_l2_kb is None:
+            violations.append(
+                f"estimated L2 working set is unknown (max_l2_kb={max_l2_kb:.2f} "
+                "KiB); pass shape_hints to resolve symbolic buffer extents"
+            )
+        elif est_l2_kb > max_l2_kb:
+            factor = max(2, int(math.ceil(est_l2_kb / max_l2_kb)))
+            violations.append(
+                f"estimated L2 working set {est_l2_kb:.2f} KiB exceeds "
+                f"max_l2_kb={max_l2_kb:.2f} KiB; stripe-block outer tiles by "
+                f"at least {factor}x to stay L2-resident"
+            )
+
+    if min_occupancy_pct is not None:
+        occ = cost_report.estimated_occupancy_pct
+        if occ is None:
+            violations.append(
+                f"estimated occupancy is unknown (required >= "
+                f"{min_occupancy_pct:.1f}%); pass shape_hints or a GPU target"
+            )
+        elif occ < min_occupancy_pct:
+            violations.append(
+                f"estimated occupancy {occ:.1f}% is below "
+                f"min_occupancy_pct={min_occupancy_pct:.1f}% "
+                f"(est_regs={est_regs}, smem={smem_kb:.2f} KiB)"
+            )
+
+    for item in advice_items:
+        if getattr(item, "code", None) == "LOCAL_MEM_EXCEEDED":
+            msg = f"diagnose({item.code}): {item.summary}"
+            if not any("shared/__local memory" in v for v in violations):
+                violations.append(msg)
+
+    target_label = (
+        str(target) if isinstance(target, str) else cost_report.device.name
+    )
+    report = HardwareBudgetReport(
+        kernel_name=cost_report.kernel_name,
+        target=target_label,
+        device_name=cost_report.device.name,
+        fits=not violations,
+        est_regs=est_regs,
+        smem_kb=smem_kb,
+        private_mem_kb=private_mem_kb,
+        est_l2_kb=est_l2_kb,
+        estimated_occupancy_pct=cost_report.estimated_occupancy_pct,
+        max_regs=max_regs,
+        max_smem_kb=max_smem_kb,
+        max_l2_kb=max_l2_kb,
+        min_occupancy_pct=min_occupancy_pct,
+        cost_report=cost_report,
+        advice=advice_items,
+        violations=tuple(violations),
+    )
+    if violations:
+        raise HardwareBudgetViolation(
+            report.summary(),
+            report=report,
+            violations=tuple(violations),
+        )
+    return report
+
+
+@dataclass(frozen=True)
+class PingPongLocalPlan:
+    """Two-slot aliased ``__local`` / shared-memory plan with budget fallback."""
+
+    stage_shapes: tuple[tuple[int, ...], ...]
+    padded_shapes: tuple[tuple[int, ...], ...]
+    stage_slots: tuple[int, ...]
+    dtype_name: str
+    itemsize: int
+    slot_bytes: int
+    slot_sizes: tuple[int, ...]
+    total_smem_bytes: int
+    unaliased_bytes: int
+    max_smem_bytes: int
+    fits_local: bool
+    dispatch_mode: str  # "local_ping_pong" or "global_fallback"
+
+    @property
+    def total_smem_kb(self) -> float:
+        return self.total_smem_bytes / 1024.0
+
+    @property
+    def unaliased_kb(self) -> float:
+        return self.unaliased_bytes / 1024.0
+
+    @property
+    def max_smem_kb(self) -> float:
+        return self.max_smem_bytes / 1024.0
+
+    @property
+    def savings_ratio(self) -> float:
+        if self.total_smem_bytes <= 0:
+            return 1.0
+        return self.unaliased_bytes / self.total_smem_bytes
+
+    def require_local(self) -> PingPongLocalPlan:
+        """Raise :class:`HardwareBudgetViolation` if ping-pong exceeds SMEM budget."""
+        if not self.fits_local:
+            msg = (
+                f"Ping-pong __local scratch requires {self.total_smem_kb:.2f} KiB "
+                f"(2 slots x {self.slot_bytes / 1024.0:.2f} KiB, dtype="
+                f"{self.dtype_name}), exceeding max_smem_kb="
+                f"{self.max_smem_kb:.2f} KiB; use dispatch_mode='global_fallback'"
+            )
+            dummy = HardwareBudgetReport(
+                kernel_name="ping_pong_local",
+                target="gpu",
+                device_name="gpu",
+                fits=False,
+                est_regs=0,
+                smem_kb=self.total_smem_kb,
+                private_mem_kb=0.0,
+                est_l2_kb=None,
+                estimated_occupancy_pct=None,
+                max_regs=None,
+                max_smem_kb=self.max_smem_kb,
+                max_l2_kb=None,
+                min_occupancy_pct=None,
+                cost_report=None,
+                violations=(msg,),
+            )
+            raise HardwareBudgetViolation(msg, report=dummy, violations=(msg,))
+        return self
+
+    def summary(self) -> str:
+        """Human-readable summary of the aliased ping-pong local-memory plan."""
+        return (
+            f"PingPongLocalPlan({self.dispatch_mode}): {len(self.stage_shapes)} stages "
+            f"-> 2 aliased slots ({self.total_smem_kb:.2f} KiB vs "
+            f"{self.unaliased_kb:.2f} KiB unaliased, {self.savings_ratio:.2f}x "
+            f"smaller; budget {self.max_smem_kb:.2f} KiB)"
+        )
+
+
+def plan_ping_pong_local(
+    stage_shapes: Sequence[Sequence[int]],
+    dtype: Any,
+    *,
+    max_smem_kb: float = 48.0,
+    pad_inner: int = 0,
+    align_bytes: int = 16,
+    extra_smem_bytes: int = 0,
+) -> PingPongLocalPlan:
+    """Size 2-slot ping-pong ``__local`` aliasing and check shared-memory budget.
+
+    For cyclic multi-barrier reductions (e.g. ``8 -> 4 -> 2 -> 1`` M2M/L2L
+    passes), consecutive stages alternate between slot ``0`` and slot ``1``
+    (``slot = stage % 2``) so reads and writes never alias while peak
+    ``__local`` footprint stays bounded by ``2 * max(stage_bytes)``.
+    """
+    import numpy as np
+
+    if not stage_shapes:
+        raise ValueError("stage_shapes must be non-empty")
+    if max_smem_kb <= 0.0:
+        raise ValueError(f"max_smem_kb must be positive, got {max_smem_kb}")
+    if pad_inner < 0:
+        raise ValueError(f"pad_inner must be >= 0, got {pad_inner}")
+    if align_bytes < 1:
+        raise ValueError(f"align_bytes must be >= 1, got {align_bytes}")
+    if extra_smem_bytes < 0:
+        raise ValueError(f"extra_smem_bytes must be >= 0, got {extra_smem_bytes}")
+
+    dt = np.dtype(dtype)
+    itemsize = int(dt.itemsize)
+    norm_shapes: list[tuple[int, ...]] = []
+    padded_shapes: list[tuple[int, ...]] = []
+    stage_bytes: list[int] = []
+
+    for idx, raw_shape in enumerate(stage_shapes):
+        shape = tuple(int(d) for d in raw_shape)
+        if not shape or any(d <= 0 for d in shape):
+            raise ValueError(
+                f"stage {idx} shape must contain positive extents, got {raw_shape!r}"
+            )
+        norm_shapes.append(shape)
+        p_shape = (*shape[:-1], shape[-1] + pad_inner) if pad_inner else shape
+        padded_shapes.append(p_shape)
+        stage_bytes.append(math.prod(p_shape) * itemsize)
+
+    def _align(n: int) -> int:
+        return ((n + align_bytes - 1) // align_bytes) * align_bytes
+
+    slot_sizes: tuple[int, ...]
+    if len(norm_shapes) == 1:
+        slot_sizes = (_align(stage_bytes[0]),)
+    else:
+        even_max = _align(max(stage_bytes[0::2]))
+        odd_max = _align(max(stage_bytes[1::2]))
+        slot_sizes = (even_max, odd_max)
+    slot_bytes = max(slot_sizes)
+    total_smem_bytes = sum(slot_sizes) + extra_smem_bytes
+    unaliased_bytes = sum(stage_bytes) + extra_smem_bytes
+    max_smem_bytes = int(math.floor(max_smem_kb * 1024.0))
+    fits = total_smem_bytes <= max_smem_bytes
+
+    return PingPongLocalPlan(
+        stage_shapes=tuple(norm_shapes),
+        padded_shapes=tuple(padded_shapes),
+        stage_slots=tuple(i % 2 for i in range(len(norm_shapes))),
+        dtype_name=dt.name,
+        itemsize=itemsize,
+        slot_bytes=slot_bytes,
+        slot_sizes=slot_sizes,
+        total_smem_bytes=total_smem_bytes,
+        unaliased_bytes=unaliased_bytes,
+        max_smem_bytes=max_smem_bytes,
+        fits_local=fits,
+        dispatch_mode="local_ping_pong" if fits else "global_fallback",
+    )
+
+
+# }}}

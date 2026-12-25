@@ -42,6 +42,21 @@ def _short(x: Fraction, up: bool) -> Fraction:
     return whole / Fraction(2) ** shift
 
 
+def _sqrt_exact(x: Fraction, up: bool) -> Fraction:
+    """Outward-rounded rational bound on ``sqrt(x)`` for ``x >= 0``."""
+    if x == 0:
+        return Fraction(0)
+    lead = x.numerator.bit_length() - x.denominator.bit_length()
+    shift = max(0, _DIGITS - lead // 2)
+    num = x.numerator << (2 * shift)
+    den = x.denominator
+    q, rem = divmod(num, den)
+    root = math.isqrt(q)
+    if up and (root * root < q or rem != 0):
+        root += 1
+    return _short(Fraction(root, 1 << shift), up)
+
+
 class _Interval:
     """All numbers from ``low`` to ``high``, with exact ends."""
 
@@ -65,6 +80,11 @@ class _Interval:
 
     def inverse(self) -> _Interval:
         return _Interval(1 / self.high, 1 / self.low)
+
+    def sqrt(self) -> _Interval:
+        if self.low < 0:
+            raise _Reading("it takes the square root of a number that may be negative")
+        return _Interval(_sqrt_exact(self.low, False), _sqrt_exact(self.high, True))
 
     @property
     def size(self) -> Fraction:
@@ -105,7 +125,6 @@ class _Linear:
     """
 
     __slots__ = ("above", "here", "one")
-    __array_ufunc__ = None
 
     def __init__(self, one: Any, here: Any = _ZERO, above: Any = _ZERO) -> None:
         self.one, self.here, self.above = one, here, above
@@ -169,8 +188,29 @@ class _Linear:
     def __rtruediv__(self, other: Any) -> _Linear:
         return _Linear.of(other) / self
 
+    def sqrt(self) -> _Linear:
+        if not self.is_number:
+            raise _Reading("it takes the square root of a value of the recurrence")
+        return _Linear(self.one.sqrt())
+
+    def __array_ufunc__(
+        self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any
+    ) -> Any:
+        if (
+            method == "__call__"
+            and len(inputs) == 1
+            and not kwargs
+            and getattr(ufunc, "__name__", None) == "sqrt"
+        ):
+            return _Linear.of(inputs[0]).sqrt()
+        return NotImplemented
+
     def __pow__(self, power: Any) -> _Linear:
-        if not isinstance(power, int) or power < 0:
+        if (isinstance(power, float) and power == 0.5) or (
+            isinstance(power, Rational) and power == Fraction(1, 2)
+        ):
+            return self.sqrt()
+        if not isinstance(power, int) or isinstance(power, bool) or power < 0:
             raise _Reading(f"it raises to the power {power!r}")
         out = _Linear(_ONE)
         for _ in range(power):
@@ -250,6 +290,12 @@ class DownwardStart:
     largest: Fraction
     bound: Fraction
     ranges: tuple[tuple[str, float, float], ...]
+    #: Which index normalizes the solution (``0`` for ``y[0]``, ``1`` for ``y[1]``).
+    divisor_index: int = 0
+    #: IEEE rounding-growth bound along the loop, when ``bits`` was given.
+    rounding: Fraction | None = None
+    #: IEEE significand precision in bits (e.g. ``53`` for FP64, ``24`` for FP32).
+    bits: int | None = None
 
     def __index__(self) -> int:
         return self.index
@@ -264,10 +310,12 @@ class DownwardStart:
     def __str__(self) -> str:
         said = _ranges_text(self.ranges)
         divisor = _say(self.divisor, up=False)
+        d = self.divisor_index
         lines = [
-            f"Start at n = {self.index}: y[n] * f[0] / y[0] is within {self.tol:g} of "
+            f"Start at n = {self.index}: y[n] * f[{d}] / y[{d}] is within "
+            f"{self.tol:g} of "
             f"f[n] for n = 0 to {self.last}, in exact numbers{said}.",
-            f"  tail: at most {_say(self.tail)}, before the division by y[0]",
+            f"  tail: at most {_say(self.tail)}, before the division by y[{d}]",
             f"  rule: {self.evidence}",
             f"  assumed: abs(f[{self.index + 1}]) <= {_say(self.bound)} for the f you "
             "want. A solution that grows with n has no such bound, and a downward loop "
@@ -275,15 +323,28 @@ class DownwardStart:
         ]
         if self.divisor_assumed:
             lines.append(
-                f"  assumed: abs(y[0]) >= {divisor}. Check it in the kernel before the "
-                "division"
+                f"  assumed: abs(y[{d}]) >= {divisor}. Check it in the kernel before "
+                "the division"
             )
         else:
-            lines.append(f"  y[0] has at least size {divisor}")
+            lines.append(f"  y[{d}] has at least size {divisor}")
         lines.append(f"  no y[n] is larger than {_say(self.largest)}")
         if self.largest > _LARGEST:
             lines[-1] += ", which FP64 does not hold: the loop may overflow. Scale it"
-        lines.append("  Rounding is not part of this.")
+        if self.rounding is not None and self.bits is not None:
+            unit_name = (
+                "FP64"
+                if self.bits == 53
+                else "FP32"
+                if self.bits == 24
+                else f"{self.bits}-bit"
+            )
+            lines.append(
+                f"  rounding ({unit_name}): at most {_say(self.rounding)} more along "
+                f"the loop and division by y[{d}]"
+            )
+        else:
+            lines.append("  Rounding is not part of this.")
         return "\n".join(lines)
 
 
@@ -318,17 +379,29 @@ def _coefficients(
     return out.here, -out.above
 
 
+def _divisors_0_1(
+    a: Sequence[_Interval], b: Sequence[_Interval], start: int
+) -> tuple[tuple[Fraction, int], tuple[Fraction, int]]:
+    """Lower bounds on ``|y[0]|`` and ``|y[1]|``, or 0 with the first possible zero."""
+    size, ratio = Fraction(1), _ZERO  # abs(y[n]) at least, and y[n + 1] / y[n]
+    size1, zero1 = Fraction(1), 1
+    for n in range(start, 0, -1):
+        factor = a[n] + -(b[n] * ratio)  # y[n - 1] / y[n]
+        if 0 in factor:
+            if n == 1:
+                return (Fraction(0), 0), (size1, 1)
+            return (Fraction(0), n - 1), (Fraction(0), n - 1)
+        size, ratio = _short(size * factor.least, False), factor.inverse()
+        if n == 2:
+            size1, zero1 = size, 1
+    return (size, 0), (size1, zero1)
+
+
 def _divisor(
     a: Sequence[_Interval], b: Sequence[_Interval], start: int
 ) -> tuple[Fraction, int]:
     """How small ``y[0]`` can be, or 0 with the first index that may be 0."""
-    size, ratio = Fraction(1), _ZERO  # abs(y[n]) at least, and y[n + 1] / y[n]
-    for n in range(start, 0, -1):
-        factor = a[n] + -(b[n] * ratio)  # y[n - 1] / y[n]
-        if 0 in factor:
-            return Fraction(0), n - 1
-        size, ratio = _short(size * factor.least, False), factor.inverse()
-    return size, 0
+    return _divisors_0_1(a, b, start)[0]
 
 
 def _largest(a: Sequence[_Interval], b: Sequence[_Interval], start: int) -> Fraction:
@@ -344,6 +417,64 @@ def _largest(a: Sequence[_Interval], b: Sequence[_Interval], start: int) -> Frac
         here, above = _short(below, True), here
         top = max(top, here)
     return top
+
+
+def _rounding_growth(
+    a: Sequence[_Interval],
+    b: Sequence[_Interval],
+    start: int,
+    last: int,
+    *,
+    bits: int,
+    divisor: Fraction,
+    divisor_index: int,
+    bound: Fraction,
+) -> Fraction | None:
+    """Outward-rounded upper bound on IEEE rounding error of ``y[n] * f[d] / y[d]``.
+
+    Returns ``None`` if rounding error on ``y[d]`` can reach ``divisor``.
+    """
+    u = Fraction(1, 1 << bits)
+    mag = [Fraction(0)] * (start + 2)
+    err = [Fraction(0)] * (start + 2)
+    mag[start] = Fraction(1)
+    ratio: _Interval | None = _ZERO
+    for n in range(start, 0, -1):
+        here, above = mag[n], mag[n + 1]
+        below = a[n].size * here + b[n].size * above
+        if ratio is not None:
+            factor = a[n] + -(b[n] * ratio)
+            below = min(below, factor.size * here)
+            ratio = None if 0 in factor else factor.inverse()
+        mag[n - 1] = _short(below, True)
+        # Propagated error + local rounding (coefficient + mul + sub <= 3 * u)
+        prop = a[n].size * err[n] + b[n].size * err[n + 1]
+        local = (
+            3
+            * u
+            * (a[n].size * (here + err[n]) + b[n].size * (above + err[n + 1]))
+        )
+        err[n - 1] = _short(prop + local, True)
+
+    d = divisor_index
+    ed = err[d]
+    md = mag[d]
+    if divisor <= ed:
+        return None
+    denom = divisor * (divisor - ed)
+    worst = Fraction(0)
+    for n in range(0, last + 1):
+        if n == d:
+            # y[d] / y[d] * f[d]: at most 2 * u * bound from final mul/div
+            step_err = _short(2 * u * bound, True)
+        else:
+            ratio_err = (err[n] * md + mag[n] * ed) / denom + (
+                2 * u * mag[n] / (divisor - ed)
+            )
+            step_err = _short(ratio_err * bound, True)
+        if step_err > worst:
+            worst = step_err
+    return worst
 
 
 def _read_ranges(
@@ -388,6 +519,8 @@ def downward_start(
     bound: float,
     start: int | None = None,
     divisor: float | None = None,
+    divisor_index: int | str = 0,
+    bits: int | None = None,
     **ranges: Any,
 ) -> DownwardStart:
     """The lowest index from which a downward recurrence gives ``f[0], ..., f[last]``.
@@ -395,21 +528,35 @@ def downward_start(
     ``step(n, x, y1, y2)`` is ``y[n - 1]`` from ``y1 = y[n]`` and ``y2 = y[n + 1]``. Use
     the same function in the kernel. The arguments between are data; give the range of
     each one, ``x=(0, 4)``. The kernel starts from ``y[start] = 1`` and
-    ``y[start + 1] = 0``, runs down, and takes ``y[n] * f[0] / y[0]``. In exact numbers
-    that is within ``tol`` of ``f[n]``. The start is above ``last``, so the loop
-    itself computes every value you want.
+    ``y[start + 1] = 0``, runs down, and takes ``y[n] * f[d] / y[d]`` (where ``d`` is
+    ``0`` by default, ``1`` for ``divisor_index=1``, or chosen automatically between
+    ``0`` and ``1`` when ``divisor_index="auto"``). In exact numbers that is within
+    ``tol`` of ``f[n]``. When ``bits`` (e.g. ``53`` for FP64 or ``24`` for FP32) is
+    given, the exact IEEE rounding-growth bound along the loop is also checked against
+    ``tol``.
 
     ``bound`` is a bound on ``abs(f[n])`` for every ``n`` above ``last``. It says which
     solution you want, and it is taken on trust.
 
     ``start`` checks an index of yours, and a wrong one is refused. ``divisor`` says how
-    small ``y[0]`` may be, where the range alone does not: the kernel has to check it.
+    small ``y[d]`` may be, where the range alone does not: the kernel has to check it.
     """
     for name, count in (("last", last), ("start", start)):
         if count is not None and (
             isinstance(count, bool) or not isinstance(count, int) or count < 0
         ):
             raise ValueError(f"downward_start(): {name}={count!r} is not an index")
+    if divisor_index not in (0, 1, "auto"):
+        raise ValueError(
+            "downward_start(): divisor_index must be 0, 1, or 'auto', "
+            f"got {divisor_index!r}"
+        )
+    if bits is not None and (
+        isinstance(bits, bool) or not isinstance(bits, int) or bits < 2
+    ):
+        raise ValueError(
+            f"downward_start(): bits must be an integer >= 2, got {bits!r}"
+        )
     sizes = {"tol": tol, "bound": bound}
     if divisor is not None:
         sizes["divisor"] = divisor
@@ -419,8 +566,9 @@ def downward_start(
     points, said = _read_ranges(step, ranges)
 
     a, b = [_ZERO], [_ZERO]
-    growth = [Fraction(0), Fraction(1)]  # V of the rule
-    shrunk: list[Fraction] = []  # b[n] * ... * b[N], for n = 0 to last
+    growth = [Fraction(0), Fraction(1)]  # V of the rule for y[0]
+    growth1 = [Fraction(0), Fraction(1)]  # V shifted by 1 for y[1]
+    shrunk: list[Fraction] = []  # b[n] * ... * b[N], for n = 1 to last
 
     def reach(top: int) -> None:
         """Take the coefficients up to ``top`` into account."""
@@ -431,49 +579,145 @@ def downward_start(
             if n < last:
                 grown = here.size * growth[n] + b[n - 1].size * growth[n - 1]
                 growth.append(_short(grown, True))
+            if n >= 2 and n < last:
+                m = n - 1
+                grown1 = here.size * growth1[m] + b[n - 1].size * growth1[m - 1]
+                growth1.append(_short(grown1, True))
             if n <= last:
                 shrunk.append(Fraction(1))
             for k in range(len(shrunk)):
                 shrunk[k] = _short(shrunk[k] * above.size, True)
 
-    def tail() -> Fraction:
-        """The largest ``V[n] * T[n]`` for ``n`` up to ``last``."""
-        worst = max(
-            (growth[n] * shrunk[n - 1] for n in range(1, last + 1)), default=Fraction(0)
-        )
+    def tail_for(d: int) -> Fraction:
+        """The largest ``V[n] * T[n]`` up to ``last`` normalizing by ``y[d]``."""
+        if d == 0:
+            worst = max(
+                (growth[n] * shrunk[n - 1] for n in range(1, last + 1)),
+                default=Fraction(0),
+            )
+            return worst * _exact(bound)
+        # Normalizing by y[1]:
+        # - n = 0: |y[0]*f[1]/y[1] - f[0]| = |b[1]|*|y[2]*f[1]/y[1] - f[2]| -> shrunk[0]
+        # - n = 1: 0
+        # - n = 2..last: growth1[n - 1] * shrunk[n - 1]
+        terms = [shrunk[0]] if shrunk else []
+        terms.extend(growth1[n - 1] * shrunk[n - 1] for n in range(2, last + 1))
+        worst = max(terms, default=Fraction(0))
         return worst * _exact(bound)
 
-    def found(index: int) -> tuple[bool, Fraction, Fraction, int]:
-        left = tail()
+    def evaluate_candidate(
+        index: int,
+    ) -> tuple[bool, Fraction, Fraction, int, int, Fraction | None]:
+        (least0, zero0), (least1, zero1) = _divisors_0_1(a, b, index)
         if divisor is not None:
-            least, zero = _exact(divisor), 0
+            d_choices = [0] if divisor_index in (0, "auto") else [1]
+        elif divisor_index == "auto":
+            # Prefer y[0] when nonzero and >= y[1], otherwise choose y[1] if larger
+            if least0 > 0 and least0 >= least1:
+                d_choices = [0, 1]
+            elif least1 > 0:
+                d_choices = [1, 0]
+            else:
+                d_choices = [0, 1]
         else:
-            least, zero = _divisor(a, b, index)
-        return least > 0 and left <= _exact(tol) * least, left, least, zero
+            d_choices = [int(divisor_index)]
 
-    def result(index: int, left: Fraction, least: Fraction) -> DownwardStart:
+        best_fail: (
+            tuple[bool, Fraction, Fraction, int, int, Fraction | None] | None
+        ) = None
+        tol_exact = _exact(tol)
+        bound_exact = _exact(bound)
+        for d in d_choices:
+            left = tail_for(d)
+            if divisor is not None:
+                least, zero = _exact(divisor), d
+            else:
+                least, zero = (least0, zero0) if d == 0 else (least1, zero1)
+            rnd: Fraction | None = None
+            if least > 0 and bits is not None:
+                rnd = _rounding_growth(
+                    a,
+                    b,
+                    index,
+                    last,
+                    bits=bits,
+                    divisor=least,
+                    divisor_index=d,
+                    bound=bound_exact,
+                )
+            ok = least > 0 and (
+                (left <= tol_exact * least)
+                if bits is None
+                else (rnd is not None and left + rnd * least <= tol_exact * least)
+            )
+            cand = (ok, left, least, zero, d, rnd)
+            if ok:
+                return cand
+            if best_fail is None:
+                best_fail = cand
+        assert best_fail is not None
+        return best_fail
+
+    def result(
+        index: int,
+        left: Fraction,
+        least: Fraction,
+        d: int,
+        rnd: Fraction | None,
+    ) -> DownwardStart:
         return DownwardStart(
-            index, last, float(tol), left, least, divisor is not None,
-            _largest(a, b, index), _exact(bound), said,
+            index,
+            last,
+            float(tol),
+            left,
+            least,
+            divisor is not None,
+            _largest(a, b, index),
+            _exact(bound),
+            said,
+            divisor_index=d,
+            rounding=rnd,
+            bits=bits,
         )
 
     def lowest() -> DownwardStart:
         first = max(last + 1, len(a) - 1)
+        last_rnd: Fraction | None = None
         for index in range(first, last + _SEARCH + 1):
             reach(index)
-            good, left, least, zero = found(index)
+            good, left, least, zero, d, rnd = evaluate_candidate(index)
+            last_rnd = rnd
             if good:
-                return result(index, left, least)
+                return result(index, left, least, d, rnd)
             if least == 0 and left <= _exact(tol) * _exact(tol):
                 raise DerivationRefusal(
-                    f"downward_start: no bound for the division by y[0], since "
+                    f"downward_start: no bound for the division by y[{d}], since "
                     f"y[{zero}] may be 0{_ranges_text(said)}. Take a shorter range, or "
-                    "say divisor=0.1 if the kernel divides only where abs(y[0]) >= 0.1"
+                    f"say divisor=0.1 if the kernel divides only where "
+                    f"abs(y[{d}]) >= 0.1"
                 )
+            if (
+                bits is not None
+                and least > 0
+                and left <= _exact(tol) * least / 100
+                and (rnd is None or rnd > _exact(tol))
+            ):
+                rnd_text = "exceeds the divisor" if rnd is None else _say(rnd)
+                raise DerivationRefusal(
+                    f"downward_start: rounding growth in {bits}-bit arithmetic "
+                    f"({rnd_text}) exceeds tol={tol:g}{_ranges_text(said)}; the "
+                    "exact tail already shrinks below tol, so increasing start will "
+                    "not reduce rounding error"
+                )
+        extra = (
+            f" (rounding bound: {_say(last_rnd)})"
+            if last_rnd is not None
+            else ""
+        )
         raise DerivationRefusal(
             f"downward_start: no start up to n = {last + _SEARCH} keeps the tail under "
-            f"{tol:g}{_ranges_text(said)}. The tail does not shrink: b[n] is up to "
-            f"{_say(b[-1].size)} and a[n] up to {_say(a[-1].size)} there. As "
+            f"{tol:g}{_ranges_text(said)}{extra}. The tail does not shrink: b[n] is up "
+            f"to {_say(b[-1].size)} and a[n] up to {_say(a[-1].size)} there. As "
             "far as these bounds show, no solution dies out as n grows, and a downward "
             "loop picks out none"
         )
@@ -486,15 +730,23 @@ def downward_start(
             "computes y[start - 1] and below, so it does not reach every value you want"
         )
     reach(start)
-    good, left, least, zero = found(start)
+    good, left, least, zero, d, rnd = evaluate_candidate(start)
     if good:
-        return result(start, left, least)
+        return result(start, left, least, d, rnd)
     if least == 0:
-        why = f"y[{zero}] may be 0 on this range, and the division by y[0] has no bound"
+        why = (
+            f"y[{zero}] may be 0 on this range, and the division by y[{d}] has no bound"
+        )
+    elif bits is not None and (rnd is None or left + rnd * least > _exact(tol) * least):
+        rnd_s = "exceeds the divisor" if rnd is None else _say(rnd)
+        why = (
+            f"the neglected tail ({_say(left / least)}) plus {bits}-bit rounding "
+            f"({rnd_s}) exceeds tol {tol:g}"
+        )
     else:
         why = (
             f"the neglected tail may be {_say(left)}, which is {_say(left / least)} "
-            f"after the division by y[0], and tol is {tol:g}"
+            f"after the division by y[{d}], and tol is {tol:g}"
         )
     try:
         better = f"The next start that passes is {lowest().index}"

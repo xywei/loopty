@@ -1237,7 +1237,7 @@ class _Builder:
         self.extra_args.append(
             lp.GlobalArg(
                 candidate,
-                np.dtype(np.int32),
+                _offset_dtype(self.target),
                 shape=(_plus_one(outer),),
                 is_input=True,
                 is_output=False,
@@ -2460,6 +2460,15 @@ def _refuse_redefined_inames(domains: Sequence[isl.Set], term: Term) -> None:
                 "domain: loopy defines each loop variable once. Give one of "
                 "the loops a name of its own."
             )
+
+
+def _offset_dtype(target: str) -> np.dtype:
+    """The type CSR ragged row offsets (``row_ptr``) are stored in.
+
+    64-bit on C, OpenCL, and CUDA by default (#950) so ragged problems scale
+    past ``2^31 - 1`` elements without wrapping; 32-bit on WebAssembly.
+    """
+    return np.dtype(np.int32 if target == "wasm" else np.int64)
 
 
 def _count_dtype(target: str) -> np.dtype:

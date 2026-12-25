@@ -276,8 +276,8 @@ def test_a_compiled_c_call_refuses_what_it_would_have_to_copy() -> None:
                        r"as int32.*col\.astype\(np\.int32\)"):
         call(**narrow)
 
-    offsets = dict(good, col=Rows(col.values, offsets=col.offsets.astype(np.int64)))
-    with pytest.raises(TypeError, match=r"offsets of col are int64.*as int32"):
+    offsets = dict(good, col=Rows(col.values, offsets=col.offsets.astype(np.int32)))
+    with pytest.raises(TypeError, match=r"offsets of col are int32.*as int64"):
         call(**offsets)
 
     dense = dict(good, col=col.values)

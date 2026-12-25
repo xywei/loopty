@@ -951,6 +951,7 @@ class NativeCKernel:
         size_expr_refs: Mapping[str, tuple[tuple[str, int, str], ...]] | None = None,
         const_values: Mapping[str, Any] | None = None,
         unused_names: tuple[str, ...] = (),
+        wide_indices: frozenset[str] = frozenset(),
     ) -> None:
         #: What the kernel requires of its sizes, and what its schedule assumed;
         #: no default, so that no way of making a kernel can leave it out.
@@ -996,6 +997,43 @@ class NativeCKernel:
         self._before_first: Callable[[], None] | None = None
         #: What this process built it from; ``None`` for a kernel that was kept.
         self._unit: _Unit | None = None
+        #: Polymorphic ``Fin`` / count-free offset dtype variants (lazily built).
+        self._wide_indices: frozenset[str] = frozenset(wide_indices)
+        self._variant_lock = threading.RLock()
+        self._variants: dict[
+            tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]],
+            NativeCKernel,
+        ] = {}
+        # Precompute flexible Fin index parameters and count-free ragged offsets.
+        import numpy as np
+
+        from loopty.ir.contract import _index_sort, counts_family
+        from loopty.ir.term import ArrType
+
+        ptr_dtypes = {p.name: p.dtype for p in c_params if p.is_pointer}
+        self._flex_index_dtypes: dict[str, np.dtype] = {}
+        self._flex_offset_dtypes: dict[str, tuple[str, np.dtype]] = {}
+        for pname, ptyp in self._term_params.items():
+            if not isinstance(ptyp, ArrType):
+                continue
+            if _index_sort(ptyp.dtype) and pname in ptr_dtypes:
+                if ptr_dtypes[pname] in (
+                    np.dtype(np.int32),
+                    np.dtype(np.int64),
+                    np.dtype(np.uint32),
+                ):
+                    self._flex_index_dtypes[pname] = ptr_dtypes[pname]
+            if any(ptyp.ragged):
+                off_name = self._ragged_map.get(pname)
+                fam = counts_family(ptyp)
+                is_count_free = fam is not None and fam not in self._term_params
+                if (
+                    is_count_free
+                    and off_name is not None
+                    and off_name not in self._term_params
+                    and off_name in ptr_dtypes
+                ):
+                    self._flex_offset_dtypes[pname] = (off_name, ptr_dtypes[off_name])
 
         # Whether any parameter has runtime value checks (Fin, Distinct, Ragged, Bool).
         self._checked_params: tuple[str, ...] = (
@@ -1208,6 +1246,7 @@ class NativeCKernel:
             size_expr_refs=self._size_expr_refs,
             const_values=self._const_values,
             unused_names=self._unused_names,
+            wide_indices=self._wide_indices,
         )
         clone.basis = self.basis
         clone._unit = self._unit
@@ -1296,12 +1335,159 @@ class NativeCKernel:
 
     def _validate_contract(self, kwargs: Mapping[str, Any]) -> None:
         assert self._contract is not None
-        self._contract.check(
+        contract = (
+            self._contract.for_call(wide_indices=self._wide_indices)
+            if self._wide_indices
+            else self._contract
+        )
+        contract.check(
             self._term_params,
             self._supplied(kwargs),
             self._ragged_map,
             self._written_names,
         )
+
+    def _detect_dtype_overrides(
+        self, kwargs: Mapping[str, Any]
+    ) -> tuple[tuple[tuple[str, np.dtype], ...], tuple[tuple[str, np.dtype], ...]]:
+        """Detect polymorphic Fin index or count-free CSR offset width overrides."""
+        if (
+            self._unit is None
+            or (not self._flex_index_dtypes and not self._flex_offset_dtypes)
+        ):
+            return (), ()
+        import numpy as np
+
+        from loopty.backends.compiled import _FLEX_INDEX_DTYPES
+
+        idx_ov: dict[str, np.dtype] = {}
+        off_ov: dict[str, np.dtype] = {}
+        checked_arrays = frozenset(
+            getattr(self._unit.schedule.term, "checked_arrays", ())
+        )
+        for pname, want_dt in self._flex_index_dtypes.items():
+            if pname not in kwargs or pname in checked_arrays:
+                continue
+            arr, _off = _unwrap_host_array(kwargs[pname])
+            if isinstance(arr, np.ndarray):
+                got_dt = np.dtype(arr.dtype)
+                if got_dt != want_dt and got_dt in _FLEX_INDEX_DTYPES:
+                    idx_ov[pname] = got_dt
+        for pname, (off_name, want_off_dt) in self._flex_offset_dtypes.items():
+            if pname not in kwargs:
+                continue
+            off_arr = kwargs.get(off_name)
+            if off_arr is None:
+                _arr, off_arr = _unwrap_host_array(kwargs[pname])
+            if isinstance(off_arr, np.ndarray):
+                got_off = np.dtype(off_arr.dtype)
+                if got_off != want_off_dt and got_off in (
+                    np.dtype(np.int32),
+                    np.dtype(np.int64),
+                ):
+                    prev = off_ov.get(off_name)
+                    if prev is not None and prev != got_off:
+                        raise TypeError(
+                            f"ragged arguments sharing {off_name} have mixed "
+                            f"offset dtypes ({prev} and {got_off})"
+                        )
+                    off_ov[off_name] = got_off
+        return tuple(sorted(off_ov.items())), tuple(sorted(idx_ov.items()))
+
+    def _variant_for(
+        self,
+        offset_overrides: tuple[tuple[str, np.dtype], ...],
+        index_overrides: tuple[tuple[str, np.dtype], ...],
+    ) -> NativeCKernel:
+        """Lazily build and cache a polymorphic index/offset dtype C variant."""
+        assert self._unit is not None
+        key = (
+            tuple((k, v.name) for k, v in offset_overrides),
+            tuple((k, v.name) for k, v in index_overrides),
+        )
+        with self._variant_lock:
+            cached = self._variants.get(key)
+            if cached is not None:
+                return cached
+        import loopy as lp
+        import numpy as np
+
+        from loopty.backends.compiled import _with_variant
+        from loopty.backends.disk_cache import native_lib_key
+        from loopty.backends.executor import _off_the_stack, _resolve
+        from loopty.verify.isl_reading import declining
+        from loopty.verify.refusal import naming_the_fix
+
+        base_unit = self._unit
+        sched = base_unit.schedule
+        term, kernel, lowering, _target = _resolve(sched, "c", running=False)
+        kernel, _heap = _off_the_stack(kernel, term)
+        kernel = _with_variant(kernel, (), offset_overrides, index_overrides)
+        if self._stride_axes_by_array:
+            entry = kernel.default_entrypoint
+            new_args = []
+            for arg in entry.args:
+                if (
+                    isinstance(arg, lp.ArrayArg)
+                    and arg.name in self._stride_axes_by_array
+                ):
+                    ndim = len(arg.shape) if isinstance(arg.shape, tuple) else 1
+                    if ndim >= 1:
+                        arg = arg.copy(
+                            dim_tags=tuple("stride:auto" for _ in range(ndim))
+                        )
+                new_args.append(arg)
+            kernel = kernel.with_kernel(entry.copy(args=new_args))
+        with declining(), naming_the_fix(lowering):
+            c_source = lp.generate_code_v2(kernel).device_code()
+        name, c_params = parse_c_entrypoint(c_source)
+        symbol, shim, argtypes = _called(name, c_params)
+        flags = base_unit.flags
+        var_unit = _Unit(
+            schedule=sched,
+            compiler=base_unit.compiler,
+            c_source=c_source,
+            c_params=c_params,
+            name=name,
+            symbol=symbol,
+            compiled_source=c_source + shim,
+            argtypes=argtypes,
+            flags=flags,
+            key=native_lib_key(
+                cc=base_unit.compiler.compiler,
+                c_source=c_source + shim,
+                cflags=flags,
+                libraries=("m",),
+                fn_name=symbol,
+                kind="native_c_so",
+                extra={
+                    "cpu": (
+                        host_cpu_fingerprint()
+                        if "-march=native" in flags
+                        else "generic"
+                    )
+                },
+            ),
+        )
+        loaded = (
+            _in_this_process(var_unit)
+            or _from_disk(var_unit)
+            or _build_alone(var_unit)
+        )
+        wide = frozenset(
+            pname for pname, dt in index_overrides if dt == np.dtype(np.int64)
+        )
+        variant = _handle(
+            var_unit,
+            loaded,
+            checking_once=False,
+            check_contract=self._check_contract,
+            contract_override=self._contract,
+            wide_indices=wide,
+        )
+        with self._variant_lock:
+            self._variants[key] = variant
+        return variant
 
     def _actual_axis_extent(
         self,
@@ -1776,6 +1962,9 @@ class NativeCKernel:
         type or its strides are not the kernel's, is refused.
         """
         merged = self._normalize_call_kwargs(args, kwargs)
+        off_ov, idx_ov = self._detect_dtype_overrides(merged)
+        if off_ov or idx_ov:
+            return self._variant_for(off_ov, idx_ov).bind(**merged)
         c_args, keepalive, bound_buffers = self._prepare_invocation(
             merged, for_bind=True
         )
@@ -1789,6 +1978,12 @@ class NativeCKernel:
     def __call__(self, *args: Any, **kwargs: Any) -> None:
         """Invoke the compiled native-C kernel in place on host NumPy buffers."""
         merged = self._normalize_call_kwargs(args, kwargs)
+        off_ov, idx_ov = self._detect_dtype_overrides(merged)
+        if off_ov or idx_ov:
+            variant = self._variant_for(off_ov, idx_ov)
+            variant(**merged)
+            self.call_count += 1
+            return
         c_args, _keepalive, _buffers = self._prepare_invocation(merged, for_bind=False)
         self._c_fn(*c_args)
         self.call_count += 1
@@ -2226,7 +2421,13 @@ def _build_alone(unit: _Unit) -> _Loaded:
 
 
 def _handle(
-    unit: _Unit, loaded: _Loaded, *, checking_once: Any, check_contract: bool
+    unit: _Unit,
+    loaded: _Loaded,
+    *,
+    checking_once: Any,
+    check_contract: bool,
+    contract_override: CallContract | None = None,
+    wide_indices: frozenset[str] = frozenset(),
 ) -> NativeCKernel:
     """What a call needs beside the compiled function: sizes, checks and facts."""
     sched = unit.schedule
@@ -2242,10 +2443,14 @@ def _handle(
         written_names,
     ) = _build_schedule_binding_metadata(sched, unit.c_params)
 
-    call_contract = _build_contract(
-        sched,
-        checking_once=checking_once,
-        check_contract=check_contract,
+    call_contract = (
+        contract_override
+        if contract_override is not None
+        else _build_contract(
+            sched,
+            checking_once=checking_once,
+            check_contract=check_contract,
+        )
     )
 
     from loopty.ir.size_conditions import assumed
@@ -2274,6 +2479,7 @@ def _handle(
         size_expr_refs=size_expr_refs,
         const_values=_constants_of(sched),
         unused_names=(*sched.term.sizes, *(name for name, _ in sched.term.temporaries)),
+        wide_indices=wide_indices,
     )
     made.basis = basis_of(sched)
     made._unit = unit

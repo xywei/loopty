@@ -377,4 +377,70 @@ def test_a_plan_reads_as_a_sentence():
     )
 
 
+def test_argument_error_propagation_in_bounds_and_derive():
+    # Exact Lipschitz bound propagation for exp, cos, sin
+    plan_exp, b_exp = make_plan("exp", (-8.0, 0.0), 1e-10, arg_error=1e-11)
+    assert b_exp.argument_error >= Fraction(1, 10**11)
+    assert b_exp.total <= Fraction(1, 10**10)
+
+    plan_cos, b_cos = make_plan(
+        "cos", (0.0, 50.0), 1e-10, arg_error=Fraction(1, 10**11)
+    )
+    assert b_cos.argument_error == Fraction(1, 10**11)
+    assert b_cos.total <= Fraction(1, 10**10)
+
+    # Perturbed arguments stay inside the total certified bound
+    fast = derive(plain_exp).approximate(
+        "exp", 1e-9, domain=(-8.0, 0.0), arg_error=1e-10
+    )
+    facts_by_kind = {f.kind: f for f in fast.facts}
+    assert "argument-error-bound" in facts_by_kind
+    arg_fact = facts_by_kind["argument-error-bound"]
+    assert arg_fact.status is Status.DECIDED
+    total_bound = (
+        facts_by_kind["derive-bound"].provenance["approximation"]
+        + facts_by_kind["rounding-bound"].provenance["rounding"]
+        + arg_fact.provenance["argument_error"]
+    )
+    assert total_bound <= 1e-9 * 1.01
+
+    x_true = np.linspace(-7.9, -0.1, 10_000)
+    dx = 1e-10 * np.cos(np.arange(x_true.size))
+    x_hat = x_true + dx
+    out = np.zeros_like(x_hat)
+    _compiled(fast)(x=x_hat, out=out)
+    seen = float(np.max(np.abs(out - np.exp(x_true))))
+    assert seen <= total_bound
+
+    # When arg_error alone exceeds tol, derivation refuses cleanly
+    with pytest.raises(DerivationError, match="argument error propagation"):
+        derive(plain_exp).approximate("exp", 1e-10, domain=(-8.0, 0.0), arg_error=2e-10)
+
+    # Negative arg_error is refused
+    with pytest.raises(DerivationError, match="arg_error must be"):
+        make_plan("exp", (-8.0, 0.0), 1e-10, arg_error=-1e-12)
+
+
+@pytest.mark.parametrize("target", ["opencl", "cuda"])
+@pytest.mark.parametrize(
+    ("knl", "func", "domain"),
+    [
+        (plain_exp, "exp", (-8.0, 0.0)),
+        (plain_cos, "cos", (0.0, 50.0)),
+        (plain_sin, "sin", (-50.0, 50.0)),
+    ],
+)
+def test_opencl_and_cuda_codegen_emit_pure_fma_polynomials(target, knl, func, domain):
+    from loopty import emit_code
+
+    fast = derive(knl).approximate(func, 1e-12, domain=domain)
+    sched = fast.schedule(target=target).on_groups(fast.kernel.i)
+    assert sched.buildable == (True, "")
+    code = emit_code(sched)
+    # Remove kernel entrypoint name before checking for library call
+    scrubbed = code.replace(f"{fast.kernel.term.name}(", "")
+    assert f"{func}(" not in scrubbed
+    assert "fma(" in code
+
+
 # }}}
