@@ -18,6 +18,7 @@ PACKAGE_LAYERS: dict[str, int] = {
     "derive": 4,
     "pipeline": 4,
     "perf": 5,
+    "runtime": 5,
     "migrate": 6,
     "stdlib": 6,
 }
