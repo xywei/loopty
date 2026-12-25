@@ -2538,3 +2538,25 @@ def test_lean_checks_initialized_update_alignment_and_selected_value_lifetimes(l
         fused.contract(added.f, lambda j: j % 2, registers=False)
     refused = lean.establish(caught.value.fact)
     assert refused.provenance["lean_counterexample"].startswith("Lean confirmed")
+
+
+def test_streamed_attention_domains_keep_descriptions_for_lean():
+    """Streamed attention schedules keep Descriptions for Lean (#830)."""
+    from lanky.obligations import obligation_of
+
+    facts = _isl_facts(EXAMPLES / "attention.py")
+    attention = sys.modules["lean_checks_examples_attention"]
+    for sched in (attention.streamed, attention.two_slots):
+        for stmt in sched.term.stmts:
+            assert description_of(stmt.domain) is not None, (
+                f"statement {stmt.id} in {sched.term.name} lost its Description"
+            )
+
+    declined = []
+    for fact in facts:
+        if CITED_NOT_CHECKED in fact.statement:
+            continue
+        ob = obligation_of(fact.term)
+        if ob is None or ob.declined or not ob.parts:
+            declined.append((fact.statement, getattr(ob, "declined", None)))
+    assert not declined, f"unexpectedly declined attention.py facts: {declined[:5]}"

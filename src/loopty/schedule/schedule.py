@@ -6378,3 +6378,19 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             compile_kwargs=compile_kwargs,
             use_isl=use_isl,
         )
+
+    @property
+    def wasm_lowering(self) -> Any:
+        """Specialized WebAssembly SIMD128 lowering recognized from this term (#921).
+
+        Returns a :class:`~loopty.backends.wasm.WasmLoweringMatch` when this
+        schedule targets ``"wasm"`` and matches a specialized SIMD128 lowering,
+        or ``None`` otherwise.
+        """
+        if self._target != "wasm":
+            return None
+        from loopty.backends.wasm.recognize import recognize_wasm_lowering
+
+        policy = getattr(self, "_math_policy", None)
+        fast = bool(getattr(policy, "fast_transcendentals", False))
+        return recognize_wasm_lowering(self, simd128=True, fast_math=fast)

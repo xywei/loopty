@@ -2707,6 +2707,9 @@ def lower_generic(
 
     #: The domains each statement contributed, kept so that a statement whose
     own_domains: dict[str, list[isl.Set]] = {}
+    #: Unguarded loop-nest stretches per tuple of inames, when ``stmt.loop_domain``
+    #: is available (used by :func:`_widen_outer_guarded_domains`, #924).
+    unguarded_domains: dict[tuple[str, ...], list[isl.Set]] = {}
     #: The same loops with every bound their statements give them.
     exact_domains: list[isl.Set] = []
     #: Each instruction that computes a sum of a statement once, before it
@@ -2731,6 +2734,18 @@ def lower_generic(
             and isinstance(target_type.domain, Union)
         )
         own_domains[_sanitize(stmt.id)] = list(mine)
+        if stmt.guard is not None and stmt.loop_domain is not None and cuts[stmt.id]:
+            unguarded_stretches = _statement_domains(
+                dataclasses.replace(stmt, domain=stmt.loop_domain),
+                ragged_bounds,
+                cuts[stmt.id],
+            )
+        else:
+            unguarded_stretches = mine
+        for stretch in unguarded_stretches:
+            unguarded_domains.setdefault(
+                tuple(stretch.get_var_names(isl.dim_type.set)), []
+            ).append(stretch)
         exact_domains += _statement_domains(
             loop_stmt, ragged_bounds, cuts[stmt.id], exactly=True
         )
@@ -2743,7 +2758,7 @@ def lower_generic(
                         pos = loop.find_dim_by_name(isl.dim_type.param, size)
                         if pos >= 0:
                             loop = loop.lower_bound_val(isl.dim_type.param, pos, 0)
-                    loop = isl.Set.from_basic_set(loop.convex_hull())
+                    loop = _single_basic_set_hull(loop)
                 domains.append(loop)
         else:
             domains.extend(mine)
@@ -3120,6 +3135,9 @@ def lower_generic(
     insns = _hoist_lets(insns, term, builder, insn_ids, own_domains, sum_statements)
     merged = _nest_domains(_bounded(_merge_domains(domains), exact_domains))
     merged = _detach_branching_domains(merged, insns, set(ragged_bounds))
+    merged = _widen_outer_guarded_domains(
+        merged, insns, own_domains, unguarded_domains, set(ragged_bounds)
+    )
     _refuse_redefined_inames(merged, term)
     insns = _restore_narrower_domains(insns, own_domains, merged)
     called = _called_functions(term)
@@ -3395,35 +3413,125 @@ def _scalar_assumptions(
     return isl.BasicSet(f"[{params}] -> {{ : {' and '.join(pieces)} }}")
 
 
+def _bounding_box_hull(domain: isl.Set) -> isl.Set:
+    """Intersect ``domain.simple_hull()`` with per-dimension min/max bounds."""
+    box = isl.Set.from_basic_set(domain.simple_hull())
+    n_set = domain.dim(isl.dim_type.set)
+    for axis in range(n_set):
+        try:
+            lo = domain.dim_min(axis)
+            hi = domain.dim_max(axis)
+        except Exception:  # noqa: BLE001 - best-effort per-axis bound
+            continue
+        for pw_aff, is_lower in ((lo, True), (hi, False)):
+            pieces = pw_aff.get_pieces()
+            if len(pieces) != 1:
+                continue
+            _, aff = pieces[0]
+            # Construct constraint: dim >= aff (or dim <= aff) on box's space.
+            try:
+                aff = aff.align_params(box.get_space())
+                ls = isl.LocalSpace.from_space(box.get_space())
+                c = isl.Constraint.inequality_alloc(ls)
+                sign = 1 if is_lower else -1
+                c = c.set_coefficient_val(isl.dim_type.set, axis, sign)
+                c = c.set_constant_val(-sign * aff.get_constant_val())
+                for p in range(aff.dim(isl.dim_type.param)):
+                    coeff = aff.get_coefficient_val(isl.dim_type.param, p)
+                    if not coeff.is_zero():
+                        pname = aff.get_dim_name(isl.dim_type.param, p)
+                        ppos = box.find_dim_by_name(isl.dim_type.param, pname)
+                        if ppos >= 0:
+                            c = c.set_coefficient_val(
+                                isl.dim_type.param, ppos, -sign * coeff
+                            )
+                box = box.add_constraint(c)
+            except Exception:  # noqa: BLE001 - non-affine or div piece
+                continue
+    return box
+
+
+def _single_basic_set_hull(union: isl.Set) -> isl.Set:
+    """Over-approximate ``union`` by one convex piece without exponential hull blowup.
+
+    ``isl.Set.convex_hull()`` uses exact dual-representation vertex enumeration,
+    which can blow up or hang in ``islpy 2026.1`` on banded / sliding-window
+    parameterized domains (#805). ``simple_hull()`` is polynomial-time and always
+    produces a sound single-``BasicSet`` superset; every instruction whose own
+    domain is narrower is predicated back to its exact domain by
+    :func:`_restore_narrower_domains`. When ``simple_hull()`` loses boundedness on
+    a bounded union, we fall back to a quota-guarded ``convex_hull()`` and then
+    per-dimension bounding-box constraints.
+    """
+    if union.n_basic_set() <= 1:
+        return union
+    hull = isl.Set.from_basic_set(union.simple_hull())
+    if hull.n_basic_set() == 1 and (hull.is_bounded() or not union.is_bounded()):
+        return hull
+    from loopty.verify.isl_quota import IslQuotaExceeded, isl_quota
+
+    try:
+        with isl_quota(
+            max_ops=200_000, objects=(union,), label="_merge_domains.convex_hull"
+        ):
+            convex = isl.Set.from_basic_set(union.convex_hull())
+        if convex.n_basic_set() == 1 and (
+            convex.is_bounded() or not union.is_bounded()
+        ):
+            return convex
+    except IslQuotaExceeded:
+        pass
+    box = _bounding_box_hull(union)
+    if box.n_basic_set() == 1 and union.is_subset(box):
+        return box
+    return hull
+
+
 def _merge_domains(domains: Sequence[isl.Set]) -> list[isl.Set]:
     """One domain per tuple of inames, because loopy defines each iname once."""
-    merged: list[isl.Set] = []
+    groups: list[tuple[tuple[str, ...], list[isl.Set]]] = []
     for domain in domains:
         names = tuple(domain.get_var_names(isl.dim_type.set))
-        for position, seen in enumerate(merged):
-            if tuple(seen.get_var_names(isl.dim_type.set)) != names:
-                continue
+        for group_names, group_domains in groups:
+            if group_names == names:
+                group_domains.append(domain)
+                break
+        else:
+            groups.append((names, [domain]))
+
+    merged: list[isl.Set] = []
+    for names, group_domains in groups:
+        if len(group_domains) == 1:
+            merged.append(group_domains[0])
+            continue
+        acc = group_domains[0]
+        extras: list[isl.Set] = []
+        changed = False
+        for domain in group_domains[1:]:
             try:
-                left = seen.align_params(domain.get_space())
-                right = domain.align_params(seen.get_space())
+                left = acc.align_params(domain.get_space())
+                right = domain.align_params(acc.get_space())
             except Exception:  # pragma: no cover - isl declines to align
-                merged.append(domain)
-                break
+                extras.append(domain)
+                continue
             if left.is_equal(right):
-                break
-            union = left.union(right).coalesce()
-            if union.n_basic_set() != 1:
-                union = isl.Set.from_basic_set(union.convex_hull())
-            if union.n_basic_set() != 1:  # pragma: no cover - a hull is one piece
+                continue
+            acc = left.union(right)
+            changed = True
+        if changed:
+            union = acc.coalesce()
+            if union.n_basic_set() > 1:
+                union = _single_basic_set_hull(union)
+            if union.n_basic_set() > 1:  # pragma: no cover - a hull is one piece
                 raise LoweringError(
                     f"two domains over {names} that do not merge into one: "
-                    f"{seen} and {domain}. loopy gives an iname a single "
-                    "domain, so the two loops need different inames."
+                    f"{group_domains[0]} and {group_domains[-1]}. loopy gives "
+                    "an iname a single domain, so the two loops need different "
+                    "inames."
                 )
-            merged[position] = union
-            break
-        else:
-            merged.append(domain)
+            acc = union
+        merged.append(acc)
+        merged.extend(extras)
     return merged
 
 
@@ -3483,6 +3591,144 @@ def _nest_domains(domains: Sequence[isl.Set]) -> list[isl.Set]:
     # keeps its place at the end, and loopy says what it makes of it.
     order.extend(k for k in range(len(domains)) if k not in order)
     return [domains[k] for k in order]
+
+
+def _outer_param_context(prior: Sequence[isl.Set], target: isl.Set) -> isl.Set:
+    """Enclosing parameter constraints on ``target`` from outer domains ``prior``."""
+    tparams = set(target.get_var_names(isl.dim_type.param))
+    ctx = isl.Set.universe(target.get_space())
+    outer_names: set[str] = set()
+    for od in prior:
+        snames = list(od.get_var_names(isl.dim_type.set))
+        outer_names.update(snames)
+        if not (set(snames) & tparams):
+            continue
+        cur = od
+        for pos in range(len(snames) - 1, -1, -1):
+            if snames[pos] not in tparams:
+                cur = cur.project_out(isl.dim_type.set, pos, 1)
+            else:
+                cur = cur.move_dims(
+                    isl.dim_type.param,
+                    cur.dim(isl.dim_type.param),
+                    isl.dim_type.set,
+                    pos,
+                    1,
+                )
+        cparams = list(cur.get_var_names(isl.dim_type.param))
+        for pos in range(len(cparams) - 1, -1, -1):
+            if cparams[pos] not in tparams:
+                cur = cur.project_out(isl.dim_type.param, pos, 1)
+        ctx = ctx.intersect_params(cur.params().align_params(target.get_space()))
+    # Keep pure parameter constraints on ``target`` that do not involve outer inames.
+    pure = target.params()
+    pure_params = list(pure.get_var_names(isl.dim_type.param))
+    for pos in range(len(pure_params) - 1, -1, -1):
+        if pure_params[pos] in outer_names:
+            pure = pure.project_out(isl.dim_type.param, pos, 1)
+    ctx = ctx.intersect_params(pure.align_params(target.get_space()))
+    return ctx
+
+
+def _widen_outer_guarded_domains(
+    merged: Sequence[isl.Set],
+    insns: Sequence[Any],
+    own_domains: Mapping[str, Sequence[isl.Set]],
+    unguarded_domains: Mapping[tuple[str, ...], Sequence[isl.Set]],
+    ragged_params: Collection[str],
+) -> list[isl.Set]:
+    """Leave outer-only guards out of inner loop domains when statements test them.
+
+    When an inner loop's isl domain holds a guard on an outer loop alone (such as
+    ``i <= 1`` or ``i == 0``), unrolling the outer loop can leave one unrolled lane
+    with no points in the inner loop; loopy's ``pw_aff_to_pw_aff_implemented_by_expr``
+    then raises ``IndexError`` on the empty piecewise-affine bound (#924).
+
+    Widening the inner domain to its unguarded loop bounds — only when every
+    instruction running inside it has its own domain tracked and can be predicated
+    back to its exact domain by :func:`_restore_narrower_domains` — preserves exact
+    semantics while keeping every unrolled lane's inner loop bounds well-defined.
+    """
+    if len(merged) < 2:
+        return list(merged)
+    ragged = set(ragged_params)
+    out = list(merged)
+    outer_inames: set[str] = set()
+    for idx, dom in enumerate(out):
+        names = tuple(dom.get_var_names(isl.dim_type.set))
+        name_set = set(names)
+        params = set(dom.get_var_names(isl.dim_type.param))
+        if not (params & outer_inames) or (params & ragged) or dom.is_empty():
+            outer_inames |= name_set
+            continue
+        users = [
+            insn
+            for insn in insns
+            if (set(insn.within_inames) | set(insn.reduction_inames())) & name_set
+        ]
+        # Every instruction touching these inames must be tracked in ``own_domains``
+        # over ``names`` so ``_restore_narrower_domains`` predicates each one back
+        # to its exact domain.
+        if not users or not all(
+            insn.id in own_domains
+            and any(
+                tuple(d.get_var_names(isl.dim_type.set)) == names
+                for d in own_domains[insn.id]
+            )
+            for insn in users
+        ):
+            outer_inames |= name_set
+            continue
+
+        outer_ctx = _outer_param_context(out[:idx], dom)
+        candidates: list[isl.Set] = []
+        raw_unguarded = unguarded_domains.get(names)
+        if raw_unguarded:
+            try:
+                merged_unguarded = _merge_domains(raw_unguarded)
+                if len(merged_unguarded) == 1:
+                    candidates.append(merged_unguarded[0])
+            except LoweringError:
+                pass
+        dropped = dom.drop_constraints_not_involving_dims(
+            isl.dim_type.set, 0, dom.dim(isl.dim_type.set)
+        ).intersect(outer_ctx)
+        candidates.append(dropped)
+
+        dom_params = dom.params()
+        chosen: isl.Set | None = None
+        for cand in candidates:
+            if cand.n_basic_set() != 1 or not cand.is_bounded():
+                continue
+            try:
+                dom_a = dom.align_params(cand.get_space())
+                cand_a = cand.align_params(dom.get_space())
+            except Exception:  # noqa: BLE001
+                continue
+            if not dom_a.is_subset(cand_a) or cand_a.is_equal(dom_a):
+                continue
+            # Only widen when the candidate actually relaxes outer-parameter
+            # constraints (never widen pure inner-loop bounds needlessly).
+            cand_params = cand_a.params()
+            dp_a = dom_params.align_params(cand_params.get_space())
+            cp_a = cand_params.align_params(dp_a.get_space())
+            if cp_a.is_subset(dp_a):
+                continue
+            # Verify that every user instruction's narrowing predicate is
+            # expressible as a loopy condition before accepting the widening.
+            by_names = {names: cand}
+            try:
+                for insn in users:
+                    _narrowing_predicates(insn.id, own_domains[insn.id], by_names)
+            except LoweringError:
+                continue
+            chosen = cand
+            break
+
+        if chosen is not None:
+            out[idx] = chosen
+        outer_inames |= name_set
+    return out
 
 
 def _restore_narrower_domains(

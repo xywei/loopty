@@ -638,7 +638,7 @@ def split_sums(
         dataclasses.replace(other, expr=expr) if other.id == stmt.id else other
         for other in term.stmts
     )
-    after = dataclasses.replace(term, stmts=stmts)
+    after = _describe_if_statable_term(dataclasses.replace(term, stmts=stmts))
     return after, Blocks(stmt.id, array, spelled, t, tuple(keys), factor)
 
 
@@ -1059,10 +1059,12 @@ def running_term(
         ],
         empty,
     )
-    after = dataclasses.replace(
-        term,
-        stmts=ordered,
-        temporaries=(*term.temporaries, *temporaries),
+    after = _describe_if_statable_term(
+        dataclasses.replace(
+            term,
+            stmts=ordered,
+            temporaries=(*term.temporaries, *temporaries),
+        )
     )
     info = Walk(
         array=array,
@@ -1806,6 +1808,7 @@ def offset_term(
         rescale=rescale,
         rescale_stmt=rescale_stmt_id,
     )
+    after = _describe_if_statable_term(after)
     return after, info, kept
 
 
@@ -2786,6 +2789,7 @@ def split_reduce_term(
         walk=walk,
         made=tuple(made),
     )
+    after = _describe_if_statable_term(after)
     return after, info, tuple(extra_kept)
 
 
@@ -3151,6 +3155,67 @@ def cited_facts_for(step: Any) -> tuple[Any, ...]:
             seen.add(fid)
             out.append(found)
     return tuple(out)
+
+
+def _describe_if_statable_set(domain: isl.Set) -> isl.Set:
+    """Attach isl's verified description when statable; leave untouched otherwise."""
+    from loopty.ir.description import (
+        Unstatable,
+        describe,
+        described_by_isl,
+        description_of,
+    )
+
+    if description_of(domain) is not None:
+        return domain
+    try:
+        described = described_by_isl(domain)
+    except Unstatable:
+        return domain
+    return describe(domain.copy(), described)
+
+
+def _describe_if_statable_expr(expr: Any) -> Any:
+    """``expr`` with every reduction's computed domain described when statable."""
+    if isinstance(expr, Reduction):
+        outer = (
+            None
+            if expr.outer is None
+            else _describe_if_statable_set(expr.outer)
+        )
+        return dataclasses.replace(
+            expr,
+            domain=_describe_if_statable_set(expr.domain),
+            outer=outer,
+            body=_describe_if_statable_expr(expr.body),
+        )
+    if isinstance(expr, prim.ExpressionNode):
+        args = init_args(expr)
+        items = tuple(_describe_if_statable_expr(arg) for arg in args)
+        if all(a is b for a, b in zip(items, args, strict=True)):
+            return expr
+        return type(expr)(*items)
+    if isinstance(expr, tuple):
+        return tuple(_describe_if_statable_expr(item) for item in expr)
+    return expr
+
+
+def _describe_if_statable_term(term: Term) -> Term:
+    """Attach verified isl descriptions to computed domains in ``term`` (#830)."""
+    stmts = tuple(
+        dataclasses.replace(
+            stmt,
+            domain=_describe_if_statable_set(stmt.domain),
+            loop_domain=(
+                None
+                if stmt.loop_domain is None
+                else _describe_if_statable_set(stmt.loop_domain)
+            ),
+            expr=_describe_if_statable_expr(stmt.expr),
+        )
+        for stmt in term.stmts
+    )
+    return dataclasses.replace(term, stmts=stmts)
 
 
 def _described_set(domain: isl.Set, what: str) -> isl.Set:
