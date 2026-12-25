@@ -708,7 +708,13 @@ def for_device(kernel: Any, lowering: Lowering, device: Any) -> Any:
         "-cl-opt-disable" in combined
         and "-DLOOPTY_OPENCL_NO_SUBGROUP_BALLOT" not in combined
     ):
-        new.append("-DLOOPTY_OPENCL_NO_SUBGROUP_BALLOT")
+        from loopty.ir.subgroup import _insn_uses_subgroup_ir
+
+        if any(
+            _insn_uses_subgroup_ir(insn)
+            for insn in kernel.default_entrypoint.instructions
+        ):
+            new.append("-DLOOPTY_OPENCL_NO_SUBGROUP_BALLOT")
     return lp.set_options(kernel, build_options=[*options, *new]) if new else kernel
 
 
