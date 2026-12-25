@@ -329,6 +329,10 @@ __all__ = [
 
 def __getattr__(name: str) -> _TypingAny:
     """Import a top-level name from its module the first time it is asked for."""
+    if name == "methods":
+        mod = importlib.import_module("loopty.methods")
+        globals()[name] = mod
+        return mod
     exported = _ALIASES.get(name, name)
     module = _EXPORTS.get(exported)
     if module is None and name in _MOVED:
