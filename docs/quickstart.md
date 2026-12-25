@@ -13,18 +13,17 @@ notation as you go.
 
 For a project of your own, install Loopty with `pip install loopty`. See
 [Install](../README.md#install) for dependencies and compiler requirements.
-To follow this guide, clone both repositories side by side.
+To follow this guide, clone the repository.
 
 ```sh
-git clone https://github.com/xywei/lanky.git       # next to this checkout
 git clone https://github.com/xywei/loopty.git
 cd loopty
 uv sync --group dev
 ```
 
-Loopty looks for Lanky in `../lanky`. If you are using a release checkout
-with both libraries installed from PyPI, follow the README's
-[Run it](../README.md#run-it) instructions and omit `uv run` below.
+`uv sync` installs Lanky from PyPI. If you installed Loopty with pip and use a
+checkout of its release, follow the README's [Run it](../README.md#run-it)
+instructions and omit `uv run` below.
 
 The [output checker](../scripts/refresh_example_outputs.py) runs in CI
 and checks each single-command console block against actual output.
@@ -134,7 +133,7 @@ schedule says so itself, as a `refuted` fact of kind `buildable` decided by
 `UnbuildableSchedule` if anything asks it for code. The demo builds it only
 when `main()` runs; a file that built it at the top level would make
 `loopty run` exit 1, with the limit printed again under the fact's `REFUTED`
-line, the way `lanky check` prints what refutes any fact.
+line, the way `loopty check --table` prints what refutes any fact.
 `docs/device-runs.md` is where that was measured; `spmv.rows_parallel()`, one
 row per work group, is the schedule for this shape that does build and did run.
 
@@ -142,6 +141,23 @@ row per work group, is the schedule for this shape that does build and did run.
 
 ```console
 $ uv run lanky check examples/spmv.py
+...
+scan_monotone is not proved: true at all 200 points tried here.
+spmv (y[r] is in bounds for every instance of y[r] = reduce_sum(...) (spmv.py:114)) holds: isl decided it.
+...
+spmv (x[col[r, j]] is in bounds by type (col[r, j] : Fin(m))) holds: type decided it.
+...
+spmv (distinct instances of y[r] = reduce_sum(...) (spmv.py:114) write distinct cells of y) holds: isl decided it.
+...
+spmv (the traced term computes what the body computes) is not proved: it was only tried on numbers.
+...
+```
+
+There is one line for each fact. isl is a library that decides questions about whole
+numbers. Add `--table` to see the same facts in a table, with file and line:
+
+```console
+$ uv run loopty check --table examples/spmv.py
 STATUS   BY             WHERE        OWNER          STATEMENT
 -------  -------------  -----------  -------------  ---------------------------------------------------------------------------------------------------
 decided  isl            spmv.py:81   scan           off[0] is in bounds for every instance of off[0] = 0 (spmv.py:81)
@@ -236,7 +252,7 @@ Read the `BY` column.
   before, or checked when the compiled program runs where nothing decides
   them.
 
-`lanky check --verbose` prints each oracle and whether it is available first.
+`loopty check --table --verbose` prints each oracle and whether it is available first.
 
 ### Compile and run it
 
@@ -476,9 +492,6 @@ hits[i] = reduce_sum(1.0 if abs(x[i] - nodes[j]) < tol else 0.0 for j in nodes.d
 The trace runs the term both ways and joins the two sums into one whose term
 chooses between them; `min(a, b)` and an `if` in a helper the term calls work
 the same way. Each such condition doubles the runs, as one in the body does.
-This needs a lanky that tells a generator's `if` clause from the term's own
-questions (`lanky.terms.asked_by_if_clause`); with an older one the trace
-refuses the branch and says what to write instead.
 
 The dependences are the classic pair, `(1, 1)` and `(1, -1)`. A rectangular tile
 of the `(t, i)` nest cuts both.
@@ -530,7 +543,7 @@ the untiled code computes.
 Checking and running the file behave the same way as the sparse product:
 
 ```console
-$ uv run lanky check examples/stencil_skew.py
+$ uv run loopty check --table examples/stencil_skew.py
 STATUS   BY           WHERE                OWNER   STATEMENT
 -------  -----------  -------------------  ------  ----------------------------------------------------------------------------------------------
 decided  isl          stencil_skew.py:61   jacobi  u[t + 1, i] is in bounds for every instance of u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2
@@ -657,8 +670,7 @@ isl decides, for every size, that each row is an interval with ends that are one
 expression of the sizes and the indices before. Exact arithmetic with polynomials
 decides that each row starts where the one before it ends. That such rows use every
 place of the buffer once is a theorem about all row starts, `rows_covered_once` in
-Lanky's library after 0.11.0; with an older Lanky it is a short argument by induction
-that no program checked. A domain without such rows, a band cut off at both corners or
+`lanky.known`, proved in Lean. A domain without such rows, a band cut off at both corners or
 a union of pieces, keeps the table of row starts that `pack` used before, filled when
 the kernel is called. `Schedule.compile_c` does not fill that table, and works with the
 formula alone.
@@ -696,7 +708,7 @@ the term of matvec, with dot inlined at calls.py:100:
 ```
 
 What `dot`'s contract checks of each call natively, `matvec` owes at every
-`i`: `lanky check examples/calls.py` has the row `A[i], the row passed to dot
+`i`: `loopty check --table examples/calls.py` has the row `A[i], the row passed to dot
 as a, is in bounds wherever dot is called at calls.py:100`, decided by isl.
 The same file applies firedrake's quadrature rule to an integrand,
 `integrate(lambda q: PHI[q, j] * PHI[q, k])`, per element of a mesh.
@@ -780,8 +792,8 @@ def gamma(x: Real) -> Real:
 ## What to try next
 
 - Break something. Change the stencil's guard from `i > 0` to `i >= 0` and
-  re-check. The in-bounds fact for `u[t, i - 1]` turns `refuted`, `lanky check`
-  prints `6 facts: 1 assumed, 4 decided, 1 refuted` and then
+  re-check. The in-bounds fact for `u[t, i - 1]` turns `refuted`,
+  `loopty check --table` prints `6 facts: 1 assumed, 4 decided, 1 refuted` and then
   `REFUTED jacobi at ...: u[t, i - 1] is in bounds for every instance of u[t + 1, i] = (u[t, i - 1] + u[t, i + 1]) / 2 (stencil_skew.py:61)`
   with the cell that escapes under it, first as isl's tuple,
   `witness: (0, -1)`, then named, at the sizes isl read it off at:

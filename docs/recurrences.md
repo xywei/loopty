@@ -215,7 +215,7 @@ With `start=12`, an index of your own is checked:
 downward_start: start=12 is refused: the neglected tail may be 6.8e-11, which is 1.4e-10 after the division by y[0], and tol is 1e-15. The next start that passes is 15
 ```
 
-- **What is checked.** Loopty runs `step` on ranges of exact fractions. It refuses a step that is not `a * y1 - b * y2`, and one that it cannot read: `+`, `-`, `*`, `/` and whole powers are read, `sqrt` is not. It bounds `a` and `b` over the range and applies the rule to the bounds. Lean proves the rule where the installed lanky has it. With an older one the line reads `assumed`. The arithmetic on ranges is ordinary code of Loopty's, with tests.
+- **What is checked.** Loopty runs `step` on ranges of exact fractions. It refuses a step that is not `a * y1 - b * y2`, and one that it cannot read: `+`, `-`, `*`, `/` and whole powers are read, `sqrt` is not. It bounds `a` and `b` over the range and applies the rule to the bounds. Lean proves the rule. The arithmetic on ranges is ordinary code of Loopty's, with tests.
 - **What is not.** `bound` is your word. It also says which solution you want. The kernel is not read: that it calls `step` with the right indices is for a test. Rounding adds its own error, about a few units in the last place here, and more where `y[0]` is small.
 - **Where `y[0]` may be 0**, for this kernel from `z = 3.14` on, there is no bound for the division. Say `divisor=0.1` if the kernel divides only where `abs(y[0]) >= 0.1`. Elsewhere it can divide by `y[1]`: ask for `lambda n, z2, y1, y2: step(n + 1, z2, y1, y2)`, with `last` one less.
 - **`require(start >= 0)`** tells isl what it needs to follow the start values. Without it Loopty reports that `t[i, 0]` may be read before it is written.

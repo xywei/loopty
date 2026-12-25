@@ -9,6 +9,7 @@ from lanky.ledger import Status
 from lanky.prelude import Nat, Real
 from lanky.terms import evaluate_annotations
 
+from checked import check, refuted
 from lines import said
 from loopty import Arr, Fin, reduce_sum
 from loopty.ir.trace import trace
@@ -227,21 +228,17 @@ def test_the_dense_kernel_file_checks_clean() -> None:
     assert not ledger.by_status(Status.REFUTED)
 
 
-def test_the_command_prints_the_ledger_and_exits_zero(capsys) -> None:
-    from lanky.cli import main
-
-    assert main(["check", str(KERNELS / "spmv_min.py")]) == 0
-    printed = capsys.readouterr().out
-    assert "STATUS" in printed
-    assert "isl" in printed
-    assert "type" in printed
+def test_the_command_names_who_decided_and_exits_zero(capsys) -> None:
+    code, facts = check(KERNELS / "spmv_min.py")
+    assert code == 0
+    assert {"isl", "type"} <= {fact["decided_by"] for fact in facts}
+    assert "spmv" in capsys.readouterr().out
 
 
-def test_the_command_exits_one_when_a_fact_is_refuted(capsys) -> None:
-    from lanky.cli import main
-
-    assert main(["check", str(KERNELS / "out_of_bounds.py")]) == 1
-    assert "refuted" in capsys.readouterr().out
+def test_the_command_exits_one_when_a_fact_is_refuted() -> None:
+    code, facts = check(KERNELS / "out_of_bounds.py")
+    assert code == 1
+    assert "refuted" in {fact["status"] for fact in facts}
 
 
 # {{{ a guard's reads happen over the loop nest, not the narrowed domain
@@ -955,18 +952,20 @@ def self_perm(perm: Arr[Fin[n], Fin[n]], x: Arr[Fin[n], Real], y: Arr[Fin[n], Re
 '''
 
 
-def test_check_refutes_the_write_and_exits_one(tmp_path, capsys) -> None:
-    from lanky.cli import main as lanky_main
-
+def test_check_refutes_the_write_and_exits_one(tmp_path) -> None:
     path = tmp_path / "self_perm.py"
     path.write_text(SELF_PERM, encoding="utf-8")
-    assert lanky_main(["check", str(path)]) == 1
-    out = capsys.readouterr().out
-    assert "REFUTED self_perm at self_perm.py:12:" in out
-    assert "is a point of Fin(n)" in out
-    row = next(line for line in out.splitlines() if "x[perm[j]] is in bounds" in line)
-    assert row.startswith("decided under element-sort:self_perm.self_perm@9:S0:perm[i]")
-    assert "refuted" in row
+    code, facts = check(path)
+    assert code == 1
+    broken, _ = refuted(facts, "self_perm")
+    assert broken["where"] == "self_perm.py:12"
+    assert "is a point of Fin(n)" in broken["statement"]
+    (read,) = [
+        fact for fact in facts if "x[perm[j]] is in bounds" in fact["statement"]
+    ]
+    assert (read["status"], read["effective"]) == ("decided", "refuted")
+    assert read["under"] == [broken["id"]]
+    assert broken["id"].startswith("element-sort:self_perm.self_perm@9:S0:perm[i]")
 
 
 # }}}

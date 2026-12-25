@@ -25,6 +25,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Int, Nat, Real
 
+from checked import check
 from lines import named, where
 from loopty import Arr, Fin, Schedule, Scratch, kernel, program, reduce_sum
 from loopty.backends.executor import LoopyExecutor, emit_code
@@ -821,18 +822,18 @@ def padded(u, y):
 """
 
 
-def test_lanky_check_passes_a_program_that_reads_its_zero_padding(
-    tmp_path, capsys
-) -> None:
-    from lanky.cli import main as lanky_main
-
+def test_lanky_check_passes_a_program_that_reads_its_zero_padding(tmp_path) -> None:
     path = tmp_path / "padding.py"
     path.write_text(PADDED, encoding="utf-8")
-    assert lanky_main(["check", str(path)]) == 0
-    rows = capsys.readouterr().out.splitlines()
-    (row,) = [line for line in rows if "every cell of f that shifted reads" in line]
-    assert row.split()[:2] == ["decided", "isl"]
-    assert not [line for line in rows if line.startswith("REFUTED")]
+    code, facts = check(path)
+    assert code == 0
+    (read,) = [
+        fact
+        for fact in facts
+        if "every cell of f that shifted reads" in fact["statement"]
+    ]
+    assert (read["status"], read["decided_by"]) == ("decided", "isl")
+    assert "refuted" not in {fact["status"] for fact in facts}
 
 
 def test_the_cells_a_reason_lists_are_written_out() -> None:

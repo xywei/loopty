@@ -10,7 +10,6 @@ that is one iteration of what the body computes, and each one has to come out
 
 from __future__ import annotations
 
-import json
 import sys
 from collections import deque
 from types import SimpleNamespace
@@ -20,6 +19,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Bool, Nat, Real
 
+from checked import check, refuted
 from loopty import Arr, Fin, reduce_sum
 from loopty.ir.kernel import Kernel
 from loopty.verify.faithful import KIND, SIZES, sample_arguments
@@ -339,23 +339,18 @@ def example_inputs():
 '''
 
 
-def test_check_refutes_the_trace_on_the_example_inputs(tmp_path, capsys) -> None:
-    from lanky.cli import main as lanky_main
-
+def test_check_refutes_the_trace_on_the_example_inputs(tmp_path) -> None:
     path = tmp_path / "gap.py"
     path.write_text(GAP, encoding="utf-8")
-    out_path = tmp_path / "ledger.json"
-    code = lanky_main(["check", str(path), "--json", str(out_path)])
-    out = capsys.readouterr().out
+    code, facts = check(path)
     assert code == 1
-    assert "REFUTED counted at gap.py:" in out
-    assert "the traced term computes what the body computes" in out
+    fact, lines = refuted(facts, "counted")
+    assert fact["kind"] == KIND
+    assert fact["where"].startswith("gap.py:")
+    assert fact["statement"] == "the traced term computes what the body computes"
     assert (
         "{'input': 'example_inputs()', 'cell': 'y[0]', 'body': 3.0, 'term': 1.0}"
-    ) in out
-    facts = json.loads(out_path.read_text(encoding="utf-8"))
-    (fact,) = [fact for fact in facts if fact["kind"] == KIND]
-    assert fact["status"] == "refuted"
+    ) in "\n".join(lines)
     assert fact["decided_by"] == "interpreter"
     assert fact["provenance"]["inputs"] == [
         {"input": "example_inputs()", "outcome": "differed"}

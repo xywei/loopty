@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import re
 import shutil
+from importlib import import_module
 
 import numpy as np
 import pytest
@@ -220,6 +221,8 @@ def test_the_schedule_says_what_was_decided():
         "b*(size*(size + 1) // 2) + n*(n + 1) // 2 + m, and each row starts where the "
         "one before it ends"
     )
+    module, _, name = fact.provenance["each place is used once"].rpartition(".")
+    assert name in import_module(module).__all__
     assert not [f for f in Schedule(by_n).facts() if f.kind == "packed-rows"]
 
 

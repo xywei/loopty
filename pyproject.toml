@@ -65,9 +65,10 @@ dependencies = [
     # A plugin of lanky's, through the entry points below. Resolved from PyPI
     # (a development checkout may override with `uv pip install -e ../lanky` or
     # an uncommitted uv.toml).
-    # 0.11.0 adds TacticStrategy plugin dispatch for radix/identity_sums and
-    # cached MRO subclass canonicalization alongside 0.10.0's LemmaLibrary.
-    "lanky>=0.11.0",
+    # 0.12.0 is the first with `lanky check --table`, `reversed(Fin[4])`, a
+    # decision for polynomials close to exp, cos and sin, and
+    # `lanky.known.downward_recurrence_start` and `rows_covered_once`.
+    "lanky>=0.12.0",
 ]
 
 [project.optional-dependencies]
@@ -209,6 +210,11 @@ select = ["E", "F", "I", "UP", "W"]
 # The kernels a platform is measured with (benchmarks.experiments.platform.measure).
 "benchmarks/experiments/microbench.py" = ["F821"]
 "benchmarks/fixtures/halo_exchange.py" = ["F821"]
+
+# CI asks basedpyright for errors only. Without this line a warning, which
+# `--level error` hides, still ends the run with exit code 1.
+[tool.basedpyright]
+failOnWarnings = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

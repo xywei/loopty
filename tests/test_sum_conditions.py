@@ -807,15 +807,7 @@ def test_a_bound_that_comes_first_guards_the_reads_after_it(source) -> None:
 
 
 def test_a_condition_with_and_may_stand_on_its_own_line() -> None:
-    """Python 3.12 compiles it differently there, and lanky read it wrongly (#917)."""
-    try:
-        lanky.terms.sum_(
-            i for i in lanky.prelude.Fin[lanky.terms.Var("n")]
-            if (i > 0) and (i < 3)
-        )
-    except lanky.terms.SymbolicBoolError:
-        pytest.skip("the installed lanky lacks the fix for Python 3.12, lanky #278")
-
+    """Python 3.12 compiles it differently there (#917)."""
     @kernel
     def after_a_positive(
         x: Arr[Fin[n], Real],  # noqa: F821

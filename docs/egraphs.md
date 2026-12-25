@@ -12,9 +12,7 @@ the computed answer, so the example also checks numerical accuracy.
 
 ## Try it
 
-Use a development checkout with a sibling `../lanky` containing
-[`lanky.derivation` from Lanky PR #242](https://github.com/xywei/lanky/pull/242).
-Run these commands from the Loopty root with a C compiler available.
+Run these commands from the root of a Loopty checkout, with a C compiler available.
 Egglog is optional. The regular compiler and search work without it.
 
 ```sh

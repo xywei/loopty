@@ -20,6 +20,7 @@ import pytest
 from lanky.prelude import Nat, Real
 from lanky.terms import evaluate_annotations
 
+from checked import check, refuted
 from lines import named
 from loopty import Arr, Fin, reduce_sum
 from loopty.ir.handles import scope
@@ -1404,24 +1405,23 @@ def overlap_then_write(
 """
 
 
-def test_check_shows_the_writes_decided_under_the_layout(tmp_path, capsys) -> None:
-    from lanky.cli import main as lanky_main
-
+def test_check_shows_the_writes_decided_under_the_layout(tmp_path) -> None:
     path = tmp_path / "overlap.py"
     path.write_text(OVERLAP, encoding="utf-8")
-    assert lanky_main(["check", str(path)]) == 1
-    out = capsys.readouterr().out
+    code, facts = check(path)
+    assert code == 1
     layout = "layout:overlap.overlap_then_write@9:cnt"
-    rows = out.splitlines()
-    (row,) = [line for line in rows if "write distinct cells of val" in line]
-    assert row.startswith(f"decided under {layout}")
-    assert row.split()[3] == "refuted"
-    (fact,) = [line for line in rows if line.startswith("refuted ")]
-    assert "stay inside their buffers" in fact
+    (row,) = [
+        fact for fact in facts if "write distinct cells of val" in fact["statement"]
+    ]
+    assert (row["status"], row["under"]) == ("decided", [layout])
+    assert row["effective"] == "refuted"
+    broken, lines = refuted(facts, "overlap_then_write")
+    assert "stay inside their buffers" in broken["statement"]
     assert (
-        "  [r=1] is one of the instances of off[r] = 0 (overlap.py:16) that write "
+        "[r=1] is one of the instances of off[r] = 0 (overlap.py:16) that write "
         "into off"
-    ) in out
+    ) in "\n".join(lines)
 
 
 # }}}

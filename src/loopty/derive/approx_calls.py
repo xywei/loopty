@@ -113,7 +113,7 @@ class Bounds:
     """How far a :class:`Plan` can be from its function, in two parts."""
 
     approximation: Fraction
-    #: ``decided``, or ``tested`` where no Lanky here decides it: then it is no bound.
+    #: ``decided``, or ``tested`` where Lanky does not decide it: then it is no bound.
     status: str
     decided_by: str
     rounding: Fraction
@@ -391,16 +391,13 @@ def _claim(plan: Plan, bound: Fraction) -> Any:
 def _decided_by_lanky(plan: Plan, bound: Fraction) -> str:
     """Which decision procedure of Lanky's decides the claim; empty for none.
 
-    A Lanky without one, such as 0.11, only tries numbers. That is no bound.
+    Where none does, the error is only estimated from samples. That is no bound.
     """
     import lanky.oracles  # noqa: F401 - registers what Lanky ships
     from lanky.ledger import Status
     from lanky.plugins import registry
 
-    try:
-        fact = _claim(plan, bound)
-    except (AttributeError, ImportError):  # a Lanky without cos and sin
-        return ""
+    fact = _claim(plan, bound)
     for oracle in registry.sorted_oracles():
         if oracle.trust_class() == "decision-procedure" and oracle.can_establish(fact):
             answer = oracle.establish(fact)
@@ -641,7 +638,7 @@ def _facts(plan: Plan, found: Bounds, name: str, term: Any) -> tuple[Any, ...]:
     else:
         words = (
             f"approximation: about {size:.2e} in exact arithmetic, estimated from "
-            f"{_SAMPLES} samples, which is no bound. A newer Lanky decides it"
+            f"{_SAMPLES} samples, which is no bound. Lanky did not decide it"
         )
         by = found.decided_by
     said = {"term": None, "where": term.where or "<derive>", "owner": term.name}
