@@ -99,7 +99,12 @@ def extract_shapes(supplied: Mapping[str, Any]) -> dict[str, tuple[int, ...]]:
         if isinstance(val, Rows):
             shapes[name] = (int(val.nrows), int(val.values.shape[0]))
         elif getattr(val, "is_ragged", False):
-            shapes[name] = (int(val.nrows), int(val.numpy().shape[0]))
+            nrows = (
+                int(val.nrows)
+                if hasattr(val, "nrows")
+                else max(0, int(val.offsets.shape[0]) - 1)
+            )
+            shapes[name] = (nrows, int(val.numpy().shape[0]))
         elif isinstance(sh := getattr(val, "shape", None), tuple):
             shapes[name] = tuple(int(d) for d in sh)
     return shapes

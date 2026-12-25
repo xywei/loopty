@@ -424,7 +424,7 @@ def test_cross_statement_ragged_reduction_sharing() -> None:
     from loopty import Rows
 
     cnt = np.array([2, 0, 3, 1], dtype=np.int64)
-    offsets = np.array([0, 2, 2, 5, 6], dtype=np.int32)
+    offsets = np.array([0, 2, 2, 5, 6], dtype=np.int64)
     rows = Rows(
         np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=np.float64),
         offsets=offsets,
