@@ -27,6 +27,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -1792,7 +1793,7 @@ class EGraphKernelResult:
     """Result of proof-carrying E-graph optimization across a Loopty kernel."""
 
     term: Term
-    kernel: Any
+    original_kernel: Any
     original_term: Term
     target: str
     cost_model: HardwareExprCost
@@ -1808,6 +1809,38 @@ class EGraphKernelResult:
     arena_after: TermArena
     skipped_stmts: tuple[str, ...]
     backend: Literal["lanky.egraph", "fallback"]
+
+    @cached_property
+    def kernel(self) -> Any:
+        """Provenance-checked kernel wrapping :attr:`term`.
+
+        Constructed lazily via :func:`loopty.schedule.rewrites.made_kernel`
+        after recording a checked rewrite (:func:`replaced` / :func:`rewritten`),
+        preserving Loopty's rewrite-record invariant while keeping
+        :func:`optimize_kernel_egraph` itself free of ``loopy`` imports.
+        """
+        from loopty.schedule.rewrites import (
+            derived,
+            evidence_of,
+            made_kernel,
+            replaced,
+            rewritten,
+        )
+
+        if (
+            getattr(self.original_kernel, "term", None) is not self.term
+            and evidence_of(self.term) is None
+        ):
+            summary = (
+                f"proof-carrying e-graph optimization ({self.backend}, "
+                f"target={self.target})"
+            )
+            try:
+                record = replaced(self.original_term, self.term, "egraph_opt", summary)
+                rewritten(self.original_term, self.term, record)
+            except Exception:
+                derived(self.term, self.original_kernel, by="egraph_opt")
+        return made_kernel(self.term, self.original_kernel, "egraph_opt")
 
     @property
     def improved(self) -> bool:
@@ -2010,7 +2043,6 @@ def optimize_kernel_egraph(
     proofs, and combined :class:`TermArena` before/after cost statistics.
     """
     from loopty.ir.term import Reduction
-    from loopty.schedule.batch_lift import TermKernel
 
     origin, term = _unwrap_kernel_and_term(kernel)
     target_name = target.name if isinstance(target, TargetCaps) else str(target)
@@ -2084,21 +2116,12 @@ def optimize_kernel_egraph(
         new_stmts.append(dataclasses.replace(stmt, expr=new_rhs))
 
     new_term = dataclasses.replace(term, stmts=tuple(new_stmts))
-    orig_qualname = getattr(origin, "qualname", getattr(origin, "__name__", term.name))
-    new_kernel = TermKernel(
-        new_term,
-        origin=origin,
-        qualname=f"{orig_qualname}.egraph_opt",
-        where=getattr(origin, "where", term.where),
-        module=getattr(origin, "module", ""),
-    )
-
     arena_cost_before = arena_before.cost(roots_before)
     arena_cost_after = arena_after.cost(roots_after)
 
     return EGraphKernelResult(
         term=new_term,
-        kernel=new_kernel,
+        original_kernel=origin,
         original_term=term,
         target=target_name,
         cost_model=hw_cost,

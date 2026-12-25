@@ -408,6 +408,10 @@ class TestKernelOptimizationAndCParity:
             assert isinstance(res.arena_cost_before, ArenaCost)
             assert isinstance(res.arena_cost_after, ArenaCost)
             assert res.kernel.term == res.term
+            from loopty.schedule.rewrites import evidence_of
+
+            ev = evidence_of(res.kernel.term)
+            assert ev is not None and ev.source is _k_poly_quad.term
             assert res.lemmas_used & {"poly.horner_step", "poly.horner_step_left"}
             if expect_fma:
                 assert "ring.fma_group" in res.lemmas_used
