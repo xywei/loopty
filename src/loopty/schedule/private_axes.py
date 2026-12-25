@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
+
+from loopty import _lazy_module
+
+if TYPE_CHECKING:
+    import loopy as lp
+else:
+    lp: Any = _lazy_module("loopy", globals(), "lp")
 
 __all__ = [
     "_collapse_private_hw_axes",

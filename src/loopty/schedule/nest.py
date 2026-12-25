@@ -10,18 +10,9 @@ from __future__ import annotations
 import itertools
 from collections.abc import Iterable, Mapping
 from functools import cached_property
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-
-from loopty.ir.flow import (
-    NonAffine,
-    access_relation,
-    expr_text,
-    independent_fibers,
-    statement_accesses,
-)
-from loopty.ir.term import Stmt, Term
+from loopty import _lazy_module
 from loopty.schedule.dependences import (
     _cross_check,
     _Dep,
@@ -38,6 +29,15 @@ from loopty.schedule.space import (
     _Layout,
     _time_map,
 )
+
+if TYPE_CHECKING:
+    import islpy as isl
+
+    from loopty.ir.term import Stmt, Term
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+
+_flow: Any = _lazy_module("loopty.ir.flow", globals(), "_flow")
 
 
 def nest_of(term: Term) -> Nest:
@@ -81,7 +81,7 @@ def _settled(nest: Nest) -> tuple[str, ...]:
     shared = {
         stmt.id: {
             (access[0], access[2] != "read")
-            for access in statement_accesses(stmt, nest.term)
+            for access in _flow.statement_accesses(stmt, nest.term)
         }
         for stmt in stmts
     }
@@ -244,9 +244,9 @@ class Nest:
             self.embed(stmt.id)
             .reverse()
             .apply_range(
-                access_relation(
+                _flow.access_relation(
                     stmt.inames,
-                    independent_fibers(self.term, self.domains[stmt.id]),
+                    _flow.independent_fibers(self.term, self.domains[stmt.id]),
                     _scoped_indices(self.term, array, stmt.assignee.indices),
                 )
             )
@@ -301,9 +301,9 @@ class Nest:
         stored = self.stores(array)
         if stored is None:
             return None
-        return access_relation(
+        return _flow.access_relation(
             inames,
-            independent_fibers(self.term, domain),
+            _flow.independent_fibers(self.term, domain),
             _scoped_indices(self.term, array, indices),
         ).apply_range(stored.reverse())
 
@@ -330,7 +330,7 @@ class Nest:
         """Whether isl can state every one of ``indices``."""
         try:
             for index in indices:
-                expr_text(index, None, None)
-        except (NonAffine, ValueError):
+                _flow.expr_text(index, None, None)
+        except (_flow.NonAffine, ValueError):
             return False
         return True

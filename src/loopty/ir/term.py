@@ -41,6 +41,7 @@ __all__ = [
     "Stmt",
     "Term",
     "commutes",
+    "commuting_op",
     "count_param_names",
     "declared_layout",
     "declared_offsets",
@@ -367,6 +368,26 @@ def commutes(stmt: Stmt, term: Term | None = None) -> bool:
         and term is not None
         and stmt.id in term.integer_accumulations
     )
+
+
+def commuting_op(stmt: Stmt, term: Term | None = None) -> str | None:
+    """The commutative-associative update operator of ``stmt``, or ``None``.
+
+    Two updates of one cell commute only when both use the same operator:
+    ``"sum"`` (``+=`` and ``-=``), ``"min"``, ``"max"``, or ``"or"`` (``|=``).
+    """
+    if stmt.kind != "accumulate" or not commutes(stmt, term):
+        return None
+    from lanky.terms import Extremum
+
+    expr = stmt.expr
+    if isinstance(expr, prim.Sum):
+        return "sum"
+    if isinstance(expr, prim.BitwiseOr):
+        return "or"
+    if isinstance(expr, Extremum) and expr.function in ("min", "max"):
+        return expr.function
+    return None
 
 
 def _check_domains(domain: Any, loop_domain: Any, what: str) -> None:

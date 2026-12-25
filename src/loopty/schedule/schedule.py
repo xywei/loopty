@@ -11,23 +11,13 @@ import weakref
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 from lanky.ledger import fact_id
 from pymbolic.mapper.substitutor import substitute
 
+from loopty import _lazy_module
 from loopty.backends import build_cache
-from loopty.backends.lower import (
-    Lowering,
-    _plain,  # noqa: F401
-    _reduction_nesting,
-    is_reserved,
-    lower_generic,
-    reductions_of,
-    with_host_flags,
-)
 from loopty.ir.description import describe, map_text_of
 from loopty.ir.handles import (
     Array,
@@ -41,86 +31,6 @@ from loopty.ir.handles import (
     statement_names,
 )
 from loopty.ir.source import Named, instances_text
-from loopty.ir.term import Stmt, Term, commutes
-from loopty.schedule.helpers import (
-    _C_SIMD_TAGS,
-    _EXACTNESS_ORDER,
-    _HOST_SIMD_TAGS,
-    _HOST_TAGS,
-    _PAIRS_ASKED,
-    _REPLAYED_AT,
-    IllegalCast,
-    UnbuildableSchedule,
-    _apply_wg_tile,
-    _assumption_text,
-    _at_sizes,
-    _author_namespace,
-    _call_text,
-    _called_at,
-    _cell_text,
-    _clamp_2d_tile,
-    _computed_in,  # noqa: F401
-    _dim_names,
-    _element_exactness,
-    _is_cpu_device,
-    _joined,
-    _key,
-    _no_update_text,
-    _not_pointwise,  # noqa: F401
-    _prev_pow2,
-    _replaying,
-    _resolve_device_object,
-    _sizes_text,
-    _slot_pair_text,
-    _steps_text,
-    _subscript_text,
-    _unbuildable_fix_hint,
-    _variables,
-    _WorkgroupPlan,
-    parallel_tag,
-)
-from loopty.schedule.hoist import hoist_invariants
-from loopty.schedule.mma import apply_mma_tile as _apply_mma_tile
-from loopty.schedule.private_axes import (
-    _collapse_private_hw_axes as _collapse_private_hw_axes,
-)
-from loopty.schedule.private_axes import (
-    _linear_terms as _linear_terms,
-)
-from loopty.schedule.private_axes import (
-    _shrink_private_local_axes as _shrink_private_local_axes,
-)
-from loopty.schedule.private_axes import (
-    shrink_private_axes as shrink_private_axes,
-)
-from loopty.schedule.transforms import (
-    _check_factor,
-    _prepare_opencl_local,
-    _stepped,
-)
-from loopty.schedule.transforms import (
-    _common_strides as _common_strides,
-)
-from loopty.schedule.transforms import (
-    _counted as _counted,
-)
-from loopty.verify import oracle as isl_oracle
-from loopty.verify.isl_reading import declining_methods
-from loopty.verify.obligations import IslOnly
-from loopty.verify.typing import layout_fact_ids
-
-if TYPE_CHECKING:
-    from loopty.backends.compiled import Compiled
-
-__all__ = [
-    "IllegalCast",
-    "Schedule",
-    "UnbuildableSchedule",
-    "definition_of",
-    "parallel_tag",
-]
-
-
 from loopty.schedule.buildable import (  # noqa: F401
     _ATOMIC_DTYPES,
     _atomic_kernel,
@@ -186,7 +96,56 @@ from loopty.schedule.dependences import (  # noqa: F401
     _zeros_ids,
     _zeros_tags,
 )
+from loopty.schedule.helpers import (
+    _C_SIMD_TAGS,
+    _EXACTNESS_ORDER,
+    _HOST_SIMD_TAGS,
+    _HOST_TAGS,
+    _PAIRS_ASKED,
+    _REPLAYED_AT,
+    IllegalCast,
+    UnbuildableSchedule,
+    _apply_wg_tile,
+    _assumption_text,
+    _at_sizes,
+    _author_namespace,
+    _call_text,
+    _called_at,
+    _cell_text,
+    _clamp_2d_tile,
+    _computed_in,  # noqa: F401
+    _dim_names,
+    _element_exactness,
+    _is_cpu_device,
+    _joined,
+    _key,
+    _no_update_text,
+    _not_pointwise,  # noqa: F401
+    _prev_pow2,
+    _replaying,
+    _resolve_device_object,
+    _sizes_text,
+    _slot_pair_text,
+    _steps_text,
+    _subscript_text,
+    _unbuildable_fix_hint,
+    _variables,
+    _WorkgroupPlan,
+    parallel_tag,
+)
 from loopty.schedule.nest import nest_of
+from loopty.schedule.private_axes import (
+    _collapse_private_hw_axes as _collapse_private_hw_axes,
+)
+from loopty.schedule.private_axes import (
+    _linear_terms as _linear_terms,
+)
+from loopty.schedule.private_axes import (
+    _shrink_private_local_axes as _shrink_private_local_axes,
+)
+from loopty.schedule.private_axes import (
+    shrink_private_axes as shrink_private_axes,
+)
 from loopty.schedule.records import (  # noqa: F401
     _C_TARGETS,
     _GPU_TARGETS,
@@ -237,6 +196,52 @@ from loopty.schedule.space import (
 )
 from loopty.schedule.storage_ops import _ScheduleStorageMixin
 from loopty.schedule.term_ops import _ScheduleTermMixin
+from loopty.schedule.transforms import (
+    _check_factor,
+    _prepare_opencl_local,
+    _stepped,
+)
+from loopty.schedule.transforms import (
+    _common_strides as _common_strides,
+)
+from loopty.schedule.transforms import (
+    _counted as _counted,
+)
+from loopty.verify.isl_reading import declining_methods
+
+if TYPE_CHECKING:
+    import islpy as isl
+    import loopy as lp
+
+    from loopty.backends.compiled import Compiled
+    from loopty.backends.lower import Lowering
+    from loopty.ir.term import Stmt, Term
+    from loopty.verify import oracle as isl_oracle
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+    isl_oracle: Any = _lazy_module("loopty.verify.oracle", globals(), "isl_oracle")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+
+
+def _plain(expr: Any) -> Any:
+    return _lower._plain(expr)
+
+
+def _obligations_isl_only(reason: str) -> Any:
+    from loopty.verify.obligations import IslOnly
+
+    return IslOnly(reason)
+
+
+__all__ = [
+    "IllegalCast",
+    "Schedule",
+    "UnbuildableSchedule",
+    "definition_of",
+    "parallel_tag",
+]
 
 _SCHEDULE_LAUNCH_LOCK = threading.RLock()
 
@@ -293,6 +298,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         #: What the ids of the schedule's facts name the kernel by; see
         self._definition = definition_of(kernel, self._term)
         #: The layout facts a ``monotone`` cast rests on: the dependences of a
+        from loopty.verify.typing import layout_fact_ids
+
         self._layout_ids = tuple(
             dict.fromkeys(
                 identifier
@@ -300,10 +307,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 for identifier in ids
             )
         )
-        from loopty.backends.lower import normalize_target_name
-
         self._raw_target = target
-        self._target = normalize_target_name(target)
+        self._target = _lower.normalize_target_name(target)
         self._sizes = dict(sizes or {})
         #: The layout of each array over a domain that is not boxed; only
         self._layouts = dict(_layouts or {})
@@ -315,7 +320,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._lowering: Lowering = (
             kept["lowering"]
             if kept is not None
-            else lower_generic(self._term, target, self._layouts)
+            else _lower.lower_generic(self._term, target, self._layouts)
         )
         self._kernel = self._lowering.kernel
         #: The kernel code is generated from: :attr:`_kernel`, which the steps
@@ -358,7 +363,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         self._parallel_reduce_lanes: dict[tuple[str, int], tuple[str, int]] = {}
         reduction_inames = self._lowering.reduction_inames
         for stmt in self._term.stmts:
-            nesting = _reduction_nesting(stmt.expr)
+            nesting = _lower._reduction_nesting(stmt.expr)
             for position, (reduction, enclosing) in enumerate(nesting):
                 key = f"{stmt.id}:{position}"
                 self._reduction_info[key] = (
@@ -629,6 +634,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         if made is None or made[0] is not self._code:
             # A clone shares this with the schedule it was made from until a
             # step gives it code of its own.
+            from loopty.schedule.hoist import hoist_invariants
+
             made = (self._code, hoist_invariants(self._code))
             self._hoisted = made
         return made[1]
@@ -1133,7 +1140,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         pos = int(pos_str)
         stmt = next((s for s in self._term.stmts if s.id == stmt_id), None)
         if stmt is not None:
-            nesting = _reduction_nesting(stmt.expr)
+            nesting = _lower._reduction_nesting(stmt.expr)
             if pos < len(nesting):
                 red_op = nesting[pos][0].op
                 if red_op != "sum":
@@ -1270,6 +1277,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         stages: int = 2,
     ) -> Schedule:
         """Lower a checked matrix-multiply contraction onto CUDA Tensor Cores."""
+        from loopty.schedule.mma import apply_mma_tile as _apply_mma_tile
+
         return _apply_mma_tile(
             self,
             handle,
@@ -2394,7 +2403,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             },
         )
         if any(value in _HOST_TAGS for value in inames.values()):
-            draft.kernel = _transformed(draft.kernel, with_host_flags)
+            draft.kernel = _transformed(draft.kernel, _lower.with_host_flags)
         if (
             draft.target in _C_TARGETS
             and draft.atomic
@@ -2932,7 +2941,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             | (set(entry.all_variable_names()) - set(entry.all_inames()))
         ) - set(replaced)
         for name in names:
-            if not name.isidentifier() or is_reserved(name):
+            if not name.isidentifier() or _lower.is_reserved(name):
                 raise ValueError(
                     f"{text}: {name!r} cannot name a loop in generated code"
                 )
@@ -3092,6 +3101,31 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             draft.order[position] = iname
         if len(loops) < len(inames):
             self._place_sums(draft, inames, text, recipe)
+        if (
+            method == "interchange"
+            and draft.order == list(self._order)
+            and draft.sums == self._sums
+            and draft.outside == self._outside
+        ):
+            import warnings
+
+            shown = ", ".join(self._shown(name) for name in inames)
+            if len(inames) == 2:
+                rev = ", ".join(self._shown(name) for name in reversed(inames))
+                hint = (
+                    f"pass interchange({rev}) to swap them, or use reorder({shown})"
+                )
+            else:
+                hint = (
+                    "pass loops in the desired target order to interchange(...), "
+                    f"or use reorder({shown}) if keeping the current order is "
+                    "intentional"
+                )
+            warnings.warn(
+                f"{text}: loops are already in order ({shown}); {hint}",
+                UserWarning,
+                stacklevel=4,
+            )
         if draft.kernel is not None:
             draft.kernel = _detach_independent_params(draft.kernel, draft.order)
         return self._commit(draft, text, recipe)
@@ -4045,6 +4079,8 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 f"nothing else of {array}, {array}[...] += v, and atomic makes "
                 "two such updates safe to run at the same time"
             )
+        from loopty.ir.term import commutes
+
         exact = [stmt.id for stmt in updates if not commutes(stmt, self._term)]
         if exact:
             message = (
@@ -4099,7 +4135,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         for stmt in self._term.stmts:
             if stmt.assignee.array != var:
                 continue
-            reductions = reductions_of(stmt.expr)
+            reductions = _lower.reductions_of(stmt.expr)
             classes.extend(
                 reduction.exactness
                 for position, reduction in enumerate(reductions)
@@ -4305,24 +4341,49 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             assert step is not None
             verdict = isl_oracle.is_bijection_on(step, self._instances)
             step = step.intersect_domain(self._instances)
-        message = (
-            ""
-            if verdict.ok
-            else f"{text} illegal: the reindexing is not a bijection on the "
-            f"instances of {self._term.name}; {verdict.detail}"
-        )
+        bijective_unproved = bool(verdict.unproved)
+        if verdict.ok:
+            bijective_status = "decided"
+            message = ""
+            bijective_extra: dict[str, Any] | None = None
+        elif bijective_unproved:
+            from loopty.verify.decided import CAUSE, Cause
+
+            bijective_status = "undecided"
+            quota_reason = verdict.reason or verdict.detail
+            message = (
+                f"{text} undecided: could not decide whether the reindexing is a "
+                f"bijection on the instances of {self._term.name} within the isl "
+                f"operation quota ({quota_reason})"
+            )
+            bijective_extra = {
+                "unproved": True,
+                "quota_exceeded": True,
+                CAUSE: Cause.TIME_LIMIT.value,
+            }
+        else:
+            bijective_status = "refuted"
+            message = (
+                f"{text} illegal: the reindexing is not a bijection on the "
+                f"instances of {self._term.name}; {verdict.detail}"
+            )
+            bijective_extra = None
         facts.append(
             self._fact(
                 "bijective",
                 f"{text} renames the instances of {self._term.name} one for one",
-                status="decided" if verdict.ok else "refuted",
+                status=bijective_status,
                 witness=verdict.witness,
                 detail=verdict.detail,
                 step=recipe,
                 reason=message,
                 term=Cast(
-                    self._first(), records, "bijective", refuted=verdict.ok is False
+                    self._first(),
+                    records,
+                    "bijective",
+                    refuted=bijective_status == "refuted",
                 ),
+                extra_provenance=bijective_extra,
             )
         )
         if not verdict.ok:
@@ -4352,8 +4413,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         )
         # Attribution costs one isl question per dependence, and is only needed
         # to explain a refusal, so it is asked only when there is one to explain.
+        monotone_unproved = bool(overall.unproved)
         violated_value = False
-        if overall.ok:
+        if overall.ok or monotone_unproved:
             bad = None
         else:
             from loopty.schedule.nest import settled_nest_of
@@ -4367,10 +4429,25 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         refusal = None if bad is None else (bad[0], bad[1])
         witness = overall.witness if bad is None else bad[1]
         detail = overall.detail if bad is None else bad[2]
+        monotone_extra: dict[str, Any] | None = None
         if bad is not None:
             message = self._render_violation(
                 text, *bad, step=recipe[0], violated_value=violated_value
             )
+        elif monotone_unproved:
+            from loopty.verify.decided import CAUSE, Cause
+
+            quota_reason = overall.reason or overall.detail
+            message = (
+                f"{text} undecided: could not decide whether the order after {text} "
+                f"preserves the dependences of {self._term.name} within the isl "
+                f"operation quota ({quota_reason})"
+            )
+            monotone_extra = {
+                "unproved": True,
+                "quota_exceeded": True,
+                CAUSE: Cause.TIME_LIMIT.value,
+            }
         elif refused:
             message = f"{text} illegal: {overall.detail}"
         else:
@@ -4395,12 +4472,19 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             fence = self._exchange_fact(arrays, text, recipe, self._assumption_ids)
             facts.append(fence)
             support = (*support, fence.id)
+        monotone_status = (
+            "undecided"
+            if monotone_unproved
+            else "refuted"
+            if refused
+            else "decided"
+        )
         facts.append(
             self._fact(
                 "monotone",
                 f"the order after {text} runs every dependence of "
                 f"{self._term.name} forward{within}",
-                status="refuted" if refused else "decided",
+                status=monotone_status,
                 witness=witness,
                 detail=detail,
                 step=recipe,
@@ -4411,8 +4495,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     records,
                     "monotone",
                     refusal=refusal,
-                    refuted=refused,
+                    refuted=monotone_status == "refuted",
                 ),
+                extra_provenance=monotone_extra,
             )
         )
         if refused:
@@ -4446,7 +4531,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                             refusal=(array, witness), refuted=True,
                         )
                         if oracle == "isl"
-                        else IslOnly(
+                        else _obligations_isl_only(
                             "the updates select a cell read from an array on this "
                             "input, witnessed by the native trace"
                         )
@@ -4963,7 +5048,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                         detail=detail,
                         step=recipe,
                         reason=message,
-                        term=IslOnly("OpenMP iteration and private storage scope"),
+                        term=_obligations_isl_only(
+                            "OpenMP iteration and private storage scope"
+                        ),
                     ),
                 )
 
@@ -5046,7 +5133,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         def backwards() -> Iterator[tuple[_Dep, isl.Map, str]]:
             for dep in self._deps if deps is None else deps:
                 verdict = isl_oracle.is_monotone(schedule, dep.relation)
-                if not verdict.ok:
+                if not verdict.ok and not verdict.unproved:
                     yield dep, self._violating(schedule, dep), verdict.detail
 
         return self._first_named(backwards())
@@ -5830,10 +5917,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         about: str = "",
         rests_on: tuple[str, ...] = (),
         term: Any = None,
+        extra_provenance: Mapping[str, Any] | None = None,
     ) -> Any:
         """One ledger entry for one question about one step."""
         from lanky.ledger import Fact, Status
 
+        is_undecided = status in ("assumed", "undecided")
         provenance: dict[str, Any] = {
             "oracle": oracle,
             "detail": detail,
@@ -5842,13 +5931,15 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         }
         if witness:
             provenance["witness"] = witness
-        if status in ("refuted", "assumed"):
+        if status == "refuted" or is_undecided:
             provenance["reason"] = reason or detail
+        if extra_provenance:
+            provenance.update(extra_provenance)
         suffix = f":{about}" if about else ""
         if kind in ("bijective", "monotone"):
             # decided where the sizes are as assumed (see assume)
             rests_on = (*rests_on, *self._assumption_ids)
-        return Fact(
+        fact = Fact(
             # what a step means is the same on every target, and a schedule
             # retargeted shares those facts; what the target builds is not
             id=self._fact_id(
@@ -5864,15 +5955,20 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 Status.REFUTED
                 if status == "refuted"
                 else Status.ASSUMED
-                if status == "assumed"
+                if is_undecided
                 else Status.DECIDED
             ),
-            decided_by=None if status == "assumed" else oracle,
+            decided_by=None if is_undecided else oracle,
             provenance=provenance,
             where=_called_at() or self._kernel_where(),
             owner=self._term.name,
             rests_on=rests_on,
         )
+        if status == "undecided":
+            from loopty.verify.decided import as_decided
+
+            return as_decided(fact)
+        return fact
 
     def facts(self) -> tuple:
         """Facts of the steps taken so far: term steps' rows, casts', and precision."""

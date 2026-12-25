@@ -327,3 +327,91 @@ def test_real_schedule_passes_with_default_quota_on(
     assert sched.buildable[0], sched.buildable[1]
     assert not [f for f in sched.facts() if f.status is Status.REFUTED]
     assert not [f for f in sched.facts() if f.provenance.get("quota_exceeded")]
+
+
+def test_schedule_bijective_quota_exceeded_is_undecided_not_refuted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#958: quota-refused bijective schedule step is undecided, not refuted."""
+    from loopty import IllegalCast
+    from loopty.verify.decided import Cause, Outcome
+    from loopty.verify.isl_fastpaths import ENV_ISL_FASTPATHS
+    from loopty.verify.oracle import clear_oracle_fastpath_cache
+
+    @kernel
+    def matvec(
+        a: Arr[Fin[m], Fin[n], Real],  # noqa: F821
+        x: Arr[Fin[n], Real],  # noqa: F821
+        y: Arr[Fin[m], Real],  # noqa: F821
+    ) -> None:
+        for i in y.dom:
+            for j in x.dom:
+                y[i] += a[i, j] * x[j]
+
+    sched = Schedule(matvec)
+    clear_oracle_fastpath_cache()
+    monkeypatch.setenv(ENV_ISL_MAX_OPS, "1")
+    monkeypatch.setenv(ENV_ISL_FASTPATHS, "0")
+
+    with pytest.raises(IllegalCast) as exc_info:
+        sched.split(matvec.i, 4)
+
+    exc = exc_info.value
+    msg = str(exc)
+    assert exc.fact is not None
+    assert exc.fact.kind == "bijective"
+    assert exc.fact.status is Status.ASSUMED
+    assert exc.fact.status is not Status.REFUTED
+    assert exc.fact.outcome is Outcome.UNDECIDED
+    assert exc.fact.undecided is not None
+    assert exc.fact.undecided.cause is Cause.TIME_LIMIT
+    assert exc.fact.provenance["unproved"] is True
+    assert exc.fact.provenance["quota_exceeded"] is True
+    assert "not a bijection" not in msg
+    assert "quota" in msg.lower()
+    assert ENV_ISL_MAX_OPS in msg
+    assert QUOTA_FIX_HINT in msg
+
+
+def test_schedule_monotone_quota_exceeded_is_undecided_not_refuted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression test for #958: monotone quota refusal is undecided, not refuted."""
+    from loopty import IllegalCast
+    from loopty.verify import oracle as isl_oracle
+    from loopty.verify.decided import Cause, Outcome
+    from loopty.verify.isl_quota import IslQuotaExceeded
+
+    @kernel
+    def scan_2d(
+        x: Arr[Fin[m], Fin[n], Real],  # noqa: F821
+    ) -> None:
+        for i in x.dom:
+            for j in x.dom[i]:
+                if i > 0:
+                    x[i, j] = x[i - 1, j] + 1.0
+
+    sched = Schedule(scan_2d)
+
+    def _quota_monotone(*_args, **_kwargs):
+        exc = IslQuotaExceeded(max_ops=5, label="oracle.is_monotone")
+        return isl_oracle._unproved_verdict(exc)
+
+    monkeypatch.setattr(isl_oracle, "is_monotone", _quota_monotone)
+
+    with pytest.raises(IllegalCast) as exc_info:
+        sched.interchange(scan_2d.j, scan_2d.i)
+
+    exc = exc_info.value
+    msg = str(exc)
+    assert exc.fact is not None
+    assert exc.fact.kind == "monotone"
+    assert exc.fact.status is Status.ASSUMED
+    assert exc.fact.status is not Status.REFUTED
+    assert exc.fact.outcome is Outcome.UNDECIDED
+    assert exc.fact.undecided is not None
+    assert exc.fact.undecided.cause is Cause.TIME_LIMIT
+    assert exc.fact.provenance["unproved"] is True
+    assert exc.fact.provenance["quota_exceeded"] is True
+    assert ENV_ISL_MAX_OPS in msg
+    assert QUOTA_FIX_HINT in msg

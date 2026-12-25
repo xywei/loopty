@@ -36,13 +36,27 @@ class UnsupportedTemplateLowering(ValueError):
 
 @dataclass(frozen=True)
 class DomainContractCertificate:
-    """Verified domain-contract certificate issued by the TCB gate."""
+    """Certificate issued by :func:`verify_template_domain_contract`.
+
+    By default ``verify_template_domain_contract`` checks **iteration domains,
+    guards, and mask geometry only** (``body_verified=False``). When called with
+    ``template_kind`` (for example ``template_kind="flash_attention"``), it also
+    verifies that the statement bodies match the expected template arithmetic
+    structure (``body_verified=True``).
+    """
 
     template_name: str
     matched_mask: str
     checked_stmts: tuple[str, ...]
     verified: bool = True
     details: dict[str, Any] = field(default_factory=dict)
+    body_verified: bool = False
+
+    @property
+    def mask_params(self) -> dict[str, Any]:
+        """Matched mask parameters (e.g. ``{"window": 16}`` for sliding_window)."""
+        meta = self.details.get("mask_meta")
+        return dict(meta) if isinstance(meta, dict) else {}
 
 
 def _normalize_supported_masks(supported_masks: Iterable[str]) -> frozenset[str]:
@@ -424,6 +438,285 @@ def _refuse(
     )
 
 
+#: Supported body-verification template kinds for
+#: :func:`verify_template_domain_contract`.
+KNOWN_TEMPLATE_KINDS: frozenset[str] = frozenset({"flash_attention"})
+
+
+def _walk_expr_nodes(expr: Any) -> list[Any]:
+    """Return every AST node reachable inside ``expr``."""
+    import pymbolic.primitives as prim
+
+    from loopty.ir.term import Reduction
+
+    nodes: list[Any] = []
+    stack: list[Any] = [expr]
+    while stack:
+        cur = stack.pop()
+        if cur is None or isinstance(cur, int | float | bool | str | bytes):
+            continue
+        nodes.append(cur)
+        if isinstance(cur, Reduction):
+            stack.append(cur.body)
+            continue
+        if isinstance(cur, prim.If):
+            stack.append(cur.condition)
+            stack.append(cur.then)
+            stack.append(cur.else_)
+            continue
+        if hasattr(cur, "children"):
+            stack.extend(cur.children)
+        elif hasattr(cur, "parameters"):
+            stack.extend(cur.parameters)
+        elif hasattr(cur, "arguments"):
+            stack.extend(cur.arguments)
+        elif hasattr(cur, "child"):
+            stack.append(cur.child)
+        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+            stack.append(cur.numerator)
+            stack.append(cur.denominator)
+        elif isinstance(cur, prim.Power):
+            stack.append(cur.base)
+            stack.append(cur.exponent)
+        elif isinstance(cur, prim.Subscript):
+            stack.append(cur.aggregate)
+            idx = cur.index
+            if isinstance(idx, tuple):
+                stack.extend(idx)
+            else:
+                stack.append(idx)
+        elif isinstance(cur, tuple | list):
+            stack.extend(cur)
+    return nodes
+
+
+def _subscript_arrays(expr: Any) -> set[str]:
+    """Return all array names read via ``Subscript``/``Access`` in ``expr``."""
+    import pymbolic.primitives as prim
+
+    from loopty.ir.term import Access
+
+    arrays: set[str] = set()
+    for node in _walk_expr_nodes(expr):
+        if isinstance(node, Access):
+            arrays.add(str(node.array))
+        elif isinstance(node, prim.Subscript):
+            agg = node.aggregate
+            name = getattr(agg, "name", None)
+            if isinstance(name, str):
+                arrays.add(name)
+    return arrays
+
+
+def _is_exp_call(node: Any) -> bool:
+    """Return True if ``node`` is an ``exp(...)`` or ``exp2(...)`` call."""
+    import pymbolic.primitives as prim
+
+    if not isinstance(node, prim.Call):
+        return False
+    fn_name = getattr(node.function, "name", None)
+    return fn_name in ("exp", "exp2")
+
+
+def _has_exp_on(expr: Any, score_arrays: set[str]) -> bool:
+    """Return True if ``expr`` calls ``exp``/``exp2`` on a score array or dot sum."""
+    for node in _walk_expr_nodes(expr):
+        if not _is_exp_call(node):
+            continue
+        params = getattr(node, "parameters", ())
+        for arg in params:
+            arg_arrays = _subscript_arrays(arg)
+            if not score_arrays or arg_arrays.intersection(score_arrays):
+                return True
+    return False
+
+
+def _has_product_of_distinct_arrays(expr: Any, allowed: set[str]) -> bool:
+    """Return True if ``expr`` multiplies two distinct ``allowed`` array subscripts."""
+    import pymbolic.primitives as prim
+
+    for node in _walk_expr_nodes(expr):
+        if isinstance(node, prim.Product):
+            factor_arrays = [
+                _subscript_arrays(child).intersection(allowed)
+                for child in node.children
+            ]
+            non_empty = [fa for fa in factor_arrays if fa]
+            if len(non_empty) >= 2 and len(set().union(*non_empty)) >= 2:
+                return True
+    return False
+
+
+def _has_product_between(expr: Any, left: set[str], right: set[str]) -> bool:
+    """Return True if ``expr`` multiplies a ``left`` array with a ``right`` array."""
+    import pymbolic.primitives as prim
+
+    for node in _walk_expr_nodes(expr):
+        if isinstance(node, prim.Product):
+            left_idx = [
+                k
+                for k, child in enumerate(node.children)
+                if _subscript_arrays(child).intersection(left)
+            ]
+            right_idx = [
+                k
+                for k, child in enumerate(node.children)
+                if _subscript_arrays(child).intersection(right)
+            ]
+            if any(li != ri for li in left_idx for ri in right_idx):
+                return True
+    return False
+
+
+def _verify_flash_attention_body(
+    term: Any,
+    *,
+    gone: frozenset[str],
+    template_name: str,
+    allowed_masks: frozenset[str],
+) -> dict[str, Any]:
+    """Verify that ``term``'s body structure matches scaled dot-product attention."""
+    import pymbolic.primitives as prim
+
+    from loopty.ir.term import Reduction
+
+    active_stmts = [s for s in getattr(term, "stmts", ()) if s.id not in gone]
+    term_label = f"term {getattr(term, 'name', '<term>')!r}"
+    if not active_stmts:
+        raise _refuse(
+            template_name=template_name,
+            stmt_id=term_label,
+            constraint="empty statement list",
+            reason="kernel has no active statements matching flash_attention",
+            supported_masks=allowed_masks,
+        )
+
+    written: set[str] = {str(s.assignee.array) for s in active_stmts}
+    all_reads: set[str] = set()
+    for stmt in active_stmts:
+        all_reads.update(_subscript_arrays(stmt.expr))
+    inputs = all_reads - written
+
+    score_arrays: set[str] = set()
+    normalizer_arrays: set[str] = set()
+    weight_arrays: set[str] = set()
+    has_qk_dot = False
+    has_exp_weights = False
+    has_softmax_norm = False
+    has_value_agg = False
+
+    # Pass 1: identify Q*K score dot-product statements and intermediate reductions.
+    for stmt in active_stmts:
+        assignee = str(stmt.assignee.array)
+        reds, _ifs = _collect_reductions_and_ifs(stmt.expr)
+        for red in reds:
+            if red.op != "sum":
+                continue
+            if _has_exp_on(red.body, set()):
+                continue
+            if _has_product_of_distinct_arrays(red.body, inputs):
+                has_qk_dot = True
+                score_arrays.add(assignee)
+
+    # Pass 2: identify exp(score), partition sum normalizers, softmax weights, V agg.
+    for stmt in active_stmts:
+        assignee = str(stmt.assignee.array)
+        expr = stmt.expr
+        reds, _ifs = _collect_reductions_and_ifs(expr)
+        for red in reds:
+            if red.op != "sum":
+                continue
+            if _has_exp_on(red.body, score_arrays):
+                has_exp_weights = True
+                # Does this reduction also multiply exp(score) by V?
+                has_v_factor = False
+                for node in _walk_expr_nodes(red.body):
+                    if isinstance(node, prim.Product):
+                        exp_children = [
+                            k
+                            for k, ch in enumerate(node.children)
+                            if _has_exp_on(ch, score_arrays)
+                        ]
+                        v_children = [
+                            k
+                            for k, ch in enumerate(node.children)
+                            if _subscript_arrays(ch).intersection(inputs)
+                        ]
+                        if any(ei != vi for ei in exp_children for vi in v_children):
+                            has_v_factor = True
+                            break
+                if has_v_factor:
+                    has_value_agg = True
+                else:
+                    normalizer_arrays.add(assignee)
+
+        # Check softmax normalization via Quotient(numerator, denominator) or Power(-1).
+        for node in _walk_expr_nodes(expr):
+            if isinstance(node, prim.Quotient):
+                num_has_exp = _has_exp_on(node.numerator, score_arrays) or bool(
+                    _subscript_arrays(node.numerator).intersection(weight_arrays)
+                )
+                den_reds, _ = _collect_reductions_and_ifs(node.denominator)
+                den_is_exp_sum = any(
+                    r.op == "sum" and _has_exp_on(r.body, score_arrays)
+                    for r in den_reds
+                ) or bool(
+                    _subscript_arrays(node.denominator).intersection(normalizer_arrays)
+                )
+                if num_has_exp and den_is_exp_sum:
+                    has_softmax_norm = True
+                    if not any(
+                        isinstance(n, Reduction)
+                        and n.op == "sum"
+                        and _subscript_arrays(n.body).intersection(inputs)
+                        for n in _walk_expr_nodes(node.numerator)
+                    ):
+                        weight_arrays.add(assignee)
+
+    # Pass 3: check separate value aggregation using materialized softmax weight arrays.
+    if weight_arrays and not has_value_agg:
+        for stmt in active_stmts:
+            reds, _ifs = _collect_reductions_and_ifs(stmt.expr)
+            for red in reds:
+                if red.op == "sum" and _has_product_between(
+                    red.body, weight_arrays, inputs
+                ):
+                    has_value_agg = True
+                    break
+
+    missing: list[str] = []
+    if len(inputs) < 3:
+        missing.append(
+            f"at least 3 input arrays (Q, K, V), found {len(inputs)} ({sorted(inputs)})"
+        )
+    if not has_qk_dot:
+        missing.append("Q*K dot-product sum reduction")
+    if not has_exp_weights:
+        missing.append("exp/exp2 over attention scores")
+    if not has_softmax_norm:
+        missing.append("softmax normalization by sum(exp(...))")
+    if not has_value_agg:
+        missing.append("attention-weighted V sum reduction")
+
+    if missing:
+        raise _refuse(
+            template_name=template_name,
+            stmt_id=term_label,
+            constraint="; ".join(missing),
+            reason=(
+                "kernel body does not match 'flash_attention' template arithmetic "
+                "(missing: " + ", ".join(missing) + ")"
+            ),
+            supported_masks=allowed_masks,
+        )
+
+    return {
+        "template_kind": "flash_attention",
+        "score_arrays": tuple(sorted(score_arrays)),
+        "input_arrays": tuple(sorted(inputs)),
+    }
+
+
 def verify_template_domain_contract(
     term_or_sched: Any,
     *,
@@ -431,9 +724,28 @@ def verify_template_domain_contract(
     supported_masks: Sequence[str] = ("dense",),
     reduction_axes: Sequence[str] | None = None,
     allow_guards: bool = False,
+    template_kind: str | None = None,
 ) -> DomainContractCertificate:
-    """Strictly verify that ``term_or_sched`` obeys a template's domain contract."""
+    """Strictly verify that ``term_or_sched`` obeys a template's domain contract.
+
+    When ``template_kind`` is ``None`` (the default), this gate verifies
+    **iteration domains, guards, and mask geometry only** — it does **not**
+    verify statement arithmetic (the returned certificate has
+    ``body_verified=False`` and ``details["checked_scope"] == "domain_only"``).
+
+    When ``template_kind`` is given (e.g. ``template_kind="flash_attention"``),
+    this gate also verifies that the active statement bodies match the expected
+    template arithmetic structure and refuses non-matching kernels with
+    :class:`UnsupportedTemplateLowering` (``body_verified=True`` and
+    ``details["checked_scope"] == "domain_and_body"``).
+    """
     from loopty.verify.named import as_isl_set
+
+    if template_kind is not None and template_kind not in KNOWN_TEMPLATE_KINDS:
+        raise ValueError(
+            f"unknown template_kind {template_kind!r}; "
+            f"expected one of {sorted(KNOWN_TEMPLATE_KINDS)!r} or None"
+        )
 
     allowed_masks = _normalize_supported_masks(supported_masks)
     red_axes = _normalize_reduction_axes(reduction_axes)
@@ -708,15 +1020,32 @@ def verify_template_domain_contract(
                 supported_masks=allowed_masks,
             )
 
+    # 4. Optional body-structure verification for named specialized templates.
+    body_details: dict[str, Any] | None = None
+    if template_kind == "flash_attention":
+        body_details = _verify_flash_attention_body(
+            term,
+            gone=gone,
+            template_name=template_name,
+            allowed_masks=allowed_masks,
+        )
+
+    body_verified = body_details is not None
+    details: dict[str, Any] = {
+        "mask_meta": mask_meta,
+        "checked_reductions": checked_reductions,
+        "statements": per_stmt_details,
+        "supported_masks": tuple(sorted(allowed_masks)),
+        "checked_scope": "domain_and_body" if body_verified else "domain_only",
+    }
+    if body_details is not None:
+        details["body"] = body_details
+
     return DomainContractCertificate(
         template_name=template_name,
         matched_mask=matched_mask,
         checked_stmts=tuple(checked_stmts),
         verified=True,
-        details={
-            "mask_meta": mask_meta,
-            "checked_reductions": checked_reductions,
-            "statements": per_stmt_details,
-            "supported_masks": tuple(sorted(allowed_masks)),
-        },
+        details=details,
+        body_verified=body_verified,
     )

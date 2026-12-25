@@ -413,6 +413,128 @@ def test_bf16_flash_attention_schedule_tcb_dispatch() -> None:
         compile_c_bf16_flash_attention(kernel=strange_mask_attn)
 
 
+def test_bf16_flash_attention_sliding_window_infers_window_size() -> None:
+    """Regression test for #959: sliding-window kernel without explicit window_size."""
+    from loopty import Dim
+
+    rng = np.random.default_rng(2028)
+    win = 8
+    q = encode_bf16_u16((rng.standard_normal((1, 2, 24, 64)) * 0.5).astype(np.float32))
+    k = encode_bf16_u16((rng.standard_normal((1, 2, 24, 64)) * 0.5).astype(np.float32))
+    v = encode_bf16_u16((rng.standard_normal((1, 2, 24, 64)) * 0.5).astype(np.float32))
+    ref = _fp64_attention_ref(q, k, v, is_causal=True, window_size=win)
+
+    @kernel
+    def sw_attn(
+        q_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+        k_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+        v_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+        scale: np.float32,
+        s: Scratch[
+            Where[
+                b : Fin[nb],
+                h : Fin[nh],
+                i : Fin[n],
+                j : Fin[n],
+                i - 8 < j,
+                j <= i,
+            ],
+            np.float32,
+        ],
+        o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v_a[b, h, j, e] for j in s.dom[b, h, i]
+            ) / reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i])
+
+    compiled = compile_c_bf16_flash_attention(kernel=sw_attn)
+    assert compiled.is_causal is True
+    assert compiled.window_size == win
+    assert compiled.certificate is not None
+    assert compiled.certificate.matched_mask == "sliding_window"
+    assert compiled.certificate.mask_params["window"] == win
+    assert compiled.certificate.body_verified is True
+    out = compiled(q, k, v)
+    assert _cos_sim(out, ref) > 0.9999
+    assert float(np.max(np.abs(out.astype(np.float64) - ref))) < 3e-3
+
+    # Symbolic window without explicit window_size refuses clearly (no AttributeError).
+    w_sym = Dim("W")
+
+    @kernel
+    def sym_sw_attn(
+        q_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+        k_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+        v_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+        scale: np.float32,
+        s: Scratch[
+            Where[
+                b : Fin[nb],
+                h : Fin[nh],
+                i : Fin[n],
+                j : Fin[n],
+                i - w_sym < j,
+                j <= i,
+            ],
+            np.float32,
+        ],
+        o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+    ):
+        for b, h, i, j in s.dom:
+            s[b, h, i, j] = scale * reduce_sum(
+                q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
+            )
+        for b, h, i, e in o.dom:
+            o[b, h, i, e] = reduce_sum(
+                exp(s[b, h, i, j]) * v_a[b, h, j, e] for j in s.dom[b, h, i]
+            ) / reduce_sum(exp(s[b, h, i, j]) for j in s.dom[b, h, i])
+
+    with pytest.raises(UnsupportedTemplateLowering, match="window_size"):
+        compile_c_bf16_flash_attention(kernel=sym_sw_attn)
+
+
+def test_bf16_flash_attention_refuses_non_attention_matching_loops() -> None:
+    """#960: matching loop shape with non-attention arithmetic must be refused."""
+    from loopty.verify.tcb_gate import verify_template_domain_contract
+
+    @kernel
+    def quantized_dot(
+        a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.int8],
+        b_arr: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.int8],
+        out: Arr[Fin[nb], Fin[nh], Fin[n], Fin[n], np.int32],
+    ):
+        for b, h, i, j in out.dom:
+            out[b, h, i, j] = reduce_sum(
+                a[b, h, i, e] * b_arr[b, h, j, e] for e in a.dom[b, h, i]
+            )
+
+    # Domain-only gate honestly reports body_verified=False.
+    dom_cert = verify_template_domain_contract(
+        quantized_dot,
+        template_name="domain_only_check",
+        supported_masks=("dense",),
+    )
+    assert dom_cert.body_verified is False
+    assert dom_cert.details["checked_scope"] == "domain_only"
+
+    # FlashAttention template gate refuses non-attention arithmetic!
+    with pytest.raises(UnsupportedTemplateLowering, match="flash_attention"):
+        compile_c_bf16_flash_attention(kernel=quantized_dot)
+
+    with pytest.raises(UnsupportedTemplateLowering, match="flash_attention"):
+        verify_template_domain_contract(
+            quantized_dot,
+            template_name="attn_strict",
+            supported_masks=("dense",),
+            template_kind="flash_attention",
+        )
+
+
 def test_stdlib_attention_bf16_entrypoints() -> None:
     try:
         from loopty.stdlib.attention import (

@@ -54,14 +54,28 @@ __all__ = [
 
 
 def _stores_by_kind(
-    nest: Nest, array: str, *, commuting: bool
+    nest: Nest,
+    array: str,
+    *,
+    commuting: bool,
+    commuting_with: str | None = None,
 ) -> isl.Map | None:
     """Instances storing into ``array`` (commuting updates or overwrites) -> cells."""
     from loopty.ir.flow import access_relation, independent_fibers
-    from loopty.ir.term import commutes
+    from loopty.ir.term import commuting_op
     from loopty.schedule.dependences import _scoped_indices, _union
 
     term = nest.term
+
+    def _matches(stmt: Stmt) -> bool:
+        op = commuting_op(stmt, term)
+        is_comm = (
+            op == commuting_with
+            if commuting_with is not None
+            else op is not None
+        )
+        return is_comm == commuting
+
     return _union(
         nest.embed(stmt.id)
         .reverse()
@@ -75,7 +89,7 @@ def _stores_by_kind(
         for stmt in term.stmts
         if stmt.assignee.array == array
         and stmt.kind != "evaluate"
-        and (commutes(stmt, term) == commuting)
+        and _matches(stmt)
     )
 
 
@@ -89,26 +103,32 @@ def _value_sources(nest: Nest, stmt: Stmt, access: tuple) -> isl.Map | None:
       (``lexmax`` of ``nest.time`` when affine; all prior stores when non-affine).
     - Commuting updates (``y[i] += ...``) after the last overwrite all contribute
       to the value read by a normal reader, while a commuting update's own ``acc``
-      read depends only on the last non-commuting overwrite before it.
+      read depends only on prior non-commuting stores (including updates using a
+      different operator) and never on sibling updates using the same operator.
     """
     import islpy as isl
 
     from loopty.ir.flow import access_relation, independent_fibers
-    from loopty.ir.term import commutes
+    from loopty.ir.term import commuting_op
     from loopty.schedule.dependences import _scoped_indices
 
     array, indices, kind, inames, domain = access
     if kind == "write":
         return None
     term = nest.term
+    my_op = commuting_op(stmt, term) if kind == "acc" else None
     at = nest._instance_of(stmt, inames, domain)
     read_acc = access_relation(
         inames,
         independent_fibers(term, domain),
         _scoped_indices(term, array, indices),
     )
-    overwrites = _stores_by_kind(nest, array, commuting=False)
-    comm_updates = _stores_by_kind(nest, array, commuting=True)
+    overwrites = _stores_by_kind(
+        nest, array, commuting=False, commuting_with=my_op
+    )
+    comm_updates = _stores_by_kind(
+        nest, array, commuting=True, commuting_with=my_op
+    )
     if overwrites is None and comm_updates is None:
         return None
 
@@ -134,9 +154,10 @@ def _value_sources(nest: Nest, stmt: Stmt, access: tuple) -> isl.Map | None:
                     .coalesce()
                 )
 
-    # A commuting update's own acc-read only depends on the last overwrite before
-    # it, never on sibling commuting updates (which are free to reorder).
-    if kind == "acc" and commutes(stmt, term):
+    # A commuting update's own acc-read only depends on the last non-commuting
+    # store before it (including updates with a different operator), never on
+    # sibling commuting updates with the same operator (which may reorder).
+    if my_op is not None:
         return last_overwrite
 
     if comm_updates is None:

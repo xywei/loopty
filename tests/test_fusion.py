@@ -1502,8 +1502,8 @@ LOOP_STEPS = {
     "nothing": lambda schedule, outer, inner: schedule,
     "skew": lambda schedule, outer, inner: schedule.skew(inner, outer, 4),
     "split": lambda schedule, outer, inner: schedule.split(inner, 2),
-    "interchange": lambda schedule, outer, inner: schedule.interchange(outer, inner),
-    "reorder": lambda schedule, outer, inner: schedule.reorder(inner, outer),
+    "interchange": lambda schedule, outer, inner: schedule.interchange(inner, outer),
+    "reorder": lambda schedule, outer, inner: schedule.reorder(outer, inner),
 }
 
 

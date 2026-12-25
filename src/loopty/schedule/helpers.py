@@ -11,18 +11,24 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import pymbolic.primitives as prim
 
-from loopty.backends.lower import HostLanes, HostThreads, _plain, reductions_of
+from loopty import _lazy_module
 from loopty.ir.handles import statement_names
 from loopty.ir.source import Named, as_spelled, instances_text
-from loopty.ir.term import Stmt, Term
 from loopty.verify.isl_quota import QUOTA_FIX_HINT, isl_quota
 
 if TYPE_CHECKING:
+    import islpy as isl
+    import loopy as lp
+
+    from loopty.ir.term import Stmt, Term
     from loopty.schedule import Schedule, _Dep
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
 @dataclass(frozen=True)
 class _WorkgroupPlan:
@@ -182,7 +188,29 @@ _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 #: The host's own concurrency on the C target, which loopy 2025.2 has no tag
 # omp_simd requests the same code generation as simd(), with an additional
 # full-width split requirement checked on every subsequent schedule step.
-_HOST_TAGS = {"threads": HostThreads, "lanes": HostLanes, "omp_simd": HostLanes}
+class _LazyHostTags(Mapping[str, Any]):
+    """Host tag mapping that loads ``HostThreads``/``HostLanes`` on lookup only."""
+
+    _ATTRS: Mapping[str, str] = {
+        "threads": "HostThreads",
+        "lanes": "HostLanes",
+        "omp_simd": "HostLanes",
+    }
+
+    def __getitem__(self, key: str) -> Any:
+        return getattr(_lower, self._ATTRS[key])
+
+    def __iter__(self) -> Any:
+        return iter(self._ATTRS)
+
+    def __len__(self) -> int:
+        return len(self._ATTRS)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._ATTRS
+
+
+_HOST_TAGS: Mapping[str, Any] = _LazyHostTags()
 
 #: Host vector-lane tags that cannot host OpenMP atomic updates.
 _HOST_SIMD_TAGS = {"lanes", "omp_simd"}
@@ -613,7 +641,7 @@ def _cell_text(
     out = []
     for index in indices:
         try:
-            out.append(str(evaluate(_plain(index), context)))
+            out.append(str(evaluate(_lower._plain(index), context)))
         except Exception:
             out.append(str(index))
     return ", ".join(out)
@@ -728,7 +756,7 @@ def _slot_text(dep: _Dep, coords: dict[str, int], params: dict[str, int]) -> str
 
     try:
         values = [
-            evaluate(_plain(index), {**params, **coords})
+            evaluate(_lower._plain(index), {**params, **coords})
             for index in dep.source_indices
         ]
         slot = [evaluate(expr, {}) for expr in dep.window.at(values)]
@@ -794,7 +822,7 @@ def _not_pointwise(
             "statement that stores one cell per instance, at its own loop "
             f"variables ({', '.join(str(loop) for loop in loops)}), each once"
         )
-    if reductions_of(stmt.expr):
+    if _lower.reductions_of(stmt.expr):
         return (
             f"{said} stores a sum, which a substitution would compute again "
             "at every read of it; only a pointwise statement is substituted"

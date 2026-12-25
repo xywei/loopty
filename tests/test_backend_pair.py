@@ -98,7 +98,7 @@ def test_importing_loopty_on_the_refused_pair_says_so_and_not_from_inside_loopy(
     # machinery, none loopy's.
     result = _run(
         """
-        from loopty import Schedule
+        from loopty.backends import lower
         """,
         {"loopy": "2025.2", "islpy": "2026.2.2"},
     )
