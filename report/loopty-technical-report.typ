@@ -297,7 +297,8 @@ Steps that only change where values are stored are in @sec-storage.
 
 Let $p$ be the vector of sizes. A kernel has statements $S_1, dots, S_m$. Statement $S_s$ has
 a domain $D_s (p) subset ZZ^(d_s)$, the points of its loops where it runs. An *instance* is a
-pair $(s, x)$ with $x in D_s (p)$. The set of all instances is $I(p)$.
+pair $(s, x)$ with $x in D_s (p)$. The set of all instances is $I(p)$. A sum inside a
+statement is part of one instance, and the cells of its terms count as reads of it.
 
 An instance $a$ reads the cells $R(a)$ and writes the cells $W(a)$. In the source order,
 $a prec b$ says that $a$ runs before $b$. Loopty writes this order in the usual way, as the
@@ -308,8 +309,9 @@ Two instances conflict when they touch one cell and one of them writes it:
 $ "conflict"(a, b) <==> (W(a) inter W(b)) union (W(a) inter R(b)) union (R(a) inter W(b)) != emptyset. $
 The *dependences* are the conflicting pairs in source order, without pairs of updates:
 $ Dep(p) = {(a, b) in I(p)^2 : a prec b, "conflict"(a, b)} without Upd(p). $ <eq-dep>
-Here $Upd(p)$ holds the pairs that conflict only as two updates `+=` of one cell, in a sum
-of integers or one that may be regrouped. Such updates may change places. @sec-exact treats them apart.
+Here $Upd(p)$ holds the pairs of commuting updates of one cell: two `+=`, where the numbers are
+integers or the sum may be regrouped, or two updates by `min` or by `max`. Such updates may
+change places. @sec-exact treats them apart.
 
 Each step of a schedule adds a map $M_k$ from old loop coordinates to new ones. After $k$
 steps an instance of the source stands at
@@ -318,6 +320,12 @@ A time map $Theta_k$ sends the new coordinates to time vectors. It contains the 
 their new nesting. *A loop that runs in parallel is left out of
 $Theta_k$*#ev("unordered"). Two instances that differ only in a parallel loop then have equal
 times. That is what makes parallel loops part of the same check.
+
+Some arrays have a private copy for each thread, lane, work item or work group. Two instances
+that use different copies do not touch the same memory. So a pair that conflicts only because
+a slot is used again is dropped where the two instances have different copies. A pair in which
+a value is stored and then read always stays: the read has to be on the copy that holds the
+value.
 
 *Where the sets come from.* The domains and subscripts come from the trace of the Python
 function. Loopty computes the dependences in two modules and compares the results#ev("deps"). Where
@@ -364,7 +372,8 @@ $ forall p, forall (a, b) in Dep(p), a != b: quad
 The order must be strict. If the two times are equal, the pair would run at the same time, and
 the step is refused. Isl computes the pairs in @eq-dep that violate @eq-mono. If there are
 none, the step is decided. If there are some, it samples one pair with its sizes. This is the
-witness#ev("monotone").
+witness#ev("monotone"). For an array with private copies, $Dep(p)$ is reduced as described in
+@sec-model.
 
 Two points matter in practice. The dependences are always those of the source kernel, and
 $rho_(k+1)$ is the composed map. So the last step is compared with the kernel the author
@@ -374,7 +383,8 @@ fusion is such a map: each statement gets its own shift. If a fusion is refused,
 searches for the smallest shift that passes and names it in the message#ev("fuse").
 
 *Why these two are enough.* Suppose @eq-bij and @eq-mono hold. The new program runs the same
-finite list of instances in another order, and each conflicting pair keeps its order. Then
+finite list of instances in another order, and each conflicting pair outside $Upd(p)$ keeps its
+order. Assume that $Upd(p)$ is empty; @sec-exact treats updates. Then
 each read sees the same write, so each instance computes the same value, and the memory ends
 up the same. This holds bit by bit in floating point, as long as the compiler evaluates each
 expression in the same way. The argument is classical. It is proved in Lean for lists of
@@ -387,7 +397,9 @@ For a loop $ell$ on threads or in lanes, @eq-mono already excludes a dependence 
 iterations. A second check looks at the loop itself:
 $ forall (a, b) in Dep(p) union Upd(p): quad
   "same entry of" ell ==> ell(rho(a)) = ell(rho(b)). $ <eq-host>
-An array that lives inside the loop body gets a copy for each thread and is left out. An
+Here "same entry" means that the outer loops around $ell$ have the same values. An array that
+lives inside the loop body gets a copy for each thread. For it only the pairs that carry a
+value from a write to a read are asked. An
 update may cross iterations if its array is marked `atomic` and the loop is on threads. The
 loop of a sum is not a loop of the statement, and running it on threads is
 refused#ev("threads").
@@ -401,8 +413,11 @@ $ forall (a, b) in Dep(p), forall g: quad w_g (rho(a)) = w_g (rho(b)). $ <eq-ite
 Dependent instances must be on one work item#ev("items"). The position is counted from where
 the code generator starts the loop, not from zero.
 
-There is one exception, a scratch array in the local memory of a work group. Two items of one
-group may exchange data through it if there is a barrier between the write and the read. Isl
+There are two exceptions. The first is an array with a copy for each work item, where reuse of a
+slot by different items is harmless. The second is a scratch array in the local memory of a
+work group. Two items of one group may exchange data through it if they do so in different
+statements, and if there is a barrier between the write and the read that all items of the
+group reach. Isl
 cannot say that. A separate check walks through the instruction order that Loopy produces,
 finds the barrier for each such pair, and refuses if there is none#ev("fence"). This is a
 check on Loopy's order of instructions. It is not a check of the OpenCL text, and not of the
@@ -445,14 +460,22 @@ builds one#ev("onlyway").
 
 Let $I'$ be the new instances and $o: I' -> I$ the origin map. Four things are checked.
 
-*Coverage.* Every old instance that is not justified as removed runs exactly once:
+*Coverage.* Every old instance that is not justified as removed runs exactly once, for all sizes
+that the kernel takes:
 $ o "is injective on each part", quad
   union.sq.big_j o(I'_j) = I without "Removed". $ <eq-cover>
-A lost instance is refused#ev("lost"), and so is one that runs twice#ev("twice").
+Here $j$ counts the new statements. A lost instance is refused#ev("lost"), and so is one that
+runs twice#ev("twice"). A batch runs each instance once for each member of the batch. When a
+sum is written out as a loop, each of its terms has to be added exactly once. An old statement
+may be removed only if its array belongs to the kernel itself and the new kernel no longer has
+it.
 
 *Order.* A conflict in the new kernel must be one that the old kernel had, in the same
 direction:
 $ forall (a', b') in Dep': quad o(a') prec o(b') "or" o(a') = o(b'). $ <eq-order>
+The conflicts $Dep'$ are those through arrays that both kernels have. In the second case one old
+instance became several. Then all its reads must come before its write, and it may write a cell
+only once.
 Two statements that share a cell cannot be swapped#ev("swap"). Values that are added by the
 rewrite must be stored before they are read.
 
@@ -499,10 +522,12 @@ each cell $c$ to a slot $sigma(c)$, for example $j |-> j mod 3$. Two things must
 *Definedness.* Each read sees a value that the program stored, not the zeros the array
 started with#ev("zeros").
 
-*No clobber.* Let $r$ read the value that $w$ stored. No write to the same slot may come
+*No clobber.* Let $r$ read the value that $w$ stored, and let $c_w$ be the cell that $w$ writes. No write to the same slot may come
 between them:
 $ forall (w, r), exists.not w': quad sigma(c_(w')) = sigma(c_w), quad c_(w') != c_w, quad
   w "before" w' "before" r "in the new order". $ <eq-clobber>
+If a cell is written more than once, $w$ is the last write before $r$ in the source order, and
+another write of the same cell between the two counts as an overwrite too.
 The witness has three instances: the reader, the writer and the instance that overwrote the
 value. The test for a window that is too small gives this message, with file positions left
 out#ev("window"):
@@ -581,7 +606,7 @@ read it. So the distance vectors are $(1, 1)$ and $(1, -1)$.
 
 #listing("/examples/stencil_skew.py", "schedule = Schedule(jacobi", "except IllegalCast")
 
-The new time vector is
+Left without the constant statement positions, the new time vector is
 $ Theta(rho(t, i)) = (floor(t \/ 8), floor(i \/ 8), t mod 8, i mod 8). $
 Take the writer $(0, 8)$ and the reader $(1, 7)$. Their distance is $(1, -1)$. The times are
 $(0, 1, 0, 0)$ and $(0, 0, 1, 7)$. The second entry of the reader is smaller, so the reader
