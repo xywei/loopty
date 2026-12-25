@@ -3479,3 +3479,42 @@ def emit_mpi_halo_driver_c(
 
 
 # }}}
+
+
+# {{{ Thin lazy re-exports from sibling module loopty.pipeline.mpi_nd
+
+_MPI_ND_REEXPORTS = frozenset(
+    {
+        "BoxND",
+        "CartesianProcessGrid",
+        "DistributedReduction",
+        "DomainDecompositionND",
+        "HaloExchangeND",
+        "HaloTransferND",
+        "InProcessMPIComm",
+        "LocalCopyND",
+        "MPI4PyCommAdapter",
+        "MPIRunStatsND",
+        "PendingHaloExchangeND",
+        "RankSubdomainND",
+        "allgather_nd",
+        "allreduce_nd",
+        "emit_mpi_nd_halo_driver_c",
+        "overlap_nd_halo",
+        "verify_partition_nd",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _MPI_ND_REEXPORTS:
+        import importlib
+
+        mod = importlib.import_module("loopty.pipeline.mpi_nd")
+        value = getattr(mod, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# }}}
