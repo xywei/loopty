@@ -2458,6 +2458,7 @@ def emit_for_target(
             openmp=bool(kwargs.get("openmp", True)),
             simd=bool(kwargs.get("simd", True)),
             unroll_pragmas=bool(kwargs.get("unroll_pragmas", True)),
+            restrict=bool(kwargs.get("restrict", True)),
         )
     if canonical == "opencl":
         return emit_opencl(
