@@ -7,8 +7,8 @@
 // Listings are read from files that the tests run. Each entry of `evidence` below
 // names a file and a test, and the build fails when one of them is gone.
 
-#let version = "0.16.1"
-#let commit = "f6b9a725"
+#let version = "0.16.3"
+#let commit = "5a63e519"
 
 #set document(title: "Checked schedules in Loopty", author: "The Loopty maintainers")
 #set page(paper: "a4", margin: (x: 26mm, y: 26mm), numbering: "1")
@@ -36,6 +36,9 @@
   deps: ("Dependences are compared with a second computation (the test: they agree on a stencil)",
     "src/loopty/schedule/dependences.py", "def _cross_check",
     "tests/test_schedule.py", "test_the_dependences_are_reconciled_with_the_flow_module"),
+  mixedops: ("Updates by different operators on one cell do not commute",
+    "src/loopty/ir/term.py", "def commuting_op",
+    "tests/test_mixed_op_commutativity.py", "test_mixmax_reproducer_refuses_illegal_interchange"),
   sizedep: ("Two updates of a cell that a size names are found",
     "src/loopty/schedule/dependences.py", "def _updates",
     "tests/test_schedule.py", "test_a_dependence_through_a_cell_a_size_names_is_found"),
@@ -126,6 +129,12 @@
   quota: ("The oracle does not decide a question whose quota ran out",
     "src/loopty/verify/isl_quota.py", "def isl_quota",
     "tests/test_isl_quota.py", "test_oracle_returns_unproved_on_quota_exceeded_and_recovers"),
+  quotacast: ("A cast whose bijection question ran out of quota is refused as undecided",
+    "src/loopty/schedule/schedule.py", "bijective_unproved",
+    "tests/test_isl_quota.py", "test_schedule_bijective_quota_exceeded_is_undecided_not_refuted"),
+  quotaorder: ("The same for the order question of a cast",
+    "src/loopty/schedule/schedule.py", "monotone_unproved",
+    "tests/test_isl_quota.py", "test_schedule_monotone_quota_exceeded_is_undecided_not_refuted"),
   warn: ("A build that rests on an undecided fact warns once",
     "src/loopty/verify/decided.py", "def check_basis",
     "tests/test_undecided_facts.py", "test_a_build_warns_once_with_the_source_line"),
@@ -309,9 +318,11 @@ Two instances conflict when they touch one cell and one of them writes it:
 $ "conflict"(a, b) <==> (W(a) inter W(b)) union (W(a) inter R(b)) union (R(a) inter W(b)) != emptyset. $
 The *dependences* are the conflicting pairs in source order, without pairs of updates:
 $ Dep(p) = {(a, b) in I(p)^2 : a prec b, "conflict"(a, b)} without Upd(p). $ <eq-dep>
-Here $Upd(p)$ holds the pairs of commuting updates of one cell: two `+=`, where the numbers are
-integers or the sum may be regrouped, or two updates by `min` or by `max`. Such updates may
-change places. @sec-exact treats them apart.
+Here $Upd(p)$ holds the pairs of commuting updates of one cell. Both updates must use the same
+operator#ev("mixedops"). They are two sums (`+=` or `-=`), where the numbers are integers or the
+sum may be regrouped, two updates by `min`, two by `max`, or two by `|=`. Such updates may change
+places. A sum and a `max` on one cell may not, and form a dependence. @sec-exact treats the
+updates apart.
 
 Each step of a schedule adds a map $M_k$ from old loop coordinates to new ones. After $k$
 steps an instance of the source stands at
@@ -439,7 +450,8 @@ tree sum#ev("tree") and a parallel piece of a sum#ev("exact"). Splitting the loo
 keeping the pieces in order changes nothing, and is accepted#ev("splitsum").
 
 No error bound comes with `reassoc`. It says that the result may differ by rounding. It does
-not say by how much. Bounds for this are open work (#issue(755)).
+not say by how much. Work on such bounds (#issue(755)) is on the main branch. It is not in this
+release.
 
 = Checks on rewrites <sec-rewrites>
 
@@ -594,6 +606,23 @@ their own comparisons within a bound.
   )),
 ) <tab-steps>
 
+== Code around the schedule <sec-around>
+
+Some parts of the repository are near this path and not on it. A plain `compiled()` uses none of
+them.
+
+- *MPI.* `distribute_mpi` wraps a finished schedule, and runs its kernel on the part of the data that
+  each rank has. It acts only when it is called. Isl checks, for the given sizes, that the ranks share the index range
+  without gaps and overlaps, and that the declared halo is sent and received. By default these checks
+  are made at each run. They do not look at the subscripts of the kernel. Whether the halo is wide
+  enough, and whether the kernel can be cut along this axis at all, is the caller's claim.
+- *Search.* `loopty.perf.evolve` proposes steps, and takes them through the methods of @tab-steps.
+  The search with e-graphs is an experiment in `benchmarks/experiments`. It is not part of the
+  installed package, and needs a separate library.
+- *Not in this release.* The main branch has newer parts: an intermediate representation with
+  emitters that do not use Loopy, an e-graph optimizer inside the package, and an optimizer loop on
+  top of them. Version 0.16.3 has none of them, and this report says nothing about them.
+
 = A worked example <sec-example>
 
 The kernel of @sec-split averages neighbours in space and steps forward in time. Everything
@@ -688,11 +717,13 @@ A check has three outcomes: it holds, it fails, or it was not settled. There are
 reasons for the last one. The question is not affine. The solver ran out of its budget. Or
 nobody was asked.
 
-Isl can need exponential time, so each question has a quota of operations, 1,500,000 by
-default. The oracle returns "unproved" when the quota runs out, and does not call the
-statement false#ev("quota"). For a step of a schedule, anything but a clear yes is a refusal.
-A step is never accepted because the solver gave up. The record of such a refusal is not
-right yet, see @sec-gaps.
+Isl can need exponential time. The two questions of a cast, @eq-bij and @eq-mono, therefore have
+a quota of operations, 1,500,000 by default. The oracle returns "unproved" when the quota runs
+out, and does not call the statement false#ev("quota"). For a step of a schedule, anything but a
+clear yes is a refusal. A step is never accepted because the solver gave up. The fact of such a
+refusal has the status `assumed` and the outcome `undecided`, with the time limit as its cause.
+The message names the quota and how to raise it#ev("quotacast", "quotaorder"). The record check of
+a rewrite asks isl directly, without this quota.
 
 A kernel also has facts of its own, for example that its reads are in bounds. If one of them
 is undecided, the build goes on and warns once, with the line and the cause#ev("warn"). An
@@ -743,7 +774,10 @@ cache would be believed.
 *The code generator.* Loopy lowers the scheduled kernel @loopy. Our checks are about the
 schedule. That the code has this schedule is a separate claim. Loopy has its own dependence
 rules and barrier insertion. Loopty reads the instruction order it produces for the fences of
-@sec-casts, but does not prove that the text matches.
+@sec-casts, but does not prove that the text matches. In one place Loopty edits the generated
+loops itself. A `while_bounded` loop runs to a fixed bound in the schedule, with a flag that turns
+the later steps off. The code generator adds an early exit, and finds the place by the name of
+that flag.
 
 *The compiler.* Compilers have faults, and Loopty has met some. For one, a GCC pass that
 splits loops returned wrong numbers for a correct C program (#issue(777)). Loopty now builds
@@ -772,8 +806,8 @@ passes, whatever it computes. The CUDA emitters for attention therefore also mat
 statements of the kernel against the formula of the template, and refuse another
 one#ev("cudamatch"). Not every
 template does that. We tried it for this report. The C template for half-precision attention,
-`compile_c_bf16_flash_attention`, accepted a quantized dot-product kernel and returned its
-attention routine. It is one of the gaps in @sec-gaps.
+`compile_c_bf16_flash_attention`, accepted a quantized dot-product kernel and a matrix addition,
+and returned its attention routine for both. It is one of the gaps in @sec-gaps.
 
 The certificate object that the gate returns has a field `verified`. It is always true. What
 protects the caller is the exception, not the field.
@@ -927,24 +961,19 @@ here. For most of the others we read the abstract or the introduction.
 
 == Where the code is not yet what it should be
 
-We found the first four while writing this report. At the commit described here no test covers
-them.
+We found the first three while working on this report. No test in this release covers them.
 
-+ *A legal-looking reorder that is wrong.* The code asks of two updates only that each commutes
-  with itself. It does not compare their operators. So a `+=` and an `atomic_max` on one cell
-  give no dependence, and an interchange that changes the result is accepted. The second
-  computation has the same fault. This breaks @eq-dep, where $Upd(p)$ holds only pairs with one
-  operator, and it must be fixed before a release (#issue(966)).
-+ *A quota refusal looks like a counterexample.* If isl runs out of its quota while a step is
-  checked, the step is refused, which is safe. But the fact gets the status `refuted`, has no
-  witness, and the message says that the map is not a bijection. It should say undecided. The order check
-  has the same fault. We saw this with a quota of 40 operations on the tiling of @sec-example
-  (#issue(958)).
++ *The width of an MPI halo is taken on trust.* `distribute_mpi` does not compare the halo that the
+  caller gives with the reads of the kernel (@sec-around). We tried it on two simulated ranks. A
+  stencil that reads two cells to each side ran with a halo of one, and returned other numbers. A
+  running sum along the divided axis did too. In both cases `verify` returned a decided fact.
+  That fact covers the partition, and that no fact of the kernel is refuted. It does not cover the
+  width of the halo.
 + *A sliding window fails in one C template.* `compile_c_bf16_flash_attention` with a kernel that
-  has a
-  sliding window ends in an `AttributeError`, unless the caller also passes `window_size`. It
-  reads a field that the certificate does not have. The dense and the causal kernel work
-  (#issue(959)).
+  has a sliding window ends in an `AttributeError`, unless the caller also passes `window_size`. It
+  reads a field that the certificate does not have. Dense and causal kernels are accepted
+  (#issue(959)). A `window_size` from the caller is used as it is, and not compared with the window
+  of the kernel.
 + *The same template checks domains only.* It accepts kernels that are not attention
   (@sec-gate). Called with neither a kernel nor a schedule, it runs without the gate
   (#issue(960)).
@@ -956,6 +985,27 @@ them.
   with other storage are refused.
 + *Limits of the tools.* Some checks take minutes (#issue(805)). One unrolling ends in an error
   inside Loopy instead of a refusal (#issue(924)).
+
+Version 0.16.3 is a small release cut from 0.16.2. The issues #issue(959), #issue(960),
+#issue(828), #issue(921), #issue(805) and #issue(924) are closed, because the main branch has
+changes for them. Those changes are not in 0.16.3. We did not check them for this report.
+
+== Two faults fixed in this release
+
+*A reorder that changed the result was accepted.* Version 0.16.2 and earlier releases took a
+`+=` and an `atomic_max` on one cell to commute, and accepted an interchange that returned other
+numbers (#issue(966)). The code asked of each update only whether it commutes with itself. The
+second computation of the dependences had the same fault, so comparing the two did not show it.
+Now both ask for the same operator, and so does the statement that is given to Lean about
+concurrent updates. The tests refuse the interchange, and also mixes of `min`, `max`, `|=` and
+sums#ev("mixedops"). Results from a schedule of such a kernel made with an older version should be
+computed again.
+
+*A quota refusal looked like a counterexample.* When isl ran out of its quota during a cast, the
+step was refused, which is safe. But the fact said `refuted`, and the message said that the map is
+not a bijection (#issue(958)). Now the fact is undecided, for both questions of a
+cast#ev("quotacast", "quotaorder"). We saw both on the tiling of @sec-example. With a quota of 40
+operations the bijection is undecided. With 1000 it is decided, and the order is undecided.
 
 == The soundness programme
 
@@ -978,15 +1028,16 @@ After the faults of 0.15.0 the maintainers opened a plan (#issue(756)). Its part
     [#issue(752)], [certificates for all sizes], [open],
     [#issue(753)], [reading the generated C back], [closed],
     [#issue(754)], [barriers, buffers and streaming], [closed],
-    [#issue(755)], [bounds for steps that change rounding], [open],
+    [#issue(755)], [bounds for steps that change rounding], [closed, not in 0.16.3],
     table.hline(),
   )),
 ) <tab-programme>
 
 Issue #issue(748) is open because an undecided fact still only warns. The warning says that
 version 0.17 will refuse. The code has not made that change yet. Issue #issue(752) is open
-because many steps have no rule (@tab-steps). "Closed" means that the planned work was merged.
-It does not mean that the area has no faults.
+because many steps have no rule (@tab-steps). "Closed" means that the planned work was merged to
+the main branch. The work for #issue(755) is there and not in 0.16.3. "Closed" does not mean that
+the area has no faults.
 
 = How to repeat this <sec-how>
 
@@ -998,15 +1049,42 @@ uv run python examples/stencil_skew.py
 uv run pytest tests/test_examples.py tests/test_schedule.py tests/soundness
 ```
 
-For this draft we ran 16 of the 20 test files named in @tab-evidence, at the commit on the
-title page, on one Linux machine with Python 3.13 and a C compiler. 1293 tests passed, 51 were
-skipped and none failed. The machine had no OpenCL device, and Lean was switched off. So two
-rows were not run, #link(<ev-certified>)[the first Lean row] and
-#link(<ev-leanrefuses>)[the second]. Neither were the rows of the four other files: the
-scatter tests, the random kernels, the library kernels and the plan models. For these we read
-the code and the tests, and rely on the project's CI for the results.
+For this draft we ran all 21 test files named in @tab-evidence, at the commit on the title page,
+on one Linux machine. It had Python 3.13, GCC 16.2, Loopy 2025.2, islpy 2026.1, Lanky 0.12.0, Lean
+4.29.1, TLC 1.7.4 and PoCL 7.2, an OpenCL implementation on the CPU. In all, 1691 tests passed, 10
+were skipped and none failed. @tab-runs has the groups.
 
-#pagebreak(weak: true)
+#figure(
+  caption: [Test groups run for this draft, at commit #raw(commit).],
+  text(size: 8.8pt, table(
+    columns: (auto, 1fr, auto, auto),
+    align: (left, left, right, right),
+    table.hline(),
+    table.header([*Group*], [*File*], [*Passed*], [*Skipped*]),
+    table.hline(stroke: 0.4pt),
+    [Lean certificates], [`test_certificate.py`], [64], [0],
+    [Scatter], [`test_scatter.py`], [51], [0],
+    [Random kernels], [`soundness/test_random_kernels.py`], [184], [4],
+    [Library kernels], [`soundness/test_library_kernels.py`], [68], [1],
+    [Plan models, with TLC], [`test_plan_models.py`], [43], [0],
+    [The 16 other files], [see @tab-evidence], [1281], [5],
+    table.hline(),
+  )),
+) <tab-runs>
+
+*OpenCL.* There is no separate file for it. The device tests are inside the groups. Of the random
+kernels, 74 of the passed tests ran on the OpenCL device, with its optimizer switched off because
+of a known fault (#issue(764)). A few tests of scatters, windows and work-group exchanges ran there
+too. We used no GPU, so nothing here ran on CUDA hardware.
+
+*Skipped.* Three tests are placeholders for lists of known errors, and those lists are empty. In
+two, one random kernel each has a guard that Loopy cannot compile. Three ask for a causal mask from
+a template that has none. One needs a type checker that was not installed. One is about a tiling
+that this version of Loopy refuses.
+
+The trials in @sec-gaps with the MPI halo, the C template and small quotas were short scripts of our
+own on the same machine. They are not in the repository.
+
 = Evidence <sec-evidence>
 
 #show figure: set block(breakable: true)
