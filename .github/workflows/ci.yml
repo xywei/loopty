@@ -363,7 +363,7 @@ jobs:
       # wrote them, which Lean has to refuse.
       - name: Certify schedules for all sizes in Lean
         working-directory: loopty
-        run: uv run --no-sync pytest -q tests/test_certificate.py
+        run: uv run --no-sync pytest -q tests/test_certificate.py tests/test_proof_l2_certificates.py
 
       # The C of every kernel in the repository, read and compared with the
       # schedule, and a few of both given to the checker. The addresses in the C,

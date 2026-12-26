@@ -89,7 +89,8 @@ theorem first_gives {e v : Env} {n : Nat} (h : e.length = n) : (first n).Gives (
   intro k
   subst h
   by_cases h : k < e.length
-  · simp [first, below h, Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left h]
+  · rw [first, below h]
+    simp [Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left h]
   · simp [first, beyond h, h, Ix.eval, List.getD_eq_getElem?_getD]
 
 /-- The first `n` variables, and those after the next `d`. -/
@@ -100,7 +101,8 @@ theorem second_gives {e v w : Env} {n d : Nat} (h : e.length = n) (h' : v.length
   intro k
   subst h h'
   by_cases h : k < e.length
-  · simp [second, below h, Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left h]
+  · rw [second, below h]
+    simp [Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left h]
   · have h1 : e.length ≤ k := Nat.le_of_not_lt h
     simp only [second, beyond h, Ix.eval, List.getD_eq_getElem?_getD]
     rw [List.getElem?_append_right (by omega), List.getElem?_append_right (by omega),
@@ -497,6 +499,8 @@ structure Certificate where
   moves : List Move := []
   /-- The arrays whose sums are added up in another order. -/
   sums : List String := []
+  /-- The arrays whose sum updates are atomic and may run in parallel. -/
+  atomic : List String := []
   deriving Repr
 
 /-- One of the things an obligation says: `goal` wherever `given` holds. -/
@@ -777,8 +781,11 @@ def runsOnce (new : List Site) (i j : Nat) : List Obligation :=
         else .no⟩]⟩]
   else []
 
+/-- The arrays whose sum updates may run in any order (sequentially or atomically). -/
+def allSums : List String := c.sums ++ c.atomic
+
 /-- A pair that shares a cell keeps its order. Two that add to one cell of an array in
-    `sums` may run in either order, one after the other. -/
+    `sums` may run in either order, one after the other; in `atomic`, also in parallel. -/
 def inOrder (old new : List Site) (i j : Nat) : Obligation :=
   let s := new.getD i default
   let t := new.getD j default
@@ -789,7 +796,7 @@ def inOrder (old new : List Site) (i j : Nat) : Obligation :=
   let now := s.time.map (·.at p)
   let after := t.time.map (·.at q)
   ⟨c.sizes + s.depth + t.depth, c.given :: s.conds.map (·.at p) ++ t.conds.map (·.at q),
-    ((s.stmt.needed c.sums t.stmt).flatMap fun (a, b) => earlier.map fun was =>
+    ((s.stmt.needed c.allSums t.stmt).flatMap fun (a, b) => earlier.map fun was =>
       ⟨told j (told i s!"the order at {a.array} of new statements"),
         equal (a.index.map (·.at p)) (b.index.map (·.at q)) ++ was,
         kept (c.levels i j a.array) 0 now after⟩) ++
@@ -887,7 +894,7 @@ def obligations (source target : Code) : List Obligation :=
 
 /-- What the arithmetic has to allow. -/
 structure Allows (I : Interp V) : Prop where
-  sums : ∀ a ∈ c.sums, Exact I a
+  sums : ∀ a ∈ c.allSums, Exact I a
   moves : ∀ x ∈ c.moves, Moves I x.name x.array x.exact
 
 /-- The scratch arrays that the two programs may leave with other values. -/
@@ -895,7 +902,7 @@ def scratch : List String := c.fills ++ c.moves.map (·.name)
 
 /-- Nothing but the order is changed. -/
 def onlyOrders : Bool :=
-  c.gone.isEmpty && c.fills.isEmpty && c.moves.isEmpty && c.sums.isEmpty
+  c.gone.isEmpty && c.fills.isEmpty && c.moves.isEmpty && c.sums.isEmpty && c.atomic.isEmpty
 
 /-! ## That it is enough -/
 
@@ -916,7 +923,9 @@ theorem mapped_gives {ls : List Ix} {p : Place} {e l f : Env} {n : Nat} (he : e.
   intro k
   subst he
   by_cases hk : k < e.length
-  · simp [below hk, Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left hk]
+  · dsimp only
+    rw [below hk]
+    simp [Ix.eval, List.getD_eq_getElem?_getD, List.getElem?_append_left hk]
   · have h1 : e.length ≤ k := Nat.le_of_not_lt hk
     simp only [beyond hk, Ix.eval_at h, List.getD_eq_getElem?_getD, List.getElem?_append_right h1,
       List.getElem?_map]
@@ -933,13 +942,18 @@ theorem conds_at {cs : List Cond} {p : Place} {l f : Env} (h : p.Gives l f) :
 theorem cond_at {x : Cond} {p : Place} {l f : Env} (h : p.Gives l f) :
     (x.at p).Holds l ↔ x.eval f = true := by simp [Cond.holds_iff, Cond.eval_at h]
 
+/-- Two events are concurrent atomic updates on an array in `atomic`. -/
+def AtomicPair (atomic : List String) (x y : Event) : Prop :=
+  x.write.array ∈ atomic ∧ x.adds = true ∧ y.adds = true ∧ x.write = y.write
+
 /-- If every obligation holds, the new program is a legal reordering of the old one,
     at every size that `given` allows. The second part says that two instances that share
-    a cell never run at the same time, also where they may run in either order. -/
+    a cell never run at the same time, except atomic updates on arrays in `atomic`. -/
 theorem reorders_sound (h : ∀ o ∈ c.reorders source target, o.Holds)
     (he : e.length = c.sizes) (hg : c.given.eval e = true) :
-    Legal source target e (Needed c.sums) ∧
-    ∀ p ∈ target.trace e, ∀ q ∈ target.trace e, Conflict p.2 q.2 → p.2 ≠ q.2 →
+    Legal source target e (Needed c.allSums) ∧
+    ∀ p ∈ target.trace e, ∀ q ∈ target.trace e, Conflict p.2 q.2 →
+      ¬ AtomicPair c.atomic p.2 q.2 → p.2 ≠ q.2 →
       before p.1 q.1 = true ∨ before q.1 p.1 = true := by
   simp only [reorders, shapes, List.mem_append, or_imp, forall_and] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
@@ -1124,8 +1138,9 @@ theorem reorders_sound (h : ∀ o ∈ c.reorders source target, o.Holds)
   have both : ∀ p ∈ source.trace e, ∀ q ∈ source.trace e,
       earlier p.1 q.1 = true → Conflict p.2 q.2 →
       ∀ p' ∈ target.trace e, ∀ q' ∈ target.trace e, p'.2 = p.2 → q'.2 = q.2 →
-        (Needed c.sums p.2 q.2 → before p'.1 q'.1 = true) ∧
-        (before p'.1 q'.1 = true ∨ before q'.1 p'.1 = true) := by
+        (Needed c.allSums p.2 q.2 → before p'.1 q'.1 = true) ∧
+        (¬ AtomicPair c.atomic p.2 q.2 →
+          before p'.1 q'.1 = true ∨ before q'.1 p'.1 = true) := by
     rintro _ hp _ hq hlt hc _ hp' _ hq' ep eq
     obtain ⟨s, hs, v, hv, _, rfl⟩ := memS.mp hp
     obtain ⟨t, ht, v', hv', _, rfl⟩ := memS.mp hq
@@ -1158,7 +1173,7 @@ theorem reorders_sound (h : ∀ o ∈ c.reorders source target, o.Holds)
       (by simp [inOrder, he, hw, hw', Nat.add_assoc]) (by
         simp only [inOrder, List.mem_cons, List.mem_append, or_imp, forall_and, forall_eq]
         exact ⟨⟨hg'' _, (conds_at hP).mpr hd⟩, (conds_at hQ).mpr hd'⟩)
-    have needed : (∃ p ∈ (T.getD i default).stmt.needed c.sums (T.getD j default).stmt,
+    have needed : (∃ p ∈ (T.getD i default).stmt.needed c.allSums (T.getD j default).stmt,
         p.1.index.length = p.2.index.length ∧
         p.1.index.map (·.eval (e ++ w)) = p.2.index.map (·.eval (e ++ w'))) →
         before ((T.getD i default).run (e ++ w)).1 ((T.getD j default).run (e ++ w')).1
@@ -1172,7 +1187,7 @@ theorem reorders_sound (h : ∀ o ∈ c.reorders source target, o.Holds)
         exact hcell)
       have := kept_before this
       rwa [marks _ _ _ _ hP, marks _ _ _ _ hQ] at this
-    refine ⟨fun h => needed (Stmt.needed_complete h), ?_⟩
+    refine ⟨fun h => needed (Stmt.needed_complete h), fun hna => ?_⟩
     by_cases hf : (T.getD i default).stmt.free c.sums (T.getD j default).stmt = true
     · have hf' := hf
       simp only [Stmt.free, Bool.and_eq_true, decide_eq_true_eq] at hf'
@@ -1190,24 +1205,45 @@ theorem reorders_sound (h : ∀ o ∈ c.reorders source target, o.Holds)
       refine this.imp (fun h => ?_) (fun h => ?_) <;>
       · have := kept_before h
         rwa [marks _ _ _ _ hP, marks _ _ _ _ hQ] at this
-    · refine .inl (needed ?_)
-      rw [Stmt.needed, if_neg hf]
-      exact Stmt.conflicts_complete hc
+    · by_cases hfa : (T.getD i default).stmt.free c.atomic (T.getD j default).stmt = true
+      · simp only [Stmt.free, Bool.and_eq_true, decide_eq_true_eq, List.contains_eq_mem] at hfa
+        exact (hna ⟨hfa.1.1.1, Stmt.adds_event hfa.1.1.2 _, Stmt.adds_event hfa.1.2 _,
+          Stmt.adds_conflict hfa.1.1.2 hfa.1.2 hfa.2 hc⟩).elim
+      · have hnotall : (T.getD i default).stmt.free c.allSums (T.getD j default).stmt = false := by
+          cases htrue : (T.getD i default).stmt.free c.allSums (T.getD j default).stmt with
+          | false => rfl
+          | true =>
+            exfalso
+            simp only [Stmt.free, allSums, Bool.and_eq_true, decide_eq_true_eq,
+              List.contains_eq_mem, List.mem_append] at htrue
+            rcases htrue.1.1.1 with hs | ha
+            · exact hf (by
+                simp only [Stmt.free, Bool.and_eq_true, decide_eq_true_eq, List.contains_eq_mem]
+                exact ⟨⟨⟨hs, htrue.1.1.2⟩, htrue.1.2⟩, htrue.2⟩)
+            · exact hfa (by
+                simp only [Stmt.free, Bool.and_eq_true, decide_eq_true_eq, List.contains_eq_mem]
+                exact ⟨⟨⟨ha, htrue.1.1.2⟩, htrue.1.2⟩, htrue.2⟩)
+        refine .inl (needed ?_)
+        simp only [Stmt.needed, hnotall]
+        exact Stmt.conflicts_complete hc
   refine ⟨⟨nodupS, nodupT, same, fun p hp q hq h hn p' hp' q' hq' ep eq =>
-    (both p hp q hq h hn.1 p' hp' q' hq' ep eq).1 hn⟩, fun p' hp' q' hq' hc hne => ?_⟩
+    (both p hp q hq h hn.1 p' hp' q' hq' ep eq).1 hn⟩, fun p' hp' q' hq' hc hna hne => ?_⟩
   obtain ⟨p, hp, ep⟩ := List.mem_map.mp ((same p'.2).mpr (List.mem_map_of_mem hp'))
   obtain ⟨q, hq, eq⟩ := List.mem_map.mp ((same q'.2).mpr (List.mem_map_of_mem hq'))
   have hpq : p ≠ q := fun h => hne (ep.symm.trans (h ▸ eq))
   have turn : ∀ {x y : Event}, Conflict x y → Conflict y x := fun h =>
     h.elim (fun h => .inl h.symm) (fun h => .inr (h.symm))
-  rw [← ep, ← eq] at hc
+  have turnA : ∀ {x y : Event}, AtomicPair c.atomic x y → AtomicPair c.atomic y x :=
+    fun ⟨h1, h2, h3, h4⟩ => ⟨h4 ▸ h1, h3, h2, h4.symm⟩
+  rw [← ep, ← eq] at hc hna
   rcases precedes_or hp hq hpq with hs | hs
   · have := (source.trace_earlier e).sublist hs
     simp only [List.pairwise_cons, List.mem_singleton, forall_eq] at this
-    exact (both p hp q hq this.1 hc p' hp' q' hq' ep.symm eq.symm).2
+    exact (both p hp q hq this.1 hc p' hp' q' hq' ep.symm eq.symm).2 hna
   · have := (source.trace_earlier e).sublist hs
     simp only [List.pairwise_cons, List.mem_singleton, forall_eq] at this
-    exact (both q hq p hp this.1 (turn hc) q' hq' p' hp' eq.symm ep.symm).2.symm
+    exact (both q hq p hp this.1 (turn hc) q' hq' p' hp' eq.symm ep.symm).2
+      (fun ha => hna (turnA ha)) |>.symm
 
 /-- What is left out changes only the arrays in `fills`. -/
 theorem leavesOut_sound (h : ∀ o ∈ c.leavesOut source, o.Holds)
@@ -1395,16 +1431,17 @@ theorem same_memory (h : ∀ o ∈ c.obligations source target, o.Holds)
     {V : Type} (I : Interp V) {l : List (Time × Event)} (hl : Linearisation target e l)
     (m : Mem V) : runAll I l m = source.exec I e m := by
   simp only [onlyOrders, Bool.and_eq_true, List.isEmpty_iff] at plain
-  obtain ⟨⟨⟨_, h2⟩, h3⟩, h4⟩ := plain
-  have := same_memory_but h he hg I ⟨by simp [h4], by simp [h3]⟩ hl m
+  obtain ⟨⟨⟨⟨_, h2⟩, h3⟩, h4⟩, h5⟩ := plain
+  have := same_memory_but h he hg I ⟨by simp [allSums, h4, h5], by simp [h3]⟩ hl m
   funext cell
   exact this cell (by simp [scratch, h2, h3])
 
 /-- Two instances of the new program that share a cell, one of them writing it, never run
-    at the same time. -/
+    at the same time, except atomic updates on arrays in `atomic`. -/
 theorem one_at_a_time (h : ∀ o ∈ c.obligations source target, o.Holds)
     (he : e.length = c.sizes) (hg : c.given.eval e = true) :
-    ∀ p ∈ target.trace e, ∀ q ∈ target.trace e, Conflict p.2 q.2 → p.2 ≠ q.2 →
+    ∀ p ∈ target.trace e, ∀ q ∈ target.trace e, Conflict p.2 q.2 →
+      ¬ AtomicPair c.atomic p.2 q.2 → p.2 ≠ q.2 →
       before p.1 q.1 = true ∨ before q.1 p.1 = true :=
   (reorders_sound (obligations_split h).2.2 he hg).2
 
