@@ -1181,9 +1181,9 @@ def _make_ledger_fact(
     rests_on: tuple[str, ...] = (),
 ) -> Any:
     try:
-        from lanky.ledger import Status, fact_id
+        from lanky.ledger import Fact, Status, fact_id
 
-        from loopty.verify.decided import DecidedFact
+        from loopty.verify.decided import as_decided
     except ImportError:
         return _LocalPartitionFact(
             id=f"{kind}:{owner}:{detail}",
@@ -1195,16 +1195,18 @@ def _make_ledger_fact(
             provenance=provenance,
             owner=owner,
         )
-    return DecidedFact(
-        id=fact_id(kind, owner, detail=detail),
-        kind=kind,
-        statement=statement,
-        term=None,
-        status=Status.DECIDED if status is None else status,
-        decided_by=decided_by,
-        provenance=provenance,
-        owner=owner,
-        rests_on=rests_on,
+    return as_decided(
+        Fact(
+            id=fact_id(kind, owner, detail=detail),
+            kind=kind,
+            statement=statement,
+            term=None,
+            status=Status.DECIDED if status is None else status,
+            decided_by=decided_by,
+            provenance=provenance,
+            owner=owner,
+            rests_on=rests_on,
+        )
     )
 
 

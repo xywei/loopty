@@ -1099,9 +1099,9 @@ def _make_nd_partition_fact(
     rests_on: tuple[str, ...] = (),
 ) -> Any:
     try:
-        from lanky.ledger import Status, fact_id
+        from lanky.ledger import Fact, Status, fact_id
 
-        from loopty.verify.decided import DecidedFact
+        from loopty.verify.decided import as_decided
     except ImportError:
         return _LocalNDFact(
             id=f"mpi-nd-domain-partition:{owner}:{detail}",
@@ -1113,16 +1113,18 @@ def _make_nd_partition_fact(
             provenance=provenance,
             owner=owner,
         )
-    return DecidedFact(
-        id=fact_id("mpi-nd-domain-partition", owner, detail=detail),
-        kind="mpi-nd-domain-partition",
-        statement=statement,
-        term=None,
-        status=Status.DECIDED if status is None else status,
-        decided_by=decided_by,
-        provenance=provenance,
-        owner=owner,
-        rests_on=rests_on,
+    return as_decided(
+        Fact(
+            id=fact_id("mpi-nd-domain-partition", owner, detail=detail),
+            kind="mpi-nd-domain-partition",
+            statement=statement,
+            term=None,
+            status=Status.DECIDED if status is None else status,
+            decided_by=decided_by,
+            provenance=provenance,
+            owner=owner,
+            rests_on=rests_on,
+        )
     )
 
 

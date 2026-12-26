@@ -653,11 +653,11 @@ def check_mpi_halo_soundness(
 
     import islpy as isl
     import pymbolic.primitives as prim
-    from lanky.ledger import Status, fact_id
+    from lanky.ledger import Fact, Status, fact_id
 
     from loopty.ir import flow
     from loopty.ir.term import ArrType
-    from loopty.verify.decided import CAUSE, Cause, DecidedFact
+    from loopty.verify.decided import CAUSE, Cause, as_decided
 
     axes_t = tuple(int(a) for a in axes)
     halos_t = tuple((int(lo), int(hi)) for lo, hi in halos)
@@ -674,22 +674,24 @@ def check_mpi_halo_soundness(
     where = getattr(term, "where", "") or ""
 
     if not axes_t:
-        proved = DecidedFact(
-            id=fid,
-            kind="mpi-halo",
-            statement=f"{owner}: no axis is split across MPI ranks",
-            term=None,
-            status=Status.DECIDED,
-            decided_by="isl",
-            provenance={
-                "axes": axes_t,
-                "declared_halos": halos_t,
-                "required_halos": (),
-                "carried_dependence": False,
-                "halo_sufficiency": "proved",
-            },
-            where=where,
-            owner=owner,
+        proved = as_decided(
+            Fact(
+                id=fid,
+                kind="mpi-halo",
+                statement=f"{owner}: no axis is split across MPI ranks",
+                term=None,
+                status=Status.DECIDED,
+                decided_by="isl",
+                provenance={
+                    "axes": axes_t,
+                    "declared_halos": halos_t,
+                    "required_halos": (),
+                    "carried_dependence": False,
+                    "halo_sufficiency": "proved",
+                },
+                where=where,
+                owner=owner,
+            )
         )
         return MPIHaloCheckResult(
             owner=owner,
@@ -1042,80 +1044,86 @@ def check_mpi_halo_soundness(
             reasons.append(carried_deps[0].witness)
         if halo_violations:
             reasons.append(halo_violations[0].witness)
-        primary_fact = DecidedFact(
-            id=fid,
-            kind="mpi-halo",
-            statement=(
-                f"{owner}: declared halo {halos_t} along axis {axes_t} is "
-                "refuted by kernel accesses or carried dependences"
-            ),
-            term=None,
-            status=Status.REFUTED,
-            decided_by="isl",
-            provenance={
-                "axes": axes_t,
-                "declared_halos": halos_t,
-                "required_halos": required_halos_t,
-                "carried_dependence": bool(carried_deps),
-                "halo_sufficiency": "refuted",
-                "reason": "; ".join(reasons),
-                "witnesses": tuple(
-                    [d.witness for d in carried_deps]
-                    + [v.witness for v in halo_violations]
+        primary_fact = as_decided(
+            Fact(
+                id=fid,
+                kind="mpi-halo",
+                statement=(
+                    f"{owner}: declared halo {halos_t} along axis {axes_t} is "
+                    "refuted by kernel accesses or carried dependences"
                 ),
-            },
-            where=where,
-            owner=owner,
+                term=None,
+                status=Status.REFUTED,
+                decided_by="isl",
+                provenance={
+                    "axes": axes_t,
+                    "declared_halos": halos_t,
+                    "required_halos": required_halos_t,
+                    "carried_dependence": bool(carried_deps),
+                    "halo_sufficiency": "refuted",
+                    "reason": "; ".join(reasons),
+                    "witnesses": tuple(
+                        [d.witness for d in carried_deps]
+                        + [v.witness for v in halo_violations]
+                    ),
+                },
+                where=where,
+                owner=owner,
+            )
         )
     elif non_affine_reads:
         first = non_affine_reads[0]
         summary_reason = "; ".join(
             dict.fromkeys(r.reason for r in non_affine_reads[:3])
         )
-        primary_fact = DecidedFact(
-            id=fid,
-            kind="mpi-halo",
-            statement=(
-                f"{owner}: declared halo {halos_t} along axis {axes_t} is "
-                f"assumed sufficient (non-affine subscript {first.read_index})"
-            ),
-            term=None,
-            status=Status.ASSUMED,
-            decided_by="",
-            provenance={
-                CAUSE: Cause.NOT_AFFINE.value,
-                "reason": summary_reason,
-                "axes": axes_t,
-                "declared_halos": halos_t,
-                "required_halos": required_halos_t,
-                "carried_dependence": False,
-                "halo_sufficiency": "assumed",
-                "non_affine_reads": tuple(r.read_index for r in non_affine_reads),
-            },
-            where=where,
-            owner=owner,
+        primary_fact = as_decided(
+            Fact(
+                id=fid,
+                kind="mpi-halo",
+                statement=(
+                    f"{owner}: declared halo {halos_t} along axis {axes_t} is "
+                    f"assumed sufficient (non-affine subscript {first.read_index})"
+                ),
+                term=None,
+                status=Status.ASSUMED,
+                decided_by="",
+                provenance={
+                    CAUSE: Cause.NOT_AFFINE.value,
+                    "reason": summary_reason,
+                    "axes": axes_t,
+                    "declared_halos": halos_t,
+                    "required_halos": required_halos_t,
+                    "carried_dependence": False,
+                    "halo_sufficiency": "assumed",
+                    "non_affine_reads": tuple(r.read_index for r in non_affine_reads),
+                },
+                where=where,
+                owner=owner,
+            )
         )
     else:
-        primary_fact = DecidedFact(
-            id=fid,
-            kind="mpi-halo",
-            statement=(
-                f"{owner}: declared halo {halos_t} along axis {axes_t} covers "
-                f"all kernel reads (required {required_halos_t}) with zero "
-                "carried dependences"
-            ),
-            term=None,
-            status=Status.DECIDED,
-            decided_by="isl",
-            provenance={
-                "axes": axes_t,
-                "declared_halos": halos_t,
-                "required_halos": required_halos_t,
-                "carried_dependence": False,
-                "halo_sufficiency": "proved",
-            },
-            where=where,
-            owner=owner,
+        primary_fact = as_decided(
+            Fact(
+                id=fid,
+                kind="mpi-halo",
+                statement=(
+                    f"{owner}: declared halo {halos_t} along axis {axes_t} covers "
+                    f"all kernel reads (required {required_halos_t}) with zero "
+                    "carried dependences"
+                ),
+                term=None,
+                status=Status.DECIDED,
+                decided_by="isl",
+                provenance={
+                    "axes": axes_t,
+                    "declared_halos": halos_t,
+                    "required_halos": required_halos_t,
+                    "carried_dependence": False,
+                    "halo_sufficiency": "proved",
+                },
+                where=where,
+                owner=owner,
+            )
         )
 
     return MPIHaloCheckResult(
