@@ -1114,13 +1114,15 @@ class _ScheduleParallelMixin:
         backend: str = "native_c",
         compile_kwargs: Mapping[str, Any] | None = None,
         use_isl: bool = True,
+        strict_soundness: bool | None = None,
     ) -> Any:
         """Schedule multi-node MPI domain decomposition and overlapped halo exchange.
 
         Returns a :class:`loopty.pipeline.mpi.DistributedMPISchedule` that leaves
         the underlying ``@kernel`` mathematics unchanged while partitioning
         ``axis`` across MPI ranks, statically proving interior/boundary overlap
-        safety in ISL, and executing the 3-stage overlapped latency-hiding
+        safety, halo sufficiency, and absence of loop-carried dependences along
+        ``axis`` in ISL, and executing the 3-stage overlapped latency-hiding
         pipeline (``Isend/Irecv || Interior -> Waitall -> Boundary``).
         """
         from loopty.pipeline.mpi import DistributedMPISchedule
@@ -1138,4 +1140,5 @@ class _ScheduleParallelMixin:
             backend=backend,
             compile_kwargs=compile_kwargs,
             use_isl=use_isl,
+            strict_soundness=strict_soundness,
         )
