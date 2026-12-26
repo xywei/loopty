@@ -169,7 +169,7 @@ cas = [
 
 [[package]]
 name = "loopty"
-version = "0.16.2"
+version = "0.16.3"
 source = { editable = "." }
 dependencies = [
     { name = "islpy" },

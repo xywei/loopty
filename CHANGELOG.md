@@ -6,6 +6,29 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-26
+
+### Fixed
+
+- **Soundness: mixed-operator commuting updates on the same cell** (#966): updates
+  targeting the same array element now commute only when they use the same operator
+  (`"sum"` for `+=`/`-=`, `"min"`, `"max"`, or `"or"`). Mixed updates such as `+=`
+  and `atomic_max` on the same cell now carry dependences and refuse illegal loop
+  interchanges and parallelization instead of silently miscompiling.
+- **ISL operation quota exhaustion reported as `UNDECIDED`, not `REFUTED`** (#958):
+  when `bijective` or `monotone` schedule checks hit the ISL operation quota, the
+  refusal fact is recorded as `Outcome.UNDECIDED` (`Cause.TIME_LIMIT`) with
+  `quota_exceeded=True` and actionable `LOOPTY_ISL_MAX_OPS` guidance rather than
+  claiming the schedule is mathematically refuted.
+- **PoCL 7.2+ known-fault diagnostic hint** (#985): when a known OpenCL compiler
+  fault fires on PoCL 7.2 or newer, `flags_that_avoid` and `loopty doctor` no longer
+  recommend upgrading to PoCL 7.2.
+
+### Documentation
+
+- **Zenodo concept DOI** (#978): added the permanent Zenodo concept DOI
+  (`10.5281/zenodo.25638406`) to `CITATION.cff` and `README.md`.
+
 ## [0.16.2] - 2026-12-25
 
 ### Added
