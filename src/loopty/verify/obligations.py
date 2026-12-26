@@ -2160,16 +2160,18 @@ def _concurrent_update_obligation(
 ) -> Any:
     """Distinct updates to the same cell must run at different ordered times on the same
     work item."""
-    from loopty.ir.term import commutes
+    from loopty.ir.term import commuting_op
 
     term = origin._term
     gone = set(origin._gone).union(*(s.gone for s in steps))
     writers = [
-        stmt
+        (stmt, op)
         for stmt in term.stmts
-        if stmt.id not in gone and stmt.assignee.array == array and commutes(stmt)
+        if stmt.id not in gone
+        and stmt.assignee.array == array
+        and (op := commuting_op(stmt, term)) is not None
     ]
-    if any(_schedule_module()._unread(stmt.assignee.indices) for stmt in writers):
+    if any(_schedule_module()._unread(stmt.assignee.indices) for stmt, _ in writers):
         raise Unstatable(
             f"an update of {array} has an index isl cannot read exactly"
         )
@@ -2177,8 +2179,10 @@ def _concurrent_update_obligation(
     (source_id, source), (sink_id, sink), params = witness
     parts = []
     counterexample = None
-    for a in writers:
-        for b in writers:
+    for a, op_a in writers:
+        for b, op_b in writers:
+            if op_a != op_b:
+                continue
             claim = Claim(term)
             claim.hypotheses.extend(step.assumptions)
             first = _chain(claim, origin, a, steps, "a")

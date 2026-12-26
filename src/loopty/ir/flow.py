@@ -29,7 +29,7 @@ from loopty.ir.term import (
     Reduction,
     Stmt,
     Term,
-    commutes,
+    commuting_op,
     count_param_names,
 )
 
@@ -1909,7 +1909,7 @@ def program_order(term: Term) -> isl.Map:
 
 
 def _access_families(
-    accesses: tuple[Footprint, ...], updates: set[str]
+    accesses: tuple[Footprint, ...], updates: Mapping[str, str]
 ) -> list[Footprint]:
     """Merge accesses that use the same collision rule in dependences()."""
     groups: dict[tuple, list[Footprint]] = {}
@@ -1918,7 +1918,7 @@ def _access_families(
             access.array,
             access.kind,
             access.index_arrays,
-            access.kind == "acc" and access.stmt in updates,
+            updates.get(access.stmt) if access.kind == "acc" else None,
         )
         groups.setdefault(key, []).append(access)
     result = []
@@ -1950,7 +1950,11 @@ def dependences(term: Term) -> isl.Map:
     if cached is not None:
         return cached
     before = program_order(term)
-    updates = {stmt.id for stmt in term.stmts if commutes(stmt, term)}
+    updates = {
+        stmt.id: op
+        for stmt in term.stmts
+        if (op := commuting_op(stmt, term)) is not None
+    }
     prints = _access_families(footprints(term), updates)
     deps: isl.Map | None = None
     for first in prints:
@@ -1961,8 +1965,8 @@ def dependences(term: Term) -> isl.Map:
                 continue
             if (
                 first.kind == second.kind == "acc"
-                and first.stmt in updates
-                and second.stmt in updates
+                and (first_op := updates.get(first.stmt)) is not None
+                and updates.get(second.stmt) == first_op
             ):
                 continue
             shared = first.sharing(second)

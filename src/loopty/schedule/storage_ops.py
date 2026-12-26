@@ -2574,6 +2574,7 @@ class _ScheduleStorageMixin:
         why = ""
         witness: Any = None
         detail = "every read of the array is of a cell the statement stores, after it"
+        unproved = bool(getattr(verdict, "unproved", False))
         if verdict.ok is not True:
             witness = verdict.witness
             detail = verdict.detail
@@ -2582,7 +2583,7 @@ class _ScheduleStorageMixin:
             why = (
                 f"{said}, so the read would see the zeros the array was made "
                 f"with, and {losing}"
-                if verdict.ok is False
+                if verdict.ok is False and not unproved
                 else said
             )
         else:
@@ -2639,16 +2640,17 @@ class _ScheduleStorageMixin:
             if found is not None:
                 why, witness = "", None
                 detail = "every cell read has a strictly earlier source writer"
+        is_undecided = verdict.ok is None or unproved
         return _Definedness(
             status=(
-                "decided" if not why else "assumed" if verdict.ok is None else "refuted"
+                "decided" if not why else "assumed" if is_undecided else "refuted"
             ),
             witness=witness,
             detail=detail,
             why=why,
             term=(
                 None
-                if verdict.ok is None
+                if is_undecided
                 else Defined(self._term, array, tuple(producers), tuple(readers))
                 if not why
                 else IslOnly(
