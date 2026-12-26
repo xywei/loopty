@@ -15,6 +15,7 @@ from lanky.ledger import Status
 from loopty import Arr, Fin, Real, derive, kernel, reduce_sum, table
 from loopty.derive import approx, structured, tricks
 from loopty.derive.accuracy import (
+    _exact_fma_scalar,
     equilibrate,
     equilibrate_operator,
     equilibrate_operator_pair,
@@ -231,14 +232,14 @@ def test_certify_polynomial_rounding_native_and_fallback(
             if scheme == "horner":
                 acc = c_f[-1]
                 for c in reversed(c_f[:-1]):
-                    acc = math.fma(float(x), acc, c)
+                    acc = _exact_fma_scalar(float(x), acc, c)
             else:
                 x2 = float(x) * float(x)
                 x4 = x2 * x2
-                p01 = math.fma(float(x), c_f[1], c_f[0])
-                p23 = math.fma(float(x), c_f[3], c_f[2])
-                p03 = math.fma(x2, p23, p01)
-                acc = math.fma(x4, c_f[4], p03)
+                p01 = _exact_fma_scalar(float(x), c_f[1], c_f[0])
+                p23 = _exact_fma_scalar(float(x), c_f[3], c_f[2])
+                p03 = _exact_fma_scalar(x2, p23, p01)
+                acc = _exact_fma_scalar(x4, c_f[4], p03)
             assert abs(Fraction(acc) - exact_val) <= cert_live.bound
 
         # Graceful fallback when lanky < 0.12.1 lacks certify_polynomial_approximation
