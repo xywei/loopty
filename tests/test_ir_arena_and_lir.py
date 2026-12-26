@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import ctypes
+import gc
 import math
 import os
 import shutil
@@ -333,19 +334,29 @@ class TestTermArena:
 
     def test_throughput_5000_nodes_dedup(self) -> None:
         arena = TermArena()
-        t0 = time.perf_counter()
-        x = arena.var("x")
-        ids = []
-        # Intern 6,000 unique nodes + 6,000 duplicate nodes with swapped operands.
-        for k in range(1, 3001):
-            ck = arena.const(k)
-            n1 = arena.add(x, ck)
-            n2 = arena.mul(n1, ck)
-            # Duplicate via commuted operand order: must deduplicate in O(1).
-            assert arena.add(ck, x) == n1
-            assert arena.mul(ck, n1) == n2
-            ids.append(n2)
-        elapsed = time.perf_counter() - t0
+        # Flush prior pytest garbage and pause cyclic GC during the tight
+        # allocation benchmark so an unrelated Gen2 heap sweep on loaded CI
+        # runners cannot contaminate the TermArena throughput timer.
+        gc.collect()
+        was_gc_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            t0 = time.perf_counter()
+            x = arena.var("x")
+            ids = []
+            # Intern 6,000 unique nodes + 6,000 duplicate nodes with swapped operands.
+            for k in range(1, 3001):
+                ck = arena.const(k)
+                n1 = arena.add(x, ck)
+                n2 = arena.mul(n1, ck)
+                # Duplicate via commuted operand order: must deduplicate in O(1).
+                assert arena.add(ck, x) == n1
+                assert arena.mul(ck, n1) == n2
+                ids.append(n2)
+            elapsed = time.perf_counter() - t0
+        finally:
+            if was_gc_enabled:
+                gc.enable()
         assert len(arena) >= 5000
         assert elapsed < 2.0, f"Interning 9000+ nodes took too long: {elapsed:.3f}s"
         assert arena.evaluate(ids[-1], {"x": 2}) == (2 + 3000) * 3000
