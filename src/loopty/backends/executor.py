@@ -1312,135 +1312,166 @@ def _schedule_code_key(obj: Any, term: Any, target: str) -> Any:
 
 
 @declining()
-def emit_code(obj: Any, target: str | None = None) -> str:
+def emit_code(
+    obj: Any,
+    target: str | None = None,
+    *,
+    strict_soundness: bool | None = None,
+) -> str:
     """The code loopy generates for a kernel or a schedule, as a string."""
+    import contextlib
+
     from loopty.schedule.guards import DispatchSchedule
     from loopty.schedule.quantize import QuantizedSchedule
+    from loopty.verify.decided import check_basis, strict
 
-    if isinstance(obj, DispatchSchedule):
-        return obj.emit_code(target=target)
-    if isinstance(obj, QuantizedSchedule):
-        return obj.emit_code()
-
-    import loopy as lp
-
-    from loopty.backends.disk_cache import (
-        emitted_code_key,
-        get_emitted_code,
-        put_emitted_code,
+    strict_ctx = (
+        strict(strict_soundness)
+        if strict_soundness is not None
+        else contextlib.nullcontext()
     )
-    from loopty.schedule import Schedule
-    from loopty.verify.decided import check_basis
-    from loopty.verify.refusal import naming_the_fix
+    with strict_ctx:
+        if isinstance(obj, DispatchSchedule):
+            return obj.emit_code(target=target)
+        if isinstance(obj, QuantizedSchedule):
+            return obj.emit_code()
 
-    sched_key: Any = None
-    disk_key: str | None = None
-    disk_target: str = target or "c"
-    if isinstance(obj, Schedule):
-        if target is not None and target != obj.target:
-            _resolve(obj, target, running=False)
-        eff_target = target or obj.target
-        c_bf16 = obj.__dict__.get("_c_bf16_lowering")
-        if c_bf16 is not None and eff_target in ("c", "c-source"):
-            from loopty.backends.c_isa_simd import emit_c_bf16_linear_source
+        import loopy as lp
 
-            return emit_c_bf16_linear_source(c_bf16)
-        if eff_target in ("c", "c-source") and hasattr(
-            obj, "_resolve_c_ozaki_lowering"
-        ):
-            c_ozaki = obj._resolve_c_ozaki_lowering()
-            if c_ozaki is not None:
-                from loopty.backends.c_isa_simd import emit_c_ozaki_fp64_gemm_source
+        from loopty.backends.disk_cache import (
+            emitted_code_key,
+            get_emitted_code,
+            put_emitted_code,
+        )
+        from loopty.schedule import Schedule
+        from loopty.verify.refusal import naming_the_fix
 
-                return emit_c_ozaki_fp64_gemm_source(
-                    fn_name=c_ozaki.fn_name,
-                    slices=c_ozaki.slices,
-                    truncate_triangular=c_ozaki.truncate_triangular,
-                    trans_b=c_ozaki.trans_b,
+        sched_key: Any = None
+        disk_key: str | None = None
+        disk_target: str = target or "c"
+        if isinstance(obj, Schedule):
+            if target is not None and target != obj.target:
+                _resolve(obj, target, running=False)
+            eff_target = target or obj.target
+            c_bf16 = obj.__dict__.get("_c_bf16_lowering")
+            if c_bf16 is not None and eff_target in ("c", "c-source"):
+                from loopty.backends.c_isa_simd import emit_c_bf16_linear_source
+
+                check_basis(
+                    obj, checked_by_calls=False, strict_soundness=strict_soundness
                 )
-        obj.require_buildable()
-        # said here too, since kept code is returned before _resolve is asked
-        check_basis(obj, checked_by_calls=False)
-        disk_target = obj.target
-        sched_key = _schedule_code_key(obj, obj.term, obj.target)
-        if sched_key is not None:
-            hit = _GENERATED_CODE_SCHED.get(sched_key)
-            if hit is not None and hit[0] is obj.term:
-                return hit[1]
-            entry_opts = getattr(
-                getattr(obj.kernel, "default_entrypoint", None), "options", None
+                return emit_c_bf16_linear_source(c_bf16)
+            if eff_target in ("c", "c-source") and hasattr(
+                obj, "_resolve_c_ozaki_lowering"
+            ):
+                c_ozaki = obj._resolve_c_ozaki_lowering()
+                if c_ozaki is not None:
+                    from loopty.backends.c_isa_simd import (
+                        emit_c_ozaki_fp64_gemm_source,
+                    )
+
+                    check_basis(
+                        obj,
+                        checked_by_calls=False,
+                        strict_soundness=strict_soundness,
+                    )
+                    return emit_c_ozaki_fp64_gemm_source(
+                        fn_name=c_ozaki.fn_name,
+                        slices=c_ozaki.slices,
+                        truncate_triangular=c_ozaki.truncate_triangular,
+                        trans_b=c_ozaki.trans_b,
+                    )
+            obj.require_buildable()
+            # said here too, since kept code is returned before _resolve is asked
+            check_basis(
+                obj, checked_by_calls=False, strict_soundness=strict_soundness
             )
-            disk_key = emitted_code_key(
-                obj.term,
-                obj.target,
-                step_texts=obj.__dict__["_step_texts"],
-                layouts=obj._layouts,
-                assumptions=obj._assumptions,
-                scoped_memory=obj._scoped_memory,
-                math_policy=obj.__dict__.get("_math_policy"),
-                extra={
-                    "raw_target": getattr(obj, "_raw_target", obj.target),
-                    "order": tuple(getattr(obj, "_order", ())),
-                    "tags": tuple(sorted(getattr(obj, "_tags", {}).items())),
-                    "build_options": tuple(getattr(entry_opts, "build_options", ())),
-                },
-            )
-            if disk_key is not None:
-                disk_hit = get_emitted_code(disk_key)
-                if disk_hit is not None:
-                    code = disk_hit["code"]
-                    if len(_GENERATED_CODE_SCHED) >= 256:
-                        _GENERATED_CODE_SCHED.clear()
-                    _GENERATED_CODE_SCHED[sched_key] = (obj.term, code)
-                    return code
-    else:
-        raw_term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
-        if raw_term is None and hasattr(obj, "trace"):
+            disk_target = obj.target
+            sched_key = _schedule_code_key(obj, obj.term, obj.target)
+            if sched_key is not None:
+                hit = _GENERATED_CODE_SCHED.get(sched_key)
+                if hit is not None and hit[0] is obj.term:
+                    return hit[1]
+                entry_opts = getattr(
+                    getattr(obj.kernel, "default_entrypoint", None), "options", None
+                )
+                disk_key = emitted_code_key(
+                    obj.term,
+                    obj.target,
+                    step_texts=obj.__dict__["_step_texts"],
+                    layouts=obj._layouts,
+                    assumptions=obj._assumptions,
+                    scoped_memory=obj._scoped_memory,
+                    math_policy=obj.__dict__.get("_math_policy"),
+                    extra={
+                        "raw_target": getattr(obj, "_raw_target", obj.target),
+                        "order": tuple(getattr(obj, "_order", ())),
+                        "tags": tuple(sorted(getattr(obj, "_tags", {}).items())),
+                        "build_options": tuple(
+                            getattr(entry_opts, "build_options", ())
+                        ),
+                    },
+                )
+                if disk_key is not None:
+                    disk_hit = get_emitted_code(disk_key)
+                    if disk_hit is not None:
+                        code = disk_hit["code"]
+                        if len(_GENERATED_CODE_SCHED) >= 256:
+                            _GENERATED_CODE_SCHED.clear()
+                        _GENERATED_CODE_SCHED[sched_key] = (obj.term, code)
+                        return code
+        else:
+            raw_term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
+            if raw_term is None and hasattr(obj, "trace"):
+                try:
+                    raw_term = obj.trace()
+                except Exception:  # noqa: BLE001
+                    raw_term = None
+            if isinstance(raw_term, Term):
+                check_basis(
+                    raw_term,
+                    checked_by_calls=False,
+                    strict_soundness=strict_soundness,
+                )
+                disk_target = target or "c"
+                disk_key = emitted_code_key(
+                    raw_term,
+                    disk_target,
+                    extra={"unscheduled": True},
+                )
+                if disk_key is not None:
+                    disk_hit = get_emitted_code(disk_key)
+                    if disk_hit is not None:
+                        return disk_hit["code"]
+
+        term, kernel, lowering, target = _resolve(obj, target, running=False)
+        if target not in ("opencl", "cuda"):
+            kernel, _heap = _off_the_stack(kernel, term)
+        cache_key: Any = None
+        if sched_key is None:
             try:
-                raw_term = obj.trace()
-            except Exception:  # noqa: BLE001
-                raw_term = None
-        if isinstance(raw_term, Term):
-            check_basis(raw_term, checked_by_calls=False)
-            disk_target = target or "c"
-            disk_key = emitted_code_key(
-                raw_term,
-                disk_target,
-                extra={"unscheduled": True},
-            )
-            if disk_key is not None:
-                disk_hit = get_emitted_code(disk_key)
-                if disk_hit is not None:
-                    return disk_hit["code"]
+                cache_key = (kernel, target)
+                cached = _GENERATED_CODE.get(cache_key)
+            except TypeError:
+                cache_key = None
+                cached = None
+            if cached is not None:
+                return cached
+        with naming_the_fix(lowering):
+            code = lp.generate_code_v2(kernel).device_code()
+        if target == "wasm":
+            from loopty.backends.wasm import postprocess_wasm_c
 
-    term, kernel, lowering, target = _resolve(obj, target, running=False)
-    if target not in ("opencl", "cuda"):
-        kernel, _heap = _off_the_stack(kernel, term)
-    cache_key: Any = None
-    if sched_key is None:
-        try:
-            cache_key = (kernel, target)
-            cached = _GENERATED_CODE.get(cache_key)
-        except TypeError:
-            cache_key = None
-            cached = None
-        if cached is not None:
-            return cached
-    with naming_the_fix(lowering):
-        code = lp.generate_code_v2(kernel).device_code()
-    if target == "wasm":
-        from loopty.backends.wasm import postprocess_wasm_c
-
-        code = postprocess_wasm_c(code, kernel=kernel, lowering=lowering)
-    if disk_key is not None:
-        buildable = obj.buildable if isinstance(obj, Schedule) else None
-        put_emitted_code(disk_key, code, target=target, buildable=buildable)
-    if sched_key is not None:
-        if len(_GENERATED_CODE_SCHED) >= 256:
-            _GENERATED_CODE_SCHED.clear()
-        _GENERATED_CODE_SCHED[sched_key] = (term, code)
-    elif cache_key is not None:
-        if len(_GENERATED_CODE) >= 128:
-            _GENERATED_CODE.clear()
-        _GENERATED_CODE[cache_key] = code
-    return code
+            code = postprocess_wasm_c(code, kernel=kernel, lowering=lowering)
+        if disk_key is not None:
+            buildable = obj.buildable if isinstance(obj, Schedule) else None
+            put_emitted_code(disk_key, code, target=target, buildable=buildable)
+        if sched_key is not None:
+            if len(_GENERATED_CODE_SCHED) >= 256:
+                _GENERATED_CODE_SCHED.clear()
+            _GENERATED_CODE_SCHED[sched_key] = (term, code)
+        elif cache_key is not None:
+            if len(_GENERATED_CODE) >= 128:
+                _GENERATED_CODE.clear()
+            _GENERATED_CODE[cache_key] = code
+        return code

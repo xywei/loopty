@@ -37,6 +37,7 @@ class _ScheduleCompileMixin:
         static_inputs: Any = (),
         checking_once: Any = (),
         auto_check_once: bool = False,
+        strict_soundness: bool | None = None,
     ) -> Compiled | Any:
         """The schedule built once, as a call on arrays where they are.
 
@@ -45,52 +46,67 @@ class _ScheduleCompileMixin:
         ``checking_once`` per live buffer). ``auto_check_once=True`` enables
         automatic weakref memoization for all read-only checked inputs.
         """
+        import contextlib
+
         from loopty.backends.compiled import (
             AdaptiveCompiled,
             Compiled,
             PolymorphicCompiled,
             _apply_static_inputs,
         )
+        from loopty.verify.decided import check_basis, strict
 
-        if self._target == "wasm":
-            raise NotImplementedError(
-                f"{self._handles.name} is scheduled for WebAssembly, and compiled() "
-                "builds for this process. compile_wasm(schedule) builds the module, "
-                "and WasmCompiled(schedule) is a call on arrays that runs it; both "
-                "are in loopty.backends.wasm. schedule.retarget('c').compiled() "
-                "runs the kernel on the host"
-            )
-        if self._target == "cuda":
-            from loopty.backends.cuda import compiled as cuda_compiled
-            from loopty.backends.executor import _resolve
-            from loopty.verify.decided import basis_of
+        eff_strict = (
+            strict_soundness
+            if strict_soundness is not None
+            else getattr(self, "_strict_soundness", None)
+        )
+        strict_ctx = (
+            strict(eff_strict) if eff_strict is not None else contextlib.nullcontext()
+        )
+        with strict_ctx:
+            if self._target == "wasm":
+                raise NotImplementedError(
+                    f"{self._handles.name} is scheduled for WebAssembly, and "
+                    "compiled() builds for this process. compile_wasm(schedule) "
+                    "builds the module, and WasmCompiled(schedule) is a call on "
+                    "arrays that runs it; both are in loopty.backends.wasm. "
+                    "schedule.retarget('c').compiled() runs the kernel on the host"
+                )
+            if self._target == "cuda":
+                from loopty.backends.cuda import compiled as cuda_compiled
+                from loopty.backends.executor import _resolve
+                from loopty.verify.decided import basis_of
 
-            self.require_buildable()
-            device_ord = queue if isinstance(queue, int) else 0
-            _, unit, _, _ = _resolve(self, running=False)
-            inner: Any = cuda_compiled(unit, device=device_ord)
-            inner.basis = basis_of(self)
-        elif (
-            self._target == "c"
-            and queue is None
-            and not static_inputs
-            and not checking_once
-            and not auto_check_once
-            and self.__dict__.get("_precision_runtime") is None
-            and not self.__dict__.get("_symmetry_guards")
-            and self._resolve_c_ozaki_lowering() is not None
-        ):
-            from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
+                self.require_buildable()
+                device_ord = queue if isinstance(queue, int) else 0
+                _, unit, _, _ = _resolve(self, running=False)
+                inner: Any = cuda_compiled(unit, device=device_ord)
+                inner.basis = basis_of(self)
+            elif (
+                self._target == "c"
+                and queue is None
+                and not static_inputs
+                and not checking_once
+                and not auto_check_once
+                and self.__dict__.get("_precision_runtime") is None
+                and not self.__dict__.get("_symmetry_guards")
+                and self._resolve_c_ozaki_lowering() is not None
+            ):
+                from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
 
-            return compile_c_ozaki_fp64_gemm(
-                lowering=self._resolve_c_ozaki_lowering()
-            )
-        elif getattr(self._source, "is_generic", False):
-            inner = PolymorphicCompiled(self, queue)
-        elif self._workgroup_plan is not None and self._target == "opencl":
-            inner = AdaptiveCompiled(self, queue)
-        else:
-            inner = Compiled(self, queue)
+                basis = check_basis(self, checked_by_calls=True)
+                ozaki = compile_c_ozaki_fp64_gemm(
+                    lowering=self._resolve_c_ozaki_lowering()
+                )
+                ozaki.basis = basis
+                return ozaki
+            elif getattr(self._source, "is_generic", False):
+                inner = PolymorphicCompiled(self, queue)
+            elif self._workgroup_plan is not None and self._target == "opencl":
+                inner = AdaptiveCompiled(self, queue)
+            else:
+                inner = Compiled(self, queue)
         inner = _apply_static_inputs(
             inner,
             static_inputs=static_inputs,
@@ -123,6 +139,7 @@ class _ScheduleCompileMixin:
         static_inputs: Any = (),
         checking_once: Any = (),
         auto_check_once: bool = False,
+        strict_soundness: bool | None = None,
     ) -> Compiled | Any:
         """Alias for :meth:`compiled` supporting ``static_inputs`` and auto-check."""
         return self.compiled(
@@ -130,6 +147,7 @@ class _ScheduleCompileMixin:
             static_inputs=static_inputs,
             checking_once=checking_once,
             auto_check_once=auto_check_once,
+            strict_soundness=strict_soundness,
         )
 
     def _resolve_c_ozaki_lowering(self) -> Any:
@@ -162,6 +180,7 @@ class _ScheduleCompileMixin:
         strided: bool | Sequence[str] = False,
         extra_flags: Sequence[str] = (),
         explicit_cc: str | None = None,
+        strict_soundness: bool | None = None,
     ) -> Any:
         """Compile this schedule into a zero-copy native host C shared library.
 
@@ -171,35 +190,51 @@ class _ScheduleCompileMixin:
         the verified AVX-512 VNNI / AVX2 / ARM64 SDOT Ozaki backend for
         ``ozaki_slice(..., slice_dtype="int8")`` FP64 GEMM schedules).
         """
-        if strided is False:
-            c_ozaki = self._resolve_c_ozaki_lowering()
-            if c_ozaki is not None:
-                from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
+        import contextlib
 
-                return compile_c_ozaki_fp64_gemm(
-                    lowering=c_ozaki,
-                    native=True if native is None else bool(native),
-                    openmp=openmp,
-                    extra_flags=extra_flags,
-                )
-        from loopty.backends.native_c import compile_native_c
-        from loopty.schedule.split_complex import taking_arguments
+        from loopty.verify.decided import check_basis, strict
 
-        compiled = compile_native_c(
-            self,
-            native=native,
-            openmp=openmp,
-            contract=contract,
-            opt_level=opt_level,
-            fast_math=fast_math,
-            math_policy=math_policy,
-            checking_once=checking_once,
-            check_contract=check_contract,
-            strided=strided,
-            extra_flags=extra_flags,
-            explicit_cc=explicit_cc,
+        eff_strict = (
+            strict_soundness
+            if strict_soundness is not None
+            else getattr(self, "_strict_soundness", None)
         )
-        return taking_arguments(compiled, self)
+        strict_ctx = (
+            strict(eff_strict) if eff_strict is not None else contextlib.nullcontext()
+        )
+        with strict_ctx:
+            if strided is False:
+                c_ozaki = self._resolve_c_ozaki_lowering()
+                if c_ozaki is not None:
+                    from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
+
+                    basis = check_basis(self, checked_by_calls=False)
+                    ozaki = compile_c_ozaki_fp64_gemm(
+                        lowering=c_ozaki,
+                        native=True if native is None else bool(native),
+                        openmp=openmp,
+                        extra_flags=extra_flags,
+                    )
+                    ozaki.basis = basis
+                    return ozaki
+            from loopty.backends.native_c import compile_native_c
+            from loopty.schedule.split_complex import taking_arguments
+
+            compiled = compile_native_c(
+                self,
+                native=native,
+                openmp=openmp,
+                contract=contract,
+                opt_level=opt_level,
+                fast_math=fast_math,
+                math_policy=math_policy,
+                checking_once=checking_once,
+                check_contract=check_contract,
+                strided=strided,
+                extra_flags=extra_flags,
+                explicit_cc=explicit_cc,
+            )
+            return taking_arguments(compiled, self)
 
     def launch(
         self,
@@ -299,15 +334,19 @@ class _ScheduleCompileMixin:
             )
             if self._examples is not None:
                 out = out.example(**self._examples)
+            out._waivers = dict(getattr(self, "_waivers", ()))
+            out._strict_soundness = getattr(self, "_strict_soundness", None)
             return out
         out = type(self)(
             specialized_source,
             target=self._target,
             sizes=dict(self._sizes),
+            strict_soundness=getattr(self, "_strict_soundness", None),
             _layouts=dict(self._layouts) if self._layouts else None,
         )
         out._made_at = self._made_at
         out = _replaying(out, self._steps, self._steps_at)
+        out._waivers = dict(getattr(self, "_waivers", ()))
         if self._examples is not None:
             out = out.example(**self._examples)
         return out

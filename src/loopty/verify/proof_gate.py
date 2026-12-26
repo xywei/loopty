@@ -7,8 +7,6 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from lanky.ledger import Fact
-
     from loopty.verify.decided import DecidedFact
 
 #: The rows of a derivation step (:mod:`loopty.schedule.streaming`), which the gate
@@ -16,7 +14,7 @@ _DERIVATION_KINDS = ("derivation", "derivation-decided")
 
 
 def proof_gate(
-    schedule: Any, baseline: Sequence[Fact], *, minimum: str | None = None
+    schedule: Any, baseline: Sequence[DecidedFact], *, minimum: str | None = None
 ) -> tuple[str | None, str, list[DecidedFact]]:
     """Why the ledger drops ``schedule`` or ``None``, its weakest status, its facts.
 
@@ -26,10 +24,27 @@ def proof_gate(
     """
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
-    from loopty.verify.decided import about_the_numbers
-    from loopty.verify.oracle import settle
+    from loopty.verify.decided import (
+        Claim,
+        DecidedFact,
+        about_the_numbers,
+        require_decided,
+    )
+    from loopty.verify.oracle import IslQuestion, settle
 
-    facts = [settle(fact) for fact in schedule.facts()]
+    checked_baseline = list(baseline)
+    for item in checked_baseline:
+        if isinstance(item, Claim) or (
+            not isinstance(item, DecidedFact)
+            and getattr(item, "status", None) is Status.ASSUMED
+            and isinstance(getattr(item, "term", None), IslQuestion)
+        ):
+            require_decided((item,))
+    raw_facts = schedule.facts()
+    for item in raw_facts:
+        if isinstance(item, Claim):
+            require_decided((item,))
+    facts = [settle(fact) for fact in raw_facts]
     if minimum is not None:
         from lanky.check import establish
 
@@ -69,7 +84,7 @@ def proof_gate(
     }
     known = {
         (fact.kind, fact.statement)
-        for fact in baseline
+        for fact in checked_baseline
         if fact.status is Status.ASSUMED
     }
     weakest = Status.CERTIFIED
