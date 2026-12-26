@@ -181,6 +181,7 @@ class _ScheduleCompileMixin:
         extra_flags: Sequence[str] = (),
         explicit_cc: str | None = None,
         strict_soundness: bool | None = None,
+        backend: str = "loopy",
     ) -> Any:
         """Compile this schedule into a zero-copy native host C shared library.
 
@@ -189,10 +190,19 @@ class _ScheduleCompileMixin:
         :func:`loopty.backends.native_c.compile_native_c` (or automatically to
         the verified AVX-512 VNNI / AVX2 / ARM64 SDOT Ozaki backend for
         ``ozaki_slice(..., slice_dtype="int8")`` FP64 GEMM schedules).
+
+        Pass ``backend="lir"`` to lower the transformed schedule through the
+        zero-``loopy`` LIR -> C99 emitter instead of the default ``"loopy"``
+        code generator (enforcing the exact same S2 soundness gates).
         """
         import contextlib
 
         from loopty.verify.decided import check_basis, strict
+
+        if backend not in ("loopy", "lir"):
+            raise ValueError(
+                f"compile_c(backend={backend!r}): expected 'loopy' or 'lir'"
+            )
 
         eff_strict = (
             strict_soundness
@@ -203,7 +213,7 @@ class _ScheduleCompileMixin:
             strict(eff_strict) if eff_strict is not None else contextlib.nullcontext()
         )
         with strict_ctx:
-            if strided is False:
+            if backend == "loopy" and strided is False:
                 c_ozaki = self._resolve_c_ozaki_lowering()
                 if c_ozaki is not None:
                     from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
@@ -233,6 +243,7 @@ class _ScheduleCompileMixin:
                 strided=strided,
                 extra_flags=extra_flags,
                 explicit_cc=explicit_cc,
+                backend=backend,
             )
             return taking_arguments(compiled, self)
 

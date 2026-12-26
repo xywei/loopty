@@ -2221,13 +2221,24 @@ def _unit_of(
     extra_flags: Sequence[str] = (),
     explicit_cc: str | None = None,
     env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+    backend: str = "loopy",
 ) -> _Unit:
     """Check and print a schedule, and choose its flags."""
+    if backend not in ("loopy", "lir"):
+        raise ValueError(
+            f"compile_native_c(backend={backend!r}): expected 'loopy' or 'lir'"
+        )
     if sched.target != "c":
         sched = sched.retarget("c")
-    ok, reason = sched.buildable
-    if not ok:
-        raise RuntimeError(f"Loopty C schedule is not buildable: {reason}")
+    if backend == "loopy":
+        ok, reason = sched.buildable
+        if not ok:
+            raise RuntimeError(f"Loopty C schedule is not buildable: {reason}")
+    elif strided:
+        raise NotImplementedError(
+            "compile_native_c(backend='lir') does not support strided views yet; "
+            "pass strided=False"
+        )
 
     caps = probe_c_compiler(explicit_cc, env_vars=env_vars)
     if caps is None:
@@ -2236,7 +2247,14 @@ def _unit_of(
             "install gcc or clang, or set LOOPTY_CC/CC."
         )
 
-    c_source = _emit_schedule_c_source(sched, strided=strided)
+    if backend == "lir":
+        from loopty.backends.lir_lower import lower_schedule_to_lir
+        from loopty.ir.lir import emit_c
+
+        lir_kernel = lower_schedule_to_lir(sched, checked_by_calls=False)
+        c_source = emit_c(lir_kernel, openmp=openmp)
+    else:
+        c_source = _emit_schedule_c_source(sched, strided=strided)
     name, c_params = parse_c_entrypoint(c_source)
     flags = _resolve_compile_flags(
         sched,
@@ -2272,7 +2290,10 @@ def _unit_of(
             fn_name=symbol,
             kind="native_c_so",
             extra={
-                "cpu": host_cpu_fingerprint() if "-march=native" in flags else "generic"
+                "cpu": (
+                    host_cpu_fingerprint() if "-march=native" in flags else "generic"
+                ),
+                "backend": backend,
             },
         ),
     )
@@ -2511,6 +2532,7 @@ def compile_native_c(
     extra_flags: Sequence[str] = (),
     explicit_cc: str | None = None,
     env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+    backend: str = "loopy",
 ) -> NativeCKernel:
     """Compile a checked Loopty ``target='c'`` :class:`~loopty.Schedule` to native C.
 
@@ -2570,6 +2592,7 @@ def compile_native_c(
         extra_flags=extra_flags,
         explicit_cc=explicit_cc,
         env_vars=env_vars,
+        backend=backend,
     )
     loaded = _in_this_process(unit) or _from_disk(unit) or _build_alone(unit)
     return _handle(
