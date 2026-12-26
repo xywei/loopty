@@ -524,22 +524,57 @@ private theorem oldAtImage_gives {e : Env} {b : Int} {v : Env}
 
 private theorem precedes_asymm {α : Type} {l : List α} {x y : α}
     (hnd : l.Nodup) (h1 : List.Sublist [x, y] l) (h2 : List.Sublist [y, x] l) : False := by
-  induction l with
-  | nil => cases h1
-  | cons a l ih =>
-    simp only [List.nodup_cons] at hnd
-    cases h1 with
-    | cons _ h1' =>
-      cases h2 with
-      | cons _ h2' => exact ih hnd.2 h1' h2'
-      | cons_cons _ h2' =>
-        exact hnd.1 (h1'.subset (List.mem_cons_of_mem _ List.mem_cons_self))
-    | cons_cons _ h1' =>
-      cases h2 with
-      | cons _ h2' =>
-        exact hnd.1 (h2'.subset (List.mem_cons_of_mem _ List.mem_cons_self))
-      | cons_cons _ h2' =>
-        exact hnd.1 (h1'.subset List.mem_cons_self)
+  have hxy : x ≠ y := by
+    have := h1.nodup hnd
+    simp at this
+    exact this
+  obtain ⟨s, t, rfl⟩ := List.append_of_mem (h1.subset List.mem_cons_self)
+  have hxnot : x ∉ s ++ t := by
+    have := (List.perm_middle (a := x) (l₁ := s) (l₂ := t)).nodup_iff.mp hnd
+    exact (List.nodup_cons.mp this).1
+  have hy_in_t : y ∈ t := by
+    obtain ⟨a, b, hab, ha, hb⟩ := List.sublist_append_iff.mp h1
+    cases a with
+    | cons a as =>
+      have : a = x := by simp at hab; exact hab.1.symm
+      exact absurd (List.mem_append_left t (this ▸ ha.subset List.mem_cons_self)) hxnot
+    | nil =>
+      simp only [List.nil_append] at hab
+      have hxb : [x, y].Sublist (x :: t) := hab ▸ hb
+      have hyx : y ∈ x :: t := hxb.subset (List.mem_cons_of_mem _ List.mem_cons_self)
+      exact (List.mem_cons.mp hyx).resolve_left hxy.symm
+  have hy_in_s : y ∈ s := by
+    obtain ⟨a, b, hab, ha, hb⟩ := List.sublist_append_iff.mp h2
+    cases b with
+    | nil =>
+      simp only [List.append_nil] at hab
+      exact absurd
+        (List.mem_append_left t ((hab ▸ ha).subset (List.mem_cons_of_mem _ List.mem_cons_self)))
+        hxnot
+    | cons b bs =>
+      cases a with
+      | nil =>
+        simp only [List.nil_append] at hab
+        have hyx : [y, x].Sublist ([x] ++ t) := hab ▸ hb
+        obtain ⟨c, d, hcd, hc, hd⟩ := List.sublist_append_iff.mp hyx
+        cases c with
+        | nil =>
+          simp only [List.nil_append] at hcd
+          exact absurd
+            (List.mem_append_right s
+              ((hcd ▸ hd).subset (List.mem_cons_of_mem _ List.mem_cons_self)))
+            hxnot
+        | cons c cs =>
+          have hcy : c = y := by simp at hcd; exact hcd.1.symm
+          have hcx : c = x := List.mem_singleton.mp (hc.subset List.mem_cons_self)
+          exact (hxy (hcx.symm.trans hcy)).elim
+      | cons a as =>
+        have : a = y := by simp at hab; exact hab.1.symm
+        exact this ▸ ha.subset List.mem_cons_self
+  have hdup : [y, y].Sublist (s ++ x :: t) :=
+    (List.singleton_sublist.mpr hy_in_s).append ((List.singleton_sublist.mpr hy_in_t).cons x)
+  have := hdup.nodup hnd
+  simp at this
 
 theorem same_memory (h : ∀ o ∈ c.obligations source target, o.Holds)
     (he : e.length = c.newSizes) (hg : c.given.eval e = true)
@@ -857,7 +892,7 @@ theorem same_memory (h : ∀ o ∈ c.obligations source target, o.Holds)
         rw [heq, hdecode_eq]
         exact hy'
     have hperm : ((source.trace (c.oldEnv e)).map (·.2)).Perm laneList :=
-      (List.perm_ext_iff_of_nodup nodupS hnodupLane).mpr hsame
+      perm_of_nodup nodupS hnodupLane hsame
     refine (Loopty.same_memory I ((source.trace (c.oldEnv e)).map (·.2)) laneList
       (Mem.slice c.widened b m) nodupS hperm ?_).symm
     intro x y hprec hconf

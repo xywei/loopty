@@ -189,11 +189,13 @@ def test_the_report_names_the_step_without_a_rule(monkeypatch) -> None:
             y[i] = reduce_sum(A[i, j] * x[j] for j in Fin[m])
 
     said = Schedule(matvec, target="c").tile_sums(matvec.i, 4).certify().steps
-    # the sum in an array, its loops, the tiles, and then the registers
+    # the sum in an array (no rule yet), its loops, the tiles, the contraction,
+    # and the SIMD lanes on the contracted storage
     assert [each.verdict for each in said] == [
-        "not certified", "not checked", "not checked", "not certified"
+        "not certified", "not checked", "not checked", "not checked", "not checked"
     ]
-    assert said[-1].step.startswith("contract(matvec.y_sum")
+    assert said[0].step.startswith("expand_reduction(matvec.y.writes[0]")
+    assert said[3].step.startswith("contract(matvec.y_sum")
 
 
 def test_a_sum_kept_by_name() -> None:

@@ -512,6 +512,7 @@ class _Writer:
         fills: Sequence[str] = (),
         moves: Sequence[Move] = (),
         atomic: Sequence[str] = (),
+        identity: bool = False,
     ) -> None:
         self.step = step
         self.source = source
@@ -519,6 +520,7 @@ class _Writer:
         self.given = given
         self.gone, self.fills, self.moves = tuple(gone), tuple(fills), tuple(moves)
         self.atomic = tuple(atomic)
+        self.identity = identity
         self.first = _sites(source)
         middle = _without(_read(source.code), set(gone))
         for move in moves:
@@ -531,9 +533,15 @@ class _Writer:
         labels = {site.label: k for k, site in enumerate(self.old)}
         self.places = [labels[site.label] for site in self.new]
 
+    def _point(self, site: _Site) -> tuple[Any, ...]:
+        if self.identity:
+            n = len(self.sizes)
+            return tuple(("var", n + d) for d in range(site.depth))
+        return site.point
+
     def run(self) -> Certificate:
         places = tuple(
-            Place(self.places[k], tuple(_text(value) for value in site.point))
+            Place(self.places[k], tuple(_text(value) for value in self._point(site)))
             for k, site in enumerate(self.new)
         )
         images = tuple(self.images(k) for k in range(len(self.old)))
@@ -639,7 +647,7 @@ class _Writer:
             w = self.names("w", new)
             at = [
                 f"{name} = {_said(value, [*self.sizes, *w])}"
-                for name, value in zip(v, new.point, strict=True)
+                for name, value in zip(v, self._point(new), strict=True)
             ]
             # Without what depends on the sizes the map is often a single simple
             # piece, i // 8 and i % 8 for a tile, where isl writes one for each end.
@@ -732,8 +740,8 @@ class _Writer:
         first, second = self.new[i], self.new[j]
         a, b = self.names("a", first), self.names("b", second)
         before, after = [*self.sizes, *a], [*self.sizes, *b]
-        left = self.time(self.old[self.places[i]], first.point, before)
-        right = self.time(self.old[self.places[j]], second.point, after)
+        left = self.time(self.old[self.places[i]], self._point(first), before)
+        right = self.time(self.old[self.places[j]], self._point(second), after)
         rest = self.set([*a, *b], [
             *self.conds(first, a), *self.conds(second, b),
             _any(cells), _any(_earlier(left, right)),
@@ -1706,12 +1714,13 @@ def certify(
         base_program: LeanProgram | None = None
         parallel_after: frozenset[str] = frozenset()
         term_after: Term | None = None
+        record_after: Rewrite | None = None
         if steps or schedule._gone:
             def write_seq() -> Certificate:
-                nonlocal base_program, parallel_after, term_after
-                term_after, record, parallel_after = _loops_moved(schedule)
+                nonlocal base_program, parallel_after, term_after, record_after
+                term_after, record_after, parallel_after = _loops_moved(schedule)
                 cert_seq = written(
-                    schedule._term, term_after, record,
+                    schedule._term, term_after, record_after,
                     parallel=frozenset(), unchanged=True,
                     assumptions=schedule._assumptions, atomic=atomic,
                 )
@@ -1746,27 +1755,24 @@ def certify(
             one(contract_text, write_contract, origin_term)
 
         # 3. If parallel tags are present, certify race-freedom on contracted cells.
-        if contract_target is not None and parallel_after and term_after is not None:
+        if (
+            contract_target is not None
+            and parallel_after
+            and term_after is not None
+            and record_after is not None
+        ):
             ct = contract_target
             ta = term_after
+            rec = record_after
             par = parallel_after
 
             def write_par() -> Certificate:
-                par_prog = apply_windows_to_program(
-                    export(
-                        ta, ct,
-                        {
-                            s.id: Placed(
-                                s.id,
-                                tuple((i, prim.Variable(i)) for i in s.inames),
-                                unchanged=True,
-                            )
-                            for s in ta.stmts
-                        },
-                        par,
-                    ),
-                    schedule._windows,
-                )
+                par_raw = written(
+                    schedule._term, ta, rec,
+                    parallel=par, unchanged=True,
+                    assumptions=schedule._assumptions, atomic=atomic,
+                ).target
+                par_prog = apply_windows_to_program(par_raw, schedule._windows)
                 sizes = {name: k for k, name in enumerate(schedule._term.sizes)}
                 given_list = [f"(.le (.const 0) (.var {k}))" for k in sizes.values()]
                 writer_exp = _Export(schedule._term)
@@ -1779,10 +1785,8 @@ def certify(
                 return _Writer(
                     f"parallel({', '.join(sorted(par))}) on contracted storage",
                     ct, par_prog, _joined("and", given_list or [_ALWAYS]),
-                    atomic=atomic,
+                    atomic=atomic, identity=True,
                 ).run()
-
-            import pymbolic.primitives as prim
 
             one(
                 f"parallel({', '.join(sorted(par))}) on contracted storage",
