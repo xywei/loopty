@@ -65,7 +65,7 @@ def csr_from_dense(matrix: Any, *, tol: float = 0.0) -> dict[str, Any]:
         columns.extend(int(c) for c in nz)
         values.extend(float(dense[r, c]) for c in nz)
     cnt_np = np.array(counts, dtype=np.int64)
-    offsets_np = np.zeros(rows + 1, dtype=np.int32)
+    offsets_np = np.zeros(rows + 1, dtype=np.int64)
     np.cumsum(cnt_np, out=offsets_np[1:])
     return {
         "cnt": Arr.from_numpy(cnt_np),
@@ -125,8 +125,8 @@ def _run_spmv_csr(
     cnt_np = np.ascontiguousarray(
         cnt.numpy() if isinstance(cnt, Arr) else cnt, dtype=np.int64
     )
-    col_off_dtype = compiled.offsets_dtypes.get("col", np.dtype(np.int32))
-    val_off_dtype = compiled.offsets_dtypes.get("val", np.dtype(np.int32))
+    col_off_dtype = compiled.offsets_dtypes.get("col", np.dtype(np.int64))
+    val_off_dtype = compiled.offsets_dtypes.get("val", np.dtype(np.int64))
     col_arg = (
         Rows(
             np.ascontiguousarray(col.numpy(), dtype=np.int64),

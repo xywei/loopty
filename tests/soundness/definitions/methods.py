@@ -111,13 +111,13 @@ def sparse_spmv() -> None:
     dense[2, :] = 0.0
     csr = sparse.csr_from_dense(dense)
     x = rng.normal(size=7)
-    off32 = csr["col"].offsets.astype(np.int32)
+    off64 = csr["col"].offsets.astype(np.int64)
     got = run(
         sparse.spmv_csr,
         interpreted=False,
         cnt=csr["cnt"].numpy(),
-        col=Rows(csr["col"].numpy(), offsets=off32),
-        val=Rows(csr["val"].numpy(), offsets=off32),
+        col=Rows(csr["col"].numpy(), offsets=off64),
+        val=Rows(csr["val"].numpy(), offsets=off64),
         x=x,
         y=np.zeros(8),
     )["y"]
