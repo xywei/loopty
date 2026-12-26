@@ -2453,7 +2453,12 @@ def emit_for_target(
         return emitters[canonical](kernel, **kwargs)
 
     if canonical in ("c", "c-source"):
-        return emit_c(kernel)
+        return emit_c(
+            kernel,
+            openmp=bool(kwargs.get("openmp", True)),
+            simd=bool(kwargs.get("simd", True)),
+            unroll_pragmas=bool(kwargs.get("unroll_pragmas", True)),
+        )
     if canonical == "opencl":
         return emit_opencl(
             kernel, map_parallel=bool(kwargs.get("map_parallel", True))
@@ -2535,19 +2540,27 @@ class LIRTargetAdapter:
     def compile_schedule(
         self, schedule: Any, *args: Any, **kwargs: Any
     ) -> str:
-        """Emit source for an :class:`LIRKernel` or ``Term``-bearing object."""
+        """Emit source for an ``LIRKernel``, ``Schedule``, or ``Term`` object."""
         if isinstance(schedule, LIRKernel):
             lir_kernel = schedule
-        elif hasattr(schedule, "term"):
-            from loopty.ir.lir import lower_term_to_lir
-            from loopty.verify.decided import check_basis
+        elif hasattr(schedule, "term") or hasattr(schedule, "_term"):
+            from loopty.backends.lir_lower import lower_schedule_to_lir
 
-            check_basis(schedule, checked_by_calls=False)
-            lir_kernel = lower_term_to_lir(schedule.term)
+            strict_soundness = kwargs.pop("strict_soundness", None)
+            minimum_proof = kwargs.pop("minimum_proof", None)
+            certify = bool(kwargs.pop("certify", False))
+            lir_kernel = lower_schedule_to_lir(
+                schedule,
+                checked_by_calls=False,
+                strict_soundness=strict_soundness,
+                minimum_proof=minimum_proof,
+                certify=certify,
+            )
         else:
             raise TypeError(
-                "LIRTargetAdapter.compile_schedule expects an LIRKernel or an "
-                f"object with a .term attribute; got {type(schedule).__name__}"
+                "LIRTargetAdapter.compile_schedule expects an LIRKernel, Schedule, "
+                "LIRScheduleSpec, or an object with a .term attribute; "
+                f"got {type(schedule).__name__}"
             )
         return self.emit(lir_kernel, **kwargs)
 
