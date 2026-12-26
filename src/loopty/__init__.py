@@ -20,30 +20,21 @@ __version__ = "0.16.2"
 #: which the build cache asks (:mod:`loopty.backends.build_cache`).
 _IMPORTED_NS = time.time_ns()
 
-#: The module each top-level name is defined in, imported on first use.
-_EXPORTS = {
+#: Core public top-level API, imported lazily on first use.
+#: ``__all__`` is derived directly from this table (plus ``__version__``).
+_CORE_EXPORTS: dict[str, str] = {
     "Access": "loopty.ir.term",
     "Arr": "loopty.ir.arr",
     "ArrType": "loopty.ir.term",
-    # Importable, and not in __all__, which is held to its present size.
-    "BackendDiagnosis": "loopty.diagnose",
-    "BackendRun": "loopty.diagnose",
     "Bool": "lanky.prelude",
     "BufferSpec": "loopty.pipeline",
-    # Importable, and not in __all__, which is held to its present size.
-    "CastFinding": "loopty.diagnose",
     "Complex": "lanky.prelude",
-    # Importable, and not in __all__, which is held to its present size.
-    "ConditioningReport": "loopty.verify.precision",
     "Const": "loopty.ir.specialize",
     "DType": "loopty.ir.specialize",
     "Derivation": "loopty.derive",
     "Dim": "lanky.terms",
     "Distinct": "loopty.ir.idx",
     "DoubleBufferedStream": "loopty.pipeline.launches",
-    # Importable, and not in __all__, which is held to its present size.
-    "EquilibratedOperator": "loopty.derive.accuracy",
-    "EquilibratedOperatorPair": "loopty.derive.accuracy",
     "Fin": "loopty.ir.idx",
     "FusedKernelResult": "loopty.schedule.fusion",
     "FusionError": "loopty.schedule.fusion",
@@ -60,11 +51,6 @@ _EXPORTS = {
     "LoopStage": "loopty.pipeline",
     "MathPolicy": "loopty.backends.fast_math",
     "Nat": "lanky.prelude",
-    # Importable, and not in __all__, which is held to its present size.
-    "NotKept": "loopty.backends.native_c",
-    "PackedSparseBlock": "loopty.derive.structured",
-    # Importable, and not in __all__, which is held to its present size.
-    "PerfAdvice": "loopty.diagnose",
     "PerformanceWarning": "loopty.perf.cost_model",
     "Pipeline": "loopty.pipeline",
     "PrecisionBudgetError": "loopty.verify.precision",
@@ -78,13 +64,8 @@ _EXPORTS = {
     "Rows": "loopty.backends.compiled",
     "Schedule": "loopty.schedule",
     "ScopedTemp": "loopty.ir.term",
-    # Deprecated in 0.15: kept importable for downstream callers until removal,
-    # omitted from __all__. Use body-level `name: Arr[...]` local declarations.
-    "Scratch": "loopty.ir.arr",
     "Sigma": "loopty.ir.domain",
     "SliceReport": "loopty.pipeline",
-    # Importable, and not in __all__, which is held to its present size.
-    "SparseCompressionError": "loopty.derive.structured",
     "Stage": "loopty.pipeline",
     "StagePrecisionReport": "loopty.verify.precision",
     "Stmt": "loopty.ir.term",
@@ -97,40 +78,23 @@ _EXPORTS = {
     "WasmCompiled": "loopty.backends.wasm",
     "WasmModule": "loopty.backends.wasm",
     "Where": "loopty.ir.domain",
-    # Importable, and not in __all__, which is held to its present size.
-    "advise_schedule": "loopty.diagnose",
     "argmax": "loopty.ir.reduction",
     "argmin": "loopty.ir.reduction",
     "atomic_max": "loopty.ir.arr",
     "atomic_min": "loopty.ir.arr",
     "atomic_or": "loopty.ir.arr",
     "auto_tile": "loopty.perf.autotile",
-    # Importable, and not in __all__, which is held to its present size.
-    "check_cast_safety": "loopty.diagnose",
-    "check_conditioning": "loopty.verify.precision",
-    "check_sparse_pack": "loopty.verify.precision",
-    "clear_disk_cache": "loopty.backends.disk_cache",
-    # Importable, and not in __all__, which is held to its present size.
-    "compile_c_bundle": "loopty.backends.c_bundle",
     "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.backends.wasm",
     "compile_wasm_module": "loopty.backends.wasm",
-    # Importable, and not in __all__, which is held to its present size.
-    "decided_facts": "loopty.verify.typing",
     "declare_domain": "loopty.ir.domain",
     "default_isl_max_ops": "loopty.verify.isl_quota",
     "derive": "loopty.derive",
-    # Importable, and not in __all__, which is held to its present size.
-    "diagnose_backend_miscompile": "loopty.diagnose",
     "dims": "lanky.terms",
-    "disk_cache_stats": "loopty.backends.disk_cache",
     "domain_product": "loopty.ir.domain",
     "emit_code": "loopty.backends.executor",
     "emit_pipeline_c": "loopty.pipeline",
     "emit_wasm_c": "loopty.backends.wasm",
-    # Importable, and not in __all__, which is held to its present size.
-    "equilibrate_operator": "loopty.derive.accuracy",
-    "equilibrate_operator_pair": "loopty.derive.accuracy",
     "facts_for": "loopty.verify.typing",
     "freestanding_math_preamble": "loopty.backends.fast_math",
     "fuse_chain": "loopty.schedule.fusion",
@@ -142,38 +106,89 @@ _EXPORTS = {
     "layout": "loopty.ir.layout",
     "let": "loopty.math",
     "library": "loopty.ir.library",
-    # Importable, and not in __all__, which is held to its present size.
-    "local": "loopty.ir.arr",
     "math_policy_for": "loopty.backends.fast_math",
-    # Importable, and not in __all__, which is held to its present size.
-    "pack_sparse_verified": "loopty.derive.structured",
     "pipeline_from_program": "loopty.pipeline",
     "program": "loopty.ir.kernel",
     "reduce_max": "loopty.ir.reduction",
     "reduce_min": "loopty.ir.reduction",
     "reduce_sum": "loopty.ir.reduction",
-    # Importable, and not in __all__, which is held to its present size.
-    "require": "loopty.ir.size_conditions",
     "running_max": "loopty.schedule.streaming",
     "scope": "loopty.ir.handles",
     "scratch": "loopty.ir.arr",
     "skill_path": "loopty._skill",
     "stream_batches": "loopty.pipeline.launches",
-    # Importable, and not in __all__, which is held to its present size.
-    "strict": "loopty.verify.decided",
-    "subgroup_ballot": "loopty.ir.subgroup",
-    "subgroup_lane_id": "loopty.ir.subgroup",
-    "subgroup_size": "loopty.ir.subgroup",
     "table": "loopty.ir.table",
     "tested": "loopty.verify.tested",
     "trace": "loopty.ir.trace",
     "trace_precision": "loopty.verify.precision",
     "upstream": "loopty.verify.upstream",
+}
+
+#: Specialized submodule-owned utilities kept lazily importable from ``loopty``
+#: for backward compatibility, omitted from ``__all__`` to keep the top-level
+#: surface bounded (prefer importing directly from their canonical submodules).
+_COMPAT_EXPORTS: dict[str, str] = {
+    # Diagnostics (canonical home: loopty.diagnose)
+    "BackendDiagnosis": "loopty.diagnose",
+    "BackendRun": "loopty.diagnose",
+    "CastFinding": "loopty.diagnose",
+    "PerfAdvice": "loopty.diagnose",
+    "advise_schedule": "loopty.diagnose",
+    "check_cast_safety": "loopty.diagnose",
+    "diagnose_backend_miscompile": "loopty.diagnose",
+    # Verification & conditioning (canonical home: loopty.verify.*)
+    "ConditioningReport": "loopty.verify.precision",
+    "check_conditioning": "loopty.verify.precision",
+    "check_sparse_pack": "loopty.verify.precision",
+    "decided_facts": "loopty.verify.typing",
+    "strict": "loopty.verify.decided",
     "waive": "loopty.verify.decided",
+    # Mathematical derivation & sparse packing (canonical home: loopty.derive.*)
+    "EquilibratedOperator": "loopty.derive.accuracy",
+    "EquilibratedOperatorPair": "loopty.derive.accuracy",
+    "PackedSparseBlock": "loopty.derive.structured",
+    "SparseCompressionError": "loopty.derive.structured",
+    "equilibrate_operator": "loopty.derive.accuracy",
+    "equilibrate_operator_pair": "loopty.derive.accuracy",
+    "pack_sparse_verified": "loopty.derive.structured",
+    # IR & device helpers (canonical home: loopty.ir.*)
+    "local": "loopty.ir.arr",
+    "require": "loopty.ir.size_conditions",
+    "subgroup_ballot": "loopty.ir.subgroup",
+    "subgroup_lane_id": "loopty.ir.subgroup",
+    "subgroup_size": "loopty.ir.subgroup",
     "while_bounded": "loopty.ir.idx",
-    # Removed in 0.4: kept importable so that using it raises with the if to
-    # write (loopty.trace.when), but omitted from __all__.
-    "when": "loopty.ir.trace",
+    # Backend utilities (canonical home: loopty.backends.*)
+    "NotKept": "loopty.backends.native_c",
+    "clear_disk_cache": "loopty.backends.disk_cache",
+    "compile_c_bundle": "loopty.backends.c_bundle",
+    "disk_cache_stats": "loopty.backends.disk_cache",
+}
+
+#: Release at which legacy shims (``_MOVED`` and ``_DEPRECATED_EXPORTS``) are removed.
+_MOVED_UNTIL = "0.17.0"
+
+#: Deprecated/removed relics kept importable until ``_MOVED_UNTIL`` with a
+#: ``DeprecationWarning`` on access; omitted from ``__all__``.
+_DEPRECATED_EXPORTS: dict[str, tuple[str, str]] = {
+    "Scratch": (
+        "loopty.ir.arr",
+        f"loopty.Scratch (Scratch[...] in kernel parameters is deprecated and "
+        f"will be removed in loopty {_MOVED_UNTIL}); declare kernel-local "
+        f"arrays in the body instead as `name: Arr[...]`.",
+    ),
+    "when": (
+        "loopty.ir.trace",
+        f"loopty.when was removed in loopty 0.4 and its top-level shim will be "
+        f"removed in loopty {_MOVED_UNTIL}; branch with Python's if/elif/else.",
+    ),
+}
+
+#: All lazily resolved top-level names (core + compatibility + deprecated shims).
+_EXPORTS: dict[str, str] = {
+    **_CORE_EXPORTS,
+    **_COMPAT_EXPORTS,
+    **{name: mod for name, (mod, _) in _DEPRECATED_EXPORTS.items()},
 }
 
 #: Compatibility aliases, each to the exported name it stands for. ``sum`` is
@@ -186,8 +201,7 @@ _ALIASES = {"sum": "reduce_sum"}
 #: The modules 0.15.0 had at the top of the package, by the package each is in
 #: now, under the same name. Importing one by its old path still works and warns.
 #: Remove this table, _MovedModules and tests/test_moved_modules.py together
-#: in the release named below (#741).
-_MOVED_UNTIL = "0.17.0"
+#: in the release named in ``_MOVED_UNTIL`` (#741).
 _MOVED = {
     name: f"loopty.{package}.{name}"
     for package, names in {
@@ -339,6 +353,11 @@ def __getattr__(name: str) -> _TypingAny:
         return importlib.import_module(f"{__name__}.{name}")
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if exported in _DEPRECATED_EXPORTS:
+        import warnings
+
+        _, message = _DEPRECATED_EXPORTS[exported]
+        warnings.warn(message, DeprecationWarning, stacklevel=2)
     mod = importlib.import_module(module)
     if not hasattr(mod, exported):
         if module == "lanky.terms" and exported in ("Dim", "dims"):
@@ -347,7 +366,8 @@ def __getattr__(name: str) -> _TypingAny:
             )
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(mod, exported)
-    globals()[name] = value
+    if exported not in _DEPRECATED_EXPORTS:
+        globals()[name] = value
     return value
 
 
