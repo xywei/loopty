@@ -111,10 +111,21 @@ class TileFootprint:
         by_tile = self.relation.domain_map().flat_range_product(addresses)
         unique = oracle.is_bijection_on(by_tile, self.relation.wrap())
         if not unique:
+            if unique.unproved:
+                raise ValueError(
+                    "could not decide whether tile layout is bijective within "
+                    f"the isl operation quota: {unique.reason or unique.detail}"
+                )
             raise ValueError(f"invalid tile layout: {unique.detail}")
         valid = isl.Set(f"{{ [i] : 0 <= i < {capacity} }}")
         bounds = oracle.is_subset(addresses.range(), valid)
         if not bounds:
+            if bounds.unproved:
+                raise ValueError(
+                    f"could not decide whether tile layout fits capacity "
+                    f"{capacity} within the isl operation quota: "
+                    f"{bounds.reason or bounds.detail}"
+                )
             raise ValueError(f"outside capacity {capacity}: {bounds.detail}")
         return TileLayout(mapping.intersect_domain(cells.project_out_all_params()))
 
@@ -183,6 +194,11 @@ def grouped(schedule, name, typ, at, accesses):
         raise ValueError(f"no reads of {name}")
     bounds = oracle.is_subset(result.range(), flow.cell_set(typ))
     if not bounds:
+        if bounds.unproved:
+            raise ValueError(
+                f"could not decide whether footprint for {name} is in bounds "
+                f"within the isl operation quota: {bounds.reason or bounds.detail}"
+            )
         raise ValueError(f"out-of-bounds footprint for {name}: {bounds.detail}")
     return TileFootprint(result.coalesce())
 

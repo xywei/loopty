@@ -6,12 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
-
-from loopty.backends.lower import (
-    _reduction_nesting,
-)
+from loopty import _lazy_module
 from loopty.ir.description import MapText, Unstatable, describe, map_text, map_text_of
 from loopty.ir.handles import (
     Loop,
@@ -21,7 +16,6 @@ from loopty.ir.handles import (
 from loopty.ir.handles import (
     _index as _handles_of,
 )
-from loopty.ir.term import Stmt, Term
 from loopty.schedule.helpers import (
     _HOST_TAGS,
     _dim_names,
@@ -47,7 +41,18 @@ from loopty.schedule.transforms import (
 from loopty.schedule.transforms import (
     _picking,
 )
-from loopty.verify.obligations import IslOnly
+
+if TYPE_CHECKING:
+    import islpy as isl
+    import loopy as lp
+
+    from loopty.ir.term import Stmt, Term
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+_term_mod: Any = _lazy_module("loopty.ir.term", globals(), "_term_mod")
 
 if TYPE_CHECKING:
     pass
@@ -211,7 +216,7 @@ def definition_of(obj: Any, term: Term) -> dict[str, Any]:
     if isinstance(obj, Schedule):
         return dict(obj._definition)
     qualname = getattr(obj, "qualname", None)
-    if isinstance(qualname, str) and qualname and not isinstance(obj, Term):
+    if isinstance(qualname, str) and qualname and not isinstance(obj, _term_mod.Term):
         line = getattr(obj, "line", None)
         return {
             "owner": qualname,
@@ -223,12 +228,12 @@ def definition_of(obj: Any, term: Term) -> dict[str, Any]:
 
 def _term_of(obj: Any) -> Term:
     """The term of a kernel, a schedule, or a term."""
-    if isinstance(obj, Term):
+    if isinstance(obj, _term_mod.Term):
         return obj
     term = getattr(obj, "term", None)
     if term is None and hasattr(obj, "trace"):
         term = obj.trace()
-    if isinstance(term, Term):
+    if isinstance(term, _term_mod.Term):
         return term
     raise TypeError(f"{obj!r} is not a kernel and has no term to schedule")
 
@@ -331,7 +336,7 @@ def _first_loops(
     lowered: dict[str, list[str]] = {}
     for stmt in term.stmts:
         for position, (reduction, _enclosing) in enumerate(
-            _reduction_nesting(stmt.expr)
+            _lower._reduction_nesting(stmt.expr)
         ):
             names = reduction_inames.get(f"{stmt.id}:{position}", reduction.inames)
             for name, low in zip(reduction.inames, names, strict=False):
@@ -364,7 +369,7 @@ def _first_loops(
 
 def _names_index(source: Any, term: Term) -> _Index:
     """The names a handle of what a schedule schedules can have."""
-    if isinstance(source, Term):
+    if isinstance(source, _term_mod.Term):
         return _Index(term, source)
     try:
         index = _handles_of(source)
@@ -625,6 +630,8 @@ class Defined:
         term = self.term
         places, writers, found = self.written_before()
         if found is None:
+            from loopty.verify.obligations import IslOnly
+
             return IslOnly(
                 f"a read of {self.array} or its write is one isl cannot list, so "
                 "the last writer of each read is not known"

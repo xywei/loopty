@@ -865,6 +865,70 @@ def _attach_output_event(
             target.add_event(event)
 
 
+def _build_compiled_signature(
+    names: tuple[str, ...],
+    source: Any,
+    *,
+    is_opencl: bool,
+) -> Any:
+    """Build an :class:`inspect.Signature` matching the compiled callable."""
+    import inspect
+
+    fn = getattr(source, "fn", None)
+    if fn is None:
+        inner = getattr(source, "_source", None)
+        fn = getattr(inner, "fn", None)
+    orig_params: Mapping[str, inspect.Parameter] = {}
+    if fn is not None:
+        try:
+            orig_params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            orig_params = {}
+
+    kind = (
+        inspect.Parameter.KEYWORD_ONLY
+        if is_opencl
+        else inspect.Parameter.POSITIONAL_OR_KEYWORD
+    )
+    params: list[inspect.Parameter] = []
+    if is_opencl:
+        params.append(
+            inspect.Parameter(
+                "queue", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None
+            )
+        )
+        params.append(
+            inspect.Parameter(
+                "wait_for", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None
+            )
+        )
+    for name in names:
+        orig = orig_params.get(name)
+        params.append(
+            inspect.Parameter(
+                name,
+                kind,
+                default=(
+                    orig.default
+                    if orig is not None
+                    else inspect.Parameter.empty
+                ),
+                annotation=(
+                    orig.annotation
+                    if orig is not None
+                    else inspect.Parameter.empty
+                ),
+            )
+        )
+    if not is_opencl:
+        params.append(
+            inspect.Parameter(
+                "wait_for", inspect.Parameter.KEYWORD_ONLY, default=None
+            )
+        )
+    return inspect.Signature(params)
+
+
 def _bind_positional_args(
     names: tuple[str, ...],
     args: tuple[Any, ...],
@@ -1791,10 +1855,53 @@ class Compiled:
             self._variants[vkey] = ex
             return ex
 
+    @property
+    def __signature__(self) -> Any:
+        """Signature matching the underlying ``@kernel`` parameters."""
+        return _build_compiled_signature(
+            self._plan.names, self._source, is_opencl=self._context is not None
+        )
+
     def __call__(
-        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+        self, /, *args: Any, queue: Any = None, wait_for: Any = None, **arguments: Any
     ) -> dict[str, Any]:
-        """Enqueue the kernel on ``arguments``, by name; return the outputs."""
+        """Invoke the compiled kernel and return the outputs.
+
+        On host targets (``target="c"``), accepts positional arguments matching
+        the ``@kernel`` parameter order as well as keyword arguments. On OpenCL
+        targets, an optional leading positional ``queue`` (and ``wait_for``) may
+        be passed before keyword arguments.
+        """
+        if self._context is None:
+            if queue is not None and "queue" in self._plan.names:
+                if "queue" in arguments:
+                    raise TypeError(
+                        f"{self._term.name} got multiple values for argument 'queue'"
+                    )
+                arguments["queue"] = queue
+                queue = None
+            if args:
+                arguments = _bind_positional_args(
+                    self._plan.names, args, arguments, self._term.name
+                )
+        else:
+            if len(args) > 2:
+                raise TypeError(
+                    f"{self._term.name} on OpenCL takes at most 2 positional "
+                    f"arguments (queue, wait_for), got {len(args)}"
+                )
+            if len(args) >= 1:
+                if queue is not None:
+                    raise TypeError(
+                        f"{self._term.name} got multiple values for argument 'queue'"
+                    )
+                queue = args[0]
+            if len(args) >= 2:
+                if wait_for is not None:
+                    raise TypeError(
+                        f"{self._term.name} got multiple values for argument 'wait_for'"
+                    )
+                wait_for = args[1]
         return self._invoke(
             queue,
             wait_for,
@@ -3197,9 +3304,52 @@ class PolymorphicCompiled:
 
         return spec_compiled, call_args, launch_wait
 
+    @property
+    def __signature__(self) -> Any:
+        """Signature matching the underlying generic ``@kernel`` parameters."""
+        return _build_compiled_signature(
+            _positional_names(self._source),
+            self._source,
+            is_opencl=self._target == "opencl",
+        )
+
     def __call__(
-        self, /, queue: Any = None, wait_for: Any = None, **arguments: Any
+        self, /, *args: Any, queue: Any = None, wait_for: Any = None, **arguments: Any
     ) -> dict[str, Any]:
+        if self._target != "opencl":
+            names = _positional_names(self._source)
+            if queue is not None and "queue" in names:
+                if "queue" in arguments:
+                    raise TypeError(
+                        f"{self._source.qualname} got multiple values for "
+                        "argument 'queue'"
+                    )
+                arguments["queue"] = queue
+                queue = None
+            if args:
+                arguments = _bind_positional_args(
+                    names, args, arguments, self._source.qualname
+                )
+        else:
+            if len(args) > 2:
+                raise TypeError(
+                    f"{self._source.qualname} on OpenCL takes at most 2 positional "
+                    f"arguments (queue, wait_for), got {len(args)}"
+                )
+            if len(args) >= 1:
+                if queue is not None:
+                    raise TypeError(
+                        f"{self._source.qualname} got multiple values for "
+                        "argument 'queue'"
+                    )
+                queue = args[0]
+            if len(args) >= 2:
+                if wait_for is not None:
+                    raise TypeError(
+                        f"{self._source.qualname} got multiple values for "
+                        "argument 'wait_for'"
+                    )
+                wait_for = args[1]
         spec_compiled, call_args, launch_wait = self._prepare_dispatch(
             queue, wait_for, arguments
         )

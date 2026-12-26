@@ -8,15 +8,11 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
 import pymbolic.primitives as prim
 from pymbolic.mapper.substitutor import substitute
 
-from loopty.backends.lower import (
-    _plain,
-)
+from loopty import _lazy_module
 from loopty.ir import idx
-from loopty.ir.term import Stmt, Term, commutes
 from loopty.schedule.helpers import (
     _HOST_TAGS,
 )
@@ -32,23 +28,31 @@ from loopty.schedule.private_axes import (
 from loopty.schedule.private_axes import (
     shrink_private_axes as shrink_private_axes,
 )
+from loopty.schedule.records import _Draft, _loopy_tag
+from loopty.schedule.space import _Layout
 from loopty.schedule.transforms import (
     _common_strides as _common_strides,
 )
 from loopty.schedule.transforms import (
     _counted as _counted,
 )
-from loopty.verify.named import as_isl
-from loopty.verify.reduction_endpoints import (
-    ReductionEndpoints,
-    local_reduction_endpoints,
-)
 
 if TYPE_CHECKING:
-    pass
+    import islpy as isl
 
-from loopty.schedule.records import _Draft, _loopy_tag
-from loopty.schedule.space import _Layout
+    from loopty.ir.term import Stmt, Term
+    from loopty.verify.reduction_endpoints import ReductionEndpoints
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+_named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
+
+
+def _default_reduction_endpoints() -> Any:
+    from loopty.verify.reduction_endpoints import ReductionEndpoints
+
+    return ReductionEndpoints()
 
 
 @dataclass(frozen=True)
@@ -128,7 +132,7 @@ def _accesses(
 def _index_text(expr: Any, renaming: dict[str, Any], allowed: set[str]) -> str | None:
     """An index expression as isl text, or ``None`` when it has to be widened."""
     try:
-        plain = substitute(_plain(expr), renaming)
+        plain = substitute(_lower._plain(expr), renaming)
     except Exception:  # pragma: no cover - defensive against exotic terms
         return None
     if not idx.is_affine(plain):
@@ -353,10 +357,13 @@ def _dependences(
 
 
 def _updating(a: Stmt, b: Stmt, array: str, term: Term) -> bool:
-    """Whether ``a`` and ``b`` both update ``array``, in updates that commute."""
+    """Whether ``a`` and ``b`` both update ``array`` with the same commuting op."""
+    from loopty.ir.term import commuting_op
+
+    op_a = commuting_op(a, term)
     return (
-        commutes(a, term)
-        and commutes(b, term)
+        op_a is not None
+        and op_a == commuting_op(b, term)
         and a.assignee.array == b.assignee.array == array
     )
 
@@ -416,7 +423,7 @@ def _unread(indices: Sequence[Any]) -> bool:
 
     for index in indices:
         try:
-            expr_text(_plain(index), None, None)
+            expr_text(_lower._plain(index), None, None)
         except (NonAffine, ValueError):
             return True
     return False
@@ -570,7 +577,7 @@ def _grid_base(
         text = idx.isl_expr(expr)
     except Exception:  # noqa: BLE001 - a start loopy cannot say is not known
         return None
-    space = as_isl(base).get_space()
+    space = _named.as_isl(base).get_space()
     params = tuple(
         space.get_dim_name(isl.dim_type.param, k)
         for k in range(space.dim(isl.dim_type.param))
@@ -592,7 +599,9 @@ class _WorkItems:
     starts: Mapping[str, Any] = field(default_factory=dict)
     start_parameters: Mapping[str, str] = field(default_factory=dict)
     result_parameters: Mapping[str, str] = field(default_factory=dict)
-    endpoints: ReductionEndpoints = field(default_factory=ReductionEndpoints)
+    endpoints: ReductionEndpoints = field(
+        default_factory=_default_reduction_endpoints
+    )
     result_items: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def placed(self, part: str, axis: str) -> isl.Map:
@@ -604,8 +613,8 @@ class _WorkItems:
         self, axis: str, array: str, reader: str, read: tuple, writer: str, write: tuple
     ) -> int | None:
         return self.endpoints.body_item(
-            axis, array, reader, tuple(_plain(i) for i in read),
-            writer, tuple(_plain(i) for i in write),
+            axis, array, reader, tuple(_lower._plain(i) for i in read),
+            writer, tuple(_lower._plain(i) for i in write),
         )
 
     def body_items(self, dep: _Dep, axis: str) -> tuple[int | None, int | None]:
@@ -701,6 +710,8 @@ def _work_items(
             known.add(name)
             starts[name] = found[:2]
             expressions[name] = found[2]
+    from loopty.verify.reduction_endpoints import local_reduction_endpoints
+
     endpoints = local_reduction_endpoints(
         kernel, insn_ids or {}, summed, parallel_reduce_axes
     )

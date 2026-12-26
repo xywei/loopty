@@ -5,17 +5,11 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 
-from loopty.backends.lower import (
-    _reduction_nesting,
-    _sanitize,
-)
-from loopty.ir.flow import bounds_dimension
-from loopty.ir.term import Term
+from loopty import _lazy_module
+from loopty.schedule.dependences import _grid_axis
 from loopty.schedule.helpers import (
     _joined,
     parallel_tag,
@@ -32,6 +26,8 @@ from loopty.schedule.private_axes import (
 from loopty.schedule.private_axes import (
     shrink_private_axes as shrink_private_axes,
 )
+from loopty.schedule.records import _C_TARGETS, _GPU_TARGETS, _Draft, _loopy_tag
+from loopty.schedule.space import _codegen_nests, _Layout
 from loopty.schedule.transforms import (
     _as_set,
 )
@@ -41,14 +37,35 @@ from loopty.schedule.transforms import (
 from loopty.schedule.transforms import (
     _counted as _counted,
 )
-from loopty.verify.named import as_isl, domains_of, guarded_domain, with_domains
 
 if TYPE_CHECKING:
-    pass
+    import islpy as isl
+    import loopy as lp
 
-from loopty.schedule.dependences import _grid_axis
-from loopty.schedule.records import _C_TARGETS, _GPU_TARGETS, _Draft, _loopy_tag
-from loopty.schedule.space import _codegen_nests, _Layout
+    from loopty.ir.term import Term
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+
+_flow: Any = _lazy_module("loopty.ir.flow", globals(), "_flow")
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+_named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
+
+
+def as_isl(obj: Any) -> Any:
+    return _named.as_isl(obj)
+
+
+def domains_of(entry: Any) -> Any:
+    return _named.domains_of(entry)
+
+
+def guarded_domain(entry: Any, inames: Any, predicates: Any) -> Any:
+    return _named.guarded_domain(entry, inames, predicates)
+
+
+def with_domains(entry: Any, domains: Any, **kwargs: Any) -> Any:
+    return _named.with_domains(entry, domains, **kwargs)
 
 
 def _data_dependent_in(
@@ -61,7 +78,7 @@ def _data_dependent_in(
         return set()
     out: set[str] = set()
     for position in range(min(domain.dim(isl.dim_type.set), len(inames))):
-        if any(bounds_dimension(domain, position, param) for param in positions):
+        if any(_flow.bounds_dimension(domain, position, param) for param in positions):
             out.add(inames[position])
     return out
 
@@ -79,7 +96,7 @@ def data_dependent_inames(
     out: set[str] = set()
     for stmt in term.stmts:
         out |= _data_dependent_in(stmt.domain, stmt.inames, sizes)
-        nesting = _reduction_nesting(stmt.expr)
+        nesting = _lower._reduction_nesting(stmt.expr)
         for position, (reduction, enclosing) in enumerate(nesting):
             names = renamed.get(f"{stmt.id}:{position}", reduction.inames)
             loops = {
@@ -131,7 +148,7 @@ def _kernel_tags(draft: _Draft) -> dict[str, tuple[Any, ...]]:
 
 def _statement_of(draft: _Draft, insn_id: str) -> str | None:
     """The term statement an instruction of the kernel is, or computes a sum of."""
-    statements = {_sanitize(stmt_id): stmt_id for stmt_id in draft.coords}
+    statements = {_lower._sanitize(stmt_id): stmt_id for stmt_id in draft.coords}
     statement = statements.get(insn_id)
     if statement is None:
         statement = draft.sum_statements.get(insn_id)

@@ -7,16 +7,11 @@ import functools
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import pymbolic.primitives as prim
 from lanky.ledger import fact_id
 from pymbolic.mapper.substitutor import substitute
 
-from loopty.backends.lower import (
-    _plain,
-    _sanitize,
-)
+from loopty import _lazy_module
 from loopty.ir import idx
 from loopty.ir.handles import (
     Array,
@@ -24,7 +19,22 @@ from loopty.ir.handles import (
     Kept,
     Loop,
 )
-from loopty.ir.term import Stmt
+from loopty.schedule.buildable import (
+    _C_TARGETS,
+    _GPU_TARGETS,
+    _replicate_row_lengths,
+    _sum_priorities,
+)
+from loopty.schedule.dependences import (
+    _accesses,
+    _CarriedRead,
+    _Dep,
+    _grid_axis,
+    _same_cell,
+    _scoped_indices,
+    _union,
+    _zeros_tags,
+)
 from loopty.schedule.helpers import (
     _REPLAYED_AT,
     IllegalCast,
@@ -51,6 +61,22 @@ from loopty.schedule.private_axes import (
 from loopty.schedule.private_axes import (
     shrink_private_axes as shrink_private_axes,
 )
+from loopty.schedule.records import (
+    Defined,
+    Step,
+    Window,
+    _Definedness,
+    _Draft,
+    _reindexing,
+    _taken_loops,
+    _transformed,
+    _with_priority,
+)
+from loopty.schedule.space import (
+    _codegen_nests,
+    _embed,
+    _time_map,
+)
 from loopty.schedule.transforms import (
     _affine_kernel,
     _prepare_opencl_local,
@@ -64,48 +90,21 @@ from loopty.schedule.transforms import (
 from loopty.schedule.transforms import (
     _counted as _counted,
 )
-from loopty.verify import oracle as isl_oracle
 from loopty.verify.isl_reading import declining_methods
-from loopty.verify.obligations import IslOnly
 
 if TYPE_CHECKING:
-    pass
+    import islpy as isl
+    import loopy as lp
 
-from loopty.schedule.buildable import (
-    _C_TARGETS,
-    _GPU_TARGETS,
-    _replicate_row_lengths,
-    _sum_priorities,
-)
-from loopty.schedule.dependences import (
-    _accesses,
-    _CarriedRead,
-    _Dep,
-    _grid_axis,
-    _same_cell,
-    _scoped_indices,
-    _union,
-    _zeros_tags,
-)
-from loopty.schedule.records import (
-    Defined,
-    Step,
-    Window,
-    _Definedness,
-    _Draft,
-    _reindexing,
-    _taken_loops,
-    _transformed,
-    _with_priority,
-)
-
-if TYPE_CHECKING:
+    from loopty.ir.term import Stmt
     from loopty.schedule import Schedule
-from loopty.schedule.space import (
-    _codegen_nests,
-    _embed,
-    _time_map,
-)
+    from loopty.verify import oracle as isl_oracle
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+    isl_oracle: Any = _lazy_module("loopty.verify.oracle", globals(), "isl_oracle")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
 
 @declining_methods
@@ -1192,11 +1191,13 @@ class _ScheduleStorageMixin:
         named = [
             stmt.id
             for stmt in self._term.stmts
-            if _sanitize(stmt.id) != stmt.id and f"{stmt.id}[" in mapping
+            if _lower._sanitize(stmt.id) != stmt.id and f"{stmt.id}[" in mapping
         ]
         if not named:
             return None
-        spellings = ", ".join(f"{stmt_id} as {_sanitize(stmt_id)}" for stmt_id in named)
+        spellings = ", ".join(
+            f"{stmt_id} as {_lower._sanitize(stmt_id)}" for stmt_id in named
+        )
         return (
             "A statement whose id isl cannot read as a tuple name is named with "
             "every character other than a letter, a digit or an underscore "
@@ -1833,14 +1834,14 @@ class _ScheduleStorageMixin:
             source = source.intersect_domain(instances)
             selected = [win.last_writers(read, writes, source) for read in reads]
         if domain is None:
-            sizes = tuple(_plain(size) for size in arrtype.axes)
+            sizes = tuple(_lower._plain(size) for size in arrtype.axes)
             names = _cell_names(
                 [p for p in producers if p.id != f"{array}.zeros"],
                 rank, {*term.sizes, *term.param_names, *self._params},
             )
         else:
             # the box the domain's binders span, which the array is stored in
-            sizes = tuple(_plain(size) for size in domain.box())
+            sizes = tuple(_lower._plain(size) for size in domain.box())
             names = tuple(domain.names)
 
         def smallest() -> Any:
@@ -2173,7 +2174,7 @@ class _ScheduleStorageMixin:
                 from pymbolic import evaluate
 
                 values = [
-                    evaluate(_plain(index), {**params, **stored})
+                    evaluate(_lower._plain(index), {**params, **stored})
                     for index in producer.assignee.indices
                 ]
                 found_slot = [
@@ -2574,6 +2575,7 @@ class _ScheduleStorageMixin:
         why = ""
         witness: Any = None
         detail = "every read of the array is of a cell the statement stores, after it"
+        unproved = bool(getattr(verdict, "unproved", False))
         if verdict.ok is not True:
             witness = verdict.witness
             detail = verdict.detail
@@ -2582,7 +2584,7 @@ class _ScheduleStorageMixin:
             why = (
                 f"{said}, so the read would see the zeros the array was made "
                 f"with, and {losing}"
-                if verdict.ok is False
+                if verdict.ok is False and not unproved
                 else said
             )
         else:
@@ -2639,16 +2641,19 @@ class _ScheduleStorageMixin:
             if found is not None:
                 why, witness = "", None
                 detail = "every cell read has a strictly earlier source writer"
+        from loopty.verify.obligations import IslOnly
+
+        is_undecided = verdict.ok is None or unproved
         return _Definedness(
             status=(
-                "decided" if not why else "assumed" if verdict.ok is None else "refuted"
+                "decided" if not why else "assumed" if is_undecided else "refuted"
             ),
             witness=witness,
             detail=detail,
             why=why,
             term=(
                 None
-                if verdict.ok is None
+                if is_undecided
                 else Defined(self._term, array, tuple(producers), tuple(readers))
                 if not why
                 else IslOnly(
@@ -2740,7 +2745,7 @@ class _ScheduleStorageMixin:
                 if kind != "read" or name != array:
                     continue
                 renaming = {
-                    index.name: _plain(value)
+                    index.name: _lower._plain(value)
                     for index, value in zip(stored, at, strict=True)
                 }
                 to_producer = (
@@ -2760,7 +2765,7 @@ class _ScheduleStorageMixin:
                 for read, indices, _producer_part in reads:
                     carried_read = _CarriedRead(producer.id, tuple(indices), tuple(at))
                     moved = tuple(
-                        substitute(_plain(index), renaming) for index in indices
+                        substitute(_lower._plain(index), renaming) for index in indices
                     )
                     for writer, written, cells, writer_part in writes:
                         if written != read or len(cells) != len(moved):

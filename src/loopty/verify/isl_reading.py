@@ -6,12 +6,18 @@ import inspect
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import islpy as isl
 import numpy as np
 
-from loopty.verify.named import NAMEDISL
+from loopty import _lazy_module
+
+if TYPE_CHECKING:
+    import islpy as isl
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+
+_named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
 
 __all__ = [
     "ReadingsInactive",
@@ -87,7 +93,7 @@ def require_active(what: str) -> None:
 
 def _declined(message: str) -> Exception:
     """What a reading raises to decline an expression, which loopy's guard catches."""
-    if not NAMEDISL:
+    if not _named.NAMEDISL:
         return TypeError(message)
     from loopy.diagnostic import ExpressionToAffineConversionError
 
@@ -278,7 +284,7 @@ def _readings() -> tuple[tuple[Any, str, Any], ...]:
         (PwAffEvaluationMapper, "map_type_cast", _map_type_cast),
         (instruction, "get_insn_domain", _get_insn_domain),
     )
-    if NAMEDISL:
+    if _named.NAMEDISL:
         return (
             *both,
             (symbolic, "with_aff_conversion_guard", _with_aff_conversion_guard),
