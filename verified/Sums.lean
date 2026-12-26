@@ -450,10 +450,9 @@ theorem Code.addedTo_same (I : Interp V) {a b : Access} {e : Env}
       simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true', List.contains_eq_mem,
         decide_eq_false_iff_not, ne_eq] at ok
       obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := ok
-      have ne : ∀ {d : Cell}, d.array ≠ s.write.array → d ≠ s.write.eval (e ++ v) :=
+      have ne : ∀ {d : Cell}, d.array ≠ s.write.array → d ≠ (s.event (e ++ v)).write :=
         fun h hd => h (by rw [hd]; rfl)
       simp only [hw, if_false, Code.exec, Event.run, same s h3 h4]
-      simp only [Stmt.event]
       rw [if_neg (ne (d := a.eval e) fun h => h1 h.symm),
         if_neg (ne (d := b.eval e) fun h => h2 h.symm)]
       refine ⟨fun c hc hc' => ?_, h.2⟩

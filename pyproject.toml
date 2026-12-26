@@ -153,6 +153,8 @@ artifacts = ["src/loopty/_skills/**"]
 "verified/Sums.lean" = "loopty/_verified/Sums.lean"
 "verified/Certificate.lean" = "loopty/_verified/Certificate.lean"
 "verified/Certify.lean" = "loopty/_verified/Certify.lean"
+"verified/Remap.lean" = "loopty/_verified/Remap.lean"
+"verified/Batch.lean" = "loopty/_verified/Batch.lean"
 
 [tool.hatch.build.targets.sdist]
 include = [

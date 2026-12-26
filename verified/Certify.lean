@@ -29,9 +29,9 @@ private def cond (xs : Array Lean.Expr) : Cond → MetaM Lean.Expr
   | .or p q => return mkOr (← cond xs p) (← cond xs q)
   | .not p => return mkNot (← cond xs p)
 
-private def implied (xs : Array Lean.Expr) (given : List Cond) (goal : Lean.Expr) :
+private def implied (xs : Array Lean.Expr) (hyps : List Cond) (goal : Lean.Expr) :
     MetaM Lean.Expr :=
-  given.foldrM (fun c out => do mkArrow (← cond xs c) out) goal
+  hyps.foldrM (fun c out => do mkArrow (← cond xs c) out) goal
 
 /-- The statement in plain arithmetic, which is `Obligation.Open` unfolded. -/
 private def statement (o : Obligation) : MetaM Lean.Expr :=

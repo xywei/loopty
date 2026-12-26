@@ -158,12 +158,13 @@ class Certificate:
     seen: tuple[Seen, ...] = ()
     moves: tuple[Move, ...] = ()
     sums: tuple[str, ...] = ()
+    atomic: tuple[str, ...] = ()
 
     @property
     def exact(self) -> tuple[str, ...]:
         """The arrays whose sums have to be exact for the claim to hold."""
         moved = [x.array for x in self.moves if x.exact]
-        return tuple(dict.fromkeys([*moved, *self.sums]))
+        return tuple(dict.fromkeys([*moved, *self.sums, *self.atomic]))
 
     def lean(self) -> str:
         """The programs, the certificate and the theorem, as a Lean file."""
@@ -192,6 +193,8 @@ class Certificate:
             *([f"  moves := [{_lines(moves)}]"] if moves else []),
             *([f"  sums := [{', '.join(map(_quoted, self.sums))}]"]
               if self.sums else []),
+            *([f"  atomic := [{', '.join(map(_quoted, self.atomic))}]"]
+              if self.atomic else []),
         ]
         allowed = "    (allowed : certificate.Allows I)" if changed else "   "
         return "\n".join([
@@ -247,6 +250,10 @@ class Certificate:
             said.append(f"  the sum in {move.array} is added up where it is stored")
         for array in self.sums:
             said.append(f"  the terms of the sum in {array} may take any order")
+        for array in self.atomic:
+            said.append(
+                f"  updates to the sum in {array} are atomic and may run in parallel"
+            )
         for k, place in enumerate(self.places):
             label = sites[k].label
             names = (*sizes, *new[label])
@@ -504,12 +511,14 @@ class _Writer:
         gone: Sequence[int] = (),
         fills: Sequence[str] = (),
         moves: Sequence[Move] = (),
+        atomic: Sequence[str] = (),
     ) -> None:
         self.step = step
         self.source = source
         self.target = target
         self.given = given
         self.gone, self.fills, self.moves = tuple(gone), tuple(fills), tuple(moves)
+        self.atomic = tuple(atomic)
         self.first = _sites(source)
         middle = _without(_read(source.code), set(gone))
         for move in moves:
@@ -539,7 +548,7 @@ class _Writer:
         return Certificate(
             self.step, self.source, self.target, self.given, places, images, reasons,
             self.gone, self.fills, tuple(self.seen()), self.moves,
-            tuple(map(_name, self.sums)),
+            tuple(map(_name, self.sums)), self.atomic,
         )
 
     def seen(self) -> Iterator[Seen]:
@@ -705,8 +714,11 @@ class _Writer:
                             f"{_said(x, before)} = {_said(y, after)}"
                             for x, y in zip(left, right, strict=True)
                         ]))
+                atomic_quoted = set(map(_quoted, self.atomic))
                 for array, cells in shared.items():
                     adding = first.adds and second.adds and second.write[0] == array
+                    if array in atomic_quoted and adding and first.write[0] == array:
+                        continue
                     if array in self.sums and adding and first.write[0] == array:
                         self.apart(i, j, array, cells)
                         continue
@@ -850,6 +862,7 @@ def written(
     parallel: frozenset[str] = frozenset(),
     unchanged: bool = False,
     assumptions: Sequence[Any] = (),
+    atomic: Sequence[str] = (),
 ) -> Certificate:
     """The certificate of a step that only reorders, from its record.
 
@@ -924,7 +937,7 @@ def written(
     ]
     return _Writer(
         record.step, source, target, _joined("and", given or [_ALWAYS]), gone,
-        sorted(fills), moves,
+        sorted(fills), moves, atomic,
     ).run()
 
 
@@ -975,13 +988,13 @@ def _assigns(node: _Node) -> Iterator[Any]:
 
 #: The steps that only choose loops, their order and where they run.
 _LOOP_STEPS = frozenset({
-    "affine", "assume", "fuse", "interchange", "on_groups", "on_items", "parallel",
-    "prioritize", "reorder", "simd", "skew", "split", "tag", "tile", "tile_image",
-    "unroll", "with_host_isa",
+    "affine", "assume", "atomic", "fuse", "interchange", "on_groups", "on_items",
+    "parallel", "prioritize", "reorder", "simd", "skew", "split", "tag", "tile",
+    "tile_image", "unroll", "with_host_isa",
 })
 
 #: The steps a certificate can be written for.
-RULES = _LOOP_STEPS | {"expand_reduction"}
+RULES = _LOOP_STEPS | {"batch", "contract", "expand_reduction", "rename"}
 
 _CELLS = "it puts values in other cells"
 _OTHER = "it computes with other operations"
@@ -992,8 +1005,8 @@ _CUDA = "it asks for a CUDA instruction that the Lean syntax does not have"
 #: The steps without a rule, and why.
 NO_RULE = {
     **dict.fromkeys((
-        "alias_scratchpads", "cache_local", "cache_private", "contract",
-        "materialize", "pack", "rename", "ring_buffer", "set_memory",
+        "alias_scratchpads", "cache_local", "cache_private",
+        "materialize", "pack", "ring_buffer", "set_memory",
         "split_complex",
     ), _CELLS),
     **dict.fromkeys((
@@ -1006,10 +1019,7 @@ NO_RULE = {
     **dict.fromkeys(("mma_tile", "swizzle_local", "warp_specialize"), _CUDA),
     "use_tensor_core": "it asks for a processor instruction that the Lean syntax "
     "does not have",
-    "atomic": "it lets two updates of one cell run at once",
-    "batch": "it runs a copy of the kernel for each index of a new axis",
     "beside": "it runs calls at the same time in groups of their own",
-    "fuse_stages": "it is a `fuse`, then a `contract` of the arrays in between",
     "precision": "it computes with other types",
     "tile_sums": "it is an `expand_reduction` and steps on the loops, then a "
     "`contract` of the sums",
@@ -1020,6 +1030,7 @@ NO_RULE = {
 #: The steps that are short for steps with a rule.
 SHORTHAND = {
     "auto_tile": ("split", "interchange", "unroll", "simd", "parallel"),
+    "fuse_stages": ("fuse", "contract", "parallel", "on_groups", "on_items"),
     "parallel_for": ("split", "on_groups", "on_items"),
     "retarget": (),
     "vectorize": ("split", "simd"),
@@ -1142,7 +1153,7 @@ def _named(domain: isl.Set, names: Sequence[str], wanted: Sequence[str]) -> isl.
 #: Lean's own axioms, the only ones a proof here may rest on.
 AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 
-_MODULES = ("Program", "Reorder", "Sums", "Certificate", "Certify")
+_MODULES = ("Program", "Reorder", "Sums", "Certificate", "Certify", "Remap", "Batch")
 
 
 def _theorems() -> Path:
@@ -1641,6 +1652,13 @@ def certify(
                     verdict = dataclasses.replace(verdict, rounding_bounds=bounds)
             verdicts.append(verdict)
 
+    from loopty.schedule.transform_certs import (
+        apply_windows_to_program,
+        written_batch,
+        written_contract,
+        written_rename,
+    )
+
     for new, evidence in reversed(made):
         if evidence.record is None:
             verdicts.append(Verdict(
@@ -1649,7 +1667,12 @@ def certify(
             ))
             continue
         old, record = evidence.source, evidence.record
-        one(record.step, lambda: written(old, new, record), old)  # noqa: B023
+        if record.renamed:
+            one(record.step, lambda: written_rename(old, new, record), old)  # noqa: B023
+        elif record.lanes:
+            one(record.step, lambda: written_batch(old, new, record), old)  # noqa: B023
+        else:
+            one(record.step, lambda: written(old, new, record), old)  # noqa: B023
     if schedule._precision_report is not None:  # a kernel of its own, with no record
         verdicts.append(Verdict(
             "precision", "not certified",
@@ -1657,6 +1680,8 @@ def certify(
         ))
     every = _loop_steps(schedule)
     steps = [step for step in every if step[0] not in _STORAGE_STEPS]
+    storage = [step for step in every if step[0] in _STORAGE_STEPS]
+    atomic = tuple(sorted(schedule._atomic))
     unknown = [
         name for name in dict.fromkeys(name for name, _ in steps)
         if name not in _LOOP_STEPS
@@ -1669,19 +1694,115 @@ def certify(
                 for name in unknown
             ),
         ))
+        verdicts += [
+            Verdict(
+                text, "not certified",
+                "contract follows an uncertified loop step",
+            )
+            for _name, text in storage
+        ]
+    elif storage and schedule._windows:
+        # 1. Certify loop moves sequentially before storage contraction.
+        base_program: LeanProgram | None = None
+        parallel_after: frozenset[str] = frozenset()
+        term_after: Term | None = None
+        if steps or schedule._gone:
+            def write_seq() -> Certificate:
+                nonlocal base_program, parallel_after, term_after
+                term_after, record, parallel_after = _loops_moved(schedule)
+                cert_seq = written(
+                    schedule._term, term_after, record,
+                    parallel=frozenset(), unchanged=True,
+                    assumptions=schedule._assumptions, atomic=atomic,
+                )
+                base_program = cert_seq.target
+                return cert_seq
+
+            one(_loop_text(schedule, steps), write_seq, origin_term)
+        else:
+            try:
+                base_program = export(schedule._term)
+            except NotExpressible as exc:
+                verdicts.append(Verdict(
+                    ".".join(text for _name, text in storage),
+                    "not certified", str(exc),
+                ))
+
+        # 2. Certify storage contraction on the sequential program.
+        contract_text = ".".join(text for _name, text in storage)
+        contract_target: LeanProgram | None = None
+        if base_program is not None:
+            bp = base_program
+
+            def write_contract() -> Any:
+                nonlocal contract_target
+                cert_c = written_contract(
+                    bp, schedule._windows, schedule._term, contract_text,
+                    assumptions=schedule._assumptions,
+                )
+                contract_target = cert_c.target
+                return cert_c
+
+            one(contract_text, write_contract, origin_term)
+
+        # 3. If parallel tags are present, certify race-freedom on contracted cells.
+        if contract_target is not None and parallel_after and term_after is not None:
+            ct = contract_target
+            ta = term_after
+            par = parallel_after
+
+            def write_par() -> Certificate:
+                par_prog = apply_windows_to_program(
+                    export(
+                        ta, ct,
+                        {
+                            s.id: Placed(
+                                s.id,
+                                tuple((i, prim.Variable(i)) for i in s.inames),
+                                unchanged=True,
+                            )
+                            for s in ta.stmts
+                        },
+                        par,
+                    ),
+                    schedule._windows,
+                )
+                sizes = {name: k for k, name in enumerate(schedule._term.sizes)}
+                given_list = [f"(.le (.const 0) (.var {k}))" for k in sizes.values()]
+                writer_exp = _Export(schedule._term)
+                given_list += [
+                    writer_exp.condition(cond, sizes, schedule._term.stmts[0])
+                    for cond in dict.fromkeys(
+                        (*schedule._term.size_conditions, *schedule._assumptions)
+                    )
+                ]
+                return _Writer(
+                    f"parallel({', '.join(sorted(par))}) on contracted storage",
+                    ct, par_prog, _joined("and", given_list or [_ALWAYS]),
+                    atomic=atomic,
+                ).run()
+
+            import pymbolic.primitives as prim
+
+            one(
+                f"parallel({', '.join(sorted(par))}) on contracted storage",
+                write_par,
+                origin_term,
+            )
     elif steps or schedule._gone:
         def write() -> Certificate:
             term, record, parallel = _loops_moved(schedule)
             return written(
                 schedule._term, term, record, parallel=parallel, unchanged=True,
-                assumptions=schedule._assumptions,
+                assumptions=schedule._assumptions, atomic=atomic,
             )
 
         one(_loop_text(schedule, steps), write, origin_term)
-    verdicts += [
-        Verdict(text, "not certified", f"no rule covers {name}: {NO_RULE[name]}")
-        for name, text in every if name in _STORAGE_STEPS
-    ]
+    elif storage:
+        verdicts += [
+            Verdict(text, "not certified", "no active contracted window on schedule")
+            for _name, text in storage
+        ]
     # Collect rounding bounds from certified exact steps plus any schedule-level
     # reassociated sums (such as split_reduce, parallel_reduce, or vectorize).
     all_bounds: list[RoundingBound] = [
