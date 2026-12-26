@@ -26,10 +26,13 @@ __all__ = [
 
 #: Built-in domain modules discovered lazily by :class:`MethodRegistry`.
 BUILTIN_DOMAINS: tuple[str, ...] = (
+    "fft",
     "krylov",
     "linalg",
     "ml",
+    "ode",
     "parallel",
+    "quadrature",
     "sparse",
     "special",
     "stencil",

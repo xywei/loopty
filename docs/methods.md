@@ -43,8 +43,11 @@ claim_obj = horner.resolve_lanky_spec()
 
 | Domain | Module | Methods | Linked `lanky` / Spec |
 | --- | --- | --- | --- |
-| **Krylov** | `loopty.methods.krylov` | `cg`, `pcg`, `bicgstab`, `gmres` (+ building-block `@kernel`s `axpy`, `dot`, `matvec`, `arnoldi_mgs_step`, `givens_update`) | `lanky.known.distribute`, `lanky.known.sum_of_sums`, `lanky.known.orthogonal_preserves_norm` |
+| **Krylov** | `loopty.methods.krylov` | `cg`, `pcg`, `bicgstab`, `gmres`, `minres`, `lanczos` (+ building-block `@kernel`s `axpy`, `dot`, `matvec`, `arnoldi_mgs_step`, `givens_update`) | `lanky.known.distribute`, `lanky.known.sum_of_sums`, `lanky.known.orthogonal_preserves_norm` |
 | **Linear Algebra** | `loopty.methods.linalg` | `gemv`, `gemm`, `trsv_lower`, `cholesky`, `qr_mgs` | `lanky.known.distribute`, `lanky.known.sum_exchange`, `lanky.known.lower_triangle_covered_once`, `lanky.known.orthogonal_preserves_norm` |
+| **Discrete Transforms** | `loopty.methods.fft` | `walsh_hadamard`, `fft_1d`, `dft_1d`, `dct_ii_1d` (+ butterfly `@kernel`s `fwht_stage`, `radix2_fft_stage`) | `lanky.algebra.walsh_hadamard`, `lanky.known.sum_exchange` |
+| **ODE & Time Stepping** | `loopty.methods.ode` | `rk4_step` (+ `rk4_integrate`), `velocity_verlet_step` (+ `velocity_verlet_integrate`), `gauss_legendre_quad` (+ `integrate_gauss_legendre`) | `lanky.known.sum_of_sums`, `lanky.known.distribute` |
+| **Singular Quadrature** | `loopty.methods.quadrature` | `singular_quadrature` ($x^\alpha$, $\log x$, $x^\alpha \log x$ via backward-stable Legendre moments), `weighted_quadrature` | `lanky.known.sum_exchange`, `lanky.known.distribute` |
 | **Sparse** | `loopty.methods.sparse` | `spmv_csr` (dependent ragged `Arr` fibers) | `lanky.hpc.csr_range_in_bounds` |
 | **Special & Polynomials** | `loopty.methods.special` | `horner`, `estrin`, `exp1`, `ein`, `owens_t` | `lanky.known.horner_rounding_bound`, `lanky.known.estrin_rounding_bound`, `lanky.known.rest_of_a_series` |
 | **Parallel Prefix** | `loopty.methods.parallel` | `exclusive_scan`, `inclusive_scan` (wrapping `loopty.stdlib.scan`) | `lanky.hpc.exclusive_scan_monotone`, `lanky.hpc.inclusive_scan_monotone` |

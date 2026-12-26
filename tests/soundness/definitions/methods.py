@@ -5,7 +5,17 @@ from __future__ import annotations
 import numpy as np
 
 from loopty import Rows
-from loopty.methods import krylov, linalg, ml, sparse, special, stencil
+from loopty.methods import (
+    fft,
+    krylov,
+    linalg,
+    ml,
+    ode,
+    quadrature,
+    sparse,
+    special,
+    stencil,
+)
 from soundness.library import close, defines, run, sizes
 
 
@@ -216,3 +226,145 @@ def ml_relu() -> None:
         x = rng.normal(size=n)
         got = run(ml.relu, x=x, out=np.zeros(n))["out"]
         close(got, np.maximum(x, 0.0))
+
+
+@defines("fft.fwht_stage", "fft.radix2_fft_stage", "fft.dft_1d", "fft.dct_ii_1d")
+def fft_transforms() -> None:
+    rng = np.random.default_rng(53)
+    for nb, h in ((1, 1), (2, 4), (3, 2)):
+        x = rng.normal(size=(nb, 2, h))
+        got_fwht = run(fft.fwht_stage, x=x, out=np.zeros_like(x))["out"]
+        want_fwht = np.stack([x[:, 0, :] + x[:, 1, :], x[:, 0, :] - x[:, 1, :]], axis=1)
+        close(got_fwht, want_fwht)
+
+        xr = rng.normal(size=(nb, 2, h))
+        xi = rng.normal(size=(nb, 2, h))
+        angles = -np.pi * np.arange(h) / h
+        wr = np.cos(angles)
+        wi = np.sin(angles)
+        got_r2 = run(
+            fft.radix2_fft_stage,
+            xr=xr,
+            xi=xi,
+            wr=wr,
+            wi=wi,
+            outr=np.zeros_like(xr),
+            outi=np.zeros_like(xi),
+        )
+        u = xr[:, 0, :] + 1j * xi[:, 0, :]
+        v = (wr + 1j * wi)[np.newaxis, :] * (xr[:, 1, :] + 1j * xi[:, 1, :])
+        want_c = np.stack([u + v, u - v], axis=1)
+        close(got_r2["outr"], want_c.real)
+        close(got_r2["outi"], want_c.imag)
+
+    for n in (1, 4, 7):
+        xr = rng.normal(size=n)
+        xi = rng.normal(size=n)
+        got_dft = run(
+            fft.dft_1d,
+            xr=xr,
+            xi=xi,
+            angle_step=-2.0 * np.pi / n,
+            outr=np.zeros(n),
+            outi=np.zeros(n),
+        )
+        want_dft = np.fft.fft(xr + 1j * xi)
+        close(got_dft["outr"], want_dft.real)
+        close(got_dft["outi"], want_dft.imag)
+
+        x_real = rng.normal(size=n)
+        got_dct = run(
+            fft.dct_ii_1d,
+            x=x_real,
+            angle_step=np.pi / n,
+            out=np.zeros(n),
+        )["out"]
+        k = np.arange(n)[:, np.newaxis]
+        j = np.arange(n)[np.newaxis, :]
+        want_dct = 2.0 * (np.cos(np.pi * (j + 0.5) * k / n) @ x_real)
+        close(got_dct, want_dct)
+
+
+@defines(
+    "ode.rk4_stage_state",
+    "ode.rk4_step",
+    "ode.velocity_verlet_position",
+    "ode.velocity_verlet_step",
+    "ode.gauss_legendre_quad",
+)
+def ode_and_gl_kernels() -> None:
+    for n, rng in sizes(5, 11):
+        y = rng.normal(size=n)
+        k1 = rng.normal(size=n)
+        k2 = rng.normal(size=n)
+        k3 = rng.normal(size=n)
+        k4 = rng.normal(size=n)
+        dt = 0.125
+
+        got_stage = run(
+            ode.rk4_stage_state, y=y, k=k1, alpha=0.5 * dt, out=np.zeros(n)
+        )["out"]
+        close(got_stage, y + 0.5 * dt * k1)
+
+        got_rk4 = run(
+            ode.rk4_step, y=y, k1=k1, k2=k2, k3=k3, k4=k4, dt=dt, y_next=np.zeros(n)
+        )["y_next"]
+        close(got_rk4, y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4))
+
+        q = rng.normal(size=n)
+        v = rng.normal(size=n)
+        a_old = rng.normal(size=n)
+        a_new = rng.normal(size=n)
+        got_pos = run(
+            ode.velocity_verlet_position, q=q, v=v, a=a_old, dt=dt, q_next=np.zeros(n)
+        )["q_next"]
+        close(got_pos, q + dt * v + 0.5 * dt * dt * a_old)
+
+        got_vv = run(
+            ode.velocity_verlet_step,
+            q=q,
+            v=v,
+            a_old=a_old,
+            a_new=a_new,
+            dt=dt,
+            q_next=np.zeros(n),
+            v_next=np.zeros(n),
+        )
+        close(got_vv["q_next"], q + dt * v + 0.5 * dt * dt * a_old)
+        close(got_vv["v_next"], v + 0.5 * dt * (a_old + a_new))
+
+    rng = np.random.default_rng(61)
+    for m, p in ((1, 4), (3, 6)):
+        f = rng.normal(size=(m, p))
+        _, w = ode.gauss_legendre_nodes_weights(p)
+        scale = rng.uniform(0.2, 1.5, size=m)
+        got_q = run(
+            ode.gauss_legendre_quad, f=f, w=w, scale=scale, out=np.zeros(m)
+        )["out"]
+        close(got_q, scale * (f @ w))
+
+
+@defines("quadrature.legendre_weights_from_moments", "quadrature.weighted_quadrature")
+def quadrature_kernels() -> None:
+    rng = np.random.default_rng(67)
+    for n in (1, 4, 8):
+        t_nodes, gl_w_m11 = ode.gauss_legendre_nodes_weights(n)
+        nodes = 0.5 * (t_nodes + 1.0)
+        gl_w = 0.5 * gl_w_m11
+        P = quadrature.shifted_legendre_table(nodes, n)
+        moments = quadrature.legendre_moments_power(n, -0.5)
+        got_w = run(
+            quadrature.legendre_weights_from_moments,
+            gl_w=gl_w,
+            P=P,
+            moments=moments,
+            weights=np.zeros(n),
+        )["weights"]
+        want_w = gl_w * (((2.0 * np.arange(n) + 1.0) * moments) @ P)
+        close(got_w, want_w)
+
+        f = rng.normal(size=(3, n))
+        got_val = run(
+            quadrature.weighted_quadrature, f=f, weights=got_w, out=np.zeros(3)
+        )["out"]
+        close(got_val, f @ got_w)

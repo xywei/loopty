@@ -42,7 +42,7 @@ import loopty.methods as lm
 assert loopty.methods is lm
 methods = lm.list_methods()
 assert len(methods) >= 18
-assert len(lm.list_methods(domain="krylov")) == 4
+assert len(lm.list_methods(domain="krylov")) == 6
 assert len(lm.search_methods("horner")) >= 1
 assert lm.get_method("gemm").domain == "linalg"
 
@@ -97,7 +97,7 @@ def test_registry_discovery_filtering_and_search() -> None:
     assert required.issubset(all_names)
 
     krylov_names = {m.name for m in list_methods(domain="krylov")}
-    assert krylov_names == {"bicgstab", "cg", "gmres", "pcg"}
+    assert krylov_names == {"bicgstab", "cg", "gmres", "lanczos", "minres", "pcg"}
 
     linalg_names = {m.name for m in list_methods(domain="linalg")}
     assert linalg_names == {"cholesky", "gemm", "gemv", "qr_mgs", "trsv_lower"}

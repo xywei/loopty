@@ -8,6 +8,8 @@ practical compiled solvers for symmetric and nonsymmetric linear systems:
 - :func:`pcg`: Preconditioned Conjugate Gradient (Jacobi or custom preconditioner)
 - :func:`bicgstab`: BiConjugate Gradient Stabilized for general nonsymmetric systems
 - :func:`gmres`: Restarted GMRES with Modified Gram-Schmidt + Givens Hessenberg QR
+- :func:`minres`: Minimum Residual solver for symmetric indefinite systems
+- :func:`lanczos`: Symmetric Lanczos tridiagonalization and Ritz eigenpairs
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
 __all__ = [
     "METHODS",
     "KrylovResult",
+    "LanczosResult",
     "arnoldi_mgs_step",
     "axpy",
     "bicgstab",
@@ -36,8 +39,10 @@ __all__ = [
     "dot",
     "givens_update",
     "gmres",
+    "lanczos",
     "make_krylov_kernels",
     "matvec",
+    "minres",
     "pcg",
     "register_methods",
 ]
@@ -55,6 +60,18 @@ class KrylovResult:
     converged: bool
     iterations: int
     residual_norm: float
+
+
+@dataclass(frozen=True)
+class LanczosResult:
+    """Tridiagonalization and Ritz eigenpair summary returned by :func:`lanczos`."""
+
+    alphas: Any
+    betas: Any
+    V: Any
+    eigenvalues: Any
+    eigenvectors: Any
+    iterations: int
 
 
 @lru_cache(maxsize=1)
@@ -606,12 +623,220 @@ def gmres(
     )
 
 
+def minres(
+    A: Any,
+    b: Any,
+    *,
+    x0: Any | None = None,
+    tol: float = 1e-12,
+    maxiter: int | None = None,
+    target: str = "c",
+) -> KrylovResult:
+    """Solve symmetric (possibly indefinite) ``A x = b`` via MINRES.
+
+    Implements the Paige-Saunders 3-term Lanczos + streaming Givens QR recurrence
+    using compiled Loopty ``matvec``, ``dot``, and ``axpy`` kernels.
+    """
+    import numpy as np
+
+    b_vec, x = _prepare_initial(b, x0)
+    n = len(b_vec)
+    limit = max(1, n * 10) if maxiter is None else int(maxiter)
+    bk = _KrylovBackend(target=target)
+    apply_A = bk.make_matvec(A)
+
+    b_norm = bk.norm(b_vec)
+    if b_norm == 0.0:
+        return KrylovResult(x=x, converged=True, iterations=0, residual_norm=0.0)
+    thresh = tol * b_norm
+
+    r0 = bk.axpy(-1.0, apply_A(x), b_vec)
+    beta = bk.norm(r0)
+    if beta <= thresh:
+        return KrylovResult(x=x, converged=True, iterations=0, residual_norm=beta)
+
+    v_prev = np.zeros(n, dtype=np.float64)
+    v = r0 / beta
+    beta_prev = 0.0
+
+    w_prev = np.zeros(n, dtype=np.float64)
+    w = np.zeros(n, dtype=np.float64)
+
+    c_prev, s_prev = 1.0, 0.0
+    c, s = 1.0, 0.0
+    eta = beta
+
+    iters = 0
+    for it in range(1, limit + 1):
+        iters = it
+        u = apply_A(v)
+        if it > 1:
+            u = bk.axpy(-beta_prev, v_prev, u)
+        alpha = bk.dot(v, u)
+        u = bk.axpy(-alpha, v, u)
+        beta_next = bk.norm(u)
+
+        # Apply previous two Givens rotations to (beta_prev, alpha, beta_next).
+        eps_k = s_prev * beta_prev
+        delta_bar = c_prev * beta_prev
+        delta_k = c * delta_bar + s * alpha
+        gamma_bar = -s * delta_bar + c * alpha
+
+        gamma_k = math.hypot(gamma_bar, beta_next)
+        if gamma_k == 0.0:
+            break
+        c_new = gamma_bar / gamma_k
+        s_new = beta_next / gamma_k
+
+        tau_k = c_new * eta
+        eta_new = -s_new * eta
+
+        # w_new = (v - delta_k * w - eps_k * w_prev) / gamma_k
+        tmp = bk.axpy(-delta_k, w, v)
+        if it > 2:
+            tmp = bk.axpy(-eps_k, w_prev, tmp)
+        w_new = tmp / gamma_k
+        x = bk.axpy(tau_k, w_new, x)
+
+        res_est = abs(eta_new)
+        if res_est <= thresh or beta_next <= 1e-15:
+            true_r = bk.axpy(-1.0, apply_A(x), b_vec)
+            true_norm = bk.norm(true_r)
+            if true_norm <= thresh:
+                return KrylovResult(
+                    x=x, converged=True, iterations=it, residual_norm=true_norm
+                )
+            if beta_next <= 1e-15:
+                return KrylovResult(
+                    x=x, converged=False, iterations=it, residual_norm=true_norm
+                )
+
+        w_prev, w = w, w_new
+        c_prev, s_prev = c, s
+        c, s = c_new, s_new
+        v_prev, v = v, u / beta_next
+        beta_prev = beta_next
+        eta = eta_new
+
+    true_r = bk.axpy(-1.0, apply_A(x), b_vec)
+    true_norm = bk.norm(true_r)
+    return KrylovResult(
+        x=x,
+        converged=true_norm <= thresh,
+        iterations=iters,
+        residual_norm=true_norm,
+    )
+
+
+def lanczos(
+    A: Any,
+    v0: Any | None = None,
+    *,
+    steps: int | None = None,
+    tol: float = 1e-13,
+    reorthogonalize: bool = True,
+    target: str = "c",
+) -> LanczosResult:
+    """Symmetric Lanczos tridiagonalization ``A V_k = V_k T_k + beta_k v_{k+1} e_k^T``.
+
+    Uses compiled Loopty ``matvec``, ``dot``, ``axpy``, and (when
+    ``reorthogonalize=True``) ``arnoldi_mgs_step`` kernels to maintain orthonormal
+    basis vectors and compute accurate extreme Ritz eigenpairs.
+    """
+    import numpy as np
+
+    if callable(A):
+        if v0 is None:
+            raise ValueError("v0 must be provided when A is a callable operator")
+        n = int(np.asarray(v0, dtype=np.float64).shape[0])
+    else:
+        A_arr = np.asarray(A, dtype=np.float64)
+        if A_arr.ndim != 2 or A_arr.shape[0] != A_arr.shape[1]:
+            raise ValueError(f"Expected square 2D matrix A, got shape {A_arr.shape}")
+        n = int(A_arr.shape[0])
+
+    if n == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return LanczosResult(
+            alphas=empty,
+            betas=empty,
+            V=np.empty((0, 0), dtype=np.float64),
+            eigenvalues=empty,
+            eigenvectors=np.empty((0, 0), dtype=np.float64),
+            iterations=0,
+        )
+
+    m = n if steps is None else max(1, min(int(steps), n))
+    bk = _KrylovBackend(target=target)
+    apply_A = bk.make_matvec(A)
+
+    if v0 is None:
+        vec = np.ones(n, dtype=np.float64)
+    else:
+        vec = np.ascontiguousarray(v0, dtype=np.float64).copy()
+        if vec.ndim != 1 or vec.shape[0] != n:
+            raise ValueError(f"Expected 1D v0 of length {n}, got shape {vec.shape}")
+    v0_norm = bk.norm(vec)
+    if v0_norm == 0.0:
+        raise ValueError("Starting vector v0 must be nonzero")
+
+    V = np.zeros((m, n), dtype=np.float64)
+    alphas = np.zeros(m, dtype=np.float64)
+    betas = np.zeros(max(0, m - 1), dtype=np.float64)
+    V[0] = vec / v0_norm
+
+    k_done = 0
+    for j in range(m):
+        k_done = j + 1
+        w = apply_A(V[j])
+        if j > 0:
+            w = bk.axpy(-float(betas[j - 1]), V[j - 1], w)
+        alpha_j = bk.dot(V[j], w)
+        alphas[j] = alpha_j
+        w = bk.axpy(-alpha_j, V[j], w)
+
+        if reorthogonalize:
+            h_tmp = np.zeros(m, dtype=np.float64)
+            bk.arnoldi_mgs(V, w, h_tmp, j + 1)
+
+        if j + 1 < m:
+            beta_j = bk.norm(w)
+            if beta_j <= tol:
+                break
+            betas[j] = beta_j
+            V[j + 1] = w / beta_j
+
+    alphas_k = alphas[:k_done].copy()
+    betas_k = betas[: max(0, k_done - 1)].copy()
+    V_k = V[:k_done].copy()
+
+    T = np.diag(alphas_k)
+    if k_done > 1:
+        T = T + np.diag(betas_k, 1) + np.diag(betas_k, -1)
+    evals, evecs_T = np.linalg.eigh(T)
+    ritz_vecs = V_k.T @ evecs_T
+    return LanczosResult(
+        alphas=alphas_k,
+        betas=betas_k,
+        V=V_k,
+        eigenvalues=evals,
+        eigenvectors=ritz_vecs,
+        iterations=k_done,
+    )
+
+
 def _ref_linear_solve(A: Any, b: Any, **_kwargs: Any) -> Any:
     import numpy as np
 
     return np.linalg.solve(
         np.asarray(A, dtype=np.float64), np.asarray(b, dtype=np.float64)
     )
+
+
+def _ref_lanczos_eigs(A: Any, v0: Any | None = None, **_kwargs: Any) -> Any:
+    import numpy as np
+
+    return np.linalg.eigvalsh(np.asarray(A, dtype=np.float64))
 
 
 METHODS: dict[str, Method] = {
@@ -704,6 +929,57 @@ METHODS: dict[str, Method] = {
         schedule_builder=_schedule_krylov_bundle,
         complexity="O(k nnz(A) + k^2 n) flops per restart cycle of length k",
         runner=gmres,
+    ),
+    "minres": Method(
+        name="minres",
+        domain="krylov",
+        summary=(
+            "Minimum Residual (MINRES) solver for symmetric indefinite linear systems."
+        ),
+        kernel=make_krylov_kernels,
+        spec=MethodSpec(
+            lanky_ref="lanky.known.orthogonal_preserves_norm",
+            lanky_fallbacks=("lanky.known.sum_exchange",),
+            preconditions=(
+                "A is symmetric (A = A^T), possibly indefinite, and nonsingular",
+                "b has shape (n,)",
+            ),
+            invariants=(
+                "minimizes Euclidean residual ||b - A x||_2 over x_0 + K_k(A, r_0)",
+                "3-term symmetric Lanczos recurrence with O(n) storage",
+            ),
+        ),
+        reference=_ref_linear_solve,
+        schedule_builder=_schedule_krylov_bundle,
+        complexity="O(k (nnz(A) + 9 n)) flops for k iterations, O(n) memory",
+        runner=minres,
+    ),
+    "lanczos": Method(
+        name="lanczos",
+        domain="krylov",
+        summary=(
+            "Symmetric Lanczos tridiagonalization and extreme Ritz eigenpairs."
+        ),
+        kernel=make_krylov_kernels,
+        spec=MethodSpec(
+            lanky_ref="lanky.known.orthogonal_preserves_norm",
+            lanky_fallbacks=("lanky.known.sum_exchange",),
+            preconditions=(
+                "A is symmetric (A = A^T) of shape (n, n)",
+                "optional starting vector v0 is nonzero of shape (n,)",
+            ),
+            invariants=(
+                "orthonormal Krylov basis: V_k V_k^T = I_k",
+                "tridiagonal projection: V_k A V_k^T = T_k",
+                "Ritz eigenvalues approximate extreme eigenvalues of A",
+            ),
+        ),
+        reference=_ref_lanczos_eigs,
+        schedule_builder=_schedule_krylov_bundle,
+        complexity="O(k (nnz(A) + k n)) flops with reorthogonalization",
+        runner=lambda A, v0=None, *, target="c", **kw: lanczos(
+            A, v0, target=target, **kw
+        ).eigenvalues,
     ),
 }
 
