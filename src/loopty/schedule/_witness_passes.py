@@ -912,12 +912,17 @@ class _ScheduleWitnessMixin:
             if isinstance(storage, str) and storage == "packed" and name in domains
         )
         deriv_facts = self.__dict__.get("_derivation_facts", ())
-        return (
-            *deriv_facts,
-            *rows,
-            *self._facts,
-            *self._float32_facts(),
-            *prec_facts,
-            *pack_facts,
-            *(fact for fact in places if fact is not None),
+        from loopty.verify.decided import as_decided
+
+        return tuple(
+            as_decided(fact)
+            for fact in (
+                *deriv_facts,
+                *rows,
+                *self._facts,
+                *self._float32_facts(),
+                *prec_facts,
+                *pack_facts,
+                *(fact for fact in places if fact is not None),
+            )
         )

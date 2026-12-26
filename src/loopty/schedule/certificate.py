@@ -1619,6 +1619,13 @@ def certify(
     flags: Sequence[str] | str = (),
 ) -> Certified:
     """The certificate of each step of ``schedule``, and what Lean says of it."""
+    from loopty.verify.decided import Claim
+
+    if isinstance(schedule, Claim):
+        raise TypeError(
+            f"{schedule.id} is a Claim, not a Schedule or DecidedFact; "
+            "certify() requires a Schedule"
+        )
     verdicts: list[Verdict] = []
 
     made = []

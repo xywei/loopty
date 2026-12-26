@@ -2540,7 +2540,9 @@ class LIRTargetAdapter:
             lir_kernel = schedule
         elif hasattr(schedule, "term"):
             from loopty.ir.lir import lower_term_to_lir
+            from loopty.verify.decided import check_basis
 
+            check_basis(schedule, checked_by_calls=False)
             lir_kernel = lower_term_to_lir(schedule.term)
         else:
             raise TypeError(

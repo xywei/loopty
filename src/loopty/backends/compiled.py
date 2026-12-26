@@ -3006,7 +3006,10 @@ class PolymorphicCompiled:
         from loopty.verify.decided import held_waivers
 
         # A specialization is built when it is first called.
-        self._waivers = held_waivers() if _waivers is None else _waivers
+        sched_waivers = getattr(schedule, "_waivers", None) or {}
+        self._waivers = (
+            {**held_waivers(), **sched_waivers} if _waivers is None else _waivers
+        )
         self._schedule = schedule
         self._source = schedule._source
         self._target = schedule.target
@@ -3500,7 +3503,10 @@ class AdaptiveCompiled:
         schedule.require_buildable()
         #: What the build rests on that is not proved, and what was waived.
         self.basis = check_basis(schedule, checked_by_calls=True)
-        self._waivers = held_waivers()
+        self._waivers = {
+            **held_waivers(),
+            **(getattr(schedule, "_waivers", None) or {}),
+        }
         if ctx_or_queue is None:
             raise TypeError(
                 f"{schedule!r} runs on an OpenCL device, and a compiled "

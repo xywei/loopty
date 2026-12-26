@@ -267,6 +267,7 @@ class Schedule(
         target: str | None = None,
         sizes: dict[str, int] | None = None,
         *,
+        strict_soundness: bool | None = None,
         _layouts: dict[str, str] | None = None,
         _term: Term | None = None,
         _names_from: Any = None,
@@ -274,11 +275,17 @@ class Schedule(
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
+            if strict_soundness is not None:
+                self._strict_soundness = bool(strict_soundness)
             self._author_namespace = _author_namespace()
             return
         if target is None:
             target = "c"
         self._source = kernel
+        self._waivers: dict[str, str] = {}
+        self._strict_soundness: bool | None = (
+            None if strict_soundness is None else bool(strict_soundness)
+        )
         #: What the steps are taken on again, by retarget() for example. A step such
         #: as batch() makes a source of its own, which has the step already.
         self._first_source = kernel
@@ -509,6 +516,8 @@ class Schedule(
             out = _replaying(out, schedule._steps, schedule._steps_at)
         if schedule._examples is not None:
             out = out.example(**schedule._examples)
+        out._waivers = dict(getattr(schedule, "_waivers", ()))
+        out._strict_soundness = getattr(schedule, "_strict_soundness", None)
         self.__dict__.update(out.__dict__)
 
     @property
@@ -537,6 +546,7 @@ class Schedule(
         other._launch_cache = None
         other._host_launch_cache = None
         other._workgroup_plan = None
+        other._waivers = dict(getattr(self, "_waivers", ()))
         return other
 
     def _draft(self) -> _Draft:
@@ -1156,6 +1166,33 @@ class Schedule(
             return Kept(self.__dict__["_handles"], (name,), name, shown)
         hint = f"; the arrays its math steps keep are {_joined(kept)}" if kept else ""
         raise AttributeError(f"'Schedule' object has no attribute {name!r}{hint}")
+
+    @property
+    def waivers(self) -> Mapping[str, str]:
+        """Undecided facts explicitly waived on this schedule, by fact id."""
+        from types import MappingProxyType
+
+        return MappingProxyType(dict(getattr(self, "_waivers", ())))
+
+    def waive(self, name: str, *, reason: str) -> Schedule:
+        """Accept the undecided fact ``name`` for builds of this schedule.
+
+        Returns a new schedule with the waiver attached so that builds and
+        reports (``compiled().basis``, ``compile_c().basis``, ``basis_of(sched)``)
+        record the accepted fact and its ``reason`` explicitly.
+        """
+        from loopty.verify.decided import waive as _validate_waive
+
+        _validate_waive(name, reason=reason)
+        other = self._clone()
+        other._waivers = {**getattr(self, "_waivers", {}), name: reason}
+        return other
+
+    def strict_soundness(self, enabled: bool = True) -> Schedule:
+        """Return a schedule that refuses (or allows) unwaived undecided builds."""
+        other = self._clone()
+        other._strict_soundness = bool(enabled)
+        return other
 
     def assume(self, condition: Any) -> Schedule:
         """Take ``condition`` of the sizes as given: loopy's ``assume``, checked."""
