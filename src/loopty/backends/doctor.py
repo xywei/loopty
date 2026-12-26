@@ -236,7 +236,7 @@ def advice(tool: Tool) -> str:
     fault = tool.wrong[0].fault
     if tool.kind in fault.kinds:
         if fault.otherwise:
-            return fault.otherwise
+            return known_faults._otherwise_for(fault, tool.name)
         return known_faults._what_to_do(fault, tool.path)
     other = {
         "c": "Set CC to another compiler",

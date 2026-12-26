@@ -32,10 +32,13 @@ from loopty.methods.catalog import (
 _SUBMODULES: frozenset[str] = frozenset(
     {
         "catalog",
+        "fft",
         "krylov",
         "linalg",
         "ml",
+        "ode",
         "parallel",
+        "quadrature",
         "sparse",
         "special",
         "stencil",
@@ -47,12 +50,15 @@ __all__ = [
     "Method",
     "MethodRegistry",
     "MethodSpec",
+    "fft",
     "get_method",
     "krylov",
     "linalg",
     "list_methods",
     "ml",
+    "ode",
     "parallel",
+    "quadrature",
     "register_method",
     "search_methods",
     "sparse",
@@ -75,6 +81,9 @@ def __dir__() -> list[str]:
 
 if TYPE_CHECKING:
     from loopty.methods import (
+        fft as fft,
+    )
+    from loopty.methods import (
         krylov as krylov,
     )
     from loopty.methods import (
@@ -84,7 +93,13 @@ if TYPE_CHECKING:
         ml as ml,
     )
     from loopty.methods import (
+        ode as ode,
+    )
+    from loopty.methods import (
         parallel as parallel,
+    )
+    from loopty.methods import (
+        quadrature as quadrature,
     )
     from loopty.methods import (
         sparse as sparse,
