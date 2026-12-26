@@ -185,6 +185,22 @@ _ANOTHER_DEVICE = (
     "Use target='c', another OpenCL device, or PoCL 7.2: "
     "pip install 'pyopencl[pocl]'."
 )
+_ANOTHER_DEVICE_NO_POCL = "Use target='c' or another OpenCL device."
+
+
+def _is_pocl_72_or_newer(name: str) -> bool:
+    """Whether ``name`` already identifies PoCL 7.2 or a newer release."""
+    match = re.search(r"PoCL\s+(\d+)\.(\d+)", name)
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (7, 2)
+
+
+def _otherwise_for(fault: KnownFault, name: str) -> str:
+    """User guidance for ``fault`` on ``name`` when no workaround flag avoids it."""
+    if fault.otherwise == _ANOTHER_DEVICE and _is_pocl_72_or_newer(name):
+        return _ANOTHER_DEVICE_NO_POCL
+    return fault.otherwise
 
 KNOWN_FAULTS: tuple[KnownFault, ...] = (
     KnownFault(
@@ -841,7 +857,10 @@ def _say_what_did_not_finish(name: str, found: Sequence[Finding]) -> None:
                 "fault. You need to do nothing."
             )
         else:
-            text += f"If it has the fault, it {fault.summary}. {fault.otherwise}"
+            text += (
+                f"If it has the fault, it {fault.summary}. "
+                f"{_otherwise_for(fault, name)}"
+            )
         warnings.warn(
             f"{text} The fault: {_issue(fault)}",
             UncheckedCompiler,
@@ -875,7 +894,7 @@ def flags_that_avoid(
 
 def _what_to_do(fault: KnownFault, cc: str) -> str:
     if fault.otherwise:
-        return fault.otherwise
+        return _otherwise_for(fault, cc)
     other = another_c_compiler(cc)
     if other is None:
         return "Install clang, or another version of GCC, and set CC to its path."

@@ -16,7 +16,7 @@ from loopty.backends.lower import (
     _plain,
 )
 from loopty.ir import idx
-from loopty.ir.term import Stmt, Term, commutes
+from loopty.ir.term import Stmt, Term, commuting_op
 from loopty.schedule.helpers import (
     _HOST_TAGS,
 )
@@ -338,10 +338,11 @@ def _dependences(
 
 
 def _updating(a: Stmt, b: Stmt, array: str, term: Term) -> bool:
-    """Whether ``a`` and ``b`` both update ``array``, in updates that commute."""
+    """Whether ``a`` and ``b`` both update ``array`` with the same commuting op."""
+    op_a = commuting_op(a, term)
     return (
-        commutes(a, term)
-        and commutes(b, term)
+        op_a is not None
+        and op_a == commuting_op(b, term)
         and a.assignee.array == b.assignee.array == array
     )
 

@@ -4305,24 +4305,49 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             assert step is not None
             verdict = isl_oracle.is_bijection_on(step, self._instances)
             step = step.intersect_domain(self._instances)
-        message = (
-            ""
-            if verdict.ok
-            else f"{text} illegal: the reindexing is not a bijection on the "
-            f"instances of {self._term.name}; {verdict.detail}"
-        )
+        bijective_unproved = bool(verdict.unproved)
+        if verdict.ok:
+            bijective_status = "decided"
+            message = ""
+            bijective_extra: dict[str, Any] | None = None
+        elif bijective_unproved:
+            from loopty.verify.decided import CAUSE, Cause
+
+            bijective_status = "undecided"
+            quota_reason = verdict.reason or verdict.detail
+            message = (
+                f"{text} undecided: could not decide whether the reindexing is a "
+                f"bijection on the instances of {self._term.name} within the isl "
+                f"operation quota ({quota_reason})"
+            )
+            bijective_extra = {
+                "unproved": True,
+                "quota_exceeded": True,
+                CAUSE: Cause.TIME_LIMIT.value,
+            }
+        else:
+            bijective_status = "refuted"
+            message = (
+                f"{text} illegal: the reindexing is not a bijection on the "
+                f"instances of {self._term.name}; {verdict.detail}"
+            )
+            bijective_extra = None
         facts.append(
             self._fact(
                 "bijective",
                 f"{text} renames the instances of {self._term.name} one for one",
-                status="decided" if verdict.ok else "refuted",
+                status=bijective_status,
                 witness=verdict.witness,
                 detail=verdict.detail,
                 step=recipe,
                 reason=message,
                 term=Cast(
-                    self._first(), records, "bijective", refuted=verdict.ok is False
+                    self._first(),
+                    records,
+                    "bijective",
+                    refuted=bijective_status == "refuted",
                 ),
+                extra_provenance=bijective_extra,
             )
         )
         if not verdict.ok:
@@ -4352,13 +4377,33 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         )
         # Attribution costs one isl question per dependence, and is only needed
         # to explain a refusal, so it is asked only when there is one to explain.
-        bad = None if overall.ok else self._first_violation(schedule, deps)
+        monotone_unproved = bool(overall.unproved)
+        bad = (
+            None
+            if overall.ok or monotone_unproved
+            else self._first_violation(schedule, deps)
+        )
         refused = bad is not None or not overall.ok
         refusal = None if bad is None else (bad[0], bad[1])
         witness = overall.witness if bad is None else bad[1]
         detail = overall.detail if bad is None else bad[2]
+        monotone_extra: dict[str, Any] | None = None
         if bad is not None:
             message = self._render_violation(text, *bad, step=recipe[0])
+        elif monotone_unproved:
+            from loopty.verify.decided import CAUSE, Cause
+
+            quota_reason = overall.reason or overall.detail
+            message = (
+                f"{text} undecided: could not decide whether the order after {text} "
+                f"preserves the dependences of {self._term.name} within the isl "
+                f"operation quota ({quota_reason})"
+            )
+            monotone_extra = {
+                "unproved": True,
+                "quota_exceeded": True,
+                CAUSE: Cause.TIME_LIMIT.value,
+            }
         elif refused:
             message = f"{text} illegal: {overall.detail}"
         else:
@@ -4383,12 +4428,19 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
             fence = self._exchange_fact(arrays, text, recipe, self._assumption_ids)
             facts.append(fence)
             support = (*support, fence.id)
+        monotone_status = (
+            "undecided"
+            if monotone_unproved
+            else "refuted"
+            if refused
+            else "decided"
+        )
         facts.append(
             self._fact(
                 "monotone",
                 f"the order after {text} runs every dependence of "
                 f"{self._term.name} forward{within}",
-                status="refuted" if refused else "decided",
+                status=monotone_status,
                 witness=witness,
                 detail=detail,
                 step=recipe,
@@ -4399,8 +4451,9 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                     records,
                     "monotone",
                     refusal=refusal,
-                    refuted=refused,
+                    refuted=monotone_status == "refuted",
                 ),
+                extra_provenance=monotone_extra,
             )
         )
         if refused:
@@ -5016,7 +5069,7 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         def backwards() -> Iterator[tuple[_Dep, isl.Map, str]]:
             for dep in self._deps if deps is None else deps:
                 verdict = isl_oracle.is_monotone(schedule, dep.relation)
-                if not verdict.ok:
+                if not verdict.ok and not verdict.unproved:
                     yield dep, self._violating(schedule, dep), verdict.detail
 
         return self._first_named(backwards())
@@ -5776,10 +5829,12 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         about: str = "",
         rests_on: tuple[str, ...] = (),
         term: Any = None,
+        extra_provenance: Mapping[str, Any] | None = None,
     ) -> Any:
         """One ledger entry for one question about one step."""
         from lanky.ledger import Fact, Status
 
+        is_undecided = status in ("assumed", "undecided")
         provenance: dict[str, Any] = {
             "oracle": oracle,
             "detail": detail,
@@ -5788,13 +5843,15 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
         }
         if witness:
             provenance["witness"] = witness
-        if status in ("refuted", "assumed"):
+        if status == "refuted" or is_undecided:
             provenance["reason"] = reason or detail
+        if extra_provenance:
+            provenance.update(extra_provenance)
         suffix = f":{about}" if about else ""
         if kind in ("bijective", "monotone"):
             # decided where the sizes are as assumed (see assume)
             rests_on = (*rests_on, *self._assumption_ids)
-        return Fact(
+        fact = Fact(
             # what a step means is the same on every target, and a schedule
             # retargeted shares those facts; what the target builds is not
             id=self._fact_id(
@@ -5810,15 +5867,20 @@ class Schedule(_ScheduleStorageMixin, _ScheduleTermMixin):
                 Status.REFUTED
                 if status == "refuted"
                 else Status.ASSUMED
-                if status == "assumed"
+                if is_undecided
                 else Status.DECIDED
             ),
-            decided_by=None if status == "assumed" else oracle,
+            decided_by=None if is_undecided else oracle,
             provenance=provenance,
             where=_called_at() or self._kernel_where(),
             owner=self._term.name,
             rests_on=rests_on,
         )
+        if status == "undecided":
+            from loopty.verify.decided import as_decided
+
+            return as_decided(fact)
+        return fact
 
     def facts(self) -> tuple:
         """Facts of the steps taken so far: term steps' rows, casts', and precision."""
