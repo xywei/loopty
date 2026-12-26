@@ -27,6 +27,7 @@ _SUBMODULES = frozenset(
         "precompute",
         "private_axes",
         "quantize",
+        "recipes",
         "records",
         "rewrites",
         "ring_buffer",
