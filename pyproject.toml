@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "loopty"
-version = "0.16.2"
+version = "0.17.0"
 description = "Pythonic HPC. Typed numerical kernels and checked schedules."
 readme = "README.md"
 license = "MIT"
@@ -65,10 +65,9 @@ dependencies = [
     # A plugin of lanky's, through the entry points below. Resolved from PyPI
     # (a development checkout may override with `uv pip install -e ../lanky` or
     # an uncommitted uv.toml).
-    # 0.12.0 is the first with `lanky check --table`, `reversed(Fin[4])`, a
-    # decision for polynomials close to exp, cos and sin, and
-    # `lanky.known.downward_recurrence_start` and `rows_covered_once`.
-    "lanky>=0.12.0",
+    # 0.13.0 adds `lanky.egraph`, `lanky.traits`, `lanky.visitor`, `lanky.algebra`,
+    # `lanky.diagnose`, and `lanky.intervals.certify_polynomial_approximation`.
+    "lanky>=0.13.0",
 ]
 
 [project.optional-dependencies]

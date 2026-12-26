@@ -13,7 +13,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 from typing import Any as _TypingAny
 
-__version__ = "0.16.2"
+__version__ = "0.17.0"
 
 #: When this process imported loopty, on the clock file times are kept in.
 #: A source file changed after it may not be the code the process runs,
@@ -166,7 +166,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
 }
 
 #: Release at which legacy shims (``_MOVED`` and ``_DEPRECATED_EXPORTS``) are removed.
-_MOVED_UNTIL = "0.17.0"
+_MOVED_UNTIL = "0.18.0"
 
 #: Deprecated/removed relics kept importable until ``_MOVED_UNTIL`` with a
 #: ``DeprecationWarning`` on access; omitted from ``__all__``.

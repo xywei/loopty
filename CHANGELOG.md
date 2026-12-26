@@ -6,6 +6,139 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-26
+
+### Added
+
+#### Soundness, Proof Certificates, and Static Checks
+
+- **Soundness S2: `Claim` vs. `DecidedFact` gates, `Schedule.waive`, and `strict_soundness`**
+  (#748, #989): compilation and emission gates distinguish unsettled `Claim` objects from
+  `DecidedFact` evidence, enforce `0 refuted` / `0 open` obligations under
+  `Schedule(..., strict_soundness=True)` or `LOOPTY_STRICT=1`, and require explicit scoped
+  waivers (`Schedule.waive(...)` / `waive(...)`) for any unproved obligation.
+- **All-size Lean 4.29.1 L2 schedule certificates for `contract`, `rename`, `batch`, and `atomic`**
+  (#752, #991): extended `verified/Remap.lean`, `verified/Batch.lean`, `verified/Certificate.lean`,
+  and `Schedule.certify()` so loop contraction, storage renaming, batching, and atomic
+  reductions emit **Lean-proved** symbolic all-size equivalence certificates (exact arithmetic
+  where reduction order changes).
+- **Zero-`loopy` Proof L3 C99 readback checker** (#995): `loopty.verify.c_readback` parses
+  generated C99 back into a structural AST and compares loop bounds, array accesses, and
+  operations against the lowered schedule, attaching **readback-checked** evidence to
+  `Schedule.certify()`.
+- **Value vs. storage-reuse dependence separation & Lean rounding bounds in `certify()`**
+  (#828, #755, #969): dependence analysis separates true mathematical value-flow dependences
+  from mutable storage-reuse dependences (**ISL-decided**), and `Schedule.certify()` reports
+  **Lean-proved** rounding bounds alongside exact-arithmetic reorder certificates.
+- **MPI halo-width, carried-dependence, and attention `window_size` soundness checks**
+  (#992, #994): `Schedule.distribute_mpi` rejects under-provisioned halo widths and
+  loop-carried dependences across rank boundaries (**ISL-decided**), and streamed-attention
+  lowering rejects inconsistent or out-of-range `window_size` schedules.
+
+#### Zero-`loopy` 3-Dialect IR (`Term -> Schedule -> LIR`) and Flagship Performance
+
+- **Hash-consed `TermArena` and structured `LIR` dialect** (#973): introduced a flat
+  struct-of-arrays `TermArena` for O(1) structural sharing/CSE and a structured imperative
+  `LIR` dialect (`verify_lir()` structurally checked) with a direct zero-`loopy` C99 emitter.
+- **`Backend` / `TargetCaps` protocol and `BackendRegistry`** (#972): declarative backend
+  capabilities (`address_spaces`, `simd_widths`, `host_callable`, hardware models) replacing
+  ad-hoc target string dispatch outside `backends/`.
+- **Declarative `OpTrait` registry, canonical IR visitors, and import-DAG ratchet** (#974):
+  bitflag operation traits (`PURE`, `COMMUTATIVE`, `ASSOCIATIVE`, `AFFINE`, `REDUCTION`, etc.),
+  unified `TermVisitor` / `TermRewriter` / `TermFolder`, and automated downward-DAG import
+  layering tests.
+- **Multi-target zero-`loopy` LIR emitters** (#980): direct LIR lowering to C99, OpenCL C,
+  CUDA C, and WebAssembly C without routing through `loopy` or regex-rewriting C text.
+- **Soundness-gated transformed `Schedule -> LIR -> C99` lowering** (#993): lowers checked
+  polyhedral schedules (`tile`, `split`, `interchange`, `fuse`, `unroll`, `simd`, `parallel`,
+  `expand_reduction`) directly from `Schedule` to `LIR` and C99 under S2 (`0 open`, `0 refuted`)
+  and **Lean-proved** L2 certificates. On the 3D 7-point stencil flagship benchmark
+  (`examples/flagship_checked_stencil_lir.py`), the lowered kernel is **numerically tested**
+  against NumPy/SciPy and achieves `11.3×–18.2×` speedup over NumPy/SciPy.
+- **Generic LIR 2D register-accumulator hoisting, `cache_private` lowering, and `__restrict__` C99 emission**
+  (#996): generic full-tile specialization, 2D register-accumulator promotion, and contiguous
+  L1d `cache_private` panel lowering in `LIR` with zero hand-written C templates. On dense FP64
+  GEMM (`examples/flagship_checked_gemm_lir.py`), the **Lean-proved** (loop/reduction transforms)
+  + **ISL-decided** (`cache_private`) + **numerically tested** (`max_abs_err < 1e-12`) kernel
+  reaches `65%–102.5%` of OpenBLAS FP64 throughput on matched thread counts.
+
+#### Numerical Methods Catalogue, E-Graph, RSI, MPI, and Modularity
+
+- **`loopty.methods` numerical methods catalogue** (#977, #986): browsable catalogue of
+  schedulable `@kernel` / `@program` realizations cross-linked to `lanky` specifications across
+  10 domains (`krylov`, `linalg`, `sparse`, `fft`, `parallel`, `stencil`, `special`, `ode`,
+  `quadrature`, `ml`), each **numerically tested** against reference implementations.
+- **Proof-carrying E-graph algebraic optimizer** (#979): bridges `TermArena` and `lanky.egraph`
+  (`lanky>=0.13.0`) for bounded equality saturation with proof-certificate extraction and
+  verification.
+- **4-tier proof-carrying RSI micro-optimizer loop** (#988): couples Tier-0 arena/E-graph cost
+  screening, Tier-1 **ISL-decided** legality checks, Tier-2 compiled benchmarking, and Tier-3
+  proof receipts (`lanky.egraph.EquivalenceProof` / fallback receipts).
+- **2D/3D Cartesian MPI domain decomposition, multi-axis halos, and collectives** (#983):
+  multi-dimensional Cartesian rank grids, multi-axis **ISL-decided** interior/boundary/ghost
+  partitions, `allgather_mpi`, `broadcast_mpi`, `subcomm_allreduce_mpi`, and deterministic
+  `LoopbackMPIComm` testing.
+- **Exact rational interval certification delegated to `lanky.intervals`** (#984): polynomial
+  approximation and Horner/Estrin rounding bounds delegate to `lanky.intervals` 128-bit
+  outward-rounded rational arithmetic.
+- **`int64` CSR `row_ptr`, hardware budget gate, recurrence/approx completions, and integral identity**
+  (#968): 64-bit CSR row pointers for large sparse graphs, hardware resource budget enforcement,
+  and expanded recurrence/approximation regimes.
+
+### Changed
+
+- **Modular package decomposition** (#981, #982, #987):
+  - Decomposed `Schedule` (`src/loopty/schedule/schedule.py`) into 5 pass mixins behind a lazy
+    facade (`_loop_passes`, `_parallel_passes`, `_compile_passes`, `_commit_passes`,
+    `_witness_passes`), keeping bare `import loopty` lazy and fast (#975, #987).
+  - Reconciled top-level exports in `src/loopty/__init__.py` into explicit disjoint
+    `_CORE_EXPORTS` (matching `__all__`, ≤100), `_COMPAT_EXPORTS`, and `_DEPRECATED_EXPORTS`.
+    Legacy `_MOVED` module paths, `Scratch`, and `when` shims remain importable with
+    `DeprecationWarning` and are scheduled for removal in `0.18.0`.
+  - Split `verify/precision.py` into `loopty.verify.precision.*` and `diagnose.py` into
+    `loopty.diagnose.*` (#981).
+  - Split `loopty.stdlib` into `loopty.methods.*`, `loopty.schedule.recipes.*`, and
+    `loopty.runtime.*`, keeping `loopty.stdlib.*` compatibility shims (#982).
+- **Minimum `lanky` version bumped to `lanky>=0.13.0`** for `lanky.egraph`, `lanky.traits`,
+  `lanky.visitor`, `lanky.algebra`, `lanky.diagnose`, and `lanky.intervals`.
+
+### Fixed
+
+- **Soundness: mixed-operator commuting updates on the same cell** (#966, #975): updates
+  targeting the same cell commute only when they share the same reduction operator; mixed
+  updates (e.g., `+=` and `atomic_max`) now carry dependences (**ISL-decided**) and refuse
+  illegal reorderings and parallelization.
+- **ISL operation quota exhaustion reported as `UNDECIDED`, not `REFUTED`** (#958, #975):
+  `bijective`/`monotone` quota hits record `Outcome.UNDECIDED` (`Cause.TIME_LIMIT`) with
+  `quota_exceeded=True` and `LOOPTY_ISL_MAX_OPS` guidance.
+- **Unroll empty-lane lowering, sliding-window hull hang, Wasm IR recognition/gen4 size, and
+  streamed-attention Lean bounds** (#970).
+- **PoCL 7.2+ known-fault diagnostic hint** (#985, #986): `flags_that_avoid` and
+  `loopty doctor` no longer advise upgrading to PoCL 7.2 when already on PoCL 7.2+.
+
+## [0.16.3] - 2026-12-26
+
+### Fixed
+
+- **Soundness: mixed-operator commuting updates on the same cell** (#966): updates
+  targeting the same array element now commute only when they use the same operator
+  (`"sum"` for `+=`/`-=`, `"min"`, `"max"`, or `"or"`). Mixed updates such as `+=`
+  and `atomic_max` on the same cell now carry dependences and refuse illegal loop
+  interchanges and parallelization instead of silently miscompiling.
+- **ISL operation quota exhaustion reported as `UNDECIDED`, not `REFUTED`** (#958):
+  when `bijective` or `monotone` schedule checks hit the ISL operation quota, the
+  refusal fact is recorded as `Outcome.UNDECIDED` (`Cause.TIME_LIMIT`) with
+  `quota_exceeded=True` and actionable `LOOPTY_ISL_MAX_OPS` guidance rather than
+  claiming the schedule is mathematically refuted.
+- **PoCL 7.2+ known-fault diagnostic hint** (#985): when a known OpenCL compiler
+  fault fires on PoCL 7.2 or newer, `flags_that_avoid` and `loopty doctor` no longer
+  recommend upgrading to PoCL 7.2.
+
+### Documentation
+
+- **Zenodo concept DOI** (#978): added the permanent Zenodo concept DOI
+  (`10.5281/zenodo.25638406`) to `CITATION.cff` and `README.md`.
+
 ## [0.16.2] - 2026-12-25
 
 ### Added

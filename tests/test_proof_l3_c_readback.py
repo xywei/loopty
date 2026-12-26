@@ -586,7 +586,9 @@ def test_tamper_11_altered_guard_and_dropped_const_qualifier_refused() -> None:
     assert any("[operator]" in m for m in rep_guard.mismatches)
 
     # Dropped const qualifier on readonly input u
-    no_const = _must_replace(clean_s, "const double *restrict u", "double *restrict u")
+    no_const = _must_replace(
+        clean_s, "const double *__restrict__ u", "double *__restrict__ u"
+    )
     rep_const = verify_c_readback(lir_s, no_const)
     assert rep_const.refused, str(rep_const)
     assert any("[signature]" in m for m in rep_const.mismatches)
