@@ -949,18 +949,35 @@ class _ScheduleCompileMixin:
         return rename_schedule(self, array, along=along, name=name)
 
     def certify(
-        self, *, timeout: float = 600, flags: Sequence[str] = ()
+        self,
+        *,
+        timeout: float = 600,
+        flags: Sequence[str] = (),
+        read_back: bool = True,
+        c_code: str | None = None,
+        read_back_backend: str = "auto",
     ) -> Any:
-        """What Lean proves of this schedule for all sizes, one verdict a step.
+        """What Lean proves of this schedule for all sizes, plus Proof L3 C99 readback.
 
         Nothing else calls this, so a build does not wait for Lean. ``flags``
         names any extra compiler flags (such as ``"-ffast-math"``) so rounding
-        bounds can report when a flag breaks the standard rounding model. See
+        bounds can report when a flag breaks the standard rounding model. When
+        ``read_back`` is True (the default), ``Certified.c_readback`` carries a
+        separate :class:`~loopty.verify.c_readback.CReadbackReport` labelled
+        ``"readback-checked"`` / ``"refused"`` / ``"not read back"`` so users
+        can distinguish readback evidence from Lean proofs. See
         :mod:`loopty.schedule.certificate`.
         """
         from loopty.schedule.certificate import certify
 
-        return certify(self, timeout=timeout, flags=flags)
+        return certify(
+            self,
+            timeout=timeout,
+            flags=flags,
+            read_back=read_back,
+            c_code=c_code,
+            read_back_backend=read_back_backend,
+        )
 
     def roofline(
         self,

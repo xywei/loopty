@@ -1589,18 +1589,40 @@ TRUSTED = (
 
 @dataclass(frozen=True)
 class Certified:
-    """The verdicts on a schedule: one for each step that made a new kernel, and one
-    for all the steps on the loops of the last."""
+    """The verdicts on a schedule: one for each step that made a new kernel, one
+    for all the steps on the loops of the last, optional Lean rounding bounds,
+    and an explicit separate C99 readback evidence report (Proof L3)."""
 
     name: str
     sizes: tuple[str, ...]
     steps: tuple[Verdict, ...]
     rounding_bounds: tuple[RoundingBound, ...] = ()
+    c_readback: Any = None
 
     @property
     def certified(self) -> bool:
         """Whether Lean proved every step."""
         return all(step.certified for step in self.steps)
+
+    @property
+    def c_readback_checked(self) -> bool:
+        """Whether emitted C99 was read back and verified against the schedule."""
+        return self.c_readback is not None and bool(self.c_readback.accepted)
+
+    @property
+    def evidence(self) -> dict[str, str]:
+        """Explicit evidence labels separating Lean proofs from C99 readback."""
+        if not self.steps:
+            lean_label = "no-steps"
+        elif self.certified:
+            lean_label = "Lean-proved"
+        else:
+            lean_label = "not certified"
+        if self.c_readback is None:
+            rb_label = "skipped"
+        else:
+            rb_label = str(self.c_readback.evidence_label)
+        return {"lean": lean_label, "c_readback": rb_label}
 
     @property
     def certificate(self) -> Certificate | None:
@@ -1619,16 +1641,101 @@ class Certified:
         ]
         for bound in extra_bounds:
             said.append(f"  {bound}")
+        if self.c_readback is not None:
+            said.append(f"  {self.c_readback}")
         if not self.steps:
             said.append("  no step was taken")
         elif self.certified:
             moves = [x for step in self.steps for x in step.certificate.moves]
             alike = dict.fromkeys(x.array for x in moves if not x.exact)
-            said.append(f"  Not proved, but trusted: {TRUSTED}" + "".join(
+            if self.c_readback_checked:
+                trusted_note = (
+                    "the Lean programs say what the kernel and its schedule mean; "
+                    "generated C was readback-checked (not Lean-proved)"
+                )
+            else:
+                trusted_note = TRUSTED
+            said.append(f"  Not proved, but trusted: {trusted_note}" + "".join(
                 f", and the old sum in {array} was added up in the type of {array}"
                 for array in alike
             ) + ".")
         return "\n".join(said)
+
+
+def _run_c_readback_for_schedule(
+    schedule: Schedule,
+    *,
+    has_schedule_transforms: bool,
+    c_code: str | None = None,
+    backend: str = "auto",
+) -> Any:
+    """Run Proof L3 C99 readback for ``schedule`` with explicit evidence labels."""
+    from loopty.verify.c_readback import (
+        CReadbackReport,
+        report_from_legacy_read_back,
+        verify_c_readback,
+    )
+
+    name = schedule._term.name
+    target = getattr(schedule, "target", "c")
+    if isinstance(target, str) and target not in ("c", "c-source"):
+        return CReadbackReport(
+            name=name,
+            verdict="not read back",
+            evidence_label="not read back",
+            backend=target,
+            reason=f"target is {target!r}, not C",
+            not_read_construct=f"non-C target {target}",
+        )
+
+    if backend not in ("auto", "lir", "loopy"):
+        raise ValueError(
+            f"certify(read_back_backend={backend!r}): "
+            "expected 'auto', 'lir', or 'loopy'"
+        )
+
+    if backend == "lir":
+        if has_schedule_transforms:
+            try:
+                from loopty.backends.lir_lower import lower_schedule_to_lir
+
+                lir_kernel = lower_schedule_to_lir(schedule, check_soundness=False)
+            except Exception as exc:
+                return CReadbackReport(
+                    name=name,
+                    verdict="not read back",
+                    evidence_label="not read back",
+                    backend="lir-c99",
+                    reason=f"cannot lower transformed schedule to LIR C99: {exc}",
+                    not_read_construct=type(exc).__name__,
+                )
+            return verify_c_readback(lir_kernel, code=c_code)
+        return verify_c_readback(schedule._term, code=c_code)
+
+    if backend == "auto" and not has_schedule_transforms:
+        # Prefer zero-loopy LIR C99 readback on untransformed C schedules unless
+        # caller explicitly passed loopy-style C text or LIR cannot lower the term.
+        lir_report = verify_c_readback(schedule._term, code=c_code)
+        if lir_report.accepted or lir_report.refused:
+            return lir_report
+        # Fall through to loopy readback if available (e.g. CSR/complex/loopy C).
+
+    try:
+        from loopty.verify.read_back import read_back as legacy_read_back
+
+        rb = legacy_read_back(schedule, code=c_code)
+    except Exception as exc:
+        if backend == "auto" and not has_schedule_transforms:
+            return verify_c_readback(schedule._term, code=c_code)
+        return CReadbackReport(
+            name=name,
+            verdict="not read back",
+            evidence_label="not read back",
+            backend="loopy-c99",
+            reason=f"C readback unavailable: {exc}",
+            not_read_construct=type(exc).__name__,
+        )
+    return report_from_legacy_read_back(rb)
 
 
 def certify(
@@ -1636,6 +1743,9 @@ def certify(
     *,
     timeout: float = 600,
     flags: Sequence[str] | str = (),
+    read_back: bool = True,
+    c_code: str | None = None,
+    read_back_backend: str = "auto",
 ) -> Certified:
     """The certificate of each step of ``schedule``, and what Lean says of it."""
     from loopty.verify.decided import Claim
@@ -1843,11 +1953,21 @@ def certify(
     ]
     if extra_arrays:
         all_bounds.extend(_rounding_bounds_for(origin_term, extra_arrays, flags))
+    c_readback_report: Any = None
+    if read_back:
+        has_transforms = bool(every) or bool(schedule._gone) or bool(schedule._windows)
+        c_readback_report = _run_c_readback_for_schedule(
+            schedule,
+            has_schedule_transforms=has_transforms,
+            c_code=c_code,
+            backend=read_back_backend,
+        )
     return Certified(
         schedule._term.name,
         tuple(schedule._term.sizes),
         tuple(verdicts),
         rounding_bounds=tuple(all_bounds),
+        c_readback=c_readback_report,
     )
 
 
