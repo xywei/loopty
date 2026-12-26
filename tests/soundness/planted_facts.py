@@ -161,6 +161,31 @@ def _chunks(wrong: bool) -> list:
     return [verify_partition([ChunkSpec(0, 0, 40), ChunkSpec(1, middle, 70)], 70)]
 
 
+def _mpi_halo(wrong: bool) -> list:
+    from loopty import Schedule
+    from loopty.verify.mpi_halo import check_mpi_halo_soundness
+
+    knl = load(
+        "@kernel\n"
+        "def stencil(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
+        "    for i in y.dom:\n"
+        "        if (i >= 2) & (i + 2 < n):\n"
+        "            y[i] = x[i - 2] + x[i] + x[i + 2]\n"
+        "        else:\n"
+        "            y[i] = x[i]\n"
+    )
+    halo = (1, 1) if wrong else (2, 2)
+    res = check_mpi_halo_soundness(
+        Schedule(knl),
+        axes=(0,),
+        halos=(halo,),
+        periodics=(False,),
+        owner="mpi:stencil",
+    )
+    assert res is not None
+    return [res.primary_fact]
+
+
 def _mpi_domain_partition(wrong: bool) -> list:
     from loopty.pipeline.mpi import compute_halo_regions
 
@@ -474,6 +499,7 @@ PLANTED: dict[str, Case] = {
     "monotone": _of_step("affine"),
     "mpi-csr-halo-partition": _mpi_csr_halo_partition,
     "mpi-domain-partition": _mpi_domain_partition,
+    "mpi-halo": _mpi_halo,
     "mpi-nd-domain-partition": _mpi_nd_domain_partition,
     "no-clobber": _of_step("contract"),
     "nonempty": _of_kernel(

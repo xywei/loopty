@@ -1095,29 +1095,36 @@ def _make_nd_partition_fact(
     statement: str,
     decided_by: str,
     provenance: dict[str, Any],
+    status: Any = None,
+    rests_on: tuple[str, ...] = (),
 ) -> Any:
     try:
         from lanky.ledger import Fact, Status, fact_id
+
+        from loopty.verify.decided import as_decided
     except ImportError:
         return _LocalNDFact(
             id=f"mpi-nd-domain-partition:{owner}:{detail}",
             kind="mpi-nd-domain-partition",
             statement=statement,
             term=None,
-            status="DECIDED",
+            status="DECIDED" if status is None else str(status),
             decided_by=decided_by,
             provenance=provenance,
             owner=owner,
         )
-    return Fact(
-        id=fact_id("mpi-nd-domain-partition", owner, detail=detail),
-        kind="mpi-nd-domain-partition",
-        statement=statement,
-        term=None,
-        status=Status.DECIDED,
-        decided_by=decided_by,
-        provenance=provenance,
-        owner=owner,
+    return as_decided(
+        Fact(
+            id=fact_id("mpi-nd-domain-partition", owner, detail=detail),
+            kind="mpi-nd-domain-partition",
+            statement=statement,
+            term=None,
+            status=Status.DECIDED if status is None else status,
+            decided_by=decided_by,
+            provenance=provenance,
+            owner=owner,
+            rests_on=rests_on,
+        )
     )
 
 
@@ -1131,6 +1138,10 @@ def verify_partition_nd(
     owner: str = "mpi_nd_partition",
     use_isl: bool = True,
     schedule: Any = None,
+    distributed_inputs: Sequence[str] | None = None,
+    halo_inputs: Sequence[str] | None = None,
+    distributed_outputs: Sequence[str] | None = None,
+    reduce_op: str | None = None,
 ) -> Any:
     """Statically verify an $N$-D MPI brick partition with ISL.
 
@@ -1146,11 +1157,17 @@ def verify_partition_nd(
          ``owned U received_ghosts U local_periodic_copies``.
       5. All face/edge/corner sends and receives respect peer ownership and
          match 1-to-1 by ``(src, dst, tag, global_box)``.
-      6. If ``schedule`` is supplied, also runs ``decided_facts(term)`` and
-         asserts ``0 Status.REFUTED``.
+      6. If ``schedule`` is supplied, also runs ``decided_facts(term)`` (0
+         ``Status.REFUTED``) AND verifies kernel reads, corner reads, and
+         loop-carried dependences along every split axis via
+         :func:`loopty.verify.mpi_halo.check_mpi_halo_soundness`.
 
-    Returns a ``lanky.ledger.Fact`` of kind ``'mpi-nd-domain-partition'`` with
-    ``status == Status.DECIDED``.
+    Returns a :class:`~loopty.verify.decided.DecidedFact` (subclass of
+    ``lanky.ledger.Fact``) of kind ``'mpi-nd-domain-partition'`` with
+    ``status == Status.DECIDED`` when proved (or when ``schedule`` is omitted),
+    or ``status == Status.ASSUMED`` (``outcome == Outcome.UNDECIDED``,
+    ``cause == Cause.NOT_AFFINE``) when a kernel subscript along a split axis
+    is non-affine.
     """
     if isinstance(decomposition, DomainDecompositionND):
         subdomains = decomposition.subdomains
@@ -1206,9 +1223,15 @@ def verify_partition_nd(
 
     kernel_refuted = 0
     kernel_decided = 0
+    halo_res = None
+    fact_status: Any = None
+    fact_rests_on: tuple[str, ...] = ()
+    extra_prov: dict[str, Any] = {}
     if schedule is not None:
         from lanky.ledger import Status
 
+        from loopty.verify.decided import CAUSE, Cause
+        from loopty.verify.mpi_halo import check_mpi_halo_soundness
         from loopty.verify.typing import decided_facts
 
         term = getattr(schedule, "_term", getattr(schedule, "term", schedule))
@@ -1222,18 +1245,73 @@ def verify_partition_nd(
                 f"schedule kernel has {kernel_refuted} REFUTED ISL fact(s): {msgs}"
             )
 
+        split_axes = tuple(d for d in range(len(g_shape)) if p_grid.dims[d] > 1)
+        kname = getattr(term, "name", None)
+        halo_owner = f"mpi_nd:{kname}" if kname else owner
+        halo_res = check_mpi_halo_soundness(
+            schedule,
+            axes=split_axes,
+            halos=tuple(h_nd[d] for d in split_axes),
+            periodics=tuple(p_grid.periodic[d] for d in split_axes),
+            owner=halo_owner,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            reduce_op=reduce_op,
+            include_corners=inc_corners,
+        )
+        if halo_res is not None:
+            if halo_res.is_refuted:
+                raise MPIPartitionError(halo_res.refusal_message())
+            if halo_res.is_undecided:
+                fact_status = Status.ASSUMED
+                fact_rests_on = (halo_res.primary_fact.id,)
+                extra_prov.update(
+                    {
+                        CAUSE: Cause.NOT_AFFINE.value,
+                        "reason": halo_res.primary_fact.provenance.get("reason", ""),
+                        "halo_sufficiency": "assumed",
+                        "halo_fact_id": halo_res.primary_fact.id,
+                        "carried_dependence": False,
+                        "non_affine_reads": halo_res.primary_fact.provenance.get(
+                            "non_affine_reads", ()
+                        ),
+                    }
+                )
+            else:
+                fact_status = Status.DECIDED
+                fact_rests_on = (halo_res.primary_fact.id,)
+                extra_prov.update(
+                    {
+                        "halo_sufficiency": "proved",
+                        "halo_fact_id": halo_res.primary_fact.id,
+                        "required_halos": halo_res.required_halos,
+                        "carried_dependence": False,
+                    }
+                )
+
     verifier = "isl" if used_isl else "box_arithmetic"
+    is_assumed = halo_res is not None and halo_res.is_undecided
+    stmt_text = (
+        f"{owner}: {p_grid.size} ranks on grid {p_grid.dims} bijectively "
+        f"partition {g_shape} with halo {h_nd} assumed sufficient "
+        "(non-affine kernel subscript)"
+        if is_assumed
+        else (
+            f"{owner}: {p_grid.size} ranks on grid {p_grid.dims} bijectively "
+            f"partition {g_shape} with verified N-D overlap safety and ghost coverage"
+        )
+    )
     return _make_nd_partition_fact(
         owner=owner,
         detail=(
             f"shape={g_shape}:grid={p_grid.dims}:halo={h_nd}:"
             f"per={tuple(int(x) for x in p_grid.periodic)}:corners={int(inc_corners)}"
         ),
-        statement=(
-            f"{owner}: {p_grid.size} ranks on grid {p_grid.dims} bijectively "
-            f"partition {g_shape} with verified N-D overlap safety and ghost coverage"
-        ),
-        decided_by=verifier,
+        statement=stmt_text,
+        decided_by="" if is_assumed else verifier,
+        status=fact_status,
+        rests_on=fact_rests_on,
         provenance={
             "global_shape": g_shape,
             "grid_dims": p_grid.dims,
@@ -1248,6 +1326,7 @@ def verify_partition_nd(
             "boundary_ghost_complete": True,
             "kernel_facts_decided": kernel_decided,
             "kernel_facts_refuted": kernel_refuted,
+            **extra_prov,
         },
     )
 
@@ -1587,7 +1666,14 @@ class DomainDecompositionND(Sequence[RankSubdomainND]):
         raise MPIPartitionError(f"coordinate {pt} is not owned by any rank")
 
     def verify_partition_nd(
-        self, *, use_isl: bool | None = None, schedule: Any = None
+        self,
+        *,
+        use_isl: bool | None = None,
+        schedule: Any = None,
+        distributed_inputs: Sequence[str] | None = None,
+        halo_inputs: Sequence[str] | None = None,
+        distributed_outputs: Sequence[str] | None = None,
+        reduce_op: str | None = None,
     ) -> Any:
         """Re-verify this $N$-D decomposition (and optionally a Loopty ``Schedule``)."""
         return verify_partition_nd(
@@ -1595,6 +1681,10 @@ class DomainDecompositionND(Sequence[RankSubdomainND]):
             owner=self._owner,
             use_isl=self._use_isl if use_isl is None else bool(use_isl),
             schedule=schedule,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            reduce_op=reduce_op,
         )
 
 
@@ -1986,6 +2076,55 @@ class HaloExchangeND:
                 self._runner_cache[key] = cached
         return cached
 
+    def _check_schedule_halo(
+        self,
+        schedule: Any,
+        *,
+        distributed_inputs: Sequence[str] | None = None,
+        halo_inputs: Sequence[str] | None = None,
+        distributed_outputs: Sequence[str] | None = None,
+        reduce_op: str | None = None,
+        strict_soundness: bool | None = None,
+    ) -> Any:
+        if not (
+            getattr(schedule, "_term", None) is not None
+            or getattr(schedule, "term", None) is not None
+            or hasattr(schedule, "trace")
+        ):
+            return None
+        from loopty.verify.mpi_halo import (
+            check_mpi_halo_soundness,
+            enforce_mpi_halo_basis,
+        )
+
+        decomp = self._decomp
+        split_axes = tuple(
+            d for d in range(decomp.ndim) if decomp.grid.dims[d] > 1
+        )
+        h_nd = decomp.halo
+        term = getattr(schedule, "_term", getattr(schedule, "term", None))
+        kname = getattr(term, "name", None)
+        owner = f"mpi_nd:{kname}" if kname else "mpi_nd_partition"
+        res = check_mpi_halo_soundness(
+            schedule,
+            axes=split_axes,
+            halos=tuple(h_nd[d] for d in split_axes),
+            periodics=tuple(decomp.grid.periodic[d] for d in split_axes),
+            owner=owner,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            reduce_op=reduce_op,
+            include_corners=decomp.include_corners,
+        )
+        enforce_mpi_halo_basis(
+            res,
+            schedule=schedule,
+            strict_soundness=strict_soundness,
+            error_cls=MPIPartitionError,
+        )
+        return res
+
     def overlap_nd_halo(
         self,
         comm: Any,
@@ -2002,10 +2141,22 @@ class HaloExchangeND:
         compile_kwargs: Mapping[str, Any] | None = None,
         overlap: bool = True,
         tag_base: int | None = None,
+        strict_soundness: bool | None = None,
+        _halo_checked: bool = False,
     ) -> tuple[dict[str, np.ndarray], MPIRunStatsND]:
         """Run 3-stage overlapped multi-axis halo + interior/boundary compute."""
         import numpy as np
 
+        norm_reduce = _normalize_reduce_op(reduce_op) if reduce_op is not None else None
+        if not _halo_checked:
+            self._check_schedule_halo(
+                schedule,
+                distributed_inputs=distributed_inputs,
+                halo_inputs=halo_inputs,
+                distributed_outputs=distributed_outputs,
+                reduce_op=norm_reduce,
+                strict_soundness=strict_soundness,
+            )
         t_total0 = time.perf_counter()
         adapter = auto_comm(comm)
         decomp = self._decomp
@@ -2014,7 +2165,6 @@ class HaloExchangeND:
         h_nd = decomp.halo
         sub = decomp.for_rank(adapter.rank)
         fixed = dict(fixed_kwargs or {})
-        norm_reduce = _normalize_reduce_op(reduce_op) if reduce_op is not None else None
         runner = self._get_runner(schedule, backend, compile_kwargs)
 
         # Classify distributed vs passthrough inputs.
@@ -2317,6 +2467,7 @@ class HaloExchangeND:
         compile_kwargs: Mapping[str, Any] | None = None,
         simulated_latency_s: float = 0.0,
         overlap: bool = True,
+        strict_soundness: bool | None = None,
     ) -> tuple[dict[str, np.ndarray], list[MPIRunStatsND]]:
         """Scatter global $N$-D arrays across ``InProcessMPIComm``, run, and gather."""
         import numpy as np
@@ -2324,6 +2475,17 @@ class HaloExchangeND:
         decomp = self._decomp
         ndim = decomp.ndim
         g_shape = decomp.global_shape
+        norm_reduce = _normalize_reduce_op(reduce_op) if reduce_op is not None else None
+
+        # Verify halo sufficiency & carried-dependence freedom once on main thread.
+        self._check_schedule_halo(
+            schedule,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            reduce_op=norm_reduce,
+            strict_soundness=strict_soundness,
+        )
 
         # Pre-compile once before launching rank threads.
         self._get_runner(schedule, backend, compile_kwargs)
@@ -2374,6 +2536,7 @@ class HaloExchangeND:
                 backend=backend,
                 compile_kwargs=compile_kwargs,
                 overlap=overlap,
+                _halo_checked=True,
             )
 
         per_rank = InProcessMPIComm.run_world(
@@ -2426,6 +2589,7 @@ def overlap_nd_halo(
     compile_kwargs: Mapping[str, Any] | None = None,
     overlap: bool = True,
     tag_base: int = 4000,
+    strict_soundness: bool | None = None,
 ) -> tuple[dict[str, np.ndarray], MPIRunStatsND]:
     """Convenience wrapper for :meth:`HaloExchangeND.overlap_nd_halo`."""
     exchanger = HaloExchangeND(decomposition, tag_base=tag_base)
@@ -2442,6 +2606,7 @@ def overlap_nd_halo(
         backend=backend,
         compile_kwargs=compile_kwargs,
         overlap=overlap,
+        strict_soundness=strict_soundness,
     )
 
 
