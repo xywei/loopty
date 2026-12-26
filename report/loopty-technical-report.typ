@@ -968,7 +968,7 @@ We found the first three while working on this report. No test in this release c
   stencil that reads two cells to each side ran with a halo of one, and returned other numbers. A
   running sum along the divided axis did too. In both cases `verify` returned a decided fact.
   That fact covers the partition, and that no fact of the kernel is refuted. It does not cover the
-  width of the halo.
+  width of the halo (#issue(992)).
 + *A sliding window fails in one C template.* `compile_c_bf16_flash_attention` with a kernel that
   has a sliding window ends in an `AttributeError`, unless the caller also passes `window_size`. It
   reads a field that the certificate does not have. Dense and causal kernels are accepted
