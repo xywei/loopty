@@ -364,11 +364,11 @@ def test_sparse_spmv_csr_compiled_c_parity() -> None:
 
     y_split = np.zeros(12, dtype=np.float64)
     compiled_split = get_method("spmv_csr").compile(target="c", split_j=2)
-    off32 = csr["col"].offsets.astype(np.int32)
+    off64 = csr["col"].offsets.astype(np.int64)
     compiled_split(
         cnt=csr["cnt"].numpy(),
-        col=Rows(csr["col"].numpy(), offsets=off32),
-        val=Rows(csr["val"].numpy(), offsets=off32),
+        col=Rows(csr["col"].numpy(), offsets=off64),
+        val=Rows(csr["val"].numpy(), offsets=off64),
         x=x,
         y=y_split,
     )

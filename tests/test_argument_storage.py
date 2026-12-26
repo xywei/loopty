@@ -254,11 +254,11 @@ def test_bind_reads_strides_where_the_kernel_does() -> None:
 
 
 def test_bind_refuses_offsets_it_would_copy() -> None:
-    values, offsets = np.arange(3.0), np.array([0, 1, 3])
+    values, offsets = np.arange(3.0), np.array([0, 1, 3], dtype=np.int64)
     run, y = plain(sums), np.zeros(2)
-    with pytest.raises(ValueError, match=r"v\.offsets.*int32.*int64"):
-        run.bind(v=Rows(values, offsets=offsets), y=y)
-    run.bind(v=Rows(values, offsets=offsets.astype(np.int32)), y=y)()
+    with pytest.raises(ValueError, match=r"v\.offsets.*int64.*int16"):
+        run.bind(v=Rows(values, offsets=offsets.astype(np.int16)), y=y)
+    run.bind(v=Rows(values, offsets=offsets), y=y)()
     assert y.tolist() == [0, 3]
 
 

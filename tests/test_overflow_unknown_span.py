@@ -58,7 +58,7 @@ def _ragged(counts: list[int]) -> dict:
 
 def _rows(arguments: dict) -> dict:
     y = arguments["y"]
-    rows = Rows(y.numpy(), offsets=np.asarray(y.offsets, np.int32))
+    rows = Rows(y.numpy(), offsets=np.asarray(y.offsets, np.int64))
     return {**arguments, "y": rows}
 
 

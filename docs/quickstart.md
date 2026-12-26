@@ -287,7 +287,7 @@ and `off[r] + j` as the index. `--emit-code` prints it:
 ```console
 $ uv run loopty run examples/spmv.py --emit-code
 ...
-void spmv(int64_t const n, int64_t const *__restrict__ cnt, int32_t const *__restrict__ col, double const *__restrict__ val, double const *__restrict__ x, double *__restrict__ y, int32_t const *__restrict__ off_cnt)
+void spmv(int64_t const n, int64_t const *__restrict__ cnt, int32_t const *__restrict__ col, double const *__restrict__ val, double const *__restrict__ x, double *__restrict__ y, int64_t const *__restrict__ off_cnt)
 {
   double acc_j_outer_j_inner;
   int64_t nl_cnt_r;

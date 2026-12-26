@@ -29,6 +29,7 @@ _SUBMODULES = frozenset(
         "quantize",
         "recipes",
         "records",
+        "regimes",
         "rewrites",
         "ring_buffer",
         "schedule",

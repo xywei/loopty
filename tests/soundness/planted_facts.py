@@ -590,6 +590,9 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     "rounding-bound":
         "assumed from a paper, or worked out from the numbers of a polynomial that "
         "loopty made; test_approx_calls changes those numbers",
+    "argument-error-bound":
+        "worked out from exact Lipschitz bounds on the domain and caller arg_error; "
+        "test_approx_calls checks that excessive or negative arg_error is refused",
     "derive-bound":
         "intervals decide it for a function loopty knows; for a caller's function it "
         "is tested or assumed, so nothing a caller gives makes a decided one false",

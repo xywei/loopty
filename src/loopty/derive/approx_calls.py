@@ -110,13 +110,20 @@ class Plan:
 
 @dataclass(frozen=True)
 class Bounds:
-    """How far a :class:`Plan` can be from its function, in two parts."""
+    """How far a :class:`Plan` can be from its function, in parts."""
 
     approximation: Fraction
     #: ``decided``, or ``tested`` where Lanky does not decide it: then it is no bound.
     status: str
     decided_by: str
     rounding: Fraction
+    #: Propagated error from imperfect argument ``x_hat`` (``max |f'| * arg_error``).
+    argument_error: Fraction = Fraction(0)
+
+    @property
+    def total(self) -> Fraction:
+        """Sum of approximation, rounding, and propagated argument error."""
+        return self.approximation + self.rounding + self.argument_error
 
 
 # {{{ exact numbers
@@ -460,8 +467,30 @@ def _composed(plan: Plan, inner: Fraction) -> Fraction:
     return inner + wrong
 
 
-def bounds(plan: Plan) -> Bounds:
+def _argument_error_bound(plan: Plan, arg_error: float | Fraction) -> Fraction:
+    """Outward-rounded Lipschitz bound on ``|f(x_hat) - f(x)|``."""
+    if isinstance(arg_error, Fraction):
+        err = arg_error
+    else:
+        if not (math.isfinite(float(arg_error)) and float(arg_error) >= 0.0):
+            raise DerivationError(
+                f"arg_error must be finite and >= 0, got {arg_error!r}"
+            )
+        err = Fraction(float(arg_error))
+    if err < 0:
+        raise DerivationError(f"arg_error must be >= 0, got {arg_error!r}")
+    if err == 0:
+        return Fraction(0)
+    if plan.func == "exp":
+        # exp'(t) = exp(t) increases monotonically; max on [low - err, high + err].
+        return _up(_exp_above(Fraction(plan.high) + err) * err)
+    # |cos'(t)| = |sin(t)| <= 1 and |sin'(t)| = |cos(t)| <= 1 everywhere on R.
+    return _up(err)
+
+
+def bounds(plan: Plan, *, arg_error: float | Fraction = 0.0) -> Bounds:
     """How far the kernel can be from ``plan.func``, from the numbers of ``plan``."""
+    arg_bound = _argument_error_bound(plan, arg_error)
     _, rounding = _evaluate(
         plan,
         (max(abs(Fraction(plan.low)), abs(Fraction(plan.high))), Fraction(0)),
@@ -472,8 +501,10 @@ def bounds(plan: Plan) -> Bounds:
         inner = Fraction(_down_up(seen * room))
         by = _decided_by_lanky(plan, inner)
         if by:
-            return Bounds(_composed(plan, inner), "decided", by, rounding)
-    return Bounds(_composed(plan, seen), "tested", f"{_SAMPLES} samples", rounding)
+            return Bounds(_composed(plan, inner), "decided", by, rounding, arg_bound)
+    return Bounds(
+        _composed(plan, seen), "tested", f"{_SAMPLES} samples", rounding, arg_bound
+    )
 
 
 # }}}
@@ -560,8 +591,9 @@ def make_plan(
     *,
     scheme: str = "estrin",
     bits: int = 53,
+    arg_error: float | Fraction = 0.0,
 ) -> tuple[Plan, Bounds]:
-    """The plan with the fewest operations whose two parts stay within ``tol``."""
+    """The plan with the fewest operations whose error parts stay within ``tol``."""
     low, high = float(domain[0]), float(domain[1])
     if not (math.isfinite(low) and math.isfinite(high) and low < high):
         raise DerivationError(f"domain must be two numbers low < high, got {domain!r}")
@@ -576,6 +608,15 @@ def make_plan(
         "scheme": scheme,
         "bits": bits,
     }
+    arg_bound = _argument_error_bound(
+        Plan(func, low, high, (), 0.0, scheme=scheme, bits=bits), arg_error
+    )
+    if arg_bound >= Fraction(tol):
+        raise DerivationError(
+            f"argument error propagation ({float(arg_bound):.1e}) for {func} on "
+            f"[{low:g}, {high:g}] already reaches tol={tol:g}; reduce arg_error or "
+            "relax tol"
+        )
     shapes: list[tuple[int, dict[str, Any], Fraction, Fraction]] = []
     if func == "exp":
         for n in range(_MOST_SQUARINGS + 1):
@@ -596,7 +637,13 @@ def make_plan(
         for degree in range(2, _MOST_DEGREE + 1):
             if best is not None and degree + extra >= best[0]:
                 break
-            if _hopeless(start, end, degree, extra if func == "exp" else 0, tol):
+            if _hopeless(
+                start,
+                end,
+                degree,
+                extra if func == "exp" else 0,
+                float(Fraction(tol) - arg_bound),
+            ):
                 continue
             coefficients, center = _fit(func, start, end, degree, bits)
             plan = Plan(**common, **given, coefficients=coefficients, center=center)
@@ -605,18 +652,24 @@ def make_plan(
             except DerivationError:
                 break
             nearest = min(nearest, parts_of_it, key=sum)
-            if sum(parts_of_it) <= Fraction(tol):
+            if sum(parts_of_it) + arg_bound <= Fraction(tol):
                 best = degree + extra, plan
                 break
     if best is not None:
-        found = bounds(best[1])
-        if found.approximation + found.rounding <= Fraction(tol):
+        found = bounds(best[1], arg_error=arg_error)
+        if found.total <= Fraction(tol):
             return best[1], found
         nearest = found.approximation, found.rounding
+    arg_note = (
+        f" and by up to {float(arg_bound):.1e} from argument error"
+        if arg_bound > 0
+        else ""
+    )
     raise DerivationError(
         f"no polynomial for {func} on [{low:g}, {high:g}] stays within {tol:g}. The "
         f"nearest is off by {float(nearest[0]):.1e} in exact arithmetic and by up to "
-        f"{float(nearest[1]):.1e} from rounding. Allow more, or shorten the domain"
+        f"{float(nearest[1]):.1e} from rounding{arg_note}. Allow more, or shorten "
+        "the domain"
     )
 
 
@@ -643,7 +696,7 @@ def _facts(plan: Plan, found: Bounds, name: str, term: Any) -> tuple[Any, ...]:
         by = found.decided_by
     said = {"term": None, "where": term.where or "<derive>", "owner": term.name}
     shared = {"domain": (plan.low, plan.high)}
-    return (
+    facts = [
         Fact(
             id=f"derive-bound:{name}:{term.name}",
             kind="derive-bound",
@@ -667,7 +720,24 @@ def _facts(plan: Plan, found: Bounds, name: str, term: Any) -> tuple[Any, ...]:
             provenance={**shared, "rounding": _down_up(found.rounding)},
             **said,
         ),
-    )
+    ]
+    if found.argument_error > 0:
+        arg_size = _down_up(found.argument_error)
+        facts.append(
+            Fact(
+                id=f"argument-error-bound:{name}:{term.name}",
+                kind="argument-error-bound",
+                statement=(
+                    f"argument error propagation: at most {arg_size:.2e} more from "
+                    f"input perturbation via exact Lipschitz bound on {plan.func}"
+                ),
+                status=Status.DECIDED,
+                decided_by="exact fractions, mean-value Lipschitz bound",
+                provenance={**shared, "argument_error": arg_size},
+                **said,
+            )
+        )
+    return tuple(facts)
 
 
 def _inside(plan: Plan, x: Any) -> Any:
@@ -720,12 +790,15 @@ def approximate_calls(
     within: Any = None,
     eval_scheme: str = "estrin",
     outside: str = "nan",
+    arg_error: float | Fraction = 0.0,
 ) -> DerivedResult:
     """Replace every call of ``func`` by a polynomial that is within ``tol`` of it.
 
     ``domain`` is the interval of the argument, and ``within`` names an array or a
     statement to look in only there. Outside of ``domain`` the result is NaN, and with
-    ``outside="call"`` it is the library's.
+    ``outside="call"`` it is the library's. When ``arg_error > 0`` is given, its
+    exact Lipschitz propagation ``max |f'(t)| * arg_error`` is included in the
+    checked total bound and emitted as an ``argument-error-bound`` fact.
     """
     from loopty.ir.contract import native_storage
     from loopty.ir.promotion import Promotion
@@ -758,7 +831,14 @@ def approximate_calls(
             raise DerivationError(f"a call of {func} computes in {width}, not in reals")
         bits = 53 if width == np.float64 else 24
         if bits not in plans:
-            plans[bits] = make_plan(func, domain, tol, scheme=eval_scheme, bits=bits)
+            plans[bits] = make_plan(
+                func,
+                domain,
+                tol,
+                scheme=eval_scheme,
+                bits=bits,
+                arg_error=arg_error,
+            )
         plan = plans[bits][0]
         code = _Code(width)
         value = _evaluate(plan, code.keep(x), code)
@@ -804,8 +884,13 @@ def approximate_calls(
         for fact in _facts(plan, found, f"{step}:{func}:{bits}", new_term)
     )
     plan, found = next(iter(plans.values()))
-    worst = max(sum((b.approximation, b.rounding)) for _, b in plans.values())
+    worst = max(b.total for _, b in plans.values())
     approximation = max(b.approximation for _, b in plans.values())
+    arg_note = (
+        f", argument_error {_down_up(found.argument_error):.2e} (decided)"
+        if found.argument_error > 0
+        else ""
+    )
     return _verify_and_wrap(
         new_term,
         origin,
@@ -817,6 +902,8 @@ def approximate_calls(
             "approximation": _down_up(found.approximation),
             "approximation_status": found.status,
             "rounding": _down_up(found.rounding),
+            "argument_error": _down_up(found.argument_error),
+            "total_error": _down_up(found.total),
             "outside": outside,
         },
         statement=(
@@ -833,7 +920,7 @@ def approximate_calls(
         slack=float(worst),
         notes=(
             f"approximation {_down_up(found.approximation):.2e} ({found.status}), "
-            f"rounding {_down_up(found.rounding):.2e} (decided)"
+            f"rounding {_down_up(found.rounding):.2e} (decided){arg_note}"
         ),
         provenance={"func": func, "degree": plan.degree, "eval_scheme": eval_scheme},
         domain=(plan.low, plan.high),
