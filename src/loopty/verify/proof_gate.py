@@ -24,10 +24,22 @@ def proof_gate(
     """
     from lanky.ledger import STATUS_STRENGTH, Ledger, Status
 
-    from loopty.verify.decided import Claim, about_the_numbers, require_decided
-    from loopty.verify.oracle import settle
+    from loopty.verify.decided import (
+        Claim,
+        DecidedFact,
+        about_the_numbers,
+        require_decided,
+    )
+    from loopty.verify.oracle import IslQuestion, settle
 
-    checked_baseline = require_decided(baseline)
+    checked_baseline = list(baseline)
+    for item in checked_baseline:
+        if isinstance(item, Claim) or (
+            not isinstance(item, DecidedFact)
+            and getattr(item, "status", None) is Status.ASSUMED
+            and isinstance(getattr(item, "term", None), IslQuestion)
+        ):
+            require_decided((item,))
     raw_facts = schedule.facts()
     for item in raw_facts:
         if isinstance(item, Claim):

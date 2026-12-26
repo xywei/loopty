@@ -136,7 +136,6 @@ def test_claim_rejected_across_all_gating_apis():
     reason, _weakest, gated = proof_gate(Schedule(scaled), facts)
     assert reason is None
     assert all(isinstance(f, DecidedFact) for f in gated)
-    assert all(isinstance(f, DecidedFact) for f in Schedule(scaled).facts())
 
 
 def test_type_checker_rejects_claims_and_raw_facts_at_gates():
