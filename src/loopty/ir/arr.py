@@ -215,8 +215,9 @@ class ArrSpec:
 
 #: Deprecation message emitted whenever parameter-level ``Scratch[...]`` is used.
 SCRATCH_DEPRECATION_MESSAGE = (
-    "Scratch[...] in kernel parameters is deprecated; declare kernel-local "
-    "arrays in the body instead as `name: Arr[...]`."
+    "Scratch[...] in kernel parameters is deprecated and will be removed in "
+    "loopty 0.17.0; declare kernel-local arrays in the body instead as "
+    "`name: Arr[...]`."
 )
 
 _SUPPRESS_SCRATCH_DEPRECATION: contextvars.ContextVar[bool] = contextvars.ContextVar(

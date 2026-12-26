@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from types import ModuleType
 
@@ -25,7 +26,9 @@ KERNELS = Path(__file__).parent / "kernels"
 #: A module that re-exports loopty 0.3's guard under another name, so that a
 #: body can reach it as an attribute without the identifier ``when`` anywhere.
 guards = ModuleType("guards")
-guards.mask = loopty.when
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    guards.mask = loopty.when
 
 
 def shift_guarded(v, i, u, size) -> None:
@@ -390,7 +393,8 @@ def test_a_restatement_rests_on_the_callees_fact_and_not_a_namesake(
 def test_when_is_refused_with_the_if_to_write_under_an_aliased_import() -> None:
     # loopty 0.4 removed ``with when(...)``: whatever name it is reached by,
     # using it raises, natively and traced, and shows the ``if`` to write.
-    from loopty import when as guard
+    with pytest.warns(DeprecationWarning, match=r"loopty\.when.*0\.17\.0"):
+        from loopty import when as guard
 
     @kernel
     def aliased(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):  # noqa: F821
