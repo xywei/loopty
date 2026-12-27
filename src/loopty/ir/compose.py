@@ -85,11 +85,14 @@ _NON_WORD_RE = re.compile(r"\W")
 
 def rename_expr(expr: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -> Any:
     """Simultaneously rename names in ``names`` and substitute ``exprs`` in ``expr``."""
-    from loopy.symbolic import TypeCast
+    import sys
 
-    if isinstance(expr, TypeCast):
-        child = rename_expr(expr.child, names, exprs)
-        return expr if child is expr.child else TypeCast(expr.type, child)
+    if sys.modules.get("loopy") is not None:
+        from loopy.symbolic import TypeCast
+
+        if isinstance(expr, TypeCast):
+            child = rename_expr(expr.child, names, exprs)
+            return expr if child is expr.child else TypeCast(expr.type, child)
     if isinstance(expr, Access):
         return Access(
             names.get(expr.array, expr.array),

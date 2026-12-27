@@ -134,20 +134,251 @@ class _ScheduleCompileMixin:
 
     def compile(
         self,
-        queue: Any = None,
+        target_or_queue: Any = None,
         *,
+        target: str | None = None,
+        queue: Any = None,
+        preset: Any = None,
+        cache: bool = True,
+        backend: str | None = None,
+        openmp: bool | None = None,
+        native: bool | None = True,
+        opt_level: int = 3,
+        extra_flags: Sequence[str] = (),
+        explicit_cc: str | None = None,
+        certify: bool = False,
+        verify_readback: bool | str | None = None,
         static_inputs: Any = (),
         checking_once: Any = (),
         auto_check_once: bool = False,
         strict_soundness: bool | None = None,
+        **preset_overrides: Any,
     ) -> Compiled | Any:
-        """Alias for :meth:`compiled` supporting ``static_inputs`` and auto-check."""
-        return self.compiled(
+        """Compile this schedule (defaulting to zero-``loopy`` disk-cached C99).
+
+        Supports both the legacy positional ``queue`` form
+        (``sched.compile(queue)``) and the unified target/preset form
+        (``sched.compile("c", preset="cpu_fast", cache=True)``).
+
+        For ``target="c"`` (default), any schedule supported by
+        :func:`~loopty.backends.lir_lower.lower_schedule_to_lir` compiles via
+        the zero-``loopy`` ``LIR -> optimize_lir() -> emit_c() -> c_cache``
+        path while enforcing identical S2, ISL, optional L2 Lean, and optional
+        L3 C99 readback gates. Schedules using legacy transforms not yet in LIR
+        transparently fall back to the lazy ``LoopyBackend`` (unless
+        ``backend="lir"`` is forced).
+        """
+        if isinstance(target_or_queue, str):
+            if target is not None and target != target_or_queue:
+                raise TypeError(
+                    f"compile() received conflicting targets {target_or_queue!r} "
+                    f"and target={target!r}"
+                )
+            target = target_or_queue
+        elif target_or_queue is not None:
+            if queue is not None:
+                raise TypeError(
+                    "compile() received both positional queue and keyword queue="
+                )
+            queue = target_or_queue
+
+        sched: Any = self
+        if preset is not None:
+            ov = dict(preset_overrides)
+            if openmp is not None:
+                ov["openmp"] = openmp
+            if certify:
+                ov["certify"] = True
+            if verify_readback is not None:
+                ov["verify_readback"] = verify_readback
+            if strict_soundness is not None:
+                ov["strict_soundness"] = strict_soundness
+            sched = sched.apply_preset(preset, **ov)
+        elif target is not None and target not in ("aot_native", "aot_wasm"):
+            from loopty.schedule.records import _normalize_target_name
+
+            norm_t = _normalize_target_name(target)
+            if sched._target != norm_t:
+                sched = sched.retarget(target)
+
+        preset_report = getattr(sched, "preset", None)
+        hints = (
+            dict(preset_report.compile_hints)
+            if preset_report is not None and hasattr(preset_report, "compile_hints")
+            else {}
+        )
+
+        eff_openmp = (
+            bool(openmp)
+            if openmp is not None
+            else bool(hints.get("openmp", True))
+        )
+        eff_certify = bool(certify or hints.get("certify", False))
+        eff_readback: Any = (
+            verify_readback
+            if verify_readback is not None
+            else (
+                hints.get("verify_readback", False)
+                if preset_report is not None
+                else False
+            )
+        )
+        eff_strict = (
+            strict_soundness
+            if strict_soundness is not None
+            else hints.get(
+                "strict_soundness", getattr(sched, "_strict_soundness", None)
+            )
+        )
+        eff_backend = backend or hints.get("backend")
+
+        if eff_backend not in (None, "lir", "loopy", "aot"):
+            raise ValueError(
+                f"compile(backend={eff_backend!r}): expected 'lir', 'loopy', "
+                "'aot', or None"
+            )
+
+        # 1. AOT library bundle presets (`aot_native` / `aot_wasm`).
+        if eff_backend == "aot" or target in ("aot_native", "aot_wasm"):
+            import tempfile
+            from pathlib import Path
+
+            from loopty.backends.aot import AOTKernelSpec, build_library
+
+            aot_target = hints.get("aot_target") or (
+                "wasm" if target == "aot_wasm" else "native"
+            )
+            builder_target = "wasm" if aot_target == "wasm" else "c"
+            lib_name = (
+                preset_overrides.get("lib_name")
+                or hints.get("lib_name")
+                or sched._term.name
+            )
+            out_dir = preset_overrides.get("output_dir") or hints.get("output_dir")
+            if out_dir is None:
+                out_dir = Path(tempfile.mkdtemp(prefix=f"loopty_aot_{lib_name}_"))
+            arena_bytes = (
+                preset_overrides.get("arena_bytes")
+                if "arena_bytes" in preset_overrides
+                else hints.get("arena_bytes")
+            )
+            ext_mods = (
+                preset_overrides.get("external_modules")
+                or hints.get("external_modules")
+                or ()
+            )
+            spec = AOTKernelSpec(
+                source=sched,
+                name=sched._term.name,
+                strict_soundness=eff_strict,
+                certify=eff_certify,
+                verify_readback=eff_readback,
+            )
+            build_kw: dict[str, Any] = {
+                "name": lib_name,
+                "target": builder_target,
+                "openmp": False if builder_target == "wasm" else eff_openmp,
+                "march_native": True if native is None else bool(native),
+                "opt_level": opt_level,
+                "extra_flags": extra_flags,
+                "explicit_cc": explicit_cc,
+                "verify_readback": eff_readback,
+                "certify": eff_certify,
+                "strict_soundness": eff_strict,
+            }
+            if arena_bytes is not None:
+                build_kw["arena_bytes"] = int(arena_bytes)
+            if ext_mods:
+                build_kw["external_modules"] = ext_mods
+            return build_library([spec], out_dir, **build_kw)
+
+        # 2. GPU targets / presets (`gpu_opencl` / `gpu_cuda` -> lazy LoopyBackend).
+        if sched._target in _GPU_TARGETS:
+            try:
+                import importlib
+
+                importlib.import_module("loopy")
+            except Exception as exc:
+                p_name = getattr(preset_report, "preset", preset)
+                raise ImportError(
+                    f"Target {sched._target!r} (preset={p_name!r}) "
+                    "requires the optional 'loopy' backend, which is not installed "
+                    "or unavailable. Install loopy or use a zero-loopy CPU/AOT preset "
+                    "('cpu_fast', 'cpu_ragged_csr', 'aot_native', 'aot_wasm')."
+                ) from exc
+            return sched.compiled(
+                queue,
+                static_inputs=static_inputs,
+                checking_once=checking_once,
+                auto_check_once=auto_check_once,
+                strict_soundness=eff_strict,
+            )
+
+        # 3. Default zero-loopy disk-cached C99 compilation path.
+        if (
+            sched._target == "c"
+            and queue is None
+            and eff_backend != "loopy"
+            and sched._resolve_c_ozaki_lowering() is None
+        ):
+            from loopty.backends.c_cache import (
+                LIRCFallbackNeeded,
+                compile_lir_c_cached,
+            )
+
+            try:
+                inner: Any = compile_lir_c_cached(
+                    sched,
+                    cache=cache,
+                    openmp=eff_openmp,
+                    native=True if native is None else bool(native),
+                    opt_level=opt_level,
+                    extra_flags=extra_flags,
+                    explicit_cc=explicit_cc,
+                    optimize=True,
+                    check_soundness=True,
+                    strict_soundness=eff_strict,
+                    certify=eff_certify,
+                    verify_readback=eff_readback,
+                    static_inputs=static_inputs,
+                    checking_once=checking_once,
+                    auto_check_once=auto_check_once,
+                    preset_record=preset_report,
+                )
+            except LIRCFallbackNeeded as exc:
+                if backend == "lir":
+                    raise
+                # Transparent fallback to lazy LoopyBackend for legacy features.
+                try:
+                    import importlib
+
+                    importlib.import_module("loopy")
+                except Exception as imp_exc:
+                    raise ImportError(
+                        f"Schedule requires legacy LoopyBackend fallback ({exc}), "
+                        "but 'loopy' is not installed or unavailable."
+                    ) from imp_exc
+            else:
+                sym_guards = sched.__dict__.get("_symmetry_guards")
+                if sym_guards:
+                    from loopty.schedule.algebraic import SymmetryGuardedCompiled
+
+                    inner = SymmetryGuardedCompiled(
+                        inner, sym_guards, tuple(sched._term.param_names)
+                    )
+                if sched.__dict__.get("_split_complex_meta") is not None:
+                    from loopty.schedule.split_complex import taking_arguments
+
+                    inner = taking_arguments(inner, sched)
+                return inner
+
+        # 4. Explicit `backend="loopy"`, Ozaki path, or transparent fallback.
+        return sched.compiled(
             queue,
             static_inputs=static_inputs,
             checking_once=checking_once,
             auto_check_once=auto_check_once,
-            strict_soundness=strict_soundness,
+            strict_soundness=eff_strict,
         )
 
     def _resolve_c_ozaki_lowering(self) -> Any:

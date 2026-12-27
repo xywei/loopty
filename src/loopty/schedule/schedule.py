@@ -18,6 +18,7 @@ import itertools
 import re
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 import pymbolic.primitives as prim
@@ -181,12 +182,16 @@ from loopty.schedule.records import (  # noqa: F401
     _Gone,
     _inherited,
     _is_power_of_two,
+    _is_reserved_name,
     _keep_text,
     _loopy_tag,
     _MadeLoops,
     _names_index,
+    _normalize_target_name,
     _one_first_cell,
     _part,
+    _reduction_nesting_of,
+    _reductions_of_expr,
     _reindexing,
     _resolve_parallel_reduce_width,
     _Settled,
@@ -234,10 +239,13 @@ else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+_FORCE_LOOPY_CTX: ContextVar[bool] = ContextVar("_loopty_force_loopy", default=False)
 
 
 def _plain(expr: Any) -> Any:
-    return _lower._plain(expr)
+    from loopty.schedule.records import _plain_expr
+
+    return _plain_expr(expr)
 
 
 __all__ = [
@@ -272,6 +280,7 @@ class Schedule(
         _term: Term | None = None,
         _names_from: Any = None,
         _parent_source: Any = None,
+        _force_loopy: bool = False,
     ) -> None:
         if isinstance(kernel, Schedule):
             self._start_from(kernel, target, sizes)
@@ -326,25 +335,42 @@ class Schedule(
             )
         )
         self._raw_target = target
-        self._target = _lower.normalize_target_name(target)
+        self._target = _normalize_target_name(target)
         self._sizes = dict(sizes or {})
         #: The layout of each array over a domain that is not boxed; only
         self._layouts = dict(_layouts or {})
+        defer_loopy = (
+            not _force_loopy
+            and not _FORCE_LOOPY_CTX.get()
+            and self._target == "c"
+            and isinstance(target, str)
+        )
         # The lowering, the dependences and their cross-check are a function
         entry = build_cache.key(self._term, target, self._layouts)
         kept = build_cache.read(entry, self._term) if entry is not None else None
         #: Whether the lowering, dependences and cross-check were read back
         self._cached = kept is not None
-        self._lowering: Lowering = (
-            kept["lowering"]
-            if kept is not None
-            else _lower.lower_generic(self._term, target, self._layouts)
-        )
-        self._kernel = self._lowering.kernel
-        #: The kernel code is generated from: :attr:`_kernel`, which the steps
-        self._code = self._kernel
-        self._code_origin = self._code
+        if defer_loopy:
+            cached_lowering = kept.get("lowering") if kept is not None else None
+            self._lowering: Any = cached_lowering
+            self._kernel: Any = (
+                cached_lowering.kernel if cached_lowering is not None else None
+            )
+            self._code: Any = self._kernel
+            self._code_origin: Any = self._code
+        else:
+            cached_lowering = kept.get("lowering") if kept is not None else None
+            self._lowering = (
+                cached_lowering
+                if cached_lowering is not None
+                else _lower.lower_generic(self._term, target, self._layouts)
+            )
+            self._kernel = self._lowering.kernel
+            #: The kernel code is generated from: :attr:`_kernel`, which the steps
+            self._code = self._kernel
+            self._code_origin = self._code
         self._strides: dict[str, str] = {}
+        self._preset_report: Any = None
 
         #: The term's instances, their order and their dependences
         nest = nest_of(self._term)
@@ -379,9 +405,11 @@ class Schedule(
         self._parallel_reduce_temps: tuple[str, ...] = ()
         self._parallel_reduce_axes: dict[str, frozenset[str]] = {}
         self._parallel_reduce_lanes: dict[tuple[str, int], tuple[str, int]] = {}
-        reduction_inames = self._lowering.reduction_inames
+        reduction_inames = (
+            self._lowering.reduction_inames if self._lowering is not None else {}
+        )
         for stmt in self._term.stmts:
-            nesting = _lower._reduction_nesting(stmt.expr)
+            nesting = _reduction_nesting_of(stmt.expr)
             for position, (reduction, enclosing) in enumerate(nesting):
                 key = f"{stmt.id}:{position}"
                 self._reduction_info[key] = (
@@ -567,7 +595,11 @@ class Schedule(
             shown=self._shown,
             array_shown=self._shown_array,
             stmt_shown=self._stmt_shown,
-            sum_statements=dict(self._lowering.sum_statements),
+            sum_statements=(
+                dict(self._lowering.sum_statements)
+                if self._lowering is not None
+                else {}
+            ),
             parallel_reduce_temps=list(self._parallel_reduce_temps),
             parallel_reduce_axes={
                 stmt: set(axes)
@@ -626,9 +658,99 @@ class Schedule(
         """The size hint given at construction."""
         return dict(self._sizes)
 
+    def _ensure_loopy(self) -> None:
+        """Lazily materialize the ``loopy`` lowering/kernel when needed."""
+        if self._lowering is not None:
+            return
+        if not self._steps:
+            lowering = _lower.lower_generic(
+                self._term, self._raw_target, self._layouts
+            )
+            self._lowering = lowering
+            self._kernel = lowering.kernel
+            self._code = self._kernel
+            self._code_origin = self._code
+            self._strides = {}
+            if self._gone:
+                self._drop_unseen_zeros_from_kernel()
+            return
+        tok = _FORCE_LOOPY_CTX.set(True)
+        try:
+            base = Schedule(
+                self._first_source,
+                target=self._raw_target,
+                sizes=dict(self._sizes),
+                _layouts=dict(self._layouts) or None,
+                _force_loopy=True,
+            )
+            rebuilt = _replaying(base, self._steps, self._steps_at)
+        finally:
+            _FORCE_LOOPY_CTX.reset(tok)
+        self._lowering = rebuilt._lowering
+        self._kernel = rebuilt._kernel
+        self._code = rebuilt._code
+        self._code_origin = rebuilt._code_origin
+        self._strides = dict(rebuilt._strides)
+
+    def _drop_unseen_zeros_from_kernel(self) -> None:
+        """Remove eliminated unseen-zero insns from a materialized kernel."""
+        if not self._gone or self._lowering is None or self._kernel is None:
+            return
+        ids = self._lowering.insn_ids
+        removed = {ids[stmt_id] for stmt_id in self._gone if stmt_id in ids}
+        if not removed:
+            return
+        entry = self._kernel.default_entrypoint
+        loops = {
+            loop
+            for insn in entry.instructions
+            if insn.id in removed
+            for loop in insn.within_inames
+        }
+        kept_insns = [
+            insn.copy(depends_on=insn.depends_on - removed)
+            for insn in entry.instructions
+            if insn.id not in removed
+        ]
+        used = {loop for insn in kept_insns for loop in insn.within_inames}
+        unused = loops - used
+        domains = (
+            [
+                domain.project_out_except(
+                    [
+                        name
+                        for name in domain.get_var_names(isl.dim_type.set)
+                        if name not in unused
+                    ],
+                    [isl.dim_type.set],
+                )
+                if unused.intersection(domain.get_var_names(isl.dim_type.set))
+                else domain
+                for domain in entry.domains
+            ]
+            if unused
+            else entry.domains
+        )
+        entry = entry.copy(instructions=kept_insns, domains=domains)
+        self._kernel = self._kernel.with_kernel(entry)
+        self._code = self._kernel
+        self._code_origin = self._code
+
+    @property
+    def preset(self) -> Any:
+        """The :class:`~loopty.schedule.presets.PresetReport` if built via a preset."""
+        return self.__dict__.get("_preset_report")
+
+    def apply_preset(self, preset: Any, **overrides: Any) -> Schedule:
+        """Apply a named checked transform preset to this schedule."""
+        from loopty.schedule.presets import apply_preset
+
+        return apply_preset(self, preset, **overrides)
+
     @property
     def kernel(self) -> Any:
         """The loopy kernel as transformed so far, the one code is made from."""
+        self._ensure_loopy()
         made = self.__dict__.get("_hoisted")
         has_exchange = bool(self._records and self._records[-1].exchange)
         has_pr_barriers = bool(
@@ -668,11 +790,13 @@ class Schedule(
     @property
     def strides(self) -> dict[str, str]:
         """The loops :attr:`kernel` steps through, and how."""
+        self._ensure_loopy()
         return dict(self._strides)
 
     @property
     def lowering(self) -> Lowering:
         """The lowering the schedule started from."""
+        self._ensure_loopy()
         return self._lowering
 
     @property
@@ -1665,7 +1789,7 @@ class Schedule(
         for stmt in self._term.stmts:
             if stmt.assignee.array != var:
                 continue
-            reductions = _lower.reductions_of(stmt.expr)
+            reductions = _reductions_of_expr(stmt.expr)
             classes.extend(
                 reduction.exactness
                 for position, reduction in enumerate(reductions)

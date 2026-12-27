@@ -1765,10 +1765,13 @@ def _same_subscript(left: Any, right: Any) -> bool:
 
 
 def _parts(node: Any) -> tuple[Any, ...]:
-    from loopy.symbolic import TypeCast
+    import sys
 
-    if isinstance(node, TypeCast):
-        return (str(node.type), node.child)
+    if sys.modules.get("loopy") is not None:
+        from loopy.symbolic import TypeCast
+
+        if isinstance(node, TypeCast):
+            return (str(node.type), node.child)
     return init_args(node)
 
 

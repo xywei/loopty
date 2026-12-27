@@ -115,20 +115,26 @@ class _ScheduleCommitMixin:
             facts: list[Any] = list(leading)
             other = self._clone()
             other._loops = loops
-            other._kernel = _transformed(
-                draft.kernel,
-                _with_priority,
-                [
-                    *_codegen_nests(self._layout, draft).values(),
-                    *_sum_priorities(draft),
-                ],
-            )
-            other._code, other._strides = _stepped(
-                other._kernel, draft.order, draft.tags
-            )
-            if self._target in _GPU_TARGETS:
-                other._code = _prepare_opencl_local(other._code)
-            other._code_origin = other._code
+            if draft.kernel is not None:
+                other._kernel = _transformed(
+                    draft.kernel,
+                    _with_priority,
+                    [
+                        *_codegen_nests(self._layout, draft).values(),
+                        *_sum_priorities(draft),
+                    ],
+                )
+                other._code, other._strides = _stepped(
+                    other._kernel, draft.order, draft.tags
+                )
+                if self._target in _GPU_TARGETS:
+                    other._code = _prepare_opencl_local(other._code)
+                other._code_origin = other._code
+            else:
+                other._kernel = None
+                other._code = None
+                other._code_origin = None
+                other._strides = {}
             other._reassoc = frozenset(draft.reassoc)
             other._atomic = frozenset(draft.atomic)
             other._reductions = dict(draft.reductions)
@@ -197,7 +203,7 @@ class _ScheduleCommitMixin:
             draft.kernel,
             set(self._params) | set(self._term.sizes),
             sums,
-            self._lowering.insn_ids,
+            self._lowering.insn_ids if self._lowering is not None else None,
             draft.parallel_reduce_axes,
         )
         if work is not None:
@@ -467,20 +473,26 @@ class _ScheduleCommitMixin:
                 for kid in kids:
                     origins[kid] = root_origin
             other._iname_origin = origins
-        other._kernel = _transformed(
-            draft.kernel,
-            _with_priority,
-            [
-                *_codegen_nests(layout, draft).values(),
-                *_sum_priorities(draft),
-            ],
-        )
-        other._code, other._strides = _stepped(
-            other._kernel, draft.order, draft.tags
-        )
-        if self._target in _GPU_TARGETS:
-            other._code = _prepare_opencl_local(other._code)
-        other._code_origin = other._code
+        if draft.kernel is not None:
+            other._kernel = _transformed(
+                draft.kernel,
+                _with_priority,
+                [
+                    *_codegen_nests(layout, draft).values(),
+                    *_sum_priorities(draft),
+                ],
+            )
+            other._code, other._strides = _stepped(
+                other._kernel, draft.order, draft.tags
+            )
+            if self._target in _GPU_TARGETS:
+                other._code = _prepare_opencl_local(other._code)
+            other._code_origin = other._code
+        else:
+            other._kernel = None
+            other._code = None
+            other._code_origin = None
+            other._strides = {}
         other._reassoc = frozenset(draft.reassoc)
         other._atomic = frozenset(draft.atomic)
         other._reductions = dict(draft.reductions)

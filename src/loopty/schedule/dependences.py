@@ -131,8 +131,10 @@ def _accesses(
 
 def _index_text(expr: Any, renaming: dict[str, Any], allowed: set[str]) -> str | None:
     """An index expression as isl text, or ``None`` when it has to be widened."""
+    from loopty.schedule.records import _plain_expr
+
     try:
-        plain = substitute(_lower._plain(expr), renaming)
+        plain = substitute(_plain_expr(expr), renaming)
     except Exception:  # pragma: no cover - defensive against exotic terms
         return None
     if not idx.is_affine(plain):
@@ -551,6 +553,22 @@ def _cross_check(term: Term, mine: isl.Map | None) -> tuple[isl.Map | None, str]
 
 def _grid_axis(tag: Any, name: str) -> str | None:
     """The group or local axis a tag puts the loop ``name`` on, or ``None``."""
+    if isinstance(tag, str):
+        if tag in (
+            "threads",
+            "lanes",
+            "unr",
+            "unr_hint",
+            "vec",
+            "c_vec",
+            "omp_simd",
+            "ilp",
+            "ilp.seq",
+            "forc",
+        ):
+            return None
+        if tag.startswith(("g.", "l.")) and tag[2:].isdigit():
+            return tag
     from loopy.kernel.data import AutoLocalInameTagBase, GroupInameTag, LocalInameTag
 
     parsed = _loopy_tag(tag)

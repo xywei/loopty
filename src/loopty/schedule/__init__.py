@@ -25,6 +25,7 @@ _SUBMODULES = frozenset(
         "order",
         "pack",
         "precompute",
+        "presets",
         "private_axes",
         "quantize",
         "recipes",
@@ -47,11 +48,29 @@ _SUBMODULES = frozenset(
 )
 
 
+_PRESET_EXPORTS = frozenset(
+    {
+        "PRESET_NAMES",
+        "PresetReport",
+        "PresetStepRecord",
+        "TransformPreset",
+        "apply_preset",
+        "get_preset",
+        "list_presets",
+    }
+)
+
+
 def __getattr__(name: str) -> Any:
     if name in _SUBMODULES:
         mod = importlib.import_module(f"loopty.schedule.{name}")
         globals()[name] = mod
         return mod
+    if name in _PRESET_EXPORTS:
+        mod = importlib.import_module("loopty.schedule.presets")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
     core = importlib.import_module("loopty.schedule.schedule")
     if hasattr(core, name):
         value = getattr(core, name)

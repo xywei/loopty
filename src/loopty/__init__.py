@@ -180,9 +180,18 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "NotKept": "loopty.backends.native_c",
     "build_binary": "loopty.backends.aot",
     "build_library": "loopty.backends.aot",
+    "c_cache_stats": "loopty.backends.c_cache",
+    "clear_c_cache": "loopty.backends.c_cache",
     "clear_disk_cache": "loopty.backends.disk_cache",
     "compile_c_bundle": "loopty.backends.c_bundle",
     "disk_cache_stats": "loopty.backends.disk_cache",
+    # Checked transform presets (canonical home: loopty.schedule.presets)
+    "PresetReport": "loopty.schedule.presets",
+    "PresetStepRecord": "loopty.schedule.presets",
+    "TransformPreset": "loopty.schedule.presets",
+    "apply_preset": "loopty.schedule.presets",
+    "get_preset": "loopty.schedule.presets",
+    "list_presets": "loopty.schedule.presets",
 }
 
 #: Release at which legacy shims (``_MOVED`` and ``_DEPRECATED_EXPORTS``) are removed.
@@ -555,6 +564,12 @@ if TYPE_CHECKING:
         build_library as build_library,
     )
     from loopty.backends.c_bundle import compile_c_bundle as compile_c_bundle
+    from loopty.backends.c_cache import (
+        c_cache_stats as c_cache_stats,
+    )
+    from loopty.backends.c_cache import (
+        clear_c_cache as clear_c_cache,
+    )
     from loopty.backends.compiled import Rows
     from loopty.backends.device_contract import invalidate_checked
     from loopty.backends.disk_cache import (
@@ -705,6 +720,24 @@ if TYPE_CHECKING:
         FusionError,
         fuse_chain,
         fuse_kernels,
+    )
+    from loopty.schedule.presets import (
+        PresetReport as PresetReport,
+    )
+    from loopty.schedule.presets import (
+        PresetStepRecord as PresetStepRecord,
+    )
+    from loopty.schedule.presets import (
+        TransformPreset as TransformPreset,
+    )
+    from loopty.schedule.presets import (
+        apply_preset as apply_preset,
+    )
+    from loopty.schedule.presets import (
+        get_preset as get_preset,
+    )
+    from loopty.schedule.presets import (
+        list_presets as list_presets,
     )
     from loopty.schedule.streaming import IllegalStreaming, running_max
     from loopty.verify.decided import strict as strict

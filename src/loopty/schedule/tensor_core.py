@@ -261,6 +261,7 @@ def apply_use_tensor_core(schedule: Any, handle: Any, *, isa: str) -> Any:
             about=stmt.assignee.array,
         ))
 
+    schedule._ensure_loopy()
     options = schedule._kernel.default_entrypoint.options.build_options or ()
     if "-march=native" not in options:
         schedule = schedule.with_host_isa(contract=False)

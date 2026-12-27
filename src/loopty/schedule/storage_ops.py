@@ -982,6 +982,8 @@ class _ScheduleStorageMixin:
             | set(self._term.sizes)
             | {name for name, _ in self._term.params}
         )
+        if self._lowering is None:
+            self._ensure_loopy()
         entry = self._lowering.kernel.default_entrypoint
         taken |= set(entry.all_variable_names())
 
@@ -1175,7 +1177,17 @@ class _ScheduleStorageMixin:
 
     def _statements_named(self, pieces: Mapping[str, isl.Map]) -> dict[str, isl.Map]:
         """The maps per statement of :meth:`affine`, by statement id."""
-        spelled = {insn: stmt_id for stmt_id, insn in self._lowering.insn_ids.items()}
+        if self._lowering is not None:
+            spelled = {
+                insn: stmt_id for stmt_id, insn in self._lowering.insn_ids.items()
+            }
+        else:
+            import re
+
+            spelled = {
+                re.sub(r"[^A-Za-z0-9_]", "_", stmt.id): stmt.id
+                for stmt in self._term.stmts
+            }
         ids = {stmt.id for stmt in self._term.stmts}
         # isl reads no id that differs from its spelling, so no two names
         # given here are one statement's.
@@ -1231,6 +1243,8 @@ class _ScheduleStorageMixin:
         if not handles:
             raise ValueError("pack() names the arrays to store packed")
         arrays = [self._array(handle, text) for handle in handles]
+        if self._lowering is None:
+            self._ensure_loopy()
         for handle, name in zip(handles, arrays, strict=True):
             if name not in self._lowering.storage:
                 raise ValueError(
@@ -1256,6 +1270,8 @@ class _ScheduleStorageMixin:
 
     def substitute(self, handle: Any) -> Schedule:
         """Compute an array the program makes where it is read, and store none of it."""
+        if self._kernel is None:
+            self._ensure_loopy()
         found = self._precomputed(handle)
         if found is not None:
             return self._recompute(handle, *found)
@@ -1535,10 +1551,30 @@ class _ScheduleStorageMixin:
         return self._substituted
 
     def explain(
-        self, *, point: Mapping[str, int], sizes: Mapping[str, int] | None = None,
+        self,
+        *,
+        point: Mapping[str, int] | None = None,
+        sizes: Mapping[str, int] | None = None,
         of: Any = None,
     ) -> Any:
-        """Trace a statement's original loop indices through the schedule edits."""
+        """Trace a statement point or summarize this schedule's checked transforms."""
+        if point is None:
+            preset_report = self.__dict__.get("_preset_report")
+            lines = [
+                f"Schedule({self._term.name!r}, target={self._target!r})",
+                f"Order: {tuple(self._order)}",
+                f"Tags: {dict(self._tags)}",
+                "History:",
+            ]
+            if self._history:
+                lines.extend(f"  - {step}" for step in self._history)
+            else:
+                lines.append("  (identity schedule)")
+            if preset_report is not None:
+                lines.append("")
+                lines.append(preset_report.explain())
+            return "\n".join(lines)
+
         from loopty.schedule.explain import explain
 
         return explain(self, point=point, sizes=sizes, of=of)
@@ -1639,6 +1675,8 @@ class _ScheduleStorageMixin:
         pad: int | Sequence[int] = 0,
     ) -> Schedule:
         """Keep an array the program makes in the cells live at once: a window."""
+        if self._kernel is None:
+            self._ensure_loopy()
         from loopty.verify import window as win
 
         if memory not in ("auto", "private", "local"):
@@ -2484,6 +2522,9 @@ class _ScheduleStorageMixin:
             for loop in coords
         }
         self._order = [loop for loop in self._order if loop in live]
+        self._facts = tuple(self._unseen.values())
+        if self._lowering is None or self._kernel is None:
+            return
         ids = self._lowering.insn_ids
         removed = {ids[stmt_id] for stmt_id in gone}
         entry = self._kernel.default_entrypoint
@@ -2507,7 +2548,6 @@ class _ScheduleStorageMixin:
             ],
         )
         self._code = self._kernel
-        self._facts = tuple(self._unseen.values())
 
     def _kept_zeros_hint(self, array: str, axis: str) -> str:
         """Why the zeros of ``array`` run on every work item of ``axis``, and the..."""

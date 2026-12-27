@@ -168,6 +168,9 @@ PLANTED: dict[str, Pair] = {
         "z", "x", _kernel("for i in Fin[n]:", "    @@[i] = 1.0", "    y[i] = x[i]"),
         "s.cache_private(k.x, at=k.i, name='held')", "written",
     ),
+    "apply_preset": Pair(
+        "i", "i + 1", BOUND, "s.apply_preset('cpu_fast').compile()", "out-of-bounds"
+    ),
     "compile": Pair("i", "i + 1", BOUND, "s.compile()", "out-of-bounds"),
     "compile_c": Pair("i", "i + 1", BOUND, "s.compile_c()", "out-of-bounds"),
     "compiled": Pair("i", "i + 1", BOUND, "s.compiled()", "out-of-bounds"),

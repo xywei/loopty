@@ -126,11 +126,25 @@ def _check_schedule_soundness(
     """Enforce S2 ``check_basis``, ``proof_gate``, and optional L2 ``certify()``."""
     from loopty.verify.decided import check_basis, known_facts
 
-    check_basis(
+    basis = check_basis(
         schedule,
         checked_by_calls=checked_by_calls,
         strict_soundness=strict_soundness,
     )
+    from lanky.ledger import Status
+
+    refuted_open = [f for f in basis.open if f.status is Status.REFUTED]
+    if refuted_open:
+        first = refuted_open[0]
+        kind_note = (
+            "out-of-bounds array access"
+            if first.kind == "in-bounds"
+            else first.kind
+        )
+        raise ValueError(
+            f"Refused LIR lowering for {basis.name!r}: {kind_note} "
+            f"({first.statement}; {first.id})"
+        )
 
     if hasattr(schedule, "facts") and callable(schedule.facts):
         from loopty.ir.term import Term
