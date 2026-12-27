@@ -169,6 +169,11 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "AOTArena": "loopty.backends.aot",
     "AOTBuildArtifact": "loopty.backends.aot",
     "AOTBuildManifest": "loopty.backends.aot",
+    "AOTExternalCFunc": "loopty.backends.aot",
+    "AOTExternalCModule": "loopty.backends.aot",
+    "AOTExternalFuncEvidence": "loopty.backends.aot",
+    "AOTExternalFuncHandle": "loopty.backends.aot",
+    "AOTExternalModuleEvidence": "loopty.backends.aot",
     "AOTKernelEvidence": "loopty.backends.aot",
     "AOTKernelSpec": "loopty.backends.aot",
     "AOTLibrary": "loopty.backends.aot",
@@ -518,6 +523,21 @@ if TYPE_CHECKING:
     )
     from loopty.backends.aot import (
         AOTBuildManifest as AOTBuildManifest,
+    )
+    from loopty.backends.aot import (
+        AOTExternalCFunc as AOTExternalCFunc,
+    )
+    from loopty.backends.aot import (
+        AOTExternalCModule as AOTExternalCModule,
+    )
+    from loopty.backends.aot import (
+        AOTExternalFuncEvidence as AOTExternalFuncEvidence,
+    )
+    from loopty.backends.aot import (
+        AOTExternalFuncHandle as AOTExternalFuncHandle,
+    )
+    from loopty.backends.aot import (
+        AOTExternalModuleEvidence as AOTExternalModuleEvidence,
     )
     from loopty.backends.aot import (
         AOTKernelEvidence as AOTKernelEvidence,
