@@ -216,7 +216,7 @@ class ArrSpec:
 #: Deprecation message emitted whenever parameter-level ``Scratch[...]`` is used.
 SCRATCH_DEPRECATION_MESSAGE = (
     "Scratch[...] in kernel parameters is deprecated and will be removed in "
-    "loopty 0.17.0; declare kernel-local arrays in the body instead as "
+    "loopty 0.18.0; declare kernel-local arrays in the body instead as "
     "`name: Arr[...]`."
 )
 

@@ -8,7 +8,7 @@ Verifies:
    startup hygiene are preserved.
 3. ``src/loopty/__init__.py`` cleanly reconciles ``__all__`` and ``_EXPORTS``
    across ``_CORE_EXPORTS``, ``_COMPAT_EXPORTS``, and ``_DEPRECATED_EXPORTS``,
-   emitting ``0.17.0`` ``DeprecationWarning``s on deprecated/removed shims
+   emitting ``0.18.0`` ``DeprecationWarning``s on deprecated/removed shims
    while keeping bare ``import loopty`` fast and lightweight.
 """
 
@@ -243,9 +243,9 @@ def test_top_level_exports_partition_invariants() -> None:
 
 
 @pytest.mark.parametrize("symbol", ["Scratch", "when"])
-def test_deprecated_top_level_exports_warn_targeting_0_17(symbol: str) -> None:
-    """Deprecated/removed top-level shims emit a 0.17.0 DeprecationWarning."""
-    with pytest.warns(DeprecationWarning, match=r"0\.17\.0"):
+def test_deprecated_top_level_exports_warn_targeting_0_18(symbol: str) -> None:
+    """Deprecated/removed top-level shims emit a 0.18.0 DeprecationWarning."""
+    with pytest.warns(DeprecationWarning, match=r"0\.18\.0"):
         value = getattr(loopty, symbol)
     assert value is not None
     assert symbol not in loopty.__all__

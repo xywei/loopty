@@ -393,7 +393,7 @@ def test_a_restatement_rests_on_the_callees_fact_and_not_a_namesake(
 def test_when_is_refused_with_the_if_to_write_under_an_aliased_import() -> None:
     # loopty 0.4 removed ``with when(...)``: whatever name it is reached by,
     # using it raises, natively and traced, and shows the ``if`` to write.
-    with pytest.warns(DeprecationWarning, match=r"loopty\.when.*0\.17\.0"):
+    with pytest.warns(DeprecationWarning, match=r"loopty\.when.*0\.18\.0"):
         from loopty import when as guard
 
     @kernel

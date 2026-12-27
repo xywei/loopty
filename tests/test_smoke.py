@@ -40,7 +40,7 @@ def test_top_level_names_are_re_exported() -> None:
         "sum",
     ):
         assert hasattr(loopty, name), name
-    with pytest.warns(DeprecationWarning, match=r"loopty\.when.*0\.17\.0"):
+    with pytest.warns(DeprecationWarning, match=r"loopty\.when.*0\.18\.0"):
         assert hasattr(loopty, "when")
 
 
