@@ -73,6 +73,11 @@ __all__ = [
     "AOTBuildManifest",
     "AOTCompilationError",
     "AOTError",
+    "AOTExternalCFunc",
+    "AOTExternalCModule",
+    "AOTExternalFuncEvidence",
+    "AOTExternalFuncHandle",
+    "AOTExternalModuleEvidence",
     "AOTKernelEvidence",
     "AOTKernelHandle",
     "AOTKernelSpec",
@@ -102,6 +107,8 @@ _LIR_SCALAR_TO_NUMPY: dict[str, str] = {
     "u64": "uint64",
     "u32": "uint32",
     "bool": "bool",
+    "complex64": "complex64",
+    "complex128": "complex128",
 }
 
 _NUMPY_TO_CTYPES: dict[str, Any] = {
@@ -113,6 +120,51 @@ _NUMPY_TO_CTYPES: dict[str, Any] = {
     "uint32": ctypes.c_uint32,
     "bool": ctypes.c_bool,
 }
+
+_EXTERNAL_DTYPE_ALIASES: dict[str, str] = {
+    "f32": "float32",
+    "float": "float32",
+    "float32": "float32",
+    "f64": "float64",
+    "double": "float64",
+    "float64": "float64",
+    "i32": "int32",
+    "int": "int32",
+    "int32": "int32",
+    "int32_t": "int32",
+    "i64": "int64",
+    "int64": "int64",
+    "int64_t": "int64",
+    "u32": "uint32",
+    "uint32": "uint32",
+    "uint32_t": "uint32",
+    "u64": "uint64",
+    "uint64": "uint64",
+    "uint64_t": "uint64",
+    "bool": "bool",
+    "bool_": "bool",
+    "c64": "complex64",
+    "complex64": "complex64",
+    "c128": "complex128",
+    "complex128": "complex128",
+    "complex": "complex128",
+    "void": "void",
+}
+
+_EXTERNAL_DTYPE_TO_C: dict[str, str] = {
+    "float32": "float",
+    "float64": "double",
+    "int32": "int32_t",
+    "int64": "int64_t",
+    "uint32": "uint32_t",
+    "uint64": "uint64_t",
+    "bool": "bool",
+    "complex64": "float",
+    "complex128": "double",
+    "void": "void",
+}
+
+_EXTERNAL_EVIDENCE_LABEL: str = "external-c-unverified"
 
 _KNOWN_HELPER_NAMES: tuple[str, ...] = (
     "loopty_floordiv_i64",
@@ -294,6 +346,359 @@ class AOTKernelEvidence:
         )
 
 
+def _parse_external_dtype(raw: Any) -> tuple[str, bool, bool]:
+    """Normalize an external C dtype into ``(canonical_dtype, is_ptr, is_const)``."""
+    if hasattr(raw, "scalar") and isinstance(raw.scalar, str):
+        raw_str = raw.scalar
+    elif hasattr(raw, "name") and isinstance(raw.name, str):
+        raw_str = raw.name
+    elif isinstance(raw, type):
+        raw_str = getattr(raw, "__name__", str(raw))
+    elif isinstance(raw, str):
+        raw_str = raw
+    else:
+        raise TypeError(f"Unsupported external C dtype specifier: {raw!r}")
+
+    text = raw_str.strip()
+    is_const = False
+    if text.lower().startswith("const "):
+        is_const = True
+        text = text[6:].strip()
+    is_ptr = False
+    if text.endswith("*"):
+        is_ptr = True
+        text = text[:-1].strip()
+    if text.lower().startswith("const "):
+        is_const = True
+        text = text[6:].strip()
+
+    canon = _EXTERNAL_DTYPE_ALIASES.get(text.lower())
+    if canon is None:
+        raise ValueError(
+            f"Unsupported external C dtype {raw!r}; expected one of "
+            f"{sorted(_EXTERNAL_DTYPE_TO_C)}"
+        )
+    return canon, is_ptr, is_const
+
+
+@dataclass(frozen=True)
+class AOTExternalCFunc:
+    """Typed C99 function descriptor inside an :class:`AOTExternalCModule`.
+
+    Describes one exported C99 function so :func:`build_library` /
+    :func:`build_binary` can emit its header prototype, record it in
+    ``manifest.json`` with ``evidence="external-c-unverified"``, and expose an
+    automatic typed ``ctypes`` wrapper on :class:`AOTLibrary`.
+    """
+
+    name: str
+    arg_names: tuple[str, ...]
+    arg_dtypes: tuple[str, ...]
+    restype: str | None = None
+    is_pointer: tuple[bool, ...] | None = None
+    readonly: tuple[bool, ...] | None = None
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if not _IDENT_RE.match(self.name):
+            raise ValueError(f"Invalid external C function name: {self.name!r}")
+        names = tuple(str(n) for n in self.arg_names)
+        for aname in names:
+            if not _IDENT_RE.match(aname):
+                raise ValueError(
+                    f"Invalid argument name {aname!r} in external C function "
+                    f"{self.name!r}"
+                )
+        if len(set(names)) != len(names):
+            raise ValueError(
+                f"Duplicate argument names in external C function "
+                f"{self.name!r}: {names!r}"
+            )
+
+        parsed = [_parse_external_dtype(d) for d in self.arg_dtypes]
+        dtypes = tuple(p[0] for p in parsed)
+        inferred_ptrs = tuple(p[1] for p in parsed)
+        inferred_ro = tuple(p[2] for p in parsed)
+
+        if len(names) != len(dtypes):
+            raise ValueError(
+                f"External C function {self.name!r}: len(arg_names)={len(names)} "
+                f"!= len(arg_dtypes)={len(dtypes)}"
+            )
+
+        if self.is_pointer is None:
+            ptrs = inferred_ptrs
+        else:
+            if isinstance(self.is_pointer, bool):
+                raise TypeError(
+                    "is_pointer must be a sequence of bools matching arg_names, "
+                    "not bool"
+                )
+            ptrs = tuple(bool(x) for x in self.is_pointer)
+            if len(ptrs) != len(names):
+                raise ValueError(
+                    f"External C function {self.name!r}: len(is_pointer)={len(ptrs)} "
+                    f"!= len(arg_names)={len(names)}"
+                )
+
+        if self.readonly is None:
+            ro = inferred_ro
+        else:
+            if isinstance(self.readonly, bool):
+                raise TypeError(
+                    "readonly must be a sequence of bools matching arg_names, not bool"
+                )
+            ro = tuple(bool(x) for x in self.readonly)
+            if len(ro) != len(names):
+                raise ValueError(
+                    f"External C function {self.name!r}: len(readonly)={len(ro)} "
+                    f"!= len(arg_names)={len(names)}"
+                )
+
+        for aname, adt, is_ptr in zip(names, dtypes, ptrs, strict=True):
+            if adt == "void" and not is_ptr:
+                raise ValueError(
+                    f"External C function {self.name!r}: argument {aname!r} "
+                    "cannot have non-pointer dtype 'void'"
+                )
+
+        norm_restype: str | None = None
+        if self.restype is not None:
+            r_canon, r_ptr, _r_ro = _parse_external_dtype(self.restype)
+            if r_ptr:
+                raise ValueError(
+                    f"External C function {self.name!r}: pointer restype is "
+                    "not supported"
+                )
+            if r_canon in ("complex64", "complex128"):
+                raise ValueError(
+                    f"External C function {self.name!r}: complex scalar restype "
+                    f"{r_canon!r} is not supported; pass an output buffer pointer"
+                )
+            norm_restype = None if r_canon == "void" else r_canon
+
+        object.__setattr__(self, "arg_names", names)
+        object.__setattr__(self, "arg_dtypes", dtypes)
+        object.__setattr__(self, "is_pointer", ptrs)
+        object.__setattr__(self, "readonly", ro)
+        object.__setattr__(self, "restype", norm_restype)
+
+    def to_param_specs(self) -> tuple[AOTParamSpec, ...]:
+        assert self.is_pointer is not None and self.readonly is not None
+        out: list[AOTParamSpec] = []
+        for aname, adt, is_ptr, is_ro in zip(
+            self.arg_names, self.arg_dtypes, self.is_pointer, self.readonly, strict=True
+        ):
+            out.append(
+                AOTParamSpec(
+                    name=aname,
+                    dtype=adt,
+                    c_type=_EXTERNAL_DTYPE_TO_C[adt],
+                    numpy_dtype=adt,
+                    is_buffer=is_ptr,
+                    readonly=is_ro,
+                    rank=1 if is_ptr else 0,
+                    shape_exprs=(),
+                )
+            )
+        return tuple(out)
+
+    def c_signature(self) -> str:
+        assert self.is_pointer is not None and self.readonly is not None
+        ret_c = "void" if self.restype is None else _EXTERNAL_DTYPE_TO_C[self.restype]
+        sig_parts: list[str] = []
+        for aname, adt, is_ptr, is_ro in zip(
+            self.arg_names, self.arg_dtypes, self.is_pointer, self.readonly, strict=True
+        ):
+            c_ty = _EXTERNAL_DTYPE_TO_C[adt]
+            if is_ptr:
+                qual = "const " if is_ro else ""
+                sig_parts.append(f"{qual}{c_ty} *{aname}")
+            elif adt in ("complex64", "complex128"):
+                sig_parts.append(f"{c_ty} {aname}_re")
+                sig_parts.append(f"{c_ty} {aname}_im")
+            else:
+                sig_parts.append(f"{c_ty} {aname}")
+        param_str = ", ".join(sig_parts) if sig_parts else "void"
+        return f"{ret_c} {self.name}({param_str})"
+
+
+@dataclass(frozen=True)
+class AOTExternalCModule:
+    """External pure-C99 helper module bundled alongside checked Loopty kernels.
+
+    Raw external C99 helpers (e.g. Morton sort, FFT, special-function routines,
+    or BLAS wrappers) are compiled and linked into the same single AOT artifact
+    (``lib<name>.so`` / ``lib<name>.a`` / binary / ``.wasm.c``) sharing the
+    same header, ``loopty_arena_t``, and ``loopty_aot_manifest_json()``, while
+    always carrying the honest evidence label ``"external-c-unverified"`` in
+    ``manifest.json`` (strictly separated from verified Loopty kernels).
+    """
+
+    name: str
+    c_source: str
+    functions: tuple[AOTExternalCFunc, ...]
+    header_decls: str = ""
+    includes: tuple[str, ...] = ()
+    extra_cflags: tuple[str, ...] = ()
+    link_libs: tuple[str, ...] = ()
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if not _IDENT_RE.match(self.name):
+            raise ValueError(f"Invalid external C module name: {self.name!r}")
+        if not isinstance(self.c_source, str):
+            raise TypeError(
+                "AOTExternalCModule.c_source must be str, "
+                f"got {type(self.c_source).__name__}"
+            )
+        funcs = tuple(self.functions)
+        if not funcs:
+            raise ValueError(
+                f"AOTExternalCModule {self.name!r} requires at least one "
+                "AOTExternalCFunc"
+            )
+        seen: set[str] = set()
+        for fn in funcs:
+            if not isinstance(fn, AOTExternalCFunc):
+                raise TypeError(
+                    f"Expected AOTExternalCFunc in module {self.name!r}, "
+                    f"got {type(fn).__name__}"
+                )
+            if fn.name in seen:
+                raise ValueError(
+                    f"Duplicate function name {fn.name!r} in AOTExternalCModule "
+                    f"{self.name!r}"
+                )
+            seen.add(fn.name)
+        object.__setattr__(self, "functions", funcs)
+        object.__setattr__(self, "includes", tuple(str(i) for i in self.includes))
+        object.__setattr__(
+            self, "extra_cflags", tuple(str(f) for f in self.extra_cflags if str(f))
+        )
+        object.__setattr__(
+            self, "link_libs", tuple(str(lib) for lib in self.link_libs if str(lib))
+        )
+
+    @property
+    def source_sha256(self) -> str:
+        return _sha256_text(self.c_source)
+
+    @property
+    def evidence(self) -> str:
+        return _EXTERNAL_EVIDENCE_LABEL
+
+
+@dataclass(frozen=True)
+class AOTExternalFuncEvidence:
+    """Honest manifest record for one bundled external C99 helper function.
+
+    Always carries ``evidence="external-c-unverified"`` and is never mixed into
+    ``AOTBuildManifest.kernels`` or labelled as proved/verified/readback-checked.
+    """
+
+    name: str
+    module_name: str
+    params: tuple[AOTParamSpec, ...]
+    return_type: str | None
+    c_signature: str
+    c_source_sha256: str
+    evidence: str = _EXTERNAL_EVIDENCE_LABEL
+    evidence_labels: tuple[str, ...] = (_EXTERNAL_EVIDENCE_LABEL,)
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if self.evidence != _EXTERNAL_EVIDENCE_LABEL:
+            raise ValueError(
+                f"External C function {self.name!r} must have "
+                f"evidence={_EXTERNAL_EVIDENCE_LABEL!r}, got {self.evidence!r}"
+            )
+        if self.evidence_labels != (_EXTERNAL_EVIDENCE_LABEL,):
+            raise ValueError(
+                f"External C function {self.name!r} must have "
+                f"evidence_labels={(_EXTERNAL_EVIDENCE_LABEL,)!r}, "
+                f"got {self.evidence_labels!r}"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "module_name": self.module_name,
+            "params": [p.to_dict() for p in self.params],
+            "return_type": self.return_type,
+            "c_signature": self.c_signature,
+            "c_source_sha256": self.c_source_sha256,
+            "evidence": self.evidence,
+            "evidence_labels": list(self.evidence_labels),
+            "description": self.description,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AOTExternalFuncEvidence:
+        return cls(
+            name=str(data["name"]),
+            module_name=str(data.get("module_name", "")),
+            params=tuple(AOTParamSpec.from_dict(p) for p in data.get("params", ())),
+            return_type=(
+                None if data.get("return_type") is None else str(data["return_type"])
+            ),
+            c_signature=str(data.get("c_signature", "")),
+            c_source_sha256=str(data.get("c_source_sha256", "")),
+            evidence=str(data.get("evidence", _EXTERNAL_EVIDENCE_LABEL)),
+            evidence_labels=tuple(
+                str(lbl)
+                for lbl in data.get("evidence_labels", (_EXTERNAL_EVIDENCE_LABEL,))
+            ),
+            description=str(data.get("description", "")),
+        )
+
+
+@dataclass(frozen=True)
+class AOTExternalModuleEvidence:
+    """Honest manifest record for one bundled :class:`AOTExternalCModule`."""
+
+    name: str
+    c_source_sha256: str
+    functions: tuple[str, ...]
+    includes: tuple[str, ...] = ()
+    extra_cflags: tuple[str, ...] = ()
+    link_libs: tuple[str, ...] = ()
+    evidence: str = _EXTERNAL_EVIDENCE_LABEL
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if self.evidence != _EXTERNAL_EVIDENCE_LABEL:
+            raise ValueError(
+                f"External C module {self.name!r} must have "
+                f"evidence={_EXTERNAL_EVIDENCE_LABEL!r}, got {self.evidence!r}"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "c_source_sha256": self.c_source_sha256,
+            "functions": list(self.functions),
+            "includes": list(self.includes),
+            "extra_cflags": list(self.extra_cflags),
+            "link_libs": list(self.link_libs),
+            "evidence": self.evidence,
+            "description": self.description,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AOTExternalModuleEvidence:
+        return cls(
+            name=str(data["name"]),
+            c_source_sha256=str(data.get("c_source_sha256", "")),
+            functions=tuple(str(f) for f in data.get("functions", ())),
+            includes=tuple(str(i) for i in data.get("includes", ())),
+            extra_cflags=tuple(str(f) for f in data.get("extra_cflags", ())),
+            link_libs=tuple(str(lib) for lib in data.get("link_libs", ())),
+            evidence=str(data.get("evidence", _EXTERNAL_EVIDENCE_LABEL)),
+            description=str(data.get("description", "")),
+        )
+
+
 @dataclass(frozen=True)
 class AOTBuildManifest:
     """Self-describing build manifest recording evidence, flags, and SHA-256 hashes."""
@@ -316,6 +721,8 @@ class AOTBuildManifest:
     wasm_note: str = ""
     artifacts: Mapping[str, str] = field(default_factory=dict)
     kernels: tuple[AOTKernelEvidence, ...] = ()
+    external_functions: tuple[AOTExternalFuncEvidence, ...] = ()
+    external_modules: tuple[AOTExternalModuleEvidence, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -337,6 +744,8 @@ class AOTBuildManifest:
             "wasm_note": self.wasm_note,
             "artifacts": dict(sorted(self.artifacts.items())),
             "kernels": [k.to_dict() for k in self.kernels],
+            "external_functions": [ef.to_dict() for ef in self.external_functions],
+            "external_modules": [em.to_dict() for em in self.external_modules],
         }
 
     def to_json(self, *, indent: int | None = 2) -> str:
@@ -367,6 +776,14 @@ class AOTBuildManifest:
             kernels=tuple(
                 AOTKernelEvidence.from_dict(k) for k in data.get("kernels", ())
             ),
+            external_functions=tuple(
+                AOTExternalFuncEvidence.from_dict(ef)
+                for ef in data.get("external_functions", ())
+            ),
+            external_modules=tuple(
+                AOTExternalModuleEvidence.from_dict(em)
+                for em in data.get("external_modules", ())
+            ),
         )
 
     @classmethod
@@ -375,6 +792,9 @@ class AOTBuildManifest:
 
     def kernel_map(self) -> dict[str, AOTKernelEvidence]:
         return {k.name: k for k in self.kernels}
+
+    def external_function_map(self) -> dict[str, AOTExternalFuncEvidence]:
+        return {ef.name: ef for ef in self.external_functions}
 
     def verify_files(self, base_dir: str | Path) -> None:
         """Recompute SHA-256 of every listed artifact in ``base_dir``."""
@@ -510,14 +930,22 @@ def _c_signature_from_lir(kernel: LIRKernel, *, restrict: bool = True) -> str:
             )
             r_qual = "__restrict__ " if restrict else ""
             sig_params.append(f"{qual}{p.dtype.c_type} *{r_qual}{p.name}")
+        elif p.dtype.is_complex:
+            comp_c = p.dtype.component_type.c_type
+            sig_params.append(f"{comp_c} {p.name}_re")
+            sig_params.append(f"{comp_c} {p.name}_im")
         else:
             sig_params.append(f"{p.dtype.c_type} {p.name}")
     param_str = ", ".join(sig_params) if sig_params else "void"
     return f"{ret_c} {kernel.name}({param_str})"
 
 
-def _normalize_kernel_specs(kernels: Any) -> tuple[AOTKernelSpec, ...]:
-    if isinstance(kernels, AOTKernelSpec):
+def _normalize_kernel_specs(
+    kernels: Any, *, allow_empty: bool = False
+) -> tuple[AOTKernelSpec, ...]:
+    if kernels is None:
+        specs: list[AOTKernelSpec] = []
+    elif isinstance(kernels, AOTKernelSpec):
         specs = [kernels]
     elif isinstance(kernels, Mapping):
         specs = []
@@ -545,9 +973,92 @@ def _normalize_kernel_specs(kernels: Any) -> tuple[AOTKernelSpec, ...]:
     else:
         specs = [AOTKernelSpec(source=kernels)]
 
-    if not specs:
+    if not specs and not allow_empty:
         raise ValueError("AOT build requires at least one kernel")
     return tuple(specs)
+
+
+def _normalize_external_modules(
+    external_modules: Sequence[AOTExternalCModule] | AOTExternalCModule,
+) -> tuple[AOTExternalCModule, ...]:
+    if isinstance(external_modules, AOTExternalCModule):
+        mods = (external_modules,)
+    else:
+        mods = tuple(external_modules)
+    seen_mods: set[str] = set()
+    for mod in mods:
+        if not isinstance(mod, AOTExternalCModule):
+            raise TypeError(
+                "external_modules entries must be AOTExternalCModule, "
+                f"got {type(mod).__name__}"
+            )
+        if mod.name in seen_mods:
+            raise ValueError(f"Duplicate AOTExternalCModule name {mod.name!r}")
+        seen_mods.add(mod.name)
+    return mods
+
+
+def _format_c_include(inc: str) -> str:
+    s = inc.strip()
+    if s.startswith("#include"):
+        return s
+    if (s.startswith("<") and s.endswith(">")) or (
+        s.startswith('"') and s.endswith('"')
+    ):
+        return f"#include {s}"
+    return f"#include <{s}>"
+
+
+def _normalize_link_lib(lib: str) -> str:
+    s = lib.strip()
+    if s.startswith("-") or "/" in s or s.endswith((".a", ".so", ".dylib", ".lib")):
+        return s
+    return f"-l{s}"
+
+
+def _build_external_evidence(
+    ext_modules: Sequence[AOTExternalCModule],
+    seen_symbol_names: set[str],
+) -> tuple[tuple[AOTExternalFuncEvidence, ...], tuple[AOTExternalModuleEvidence, ...]]:
+    func_records: list[AOTExternalFuncEvidence] = []
+    mod_records: list[AOTExternalModuleEvidence] = []
+    for mod in ext_modules:
+        mod_sha = mod.source_sha256
+        mod_fn_names: list[str] = []
+        for fn in mod.functions:
+            if fn.name in seen_symbol_names:
+                raise ValueError(
+                    f"Duplicate exported symbol name {fn.name!r} across AOT kernels "
+                    f"and external C module {mod.name!r}"
+                )
+            seen_symbol_names.add(fn.name)
+            mod_fn_names.append(fn.name)
+            func_records.append(
+                AOTExternalFuncEvidence(
+                    name=fn.name,
+                    module_name=mod.name,
+                    params=fn.to_param_specs(),
+                    return_type=fn.restype,
+                    c_signature=fn.c_signature(),
+                    c_source_sha256=mod_sha,
+                    evidence=_EXTERNAL_EVIDENCE_LABEL,
+                    evidence_labels=(_EXTERNAL_EVIDENCE_LABEL,),
+                    description=fn.description,
+                )
+            )
+        mod_records.append(
+            AOTExternalModuleEvidence(
+                name=mod.name,
+                c_source_sha256=mod_sha,
+                functions=tuple(mod_fn_names),
+                includes=mod.includes,
+                extra_cflags=mod.extra_cflags,
+                link_libs=mod.link_libs,
+                evidence=_EXTERNAL_EVIDENCE_LABEL,
+                description=mod.description,
+            )
+        )
+    return tuple(func_records), tuple(mod_records)
 
 
 def _rename_lir_kernel(kernel: LIRKernel, new_name: str) -> LIRKernel:
@@ -1024,6 +1535,7 @@ def _emit_bundle_header(
     *,
     arena_bytes: int | None,
     include_manifest_symbol: bool,
+    external_modules: Sequence[AOTExternalCModule] = (),
 ) -> str:
     guard = f"LOOPTY_AOT_{re.sub(r'[^A-Za-z0-9_]', '_', name).upper()}_H"
     lines: list[str] = [
@@ -1051,14 +1563,29 @@ def _emit_bundle_header(
                 "",
             ]
         )
-    lines.append("/* Checked kernel entrypoints. */")
-    for item in prepared:
-        labels = ", ".join(item.evidence.evidence_labels) or "verified-lir"
+    if external_modules:
         lines.append(
-            f"/* {item.evidence.name}: [{labels}] "
-            f"sha256={item.evidence.c_source_sha256[:16]} */"
+            "/* External C99 helper declarations (evidence: external-c-unverified). */"
         )
-        lines.append(f"{item.evidence.c_signature};")
+        for mod in external_modules:
+            lines.append(
+                f"/* External module: {mod.name} [external-c-unverified] "
+                f"sha256={mod.source_sha256[:16]} */"
+            )
+            if mod.header_decls.strip():
+                lines.append(mod.header_decls.strip())
+            for fn in mod.functions:
+                lines.append(f"{fn.c_signature()};")
+        lines.append("")
+    if prepared:
+        lines.append("/* Checked kernel entrypoints. */")
+        for item in prepared:
+            labels = ", ".join(item.evidence.evidence_labels) or "verified-lir"
+            lines.append(
+                f"/* {item.evidence.name}: [{labels}] "
+                f"sha256={item.evidence.c_source_sha256[:16]} */"
+            )
+            lines.append(f"{item.evidence.c_signature};")
     lines.extend(
         [
             "",
@@ -1073,6 +1600,31 @@ def _emit_bundle_header(
     return "\n".join(lines)
 
 
+def _emit_external_module_c_unit(
+    header_filename: str,
+    mod: AOTExternalCModule,
+) -> str:
+    """Emit a standalone C99 translation unit for one :class:`AOTExternalCModule`."""
+    lines: list[str] = [
+        f"/* External C99 module bundled by loopty.backends.aot ({mod.name}) */",
+        f"/* Evidence: {_EXTERNAL_EVIDENCE_LABEL} sha256={mod.source_sha256} */",
+        f'#include "{header_filename}"',
+        "",
+        "#include <limits.h>",
+        "#include <math.h>",
+        "#include <stdbool.h>",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "#include <stdlib.h>",
+    ]
+    for inc in mod.includes:
+        lines.append(_format_c_include(inc))
+    lines.append("")
+    lines.append(mod.c_source.strip())
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _emit_bundle_c_source(
     name: str,
     header_filename: str,
@@ -1080,6 +1632,7 @@ def _emit_bundle_c_source(
     *,
     arena_bytes: int | None,
     embedded_manifest_json: str | None,
+    inline_external_modules: Sequence[AOTExternalCModule] = (),
 ) -> str:
     all_helpers: dict[str, str] = {}
     kernel_bodies: list[tuple[_PreparedKernel, str]] = []
@@ -1087,6 +1640,22 @@ def _emit_bundle_c_source(
         helpers, body = _extract_c_helpers_and_body(item.c_source)
         all_helpers.update(helpers)
         kernel_bodies.append((item, body))
+
+    extra_includes: list[str] = []
+    seen_inc: set[str] = {
+        "#include <limits.h>",
+        "#include <math.h>",
+        "#include <stdbool.h>",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "#include <stdlib.h>",
+    }
+    for mod in inline_external_modules:
+        for inc in mod.includes:
+            fmt = _format_c_include(inc)
+            if fmt not in seen_inc:
+                seen_inc.add(fmt)
+                extra_includes.append(fmt)
 
     lines: list[str] = [
         f"/* Self-contained C99 bundle generated by loopty.backends.aot ({name}) */",
@@ -1099,6 +1668,7 @@ def _emit_bundle_c_source(
         "#include <stddef.h>",
         "#include <stdint.h>",
         "#include <stdlib.h>",
+        *extra_includes,
         "",
         _emit_arena_impl(arena_bytes),
         "",
@@ -1123,6 +1693,14 @@ def _emit_bundle_c_source(
             lines.append(all_helpers[hname])
             lines.append("")
 
+    for mod in inline_external_modules:
+        lines.append(
+            f"/* === External C99 Module: {mod.name} "
+            f"[{_EXTERNAL_EVIDENCE_LABEL}] sha256={mod.source_sha256[:16]} === */"
+        )
+        lines.append(mod.c_source.strip())
+        lines.append("")
+
     for item, body in kernel_bodies:
         labels = ", ".join(item.evidence.evidence_labels) or "verified-lir"
         lines.append(
@@ -1140,6 +1718,7 @@ def _emit_bundle_wasm_c(
     prepared: Sequence[_PreparedKernel],
     *,
     arena_bytes: int | None,
+    external_modules: Sequence[AOTExternalCModule] = (),
 ) -> str:
     all_helpers: dict[str, str] = {}
     kernel_bodies: list[tuple[_PreparedKernel, str]] = []
@@ -1152,12 +1731,26 @@ def _emit_bundle_wasm_c(
         all_helpers.update(helpers)
         kernel_bodies.append((item, body))
 
+    extra_includes: list[str] = []
+    seen_inc: set[str] = {
+        "#include <stdbool.h>",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+    }
+    for mod in external_modules:
+        for inc in mod.includes:
+            fmt = _format_c_include(inc)
+            if fmt not in seen_inc:
+                seen_inc.add(fmt)
+                extra_includes.append(fmt)
+
     lines: list[str] = [
         f"/* Self-contained freestanding WASM C99 bundle ({name}) */",
         "/* Zero libc, zero Python, zero loopy runtime dependencies. */",
         "#include <stdbool.h>",
         "#include <stddef.h>",
         "#include <stdint.h>",
+        *extra_includes,
     ]
     if uses_simd128:
         lines.extend(
@@ -1213,6 +1806,21 @@ def _emit_bundle_wasm_c(
         if hname in all_helpers:
             lines.append(all_helpers[hname])
             lines.append("")
+
+    for mod in external_modules:
+        lines.append(
+            f"/* === External C99 Module: {mod.name} "
+            f"[{_EXTERNAL_EVIDENCE_LABEL}] sha256={mod.source_sha256[:16]} === */"
+        )
+        if mod.header_decls.strip():
+            lines.append(mod.header_decls.strip())
+        for fn in mod.functions:
+            lines.append("#if defined(__wasm__)")
+            lines.append(f'__attribute__((export_name("{fn.name}")))')
+            lines.append("#endif")
+            lines.append(f"{fn.c_signature()};")
+        lines.append(mod.c_source.strip())
+        lines.append("")
 
     for item, body in kernel_bodies:
         lines.append(f"/* --- WASM Kernel: {item.evidence.name} --- */")
@@ -1469,20 +2077,25 @@ def build_library(
     extra_flags: Sequence[str] = (),
     explicit_cc: str | None = None,
     require_wasm_binary: bool = False,
+    external_modules: Sequence[AOTExternalCModule] | AOTExternalCModule = (),
 ) -> AOTBuildArtifact:
-    """Build one or more checked Loopty kernels into a self-contained AOT library.
+    """Build checked Loopty kernels and optional external C99 helpers into one library.
 
-    Emits a clean C99 header (``<name>.h``), a single translation unit
-    (``<name>.c``) with an optional zero-``malloc`` fixed-capacity arena helper
+    Emits a clean C99 header (``<name>.h``), a translation unit (``<name>.c``)
+    with an optional zero-``malloc`` fixed-capacity arena helper
     (``loopty_arena_t``) and ``loopty_aot_manifest_json()``, compiles to
     ``lib<name>.so`` (``.dylib``/``.dll``) and/or ``lib<name>.a`` with zero
     Python / ``loopy`` / ``islpy`` / OpenCL runtime dependencies, and writes
     a SHA-256-verified ``manifest.json``.
 
+    Any bundled :class:`AOTExternalCModule` helpers are linked into the exact
+    same shared/static library or ``.wasm.c`` bundle while recorded strictly
+    separately in ``manifest.json`` with ``evidence="external-c-unverified"``.
+
     When ``target="wasm"``, emits freestanding ``<name>.wasm.c``, validated
-    ``<name>.wat`` (when WAT-compatible), and ``<name>.wasm`` when a wasm32
-    toolchain (``clang+wasm-ld``, ``zig``, ``emcc``, or ``wat2wasm``) is
-    available.
+    ``<name>.wat`` (when WAT-compatible and no external C modules are bundled),
+    and ``<name>.wasm`` when a wasm32 toolchain (``clang+wasm-ld``, ``zig``,
+    ``emcc``, or ``wat2wasm``) is available.
     """
     if not _IDENT_RE.match(name):
         raise ValueError(f"Invalid AOT library name {name!r}; expected C identifier")
@@ -1491,7 +2104,8 @@ def build_library(
     if arena_bytes is not None and arena_bytes < 0:
         raise ValueError(f"arena_bytes must be >= 0, got {arena_bytes!r}")
 
-    specs = _normalize_kernel_specs(kernels)
+    ext_mods = _normalize_external_modules(external_modules)
+    specs = _normalize_kernel_specs(kernels, allow_empty=bool(ext_mods))
     prepared: list[_PreparedKernel] = []
     seen_names: set[str] = set()
     for spec in specs:
@@ -1516,20 +2130,32 @@ def build_library(
         seen_names.add(item.evidence.name)
         prepared.append(item)
 
+    ext_func_ev, ext_mod_ev = _build_external_evidence(ext_mods, seen_names)
+
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     version = _loopty_version()
 
     if target == "wasm":
         wasm_c_path = out_dir / f"{name}.wasm.c"
-        wasm_c_text = _emit_bundle_wasm_c(name, prepared, arena_bytes=arena_bytes)
+        wasm_c_text = _emit_bundle_wasm_c(
+            name,
+            prepared,
+            arena_bytes=arena_bytes,
+            external_modules=ext_mods,
+        )
         wasm_c_path.write_text(wasm_c_text, encoding="utf-8")
 
         wat_path: Path | None = None
-        wat_text = _merge_wat_modules(name, prepared, arena_bytes=arena_bytes)
-        if wat_text is not None:
-            wat_path = out_dir / f"{name}.wat"
-            wat_path.write_text(wat_text, encoding="utf-8")
+        if not ext_mods and prepared:
+            wat_text = _merge_wat_modules(name, prepared, arena_bytes=arena_bytes)
+            if wat_text is not None:
+                wat_path = out_dir / f"{name}.wat"
+                wat_path.write_text(wat_text, encoding="utf-8")
+
+        wasm_extra_flags = list(extra_flags)
+        for mod in ext_mods:
+            wasm_extra_flags.extend(mod.extra_cflags)
 
         wasm_candidate = out_dir / f"{name}.wasm"
         compiled, compiler_name, note = _compile_wasm_binary(
@@ -1538,7 +2164,7 @@ def build_library(
             wasm_out_path=wasm_candidate,
             simd128=simd128,
             opt_level=opt_level,
-            extra_flags=extra_flags,
+            extra_flags=wasm_extra_flags,
         )
         wasm_path: Path | None = wasm_candidate if compiled else None
         if require_wasm_binary and not compiled:
@@ -1562,11 +2188,13 @@ def build_library(
             march_native=False,
             arena_bytes=arena_bytes,
             compiler=compiler_name,
-            compile_flags=tuple(str(f) for f in extra_flags),
+            compile_flags=tuple(str(f) for f in wasm_extra_flags),
             wasm_binary_compiled=compiled,
             wasm_note=note,
             artifacts=artifacts,
             kernels=tuple(item.evidence for item in prepared),
+            external_functions=ext_func_ev,
+            external_modules=ext_mod_ev,
         )
         manifest_path = out_dir / "manifest.json"
         manifest_path.write_text(manifest.to_json() + "\n", encoding="utf-8")
@@ -1598,8 +2226,15 @@ def build_library(
         prepared,
         arena_bytes=arena_bytes,
         include_manifest_symbol=include_manifest_symbol,
+        external_modules=ext_mods,
     )
     header_path.write_text(header_text, encoding="utf-8")
+
+    # Separate external modules with custom extra_cflags into their own .c/.o units
+    # so per-module flags stay isolated; inline zero-extra_cflags modules directly
+    # into <name>.c to preserve single-TU convenience.
+    inline_ext_mods = tuple(m for m in ext_mods if not m.extra_cflags)
+    separate_ext_mods = tuple(m for m in ext_mods if m.extra_cflags)
 
     embedded_manifest = AOTBuildManifest(
         name=name,
@@ -1615,6 +2250,8 @@ def build_library(
         compile_flags=c_flags,
         artifacts={},
         kernels=tuple(item.evidence for item in prepared),
+        external_functions=ext_func_ev,
+        external_modules=ext_mod_ev,
     )
     source_text = _emit_bundle_c_source(
         name,
@@ -1624,13 +2261,33 @@ def build_library(
         embedded_manifest_json=(
             embedded_manifest.to_json(indent=None) if include_manifest_symbol else None
         ),
+        inline_external_modules=inline_ext_mods,
     )
     source_path.write_text(source_text, encoding="utf-8")
+
+    separate_ext_paths: list[tuple[AOTExternalCModule, Path]] = []
+    for mod in separate_ext_mods:
+        mod_c_path = out_dir / f"{name}_ext_{mod.name}.c"
+        mod_c_path.write_text(
+            _emit_external_module_c_unit(header_path.name, mod),
+            encoding="utf-8",
+        )
+        separate_ext_paths.append((mod, mod_c_path))
+
+    link_lib_flags: list[str] = []
+    seen_libs: set[str] = {"-lm"}
+    for mod in ext_mods:
+        for lib in mod.link_libs:
+            norm_lib = _normalize_link_lib(lib)
+            if norm_lib not in seen_libs:
+                seen_libs.add(norm_lib)
+                link_lib_flags.append(norm_lib)
 
     shared_lib_path: Path | None = None
     static_lib_path: Path | None = None
     if build_shared or build_static:
         with tempfile.TemporaryDirectory(prefix="loopty_aot_obj_") as tmpdir:
+            obj_paths: list[Path] = []
             obj_path = Path(tmpdir) / f"{name}.o"
             compile_cmd = [
                 cc,
@@ -1653,6 +2310,34 @@ def build_library(
                 raise AOTCompilationError(
                     f"AOT C99 compilation failed ({cc_name}):\n{res.stderr}"
                 )
+            obj_paths.append(obj_path)
+
+            for mod, mod_c_path in separate_ext_paths:
+                mod_obj = Path(tmpdir) / f"{name}_ext_{mod.name}.o"
+                mod_cmd = [
+                    cc,
+                    *c_flags,
+                    *mod.extra_cflags,
+                    "-fPIC",
+                    f"-I{out_dir}",
+                    "-c",
+                    str(mod_c_path),
+                    "-o",
+                    str(mod_obj),
+                ]
+                mod_res = subprocess.run(
+                    mod_cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=120,
+                )
+                if mod_res.returncode != 0:
+                    raise AOTCompilationError(
+                        f"AOT external module {mod.name!r} C99 compilation failed "
+                        f"({cc_name}):\n{mod_res.stderr}"
+                    )
+                obj_paths.append(mod_obj)
 
             if build_shared:
                 shared_lib_path = out_dir / f"lib{name}{_SHARED_LIB_SUFFIX}"
@@ -1661,9 +2346,10 @@ def build_library(
                     "-shared",
                     "-fPIC",
                     *(["-fopenmp"] if omp_enabled else []),
-                    str(obj_path),
+                    *(str(p) for p in obj_paths),
                     "-o",
                     str(shared_lib_path),
+                    *link_lib_flags,
                     "-lm",
                 ]
                 link_res = subprocess.run(
@@ -1690,7 +2376,12 @@ def build_library(
                 if static_lib_path.exists():
                     static_lib_path.unlink()
                 ar_res = subprocess.run(
-                    [ar_bin, "rcs", str(static_lib_path), str(obj_path)],
+                    [
+                        ar_bin,
+                        "rcs",
+                        str(static_lib_path),
+                        *(str(p) for p in obj_paths),
+                    ],
                     capture_output=True,
                     text=True,
                     check=False,
@@ -1705,6 +2396,8 @@ def build_library(
         header_path.name: _sha256_file(header_path),
         source_path.name: _sha256_file(source_path),
     }
+    for _mod, mod_c_path in separate_ext_paths:
+        artifacts[mod_c_path.name] = _sha256_file(mod_c_path)
     if shared_lib_path is not None:
         artifacts[shared_lib_path.name] = _sha256_file(shared_lib_path)
     if static_lib_path is not None:
@@ -1724,6 +2417,8 @@ def build_library(
         compile_flags=c_flags,
         artifacts=artifacts,
         kernels=tuple(item.evidence for item in prepared),
+        external_functions=ext_func_ev,
+        external_modules=ext_mod_ev,
     )
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(manifest.to_json() + "\n", encoding="utf-8")
@@ -1766,13 +2461,15 @@ def build_binary(
     verify_args: Sequence[str] = (),
     verify_timeout: float = 30.0,
     keep_sources: bool = True,
+    external_modules: Sequence[AOTExternalCModule] | AOTExternalCModule = (),
 ) -> AOTBuildArtifact:
-    """Compile checked kernels plus a C99 ``main()`` into a standalone native binary.
+    """Compile checked kernels (plus optional external C99 helpers) and a C99
+    ``main()`` into a standalone native binary.
 
-    The resulting executable links only standard C/math (and optional OpenMP)
-    libraries with **zero Python, ``loopy``, ``islpy``, or OpenCL runtime
-    dependencies**. When ``verify_execution=True``, executes the built binary
-    directly and verifies exit code ``0``.
+    The resulting executable links only standard C/math (and optional OpenMP or
+    declared ``link_libs``) libraries with **zero Python, ``loopy``, ``islpy``,
+    or OpenCL runtime dependencies**. When ``verify_execution=True``, executes
+    the built binary directly and verifies exit code ``0``.
     """
     exe_path = Path(output_path)
     if _EXE_SUFFIX and exe_path.suffix != _EXE_SUFFIX:
@@ -1791,7 +2488,8 @@ def build_binary(
     if arena_bytes is not None and arena_bytes < 0:
         raise ValueError(f"arena_bytes must be >= 0, got {arena_bytes!r}")
 
-    specs = _normalize_kernel_specs(kernels)
+    ext_mods = _normalize_external_modules(external_modules)
+    specs = _normalize_kernel_specs(kernels, allow_empty=bool(ext_mods))
     prepared: list[_PreparedKernel] = []
     seen_names: set[str] = set()
     for spec in specs:
@@ -1814,6 +2512,8 @@ def build_binary(
             )
         seen_names.add(item.evidence.name)
         prepared.append(item)
+
+    ext_func_ev, ext_mod_ev = _build_external_evidence(ext_mods, seen_names)
 
     cc, cc_name, cc_ver, c_flags, omp_enabled = _resolve_c_compiler(
         explicit_cc=explicit_cc,
@@ -1838,6 +2538,9 @@ def build_binary(
             f"got {type(main_c_or_driver).__name__}"
         )
 
+    inline_ext_mods = tuple(m for m in ext_mods if not m.extra_cflags)
+    separate_ext_mods = tuple(m for m in ext_mods if m.extra_cflags)
+
     embedded_manifest = AOTBuildManifest(
         name=raw_name,
         target="c",
@@ -1852,6 +2555,8 @@ def build_binary(
         compile_flags=c_flags,
         artifacts={},
         kernels=tuple(item.evidence for item in prepared),
+        external_functions=ext_func_ev,
+        external_modules=ext_mod_ev,
     )
 
     header_filename = f"{raw_name}.h"
@@ -1860,6 +2565,7 @@ def build_binary(
         prepared,
         arena_bytes=arena_bytes,
         include_manifest_symbol=include_manifest_symbol,
+        external_modules=ext_mods,
     )
     kernels_c_text = _emit_bundle_c_source(
         raw_name,
@@ -1869,8 +2575,19 @@ def build_binary(
         embedded_manifest_json=(
             embedded_manifest.to_json(indent=None) if include_manifest_symbol else None
         ),
+        inline_external_modules=inline_ext_mods,
     )
 
+    link_lib_flags: list[str] = []
+    seen_libs: set[str] = {"-lm"}
+    for mod in ext_mods:
+        for lib in mod.link_libs:
+            norm_lib = _normalize_link_lib(lib)
+            if norm_lib not in seen_libs:
+                seen_libs.add(norm_lib)
+                link_lib_flags.append(norm_lib)
+
+    kept_ext_paths: list[Path] = []
     with tempfile.TemporaryDirectory(prefix="loopty_aot_bin_") as tmpdir:
         build_dir = out_dir if keep_sources else Path(tmpdir)
         hdr_path = build_dir / header_filename
@@ -1880,14 +2597,46 @@ def build_binary(
         kern_c_path.write_text(kernels_c_text, encoding="utf-8")
         driver_c_path.write_text(driver_source, encoding="utf-8")
 
+        extra_objs: list[Path] = []
+        for mod in separate_ext_mods:
+            mod_c_path = build_dir / f"{raw_name}_ext_{mod.name}.c"
+            mod_c_path.write_text(
+                _emit_external_module_c_unit(header_filename, mod),
+                encoding="utf-8",
+            )
+            if keep_sources:
+                kept_ext_paths.append(mod_c_path)
+            mod_obj = Path(tmpdir) / f"{raw_name}_ext_{mod.name}.o"
+            mod_cmd = [
+                cc,
+                *c_flags,
+                *mod.extra_cflags,
+                f"-I{build_dir}",
+                "-c",
+                str(mod_c_path),
+                "-o",
+                str(mod_obj),
+            ]
+            mod_res = subprocess.run(
+                mod_cmd, capture_output=True, text=True, check=False, timeout=120
+            )
+            if mod_res.returncode != 0:
+                raise AOTCompilationError(
+                    f"AOT external module {mod.name!r} C99 compilation failed "
+                    f"({cc_name}):\n{mod_res.stderr}"
+                )
+            extra_objs.append(mod_obj)
+
         cmd = [
             cc,
             *c_flags,
             f"-I{build_dir}",
             str(kern_c_path),
+            *(str(o) for o in extra_objs),
             str(driver_c_path),
             "-o",
             str(exe_path),
+            *link_lib_flags,
             "-lm",
         ]
         res = subprocess.run(
@@ -1925,6 +2674,8 @@ def build_binary(
         kept_source = out_dir / f"{raw_name}.c"
         artifacts[kept_header.name] = _sha256_file(kept_header)
         artifacts[kept_source.name] = _sha256_file(kept_source)
+        for mod_c_path in kept_ext_paths:
+            artifacts[mod_c_path.name] = _sha256_file(mod_c_path)
 
     manifest = AOTBuildManifest(
         name=raw_name,
@@ -1940,6 +2691,8 @@ def build_binary(
         compile_flags=c_flags,
         artifacts=artifacts,
         kernels=tuple(item.evidence for item in prepared),
+        external_functions=ext_func_ev,
+        external_modules=ext_mod_ev,
     )
     manifest_path = out_dir / f"{raw_name}.manifest.json"
     manifest_path.write_text(manifest.to_json() + "\n", encoding="utf-8")
@@ -2078,7 +2831,11 @@ class AOTKernelHandle:
         "_scalar_names",
     )
 
-    def __init__(self, fn: Any, evidence: AOTKernelEvidence) -> None:
+    def __init__(
+        self,
+        fn: Any,
+        evidence: AOTKernelEvidence | AOTExternalFuncEvidence,
+    ) -> None:
         self._fn = fn
         self._evidence = evidence
         self._params = evidence.params
@@ -2092,13 +2849,19 @@ class AOTKernelHandle:
         for p in self._params:
             if p.is_buffer:
                 argtypes.append(ctypes.c_void_p)
+            elif p.numpy_dtype == "complex64":
+                argtypes.extend((ctypes.c_float, ctypes.c_float))
+            elif p.numpy_dtype == "complex128":
+                argtypes.extend((ctypes.c_double, ctypes.c_double))
             else:
                 argtypes.append(_NUMPY_TO_CTYPES[p.numpy_dtype])
         fn.argtypes = argtypes
         if evidence.return_type is None:
             fn.restype = None
         else:
-            np_ret = _LIR_SCALAR_TO_NUMPY[evidence.return_type]
+            np_ret = _LIR_SCALAR_TO_NUMPY.get(
+                evidence.return_type, evidence.return_type
+            )
             fn.restype = _NUMPY_TO_CTYPES[np_ret]
 
     @property
@@ -2106,7 +2869,7 @@ class AOTKernelHandle:
         return self._evidence.name
 
     @property
-    def evidence(self) -> AOTKernelEvidence:
+    def evidence(self) -> AOTKernelEvidence | AOTExternalFuncEvidence:
         return self._evidence
 
     @property
@@ -2118,7 +2881,8 @@ class AOTKernelHandle:
         if buf is None:
             import numpy as np
 
-            buf = np.zeros(1, dtype=np.dtype(np_dtype))
+            dt = np.dtype("uint8") if np_dtype == "void" else np.dtype(np_dtype)
+            buf = np.zeros(1, dtype=dt)
             self._dummy_ptrs[np_dtype] = buf
         return int(buf.ctypes.data)
 
@@ -2128,6 +2892,8 @@ class AOTKernelHandle:
             if not p.is_buffer or p.name not in bound:
                 continue
             arr = bound[p.name]
+            if not hasattr(arr, "ndim"):
+                continue
             for axis, expr in enumerate(p.shape_exprs):
                 if axis >= arr.ndim:
                     break
@@ -2139,6 +2905,8 @@ class AOTKernelHandle:
             if not p.is_buffer or p.name not in bound:
                 continue
             arr = bound[p.name]
+            if not hasattr(arr, "ndim"):
+                continue
             for axis, expr in enumerate(p.shape_exprs):
                 if axis >= arr.ndim:
                     break
@@ -2185,6 +2953,22 @@ class AOTKernelHandle:
                     f"{self.name}() missing required array argument {p.name!r}"
                 )
             arr = bound[p.name]
+            if p.numpy_dtype == "void":
+                if arr is None or isinstance(arr, (int, ctypes.c_void_p)):
+                    continue
+                if isinstance(arr, AOTArena):
+                    continue
+                if isinstance(arr, np.ndarray):
+                    if not arr.flags.c_contiguous:
+                        raise ValueError(
+                            f"{self.name}() argument {p.name!r} must be C-contiguous"
+                        )
+                    continue
+                raise TypeError(
+                    f"{self.name}() void* argument {p.name!r} must be a numpy.ndarray, "
+                    f"int pointer, ctypes.c_void_p, AOTArena, or None; "
+                    f"got {type(arr).__name__}"
+                )
             if not isinstance(arr, np.ndarray):
                 raise TypeError(
                     f"{self.name}() argument {p.name!r} must be a numpy.ndarray, "
@@ -2215,14 +2999,35 @@ class AOTKernelHandle:
                 )
             val = bound[p.name]
             if p.is_buffer:
-                ptr = (
-                    int(val.ctypes.data)
-                    if val.size > 0
-                    else self._dummy_ptr(p.numpy_dtype)
-                )
-                c_args.append(ptr)
+                if p.numpy_dtype == "void":
+                    if val is None:
+                        c_args.append(0)
+                    elif isinstance(val, int):
+                        c_args.append(val)
+                    elif isinstance(val, ctypes.c_void_p):
+                        c_args.append(val.value or 0)
+                    elif isinstance(val, AOTArena):
+                        c_args.append(ctypes.addressof(val._struct))
+                    else:
+                        ptr = (
+                            int(val.ctypes.data)
+                            if val.size > 0
+                            else self._dummy_ptr("void")
+                        )
+                        c_args.append(ptr)
+                else:
+                    ptr = (
+                        int(val.ctypes.data)
+                        if val.size > 0
+                        else self._dummy_ptr(p.numpy_dtype)
+                    )
+                    c_args.append(ptr)
             else:
-                if p.numpy_dtype == "bool":
+                if p.numpy_dtype in ("complex64", "complex128"):
+                    z = complex(val)
+                    c_args.append(float(z.real))
+                    c_args.append(float(z.imag))
+                elif p.numpy_dtype == "bool":
                     c_args.append(bool(val))
                 elif p.numpy_dtype.startswith("float"):
                     c_args.append(float(val))
@@ -2233,6 +3038,29 @@ class AOTKernelHandle:
 
     def __repr__(self) -> str:
         return f"AOTKernelHandle(name={self.name!r}, params={len(self._params)})"
+
+
+class AOTExternalFuncHandle(AOTKernelHandle):
+    """Zero-codegen typed ``ctypes`` handle for one external C99 helper function.
+
+    Exposes the same automatic NumPy array/scalar marshalling as
+    :class:`AOTKernelHandle` while keeping its honest
+    ``evidence="external-c-unverified"`` metadata distinct from checked Loopty
+    kernels.
+    """
+
+    __slots__ = ()
+
+    @property
+    def module_name(self) -> str:
+        assert isinstance(self._evidence, AOTExternalFuncEvidence)
+        return self._evidence.module_name
+
+    def __repr__(self) -> str:
+        return (
+            f"AOTExternalFuncHandle(name={self.name!r}, "
+            f"module={self.module_name!r}, evidence={_EXTERNAL_EVIDENCE_LABEL!r})"
+        )
 
 
 class AOTLibrary:
@@ -2247,10 +3075,19 @@ class AOTLibrary:
         self._path = path
         self._cdll = cdll
         self._manifest = manifest
+        self._kernel_handles: dict[str, AOTKernelHandle] = {}
+        self._external_handles: dict[str, AOTExternalFuncHandle] = {}
         self._handles: dict[str, AOTKernelHandle] = {}
         for ke in manifest.kernels:
             fn = getattr(cdll, ke.name)
-            self._handles[ke.name] = AOTKernelHandle(fn, ke)
+            handle = AOTKernelHandle(fn, ke)
+            self._kernel_handles[ke.name] = handle
+            self._handles[ke.name] = handle
+        for ef in manifest.external_functions:
+            fn = getattr(cdll, ef.name)
+            ext_handle = AOTExternalFuncHandle(fn, ef)
+            self._external_handles[ef.name] = ext_handle
+            self._handles[ef.name] = ext_handle
 
     @classmethod
     def load(
@@ -2327,6 +3164,14 @@ class AOTLibrary:
 
     @property
     def kernel_names(self) -> tuple[str, ...]:
+        return tuple(self._kernel_handles)
+
+    @property
+    def external_function_names(self) -> tuple[str, ...]:
+        return tuple(self._external_handles)
+
+    @property
+    def function_names(self) -> tuple[str, ...]:
         return tuple(self._handles)
 
     @property

@@ -162,9 +162,9 @@ def analyze_kernel_features(kernel: LIRKernel) -> KernelFeatures:
         nonlocal uses_f32, uses_f64, uses_i64, max_vector_lanes
         if ty is None:
             return
-        if ty.scalar == "f32":
+        if ty.scalar in ("f32", "complex64"):
             uses_f32 = True
-        elif ty.scalar == "f64":
+        elif ty.scalar in ("f64", "complex128"):
             uses_f64 = True
         elif ty.scalar in ("i64", "u64"):
             uses_i64 = True
@@ -338,16 +338,334 @@ def _format_float_literal(val: float, *, f32: bool) -> str:
 
 
 def _can_negate_const(expr: LIRExpr) -> bool:
-    if not isinstance(expr, LIRConst) or isinstance(expr.value, bool):
+    if not isinstance(expr, LIRConst) or isinstance(expr.value, (bool, complex)):
         return False
     if expr.dtype.is_float:
-        return float(expr.value) < 0.0
-    iv = int(expr.value)
+        return float(expr.value) < 0.0  # type: ignore[arg-type]
+    iv = int(expr.value)  # type: ignore[arg-type]
     if expr.dtype == I64 and iv == -(1 << 63):
         return False
     if expr.dtype == I32 and iv == -(1 << 31):
         return False
     return iv < 0
+
+
+class _SplitComplexMixin:
+    """Shared SIMD-friendly split-register ``complex64``/``complex128`` lowering.
+
+    Used by :class:`_OpenCLEmitter`, :class:`_CUDAEmitter`, and
+    :class:`_WasmCEmitter` so interleaved complex buffers (``re = z[2*i]``,
+    ``im = z[2*i + 1]``) lower to explicit scalar ``(re, im)`` registers with
+    zero ``<complex.h>`` dependencies.
+    """
+
+    _ctmp_counter: int
+    _idx_type: str
+    _idx_suffix: str
+
+    def _fresh_ctmp(self, prefix: str = "__ctmp") -> str:
+        idx = self._ctmp_counter
+        self._ctmp_counter += 1
+        return f"{prefix}_{idx}"
+
+    def _complex_math_fn(self, op: str, *, f32: bool) -> str:
+        raise NotImplementedError
+
+    def _emit_cabs(self, are: str, aim: str, *, f32: bool) -> str:
+        fn = self._complex_math_fn("hypot", f32=f32)
+        return f"{fn}({are}, {aim})"
+
+    def _format_complex_float(self, val: float, *, f32: bool) -> str:
+        return _format_float_literal(val, f32=f32)
+
+    def _emit_expr(
+        self, expr: LIRExpr, pre: list[str] | None = None, pad: str = ""
+    ) -> str:
+        raise NotImplementedError
+
+    def _linear_index(
+        self,
+        buffer: str,
+        indices: Sequence[LIRExpr],
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
+        raise NotImplementedError
+
+    def _emit_complex_expr(
+        self,
+        expr: LIRExpr,
+        pre: list[str],
+        pad: str,
+    ) -> tuple[str, str]:
+        dt = expr.dtype
+        f32 = dt.scalar == "complex64"
+        comp_c = "float" if f32 else "double"
+        zero_lit = "0.0f" if f32 else "0.0"
+        s2 = f"2{self._idx_suffix}"
+        s1 = f"1{self._idx_suffix}"
+
+        if not dt.is_complex:
+            val = self._emit_expr(expr, pre, pad)
+            if dt.scalar not in ("f32", "f64"):
+                val = f"(({comp_c})({val}))"
+            return val, zero_lit
+
+        if isinstance(expr, LIRConst):
+            z = complex(expr.value)  # type: ignore[arg-type]
+            return (
+                self._format_complex_float(z.real, f32=f32),
+                self._format_complex_float(z.imag, f32=f32),
+            )
+
+        if isinstance(expr, LIRVar):
+            return f"{expr.name}_re", f"{expr.name}_im"
+
+        if isinstance(expr, LIRLoad):
+            if not expr.indices:
+                return f"{expr.buffer}_re", f"{expr.buffer}_im"
+            idx_c = self._linear_index(expr.buffer, expr.indices, pre, pad)
+            idx_v = self._fresh_ctmp("__cidx")
+            re_v = self._fresh_ctmp("__cre")
+            im_v = self._fresh_ctmp("__cim")
+            pre.append(
+                f"{pad}const {self._idx_type} {idx_v} = ({self._idx_type})({idx_c});"
+            )
+            pre.append(
+                f"{pad}const {comp_c} {re_v} = {expr.buffer}[{s2} * {idx_v}];"
+            )
+            pre.append(
+                f"{pad}const {comp_c} {im_v} = {expr.buffer}[{s2} * {idx_v} + {s1}];"
+            )
+            return re_v, im_v
+
+        if isinstance(expr, LIRUnary):
+            if expr.op == "-":
+                are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                return f"(-({are}))", f"(-({aim}))"
+            if expr.op == "conj":
+                are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                return are, f"(-({aim}))"
+            if expr.op == "cexp_i":
+                cos_fn = self._complex_math_fn("cos", f32=f32)
+                sin_fn = self._complex_math_fn("sin", f32=f32)
+                exp_fn = self._complex_math_fn("exp", f32=f32)
+                if expr.operand.dtype.is_complex:
+                    are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                    mag_v = self._fresh_ctmp("__cmag")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {mag_v} = {exp_fn}(-({aim}));")
+                    pre.append(
+                        f"{pad}const {comp_c} {re_v} = {mag_v} * {cos_fn}({are});"
+                    )
+                    pre.append(
+                        f"{pad}const {comp_c} {im_v} = {mag_v} * {sin_fn}({are});"
+                    )
+                    return re_v, im_v
+                th_c = self._emit_expr(expr.operand, pre, pad)
+                th_v = self._fresh_ctmp("__cth")
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {th_v} = {th_c};")
+                pre.append(f"{pad}const {comp_c} {re_v} = {cos_fn}({th_v});")
+                pre.append(f"{pad}const {comp_c} {im_v} = {sin_fn}({th_v});")
+                return re_v, im_v
+            if expr.op == "cexp":
+                cos_fn = self._complex_math_fn("cos", f32=f32)
+                sin_fn = self._complex_math_fn("sin", f32=f32)
+                exp_fn = self._complex_math_fn("exp", f32=f32)
+                if expr.operand.dtype.is_complex:
+                    are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                    mag_v = self._fresh_ctmp("__cexp")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {mag_v} = {exp_fn}({are});")
+                    pre.append(
+                        f"{pad}const {comp_c} {re_v} = {mag_v} * {cos_fn}({aim});"
+                    )
+                    pre.append(
+                        f"{pad}const {comp_c} {im_v} = {mag_v} * {sin_fn}({aim});"
+                    )
+                    return re_v, im_v
+                val_c = self._emit_expr(expr.operand, pre, pad)
+                re_v = self._fresh_ctmp("__cre")
+                pre.append(f"{pad}const {comp_c} {re_v} = {exp_fn}({val_c});")
+                return re_v, zero_lit
+
+        if isinstance(expr, LIRBinary):
+            op = expr.op
+            if not expr.left.dtype.is_complex and expr.right.dtype.is_complex:
+                sc = self._emit_expr(expr.left, pre, pad)
+                bre, bim = self._emit_complex_expr(expr.right, pre, pad)
+                are, aim = sc, zero_lit
+                if op == "+":
+                    return f"({sc} + {bre})", bim
+                if op == "-":
+                    return f"({sc} - {bre})", f"(-({bim}))"
+                if op == "*":
+                    sc_v = self._fresh_ctmp("__csca")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {sc_v} = {sc};")
+                    pre.append(f"{pad}const {comp_c} {re_v} = ({sc_v} * {bre});")
+                    pre.append(f"{pad}const {comp_c} {im_v} = ({sc_v} * {bim});")
+                    return re_v, im_v
+            elif expr.left.dtype.is_complex and not expr.right.dtype.is_complex:
+                are, aim = self._emit_complex_expr(expr.left, pre, pad)
+                sc = self._emit_expr(expr.right, pre, pad)
+                bre, bim = sc, zero_lit
+                if op == "+":
+                    return f"({are} + {sc})", aim
+                if op == "-":
+                    return f"({are} - {sc})", aim
+                if op == "*":
+                    sc_v = self._fresh_ctmp("__csca")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {sc_v} = {sc};")
+                    pre.append(f"{pad}const {comp_c} {re_v} = ({are} * {sc_v});")
+                    pre.append(f"{pad}const {comp_c} {im_v} = ({aim} * {sc_v});")
+                    return re_v, im_v
+                if op == "/":
+                    sc_v = self._fresh_ctmp("__csca")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {sc_v} = {sc};")
+                    pre.append(f"{pad}const {comp_c} {re_v} = ({are} / {sc_v});")
+                    pre.append(f"{pad}const {comp_c} {im_v} = ({aim} / {sc_v});")
+                    return re_v, im_v
+            else:
+                are, aim = self._emit_complex_expr(expr.left, pre, pad)
+                bre, bim = self._emit_complex_expr(expr.right, pre, pad)
+
+            if op == "+":
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {re_v} = ({are} + {bre});")
+                pre.append(f"{pad}const {comp_c} {im_v} = ({aim} + {bim});")
+                return re_v, im_v
+            if op == "-":
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {re_v} = ({are} - {bre});")
+                pre.append(f"{pad}const {comp_c} {im_v} = ({aim} - {bim});")
+                return re_v, im_v
+            if op == "*":
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(
+                    f"{pad}const {comp_c} {re_v} = ({are} * {bre} - {aim} * {bim});"
+                )
+                pre.append(
+                    f"{pad}const {comp_c} {im_v} = ({are} * {bim} + {aim} * {bre});"
+                )
+                return re_v, im_v
+            if op == "/":
+                den_v = self._fresh_ctmp("__cden")
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(
+                    f"{pad}const {comp_c} {den_v} = ({bre} * {bre} + {bim} * {bim});"
+                )
+                pre.append(
+                    f"{pad}const {comp_c} {re_v} = "
+                    f"({are} * {bre} + {aim} * {bim}) / {den_v};"
+                )
+                pre.append(
+                    f"{pad}const {comp_c} {im_v} = "
+                    f"({aim} * {bre} - {are} * {bim}) / {den_v};"
+                )
+                return re_v, im_v
+
+        if isinstance(expr, LIRSelect):
+            cond_c = self._emit_expr(expr.cond, pre, pad)
+            cond_v = self._fresh_ctmp("__ccond")
+            pre.append(f"{pad}const bool {cond_v} = ({cond_c});")
+            tre, tim = self._emit_complex_expr(expr.then_val, pre, pad)
+            ere, eim = self._emit_complex_expr(expr.else_val, pre, pad)
+            re_v = self._fresh_ctmp("__cre")
+            im_v = self._fresh_ctmp("__cim")
+            pre.append(f"{pad}const {comp_c} {re_v} = ({cond_v} ? ({tre}) : ({ere}));")
+            pre.append(f"{pad}const {comp_c} {im_v} = ({cond_v} ? ({tim}) : ({eim}));")
+            return re_v, im_v
+
+        if isinstance(expr, LIRCall):
+            fn = expr.func
+            if fn in ("conj", "cexp", "cexp_i") and len(expr.args) == 1:
+                return self._emit_complex_expr(
+                    LIRUnary(fn, expr.args[0], expr.dtype), pre, pad
+                )
+            if fn in ("cmplx", "complex", "make_complex") and len(expr.args) == 2:
+                re_c = self._emit_expr(expr.args[0], pre, pad)
+                im_c = self._emit_expr(expr.args[1], pre, pad)
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {re_v} = ({comp_c})({re_c});")
+                pre.append(f"{pad}const {comp_c} {im_v} = ({comp_c})({im_c});")
+                return re_v, im_v
+
+        if isinstance(expr, LIRCast):
+            if expr.expr.dtype.is_complex:
+                are, aim = self._emit_complex_expr(expr.expr, pre, pad)
+                return f"(({comp_c})({are}))", f"(({comp_c})({aim}))"
+            val_c = self._emit_expr(expr.expr, pre, pad)
+            return f"(({comp_c})({val_c}))", zero_lit
+
+        raise TypeError(f"Unsupported complex LIRExpr: {type(expr).__name__}")
+
+    def _emit_complex_store(
+        self,
+        stmt: LIRStore,
+        out: list[str],
+        pad: str,
+    ) -> None:
+        st_pre: list[str] = []
+        vre, vim = self._emit_complex_expr(stmt.value, st_pre, pad)
+        comp_c = stmt.value.dtype.component_type.c_type
+        s2 = f"2{self._idx_suffix}"
+        s1 = f"1{self._idx_suffix}"
+        if not stmt.indices:
+            out.extend(st_pre)
+            lhs_re = f"{stmt.buffer}_re"
+            lhs_im = f"{stmt.buffer}_im"
+        else:
+            idx_c = self._linear_index(stmt.buffer, stmt.indices, st_pre, pad)
+            idx_v = self._fresh_ctmp("__cidx")
+            st_pre.append(
+                f"{pad}const {self._idx_type} {idx_v} = ({self._idx_type})({idx_c});"
+            )
+            out.extend(st_pre)
+            lhs_re = f"{stmt.buffer}[{s2} * {idx_v}]"
+            lhs_im = f"{stmt.buffer}[{s2} * {idx_v} + {s1}]"
+        if stmt.op is None:
+            out.append(f"{pad}{lhs_re} = {vre};")
+            out.append(f"{pad}{lhs_im} = {vim};")
+        elif stmt.op in ("+", "-"):
+            out.append(f"{pad}{lhs_re} {stmt.op}= {vre};")
+            out.append(f"{pad}{lhs_im} {stmt.op}= {vim};")
+        elif stmt.op == "*":
+            old_re = self._fresh_ctmp("__cold_re")
+            old_im = self._fresh_ctmp("__cold_im")
+            out.append(f"{pad}const {comp_c} {old_re} = {lhs_re};")
+            out.append(f"{pad}const {comp_c} {old_im} = {lhs_im};")
+            out.append(f"{pad}{lhs_re} = ({old_re} * {vre} - {old_im} * {vim});")
+            out.append(f"{pad}{lhs_im} = ({old_re} * {vim} + {old_im} * {vre});")
+        elif stmt.op == "/":
+            old_re = self._fresh_ctmp("__cold_re")
+            old_im = self._fresh_ctmp("__cold_im")
+            den_v = self._fresh_ctmp("__cden")
+            out.append(f"{pad}const {comp_c} {old_re} = {lhs_re};")
+            out.append(f"{pad}const {comp_c} {old_im} = {lhs_im};")
+            out.append(
+                f"{pad}const {comp_c} {den_v} = ({vre} * {vre} + {vim} * {vim});"
+            )
+            out.append(
+                f"{pad}{lhs_re} = ({old_re} * {vre} + {old_im} * {vim}) / {den_v};"
+            )
+            out.append(
+                f"{pad}{lhs_im} = ({old_im} * {vre} - {old_re} * {vim}) / {den_v};"
+            )
 
 
 _CUDA_MATH_F32: dict[str, str] = {
@@ -419,6 +737,8 @@ _OPENCL_SCALAR_TYPE: dict[str, str] = {
     "u32": "uint",
     "u64": "ulong",
     "bool": "bool",
+    "complex64": "float",
+    "complex128": "double",
 }
 
 _OPENCL_SPACE_QUAL: dict[AddressSpace, str] = {
@@ -458,8 +778,11 @@ _OPENCL_GENERIC_MATH = frozenset(
 )
 
 
-class _OpenCLEmitter:
+class _OpenCLEmitter(_SplitComplexMixin):
     """Structured OpenCL C code generator consuming :class:`LIRKernel`."""
+
+    _idx_type = "long"
+    _idx_suffix = "L"
 
     def __init__(
         self,
@@ -473,14 +796,21 @@ class _OpenCLEmitter:
         self.map_parallel = map_parallel
         self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {}
         self.buffer_dtypes: dict[str, LIRType] = {}
+        self.scalar_dtypes: dict[str, LIRType] = {}
         self.helpers: set[str] = set()
         self.dynamic_local_params: list[tuple[str, LIRType]] = []
         self._seen_dynamic_locals: set[str] = set()
+        self._ctmp_counter = 0
 
         for p in kernel.params:
             if p.is_buffer:
                 self.buffer_shapes[p.name] = p.shape
                 self.buffer_dtypes[p.name] = p.dtype
+            else:
+                self.scalar_dtypes[p.name] = p.dtype
+
+    def _complex_math_fn(self, op: str, *, f32: bool) -> str:
+        return op
 
     def _ocl_type(self, ty: LIRType) -> str:
         return _OPENCL_SCALAR_TYPE[ty.scalar]
@@ -491,10 +821,10 @@ class _OpenCLEmitter:
         if sc == "bool":
             return "true" if bool(val) else "false"
         if sc == "f64":
-            return _format_float_literal(float(val), f32=False)
+            return _format_float_literal(float(val), f32=False)  # type: ignore[arg-type]
         if sc == "f32":
-            return _format_float_literal(float(val), f32=True)
-        iv = int(val)
+            return _format_float_literal(float(val), f32=True)  # type: ignore[arg-type]
+        iv = int(val)  # type: ignore[arg-type]
         if sc == "i64":
             if iv == -(1 << 63):
                 return "(-9223372036854775807L - 1L)"
@@ -509,28 +839,60 @@ class _OpenCLEmitter:
             return f"{iv}U"
         return str(val)
 
-    def _linear_index(self, buffer: str, indices: Sequence[LIRExpr]) -> str:
+    def _linear_index(
+        self,
+        buffer: str,
+        indices: Sequence[LIRExpr],
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
         if len(indices) == 1:
-            return self._emit_expr(indices[0])
+            return self._emit_expr(indices[0], pre, pad)
         shape = self.buffer_shapes.get(buffer, ())
-        acc = self._emit_expr(indices[0])
+        acc = self._emit_expr(indices[0], pre, pad)
         for k in range(1, len(indices)):
-            stride_expr = self._emit_expr(shape[k]) if k < len(shape) else "1L"
-            idx_expr = self._emit_expr(indices[k])
+            stride_expr = (
+                self._emit_expr(shape[k], pre, pad) if k < len(shape) else "1L"
+            )
+            idx_expr = self._emit_expr(indices[k], pre, pad)
             acc = f"(({acc}) * ({stride_expr}) + ({idx_expr}))"
         return acc
 
-    def _emit_expr(self, expr: LIRExpr) -> str:
+    def _emit_expr(
+        self,
+        expr: LIRExpr,
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
         if isinstance(expr, LIRConst):
             return self._emit_const(expr)
         if isinstance(expr, LIRVar):
             return expr.name
         if isinstance(expr, LIRUnary):
-            inner = self._emit_expr(expr.operand)
+            if expr.op in ("real", "imag", "cabs"):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.operand, buf, pad)
+                if expr.op == "real":
+                    return are
+                if expr.op == "imag":
+                    return aim
+                return self._emit_cabs(are, aim, f32=(expr.dtype == F32))
+            inner = self._emit_expr(expr.operand, pre, pad)
             return f"({expr.op}({inner}))"
         if isinstance(expr, LIRBinary):
-            lhs = self._emit_expr(expr.left)
-            rhs = self._emit_expr(expr.right)
+            if expr.left.dtype.is_complex or expr.right.dtype.is_complex:
+                buf = pre if pre is not None else []
+                lre, lim = self._emit_complex_expr(expr.left, buf, pad)
+                rre, rim = self._emit_complex_expr(expr.right, buf, pad)
+                if expr.op == "==":
+                    return f"(({lre} == {rre}) && ({lim} == {rim}))"
+                if expr.op == "!=":
+                    return f"(({lre} != {rre}) || ({lim} != {rim}))"
+                raise TypeError(
+                    f"Unsupported complex scalar binary op in emit_opencl: {expr.op!r}"
+                )
+            lhs = self._emit_expr(expr.left, pre, pad)
+            rhs = self._emit_expr(expr.right, pre, pad)
             op = expr.op
             if op == "//":
                 if expr.dtype.is_float:
@@ -557,22 +919,46 @@ class _OpenCLEmitter:
             if op == "+" and _can_negate_const(expr.right):
                 assert isinstance(expr.right, LIRConst)
                 pos_rhs = self._emit_const(
-                    LIRConst(-expr.right.value, expr.right.dtype)
+                    LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
                 )
                 return f"({lhs} - {pos_rhs})"
             return f"({lhs} {op} {rhs})"
         if isinstance(expr, LIRSelect):
-            c = self._emit_expr(expr.cond)
-            t = self._emit_expr(expr.then_val)
-            e = self._emit_expr(expr.else_val)
+            c = self._emit_expr(expr.cond, pre, pad)
+            t = self._emit_expr(expr.then_val, pre, pad)
+            e = self._emit_expr(expr.else_val, pre, pad)
             return f"(({c}) ? ({t}) : ({e}))"
         if isinstance(expr, LIRLoad):
             if not expr.indices:
                 return expr.buffer
-            idx = self._linear_index(expr.buffer, expr.indices)
+            idx = self._linear_index(expr.buffer, expr.indices, pre, pad)
             return f"{expr.buffer}[{idx}]"
         if isinstance(expr, LIRCall):
-            args_c = ", ".join(self._emit_expr(a) for a in expr.args)
+            if expr.func in ("real", "creal") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return are
+            if expr.func in ("imag", "cimag") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                _are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return aim
+            if (
+                expr.func in ("cabs", "abs")
+                and len(expr.args) == 1
+                and expr.args[0].dtype.is_complex
+            ):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return self._emit_cabs(are, aim, f32=(expr.dtype == F32))
+            call_args: list[str] = []
+            for a in expr.args:
+                if a.dtype.is_complex:
+                    buf = pre if pre is not None else []
+                    are, aim = self._emit_complex_expr(a, buf, pad)
+                    call_args.extend((are, aim))
+                else:
+                    call_args.append(self._emit_expr(a, pre, pad))
+            args_c = ", ".join(call_args)
             if expr.func == "abs":
                 if expr.dtype.is_float:
                     return f"fabs({args_c})"
@@ -581,7 +967,11 @@ class _OpenCLEmitter:
                 return f"{expr.func}({args_c})"
             return f"{expr.func}({args_c})"
         if isinstance(expr, LIRCast):
-            inner = self._emit_expr(expr.expr)
+            if expr.expr.dtype.is_complex:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.expr, buf, pad)
+                return f"(({self._ocl_type(expr.dtype)})({are}))"
+            inner = self._emit_expr(expr.expr, pre, pad)
             return f"(({self._ocl_type(expr.dtype)})({inner}))"
         raise TypeError(f"Unsupported LIRExpr in emit_opencl: {type(expr).__name__}")
 
@@ -627,10 +1017,12 @@ class _OpenCLEmitter:
                     self.buffer_dtypes[stmt.name] = stmt.dtype
                     static_total = _static_shape_product(stmt.shape)
                     ty_c = self._ocl_type(stmt.dtype)
+                    is_cpx = stmt.dtype.is_complex
                     if stmt.address_space is AddressSpace.SHARED:
                         if static_total is not None:
+                            decl_n = 2 * static_total if is_cpx else static_total
                             out.append(
-                                f"{pad}__local {ty_c} {stmt.name}[{static_total}];"
+                                f"{pad}__local {ty_c} {stmt.name}[{decl_n}];"
                             )
                             total_expr = f"{static_total}L"
                         else:
@@ -647,70 +1039,150 @@ class _OpenCLEmitter:
                                 f"(passed as kernel param) */"
                             )
                         if stmt.init is not None:
-                            init_c = self._emit_expr(stmt.init)
                             iv = f"__init_{stmt.name}"
-                            out.append(
-                                f"{pad}for (long {iv} = (long)get_local_id(0); "
-                                f"{iv} < ({total_expr}); "
-                                f"{iv} += (long)get_local_size(0)) {{"
-                            )
-                            out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
-                            out.append(f"{pad}}}")
-                            out.append(f"{pad}barrier(CLK_LOCAL_MEM_FENCE);")
+                            if is_cpx:
+                                ipre: list[str] = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (long {iv} = (long)get_local_id(0); "
+                                    f"{iv} < ({total_expr}); "
+                                    f"{iv} += (long)get_local_size(0)) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[2L * {iv}] = {ire};")
+                                out.append(
+                                    f"{pad}    {stmt.name}[2L * {iv} + 1L] = {iim};"
+                                )
+                                out.append(f"{pad}}}")
+                                out.append(f"{pad}barrier(CLK_LOCAL_MEM_FENCE);")
+                            else:
+                                ipre = []
+                                init_c = self._emit_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (long {iv} = (long)get_local_id(0); "
+                                    f"{iv} < ({total_expr}); "
+                                    f"{iv} += (long)get_local_size(0)) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
+                                out.append(f"{pad}}}")
+                                out.append(f"{pad}barrier(CLK_LOCAL_MEM_FENCE);")
                     else:
                         if static_total is None:
                             total_str = " * ".join(
                                 f"({self._emit_expr(s)})" for s in stmt.shape
                             )
-                            out.append(f"{pad}{ty_c} {stmt.name}[{total_str}];")
+                            decl_str = f"2L * ({total_str})" if is_cpx else total_str
+                            out.append(f"{pad}{ty_c} {stmt.name}[{decl_str}];")
                             total_expr = total_str
                         else:
-                            out.append(f"{pad}{ty_c} {stmt.name}[{static_total}];")
+                            decl_n = 2 * static_total if is_cpx else static_total
+                            out.append(f"{pad}{ty_c} {stmt.name}[{decl_n}];")
                             total_expr = f"{static_total}L"
                         if stmt.init is not None:
-                            init_c = self._emit_expr(stmt.init)
                             iv = f"__init_{stmt.name}"
-                            out.append(
-                                f"{pad}for (long {iv} = 0L; "
-                                f"{iv} < ({total_expr}); ++{iv}) {{"
-                            )
-                            out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
-                            out.append(f"{pad}}}")
+                            if is_cpx:
+                                ipre = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (long {iv} = 0L; "
+                                    f"{iv} < ({total_expr}); ++{iv}) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[2L * {iv}] = {ire};")
+                                out.append(
+                                    f"{pad}    {stmt.name}[2L * {iv} + 1L] = {iim};"
+                                )
+                                out.append(f"{pad}}}")
+                            else:
+                                ipre = []
+                                init_c = self._emit_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (long {iv} = 0L; "
+                                    f"{iv} < ({total_expr}); ++{iv}) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
+                                out.append(f"{pad}}}")
                 else:
+                    self.scalar_dtypes[stmt.name] = stmt.dtype
                     ty_c = self._ocl_type(stmt.dtype)
                     qual = _OPENCL_SPACE_QUAL[stmt.address_space]
                     prefix = f"{qual} " if qual else ""
-                    if (
+                    if stmt.dtype.is_complex:
+                        if (
+                            stmt.init is not None
+                            and stmt.address_space is not AddressSpace.SHARED
+                        ):
+                            ipre = []
+                            ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
+                            out.append(f"{pad}{prefix}{ty_c} {stmt.name}_re = {ire};")
+                            out.append(f"{pad}{prefix}{ty_c} {stmt.name}_im = {iim};")
+                        else:
+                            out.append(f"{pad}{prefix}{ty_c} {stmt.name}_re;")
+                            out.append(f"{pad}{prefix}{ty_c} {stmt.name}_im;")
+                            if stmt.init is not None:
+                                ipre = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(f"{pad}if (get_local_id(0) == 0) {{")
+                                out.append(f"{pad}    {stmt.name}_re = {ire};")
+                                out.append(f"{pad}    {stmt.name}_im = {iim};")
+                                out.append(f"{pad}}}")
+                                out.append(f"{pad}barrier(CLK_LOCAL_MEM_FENCE);")
+                    elif (
                         stmt.init is not None
                         and stmt.address_space is not AddressSpace.SHARED
                     ):
-                        out.append(
-                            f"{pad}{prefix}{ty_c} {stmt.name} = "
-                            f"{self._emit_expr(stmt.init)};"
-                        )
+                        ipre = []
+                        init_c = self._emit_expr(stmt.init, ipre, pad)
+                        out.extend(ipre)
+                        out.append(f"{pad}{prefix}{ty_c} {stmt.name} = {init_c};")
                     else:
                         out.append(f"{pad}{prefix}{ty_c} {stmt.name};")
                         if stmt.init is not None:
+                            ipre = []
+                            init_c = self._emit_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
                             out.append(
                                 f"{pad}if (get_local_id(0) == 0) "
-                                f"{stmt.name} = {self._emit_expr(stmt.init)};"
+                                f"{stmt.name} = {init_c};"
                             )
                             out.append(f"{pad}barrier(CLK_LOCAL_MEM_FENCE);")
 
             elif isinstance(stmt, LIRLet):
-                ty_c = self._ocl_type(stmt.resolved_dtype)
-                out.append(
-                    f"{pad}const {ty_c} {stmt.name} = {self._emit_expr(stmt.value)};"
-                )
+                rdt = stmt.resolved_dtype
+                self.scalar_dtypes[stmt.name] = rdt
+                ty_c = self._ocl_type(rdt)
+                if rdt.is_complex:
+                    lpre: list[str] = []
+                    vre, vim = self._emit_complex_expr(stmt.value, lpre, pad)
+                    out.extend(lpre)
+                    out.append(f"{pad}const {ty_c} {stmt.name}_re = {vre};")
+                    out.append(f"{pad}const {ty_c} {stmt.name}_im = {vim};")
+                else:
+                    lpre = []
+                    val_c = self._emit_expr(stmt.value, lpre, pad)
+                    out.extend(lpre)
+                    out.append(f"{pad}const {ty_c} {stmt.name} = {val_c};")
 
             elif isinstance(stmt, LIRStore):
-                val_c = self._emit_expr(stmt.value)
-                op_c = f"{stmt.op}=" if stmt.op is not None else "="
-                if not stmt.indices:
-                    out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                if stmt.value.dtype.is_complex:
+                    self._emit_complex_store(stmt, out, pad)
                 else:
-                    idx_c = self._linear_index(stmt.buffer, stmt.indices)
-                    out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
+                    spre: list[str] = []
+                    val_c = self._emit_expr(stmt.value, spre, pad)
+                    op_c = f"{stmt.op}=" if stmt.op is not None else "="
+                    if not stmt.indices:
+                        out.extend(spre)
+                        out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                    else:
+                        idx_c = self._linear_index(
+                            stmt.buffer, stmt.indices, spre, pad
+                        )
+                        out.extend(spre)
+                        out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
 
             elif isinstance(stmt, LIRAtomic):
                 self._emit_atomic(stmt, out, pad)
@@ -755,7 +1227,9 @@ class _OpenCLEmitter:
                     out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRIf):
-                cond_c = self._emit_expr(stmt.cond)
+                ipre = []
+                cond_c = self._emit_expr(stmt.cond, ipre, pad)
+                out.extend(ipre)
                 out.append(f"{pad}if ({cond_c}) {{")
                 self._emit_block(stmt.then_body, out, indent + 1, parallel_depth)
                 if stmt.else_body:
@@ -764,24 +1238,54 @@ class _OpenCLEmitter:
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRWhile):
-                cond_c = self._emit_expr(stmt.cond)
+                wpre: list[str] = []
+                inner_pad = "    " * (indent + 1)
+                cond_c = self._emit_expr(stmt.cond, wpre, inner_pad)
                 if stmt.max_iters is None:
-                    out.append(f"{pad}while ({cond_c}) {{")
+                    if wpre:
+                        out.append(f"{pad}while (true) {{")
+                        out.extend(wpre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(f"{pad}while ({cond_c}) {{")
                 else:
                     ctr = f"__while_iter_{len(out)}"
                     max_c = self._emit_expr(stmt.max_iters)
-                    out.append(
-                        f"{pad}for (long {ctr} = 0L; "
-                        f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
-                    )
+                    if wpre:
+                        out.append(
+                            f"{pad}for (long {ctr} = 0L; "
+                            f"{ctr} < ({max_c}); ++{ctr}) {{"
+                        )
+                        out.extend(wpre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(
+                            f"{pad}for (long {ctr} = 0L; "
+                            f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
+                        )
                 self._emit_block(stmt.body, out, indent + 1, parallel_depth)
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRKernelCall):
-                args_c = ", ".join(
-                    a if isinstance(a, str) else self._emit_expr(a)
-                    for a in stmt.args
-                )
+                cpre: list[str] = []
+                formatted_args: list[str] = []
+                for a in stmt.args:
+                    if isinstance(a, str):
+                        if (
+                            a in self.scalar_dtypes
+                            and self.scalar_dtypes[a].is_complex
+                            and a not in self.buffer_shapes
+                        ):
+                            formatted_args.extend((f"{a}_re", f"{a}_im"))
+                        else:
+                            formatted_args.append(a)
+                    elif a.dtype.is_complex:
+                        are, aim = self._emit_complex_expr(a, cpre, pad)
+                        formatted_args.extend((are, aim))
+                    else:
+                        formatted_args.append(self._emit_expr(a, cpre, pad))
+                args_c = ", ".join(formatted_args)
+                out.extend(cpre)
                 if stmt.result is None:
                     out.append(f"{pad}{stmt.callee}({args_c});")
                 else:
@@ -918,6 +1422,9 @@ class _OpenCLEmitter:
                     else ""
                 )
                 sig_params.append(f"{qual} {const_q}{ty_c} *restrict {p.name}")
+            elif p.dtype.is_complex:
+                sig_params.append(f"{ty_c} {p.name}_re")
+                sig_params.append(f"{ty_c} {p.name}_im")
             else:
                 p_ty = "uchar" if p.dtype.is_bool else ty_c
                 sig_params.append(f"{p_ty} {p.name}")
@@ -951,8 +1458,11 @@ def emit_opencl(kernel: LIRKernel, *, map_parallel: bool = True) -> str:
 _CUDA_AXIS = ("x", "y", "z")
 
 
-class _CUDAEmitter:
+class _CUDAEmitter(_SplitComplexMixin):
     """Structured CUDA C++ code generator consuming :class:`LIRKernel`."""
+
+    _idx_type = "int64_t"
+    _idx_suffix = "LL"
 
     def __init__(
         self,
@@ -965,13 +1475,20 @@ class _CUDAEmitter:
         self.features = features
         self.map_parallel = map_parallel
         self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {}
+        self.scalar_dtypes: dict[str, LIRType] = {}
         self.helpers: set[str] = set()
         self.uses_dynamic_smem = False
         self._dyn_smem_offset_terms: list[str] = []
+        self._ctmp_counter = 0
 
         for p in kernel.params:
             if p.is_buffer:
                 self.buffer_shapes[p.name] = p.shape
+            else:
+                self.scalar_dtypes[p.name] = p.dtype
+
+    def _complex_math_fn(self, op: str, *, f32: bool) -> str:
+        return f"{op}f" if f32 else op
 
     def _emit_const(self, expr: LIRConst) -> str:
         val = expr.value
@@ -979,10 +1496,10 @@ class _CUDAEmitter:
         if sc == "bool":
             return "true" if bool(val) else "false"
         if sc == "f64":
-            return _format_float_literal(float(val), f32=False)
+            return _format_float_literal(float(val), f32=False)  # type: ignore[arg-type]
         if sc == "f32":
-            return _format_float_literal(float(val), f32=True)
-        iv = int(val)
+            return _format_float_literal(float(val), f32=True)  # type: ignore[arg-type]
+        iv = int(val)  # type: ignore[arg-type]
         if sc == "i64":
             if iv == -(1 << 63):
                 return "INT64_MIN"
@@ -997,28 +1514,60 @@ class _CUDAEmitter:
             return f"{iv}U"
         return str(val)
 
-    def _linear_index(self, buffer: str, indices: Sequence[LIRExpr]) -> str:
+    def _linear_index(
+        self,
+        buffer: str,
+        indices: Sequence[LIRExpr],
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
         if len(indices) == 1:
-            return self._emit_expr(indices[0])
+            return self._emit_expr(indices[0], pre, pad)
         shape = self.buffer_shapes.get(buffer, ())
-        acc = self._emit_expr(indices[0])
+        acc = self._emit_expr(indices[0], pre, pad)
         for k in range(1, len(indices)):
-            stride_expr = self._emit_expr(shape[k]) if k < len(shape) else "1LL"
-            idx_expr = self._emit_expr(indices[k])
+            stride_expr = (
+                self._emit_expr(shape[k], pre, pad) if k < len(shape) else "1LL"
+            )
+            idx_expr = self._emit_expr(indices[k], pre, pad)
             acc = f"(({acc}) * ({stride_expr}) + ({idx_expr}))"
         return acc
 
-    def _emit_expr(self, expr: LIRExpr) -> str:
+    def _emit_expr(
+        self,
+        expr: LIRExpr,
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
         if isinstance(expr, LIRConst):
             return self._emit_const(expr)
         if isinstance(expr, LIRVar):
             return expr.name
         if isinstance(expr, LIRUnary):
-            inner = self._emit_expr(expr.operand)
+            if expr.op in ("real", "imag", "cabs"):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.operand, buf, pad)
+                if expr.op == "real":
+                    return are
+                if expr.op == "imag":
+                    return aim
+                return self._emit_cabs(are, aim, f32=(expr.dtype == F32))
+            inner = self._emit_expr(expr.operand, pre, pad)
             return f"({expr.op}({inner}))"
         if isinstance(expr, LIRBinary):
-            lhs = self._emit_expr(expr.left)
-            rhs = self._emit_expr(expr.right)
+            if expr.left.dtype.is_complex or expr.right.dtype.is_complex:
+                buf = pre if pre is not None else []
+                lre, lim = self._emit_complex_expr(expr.left, buf, pad)
+                rre, rim = self._emit_complex_expr(expr.right, buf, pad)
+                if expr.op == "==":
+                    return f"(({lre} == {rre}) && ({lim} == {rim}))"
+                if expr.op == "!=":
+                    return f"(({lre} != {rre}) || ({lim} != {rim}))"
+                raise TypeError(
+                    f"Unsupported complex scalar binary op in emit_cuda: {expr.op!r}"
+                )
+            lhs = self._emit_expr(expr.left, pre, pad)
+            rhs = self._emit_expr(expr.right, pre, pad)
             op = expr.op
             if op == "//":
                 if expr.dtype.is_float:
@@ -1056,22 +1605,46 @@ class _CUDAEmitter:
             if op == "+" and _can_negate_const(expr.right):
                 assert isinstance(expr.right, LIRConst)
                 pos_rhs = self._emit_const(
-                    LIRConst(-expr.right.value, expr.right.dtype)
+                    LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
                 )
                 return f"({lhs} - {pos_rhs})"
             return f"({lhs} {op} {rhs})"
         if isinstance(expr, LIRSelect):
-            c = self._emit_expr(expr.cond)
-            t = self._emit_expr(expr.then_val)
-            e = self._emit_expr(expr.else_val)
+            c = self._emit_expr(expr.cond, pre, pad)
+            t = self._emit_expr(expr.then_val, pre, pad)
+            e = self._emit_expr(expr.else_val, pre, pad)
             return f"(({c}) ? ({t}) : ({e}))"
         if isinstance(expr, LIRLoad):
             if not expr.indices:
                 return expr.buffer
-            idx = self._linear_index(expr.buffer, expr.indices)
+            idx = self._linear_index(expr.buffer, expr.indices, pre, pad)
             return f"{expr.buffer}[{idx}]"
         if isinstance(expr, LIRCall):
-            args_c = ", ".join(self._emit_expr(a) for a in expr.args)
+            if expr.func in ("real", "creal") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return are
+            if expr.func in ("imag", "cimag") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                _are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return aim
+            if (
+                expr.func in ("cabs", "abs")
+                and len(expr.args) == 1
+                and expr.args[0].dtype.is_complex
+            ):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return self._emit_cabs(are, aim, f32=(expr.dtype == F32))
+            call_args: list[str] = []
+            for a in expr.args:
+                if a.dtype.is_complex:
+                    buf = pre if pre is not None else []
+                    are, aim = self._emit_complex_expr(a, buf, pad)
+                    call_args.extend((are, aim))
+                else:
+                    call_args.append(self._emit_expr(a, pre, pad))
+            args_c = ", ".join(call_args)
             if expr.func == "abs":
                 if expr.dtype == F32:
                     return f"fabsf({args_c})"
@@ -1086,7 +1659,11 @@ class _CUDAEmitter:
                 return f"{_CUDA_MATH_F64[expr.func]}({args_c})"
             return f"{expr.func}({args_c})"
         if isinstance(expr, LIRCast):
-            inner = self._emit_expr(expr.expr)
+            if expr.expr.dtype.is_complex:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.expr, buf, pad)
+                return f"(({expr.dtype.c_type})({are}))"
+            inner = self._emit_expr(expr.expr, pre, pad)
             return f"(({expr.dtype.c_type})({inner}))"
         raise TypeError(f"Unsupported LIRExpr in emit_cuda: {type(expr).__name__}")
 
@@ -1158,10 +1735,12 @@ class _CUDAEmitter:
                     self.buffer_shapes[stmt.name] = stmt.shape
                     static_total = _static_shape_product(stmt.shape)
                     ty_c = stmt.dtype.c_type
+                    is_cpx = stmt.dtype.is_complex
                     if stmt.address_space is AddressSpace.SHARED:
                         if static_total is not None:
+                            decl_n = 2 * static_total if is_cpx else static_total
                             out.append(
-                                f"{pad}__shared__ {ty_c} {stmt.name}[{static_total}];"
+                                f"{pad}__shared__ {ty_c} {stmt.name}[{decl_n}];"
                             )
                             total_expr = f"{static_total}LL"
                         else:
@@ -1180,20 +1759,39 @@ class _CUDAEmitter:
                                     f"{pad}{ty_c} *{stmt.name} = "
                                     f"({ty_c} *)(__loopty_smem + ({offset_expr}));"
                                 )
+                            elem_mult = "2LL * " if is_cpx else ""
                             self._dyn_smem_offset_terms.append(
-                                f"(({total_expr}) * (int64_t)sizeof({ty_c}))"
+                                f"({elem_mult}({total_expr}) * (int64_t)sizeof({ty_c}))"
                             )
                         if stmt.init is not None:
-                            init_c = self._emit_expr(stmt.init)
                             iv = f"__init_{stmt.name}"
-                            out.append(
-                                f"{pad}for (int64_t {iv} = (int64_t)threadIdx.x; "
-                                f"{iv} < ({total_expr}); "
-                                f"{iv} += (int64_t)blockDim.x) {{"
-                            )
-                            out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
-                            out.append(f"{pad}}}")
-                            out.append(f"{pad}__syncthreads();")
+                            if is_cpx:
+                                ipre = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (int64_t {iv} = (int64_t)threadIdx.x; "
+                                    f"{iv} < ({total_expr}); "
+                                    f"{iv} += (int64_t)blockDim.x) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[2LL * {iv}] = {ire};")
+                                out.append(
+                                    f"{pad}    {stmt.name}[2LL * {iv} + 1LL] = {iim};"
+                                )
+                                out.append(f"{pad}}}")
+                                out.append(f"{pad}__syncthreads();")
+                            else:
+                                ipre = []
+                                init_c = self._emit_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (int64_t {iv} = (int64_t)threadIdx.x; "
+                                    f"{iv} < ({total_expr}); "
+                                    f"{iv} += (int64_t)blockDim.x) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
+                                out.append(f"{pad}}}")
+                                out.append(f"{pad}__syncthreads();")
                     else:
                         total_str = (
                             str(static_total)
@@ -1202,49 +1800,115 @@ class _CUDAEmitter:
                                 f"({self._emit_expr(s)})" for s in stmt.shape
                             )
                         )
-                        out.append(f"{pad}{ty_c} {stmt.name}[{total_str}];")
+                        decl_str = (
+                            str(2 * static_total)
+                            if (is_cpx and static_total is not None)
+                            else (f"2LL * ({total_str})" if is_cpx else total_str)
+                        )
+                        out.append(f"{pad}{ty_c} {stmt.name}[{decl_str}];")
                         if stmt.init is not None:
-                            init_c = self._emit_expr(stmt.init)
                             iv = f"__init_{stmt.name}"
-                            out.append(
-                                f"{pad}for (int64_t {iv} = 0LL; "
-                                f"{iv} < ({total_str}); ++{iv}) {{"
-                            )
-                            out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
-                            out.append(f"{pad}}}")
+                            if is_cpx:
+                                ipre = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (int64_t {iv} = 0LL; "
+                                    f"{iv} < ({total_str}); ++{iv}) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[2LL * {iv}] = {ire};")
+                                out.append(
+                                    f"{pad}    {stmt.name}[2LL * {iv} + 1LL] = {iim};"
+                                )
+                                out.append(f"{pad}}}")
+                            else:
+                                ipre = []
+                                init_c = self._emit_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(
+                                    f"{pad}for (int64_t {iv} = 0LL; "
+                                    f"{iv} < ({total_str}); ++{iv}) {{"
+                                )
+                                out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
+                                out.append(f"{pad}}}")
                 else:
+                    self.scalar_dtypes[stmt.name] = stmt.dtype
                     ty_c = stmt.dtype.c_type
-                    if stmt.address_space is AddressSpace.SHARED:
+                    if stmt.dtype.is_complex:
+                        if stmt.address_space is AddressSpace.SHARED:
+                            out.append(f"{pad}__shared__ {ty_c} {stmt.name}_re;")
+                            out.append(f"{pad}__shared__ {ty_c} {stmt.name}_im;")
+                            if stmt.init is not None:
+                                ipre = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(f"{pad}if (threadIdx.x == 0) {{")
+                                out.append(f"{pad}    {stmt.name}_re = {ire};")
+                                out.append(f"{pad}    {stmt.name}_im = {iim};")
+                                out.append(f"{pad}}}")
+                                out.append(f"{pad}__syncthreads();")
+                        else:
+                            if stmt.init is not None:
+                                ipre = []
+                                ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                                out.extend(ipre)
+                                out.append(f"{pad}{ty_c} {stmt.name}_re = {ire};")
+                                out.append(f"{pad}{ty_c} {stmt.name}_im = {iim};")
+                            else:
+                                out.append(f"{pad}{ty_c} {stmt.name}_re;")
+                                out.append(f"{pad}{ty_c} {stmt.name}_im;")
+                    elif stmt.address_space is AddressSpace.SHARED:
                         out.append(f"{pad}__shared__ {ty_c} {stmt.name};")
                         if stmt.init is not None:
+                            ipre = []
+                            init_c = self._emit_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
                             out.append(
                                 f"{pad}if (threadIdx.x == 0) "
-                                f"{stmt.name} = {self._emit_expr(stmt.init)};"
+                                f"{stmt.name} = {init_c};"
                             )
                             out.append(f"{pad}__syncthreads();")
                     else:
                         if stmt.init is not None:
-                            out.append(
-                                f"{pad}{ty_c} {stmt.name} = "
-                                f"{self._emit_expr(stmt.init)};"
-                            )
+                            ipre = []
+                            init_c = self._emit_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
+                            out.append(f"{pad}{ty_c} {stmt.name} = {init_c};")
                         else:
                             out.append(f"{pad}{ty_c} {stmt.name};")
 
             elif isinstance(stmt, LIRLet):
-                ty_c = stmt.resolved_dtype.c_type
-                out.append(
-                    f"{pad}const {ty_c} {stmt.name} = {self._emit_expr(stmt.value)};"
-                )
+                rdt = stmt.resolved_dtype
+                self.scalar_dtypes[stmt.name] = rdt
+                ty_c = rdt.c_type
+                if rdt.is_complex:
+                    lpre = []
+                    vre, vim = self._emit_complex_expr(stmt.value, lpre, pad)
+                    out.extend(lpre)
+                    out.append(f"{pad}const {ty_c} {stmt.name}_re = {vre};")
+                    out.append(f"{pad}const {ty_c} {stmt.name}_im = {vim};")
+                else:
+                    lpre = []
+                    val_c = self._emit_expr(stmt.value, lpre, pad)
+                    out.extend(lpre)
+                    out.append(f"{pad}const {ty_c} {stmt.name} = {val_c};")
 
             elif isinstance(stmt, LIRStore):
-                val_c = self._emit_expr(stmt.value)
-                op_c = f"{stmt.op}=" if stmt.op is not None else "="
-                if not stmt.indices:
-                    out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                if stmt.value.dtype.is_complex:
+                    self._emit_complex_store(stmt, out, pad)
                 else:
-                    idx_c = self._linear_index(stmt.buffer, stmt.indices)
-                    out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
+                    spre = []
+                    val_c = self._emit_expr(stmt.value, spre, pad)
+                    op_c = f"{stmt.op}=" if stmt.op is not None else "="
+                    if not stmt.indices:
+                        out.extend(spre)
+                        out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                    else:
+                        idx_c = self._linear_index(
+                            stmt.buffer, stmt.indices, spre, pad
+                        )
+                        out.extend(spre)
+                        out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
 
             elif isinstance(stmt, LIRAtomic):
                 self._emit_atomic(stmt, out, pad)
@@ -1289,7 +1953,9 @@ class _CUDAEmitter:
                     out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRIf):
-                cond_c = self._emit_expr(stmt.cond)
+                ipre = []
+                cond_c = self._emit_expr(stmt.cond, ipre, pad)
+                out.extend(ipre)
                 out.append(f"{pad}if ({cond_c}) {{")
                 self._emit_block(stmt.then_body, out, indent + 1, parallel_depth)
                 if stmt.else_body:
@@ -1298,24 +1964,54 @@ class _CUDAEmitter:
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRWhile):
-                cond_c = self._emit_expr(stmt.cond)
+                wpre = []
+                inner_pad = "    " * (indent + 1)
+                cond_c = self._emit_expr(stmt.cond, wpre, inner_pad)
                 if stmt.max_iters is None:
-                    out.append(f"{pad}while ({cond_c}) {{")
+                    if wpre:
+                        out.append(f"{pad}while (true) {{")
+                        out.extend(wpre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(f"{pad}while ({cond_c}) {{")
                 else:
                     ctr = f"__while_iter_{len(out)}"
                     max_c = self._emit_expr(stmt.max_iters)
-                    out.append(
-                        f"{pad}for (int64_t {ctr} = 0LL; "
-                        f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
-                    )
+                    if wpre:
+                        out.append(
+                            f"{pad}for (int64_t {ctr} = 0LL; "
+                            f"{ctr} < ({max_c}); ++{ctr}) {{"
+                        )
+                        out.extend(wpre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(
+                            f"{pad}for (int64_t {ctr} = 0LL; "
+                            f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
+                        )
                 self._emit_block(stmt.body, out, indent + 1, parallel_depth)
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRKernelCall):
-                args_c = ", ".join(
-                    a if isinstance(a, str) else self._emit_expr(a)
-                    for a in stmt.args
-                )
+                cpre = []
+                formatted_args = []
+                for a in stmt.args:
+                    if isinstance(a, str):
+                        if (
+                            a in self.scalar_dtypes
+                            and self.scalar_dtypes[a].is_complex
+                            and a not in self.buffer_shapes
+                        ):
+                            formatted_args.extend((f"{a}_re", f"{a}_im"))
+                        else:
+                            formatted_args.append(a)
+                    elif a.dtype.is_complex:
+                        are, aim = self._emit_complex_expr(a, cpre, pad)
+                        formatted_args.extend((are, aim))
+                    else:
+                        formatted_args.append(self._emit_expr(a, cpre, pad))
+                args_c = ", ".join(formatted_args)
+                out.extend(cpre)
                 if stmt.result is None:
                     out.append(f"{pad}{stmt.callee}({args_c});")
                 else:
@@ -1440,6 +2136,10 @@ class _CUDAEmitter:
                     else ""
                 )
                 sig_params.append(f"{qual}{p.dtype.c_type}* __restrict__ {p.name}")
+            elif p.dtype.is_complex:
+                comp_c = p.dtype.component_type.c_type
+                sig_params.append(f"{comp_c} {p.name}_re")
+                sig_params.append(f"{comp_c} {p.name}_im")
             else:
                 sig_params.append(f"{p.dtype.c_type} {p.name}")
 
@@ -1535,21 +2235,54 @@ def _is_unit_stride_in(expr: LIRExpr, var_name: str) -> bool:
     return False
 
 
-class _WasmCEmitter:
+class _WasmCEmitter(_SplitComplexMixin):
     """Freestanding zero-libc C99/WASM emitter with direct AST SIMD128 lowering."""
+
+    _idx_type = "int64_t"
+    _idx_suffix = "LL"
 
     def __init__(self, kernel: LIRKernel, *, simd128: bool = True) -> None:
         self.kernel = kernel
         self.simd128 = simd128
         self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {}
         self.buffer_dtypes: dict[str, LIRType] = {}
+        self.scalar_dtypes: dict[str, LIRType] = {}
         self.helpers: set[str] = set()
         self.emitted_simd128 = False
+        self._ctmp_counter = 0
 
         for p in kernel.params:
             if p.is_buffer:
                 self.buffer_shapes[p.name] = p.shape
                 self.buffer_dtypes[p.name] = p.dtype
+            else:
+                self.scalar_dtypes[p.name] = p.dtype
+
+    def _complex_math_fn(self, op: str, *, f32: bool) -> str:
+        return f"__builtin_{op}f" if f32 else f"__builtin_{op}"
+
+    def _emit_cabs(self, are: str, aim: str, *, f32: bool) -> str:
+        fn = "__builtin_sqrtf" if f32 else "__builtin_sqrt"
+        return f"{fn}({are} * {are} + {aim} * {aim})"
+
+    def _format_complex_float(self, val: float, *, f32: bool) -> str:
+        if f32:
+            if math.isnan(val):
+                return '__builtin_nanf("")'
+            if math.isinf(val):
+                return "__builtin_inff()" if val > 0 else "(-__builtin_inff())"
+            txt = repr(val)
+            if "." not in txt and "e" not in txt and "E" not in txt:
+                txt += ".0"
+            return f"{txt}f"
+        if math.isnan(val):
+            return '__builtin_nan("")'
+        if math.isinf(val):
+            return "__builtin_inf()" if val > 0 else "(-__builtin_inf())"
+        txt = repr(val)
+        if "." not in txt and "e" not in txt and "E" not in txt:
+            txt += ".0"
+        return txt
 
     def _emit_const(self, expr: LIRConst) -> str:
         val = expr.value
@@ -1557,26 +2290,10 @@ class _WasmCEmitter:
         if sc == "bool":
             return "true" if bool(val) else "false"
         if sc == "f64":
-            fv = float(val)
-            if math.isnan(fv):
-                return "__builtin_nan(\"\")"
-            if math.isinf(fv):
-                return "__builtin_inf()" if fv > 0 else "(-__builtin_inf())"
-            txt = repr(fv)
-            if "." not in txt and "e" not in txt and "E" not in txt:
-                txt += ".0"
-            return txt
+            return self._format_complex_float(float(val), f32=False)  # type: ignore[arg-type]
         if sc == "f32":
-            fv = float(val)
-            if math.isnan(fv):
-                return "__builtin_nanf(\"\")"
-            if math.isinf(fv):
-                return "__builtin_inff()" if fv > 0 else "(-__builtin_inff())"
-            txt = repr(fv)
-            if "." not in txt and "e" not in txt and "E" not in txt:
-                txt += ".0"
-            return f"{txt}f"
-        iv = int(val)
+            return self._format_complex_float(float(val), f32=True)  # type: ignore[arg-type]
+        iv = int(val)  # type: ignore[arg-type]
         if sc == "i64":
             if iv == -(1 << 63):
                 return "(-9223372036854775807LL - 1LL)"
@@ -1591,28 +2308,60 @@ class _WasmCEmitter:
             return f"{iv}U"
         return str(val)
 
-    def _linear_index(self, buffer: str, indices: Sequence[LIRExpr]) -> str:
+    def _linear_index(
+        self,
+        buffer: str,
+        indices: Sequence[LIRExpr],
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
         if len(indices) == 1:
-            return self._emit_expr(indices[0])
+            return self._emit_expr(indices[0], pre, pad)
         shape = self.buffer_shapes.get(buffer, ())
-        acc = self._emit_expr(indices[0])
+        acc = self._emit_expr(indices[0], pre, pad)
         for k in range(1, len(indices)):
-            stride_expr = self._emit_expr(shape[k]) if k < len(shape) else "1LL"
-            idx_expr = self._emit_expr(indices[k])
+            stride_expr = (
+                self._emit_expr(shape[k], pre, pad) if k < len(shape) else "1LL"
+            )
+            idx_expr = self._emit_expr(indices[k], pre, pad)
             acc = f"(({acc}) * ({stride_expr}) + ({idx_expr}))"
         return acc
 
-    def _emit_expr(self, expr: LIRExpr) -> str:
+    def _emit_expr(
+        self,
+        expr: LIRExpr,
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
         if isinstance(expr, LIRConst):
             return self._emit_const(expr)
         if isinstance(expr, LIRVar):
             return expr.name
         if isinstance(expr, LIRUnary):
-            inner = self._emit_expr(expr.operand)
+            if expr.op in ("real", "imag", "cabs"):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.operand, buf, pad)
+                if expr.op == "real":
+                    return are
+                if expr.op == "imag":
+                    return aim
+                return self._emit_cabs(are, aim, f32=(expr.dtype == F32))
+            inner = self._emit_expr(expr.operand, pre, pad)
             return f"({expr.op}({inner}))"
         if isinstance(expr, LIRBinary):
-            lhs = self._emit_expr(expr.left)
-            rhs = self._emit_expr(expr.right)
+            if expr.left.dtype.is_complex or expr.right.dtype.is_complex:
+                buf = pre if pre is not None else []
+                lre, lim = self._emit_complex_expr(expr.left, buf, pad)
+                rre, rim = self._emit_complex_expr(expr.right, buf, pad)
+                if expr.op == "==":
+                    return f"(({lre} == {rre}) && ({lim} == {rim}))"
+                if expr.op == "!=":
+                    return f"(({lre} != {rre}) || ({lim} != {rim}))"
+                raise TypeError(
+                    f"Unsupported complex scalar binary op in emit_wasm_c: {expr.op!r}"
+                )
+            lhs = self._emit_expr(expr.left, pre, pad)
+            rhs = self._emit_expr(expr.right, pre, pad)
             op = expr.op
             if op == "//":
                 if expr.dtype.is_float:
@@ -1650,22 +2399,46 @@ class _WasmCEmitter:
             if op == "+" and _can_negate_const(expr.right):
                 assert isinstance(expr.right, LIRConst)
                 pos_rhs = self._emit_const(
-                    LIRConst(-expr.right.value, expr.right.dtype)
+                    LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
                 )
                 return f"({lhs} - {pos_rhs})"
             return f"({lhs} {op} {rhs})"
         if isinstance(expr, LIRSelect):
-            c = self._emit_expr(expr.cond)
-            t = self._emit_expr(expr.then_val)
-            e = self._emit_expr(expr.else_val)
+            c = self._emit_expr(expr.cond, pre, pad)
+            t = self._emit_expr(expr.then_val, pre, pad)
+            e = self._emit_expr(expr.else_val, pre, pad)
             return f"(({c}) ? ({t}) : ({e}))"
         if isinstance(expr, LIRLoad):
             if not expr.indices:
                 return expr.buffer
-            idx = self._linear_index(expr.buffer, expr.indices)
+            idx = self._linear_index(expr.buffer, expr.indices, pre, pad)
             return f"{expr.buffer}[{idx}]"
         if isinstance(expr, LIRCall):
-            args_c = ", ".join(self._emit_expr(a) for a in expr.args)
+            if expr.func in ("real", "creal") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return are
+            if expr.func in ("imag", "cimag") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                _are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return aim
+            if (
+                expr.func in ("cabs", "abs")
+                and len(expr.args) == 1
+                and expr.args[0].dtype.is_complex
+            ):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return self._emit_cabs(are, aim, f32=(expr.dtype == F32))
+            call_args: list[str] = []
+            for a in expr.args:
+                if a.dtype.is_complex:
+                    buf = pre if pre is not None else []
+                    are, aim = self._emit_complex_expr(a, buf, pad)
+                    call_args.extend((are, aim))
+                else:
+                    call_args.append(self._emit_expr(a, pre, pad))
+            args_c = ", ".join(call_args)
             if expr.func == "abs":
                 if expr.dtype == F32:
                     return f"__builtin_fabsf({args_c})"
@@ -1698,7 +2471,11 @@ class _WasmCEmitter:
                 return f"{builtin_f64[expr.func]}({args_c})"
             return f"__builtin_{expr.func}({args_c})"
         if isinstance(expr, LIRCast):
-            inner = self._emit_expr(expr.expr)
+            if expr.expr.dtype.is_complex:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.expr, buf, pad)
+                return f"(({expr.dtype.c_type})({are}))"
+            inner = self._emit_expr(expr.expr, pre, pad)
             return f"(({expr.dtype.c_type})({inner}))"
         raise TypeError(f"Unsupported LIRExpr in emit_wasm_c: {type(expr).__name__}")
 
@@ -1897,40 +2674,91 @@ class _WasmCEmitter:
                 if stmt.is_buffer:
                     self.buffer_shapes[stmt.name] = stmt.shape
                     self.buffer_dtypes[stmt.name] = stmt.dtype
+                    is_cpx = stmt.dtype.is_complex
                     total = " * ".join(f"({self._emit_expr(s)})" for s in stmt.shape)
-                    out.append(f"{pad}{stmt.dtype.c_type} {stmt.name}[{total}];")
+                    decl_total = f"2LL * ({total})" if is_cpx else total
+                    out.append(f"{pad}{stmt.dtype.c_type} {stmt.name}[{decl_total}];")
                     if stmt.init is not None:
-                        init_c = self._emit_expr(stmt.init)
                         iv = f"__init_{stmt.name}"
-                        out.append(
-                            f"{pad}for (int64_t {iv} = 0LL; "
-                            f"{iv} < ({total}); ++{iv}) {{"
-                        )
-                        out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
-                        out.append(f"{pad}}}")
+                        if is_cpx:
+                            ipre: list[str] = []
+                            ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
+                            out.append(
+                                f"{pad}for (int64_t {iv} = 0LL; "
+                                f"{iv} < ({total}); ++{iv}) {{"
+                            )
+                            out.append(f"{pad}    {stmt.name}[2LL * {iv}] = {ire};")
+                            out.append(
+                                f"{pad}    {stmt.name}[2LL * {iv} + 1LL] = {iim};"
+                            )
+                            out.append(f"{pad}}}")
+                        else:
+                            ipre = []
+                            init_c = self._emit_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
+                            out.append(
+                                f"{pad}for (int64_t {iv} = 0LL; "
+                                f"{iv} < ({total}); ++{iv}) {{"
+                            )
+                            out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
+                            out.append(f"{pad}}}")
                 else:
-                    if stmt.init is not None:
-                        out.append(
-                            f"{pad}{stmt.dtype.c_type} {stmt.name} = "
-                            f"{self._emit_expr(stmt.init)};"
-                        )
+                    self.scalar_dtypes[stmt.name] = stmt.dtype
+                    if stmt.dtype.is_complex:
+                        comp_c = stmt.dtype.component_type.c_type
+                        if stmt.init is not None:
+                            ipre = []
+                            ire, iim = self._emit_complex_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
+                            out.append(f"{pad}{comp_c} {stmt.name}_re = {ire};")
+                            out.append(f"{pad}{comp_c} {stmt.name}_im = {iim};")
+                        else:
+                            out.append(f"{pad}{comp_c} {stmt.name}_re;")
+                            out.append(f"{pad}{comp_c} {stmt.name}_im;")
                     else:
-                        out.append(f"{pad}{stmt.dtype.c_type} {stmt.name};")
+                        if stmt.init is not None:
+                            ipre = []
+                            init_c = self._emit_expr(stmt.init, ipre, pad)
+                            out.extend(ipre)
+                            out.append(
+                                f"{pad}{stmt.dtype.c_type} {stmt.name} = {init_c};"
+                            )
+                        else:
+                            out.append(f"{pad}{stmt.dtype.c_type} {stmt.name};")
 
             elif isinstance(stmt, LIRLet):
-                ty_c = stmt.resolved_dtype.c_type
-                out.append(
-                    f"{pad}const {ty_c} {stmt.name} = {self._emit_expr(stmt.value)};"
-                )
+                rdt = stmt.resolved_dtype
+                self.scalar_dtypes[stmt.name] = rdt
+                ty_c = rdt.c_type
+                if rdt.is_complex:
+                    lpre: list[str] = []
+                    vre, vim = self._emit_complex_expr(stmt.value, lpre, pad)
+                    out.extend(lpre)
+                    out.append(f"{pad}const {ty_c} {stmt.name}_re = {vre};")
+                    out.append(f"{pad}const {ty_c} {stmt.name}_im = {vim};")
+                else:
+                    lpre = []
+                    val_c = self._emit_expr(stmt.value, lpre, pad)
+                    out.extend(lpre)
+                    out.append(f"{pad}const {ty_c} {stmt.name} = {val_c};")
 
             elif isinstance(stmt, LIRStore):
-                val_c = self._emit_expr(stmt.value)
-                op_c = f"{stmt.op}=" if stmt.op is not None else "="
-                if not stmt.indices:
-                    out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                if stmt.value.dtype.is_complex:
+                    self._emit_complex_store(stmt, out, pad)
                 else:
-                    idx_c = self._linear_index(stmt.buffer, stmt.indices)
-                    out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
+                    spre: list[str] = []
+                    val_c = self._emit_expr(stmt.value, spre, pad)
+                    op_c = f"{stmt.op}=" if stmt.op is not None else "="
+                    if not stmt.indices:
+                        out.extend(spre)
+                        out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                    else:
+                        idx_c = self._linear_index(
+                            stmt.buffer, stmt.indices, spre, pad
+                        )
+                        out.extend(spre)
+                        out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
 
             elif isinstance(stmt, LIRAtomic):
                 idx_c = self._linear_index(stmt.buffer, stmt.indices)
@@ -1973,7 +2801,9 @@ class _WasmCEmitter:
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRIf):
-                cond_c = self._emit_expr(stmt.cond)
+                ipre = []
+                cond_c = self._emit_expr(stmt.cond, ipre, pad)
+                out.extend(ipre)
                 out.append(f"{pad}if ({cond_c}) {{")
                 self._emit_block(stmt.then_body, out, indent + 1)
                 if stmt.else_body:
@@ -1982,24 +2812,54 @@ class _WasmCEmitter:
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRWhile):
-                cond_c = self._emit_expr(stmt.cond)
+                wpre = []
+                inner_pad = "    " * (indent + 1)
+                cond_c = self._emit_expr(stmt.cond, wpre, inner_pad)
                 if stmt.max_iters is None:
-                    out.append(f"{pad}while ({cond_c}) {{")
+                    if wpre:
+                        out.append(f"{pad}while (true) {{")
+                        out.extend(wpre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(f"{pad}while ({cond_c}) {{")
                 else:
                     ctr = f"__while_iter_{len(out)}"
                     max_c = self._emit_expr(stmt.max_iters)
-                    out.append(
-                        f"{pad}for (int64_t {ctr} = 0LL; "
-                        f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
-                    )
+                    if wpre:
+                        out.append(
+                            f"{pad}for (int64_t {ctr} = 0LL; "
+                            f"{ctr} < ({max_c}); ++{ctr}) {{"
+                        )
+                        out.extend(wpre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(
+                            f"{pad}for (int64_t {ctr} = 0LL; "
+                            f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
+                        )
                 self._emit_block(stmt.body, out, indent + 1)
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRKernelCall):
-                args_c = ", ".join(
-                    a if isinstance(a, str) else self._emit_expr(a)
-                    for a in stmt.args
-                )
+                cpre = []
+                formatted_args = []
+                for a in stmt.args:
+                    if isinstance(a, str):
+                        if (
+                            a in self.scalar_dtypes
+                            and self.scalar_dtypes[a].is_complex
+                            and a not in self.buffer_shapes
+                        ):
+                            formatted_args.extend((f"{a}_re", f"{a}_im"))
+                        else:
+                            formatted_args.append(a)
+                    elif a.dtype.is_complex:
+                        are, aim = self._emit_complex_expr(a, cpre, pad)
+                        formatted_args.extend((are, aim))
+                    else:
+                        formatted_args.append(self._emit_expr(a, cpre, pad))
+                args_c = ", ".join(formatted_args)
+                out.extend(cpre)
                 if stmt.result is None:
                     out.append(f"{pad}{stmt.callee}({args_c});")
                 else:
@@ -2154,6 +3014,10 @@ class _WasmCEmitter:
                     else ""
                 )
                 sig_params.append(f"{qual}{p.dtype.c_type} *restrict {p.name}")
+            elif p.dtype.is_complex:
+                comp_c = p.dtype.component_type.c_type
+                sig_params.append(f"{comp_c} {p.name}_re")
+                sig_params.append(f"{comp_c} {p.name}_im")
             else:
                 sig_params.append(f"{p.dtype.c_type} {p.name}")
         param_str = ", ".join(sig_params) if sig_params else "void"
@@ -2215,6 +3079,15 @@ class _WasmWATEmitter:
                 self.buffer_dtypes[p.name] = p.dtype
 
     def _wat_type(self, ty: LIRType) -> str:
+        if ty.is_complex:
+            raise LIRCapabilityError(
+                self.kernel.name,
+                "wasm-wat",
+                [
+                    f"complex dtype {ty.scalar!r} is not supported in minimal "
+                    "WAT emitter; use emit_wasm_c()"
+                ],
+            )
         return _WAT_SCALAR_TYPE[ty.scalar]
 
     def _fresh_label(self, prefix: str) -> str:

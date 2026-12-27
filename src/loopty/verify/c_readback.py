@@ -3263,6 +3263,62 @@ def _resolve_lir_spec(spec: Any) -> tuple[str, LIRKernel]:
     )
 
 
+def _lir_uses_complex(kernel: LIRKernel) -> bool:
+    """Return True if ``kernel`` uses ``complex64`` or ``complex128`` dtypes."""
+    if kernel.return_type is not None and kernel.return_type.is_complex:
+        return True
+    if any(p.dtype.is_complex for p in kernel.params):
+        return True
+
+    def _expr_has_complex(expr: LIRExpr) -> bool:
+        if expr.dtype.is_complex:
+            return True
+        if isinstance(expr, LIRUnary):
+            return _expr_has_complex(expr.operand)
+        if isinstance(expr, LIRBinary):
+            return _expr_has_complex(expr.left) or _expr_has_complex(expr.right)
+        if isinstance(expr, LIRSelect):
+            return (
+                _expr_has_complex(expr.cond)
+                or _expr_has_complex(expr.then_val)
+                or _expr_has_complex(expr.else_val)
+            )
+        if isinstance(expr, LIRCall):
+            return any(_expr_has_complex(a) for a in expr.args)
+        if isinstance(expr, LIRCast):
+            return _expr_has_complex(expr.expr)
+        return False
+
+    def _stmts_have_complex(stmts: Sequence[LIRStmt]) -> bool:
+        for st in stmts:
+            if isinstance(st, LIRAlloc):
+                if st.dtype.is_complex or (
+                    st.init is not None and _expr_has_complex(st.init)
+                ):
+                    return True
+            elif isinstance(st, LIRLet):
+                if st.resolved_dtype.is_complex or _expr_has_complex(st.value):
+                    return True
+            elif isinstance(st, LIRStore):
+                if _expr_has_complex(st.value):
+                    return True
+            elif isinstance(st, LIRFor):
+                if _stmts_have_complex(st.body):
+                    return True
+            elif isinstance(st, LIRIf):
+                if (
+                    _expr_has_complex(st.cond)
+                    or _stmts_have_complex(st.then_body)
+                    or _stmts_have_complex(st.else_body)
+                ):
+                    return True
+            elif hasattr(st, "body") and _stmts_have_complex(st.body):
+                return True
+        return False
+
+    return _stmts_have_complex(kernel.body)
+
+
 def verify_c_readback(
     spec: LIRKernel | Term | Any,
     code: str | None = None,
@@ -3293,6 +3349,19 @@ def verify_c_readback(
             backend="lir-c99",
             reason=f"cannot lower to plain LIR C99: {exc}",
             not_read_construct=type(exc).__name__,
+        )
+
+    if _lir_uses_complex(lir_kernel):
+        return CReadbackReport(
+            name=name,
+            verdict="not read back",
+            evidence_label="not read back",
+            backend="lir-c99",
+            reason=(
+                "split-register complex64/complex128 lowering is outside "
+                "the plain scalar C99 readback subset"
+            ),
+            not_read_construct="complex_split_register",
         )
 
     c_source = emit_c(lir_kernel) if code is None else code

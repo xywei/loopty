@@ -158,6 +158,65 @@ Pass `target="wasm"` to `build_library` to emit freestanding `<name>.wasm.c`
 validated `<name>.wat`, and `<name>.wasm` whenever a local wasm32 toolchain
 (`clang` + `wasm-ld`, `zig`, `emcc`, or `wat2wasm`) is available.
 
+## Bundling external C99 helpers (`AOTExternalCModule`)
+
+Downstream numerical packages often pair checked Loopty kernels with external
+pure-C99 helpers (for example Morton sorting, FFTs, special-function routines,
+or BLAS wrappers). Bundle both into **one** `lib<name>.so` / `lib<name>.a` /
+standalone binary / `.wasm.c` using `AOTExternalCFunc` and
+`AOTExternalCModule`:
+
+```python
+from loopty.backends import AOTExternalCFunc, AOTExternalCModule, AOTLibrary, build_library
+
+ext = AOTExternalCModule(
+    name="math_helpers",
+    c_source="""
+void ext_shift_f64(double *buf, double delta, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) buf[i] += delta;
+}
+""",
+    functions=(
+        AOTExternalCFunc(
+            name="ext_shift_f64",
+            arg_names=("buf", "delta", "n"),
+            arg_dtypes=("float64*", "float64", "int64"),
+            restype=None,
+        ),
+    ),
+)
+
+artifact = build_library(
+    [sched],
+    output_dir="build/mixed",
+    name="mixed_solver",
+    external_modules=[ext],
+)
+lib = AOTLibrary.load(artifact.shared_lib_path, verify_sha256=True)
+lib.ext_shift_f64(buf, 1.5, len(buf))
+```
+
+External C99 functions share the same `<name>.h` header, `loopty_arena_t`, and
+`loopty_aot_manifest_json()` symbol, can be invoked from `LIRKernel` bodies via
+`LIRKernelCall` / `LIRCall`, and are recorded **strictly separately** from
+checked Loopty kernels in `manifest.json` under `external_functions` /
+`external_modules` with honest `evidence="external-c-unverified"` and source
+SHA-256 digests.
+
+## Native split-register `complex64` / `complex128` in LIR
+
+`LIRArg` (`LIRParam`), `LIRAlloc`, `LIRLoad`, `LIRStore`, `LIRLet`, `LIRConst`,
+and arithmetic operations (`+`, `-`, `*`, `/`, unary `-`, `conj`, `real`, `imag`,
+`cabs`, `cexp`, `cexp_i`) natively support `dtype="complex64"` and
+`dtype="complex128"`.
+
+Across `emit_c`, `emit_wasm_c`, `emit_opencl`, and `emit_cuda`, complex buffers
+use standard zero-copy interleaved NumPy layout (`double *z` with
+`re = z[2 * i]`, `im = z[2 * i + 1]`) while loop-body arithmetic lowers to
+explicit scalar `(re, im)` registers with zero `<complex.h>` dependencies, and
+`AOTLibrary.load()` marshals `np.complex64` / `np.complex128` NumPy arrays and
+Python `complex` scalars automatically.
+
 ## Build-time soundness and honest evidence labels
 
 Every kernel in an AOT build passes through Loopty's zero-`loopy` verification
