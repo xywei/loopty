@@ -1175,10 +1175,24 @@ def _prepare_kernel(
         else default_verify_readback
     )
 
+    # Unwrap LIRSchedule or LIR-backed Schedule so AOT bundles kernel + callees
+    # without touching Schedule.kernel (which lazily initializes loopy).
+    src_obj = spec.source
+    if getattr(src_obj, "_lir_schedule", None) is not None:
+        src_obj = src_obj._lir_schedule
+    callees: tuple[LIRKernel, ...] = ()
+    if type(src_obj).__name__ == "LIRSchedule" and isinstance(
+        src_obj.kernel, LIRKernel
+    ):
+        callees = tuple(getattr(src_obj, "callees", ()))
+        src_for_lower: Any = src_obj.kernel
+    else:
+        src_for_lower = src_obj
+
     # 1. Soundness-gated zero-loopy lowering (S2 check_basis + ISL proof_gate +
     #    optional L2 Lean Schedule.certify() + verify_lir).
     lir_kernel = lower_schedule_to_lir(
-        spec.source,
+        src_for_lower,
         check_soundness=True,
         checked_by_calls=False,
         strict_soundness=eff_strict,
@@ -1199,7 +1213,7 @@ def _prepare_kernel(
         s2_waived,
         isl_decided_cnt,
         isl_refuted_cnt,
-    ) = _collect_soundness_metrics(spec.source, strict_soundness=eff_strict)
+    ) = _collect_soundness_metrics(src_for_lower, strict_soundness=eff_strict)
 
     if isl_refuted_cnt != 0:
         raise AOTVerificationError(
@@ -1213,6 +1227,8 @@ def _prepare_kernel(
         simd=False,
         unroll_pragmas=False,
         restrict=restrict,
+        callees=callees,
+        emit_callee_defs=bool(callees),
     )
     if spec.c_source_override is not None:
         emitted_c = spec.c_source_override
@@ -1223,6 +1239,8 @@ def _prepare_kernel(
             simd=simd,
             unroll_pragmas=unroll_pragmas,
             restrict=restrict,
+            callees=callees,
+            emit_callee_defs=bool(callees),
         )
 
     wasm_c_source: str | None = None
@@ -2099,8 +2117,12 @@ def build_library(
     """
     if not _IDENT_RE.match(name):
         raise ValueError(f"Invalid AOT library name {name!r}; expected C identifier")
+    if target == "native":
+        target = "c"
     if target not in ("c", "wasm"):
-        raise ValueError(f"Unsupported AOT target {target!r}; expected 'c' or 'wasm'")
+        raise ValueError(
+            f"Unsupported AOT target {target!r}; expected 'c', 'native', or 'wasm'"
+        )
     if arena_bytes is not None and arena_bytes < 0:
         raise ValueError(f"arena_bytes must be >= 0, got {arena_bytes!r}")
 

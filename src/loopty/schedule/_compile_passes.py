@@ -182,6 +182,16 @@ class _ScheduleCompileMixin:
                 )
             queue = target_or_queue
 
+        if getattr(self, "_lir_schedule", None) is not None:
+            return self._lir_schedule.compile(
+                target=target or "c",
+                openmp=bool(openmp) if openmp is not None else False,
+                extra_cflags=extra_flags,
+                cache=cache,
+                preset=preset,
+                **preset_overrides,
+            )
+
         sched: Any = self
         if preset is not None:
             ov = dict(preset_overrides)

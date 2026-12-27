@@ -233,6 +233,45 @@ assert registry.get("loopy") is loopy_backend
 `loopy`, preserving fast startup and zero-`loopy` isolation on CPU/AOT/WASM
 paths.
 
+## Unified `@kernel` Frontend, Region Addressing & Region Lineage DAG
+
+Users never need a separate LIR decorator: `@kernel` is the single unified
+frontend, and `LIR` stays strictly internal behind `@kernel` and `Schedule`.
+
+- **Seamless lowering behind `@kernel`:** Pure quasi-affine `@kernel`s continue
+  taking the `Term -> Schedule` path with full ISL + Lean L2 checks unchanged.
+  `@kernel` bodies using `while` loops, ragged CSR bounds, indirect
+  gathers/scatters, `complex64`/`complex128` operations, scalar-carry
+  recurrences, or sub-`@kernel` calls lower transparently to internal `LIR` when
+  wrapped in `Schedule(knl)` — with zero `loopy` imports.
+- **Math-body anchors (both styles):**
+  - Scoped Python context manager: `with region("m2l_core"):` (exported from
+    `loopty`, zero-overhead no-op during native NumPy execution, preserved in IR
+    lowering).
+  - Fortran-77–style point anchor via structured comment: `# @label: scatter`
+    (parsed via `tokenize.generate_tokens` and attached to the immediately
+    following statement/loop; ordinary `# prose comments` without `@label:` are
+    strictly ignored).
+- **First-class region addressing (three stable modes):**
+  1. Explicit anchor (`with region("m2l_core"):`, `# @label: scatter`, or called
+     sub-`@kernel` name).
+  2. Deterministic auto-derived semantic path (enclosing loops + inner loop(s) +
+     written output array, e.g. `"row/p/j:out"`).
+  3. Structural selector (`sched.region(writes="out")`, `sched.region(loop="j")`),
+     raising `AmbiguousRegionError` if more than one region matches.
+- **Region Lineage DAG & stale-handle diagnostics:**
+  `sched.regions()`, `sched.show_regions()`, and `sched.region_lineage()` track
+  every boundary-changing transform (`stage_gather`: `r -> (r.gather, r.compute)`,
+  `chunk_ragged`: `r -> (r.main_tile, r.tail)`, `fission(..., at="scatter")`:
+  `r -> (r.0, r.1)`, `fuse`: `(a, b) -> a+b`, `on_region`: `r -> (r,)`) and
+  re-classify every piece as `affine (ISL-ready)` vs `non-affine`. Addressing a
+  superseded handle raises `StaleRegionError` naming the exact active descendant
+  handles and their classifications.
+- **Multi-stage `Schedule` capabilities:** On multi-stage `@kernel`s calling
+  sub-`@kernel`s with body-local intermediates, `Schedule(knl)` directly exposes
+  `.arena_plan(sizes=...)` (liveness-colored zero-`malloc` shared buffer plan),
+  `.fuse_stages(...)`, and `.build_aot(name=..., output_dir=..., target="native" | "wasm", external_modules=())`.
+
 ## Architecture FAQ
 
 ### 1. What is LIR, and how does it relate to `Term`, `Schedule`, and MLIR's `scf`?

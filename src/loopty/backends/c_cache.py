@@ -105,6 +105,8 @@ _LIR_DTYPE_TO_NUMPY: dict[str, str] = {
     "bool": "bool",
     "c128": "complex128",
     "c64": "complex64",
+    "complex128": "complex128",
+    "complex64": "complex64",
 }
 
 _NUMPY_TO_CTYPES: dict[str, Any] = {
@@ -848,13 +850,13 @@ class CachedLIRCKernel:
             np_dt = _LIR_DTYPE_TO_NUMPY.get(dt_key, "float64")
             if p.is_buffer:
                 ctype = ctypes.c_void_p
+                argtypes.append(ctype)
+            elif np_dt in ("complex64", "complex128"):
+                ctype = ctypes.c_float if np_dt == "complex64" else ctypes.c_double
+                argtypes.extend((ctype, ctype))
             else:
-                if np_dt in ("complex64", "complex128"):
-                    raise LIRCFallbackNeeded(
-                        f"Complex scalar parameter {p.name!r} requires ABI shim"
-                    )
                 ctype = _NUMPY_TO_CTYPES.get(np_dt, ctypes.c_double)
-            argtypes.append(ctype)
+                argtypes.append(ctype)
             param_meta.append(
                 (p.name, bool(p.is_buffer), np_dt, ctype, bool(p.readonly))
             )
@@ -1014,7 +1016,10 @@ class CachedLIRCKernel:
                     raise TypeError(
                         f"{self.name}() missing required scalar argument {pname!r}"
                     )
-                if np_dt == "bool":
+                if np_dt in ("complex64", "complex128"):
+                    cval = complex(val)
+                    c_args.extend((ctype(cval.real), ctype(cval.imag)))
+                elif np_dt == "bool":
                     c_args.append(ctype(bool(val)))
                 elif np_dt.startswith(("int", "uint")):
                     c_args.append(ctype(int(val)))
@@ -1173,6 +1178,10 @@ def compile_lir_c_cached(
     contract: Any = None
     static_set: frozenset[str] = frozenset()
     written: frozenset[str] = frozenset()
+    # Unwrap unified LIR-backed Schedule to its underlying LIRSchedule.
+    if getattr(target, "_lir_schedule", None) is not None:
+        target = target._lir_schedule
+
     is_schedule = (
         hasattr(target, "_term")
         and hasattr(target, "_layout")
