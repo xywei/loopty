@@ -202,7 +202,7 @@ def test_profile_kernel_and_dtype_ablation_diagnosis(tmp_path: Path):
     # time barely changes when halving width -> must diagnose
     # "latency/barrier/issue-bound (dtype-width invariant)".
     def _latency_noop(**_kw: object) -> None:
-        time.sleep(0.002)
+        time.sleep(0.01)
 
     rep_lat = profile_kernel(
         _latency_noop,

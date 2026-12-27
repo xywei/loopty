@@ -1230,6 +1230,15 @@ def compile_lir_c_cached(
         except (NotImplementedError,) as exc:
             raise LIRCFallbackNeeded(str(exc)) from exc
         except Exception as exc:
+            # Check exact soundness exception types first.
+            from loopty.verify.decided import UndecidedBuild, basis_of
+
+            if isinstance(exc, UndecidedBuild):
+                if not basis_of(target, checked_by_calls=True).open:
+                    raise LIRCFallbackNeeded(
+                        "runtime-checked in-bounds facts require Compiled fallback"
+                    ) from exc
+                raise
             # Never swallow soundness/proof/certify errors as fallback!
             msg = str(exc)
             if any(
@@ -1246,11 +1255,6 @@ def compile_lir_c_cached(
                     "Basis",
                 )
             ):
-                raise
-            # Check exact soundness exception types explicitly.
-            from loopty.verify.decided import UndecidedBuild
-
-            if isinstance(exc, UndecidedBuild):
                 raise
             raise LIRCFallbackNeeded(f"LIR lowering unsupported: {exc}") from exc
         finally:
