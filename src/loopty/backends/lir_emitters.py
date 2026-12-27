@@ -46,6 +46,7 @@ from loopty.ir.lir import (
     U32,
     U64,
     AddressSpace,
+    LIRAffineRegion,
     LIRAlloc,
     LIRAtomic,
     LIRBarrier,
@@ -57,6 +58,7 @@ from loopty.ir.lir import (
     LIRFor,
     LIRIf,
     LIRKernel,
+    LIRKernelCall,
     LIRLet,
     LIRLoad,
     LIRSelect,
@@ -65,6 +67,7 @@ from loopty.ir.lir import (
     LIRType,
     LIRUnary,
     LIRVar,
+    LIRWhile,
     emit_c,
     verify_lir,
 )
@@ -237,6 +240,18 @@ def analyze_kernel_features(kernel: LIRKernel) -> KernelFeatures:
                 walk_expr(stmt.cond)
                 walk_stmts(stmt.then_body)
                 walk_stmts(stmt.else_body)
+            elif isinstance(stmt, LIRWhile):
+                walk_expr(stmt.cond)
+                if stmt.max_iters is not None:
+                    walk_expr(stmt.max_iters)
+                walk_stmts(stmt.body)
+            elif isinstance(stmt, LIRKernelCall):
+                for arg in stmt.args:
+                    if not isinstance(arg, str):
+                        walk_expr(arg)
+                note_type(stmt.result_dtype)
+            elif isinstance(stmt, LIRAffineRegion):
+                walk_stmts(stmt.body)
             elif isinstance(stmt, LIRBarrier):
                 uses_barriers = True
                 note_space(stmt.scope)
@@ -748,6 +763,42 @@ class _OpenCLEmitter:
                     self._emit_block(stmt.else_body, out, indent + 1, parallel_depth)
                 out.append(f"{pad}}}")
 
+            elif isinstance(stmt, LIRWhile):
+                cond_c = self._emit_expr(stmt.cond)
+                if stmt.max_iters is None:
+                    out.append(f"{pad}while ({cond_c}) {{")
+                else:
+                    ctr = f"__while_iter_{len(out)}"
+                    max_c = self._emit_expr(stmt.max_iters)
+                    out.append(
+                        f"{pad}for (long {ctr} = 0L; "
+                        f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
+                    )
+                self._emit_block(stmt.body, out, indent + 1, parallel_depth)
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRKernelCall):
+                args_c = ", ".join(
+                    a if isinstance(a, str) else self._emit_expr(a)
+                    for a in stmt.args
+                )
+                if stmt.result is None:
+                    out.append(f"{pad}{stmt.callee}({args_c});")
+                else:
+                    rty = (
+                        self._ocl_type(stmt.result_dtype)
+                        if stmt.result_dtype is not None
+                        else ""
+                    )
+                    prefix = f"const {rty} " if rty else ""
+                    out.append(f"{pad}{prefix}{stmt.result} = {stmt.callee}({args_c});")
+
+            elif isinstance(stmt, LIRAffineRegion):
+                out.append(f"{pad}/* lir.affine_region: {stmt.name} */")
+                out.append(f"{pad}{{")
+                self._emit_block(stmt.body, out, indent + 1, parallel_depth)
+                out.append(f"{pad}}}")
+
             elif isinstance(stmt, LIRBarrier):
                 fence = (
                     "CLK_LOCAL_MEM_FENCE"
@@ -1244,6 +1295,41 @@ class _CUDAEmitter:
                 if stmt.else_body:
                     out.append(f"{pad}}} else {{")
                     self._emit_block(stmt.else_body, out, indent + 1, parallel_depth)
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRWhile):
+                cond_c = self._emit_expr(stmt.cond)
+                if stmt.max_iters is None:
+                    out.append(f"{pad}while ({cond_c}) {{")
+                else:
+                    ctr = f"__while_iter_{len(out)}"
+                    max_c = self._emit_expr(stmt.max_iters)
+                    out.append(
+                        f"{pad}for (int64_t {ctr} = 0LL; "
+                        f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
+                    )
+                self._emit_block(stmt.body, out, indent + 1, parallel_depth)
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRKernelCall):
+                args_c = ", ".join(
+                    a if isinstance(a, str) else self._emit_expr(a)
+                    for a in stmt.args
+                )
+                if stmt.result is None:
+                    out.append(f"{pad}{stmt.callee}({args_c});")
+                else:
+                    prefix = (
+                        f"const {stmt.result_dtype.c_type} "
+                        if stmt.result_dtype is not None
+                        else ""
+                    )
+                    out.append(f"{pad}{prefix}{stmt.result} = {stmt.callee}({args_c});")
+
+            elif isinstance(stmt, LIRAffineRegion):
+                out.append(f"{pad}/* lir.affine_region: {stmt.name} */")
+                out.append(f"{pad}{{")
+                self._emit_block(stmt.body, out, indent + 1, parallel_depth)
                 out.append(f"{pad}}}")
 
             elif isinstance(stmt, LIRBarrier):
@@ -1895,6 +1981,41 @@ class _WasmCEmitter:
                     self._emit_block(stmt.else_body, out, indent + 1)
                 out.append(f"{pad}}}")
 
+            elif isinstance(stmt, LIRWhile):
+                cond_c = self._emit_expr(stmt.cond)
+                if stmt.max_iters is None:
+                    out.append(f"{pad}while ({cond_c}) {{")
+                else:
+                    ctr = f"__while_iter_{len(out)}"
+                    max_c = self._emit_expr(stmt.max_iters)
+                    out.append(
+                        f"{pad}for (int64_t {ctr} = 0LL; "
+                        f"({ctr} < ({max_c})) && ({cond_c}); ++{ctr}) {{"
+                    )
+                self._emit_block(stmt.body, out, indent + 1)
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRKernelCall):
+                args_c = ", ".join(
+                    a if isinstance(a, str) else self._emit_expr(a)
+                    for a in stmt.args
+                )
+                if stmt.result is None:
+                    out.append(f"{pad}{stmt.callee}({args_c});")
+                else:
+                    prefix = (
+                        f"const {stmt.result_dtype.c_type} "
+                        if stmt.result_dtype is not None
+                        else ""
+                    )
+                    out.append(f"{pad}{prefix}{stmt.result} = {stmt.callee}({args_c});")
+
+            elif isinstance(stmt, LIRAffineRegion):
+                out.append(f"{pad}/* lir.affine_region: {stmt.name} */")
+                out.append(f"{pad}{{")
+                self._emit_block(stmt.body, out, indent + 1)
+                out.append(f"{pad}}}")
+
             elif isinstance(stmt, LIRBarrier):
                 out.append(f"{pad}/* lir.barrier({stmt.scope.value}) */")
 
@@ -2349,6 +2470,48 @@ class _WasmWATEmitter:
                     out.append(f"{pad}  )")
                 out.append(f"{pad})")
 
+            elif isinstance(stmt, LIRWhile):
+                blk_lbl = self._fresh_label("break")
+                loop_lbl = self._fresh_label("while")
+                ctr_local: str | None = None
+                if stmt.max_iters is not None:
+                    ctr_local = self._declare_local(
+                        f"__while_iter_{self._label_counter}", I64
+                    )
+                    out.append(f"{pad}(local.set {ctr_local} (i64.const 0))")
+                out.append(f"{pad}(block {blk_lbl}")
+                out.append(f"{pad}  (loop {loop_lbl}")
+                if ctr_local is not None and stmt.max_iters is not None:
+                    out.append(
+                        f"{pad}    (br_if {blk_lbl} (i64.ge_s "
+                        f"(local.get {ctr_local}) {self._emit_expr(stmt.max_iters)}))"
+                    )
+                out.append(
+                    f"{pad}    (br_if {blk_lbl} (i32.eqz {self._emit_expr(stmt.cond)}))"
+                )
+                self._emit_block(stmt.body, out, indent + 2)
+                if ctr_local is not None:
+                    out.append(
+                        f"{pad}    (local.set {ctr_local} "
+                        f"(i64.add (local.get {ctr_local}) (i64.const 1)))"
+                    )
+                out.append(f"{pad}    (br {loop_lbl})")
+                out.append(f"{pad}  )")
+                out.append(f"{pad})")
+
+            elif isinstance(stmt, LIRAffineRegion):
+                self._emit_block(stmt.body, out, indent)
+
+            elif isinstance(stmt, LIRKernelCall):
+                raise LIRCapabilityError(
+                    self.kernel.name,
+                    "wasm-wat",
+                    [
+                        f"LIRKernelCall({stmt.callee!r}) is not supported in minimal "
+                        "WAT emitter; use emit_wasm_c()"
+                    ],
+                )
+
             elif isinstance(stmt, LIRBarrier):
                 out.append(f"{pad};; lir.barrier({stmt.scope.value})")
 
@@ -2459,6 +2622,8 @@ def emit_for_target(
             simd=bool(kwargs.get("simd", True)),
             unroll_pragmas=bool(kwargs.get("unroll_pragmas", True)),
             restrict=bool(kwargs.get("restrict", True)),
+            callees=kwargs.get("callees", ()),
+            emit_callee_defs=bool(kwargs.get("emit_callee_defs", False)),
         )
     if canonical == "opencl":
         return emit_opencl(

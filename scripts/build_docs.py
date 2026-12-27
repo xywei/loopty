@@ -75,6 +75,7 @@ GROUPS = {
         "loopy-extensions": "Benchmarks",
         "loopy-main": "Loopy main",
         "loopy-notes": "Compatibility notes",
+        "lir-and-loopy-outlining": "LIR & Loopy outlining",
     },
     "Methods": {
         "derive": "Mathematical derivations",
