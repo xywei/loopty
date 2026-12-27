@@ -10,7 +10,7 @@ import numpy as np
 from lanky import claim, condition
 from lanky.prelude import Fn, Int, Nat, Real
 
-from loopty import Arr, Fin, Schedule, Where, kernel, layout, program
+from loopty import Arr, Fin, Schedule, Where, kernel, layout
 
 # {{{ decided
 
@@ -558,7 +558,7 @@ def differenced(f: Arr[Fin[n], Int], d: Arr[Fin[n], Int]):
             d[i] = f[i] - f[i - 1]
 
 
-@program
+@kernel
 def differences(u, d):
     """The doubled cells into an array of the program's own, then their differences."""
     f = Arr.zeros_like(u)

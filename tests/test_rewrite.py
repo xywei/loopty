@@ -15,7 +15,7 @@ from lanky import claim
 from lanky.prelude import Complex, Fn, Nat, Real
 from lanky.terms import render
 
-from loopty import Arr, Fin, IllegalRewrite, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, IllegalRewrite, Schedule, kernel, reduce_sum
 from loopty.math import conj, log, real
 from loopty.verify.rewriting import cited, identity_of
 
@@ -670,7 +670,7 @@ def along_b(
         out[k, j] = reduce_sum(F[k, b] * v[b, j] for b in F.dom[k])
 
 
-@program(uses=[two_passes])
+@kernel(uses=[two_passes])
 def kron_passes(F, G, u, out):
     """The two passes, written by hand."""
     v = Arr.zeros_like(u)
@@ -678,7 +678,7 @@ def kron_passes(F, G, u, out):
     along_b(F, v, out)
 
 
-@program
+@kernel
 def plain_passes(F, G, u, out):
     """The two passes, written by hand, with no claim they use."""
     v = Arr.zeros_like(u)
@@ -686,7 +686,7 @@ def plain_passes(F, G, u, out):
     along_b(F, v, out)
 
 
-@program
+@kernel
 def wrong_arguments(G, u, v):
     """A program that takes other arguments than the kernel."""
     along_a(G, u, v)

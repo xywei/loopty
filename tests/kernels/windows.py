@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, Where, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, Where, kernel, reduce_sum
 
 
 @kernel
@@ -62,7 +62,7 @@ def bump(u: Arr[Fin[n], Real]):
         u[k] = u[k] + 1.0
 
 
-@program
+@kernel
 def burgers(u, rhs):
     """The flux into an array of the program's own, then its divergence."""
     f = Arr.zeros_like(u)
@@ -109,7 +109,7 @@ def assembled_divergence(
             y[node[i]] += -(f[i + 1] - f[i - 1]) / 2
 
 
-@program
+@kernel
 def two_readers(u, rhs, z):
     """The flux, read by the divergence and by a statement two cells back."""
     f = Arr.zeros_like(u)
@@ -117,7 +117,7 @@ def two_readers(u, rhs, z):
     divergence_and_lag(f, rhs, z)
 
 
-@program
+@kernel
 def rows(u, rhs):
     """The Burgers right-hand side of every row."""
     f = Arr.zeros_like(u)
@@ -125,7 +125,7 @@ def rows(u, rhs):
     row_divergence(f, rhs)
 
 
-@program
+@kernel
 def bumped_after(u, rhs):
     """The flux's input written after the divergence has read the flux."""
     f = Arr.zeros_like(u)
@@ -134,7 +134,7 @@ def bumped_after(u, rhs):
     bump(u)
 
 
-@program
+@kernel
 def burgers_assembled(u, node, y):
     """The flux, and its divergence added into the nodes: a scatter-add."""
     f = Arr.zeros_like(u)
@@ -279,7 +279,7 @@ def triangle_sums(
 TRIANGLES = triangle.arg_types["R"].domain
 
 
-@program
+@kernel
 def triangles(c, s):
     """Every box's triangle, into an array of the program's own, then summed."""
     R = Arr.zeros(TRIANGLES, nb=s.dom.size)
@@ -325,7 +325,7 @@ def differences(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
             y[k] = f[k] - f[k - 1]
 
 
-@program
+@kernel
 def running_differences(u, y):
     """The running sum into an array of the program's own, then its differences."""
     f = Arr.zeros_like(u)

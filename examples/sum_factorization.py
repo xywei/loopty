@@ -64,7 +64,7 @@ from __future__ import annotations
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel, reduce_sum
 
 #: Four Gauss-Lobatto-Legendre points per axis (order 3), and eight elements.
 NODES, ELEMENTS = 4, 8
@@ -92,7 +92,7 @@ def along_s(
         w[e, a, b] = reduce_sum(G[b, m] * v[e, a, m] for m in G.dom[b])
 
 
-@program
+@kernel
 def weak_derivative(D, M, u, w):
     """The two passes, the first into an array of the program's own."""
     v = Arr.zeros_like(u)

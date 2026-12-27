@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel, program, reduce_sum, scratch
+from loopty import Arr, Fin, kernel, reduce_sum, scratch
 
 
 @kernel
@@ -40,7 +40,7 @@ def neighbours(y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):
             z[i] = y[i] + y[i + 1]
 
 
-@program
+@kernel
 def stages(x, z):
     """Two calls, whose loops can be one."""
     y = Arr.zeros_like(x)
@@ -48,7 +48,7 @@ def stages(x, z):
     more(y, z)
 
 
-@program
+@kernel
 def staggered(x, z):
     """Two calls: the second reads one cell ahead."""
     y = Arr.zeros_like(x)

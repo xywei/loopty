@@ -10,23 +10,10 @@ import numpy as np
 import pymbolic.primitives as prim
 import pytest
 
-from loopty import (
-    Arr,
-    Fin,
-    IllegalCast,
-    LoopStage,
-    Pipeline,
-    Schedule,
-    Stage,
-    compile_pipeline,
-    dims,
-    kernel,
-    let,
-    reduce_sum,
-    table,
-)
+from loopty import Arr, Fin, IllegalCast, Schedule, dims, kernel, let, reduce_sum, table
 from loopty.ir.interpret import interpret
 from loopty.pipeline import edge_scales
+from loopty.pipeline.arena import LoopStage, Pipeline, Stage, compile_pipeline
 from loopty.pipeline.conditioning import _worse
 from loopty.pipeline.value_ranges import Leaves, Ranges
 

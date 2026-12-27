@@ -13,7 +13,8 @@ import re
 import numpy as np
 import pytest
 
-from loopty.pipeline import Pipeline, Stage, compile_pipeline, lengths
+from loopty.pipeline import lengths
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.verify.random_kernels.kernels import load
 
 SEEDS = range(60)

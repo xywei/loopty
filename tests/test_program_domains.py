@@ -23,7 +23,7 @@ from lanky.prelude import Fin, Real
 from lanky.terms import Var
 
 from lines import where
-from loopty import Arr, Schedule, Sigma, TraceError, kernel, program, reduce_sum
+from loopty import Arr, Schedule, Sigma, TraceError, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor
 from loopty.ir.interpret import interpret
 from loopty.schedule import IllegalCast
@@ -71,7 +71,7 @@ def test_a_domains_sizes_are_unified_across_calls() -> None:
 
 
 def test_two_calls_that_see_other_points_are_refused() -> None:
-    @program
+    @kernel
     def mismatched(x, L, e):
         fill(x, L)
         diagonal(L, e)
@@ -167,7 +167,7 @@ def test_an_array_of_a_declared_dense_shape() -> None:
         for p in y.dom:
             y[p] = 2.0 * x[p]
 
-    @program
+    @kernel
     def twice(x, e):
         y = Arr.zeros((x.dom.size,))
         double(x, y)
@@ -194,7 +194,7 @@ def test_a_declared_length_the_sizes_make_negative_is_refused_both_ways() -> Non
         for p in e.dom:
             e[p] = reduce_sum(y[q] for q in y.dom)
 
-    @program
+    @kernel
     def tail(x, e):
         y = Arr.zeros((x.dom.size - 3,))
         head(x, y)
@@ -233,7 +233,7 @@ def test_a_fiber_a_size_is_read_off_has_to_exist_as_natively() -> None:
     # 2, and natively x.dom[2] raises IndexError where it has none. The
     # composer kept the axis and not the index, so the compiled program
     # ran on two rows.
-    @program
+    @kernel
     def third_row(x, e):
         y = Arr.zeros((x.dom[2].size,))
         column_sums(x, y)
@@ -262,7 +262,7 @@ def test_a_fiber_a_size_is_read_off_has_to_exist_as_natively() -> None:
         for j in y.dom:
             y[j] = x[0, j] + x[2, j]
 
-    @program
+    @kernel
     def fifth_row(x, e):
         y = Arr.zeros((x.dom[5].size,))
         three_rows(x, y)
@@ -271,7 +271,7 @@ def test_a_fiber_a_size_is_read_off_has_to_exist_as_natively() -> None:
     with pytest.raises(TraceError, match=r"axis 0 of x has 3 cells .*no fiber"):
         fifth_row.term
 
-    @program
+    @kernel
     def last_row(x, e):
         y = Arr.zeros((x.dom[-1].size,))
         column_sums(x, y)
@@ -302,7 +302,7 @@ def test_a_union_of_other_sizes_names_them_natively_too() -> None:
     # #249: the program unifies m with n piece by piece, and natively the
     # second kernel's contract read no size off a union, so it could not tell
     # what m is and refused the call.
-    @program
+    @kernel
     def halves(x, u, e):
         two_halves(x, u)
         both_halves(u, e)
@@ -341,7 +341,7 @@ def test_program_allocates_and_zeros_union_temporaries(storage, target) -> None:
             pytest.skip(str(exc))
     pieces = two_halves.arg_types["u"].domain
 
-    @program
+    @kernel
     def fill_and_sum(x, e):
         tmp = Arr.zeros(pieces, n=x.dom.size, storage=storage)
         two_halves(x, tmp)
@@ -349,7 +349,7 @@ def test_program_allocates_and_zeros_union_temporaries(storage, target) -> None:
         two_halves(x, copy)
         both_halves(copy, e)
 
-    @program
+    @kernel
     def sum_zeros_like(x, u, e):
         two_halves(x, u)
         tmp = Arr.zeros_like(u)
@@ -402,7 +402,7 @@ def test_domain_temporary_with_pieces_of_different_lengths(storage, target):
             pytest.skip(str(exc))
     pieces = unequal_parts.arg_types["parts"].domain
 
-    @program
+    @kernel
     def composed(x, y, e):
         parts = Arr.zeros(pieces, n=x.dom.size, m=y.dom.size, storage=storage)
         unequal_parts(x, y, parts, e)
@@ -436,7 +436,7 @@ def test_temporary_clamps_negative_box_extents_and_schedules_packed(target) -> N
         except cl.Error as exc:
             pytest.skip(str(exc))
 
-    @program
+    @kernel
     def sigma(x, e):
         f = Arr.zeros(STRICT_SIGMA, n=x.dom.size)
         sigma_pair_sums(x, f, e)
@@ -457,7 +457,7 @@ def test_temporary_clamps_negative_box_extents_and_schedules_packed(target) -> N
 
 
 def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:
-    @program
+    @kernel
     def unsized(x, e):
         f = Arr.zeros(TRIANGLE)
         fill(x, f)
@@ -466,7 +466,7 @@ def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:
     with pytest.raises(TraceError, match="gives no n: give each size"):
         unsized.term
 
-    @program
+    @kernel
     def packed(x, e):
         f = Arr.zeros(TRIANGLE, n=x.dom.size, storage="packed")
         fill(x, f)
@@ -477,7 +477,7 @@ def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:
     LoopyExecutor().run(packed, **inputs)
     np.testing.assert_allclose(inputs["e"].numpy(), _expected())
 
-    @program
+    @kernel
     def wrong_size(x, e):
         f = Arr.zeros(TRIANGLE, n=x.dom.size + 1)
         fill(x, f)
@@ -488,7 +488,7 @@ def test_a_declared_shape_names_its_sizes_and_reads_them_off_arrays() -> None:
 
 
 def test_a_body_may_read_sizes_and_not_loop_over_them() -> None:
-    @program
+    @kernel
     def looping(x, e):
         for _ in x.dom:
             rowsum(x, e)
@@ -504,14 +504,14 @@ def test_failed_allocations_preserve_the_source_prefix() -> None:
             if i < x.dom.size:
                 y[i] = x[i] + 1.0
 
-    @program
+    @kernel
     def short(x, v, e):
         prefix(x, v)
         t = Arr.zeros((x.dom.size - 5,))
         prefix(x, t)
         prefix(t, e)
 
-    @program
+    @kernel
     def missing(x, v, a, e):
         temp = Arr.zeros_like(x)
         prefix(x, temp)

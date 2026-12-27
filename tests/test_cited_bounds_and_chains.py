@@ -4,7 +4,7 @@ from __future__ import annotations
 from lanky import Fn, Int, Nat, Real, claim
 from lanky.ledger import Status
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 
 
 @claim
@@ -72,12 +72,12 @@ def put_integer(s: Int, y: Arr[Fin[1], Int]) -> s == s:
 
 
 def test_a_program_cannot_instantiate_an_integer_theorem_at_its_real_scalar():
-    @program(uses=[no_integral_half])
+    @kernel(uses=[no_integral_half])
     def real_path(s, y, z):
         put_real(s, y)
         put_real(s, z)
 
-    @program(uses=[no_integral_half])
+    @kernel(uses=[no_integral_half])
     def integral_path(s, y, z):
         put_integer(s, y)
         put_integer(s, z)

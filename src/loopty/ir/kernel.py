@@ -1,4 +1,4 @@
-"""The ``@kernel`` and ``@program`` decorators, and the theory they belong to."""
+"""The ``@kernel`` decorator and the theory it belongs to."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import os
 import sys
 import textwrap
 import threading
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import CodeType, FunctionType, ModuleType
 from typing import TYPE_CHECKING, Annotated, Any, overload
@@ -53,10 +52,8 @@ _lanky_terms: Any = _lazy_module("lanky.terms", globals(), "_lanky_terms")
 __all__ = [
     "Kernel",
     "KernelTheory",
-    "Program",
     "ensure_registered",
     "kernel",
-    "program",
     "schedule_facts",
 ]
 
@@ -130,7 +127,6 @@ def _is_annotation_token(value: Any) -> bool:
     tokens = (
         Annotated,
         _arr.Arr,
-        _arr.Scratch,
         Fin,
         Where,
         Ragged,
@@ -228,24 +224,6 @@ def _make_cell(value: Any) -> Any:
     return closure[0]
 
 
-def _has_postponed_scratch(fn: Any) -> bool:
-    """Whether ``fn`` has a postponed string parameter annotation naming ``Scratch``."""
-    raw = inspect.get_annotations(fn, eval_str=False)
-    for name, ann in raw.items():
-        if name == "return" or not isinstance(ann, str) or "Scratch" not in ann:
-            continue
-        try:
-            tree = ast.parse(ann.lstrip(" \t"), mode="eval")
-        except SyntaxError:
-            continue
-        if any(
-            isinstance(node, ast.Name) and node.id == "Scratch"
-            for node in ast.walk(tree)
-        ):
-            return True
-    return False
-
-
 def _parse_body_ann_assigns(
     fn: Any,
 ) -> tuple[ast.FunctionDef, int, int, list[tuple[str, ast.AnnAssign]]] | None:
@@ -283,19 +261,16 @@ def _parse_body_ann_assigns(
     return func_node, start_lineno, indent, candidates
 
 
-def _annotation_uses_arr_or_scratch(
+def _annotation_uses_arr(
     node: ast.expr, namespace: Mapping[str, Any]
 ) -> bool:
-    """Whether ``node`` syntactically references ``Arr`` or ``Scratch``."""
+    """Whether ``node`` syntactically references ``Arr``."""
     if isinstance(node, ast.Name) and isinstance(namespace.get(node.id), _arr.ArrSpec):
         return True
     for child in ast.walk(node):
         if isinstance(child, ast.Subscript) and isinstance(child.value, ast.Name):
             base_name = child.value.id
-            if base_name in ("Arr", "Scratch") or namespace.get(base_name) in (
-                _arr.Arr,
-                _arr.Scratch,
-            ):
+            if base_name == "Arr" or namespace.get(base_name) is _arr.Arr:
                 return True
     return False
 
@@ -328,14 +303,14 @@ def _eval_body_arr_specs(
             with _quiet_hashes():
                 evaluated = _lanky_terms.evaluate_annotations(probe)
         except AttributeError as exc:
-            if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
+            if _annotation_uses_arr(stmt.annotation, merged_ns):
                 raise _trace.TraceError(
                     f"in {qualname}: failed to evaluate local array annotation "
                     f"`{name}: {expr_str}`: {exc}"
                 ) from exc
             continue
         except Exception:
-            if _annotation_uses_arr_or_scratch(stmt.annotation, merged_ns):
+            if _annotation_uses_arr(stmt.annotation, merged_ns):
                 raise
             continue
         val = _arr.normalize_annotation(evaluated.get(name))
@@ -343,7 +318,7 @@ def _eval_body_arr_specs(
             if (
                 isinstance(val, prim.Subscript)
                 and isinstance(val.aggregate, prim.Variable)
-                and val.aggregate.name in ("Arr", "Scratch")
+                and val.aggregate.name == "Arr"
                 and val.aggregate.name not in merged_ns
             ):
                 raise _trace.TraceError(
@@ -1373,12 +1348,7 @@ class _Decorated:
         from loopty.math import as_traced
 
         eval_fn = _annotation_view(self.fn, self._annotation_locals)
-        suppress = (
-            _arr._suppress_scratch_deprecation()
-            if getattr(self, "_scratch_warned", False)
-            else contextlib.nullcontext()
-        )
-        with suppress, annotation_tables() as tables:
+        with annotation_tables() as tables:
             # The finite proof-by-enumeration path instantiates literal conjuncts.
             evaluated = (
                 _lanky_terms.evaluate_annotations(eval_fn)
@@ -1859,6 +1829,25 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
     return dataclasses.replace(term, stmts=tuple(new_stmts))
 
 
+def _has_subscript_store(fn: Any) -> bool:
+    """Whether ``fn`` directly executes a subscript write (``arr[...] = ...``)."""
+    import dis
+
+    return any(
+        ins.opname == "STORE_SUBSCR" for ins in dis.get_instructions(fn.__code__)
+    )
+
+
+def _has_loop_opcode(fn: Any) -> bool:
+    """Whether ``fn`` contains a Python loop (``for`` or ``while``)."""
+    import dis
+
+    return any(
+        ins.opname in ("FOR_ITER", "JUMP_BACKWARD", "JUMP_BACKWARD_NO_INTERRUPT")
+        for ins in dis.get_instructions(fn.__code__)
+    )
+
+
 class Kernel(_Decorated):
     """A decorated kernel: callable natively, traceable, registered."""
 
@@ -1889,6 +1878,8 @@ class Kernel(_Decorated):
         self._specializations: dict[tuple[Any, ...], Kernel] = {}
         self._type_params_cache: tuple[DType, ...] | None = None
         self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
+        self._param_dtypes_cache: dict[str, DType] | None = None
+        self._is_composition_cache: bool | None = None
         self._term: Term | None = None
         self._facts: tuple[Fact, ...] | None = None
         self._arg_types: dict[str, Any] | None = None
@@ -1901,7 +1892,6 @@ class Kernel(_Decorated):
         self._local_types_cache: dict[str, ArrType] | None = None
         self._anchors_cache: Any = None
         self._lir_lowered_cache: Any = None
-        self._scratch_warned: bool = False
         if (
             self._type_bindings
             or self._const_values
@@ -1939,13 +1929,6 @@ class Kernel(_Decorated):
         #: (:mod:`loopty.verify.dataflow`).
         self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
         if _warn:
-            if _origin is None and _has_postponed_scratch(fn):
-                warnings.warn(
-                    _arr.SCRATCH_DEPRECATION_MESSAGE,
-                    DeprecationWarning,
-                    stacklevel=_arr._user_warning_stacklevel(),
-                )
-                self._scratch_warned = True
             _warn_shadowed(self)
 
     def _first_read(self) -> None:
@@ -2198,15 +2181,87 @@ class Kernel(_Decorated):
     # {{{ specialization: DType & Const
 
     @property
+    def _is_composition(self) -> bool:
+        """Whether this kernel composes sub-``@kernel`` calls via ``ir.compose``."""
+        if self._origin is not None:
+            return self._origin._is_composition
+        cached = self._is_composition_cache
+        if cached is not None:
+            return cached
+        raw = inspect.get_annotations(self.fn, eval_str=False)
+        sig = inspect.signature(self.fn)
+        params = [
+            p
+            for p in sig.parameters.values()
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        ]
+        unannotated = [p.name for p in params if p.name not in raw]
+        has_store = _has_subscript_store(self.fn)
+        if unannotated:
+            if has_store and not self.callees():
+                result = False
+            elif _has_loop_opcode(self.fn) and not self.callees():
+                result = False
+            else:
+                result = True
+        else:
+            code = self.fn.__code__
+            uses_arr_zeros = (
+                "zeros" in code.co_names or "zeros_like" in code.co_names
+            )
+            result = (
+                not has_store
+                and not _has_loop_opcode(self.fn)
+                and uses_arr_zeros
+                and bool(self.callees())
+            )
+        self._is_composition_cache = result
+        return result
+
+    @property
     def type_params(self) -> tuple[DType, ...]:
-        """The ``DType`` parameters declared on this kernel, in order of appearance."""
+        """The ``DType`` parameters declared on this kernel (and its callees)."""
         if self._type_params_cache is None:
             if self._origin is not None:
                 self._type_params_cache = self._origin.type_params
+            elif self._is_composition:
+                found: list[DType] = []
+                by_name: dict[str, DType] = {}
+
+                def add(dt: DType) -> None:
+                    existing = by_name.get(dt.name)
+                    if existing is None:
+                        by_name[dt.name] = dt
+                        found.append(dt)
+
+                try:
+                    raw = self._raw_annotations
+                except Exception:  # noqa: BLE001
+                    raw = {}
+                for dt in _specialize.extract_type_params(raw):
+                    add(dt)
+                for callee in self.callees():
+                    for dt in callee.unbound_type_params:
+                        add(dt)
+                self._type_params_cache = tuple(found)
             else:
                 combined = {**self._raw_annotations, **self._raw_body_annotations}
                 self._type_params_cache = _specialize.extract_type_params(combined)
         return self._type_params_cache
+
+    @property
+    def _own_const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
+        """``Const[...]`` parameters declared directly on this kernel's signature."""
+        try:
+            raw = self._raw_annotations
+        except Exception:  # noqa: BLE001
+            raw = {}
+        return _specialize.extract_const_params(self.fn, raw)
 
     @property
     def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
@@ -2214,6 +2269,14 @@ class Kernel(_Decorated):
         if self._const_params_cache is None:
             if self._origin is not None:
                 self._const_params_cache = dict(self._origin.const_params)
+            elif self._is_composition:
+                out = self._own_const_params
+                sig_names = set(inspect.signature(self.fn).parameters)
+                for callee in self.callees():
+                    for cname, entry in callee.unbound_const_params.items():
+                        if cname not in out and cname not in sig_names:
+                            out[cname] = entry
+                self._const_params_cache = out
             else:
                 self._const_params_cache = _specialize.extract_const_params(
                     self.fn, self._raw_annotations
@@ -2223,7 +2286,32 @@ class Kernel(_Decorated):
     @property
     def _param_dtypes(self) -> dict[str, DType]:
         """Map each parameter whose annotation uses a ``DType`` to that ``DType``."""
-        out: dict[str, DType] = {}
+        if self._is_composition:
+            if self._param_dtypes_cache is not None:
+                return dict(self._param_dtypes_cache)
+            out: dict[str, DType] = {}
+            try:
+                raw = self._raw_annotations
+            except Exception:  # noqa: BLE001
+                raw = {}
+            for pname, ann in raw.items():
+                if pname == "return":
+                    continue
+                if isinstance(ann, _specialize.DType):
+                    out[pname] = ann
+                elif isinstance(ann, _arr.ArrSpec) and isinstance(
+                    ann.dtype, _specialize.DType
+                ):
+                    out[pname] = ann.dtype
+            if self.type_params:
+                from loopty.ir.compose import record_program_param_dtypes
+
+                inferred = record_program_param_dtypes(self)
+                for pname, dt in inferred.items():
+                    out.setdefault(pname, dt)
+            self._param_dtypes_cache = out
+            return dict(out)
+        out = {}
         for name, ann in self._raw_annotations.items():
             if name == "return":
                 continue
@@ -2238,12 +2326,13 @@ class Kernel(_Decorated):
     def _effective_const_values(self) -> dict[str, Any]:
         """Concrete values for all ``Const`` parameters (bound values + defaults)."""
         out: dict[str, Any] = {}
+        own_consts = self._own_const_params if self._is_composition else None
         for name, (_spec, default) in self.const_params.items():
             if name in self._const_values:
                 out[name] = self._const_values[name]
             elif default is not inspect.Parameter.empty:
                 out[name] = default
-            else:
+            elif own_consts is None or name in own_consts:
                 raise _trace.TraceError(
                     f"{self.qualname}: Const parameter {name} has no default; "
                     f"bind it with .specialize({name}=...)"
@@ -2258,6 +2347,9 @@ class Kernel(_Decorated):
     def arg_types(self) -> dict[str, Any]:
         """Each parameter's type, read off the annotations without tracing."""
         if self._arg_types is None:
+            if self._is_composition:
+                self._arg_types = dict(self.term.params)
+                return self._arg_types
             annotations = dict(self.annotations)
             annotations.pop("return", None)
             out: dict[str, Any] = {}
@@ -2337,6 +2429,8 @@ class Kernel(_Decorated):
         """Run the body on real arrays: the reference implementation."""
         recorder = _compose.current_recorder()
         if recorder is not None:
+            if self._is_composition:
+                return recorder.nested(self, args, kwargs)
             return recorder.call(self, args, kwargs, sys._getframe(1))
         tracer = _trace.current_tracer()
         if tracer is not None:
@@ -2373,6 +2467,65 @@ class Kernel(_Decorated):
                 call_args = ()
                 call_kwargs = runtime
             return inline(target, tracer, call_args, call_kwargs, sys._getframe(1))
+        if self._is_composition:
+            own_consts = self._own_const_params
+            effective_consts = dict(self._const_values)
+            call_args = args
+            call_kwargs = dict(kwargs)
+            if own_consts:
+                sig = inspect.signature(self.fn)
+                pos_names = [
+                    p.name
+                    for p in sig.parameters.values()
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+                for cname, (spec, default) in own_consts.items():
+                    if cname in call_kwargs:
+                        val = spec.check(call_kwargs[cname], cname)
+                        if (
+                            cname in self._const_values
+                            and self._const_values[cname] != val
+                        ):
+                            raise TypeError(
+                                f"{self.qualname}: Const parameter {cname} is already "
+                                f"specialized to {self._const_values[cname]!r}, "
+                                f"got {val!r}"
+                            )
+                        call_kwargs[cname] = val
+                        effective_consts[cname] = val
+                    elif cname in self._const_values:
+                        if cname not in pos_names[: len(call_args)]:
+                            call_kwargs[cname] = self._const_values[cname]
+                    elif default is not inspect.Parameter.empty:
+                        effective_consts.setdefault(cname, default)
+            effective_types = dict(self._type_bindings)
+            if self.unbound_type_params:
+                sig = inspect.signature(self.fn)
+                pos_names = [
+                    p.name
+                    for p in sig.parameters.values()
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+                bound_for_infer = dict(zip(pos_names, call_args, strict=False))
+                bound_for_infer.update(call_kwargs)
+                active_types, _ = _specialize.active_specialization()
+                inferred = _specialize.infer_type_bindings(
+                    self.unbound_type_params,
+                    self._param_dtypes,
+                    bound_for_infer,
+                    active_types=active_types,
+                )
+                effective_types.update(inferred)
+            with _specialize.push_specialization(effective_types, effective_consts):
+                return self.fn(*call_args, **call_kwargs)
         if self.is_generic:
             active_types, active_consts = _specialize.active_specialization()
             runtime, passed_consts = self._split_call_args(args, kwargs)
@@ -2982,8 +3135,11 @@ class Kernel(_Decorated):
             for value in candidates:
                 if isinstance(value, Kernel) and id(value) not in seen:
                     seen.add(id(value))
-                    out.append(value)
-                    visit(value)
+                    if value._is_composition:
+                        visit(value)
+                    else:
+                        out.append(value)
+                        visit(value)
 
         visit(self)
         return tuple(out)
@@ -2993,6 +3149,10 @@ class Kernel(_Decorated):
     # {{{ the term
 
     def _traced(self) -> Term:
+        if self._is_composition:
+            effective_consts = self._effective_const_values()
+            with _specialize.push_specialization(self._type_bindings, effective_consts):
+                return _compose.trace_program(self)
         self._first_read()
         params = (*self.arg_types.items(), *self.local_types.items())
         found = _term.free_name_sorts(params)
@@ -3017,6 +3177,8 @@ class Kernel(_Decorated):
         known = self._facts
         if known is not None:
             return known
+        if self._is_composition:
+            return self._composition_facts()
         try:
             term = self.term
         except Exception as exc:  # noqa: BLE001 - reported as a fact, not raised
@@ -3294,250 +3456,8 @@ class Kernel(_Decorated):
             shared_arrays=shared_arrays,
         )
 
-    def __repr__(self) -> str:
-        return f"<kernel {self.__name__} at {self.where}>"
-
-
-class Program(_Decorated):
-    """A sequence of kernel calls: run natively, traced, lowered as one kernel."""
-
-    def __init__(
-        self,
-        fn: Any,
-        *,
-        uses: Any = (),
-        _origin: Program | None = None,
-        _type_bindings: dict[DType, Any] | None = None,
-        _const_values: dict[str, Any] | None = None,
-        _warn: bool = True,
-        _annotation_locals: dict[str, Any] | None = None,
-    ) -> None:
-        if _annotation_locals is None:
-            if _origin is not None:
-                _annotation_locals = _origin._annotation_locals
-            else:
-                _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
-        super().__init__(fn, _annotation_locals=_annotation_locals)
-        self._origin: Program | None = _origin
-        self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
-        self._const_values: dict[str, Any] = dict(_const_values or {})
-        self._specializations: dict[tuple[Any, ...], Program] = {}
-        self._type_params_cache: tuple[DType, ...] | None = None
-        self._const_params_cache: dict[str, tuple[ConstSpec, Any]] | None = None
-        self._param_dtypes_cache: dict[str, DType] | None = None
-        self._term: Term | None = None
-        self._facts: tuple[Fact, ...] | None = None
-        if self._type_bindings or self._const_values:
-            base = _origin if _origin is not None else self
-            label, suffix = _specialize.format_specialization(
-                self._type_bindings, self._const_values
-            )
-            self.__name__ = f"{base._base_name}__{suffix}"
-            self.qualname = f"{base.qualname}[{label}]"
-        self.uses = _theorems(uses, self.qualname) if _origin is None else _origin.uses
-        if _warn:
-            _warn_shadowed(self)
-
-    @property
-    def type_params(self) -> tuple[DType, ...]:
-        """The ``DType`` parameters of this program and its polymorphic callees."""
-        if self._type_params_cache is None:
-            if self._origin is not None:
-                self._type_params_cache = self._origin.type_params
-            else:
-                found: list[DType] = []
-                by_name: dict[str, DType] = {}
-
-                def add(dt: DType) -> None:
-                    existing = by_name.get(dt.name)
-                    if existing is None:
-                        by_name[dt.name] = dt
-                        found.append(dt)
-
-                try:
-                    raw = self._raw_annotations
-                except Exception:  # noqa: BLE001
-                    raw = {}
-                for dt in _specialize.extract_type_params(raw):
-                    add(dt)
-                for callee in self.callees():
-                    for dt in callee.unbound_type_params:
-                        add(dt)
-                self._type_params_cache = tuple(found)
-        return self._type_params_cache
-
-    @property
-    def _own_const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
-        """``Const[...]`` parameters declared directly on this program's signature."""
-        try:
-            raw = self._raw_annotations
-        except Exception:  # noqa: BLE001
-            raw = {}
-        return _specialize.extract_const_params(self.fn, raw)
-
-    @property
-    def const_params(self) -> dict[str, tuple[ConstSpec, Any]]:
-        """``{name: (ConstSpec, default)}`` for this program's ``Const`` parameters."""
-        if self._const_params_cache is None:
-            if self._origin is not None:
-                self._const_params_cache = dict(self._origin.const_params)
-            else:
-                out = self._own_const_params
-                sig_names = set(inspect.signature(self.fn).parameters)
-                for callee in self.callees():
-                    for cname, entry in callee.unbound_const_params.items():
-                        if cname not in out and cname not in sig_names:
-                            out[cname] = entry
-                self._const_params_cache = out
-        return dict(self._const_params_cache)
-
-    @property
-    def _param_dtypes(self) -> dict[str, DType]:
-        """Infer which program parameters carry which ``DType``."""
-        if self._param_dtypes_cache is not None:
-            return dict(self._param_dtypes_cache)
-        out: dict[str, DType] = {}
-        try:
-            raw = self._raw_annotations
-        except Exception:  # noqa: BLE001
-            raw = {}
-        for pname, ann in raw.items():
-            if pname == "return":
-                continue
-            if isinstance(ann, _specialize.DType):
-                out[pname] = ann
-            elif isinstance(ann, _arr.ArrSpec) and isinstance(
-                ann.dtype, _specialize.DType
-            ):
-                out[pname] = ann.dtype
-        if self.type_params:
-            from loopty.ir.compose import record_program_param_dtypes
-
-            inferred = record_program_param_dtypes(self)
-            for pname, dt in inferred.items():
-                out.setdefault(pname, dt)
-        self._param_dtypes_cache = out
-        return dict(out)
-
-    def _effective_const_values(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for name, (_spec, default) in self.const_params.items():
-            if name in self._const_values:
-                out[name] = self._const_values[name]
-            elif default is not inspect.Parameter.empty:
-                out[name] = default
-            elif name in self._own_const_params:
-                raise _trace.TraceError(
-                    f"{self.qualname}: Const parameter {name} has no default; "
-                    f"bind it with .specialize({name}=...)"
-                )
-        return out
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        """Run the body natively; its kernel calls run natively too."""
-        tracer = _trace.current_tracer()
-        recorder = _compose.current_recorder()
-        if recorder is not None:
-            return recorder.nested(self, args, kwargs)
-        if tracer is not None:
-            raise _trace.TraceError(
-                f"the kernel {tracer.name} calls the program {self.__name__} at "
-                f"{_where_of(sys._getframe(1))}. A kernel calls kernels, each "
-                "inlined where it is called; call the kernels of "
-                f"{self.__name__} instead, or call {self.__name__} from a program"
-            )
-        own_consts = self._own_const_params
-        effective_consts = dict(self._const_values)
-        call_args = args
-        call_kwargs = dict(kwargs)
-        if own_consts:
-            sig = inspect.signature(self.fn)
-            pos_names = [
-                p.name
-                for p in sig.parameters.values()
-                if p.kind
-                in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                )
-            ]
-            for cname, (spec, default) in own_consts.items():
-                if cname in call_kwargs:
-                    val = spec.check(call_kwargs[cname], cname)
-                    if cname in self._const_values and self._const_values[cname] != val:
-                        raise TypeError(
-                            f"{self.qualname}: Const parameter {cname} is already "
-                            f"specialized to {self._const_values[cname]!r}, got {val!r}"
-                        )
-                    call_kwargs[cname] = val
-                    effective_consts[cname] = val
-                elif cname in self._const_values:
-                    # Only inject if not passed positionally
-                    if cname not in pos_names[: len(call_args)]:
-                        call_kwargs[cname] = self._const_values[cname]
-                elif default is not inspect.Parameter.empty:
-                    effective_consts.setdefault(cname, default)
-        effective_types = dict(self._type_bindings)
-        if self.unbound_type_params:
-            sig = inspect.signature(self.fn)
-            pos_names = [
-                p.name
-                for p in sig.parameters.values()
-                if p.kind
-                in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                )
-            ]
-            bound_for_infer = dict(zip(pos_names, call_args, strict=False))
-            bound_for_infer.update(call_kwargs)
-            active_types, _ = _specialize.active_specialization()
-            inferred = _specialize.infer_type_bindings(
-                self.unbound_type_params,
-                self._param_dtypes,
-                bound_for_infer,
-                active_types=active_types,
-            )
-            effective_types.update(inferred)
-        with _specialize.push_specialization(effective_types, effective_consts):
-            return self.fn(*call_args, **call_kwargs)
-
-    def _traced(self) -> Term:
-        """Run the body against placeholders and compose the calls it makes."""
-        effective_consts = self._effective_const_values()
-        with _specialize.push_specialization(self._type_bindings, effective_consts):
-            return _compose.trace_program(self)
-
-    def callees(self) -> tuple[Kernel, ...]:
-        """The kernels this program's body names, and those of the programs it names."""
-        out: list[Kernel] = []
-        seen = {id(self)}
-
-        def visit(program: Program) -> None:
-            globals_ = getattr(program.fn, "__globals__", {})
-            candidates: list[Any] = [
-                globals_.get(name) for name in program.fn.__code__.co_names
-            ]
-            for cell in program.fn.__closure__ or ():
-                try:
-                    candidates.append(cell.cell_contents)
-                except ValueError:
-                    pass
-            for value in candidates:
-                if isinstance(value, Kernel) and value not in out:
-                    out.append(value)
-                elif isinstance(value, Program) and id(value) not in seen:
-                    seen.add(id(value))
-                    visit(value)
-
-        visit(self)
-        return tuple(out)
-
-    def facts(self) -> tuple[Fact, ...]:
-        """The restatements, the requirements, then the ``trace-faithful`` fact."""
-        known = self._facts
-        if known is not None:
-            return known
+    def _composition_facts(self) -> tuple[Fact, ...]:
+        """Restatements, requirements, postcondition, and ``trace-faithful`` fact."""
         out: list[Fact] = []
         for callee in self.callees():
             try:
@@ -3567,7 +3487,7 @@ class Program(_Decorated):
                         "rule": (
                             f"every call of {callee.__name__} leaves its "
                             "postcondition true of what it was passed, so it "
-                            "holds after each call the program makes"
+                            "holds after each call the kernel makes"
                         ),
                     },
                     where=self.where,
@@ -3617,14 +3537,15 @@ class Program(_Decorated):
             )
             out.extend(layout_fact(term, fact, (), layouts) for fact in stated_layouts)
             out.extend(rules.definedness_facts(term, self.qualname, **key))
-            out.extend(self._postcondition(term, observed or []))
+            out.extend(self._composition_postcondition(term, observed or []))
             out.append(faithful)
         self._facts = known = tuple(out)
         return known
 
-    def _postcondition(self, term: Term, observed: list[Any]) -> list[Fact]:
-        """The program's postcondition: tested on its runs, decided or stated for Lean.
-        """
+    def _composition_postcondition(
+        self, term: Term, observed: list[Any]
+    ) -> list[Fact]:
+        """The composite kernel's postcondition: tested, decided, or stated for Lean."""
         import dataclasses
 
         from lanky.terms import render
@@ -3686,8 +3607,6 @@ class Program(_Decorated):
             return [tested.with_status(tested.status, undecided=f"{exc}")]
         from loopty.verify.dataflow import exact, real_names
 
-        # A callee equality compared at a rounding tolerance cannot be assumed
-        # as an exact equality of stored floats at the end of the program.
         reals = real_names(term)
         retained = tuple(h for h in term.exit_hypotheses if exact(h.claim, reals))
         try:
@@ -3744,7 +3663,7 @@ class Program(_Decorated):
         ]
 
     def __repr__(self) -> str:
-        return f"<program {self.__name__} at {self.where}>"
+        return f"<kernel {self.__name__} at {self.where}>"
 
 
 class KernelTheory:
@@ -3765,8 +3684,8 @@ class KernelTheory:
         return _lanky_plugins.registry.register_object(Kernel(obj))
 
     def facts(self, obj: Any, /) -> tuple:
-        """The facts of a kernel or program, schedules' last, a layout or a claim."""
-        if isinstance(obj, Kernel | Program):
+        """The facts of a kernel, schedules' last, a layout or a claim."""
+        if isinstance(obj, Kernel):
             own = obj.facts()
             casts = schedule_facts(obj, {fact.id for fact in own})
             taken = {fact.id for fact in (*own, *casts)}
@@ -3778,7 +3697,6 @@ class KernelTheory:
         if isinstance(obj, Layout | SameLayout | Tested | Upstream):
             return obj.facts()
         return ()
-
 
     def module_facts(self, module: Any) -> tuple:
         """The casts written here for kernels or terms from another module."""
@@ -3792,7 +3710,7 @@ class KernelTheory:
         )
 
 
-def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
+def schedule_facts(obj: Kernel, taken: set[str] = frozenset()) -> tuple:
     """The casts of every schedule of ``obj`` its file holds at module level, each once.
     """
     namespace = getattr(obj.fn, "__globals__", None) or {}
@@ -3803,7 +3721,7 @@ def schedule_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tupl
     )
 
 
-def cited_claim_facts(obj: Kernel | Program, taken: set[str] = frozenset()) -> tuple:
+def cited_claim_facts(obj: Kernel, taken: set[str] = frozenset()) -> tuple:
     """The rows of each claim of another module a schedule of ``obj`` rewrites by."""
     from pathlib import Path
 
@@ -3916,30 +3834,6 @@ def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
     locals_map = _capture_annotation_locals(fn, sys._getframe(1))
     return _lanky_plugins.registry.register_object(
         Kernel(fn, uses=uses, _annotation_locals=locals_map)
-    )
-
-
-def program(fn: Any = None, /, *, uses: Any = ()) -> Any:
-    """Decorate ``fn`` as a sequence of kernel calls and register it."""
-    ensure_registered()
-    if fn is None:
-        theorems = _theorems(uses, "the program")
-
-        def decorate(function: Any) -> Program:
-            locals_map = _capture_annotation_locals(function, sys._getframe(1))
-            return _lanky_plugins.registry.register_object(
-                Program(function, uses=theorems, _annotation_locals=locals_map)
-            )
-
-        return decorate
-    if not callable(fn) or getattr(fn, "__code__", None) is None:
-        raise TypeError(
-            f"@program decorates a function, and was given {fn!r}; the claims "
-            "a program cites go in uses=[...]"
-        )
-    locals_map = _capture_annotation_locals(fn, sys._getframe(1))
-    return _lanky_plugins.registry.register_object(
-        Program(fn, uses=uses, _annotation_locals=locals_map)
     )
 
 

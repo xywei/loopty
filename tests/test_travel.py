@@ -32,7 +32,7 @@ from lanky.terms import (
     render,
 )
 
-from loopty import Arr, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Schedule, kernel, reduce_sum
 from loopty.ir.interpret import CheckFailed, interpret
 from loopty.ir.term import Hypothesis
 from loopty.ir.trace import TraceError
@@ -493,7 +493,7 @@ def test_partial_stores_preserve_the_sort_and_keep_the_checked_value_width() -> 
         for i in out.dom:
             out[i] = x[i]
 
-    @program
+    @kernel
     def composed(x, out):
         replace_first(x)
         read_back(x, out)
@@ -517,7 +517,7 @@ def test_a_partial_natural_store_proves_the_later_contract() -> None:
         for i in y.dom:
             y[i] = x[i]
 
-    @program
+    @kernel
     def composed(x, y):
         replace(x)
         copy(x, y)
@@ -550,11 +550,11 @@ def test_a_theorem_on_a_written_natural_family_names_the_store_proof() -> None:
         for i in y.dom:
             y[i] = a[i]
 
-    @program(uses=[ones_are_positive])
+    @kernel(uses=[ones_are_positive])
     def inner(a, y):
         read(a, y)
 
-    @program
+    @kernel
     def composed(a, y):
         ones(a)
         inner(a, y)
@@ -593,7 +593,7 @@ def test_signed_64_bit_prefix_overflow_keeps_the_natural_check(target) -> None:
     def read(off: Arr[Fin[3], Nat], y: Arr[Fin[1], Int]):
         y[0] = off[2]
 
-    @program
+    @kernel
     def composed(cnt, off, y):
         scan(cnt, off)
         read(off, y)
@@ -622,7 +622,7 @@ def test_all_stores_must_establish_the_sort_and_numpy_arithmetic_can_wrap() -> N
         for i in y.dom:
             y[i] = x[i]
 
-    @program
+    @kernel
     def composed(x, y):
         mixed(x)
         read(x, y)
@@ -767,7 +767,7 @@ def test_a_requirement_only_the_cited_theorem_decides() -> None:
 def test_a_theorem_over_naturals_is_no_hypothesis_about_written_offsets() -> None:
     # scan_monotone ranges over Nat offsets, and nothing establishes that the
     # cells scan wrote are naturals: the binding is refused, with the reason.
-    @program(uses=[travel.scan_monotone])
+    @kernel(uses=[travel.scan_monotone])
     def picked_nat(cnt, off, x, y):
         travel.scan_unit(cnt, off)
         travel.pick(off, x, y)
@@ -782,13 +782,13 @@ def test_a_theorem_over_naturals_is_no_hypothesis_about_written_offsets() -> Non
 def test_uses_takes_claims_and_refuses_an_id() -> None:
     with pytest.raises(TypeError, match="states nothing a program can instantiate"):
 
-        @program(uses=["claim:travel.scan_monotone@73"])
+        @kernel(uses=["claim:travel.scan_monotone@73"])
         def by_id(cnt, off):
             travel.scan(cnt, off)
 
     with pytest.raises(TypeError, match="uses=None names no claim"):
 
-        @program(uses=None)
+        @kernel(uses=None)
         def by_none(cnt, off):
             travel.scan(cnt, off)
 
@@ -858,7 +858,7 @@ def test_a_call_that_writes_the_offsets_assumes_nothing_of_them() -> None:
             y[r] = reduce_sum(wt[r, j] * val[off[r] + j] for j in wt.dom[r])
             off[r] = off[r + 1]
 
-    @program
+    @kernel
     def shifted(cnt, off, wt, val, y):
         travel.scan_csr(cnt, off)
         shift_then_read(cnt, off, wt, val, y)
@@ -883,7 +883,7 @@ def test_the_bound_of_an_element_sort_is_unified_like_an_axis() -> None:
         for i in y.dom:
             y[i] = x[perm[i]]
 
-    @program
+    @kernel
     def unified(perm, x, y):
         travel.number(perm)
         gather_m(perm, x, y)
@@ -902,7 +902,7 @@ def test_a_failed_check_in_the_term_is_a_disagreement_where_the_body_runs() -> N
         for i in perm.dom:
             perm[i] = perm[i]
 
-    @program
+    @kernel
     def kept(perm, x, y):
         keep(perm)
         travel.gather(perm, x, y)
@@ -1347,7 +1347,7 @@ def test_a_checked_array_made_narrower_than_64_bits_is_refused() -> None:
     # The same through an array the program makes: given int32 there, it is
     # refused where the program is composed; made like a parameter, the
     # parameter is refused when the compiled program is run.
-    @program
+    @kernel
     def made_narrow(x, y):
         perm = Arr.zeros_like(x, dtype=np.int32)
         wrong.past_32_bits(perm)
@@ -1360,7 +1360,7 @@ def test_a_checked_array_made_narrower_than_64_bits_is_refused() -> None:
     )
     assert str(caught.value).endswith("Pass Arr.zeros_like dtype=int64")
 
-    @program
+    @kernel
     def made_like(index, x, y):
         perm = Arr.zeros_like(index)
         wrong.past_32_bits(perm)
@@ -1487,11 +1487,11 @@ def test_requirement_prerequisites_have_readable_labels_without_changing_identit
 
 
 def test_nested_program_citations_apply_only_inside_the_enclosing_call():
-    @program
+    @kernel
     def wrapped(cnt, off, x, y):
         travel.picked(cnt, off, x, y)
 
-    @program
+    @kernel
     def beside(cnt, off, x, y, off2, y2):
         wrapped(cnt, off, x, y)
         travel.picked_alone(cnt, off2, x, y2)

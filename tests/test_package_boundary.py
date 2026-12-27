@@ -219,10 +219,10 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
         "Int",
         "LaunchPlan",
         "Nat",
-        "Pipeline",
         "Real",
         "Schedule",
-        "Stage",
+        "SliceReport",
+        "kernel",
         "launch_plan",
     }
     missing = expected_core - set(loopty.__all__)
@@ -231,6 +231,14 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
         "when",
         "Scratch",
         "ScratchBuffer",
+        "program",
+        "Program",
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
         "RaggedFamily",
         "store",
         "last_event",
@@ -267,8 +275,19 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
     }
     leaked = removed.intersection(loopty.__all__)
     assert not leaked, leaked
-    # Scratch remains lazily importable until v0.15 removal (omitted from __all__).
-    assert hasattr(loopty, "Scratch")
+    for retired in (
+        "Scratch",
+        "when",
+        "program",
+        "Program",
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
+    ):
+        assert not hasattr(loopty, retired), f"retired symbol still exposed: {retired}"
     assert len(loopty.__all__) <= 100
 
 

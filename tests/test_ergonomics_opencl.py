@@ -19,7 +19,6 @@ from loopty import (
     IllegalCast,
     Schedule,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.pipeline.launches import launch_plan
@@ -97,7 +96,7 @@ def mp_target_eval(
             out[t] = tmp[tgt_box[t]]
 
 
-@program
+@kernel
 def mp_pipeline(x, tgt_box, out, *, scale_by_two: Const[bool] = False):
     tmp = Arr.zeros((x.dom.size,), dtype=T)
     mp_box_reduce(x, tmp)
@@ -124,7 +123,7 @@ def double_1d(
         out[i] = 2.0 * tmp[i]
 
 
-@program
+@kernel
 def scatter_add_prog_1d(idx, val, out):
     tmp = Arr.zeros_like(out)
     scatter_add_1d(idx, val, tmp)
@@ -152,7 +151,7 @@ def double_2d(
             out[b, j] = 2.0 * tmp[b, j]
 
 
-@program
+@kernel
 def scatter_add_prog_2d(idx, val, out):
     tmp = Arr.zeros_like(out)
     scatter_add_2d(idx, val, tmp)
@@ -169,7 +168,7 @@ def sequential_dep(
             y[i] = y[i - 1] + x[i]
 
 
-@program
+@kernel
 def mp_illegal_phase(x, z):
     tmp = Arr.zeros((x.dom.size,), dtype=T)
     mp_box_reduce(x, tmp)

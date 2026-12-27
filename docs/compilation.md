@@ -1,6 +1,6 @@
 # From Python to device launches
 
-A `@kernel` defines a computation. A `@program` calls other computations. A launch is one invocation of generated device code. The number of source functions and the number of launches can differ in either direction.
+A `@kernel` defines a computation — either an atomic loop nest or a multi-stage composition calling sub-`@kernel`s. A launch is one invocation of generated device code. The number of source functions and the number of launches can differ in either direction.
 
 If you have tried [your first computation](first.md), follow one value
 through the two versions below. The first loop writes it, and the second

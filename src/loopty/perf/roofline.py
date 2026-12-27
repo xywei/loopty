@@ -2558,8 +2558,10 @@ def suggest_optimizations(
 ) -> list[OptimizationOpportunity]:
     """Discover polyhedral and hardware-pipe optimization opportunities from IR/ISL."""
     from loopty.ir.term import ArrType
-    from loopty.pipeline import Pipeline
+    from loopty.pipeline.arena import Pipeline
 
+    if getattr(term_or_sched_or_pipeline, "_pipeline", None) is not None:
+        term_or_sched_or_pipeline = term_or_sched_or_pipeline._pipeline
     if isinstance(term_or_sched_or_pipeline, Pipeline):
         hw = resolve_hardware_profile(profile, target="c")
         opps = _suggest_pipeline_fusion(term_or_sched_or_pipeline, hw, shapes)

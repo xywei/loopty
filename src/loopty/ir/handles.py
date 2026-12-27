@@ -284,7 +284,7 @@ _TERM_INDEX: dict[int, tuple[Term, _Index]] = {}
 
 def _api_names(root: Any) -> frozenset[str]:
     """The attributes of a kernel's or a program's API, which short forms yield to."""
-    if isinstance(root, _kernel.Kernel | _kernel.Program):
+    if isinstance(root, _kernel.Kernel):
         d = root.__dict__
         cached = d.get("_api_names_cache")
         if cached is not None and cached[0] == len(d):
@@ -1530,8 +1530,6 @@ def _variables(expression: Any) -> list[Any]:
 
 def definition_names(root: Any) -> list[tuple[str, str]]:
     """The binders and parameters of a definition, each with its kind."""
-    from loopty.ir.kernel import Program
-
     fn = root.fn
     code = fn.__code__
     count = code.co_argcount + code.co_kwonlyargcount
@@ -1539,9 +1537,9 @@ def definition_names(root: Any) -> list[tuple[str, str]]:
     out = []
     for name in code.co_varnames[:count]:
         # a kernel's array parameter is annotated Arr[...]; a scalar is no
-        # handle, and a program's parameters are mostly arrays
+        # handle, and a composite kernel's unannotated parameters are mostly arrays
         text = str(annotations.get(name, ""))
-        if isinstance(root, Program) or "Arr[" in text:
+        if getattr(root, "_is_composition", False) or "Arr[" in text:
             out.append((name, "array"))
     tree = _function_tree(fn)
     if tree is not None:

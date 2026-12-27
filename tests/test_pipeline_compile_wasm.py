@@ -12,22 +12,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    Dim,
-    Pipeline,
-    Schedule,
-    dims,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, Dim, Schedule, dims, kernel, reduce_sum
 from loopty.backends.wasm import detect_wasm_toolchain
 from loopty.pipeline import (
     BufferSpec,
     DynamicDimHook,
-    LoopStage,
     SliceRef,
-    Stage,
     WasmArenaLayout,
     WasmBufferSlot,
     WasmPipelineModule,
@@ -35,6 +25,7 @@ from loopty.pipeline import (
     emit_wasm_pipeline_driver,
     plan_wasm_arena,
 )
+from loopty.pipeline.arena import LoopStage, Pipeline, Stage
 from loopty.pipeline.blocks import encoder_stack
 
 HAS_TOOLCHAIN = detect_wasm_toolchain() is not None

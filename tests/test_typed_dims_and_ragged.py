@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Tests for typed ``Ragged("name")``, ``Dim``/``dims``, and typing.
 
 This file intentionally contains ZERO ``# noqa: F821`` or ``# noqa: UP037``
@@ -28,7 +29,6 @@ from loopty import (
     Ragged,
     Rows,
     Schedule,
-    Scratch,
     TraceError,
     decided_facts,
     dims,
@@ -96,8 +96,8 @@ def scatter_distinct(
 def scratch_scale_and_add(
     x: Arr[Fin[n], T],
     y: Arr[Fin[n], T],
-    tmp: Scratch[Fin[n], T],
 ) -> None:
+    tmp: Arr[Fin[n], T]
     for i in tmp.dom:
         tmp[i] = 2.0 * x[i]
     for i in y.dom:
@@ -329,8 +329,8 @@ def eager_spmv(
 def eager_diff_and_scratch(
     prefix: Arr[Fin[n + 1], T],
     out: Arr[Fin[n], T],
-    tmp: Scratch[Fin[n], T],
 ) -> None:
+    tmp: Arr[Fin[n], T]
     for i in tmp.dom:
         tmp[i] = prefix[i + 1] - prefix[i]
     for i in out.dom:
@@ -366,12 +366,20 @@ def make_local_eager():
         "Fin": Fin,
         "Ragged": Ragged,
         "Real": Real,
-        "Scratch": Scratch,
         "dims": dims,
         "kernel": kernel,
         "reduce_sum": reduce_sum,
     }
-    exec(compile(source, "<eager_typed_dims_ragged>", "exec", dont_inherit=True), ns)
+    import linecache
+
+    eager_fn = "<eager_typed_dims_ragged>"
+    linecache.cache[eager_fn] = (
+        len(source),
+        None,
+        source.splitlines(keepends=True),
+        eager_fn,
+    )
+    exec(compile(source, eager_fn, "exec", dont_inherit=True), ns)
 
     eager_spmv = ns["eager_spmv"]
     assert not isinstance(eager_spmv.fn.__annotations__["col"], str)

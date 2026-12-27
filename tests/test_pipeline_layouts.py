@@ -7,20 +7,8 @@ import shutil
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    BufferSpec,
-    Fin,
-    IllegalCast,
-    LoopStage,
-    Pipeline,
-    Schedule,
-    Stage,
-    compile_pipeline,
-    dims,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, BufferSpec, Fin, IllegalCast, Schedule, dims, kernel, reduce_sum
+from loopty.pipeline.arena import LoopStage, Pipeline, Stage, compile_pipeline
 
 needs_cc = pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
 

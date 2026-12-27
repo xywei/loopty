@@ -523,7 +523,10 @@ class _ScheduleRegionMixin:
         return self._wrap_lir_schedule(nxt)
 
     def emit_c(self, **kwargs: Any) -> str:
-        """Emit standalone pure-LIR C99 source."""
+        """Emit standalone C99 source."""
+        if getattr(self, "_pipeline", None) is not None:
+            arena_mod = importlib.import_module("loopty.pipeline.arena")
+            return arena_mod.emit_pipeline_c(self._pipeline, **kwargs)
         return self._as_lir_schedule().emit_c(**kwargs)
 
     def to_aot_spec(self, **kwargs: Any) -> Any:
@@ -548,6 +551,8 @@ class _ScheduleRegionMixin:
         alignment: int = 64,
     ) -> Any:
         """Return a liveness-colored zero-``malloc`` :class:`ArenaPlan`."""
+        if getattr(self, "_pipeline", None) is not None:
+            return self._pipeline.arena_plan(sizes=sizes, alignment=alignment)
         if self._is_lir_backed():
             return self._lir_schedule.arena_plan(sizes=sizes, alignment=alignment)
         return _compute_term_arena_plan(self, sizes=sizes, alignment=alignment)

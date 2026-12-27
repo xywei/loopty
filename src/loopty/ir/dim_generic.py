@@ -495,11 +495,14 @@ def make_tensor_apply_pipeline(
     target: str = "c",
     name_prefix: str = "tensor_apply",
 ) -> Any:
-    """Build a ``dim``-stage Loopty :class:`~loopty.Pipeline` for
+    """Build a ``dim``-stage Loopty :class:`~loopty.Schedule` for
     ``(F_0 ⊗ ... ⊗ F_{d-1}) x`` with auto-inferred internal buffers.
     """
-    from loopty import Pipeline, Schedule, Stage
+    import importlib
 
+    from loopty import Schedule
+
+    arena_mod = importlib.import_module("loopty.pipeline.arena")
     d = _check_dim(dim, context="make_tensor_apply_pipeline dim")
     stages = []
     for s in range(d):
@@ -509,18 +512,19 @@ def make_tensor_apply_pipeline(
         src_buf = "x" if s == 0 else f"t{s - 1}"
         dst_buf = "y" if s == d - 1 else f"t{s}"
         stages.append(
-            Stage(
+            arena_mod.Stage(
                 Schedule(knl, target=target),
                 {"F": f"F{s}", "src": src_buf, "dst": dst_buf},
                 name=f"contract_axis_{s}",
             )
         )
-    return Pipeline(
+    pipe = arena_mod.Pipeline(
         f"{name_prefix}_{d}d",
         stages,
         inputs=(*(f"F{a}" for a in range(d)), "x"),
         outputs=("y",),
     )
+    return Schedule._from_internal_pipeline(pipe, target=target)
 
 
 @functools.lru_cache(maxsize=32)

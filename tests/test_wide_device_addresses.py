@@ -19,11 +19,12 @@ import loopy as lp
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Pipeline, Real, Schedule, Stage, kernel
+from loopty import Arr, Fin, Real, Schedule, kernel
 from loopty.backends import widths
 from loopty.backends.cuda import launcher
 from loopty.backends.executor import emit_code
 from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.verify.address_reader import (
     NarrowAddress,
     NotParsed,

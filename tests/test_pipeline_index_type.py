@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Bool, Nat, Real
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 from loopty.ir.contract import INDEX_STORAGE, stored_array
 from loopty.pipeline.arena import (
     BufferSpec,
@@ -177,7 +177,7 @@ def test_an_index_output() -> None:
 
 
 def test_a_program_with_an_index_array() -> None:
-    @program
+    @kernel
     def twice(x, at, y):
         t = Arr.zeros_like(x)
         gather(x, at, t)

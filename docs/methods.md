@@ -12,7 +12,7 @@ complementary layers:
 | Layer | Responsibility |
 | --- | --- |
 | **`lanky`** (`lanky.known`, `lanky.hpc`, `lanky.algebra`) | Owns the mathematical specification: definitions, algebraic identities, preconditions, stability and rounding bounds, and constructive proofs designed to compose with other mathematics. |
-| **`loopty.methods`** | Owns the practical, executable realization: symbolic ISL-verified `@kernel` / `@program` specs (`0 REFUTED`), memory layouts, checked `Schedule` presets, compiled C/device execution, and NumPy differential parity checkers. |
+| **`loopty.methods`** | Owns the practical, executable realization: symbolic ISL-verified `@kernel` specs (`0 REFUTED`), memory layouts, checked `Schedule` presets, compiled C/device execution, and NumPy differential parity checkers. |
 
 Every entry in `loopty.methods` is a frozen `Method` descriptor carrying a
 `MethodSpec` that explicitly cross-links its `lanky` specification via

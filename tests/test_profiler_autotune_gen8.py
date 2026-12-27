@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Schedule, Scratch, Where, emit_code, kernel, reduce_sum
+from loopty import Arr, Fin, Schedule, Where, emit_code, kernel, reduce_sum
 from loopty.backends.backend import lower_cuda_cp_async, lower_vectorized_global_loads
 from loopty.math import exp
 from loopty.perf.autotune import AutotuneSpace, autotune
@@ -407,7 +407,9 @@ def test_gen8_fused_wmma_causal_and_sliding_window_masks():
         v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
         sink: Arr[Fin[4 * nkv], np.float32],
         scale: np.float32,
-        s: Scratch[
+        o: Arr[Fin[nb], Fin[4 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        s: Arr[
             Where[
                 b : Fin[nb],
                 h : Fin[4 * nkv],
@@ -417,9 +419,7 @@ def test_gen8_fused_wmma_causal_and_sliding_window_masks():
                 j <= i,
             ],
             np.float32,
-        ],
-        o: Arr[Fin[nb], Fin[4 * nkv], Fin[n], Fin[d], np.float32],
-    ):
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]
@@ -467,12 +467,12 @@ def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
         v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
         sink: Arr[Fin[2 * nkv], np.float32],
         scale: np.float32,
-        s: Scratch[
-            Where[b : Fin[nb], h : Fin[2 * nkv], i : Fin[n], j : Fin[n], j >= i],
-            np.float32,
-        ],
         o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
     ):
+        s: Arr[
+            Where[b : Fin[nb], h : Fin[2 * nkv], i : Fin[n], j : Fin[n], j >= i],
+            np.float32,
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]
@@ -489,7 +489,9 @@ def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
         v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
         sink: Arr[Fin[2 * nkv], np.float32],
         scale: np.float32,
-        s: Scratch[
+        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        s: Arr[
             Where[
                 b : Fin[nb],
                 h : Fin[2 * nkv],
@@ -498,9 +500,7 @@ def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
                 j % 2 == 0,
             ],
             np.float32,
-        ],
-        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
-    ):
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]
@@ -517,7 +517,9 @@ def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
         v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
         sink: Arr[Fin[2 * nkv], np.float32],
         scale: np.float32,
-        s: Scratch[
+        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
+    ):
+        s: Arr[
             Where[
                 b : Fin[nb],
                 h : Fin[2 * nkv],
@@ -527,9 +529,7 @@ def test_gen8_fused_wmma_refuses_unsupported_where_predicates():
                 j <= i + 4,
             ],
             np.float32,
-        ],
-        o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float32],
-    ):
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]
@@ -607,9 +607,9 @@ def test_gen8_splitk_flashdecoding_cuda_codegen():
         v: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], np.float32],
         sink: Arr[Fin[4 * nkv], np.float32],
         scale: np.float32,
-        s: Scratch[Fin[nb], Fin[4 * nkv], Fin[nq], Fin[nk], np.float32],
         o: Arr[Fin[nb], Fin[4 * nkv], Fin[nq], Fin[d], np.float32],
     ):
+        s: Arr[Fin[nb], Fin[4 * nkv], Fin[nq], Fin[nk], np.float32]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q[b, h, i, e] * k[b, h // 4, j, e] for e in q.dom[b, h, i]

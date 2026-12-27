@@ -25,7 +25,6 @@ from loopty import (
     IllegalCast,
     Real,
     Schedule,
-    Scratch,
     Where,
     kernel,
     launch_plan,
@@ -48,9 +47,9 @@ def _dense_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
     sink: Arr[Fin[GROUP * nkv], np.float32],
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -68,7 +67,9 @@ def _window_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
     sink: Arr[Fin[GROUP * nkv], np.float32],
     scale: np.float32,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
+):
+    s: Arr[
         Where[
             b : Fin[nb],
             h : Fin[GROUP * nkv],
@@ -78,9 +79,7 @@ def _window_attn(
             j <= i,
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
-):
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -98,9 +97,9 @@ def _decode_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], np.float32],
     sink: Arr[Fin[GROUP * nkv], np.float32],
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], np.float32],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[d], np.float32],
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], np.float32]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -118,9 +117,9 @@ def _dense_fp16(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float16],
     sink: Arr[Fin[GROUP * nkv], np.float32],
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float16],
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]

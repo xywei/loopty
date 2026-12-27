@@ -19,7 +19,7 @@ from lanky.ledger import Status
 from lanky.prelude import Int, Real
 
 from lines import where
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.ir.flow import dependences
 from loopty.ir.interpret import interpret
@@ -258,7 +258,7 @@ def two_updates(
         y[cell[c, 1]] += b[c]
 
 
-@program
+@kernel
 def assembled_twice(cell, yl, y):
     """Two assemblies into one array."""
     scatter(cell, yl, y)
@@ -957,7 +957,7 @@ def added_back(
         y[node[i]] += f[i]
 
 
-@program
+@kernel
 def twice_and_added_back(y, node):
     """y doubled into f, then f added back into y: updates of what f read."""
     f = Arr.zeros_like(y)
@@ -1025,7 +1025,7 @@ def copy_back(f: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):  # noqa: F821
         z[k] = f[k]
 
 
-@program
+@kernel
 def replaced_then_doubled(x, node, y, z):
     f = Arr.zeros_like(y)
     replace_nodes(x, node, y)

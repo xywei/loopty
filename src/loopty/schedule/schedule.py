@@ -46,6 +46,7 @@ from loopty.schedule._compile_passes import (  # noqa: F401
     _ScheduleCompileMixin,
 )
 from loopty.schedule._loop_passes import _ScheduleLoopMixin
+from loopty.schedule._multistage_passes import _ScheduleMultistageMixin
 from loopty.schedule._parallel_passes import _ScheduleParallelMixin
 from loopty.schedule._region_passes import _ScheduleRegionMixin
 from loopty.schedule._witness_passes import _ScheduleWitnessMixin
@@ -268,8 +269,34 @@ class Schedule(
     _ScheduleStorageMixin,
     _ScheduleTermMixin,
     _ScheduleRegionMixin,
+    _ScheduleMultistageMixin,
 ):
     """A kernel plus the transformations applied to it, each one checked."""
+
+    @classmethod
+    def _from_internal_pipeline(
+        cls,
+        pipe: Any,
+        *,
+        source: Any = None,
+        target: str = "c",
+        strict_soundness: bool | None = None,
+    ) -> Schedule:
+        """Construct a multi-stage ``Schedule`` backed by an internal stage plan."""
+        inst = object.__new__(cls)
+        inst._pipeline = pipe
+        inst._lir_schedule = None
+        inst._source = pipe if source is None else source
+        inst._first_source = inst._source
+        inst._target = _normalize_target_name(target)
+        inst._raw_target = target
+        inst._strict_soundness = (
+            None if strict_soundness is None else bool(strict_soundness)
+        )
+        inst._preset_report = None
+        inst._waivers = {}
+        inst._sizes = dict(getattr(pipe, "size_hints", {}) or {})
+        return inst
 
     @classmethod
     def _from_lir_schedule(
@@ -282,6 +309,7 @@ class Schedule(
     ) -> Schedule:
         """Construct an LIR-backed unified ``Schedule`` (zero ``loopy``)."""
         inst = object.__new__(cls)
+        inst._pipeline = None
         inst._lir_schedule = lir_schedule
         inst._source = lir_schedule.kernel if source is None else source
         inst._first_source = inst._source
@@ -308,7 +336,24 @@ class Schedule(
         _force_loopy: bool = False,
     ) -> None:
         if isinstance(kernel, Schedule):
+            if kernel._is_pipeline_backed():
+                self._pipeline = kernel._pipeline
+                self._lir_schedule = None
+                self._source = kernel._source
+                self._first_source = kernel._first_source
+                self._target = _normalize_target_name(target or kernel._target)
+                self._raw_target = target or kernel._raw_target
+                self._strict_soundness = (
+                    kernel._strict_soundness
+                    if strict_soundness is None
+                    else bool(strict_soundness)
+                )
+                self._preset_report = kernel._preset_report
+                self._waivers = dict(kernel._waivers)
+                self._sizes = {**dict(getattr(kernel, "_sizes", {})), **(sizes or {})}
+                return
             if kernel._is_lir_backed():
+                self._pipeline = None
                 self._lir_schedule = kernel._lir_schedule
                 self._source = kernel._source
                 self._first_source = kernel._first_source
@@ -330,11 +375,34 @@ class Schedule(
         if target is None:
             target = "c"
 
+        # Wrap an internal multi-stage plan object seamlessly as a Schedule.
+        if (
+            type(kernel).__name__ == "Pipeline"
+            and type(kernel).__module__ == "loopty.pipeline.arena"
+        ):
+            self._pipeline = kernel
+            self._lir_schedule = None
+            self._source = kernel
+            self._first_source = kernel
+            self._target = _normalize_target_name(target)
+            self._raw_target = target
+            self._strict_soundness = (
+                None if strict_soundness is None else bool(strict_soundness)
+            )
+            self._preset_report = None
+            self._waivers = {}
+            self._sizes = {
+                **dict(getattr(kernel, "size_hints", {}) or {}),
+                **(sizes or {}),
+            }
+            return
+
         # Seamless unified LIR-backed Schedule path (zero @lir_kernel, zero loopy):
         from loopty.ir.lir import LIRKernel
         from loopty.ir.lir_schedule import LIRSchedule
 
         if isinstance(kernel, LIRSchedule):
+            self._pipeline = None
             self._lir_schedule = kernel
             self._source = kernel.kernel
             self._first_source = self._source
@@ -348,6 +416,7 @@ class Schedule(
             return
         if isinstance(kernel, LIRKernel):
             lir_sched = LIRSchedule(kernel)
+            self._pipeline = None
             self._lir_schedule = lir_sched
             self._source = kernel
             self._first_source = kernel
@@ -362,6 +431,7 @@ class Schedule(
         if _term is None and getattr(kernel, "requires_lir_frontend", False):
             lowered = kernel.to_lir()
             lir_sched = LIRSchedule(lowered.kernel, _callees=lowered.callees)
+            self._pipeline = None
             self._lir_schedule = lir_sched
             self._source = kernel
             self._first_source = kernel
@@ -374,6 +444,7 @@ class Schedule(
             self._waivers = {}
             return
 
+        self._pipeline: Any = None
         self._lir_schedule: Any = None
         self._region_lineage: Any = None
         self._source = kernel
@@ -781,6 +852,9 @@ class Schedule(
                 target=self._raw_target,
                 sizes=dict(self._sizes),
                 _layouts=dict(self._layouts) or None,
+                _term=None if self._term is self._traced else self._term,
+                _names_from=getattr(self, "_names_from", None),
+                _parent_source=getattr(self, "_parent_source", None),
                 _force_loopy=True,
             )
             rebuilt = _replaying(base, self._steps, self._steps_at)
@@ -831,7 +905,23 @@ class Schedule(
             if unused
             else entry.domains
         )
-        entry = entry.copy(instructions=kept_insns, domains=domains)
+        loop_priority = (
+            frozenset(
+                cleaned
+                for chain in entry.loop_priority
+                if len(
+                    cleaned := tuple(name for name in chain if name not in unused)
+                )
+                > 1
+            )
+            if unused
+            else entry.loop_priority
+        )
+        entry = entry.copy(
+            instructions=kept_insns,
+            domains=domains,
+            loop_priority=loop_priority,
+        )
         self._kernel = self._kernel.with_kernel(entry)
         self._code = self._kernel
         self._code_origin = self._code

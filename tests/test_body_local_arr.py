@@ -14,17 +14,14 @@ from lanky.prelude import Complex, Nat, Real
 from loopty import (
     Arr,
     Const,
-    Dim,
     DType,
     Fin,
     IslOracle,
     Ragged,
     Schedule,
-    Scratch,
     Where,
     kernel,
     layout,
-    program,
     reduce_max,
     reduce_sum,
 )
@@ -230,7 +227,7 @@ def ordinary_annotations_preserved(
         out[i] = s[i] * 2.0
 
 
-@program
+@kernel
 def two_stage_program(
     x: Arr[Fin[n], Real],  # noqa: F821
     out: Arr[Fin[n], Real],  # noqa: F821
@@ -705,57 +702,15 @@ def test_unresolved_attribute_in_body_local_raises_trace_error_not_recursion():
 # }}}
 
 
-# {{{ 4. DeprecationWarning for parameter-level Scratch[...] + backwards compat
+# {{{ 4. Retired parameter-level Scratch[...] is cleanly gone
 
 
-def test_scratch_parameter_postponed_emits_deprecation_and_still_works():
-    with pytest.warns(
-        DeprecationWarning,
-        match=r"Scratch\[\.\.\.\] in kernel parameters is deprecated",
-    ) as record:
+def test_scratch_parameter_annotation_is_retired():
+    import loopty
 
-        @kernel
-        def legacy_postponed(
-            x: Arr[Fin[n], Real],  # noqa: F821
-            s: Scratch[Fin[n], Real],  # noqa: F821
-            out: Arr[Fin[n], Real],  # noqa: F821
-        ):
-            for i in s.dom:
-                s[i] = x[i] * 2.0
-            for i in out.dom:
-                out[i] = s[i] + 1.0
-
-    # Stacklevel must point to this test file, not loopty internals.
-    assert any(w.filename == __file__ for w in record)
-
-    # Verify backwards compatibility natively and compiled without duplicate warning.
-    x = np.array([1.0, 3.0, 5.0], dtype=np.float64)
-    out_nat = np.zeros_like(x)
-    out_c = np.zeros_like(x)
-    with warnings.catch_warnings(record=True) as later:
-        warnings.simplefilter("always", DeprecationWarning)
-        legacy_postponed(x, out=out_nat)
-        Schedule(legacy_postponed, target="c").compiled()(x=x, out=out_c)
-    scratch_warns = [
-        w
-        for w in later
-        if "Scratch[...] in kernel parameters is deprecated" in str(w.message)
-    ]
-    assert not scratch_warns
-    np.testing.assert_allclose(out_nat, x * 2.0 + 1.0)
-    np.testing.assert_allclose(out_c, out_nat)
-
-
-def test_scratch_eager_subscript_emits_deprecation_at_user_site():
-    n = Dim("n")
-    with pytest.warns(
-        DeprecationWarning,
-        match=r"Scratch\[\.\.\.\] in kernel parameters is deprecated",
-    ) as record:
-        spec = Scratch[Fin[n], Real]
-
-    assert spec.scratch is True
-    assert any(w.filename == __file__ for w in record)
+    assert not hasattr(loopty, "Scratch")
+    with pytest.raises(AttributeError):
+        _ = loopty.Scratch
 
 
 # }}}

@@ -13,7 +13,7 @@ One kernel, many shapes; one math spec, many targets.
 Specify in Real; lower precision with a proof.
 The schedule is the control panel, never a black box.
 When the oracle says no, listen — never route around it.
-Let the pipeline own the arena; never pass scratch by hand.
+Let the schedule own the arena; never pass scratch by hand.
 Specialize with a guard; fall back with a proof.
 Measure the hardware; do not guess from presets.
 Model the whole solver before tuning one loop.
@@ -43,17 +43,17 @@ later contraction.
 
 ```python
 import numpy as np
-from loopty import Arr, Fin, Scratch, dims, kernel, reduce_max, reduce_sum
+from loopty import Arr, Fin, dims, kernel, reduce_max, reduce_sum
 from loopty.math import exp
 
 n, m = dims("n m")
 
-# Deprecated Scratch[...] leaks internal temporaries into the caller API.
+# Passing internal temporaries through the caller signature leaks implementation details.
 @kernel
 def row_softmax_bad(
     x: Arr[Fin[n], Fin[m], np.float32],
-    m_buf: Scratch[Fin[n], np.float32],
-    exps: Scratch[Fin[n], Fin[m], np.float32],
+    m_buf: Arr[Fin[n], np.float32],
+    exps: Arr[Fin[n], Fin[m], np.float32],
     out: Arr[Fin[n], Fin[m], np.float32],
 ):
     for i in m_buf.dom:
@@ -276,9 +276,9 @@ stages, use `fuse_chain`.
 
 ---
 
-## 4. Let `Pipeline` infer internal buffers and color the arena
+## 4. Compose multi-stage `@kernel`s and let `Schedule` color the arena
 
-> *Let the pipeline own the arena; never pass scratch by hand.*
+> *Let the schedule own the arena; never pass scratch by hand.*
 
 When wiring multi-stage models or solvers, manually declaring every intermediate
 workspace, computing byte offsets, and writing a C wrapper to call stage `0`,
@@ -303,35 +303,40 @@ void run_model(float *x, float *w1, float *w2, float *out, float *arena) {
 **Do (The Loopty Way):**
 
 ```python
-from loopty import Pipeline, Schedule, Stage, compile_pipeline
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
 
-# Internal buffers ("h1", "h2") are auto-inferred from stage connections.
-# No ScratchBuffer declarations, no manual offsets, no hand-written C glue.
-pipe = Pipeline(
-    "mlp_forward",
-    stages=[
-        Stage(Schedule(stage_a, target="c"), args={"x": "x", "w": "w1", "out": "h1"}, name="proj_in"),
-        Stage(Schedule(stage_b, target="c"), args={"x": "h1", "out": "h2"}, name="act"),
-        Stage(Schedule(stage_c, target="c"), args={"x": "h2", "w": "w2", "out": "out"}, name="proj_out"),
-    ],
-    inputs=("x", "w1", "w2"),
-    outputs=("out",),
-    alignment=16,
-)
+seq, d = dims("seq d")
 
-arena = pipe.arena_plan(sizes={"seq": 64, "d": 256})
+# Declare intermediates as body locals inside one multi-stage @kernel.
+# No manual offsets, no hand-written C glue, and zero-loopy default C99 builds.
+@kernel
+def mlp_forward(
+    x: Arr[Fin[seq], Fin[d], Real],
+    w1: Arr[Fin[d], Fin[d], Real],
+    w2: Arr[Fin[d], Fin[d], Real],
+    out: Arr[Fin[seq], Fin[d], Real],
+):
+    h1: Arr[Fin[seq], Fin[d], Real]
+    h2: Arr[Fin[seq], Fin[d], Real]
+    stage_a(x, w1, h1)
+    stage_b(h1, h2)
+    stage_c(h2, w2, out)
+
+sched = Schedule(mlp_forward, target="c")
+arena = sched.arena_plan(sizes={"seq": 64, "d": 256}, alignment=16)
 assert arena.verify_disjoint()  # Graph-colored lifetimes proved non-overlapping
 
-compiled_c = pipe.compile_c(shape_hints={"seq": 64, "d": 256})       # persistent static C arena
-# compiled_cl = pipe.compile_opencl(queue, shape_hints={"seq": 64, "d": 256})  # single device arena + checking_once
-# cuda_drv = pipe.emit_cuda_driver(shape_hints={"seq": 64, "d": 256})          # self-contained .cu driver
-# mod = pipe.compile_wasm(shape_hints={"seq": 64, "d": 256}, relaxed_simd=True)
+compiled_c = sched.compile("c", preset="cpu_fast")       # zero-loopy persistent-cached C99
+# compiled_cl = sched.compile_opencl(queue, shape_hints={"seq": 64, "d": 256})
+# cuda_drv = sched.emit_cuda_driver(shape_hints={"seq": 64, "d": 256})
+# mod = sched.compile_wasm(shape_hints={"seq": 64, "d": 256}, relaxed_simd=True)
 ```
 
-`Pipeline` infers every internal buffer from stage wiring, colors non-overlapping
-lifetimes into a single aligned arena, verifies disjointness, and synthesizes
-the zero-alloc host C, PyOpenCL, CUDA, or freestanding WebAssembly driver directly. See
-[Step 7](step-7.md) for a full 6-layer transformer built with zero lines of C.
+`Schedule` tracks every body-local buffer across sub-`@kernel` calls, colors
+non-overlapping lifetimes into a single aligned arena, verifies disjointness,
+and compiles directly to zero-`loopy` C99, AOT `.so`/`.a`/Wasm bundles
+(`loopty.aot`), PyOpenCL, or CUDA. See [Step 7](step-7.md) for a full 6-layer
+transformer built with zero lines of C.
 
 ---
 
@@ -355,17 +360,20 @@ error-prone and breaks parity with the full specification.
 **Do (The Loopty Way):**
 
 ```python
+from loopty import Schedule
 from loopty.pipeline.blocks import encoder_stack
 
-stack = encoder_stack(
-    "encoder",
-    n_layers=6,
-    d_model=384,
-    d_ff=1536,
-    seq_len=28,
-    norm="layernorm",
-    activation="gelu",
-    pre_norm=False,
+stack = Schedule(
+    encoder_stack(
+        "encoder",
+        n_layers=6,
+        d_model=384,
+        d_ff=1536,
+        seq_len=28,
+        norm="layernorm",
+        activation="gelu",
+        pre_norm=False,
+    )
 )
 out_name = stack.outputs[-1]
 
@@ -545,7 +553,7 @@ sched.enforce_contracts(
 ```
 
 When a genuinely new hardware pattern or lowering cannot be expressed through
-existing `Schedule`, `Pipeline`, or `LayoutTransform` primitives, **do not
+existing `Schedule`, `loopty.aot`, or `LayoutTransform` primitives, **do not
 paper over it with raw C glue**. Add the missing checked primitive — with its
 ISL obligations and TCB gate — so every kernel in the codebase inherits it.
 
@@ -583,8 +591,7 @@ def linear_hardcoded(
 
 Write the kernel over `Real` (or `T = DType("T", default=Real, kind="floating")`,
 as every kernel in `loopty.stdlib.ml` does) with plain mathematical literals
-(`0.5`, `1.0`), then lower precision through checked `Schedule.precision(...)`
-or `Pipeline.precision(...)`:
+(`0.5`, `1.0`), then lower precision through checked `Schedule.precision(...)`:
 
 ```python
 from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel, reduce_sum

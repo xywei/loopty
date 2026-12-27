@@ -17,7 +17,7 @@ The kernel bodies have no device-specific operations.
 ```python
 from __future__ import annotations
 from lanky.prelude import Real
-from loopty import Arr, Fin, Schedule, kernel, program
+from loopty import Arr, Fin, Schedule, kernel
 
 @kernel
 def fill(x: Arr[Fin[n], Fin[8], Real], buf: Arr[Fin[n], Fin[8], Real]):
@@ -29,7 +29,7 @@ def consume(buf: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
     for i, t in y.dom:
         y[i, t] = buf[i, 7 - t]
 
-@program
+@kernel
 def reverse_rows(x, y):
     buf = Arr.zeros_like(x)
     fill(x, buf)

@@ -14,7 +14,7 @@ from loopty.backends.wasm import (
     detect_wasm_runtime,
     detect_wasm_toolchain,
 )
-from loopty.pipeline import (
+from loopty.pipeline.arena import (
     LoopStage,
     Pipeline,
     Stage,

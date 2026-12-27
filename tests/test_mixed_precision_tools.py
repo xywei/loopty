@@ -11,18 +11,8 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-from loopty import (
-    Arr,
-    Dim,
-    DType,
-    Fin,
-    Pipeline,
-    Real,
-    Schedule,
-    Stage,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, Dim, DType, Fin, Real, Schedule, kernel, reduce_sum
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.verify.precision import (
     PRECISION_SPECS,
     FP8ScaledBlock,

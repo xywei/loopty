@@ -12,7 +12,7 @@ import argparse
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, kernel, program
+from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends.executor import emit_code
 from loopty.pipeline.launches import launch_plan
 from loopty.stdlib.transforms import compose
@@ -33,7 +33,7 @@ def pressure(code: Arr[Fin[m], Fin[4], Real], value: Arr[Fin[m], Fin[4], Real]):
         value[r, c] = code[r, c] * 0.1
 
 
-@program
+@kernel
 def decode(raw, temp, code, value):
     degrees(raw, temp)
     pressure(code, value)
@@ -65,7 +65,7 @@ def reverse(buf: Arr[Fin[n], Fin[8], Real], temp: Arr[Fin[n], Fin[8], Real]):
         temp[r, c] = buf[r, 7 - c]
 
 
-@program
+@kernel
 def staged(raw, temp):
     buf = Arr.zeros_like(raw)
     unpack(raw, buf)

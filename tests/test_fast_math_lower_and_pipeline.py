@@ -16,9 +16,6 @@ from lanky.prelude import Real
 from loopty import (
     Arr,
     MathPolicy,
-    Pipeline,
-    Stage,
-    compile_pipeline,
     dims,
     kernel,
     math_policy_for,
@@ -29,6 +26,7 @@ from loopty.backends.fast_math import c_compiler_flags
 from loopty.backends.lower import _CudaFastExp2, _RealExp2, lower_generic
 from loopty.math import exp, exp2
 from loopty.pipeline import BufferSpec, _host_c_math_flags
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.verify.isl_reading import declining
 
 lp = pytest.importorskip("loopy")

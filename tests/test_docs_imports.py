@@ -47,15 +47,38 @@ WITH_IMPORTS = {
 }
 
 
+_RETIRED_OLD_PATHS: frozenset[str] = frozenset(
+    {
+        "arr",
+        "autotile",
+        "autotune",
+        "backend",
+        "budget",
+        "compiled",
+        "cost_model",
+        "cuda",
+        "evolve",
+        "executor",
+        "fusion",
+        "guards",
+        "lower",
+        "oracle",
+        "out_of_core",
+        "precision",
+        "profiler",
+        "proofs",
+        "roofline",
+        "tcb_gate",
+        "tools",
+        "wasm",
+    }
+)
+
+
 @pytest.mark.parametrize("page", WITH_IMPORTS)
 def test_the_imports_on_a_page(page: str) -> None:
     wrong = []
     for line in WITH_IMPORTS[page]:
-        path = re.match(r"(?:from|import) loopty\.(\w+)", line)
-        if path and path[1] in loopty._MOVED:
-            # it still works and warns, until the release that removes it
-            wrong.append(f"{line}\n    the module is now {loopty._MOVED[path[1]]}")
-            continue
         try:
             exec(line, {})
         except ImportError as error:
@@ -72,7 +95,7 @@ def test_a_wrong_import_is_seen() -> None:
 
 def test_no_page_names_a_module_by_its_old_path() -> None:
     """The text too, and not only the code. A few names are also exported."""
-    old = set(loopty._MOVED) - set(loopty._EXPORTS)
+    old = _RETIRED_OLD_PATHS - set(loopty._EXPORTS)
     wrong = [
         f"{page.relative_to(ROOT)}:{number}: loopty.{name}"
         for page in PAGES

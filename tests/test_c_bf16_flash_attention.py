@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Schedule, Scratch, Where, kernel, reduce_sum
+from loopty import Arr, Fin, Schedule, Where, kernel, reduce_sum
 from loopty.backends.c_isa_simd import (
     CBF16FlashAttentionConfig,
     CCompiledBF16FlashAttention,
@@ -362,12 +362,12 @@ def test_bf16_flash_attention_schedule_tcb_dispatch() -> None:
         k_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         v_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         scale: np.float32,
-        s: Scratch[
-            Where[b : Fin[nb], h : Fin[nh], i : Fin[n], j : Fin[n], j <= i],
-            np.float32,
-        ],
         o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
     ):
+        s: Arr[
+            Where[b : Fin[nb], h : Fin[nh], i : Fin[n], j : Fin[n], j <= i],
+            np.float32,
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
@@ -396,12 +396,12 @@ def test_bf16_flash_attention_schedule_tcb_dispatch() -> None:
     def strange_mask_attn(
         q_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         k_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
-        s: Scratch[
-            Where[b : Fin[nb], h : Fin[nh], i : Fin[n], j : Fin[n], j % 2 == 0],
-            np.float32,
-        ],
         o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
     ):
+        s: Arr[
+            Where[b : Fin[nb], h : Fin[nh], i : Fin[n], j : Fin[n], j % 2 == 0],
+            np.float32,
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
@@ -430,7 +430,9 @@ def test_bf16_flash_attention_sliding_window_infers_window_size() -> None:
         k_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         v_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         scale: np.float32,
-        s: Scratch[
+        o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+    ):
+        s: Arr[
             Where[
                 b : Fin[nb],
                 h : Fin[nh],
@@ -440,9 +442,7 @@ def test_bf16_flash_attention_sliding_window_infers_window_size() -> None:
                 j <= i,
             ],
             np.float32,
-        ],
-        o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
-    ):
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
@@ -472,7 +472,9 @@ def test_bf16_flash_attention_sliding_window_infers_window_size() -> None:
         k_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         v_a: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
         scale: np.float32,
-        s: Scratch[
+        o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
+    ):
+        s: Arr[
             Where[
                 b : Fin[nb],
                 h : Fin[nh],
@@ -482,9 +484,7 @@ def test_bf16_flash_attention_sliding_window_infers_window_size() -> None:
                 j <= i,
             ],
             np.float32,
-        ],
-        o: Arr[Fin[nb], Fin[nh], Fin[n], Fin[d], np.float32],
-    ):
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]

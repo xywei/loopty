@@ -62,9 +62,9 @@ def _import_dotted(ref: str) -> Any:
 
 
 def _is_loopty_ir_callable(obj: Any) -> bool:
-    """Return True if ``obj`` is already a traced Loopty ``Kernel`` or ``Program``."""
+    """Return True if ``obj`` is already a traced Loopty ``Kernel``."""
     cls_name = type(obj).__name__
-    return cls_name in ("Kernel", "Program") and hasattr(obj, "term")
+    return cls_name == "Kernel" and hasattr(obj, "term")
 
 
 @dataclass(frozen=True)

@@ -7,16 +7,7 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-from loopty import (
-    Arr,
-    Dim,
-    Fin,
-    Pipeline,
-    dims,
-    kernel,
-    reduce_max,
-    reduce_sum,
-)
+from loopty import Arr, Dim, Fin, dims, kernel, reduce_max, reduce_sum
 from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
 from loopty.math import abs as l_abs
 from loopty.math import exp as l_exp
@@ -25,14 +16,11 @@ from loopty.math import fmin as l_fmin
 from loopty.math import rint as l_rint
 from loopty.math import sqrt as l_sqrt
 from loopty.math import tanh as l_tanh
-from loopty.pipeline import (
-    BufferSpec,
-    IndexView,
+from loopty.pipeline import BufferSpec, IndexView, ReshapeView, SubView, TensorView
+from loopty.pipeline.arena import (
     LoopStage,
-    ReshapeView,
+    Pipeline,
     Stage,
-    SubView,
-    TensorView,
     compile_pipeline,
     emit_pipeline_c,
 )

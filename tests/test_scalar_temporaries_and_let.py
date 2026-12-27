@@ -20,7 +20,6 @@ from loopty import (
     TraceError,
     kernel,
     let,
-    program,
     reduce_sum,
 )
 from loopty.backends.executor import emit_code
@@ -497,7 +496,7 @@ def test_let_in_program_and_native_and_validation() -> None:
     with pytest.raises(TypeError, match="scalar value"):
         let(np.zeros(4))
 
-    @program
+    @kernel
     def prog_with_let(mat, x, out1, out2, scale):
         shared_red_let(mat, x, out1, out2, scale)
 

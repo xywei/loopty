@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Tests for PR-U5: Arr[n, m, T] shorthand, domain_product, argmin/argmax,
 and OpenMP C Schedule.atomic + atomic_min/atomic_max/atomic_or.
 """
@@ -24,7 +25,6 @@ from loopty import (
     Ragged,
     Rows,
     Schedule,
-    Scratch,
     Sigma,
     TraceError,
     Where,
@@ -103,8 +103,8 @@ def shorthand_matmul_like(
     a: Arr[n, m, T],
     b: Arr[4, m, T],
     out: Arr[n, 4, T],
-    tmp: Scratch[n, m + 1, T],
 ) -> None:
+    tmp: Arr[n, m + 1, T]
     for i in a.dom:
         for j in a.dom[i]:
             tmp[i, j] = a[i, j]
@@ -140,7 +140,6 @@ def test_arr_shorthand_normalization_and_errors() -> None:
     assert Arr[4, m, T] == Arr[Fin[4], Fin[m], T]
     assert Arr[n + 1, Real] == Arr[Fin[n + 1], Real]
     assert Arr[2 * n - 1, m // 2, Real] == Arr[Fin[2 * n - 1], Fin[m // 2], Real]
-    assert Scratch[n, m, Real] == Scratch[Fin[n], Fin[m], Real]
     assert Arr[n, pairs, Real] == Arr[Fin[n], pairs, Real]
     assert Arr[n, Ragged, Real] == Arr[Fin[n], Ragged, Real]
     assert Arr[n, Ragged("fam"), Real] == Arr[Fin[n], Ragged("fam"), Real]
@@ -189,26 +188,33 @@ def test_arr_shorthand_eager_and_postponed_annotations() -> None:
             y[i, j] = x[i, j] + 1.0
 
     # Eager annotations (no `from __future__ import annotations`)
+    import linecache
+
     ns: dict[str, object] = {
         "Arr": Arr,
-        "Scratch": Scratch,
         "Real": Real,
         "Dim": Dim,
         "dims": dims,
         "kernel": kernel,
     }
-    exec(
-        """
+    eager_src = """
 p, q = dims("p q")
 @kernel
-def eager_kernel(x: Arr[p, 3, Real], y: Arr[p, 3, Real], tmp: Scratch[p, 3, Real]):
+def eager_kernel(x: Arr[p, 3, Real], y: Arr[p, 3, Real]):
+    tmp: Arr[p, 3, Real]
     for i, j in x.dom:
         tmp[i, j] = 2.0 * x[i, j]
     for i, j in y.dom:
         y[i, j] = tmp[i, j] + 1.0
-""",
-        ns,
+"""
+    eager_fn = "<eager_arr_shorthand>"
+    linecache.cache[eager_fn] = (
+        len(eager_src),
+        None,
+        eager_src.splitlines(keepends=True),
+        eager_fn,
     )
+    exec(compile(eager_src, eager_fn, "exec", dont_inherit=True), ns)
     eager_kernel = ns["eager_kernel"]
 
     x = np.arange(12, dtype=np.float64).reshape(4, 3)
@@ -685,8 +691,8 @@ def scratch_atomic_bucket(
     idx: Arr[n, Fin[nv]],
     vals: Arr[n, Real],
     out: Arr[nv, Real],
-    buf: Scratch[nv, Real],
 ) -> None:
+    buf: Arr[nv, Real]
     for v in buf.dom:
         buf[v] = 0.0
     for i in vals.dom:

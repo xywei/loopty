@@ -36,24 +36,18 @@ _SUBMODULES = frozenset(
 )
 
 _EXPORTS: dict[str, tuple[str, str]] = {
-    # arena
+    # arena (public types only; internal stage wiring lives in loopty.pipeline.arena)
     "ArenaAllocation": ("loopty.pipeline.arena", "ArenaAllocation"),
     "ArenaPlan": ("loopty.pipeline.arena", "ArenaPlan"),
     "BufferSpec": ("loopty.pipeline.arena", "BufferSpec"),
     "CompiledPipeline": ("loopty.pipeline.arena", "CompiledPipeline"),
     "IndexView": ("loopty.pipeline.arena", "IndexView"),
-    "LoopStage": ("loopty.pipeline.arena", "LoopStage"),
-    "Pipeline": ("loopty.pipeline.arena", "Pipeline"),
     "ReshapeView": ("loopty.pipeline.arena", "ReshapeView"),
     "SliceRef": ("loopty.pipeline.arena", "SliceRef"),
-    "Stage": ("loopty.pipeline.arena", "Stage"),
     "SubView": ("loopty.pipeline.arena", "SubView"),
     "TensorView": ("loopty.pipeline.arena", "TensorView"),
     "_binding_target": ("loopty.pipeline.arena", "_binding_target"),
     "_host_c_math_flags": ("loopty.pipeline.arena", "_host_c_math_flags"),
-    "compile_pipeline": ("loopty.pipeline.arena", "compile_pipeline"),
-    "emit_pipeline_c": ("loopty.pipeline.arena", "emit_pipeline_c"),
-    "pipeline_from_program": ("loopty.pipeline.arena", "pipeline_from_program"),
     # conditioning
     "PipelineConditioning": ("loopty.pipeline.conditioning", "PipelineConditioning"),
     "ScaleEdge": ("loopty.pipeline.conditioning", "ScaleEdge"),
@@ -125,8 +119,6 @@ __all__ = [
     "CudaPipelineDriver",
     "DynamicDimHook",
     "IndexView",
-    "LoopStage",
-    "Pipeline",
     "PipelineConditioning",
     "PipelineError",
     "PipelineReport",
@@ -135,7 +127,6 @@ __all__ = [
     "ScaleEdge",
     "SliceRef",
     "SliceReport",
-    "Stage",
     "Step",
     "SubView",
     "TensorView",
@@ -145,16 +136,13 @@ __all__ = [
     "acquire",
     "buffer",
     "check",
-    "compile_pipeline",
     "compile_pipeline_c",
     "compile_pipeline_cuda",
     "compile_pipeline_opencl",
     "compile_pipeline_wasm",
     "copy",
     "emit_cuda_driver",
-    "emit_pipeline_c",
     "emit_wasm_pipeline_driver",
-    "pipeline_from_program",
     "plan_wasm_arena",
     "proved_by_lean",
     "read",
@@ -201,34 +189,16 @@ if TYPE_CHECKING:
         IndexView as IndexView,
     )
     from loopty.pipeline.arena import (
-        LoopStage as LoopStage,
-    )
-    from loopty.pipeline.arena import (
-        Pipeline as Pipeline,
-    )
-    from loopty.pipeline.arena import (
         ReshapeView as ReshapeView,
     )
     from loopty.pipeline.arena import (
         SliceRef as SliceRef,
     )
     from loopty.pipeline.arena import (
-        Stage as Stage,
-    )
-    from loopty.pipeline.arena import (
         SubView as SubView,
     )
     from loopty.pipeline.arena import (
         TensorView as TensorView,
-    )
-    from loopty.pipeline.arena import (
-        compile_pipeline as compile_pipeline,
-    )
-    from loopty.pipeline.arena import (
-        emit_pipeline_c as emit_pipeline_c,
-    )
-    from loopty.pipeline.arena import (
-        pipeline_from_program as pipeline_from_program,
     )
     from loopty.pipeline.conditioning import (
         PipelineConditioning as PipelineConditioning,

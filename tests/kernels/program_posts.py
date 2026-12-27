@@ -9,7 +9,7 @@ from __future__ import annotations
 from lanky import claim
 from lanky.prelude import Fn, Int, Nat, Real
 
-from loopty import Arr, Fin, kernel, program, reduce_sum
+from loopty import Arr, Fin, kernel, reduce_sum
 
 # {{{ integers: decided by isl
 
@@ -28,7 +28,7 @@ def double(y: Arr[Fin[n], Int], z: Arr[Fin[n], Int]):
         z[i] = 2 * y[i]
 
 
-@program
+@kernel
 def steps(x, z) -> all(z[i] == 2 * x[i] + 2 for i in Fin[n]):
     """Two calls through an array the program makes: integers isl reads."""
     y = Arr.zeros_like(x)
@@ -56,7 +56,7 @@ def plus(a: Arr[Fin[n], Real], b: Arr[Fin[n], Real], c: Arr[Fin[n], Real]):
         c[i] = a[i] + b[i]
 
 
-@program
+@kernel
 def tripled(a, c) -> all(c[i] == 3 * a[i] for i in Fin[n]):
     """Reals, so each equation is an atom to isl, and ``ring`` adds them up."""
     b = Arr.zeros_like(a)
@@ -64,21 +64,21 @@ def tripled(a, c) -> all(c[i] == 3 * a[i] for i in Fin[n]):
     plus(a, b, c)
 
 
-@program
+@kernel
 def last_wins(a, b, c) -> all(c[i] == a[i] + b[i] for i in Fin[n]):
     """``c`` written twice: what the first call stored is not what is left."""
     twice(a, c)
     plus(a, b, c)
 
 
-@program
+@kernel
 def first_wins(a, b, c) -> all(c[i] == 2 * a[i] for i in Fin[n]):
     """The same calls, the claim about the first call's store: false."""
     twice(a, c)
     plus(a, b, c)
 
 
-@program
+@kernel
 def misnamed(a, c) -> all(c[i] == 3 * a[i] for i in Fin[m]):
     """A size no kernel it calls names."""
     b = Arr.zeros_like(a)
@@ -137,7 +137,7 @@ def along_b(
                 out[q, k, j] = reduce_sum(A[q, k, b] * v[q, b, j] for b in A.dom[q, k])
 
 
-@program(uses=[two_passes])
+@kernel(uses=[two_passes])
 def dense(A, B, g, out) -> all(
     out[q, k, j]
     == sum(A[q, k, b] * B[q, j, a] * g[q, b, a] for b in Fin[n] for a in Fin[n])
@@ -151,7 +151,7 @@ def dense(A, B, g, out) -> all(
     along_b(A, v, out)
 
 
-@program(uses=[two_passes])
+@kernel(uses=[two_passes])
 def transposed(A, B, g, out) -> all(
     out[q, k, j]
     == sum(A[q, b, k] * B[q, j, a] * g[q, b, a] for b in Fin[n] for a in Fin[n])

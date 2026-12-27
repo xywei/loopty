@@ -12,15 +12,8 @@ from loopty.backends.wasm import (
     emit_wasm_c,
     inspect_wasm_binary,
 )
-from loopty.pipeline import (
-    BufferSpec,
-    IndexView,
-    LoopStage,
-    Pipeline,
-    ReshapeView,
-    Stage,
-    SubView,
-)
+from loopty.pipeline import BufferSpec, IndexView, ReshapeView, SubView
+from loopty.pipeline.arena import LoopStage, Pipeline, Stage
 from loopty.stdlib import ml
 
 

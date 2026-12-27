@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Native scratch allocation and the streamed weighting example."""
 
 from __future__ import annotations
@@ -12,15 +13,15 @@ from benchmarks.fixtures.stable_average import (
 )
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Scratch, Where, kernel
+from loopty import Arr, Fin, Where, kernel
 
 
 @kernel
 def triangular(
     x: Arr[Fin[n], Real],  # noqa: F821
     y: Arr[Fin[n], Real],  # noqa: F821
-    t: Scratch[Where[i : Fin[n], j : Fin[n], j <= i], Real],  # noqa: F821
 ):
+    t: Arr[Where[i : Fin[n], j : Fin[n], j <= i], Real]  # noqa: F821
     for i, j in t.dom:
         t[i, j] = x[j]
     for i in y.dom:
@@ -31,8 +32,8 @@ def triangular(
 def integers(
     x: Arr[Fin[n], Nat],  # noqa: F821
     y: Arr[Fin[n], Nat],  # noqa: F821
-    t: Scratch[Fin[n], Nat],  # noqa: F821
 ):
+    t: Arr[Fin[n], Nat]  # noqa: F821
     for i in t.dom:
         t[i] = x[i]
     for i in y.dom:

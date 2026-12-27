@@ -596,7 +596,7 @@ def _build_passes(along_r, along_s, *, n, ne, nq, stages):
 
 def materialize_rs(schedule, plan, along_r, along_s, *, n, ne, nq):
     """Lower a scoped local plane feeding a private scalar in the two-pass operator."""
-    from loopty import Arr, Schedule, program
+    from loopty import Arr, Schedule, kernel
     from loopty.schedule.storage import StoragePlan, UnsupportedStoragePlan
 
     if not isinstance(plan, StoragePlan) or plan._schedule is not schedule:
@@ -652,7 +652,7 @@ def materialize_rs(schedule, plan, along_r, along_s, *, n, ne, nq):
 
     # Compare the composed source IR, including every call and store. Merely
     # recording the call names would accept a program that overwrites v.
-    @program
+    @kernel
     def expected_pair(Fr, w, Fs, vs):
         v = Arr.zeros_like(w)
         along_r(Fr, w, v)

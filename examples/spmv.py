@@ -63,7 +63,7 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Fn, Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 
 # {{{ the kernels and the claim
 
@@ -114,7 +114,7 @@ def spmv(
         y[r] = reduce_sum(val[r, j] * x[col[r, j]] for j in val.dom[r])
 
 
-@program
+@kernel
 def solve(cnt, col, val, x, y, off):
     """Lay the rows out, then multiply: the composition the ledger records."""
     scan(cnt, off)

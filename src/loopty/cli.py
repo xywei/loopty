@@ -882,9 +882,9 @@ def _idiom_hints(path: Path) -> list[str]:
                         (
                             lineno,
                             f"[idiom] {path.name}:{lineno}: parameter {arg.arg!r} "
-                            "uses deprecated Scratch[...]; declare kernel-local "
-                            "arrays in the body (`name: Arr[...]`) or let Pipeline "
-                            "infer buffers (see `loopty skill` / docs/zen.md).",
+                            "uses retired Scratch[...]; declare kernel-local "
+                            "arrays in the body (`name: Arr[...]`) instead "
+                            "(see `loopty skill` / docs/zen.md).",
                         )
                     )
         elif isinstance(node, ast.Call):
@@ -895,9 +895,9 @@ def _idiom_hints(path: Path) -> list[str]:
                         (
                             lineno,
                             f"[idiom] {path.name}:{lineno}: non-empty entry_glue= "
-                            "detected; compose stages in Pipeline and compile via "
-                            "compile_pipeline / compile_wasm instead of hand-written "
-                            "C glue (see `loopty skill` / docs/zen.md).",
+                            "detected; compose stages in @kernel and compile via "
+                            "Schedule.compile / Schedule.build_aot instead of "
+                            "hand-written C glue (see `loopty skill` / docs/zen.md).",
                         )
                     )
     findings.sort(key=lambda item: (item[0], item[1]))

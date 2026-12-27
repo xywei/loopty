@@ -14,9 +14,7 @@ from loopty import (
     Arr,
     Complex,
     Fin,
-    Pipeline,
     Schedule,
-    Stage,
     decided_facts,
     dims,
     emit_code,
@@ -28,10 +26,10 @@ from loopty.pipeline import (
     CompiledCPipeline,
     CudaPipelineDriver,
     IndexView,
-    LoopStage,
     ReshapeView,
     SubView,
 )
+from loopty.pipeline.arena import LoopStage, Pipeline, Stage
 from loopty.schedule import IllegalCast
 from loopty.schedule.algebraic import join_complex_outputs, split_complex_args
 

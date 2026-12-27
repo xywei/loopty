@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Fin, dims, kernel
-from loopty.pipeline import BufferSpec, Pipeline, Stage, compile_pipeline
+from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.pipeline.expr import eval_dim_expr, parse_dim
 
 n, m = dims("n m")

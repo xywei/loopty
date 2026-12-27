@@ -928,6 +928,7 @@ def tile_waterfall(
         SOURCE_STARTS,
         _build_size_to_dom_expr,
         _discharge_obligations,
+        _format_local_decls,
         _format_param_sig,
         _isl_dim_bounds,
     )
@@ -1022,12 +1023,14 @@ def tile_waterfall(
         )
 
     # 2. Synthesize waterfall @kernel body
+    local_lines = _format_local_decls(scratch_list) if scratch_list else []
     body_lines, hoisted_arrays, emitted = _emit_waterfall_body(
         term, loop_var, strips, dom_lookup, size_lookup, hoist_filter, step
     )
-    sig_str = _format_param_sig(term.params, scratch_list)
+    sig_str = _format_param_sig(term.params)
     head = f"@kernel\ndef {wf_name}(\n{sig_str}\n):\n"
-    source = head + "\n".join(body_lines)
+    all_body = [*local_lines, *body_lines]
+    source = head + "\n".join(all_body)
 
     extra_ns: dict[str, Any] = {}
     fn = getattr(orig_kernel, "fn", None)

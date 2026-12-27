@@ -19,7 +19,6 @@ from loopty import (
     Rows,
     Schedule,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.backends.executor import LoopyExecutor, _compare, agreement, differences
@@ -166,7 +165,7 @@ def fused_ax1(
                 out[b, i, j] = reduce_sum(A1[j, k] * t1[b, i, k] for k in A1.dom[j])
 
 
-@program
+@kernel
 def fused_2d_prog(A0, A1, u, out):
     t1 = Arr.zeros((u.dom.size, 4, 4), dtype=np.float64)
     fused_ax0(A0, u, t1)
@@ -201,7 +200,7 @@ def mp_stage2(
         y[b] = 2.0 * tmp[b]
 
 
-@program
+@kernel
 def mp_two_stage(x, y):
     tmp = Arr.zeros((x.dom.size,), dtype=np.float64)
     mp_stage1(x, tmp)

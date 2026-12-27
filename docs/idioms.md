@@ -193,7 +193,7 @@ device checks on the same live OpenCL buffer more than 3 times emits a one-time
 `PerformanceWarning` (opt out with `checking_once=...` or
 `LOOPTY_NO_PERF_WARNINGS=1`).
 
-For multi-phase `@program` pipelines that need a global barrier between phases,
+For multi-phase `@kernel` compositions that need a global barrier between phases,
 use `launch_plan` from `loopty`:
 
 ```python

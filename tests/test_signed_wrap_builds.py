@@ -8,11 +8,12 @@ import sys
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Int, Pipeline, Schedule, Stage, compile_pipeline, kernel
+from loopty import Arr, Fin, Int, Schedule, kernel
 from loopty.backends import wasm
 from loopty.backends.toolchain import C_FLAGS
 from loopty.math import where
 from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.schedule.guards import Divisible
 from test_gcc_split_loops import OTHER_BUILDS, commands  # noqa: F401 - a fixture
 

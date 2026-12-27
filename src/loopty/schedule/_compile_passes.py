@@ -423,19 +423,39 @@ class _ScheduleCompileMixin:
         explicit_cc: str | None = None,
         strict_soundness: bool | None = None,
         backend: str = "loopy",
+        shape_hints: Mapping[str, int] | None = None,
+        sizes: Mapping[str, int] | None = None,
+        alignment: int | None = None,
     ) -> Any:
         """Compile this schedule into a zero-copy native host C shared library.
 
-        Mirrors :meth:`~loopty.pipeline.Pipeline.compile_c` and
-        :meth:`~loopty.schedule.guards.DispatchSchedule.compile_c`, delegating to
-        :func:`loopty.backends.native_c.compile_native_c` (or automatically to
-        the verified AVX-512 VNNI / AVX2 / ARM64 SDOT Ozaki backend for
-        ``ozaki_slice(..., slice_dtype="int8")`` FP64 GEMM schedules).
+        Delegates to :func:`loopty.backends.native_c.compile_native_c` (or
+        automatically to the multi-stage arena C driver when backed by a
+        multi-stage plan, or the verified AVX-512 VNNI / AVX2 / ARM64 SDOT
+        Ozaki backend for ``ozaki_slice(..., slice_dtype="int8")`` FP64 GEMM
+        schedules).
 
         Pass ``backend="lir"`` to lower the transformed schedule through the
         zero-``loopy`` LIR -> C99 emitter instead of the default ``"loopy"``
         code generator (enforcing the exact same S2 soundness gates).
         """
+        if getattr(self, "_pipeline", None) is not None or (
+            (shape_hints is not None or sizes is not None or alignment is not None)
+            and self._has_multiple_stages()
+        ):
+            pipe = self._to_internal_pipeline(
+                size_hints=shape_hints or sizes,
+                alignment=64 if alignment is None else alignment,
+            )
+            return pipe.compile_c(
+                shape_hints=shape_hints,
+                sizes=sizes,
+                alignment=alignment,
+                opt_level=opt_level,
+                fast_math=bool(fast_math) if fast_math is not None else False,
+                math_policy=math_policy,
+                native=native,
+            )
         import contextlib
 
         from loopty.verify.decided import check_basis, strict
@@ -901,6 +921,7 @@ class _ScheduleCompileMixin:
         tol: float | None = None,
         reduction_len: int | None = None,
         cond_est: float = 1.0,
+        sizes: Mapping[str, int] | None = None,
         per_block_scale: bool = False,
         strict: bool = True,
         error_model: str = "worst_case",
@@ -909,10 +930,59 @@ class _ScheduleCompileMixin:
         """Transform a ``Real``/polymorphic schedule into a checked target precision.
 
         Verifies dynamic-range safety, reduction accumulator width, and Higham
-        mixed-precision error bounds before lowering. Refuses unsafe precision
-        drops with :class:`~loopty.verify.precision.PrecisionBudgetError` when
+        mixed-precision error bounds before lowering. Supports both single-stage
+        and multi-stage schedules (including per-stage mappings like
+        ``{"mha": "fp32", "*": "fp16"}``). Refuses unsafe precision drops with
+        :class:`~loopty.verify.precision.PrecisionBudgetError` when
         ``strict=True``.
         """
+        if getattr(self, "_pipeline", None) is not None:
+            from loopty.verify.precision import transform_pipeline_precision
+
+            new_pipe = transform_pipeline_precision(
+                self._pipeline,
+                spec,
+                accum=accum,
+                bounds=bounds,
+                tol=tol,
+                reduction_len=reduction_len,
+                cond_est=cond_est,
+                sizes=sizes,
+                per_block_scale=per_block_scale,
+                strict=strict,
+                error_model=error_model,  # type: ignore[arg-type]
+                allow_non_ieee=allow_non_ieee,
+            )
+            return self._wrap_internal_pipeline(new_pipe)
+
+        if self._has_multiple_stages() and (
+            isinstance(spec, Mapping)
+            and any(
+                k not in ("*", "default")
+                and k not in {p for p, _ in getattr(self._term, "params", ())}
+                and k not in {t for t, _ in getattr(self._term, "temporaries", ())}
+                for k in spec
+            )
+        ):
+            from loopty.verify.precision import transform_pipeline_precision
+
+            pipe = self._to_internal_pipeline(size_hints=sizes)
+            new_pipe = transform_pipeline_precision(
+                pipe,
+                spec,
+                accum=accum,
+                bounds=bounds,
+                tol=tol,
+                reduction_len=reduction_len,
+                cond_est=cond_est,
+                sizes=sizes,
+                per_block_scale=per_block_scale,
+                strict=strict,
+                error_model=error_model,  # type: ignore[arg-type]
+                allow_non_ieee=allow_non_ieee,
+            )
+            return self._wrap_internal_pipeline(new_pipe)
+
         from loopty.verify.precision import transform_schedule_precision
 
         return transform_schedule_precision(
@@ -1037,6 +1107,10 @@ class _ScheduleCompileMixin:
     def precision_report(self) -> Any:
         """Return the :class:`~loopty.verify.precision.PrecisionReport` for this
         schedule."""
+        if getattr(self, "_pipeline", None) is not None:
+            from loopty.verify.precision import pipeline_precision_report
+
+            return pipeline_precision_report(self._pipeline)
         from loopty.verify.precision import schedule_precision_report
 
         return schedule_precision_report(self)

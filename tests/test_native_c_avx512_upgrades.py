@@ -7,21 +7,9 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-from loopty import (
-    Arr,
-    DType,
-    Fin,
-    Pipeline,
-    Real,
-    Schedule,
-    Stage,
-    compile_pipeline,
-    dims,
-    emit_code,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, DType, Fin, Real, Schedule, dims, emit_code, kernel, reduce_sum
 from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.schedule.guards import All, Divisible
 
 m_d, k_d, n_d = dims("m k n")

@@ -25,7 +25,7 @@ import pytest
 from loopty import Schedule, decided_facts
 from loopty.backends.executor import emit_code
 from loopty.backends.wasm import emit_wasm_c
-from loopty.pipeline import Pipeline, Stage
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.stdlib import ml
 
 ALL_ML_KERNELS = (

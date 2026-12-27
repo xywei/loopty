@@ -24,9 +24,9 @@ class Upstream:
     """The claim that a kernel computes what ``fn`` says the code it mirrors does."""
 
     def __init__(self, kernel: Any, fn: Any, within: float | None = None) -> None:
-        from loopty.ir.kernel import Kernel, Program
+        from loopty.ir.kernel import Kernel
 
-        if not isinstance(kernel, Kernel | Program):
+        if not isinstance(kernel, Kernel):
             raise TypeError(
                 f"@upstream takes the kernel the function is compared with, "
                 f"@upstream(l2p), not {kernel!r}"

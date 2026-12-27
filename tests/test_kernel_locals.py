@@ -7,7 +7,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, kernel, program
+from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends.executor import emit_code
 from loopty.ir.trace import TraceError
 from loopty.math import cosh, sinh
@@ -27,7 +27,7 @@ def scratch(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[j] = pair[j, 0] + pair[j, 1]
 
 
-@program
+@kernel
 def twice(x, y):
     work = Arr.zeros_like(x)
     scratch(x, work)

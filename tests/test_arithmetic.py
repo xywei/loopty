@@ -30,7 +30,7 @@ import pymbolic.primitives as prim
 import pytest
 from lanky.prelude import Bool, Int, Nat, Real
 
-from loopty import Arr, Fin, Schedule, TraceError, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, TraceError, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.backends.lower import LoweringError, numpy_dtype
 from loopty.ir.contract import (
@@ -199,7 +199,7 @@ def test_an_integer_quotient_is_true_division_compiled_too():
     agrees(quotients, lambda: {**scaled(), "m": np.int64(2)})
 
 
-@program
+@kernel
 def halved_twice(k, h):
     """``int_quot`` twice, through an integer array the program makes."""
     g = Arr.zeros_like(k)
@@ -3977,7 +3977,7 @@ def offset_counts(
         y[i] = w[i] + (i - 3) + 0 * c[i]
 
 
-@program
+@kernel
 def checked_then_offset(u, w, y):
     """A checked point, that c holds naturals, and then a call numpy refuses."""
     c = Arr.zeros_like(u, dtype=np.int64)
@@ -3992,7 +3992,7 @@ def as_reals(d: Arr[Fin[n], Nat], z: Arr[Fin[n], Real]):  # noqa: F821
         z[i] = 1.0 * d[i]
 
 
-@program
+@kernel
 def checked_then_unsigned(x, before, u, y):
     c = Arr.zeros_like(x, dtype=np.int64)
     truncated(x, c)
@@ -4022,7 +4022,7 @@ def test_a_data_dependent_refusal_preserves_an_earlier_checkpoint(first):
     assert data["y"].numpy().tolist() == [-7]
 
 
-@program
+@kernel
 def offset_then_checked(u, v, w, y, z):
     """The refused call between two checked points, the second of which fails."""
     c = Arr.zeros_like(u, dtype=np.int64)
@@ -4040,7 +4040,7 @@ def shifted_reals(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):  # noqa: F821
         v[i] = u[i] + 1.0
 
 
-@program
+@kernel
 def refused_then_more(u, v, w, y, z):
     """A call before the checked point, the refused call, and one after it (#176)."""
     shifted_reals(u, v)
@@ -4062,7 +4062,7 @@ def index_after(
         y[i] = i
 
 
-@program
+@kernel
 def checked_then_stored(u, z, y):
     """A checked point, and then a store numpy refuses from ``i = 128``."""
     c = Arr.zeros_like(u, dtype=np.int64)
@@ -4280,7 +4280,7 @@ def test_a_refused_call_after_a_checked_point_keeps_what_ran_before_it() -> None
 def test_a_data_dependent_conversion_keeps_earlier_unconditional_writes() -> None:
     from loopty.verify.refusal import RefusedNatively
 
-    @program
+    @kernel
     def fill_then_convert(x, prior, large, result):
         shifted_reals(x, prior)
         stored_unsigned(large, result)
@@ -4302,7 +4302,7 @@ def test_a_data_dependent_conversion_keeps_earlier_unconditional_writes() -> Non
 def test_unconditional_refusal_preserves_earlier_calls() -> None:
     from loopty.verify.refusal import RefusedNatively
 
-    @program
+    @kernel
     def shifted_then_refused(u, v, w, y, z):
         shifted_reals(u, v)
         runtime_negative(w, y)
@@ -4335,7 +4335,7 @@ def test_unconditional_refusal_preserves_earlier_calls() -> None:
 
 
 def test_an_earlier_checked_point_wins_over_a_failed_allocation() -> None:
-    @program
+    @kernel
     def checked_before_short(u, v, z, later):
         shifted_reals(u, v)
         c = Arr.zeros_like(u, dtype=np.int64)

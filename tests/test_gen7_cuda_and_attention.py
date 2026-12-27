@@ -41,7 +41,6 @@ from loopty import (
     IllegalCast,
     Real,
     Schedule,
-    Scratch,
     emit_code,
     kernel,
     reduce_sum,
@@ -115,9 +114,9 @@ def _dense_fp16_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float16],
     sink: Arr[Fin[2 * nkv], np.float32],
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[2 * nkv], Fin[n], Fin[n], np.float32],
     o: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[d], np.float16],
 ):
+    s: Arr[Fin[nb], Fin[2 * nkv], Fin[n], Fin[n], np.float32]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // 2, j, e] for e in q.dom[b, h, i]

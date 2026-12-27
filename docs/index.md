@@ -2,8 +2,7 @@
 
 **Pythonic HPC**
 
-Write a numerical kernel in Python and run it on NumPy. Then schedule it and compile it
-for a CPU, a GPU or the browser.
+Write a numerical `@kernel` in Python and run it on NumPy. Then transform it with a checked `Schedule` and compile it for a CPU, a GPU, WebAssembly, or an ahead-of-time library via `loopty.aot`.
 
 ## Write, run, schedule, compile
 
@@ -100,7 +99,8 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Can a library function implement this part? | [Replace a scalar expression](implementation.md) |
 | What makes a schedule legal? | [Inspect the evidence](inspect.md) |
 | How fast can this schedule run, and what limits it? | [Roofline, profiler & contracts](roofline.md) |
-| How do I fuse, quantize, or arena-lower a whole pipeline? | [Pipelines & quantization](pipelines-and-quantization.md) |
+| How do I fuse, quantize, slice, or arena-lower a multi-stage `@kernel`? | [Multi-stage schedules & quantization](pipelines-and-quantization.md) |
+| How do I build self-contained `.so`/`.a`/Wasm AOT bundles? | [AOT libraries & peer backends](aot.md) |
 | How do I target NVIDIA CUDA or tensor cores? | [CUDA](cuda.md) |
 | How do I explore alternatives? | [Compose recipes](composing.md) and [use an external search](egraphs.md) |
 | Is there a better formula for this sum or function? | [Mathematical derivations](derive.md) |

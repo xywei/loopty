@@ -148,6 +148,10 @@ class _ScheduleStorageMixin:
         )
         from loopty.schedule.storage import UnsupportedStoragePlan
 
+        if getattr(self, "_pipeline", None) is not None:
+            new_pipe = self._pipeline.fuse_stages(loops, second, name=name)
+            return self._wrap_internal_pipeline(new_pipe)
+
         if getattr(self, "_lir_schedule", None) is not None:
             if second is not None:
                 nxt = self._lir_schedule.fuse_stages(loops, second, name=name)

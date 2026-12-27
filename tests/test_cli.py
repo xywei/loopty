@@ -1475,7 +1475,7 @@ from __future__ import annotations
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 
 
 @kernel
@@ -1492,7 +1492,7 @@ def total(y: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):
         z[i] = y[i] + 1.0
 
 
-@program
+@kernel
 def chain(x, z):
     """Twice x, plus one, through an array of the program's own."""
     y = Arr.zeros_like(x)
@@ -1500,7 +1500,7 @@ def chain(x, z):
     total(y, z)
 
 
-@program
+@kernel
 def peeks(x, z):
     """Reads a cell of its argument, which a program's term cannot have."""
     doubled(x, z)

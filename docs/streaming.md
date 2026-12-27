@@ -152,7 +152,7 @@ states' bounds and distinct writes, and the no-clobber of a contraction.
 ## The scores, the kernel's own
 
 A body-level declaration `s: Arr[...]` declares the scores the kernel's own
-local array (the older parameter form `s: Scratch[...]` is deprecated): the body
+local array: the body
 writes and reads them, and no caller passes them. A native call makes the array;
 the term keeps it with the arrays the kernel makes, so a compiled schedule
 declares it and the run compares the output alone; and the kernel owes that

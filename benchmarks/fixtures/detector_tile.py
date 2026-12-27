@@ -11,7 +11,7 @@ import argparse
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, kernel, program
+from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends.executor import emit_code
 from loopty.pipeline.launches import launch_plan
 from loopty.stdlib.physical import Banks, PitchedRows
@@ -37,7 +37,7 @@ def exchange(buf: Arr[Fin[N * N], Real], out: Arr[Fin[N * N], Real]):
         out[y] = buf[(y % N) * N + y // N]
 
 
-@program
+@kernel
 def transpose(image, out):
     buf = Arr.zeros_like(image)
     stage(image, buf)

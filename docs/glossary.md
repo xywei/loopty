@@ -63,7 +63,7 @@ run on inputs ← build ← generated code
 
 | Term | Meaning |
 | --- | --- |
-| Kernel, program | A `@kernel` defines work over arrays. A `@program` connects calls. One definition can lead to several [device launches](compilation.md). |
+| Kernel | A `@kernel` defines work over arrays or composes sub-`@kernel` calls. One definition can lead to several [device launches](compilation.md). |
 | Trace, term, IR | Tracing runs Python on symbolic arguments to record expressions and statements. A term stores this information in an intermediate representation (IR) the compiler can inspect. |
 | Handle | A Python reference to part of a computation, such as `scale.i` for a loop or `scale.y` for an array. |
 | Lowering | Translating a description into operations closer to what a target can execute. |
