@@ -1028,6 +1028,11 @@ class _ScheduleParallelMixin:
                 inner_names = split_sched._loop_names(
                     loop.inner, f"vectorize({loop!r}, width={width})"
                 )
+                if split_sched._kernel is None:
+                    try:
+                        split_sched._ensure_loopy()
+                    except ImportError:
+                        pass
                 entry = (
                     None
                     if split_sched._kernel is None

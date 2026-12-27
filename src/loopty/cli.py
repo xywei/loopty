@@ -114,11 +114,11 @@ def _name_of(obj: Any) -> str:
 
 
 def _function_parameter(kernel: Any) -> str | None:
-    if not hasattr(kernel, "arg_types"):
-        return None
-    from loopty.ir.calls import takes_a_function
-
     try:
+        if not hasattr(kernel, "arg_types"):
+            return None
+        from loopty.ir.calls import takes_a_function
+
         return takes_a_function(kernel)
     except Exception:  # noqa: BLE001
         return None

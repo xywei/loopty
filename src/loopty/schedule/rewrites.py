@@ -2017,4 +2017,22 @@ def rescheduled(
     return out
 
 
+def _ensure_loopy_base(schedule: Schedule, skip: int) -> Schedule:
+    """Build the eager-``loopy`` base schedule for :meth:`Schedule._ensure_loopy`."""
+    return type(schedule)(
+        schedule._source if skip else schedule._first_source,
+        target=schedule._raw_target,
+        sizes=dict(schedule._sizes),
+        _layouts=dict(schedule._layouts) or None,
+        _term=(
+            schedule._term
+            if skip
+            else (None if schedule._term is schedule._traced else schedule._term)
+        ),
+        _names_from=getattr(schedule, "_names_from", None),
+        _parent_source=getattr(schedule, "_parent_source", None),
+        _force_loopy=True,
+    )
+
+
 # }}}

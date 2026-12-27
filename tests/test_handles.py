@@ -714,4 +714,53 @@ def test_schedule_loop_and_loop_names_reach_expand_reduction_loops() -> None:
         expanded.loop("no_such_loop")
 
 
+def test_schedule_loop_reaches_expand_reduction_zero_and_acc_splits() -> None:
+    """Schedule.loop() and loop_names() reach r_zero, r_acc, and lane_acc splits."""
+
+    @kernel
+    def two_stmt_folded(
+        a: Arr[Fin[n_lanes], Fin[m], Fin[k], Real],  # noqa: F821
+        b: Arr[Fin[k], Fin[n], Real],  # noqa: F821
+        scale: Arr[Fin[n_lanes], Fin[m], Real],  # noqa: F821
+        c: Arr[Fin[n_lanes], Fin[m], Fin[n], Real],  # noqa: F821
+        out: Arr[Fin[n_lanes], Fin[m], Real],  # noqa: F821
+    ):
+        for lane, r in out.dom:
+            out[lane, r] = scale[lane, r]
+            for j in c.dom[lane, r]:
+                c[lane, r, j] = reduce_sum(
+                    a[lane, r, t] * b[t, j] for t in a.dom[lane, r]
+                )
+
+    expanded = Schedule(two_stmt_folded).expand_reduction(
+        two_stmt_folded.c, over=(two_stmt_folded.lane, two_stmt_folded.r)
+    )
+    names = expanded.loop_names()
+    for split_name in ("r_zero", "r_acc", "lane_acc"):
+        assert split_name in names
+        handle = expanded.loop(split_name)
+        assert isinstance(handle, Loop)
+
+    scheduled = expanded.tile(
+        expanded.loop("lane_acc"), expanded.loop("r_acc"), 2, 2
+    ).unroll(expanded.loop("r_zero"), 2)
+    assert "r_acc_outer" in scheduled.loop_names()
+    assert "lane_acc_inner" in scheduled.loop_names()
+    assert isinstance(scheduled.loop("r_acc_outer"), Loop)
+    assert isinstance(scheduled.loop("lane_acc_inner"), Loop)
+
+    fn = scheduled.compile("c")
+    rng = np.random.default_rng(7)
+    a_np = rng.standard_normal((4, 6, 5))
+    b_np = rng.standard_normal((5, 3))
+    sc_np = rng.standard_normal((4, 6))
+    c_np = np.zeros((4, 6, 3))
+    out_np = np.zeros((4, 6))
+    fn(a=a_np, b=b_np, scale=sc_np, c=c_np, out=out_np)
+    np.testing.assert_allclose(
+        c_np, np.einsum("lrt,tj->lrj", a_np, b_np), rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(out_np, sc_np, rtol=1e-12, atol=1e-12)
+
+
 # }}}

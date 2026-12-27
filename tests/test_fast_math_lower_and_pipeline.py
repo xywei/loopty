@@ -354,10 +354,21 @@ def test_pipeline_modularization_and_facade_identity() -> None:
     for i in range(len(sets)):
         for j in range(i + 1, len(sets)):
             assert sets[i].isdisjoint(sets[j])
-    assert set(facade.__all__) == set().union(*sets)
+    retired_public = {
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
+    }
+    assert set(facade.__all__) == set().union(*sets) - retired_public
+    assert not (set(facade.__all__) & retired_public)
 
     for _name, mod in subsystems:
         for sym in mod.__all__:
+            if sym in retired_public:
+                continue
             assert getattr(facade, sym) is getattr(mod, sym)
 
     # Private helpers imported by budget.py and internal callers remain re-exported

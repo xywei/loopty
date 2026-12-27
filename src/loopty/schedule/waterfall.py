@@ -1052,7 +1052,7 @@ def tile_waterfall(
 
     # 4. The strips run what the loop ran, in an order its dependences allow
     made = wf_kernel.term
-    above = SOURCE_STARTS + head.count("\n")
+    above = SOURCE_STARTS + head.count("\n") + len(local_lines)
     record = _strip_record(
         term, made, emitted, loop_var, widths, extent_str, step, above
     )

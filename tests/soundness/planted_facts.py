@@ -651,7 +651,7 @@ NOTHING_TO_REFUTE: dict[str, str] = {
 UNREAD: dict[str, tuple[str, ...]] = {
     "derive/structured.py:_build_evidence": ("derive.exact", "derive.accuracyrescue"),
     "ir/kernel.py:_decided": (),
-    "ir/kernel.py:_postcondition": (),
+    "ir/kernel.py:_composition_postcondition": (),
     "ir/layout.py:_make_facts": (
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
     "verify/reals.py:cited_over_the_reals": (),

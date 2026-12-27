@@ -122,7 +122,7 @@ import loopty
 for mod in ("loopy", "islpy", "pyopencl"):
     assert mod not in sys.modules, f"{mod} eagerly imported"
 required = {
-    "Pipeline", "Stage", "emit_pipeline_c", "compile_pipeline",
+    "Schedule", "kernel",
     "fuse_kernels", "fuse_chain", "FusedKernelResult",
     "UInt4", "Int4", "RowBlockLayout", "LayoutTransform",
 }

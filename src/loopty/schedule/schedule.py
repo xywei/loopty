@@ -525,6 +525,7 @@ class Schedule(
         #: Whether the lowering, dependences and cross-check were read back
         self._cached = kept is not None
         if defer_loopy:
+            self._validate_deferred_lowering()
             cached_lowering = kept.get("lowering") if kept is not None else None
             self._lowering: Any = cached_lowering
             self._kernel: Any = (
@@ -580,7 +581,9 @@ class Schedule(
         self._parallel_reduce_axes: dict[str, frozenset[str]] = {}
         self._parallel_reduce_lanes: dict[tuple[str, int], tuple[str, int]] = {}
         reduction_inames = (
-            self._lowering.reduction_inames if self._lowering is not None else {}
+            self._lowering.reduction_inames
+            if self._lowering is not None
+            else self._plan_reduction_inames(order)
         )
         for stmt in self._term.stmts:
             nesting = _reduction_nesting_of(stmt.expr)
@@ -832,6 +835,127 @@ class Schedule(
         """The size hint given at construction."""
         return dict(self._sizes)
 
+    def _validate_deferred_lowering(self) -> None:
+        """Run fast pure-Term ``LoweringError`` checks while deferring ``loopy``."""
+        import re as _re
+
+        from loopty.ir.domain import Union as _DomainUnion
+
+        seen_ids: dict[str, str] = {}
+        for stmt in self._term.stmts:
+            sid = _re.sub(r"[^0-9A-Za-z_]", "_", stmt.id)
+            if sid in seen_ids:
+                from loopty.backends.lower import LoweringError
+
+                prev = seen_ids[sid]
+                if prev == stmt.id:
+                    raise LoweringError(f"two statements have the id {stmt.id!r}")
+                raise LoweringError(
+                    f"statements {prev!r} and {stmt.id!r} both spell the "
+                    f"instruction id {sid!r}; give the statements ids that "
+                    "stay apart"
+                )
+            seen_ids[sid] = stmt.id
+
+        if self._layouts:
+            arr_types = dict(self._term.array_types)
+            for name, storage in self._layouts.items():
+                if storage != "packed":
+                    continue
+                typ = arr_types.get(name)
+                if typ is None or typ.domain is None:
+                    continue
+                pieces = (
+                    typ.domain.pieces
+                    if isinstance(typ.domain, _DomainUnion)
+                    else (typ.domain,)
+                )
+                for piece in pieces:
+                    if not piece.rows_are_intervals():
+                        from loopty.backends.lower import LoweringError
+
+                        raise LoweringError(
+                            f"{name} of {self._term.name} is stored packed, a row "
+                            f"at a time from its first column, and a row of "
+                            f"{piece} is not an interval for every size: a "
+                            "constraint with a remainder or a floor division "
+                            "skips columns inside a row. Store it boxed."
+                        )
+
+        reflected = getattr(self._term, "reflected", ())
+        if reflected:
+            written_arrs = {stmt.assignee.array for stmt in self._term.stmts}
+            if written_arrs:
+                from loopty.ir.calls import _arrays_read as _expr_arrays_read
+
+                for _name, expr in reflected:
+                    if _expr_arrays_read(expr) & written_arrs:
+                        _lower.lower_generic(
+                            self._term, self._raw_target, self._layouts
+                        )
+                        return
+
+    def _plan_reduction_inames(
+        self, order: Sequence[str]
+    ) -> dict[str, tuple[str, ...]]:
+        """Mirror ``_Builder._plan_in`` reduction iname disambiguation without loopy."""
+        taken: set[str] = (
+            set(order)
+            | set(self._term.sizes)
+            | {name for name, _ in self._term.params}
+            | set(dict(self._term.stored_counts))
+            | set(dict(self._term.temporaries))
+            | set(dict(self._term.tables))
+            | {iname for stmt in self._term.stmts for iname in stmt.inames}
+            | {symbol for symbol, _ in self._term.reflected}
+        )
+        for stmt in self._term.stmts:
+            for reduction, _enclosing in _reduction_nesting_of(stmt.expr):
+                taken |= set(reduction.inames)
+        owner: dict[str, str] = {}
+        for stmt in self._term.stmts:
+            for iname in stmt.inames:
+                owner.setdefault(iname, stmt.id)
+        out: dict[str, tuple[str, ...]] = {}
+        for stmt in self._term.stmts:
+            seen: dict[tuple[str, ...], list[tuple[Any, tuple[str, ...]]]] = {}
+            nesting = _reduction_nesting_of(stmt.expr)
+            for position, (reduction, _enclosing) in enumerate(nesting):
+                names = tuple(reduction.inames)
+                dom = reduction.domain
+                known = seen.setdefault(names, [])
+                chosen: tuple[str, ...] | None = None
+                if all(owner.get(name, stmt.id) == stmt.id for name in names):
+                    for other_dom, allocated in known:
+                        if dom == other_dom:
+                            chosen = allocated
+                            break
+                    if chosen is None and not any(name in owner for name in names):
+                        chosen = names
+                else:
+                    for other_dom, allocated in known:
+                        if allocated != names and dom == other_dom:
+                            chosen = allocated
+                            break
+                if chosen is None:
+                    fresh_list: list[str] = []
+                    for stem in names:
+                        suffix = 0
+                        cand = f"{stem}_{suffix}"
+                        while cand in taken:
+                            suffix += 1
+                            cand = f"{stem}_{suffix}"
+                        taken.add(cand)
+                        fresh_list.append(cand)
+                    chosen = tuple(fresh_list)
+                if not any(allocated == chosen for _other, allocated in known):
+                    known.append((dom, chosen))
+                for name in chosen:
+                    owner.setdefault(name, stmt.id)
+                    taken.add(name)
+                out[f"{stmt.id}:{position}"] = chosen
+        return out
+
     def _ensure_loopy(self) -> None:
         """Lazily materialize the ``loopy`` lowering/kernel when needed."""
         if self._lowering is not None:
@@ -854,22 +978,15 @@ class Schedule(
             if self._gone:
                 self._drop_unseen_zeros_from_kernel()
             return
+        from loopty.schedule import rewrites as _rewrites
+
         tok = _FORCE_LOOPY_CTX.set(True)
         try:
-            base = Schedule(
-                self._source if skip else self._first_source,
-                target=self._raw_target,
-                sizes=dict(self._sizes),
-                _layouts=dict(self._layouts) or None,
-                _term=(
-                    self._term
-                    if skip
-                    else (None if self._term is self._traced else self._term)
-                ),
-                _names_from=getattr(self, "_names_from", None),
-                _parent_source=getattr(self, "_parent_source", None),
-                _force_loopy=True,
-            )
+            base = _rewrites._ensure_loopy_base(self, skip)
+            if self.__dict__.get("_blocks") is not None:
+                base._blocks = self._blocks
+                base._walk = self.__dict__.get("_walk")
+                base._sums_loops(base._blocks, base._walk)
             for binder, loop in self.__dict__.get("_expanded_aliases", ()):
                 if loop in base._order:
                     base._loops.setdefault((binder, None, ()), (loop,))
@@ -901,6 +1018,8 @@ class Schedule(
         """Remove eliminated unseen-zero insns from a materialized kernel."""
         if not self._gone or self._lowering is None or self._kernel is None:
             return
+        from loopty.verify.named import domains_of, with_domains
+
         ids = self._lowering.insn_ids
         removed = {ids[stmt_id] for stmt_id in self._gone if stmt_id in ids}
         if not removed:
@@ -919,23 +1038,6 @@ class Schedule(
         ]
         used = {loop for insn in kept_insns for loop in insn.within_inames}
         unused = loops - used
-        domains = (
-            [
-                domain.project_out_except(
-                    [
-                        name
-                        for name in domain.get_var_names(isl.dim_type.set)
-                        if name not in unused
-                    ],
-                    [isl.dim_type.set],
-                )
-                if unused.intersection(domain.get_var_names(isl.dim_type.set))
-                else domain
-                for domain in entry.domains
-            ]
-            if unused
-            else entry.domains
-        )
         loop_priority = (
             frozenset(
                 cleaned
@@ -948,9 +1050,23 @@ class Schedule(
             if unused
             else entry.loop_priority
         )
+        if unused:
+            new_domains = [
+                domain.project_out_except(
+                    [
+                        name
+                        for name in domain.get_var_names(isl.dim_type.set)
+                        if name not in unused
+                    ],
+                    [isl.dim_type.set],
+                )
+                if unused.intersection(domain.get_var_names(isl.dim_type.set))
+                else domain
+                for domain in domains_of(entry)
+            ]
+            entry = with_domains(entry, new_domains)
         entry = entry.copy(
             instructions=kept_insns,
-            domains=domains,
             loop_priority=loop_priority,
         )
         self._kernel = self._kernel.with_kernel(entry)

@@ -7,7 +7,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, kernel
+from loopty import Arr, Fin, Schedule, kernel, scope
 from loopty.backends.executor import emit_code
 from loopty.ir.trace import TraceError
 from loopty.math import cosh, sinh
@@ -42,7 +42,7 @@ def test_scratch_is_per_invocation_and_fresh_for_each_call(function, power):
     assert len(set(names)) == len(names) == (2 if function is scratch else 5)
     assert {name + ".zeros" for name in names} <= {stmt.id for stmt in term.stmts}
     if function is twice:
-        assert twice.scratch[0].work != twice.scratch[1].work
+        assert scope(twice).scratch[0].work != scope(twice).scratch[1].work
     run = Schedule(function).compiled()
     for n in (7, 4, 7):
         x = np.arange(1.0, n + 1.0)

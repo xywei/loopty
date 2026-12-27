@@ -124,58 +124,49 @@ def _check_schedule_soundness(
     certify: bool,
 ) -> None:
     """Enforce S2 ``check_basis``, ``proof_gate``, and optional L2 ``certify()``."""
-    from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
     from loopty.verify.decided import check_basis, known_facts
 
-    _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
-    try:
-        basis = check_basis(
-            schedule,
-            checked_by_calls=checked_by_calls,
-            strict_soundness=strict_soundness,
+    basis = check_basis(
+        schedule,
+        checked_by_calls=checked_by_calls,
+        strict_soundness=strict_soundness,
+    )
+    from lanky.ledger import Status
+
+    refuted_open = [f for f in basis.open if f.status is Status.REFUTED]
+    if refuted_open:
+        first = refuted_open[0]
+        kind_note = (
+            "out-of-bounds array access"
+            if first.kind == "in-bounds"
+            else first.kind
         )
-        from lanky.ledger import Status
+        raise ValueError(
+            f"Refused LIR lowering for {basis.name!r}: {kind_note} "
+            f"({first.statement}; {first.id})"
+        )
 
-        refuted_open = [f for f in basis.open if f.status is Status.REFUTED]
-        if refuted_open:
-            first = refuted_open[0]
-            kind_note = (
-                "out-of-bounds array access"
-                if first.kind == "in-bounds"
-                else first.kind
-            )
+    if hasattr(schedule, "facts") and callable(schedule.facts):
+        from loopty.ir.term import Term
+        from loopty.verify.proof_gate import proof_gate
+
+        raw_traced = getattr(schedule, "_traced", None)
+        traced = (
+            raw_traced
+            if isinstance(raw_traced, Term)
+            else getattr(schedule, "term", None)
+        )
+        assumed = tuple(getattr(schedule, "_assumptions", ()) or ())
+        baseline = known_facts(traced, assumed) if isinstance(traced, Term) else ()
+        reason, weakest, _facts = proof_gate(
+            schedule, baseline, minimum=minimum_proof
+        )
+        if reason is not None:
+            name = getattr(getattr(schedule, "term", None), "name", repr(schedule))
             raise ValueError(
-                f"Refused LIR lowering for {basis.name!r}: {kind_note} "
-                f"({first.statement}; {first.id})"
+                f"proof_gate refused LIR lowering for {name!r} "
+                f"(weakest={weakest}): {reason}"
             )
-
-        if hasattr(schedule, "facts") and callable(schedule.facts):
-            from loopty.ir.term import Term
-            from loopty.verify.proof_gate import proof_gate
-
-            raw_traced = getattr(schedule, "_traced", None)
-            traced = (
-                raw_traced
-                if isinstance(raw_traced, Term)
-                else getattr(schedule, "term", None)
-            )
-            assumed = tuple(getattr(schedule, "_assumptions", ()) or ())
-            baseline = (
-                known_facts(traced, assumed) if isinstance(traced, Term) else ()
-            )
-            reason, weakest, _facts = proof_gate(
-                schedule, baseline, minimum=minimum_proof
-            )
-            if reason is not None:
-                name = getattr(
-                    getattr(schedule, "term", None), "name", repr(schedule)
-                )
-                raise ValueError(
-                    f"proof_gate refused LIR lowering for {name!r} "
-                    f"(weakest={weakest}): {reason}"
-                )
-    finally:
-        _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
 
     if certify:
         if not hasattr(schedule, "certify") or not callable(schedule.certify):
