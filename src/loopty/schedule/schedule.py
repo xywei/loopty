@@ -242,6 +242,9 @@ else:
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 _FORCE_LOOPY_CTX: ContextVar[bool] = ContextVar("_loopty_force_loopy", default=False)
+_SKIP_LOOPY_BUILDABLE_CTX: ContextVar[bool] = ContextVar(
+    "_loopty_skip_loopy_buildable", default=False
+)
 
 
 def _plain(expr: Any) -> Any:
@@ -833,7 +836,13 @@ class Schedule(
         """Lazily materialize the ``loopy`` lowering/kernel when needed."""
         if self._lowering is not None:
             return
-        if not self._steps:
+        skip = max(
+            self.__dict__.get("_term_steps", 0),
+            self.__dict__.get("_source_steps", 0),
+        )
+        replay_steps = self._steps[skip:]
+        replay_at = self._steps_at[skip:]
+        if not replay_steps:
             lowering = _lower.lower_generic(
                 self._term, self._raw_target, self._layouts
             )
@@ -848,16 +857,31 @@ class Schedule(
         tok = _FORCE_LOOPY_CTX.set(True)
         try:
             base = Schedule(
-                self._first_source,
+                self._source if skip else self._first_source,
                 target=self._raw_target,
                 sizes=dict(self._sizes),
                 _layouts=dict(self._layouts) or None,
-                _term=None if self._term is self._traced else self._term,
+                _term=(
+                    self._term
+                    if skip
+                    else (None if self._term is self._traced else self._term)
+                ),
                 _names_from=getattr(self, "_names_from", None),
                 _parent_source=getattr(self, "_parent_source", None),
                 _force_loopy=True,
             )
-            rebuilt = _replaying(base, self._steps, self._steps_at)
+            for binder, loop in self.__dict__.get("_expanded_aliases", ()):
+                if loop in base._order:
+                    base._loops.setdefault((binder, None, ()), (loop,))
+            if skip:
+                for loop_name in base._order:
+                    base._loops.setdefault((None, loop_name, ()), (loop_name,))
+                for key, val in self._loops.items():
+                    if isinstance(val, tuple) and all(
+                        name in base._order for name in val
+                    ):
+                        base._loops.setdefault(key, val)
+            rebuilt = _replaying(base, replay_steps, replay_at)
         finally:
             _FORCE_LOOPY_CTX.reset(tok)
         self._lowering = rebuilt._lowering
@@ -865,6 +889,13 @@ class Schedule(
         self._code = rebuilt._code
         self._code_origin = rebuilt._code_origin
         self._strides = dict(rebuilt._strides)
+        rebuilt._ensure_buildable()
+        self._buildable_pending = None
+        self._unbuildable = rebuilt._unbuildable
+        self._unbuildable_step = rebuilt._unbuildable_step
+        kept = [f for f in self._facts if f.kind != "buildable"]
+        rebuilt_bf = [f for f in rebuilt._facts if f.kind == "buildable"]
+        self._facts = (*kept, *rebuilt_bf)
 
     def _drop_unseen_zeros_from_kernel(self) -> None:
         """Remove eliminated unseen-zero insns from a materialized kernel."""
@@ -1027,6 +1058,15 @@ class Schedule(
     @property
     def buildable(self) -> tuple[bool, str]:
         """Can this target generate code for this schedule, and if not, why not?"""
+        if (
+            not self._is_lir_backed()
+            and not self._is_pipeline_backed()
+            and self._lowering is None
+        ):
+            try:
+                self._ensure_loopy()
+            except ImportError:
+                pass
         self._ensure_buildable()
         reason = self._unbuildable or self._exact_in_float32()
         return (reason is None, reason or "")
@@ -1034,6 +1074,15 @@ class Schedule(
     @property
     def unbuildable_step(self) -> str | None:
         """The exact step in :attr:`history` that flipped ``buildable`` to ``False``."""
+        if (
+            not self._is_lir_backed()
+            and not self._is_pipeline_backed()
+            and self._lowering is None
+        ):
+            try:
+                self._ensure_loopy()
+            except ImportError:
+                pass
         self._ensure_buildable()
         return self._unbuildable_step
 

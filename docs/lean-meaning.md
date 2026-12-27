@@ -250,6 +250,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | --- | --- | --- |
 | `affine` | certified | for all sizes |
 | `alias_scratchpads` | tested only | it puts values in other cells |
+| `apply_preset` | tested only | it applies a preset of schedule and LIR steps; individual loop steps are certified when enabled |
 | `assume` | certified | what is assumed is a premise of the theorem |
 | `atomic` | certified | concurrent updates of one sum cell: Lean-proved in exact arithmetic |
 | `auto_tile` | certified | as the `split`, `tile`, `parallel` and `simd` it takes; not where it takes `pack` |
@@ -257,12 +258,16 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `beside` | tested only | it runs calls at the same time in groups of their own |
 | `cache_local` | tested only | it puts values in other cells |
 | `cache_private` | tested only | it puts values in other cells |
+| `chunk_ragged` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
 | `contract` | certified | Lean-proved value flow and no-clobber on contracted scratch cells for all sizes |
+| `equilibrate_edges` | tested only | it rescales inter-stage buffers and tables across a multi-stage schedule |
 | `expand_reduction` | certified | a sum added to what is there is regrouped: exact arithmetic |
 | `fast_path` | tested only | it makes several programs and a check that chooses one |
+| `fission` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
 | `fold_symmetric` | tested only | it computes with other operations |
 | `fuse` | certified | the zeros of an array that no read sees are left out |
 | `fuse_stages` | certified | as `fuse` and `contract`; not where a parallel loop wraps private contracted storage or `alias_shared` |
+| `hoist_invariant` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
 | `implement` | tested only | it computes with other operations |
 | `interchange` | certified | a sum whose terms change places: exact arithmetic |
 | `materialize` | tested only | it puts values in other cells |
@@ -270,13 +275,18 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `offset` | tested only | it computes with other operations; compared within a bound |
 | `on_groups` | certified | without barriers |
 | `on_items` | certified | without barriers |
+| `on_region` | tested only | it transforms a named region inside an enclosing LIR loop nest |
+| `optimize_lir` | tested only | it optimizes lowered LIR instructions outside the Lean syntax |
 | `pack` | tested only | it puts values in other cells |
 | `parallel` | certified | without barriers |
 | `parallel_for` | certified | as `split`, `on_groups` and `on_items`; not where the size is chosen at the launch |
 | `parallel_reduce` | tested only | it adds up the parts of a sum on their own |
+| `parallelize_disjoint` | tested only | it parallelizes an enclosing LIR loop under a Lanky disjointness contract |
 | `precision` | tested only | it computes with other types |
 | `precompute` | tested only | it computes with other operations |
 | `prioritize` | certified | as `interchange` |
+| `propagate_layouts` | tested only | it puts values in other cells across a multi-stage schedule |
+| `prune_dead_slices` | tested only | it leaves out slices that no output needs across a multi-stage schedule |
 | `quantize` | tested only | it computes with other operations; compared within a bound |
 | `quantize_storage` | tested only | it computes with other operations, on rounded numbers |
 | `realize` | tested only | it computes with other operations |
@@ -294,6 +304,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `split` | certified | not of a sum that is not written out |
 | `split_complex` | tested only | it puts values in other cells, and computes them with other operations |
 | `split_reduce` | tested only | it adds up the parts of a sum on their own |
+| `stage_gather` | tested only | it stages indirect loads inside an enclosing LIR loop nest |
 | `substitute` | tested only | it computes with other operations |
 | `swizzle_local` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
 | `tabulate` | tested only | it computes with other operations; compared within a bound |

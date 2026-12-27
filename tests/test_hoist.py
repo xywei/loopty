@@ -429,6 +429,7 @@ def test_the_steps_transform_and_check_the_kernel_as_lowered() -> None:
     # The temporaries are in the code a schedule generates, after its steps,
     # and nowhere a step or a fact looks.
     schedule = Schedule(taylor).split(taylor.i, 4)
+    schedule._ensure_loopy()
     assert "invariant_0" not in schedule._kernel.default_entrypoint.temporary_variables
     entry = schedule.kernel.default_entrypoint
     assert "invariant_0" in entry.temporary_variables

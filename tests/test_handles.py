@@ -672,4 +672,46 @@ def test_the_steps_and_the_facts_name_loops_and_arrays_by_their_paths() -> None:
     )
 
 
+def test_schedule_loop_and_loop_names_reach_expand_reduction_loops() -> None:
+    """Public Schedule.loop(name) and loop_names() reach transform-created loops."""
+
+    @kernel
+    def matmul(
+        a: Arr[Fin[m], Fin[k], Real],  # noqa: F821
+        b: Arr[Fin[k], Fin[n], Real],  # noqa: F821
+        c: Arr[Fin[m], Fin[n], Real],  # noqa: F821
+    ):
+        for i, j in c.dom:
+            c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[i])
+
+    expanded = Schedule(matmul).expand_reduction(matmul.c)
+    names = expanded.loop_names()
+    assert "i" in names and "j" in names and "r" in names
+    assert any(n.endswith("_zero") for n in names)
+    zero_loop = next(n for n in names if n.endswith("_zero"))
+    assert isinstance(expanded.loop(zero_loop), Loop)
+
+    # Tile and unroll using public Schedule.loop(...) without touching _handle_of.
+    tiled = (
+        expanded.tile(expanded.loop("i"), expanded.loop("j"), 2, 2)
+        .unroll(expanded.loop("r"), 2)
+    )
+    assert "i_outer" in tiled.loop_names()
+    assert "r_inner" in tiled.loop_names()
+    assert isinstance(tiled.loop("i_outer"), Loop)
+
+    fn = tiled.compile("c")
+    rng = np.random.default_rng(0)
+    a_np = rng.standard_normal((6, 4))
+    b_np = rng.standard_normal((4, 6))
+    c_np = np.zeros((6, 6))
+    fn(a=a_np, b=b_np, c=c_np)
+    np.testing.assert_allclose(c_np, a_np @ b_np, rtol=1e-12, atol=1e-12)
+
+    with pytest.raises(
+        ValueError, match="unknown loop 'no_such_loop'.*available loops"
+    ):
+        expanded.loop("no_such_loop")
+
+
 # }}}

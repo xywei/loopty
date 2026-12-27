@@ -894,7 +894,19 @@ class _ScheduleWitnessMixin:
     def facts(self) -> tuple:
         """Facts of the steps taken so far: term steps' rows, casts', and precision."""
         from loopty.ir.packing import place_fact
+        from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
 
+        if (
+            not _SKIP_LOOPY_BUILDABLE_CTX.get()
+            and not self._is_lir_backed()
+            and not self._is_pipeline_backed()
+            and self._lowering is None
+            and (self._steps or self.__dict__.get("_buildable_pending") is not None)
+        ):
+            try:
+                self._ensure_loopy()
+            except ImportError:
+                pass
         self._ensure_buildable()
         steps = (
             *self.__dict__.get("_rewrites", ()),

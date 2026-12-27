@@ -804,11 +804,17 @@ class _ScheduleParallelMixin:
                 "forc",
             }
         )
+        if (
+            self._lowering is None
+            and any(value not in _ZERO_LOOPY_TAGS for value in inames.values())
+        ):
+            try:
+                self._ensure_loopy()
+                draft.kernel = self._kernel
+            except ImportError:
+                pass
         for name, value in inames.items():
-            if draft.kernel is None and (
-                value in _ZERO_LOOPY_TAGS
-                or value.startswith(("g.", "l."))
-            ):
+            if draft.kernel is None and value in _ZERO_LOOPY_TAGS:
                 continue
             try:
                 _loopy_tag(value)

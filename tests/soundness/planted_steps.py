@@ -419,11 +419,16 @@ _READS = "it reads the schedule and changes no kernel"
 NO_BUG_TO_PLANT: dict[str, str] = {
     **dict.fromkeys(
         (
-            "artifact_facts", "cross_check",
-            "example", "explain", "fact_id", "facts", "listing",
-            "minimal_order", "precision_report", "profile", "prove_value",
-            "roofline", "scheduled_facts", "storage_facts", "strict_soundness",
-            "suggest_optimizations", "waive",
+            "arena_plan", "artifact_facts", "audit_conditioning", "build_aot",
+            "compile_cuda", "compile_opencl", "compile_wasm",
+            "conditioning_report", "cross_check", "emit_c", "emit_cuda_driver",
+            "example", "explain", "fact_id", "facts", "fit_budget", "listing",
+            "loop", "loop_names", "minimal_order", "precision_report",
+            "profile", "prove_value",
+            "region", "region_lineage", "regions", "roofline",
+            "scheduled_facts", "show_regions", "storage_facts",
+            "strict_soundness", "suggest_optimizations", "to_aot_spec",
+            "waive", "wasm_arena_layout",
         ),
         _READS,
     ),
@@ -436,8 +441,22 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
     "distribute_mpi": "it wraps an unchanged schedule in an MPI runtime; "
     "test_mpi_distributed checks partition and overlap refusals",
+    "overlap_mpi_halo": "it wraps a compiled schedule in an overlapped MPI halo "
+    "runtime; test_mpi_distributed and test_mpi_halo_soundness_992 check refusals",
     "launch": "it needs a device, and builds what compiled builds",
     "store": "it changes no kernel; test_quantize_storage compares what it rounds",
+    **dict.fromkeys(
+        (
+            "chunk_ragged", "fission", "hoist_invariant", "on_region",
+            "optimize_lir", "parallelize_disjoint", "stage_gather",
+        ),
+        "it transforms enclosing LIR regions under Lanky/ISL legality checks; "
+        "test_lir_schedule.py and test_u2a_unified_kernel_and_regions.py test refusals",
+    ),
+    **dict.fromkeys(
+        ("equilibrate_edges", "propagate_layouts", "prune_dead_slices"),
+        "it transforms multi-stage schedules; multi-stage test suites check refusals",
+    ),
 }
 
 #: Bugs of the table that are taken today, with the issue.
