@@ -899,6 +899,7 @@ class Schedule(
         self, order: Sequence[str]
     ) -> dict[str, tuple[str, ...]]:
         """Mirror ``_Builder._plan_in`` reduction iname disambiguation without loopy."""
+        from loopty.ir.description import fast_init_args as _fast_init_args
         from loopty.ir.term import Access as _TermAccess
         from loopty.ir.term import Reduction as _TermReduction
 
@@ -916,6 +917,46 @@ class Schedule(
             for reduction, _enclosing in _reduction_nesting_of(stmt.expr):
                 taken |= set(reduction.inames)
 
+        def _expr_key(node: Any) -> Any:
+            if node is None or isinstance(node, bool | int | float | str | bytes):
+                return (type(node).__name__, node)
+            if isinstance(node, _TermAccess):
+                return (
+                    "Access",
+                    node.array,
+                    tuple(_expr_key(idx) for idx in node.indices),
+                )
+            if isinstance(node, _TermReduction):
+                return (
+                    "Reduction",
+                    node.op,
+                    node.exactness,
+                    tuple(node.inames),
+                    node.unnarrowed,
+                    str(node.domain),
+                    _expr_key(node.body),
+                )
+            if isinstance(node, prim.Variable):
+                return ("Var", node.name)
+            if isinstance(node, prim.ExpressionNode):
+                return (
+                    type(node).__qualname__,
+                    tuple(_expr_key(arg) for arg in _fast_init_args(node)),
+                )
+            if isinstance(node, tuple | list):
+                return (type(node).__name__, tuple(_expr_key(item) for item in node))
+            if isinstance(node, isl.Set):
+                return ("isl.Set", str(node))
+            if dataclasses.is_dataclass(node) and not isinstance(node, type):
+                return (
+                    type(node).__qualname__,
+                    tuple(
+                        _expr_key(getattr(node, f.name))
+                        for f in dataclasses.fields(node)
+                    ),
+                )
+            return ("other", type(node).__qualname__, repr(node))
+
         def _reads_of(node: Any) -> set[str]:
             reads: set[str] = set()
             stack: list[Any] = [node]
@@ -931,23 +972,7 @@ class Schedule(
                         reads.add(cur.aggregate.name)
                     stack.append(cur.index)
                 elif isinstance(cur, prim.ExpressionNode):
-                    stack.extend(getattr(cur, "children", ()))
-                    for attr in (
-                        "child",
-                        "left",
-                        "right",
-                        "condition",
-                        "then",
-                        "else_",
-                        "parameters",
-                        "numerator",
-                        "denominator",
-                        "base",
-                        "exponent",
-                    ):
-                        val = getattr(cur, attr, None)
-                        if val is not None:
-                            stack.append(val)
+                    stack.extend(_fast_init_args(cur))
                 elif isinstance(cur, tuple | list):
                     stack.extend(cur)
             return reads
@@ -963,7 +988,7 @@ class Schedule(
         for stmt in self._term.stmts:
             seen: dict[tuple[str, ...], list[tuple[Any, tuple[str, ...]]]] = {}
             nesting = _reduction_nesting_of(stmt.expr)
-            reused_roots: dict[int, tuple[str, ...]] = {}
+            guard_key = _expr_key(stmt.guard)
             for position, (reduction, enclosing) in enumerate(nesting):
                 names = tuple(reduction.inames)
                 dom = reduction.domain
@@ -972,14 +997,14 @@ class Schedule(
                     reduction.exactness,
                     names,
                     reduction.unnarrowed,
-                    str(reduction.body),
+                    _expr_key(reduction.body),
                 )
                 chosen: tuple[str, ...] | None = None
                 if not enclosing and reduction.op not in ("argmin", "argmax"):
                     for (
                         a_inames,
                         a_sdom,
-                        a_guard,
+                        a_guard_key,
                         a_sig,
                         a_rdom,
                         _a_reads,
@@ -988,12 +1013,11 @@ class Schedule(
                         if (
                             a_inames == stmt.inames
                             and a_sdom == stmt.domain
-                            and a_guard == stmt.guard
+                            and a_guard_key == guard_key
                             and a_sig == red_sig
                             and a_rdom == dom
                         ):
                             chosen = a_alloc
-                            reused_roots[position] = a_alloc
                             break
                 if chosen is None:
                     known = seen.setdefault(names, [])
@@ -1030,7 +1054,7 @@ class Schedule(
                             (
                                 stmt.inames,
                                 stmt.domain,
-                                stmt.guard,
+                                guard_key,
                                 red_sig,
                                 dom,
                                 frozenset(_reads_of(reduction)),
