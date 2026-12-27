@@ -253,7 +253,9 @@ class _ScheduleParallelMixin:
         pos = int(pos_str)
         stmt = next((s for s in self._term.stmts if s.id == stmt_id), None)
         if stmt is not None:
-            nesting = _lower._reduction_nesting(stmt.expr)
+            from loopty.schedule.records import _reduction_nesting_of
+
+            nesting = _reduction_nesting_of(stmt.expr)
             if pos < len(nesting):
                 red_op = nesting[pos][0].op
                 if red_op != "sum":
@@ -788,7 +790,26 @@ class _ScheduleParallelMixin:
                     )
                 inames[name] = value
                 given.setdefault(name, handle)
+        _ZERO_LOOPY_TAGS = frozenset(
+            {
+                "threads",
+                "lanes",
+                "unr",
+                "unr_hint",
+                "vec",
+                "c_vec",
+                "omp_simd",
+                "ilp",
+                "ilp.seq",
+                "forc",
+            }
+        )
         for name, value in inames.items():
+            if draft.kernel is None and (
+                value in _ZERO_LOOPY_TAGS
+                or value.startswith(("g.", "l."))
+            ):
+                continue
             try:
                 _loopy_tag(value)
             except ValueError as exc:
@@ -866,55 +887,60 @@ class _ScheduleParallelMixin:
                 draft.tags, self._iname_origin, text, recipe=recipe
             )
         # the zeros of an array the program makes go where it is stored
-        zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
-        draft.tags.update(zeros)
-        if draft.parallel_reduce_temps:
-            from loopy.kernel.data import LocalInameTag
+        if draft.kernel is not None and self._lowering is not None:
+            zeros = _zeros_tags(draft, self._term, self._lowering.insn_ids)
+            draft.tags.update(zeros)
+            if draft.parallel_reduce_temps:
+                from loopy.kernel.data import LocalInameTag
 
-            from loopty.backends.backend import privatize_parallel_reduce_temps
+                from loopty.backends.backend import privatize_parallel_reduce_temps
 
-            for name, value in inames.items():
-                if isinstance(_loopy_tag(value), LocalInameTag):
+                for name, value in inames.items():
+                    if isinstance(_loopy_tag(value), LocalInameTag):
+                        draft.kernel = _transformed(
+                            draft.kernel,
+                            privatize_parallel_reduce_temps,
+                            name,
+                            draft.parallel_reduce_temps,
+                        )
+            draft.kernel = _transformed(
+                draft.kernel,
+                lp.tag_inames,
+                {
+                    name: _loopy_tag(value) if value in _HOST_TAGS else value
+                    for name, value in {**dict(inames), **zeros}.items()
+                },
+            )
+            if any(value in _HOST_TAGS for value in inames.values()):
+                draft.kernel = _transformed(draft.kernel, _lower.with_host_flags)
+            if (
+                draft.target in _C_TARGETS
+                and draft.atomic
+                and any(value == "threads" for value in inames.values())
+            ):
+                reordered_any = False
+                for array in sorted(draft.atomic):
+                    updates = [
+                        stmt
+                        for stmt in self._term.stmts
+                        if stmt.assignee.array == array and stmt.exactness is not None
+                    ]
+                    ids = {self._lowering.insn_ids[stmt.id] for stmt in updates}
                     draft.kernel = _transformed(
-                        draft.kernel,
-                        privatize_parallel_reduce_temps,
-                        name,
-                        draft.parallel_reduce_temps,
+                        draft.kernel, _atomic_kernel, array, ids
                     )
-        draft.kernel = _transformed(
-            draft.kernel,
-            lp.tag_inames,
-            {
-                name: _loopy_tag(value) if value in _HOST_TAGS else value
-                for name, value in {**dict(inames), **zeros}.items()
-            },
-        )
-        if any(value in _HOST_TAGS for value in inames.values()):
-            draft.kernel = _transformed(draft.kernel, _lower.with_host_flags)
-        if (
-            draft.target in _C_TARGETS
-            and draft.atomic
-            and any(value == "threads" for value in inames.values())
-        ):
-            reordered_any = False
-            for array in sorted(draft.atomic):
-                updates = [
-                    stmt
-                    for stmt in self._term.stmts
-                    if stmt.assignee.array == array and stmt.exactness is not None
-                ]
-                ids = {self._lowering.insn_ids[stmt.id] for stmt in updates}
-                draft.kernel = _transformed(draft.kernel, _atomic_kernel, array, ids)
-                if len(updates) > 1:
-                    reordered_any = True
-            if reordered_any and draft.kernel is not None:
-                draft.kernel = self._ordered_by_dependences(draft)
-        draft.kernel = _transformed(
-            draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
-        )
-        if any(value == "c_vec" or value.split(".")[0] in ("ilp", "vec")
-               for value in inames.values()):
-            draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
+                    if len(updates) > 1:
+                        reordered_any = True
+                if reordered_any and draft.kernel is not None:
+                    draft.kernel = self._ordered_by_dependences(draft)
+            draft.kernel = _transformed(
+                draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
+            )
+            if any(
+                value == "c_vec" or value.split(".")[0] in ("ilp", "vec")
+                for value in inames.values()
+            ):
+                draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
 
     def parallel(self, loop: Any) -> Schedule:

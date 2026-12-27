@@ -2727,6 +2727,7 @@ class LIRSchedule:
         *,
         _history: tuple[LIRTransformRecord, ...] = (),
         _callees: tuple[LIRKernel, ...] = (),
+        _preset_report: Any = None,
     ) -> None:
         if not isinstance(kernel, LIRKernel):
             raise TypeError(
@@ -2740,6 +2741,45 @@ class LIRSchedule:
         self._kernel = kernel
         self._history = tuple(_history)
         self._callees = tuple(_callees)
+        self._preset_report = _preset_report
+
+    @property
+    def preset(self) -> Any:
+        """The :class:`~loopty.schedule.presets.PresetReport`, if preset-built."""
+        return self._preset_report
+
+    def _with_preset_report(self, report: Any) -> LIRSchedule:
+        return LIRSchedule(
+            self._kernel,
+            _history=self._history,
+            _callees=self._callees,
+            _preset_report=report,
+        )
+
+    def apply_preset(self, preset: Any, **overrides: Any) -> LIRSchedule:
+        """Apply a named checked transform preset to this ``LIRSchedule``."""
+        presets_mod = importlib.import_module("loopty.schedule.presets")
+        return presets_mod.apply_preset(self, preset, **overrides)
+
+    def explain(self) -> str:
+        """Return a human-readable summary of applied transforms and evidence."""
+        lines = [
+            f"LIRSchedule(kernel={self._kernel.name!r}, "
+            f"regions={[r.name for r in self.regions()]})",
+            "Transform history:",
+        ]
+        if self._history:
+            for rec in self._history:
+                detail = f" -- {rec.details}" if rec.details else ""
+                lines.append(
+                    f"  - {rec.transform}({rec.target!r}) [{rec.evidence}]{detail}"
+                )
+        else:
+            lines.append("  (identity LIR schedule)")
+        if self._preset_report is not None:
+            lines.append("")
+            lines.append(self._preset_report.explain())
+        return "\n".join(lines)
 
     @property
     def kernel(self) -> LIRKernel:
@@ -4223,12 +4263,62 @@ class LIRSchedule:
         unroll_pragmas: bool = True,
         restrict: bool = True,
         extra_cflags: Sequence[str] = (),
-    ) -> CompiledLIRKernel:
+        cache: bool = False,
+        preset: Any = None,
+        **preset_overrides: Any,
+    ) -> Any:
         """Compile this scheduled kernel to a native shared library (zero ``loopy``)."""
+        sched = self
+        if preset is not None:
+            ov = dict(preset_overrides)
+            if openmp:
+                ov.setdefault("openmp", True)
+            sched = sched.apply_preset(preset, **ov)
+        report = getattr(sched, "_preset_report", None)
+        hints = dict(report.compile_hints) if report is not None else {}
+        if hints.get("backend") == "aot":
+            aot_mod = importlib.import_module("loopty.backends.aot")
+            aot_target = "wasm" if hints.get("aot_target") == "wasm" else "c"
+            lib_name = (
+                preset_overrides.get("lib_name")
+                or hints.get("lib_name")
+                or sched._kernel.name
+            )
+            out_dir = preset_overrides.get("output_dir") or hints.get("output_dir")
+            if out_dir is None:
+                out_dir = Path(tempfile.mkdtemp(prefix=f"loopty_aot_{lib_name}_"))
+            spec = sched.to_aot_spec(
+                name=sched._kernel.name,
+                verify_readback=hints.get("verify_readback", True),
+            )
+            kw: dict[str, Any] = {
+                "name": lib_name,
+                "target": aot_target,
+                "openmp": (
+                    False
+                    if aot_target == "wasm"
+                    else bool(hints.get("openmp", openmp))
+                ),
+            }
+            if hints.get("arena_bytes") is not None:
+                kw["arena_bytes"] = int(hints["arena_bytes"])
+            return aot_mod.build_library([spec], out_dir, **kw)
+        if cache or preset is not None:
+            c_cache_mod = importlib.import_module("loopty.backends.c_cache")
+            eff_omp = bool(openmp or hints.get("openmp", False))
+            return c_cache_mod.compile_lir_c_cached(
+                sched,
+                cache=True if cache or preset is not None else False,
+                openmp=eff_omp,
+                extra_flags=extra_cflags,
+                optimize=False,
+                verify_readback=hints.get("verify_readback", False),
+                preset_record=report,
+            )
         cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         if cc is None:
             raise RuntimeError("No C compiler (cc/gcc/clang) found on PATH")
-        c_src = self.emit_c(
+        c_src = sched.emit_c(
             openmp=openmp,
             simd=simd,
             unroll_pragmas=unroll_pragmas,
@@ -4236,8 +4326,8 @@ class LIRSchedule:
             emit_callee_defs=True,
         )
         tmpdir = tempfile.TemporaryDirectory(prefix="loopty_lir_sched_")
-        c_path = Path(tmpdir.name) / f"{self._kernel.name}.c"
-        so_path = Path(tmpdir.name) / f"lib{self._kernel.name}.so"
+        c_path = Path(tmpdir.name) / f"{sched._kernel.name}.c"
+        so_path = Path(tmpdir.name) / f"lib{sched._kernel.name}.so"
         c_path.write_text(c_src, encoding="utf-8")
 
         cmd = [
@@ -4261,10 +4351,10 @@ class LIRSchedule:
         if proc.returncode != 0:
             tmpdir.cleanup()
             raise RuntimeError(
-                f"C99 compilation failed for {self._kernel.name!r} "
+                f"C99 compilation failed for {sched._kernel.name!r} "
                 f"(exit {proc.returncode}):\n{proc.stderr}\n--- C99 source ---\n{c_src}"
             )
-        return CompiledLIRKernel(self._kernel, c_src, so_path, tmpdir)
+        return CompiledLIRKernel(sched._kernel, c_src, so_path, tmpdir)
 
     def execute(
         self,

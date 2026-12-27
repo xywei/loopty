@@ -12,6 +12,7 @@ _SUBMODULES = frozenset(
         "backend",
         "build_cache",
         "c_bundle",
+        "c_cache",
         "c_isa_simd",
         "compiled",
         "cuda",
@@ -79,7 +80,21 @@ _PROTOCOL_EXPORTS = frozenset(
     }
 )
 
-__all__ = sorted(_SUBMODULES | _PROTOCOL_EXPORTS | _AOT_EXPORTS)
+_C_CACHE_EXPORTS = frozenset(
+    {
+        "CachedCSharedLib",
+        "CachedLIRCKernel",
+        "LIRCFallbackNeeded",
+        "c_cache_dir",
+        "c_cache_key",
+        "c_cache_stats",
+        "clear_c_cache",
+        "compile_c_source_cached",
+        "compile_lir_c_cached",
+    }
+)
+
+__all__ = sorted(_SUBMODULES | _PROTOCOL_EXPORTS | _AOT_EXPORTS | _C_CACHE_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
@@ -94,6 +109,11 @@ def __getattr__(name: str) -> Any:
         return val
     if name in _PROTOCOL_EXPORTS:
         mod = importlib.import_module("loopty.backends.protocol")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
+    if name in _C_CACHE_EXPORTS:
+        mod = importlib.import_module("loopty.backends.c_cache")
         val = getattr(mod, name)
         globals()[name] = val
         return val

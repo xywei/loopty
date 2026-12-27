@@ -54,6 +54,7 @@ from loopty.schedule.records import (
     _keep_text,
     _names_index,
     _one_first_cell,
+    _reduction_nesting_of,
     _streaming_project,
     _streaming_shown,
     _streaming_top,
@@ -355,10 +356,14 @@ class _ScheduleTermMixin:
             if stmt.assignee.array != array:
                 continue
             for position, (reduction, _enclosing) in enumerate(
-                _lower._reduction_nesting(stmt.expr)
+                _reduction_nesting_of(stmt.expr)
             ):
-                lowered = self._lowering.reduction_inames.get(
-                    f"{stmt.id}:{position}", reduction.inames
+                lowered = (
+                    self._lowering.reduction_inames.get(
+                        f"{stmt.id}:{position}", reduction.inames
+                    )
+                    if self._lowering is not None
+                    else reduction.inames
                 )
                 for name, low in zip(reduction.inames, lowered, strict=False):
                     if spelled.get(name, name) == key.binder and low not in found:
@@ -428,10 +433,14 @@ class _ScheduleTermMixin:
         inner: list[str] = []
         for stmt in self._term.stmts:
             for position, (reduction, _enclosing) in enumerate(
-                _lower._reduction_nesting(stmt.expr)
+                _reduction_nesting_of(stmt.expr)
             ):
-                lowered = self._lowering.reduction_inames.get(
-                    f"{stmt.id}:{position}", reduction.inames
+                lowered = (
+                    self._lowering.reduction_inames.get(
+                        f"{stmt.id}:{position}", reduction.inames
+                    )
+                    if self._lowering is not None
+                    else reduction.inames
                 )
                 for name, low in zip(reduction.inames, lowered, strict=False):
                     if name == blocks.t and low not in outer:
@@ -478,7 +487,7 @@ class _ScheduleTermMixin:
         stmt = after.stmt(blocks.stmt)
         reductions = [
             node
-            for node in _lower._reduction_nesting(stmt.expr)
+            for node in _reduction_nesting_of(stmt.expr)
             if node[0].inames == (blocks.t,)
         ]
         decided = []
@@ -1111,7 +1120,11 @@ class _ScheduleTermMixin:
                 # Map lowered reduction inames back to term reduction binder names.
                 red_map: dict[str, str] = {}
                 key0 = f"{stmt_id}:0"
-                lowered_names = self._lowering.reduction_inames.get(key0)
+                lowered_names = (
+                    self._lowering.reduction_inames.get(key0)
+                    if self._lowering is not None
+                    else None
+                )
                 red_node = (
                     plain_sums(stmt.expr)[0]
                     if into is not None
@@ -1476,7 +1489,7 @@ class _ScheduleTermMixin:
                             used_vars |= _expr_var_names(ix)
                 # Order candidate axes by statement loops then reduction binders.
                 stmt_red_inames: list[str] = []
-                for red, _enc in _lower._reduction_nesting(reader_stmt.expr):
+                for red, _enc in _reduction_nesting_of(reader_stmt.expr):
                     for b in red.inames:
                         if b not in stmt_red_inames:
                             stmt_red_inames.append(b)
@@ -1619,6 +1632,8 @@ class _ScheduleTermMixin:
         )
         from loopty.verify.window import normalize_pad, placement_of
 
+        if self._kernel is None:
+            self._ensure_loopy()
         if self._kernel is None:
             raise UnsupportedStoragePlan(
                 f"{text}: caching a read-only input requires a lowered kernel"

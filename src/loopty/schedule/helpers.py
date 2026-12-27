@@ -822,7 +822,9 @@ def _not_pointwise(
             "statement that stores one cell per instance, at its own loop "
             f"variables ({', '.join(str(loop) for loop in loops)}), each once"
         )
-    if _lower.reductions_of(stmt.expr):
+    from loopty.schedule.records import _reductions_of_expr
+
+    if _reductions_of_expr(stmt.expr):
         return (
             f"{said} stores a sum, which a substitution would compute again "
             "at every read of it; only a pointwise statement is substituted"

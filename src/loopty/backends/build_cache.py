@@ -393,7 +393,10 @@ def key(term: Any, target: str, layouts: Mapping[str, Any]) -> str | None:
 
 
 def _target(target: str) -> tuple[Any, ...]:
-    """The loopy target a lowering for ``target`` is made with, as loopy compares it."""
+    """The target fingerprint a lowering for ``target`` is made with."""
+    # Preserve zero-loopy startup when loopy/lower have not been imported yet.
+    if isinstance(target, str) and "loopty.backends.lower" not in sys.modules:
+        return ("target_str", target)
     from loopty.backends import lower
 
     made = lower.target_for(target)

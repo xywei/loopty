@@ -407,6 +407,7 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
     term = schedule.term
     if len(term.stmts) != 1:
         return None
+    schedule._ensure_loopy()
     entry = schedule._kernel.default_entrypoint
     if len(entry.instructions) != 1 or entry.temporary_variables:
         return None
@@ -1317,6 +1318,7 @@ def _build_blis_packed_tu(
     )
     uk_preamble = (f"01_lt_blis_{flags_tag}", helper_preamble)
 
+    schedule._ensure_loopy()
     e = schedule._kernel.default_entrypoint
     opts = list(e.options.build_options or ())
     if parallel and "-fopenmp" not in opts:
@@ -1477,6 +1479,7 @@ def apply_panel_pack(
         )
 
     written = {s.assignee.array for s in schedule.term.stmts}
+    schedule._ensure_loopy()
     gemm = _detect_gemm_structure(schedule)
     entry = schedule._kernel.default_entrypoint
 

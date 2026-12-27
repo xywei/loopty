@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -37,8 +38,9 @@ _ABSENT = object()
 _LOCK = threading.Lock()
 
 #: How many :func:`declining` contexts are open, in every thread. The
-#: readings are installed while it is not zero.
+#: readings are installed while it is not zero and ``loopy`` is loaded.
 _OPEN = 0
+_INSTALLED = False
 
 #: Each name the readings replace, as ``(owner, name)``, with what loopy had
 #: there in the owner's own namespace (or :data:`_ABSENT`), to put back.
@@ -317,10 +319,11 @@ def _restore() -> None:
 @contextmanager
 def declining() -> Iterator[None]:
     """Have loopy read with loopty's readings in this thread, until it exits."""
-    global _OPEN
+    global _OPEN, _INSTALLED
     with _LOCK:
-        if _OPEN == 0:
+        if not _INSTALLED and sys.modules.get("loopy") is not None:
             _install()
+            _INSTALLED = True
         _OPEN += 1
     _DEPTH.value = getattr(_DEPTH, "value", 0) + 1
     try:
@@ -329,8 +332,9 @@ def declining() -> Iterator[None]:
         _DEPTH.value -= 1
         with _LOCK:
             _OPEN -= 1
-            if _OPEN == 0:
+            if _OPEN == 0 and _INSTALLED:
                 _restore()
+                _INSTALLED = False
 
 
 def declining_methods[T: type](cls: T) -> T:

@@ -2836,6 +2836,46 @@ class Kernel(_Decorated):
 
     # }}}
 
+    def compile(
+        self,
+        target: str = "c",
+        *,
+        preset: Any = "cpu_fast",
+        cache: bool = True,
+        **overrides: Any,
+    ) -> Any:
+        """Schedule and compile this kernel (defaulting to zero-``loopy`` cached C99).
+
+        Applies ``preset`` (default ``"cpu_fast"`` for ``target="c"``; pass
+        ``preset=None`` for an identity schedule, or ``"aot_native"`` /
+        ``"aot_wasm"`` / ``"cpu_tensor_sweep"`` / ``"cpu_recurrence"`` /
+        ``"gpu_opencl"`` / ``"gpu_cuda"``) and compiles via
+        :meth:`loopty.Schedule.compile`.
+        """
+        from loopty.schedule.schedule import Schedule
+
+        init_target = (
+            "c" if target in ("aot_native", "aot_wasm") else target
+        )
+        eff_preset = preset
+        if target in ("aot_native", "aot_wasm") and preset == "cpu_fast":
+            eff_preset = target
+        elif target == "opencl" and preset == "cpu_fast":
+            eff_preset = "gpu_opencl"
+        elif target == "cuda" and preset == "cpu_fast":
+            eff_preset = "gpu_cuda"
+        sched = Schedule(
+            self,
+            target=init_target,
+            strict_soundness=overrides.get("strict_soundness"),
+        )
+        return sched.compile(
+            target=target,
+            preset=eff_preset,
+            cache=cache,
+            **overrides,
+        )
+
     def compile_c(
         self,
         schedule: Callable[[Schedule], Schedule] | None = None,

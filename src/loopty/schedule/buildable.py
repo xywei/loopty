@@ -96,7 +96,9 @@ def data_dependent_inames(
     out: set[str] = set()
     for stmt in term.stmts:
         out |= _data_dependent_in(stmt.domain, stmt.inames, sizes)
-        nesting = _lower._reduction_nesting(stmt.expr)
+        from loopty.schedule.records import _reduction_nesting_of
+
+        nesting = _reduction_nesting_of(stmt.expr)
         for position, (reduction, enclosing) in enumerate(nesting):
             names = renamed.get(f"{stmt.id}:{position}", reduction.inames)
             loops = {

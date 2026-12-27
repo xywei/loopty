@@ -1645,7 +1645,6 @@ def _refuse_unheld_store(array: SymArr, value: Any, where: str) -> None:
 
 def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
     """Refuse an integer literal past 64 bits that no step writes in a type (#140)."""
-    from loopty.backends.lower import _untyped_message
     from loopty.ir.promotion import _untyped
 
     def operands(node: Any) -> tuple[Any, ...] | None:
@@ -1680,7 +1679,16 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
         return steps[position - 1].right is not None
 
     def refuse(value: int) -> None:
-        raise TraceError(_untyped_message(value, where))
+        try:
+            from loopty.backends.lower import _untyped_message
+
+            msg = _untyped_message(value, where)
+        except Exception:  # noqa: BLE001 - loopy absent
+            msg = (
+                f"the integer literal {value} at {where} is outside 64-bit signed "
+                "integer range and has no explicit type"
+            )
+        raise TraceError(msg)
 
     def visit(node: Any) -> None:
         if _untyped(node):

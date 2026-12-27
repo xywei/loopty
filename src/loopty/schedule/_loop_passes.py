@@ -27,6 +27,7 @@ from loopty.schedule.records import (
     _as_maps,
     _Draft,
     _inherited,
+    _is_reserved_name,
     _part,
     _reindexing,
     _taken_loops,
@@ -161,14 +162,15 @@ class _ScheduleLoopMixin:
         position = draft.order.index(iname)
         draft.order[position : position + 1] = [outer, inner]
         draft.children[iname] = (outer, inner)
-        draft.kernel = _transformed(
-            draft.kernel,
-            lp.split_iname,
-            iname,
-            factor,
-            inner_iname=inner,
-            outer_iname=outer,
-        )
+        if draft.kernel is not None:
+            draft.kernel = _transformed(
+                draft.kernel,
+                lp.split_iname,
+                iname,
+                factor,
+                inner_iname=inner,
+                outer_iname=outer,
+            )
         return self._commit(draft, text, recipe)
 
     def _reindex_into(
@@ -368,17 +370,22 @@ class _ScheduleLoopMixin:
         text: str,
     ) -> None:
         """Refuse a new loop name that generated code cannot use as one."""
-        entry = self._lowering.kernel.default_entrypoint
+        extra_vars: set[str] = set()
+        if self._lowering is not None:
+            entry = self._lowering.kernel.default_entrypoint
+            extra_vars = set(entry.all_variable_names()) - set(entry.all_inames())
+        else:
+            extra_vars = {name for name, _ in self._term.temporaries}
         taken = (
             set(draft.order)
             | set(draft.reductions)
             | set(self._params)
             | set(self._term.sizes)
             | {name for name, _ in self._term.params}
-            | (set(entry.all_variable_names()) - set(entry.all_inames()))
+            | extra_vars
         ) - set(replaced)
         for name in names:
-            if not name.isidentifier() or _lower.is_reserved(name):
+            if not name.isidentifier() or _is_reserved_name(name):
                 raise ValueError(
                     f"{text}: {name!r} cannot name a loop in generated code"
                 )
@@ -430,14 +437,15 @@ class _ScheduleLoopMixin:
         if iname in draft.data_dependent:
             draft.data_dependent.discard(iname)
             draft.data_dependent.update((inner, outer))
-        draft.kernel = _transformed(
-            draft.kernel,
-            lp.split_iname,
-            iname,
-            factor,
-            inner_iname=inner,
-            outer_iname=outer,
-        )
+        if draft.kernel is not None:
+            draft.kernel = _transformed(
+                draft.kernel,
+                lp.split_iname,
+                iname,
+                factor,
+                inner_iname=inner,
+                outer_iname=outer,
+            )
         return self._commit(draft, text, recipe)
 
     def interchange(self, *loops: Any, accumulate: bool = False) -> Schedule:
@@ -741,14 +749,15 @@ class _ScheduleLoopMixin:
             position = draft.order.index(iname)
             draft.order[position : position + 1] = [outer, inner]
             draft.children[iname] = (outer, inner)
-            draft.kernel = _transformed(
-                draft.kernel,
-                lp.split_iname,
-                iname,
-                factor,
-                inner_iname=inner,
-                outer_iname=outer,
-            )
+            if draft.kernel is not None:
+                draft.kernel = _transformed(
+                    draft.kernel,
+                    lp.split_iname,
+                    iname,
+                    factor,
+                    inner_iname=inner,
+                    outer_iname=outer,
+                )
         wanted = [outer_first, outer_second, inner_first, inner_second]
         positions = sorted(draft.order.index(iname) for iname in wanted)
         for position, iname in zip(positions, wanted, strict=True):
@@ -897,7 +906,8 @@ class _ScheduleLoopMixin:
             and len({_dim_names(piece, isl.dim_type.in_) for piece in pieces.values()})
             > 1
         ):
-            draft.kernel = self._ordered_by_dependences(draft)
+            if draft.kernel is not None:
+                draft.kernel = self._ordered_by_dependences(draft)
         return self._commit(draft, text, recipe)
 
     def _has_device_zeros(self) -> bool:
