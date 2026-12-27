@@ -47,6 +47,7 @@ from loopty.schedule._compile_passes import (  # noqa: F401
 )
 from loopty.schedule._loop_passes import _ScheduleLoopMixin
 from loopty.schedule._parallel_passes import _ScheduleParallelMixin
+from loopty.schedule._region_passes import _ScheduleRegionMixin
 from loopty.schedule._witness_passes import _ScheduleWitnessMixin
 from loopty.schedule.buildable import (  # noqa: F401
     _ATOMIC_DTYPES,
@@ -266,8 +267,32 @@ class Schedule(
     _ScheduleWitnessMixin,
     _ScheduleStorageMixin,
     _ScheduleTermMixin,
+    _ScheduleRegionMixin,
 ):
     """A kernel plus the transformations applied to it, each one checked."""
+
+    @classmethod
+    def _from_lir_schedule(
+        cls,
+        lir_schedule: Any,
+        *,
+        source: Any = None,
+        target: str = "c",
+        strict_soundness: bool | None = None,
+    ) -> Schedule:
+        """Construct an LIR-backed unified ``Schedule`` (zero ``loopy``)."""
+        inst = object.__new__(cls)
+        inst._lir_schedule = lir_schedule
+        inst._source = lir_schedule.kernel if source is None else source
+        inst._first_source = inst._source
+        inst._target = _normalize_target_name(target)
+        inst._raw_target = target
+        inst._strict_soundness = (
+            None if strict_soundness is None else bool(strict_soundness)
+        )
+        inst._preset_report = lir_schedule.preset
+        inst._waivers = {}
+        return inst
 
     def __init__(
         self,
@@ -283,6 +308,20 @@ class Schedule(
         _force_loopy: bool = False,
     ) -> None:
         if isinstance(kernel, Schedule):
+            if kernel._is_lir_backed():
+                self._lir_schedule = kernel._lir_schedule
+                self._source = kernel._source
+                self._first_source = kernel._first_source
+                self._target = _normalize_target_name(target or kernel._target)
+                self._raw_target = target or kernel._raw_target
+                self._strict_soundness = (
+                    kernel._strict_soundness
+                    if strict_soundness is None
+                    else bool(strict_soundness)
+                )
+                self._preset_report = kernel._preset_report
+                self._waivers = dict(kernel._waivers)
+                return
             self._start_from(kernel, target, sizes)
             if strict_soundness is not None:
                 self._strict_soundness = bool(strict_soundness)
@@ -290,6 +329,53 @@ class Schedule(
             return
         if target is None:
             target = "c"
+
+        # Seamless unified LIR-backed Schedule path (zero @lir_kernel, zero loopy):
+        from loopty.ir.lir import LIRKernel
+        from loopty.ir.lir_schedule import LIRSchedule
+
+        if isinstance(kernel, LIRSchedule):
+            self._lir_schedule = kernel
+            self._source = kernel.kernel
+            self._first_source = self._source
+            self._target = _normalize_target_name(target)
+            self._raw_target = target
+            self._strict_soundness = (
+                None if strict_soundness is None else bool(strict_soundness)
+            )
+            self._preset_report = kernel.preset
+            self._waivers = {}
+            return
+        if isinstance(kernel, LIRKernel):
+            lir_sched = LIRSchedule(kernel)
+            self._lir_schedule = lir_sched
+            self._source = kernel
+            self._first_source = kernel
+            self._target = _normalize_target_name(target)
+            self._raw_target = target
+            self._strict_soundness = (
+                None if strict_soundness is None else bool(strict_soundness)
+            )
+            self._preset_report = None
+            self._waivers = {}
+            return
+        if _term is None and getattr(kernel, "requires_lir_frontend", False):
+            lowered = kernel.to_lir()
+            lir_sched = LIRSchedule(lowered.kernel, _callees=lowered.callees)
+            self._lir_schedule = lir_sched
+            self._source = kernel
+            self._first_source = kernel
+            self._target = _normalize_target_name(target)
+            self._raw_target = target
+            self._strict_soundness = (
+                None if strict_soundness is None else bool(strict_soundness)
+            )
+            self._preset_report = None
+            self._waivers = {}
+            return
+
+        self._lir_schedule: Any = None
+        self._region_lineage: Any = None
         self._source = kernel
         self._waivers: dict[str, str] = {}
         self._strict_soundness: bool | None = (
@@ -310,7 +396,21 @@ class Schedule(
         self._host_launch_cache: dict[Any, Any] | None = None
         self._workgroup_plan: _WorkgroupPlan | None = None
         #: The term the kernel's body traces, which postconditions, cited
-        self._traced = _term_of(kernel)
+        try:
+            self._traced = _term_of(kernel)
+        except Exception as trace_exc:  # noqa: BLE001
+            if _term is None and hasattr(kernel, "to_lir") and hasattr(kernel, "fn"):
+                try:
+                    lowered = kernel.to_lir()
+                    lir_sched = LIRSchedule(lowered.kernel, _callees=lowered.callees)
+                except Exception:  # noqa: BLE001
+                    raise trace_exc from None
+                self._lir_schedule = lir_sched
+                self._target = _normalize_target_name(target)
+                self._raw_target = target
+                self._preset_report = None
+                return
+            raise
         self._term = self._traced if _term is None else _term
         #: The math steps taken, each a :class:`loopty.verify.rewriting.Rewritten`
         self._rewrites: tuple[Any, ...] = ()
@@ -739,17 +839,25 @@ class Schedule(
     @property
     def preset(self) -> Any:
         """The :class:`~loopty.schedule.presets.PresetReport` if built via a preset."""
+        if self._is_lir_backed():
+            return self._lir_schedule.preset
         return self.__dict__.get("_preset_report")
 
     def apply_preset(self, preset: Any, **overrides: Any) -> Schedule:
         """Apply a named checked transform preset to this schedule."""
         from loopty.schedule.presets import apply_preset
 
+        if self._is_lir_backed():
+            return self._wrap_lir_schedule(
+                apply_preset(self._lir_schedule, preset, **overrides)
+            )
         return apply_preset(self, preset, **overrides)
 
     @property
     def kernel(self) -> Any:
-        """The loopy kernel as transformed so far, the one code is made from."""
+        """The lowered kernel as transformed so far (LIR or loopy)."""
+        if self._is_lir_backed():
+            return self._lir_schedule.kernel
         self._ensure_loopy()
         made = self.__dict__.get("_hoisted")
         has_exchange = bool(self._records and self._records[-1].exchange)
@@ -800,8 +908,10 @@ class Schedule(
         return self._lowering
 
     @property
-    def history(self) -> tuple[str, ...]:
+    def history(self) -> tuple[Any, ...]:
         """The transformations applied, as they would be written in Python."""
+        if self._is_lir_backed():
+            return self._lir_schedule.history
         return self._history
 
     @property
@@ -909,6 +1019,16 @@ class Schedule(
         )
 
     def __repr__(self) -> str:
+        if self._is_lir_backed():
+            name = (
+                getattr(self._source, "__name__", None)
+                or self._lir_schedule.kernel.name
+            )
+            return (
+                f"Schedule({name}, target={self._target!r}, "
+                f"transforms={len(self._lir_schedule.history)}, "
+                f"regions={[r.name for r in self._lir_schedule.regions()]})"
+            )
         steps = "".join(f".{step}" for step in self._history)
         # the kernel it was made from, even where a rewrite into a program
         # named the arrays from the program (``_names_from``)

@@ -1899,6 +1899,8 @@ class Kernel(_Decorated):
         self._bare_size_symbols_cache: tuple[str, ...] | None = None
         self._exec_fn_cache: Any = None
         self._local_types_cache: dict[str, ArrType] | None = None
+        self._anchors_cache: Any = None
+        self._lir_lowered_cache: Any = None
         self._scratch_warned: bool = False
         if (
             self._type_bindings
@@ -2452,6 +2454,12 @@ class Kernel(_Decorated):
         value = self._native(args, kwargs)
         if self.returns is not None:
             value = _contract.native_scalar(self.returns, value)
+        elif isinstance(value, (_trace._MaskedArr, _trace._MaskedArray)):
+            inner = getattr(value, "_array", None)
+            if isinstance(inner, _arr.Arr):
+                value = inner.numpy()
+            elif inner is not None:
+                value = inner
         if filled is not None:
             buffer = filled.numpy() if isinstance(filled, _arr.Arr) else filled
             buffer.reshape(-1)[0] = value
@@ -2929,6 +2937,58 @@ class Kernel(_Decorated):
             return self.compile_c(schedule=schedule, kept_only=True, **options)
         except NotKept:
             return None
+
+    # {{{ anchors, callees, and unified internal LIR lowering
+
+    @property
+    def anchors(self) -> Any:
+        """Explicit ``with region(...)`` and ``# @label:`` anchors in this kernel."""
+        if self._anchors_cache is None:
+            from loopty.ir.anchors import extract_source_anchors
+
+            self._anchors_cache = extract_source_anchors(self)
+        return self._anchors_cache
+
+    @property
+    def requires_lir_frontend(self) -> bool:
+        """Whether this kernel uses non-affine LIR constructs (while/ragged/carry)."""
+        from loopty.ir.lir_frontend import kernel_requires_lir_frontend
+
+        return kernel_requires_lir_frontend(self)
+
+    def to_lir(self) -> Any:
+        """Lower this ``@kernel`` directly to internal ``LIRLoweredKernel``."""
+        if self._lir_lowered_cache is None:
+            from loopty.ir.lir_frontend import lower_kernel_ast_to_lir
+
+            self._lir_lowered_cache = lower_kernel_ast_to_lir(self)
+        return self._lir_lowered_cache
+
+    def callees(self) -> tuple[Kernel, ...]:
+        """Sub-``@kernel``s referenced by this kernel's body (transitively)."""
+        out: list[Kernel] = []
+        seen = {id(self)}
+
+        def visit(knl: Kernel) -> None:
+            globals_ = getattr(knl.fn, "__globals__", {})
+            candidates: list[Any] = [
+                globals_.get(name) for name in knl.fn.__code__.co_names
+            ]
+            for cell in knl.fn.__closure__ or ():
+                try:
+                    candidates.append(cell.cell_contents)
+                except ValueError:
+                    pass
+            for value in candidates:
+                if isinstance(value, Kernel) and id(value) not in seen:
+                    seen.add(id(value))
+                    out.append(value)
+                    visit(value)
+
+        visit(self)
+        return tuple(out)
+
+    # }}}
 
     # {{{ the term
 

@@ -7,6 +7,7 @@ from typing import Any
 
 _SUBMODULES = frozenset(
     {
+        "anchors",
         "arr",
         "bytecode",
         "calls",
@@ -24,11 +25,13 @@ _SUBMODULES = frozenset(
         "lean_program",
         "library",
         "lir",
+        "lir_frontend",
         "lir_schedule",
         "names",
         "operations",
         "promotion",
         "reduction",
+        "region_lineage",
         "size_conditions",
         "source",
         "specialize",
@@ -43,6 +46,7 @@ _SUBMODULES = frozenset(
 )
 
 _EXPORTS: dict[str, str] = {
+    "AmbiguousRegionError": "loopty.ir.region_lineage",
     "CompiledLIRKernel": "loopty.ir.lir_schedule",
     "DisjointWriteContract": "loopty.ir.lir_schedule",
     "LIRAffineRegionInfo": "loopty.ir.lir_schedule",
@@ -50,7 +54,13 @@ _EXPORTS: dict[str, str] = {
     "LIRSchedule": "loopty.ir.lir_schedule",
     "LIRTransformError": "loopty.ir.lir_schedule",
     "LIRTransformRecord": "loopty.ir.lir_schedule",
+    "RegionHandle": "loopty.ir.region_lineage",
+    "RegionLineage": "loopty.ir.region_lineage",
+    "RegionLineageEdge": "loopty.ir.region_lineage",
+    "RegionNotFoundError": "loopty.ir.region_lineage",
+    "StaleRegionError": "loopty.ir.region_lineage",
     "lift_region_to_schedule": "loopty.ir.lir_schedule",
+    "region": "loopty.ir.anchors",
 }
 
 __all__ = sorted({*_SUBMODULES, *_EXPORTS})

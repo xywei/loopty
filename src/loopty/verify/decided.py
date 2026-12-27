@@ -229,7 +229,7 @@ class DecidedFact(Fact):
             return Undecided(Cause.TESTED, str(said.get("detail") or detail))
         if (
             self.kind == "assumption"
-            or self.status is Status.CHECKED
+            or self.status is getattr(Status, "CHECKED", None)
             or said.get("runtime_check") is True
             or said.get("checked")
         ):

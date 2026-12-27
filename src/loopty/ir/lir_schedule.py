@@ -44,6 +44,7 @@ from __future__ import annotations
 import ctypes
 import importlib
 import inspect
+import re
 import shutil
 import subprocess
 import tempfile
@@ -86,6 +87,16 @@ from loopty.ir.lir import (
     optimize_lir,
     verify_lir,
 )
+from loopty.ir.region_lineage import (
+    AFFINE_STATUS,
+    NON_AFFINE_STATUS,
+    RegionHandle,
+    RegionLineage,
+    RegionLineageEdge,
+    build_semantic_path,
+    format_region_table,
+    resolve_region_selector,
+)
 
 if TYPE_CHECKING:
     from loopty.ir.term import Term
@@ -122,6 +133,8 @@ _LIR_SCALAR_TO_CTYPES: dict[str, Any] = {
     "u64": ctypes.c_uint64,
     "u32": ctypes.c_uint32,
     "bool": ctypes.c_bool,
+    "complex64": ctypes.c_float,
+    "complex128": ctypes.c_double,
 }
 
 _LIR_SCALAR_TO_NUMPY_NAME: dict[str, str] = {
@@ -132,7 +145,11 @@ _LIR_SCALAR_TO_NUMPY_NAME: dict[str, str] = {
     "u64": "uint64",
     "u32": "uint32",
     "bool": "bool",
+    "complex64": "complex64",
+    "complex128": "complex128",
 }
+
+_VALID_LIR_REGION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.+]*$")
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +340,7 @@ class LIRTransformRecord:
 
 @dataclass(frozen=True)
 class LIRAffineRegionInfo:
-    """Summary of an explicit or auto-discovered quasi-affine island in an LIRKernel."""
+    """Summary of an explicit or auto-discovered region in an LIRKernel."""
 
     name: str
     explicit: bool
@@ -337,6 +354,58 @@ class LIRAffineRegionInfo:
     liftable: bool
     region_node: LIRAffineRegion | None
     stmts: tuple[LIRStmt, ...]
+    is_affine: bool = True
+    semantic_path: str = ""
+    enclosing_loops: tuple[str, ...] = ()
+    anchor_kind: str = "auto"
+    labels: tuple[str, ...] = ()
+
+    @property
+    def id(self) -> str:
+        return self.name
+
+    @property
+    def status(self) -> str:
+        return AFFINE_STATUS if self.is_affine else NON_AFFINE_STATUS
+
+    @property
+    def writes(self) -> tuple[str, ...]:
+        return self.outputs
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.inputs, *self.read_write)))
+
+    @property
+    def loops(self) -> tuple[str, ...]:
+        return self.loop_vars
+
+    def to_handle(self) -> RegionHandle:
+        sem = self.semantic_path or build_semantic_path(
+            self.enclosing_loops, self.loop_vars, self.outputs, fallback=self.name
+        )
+        akind: Any = (
+            self.anchor_kind
+            if self.anchor_kind in ("region", "label", "callee", "transform", "auto")
+            else ("region" if self.explicit else "auto")
+        )
+        return RegionHandle(
+            id=self.name,
+            semantic_path=sem,
+            is_affine=self.is_affine,
+            liftable=self.liftable,
+            anchor=self.name if self.explicit else None,
+            anchor_kind=akind,
+            enclosing_loops=self.enclosing_loops,
+            loops=self.loop_vars,
+            inputs=self.inputs,
+            outputs=self.outputs,
+            read_write=self.read_write,
+            params=self.params,
+            labels=self.labels,
+            path=self.path,
+            stmt_slice=self.stmt_slice,
+        )
 
 
 class CompiledLIRKernel:
@@ -358,7 +427,12 @@ class CompiledLIRKernel:
         argtypes: list[Any] = []
         for p in kernel.params:
             ct = _LIR_SCALAR_TO_CTYPES[p.dtype.scalar]
-            argtypes.append(ctypes.POINTER(ct) if p.is_buffer else ct)
+            if p.is_buffer:
+                argtypes.append(ctypes.POINTER(ct))
+            elif p.dtype.is_complex:
+                argtypes.extend((ct, ct))
+            else:
+                argtypes.append(ct)
         self._fn.argtypes = argtypes
         self._fn.restype = (
             None
@@ -370,15 +444,57 @@ class CompiledLIRKernel:
         """Run the compiled C99 kernel on ``args`` and return buffer outputs."""
         import numpy as np
 
+        unwrapped: dict[str, Any] = {}
+        for k, v in args.items():
+            if (
+                hasattr(v, "numpy")
+                and callable(v.numpy)
+                and not isinstance(v, np.ndarray)
+            ):
+                unwrapped[k] = v.numpy()
+            else:
+                unwrapped[k] = v
+
+        # Infer implicit integer size parameters from passed buffer shapes.
+        inferred_sizes: dict[str, int] = {}
+        for p in self.kernel.params:
+            if not p.is_buffer or p.name not in unwrapped:
+                continue
+            shape = getattr(unwrapped[p.name], "shape", None)
+            if shape is None:
+                continue
+            for ax, dim_expr in enumerate(p.shape):
+                if ax >= len(shape):
+                    continue
+                if isinstance(dim_expr, LIRVar):
+                    inferred_sizes.setdefault(dim_expr.name, int(shape[ax]))
+                elif (
+                    isinstance(dim_expr, LIRBinary)
+                    and dim_expr.op in ("+", "-")
+                    and isinstance(dim_expr.left, LIRVar)
+                    and isinstance(dim_expr.right, LIRConst)
+                    and isinstance(dim_expr.right.value, int)
+                ):
+                    off = int(dim_expr.right.value)
+                    inferred = (
+                        int(shape[ax]) - off
+                        if dim_expr.op == "+"
+                        else int(shape[ax]) + off
+                    )
+                    inferred_sizes.setdefault(dim_expr.left.name, inferred)
+
         call_vals: list[Any] = []
         outputs: dict[str, Any] = {}
         keepalive: list[Any] = []
         for p in self.kernel.params:
-            if p.name not in args:
+            if p.name in unwrapped:
+                val = unwrapped[p.name]
+            elif not p.is_buffer and p.name in inferred_sizes:
+                val = inferred_sizes[p.name]
+            else:
                 raise KeyError(
                     f"Missing argument {p.name!r} for LIRKernel {self.kernel.name!r}"
                 )
-            val = args[p.name]
             ct = _LIR_SCALAR_TO_CTYPES[p.dtype.scalar]
             if p.is_buffer:
                 expected_dtype = np.dtype(_LIR_SCALAR_TO_NUMPY_NAME[p.dtype.scalar])
@@ -394,7 +510,10 @@ class CompiledLIRKernel:
                 if not p.readonly:
                     outputs[p.name] = arr
             else:
-                if p.dtype.is_bool:
+                if p.dtype.is_complex:
+                    cval = complex(val)
+                    call_vals.extend((ct(cval.real), ct(cval.imag)))
+                elif p.dtype.is_bool:
                     call_vals.append(ct(bool(val)))
                 elif p.dtype.is_int:
                     call_vals.append(ct(int(val)))
@@ -406,7 +525,14 @@ class CompiledLIRKernel:
             outputs["__return__"] = ret
         return outputs
 
-    def __call__(self, **kwargs: Any) -> dict[str, Any]:
+    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if args:
+            bound = {
+                p.name: v
+                for p, v in zip(self.kernel.params, args, strict=False)
+            }
+            bound.update(kwargs)
+            return self.execute(bound)
         return self.execute(kwargs)
 
     def close(self) -> None:
@@ -666,7 +792,13 @@ def _analyze_effects(stmts: Sequence[LIRStmt]) -> _BlockEffects:
                         vars_defined.add(stmt.result)
 
             elif isinstance(stmt, LIRAffineRegion):
-                _walk(stmt.body, lvars, lbufs, lscalars, is_top=False)
+                _walk(
+                    stmt.body,
+                    lvars,
+                    lbufs,
+                    lscalars,
+                    is_top=(stmt.anchor_kind == "label" and is_top),
+                )
 
             elif isinstance(stmt, LIRBarrier):
                 has_barrier = True
@@ -1309,12 +1441,72 @@ def _stmts_contain_explicit_region(stmts: Sequence[LIRStmt]) -> bool:
     return False
 
 
+def _enclosing_region_at_path(
+    kernel: LIRKernel,
+    path: tuple[int | str, ...],
+    idx: int,
+) -> tuple[tuple[int | str, ...], int, LIRAffineRegion] | None:
+    """Return the enclosing ``LIRAffineRegion`` if ``(path, idx)`` is its sole body."""
+    if len(path) < 2 or path[-1] != "region":
+        return None
+    parent_idx = path[-2]
+    assert isinstance(parent_idx, int)
+    parent_block: Sequence[LIRStmt] = kernel.body
+    k = 0
+    while k < len(path) - 2:
+        p_i = path[k]
+        p_b = path[k + 1]
+        assert isinstance(p_i, int) and isinstance(p_b, str)
+        p_node = parent_block[p_i]
+        if p_b == "for":
+            assert isinstance(p_node, LIRFor)
+            parent_block = p_node.body
+        elif p_b == "while":
+            assert isinstance(p_node, LIRWhile)
+            parent_block = p_node.body
+        elif p_b == "then":
+            assert isinstance(p_node, LIRIf)
+            parent_block = p_node.then_body
+        elif p_b == "else":
+            assert isinstance(p_node, LIRIf)
+            parent_block = p_node.else_body
+        elif p_b == "region":
+            assert isinstance(p_node, LIRAffineRegion)
+            parent_block = p_node.body
+        k += 2
+    enclosing_reg = parent_block[parent_idx]
+    if isinstance(enclosing_reg, LIRAffineRegion) and len(enclosing_reg.body) == 1:
+        return path[:-2], parent_idx, enclosing_reg
+    return None
+
+
+def _collect_nested_labels(stmts: Sequence[LIRStmt]) -> tuple[str, ...]:
+    out: list[str] = []
+
+    def _walk(block: Sequence[LIRStmt]) -> None:
+        for s in block:
+            if isinstance(s, LIRAffineRegion):
+                if s.anchor_kind == "label" and s.name not in out:
+                    out.append(s.name)
+                _walk(s.body)
+            elif isinstance(s, (LIRFor, LIRWhile)):
+                _walk(s.body)
+            elif isinstance(s, LIRIf):
+                _walk(s.then_body)
+                if s.else_body:
+                    _walk(s.else_body)
+
+    _walk(stmts)
+    return tuple(out)
+
+
 def _discover_regions(
     kernel: LIRKernel,
     *,
     require_loop: bool = True,
+    include_non_affine: bool = False,
 ) -> tuple[LIRAffineRegionInfo, ...]:
-    """Discover all explicit ``LIRAffineRegion``s and quasi-affine islands."""
+    """Discover all explicit ``LIRAffineRegion``s and semantic-addressed islands."""
     top_vars: dict[str, LIRType] = {}
     top_bufs: dict[str, _BufSpec] = {}
     param_order = tuple(p.name for p in kernel.params)
@@ -1331,10 +1523,15 @@ def _discover_regions(
             top_vars[p.name] = p.dtype
 
     results: list[LIRAffineRegionInfo] = []
-    auto_idx = 0
+    seen_auto_names: dict[str, int] = {}
+
+    def _dedup_auto_name(base: str) -> str:
+        cnt = seen_auto_names.get(base, 0) + 1
+        seen_auto_names[base] = cnt
+        return base if cnt == 1 else f"{base}@{cnt}"
 
     def _build_info(
-        name: str,
+        name: str | None,
         explicit: bool,
         path: tuple[int | str, ...],
         stmt_slice: tuple[int, int],
@@ -1342,11 +1539,19 @@ def _discover_regions(
         region_node: LIRAffineRegion | None,
         vars_scope: Mapping[str, LIRType],
         bufs_scope: Mapping[str, _BufSpec],
+        enclosing_loops: tuple[str, ...],
+        *,
+        is_affine_flag: bool = True,
+        anchor_kind: str = "auto",
     ) -> LIRAffineRegionInfo | None:
         inner = region_node.body if region_node is not None else stmts
         eff = _analyze_effects(inner)
-        if eff.outer_scalar_writes or eff.atomics or eff.has_barrier:
-            return None
+        if is_affine_flag and (
+            eff.outer_scalar_writes or eff.atomics or eff.has_barrier
+        ):
+            if not include_non_affine:
+                return None
+            is_affine_flag = False
         real_read = {
             b
             for b in eff.bufs_read
@@ -1373,11 +1578,20 @@ def _discover_regions(
         read_write = tuple(sorted(real_read & real_written, key=_skey))
         params = tuple(sorted((s for s in scalar_needed if s in vars_scope), key=_skey))
 
-        # Check liftability cheaply without importing Schedule/loopy.
-        liftable = _can_lift_region_stmts(inner)
+        sem_path = build_semantic_path(
+            enclosing_loops,
+            tuple(eff.loop_vars),
+            outputs,
+            fallback=name or "region",
+        )
+        resolved_name = name if name is not None else _dedup_auto_name(sem_path)
+        liftable = is_affine_flag and _can_lift_region_stmts(inner)
+        nested_labels = _collect_nested_labels(inner)
+        if anchor_kind == "label" and resolved_name not in nested_labels:
+            nested_labels = (resolved_name, *nested_labels)
 
         return LIRAffineRegionInfo(
-            name=name,
+            name=resolved_name,
             explicit=explicit,
             path=path,
             stmt_slice=stmt_slice,
@@ -1389,6 +1603,11 @@ def _discover_regions(
             liftable=liftable,
             region_node=region_node,
             stmts=stmts,
+            is_affine=is_affine_flag,
+            semantic_path=sem_path,
+            enclosing_loops=enclosing_loops,
+            anchor_kind=anchor_kind,
+            labels=nested_labels,
         )
 
     def _scan(
@@ -1396,8 +1615,8 @@ def _discover_regions(
         path: tuple[int | str, ...],
         vars_scope: dict[str, LIRType],
         bufs_scope: dict[str, _BufSpec],
+        enclosing_loops: tuple[str, ...],
     ) -> None:
-        nonlocal auto_idx
         lvars = dict(vars_scope)
         lbufs = dict(bufs_scope)
 
@@ -1425,7 +1644,8 @@ def _discover_regions(
         for idx, stmt in enumerate(block):
             int_vars = {k for k, v in lvars.items() if v.is_int}
             if isinstance(stmt, LIRAffineRegion):
-                if is_affine_region(stmt.body, affine_vars=int_vars):
+                is_aff = is_affine_region(stmt.body, affine_vars=int_vars)
+                if is_aff:
                     info = _build_info(
                         name=stmt.name,
                         explicit=True,
@@ -1435,11 +1655,56 @@ def _discover_regions(
                         region_node=stmt,
                         vars_scope=lvars,
                         bufs_scope=lbufs,
+                        enclosing_loops=enclosing_loops,
+                        is_affine_flag=True,
+                        anchor_kind=stmt.anchor_kind,
+                    )
+                    if info is not None and (info.is_affine or include_non_affine):
+                        results.append(info)
+                        if stmt.anchor_kind == "label":
+                            for inner_s in stmt.body:
+                                _reg(inner_s)
+                        continue
+                elif include_non_affine:
+                    info = _build_info(
+                        name=stmt.name,
+                        explicit=True,
+                        path=path,
+                        stmt_slice=(idx, idx + 1),
+                        stmts=(stmt,),
+                        region_node=stmt,
+                        vars_scope=lvars,
+                        bufs_scope=lbufs,
+                        enclosing_loops=enclosing_loops,
+                        is_affine_flag=False,
+                        anchor_kind=stmt.anchor_kind,
                     )
                     if info is not None:
                         results.append(info)
-                        continue
-                _scan(stmt.body, (*path, idx, "region"), lvars, lbufs)
+                    if stmt.anchor_kind == "label":
+                        for inner_s in stmt.body:
+                            _reg(inner_s)
+                    # Do not double-report direct inner loop when already anchored
+                    # unless it contains nested explicit regions.
+                    if _stmts_contain_explicit_region(stmt.body):
+                        _scan(
+                            stmt.body,
+                            (*path, idx, "region"),
+                            lvars,
+                            lbufs,
+                            enclosing_loops,
+                        )
+                    continue
+                _scan(
+                    stmt.body,
+                    (*path, idx, "region"),
+                    lvars,
+                    lbufs,
+                    enclosing_loops,
+                )
+                if stmt.anchor_kind == "label":
+                    for inner_s in stmt.body:
+                        _reg(inner_s)
                 continue
 
             if (
@@ -1449,7 +1714,7 @@ def _discover_regions(
                 and (not require_loop or _stmts_contain_for((stmt,)))
             ):
                 info = _build_info(
-                    name=f"affine_region_{auto_idx}",
+                    name=None,
                     explicit=False,
                     path=path,
                     stmt_slice=(idx, idx + 1),
@@ -1457,26 +1722,87 @@ def _discover_regions(
                     region_node=None,
                     vars_scope=lvars,
                     bufs_scope=lbufs,
+                    enclosing_loops=enclosing_loops,
+                    is_affine_flag=True,
+                    anchor_kind="auto",
                 )
-                if info is not None:
-                    auto_idx += 1
+                if info is not None and (info.is_affine or include_non_affine):
                     results.append(info)
                     continue
 
             if isinstance(stmt, LIRFor):
                 bvars = dict(lvars)
                 bvars[stmt.var] = stmt.start.dtype if stmt.start.dtype.is_int else I64
-                _scan(stmt.body, (*path, idx, "for"), bvars, lbufs)
+                before_len = len(results)
+                _scan(
+                    stmt.body,
+                    (*path, idx, "for"),
+                    bvars,
+                    lbufs,
+                    (*enclosing_loops, stmt.var),
+                )
+                if include_non_affine and len(results) == before_len:
+                    info = _build_info(
+                        name=None,
+                        explicit=False,
+                        path=path,
+                        stmt_slice=(idx, idx + 1),
+                        stmts=(stmt,),
+                        region_node=None,
+                        vars_scope=lvars,
+                        bufs_scope=lbufs,
+                        enclosing_loops=enclosing_loops,
+                        is_affine_flag=False,
+                        anchor_kind="auto",
+                    )
+                    if info is not None:
+                        results.append(info)
             elif isinstance(stmt, LIRWhile):
-                _scan(stmt.body, (*path, idx, "while"), lvars, lbufs)
+                wlabel = stmt.name or "while"
+                before_len = len(results)
+                _scan(
+                    stmt.body,
+                    (*path, idx, "while"),
+                    lvars,
+                    lbufs,
+                    (*enclosing_loops, wlabel),
+                )
+                if include_non_affine and len(results) == before_len:
+                    info = _build_info(
+                        name=stmt.name,
+                        explicit=stmt.name is not None,
+                        path=path,
+                        stmt_slice=(idx, idx + 1),
+                        stmts=(stmt,),
+                        region_node=None,
+                        vars_scope=lvars,
+                        bufs_scope=lbufs,
+                        enclosing_loops=enclosing_loops,
+                        is_affine_flag=False,
+                        anchor_kind="region" if stmt.name else "auto",
+                    )
+                    if info is not None:
+                        results.append(info)
             elif isinstance(stmt, LIRIf):
-                _scan(stmt.then_body, (*path, idx, "then"), lvars, lbufs)
+                _scan(
+                    stmt.then_body,
+                    (*path, idx, "then"),
+                    lvars,
+                    lbufs,
+                    enclosing_loops,
+                )
                 if stmt.else_body:
-                    _scan(stmt.else_body, (*path, idx, "else"), lvars, lbufs)
+                    _scan(
+                        stmt.else_body,
+                        (*path, idx, "else"),
+                        lvars,
+                        lbufs,
+                        enclosing_loops,
+                    )
             else:
                 _reg(stmt)
 
-    _scan(kernel.body, (), top_vars, top_bufs)
+    _scan(kernel.body, (), top_vars, top_bufs, ())
     return tuple(results)
 
 
@@ -2068,8 +2394,11 @@ def _synthesize_standalone_kernel_from_region(
         if promoted_spaces
         else region.body
     )
+    c_safe_name = re.sub(r"[^A-Za-z0-9_]", "_", reg_name)
+    if not c_safe_name or c_safe_name[0].isdigit():
+        c_safe_name = f"r_{c_safe_name}"
     sub_kernel = LIRKernel(
-        name=reg_name,
+        name=c_safe_name,
         params=tuple(params),
         body=tuple(sub_body),
         return_type=None,
@@ -2728,6 +3057,7 @@ class LIRSchedule:
         _history: tuple[LIRTransformRecord, ...] = (),
         _callees: tuple[LIRKernel, ...] = (),
         _preset_report: Any = None,
+        _lineage: RegionLineage | None = None,
     ) -> None:
         if not isinstance(kernel, LIRKernel):
             raise TypeError(
@@ -2742,6 +3072,16 @@ class LIRSchedule:
         self._history = tuple(_history)
         self._callees = tuple(_callees)
         self._preset_report = _preset_report
+        if _lineage is None:
+            all_regs = _discover_regions(
+                kernel, require_loop=False, include_non_affine=True
+            )
+            self._lineage = RegionLineage(
+                edges=(),
+                active=tuple(r.to_handle() for r in all_regs),
+            )
+        else:
+            self._lineage = _lineage
 
     @property
     def preset(self) -> Any:
@@ -2754,6 +3094,7 @@ class LIRSchedule:
             _history=self._history,
             _callees=self._callees,
             _preset_report=report,
+            _lineage=self._lineage,
         )
 
     def apply_preset(self, preset: Any, **overrides: Any) -> LIRSchedule:
@@ -2776,6 +3117,10 @@ class LIRSchedule:
                 )
         else:
             lines.append("  (identity LIR schedule)")
+        if self._lineage.edges:
+            lines.append("Region lineage:")
+            for edge in self._lineage.edges:
+                lines.append(f"  - {edge.format_edge()}")
         if self._preset_report is not None:
             lines.append("")
             lines.append(self._preset_report.explain())
@@ -2793,7 +3138,7 @@ class LIRSchedule:
 
     @property
     def callees(self) -> tuple[LIRKernel, ...]:
-        """Outlined helper kernels attached via ``on_region(..., outline=True)``."""
+        """Outlined or called helper kernels attached to this schedule."""
         return self._callees
 
     def _next(
@@ -2802,6 +3147,7 @@ class LIRSchedule:
         record: LIRTransformRecord,
         *,
         callees: tuple[LIRKernel, ...] | None = None,
+        lineage_edge: RegionLineageEdge | None = None,
     ) -> LIRSchedule:
         errors = verify_lir(new_kernel)
         if errors:
@@ -2809,19 +3155,194 @@ class LIRSchedule:
                 f"Internal verification failure after {record.transform} on "
                 f"{record.target!r}: " + "; ".join(errors)
             )
+        new_all = _discover_regions(
+            new_kernel, require_loop=False, include_non_affine=True
+        )
+        new_handles = tuple(r.to_handle() for r in new_all)
+        new_lineage = self._lineage.with_update(
+            active=new_handles,
+            edge=lineage_edge,
+        )
         return LIRSchedule(
             new_kernel,
             _history=(*self._history, record),
             _callees=self._callees if callees is None else callees,
+            _lineage=new_lineage,
         )
 
     # -----------------------------------------------------------------------
-    # Region Discovery
+    # Region Discovery, First-Class Addressing & Region Lineage DAG
     # -----------------------------------------------------------------------
 
-    def regions(self, *, require_loop: bool = True) -> tuple[LIRAffineRegionInfo, ...]:
-        """Re-discover all explicit ``LIRAffineRegion``s and quasi-affine islands."""
-        return _discover_regions(self._kernel, require_loop=require_loop)
+    def regions(
+        self,
+        *,
+        require_loop: bool = True,
+        include_non_affine: bool = False,
+    ) -> tuple[LIRAffineRegionInfo, ...]:
+        """Re-discover regions (affine by default, or all if ``include_non_affine``)."""
+        return _discover_regions(
+            self._kernel,
+            require_loop=require_loop,
+            include_non_affine=include_non_affine,
+        )
+
+    def _all_region_infos(self) -> tuple[LIRAffineRegionInfo, ...]:
+        return _discover_regions(
+            self._kernel, require_loop=False, include_non_affine=True
+        )
+
+    def region(
+        self,
+        name: str | RegionHandle | None = None,
+        *,
+        writes: str | None = None,
+        reads: str | None = None,
+        loop: str | None = None,
+        affine: bool | None = None,
+    ) -> RegionHandle:
+        """Address a region by explicit anchor, semantic path, or structural selector.
+
+        Raises :class:`StaleRegionError` if ``name`` was superseded by a prior
+        transform, or :class:`AmbiguousRegionError` if >1 active region matches.
+        """
+        handles = tuple(r.to_handle() for r in self._all_region_infos())
+        return resolve_region_selector(
+            handles,
+            self._lineage,
+            name=name,
+            writes=writes,
+            reads=reads,
+            loop=loop,
+            affine=affine,
+        )
+
+    def show_regions(self) -> str:
+        """Render a human-readable summary of active regions and lineage DAG."""
+        handles = tuple(r.to_handle() for r in self._all_region_infos())
+        return format_region_table(
+            handles,
+            lineage=self._lineage,
+            title=f"Regions of {self._kernel.name}",
+        )
+
+    def region_lineage(self) -> RegionLineage:
+        """Return the immutable Region Lineage DAG for this schedule."""
+        return self._lineage
+
+    def _resolve_loop_or_region(
+        self,
+        target: str | RegionHandle,
+        *,
+        allow_while: bool = False,
+        transform_name: str,
+    ) -> tuple[tuple[int | str, ...], int, LIRFor | LIRWhile, str | None]:
+        """Resolve ``target`` as a loop var, dot-path, or active region handle."""
+        tname = target.id if isinstance(target, RegionHandle) else target
+        if self._lineage.is_stale(tname):
+            raise self._lineage.make_stale_error(tname)
+
+        matches = _find_loops(self._kernel, tname, allow_while=allow_while)
+        if len(matches) == 1:
+            path, idx, node, _ = matches[0]
+            enc = _enclosing_region_at_path(self._kernel, path, idx)
+            parent_reg_id = enc[2].name if enc is not None else None
+            return path, idx, node, parent_reg_id
+        if len(matches) > 1:
+            path, idx, node = _resolve_single_loop(
+                self._kernel,
+                tname,
+                allow_while=allow_while,
+                transform_name=transform_name,
+            )
+            enc = _enclosing_region_at_path(self._kernel, path, idx)
+            return path, idx, node, (enc[2].name if enc is not None else None)
+
+        # Try resolving as an active region handle (explicit anchor or semantic path).
+        all_regs = self._all_region_infos()
+        reg_matches = [
+            r for r in all_regs if r.to_handle().matches_name(tname)
+        ]
+        if len(reg_matches) == 1:
+            reg = reg_matches[0]
+            inner_block = (
+                reg.region_node.body if reg.region_node is not None else reg.stmts
+            )
+            inner_path = (
+                (*reg.path, reg.stmt_slice[0], "region")
+                if reg.region_node is not None
+                else reg.path
+            )
+            loop_type: Any = (LIRFor, LIRWhile) if allow_while else LIRFor
+            for sub_i, sub_s in enumerate(inner_block):
+                if isinstance(sub_s, loop_type):
+                    if reg.region_node is not None:
+                        return inner_path, sub_i, sub_s, reg.name
+                    return reg.path, reg.stmt_slice[0] + sub_i, sub_s, reg.name
+                if (
+                    isinstance(sub_s, LIRAffineRegion)
+                    and len(sub_s.body) == 1
+                    and isinstance(sub_s.body[0], loop_type)
+                ):
+                    return (
+                        (*inner_path, sub_i, "region"),
+                        0,
+                        sub_s.body[0],
+                        reg.name,
+                    )
+
+        path, idx, node = _resolve_single_loop(
+            self._kernel, tname, allow_while=allow_while, transform_name=transform_name
+        )
+        enc = _enclosing_region_at_path(self._kernel, path, idx)
+        return path, idx, node, (enc[2].name if enc is not None else None)
+
+    def _semantic_id_for_loop(
+        self,
+        path: tuple[int | str, ...],
+        idx: int,
+        loop_node: LIRFor,
+        parent_reg_id: str | None,
+    ) -> tuple[str, str]:
+        """Return ``(lineage_parent_id, valid_lir_stem)`` for a loop transform."""
+        if parent_reg_id is not None:
+            stem = (
+                parent_reg_id
+                if _VALID_LIR_REGION_NAME_RE.match(parent_reg_id)
+                else loop_node.var
+            )
+            return parent_reg_id, stem
+        enc_loops: list[str] = []
+        block: Sequence[LIRStmt] = self._kernel.body
+        k = 0
+        while k < len(path):
+            p_i = path[k]
+            p_b = path[k + 1]
+            assert isinstance(p_i, int) and isinstance(p_b, str)
+            node = block[p_i]
+            if p_b == "for":
+                assert isinstance(node, LIRFor)
+                enc_loops.append(node.var)
+                block = node.body
+            elif p_b == "while":
+                assert isinstance(node, LIRWhile)
+                enc_loops.append(node.name or "while")
+                block = node.body
+            elif p_b == "then":
+                assert isinstance(node, LIRIf)
+                block = node.then_body
+            elif p_b == "else":
+                assert isinstance(node, LIRIf)
+                block = node.else_body
+            elif p_b == "region":
+                assert isinstance(node, LIRAffineRegion)
+                block = node.body
+            k += 2
+        eff = _analyze_effects((loop_node,))
+        sem = build_semantic_path(
+            enc_loops, eff.loop_vars, sorted(eff.bufs_written), fallback=loop_node.var
+        )
+        return sem, loop_node.var
 
     # -----------------------------------------------------------------------
     # Transform 1: stage_gather
@@ -2829,7 +3350,7 @@ class LIRSchedule:
 
     def stage_gather(
         self,
-        loop: str,
+        loop: str | RegionHandle,
         array: str,
         *,
         index_expr: LIRExpr | str | None = None,
@@ -2846,10 +3367,13 @@ class LIRSchedule:
         Refuses loudly (:class:`LIRTransformError`) if ``array`` or any index
         buffer/scalar used by the gather is mutated inside ``loop``.
         """
-        path, idx, loop_node = _resolve_single_loop(
-            self._kernel, loop, allow_while=False, transform_name="stage_gather"
+        path, idx, loop_node, parent_reg_id = self._resolve_loop_or_region(
+            loop, allow_while=False, transform_name="stage_gather"
         )
         assert isinstance(loop_node, LIRFor)
+        parent_id, region_stem = self._semantic_id_for_loop(
+            path, idx, loop_node, parent_reg_id
+        )
 
         step_val = _eval_const_int(loop_node.step)
         if step_val != 1:
@@ -3217,35 +3741,71 @@ class LIRSchedule:
         # Check if compute_loop is now a pure affine island -> wrap in LIRAffineRegion!
         post_int_vars = {k for k, v in vars_scope.items() if v.is_int}
         compute_eff = _analyze_effects((compute_loop,))
+        gather_id = f"{region_stem}.gather"
+        compute_id = (
+            region_name
+            if region_name is not None
+            else f"{region_stem}.compute"
+        )
+        # Wrap gather_loop in a named non-affine region handle for lineage tracking.
+        gather_stmt: LIRStmt = LIRAffineRegion(
+            name=gather_id,
+            body=(gather_loop,),
+            anchor_kind="transform",
+        )
+        preface_stmts[-1] = gather_stmt
+
         regions_created: tuple[str, ...] = ()
         compute_stmt: LIRStmt = compute_loop
-        if (
+        compute_is_affine = (
             is_affine_region((compute_loop,), affine_vars=post_int_vars)
             and not compute_eff.outer_scalar_writes
             and not compute_eff.atomics
             and not compute_eff.has_barrier
-        ):
-            rname = (
-                region_name
-                if region_name is not None
-                else _fresh_name(f"{loop_node.var}_{buf_name}_region", used_names)
-            )
+        )
+        if compute_is_affine:
             compute_stmt = _build_region_wrapper(
-                rname,
+                compute_id,
                 (compute_loop,),
                 vars_scope,
                 bufs_scope,
                 tuple(p.name for p in self._kernel.params),
             )
-            regions_created = (rname,)
+            regions_created = (compute_id,)
+        else:
+            compute_stmt = LIRAffineRegion(
+                name=compute_id,
+                body=(compute_loop,),
+                anchor_kind="transform",
+            )
+
+        # If loop_node was the sole statement inside an explicit region shell
+        # (e.g. `with region("core"):`), unwrap the shell so `core` is cleanly
+        # replaced by `(core.gather, core.compute)` in the lineage DAG!
+        replace_path = path
+        replace_slice = (idx, idx + 1)
+        enc = _enclosing_region_at_path(self._kernel, path, idx)
+        if enc is not None:
+            replace_path, enc_idx, _enc_reg = enc
+            replace_slice = (enc_idx, enc_idx + 1)
 
         new_body = _replace_slice_at_path(
             self._kernel.body,
-            path,
-            (idx, idx + 1),
+            replace_path,
+            replace_slice,
             (*preface_stmts, compute_stmt),
         )
         new_kernel = replace(self._kernel, body=new_body)
+        lineage_edge = RegionLineageEdge(
+            transform="stage_gather",
+            parents=(parent_id,),
+            children=(gather_id, compute_id),
+            child_statuses=(
+                (gather_id, NON_AFFINE_STATUS),
+                (compute_id, AFFINE_STATUS if compute_is_affine else NON_AFFINE_STATUS),
+            ),
+            details=f"staged gather of {array!r} into {buf_name!r}",
+        )
         return self._next(
             new_kernel,
             LIRTransformRecord(
@@ -3258,38 +3818,80 @@ class LIRSchedule:
                 ),
                 regions_created=regions_created,
             ),
+            lineage_edge=lineage_edge,
         )
 
     # -----------------------------------------------------------------------
-    # Transform 2: fission
+    # Transform 2: fission (supports numeric split_at OR label-based at=...)
     # -----------------------------------------------------------------------
 
     def fission(
         self,
-        loop: str,
-        split_at: int,
+        loop: str | RegionHandle,
+        split_at: int | None = None,
         *,
+        at: str | None = None,
         names: tuple[str | None, str | None] | None = None,
     ) -> LIRSchedule:
-        """Split a loop body at ``split_at`` into two sequential loops.
+        """Split a loop body at ``split_at`` (index) or ``at`` (``# @label:`` anchor).
 
         Checks lexical def-use crossing, scalar-alloc mutations, barriers, and
-        backward/output array dependences across ``split_at``, refusing loudly
-        (:class:`LIRTransformError`) when unsafe. Any half that becomes strictly
-        quasi-affine is automatically wrapped in a named :class:`LIRAffineRegion`.
+        backward/output array dependences across the split point, refusing
+        loudly (:class:`LIRTransformError`) when unsafe. Records deterministic
+        region lineage ``r -> (r.0, r.1)`` (or explicit ``names``) and classifies
+        every piece as ``affine (ISL-ready)`` vs ``non-affine``.
         """
-        path, idx, loop_node = _resolve_single_loop(
-            self._kernel, loop, allow_while=False, transform_name="fission"
+        if split_at is not None and at is not None:
+            raise LIRTransformError(
+                f"fission({loop!r}): specify either split_at or at=..., not both"
+            )
+        if split_at is None and at is None:
+            raise LIRTransformError(
+                f"fission({loop!r}): requires either split_at=<int> or at=<label>"
+            )
+
+        path, idx, loop_node, parent_reg_id = self._resolve_loop_or_region(
+            loop, allow_while=False, transform_name="fission"
         )
         assert isinstance(loop_node, LIRFor)
+        parent_id, region_stem = self._semantic_id_for_loop(
+            path, idx, loop_node, parent_reg_id
+        )
 
         body_len = len(loop_node.body)
-        pos = split_at + body_len if split_at < 0 else split_at
-        if not (0 < pos < body_len):
-            raise LIRTransformError(
-                f"fission({loop!r}, {split_at}): split_at must satisfy "
-                f"0 < split_at < {body_len}"
-            )
+        if at is not None:
+            found_pos: int | None = None
+            avail_labels: list[str] = []
+            for s_idx, st in enumerate(loop_node.body):
+                if isinstance(st, LIRAffineRegion):
+                    avail_labels.append(st.name)
+                    if st.name == at:
+                        found_pos = s_idx
+                        break
+                    nested = _collect_nested_labels(st.body)
+                    avail_labels.extend(nested)
+                    if at in nested:
+                        found_pos = s_idx
+                        break
+            if found_pos is None:
+                raise LIRTransformError(
+                    f"fission({loop!r}, at={at!r}): anchor/label {at!r} not found "
+                    f"in loop {loop_node.var!r}; available anchors: {avail_labels}"
+                )
+            pos = found_pos
+            if not (0 < pos < body_len):
+                raise LIRTransformError(
+                    f"fission({loop!r}, at={at!r}): anchor {at!r} is at index {pos} "
+                    f"of {body_len} statements (cannot produce two non-empty halves)"
+                )
+        else:
+            assert split_at is not None
+            pos = split_at + body_len if split_at < 0 else split_at
+            if not (0 < pos < body_len):
+                raise LIRTransformError(
+                    f"fission({loop!r}, {split_at}): split_at must satisfy "
+                    f"0 < split_at < {body_len}"
+                )
 
         part1 = loop_node.body[:pos]
         part2 = loop_node.body[pos:]
@@ -3360,7 +3962,6 @@ class LIRSchedule:
 
         vars_scope, bufs_scope = _collect_scope_at_path(self._kernel, path, idx)
         int_vars = {k for k, v in vars_scope.items() if v.is_int}
-        used_names = _collect_all_names(self._kernel)
         param_order = tuple(p.name for p in self._kernel.params)
 
         name1 = names[0] if names is not None and len(names) >= 1 else None
@@ -3371,43 +3972,199 @@ class LIRSchedule:
 
         out_stmts: list[LIRStmt] = []
         created: list[str] = []
+        child_ids: list[str] = []
+        child_statuses: list[tuple[str, str]] = []
         for idx_half, (half_loop, half_name) in enumerate(
             ((loop1, name1), (loop2, name2))
         ):
             heff = _analyze_effects((half_loop,))
-            if (
+            is_aff_half = (
                 is_affine_region((half_loop,), affine_vars=int_vars)
                 and not heff.outer_scalar_writes
                 and not heff.atomics
                 and not heff.has_barrier
-            ):
-                rname = (
-                    half_name
-                    if half_name is not None
-                    else _fresh_name(f"{loop_node.var}_part{idx_half}", used_names)
-                )
+            )
+            default_id = f"{region_stem}.{idx_half}"
+            if is_aff_half:
+                rname = half_name if half_name is not None else default_id
                 out_stmts.append(
                     _build_region_wrapper(
                         rname, (half_loop,), vars_scope, bufs_scope, param_order
                     )
                 )
                 created.append(rname)
+                child_ids.append(rname)
+                child_statuses.append((rname, AFFINE_STATUS))
             else:
-                out_stmts.append(half_loop)
+                rname = half_name if half_name is not None else default_id
+                if names is None or half_name is not None:
+                    out_stmts.append(
+                        LIRAffineRegion(
+                            name=rname,
+                            body=(half_loop,),
+                            anchor_kind="transform",
+                        )
+                    )
+                else:
+                    out_stmts.append(half_loop)
+                child_ids.append(rname)
+                child_statuses.append((rname, NON_AFFINE_STATUS))
+
+        replace_path = path
+        replace_slice = (idx, idx + 1)
+        enc = _enclosing_region_at_path(self._kernel, path, idx)
+        if enc is not None:
+            replace_path, enc_idx, _enc_reg = enc
+            replace_slice = (enc_idx, enc_idx + 1)
 
         new_body = _replace_slice_at_path(
-            self._kernel.body, path, (idx, idx + 1), out_stmts
+            self._kernel.body, replace_path, replace_slice, out_stmts
         )
         new_kernel = replace(self._kernel, body=new_body)
+        split_label = f"at={at!r}" if at is not None else f"index {pos}"
+        lineage_edge = RegionLineageEdge(
+            transform="fission",
+            parents=(parent_id,),
+            children=tuple(child_ids),
+            child_statuses=tuple(child_statuses),
+            details=f"split {parent_id!r} at {split_label}",
+        )
         return self._next(
             new_kernel,
             LIRTransformRecord(
                 transform="fission",
-                target=f"{loop}@{pos}",
+                target=f"{loop}@{at if at is not None else pos}",
                 evidence="structural-checked",
-                details=f"split loop {loop_node.var!r} at statement index {pos}",
+                details=f"split loop {loop_node.var!r} at {split_label}",
                 regions_created=tuple(created),
             ),
+            lineage_edge=lineage_edge,
+        )
+
+    # -----------------------------------------------------------------------
+    # Transform 2b: fuse (adjacent sibling loops / regions -> a+b)
+    # -----------------------------------------------------------------------
+
+    def fuse(
+        self,
+        first: str | RegionHandle,
+        second: str | RegionHandle,
+        *,
+        name: str | None = None,
+    ) -> LIRSchedule:
+        """Fuse two adjacent sibling loops/regions with identical bounds.
+
+        Checks backward/WAW array dependences across the fused body and records
+        the lineage merge edge ``(a, b) -> a+b`` (or explicit ``name``).
+        """
+        p1, i1, loop1, reg1 = self._resolve_loop_or_region(
+            first, allow_while=False, transform_name="fuse"
+        )
+        p2, i2, loop2, reg2 = self._resolve_loop_or_region(
+            second, allow_while=False, transform_name="fuse"
+        )
+        assert isinstance(loop1, LIRFor) and isinstance(loop2, LIRFor)
+
+        # Normalize to enclosing region wrappers if each loop is wrapped alone.
+        enc1 = _enclosing_region_at_path(self._kernel, p1, i1)
+        enc2 = _enclosing_region_at_path(self._kernel, p2, i2)
+        rp1, ri1 = (enc1[0], enc1[1]) if enc1 is not None else (p1, i1)
+        rp2, ri2 = (enc2[0], enc2[1]) if enc2 is not None else (p2, i2)
+
+        if rp1 != rp2 or ri2 != ri1 + 1:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): loops must be adjacent sibling "
+                "statements in the same block"
+            )
+        if (
+            loop1.start != loop2.start
+            or loop1.stop != loop2.stop
+            or loop1.step != loop2.step
+        ):
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): loop bounds do not match "
+                f"({loop1.start}..{loop1.stop}:{loop1.step} vs "
+                f"{loop2.start}..{loop2.stop}:{loop2.step})"
+            )
+
+        body2 = (
+            _subst_stmts(loop2.body, {loop2.var: LIRVar(loop1.var, I64)})
+            if loop2.var != loop1.var
+            else loop2.body
+        )
+        eff1 = _analyze_effects(loop1.body)
+        eff2 = _analyze_effects(body2)
+        if eff1.has_barrier or eff2.has_barrier:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): cannot fuse loops containing LIRBarrier"
+            )
+        # Disallow cross-iteration RAW dependence if second reads a buffer
+        # written by first at an index that is not strictly pointwise in loop1.var.
+        shared_rw = eff1.bufs_written & eff2.bufs_read
+        for bname in shared_rw:
+            writes_b = [s for s in eff1.stores if s.buffer == bname]
+            reads_b = [ld for ld in eff2.loads if ld.buffer == bname]
+            w_idx = {s.indices for s in writes_b}
+            r_idx = {ld.indices for ld in reads_b}
+            if w_idx != r_idx:
+                raise LIRTransformError(
+                    f"fuse({first!r}, {second!r}): refused due to non-pointwise "
+                    f"dependence on buffer {bname!r}"
+                )
+
+        id1, stem1 = self._semantic_id_for_loop(p1, i1, loop1, reg1)
+        id2, stem2 = self._semantic_id_for_loop(p2, i2, loop2, reg2)
+        fused_id = name if name is not None else f"{stem1}+{stem2}"
+
+        fused_loop = replace(
+            loop1,
+            body=(*loop1.body, *body2),
+            parallel=loop1.parallel and loop2.parallel,
+        )
+        vars_scope, bufs_scope = _collect_scope_at_path(self._kernel, rp1, ri1)
+        int_vars = {k for k, v in vars_scope.items() if v.is_int}
+        feff = _analyze_effects((fused_loop,))
+        fused_is_affine = (
+            is_affine_region((fused_loop,), affine_vars=int_vars)
+            and not feff.outer_scalar_writes
+            and not feff.atomics
+            and not feff.has_barrier
+        )
+        param_order = tuple(p.name for p in self._kernel.params)
+        if fused_is_affine:
+            fused_stmt: LIRStmt = _build_region_wrapper(
+                fused_id, (fused_loop,), vars_scope, bufs_scope, param_order
+            )
+        else:
+            fused_stmt = LIRAffineRegion(
+                name=fused_id,
+                body=(fused_loop,),
+                anchor_kind="transform",
+            )
+
+        new_body = _replace_slice_at_path(
+            self._kernel.body, rp1, (ri1, ri2 + 1), (fused_stmt,)
+        )
+        new_kernel = replace(self._kernel, body=new_body)
+        lineage_edge = RegionLineageEdge(
+            transform="fuse",
+            parents=(id1, id2),
+            children=(fused_id,),
+            child_statuses=(
+                (fused_id, AFFINE_STATUS if fused_is_affine else NON_AFFINE_STATUS),
+            ),
+            details=f"fused ({id1!r}, {id2!r}) into {fused_id!r}",
+        )
+        return self._next(
+            new_kernel,
+            LIRTransformRecord(
+                transform="fuse",
+                target=f"{id1}+{id2}",
+                evidence="structural-checked",
+                details=f"fused adjacent loops into {fused_id!r}",
+                regions_created=(fused_id,) if fused_is_affine else (),
+            ),
+            lineage_edge=lineage_edge,
         )
 
     # -----------------------------------------------------------------------
@@ -3441,10 +4198,13 @@ class LIRSchedule:
                 "integer >= 2"
             )
 
-        path, idx, loop_node = _resolve_single_loop(
-            self._kernel, loop, allow_while=False, transform_name="chunk_ragged"
+        path, idx, loop_node, parent_reg_id = self._resolve_loop_or_region(
+            loop, allow_while=False, transform_name="chunk_ragged"
         )
         assert isinstance(loop_node, LIRFor)
+        parent_id, region_stem = self._semantic_id_for_loop(
+            path, idx, loop_node, parent_reg_id
+        )
 
         step_val = _eval_const_int(loop_node.step)
         if step_val != 1:
@@ -3547,26 +4307,32 @@ class LIRSchedule:
         inner_eff = _analyze_effects((inner_loop,))
 
         regions_created: tuple[str, ...] = ()
-        tile_stmt: LIRStmt = inner_loop
-        if (
+        main_id = (
+            region_name if region_name is not None else f"{region_stem}.main_tile"
+        )
+        tail_id = f"{region_stem}.tail"
+        tile_is_affine = (
             is_affine_region((inner_loop,), affine_vars=inner_int_vars)
             and not inner_eff.outer_scalar_writes
             and not inner_eff.atomics
             and not inner_eff.has_barrier
-        ):
-            rname = (
-                region_name
-                if region_name is not None
-                else _fresh_name(f"{p_name}_chunk_{chunk_size}", used_names)
-            )
+        )
+        tile_stmt: LIRStmt = inner_loop
+        if tile_is_affine:
             tile_stmt = _build_region_wrapper(
-                rname,
+                main_id,
                 (inner_loop,),
                 inner_vars_scope,
                 bufs_scope,
                 tuple(p.name for p in self._kernel.params),
             )
-            regions_created = (rname,)
+            regions_created = (main_id,)
+        elif region_name is None:
+            tile_stmt = LIRAffineRegion(
+                name=main_id,
+                body=(inner_loop,),
+                anchor_kind="transform",
+            )
 
         chunk_loop = LIRFor(
             var=p0_name,
@@ -3583,53 +4349,58 @@ class LIRSchedule:
             step=1,
             body=loop_node.body,
         )
+        tail_eff = _analyze_effects((epilogue_loop,))
+        tail_is_affine = (
+            is_affine_region((epilogue_loop,), affine_vars=inner_int_vars)
+            and not tail_eff.outer_scalar_writes
+            and not tail_eff.atomics
+            and not tail_eff.has_barrier
+        )
+        epilogue_stmt: LIRStmt = epilogue_loop
+        if region_name is None:
+            if tail_is_affine:
+                epilogue_stmt = _build_region_wrapper(
+                    tail_id,
+                    (epilogue_loop,),
+                    inner_vars_scope,
+                    bufs_scope,
+                    tuple(p.name for p in self._kernel.params),
+                )
+                regions_created = (*regions_created, tail_id)
+            else:
+                epilogue_stmt = LIRAffineRegion(
+                    name=tail_id,
+                    body=(epilogue_loop,),
+                    anchor_kind="transform",
+                )
 
         # If loop_node was the sole statement inside an explicit LIRAffineRegion,
         # unwrap that enclosing region so the chunked loop preface (which uses
         # LIRSelect for empty-row safety) does not leave a stale region shell.
         replace_path = path
         replace_slice = (idx, idx + 1)
-        if len(path) >= 2 and path[-1] == "region":
-            parent_idx = path[-2]
-            assert isinstance(parent_idx, int)
-            parent_block = self._kernel.body
-            k = 0
-            while k < len(path) - 2:
-                p_i = path[k]
-                p_b = path[k + 1]
-                assert isinstance(p_i, int) and isinstance(p_b, str)
-                p_node = parent_block[p_i]
-                if p_b == "for":
-                    assert isinstance(p_node, LIRFor)
-                    parent_block = p_node.body
-                elif p_b == "while":
-                    assert isinstance(p_node, LIRWhile)
-                    parent_block = p_node.body
-                elif p_b == "then":
-                    assert isinstance(p_node, LIRIf)
-                    parent_block = p_node.then_body
-                elif p_b == "else":
-                    assert isinstance(p_node, LIRIf)
-                    parent_block = p_node.else_body
-                elif p_b == "region":
-                    assert isinstance(p_node, LIRAffineRegion)
-                    parent_block = p_node.body
-                k += 2
-            enclosing_reg = parent_block[parent_idx]
-            if (
-                isinstance(enclosing_reg, LIRAffineRegion)
-                and len(enclosing_reg.body) == 1
-            ):
-                replace_path = path[:-2]
-                replace_slice = (parent_idx, parent_idx + 1)
+        enc = _enclosing_region_at_path(self._kernel, path, idx)
+        if enc is not None:
+            replace_path, enc_idx, _enc_reg = enc
+            replace_slice = (enc_idx, enc_idx + 1)
 
         new_body = _replace_slice_at_path(
             self._kernel.body,
             replace_path,
             replace_slice,
-            (*preface, chunk_loop, epilogue_loop),
+            (*preface, chunk_loop, epilogue_stmt),
         )
         new_kernel = replace(self._kernel, body=new_body)
+        lineage_edge = RegionLineageEdge(
+            transform="chunk_ragged",
+            parents=(parent_id,),
+            children=(main_id, tail_id),
+            child_statuses=(
+                (main_id, AFFINE_STATUS if tile_is_affine else NON_AFFINE_STATUS),
+                (tail_id, AFFINE_STATUS if tail_is_affine else NON_AFFINE_STATUS),
+            ),
+            details=f"chunked {parent_id!r} with chunk_size={chunk_size}",
+        )
         return self._next(
             new_kernel,
             LIRTransformRecord(
@@ -3642,6 +4413,7 @@ class LIRSchedule:
                 ),
                 regions_created=regions_created,
             ),
+            lineage_edge=lineage_edge,
         )
 
     # -----------------------------------------------------------------------
@@ -4016,14 +4788,28 @@ class LIRSchedule:
     # Bidirectional Bridge: on_region & specialize_region_with_loopy
     # -----------------------------------------------------------------------
 
-    def _find_region_info(self, name: str) -> LIRAffineRegionInfo:
+    def _find_region_info(
+        self, name: str | RegionHandle
+    ) -> LIRAffineRegionInfo:
+        query = name.id if isinstance(name, RegionHandle) else name
+        if self._lineage.is_stale(query):
+            raise self._lineage.make_stale_error(query)
         regions = self.regions(require_loop=False)
         for reg in regions:
-            if reg.name == name:
+            if reg.name == query or reg.semantic_path == query or query in reg.labels:
                 return reg
+        # Check if it refers to a non-affine region to give a crisp diagnostic.
+        all_regs = self._all_region_infos()
+        for reg in all_regs:
+            if not reg.is_affine and reg.to_handle().matches_name(query):
+                raise LIRTransformError(
+                    f"Region {query!r} is currently {NON_AFFINE_STATUS} and cannot "
+                    "be lifted directly to Schedule; shape it first with "
+                    "stage_gather(), fission(), or chunk_ragged()."
+                )
         avail = [r.name for r in regions]
         raise LIRTransformError(
-            f"Affine region {name!r} not found in kernel {self._kernel.name!r}; "
+            f"Affine region {query!r} not found in kernel {self._kernel.name!r}; "
             f"available regions: {avail}"
         )
 
@@ -4176,18 +4962,27 @@ class LIRSchedule:
             for st in getattr(transformed_sched, "_steps", ())
             if isinstance(st, tuple) and st
         )
+        target_name = name.id if isinstance(name, RegionHandle) else name
+        lineage_edge = RegionLineageEdge(
+            transform="on_region",
+            parents=(info.name,),
+            children=(info.name,),
+            child_statuses=((info.name, AFFINE_STATUS),),
+            details=f"scheduled via Schedule (steps={list(step_names)})",
+        )
         return self._next(
             new_kernel,
             LIRTransformRecord(
                 transform="on_region",
-                target=name,
+                target=target_name,
                 evidence=evidence,
                 details=(
-                    f"transformed affine region {name!r} via Schedule "
+                    f"transformed affine region {target_name!r} via Schedule "
                     f"(steps={list(step_names)}, opt={optimize}, outline={outline})"
                 ),
             ),
             callees=new_callees,
+            lineage_edge=lineage_edge,
         )
 
     def specialize_region_with_loopy(
@@ -4255,8 +5050,199 @@ class LIRSchedule:
             emit_callee_defs=emit_callee_defs,
         )
 
+    # -----------------------------------------------------------------------
+    # Multi-Stage Arena Plan, Stage Fusion & Unified AOT Build
+    # -----------------------------------------------------------------------
+
+    def arena_plan(
+        self,
+        *,
+        sizes: Mapping[str, int] | None = None,
+        alignment: int = 64,
+    ) -> Any:
+        """Compute a liveness-colored zero-``malloc`` :class:`ArenaPlan`."""
+        if alignment <= 0 or (alignment & (alignment - 1)) != 0:
+            raise ValueError(
+                f"alignment must be a positive power of two, got {alignment}"
+            )
+        arena_mod = importlib.import_module("loopty.pipeline.arena")
+        ArenaAllocation = arena_mod.ArenaAllocation
+        ArenaPlan = arena_mod.ArenaPlan
+        align_up = arena_mod.align_up
+
+        size_map = dict(sizes or {})
+
+        # Collect body-local buffer allocations and top-level stage statements.
+        alloc_specs: dict[str, LIRAlloc] = {}
+        stage_stmts: list[LIRStmt] = []
+        for st in self._kernel.body:
+            if isinstance(st, LIRAlloc) and st.is_buffer:
+                alloc_specs[st.name] = st
+            else:
+                stage_stmts.append(st)
+
+        if not alloc_specs:
+            return ArenaPlan(
+                allocations={},
+                alignment=alignment,
+                naive_scratch_bytes=0,
+                arena_bytes=0,
+            )
+
+        # Compute exact [first_write, last_read] stage intervals per local buffer.
+        intervals: dict[str, list[int]] = {}
+        for st_idx, st in enumerate(stage_stmts):
+            eff = _analyze_effects((st,))
+            touched = (eff.bufs_read | eff.bufs_written) & set(alloc_specs)
+            for bname in touched:
+                if bname not in intervals:
+                    intervals[bname] = [st_idx, st_idx]
+                else:
+                    intervals[bname][1] = st_idx
+
+        def _eval_dim(expr: LIRExpr) -> int:
+            if isinstance(expr, LIRConst) and isinstance(expr.value, int):
+                return int(expr.value)
+            if isinstance(expr, LIRVar):
+                if expr.name not in size_map:
+                    raise ValueError(
+                        f"arena_plan(): concrete size required for symbolic dim "
+                        f"{expr.name!r} (pass sizes={{{expr.name!r}: ...}})"
+                    )
+                return int(size_map[expr.name])
+            if isinstance(expr, LIRBinary):
+                lv = _eval_dim(expr.left)
+                rv = _eval_dim(expr.right)
+                if expr.op == "+":
+                    return lv + rv
+                if expr.op == "-":
+                    return lv - rv
+                if expr.op == "*":
+                    return lv * rv
+                if expr.op == "//":
+                    return lv // rv
+            raise ValueError(f"arena_plan(): cannot evaluate shape dim {expr!r}")
+
+        entries: list[tuple[str, int, int, int, int, tuple[int, ...], str]] = []
+        naive_bytes = 0
+        for bname, alloc in alloc_specs.items():
+            shape_vals = tuple(_eval_dim(d) for d in alloc.shape)
+            numel = 1
+            for d in shape_vals:
+                numel *= d
+            nbytes = numel * alloc.dtype.byte_width
+            aligned_nbytes = align_up(max(nbytes, 1), alignment)
+            naive_bytes += aligned_nbytes
+            fw, lr = intervals.get(bname, [0, max(len(stage_stmts) - 1, 0)])
+            entries.append(
+                (bname, fw, lr, nbytes, aligned_nbytes, shape_vals, alloc.dtype.scalar)
+            )
+        entries.sort(key=lambda item: (item[1], -item[4], item[0]))
+
+        allocs: dict[str, Any] = {}
+        arena_bytes = 0
+        for bname, fw, lr, nbytes, aligned_nbytes, shape_vals, dtype_str in entries:
+            active = [
+                o
+                for o in allocs.values()
+                if o.first_write <= lr and fw <= o.last_read
+            ]
+            used_colors = {o.color for o in active}
+            color = 0
+            while color in used_colors:
+                color += 1
+            cand = 0
+            ranges = sorted((o.offset, o.offset + o.aligned_nbytes) for o in active)
+            for sb, eb in ranges:
+                if cand + aligned_nbytes <= sb:
+                    break
+                if cand < eb:
+                    cand = align_up(eb, alignment)
+            allocs[bname] = ArenaAllocation(
+                name=bname,
+                offset=cand,
+                nbytes=nbytes,
+                aligned_nbytes=aligned_nbytes,
+                first_write=fw,
+                last_read=lr,
+                color=color,
+                dtype=dtype_str,
+                shape=shape_vals,
+            )
+            arena_bytes = max(arena_bytes, align_up(cand + aligned_nbytes, alignment))
+
+        plan = ArenaPlan(
+            allocations=allocs,
+            alignment=alignment,
+            naive_scratch_bytes=naive_bytes,
+            arena_bytes=arena_bytes,
+        )
+        plan.verify_disjoint()
+        return plan
+
+    def fuse_stages(
+        self,
+        first: str | RegionHandle,
+        second: str | RegionHandle | None = None,
+        *,
+        name: str | None = None,
+    ) -> LIRSchedule:
+        """Checked producer-consumer fusion of two adjacent stages/regions."""
+        if (
+            second is None
+            and isinstance(first, Sequence)
+            and not isinstance(first, str)
+        ):
+            items = tuple(first)
+            if len(items) < 2:
+                raise LIRTransformError(
+                    "fuse_stages() requires at least two stage/region handles"
+                )
+            sched = self
+            for nxt in items[1:]:
+                sched = sched.fuse(items[0], nxt, name=name)
+            return sched
+        if second is None:
+            raise LIRTransformError(
+                "fuse_stages() requires two stage/region handles"
+            )
+        return self.fuse(first, second, name=name)
+
+    def build_aot(
+        self,
+        *,
+        name: str | None = None,
+        output_dir: str | Path,
+        target: str = "native",
+        external_modules: Sequence[Any] = (),
+        openmp: bool = True,
+        arena_bytes: int | None = None,
+        verify_readback: bool | str = True,
+        **kwargs: Any,
+    ) -> Any:
+        """Build this schedule into an AOT native or WebAssembly library bundle."""
+        aot_mod = importlib.import_module("loopty.backends.aot")
+        lib_name = name or self._kernel.name
+        aot_target = "c" if target in ("native", "c") else target
+        spec = self.to_aot_spec(
+            name=self._kernel.name,
+            verify_readback=verify_readback,
+        )
+        return aot_mod.build_library(
+            [spec],
+            output_dir,
+            name=lib_name,
+            target=aot_target,
+            openmp=False if aot_target == "wasm" else openmp,
+            arena_bytes=arena_bytes,
+            verify_readback=verify_readback,
+            external_modules=external_modules,
+            **kwargs,
+        )
+
     def compile(
         self,
+        target: str = "c",
         *,
         openmp: bool = False,
         simd: bool = True,
@@ -4268,12 +5254,20 @@ class LIRSchedule:
         **preset_overrides: Any,
     ) -> Any:
         """Compile this scheduled kernel to a native shared library (zero ``loopy``)."""
+        if target not in ("c", "native", "aot_native", "aot_wasm"):
+            raise ValueError(
+                f"LIRSchedule.compile(target={target!r}): expected 'c', "
+                "'aot_native', or 'aot_wasm'"
+            )
         sched = self
-        if preset is not None:
+        eff_preset = preset
+        if target in ("aot_native", "aot_wasm") and eff_preset is None:
+            eff_preset = target
+        if eff_preset is not None:
             ov = dict(preset_overrides)
             if openmp:
                 ov.setdefault("openmp", True)
-            sched = sched.apply_preset(preset, **ov)
+            sched = sched.apply_preset(eff_preset, **ov)
         report = getattr(sched, "_preset_report", None)
         hints = dict(report.compile_hints) if report is not None else {}
         if hints.get("backend") == "aot":
@@ -4303,12 +5297,12 @@ class LIRSchedule:
             if hints.get("arena_bytes") is not None:
                 kw["arena_bytes"] = int(hints["arena_bytes"])
             return aot_mod.build_library([spec], out_dir, **kw)
-        if cache or preset is not None:
+        if cache or eff_preset is not None:
             c_cache_mod = importlib.import_module("loopty.backends.c_cache")
             eff_omp = bool(openmp or hints.get("openmp", False))
             return c_cache_mod.compile_lir_c_cached(
                 sched,
-                cache=True if cache or preset is not None else False,
+                cache=True if cache or eff_preset is not None else False,
                 openmp=eff_omp,
                 extra_flags=extra_cflags,
                 optimize=False,
@@ -4390,7 +5384,7 @@ class LIRSchedule:
         """Package this scheduled kernel as an ``AOTKernelSpec`` (zero ``loopy``)."""
         aot_mod = importlib.import_module("loopty.backends.aot")
         return aot_mod.AOTKernelSpec(
-            source=self._kernel,
+            source=self if self._callees else self._kernel,
             name=name or self._kernel.name,
             strict_soundness=strict_soundness,
             minimum_proof=minimum_proof,

@@ -113,26 +113,73 @@ class _ScheduleStorageMixin:
         self, *loops: Any, shift: int | Sequence[int] = 0, **spelled: Any
     ) -> Schedule:
         """Run the calls of the named loops in one loop nest, along those loops."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            if len(loops) != 2:
+                raise TypeError(
+                    "fuse() on an LIR-backed schedule expects two region/loop handles"
+                )
+            return self._wrap_lir_schedule(
+                self._lir_schedule.fuse(
+                    loops[0], loops[1], name=spelled.get("name")
+                )
+            )
         if spelled or any(isinstance(item, str | Call) for item in loops):
             raise TypeError(self._fuse_spelled(loops, spelled))
         return self._fuse(loops, shift, hint=True)
 
     def fuse_stages(
         self,
-        loops: Sequence[Any],
+        loops: Sequence[Any] | str | Any,
+        second: Any = None,
         *,
         shared: Sequence[Any] = (),
         memory: str = "auto",
         group_axis: int | None = 0,
         local_size: int | bool | None = None,
         alias_shared: bool = False,
+        name: str | None = None,
     ) -> Schedule:
         """Fuse sequential stages over a shared outer loop and contract intermedia..."""
-        from loopy.diagnostic import StaticValueFindingError
-
+        from loopty.ir.region_lineage import (
+            AFFINE_STATUS,
+            RegionHandle,
+            RegionLineage,
+            RegionLineageEdge,
+        )
         from loopty.schedule.storage import UnsupportedStoragePlan
 
-        stage_loops = tuple(loops)
+        if getattr(self, "_lir_schedule", None) is not None:
+            if second is not None:
+                nxt = self._lir_schedule.fuse_stages(loops, second, name=name)
+            else:
+                nxt = self._lir_schedule.fuse_stages(loops, name=name)
+            return self._wrap_lir_schedule(nxt)
+
+        # Normalize stage/region-handle arguments (e.g. fuse_stages("k1", "k2")).
+        raw_items: tuple[Any, ...]
+        if second is not None:
+            raw_items = (loops, second)
+        elif isinstance(loops, (str, RegionHandle)):
+            raise ValueError(
+                "fuse_stages() requires at least two stage loops or region handles"
+            )
+        else:
+            raw_items = tuple(loops)
+
+        stage_parent_ids: list[str] = []
+        resolved_loops: list[Any] = []
+        for item in raw_items:
+            if isinstance(item, (str, RegionHandle)):
+                rh = self.region(item)
+                if not rh.loops:
+                    raise ValueError(
+                        f"fuse_stages(): region {rh.id!r} has no loop to fuse"
+                    )
+                stage_parent_ids.append(rh.id)
+                resolved_loops.append(self._handle_of(rh.loops[0]))
+            else:
+                resolved_loops.append(item)
+        stage_loops = tuple(resolved_loops)
         if len(stage_loops) < 2:
             raise ValueError(
                 "fuse_stages() requires a sequence of at least two stage loops"
@@ -232,6 +279,8 @@ class _ScheduleStorageMixin:
                     and inner_names
                     and sched._kernel is not None
                 ):
+                    from loopy.diagnostic import StaticValueFindingError
+
                     entry = sched._kernel.default_entrypoint
                     all_const = True
                     for name in inner_names:
@@ -254,6 +303,20 @@ class _ScheduleStorageMixin:
                 and len(shared_handles) >= 2
             ):
                 sched = sched.alias_scratchpads(*shared_handles)
+            if len(stage_parent_ids) >= 2:
+                fused_id = name if name is not None else "+".join(stage_parent_ids)
+                prev_lin = self.region_lineage()
+                edge = RegionLineageEdge(
+                    transform="fuse",
+                    parents=tuple(stage_parent_ids),
+                    children=(fused_id,),
+                    child_statuses=((fused_id, AFFINE_STATUS),),
+                    details=f"fused stages {stage_parent_ids} into {fused_id!r}",
+                )
+                sched._region_lineage = RegionLineage(
+                    edges=(*prev_lin.edges, edge),
+                    active=sched.regions(),
+                )
             return sched
         finally:
             _REPLAYED_AT.reset(token)
@@ -1558,6 +1621,8 @@ class _ScheduleStorageMixin:
         of: Any = None,
     ) -> Any:
         """Trace a statement point or summarize this schedule's checked transforms."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            return self._lir_schedule.explain()
         if point is None:
             preset_report = self.__dict__.get("_preset_report")
             lines = [
