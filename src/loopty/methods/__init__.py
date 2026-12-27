@@ -41,7 +41,9 @@ _SUBMODULES: frozenset[str] = frozenset(
         "quadrature",
         "sparse",
         "special",
+        "special_recurrences",
         "stencil",
+        "tensor_sweep",
     }
 )
 
@@ -63,7 +65,9 @@ __all__ = [
     "search_methods",
     "sparse",
     "special",
+    "special_recurrences",
     "stencil",
+    "tensor_sweep",
 ]
 
 
@@ -108,5 +112,11 @@ if TYPE_CHECKING:
         special as special,
     )
     from loopty.methods import (
+        special_recurrences as special_recurrences,
+    )
+    from loopty.methods import (
         stencil as stencil,
+    )
+    from loopty.methods import (
+        tensor_sweep as tensor_sweep,
     )
