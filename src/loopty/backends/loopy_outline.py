@@ -1529,18 +1529,39 @@ def _extract_emitted_c_arg_order(cgr: Any) -> tuple[str, ...]:
     return ()
 
 
+def _subst_lir_var_simple(expr: LIRExpr, var: str, repl: LIRExpr) -> LIRExpr:
+    """Substitute ``LIRVar(var)`` with ``repl`` inside a pure affine ``LIRExpr``."""
+    if isinstance(expr, LIRVar):
+        return repl if expr.name == var else expr
+    if isinstance(expr, LIRUnary):
+        return LIRUnary(
+            expr.op, _subst_lir_var_simple(expr.operand, var, repl), expr.dtype
+        )
+    if isinstance(expr, LIRBinary):
+        return LIRBinary(
+            expr.op,
+            _subst_lir_var_simple(expr.left, var, repl),
+            _subst_lir_var_simple(expr.right, var, repl),
+            expr.dtype,
+        )
+    if isinstance(expr, LIRCast):
+        return LIRCast(_subst_lir_var_simple(expr.expr, var, repl), expr.dtype)
+    return expr
+
+
 def _collect_param_index_assumptions(
     lir_kernel: LIRKernel,
     int_params: set[str],
 ) -> tuple[list[str], set[str]]:
-    """Infer ISL parameter-bound assumptions for loop-invariant buffer subscripts.
+    """Infer ISL parameter-bound assumptions for parameter-indexed subscripts.
 
-    When an affine region is outlined from an enclosing CSR or ``LIRWhile``
-    loop, outer indices such as ``row``, ``p``, ``col``, or ``node`` become
-    scalar ``ValueArg``s indexing buffer parameters like ``vals[p, bi, bj]``
-    of shape ``(nnz, bs, bs)``. Emitting ``0 <= p < nnz`` allows ``loopy``'s
-    static bounds checker (e.g. on ``loopy`` main / ``namedisl``) to establish
-    in-bounds accesses without false ``LoopyIndexError`` rejections.
+    When an affine region is outlined from an enclosing CSR, chunked-ragged, or
+    ``LIRWhile`` loop, outer indices such as ``row``, ``p``, ``p_chunk``, or
+    ``node`` become scalar ``ValueArg``s indexing buffer parameters like
+    ``vals[p, bi, bj]`` or ``vals[p_chunk + dp]``. Emitting the corresponding
+    parameter range assumptions (``0 <= p < nnz``, ``0 <= p_chunk`` and
+    ``p_chunk + 3 < nnz``) allows ``loopy``'s static bounds checker (including
+    on ``loopy`` main / ``namedisl``) to establish in-bounds accesses cleanly.
     """
     buf_shapes: dict[str, tuple[LIRExpr, ...]] = {
         p.name: p.shape for p in lir_kernel.params if p.is_buffer
@@ -1549,73 +1570,119 @@ def _collect_param_index_assumptions(
     seen_clauses: set[str] = set()
     used_params: set[str] = set()
 
-    def _note_access(buf_name: str, indices: Sequence[LIRExpr]) -> None:
+    def _add_clause(clause: str, params_used: set[str]) -> None:
+        if clause not in seen_clauses:
+            seen_clauses.add(clause)
+            clauses.append(clause)
+            used_params.update(params_used)
+
+    def _note_access(
+        buf_name: str,
+        indices: Sequence[LIRExpr],
+        loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]],
+    ) -> None:
         shape = buf_shapes.get(buf_name)
         if shape is None or len(indices) != len(shape):
             return
+        all_affine = int_params | set(loop_bounds)
         for idx_expr, dim_expr in zip(indices, shape, strict=True):
-            if not is_affine_expr(
-                idx_expr, int_params, allow_piecewise=False
-            ) or not is_affine_expr(dim_expr, int_params, allow_piecewise=False):
+            if not is_affine_expr(dim_expr, int_params, allow_piecewise=False):
                 continue
-            ivars: set[str] = set()
             dvars: set[str] = set()
-            _collect_expr_refs(idx_expr, ivars, set())
             _collect_expr_refs(dim_expr, dvars, set())
-            if not ivars:
-                continue
-            idx_isl = _lir_expr_to_isl_str(idx_expr, {}, {})
             dim_isl = _lir_expr_to_isl_str(dim_expr, {}, {})
-            clause = f"0 <= {idx_isl} and {idx_isl} < {dim_isl}"
-            if clause not in seen_clauses:
-                seen_clauses.add(clause)
-                clauses.append(clause)
-                used_params.update(ivars)
-                used_params.update(dvars)
 
-    def _walk_expr(expr: LIRExpr) -> None:
+            if is_affine_expr(idx_expr, int_params, allow_piecewise=False):
+                ivars: set[str] = set()
+                _collect_expr_refs(idx_expr, ivars, set())
+                if not ivars:
+                    continue
+                idx_isl = _lir_expr_to_isl_str(idx_expr, {}, {})
+                _add_clause(
+                    f"0 <= {idx_isl} and {idx_isl} < {dim_isl}",
+                    ivars | dvars,
+                )
+            elif is_affine_expr(idx_expr, all_affine, allow_piecewise=False):
+                ivars = set()
+                _collect_expr_refs(idx_expr, ivars, set())
+                used_p = ivars & int_params
+                used_l = ivars & set(loop_bounds)
+                if not used_p or len(used_l) != 1:
+                    continue
+                lv = next(iter(used_l))
+                lo_b, hi_b = loop_bounds[lv]
+                if not is_affine_expr(
+                    lo_b, int_params, allow_piecewise=False
+                ) or not is_affine_expr(hi_b, int_params, allow_piecewise=False):
+                    continue
+                one = LIRConst(1, LIRType("i64"))
+                hi_last = LIRBinary("-", hi_b, one, LIRType("i64"))
+                lo_e = _subst_lir_var_simple(idx_expr, lv, lo_b)
+                hi_e = _subst_lir_var_simple(idx_expr, lv, hi_last)
+                if not is_affine_expr(
+                    lo_e, int_params, allow_piecewise=False
+                ) or not is_affine_expr(hi_e, int_params, allow_piecewise=False):
+                    continue
+                p_all = set(dvars)
+                _collect_expr_refs(lo_e, p_all, set())
+                _collect_expr_refs(hi_e, p_all, set())
+                lo_isl = _lir_expr_to_isl_str(lo_e, {}, {})
+                hi_isl = _lir_expr_to_isl_str(hi_e, {}, {})
+                _add_clause(
+                    f"0 <= {lo_isl} and {lo_isl} < {dim_isl} "
+                    f"and 0 <= {hi_isl} and {hi_isl} < {dim_isl}",
+                    p_all & int_params,
+                )
+
+    def _walk_expr(
+        expr: LIRExpr, loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]]
+    ) -> None:
         if isinstance(expr, LIRUnary):
-            _walk_expr(expr.operand)
+            _walk_expr(expr.operand, loop_bounds)
         elif isinstance(expr, LIRBinary):
-            _walk_expr(expr.left)
-            _walk_expr(expr.right)
+            _walk_expr(expr.left, loop_bounds)
+            _walk_expr(expr.right, loop_bounds)
         elif isinstance(expr, LIRSelect):
-            _walk_expr(expr.cond)
-            _walk_expr(expr.then_val)
-            _walk_expr(expr.else_val)
+            _walk_expr(expr.cond, loop_bounds)
+            _walk_expr(expr.then_val, loop_bounds)
+            _walk_expr(expr.else_val, loop_bounds)
         elif isinstance(expr, LIRLoad):
-            _note_access(expr.buffer, expr.indices)
+            _note_access(expr.buffer, expr.indices, loop_bounds)
             for idx in expr.indices:
-                _walk_expr(idx)
+                _walk_expr(idx, loop_bounds)
         elif isinstance(expr, LIRCall):
             for arg in expr.args:
-                _walk_expr(arg)
+                _walk_expr(arg, loop_bounds)
         elif isinstance(expr, LIRCast):
-            _walk_expr(expr.expr)
+            _walk_expr(expr.expr, loop_bounds)
 
-    def _walk_stmts(stmts: Sequence[LIRStmt]) -> None:
+    def _walk_stmts(
+        stmts: Sequence[LIRStmt], loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]]
+    ) -> None:
         for s in stmts:
             if isinstance(s, LIRAlloc):
                 if s.init is not None:
-                    _walk_expr(s.init)
+                    _walk_expr(s.init, loop_bounds)
             elif isinstance(s, LIRLet):
-                _walk_expr(s.value)
+                _walk_expr(s.value, loop_bounds)
             elif isinstance(s, LIRStore):
                 if s.indices:
-                    _note_access(s.buffer, s.indices)
+                    _note_access(s.buffer, s.indices, loop_bounds)
                     for idx in s.indices:
-                        _walk_expr(idx)
-                _walk_expr(s.value)
+                        _walk_expr(idx, loop_bounds)
+                _walk_expr(s.value, loop_bounds)
             elif isinstance(s, LIRFor):
-                _walk_stmts(s.body)
+                next_bounds = dict(loop_bounds)
+                next_bounds[s.var] = (s.start, s.stop)
+                _walk_stmts(s.body, next_bounds)
             elif isinstance(s, LIRIf):
-                _walk_expr(s.cond)
-                _walk_stmts(s.then_body)
-                _walk_stmts(s.else_body)
+                _walk_expr(s.cond, loop_bounds)
+                _walk_stmts(s.then_body, loop_bounds)
+                _walk_stmts(s.else_body, loop_bounds)
             elif isinstance(s, LIRAffineRegion):
-                _walk_stmts(s.body)
+                _walk_stmts(s.body, loop_bounds)
 
-    _walk_stmts(lir_kernel.body)
+    _walk_stmts(lir_kernel.body, {})
     return clauses, used_params
 
 
