@@ -42,6 +42,16 @@ specialization backend for strictly quasi-affine sub-regions.
   kernel calls (`LIRKernelCall` / `LIRCallStmt`), and explicit affine region
   markers (`LIRAffineRegion`). `src/loopty/ir/lir.py` has **zero** `loopy`
   imports and emits clean C99 directly.
+- **`LIRSchedule` (`loopty.ir.lir_schedule`) shapes enclosing non-affine LIR
+  into affine islands.** Programs that start with zero affine sub-regions
+  (such as indirect CSR SpMM, mixed compute + scatter loops, or iterative
+  `LIRWhile` solvers) can apply checked structural transforms
+  (`stage_gather`, `fission`, `chunk_ragged`, `hoist_invariant`,
+  `parallelize_disjoint`) to create and reshape named `LIRAffineRegion`
+  islands, then lift those islands bidirectionally into Loopty's checked
+  `Schedule` via `on_region()` or hand them to `LoopyBackend` via
+  `specialize_region_with_loopy()`. `src/loopty/ir/lir_schedule.py` has
+  **zero** `loopy` imports.
 - **`LoopyBackend` (`loopty.backends.loopy_outline`) is a peer backend for
   strictly quasi-affine regions.** Instead of forcing the entire program
   (including `while` convergence loops, octree stack walks, or CSR outer
@@ -114,6 +124,92 @@ from loopty.backends.loopy_outline import (
    enclosing non-affine `host_kernel` with `-std=c99 -Wall -Wextra -Werror`
    and links it directly against the `loopy`-generated C99 inner kernel,
    bridging any pruned scalar `ValueArg`s automatically.
+
+## Shaping non-affine LIR with `LIRSchedule`
+
+Many real HPC kernels start with **zero** strictly affine sub-regions because
+indirect gathers (`B[col_idx[p], j]`), ragged bounds (`row_ptr[row]..row_ptr[row+1]`),
+or indirect scatters (`out[idx[i]] += tmp[i]`) sit directly inside the inner
+compute loop. [`LIRSchedule`](../src/loopty/ir/lir_schedule.py) wraps an
+enclosing `LIRKernel` as an immutable, history-recording schedule that enforces
+`verify_lir()` after every step and exposes five statically checked
+island-shaping transforms:
+
+| Transform | Effect on enclosing `LIRKernel` | Static check / refusal |
+| --- | --- | --- |
+| `stage_gather(loop, array, into=...)` | Pulls indirect reads `array[idx[k], ...]` into a contiguous scratch buffer before the compute loop, creating a new `LIRAffineRegion`. | Refuses (`LIRTransformError`) if `array` or any index buffer/scalar is mutated inside `loop`. |
+| `fission(loop, split_at, names=...)` | Splits a mixed `[affine; non-affine]` loop body into two sequential loops and wraps affine halves in named `LIRAffineRegion`s. | Refuses on lexical def-use crossing, scalar races, backward dependences (`W2 ∩ R1`), or WAW output dependences (`W1 ∩ W2`). |
+| `chunk_ragged(loop, chunk_size, region_name=...)` | Strip-mines a ragged loop `for p = start..end` into a fixed-size `chunk_size` inner `LIRAffineRegion` plus a clean ragged epilogue. | Refuses on non-unit step or mutated loop bounds; handles empty rows (`start >= end`) safely. |
+| `hoist_invariant(loop, target=...)` | Hoists pure loop-invariant `LIRLet` bindings out of `LIRFor` or `LIRWhile` loops (with an automatic zero-trip guard for loads/divisions). | Refuses if the binding depends on the loop induction variable or any buffer/scalar mutated inside the loop. |
+| `parallelize_disjoint(loop, contract=..., waive_reason=...)` | Marks an outer non-affine `LIRFor` `parallel=True`. | Requires an automatic structural injectivity proof (`structural-checked`), a `DisjointWriteContract` backed by a `lanky` fact/claim (`Lanky-contract` / `Lean-proved`), or an explicit `waive_reason` (`waived`); refuses uncontracted indirect scatters and loop-carried dependences. |
+
+Once a structural transform creates or reshapes an `LIRAffineRegion`,
+`LIRSchedule.on_region(name, fn)` lifts it bidirectionally into a real Loopty
+`Schedule` (`lift_region_to_schedule`), applies checked polyhedral transforms
+(`.tile`, `.split`, `.interchange`, `.vectorize`, `.unroll`, `.cache_private`,
+S2 ISL checks, and optional L2 `.certify()`), lowers back via
+`lower_schedule_to_lir`, checks effect-boundary preservation, and splices the
+optimized region inline (or outlines it as an `LIRKernelCall` when
+`outline=True`).
+
+### Worked example: CSR SpMM from 0 affine islands to checked C99
+
+```python
+from loopty.ir import DisjointWriteContract, LIRSchedule
+
+# `csr_spmm_kernel` has indirect `b_mat[col_idx[p], j]` inside ragged `p`
+# -> starts with 0 affine islands.
+sched = LIRSchedule(csr_spmm_kernel)
+assert sched.regions() == ()
+
+# 1. Stage the indirect gather into a contiguous scratch buffer,
+# 2. Chunk the ragged CSR row into fixed-size 4-wide affine tiles + epilogue,
+# 3. Structurally prove outer CSR row writes `y[row, j]` are disjoint,
+# 4. Lift the newly created `spmm_chunk4` island into Loopty `Schedule` for
+#    ISL-checked unrolling and SIMD vectorization, then run pure-LIR opts.
+opt = (
+    sched.stage_gather("p", "b_mat", into="b_buf")
+    .chunk_ragged("p", 4, region_name="spmm_chunk4")
+    .parallelize_disjoint("row")
+    .on_region(
+        "spmm_chunk4",
+        lambda s: s.unroll(s.dp).split(s.j, 4).vectorize(s.j.inner, 4),
+        strict_soundness=True,
+    )
+    .optimize_lir()
+)
+
+c_source = opt.emit_c(openmp=True)          # Pure LIR -> C99 (zero loopy)
+aot_spec = opt.to_aot_spec()                # Package for AOT .so / binary
+outputs = opt.execute(runtime_args)         # Native C99 execution (< 1e-13 vs NumPy)
+
+# Any named island can also be handed directly to the optional LoopyBackend:
+outlined, loopy_spec = opt.specialize_region_with_loopy(
+    "spmm_chunk4",
+    transform_fn=[("split_iname", "j", 4)],
+    target="c",
+)
+```
+
+For non-affine indirect scatters (`out[perm[i]] += scale * x[i]`), automatic
+structural disjointness refuses loudly; supply a `DisjointWriteContract` backed
+by a `lanky.Fact` / `lanky.Claim` witness (or an explicit `waive_reason`):
+
+```python
+import lanky
+
+perm_fact = lanky.Fact(
+    id="perm_injective",
+    kind="disjoint-writes",
+    statement="forall i != j, perm[i] != perm[j]",
+    status=lanky.Status.ASSUMED,
+)
+contract = DisjointWriteContract.from_lanky(
+    perm_fact, loop_var="i", buffers=("out",)
+)
+par_scatter = LIRSchedule(scatter_kernel).parallelize_disjoint("i", contract=contract)
+assert par_scatter.history[-1].evidence == "Lanky-contract"
+```
 
 ## Registering `LoopyBackend` as a peer in `BackendRegistry`
 
@@ -217,13 +313,17 @@ evidence labels to every check:
 
 | Evidence label | What it guarantees |
 | --- | --- |
-| **Lean-proved** | Formally machine-checked by Lean 4 across all symbolic problem sizes (L2 schedule/equivalence certificates). |
+| **Lean-proved** | Formally machine-checked by Lean 4 across all symbolic problem sizes (L2 schedule/equivalence certificates or Lean-certified `lanky` facts). |
 | **ISL-decided** | Decided symbolically by the Integer Set Library (polyhedral bijections, dependence preservation, halo sufficiency, affine bounds). |
+| **structural-checked** | Statically checked by `verify_lir()` and LIR effect/dependence/injectivity analysis (zero mutation, no backward/WAW dependences, injective affine write axes). |
+| **Lanky-contract** | Justified by an explicit `DisjointWriteContract` backed by a non-refuted `lanky` `Fact`/`Claim`/`Theorem` or structured injectivity/partition contract. |
 | **readback-checked** | Emitted C99 source parsed independently by the zero-`loopy` L3 readback checker and matched structurally against the `LIRKernel` spec. |
-| **numerically tested** | Executed on concrete inputs and checked within an explicit floating-point tolerance (e.g. `< 1e-12`) against pure-LIR C99 and NumPy references. |
+| **numerically tested** | Executed on concrete inputs and checked within an explicit floating-point tolerance (e.g. `< 1e-13`) against pure-LIR C99 and NumPy references. |
+| **waived** | Explicitly accepted by the caller with a recorded `waive_reason` in `LIRSchedule.history` or the S2 soundness ledger. |
 | **0 refuted** | No proof obligation or soundness fact was refuted under the S2 soundness ledger (`Claim` vs. `DecidedFact`). |
 
-Outlining and `LoopyBackend` specialization on a hybrid program are
-structurally verified by `verify_lir()` and `is_affine_region()`, and
-validated end-to-end as **numerically tested** (`< 1e-12` parity against
-both pure-LIR C99 and NumPy).
+Outlining, `LIRSchedule` island shaping, and `LoopyBackend` specialization on a
+hybrid program are **structural-checked** by `verify_lir()`,
+`is_affine_region()`, and LIR dependence analysis, **ISL-decided** on lifted
+`Schedule` regions, and validated end-to-end as **numerically tested**
+(`< 1e-13` parity against NumPy).

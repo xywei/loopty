@@ -23,6 +23,8 @@ _SUBMODULES = frozenset(
         "layout",
         "lean_program",
         "library",
+        "lir",
+        "lir_schedule",
         "names",
         "operations",
         "promotion",
@@ -40,7 +42,18 @@ _SUBMODULES = frozenset(
     }
 )
 
-__all__ = sorted(_SUBMODULES)
+_EXPORTS: dict[str, str] = {
+    "CompiledLIRKernel": "loopty.ir.lir_schedule",
+    "DisjointWriteContract": "loopty.ir.lir_schedule",
+    "LIRAffineRegionInfo": "loopty.ir.lir_schedule",
+    "LIRLiftError": "loopty.ir.lir_schedule",
+    "LIRSchedule": "loopty.ir.lir_schedule",
+    "LIRTransformError": "loopty.ir.lir_schedule",
+    "LIRTransformRecord": "loopty.ir.lir_schedule",
+    "lift_region_to_schedule": "loopty.ir.lir_schedule",
+}
+
+__all__ = sorted({*_SUBMODULES, *_EXPORTS})
 
 
 def __getattr__(name: str) -> Any:
@@ -48,4 +61,10 @@ def __getattr__(name: str) -> Any:
         mod = importlib.import_module(f"loopty.ir.{name}")
         globals()[name] = mod
         return mod
+    module = _EXPORTS.get(name)
+    if module is not None:
+        mod = importlib.import_module(module)
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

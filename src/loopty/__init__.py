@@ -152,6 +152,13 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "equilibrate_operator_pair": "loopty.derive.accuracy",
     "pack_sparse_verified": "loopty.derive.structured",
     # IR & device helpers (canonical home: loopty.ir.*)
+    "DisjointWriteContract": "loopty.ir.lir_schedule",
+    "LIRAffineRegionInfo": "loopty.ir.lir_schedule",
+    "LIRLiftError": "loopty.ir.lir_schedule",
+    "LIRSchedule": "loopty.ir.lir_schedule",
+    "LIRTransformError": "loopty.ir.lir_schedule",
+    "LIRTransformRecord": "loopty.ir.lir_schedule",
+    "lift_region_to_schedule": "loopty.ir.lir_schedule",
     "local": "loopty.ir.arr",
     "require": "loopty.ir.size_conditions",
     "subgroup_ballot": "loopty.ir.subgroup",
@@ -618,6 +625,27 @@ if TYPE_CHECKING:
         layout,
     )
     from loopty.ir.library import library
+    from loopty.ir.lir_schedule import (
+        DisjointWriteContract as DisjointWriteContract,
+    )
+    from loopty.ir.lir_schedule import (
+        LIRAffineRegionInfo as LIRAffineRegionInfo,
+    )
+    from loopty.ir.lir_schedule import (
+        LIRLiftError as LIRLiftError,
+    )
+    from loopty.ir.lir_schedule import (
+        LIRSchedule as LIRSchedule,
+    )
+    from loopty.ir.lir_schedule import (
+        LIRTransformError as LIRTransformError,
+    )
+    from loopty.ir.lir_schedule import (
+        LIRTransformRecord as LIRTransformRecord,
+    )
+    from loopty.ir.lir_schedule import (
+        lift_region_to_schedule as lift_region_to_schedule,
+    )
     from loopty.ir.reduction import argmax, argmin, reduce_max, reduce_min, reduce_sum
     from loopty.ir.size_conditions import require as require
     from loopty.ir.specialize import DType
