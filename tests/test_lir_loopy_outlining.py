@@ -822,6 +822,11 @@ class TestOutliningAndLoopySpecialization:
         assert "bj_outer" in spec.loopy_kernel.all_inames()
         assert "bj_inner" in spec.loopy_kernel.all_inames()
         assert spec.transforms_applied == ("loopy.split_iname",)
+        # Inferred parameter-index assumptions satisfy static bounds checking.
+        assump_str = str(spec.loopy_kernel.assumptions)
+        assert "nnz" in assump_str
+        assert "n_rows" in assump_str
+        assert "n_cols" in assump_str
 
         # 3. Execute hybrid LIR host + Loopy-specialized inner kernel natively!
         y_hybrid = np.zeros((n_rows, bs), dtype=np.float64)

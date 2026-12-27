@@ -1529,6 +1529,96 @@ def _extract_emitted_c_arg_order(cgr: Any) -> tuple[str, ...]:
     return ()
 
 
+def _collect_param_index_assumptions(
+    lir_kernel: LIRKernel,
+    int_params: set[str],
+) -> tuple[list[str], set[str]]:
+    """Infer ISL parameter-bound assumptions for loop-invariant buffer subscripts.
+
+    When an affine region is outlined from an enclosing CSR or ``LIRWhile``
+    loop, outer indices such as ``row``, ``p``, ``col``, or ``node`` become
+    scalar ``ValueArg``s indexing buffer parameters like ``vals[p, bi, bj]``
+    of shape ``(nnz, bs, bs)``. Emitting ``0 <= p < nnz`` allows ``loopy``'s
+    static bounds checker (e.g. on ``loopy`` main / ``namedisl``) to establish
+    in-bounds accesses without false ``LoopyIndexError`` rejections.
+    """
+    buf_shapes: dict[str, tuple[LIRExpr, ...]] = {
+        p.name: p.shape for p in lir_kernel.params if p.is_buffer
+    }
+    clauses: list[str] = []
+    seen_clauses: set[str] = set()
+    used_params: set[str] = set()
+
+    def _note_access(buf_name: str, indices: Sequence[LIRExpr]) -> None:
+        shape = buf_shapes.get(buf_name)
+        if shape is None or len(indices) != len(shape):
+            return
+        for idx_expr, dim_expr in zip(indices, shape, strict=True):
+            if not is_affine_expr(
+                idx_expr, int_params, allow_piecewise=False
+            ) or not is_affine_expr(dim_expr, int_params, allow_piecewise=False):
+                continue
+            ivars: set[str] = set()
+            dvars: set[str] = set()
+            _collect_expr_refs(idx_expr, ivars, set())
+            _collect_expr_refs(dim_expr, dvars, set())
+            if not ivars:
+                continue
+            idx_isl = _lir_expr_to_isl_str(idx_expr, {}, {})
+            dim_isl = _lir_expr_to_isl_str(dim_expr, {}, {})
+            clause = f"0 <= {idx_isl} and {idx_isl} < {dim_isl}"
+            if clause not in seen_clauses:
+                seen_clauses.add(clause)
+                clauses.append(clause)
+                used_params.update(ivars)
+                used_params.update(dvars)
+
+    def _walk_expr(expr: LIRExpr) -> None:
+        if isinstance(expr, LIRUnary):
+            _walk_expr(expr.operand)
+        elif isinstance(expr, LIRBinary):
+            _walk_expr(expr.left)
+            _walk_expr(expr.right)
+        elif isinstance(expr, LIRSelect):
+            _walk_expr(expr.cond)
+            _walk_expr(expr.then_val)
+            _walk_expr(expr.else_val)
+        elif isinstance(expr, LIRLoad):
+            _note_access(expr.buffer, expr.indices)
+            for idx in expr.indices:
+                _walk_expr(idx)
+        elif isinstance(expr, LIRCall):
+            for arg in expr.args:
+                _walk_expr(arg)
+        elif isinstance(expr, LIRCast):
+            _walk_expr(expr.expr)
+
+    def _walk_stmts(stmts: Sequence[LIRStmt]) -> None:
+        for s in stmts:
+            if isinstance(s, LIRAlloc):
+                if s.init is not None:
+                    _walk_expr(s.init)
+            elif isinstance(s, LIRLet):
+                _walk_expr(s.value)
+            elif isinstance(s, LIRStore):
+                if s.indices:
+                    _note_access(s.buffer, s.indices)
+                    for idx in s.indices:
+                        _walk_expr(idx)
+                _walk_expr(s.value)
+            elif isinstance(s, LIRFor):
+                _walk_stmts(s.body)
+            elif isinstance(s, LIRIf):
+                _walk_expr(s.cond)
+                _walk_stmts(s.then_body)
+                _walk_stmts(s.else_body)
+            elif isinstance(s, LIRAffineRegion):
+                _walk_stmts(s.body)
+
+    _walk_stmts(lir_kernel.body)
+    return clauses, used_params
+
+
 def lir_to_loopy(
     lir_kernel: LIRKernel,
     *,
@@ -1934,6 +2024,19 @@ def lir_to_loopy(
         target=lp_target,
         lang_version=(2018, 2),
     )
+    assumption_clauses, assumption_params = _collect_param_index_assumptions(
+        lir_kernel, int_params
+    )
+    if assumption_clauses:
+        import islpy as isl
+
+        from loopty.verify.named import to_named_set
+
+        param_list = ", ".join(sorted(assumption_params))
+        bset = isl.BasicSet(
+            f"[{param_list}] -> {{ : {' and '.join(assumption_clauses)} }}"
+        )
+        tunit = lp.assume(tunit, to_named_set(bset))
     return tunit
 
 
