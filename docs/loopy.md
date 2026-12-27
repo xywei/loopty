@@ -139,3 +139,6 @@ requires a separate run.
 - **Installing alongside existing Loopy code.** See the
   [supported Loopy and islpy combinations](loopy-main.md) and
   [backend compatibility notes](loopy-notes.md).
+- **Zero-`loopy` AOT C99 & WebAssembly builds.** Keep `loopy` as the peer GPU
+  backend while lowering CPU and WebAssembly schedules through the zero-`loopy`
+  LIR pipeline and [AOT builder](aot.md).

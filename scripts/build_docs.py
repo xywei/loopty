@@ -66,6 +66,7 @@ GROUPS = {
         "quantize-storage": "Inputs in 16 or 8 bits",
     },
     "Backends": {
+        "aot": "AOT libraries & peer backends",
         "exchange": "Measure a GPU swap",
         "cuda": "CUDA",
         "wasm": "WebAssembly & SIMD128",

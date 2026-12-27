@@ -159,7 +159,15 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "subgroup_size": "loopty.ir.subgroup",
     "while_bounded": "loopty.ir.idx",
     # Backend utilities (canonical home: loopty.backends.*)
+    "AOTArena": "loopty.backends.aot",
+    "AOTBuildArtifact": "loopty.backends.aot",
+    "AOTBuildManifest": "loopty.backends.aot",
+    "AOTKernelEvidence": "loopty.backends.aot",
+    "AOTKernelSpec": "loopty.backends.aot",
+    "AOTLibrary": "loopty.backends.aot",
     "NotKept": "loopty.backends.native_c",
+    "build_binary": "loopty.backends.aot",
+    "build_library": "loopty.backends.aot",
     "clear_disk_cache": "loopty.backends.disk_cache",
     "compile_c_bundle": "loopty.backends.c_bundle",
     "disk_cache_stats": "loopty.backends.disk_cache",
@@ -343,6 +351,10 @@ __all__ = [
 
 def __getattr__(name: str) -> _TypingAny:
     """Import a top-level name from its module the first time it is asked for."""
+    if name == "aot":
+        mod = importlib.import_module("loopty.backends.aot")
+        globals()[name] = mod
+        return mod
     if name == "methods":
         mod = importlib.import_module("loopty.methods")
         globals()[name] = mod
@@ -372,7 +384,7 @@ def __getattr__(name: str) -> _TypingAny:
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_EXPORTS, *_ALIASES})
+    return sorted({*globals(), *_EXPORTS, *_ALIASES, "aot", "methods"})
 
 
 class _LazyModule:
@@ -490,6 +502,31 @@ if TYPE_CHECKING:
     type Real = float
 
     from loopty._skill import skill_path
+    from loopty.backends import aot as aot
+    from loopty.backends.aot import (
+        AOTArena as AOTArena,
+    )
+    from loopty.backends.aot import (
+        AOTBuildArtifact as AOTBuildArtifact,
+    )
+    from loopty.backends.aot import (
+        AOTBuildManifest as AOTBuildManifest,
+    )
+    from loopty.backends.aot import (
+        AOTKernelEvidence as AOTKernelEvidence,
+    )
+    from loopty.backends.aot import (
+        AOTKernelSpec as AOTKernelSpec,
+    )
+    from loopty.backends.aot import (
+        AOTLibrary as AOTLibrary,
+    )
+    from loopty.backends.aot import (
+        build_binary as build_binary,
+    )
+    from loopty.backends.aot import (
+        build_library as build_library,
+    )
     from loopty.backends.c_bundle import compile_c_bundle as compile_c_bundle
     from loopty.backends.compiled import Rows
     from loopty.backends.device_contract import invalidate_checked

@@ -2472,6 +2472,11 @@ class _TransformedTermLowerer(_TermLowerer):
                     inner_stmts,
                     already_bound=outer_inames,
                 )
+                outer_env = {
+                    k: v for k, v in saved_subst.items() if k not in set(red.inames)
+                }
+                if outer_env:
+                    loop_stmts = self._subst_outer_in_loops(loop_stmts, outer_env)
                 loop_stmts = self._apply_loop_tags(loop_stmts)
                 prelude.extend(loop_stmts)
                 return LIRVar(acc_name, acc_ty)
@@ -2568,12 +2573,54 @@ class _TransformedTermLowerer(_TermLowerer):
                 inner_stmts,
                 already_bound=outer_inames,
             )
+            outer_env = {
+                k: v for k, v in saved_subst.items() if k not in set(target_inames)
+            }
+            if outer_env:
+                loop_stmts = self._subst_outer_in_loops(loop_stmts, outer_env)
             loop_stmts = self._apply_loop_tags(loop_stmts)
             prelude.extend(loop_stmts)
             return LIRVar(acc_name, acc_ty)
         finally:
             self.var_types = saved_vars
             self._var_subst = saved_subst
+
+    def _subst_outer_in_loops(
+        self,
+        stmts: Sequence[LIRStmt],
+        env: Mapping[str, LIRExpr],
+    ) -> tuple[LIRStmt, ...]:
+        """Substitute transformed outer loop coordinates in reduction loop wrappers."""
+        out: list[LIRStmt] = []
+        for s in stmts:
+            if isinstance(s, LIRFor):
+                sub_env = {k: v for k, v in env.items() if k != s.var}
+                out.append(
+                    LIRFor(
+                        var=s.var,
+                        start=_subst_expr(s.start, env),
+                        stop=_subst_expr(s.stop, env),
+                        step=_subst_expr(s.step, env),
+                        body=self._subst_outer_in_loops(s.body, sub_env)
+                        if sub_env
+                        else s.body,
+                        parallel=s.parallel,
+                        unroll=s.unroll,
+                        vector_lanes=s.vector_lanes,
+                    )
+                )
+            elif isinstance(s, LIRIf):
+                out.append(
+                    LIRIf(
+                        cond=_subst_expr(s.cond, env),
+                        then_body=self._subst_outer_in_loops(s.then_body, env),
+                        else_body=self._subst_outer_in_loops(s.else_body, env),
+                        uniform=s.uniform,
+                    )
+                )
+            else:
+                out.append(s)
+        return tuple(out)
 
     def _apply_loop_tags(self, stmts: Sequence[LIRStmt]) -> tuple[LIRStmt, ...]:
         """Attach schedule tags (unroll/simd/parallel) to emitted reduction loops."""
