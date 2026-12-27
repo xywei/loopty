@@ -899,6 +899,9 @@ class Schedule(
         self, order: Sequence[str]
     ) -> dict[str, tuple[str, ...]]:
         """Mirror ``_Builder._plan_in`` reduction iname disambiguation without loopy."""
+        from loopty.ir.term import Access as _TermAccess
+        from loopty.ir.term import Reduction as _TermReduction
+
         taken: set[str] = (
             set(order)
             | set(self._term.sizes)
@@ -912,6 +915,46 @@ class Schedule(
         for stmt in self._term.stmts:
             for reduction, _enclosing in _reduction_nesting_of(stmt.expr):
                 taken |= set(reduction.inames)
+
+        def _reads_of(node: Any) -> set[str]:
+            reads: set[str] = set()
+            stack: list[Any] = [node]
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, _TermAccess):
+                    reads.add(cur.array)
+                    stack.extend(cur.indices)
+                elif isinstance(cur, _TermReduction):
+                    stack.append(cur.body)
+                elif isinstance(cur, prim.Subscript):
+                    if isinstance(cur.aggregate, prim.Variable):
+                        reads.add(cur.aggregate.name)
+                    stack.append(cur.index)
+                elif isinstance(cur, prim.ExpressionNode):
+                    stack.extend(getattr(cur, "children", ()))
+                    for attr in (
+                        "child",
+                        "left",
+                        "right",
+                        "condition",
+                        "then",
+                        "else_",
+                        "parameters",
+                        "numerator",
+                        "denominator",
+                        "base",
+                        "exponent",
+                    ):
+                        val = getattr(cur, attr, None)
+                        if val is not None:
+                            stack.append(val)
+                elif isinstance(cur, tuple | list):
+                    stack.extend(cur)
+            return reads
+
+        # Track active cross-statement reusable reductions.
+        active: list[tuple[Any, ...]] = []
+
         owner: dict[str, str] = {}
         for stmt in self._term.stmts:
             for iname in stmt.inames:
@@ -920,40 +963,83 @@ class Schedule(
         for stmt in self._term.stmts:
             seen: dict[tuple[str, ...], list[tuple[Any, tuple[str, ...]]]] = {}
             nesting = _reduction_nesting_of(stmt.expr)
-            for position, (reduction, _enclosing) in enumerate(nesting):
+            reused_roots: dict[int, tuple[str, ...]] = {}
+            for position, (reduction, enclosing) in enumerate(nesting):
                 names = tuple(reduction.inames)
                 dom = reduction.domain
-                known = seen.setdefault(names, [])
+                red_sig = (
+                    reduction.op,
+                    reduction.exactness,
+                    names,
+                    reduction.unnarrowed,
+                    str(reduction.body),
+                )
                 chosen: tuple[str, ...] | None = None
-                if all(owner.get(name, stmt.id) == stmt.id for name in names):
-                    for other_dom, allocated in known:
-                        if dom == other_dom:
-                            chosen = allocated
-                            break
-                    if chosen is None and not any(name in owner for name in names):
-                        chosen = names
-                else:
-                    for other_dom, allocated in known:
-                        if allocated != names and dom == other_dom:
-                            chosen = allocated
+                if not enclosing and reduction.op not in ("argmin", "argmax"):
+                    for (
+                        a_inames,
+                        a_sdom,
+                        a_guard,
+                        a_sig,
+                        a_rdom,
+                        _a_reads,
+                        a_alloc,
+                    ) in active:
+                        if (
+                            a_inames == stmt.inames
+                            and a_sdom == stmt.domain
+                            and a_guard == stmt.guard
+                            and a_sig == red_sig
+                            and a_rdom == dom
+                        ):
+                            chosen = a_alloc
+                            reused_roots[position] = a_alloc
                             break
                 if chosen is None:
-                    fresh_list: list[str] = []
-                    for stem in names:
-                        suffix = 0
-                        cand = f"{stem}_{suffix}"
-                        while cand in taken:
-                            suffix += 1
+                    known = seen.setdefault(names, [])
+                    if all(owner.get(name, stmt.id) == stmt.id for name in names):
+                        for other_dom, allocated in known:
+                            if dom == other_dom:
+                                chosen = allocated
+                                break
+                        if chosen is None and not any(name in owner for name in names):
+                            chosen = names
+                    else:
+                        for other_dom, allocated in known:
+                            if allocated != names and dom == other_dom:
+                                chosen = allocated
+                                break
+                    if chosen is None:
+                        fresh_list: list[str] = []
+                        for stem in names:
+                            suffix = 0
                             cand = f"{stem}_{suffix}"
-                        taken.add(cand)
-                        fresh_list.append(cand)
-                    chosen = tuple(fresh_list)
-                if not any(allocated == chosen for _other, allocated in known):
-                    known.append((dom, chosen))
-                for name in chosen:
-                    owner.setdefault(name, stmt.id)
-                    taken.add(name)
+                            while cand in taken:
+                                suffix += 1
+                                cand = f"{stem}_{suffix}"
+                            taken.add(cand)
+                            fresh_list.append(cand)
+                        chosen = tuple(fresh_list)
+                    if not any(allocated == chosen for _other, allocated in known):
+                        known.append((dom, chosen))
+                    for name in chosen:
+                        owner.setdefault(name, stmt.id)
+                        taken.add(name)
+                    if not enclosing and reduction.op not in ("argmin", "argmax"):
+                        active.append(
+                            (
+                                stmt.inames,
+                                stmt.domain,
+                                stmt.guard,
+                                red_sig,
+                                dom,
+                                frozenset(_reads_of(reduction)),
+                                chosen,
+                            )
+                        )
                 out[f"{stmt.id}:{position}"] = chosen
+            written = stmt.assignee.array
+            active = [entry for entry in active if written not in entry[5]]
         return out
 
     def _ensure_loopy(self) -> None:

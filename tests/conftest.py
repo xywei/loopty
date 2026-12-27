@@ -34,6 +34,15 @@ def pytest_configure(config: pytest.Config) -> None:
     import os
     import tempfile
 
+    # Under pytest-xdist, let each worker allocate its own isolated cache dirs
+    # instead of inheriting a single controller temp directory.
+    is_xdist_controller = (
+        not hasattr(config, "workerinput")
+        and getattr(config.option, "numprocesses", None) not in (None, 0)
+    )
+    if is_xdist_controller:
+        return
+
     if not os.environ.get("LOOPTY_BUILD_CACHE", "").strip():
         _MADE.append(tempfile.mkdtemp(prefix="loopty-builds-"))
         os.environ["LOOPTY_BUILD_CACHE"] = _MADE[-1]

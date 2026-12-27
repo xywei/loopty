@@ -176,7 +176,7 @@ include = [
 # CI checks, are what a reader's install prints (#303).
 # scipy is the reference of loopty.math's Bessel functions, which the tests
 # compare the compiled ones with.
-dev = ["pytest", "ruff", "lanky[cas]", "scipy>=1.13"]
+dev = ["pytest", "pytest-xdist", "ruff", "lanky[cas]", "scipy>=1.13"]
 
 # uv installs no bytecode unless asked, so every process of a checkout compiled
 # numpy, islpy, pymbolic, loopy and lanky from source on import, most of what
