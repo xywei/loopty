@@ -1215,6 +1215,9 @@ def compile_lir_c_cached(
 
         # Enforce S2 + proof_gate + optional L2 Lean certify BEFORE lowering!
         # Let soundness/certification failures propagate loudly (never fallback!).
+        from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
+
+        _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
         try:
             lir_kernel = lower_schedule_to_lir(
                 target,
@@ -1227,6 +1230,15 @@ def compile_lir_c_cached(
         except (NotImplementedError,) as exc:
             raise LIRCFallbackNeeded(str(exc)) from exc
         except Exception as exc:
+            # Check exact soundness exception types first.
+            from loopty.verify.decided import UndecidedBuild, basis_of
+
+            if isinstance(exc, UndecidedBuild):
+                if not basis_of(target, checked_by_calls=True).open:
+                    raise LIRCFallbackNeeded(
+                        "runtime-checked in-bounds facts require Compiled fallback"
+                    ) from exc
+                raise
             # Never swallow soundness/proof/certify errors as fallback!
             msg = str(exc)
             if any(
@@ -1244,17 +1256,18 @@ def compile_lir_c_cached(
                 )
             ):
                 raise
-            # Check exact soundness exception types explicitly.
-            from loopty.verify.decided import UndecidedBuild
-
-            if isinstance(exc, UndecidedBuild):
-                raise
             raise LIRCFallbackNeeded(f"LIR lowering unsupported: {exc}") from exc
+        finally:
+            _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
 
         if check_soundness:
             from loopty.verify.decided import basis_of
 
-            basis = basis_of(target)
+            _skip_tok2 = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
+            try:
+                basis = basis_of(target)
+            finally:
+                _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok2)
         evidence.append("ISL-decided")
         if certify:
             evidence.append("Lean-proved")

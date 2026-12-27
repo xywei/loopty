@@ -965,6 +965,46 @@ class _ScheduleStorageMixin:
                 break
         return out
 
+    def loop_names(self) -> tuple[str, ...]:
+        """Return the names of all active loops in this schedule, outermost first.
+
+        Includes loops introduced by transforms such as :meth:`expand_reduction`,
+        :meth:`split`, :meth:`tile`, :meth:`batch`, and :meth:`affine`, as well
+        as any remaining inline reduction binders.
+        """
+        seen: list[str] = list(self._order)
+        known = set(seen)
+        for name in self._reductions:
+            if name not in known:
+                seen.append(name)
+                known.add(name)
+        return tuple(seen)
+
+    def loop(self, name: str) -> Loop:
+        """Return a :class:`~loopty.ir.handles.Loop` handle for ``name``.
+
+        Provides public, handle-safe lookup for loops created dynamically by
+        transforms such as :meth:`expand_reduction`, :meth:`split`,
+        :meth:`tile`, or :meth:`batch` without reaching into private internals.
+        Raises :class:`ValueError` listing available loop names when ``name``
+        is not an active loop of this schedule.
+        """
+        if not isinstance(name, str):
+            raise TypeError(f"loop() expects a loop name (str), got {name!r}")
+        available = self.loop_names()
+        if name not in available:
+            shown = ", ".join(available) if available else "(none)"
+            raise ValueError(
+                f"unknown loop {name!r} in {self!r}; available loops: {shown}"
+            )
+        try:
+            return self._handle_of(name)
+        except ValueError as exc:
+            shown = ", ".join(available) if available else "(none)"
+            raise ValueError(
+                f"unknown loop {name!r} in {self!r}; available loops: {shown}"
+            ) from exc
+
     def _handle_of(self, name: str) -> Loop:
         """The handle a loop of the kernel is printed by (see :meth:`_shown`)."""
         best = None

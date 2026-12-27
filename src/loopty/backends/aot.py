@@ -1113,35 +1113,42 @@ def _collect_soundness_metrics(
     if isinstance(source, LIRKernel):
         return False, 0, (), 0, 0
 
+    from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
     from loopty.verify.decided import basis_of
 
-    basis = basis_of(source, checked_by_calls=False)
-    undecided_cnt = len(basis.open)
-    waived_ids = tuple(fact.id for fact, _reason in basis.waived)
+    _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
+    try:
+        basis = basis_of(source, checked_by_calls=False)
+        undecided_cnt = len(basis.open)
+        waived_ids = tuple(fact.id for fact, _reason in basis.waived)
 
-    decided_cnt = 0
-    refuted_cnt = 0
-    facts_fn = getattr(source, "facts", None)
-    if callable(facts_fn):
-        for fact in facts_fn():
-            status = getattr(fact, "status", None)
-            status_val = getattr(status, "value", str(status)).lower()
-            if status_val == "proved":
-                decided_cnt += 1
-            elif status_val == "refuted":
-                refuted_cnt += 1
-    else:
-        from loopty.ir.term import Term
-        from loopty.verify.decided import Outcome, known_facts
-
-        term = source if isinstance(source, Term) else getattr(source, "term", None)
-        if isinstance(term, Term):
-            assumed = tuple(getattr(source, "_assumptions", ()) or ())
-            for df in known_facts(term, assumed):
-                if df.outcome is Outcome.PROVED:
+        decided_cnt = 0
+        refuted_cnt = 0
+        facts_fn = getattr(source, "facts", None)
+        if callable(facts_fn):
+            for fact in facts_fn():
+                status = getattr(fact, "status", None)
+                status_val = getattr(status, "value", str(status)).lower()
+                if status_val == "proved":
                     decided_cnt += 1
-                elif df.outcome is Outcome.REFUTED:
+                elif status_val == "refuted":
                     refuted_cnt += 1
+        else:
+            from loopty.ir.term import Term
+            from loopty.verify.decided import Outcome, known_facts
+
+            term = (
+                source if isinstance(source, Term) else getattr(source, "term", None)
+            )
+            if isinstance(term, Term):
+                assumed = tuple(getattr(source, "_assumptions", ()) or ())
+                for df in known_facts(term, assumed):
+                    if df.outcome is Outcome.PROVED:
+                        decided_cnt += 1
+                    elif df.outcome is Outcome.REFUTED:
+                        refuted_cnt += 1
+    finally:
+        _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
 
     return True, undecided_cnt, waived_ids, decided_cnt, refuted_cnt
 

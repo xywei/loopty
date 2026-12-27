@@ -772,10 +772,12 @@ np.testing.assert_allclose(out_aot, (x + 2.0) * 3.0, atol=1e-13, rtol=1e-13)
 assert sys.modules.get("loopy") is None
 print("ZERO_LOOPY_U2A_OK")
 """
+    probe_file = tmp_path / "probe_u2a.py"
+    probe_file.write_text(probe, encoding="utf-8")
     env = dict(**__import__("os").environ)
     env["PYTHONPATH"] = str(REPO_SRC)
     proc = subprocess.run(
-        [sys.executable, "-c", probe],
+        [sys.executable, str(probe_file)],
         capture_output=True,
         text=True,
         env=env,

@@ -1033,6 +1033,25 @@ NO_RULE = {
     "`contract` of the sums",
     "specialize": "it starts from another kernel",
     "tile_waterfall": "it gives a statement a loop for each part of its domain",
+    "apply_preset": "it applies a preset of schedule and LIR steps",
+    "chunk_ragged": "it transforms an enclosing LIR loop nest outside the Lean syntax",
+    "equilibrate_edges": (
+        "it rescales inter-stage buffers and tables across a multi-stage schedule"
+    ),
+    "fission": "it transforms an enclosing LIR loop nest outside the Lean syntax",
+    "hoist_invariant": (
+        "it transforms an enclosing LIR loop nest outside the Lean syntax"
+    ),
+    "on_region": "it transforms a named region inside an enclosing LIR loop nest",
+    "optimize_lir": "it optimizes lowered LIR instructions outside the Lean syntax",
+    "parallelize_disjoint": (
+        "it parallelizes an enclosing LIR loop under a Lanky disjointness contract"
+    ),
+    "propagate_layouts": "it puts values in other cells across a multi-stage schedule",
+    "prune_dead_slices": (
+        "it leaves out slices that no output needs across a multi-stage schedule"
+    ),
+    "stage_gather": "it stages indirect loads inside an enclosing LIR loop nest",
 }
 
 #: The steps that are short for steps with a rule.

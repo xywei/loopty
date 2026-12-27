@@ -301,10 +301,15 @@ np.testing.assert_allclose(out2, out, atol=1e-13)
 assert sys.modules["loopy"] is None
 print("ZERO_LOOPY_U2B_OK")
 """
+    probe_file = tmp_path / "probe_u2b.py"
+    probe_file.write_text(probe, encoding="utf-8")
     proc = subprocess.run(
-        [sys.executable, "-c", probe],
+        [sys.executable, str(probe_file)],
         capture_output=True,
         text=True,
-        check=True,
+    )
+    assert proc.returncode == 0, (
+        f"Zero-loopy U2b subprocess failed (exit {proc.returncode}):\n"
+        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     )
     assert "ZERO_LOOPY_U2B_OK" in proc.stdout

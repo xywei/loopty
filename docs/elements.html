@@ -273,18 +273,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "guide": "first",
         "path": "ir.kernel.kernel",
         "use": "from __future__ import annotations\nfrom lanky.prelude import Real\nfrom loopty import Arr, Fin, Schedule, kernel\nimport numpy as np\n@kernel\ndef increment(x: Arr[Fin[n], Real]):\n    for i in x.dom:\n        x[i] = x[i] + 1\nx = np.array([2.0, 3.0])\nincrement(x)\nprint(x)",
-        "links": "program Schedule reduce_sum",
-        "role": "Computation"
-      },
-      {
-        "name": "program",
-        "purpose": "Connect several kernels",
-        "example": "Compute an intermediate table in one call, then use it in the next. The program records which call needs which values.",
-        "check": "The number of Python calls can differ from the number of device launches.",
-        "guide": "compilation",
-        "path": "ir.kernel.program",
-        "use": "from examples.fusion import burgers_rhs\nfrom loopty import Schedule\nprint(Schedule(burgers_rhs).nest)",
-        "links": "kernel fuse substitute",
+        "links": "Schedule reduce_sum",
         "role": "Computation"
       },
       {
@@ -1048,7 +1037,7 @@ pre .fn{color:#50fa7b}pre .type{color:#8be9fd}pre .comment{color:#a9b5cf}
         "guide": "compilation",
         "path": "pipeline.launches.launch_plan",
         "use": "from examples.fusion import burgers_rhs as p\nfrom loopty import Schedule\nfrom loopty.pipeline.launches import launch_plan\n\ns = Schedule(p, target=\"opencl\")\nplan = launch_plan(s, after=p.flux)\nprint([step.name for step in plan.launches])",
-        "links": "program fuse scheduled_facts",
+        "links": "kernel fuse scheduled_facts",
         "role": "Implementation"
       },
       {

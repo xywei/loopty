@@ -646,6 +646,12 @@ class _ScheduleCompileMixin:
 
     def require_buildable(self) -> None:
         """Raise :class:`UnbuildableSchedule` unless code can be generated."""
+        if (
+            not self._is_lir_backed()
+            and not self._is_pipeline_backed()
+            and self._lowering is None
+        ):
+            self._ensure_loopy()
         self._ensure_buildable()
         reason = self._unbuildable or self._exact_in_float32()
         if reason is None:

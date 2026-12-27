@@ -5,8 +5,6 @@ from __future__ import annotations
 import subprocess
 import sys
 
-import pytest
-
 import loopty
 from loopty import cli
 
@@ -36,12 +34,11 @@ def test_top_level_names_are_re_exported() -> None:
         "Schedule",
         "Term",
         "kernel",
-        "program",
         "sum",
     ):
         assert hasattr(loopty, name), name
-    with pytest.warns(DeprecationWarning, match=r"loopty\.when.*0\.18\.0"):
-        assert hasattr(loopty, "when")
+    assert not hasattr(loopty, "program")
+    assert not hasattr(loopty, "when")
 
 
 def test_cli_without_a_verb_prints_help(capsys) -> None:

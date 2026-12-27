@@ -142,6 +142,16 @@ def kernel_requires_lir_frontend(kernel_obj: Any) -> bool:
         return False
     func_node, _anchors, _src = parsed
 
+    # 0. Kernels iterating over `.dom` / `.dom[...]` belong to the polyhedral
+    # Term frontend (`lir_frontend` only lowers `Fin[N]` / `range(...)` loops).
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.For):
+            it = node.iter
+            if isinstance(it, ast.Subscript):
+                it = it.value
+            if isinstance(it, ast.Attribute) and it.attr == "dom":
+                return False
+
     # 1. Any `while` loop requires LIR.
     for node in ast.walk(func_node):
         if isinstance(node, ast.While):

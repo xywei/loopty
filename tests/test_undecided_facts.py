@@ -258,7 +258,7 @@ def test_a_build_warns_once_with_the_source_line():
         call = Schedule(scattered).compiled()
         Schedule(scattered).compiled()
         emit_code(scattered)
-    (one_warning,) = said
+    (one_warning,) = [w for w in said if issubclass(w.category, UndecidedFact)]
     text = str(one_warning.message)
     assert T in text and "test_undecided_facts.py:" in text
     assert "not affine" in text and "0.17" in text
@@ -272,6 +272,11 @@ def test_a_build_warns_once_with_the_source_line():
 def test_a_build_on_proved_facts_says_nothing():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        warnings.filterwarnings(
+            "ignore",
+            message="'GCCToolchain.copy' is deprecated",
+            category=DeprecationWarning,
+        )
         call = Schedule(scaled).compiled()
         emit_code(scaled)
     assert str(call.basis) == "scaled rests on proved facts"
@@ -280,6 +285,11 @@ def test_a_build_on_proved_facts_says_nothing():
 def test_an_access_a_call_checks_is_information_to_the_call():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        warnings.filterwarnings(
+            "ignore",
+            message="'GCCToolchain.copy' is deprecated",
+            category=DeprecationWarning,
+        )
         call = Schedule(gathered).compiled()
     with pytest.raises(IndexError):
         call(idx=np.array([7]), x=np.zeros(3), y=np.zeros(1))

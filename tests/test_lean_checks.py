@@ -1073,13 +1073,23 @@ def test_the_cells_an_access_is_checked_against_read_back_as_isl_reads_them(
     array a bound reads given values of its own, the predicate holds exactly
     where isl's set does.
     """
+    from loopty.ir.description import substitute as _substitute
     from loopty.verify.obligations import _names
 
     rng = np.random.default_rng(0)
     checked = 0
     for label, cells in _cell_sets(path):
         described = description_of(cells)
-        reflected = dict(described.reflected)
+        reflected: dict[str, Any] = {}
+        for name, expr in described.reflected:
+            renamed_name: Any = Var(name)
+            renamed_expr = expr
+            for keyed in described.renamings:
+                mapping = dict(keyed)
+                renamed_name = _substitute(renamed_name, mapping)
+                renamed_expr = _substitute(renamed_expr, mapping)
+            key = renamed_name.name if hasattr(renamed_name, "name") else name
+            reflected[key] = renamed_expr
         params = list(cells.get_var_names(isl.dim_type.param))
         dims = list(cells.get_var_names(isl.dim_type.set))
         found: dict[str, int] = {}
@@ -1092,7 +1102,7 @@ def test_the_cells_an_access_is_checked_against_read_back_as_isl_reads_them(
         loops = [
             name
             for name, rank in found.items()
-            if not rank and name not in params and name not in described.dims
+            if not rank and name not in params and name not in dims
         ]
         coords = [Var(f"__x{k}") for k in range(len(dims))]
         for size in (0, 1, 3):
@@ -1100,11 +1110,13 @@ def test_the_cells_an_access_is_checked_against_read_back_as_isl_reads_them(
             for values in itertools.product(range(3), repeat=len(loops)):
                 at = dict(zip(loops, values, strict=True))
                 predicate = described.predicate(coords, others=at)
-                known = dict(sizes)
-                for name, expr in reflected.items():
-                    known[name] = int(evaluate(expr, {**at, **sizes, **arrays}))
                 for point in itertools.product(range(-1, 4), repeat=len(dims)):
                     where = dict(zip(dims, point, strict=True))
+                    known = dict(sizes)
+                    for name, expr in reflected.items():
+                        known[name] = int(
+                            evaluate(expr, {**at, **where, **sizes, **arrays})
+                        )
                     expected = _member(cells, where, known)
                     values_at = {f"__x{k}": v for k, v in enumerate(point)}
                     got = bool(evaluate(predicate, {**values_at, **sizes, **arrays}))

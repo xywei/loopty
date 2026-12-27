@@ -6,6 +6,114 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-27
+
+### Added
+
+#### Ahead-of-Time (AOT) Libraries, External C Bundling, and Peer Lowering Backends
+
+- **Self-contained C99/WASM AOT library & binary builder (`loopty.aot`) and peer lowering backends**
+  (#998): added `loopty.aot` (`build_library`, `build_binary`, `AOTKernelSpec`, `AOTKernelEvidence`,
+  `AOTBuildManifest`, `AOTBuildArtifact`, `AOTLibrary`, `AOTArena`) atop the zero-`loopy`
+  `Schedule -> LIR -> C99 / WASM` pipeline. Emits self-contained `<name>.h` / `<name>.c` (with a
+  zero-`malloc` `loopty_arena_t` workspace and embedded `loopty_aot_manifest_json()` symbol),
+  native `lib<name>.so` / `lib<name>.a` archives, standalone native executables, and freestanding
+  `.wasm.c` / `.wat` / `.wasm` bundles with SHA-256-checked `manifest.json`. Enforces S2 soundness
+  (`0 refuted`), **ISL-decided** `proof_gate`, optional live **Lean-proved** L2 certification
+  (`certify=True`), and **readback-checked** Proof L3 zero-`loopy` C99 readback
+  (`verify_readback=True | "strict"`). Registered peer `LIRBackend` (`"lir"`, zero-`loopy`,
+  AOT-capable) alongside `LoopyBackend` (`"loopy"`) on `BackendRegistry` (`docs/aot.md`).
+- **Mixed external C99 helper bundling (`AOTExternalCModule`) and native split-register complex LIR**
+  (#1001): `build_library(..., external_modules=())` and `build_binary(..., external_modules=())`
+  compile and link external C99 helpers (`AOTExternalCFunc`, `AOTExternalCModule`) into the same
+  `.so`/`.a`/binary/`.wasm.c` bundle while strictly separating them in `manifest.external_functions`
+  with honest `evidence="external-c-unverified"` and source SHA-256 digests. Added native
+  split-register `complex64`/`complex128` types and arithmetic/intrinsics (`+`, `-`, `*`, `/`,
+  `conj`, `real`, `imag`, `cabs`, `cexp`, `cexp_i`, `cmplx`) across `LIR` and the C99, OpenCL,
+  CUDA, and WebAssembly emitters (**numerically tested** to `< 1e-14` for `complex128` and
+  `< 1e-5` for `complex64` vs NumPy; honestly marked `"not read back"` in `verify_c_readback`).
+
+#### Enclosing Non-Affine `LIR`, `LIRSchedule`, and Bidirectional `Schedule` Bridge
+
+- **Enclosing non-affine `LIR` superset and affine-region outlining to `LoopyBackend`** (#999):
+  extended `LIR` (zero `loopy` imports) with `LIRWhile`, statement-level `LIRKernelCall` /
+  `LIRCallStmt`, `LIRAffineRegion`, and structural analyzers `is_affine_expr()` /
+  `is_affine_region()` (**structural-checked** by `verify_lir()`). Added `find_affine_regions()`
+  and `outline_affine_regions()` in `loopty.backends.loopy_outline` to specialize quasi-affine
+  sub-regions via the lazy peer `LoopyBackend` (`docs/lir-and-loopy-outlining.md`).
+- **`LIRSchedule` island-shaping transforms, Lanky disjointness contracts, and `LIRAffineRegion <-> Schedule` bridge**
+  (#1000): added immutable, `verify_lir()`-checked `LIRSchedule` with five island-shaping passes
+  (`stage_gather`, `fission`, `chunk_ragged`, `hoist_invariant`, `parallelize_disjoint`),
+  `DisjointWriteContract` authorization (`structural-checked`, `Lanky-contract`, `Lean-proved`, or
+  explicit `waived`), and bidirectional `lift_region_to_schedule()` / `on_region()` /
+  `specialize_region_with_loopy()` lifting between `LIR` regions and polyhedral `Schedule`.
+
+#### Zero-`loopy` Special-Function Recurrences and Batched 3D Tensor Contractions
+
+- **Register-resident special-function recurrences and batched 3D tensor sweep** (#1002):
+  - `loopty.methods.special_recurrences`: zero-`loopy` register-resident `LIR` kernels for
+    Legendre series & pole-safe derivatives, Gegenbauer series, downward continued-fraction
+    modified spherical Bessel $i_l(x)$ & upward $k_l(x)$ recurrences, and trig-free Cartesian
+    solid harmonics $R_{lm}(x, y, z)$, **numerically tested** to `<= 1e-13` vs SciPy (including
+    poles and the vertical $z$-axis) and **readback-checked** on bundled AOT libraries.
+  - `loopty.methods.tensor_sweep`: `make_tensor_sweep_3d_kernel`, `TensorSweep3DExecutor`, and
+    `tensor_contract_3d` implementing batched 3-stage separable 3D tensor contractions with
+    optional exact 3D even/odd Kronecker parity folding (`backend="lir"` via `loopty.aot` or
+    `backend="blas"`), **numerically tested** to `<= 1e-13` vs `np.einsum` and
+    **readback-checked** on AOT bundles.
+
+#### Checked Transform Presets, Disk-Cached Zero-`loopy` C99 Default, and Unified 3-Concept Frontend
+
+- **8 checked transform presets and persistent disk-cached zero-`loopy` C99 default** (#1003):
+  - Added `TransformPreset`, `PresetReport`, `list_presets()`, `get_preset()`, and
+    `apply_preset()` / `Schedule.compile(preset=...)` covering 8 checked presets (`cpu_fast`,
+    `cpu_ragged_csr`, `cpu_tensor_sweep`, `cpu_recurrence`, `gpu_opencl`, `gpu_cuda`,
+    `aot_native`, `aot_wasm`), each recording explicit per-step evidence labels (**ISL-decided**,
+    **structural-checked**, **readback-checked**, **Lean-proved**, `Lanky-contract`, `waived`).
+  - Added persistent SHA-256 content-addressed C99 compilation cache (`loopty.backends.c_cache`:
+    `clear_c_cache()`, `c_cache_stats()`, `0o700`/`0o600` permissions, strict symlink refusal,
+    atomic replacement). `Schedule(..., target="c").compile()` now defaults to the zero-`loopy`
+    `LIR -> optimize_lir() -> emit_c() -> c_cache` path with lazy `loopy` deferral and transparent
+    fallback for legacy schedules.
+- **Unified `@kernel -> Schedule -> compile() / loopty.aot` frontend, region addressing & Region Lineage DAG**
+  (#1004, #1005):
+  - Unified `@kernel` supports `with region("name"):` context anchors, `# @label: name` point
+    anchors, sub-`@kernel` calls, and seamless internal `LIR` lowering for non-affine (`while`,
+    ragged CSR, indirect gathers/scatters), `complex64`/`complex128`, and scalar-carry kernels
+    while keeping pure affine kernels on the **ISL-decided** + **Lean-proved** `Term -> Schedule`
+    path.
+  - Added `RegionLineage` DAG (`Schedule.regions()`, `Schedule.region(...)`,
+    `Schedule.show_regions()`, `Schedule.region_lineage()`) with `AmbiguousRegionError` and
+    `StaleRegionError` diagnostics naming active descendant handles.
+  - Added unified multi-stage capabilities directly on `Schedule`: `arena_plan`, `fuse_stages`,
+    `build_aot`, `to_aot_spec`, `prune_dead_slices`, `fit_budget`, `audit_conditioning`,
+    `equilibrate_edges`, `conditioning_report`, `propagate_layouts`, `wasm_arena_layout`,
+    `compile_wasm`, `compile_opencl`, `emit_cuda_driver`, `compile_cuda`, and `overlap_mpi_halo`.
+  - Added public `Schedule.loop(name)` and `Schedule.loop_names()` handle accessors for
+    dynamically introduced loops (such as loops created by `expand_reduction`, `split`, `tile`,
+    or `batch`), replacing private `_handle_of` access.
+  - Refreshed the bundled `idiomatic-loopty` skill (`loopty skill` / `loopty.skill_path()`) for
+    the unified 3-concept workflow.
+
+### Removed / Breaking Changes
+
+- **Retired `@program`, top-level `Pipeline`, and legacy `0.18.0` shims** (#1005):
+  - Folded multi-stage call-graph tracing and postconditions into `@kernel` and multi-stage
+    lowering/compilation into `Schedule`.
+  - Removed public exports of `program`, `Program`, `Pipeline`, `Stage`, `LoopStage`,
+    `pipeline_from_program`, `compile_pipeline`, `emit_pipeline_c`, `Scratch`, `when`, `_MOVED`,
+    `_MOVED_UNTIL`, `_MovedModules`, and `_DEPRECATED_EXPORTS` from `loopty` and `loopty.pipeline`.
+
+### Fixed
+
+- **Lazy `loopy` materialization replay and buildability soundness**:
+  - `Schedule._ensure_loopy()` now skips already-applied `_term_steps` / `_source_steps` when
+    replaying onto `self._term`, fixes `_Gone` loop-handle entries during replay, strips unused
+    eliminated-zero inames from `loop_priority`, and synchronizes `loopy-target` buildability
+    verdicts and `buildable` facts (preventing dropped loop priorities on tiled nests).
+  - Enforced strict tag validation for non-zero-`loopy` tags (`g.*`, `l.*`) during lazy
+    scheduling and updated `Schedule` certificate/soundness coverage tables (`docs/lean-meaning.md`).
+
 ## [0.17.0] - 2026-12-26
 
 ### Added
