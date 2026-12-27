@@ -8,6 +8,7 @@ from typing import Any
 
 _SUBMODULES = frozenset(
     {
+        "aot",
         "backend",
         "build_cache",
         "c_bundle",
@@ -22,6 +23,8 @@ _SUBMODULES = frozenset(
         "fast_math",
         "hooks",
         "kernel_key",
+        "lir_emitters",
+        "lir_lower",
         "lower",
         "native_c",
         "opencl_vec",
@@ -32,21 +35,45 @@ _SUBMODULES = frozenset(
     }
 )
 
+_AOT_EXPORTS = frozenset(
+    {
+        "AOTArena",
+        "AOTBuildArtifact",
+        "AOTBuildManifest",
+        "AOTCompilationError",
+        "AOTError",
+        "AOTKernelEvidence",
+        "AOTKernelHandle",
+        "AOTKernelSpec",
+        "AOTLibrary",
+        "AOTParamSpec",
+        "AOTVerificationError",
+        "build_binary",
+        "build_library",
+    }
+)
+
 _PROTOCOL_EXPORTS = frozenset(
     {
         "Backend",
         "BackendRegistry",
         "DEFAULT_REGISTRY",
+        "LIRBackend",
+        "LoopyBackend",
+        "LoweringBackend",
         "TargetCaps",
         "get_backend",
+        "get_lowering_backend",
         "get_target_caps",
         "is_target_available",
+        "list_lowering_backends",
         "list_targets",
         "register_backend",
+        "register_lowering_backend",
     }
 )
 
-__all__ = sorted(_SUBMODULES | _PROTOCOL_EXPORTS)
+__all__ = sorted(_SUBMODULES | _PROTOCOL_EXPORTS | _AOT_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
@@ -54,6 +81,11 @@ def __getattr__(name: str) -> Any:
         mod = importlib.import_module(f"loopty.backends.{name}")
         globals()[name] = mod
         return mod
+    if name in _AOT_EXPORTS:
+        mod = importlib.import_module("loopty.backends.aot")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
     if name in _PROTOCOL_EXPORTS:
         mod = importlib.import_module("loopty.backends.protocol")
         val = getattr(mod, name)

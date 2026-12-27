@@ -35,13 +35,19 @@ __all__ = [
     "WASM_CAPS",
     "Backend",
     "BackendRegistry",
+    "LIRBackend",
+    "LoopyBackend",
+    "LoweringBackend",
     "TargetCaps",
     "TargetKind",
     "get_backend",
+    "get_lowering_backend",
     "get_target_caps",
     "is_target_available",
+    "list_lowering_backends",
     "list_targets",
     "register_backend",
+    "register_lowering_backend",
 ]
 
 
@@ -132,6 +138,127 @@ class Backend(Protocol):
     def hardware_profile(self, device: Any = None) -> Any:
         """Optional hook: resolve or probe a hardware profile for this backend."""
         ...
+
+
+@runtime_checkable
+class LoweringBackend(Protocol):
+    """Protocol for peer lowering/codegen backends (e.g. ``"lir"`` and ``"loopy"``).
+
+    Loopty cleanly separates *hardware compilation targets* (``"c"``,
+    ``"c-source"``, ``"opencl"``, ``"cuda"``, ``"wasm"``) from *lowering
+    backends* that translate a checked :class:`~loopty.schedule.Schedule` into
+    target source code:
+
+    - ``"lir"`` (:class:`LIRBackend`): zero-``loopy`` structured LIR backend for
+      C99, WebAssembly, AOT libraries/binaries, and direct GPU source emission.
+    - ``"loopy"`` (:class:`LoopyBackend`): peer ``loopy`` backend for OpenCL,
+      CUDA, GPU prefetching/tiling, and legacy ecosystem transforms.
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def supported_targets(self) -> frozenset[str]: ...
+
+    @property
+    def zero_loopy(self) -> bool: ...
+
+    @property
+    def supports_aot(self) -> bool: ...
+
+    @property
+    def description(self) -> str: ...
+
+    def is_available(self) -> tuple[bool, str]:
+        """Return ``(available, reason)`` without eagerly importing heavy deps."""
+        ...
+
+    def emit(self, schedule: Any, *, target: str = "c", **kwargs: Any) -> str:
+        """Lower and emit target source code for ``schedule``."""
+        ...
+
+
+class LIRBackend:
+    """Zero-``loopy`` peer lowering backend for C99, WASM, AOT, and direct LIR."""
+
+    __slots__ = ()
+
+    @property
+    def name(self) -> str:
+        return "lir"
+
+    @property
+    def supported_targets(self) -> frozenset[str]:
+        return frozenset({"c", "c-source", "wasm", "opencl", "cuda"})
+
+    @property
+    def zero_loopy(self) -> bool:
+        return True
+
+    @property
+    def supports_aot(self) -> bool:
+        return True
+
+    @property
+    def description(self) -> str:
+        return (
+            "Zero-loopy structured LIR backend for C99, WebAssembly, "
+            "self-contained AOT libraries/binaries, and direct GPU source emission."
+        )
+
+    def is_available(self) -> tuple[bool, str]:
+        return True, "zero-loopy LIR backend is built in"
+
+    def emit(self, schedule: Any, *, target: str = "c", **kwargs: Any) -> str:
+        from loopty.backends.lir_emitters import LIRTargetAdapter
+
+        return LIRTargetAdapter(target).compile_schedule(schedule, **kwargs)
+
+    def __repr__(self) -> str:
+        return "LIRBackend(name='lir', zero_loopy=True, supports_aot=True)"
+
+
+class LoopyBackend:
+    """Peer ``loopy`` lowering backend for OpenCL/CUDA GPU and legacy transforms."""
+
+    __slots__ = ()
+
+    @property
+    def name(self) -> str:
+        return "loopy"
+
+    @property
+    def supported_targets(self) -> frozenset[str]:
+        return frozenset({"c", "c-source", "opencl", "cuda", "wasm"})
+
+    @property
+    def zero_loopy(self) -> bool:
+        return False
+
+    @property
+    def supports_aot(self) -> bool:
+        return False
+
+    @property
+    def description(self) -> str:
+        return (
+            "Peer loopy backend for OpenCL/CUDA GPU transforms, prefetching, "
+            "and legacy ecosystem lowering."
+        )
+
+    def is_available(self) -> tuple[bool, str]:
+        if importlib.util.find_spec("loopy") is not None:
+            return True, "loopy package is installed"
+        return False, "loopy package is not installed"
+
+    def emit(self, schedule: Any, *, target: str = "opencl", **kwargs: Any) -> str:
+        from loopty.backends.executor import emit_code
+
+        return emit_code(schedule, target)
+
+    def __repr__(self) -> str:
+        return "LoopyBackend(name='loopy', zero_loopy=False, supports_aot=False)"
 
 
 # ---------------------------------------------------------------------------
@@ -517,11 +644,14 @@ class BackendRegistry:
         self._lock = threading.RLock()
         self._backends: dict[str, Backend] = {}
         self._aliases: dict[str, str] = {}
+        self._lowering_backends: dict[str, LoweringBackend] = {}
         self._entry_point_group = entry_point_group
         self._entry_points_loaded = False
         if load_builtins:
             for backend in _builtin_backends():
                 self.register(backend)
+            self.register_lowering_backend(LIRBackend())
+            self.register_lowering_backend(LoopyBackend())
 
     def register(
         self,
@@ -663,6 +793,51 @@ class BackendRegistry:
                 if self._backends[name].is_available()[0]
             )
 
+    def register_lowering_backend(
+        self,
+        backend: LoweringBackend,
+        *,
+        replace: bool = False,
+    ) -> LoweringBackend:
+        """Register a peer lowering backend (e.g. ``"lir"`` or ``"loopy"``)."""
+        if not isinstance(backend, LoweringBackend):
+            raise TypeError(
+                "expected a LoweringBackend implementation; "
+                f"got {type(backend).__name__}"
+            )
+        canonical = _normalize_key(backend.name)
+        with self._lock:
+            if not replace and canonical in self._lowering_backends:
+                raise ValueError(
+                    f"lowering backend {canonical!r} is already registered"
+                )
+            self._lowering_backends[canonical] = backend
+        return backend
+
+    def get_lowering_backend(self, name: str) -> LoweringBackend:
+        """Return a registered peer lowering backend (e.g. ``"lir"``/``"loopy"``)."""
+        key = _normalize_key(name)
+        with self._lock:
+            backend = self._lowering_backends.get(key)
+            if backend is None:
+                known = ", ".join(sorted(self._lowering_backends))
+                raise KeyError(
+                    f"unknown lowering backend {name!r}; registered: {known}"
+                )
+            return backend
+
+    def lowering_backends(self) -> tuple[str, ...]:
+        """Return all registered peer lowering backend names in sorted order."""
+        with self._lock:
+            return tuple(sorted(self._lowering_backends))
+
+    def has_lowering_backend(self, name: str) -> bool:
+        if not isinstance(name, str) or not name.strip():
+            return False
+        key = name.strip().lower()
+        with self._lock:
+            return key in self._lowering_backends
+
     def __contains__(self, target: object) -> bool:
         if not isinstance(target, str) or not target.strip():
             return False
@@ -707,3 +882,22 @@ def list_targets() -> tuple[str, ...]:
 def is_target_available(target: str) -> tuple[bool, str]:
     """Return ``(available, reason)`` for ``target`` on the current host."""
     return DEFAULT_REGISTRY.is_available(target)
+
+
+def get_lowering_backend(name: str) -> LoweringBackend:
+    """Return peer lowering backend ``name`` (``"lir"`` or ``"loopy"``)."""
+    return DEFAULT_REGISTRY.get_lowering_backend(name)
+
+
+def list_lowering_backends() -> tuple[str, ...]:
+    """Return registered peer lowering backend names (e.g. ``('lir', 'loopy')``)."""
+    return DEFAULT_REGISTRY.lowering_backends()
+
+
+def register_lowering_backend(
+    backend: LoweringBackend,
+    *,
+    replace: bool = False,
+) -> LoweringBackend:
+    """Register a custom peer :class:`LoweringBackend` globally."""
+    return DEFAULT_REGISTRY.register_lowering_backend(backend, replace=replace)
