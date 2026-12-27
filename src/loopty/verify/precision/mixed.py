@@ -364,7 +364,7 @@ def cast_precision(
         resolved_target = (target or "c").strip().lower()
     else:
         raise TypeError(
-            "cast_precision expects a Loopty @kernel, @program, or Schedule, "
+            "cast_precision expects a Loopty @kernel or Schedule, "
             f"got {type(kernel_or_sched).__name__}"
         )
 

@@ -16,9 +16,10 @@ import subprocess
 import numpy as np
 import pytest
 
-from loopty import Arr, Pipeline, Schedule, Stage, dims, emit_code, kernel
+from loopty import Arr, Schedule, dims, emit_code, kernel
 from loopty import math as lm
 from loopty.backends.cuda.build import build_cubin
+from loopty.pipeline.arena import Pipeline, Stage
 
 (n,) = dims("n")
 needs_gxx = pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")

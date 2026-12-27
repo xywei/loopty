@@ -22,7 +22,7 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 
 from lines import where
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.schedule import IllegalCast
 from loopty.verify.window import Placement, WindowError
@@ -64,7 +64,7 @@ def shifted(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = f[i] + 1.0
 
 
-@program
+@kernel
 def padded(u, y):
     """A consumer that reads the boundary cells the producer leaves zero."""
     f = Arr.zeros_like(u)
@@ -72,7 +72,7 @@ def padded(u, y):
     shifted(f, y)
 
 
-@program
+@kernel
 def through(u, f, rhs):
     """The producer's array is a parameter of the program."""
     WINDOWS.flux(u, f)
@@ -404,7 +404,7 @@ def totals(f: Arr[Fin[n], Real], y: Arr[Fin[m], Real]):  # noqa: F821
         y[t] = reduce_sum(f[s] for s in f.dom)
 
 
-@program
+@kernel
 def summed(u, y):
     """The flux, then sums of it."""
     f = Arr.zeros_like(u)
@@ -501,7 +501,7 @@ def copied(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = f[i]
 
 
-@program
+@kernel
 def halved(x, y):
     """``halving`` reads ``f[0]`` before it stores it: the zero ``f`` is made with."""
     f = Arr.zeros_like(x)
@@ -523,7 +523,7 @@ def lagging(
             f[i] = 2.0 * f[i - w.dom.size]
 
 
-@program
+@kernel
 def lag(x, w, y):
     """``f[i - k]`` was stored before ``f[i]`` is, where ``k`` is at least one."""
     f = Arr.zeros_like(x)
@@ -802,7 +802,7 @@ def doubled(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[k] = 2.0 * f[k]
 
 
-@program
+@kernel
 def read_after_the_loop(u, rhs, y):
     """The flux, its divergence, and a third call that reads every cell after."""
     f = Arr.zeros_like(u)
@@ -897,7 +897,7 @@ def lagged(g: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
             y[k] = g[k - 3]
 
 
-@program
+@kernel
 def through_g(u, h, y):
     """g, computed from the flux, read three steps after it is stored."""
     f = Arr.zeros_like(u)
@@ -1093,7 +1093,7 @@ def scattered_flux(
         f[node[j]] += 0.5 * u[j] * u[j]
 
 
-@program
+@kernel
 def added(u, rhs):
     """The flux added into f, then its divergence."""
     f = Arr.zeros_like(u)
@@ -1101,7 +1101,7 @@ def added(u, rhs):
     WINDOWS.divergence(f, rhs)
 
 
-@program
+@kernel
 def scattered(u, node, rhs):
     """The flux scattered into f, then its divergence."""
     f = Arr.zeros_like(u)

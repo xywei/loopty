@@ -18,7 +18,6 @@ from loopty import (
     IllegalCast,
     Schedule,
     kernel,
-    program,
 )
 from loopty.backends.compiled import (
     AdaptiveCompiled,
@@ -130,7 +129,7 @@ def fused_stage_b(
             y[i, j] = tmp[i, j] * tmp[i, j]
 
 
-@program
+@kernel
 def fused_2d_prog(x, y):
     tmp = Arr.zeros_like(x)
     fused_stage_a(x, tmp)

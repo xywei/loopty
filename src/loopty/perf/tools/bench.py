@@ -604,7 +604,7 @@ def _prepare_runnable(
     )
     from loopty.backends.executor import process_queue
     from loopty.ir.arr import Arr
-    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.kernel import Kernel
     from loopty.perf.tools.inspect_tools import (
         _copy_for_compiled,
         _infer_queue_from_args,
@@ -612,7 +612,7 @@ def _prepare_runnable(
     from loopty.pipeline.launches import LaunchPlan, _MultiPhaseCompiled
     from loopty.schedule import Schedule
 
-    if isinstance(obj, Kernel | Program):
+    if isinstance(obj, Kernel):
         obj = Schedule(obj, target="opencl" if queue is not None else "c")
     elif isinstance(obj, LaunchPlan):
         sched = obj._checked_schedule()

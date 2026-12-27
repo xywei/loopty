@@ -7,7 +7,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Int, Nat
 
-from loopty import Arr, Distinct, Fin, Schedule, TraceError, kernel, program
+from loopty import Arr, Distinct, Fin, Schedule, TraceError, kernel
 from loopty.backends.executor import LoopyExecutor
 
 
@@ -112,7 +112,7 @@ def test_inlined_and_composed_calls_keep_the_checked_distinct_input():
     ):
         scatter(p, x, y)
 
-    @program
+    @kernel
     def composed(p, x, y):
         scatter(p, x, y)
 

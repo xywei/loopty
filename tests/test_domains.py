@@ -20,7 +20,7 @@ from lanky.ledger import Status
 from lanky.prelude import Fin, Real, SumType
 from lanky.terms import Var, evaluate_annotations
 
-from loopty import Arr, Schedule, Sigma, Where, kernel, program, reduce_sum, table
+from loopty import Arr, Schedule, Sigma, Where, kernel, reduce_sum, table
 from loopty.ir.domain import Polyhedron, Union, index_domain
 from loopty.ir.interpret import interpret
 from loopty.ir.trace import TraceError, array_type, reductions_in, trace
@@ -351,7 +351,7 @@ def test_check_between_calls_visits_cells_of_each_piece_arity(target):
     def read(a: Arr[MIXED_RANK, Fin[2]], y: Arr[Fin[1], Real]):
         y[0] = a[0, 0]
 
-    @program
+    @kernel
     def composed(a, y):
         write(a)
         read(a, y)

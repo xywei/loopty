@@ -130,7 +130,7 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Fn, Nat, Real
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, layout, program, reduce_sum
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel, layout, reduce_sum
 
 #: The order of the demo: four Gauss-Lobatto-Legendre nodes per axis.
 ORDER = 3
@@ -287,7 +287,7 @@ def divergence_along_t(
         )
 
 
-@program(uses=[sum_factorization])
+@kernel(uses=[sum_factorization])
 def passes(G, u, Fr, Fs, Ft, grad) -> all(
     grad[x, e, k, j, i]
     == sum(
@@ -323,7 +323,7 @@ def passes(G, u, Fr, Fs, Ft, grad) -> all(
     gradient_along_t(Ft, vs, grad)
 
 
-@program(uses=[sum_factorization])
+@kernel(uses=[sum_factorization])
 def div_passes(G, f, Fr, Fs, Ft, div) -> all(
     div[e, k, j, i]
     == sum(
@@ -459,7 +459,7 @@ passes_fused = (
 passes_contracted = passes_fused.contract(passes.w).contract(passes.v)
 
 
-@program
+@kernel
 def metric_along_r(G, u, Fr, v):
     """The first launch on a device: the metric product, then the pass along r."""
     w = Arr.zeros_like(G)
@@ -467,7 +467,7 @@ def metric_along_r(G, u, Fr, v):
     along_r(Fr, w, v)
 
 
-@program
+@kernel
 def contravariant_along_r(G, f, Fr, v):
     """The divergence's first launch: the flux along each direction, then along r."""
     w = Arr.zeros_like(v)
@@ -778,7 +778,7 @@ def main() -> int:
     return 0 if native and derived and ok and legal else 1
 
 
-@program
+@kernel
 def rs_pair(Fr, w, Fs, vs):
     """The two dense reference-axis passes with their intermediate explicit."""
     v = Arr.zeros_like(w)

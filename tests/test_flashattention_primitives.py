@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Tests for general-purpose compiler primitives enabling FlashAttention-2.
 
 Covers Phases P1 & P2:
@@ -33,7 +34,6 @@ from loopty import (
     IllegalStreaming,
     Real,
     Schedule,
-    Scratch,
     Where,
     kernel,
     reduce_sum,
@@ -62,9 +62,9 @@ def dense_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],  # noqa: F821
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]  # noqa: F821
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -85,7 +85,9 @@ def causal_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+):
+    s: Arr[
         Where[
             b: Fin[nb],  # noqa: F821
             h: Fin[GROUP * nkv],  # noqa: F821
@@ -94,9 +96,7 @@ def causal_attn(
             j <= i,  # noqa: F821
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
-):
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -117,7 +117,9 @@ def sliding_window_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+):
+    s: Arr[
         Where[
             b: Fin[nb],  # noqa: F821
             h: Fin[GROUP * nkv],  # noqa: F821
@@ -127,9 +129,7 @@ def sliding_window_attn(
             j <= i,  # noqa: F821
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
-):
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -150,9 +150,9 @@ def dense_attn_fp16(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float16],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],  # noqa: F821
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float16],  # noqa: F821
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]  # noqa: F821
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -501,9 +501,9 @@ def test_native_exp2_fast_math_opencl_and_ledger_facts():
 @kernel
 def two_stage_tiled(
     a: Arr[Fin[n], Fin[m], np.float32],  # noqa: F821
-    b: Scratch[Fin[n], Fin[m], np.float32],  # noqa: F821
     c: Arr[Fin[n], Fin[m], np.float32],  # noqa: F821
 ):
+    b: Arr[Fin[n], Fin[m], np.float32]  # noqa: F821
     for i, j in b.dom:
         b[i, j] = a[i, j] + 1.0
     for i, j in c.dom:

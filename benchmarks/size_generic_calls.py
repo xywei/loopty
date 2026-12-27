@@ -88,7 +88,7 @@ def define() -> dict[str, Any]:
     global Arr, Fin, Nat, Real, reduce_sum, where
     from lanky.prelude import Nat, Real
 
-    from loopty import Arr, Fin, kernel, program, reduce_sum
+    from loopty import Arr, Fin, kernel, reduce_sum
     from loopty.math import where
 
     @kernel
@@ -229,7 +229,7 @@ def define() -> dict[str, Any]:
             if i > 0 and i + 1 < out.dom.size:
                 out[i] = 0.25 * f[i - 1] + 0.5 * f[i] + 0.25 * f[i + 1]
 
-    @program
+    @kernel
     def smoothed_square(u, out):
         f = Arr.zeros_like(u)
         square(u, f)

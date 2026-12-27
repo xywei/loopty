@@ -86,7 +86,6 @@ __all__ = [
     "trace",
     "update_exactness",
     "update_operands",
-    "when",
 ]
 
 
@@ -102,11 +101,9 @@ from loopty.ir.trace.guards import (  # noqa: F401
     _past_64_bits,
     _refuse_integer_truth,
     _unstated,
-    _when_message,
     constraints_of,
     mask_writes,
     read_elements_as,
-    when,
 )
 from loopty.ir.trace.messages import (  # noqa: F401
     _NUMPY_NAMES,

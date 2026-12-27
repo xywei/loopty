@@ -44,7 +44,7 @@ from lanky.terms import Var, evaluate, render  # noqa: E402
 
 from conftest import close_lean  # noqa: E402
 from lines import named, said, where  # noqa: E402
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum  # noqa: E402
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum  # noqa: E402
 from loopty.ir.description import (  # noqa: E402
     Unstatable,
     description_of,
@@ -245,7 +245,7 @@ def _domains(path: Path) -> Iterator[tuple[str, Any, Any]]:
     Each with the term it belongs to, whose reflections say what a parameter
     a call renamed stands for.
     """
-    from loopty.ir.kernel import Program
+    from loopty.ir.kernel import Kernel
     from loopty.ir.trace import reductions_in
 
     module = load(path)
@@ -254,9 +254,17 @@ def _domains(path: Path) -> Iterator[tuple[str, Any, Any]]:
     programs = [
         value
         for value in vars(module).values()
-        if isinstance(value, Program) and path.parent == EXAMPLES
+        if isinstance(value, Kernel)
+        and getattr(value, "_is_composition", False)
+        and path.parent == EXAMPLES
     ]
+    seen_ids: set[int] = set()
+    unique_found = []
     for found in [*kernels_of(module), *programs]:
+        if id(found) not in seen_ids:
+            seen_ids.add(id(found))
+            unique_found.append(found)
+    for found in unique_found:
         term = found.term
         for stmt in term.stmts:
             yield f"{found.__name__}.{stmt.id}", stmt.domain, term
@@ -620,7 +628,7 @@ def one_more(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = f[i] + 1.0
 
 
-@program
+@kernel
 def padded_once_more(x, y):
     """``f[0]`` is the zero ``f`` is made with, which ``one_more`` reads."""
     f = Arr.zeros_like(x)
@@ -1215,7 +1223,6 @@ def _isl_facts(path: Path) -> list[Any]:
 def _collect_isl_facts(path: Path) -> list[Any]:
     """:func:`_isl_facts`, collected afresh."""
     from loopty.cli import collect
-    from loopty.ir.kernel import Program
     from loopty.ir.layout import Layout, SameLayout
 
     module = load(path)
@@ -1223,7 +1230,7 @@ def _collect_isl_facts(path: Path) -> list[Any]:
     for found in kernels_of(module):
         facts.extend(found.facts())
     for value in vars(module).values():
-        if isinstance(value, Program | Layout | SameLayout):
+        if isinstance(value, Layout | SameLayout):
             facts.extend(value.facts())
     schedules, _ = collect(module, [])
     for schedule in schedules:
@@ -1701,7 +1708,7 @@ def sum_positive_entries(f: Arr[Fin[n], Real], result: Arr[Fin[1], Real]):  # no
     result[0] = reduce_sum(f[j] for j in f.dom if j >= 1)
 
 
-@program
+@kernel
 def sum_from_workspace(x, result):
     f = Arr.zeros_like(x)
     source_entries(x, f)
@@ -1921,7 +1928,7 @@ def scaled_in_place(
         x[i] = reduce_sum(w[i] * c[j] for j in c.dom)
 
 
-@program
+@kernel
 def doubled_then_scaled(x, c):
     w = Arr.zeros_like(x)
     doubled(x, w)

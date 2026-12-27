@@ -37,7 +37,7 @@ writer and reader to the same local axis.
 ```python
 from __future__ import annotations
 from lanky.prelude import Real
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel
 from loopty.pipeline.launches import launch_plan
 
 @kernel
@@ -50,7 +50,7 @@ def consume(buf: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
     for i, j in y.dom:
         y[i, j] = buf[i, 7 - j]
 
-@program
+@kernel
 def reverse_rows(x, y):
     buf = Arr.zeros_like(x)
     fill(x, buf)

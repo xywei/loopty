@@ -6,7 +6,7 @@ at a time, with diagrams and small checks you can run before moving on.
 up to that point, including the imports.
 
 If you're new to Loopty, [start with Step 1](step-1.md). It introduces
-`@kernel`, connects two kernels with `@program` and changes their execution
+`@kernel`, composes sub-`@kernel`s, and changes their execution
 order with a schedule. For a mathematical rewrite using `@claim`, see
 [Step 6](step-6.md); for compiling a quantized transformer classifier to
 standalone WebAssembly, see [Step 7](step-7.md). Each step can also be

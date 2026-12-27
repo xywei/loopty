@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Tests for Loopty's WebAssembly + SIMD128 backend, workerd export, and Edge-LLM."""
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ from loopty import (
     Fin,
     Real,
     Schedule,
-    Scratch,
     WasmCompiled,
     WasmModule,
     compile_wasm,
@@ -80,9 +80,9 @@ def rmsnorm_k(
     w: Arr[N, np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    scale: Scratch[Fin[1], np.float32],
     out: Arr[N, np.float32],
 ):
+    scale: Arr[Fin[1], np.float32]
     for k in scale.dom:
         scale[k] = np.float32(1.0) / sqrt(
             reduce_sum(x[j] * x[j] for j in x.dom) * inv_n + eps

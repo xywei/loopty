@@ -545,12 +545,12 @@ def _call_text(step: tuple[str, tuple, dict]) -> str:
 
 
 def _is_theorem(value: Any) -> bool:
-    """Whether ``value`` is a theorem or a program a math step names, by its name."""
+    """Whether ``value`` is a theorem or a kernel a math step names, by its name."""
     name = getattr(value, "__name__", None)
     return isinstance(name, str) and (
         isinstance(getattr(value, "fact_id", None), str)
         or hasattr(value, "goal")
-        or type(value).__name__ == "Program"
+        or type(value).__name__ == "Kernel"
     )
 
 

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from lanky.ledger import Fact, Status
 
-from loopty import Arr, Fin, Schedule, decided_facts, dims, facts_for, kernel, program
+from loopty import Arr, Fin, Schedule, decided_facts, dims, facts_for, kernel
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.ir import flow
 from loopty.verify import decided, oracle, typing
@@ -385,13 +385,13 @@ def test_a_program_rests_on_what_its_calls_store():
         for i in y.dom:
             y[i] = t[i]
 
-    @program
+    @kernel
     def proved(x: Arr[Fin[n], F], y: Arr[Fin[n], F]):
         between = Arr.zeros_like(x)
         scaled(x, between)
         scaled(between, y)
 
-    @program
+    @kernel
     def unproved(idx: Arr[Fin[n], Fin[n]], x: Arr[Fin[n], F], y: Arr[Fin[n], F]):
         between = Arr.zeros_like(x)
         permuted(idx, x, between)

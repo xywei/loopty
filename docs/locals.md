@@ -38,7 +38,7 @@ A value named in an outer loop and used in an inner one, such as a quadrature no
 
 ## An array for each invocation
 
-When a later loop needs values from an earlier one, declare a kernel-local array at the top of the `@kernel` body using the same `Arr[...]` type syntax as parameters (preferred over the deprecated parameter-level `Scratch[...]`):
+When a later loop needs values from an earlier one, declare a kernel-local array at the top of the `@kernel` body using the same `Arr[...]` type syntax as parameters:
 
 ```python
 from __future__ import annotations

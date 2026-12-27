@@ -30,7 +30,7 @@ from lanky.prelude import Nat, Real
 
 import hand_terms as ht
 from lines import where
-from loopty import Arr, Fin, kernel, program, reduce_sum
+from loopty import Arr, Fin, kernel, reduce_sum
 from loopty.ir.handles import scope
 from loopty.ir.term import Access, Stmt, Term
 from loopty.schedule import IllegalCast, Schedule
@@ -769,7 +769,7 @@ def plus_one(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = f[i] + 1.0
 
 
-@program
+@kernel
 def twice_plus_one(x, y):
     """``f`` an array of the program's own, zeroed where it is made."""
     f = Arr.zeros_like(x)
@@ -795,7 +795,7 @@ def doubled_inside(x: Arr[Fin[n], Real], f: Arr[Fin[n], Real]):  # noqa: F821
             f[i] = 2.0 * x[i]
 
 
-@program
+@kernel
 def padded_plus_one(x, y):
     """``f[0]`` is the zero ``f`` is made with, which ``plus_one`` reads."""
     f = Arr.zeros_like(x)
@@ -903,7 +903,7 @@ def shift_grid(f: Arr[Fin[n], Fin[m], Real], y: Arr[Fin[n], Fin[m], Real]):  # n
             y[p, q] = f[p, q] + 1.0
 
 
-@program
+@kernel
 def padded_grid(x, y):
     f = Arr.zeros_like(x)
     fill_inside(x, f)
@@ -935,7 +935,7 @@ def padded_neighbor(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
             y[i] = f[i - 1]
 
 
-@program
+@kernel
 def reads_neighbor(x, y):
     f = Arr.zeros_like(x)
     doubled_inside(x, f)

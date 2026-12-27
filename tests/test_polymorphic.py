@@ -19,7 +19,6 @@ from loopty import (
     Schedule,
     decided_facts,
     kernel,
-    program,
 )
 from loopty.backends import build_cache
 
@@ -77,7 +76,7 @@ def poly_two_dtypes(
         y[i] = x[i] + y[i]
 
 
-@program
+@kernel
 def poly_prog(x, y, a, *, accumulate: Const[bool] = False):
     tmp = Arr.zeros((x.dom.size,), dtype=T)
     poly_axpy(x, tmp, a, accumulate=False)

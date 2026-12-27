@@ -16,7 +16,7 @@ import pytest
 from lanky.prelude import Nat, Real
 
 import loopty.backends.compiled as compiled_module
-from loopty import Arr, Fin, Schedule, Where, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, Where, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor
 from loopty.verify.refusal import RefusedNatively
 
@@ -54,7 +54,7 @@ def smooth(f: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):  # noqa: F821
             out[i] = 0.25 * f[i - 1] + 0.5 * f[i] + 0.25 * f[i + 1]
 
 
-@program
+@kernel
 def smoothed_square(u, out):
     f = Arr.zeros_like(u)
     square(u, f)

@@ -31,7 +31,6 @@ from loopty import (
     dims,
     kernel,
     launch_plan,
-    program,
     reduce_sum,
 )
 from loopty.backends.compiled import PerformanceWarning
@@ -177,7 +176,7 @@ def stage_b(tmp: Arr[n, T], out: Arr[n, T]):
         out[i] = 2.0 * tmp[i]
 
 
-@program
+@kernel
 def two_stage_poly(idx, src, out):
     tmp = Arr.zeros_like(out)
     stage_a(idx, src, tmp)
@@ -555,7 +554,7 @@ def test_eager_rejection_of_reserved_kernel_param_names() -> None:
 
     with pytest.raises(TypeError, match="queue"):
 
-        @program
+        @kernel
         def bad_prog(queue, out):
             scale_1d(queue, out)
 

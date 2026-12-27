@@ -17,7 +17,7 @@ import pytest
 from lanky.prelude import Real
 
 from lines import where
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum, scope
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum, scope
 from loopty.backends.executor import LoopyExecutor
 from loopty.ir.handles import Array, Call, Condition, Loop, ShadowedName, Size
 from loopty.schedule import IllegalCast
@@ -47,7 +47,7 @@ def scale(f: Arr[Fin[n], Real], g: Arr[Fin[n], Real]):  # noqa: F821
         g[k] = 2.0 * f[k]
 
 
-@program
+@kernel
 def burgers(u, rhs):
     """The flux into an array the program makes, and its divergence."""
     f = Arr.zeros_like(u)
@@ -55,7 +55,7 @@ def burgers(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def three(u, rhs, h):
     """The flux, its divergence and the flux doubled: three calls."""
     f = Arr.zeros_like(u)
@@ -64,7 +64,7 @@ def three(u, rhs, h):
     scale(f, h)
 
 
-@program
+@kernel
 def from_zeros(u, rhs):
     """The divergence before the flux: its read sees the zeros ``f`` is made with."""
     f = Arr.zeros_like(u)
@@ -72,7 +72,7 @@ def from_zeros(u, rhs):
     flux(u, f)
 
 
-@program
+@kernel
 def twice(u, g, h):
     """``scale`` called twice: two calls of one kernel."""
     f = Arr.zeros_like(u)

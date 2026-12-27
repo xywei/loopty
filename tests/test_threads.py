@@ -27,7 +27,6 @@ from loopty import (
     dims,
     kernel,
     local,
-    program,
     reduce_sum,
     require,
     table,
@@ -122,7 +121,7 @@ def test_a_call_on_arrays_runs_while_another_body_is_traced() -> None:
         for i in y.dom:
             y[i] = 2 * x[i]
 
-    @program
+    @kernel
     def composed(y: Annotated[Arr, Fin[n], Real]):
         _meeting.here()
         _meeting.here()
@@ -371,7 +370,7 @@ def a_call() -> Any:
 def a_program() -> Any:
     shifted = a_call()
 
-    @program
+    @kernel
     def twice(
         x: Annotated[Arr, Fin[n], Int], w: Annotated[Arr, Fin[n], Int],
         y: Annotated[Arr, Fin[n], Int],

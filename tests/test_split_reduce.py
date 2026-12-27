@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Tests for general-purpose ``Schedule.split_reduce(...)`` and Split-K FlashDecoding.
 
 Covers Phase P3B:
@@ -25,7 +26,6 @@ from loopty import (
     Fin,
     IllegalStreaming,
     Schedule,
-    Scratch,
     Where,
     kernel,
     launch_plan,
@@ -74,9 +74,9 @@ def dense_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],  # noqa: F821
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]  # noqa: F821
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -97,7 +97,9 @@ def causal_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+):
+    s: Arr[
         Where[
             b: Fin[nb],  # noqa: F821
             h: Fin[GROUP * nkv],  # noqa: F821
@@ -106,9 +108,7 @@ def causal_attn(
             j <= i,  # noqa: F821
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
-):
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -129,7 +129,9 @@ def sliding_window_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+):
+    s: Arr[
         Where[
             b: Fin[nb],  # noqa: F821
             h: Fin[GROUP * nkv],  # noqa: F821
@@ -139,9 +141,7 @@ def sliding_window_attn(
             j <= i,  # noqa: F821
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
-):
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -162,9 +162,9 @@ def decode_attn(
     v: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], np.float32],  # noqa: F821
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[d], np.float32],  # noqa: F821
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], np.float32]  # noqa: F821
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -184,9 +184,9 @@ def dense_no_sink(
     k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],  # noqa: F821
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]  # noqa: F821
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]

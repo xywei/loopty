@@ -206,7 +206,7 @@ def test_private_stage_schedule_and_native_output(staged, rs_source):
 
 
 def test_reject_stale_route_wrong_owner_and_overwritten_source(rs_source):
-    from loopty import Arr, Schedule, program
+    from loopty import Arr, Schedule, kernel
     from loopty.schedule.storage import UnsupportedStoragePlan
 
     demo, s = rs_source
@@ -221,7 +221,7 @@ def test_reject_stale_route_wrong_owner_and_overwritten_source(rs_source):
     with pytest.raises(ValueError, match="different schedule snapshot"):
         lower(Schedule(demo.rs_pair, target="opencl"), stage_request(demo, s))
 
-    @program
+    @kernel
     def overwritten(Fr, w, Fs, vs):
         v = Arr.zeros_like(w)
         demo.along_r(Fr, w, v)

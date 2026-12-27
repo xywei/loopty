@@ -646,6 +646,8 @@ def fit_budget(
     if not precision_candidates:
         raise ValueError("precision_candidates must be non-empty")
 
+    if hasattr(pipeline, "_to_internal_pipeline"):
+        pipeline = pipeline._to_internal_pipeline(size_hints=shape_hints)
     roofline = _resolve_roofline(device)
     hints = {**pipeline.size_hints, **(shape_hints or {})}
     precs = sorted(

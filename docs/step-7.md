@@ -74,14 +74,14 @@ from typing import Any
 import numpy as np
 from lanky.ledger import Status
 
-from loopty import Pipeline, Schedule, decided_facts
+from loopty import Schedule, decided_facts
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.pipeline.blocks import encoder_stack
 from loopty.pipeline import (
     BufferSpec,
     IndexView,
     ReshapeView,
     SliceReport,
-    Stage,
     emit_wasm_pipeline_driver,
 )
 from loopty.stdlib import ml

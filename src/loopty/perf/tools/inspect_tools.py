@@ -247,12 +247,12 @@ def compare_arrays(
 
 
 def _unwrap_native_callable(obj: Any) -> Any:
-    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.kernel import Kernel
 
     cur, seen = obj, set()
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        if isinstance(cur, Kernel | Program):
+        if isinstance(cur, Kernel):
             return cur
         nxt = getattr(cur, "_schedule", None)
         if nxt is not None and nxt is not cur:
@@ -260,9 +260,9 @@ def _unwrap_native_callable(obj: Any) -> Any:
             continue
         cur = getattr(cur, "source", None) or getattr(cur, "_source", None)
     raise TypeError(
-        f"Cannot locate a native Python kernel/program callable for {obj!r}. "
+        f"Cannot locate a native Python kernel callable for {obj!r}. "
         "check_against_native requires a Schedule or Compiled "
-        "built from a @kernel or @program."
+        "built from a @kernel."
     )
 
 

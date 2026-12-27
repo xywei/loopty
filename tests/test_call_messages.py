@@ -7,7 +7,7 @@ import islpy as isl
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Real, Schedule, kernel, program
+from loopty import Arr, Fin, Real, Schedule, kernel
 from loopty.backends.executor import LoopyExecutor
 from loopty.backends.widths import within_int
 from loopty.verify.named import as_isl_set
@@ -43,7 +43,7 @@ def copied(_x: Arr[Fin[_m], Real], y: Arr[Fin[_m], Real]):
         y[_j] = _x[_j]
 
 
-@program
+@kernel
 def copied_twice(_x: Arr[Fin[_m], Real], y: Arr[Fin[_m], Real]):
     copied(_x, y)
 

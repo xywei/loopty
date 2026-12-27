@@ -65,7 +65,7 @@ def test_discarded_condition_reads_in_source_order_and_refutes_the_bad_cell():
 def test_short_circuit_keeps_a_discarded_read_in_bounds_through_a_program():
     from lanky.ledger import Status
 
-    from loopty import program
+    from loopty import kernel
     from loopty.verify.oracle import IslOracle
     from loopty.verify.typing import evaluation_bounds
 
@@ -76,7 +76,7 @@ def test_short_circuit_keeps_a_discarded_read_in_bounds_through_a_program():
                 pass
             y[i] = 1.0
 
-    @program
+    @kernel
     def use(values, output):
         seen(values, output)
 

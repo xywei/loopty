@@ -1459,11 +1459,11 @@ def test_pairwise_induction_can_move_an_empty_row_out_of_order() -> None:
 def test_transient_overlap_is_refuted_in_kernel_and_renamed_program() -> None:
     from lanky.ledger import Status
 
-    from loopty import program
+    from loopty import kernel
 
     step = Kernel(break_then_restore)
 
-    @program
+    @kernel
     def wrapped(lengths, starts, values, result):
         step(lengths, starts, values, result)
 

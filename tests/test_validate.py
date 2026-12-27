@@ -11,7 +11,7 @@ import pytest
 from lanky.terms import Var
 
 import hand_terms
-from loopty import Arr, Fin, kernel, let, program, reduce_sum, scratch, table
+from loopty import Arr, Fin, kernel, let, reduce_sum, scratch, table
 from loopty.derive import derive
 from loopty.ir.interpret import interpret
 from loopty.ir.term import Access, ArrType, ScopedTemp, sequenced
@@ -204,7 +204,7 @@ def test_a_step_that_leaves_a_term_ill_formed_is_refused():
 
 
 def test_a_program_is_checked():
-    @program
+    @kernel
     def twice(a, x, y):
         z = Arr.zeros_like(y)
         rows(a, x, z)

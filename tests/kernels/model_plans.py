@@ -15,7 +15,7 @@ import numpy as np
 from lanky.prelude import Nat, Real
 from loopy.schedule import Barrier
 
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.pipeline.arena import (
     IndexView,
     LoopStage,
@@ -46,7 +46,7 @@ def consume(buf: Arr[Fin[n], Fin[4], Real], y: Arr[Fin[n], Fin[4], Real]):
         y[i, t] = buf[i, 3 - t]
 
 
-@program
+@kernel
 def reverse_rows(x, y):
     buf = Arr.zeros_like(x)
     fill(x, buf)
@@ -190,7 +190,7 @@ def arena_with(buffer: str, **changes: Any) -> plan_models.Model:
     return plan_models.arena(pipeline, {"n": 3}, plan=plan)
 
 
-@program
+@kernel
 def late_zeros(x, y):
     """``b`` starts as zeros, and ``a`` is written before ``b`` is used."""
     a = Arr.zeros_like(x)

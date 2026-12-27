@@ -14,18 +14,9 @@ import subprocess
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    Pipeline,
-    Real,
-    Schedule,
-    Stage,
-    dims,
-    emit_code,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, Real, Schedule, dims, emit_code, kernel, reduce_sum
 from loopty.backends.cuda.build import build_cubin, build_kernel, contraction_flags
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.verify.isl_reading import declining
 
 (n,) = dims("n")

@@ -111,7 +111,6 @@ from loopty import (
     Where,
     kernel,
     layout,
-    program,
     reduce_sum,
     table,
     upstream,
@@ -319,7 +318,7 @@ def evaluate(
         )
 
 
-@program
+@kernel
 def l2p(coeffs, cx, cy, cnt, tx, ty, pot, rscale):
     """sumpy's L2P: every box's stored coefficients, its triangle, its targets."""
     C = Arr.zeros(STORED, nb=cx.dom.size)

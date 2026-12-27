@@ -52,7 +52,7 @@ def _load(path: Path) -> Any:
 def library() -> Iterator[tuple[str, Any]]:
     """Every kernel, program and schedule, by file and name, each once."""
     from loopty.cli import collect
-    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.kernel import Kernel
 
     sys.path[:0] = [str(ROOT), str(ROOT / "verified")]
     paths = [
@@ -67,7 +67,7 @@ def library() -> Iterator[tuple[str, Any]]:
         module = _load(path)
         found = [
             (name, value) for name, value in vars(module).items()
-            if isinstance(value, Kernel | Program)
+            if isinstance(value, Kernel)
         ]
         schedules, _ = collect(module, [])
         found += [(f"schedule {k}", each) for k, each in enumerate(schedules)]

@@ -20,7 +20,6 @@ from loopty import (
     dims,
     emit_code,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.schedule import UnbuildableSchedule
@@ -163,7 +162,7 @@ def added(t: Arr[n, f16], w: Arr[n, f16], y: Arr[n, f32]):
         y[i] = (np.float32(0) + t[i]) + w[i]
 
 
-@program
+@kernel
 def through(x: Arr[n, f32], w: Arr[n, f16], y: Arr[n, f32]):
     t = Arr.zeros_like(w)
     rounded(x, t)

@@ -39,7 +39,6 @@ from loopty import (
     Arr,
     Fin,
     Schedule,
-    Scratch,
     WasmModule,
     compile_wasm_module,
     decided_facts,
@@ -69,15 +68,15 @@ def layernorm_quantize_q8(
     bias: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    mu: Scratch[Fin[1], np.float32],
-    inv_std: Scratch[Fin[1], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     y_out: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Fused LayerNorm + dynamic Q8_0 activation quantization + per-block sum."""
+    mu: Arr[Fin[1], np.float32]
+    inv_std: Arr[Fin[1], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for k in mu.dom:
         mu[k] = (
             reduce_sum(x[b, j] for b in x_scale.dom for j in x.dom[b]) * inv_n
@@ -116,16 +115,16 @@ def res_layernorm_quantize_q8(
     bias: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    res_buf: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
-    mu: Scratch[Fin[1], np.float32],
-    inv_std: Scratch[Fin[1], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     y_out: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Fused Post-LN Residual Add + LayerNorm + Q8_0 quantization + int32 sum."""
+    res_buf: Arr[Fin[nb], Fin[QBLOCK], np.float32]
+    mu: Arr[Fin[1], np.float32]
+    inv_std: Arr[Fin[1], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for b, j in res_buf.dom:
         res_buf[b, j] = x[b, j] + delta[b, j]
     for k in mu.dom:
@@ -164,13 +163,13 @@ def res_layernorm_quantize_q8(
 @kernel
 def gelu_quantize_q8(
     x: Arr[Fin[nb], Fin[QBLOCK], np.float32],
-    g_blk: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Fused tanh-GELU + dynamic Q8_0 quantization + per-block int32 sum."""
+    g_blk: Arr[Fin[nb], Fin[QBLOCK], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for b, j in g_blk.dom:
         g_blk[b, j] = (
             np.float32(0.5)
@@ -202,9 +201,9 @@ def quantize_q8_vec_sum(
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
-    inv_s: Scratch[Fin[nb], np.float32],
 ):
     """Fused Q8_0 activation quantization + per-block int32 sum."""
+    inv_s: Arr[Fin[nb], np.float32]
     for b in x_scale.dom:
         x_scale[b] = fmax(
             reduce_max(l_abs(x[b, j]) for j in x.dom[b]) / np.float32(127.0),
@@ -296,13 +295,13 @@ def q8_q8_gemm_b4_bias(
 def bidirectional_mha(
     qkv: Arr[Fin[seq], Fin[3], Fin[nh], Fin[d], np.float32],
     inv_sqrt_d: np.float32,
-    s: Scratch[Fin[nh], Fin[seq], Fin[seq], np.float32],
-    m_buf: Scratch[Fin[nh], Fin[seq], np.float32],
-    p: Scratch[Fin[nh], Fin[seq], Fin[seq], np.float32],
-    l_buf: Scratch[Fin[nh], Fin[seq], np.float32],
     out: Arr[Fin[seq], Fin[nh], Fin[d], np.float32],
 ):
     """Bidirectional multi-head self-attention directly on fused ``[seq, 3, nh, d]``."""
+    s: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
+    m_buf: Arr[Fin[nh], Fin[seq], np.float32]
+    p: Arr[Fin[nh], Fin[seq], Fin[seq], np.float32]
+    l_buf: Arr[Fin[nh], Fin[seq], np.float32]
     for h, i, j in s.dom:
         s[h, i, j] = inv_sqrt_d * reduce_sum(
             qkv[i, 0, h, e] * qkv[j, 1, h, e] for e in qkv.dom[i, 0, h]
@@ -329,11 +328,11 @@ def mean_pool_l2norm(
     h: Arr[Fin[seq], Fin[d], np.float32],
     inv_seq: np.float32,
     eps: np.float32,
-    pooled: Scratch[Fin[d], np.float32],
-    inv_norm: Scratch[Fin[1], np.float32],
     emb: Arr[Fin[d], np.float32],
 ):
     """Attention-masked mean pooling + L2 unit-sphere normalization."""
+    pooled: Arr[Fin[d], np.float32]
+    inv_norm: Arr[Fin[1], np.float32]
     for e in pooled.dom:
         pooled[e] = reduce_sum(h[t, e] for t in h.dom) * inv_seq
     for k in inv_norm.dom:

@@ -607,7 +607,7 @@ def test_a_program_whose_intermediate_is_larger_than_the_stack_runs(tmp_path):
             import numpy as np
             from lanky.prelude import Real
 
-            from loopty import Arr, Fin, kernel, program
+            from loopty import Arr, Fin, kernel
             from loopty.backends.executor import LoopyExecutor
 
             @kernel
@@ -621,7 +621,7 @@ def test_a_program_whose_intermediate_is_larger_than_the_stack_runs(tmp_path):
                     if (i > 0) & (i + 1 < rhs.dom.size):
                         rhs[i] = -(f[i + 1] - f[i - 1]) / 2
 
-            @program
+            @kernel
             def burgers_rhs(u, rhs):
                 f = Arr.zeros_like(u)
                 flux(u, f)

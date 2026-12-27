@@ -11,7 +11,7 @@ from loopty.backends import wasm
 from loopty.backends.fast_math import math_policy_for, rounding_step
 from loopty.derive import accuracy, predicates, series
 from loopty.perf.profiler import inspect_compiler_feedback
-from loopty.pipeline import Pipeline, Stage
+from loopty.pipeline.arena import Pipeline, Stage
 
 
 @kernel

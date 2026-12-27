@@ -33,6 +33,8 @@ PASS_MODULES: tuple[str, ...] = (
     "_compile_passes.py",
     "_commit_passes.py",
     "_witness_passes.py",
+    "_region_passes.py",
+    "_multistage_passes.py",
 )
 
 MAX_FACADE_LOC = 2500
@@ -185,6 +187,24 @@ def test_schedule_fluent_api_parity_and_end_to_end_execution() -> None:
         "realize",
         "atomic",
         "facts",
+        # Unified multi-stage, region & AOT passes
+        "regions",
+        "region",
+        "show_regions",
+        "region_lineage",
+        "arena_plan",
+        "build_aot",
+        "prune_dead_slices",
+        "fit_budget",
+        "compile_wasm",
+        "compile_opencl",
+        "emit_cuda_driver",
+        "compile_cuda",
+        "overlap_mpi_halo",
+        "audit_conditioning",
+        "equilibrate_edges",
+        "conditioning_report",
+        "propagate_layouts",
     }
     missing = {
         name for name in expected_methods if not callable(getattr(Schedule, name, None))
@@ -218,37 +238,62 @@ def test_schedule_fluent_api_parity_and_end_to_end_execution() -> None:
 
 
 def test_top_level_exports_partition_invariants() -> None:
-    """``_CORE_EXPORTS``, ``_COMPAT_EXPORTS``, and ``_DEPRECATED_EXPORTS`` partition."""
+    """``_CORE_EXPORTS`` and ``_COMPAT_EXPORTS`` partition ``_EXPORTS`` cleanly."""
     core = set(loopty._CORE_EXPORTS)
     compat = set(loopty._COMPAT_EXPORTS)
-    deprecated = set(loopty._DEPRECATED_EXPORTS)
     all_set = set(loopty.__all__)
     exports = set(loopty._EXPORTS)
 
     assert not (core & compat), f"core/compat overlap: {sorted(core & compat)}"
-    assert not (core & deprecated), (
-        f"core/deprecated overlap: {sorted(core & deprecated)}"
-    )
-    assert not (compat & deprecated), (
-        f"compat/deprecated overlap: {sorted(compat & deprecated)}"
-    )
 
     # __all__ is derived strictly from _CORE_EXPORTS + __version__, bounded at <= 100.
     assert all_set == core | {"__version__"}
     assert len(loopty.__all__) <= 100
 
-    # Zero undocumented hidden exports: every _EXPORTS entry has an explicit tier.
-    assert exports == core | compat | deprecated
-    assert deprecated == {"Scratch", "when"}
+    # Zero undocumented hidden exports and zero 0.18.0 legacy shims remaining.
+    assert exports == core | compat
+    assert not hasattr(loopty, "_DEPRECATED_EXPORTS")
+    assert not hasattr(loopty, "_MOVED")
+    assert not hasattr(loopty, "_MOVED_UNTIL")
+    assert not hasattr(loopty, "_MovedModules")
+    assert not any(
+        getattr(finder, "__name__", "") == "_MovedModules" for finder in sys.meta_path
+    )
 
 
-@pytest.mark.parametrize("symbol", ["Scratch", "when"])
-def test_deprecated_top_level_exports_warn_targeting_0_18(symbol: str) -> None:
-    """Deprecated/removed top-level shims emit a 0.18.0 DeprecationWarning."""
-    with pytest.warns(DeprecationWarning, match=r"0\.18\.0"):
-        value = getattr(loopty, symbol)
-    assert value is not None
+@pytest.mark.parametrize(
+    "symbol",
+    [
+        "Scratch",
+        "when",
+        "program",
+        "Program",
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
+    ],
+)
+def test_retired_exports_and_0_18_shims_are_gone(symbol: str) -> None:
+    """Retired @program, Pipeline, and 0.18.0 shims are cleanly removed."""
     assert symbol not in loopty.__all__
+    assert not hasattr(loopty, symbol)
+    with pytest.raises(AttributeError):
+        getattr(loopty, symbol)
+
+
+@pytest.mark.parametrize(
+    "old_module",
+    ["loopty.tools", "loopty.executor", "loopty.roofline", "loopty.out_of_core"],
+)
+def test_retired_0_15_moved_module_paths_are_gone(old_module: str) -> None:
+    """Retired 0.15.0 top-level module shims raise ModuleNotFoundError."""
+    import importlib
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(old_module)
 
 
 def test_bare_import_loopty_is_fast_and_lazy() -> None:

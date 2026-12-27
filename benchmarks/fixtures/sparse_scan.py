@@ -12,7 +12,7 @@ import argparse
 import numpy as np
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Rows, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Rows, Schedule, kernel, reduce_sum
 
 
 # 1. Each vertex receives a weighted sum of signals from its neighbors.
@@ -33,7 +33,7 @@ def propagate(
 
 # 2. Apply the same rule twice. A vertex needs its neighbors' old values.
 # Store the entire first result before reading any neighbors for step two.
-@program
+@kernel
 def twice(count, source, weight, x, y):
     middle = Arr.zeros_like(x)
     propagate(count, source, weight, x, middle)

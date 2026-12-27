@@ -3127,12 +3127,12 @@ def _renumbered(stmts: Sequence[Stmt]) -> tuple[Stmt, ...]:
 
 
 def into_term(rewritten: Rewritten, target: Any, source: Any, text: str) -> Rewritten:
-    """The rewrite with a program the file has as what the schedule compiles."""
-    from loopty.ir.kernel import Program
+    """The rewrite with a kernel the file has as what the schedule compiles."""
+    from loopty.ir.kernel import Kernel
 
-    if not isinstance(target, Program):
+    if not isinstance(target, Kernel):
         raise IllegalRewrite(
-            f"{text}: into= names a program the file has, which computes what "
+            f"{text}: into= names a kernel the file has, which computes what "
             f"the kernel computes, and {target!r} is not one"
         )
     term = target.term

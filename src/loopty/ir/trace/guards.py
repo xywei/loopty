@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 from collections.abc import Callable, Collection, Sequence
 from contextvars import ContextVar
@@ -351,67 +350,6 @@ def _integer(value: Any) -> bool:
     return isinstance(value, int | np.integer) and not isinstance(
         value, bool | np.bool_
     )
-
-
-#: ``with when(a < 2):``, or ``with loopty.when(a < 2) as guard:`` or ``when``
-#: imported under another name, read off a source line for the ``if`` to
-#: write in its place.
-_WHEN_LINE = re.compile(r"^(\s*)with\s+([\w.]+)\((.*)\)(?:\s+as\s+\w+)?\s*:")
-
-
-def _when_message(frame: Any) -> str:
-    """What to write in place of ``with when(...)``, read off the source."""
-    import linecache
-
-    filename = frame.f_code.co_filename
-    line = frame.f_lineno
-    where = _location(frame)
-    lines = linecache.getlines(filename)
-    found = _WHEN_LINE.match(lines[line - 1]) if 0 < line <= len(lines) else None
-    if found is None:
-        condition, other = "condition", None
-    else:
-        indent, called = len(found.group(1)), found.group(2)
-        condition = found.group(3).strip()
-        other = None
-        for later in lines[line:]:
-            if not later.strip():
-                continue
-            depth = len(later) - len(later.lstrip())
-            if depth > indent:
-                continue
-            following = _WHEN_LINE.match(later)
-            if (
-                depth == indent
-                and following is not None
-                and following.group(2) == called
-            ):
-                other = following.group(3).strip()
-            break
-    if other is None:
-        shape = f"    if {condition}:\n        ..."
-        after = ""
-    else:
-        shape = f"    if {condition}:\n        ...\n    else:\n        ..."
-        after = (
-            f" The else is the block under 'with when({other}):', where it holds "
-            f"wherever {condition} does not; write 'elif {other}:' where it does "
-            "not."
-        )
-    return (
-        f"'with when({condition}):' at {where} is loopty 0.3's guard, which "
-        "loopty 0.4 removed: a kernel body branches with Python's own if, elif "
-        "and else (and, or, not and 'a if c else b' too), which the trace runs "
-        "once per branch, recording each statement under its branch's "
-        f"condition. Write\n\n{shape}\n\n" + after.lstrip()
-    ).rstrip()
-
-
-class when:  # noqa: N801 - the name loopty 0.3 gave its guard
-    """Removed in loopty 0.4: a kernel body branches with a plain ``if``."""
-
-    def __init__(self, *_condition: Any, **_given: Any) -> None:
-        raise TraceError(_when_message(sys._getframe(1)))
 
 
 # }}}

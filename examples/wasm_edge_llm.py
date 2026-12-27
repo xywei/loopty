@@ -39,7 +39,6 @@ from loopty import (
     Arr,
     Fin,
     Schedule,
-    Scratch,
     WasmModule,
     compile_wasm_module,
     decided_facts,
@@ -71,10 +70,10 @@ def rmsnorm(
     weight: Arr[Fin[n], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    scale: Scratch[Fin[1], np.float32],
     out: Arr[Fin[n], np.float32],
 ):
     """RMSNorm: ``out[i] = x[i] * weight[i] / sqrt(mean(x^2) + eps)``."""
+    scale: Arr[Fin[1], np.float32]
     for k in scale.dom:
         scale[k] = np.float32(1.0) / sqrt(
             reduce_sum(x[j] * x[j] for j in x.dom) * inv_n + eps
@@ -216,13 +215,13 @@ def gqa_decode_attention(
     k_cache: Arr[Fin[nkv], Fin[seq], Fin[d], np.float32],
     v_cache: Arr[Fin[nkv], Fin[seq], Fin[d], np.float32],
     inv_sqrt_d: np.float32,
-    s: Scratch[Fin[GQA_GROUP * nkv], Fin[seq], np.float32],
-    m_buf: Scratch[Fin[GQA_GROUP * nkv], np.float32],
-    p: Scratch[Fin[GQA_GROUP * nkv], Fin[seq], np.float32],
-    l_buf: Scratch[Fin[GQA_GROUP * nkv], np.float32],
     out: Arr[Fin[GQA_GROUP * nkv], Fin[d], np.float32],
 ):
     """Grouped-Query Attention decode with unit-stride vectorized V accumulation."""
+    s: Arr[Fin[GQA_GROUP * nkv], Fin[seq], np.float32]
+    m_buf: Arr[Fin[GQA_GROUP * nkv], np.float32]
+    p: Arr[Fin[GQA_GROUP * nkv], Fin[seq], np.float32]
+    l_buf: Arr[Fin[GQA_GROUP * nkv], np.float32]
     for h, j in s.dom:
         s[h, j] = inv_sqrt_d * reduce_sum(
             q[h, e] * k_cache[h // GQA_GROUP, j, e] for e in q.dom[h]
@@ -249,9 +248,9 @@ def quantize_q8_vec_sum(
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
-    inv_s: Scratch[Fin[nb], np.float32],
 ):
     """Gen-3 fused Q8_0 activation quantization + per-block int32 sum."""
+    inv_s: Arr[Fin[nb], np.float32]
     for b in x_scale.dom:
         x_scale[b] = fmax(
             reduce_max(l_abs(x[b, j]) for j in x.dom[b]) / np.float32(127.0),
@@ -323,10 +322,10 @@ def q4_q8_gate_up_swiglu(
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], np.float32],
     x_sum: Arr[Fin[nb], np.int32],
-    acc: Scratch[Fin[m8], Fin[2], Fin[8], np.float32],
     out: Arr[Fin[m8], Fin[8], np.float32],
 ):
     """Gen-3 fused 8-row Q4_0 Gate + Up projection + inline SwiGLU."""
+    acc: Arr[Fin[m8], Fin[2], Fin[8], np.float32]
     for t, p, r in acc.dom:
         acc[t, p, r] = np.float32(0.0)
     for t, b, p, r in s_gu.dom:
@@ -356,10 +355,10 @@ def q8_q8_gate_up_swiglu(
     s_gu: Arr[Fin[m8], Fin[nb], Fin[2], Fin[8], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], np.float32],
-    acc: Scratch[Fin[m8], Fin[2], Fin[8], np.float32],
     out: Arr[Fin[m8], Fin[8], np.float32],
 ):
     """Gen-3 fused 8-row Q8_0 Gate + Up projection + inline SwiGLU."""
+    acc: Arr[Fin[m8], Fin[2], Fin[8], np.float32]
     for t, p, r in acc.dom:
         acc[t, p, r] = np.float32(0.0)
     for t, b, p, r in s_gu.dom:
@@ -383,13 +382,13 @@ def gqa_decode_attention_zc(
     k_cache: Arr[Fin[seq], Fin[nkv], Fin[d], np.float32],
     v_cache: Arr[Fin[seq], Fin[nkv], Fin[d], np.float32],
     inv_sqrt_d: np.float32,
-    s: Scratch[Fin[GQA_GROUP * nkv], Fin[seq], np.float32],
-    m_buf: Scratch[Fin[GQA_GROUP * nkv], np.float32],
-    p: Scratch[Fin[GQA_GROUP * nkv], Fin[seq], np.float32],
-    l_buf: Scratch[Fin[GQA_GROUP * nkv], np.float32],
     out: Arr[Fin[GQA_GROUP * nkv], Fin[d], np.float32],
 ):
     """Gen-3 zero-copy token-major ``[seq, nkv, d]`` GQA decode attention."""
+    s: Arr[Fin[GQA_GROUP * nkv], Fin[seq], np.float32]
+    m_buf: Arr[Fin[GQA_GROUP * nkv], np.float32]
+    p: Arr[Fin[GQA_GROUP * nkv], Fin[seq], np.float32]
+    l_buf: Arr[Fin[GQA_GROUP * nkv], np.float32]
     for h, j in s.dom:
         s[h, j] = inv_sqrt_d * reduce_sum(
             q[h, e] * k_cache[j, h // GQA_GROUP, e] for e in q.dom[h]
@@ -427,14 +426,14 @@ def rmsnorm_quantize_q8(
     weight: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    rms_inv: Scratch[Fin[1], np.float32],
-    norm_blk: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Gen-4 fused RMSNorm + Q8_0 activation quantization + per-block int32 sum."""
+    rms_inv: Arr[Fin[1], np.float32]
+    norm_blk: Arr[Fin[nb], Fin[QBLOCK], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for k in rms_inv.dom:
         rms_inv[k] = np.float32(1.0) / sqrt(
             reduce_sum(x[b, j] * x[b, j] for b in x_scale.dom for j in x.dom[b])
@@ -464,15 +463,15 @@ def res_rmsnorm_quantize_q8(
     weight: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    rms_inv: Scratch[Fin[1], np.float32],
-    norm_blk: Scratch[Fin[nb], Fin[QBLOCK], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     x_out: Arr[Fin[nb], Fin[QBLOCK], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Gen-4 fused Residual Add + RMSNorm + Q8_0 quantization + int32 block sum."""
+    rms_inv: Arr[Fin[1], np.float32]
+    norm_blk: Arr[Fin[nb], Fin[QBLOCK], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for b, j in x_out.dom:
         x_out[b, j] = x[b, j] + delta[b, j]
     for k in rms_inv.dom:
@@ -535,10 +534,10 @@ def q4_q8_gate_up_swiglu_r4(
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], np.float32],
     x_sum: Arr[Fin[nb], np.int32],
-    acc: Scratch[Fin[m4], Fin[2], Fin[4], np.float32],
     out: Arr[Fin[m4], Fin[4], np.float32],
 ):
     """Gen-4 fused 4-row Q4_0 Gate + Up projection + inline SwiGLU."""
+    acc: Arr[Fin[m4], Fin[2], Fin[4], np.float32]
     for t, p, r in acc.dom:
         acc[t, p, r] = np.float32(0.0)
     for t, b, p, r in s_gu.dom:
@@ -590,10 +589,10 @@ def q8_q8_gate_up_swiglu_r4(
     s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], np.float32],
-    acc: Scratch[Fin[m4], Fin[2], Fin[4], np.float32],
     out: Arr[Fin[m4], Fin[4], np.float32],
 ):
     """Gen-4 fused 4-row Q8_0 Gate + Up projection + inline SwiGLU."""
+    acc: Arr[Fin[m4], Fin[2], Fin[4], np.float32]
     for t, p, r in acc.dom:
         acc[t, p, r] = np.float32(0.0)
     for t, b, p, r in s_gu.dom:
@@ -652,10 +651,10 @@ def q4_q8_gate_up_swiglu_b4(
     x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], Fin[4], np.float32],
     x_sum: Arr[Fin[nb], Fin[4], np.int32],
-    acc: Scratch[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32],
     out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
 ):
     """Gen-4 Batch-4 Prefill fused Q4_0 Gate + Up + SwiGLU."""
+    acc: Arr[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32]
     for t, k, p, r in acc.dom:
         acc[t, k, p, r] = np.float32(0.0)
     for t in s_gu.dom:
@@ -725,10 +724,10 @@ def q8_q8_gate_up_swiglu_b4(
     s_gu: Arr[Fin[m4], Fin[nb], Fin[2], Fin[4], np.float32],
     x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], Fin[4], np.float32],
-    acc: Scratch[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32],
     out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
 ):
     """Gen-4 Batch-4 Prefill fused Q8_0 Gate + Up + SwiGLU."""
+    acc: Arr[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32]
     for t, k, p, r in acc.dom:
         acc[t, k, p, r] = np.float32(0.0)
     for t in s_gu.dom:
@@ -759,13 +758,13 @@ def mha_decode_attention_zc(
     k_cache: Arr[Fin[seq], Fin[nkv], Fin[d], np.float32],
     v_cache: Arr[Fin[seq], Fin[nkv], Fin[d], np.float32],
     inv_sqrt_d: np.float32,
-    s: Scratch[Fin[nkv], Fin[seq], np.float32],
-    m_buf: Scratch[Fin[nkv], np.float32],
-    p: Scratch[Fin[nkv], Fin[seq], np.float32],
-    l_buf: Scratch[Fin[nkv], np.float32],
     out: Arr[Fin[nkv], Fin[d], np.float32],
 ):
     """Gen-4 zero-copy token-major ``[seq, nkv, d]`` MHA decode attention (1:1 KV)."""
+    s: Arr[Fin[nkv], Fin[seq], np.float32]
+    m_buf: Arr[Fin[nkv], np.float32]
+    p: Arr[Fin[nkv], Fin[seq], np.float32]
+    l_buf: Arr[Fin[nkv], np.float32]
     for h, j in s.dom:
         s[h, j] = inv_sqrt_d * reduce_sum(q[h, e] * k_cache[j, h, e] for e in q.dom[h])
     for h in m_buf.dom:
@@ -790,9 +789,9 @@ def quantize_q8_vec_sum_g64(
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
-    inv_s: Scratch[Fin[nb], np.float32],
 ):
     """Gen-5 Group-64 dynamic Q8_0 quantization + per-block int32 sum."""
+    inv_s: Arr[Fin[nb], np.float32]
     for b in x_scale.dom:
         x_scale[b] = fmax(
             reduce_max(l_abs(x[b, j]) for j in x.dom[b]) / np.float32(127.0),
@@ -812,14 +811,14 @@ def rmsnorm_quantize_q8_g64(
     weight: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    rms_inv: Scratch[Fin[1], np.float32],
-    norm_blk: Scratch[Fin[nb], Fin[QBLOCK64], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Gen-5 Group-64 fused RMSNorm + Q8_0 activation quantization + int32 sum."""
+    rms_inv: Arr[Fin[1], np.float32]
+    norm_blk: Arr[Fin[nb], Fin[QBLOCK64], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for k in rms_inv.dom:
         rms_inv[k] = np.float32(1.0) / sqrt(
             reduce_sum(x[b, j] * x[b, j] for b in x_scale.dom for j in x.dom[b])
@@ -849,15 +848,15 @@ def res_rmsnorm_quantize_q8_g64(
     weight: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    rms_inv: Scratch[Fin[1], np.float32],
-    norm_blk: Scratch[Fin[nb], Fin[QBLOCK64], np.float32],
-    inv_s: Scratch[Fin[nb], np.float32],
     x_out: Arr[Fin[nb], Fin[QBLOCK64], np.float32],
     x_scale: Arr[Fin[nb], np.float32],
     x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
     x_sum: Arr[Fin[nb], np.int32],
 ):
     """Gen-5 Group-64 fused Residual Add + RMSNorm + Q8_0 quantization + int32 sum."""
+    rms_inv: Arr[Fin[1], np.float32]
+    norm_blk: Arr[Fin[nb], Fin[QBLOCK64], np.float32]
+    inv_s: Arr[Fin[nb], np.float32]
     for b, j in x_out.dom:
         x_out[b, j] = x[b, j] + delta[b, j]
     for k in rms_inv.dom:
@@ -920,10 +919,10 @@ def q4_q8_gate_up_swiglu_g64_r4(
     x_q: Arr[Fin[nb], Fin[QBLOCK64], np.int8],
     x_scale: Arr[Fin[nb], np.float32],
     x_sum: Arr[Fin[nb], np.int32],
-    acc: Scratch[Fin[m4], Fin[2], Fin[4], np.float32],
     out: Arr[Fin[m4], Fin[4], np.float32],
 ):
     """Gen-5 Group-64 fused 4-row Q4_0 Gate + Up + SwiGLU (0x113 relaxed_dot_add)."""
+    acc: Arr[Fin[m4], Fin[2], Fin[4], np.float32]
     for t, p, r in acc.dom:
         acc[t, p, r] = np.float32(0.0)
     for t, b, p, r in s_gu.dom:
@@ -988,10 +987,10 @@ def q4_q8_gate_up_swiglu_b4_g64(
     x_q: Arr[Fin[nb], Fin[4], Fin[QBLOCK64], np.int8],
     x_scale: Arr[Fin[nb], Fin[4], np.float32],
     x_sum: Arr[Fin[nb], Fin[4], np.int32],
-    acc: Scratch[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32],
     out: Arr[Fin[4], Fin[m4], Fin[4], np.float32],
 ):
     """Gen-5 Group-64 Batch-4 Prefill fused Q4_0 Gate + Up + SwiGLU."""
+    acc: Arr[Fin[m4], Fin[4], Fin[2], Fin[4], np.float32]
     for t, k, p, r in acc.dom:
         acc[t, k, p, r] = np.float32(0.0)
     for t in s_gu.dom:

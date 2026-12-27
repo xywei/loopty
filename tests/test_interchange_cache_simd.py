@@ -19,7 +19,6 @@ from loopty import (
     Rows,
     Schedule,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.backends.executor import LoopyExecutor, emit_code
@@ -212,7 +211,7 @@ def ax1_2d(
         out[b, i, j] = reduce_sum(A1[j, r] * t1[b, i, r] for r in A1.dom[0])
 
 
-@program
+@kernel
 def contract_2d(A0, A1, u, out, *, p: Const[int] = 4, q: Const[int] = 4):
     t1 = Arr.zeros((u.dom.size, p, q), dtype=T)
     ax0_2d(A0, u, t1, p=p, q=q)

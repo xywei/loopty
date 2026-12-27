@@ -12,13 +12,10 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
-    LoopStage,
-    Pipeline,
     PrecisionBudgetError,
     PrecisionReport,
     Real,
     Schedule,
-    Stage,
     StagePrecisionReport,
     decided_facts,
     dims,
@@ -28,6 +25,7 @@ from loopty import (
     trace_precision,
 )
 from loopty.backends.wasm import emit_wasm_c
+from loopty.pipeline.arena import LoopStage, Pipeline, Stage
 from loopty.stdlib import ml
 
 # ---------------------------------------------------------------------------

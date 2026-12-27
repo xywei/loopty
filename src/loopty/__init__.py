@@ -48,14 +48,11 @@ _CORE_EXPORTS: dict[str, str] = {
     "Kernel": "loopty.ir.kernel",
     "LaunchPlan": "loopty.pipeline.launches",
     "LayoutTransform": "loopty.ir.layout",
-    "LoopStage": "loopty.pipeline",
     "MathPolicy": "loopty.backends.fast_math",
     "Nat": "lanky.prelude",
     "PerformanceWarning": "loopty.perf.cost_model",
-    "Pipeline": "loopty.pipeline",
     "PrecisionBudgetError": "loopty.verify.precision",
     "PrecisionReport": "loopty.verify.precision",
-    "Program": "loopty.ir.kernel",
     "QuantBlockLayout": "loopty.ir.layout",
     "Ragged": "loopty.ir.arr",
     "Real": "lanky.prelude",
@@ -66,7 +63,6 @@ _CORE_EXPORTS: dict[str, str] = {
     "ScopedTemp": "loopty.ir.term",
     "Sigma": "loopty.ir.domain",
     "SliceReport": "loopty.pipeline",
-    "Stage": "loopty.pipeline",
     "StagePrecisionReport": "loopty.verify.precision",
     "Stmt": "loopty.ir.term",
     "Table": "loopty.ir.table",
@@ -84,7 +80,6 @@ _CORE_EXPORTS: dict[str, str] = {
     "atomic_min": "loopty.ir.arr",
     "atomic_or": "loopty.ir.arr",
     "auto_tile": "loopty.perf.autotile",
-    "compile_pipeline": "loopty.pipeline",
     "compile_wasm": "loopty.backends.wasm",
     "compile_wasm_module": "loopty.backends.wasm",
     "declare_domain": "loopty.ir.domain",
@@ -93,7 +88,6 @@ _CORE_EXPORTS: dict[str, str] = {
     "dims": "lanky.terms",
     "domain_product": "loopty.ir.domain",
     "emit_code": "loopty.backends.executor",
-    "emit_pipeline_c": "loopty.pipeline",
     "emit_wasm_c": "loopty.backends.wasm",
     "facts_for": "loopty.verify.typing",
     "freestanding_math_preamble": "loopty.backends.fast_math",
@@ -107,8 +101,6 @@ _CORE_EXPORTS: dict[str, str] = {
     "let": "loopty.math",
     "library": "loopty.ir.library",
     "math_policy_for": "loopty.backends.fast_math",
-    "pipeline_from_program": "loopty.pipeline",
-    "program": "loopty.ir.kernel",
     "reduce_max": "loopty.ir.reduction",
     "reduce_min": "loopty.ir.reduction",
     "reduce_sum": "loopty.ir.reduction",
@@ -201,30 +193,10 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "list_presets": "loopty.schedule.presets",
 }
 
-#: Release at which legacy shims (``_MOVED`` and ``_DEPRECATED_EXPORTS``) are removed.
-_MOVED_UNTIL = "0.18.0"
-
-#: Deprecated/removed relics kept importable until ``_MOVED_UNTIL`` with a
-#: ``DeprecationWarning`` on access; omitted from ``__all__``.
-_DEPRECATED_EXPORTS: dict[str, tuple[str, str]] = {
-    "Scratch": (
-        "loopty.ir.arr",
-        f"loopty.Scratch (Scratch[...] in kernel parameters is deprecated and "
-        f"will be removed in loopty {_MOVED_UNTIL}); declare kernel-local "
-        f"arrays in the body instead as `name: Arr[...]`.",
-    ),
-    "when": (
-        "loopty.ir.trace",
-        f"loopty.when was removed in loopty 0.4 and its top-level shim will be "
-        f"removed in loopty {_MOVED_UNTIL}; branch with Python's if/elif/else.",
-    ),
-}
-
-#: All lazily resolved top-level names (core + compatibility + deprecated shims).
+#: All lazily resolved top-level names (core + submodule-owned compatibility).
 _EXPORTS: dict[str, str] = {
     **_CORE_EXPORTS,
     **_COMPAT_EXPORTS,
-    **{name: mod for name, (mod, _) in _DEPRECATED_EXPORTS.items()},
 }
 
 #: Compatibility aliases, each to the exported name it stands for. ``sum`` is
@@ -233,45 +205,6 @@ _EXPORTS: dict[str, str] = {
 #: not in ``__all__``, so that ``from loopty import *`` leaves the builtin
 #: ``sum`` alone.
 _ALIASES = {"sum": "reduce_sum"}
-
-#: The modules 0.15.0 had at the top of the package, by the package each is in
-#: now, under the same name. Importing one by its old path still works and warns.
-#: Remove this table, _MovedModules and tests/test_moved_modules.py together
-#: in the release named in ``_MOVED_UNTIL`` (#741).
-_MOVED = {
-    name: f"loopty.{package}.{name}"
-    for package, names in {
-        "ir": """
-            arr bytecode calls compose contract description domain flow handles
-            idx interpret kernel layout library names operations promotion
-            reduction source specialize table term trace xp
-        """,
-        "verify": """
-            array_witness artifact backend_evidence claim_bounds contracts
-            cooperative dataflow execution_evidence faithful hypotheses
-            isl_reading materialization named obligations oracle precision
-            proof_gate proofs read_equivalence read_versions reals
-            reduction_endpoints reference refusal rewriting roundoff selection
-            storage_evidence storage_input summands tactic_strategies tcb_gate
-            tested tolerance typing unfolding upstream window
-        """,
-        "backends": """
-            backend build_cache compiled cuda device_contract dot_isa executor
-            fast_math hooks lower toolchain wasm
-        """,
-        "schedule": """
-            affine_handles explain footprints fusion guards hoist implementation
-            order precompute quantize slots storage streaming tabulate waterfall
-        """,
-        "pipeline": """
-            blocks effects execution instructions launches out_of_core transfers
-        """,
-        "perf": """
-            autotile autotune budget cost_model evolve profiler roofline tools
-        """,
-    }.items()
-    for name in names.split()
-}
 
 __all__ = [
     "Access",
@@ -299,14 +232,11 @@ __all__ = [
     "Kernel",
     "LaunchPlan",
     "LayoutTransform",
-    "LoopStage",
     "MathPolicy",
     "Nat",
     "PerformanceWarning",
-    "Pipeline",
     "PrecisionBudgetError",
     "PrecisionReport",
-    "Program",
     "QuantBlockLayout",
     "Ragged",
     "Real",
@@ -317,7 +247,6 @@ __all__ = [
     "ScopedTemp",
     "Sigma",
     "SliceReport",
-    "Stage",
     "StagePrecisionReport",
     "Stmt",
     "Table",
@@ -336,7 +265,6 @@ __all__ = [
     "atomic_min",
     "atomic_or",
     "auto_tile",
-    "compile_pipeline",
     "compile_wasm",
     "compile_wasm_module",
     "declare_domain",
@@ -345,7 +273,6 @@ __all__ = [
     "dims",
     "domain_product",
     "emit_code",
-    "emit_pipeline_c",
     "emit_wasm_c",
     "facts_for",
     "freestanding_math_preamble",
@@ -359,8 +286,6 @@ __all__ = [
     "let",
     "library",
     "math_policy_for",
-    "pipeline_from_program",
-    "program",
     "reduce_max",
     "reduce_min",
     "reduce_sum",
@@ -389,15 +314,8 @@ def __getattr__(name: str) -> _TypingAny:
         return mod
     exported = _ALIASES.get(name, name)
     module = _EXPORTS.get(exported)
-    if module is None and name in _MOVED:
-        return importlib.import_module(f"{__name__}.{name}")
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    if exported in _DEPRECATED_EXPORTS:
-        import warnings
-
-        _, message = _DEPRECATED_EXPORTS[exported]
-        warnings.warn(message, DeprecationWarning, stacklevel=2)
     mod = importlib.import_module(module)
     if not hasattr(mod, exported):
         if module == "lanky.terms" and exported in ("Dim", "dims"):
@@ -406,8 +324,7 @@ def __getattr__(name: str) -> _TypingAny:
             )
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(mod, exported)
-    if exported not in _DEPRECATED_EXPORTS:
-        globals()[name] = value
+    globals()[name] = value
     return value
 
 
@@ -447,72 +364,13 @@ class _Package(ModuleType):
         if (
             name in _EXPORTS
             and isinstance(value, ModuleType)
-            and value.__name__ in (f"{__name__}.{name}", _MOVED.get(name))
+            and value.__name__ == f"{__name__}.{name}"
         ):
             return
         super().__setattr__(name, value)
 
 
 sys.modules[__name__].__class__ = _Package
-
-
-class _MovedModules:
-    """Import a module of _MOVED by its old path: the same module, and a warning.
-
-    It stands first in sys.meta_path. A moved package has the __path__ of
-    its new place, where the usual finder would load loopty.tools.bench as a
-    second copy of loopty.perf.tools.bench.
-    """
-
-    @staticmethod
-    def find_spec(fullname: str, path: _TypingAny = None, target: _TypingAny = None):
-        if not fullname.startswith("loopty."):
-            return None
-        _, top, *rest = fullname.split(".")
-        if top not in _MOVED:
-            return None
-        from importlib.machinery import ModuleSpec
-        from importlib.util import find_spec
-
-        new = find_spec(".".join([_MOVED[top], *rest]))
-        if new is None:
-            return None
-        spec = ModuleSpec(
-            fullname, _MovedModules, origin=new.origin, loader_state=new.name
-        )
-        spec.submodule_search_locations = new.submodule_search_locations
-        return spec
-
-    @staticmethod
-    def create_module(spec: _TypingAny) -> None:
-        return None
-
-    @staticmethod
-    def exec_module(module: ModuleType) -> None:
-        import warnings
-
-        old, new = module.__name__, module.__spec__.loader_state
-        # The line that imports it. warnings.warn(skip_file_prefixes=...) stops at
-        # importlib.import_module on Python 3.12.
-        frame = sys._getframe(1)
-        between = ("<frozen importlib", importlib.__file__, __file__)
-        while frame.f_back and frame.f_code.co_filename.startswith(between):
-            frame = frame.f_back
-        warnings.warn_explicit(
-            f"{old} is now {new}; the old path stops working in loopty {_MOVED_UNTIL}",
-            DeprecationWarning,
-            frame.f_code.co_filename,
-            frame.f_lineno,
-            module=frame.f_globals.get("__name__"),
-            registry=frame.f_globals.setdefault("__warningregistry__", {}),
-        )
-        # The import system returns what sys.modules holds after this.
-        sys.modules[old] = importlib.import_module(new)
-
-
-# Not a second time when this file is run again (importlib.reload).
-if not any(getattr(f, "__name__", "") == "_MovedModules" for f in sys.meta_path):
-    sys.meta_path.insert(0, _MovedModules)
 
 if TYPE_CHECKING:
     from typing import Annotated, TypeVar
@@ -650,13 +508,12 @@ if TYPE_CHECKING:
         atomic_or,
         scratch,
     )
-    from loopty.ir.arr import Scratch as Scratch
     from loopty.ir.arr import local as local
     from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
     from loopty.ir.handles import scope
     from loopty.ir.idx import Distinct, Fin
     from loopty.ir.idx import while_bounded as while_bounded
-    from loopty.ir.kernel import Kernel, Program, kernel, program
+    from loopty.ir.kernel import Kernel, kernel
     from loopty.ir.layout import (
         Int4,
         LayoutTransform,
@@ -707,13 +564,7 @@ if TYPE_CHECKING:
     from loopty.perf.cost_model import PerformanceWarning
     from loopty.pipeline import (
         BufferSpec,
-        LoopStage,
-        Pipeline,
         SliceReport,
-        Stage,
-        compile_pipeline,
-        emit_pipeline_c,
-        pipeline_from_program,
     )
     from loopty.pipeline.launches import (
         DoubleBufferedStream,

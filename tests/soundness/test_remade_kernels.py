@@ -15,7 +15,8 @@ import pytest
 
 from loopty import Schedule
 from loopty.ir.layout import LayoutError, RowBlockLayout, TilePackLayout
-from loopty.pipeline import BufferSpec, Pipeline, Stage, compile_pipeline
+from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.schedule import IllegalCast
 from loopty.schedule.fusion import fuse_kernels
 from loopty.verify.random_kernels.kernels import load

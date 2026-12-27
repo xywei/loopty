@@ -21,7 +21,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Bool, Int, Nat, Real
 
-from loopty import Arr, Distinct, Fin, Rows, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Distinct, Fin, Rows, Schedule, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor
 
 pytest.importorskip("loopy")
@@ -141,7 +141,7 @@ def gather(perm: Arr[Fin[n], Fin[n]], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]
         y[i] = x[perm[i]]
 
 
-@program
+@kernel
 def permuted(perm, x, y):
     number(perm)
     gather(perm, x, y)
@@ -160,7 +160,7 @@ def count(c: Arr[Fin[n], Nat], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = 1.0 * c[i]
 
 
-@program
+@kernel
 def counted(u, c, y):
     truncate(u, c)
     count(c, y)

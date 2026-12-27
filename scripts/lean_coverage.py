@@ -105,13 +105,13 @@ def _refusals(module: Any) -> list[Any]:
 def _facts(path: Path) -> list[Any]:
     """Every fact of a file: its kernels', programs', schedules', and refused casts."""
     from loopty.cli import collect
-    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.kernel import Kernel
     from loopty.ir.layout import Layout, SameLayout
 
     module = _load(path)
     facts: list[Any] = []
     for value in list(vars(module).values()):
-        if isinstance(value, Kernel | Program | Layout | SameLayout):
+        if isinstance(value, Kernel | Layout | SameLayout):
             facts.extend(value.facts())
     schedules, _ = collect(module, [])
     for schedule in schedules:

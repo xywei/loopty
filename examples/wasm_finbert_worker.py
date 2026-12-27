@@ -48,7 +48,6 @@ from loopty import (
     Arr,
     Fin,
     Schedule,
-    Scratch,
     WasmModule,
     compile_wasm_module,
     decided_facts,
@@ -123,10 +122,10 @@ def q4_q8_gemm_dyn_bias(
     x_q: Arr[Fin[nb], Fin[nt], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], Fin[nt], np.float32],
     x_sum: Arr[Fin[nb], Fin[nt], np.int32],
-    acc: Scratch[Fin[m4], Fin[nt], Fin[4], np.float32],
     out: Arr[Fin[nt], Fin[m4], Fin[4], np.float32],
 ):
     """Single-weight-pass arbitrary-``nt`` Q4_0 × Q8_0 GEMM with fused bias."""
+    acc: Arr[Fin[m4], Fin[nt], Fin[4], np.float32]
     for t in w_scale.dom:
         for p in acc.dom[t]:
             for r in acc.dom[t, p]:
@@ -166,10 +165,10 @@ def q8_q8_gemm_dyn_bias(
     bias: Arr[Fin[m4], Fin[4], np.float32],
     x_q: Arr[Fin[nb], Fin[nt], Fin[QBLOCK], np.int8],
     x_scale: Arr[Fin[nb], Fin[nt], np.float32],
-    acc: Scratch[Fin[m4], Fin[nt], Fin[4], np.float32],
     out: Arr[Fin[nt], Fin[m4], Fin[4], np.float32],
 ):
     """Single-weight-pass arbitrary-``nt`` Q8_0 × Q8_0 GEMM with fused bias."""
+    acc: Arr[Fin[m4], Fin[nt], Fin[4], np.float32]
     for t in w_scale.dom:
         for p in acc.dom[t]:
             for r in acc.dom[t, p]:
@@ -253,13 +252,13 @@ def cls_only_mha(
     q0: Arr[Fin[nh], Fin[d], np.float32],
     kv: Arr[Fin[seq], Fin[2], Fin[nh], Fin[d], np.float32],
     inv_sqrt_d: np.float32,
-    s: Scratch[Fin[nh], Fin[seq], np.float32],
-    m_buf: Scratch[Fin[nh], np.float32],
-    p: Scratch[Fin[nh], Fin[seq], np.float32],
-    l_buf: Scratch[Fin[nh], np.float32],
     out0: Arr[Fin[nh], Fin[d], np.float32],
 ):
     """Exact ``[CLS]``-only multi-head attention (row 0 of ``[seq, seq]``)."""
+    s: Arr[Fin[nh], Fin[seq], np.float32]
+    m_buf: Arr[Fin[nh], np.float32]
+    p: Arr[Fin[nh], Fin[seq], np.float32]
+    l_buf: Arr[Fin[nh], np.float32]
     for h, j in s.dom:
         s[h, j] = inv_sqrt_d * reduce_sum(
             q0[h, e] * kv[j, 0, h, e] for e in q0.dom[h]
@@ -286,14 +285,14 @@ def pooler_tanh_classifier(
     pool_pre: Arr[Fin[d], np.float32],
     cls_w: Arr[Fin[nc], Fin[d], np.float32],
     cls_b: Arr[Fin[nc], np.float32],
-    pooled: Scratch[Fin[d], np.float32],
-    max_l: Scratch[Fin[1], np.float32],
-    exps: Scratch[Fin[nc], np.float32],
-    inv_s: Scratch[Fin[1], np.float32],
     logits: Arr[Fin[nc], np.float32],
     probs: Arr[Fin[nc], np.float32],
 ):
     """Fused BERT pooler ``tanh`` + sequence-classification linear head + softmax."""
+    pooled: Arr[Fin[d], np.float32]
+    max_l: Arr[Fin[1], np.float32]
+    exps: Arr[Fin[nc], np.float32]
+    inv_s: Arr[Fin[1], np.float32]
     for e in pooled.dom:
         pooled[e] = tanh(pool_pre[e])
     for c in logits.dom:

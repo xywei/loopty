@@ -658,6 +658,21 @@ class _ScheduleCommitMixin:
         if draft.kernel is None:
             if draft.unbuildable:
                 return draft.unbuildable
+            if getattr(self, "_atomic", None):
+                from loopty.ir.contract import compiled_storage
+                from loopty.ir.term import ArrType
+                from loopty.schedule.buildable import _ATOMIC_DTYPES
+
+                arr_types = dict((*parent._term.params, *parent._term.temporaries))
+                for arr_name in sorted(self._atomic):
+                    typ = arr_types.get(arr_name)
+                    if isinstance(typ, ArrType):
+                        dt = compiled_storage(typ.dtype)
+                        if dt is not None and dt.name not in _ATOMIC_DTYPES:
+                            return (
+                                f"atomic update on {arr_name} has unsupported "
+                                f"dtype {dt.name} on target {draft.target!r}"
+                            )
             parent._ensure_buildable()
             return parent._unbuildable
         reason = _unbuildable_reason(

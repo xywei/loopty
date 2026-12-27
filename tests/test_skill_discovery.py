@@ -150,15 +150,14 @@ def scale(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
     clean_out = capsys.readouterr().out
     assert "[idiom]" not in clean_out
 
-    # 2. Scratch[...] parameter annotation triggers a non-fatal [idiom] hint.
+    # 2. Retired Scratch[...] parameter annotation triggers an [idiom] hint.
     scratch_file = tmp_path / "uses_scratch.py"
     scratch_file.write_text(
         """
 from __future__ import annotations
 from lanky.prelude import Real
-from loopty import Arr, Fin, Scratch, kernel
+from loopty import Arr, Fin
 
-@kernel
 def copy_via_scratch(
     x: Arr[Fin[n], Real],
     tmp: Scratch[Fin[n], Real],

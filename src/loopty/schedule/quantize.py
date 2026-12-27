@@ -913,12 +913,12 @@ def _synthesize_quantized_source(
 
 
 def _compile_quantized_kernel(source: str, fn_name: str) -> Any:
-    from loopty import Arr, Fin, Scratch, kernel, reduce_sum
+    from loopty import Arr, Fin, kernel, reduce_sum
     from loopty.math import bit_and, cast, rshift
 
     ns: dict[str, Any] = {
         "__builtins__": __builtins__, "np": np, "Arr": Arr, "Fin": Fin,
-        "Scratch": Scratch, "kernel": kernel, "reduce_sum": reduce_sum,
+        "kernel": kernel, "reduce_sum": reduce_sum,
         "bit_and": bit_and, "cast": cast, "rshift": rshift,
     }
     exec(

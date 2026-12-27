@@ -25,7 +25,6 @@ from loopty import (
     Schedule,
     kernel,
     let,
-    program,
     reduce_sum,
 )
 from loopty.pipeline.launches import launch_plan
@@ -130,7 +129,7 @@ def scale_stage(
         out[i] = 2.0 * tmp[i]
 
 
-@program
+@kernel
 def two_stage_gather(idx, src, out):
     tmp = Arr.zeros_like(out)
     gather_1d(idx, src, tmp)

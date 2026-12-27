@@ -15,7 +15,6 @@ from loopty import (
     Nat,
     Real,
     Schedule,
-    Scratch,
     Where,
     dims,
     kernel,
@@ -573,7 +572,9 @@ def test_c_bf16_flash_attention_refuses_mismatched_window_size_and_accepts_match
         k_a: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
         v_a: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
         scale: np.float32,
-        s: Scratch[
+        o: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
+    ):
+        s: Arr[
             Where[
                 b : Fin[nb],
                 h : Fin[nh],
@@ -583,9 +584,7 @@ def test_c_bf16_flash_attention_refuses_mismatched_window_size_and_accepts_match
                 j <= i,
             ],
             np.float32,
-        ],
-        o: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
-    ):
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
@@ -642,12 +641,12 @@ def test_c_bf16_flash_attention_refuses_causal_and_dense_mask_overrides() -> Non
         k_a: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
         v_a: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
         scale: np.float32,
-        s: Scratch[
-            Where[b : Fin[nb], h : Fin[nh], i : Fin[nseq], j : Fin[nseq], j <= i],
-            np.float32,
-        ],
         o: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
     ):
+        s: Arr[
+            Where[b : Fin[nb], h : Fin[nh], i : Fin[nseq], j : Fin[nseq], j <= i],
+            np.float32,
+        ]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]
@@ -663,9 +662,9 @@ def test_c_bf16_flash_attention_refuses_causal_and_dense_mask_overrides() -> Non
         k_a: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
         v_a: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
         scale: np.float32,
-        s: Scratch[Fin[nb], Fin[nh], Fin[nseq], Fin[nseq], np.float32],
         o: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[dhead], np.float32],
     ):
+        s: Arr[Fin[nb], Fin[nh], Fin[nseq], Fin[nseq], np.float32]
         for b, h, i, j in s.dom:
             s[b, h, i, j] = scale * reduce_sum(
                 q_a[b, h, i, e] * k_a[b, h, j, e] for e in q_a.dom[b, h, i]

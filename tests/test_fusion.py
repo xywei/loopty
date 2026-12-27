@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Fusing a program's calls, and the storage of what passes between them (#13).
 
 A program's term runs its calls one after the other (:mod:`loopty.ir.compose`),
@@ -27,7 +28,7 @@ from lanky.prelude import Int, Nat, Real
 
 from checked import check
 from lines import named, where
-from loopty import Arr, Fin, Schedule, Scratch, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.schedule import IllegalCast
 from loopty.verify.named import NAMEDISL, domains_of
@@ -182,7 +183,7 @@ def row_sum(s: Arr[Fin[n], Real], z: Arr[Fin[n], Real]):  # noqa: F821
         z[w] = s[w] + s[w]
 
 
-@program
+@kernel
 def burgers(u, rhs):
     """The flux into an array the program makes, and its divergence."""
     f = Arr.zeros_like(u)
@@ -190,7 +191,7 @@ def burgers(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def padded(u, y):
     """A consumer that reads the boundary cells the producer leaves zero."""
     f = Arr.zeros_like(u)
@@ -198,7 +199,7 @@ def padded(u, y):
     shifted(f, y)
 
 
-@program
+@kernel
 def early(u, rhs, y):
     """A read of the array before the producer stores it."""
     f = Arr.zeros_like(u)
@@ -207,7 +208,7 @@ def early(u, rhs, y):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def chained(u, rhs):
     """Two arrays the program makes, the second computed from the first."""
     f = Arr.zeros_like(u)
@@ -217,7 +218,7 @@ def chained(u, rhs):
     divergence(g, rhs)
 
 
-@program
+@kernel
 def chained_in_place(u):
     """Two arrays computed one from the other, then a step that writes ``u``."""
     f = Arr.zeros_like(u)
@@ -227,7 +228,7 @@ def chained_in_place(u):
     update(g, u)
 
 
-@program
+@kernel
 def between(u, rhs):
     """A call between the two fused that the second reads only by array."""
     f = Arr.zeros_like(u)
@@ -237,7 +238,7 @@ def between(u, rhs):
     back(h, rhs)
 
 
-@program
+@kernel
 def bumped(u, rhs):
     """The producer's input written between the producer and the consumer."""
     f = Arr.zeros_like(u)
@@ -246,7 +247,7 @@ def bumped(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def bumped_after(u, rhs):
     """The producer's input written after the consumer has read the array."""
     f = Arr.zeros_like(u)
@@ -255,7 +256,7 @@ def bumped_after(u, rhs):
     bump(u)
 
 
-@program
+@kernel
 def stepped(u):
     """The consumer writes in place what the producer read."""
     f = Arr.zeros_like(u)
@@ -263,7 +264,7 @@ def stepped(u):
     update(f, u)
 
 
-@program
+@kernel
 def twice(u, rhs):
     """Two calls store the same array."""
     f = Arr.zeros_like(u)
@@ -272,7 +273,7 @@ def twice(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def halved(u, rhs):
     """A producer that stores each cell of half the array twice."""
     f = Arr.zeros_like(u)
@@ -280,7 +281,7 @@ def halved(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def summed(u, rhs):
     """A producer that stores a sum."""
     f = Arr.zeros_like(u)
@@ -288,7 +289,7 @@ def summed(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def unread(u, rhs):
     """An array the program makes and nothing reads."""
     f = Arr.zeros_like(u)
@@ -296,14 +297,14 @@ def unread(u, rhs):
     flux(u, rhs)
 
 
-@program
+@kernel
 def through(u, f, rhs):
     """The producer's array is a parameter of the program."""
     flux(u, f)
     divergence(f, rhs)
 
 
-@program
+@kernel
 def gathered(u, idx, y):
     """The array read through an index array."""
     f = Arr.zeros_like(u)
@@ -311,7 +312,7 @@ def gathered(u, idx, y):
     gather(idx, f, y)
 
 
-@program
+@kernel
 def gathered_inside(u, idx, y):
     """The array read through an index array, and stored inside only."""
     f = Arr.zeros_like(u)
@@ -319,7 +320,7 @@ def gathered_inside(u, idx, y):
     gather(idx, f, y)
 
 
-@program
+@kernel
 def squares(a, b):
     """Two nests of two loops, the second reading the row below."""
     g = Arr.zeros_like(a)
@@ -327,7 +328,7 @@ def squares(a, b):
     down(g, b)
 
 
-@program
+@kernel
 def squared_rows(a, z):
     """Every cell squared, then each row summed."""
     g = Arr.zeros_like(a)
@@ -335,7 +336,7 @@ def squared_rows(a, z):
     row_total(g, z)
 
 
-@program
+@kernel
 def rows(a, z, g):
     """A producer with statements at two depths, then a consumer of one."""
     s = Arr.zeros_like(z)
@@ -363,7 +364,7 @@ def masked(
             y[i] = f[i]
 
 
-@program
+@kernel
 def marked(u, y):
     """masked reads f only where mark set m, which is where f is stored."""
     f = Arr.zeros_like(u)
@@ -396,7 +397,7 @@ def first_edge(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = f[i] + 1.0
 
 
-@program
+@kernel
 def edged(u, y):
     """The inside of f stored by one call, its edges by the one that reads it."""
     f = Arr.zeros_like(u)
@@ -404,7 +405,7 @@ def edged(u, y):
     bounded(f, y)
 
 
-@program
+@kernel
 def half_edged(u, y):
     """The same, with the last cell stored by nobody."""
     f = Arr.zeros_like(u)
@@ -419,7 +420,7 @@ def plus_one(w: Arr[Fin[m], Real], y: Arr[Fin[m], Real]):  # noqa: F821
         y[i] = w[i] + 1.0
 
 
-@program
+@kernel
 def two_sizes(u, w, y, z):
     """A call over ``n`` and one over ``m`` between the two ends of an edge."""
     f = Arr.zeros_like(u)
@@ -443,7 +444,7 @@ def forward(f: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
             y[i] = f[i + 1] - f[i]
 
 
-@program
+@kernel
 def whole(u, y):
     """The same edge in integers, which every run has to agree on exactly."""
     f = Arr.zeros_like(u)
@@ -465,21 +466,21 @@ def number_up(idx: Arr[Fin[n], Fin[n]]):  # noqa: F821
         idx[i] = i + 1
 
 
-@program
+@kernel
 def reversed_gather(idx, x, y):
     """Nothing says what reverse_quiet writes, so gather's is checked."""
     reverse_quiet(idx)
     gather(idx, x, y)
 
 
-@program
+@kernel
 def wrong_gather(idx, x, y):
     """The same with an index past the end, which the check stops."""
     number_up(idx)
     gather(idx, x, y)
 
 
-@program
+@kernel
 def checked_flux(idx, x, y, rhs):
     """A checked point, then an edge through an array the program makes."""
     reverse_quiet(idx)
@@ -507,7 +508,7 @@ def tenfold(
         y[i] = f[i] * 10.0 + t[i]
 
 
-@program
+@kernel
 def single(u, t, y):
     """An intermediate in single precision, so each store rounds."""
     f = Arr.zeros_like(t)
@@ -529,7 +530,7 @@ def twice_whole(f: Arr[Fin[n], Nat], y: Arr[Fin[n], Nat]):  # noqa: F821
         y[i] = f[i] * 2
 
 
-@program
+@kernel
 def truncated(u, y):
     """An intermediate of whole numbers, which the store truncates."""
     f = Arr.zeros_like(y)
@@ -555,7 +556,7 @@ def scatter(
         y[p[i]] = x[i]
 
 
-@program
+@kernel
 def scattered(t, x, y):
     """An index array the program computes, then writes through."""
     p = Arr.zeros_like(t)
@@ -582,7 +583,7 @@ def scatter_narrow(
         y[p[i]] = x[i] + w[i]
 
 
-@program
+@kernel
 def narrowed(t, w, x, y):
     """The index array stored in sixteen bits, which converts it."""
     p = Arr.zeros_like(w)
@@ -597,7 +598,7 @@ def rotate(t: Arr[Fin[n], Fin[n]], p: Arr[Fin[n], Fin[n]]):  # noqa: F821
         p[j] = (t[j] + 1) % p.dom.size
 
 
-@program
+@kernel
 def rotated(t, x, y):
     """An index array computed in 64 bits and stored in 32, then read through."""
     p = Arr.zeros_like(t)
@@ -623,7 +624,7 @@ def gather_whole(
         y[i] = x[q[i]]
 
 
-@program
+@kernel
 def widened(t, x, y):
     """An index array computed in 32 bits and stored in 64, then read through."""
     q = Arr.zeros_like(t)
@@ -644,7 +645,7 @@ def gather_and_cube(
         z[i] = q[i] * q[i] * q[i]
 
 
-@program
+@kernel
 def widened_twice(t, x, y, z):
     """An index read in a subscript and as a value, after its store widened it."""
     q = Arr.zeros_like(t, dtype=np.int64)
@@ -659,7 +660,7 @@ def reversal(q: Arr[Fin[n], Nat]):  # noqa: F821
         q[j] = q.dom.size - 1 - j
 
 
-@program
+@kernel
 def reversed_whole(x, y):
     """An index computed in 32 bits from the sizes, stored in 64, then read."""
     q = Arr.zeros_like(x, dtype=np.int64)
@@ -667,7 +668,7 @@ def reversed_whole(x, y):
     gather_whole(q, x, y)
 
 
-@program
+@kernel
 def scattered_into(p, x, y):
     """The array stored through an index array, then read at every cell."""
     f = Arr.zeros_like(x)
@@ -695,7 +696,7 @@ def along(
             t[e, a] = reduce_sum(F[a, k] * u[e, k] for k in u.dom[e])
 
 
-@program
+@kernel
 def two_passes(F, G, u, v):
     """Two passes over the elements, the second reading all the first wrote."""
     t = Arr.zeros_like(u)
@@ -798,7 +799,7 @@ from __future__ import annotations
 
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 
 
 @kernel
@@ -814,7 +815,7 @@ def shifted(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
         y[i] = f[i] + 1.0
 
 
-@program
+@kernel
 def padded(u, y):
     f = Arr.zeros_like(u)
     interior_flux(u, f)
@@ -1470,10 +1471,10 @@ def test_a_substitution_drops_the_dependences_through_the_array() -> None:
 def overwritten_rows(
     x: Arr[Fin[n], Fin[4], Real],  # noqa: F821
     y: Arr[Fin[n], Fin[4], Real],  # noqa: F821
-    f: Scratch[Fin[n], Fin[4], Real],  # noqa: F821
     z: Arr[Fin[n], Fin[4], Real],  # noqa: F821
 ):
     """f keeps the y of before, and the second loop overwrites every row but one."""
+    f: Arr[Fin[n], Fin[4], Real]  # noqa: F821
     for i, a in f.dom:
         f[i, a] = 2 * y[i, a]
     for j, b in y.dom:
@@ -1487,10 +1488,10 @@ def overwritten_rows(
 def kept_rows(
     x: Arr[Fin[n], Fin[4], Real],  # noqa: F821
     y: Arr[Fin[n], Fin[4], Real],  # noqa: F821
-    f: Scratch[Fin[n], Fin[4], Real],  # noqa: F821
     z: Arr[Fin[n], Fin[4], Real],  # noqa: F821
 ):
     """The same without the second loop."""
+    f: Arr[Fin[n], Fin[4], Real]  # noqa: F821
     for i, a in f.dom:
         f[i, a] = 2 * y[i, a]
     for k, c in z.dom:
@@ -1714,7 +1715,7 @@ def test_what_a_substitution_cannot_take_is_named(
         burgers.g  # noqa: B018
 
 
-@program
+@kernel
 def chained_then_bump(u, rhs):
     f = Arr.zeros_like(u)
     g = Arr.zeros_like(u)
@@ -1724,7 +1725,7 @@ def chained_then_bump(u, rhs):
     bump(u)
 
 
-@program
+@kernel
 def bump_between_intermediates_and_consumer(u, rhs):
     f = Arr.zeros_like(u)
     g = Arr.zeros_like(u)
@@ -1746,7 +1747,7 @@ def widen_single(g: Arr[Fin[n], np.float32], y: Arr[Fin[n], Real]):  # noqa: F82
         y[i] = g[i]
 
 
-@program
+@kernel
 def two_single_intermediates(u, y):
     f = Arr.zeros(u.dom.size, dtype=np.float32)
     g = Arr.zeros(u.dom.size, dtype=np.float32)

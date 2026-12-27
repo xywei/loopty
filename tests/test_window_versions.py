@@ -9,7 +9,7 @@ import pytest
 from lanky.ledger import Ledger, Status
 from lanky.prelude import Int, Real
 
-from loopty import Arr, Fin, Schedule, kernel, program
+from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends.executor import LoopyExecutor
 from loopty.schedule import IllegalCast
 
@@ -32,7 +32,7 @@ def consume(f: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = f[i]
 
 
-@program
+@kernel
 def repeated(u, y):
     f = Arr.zeros_like(u)
     first(u, f)
@@ -40,7 +40,7 @@ def repeated(u, y):
     consume(f, y)
 
 
-@program
+@kernel
 def between(u, y, z):
     f = Arr.zeros_like(u)
     first(u, f)
@@ -173,7 +173,7 @@ def add_value(u: Arr[Fin[n], Real], f: Arr[Fin[n], Real]):  # noqa: F821
         f[j] += u[j]
 
 
-@program
+@kernel
 def initialize_and_add(u, y):
     f = Arr.zeros_like(u)
     add_value(u, f)
@@ -267,7 +267,7 @@ def read_int(f: Arr[Fin[n], Int], y: Arr[Fin[n], Int]):  # noqa: F821
         y[i] = f[i]
 
 
-@program
+@kernel
 def integer_updates(u, y):
     f = Arr.zeros_like(u)
     add_int(u, f)

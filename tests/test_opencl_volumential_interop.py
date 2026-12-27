@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Complex, Fin, Nat, Real
 
-from loopty import Arr, Distinct, Rows, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Distinct, Rows, Schedule, kernel, reduce_sum
 from loopty.verify.decided import Outcome
 from loopty.verify.typing import decided_facts
 
@@ -792,7 +792,7 @@ def test_opencl_multi_launch_plan_supports_nonzero_offset_slices(queue) -> None:
         for i in y.dom:
             y[i] = mid[i] + 1.0
 
-    @program
+    @kernel
     def two_steps(x, y):
         mid = Arr.zeros((x.dom.size,))
         step1(x, mid)

@@ -68,7 +68,7 @@ def rows_of(obj: Any) -> list[dict[str, str]]:
 def library_terms() -> Iterator[tuple[str, Any]]:
     """The term of every kernel and program a module of loopty holds."""
     import loopty
-    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.kernel import Kernel
 
     for found in pkgutil.walk_packages(loopty.__path__, "loopty."):
         if "_skills" in found.name or found.name.endswith("__main__"):
@@ -79,7 +79,7 @@ def library_terms() -> Iterator[tuple[str, Any]]:
             print(f"not imported: {found.name}: {exc}", file=sys.stderr)
             continue
         for name, value in list(vars(module).items()):
-            if not isinstance(value, Kernel | Program):
+            if not isinstance(value, Kernel):
                 continue
             if value.fn.__module__ != found.name:
                 continue
@@ -95,7 +95,7 @@ class _TimeUp(BaseException):
 
 def file_terms(path: Path, timeout: float) -> list[Any]:
     """The kernels ``path`` makes and builds in ``timeout`` seconds of running."""
-    from loopty.ir.kernel import Kernel, Program
+    from loopty.ir.kernel import Kernel
     from loopty.verify import decided
 
     made: list[Any] = []
@@ -118,7 +118,6 @@ def file_terms(path: Path, timeout: float) -> list[Any]:
         cls.__init__ = init
 
     recorded(Kernel)
-    recorded(Program)
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(path.parent), str(root)]
     sys.argv = [str(path)]

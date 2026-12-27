@@ -13,10 +13,11 @@ import sys
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Pipeline, Schedule, Stage, compile_pipeline, kernel
+from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends import wasm
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.schedule.guards import Divisible
 from loopty.verify.read_back import read_back
 from test_window import WINDOWS

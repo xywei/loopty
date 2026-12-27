@@ -296,7 +296,7 @@ def linear_block(
     bias_stride: str | int | None = None,
 ) -> list[Any]:
     """Build a dense linear projection stage ``out[t, o] = x[t] @ w[o]^T [+ bias]``."""
-    from loopty.pipeline import Stage
+    from loopty.pipeline.arena import Stage
 
     knls = _block_kernels()
     w_ref = _maybe_slice(w, layer_var, w_stride)
@@ -334,7 +334,7 @@ def residual_norm_block(
     norm_stride: str | int | None = None,
 ) -> list[Any]:
     """Build a LayerNorm or RMSNorm stage with optional fused residual add."""
-    from loopty.pipeline import Stage
+    from loopty.pipeline.arena import Stage
 
     norm_key = norm.strip().lower()
     if norm_key not in ("layernorm", "rmsnorm"):
@@ -439,7 +439,7 @@ def mlp_block(
     down_bias_stride: str | int | None = None,
 ) -> list[Any]:
     """Build a feed-forward MLP block (up-proj -> GELU/SiLU/SwiGLU -> down-proj)."""
-    from loopty.pipeline import Stage
+    from loopty.pipeline.arena import Stage
 
     act_key = activation.strip().lower()
     if act_key not in ("gelu", "silu"):
@@ -533,7 +533,7 @@ def attention_block(
     bias_stride: str | int | None = None,
 ) -> list[Any]:
     """Build scaled dot-product self-attention (Q/K/V, scores, softmax, SV, O)."""
-    from loopty.pipeline import Stage
+    from loopty.pipeline.arena import Stage
 
     knls = _block_kernels()
     stages: list[Any] = []
@@ -638,7 +638,7 @@ def encoder_stack(
     """
     import numpy as np
 
-    from loopty.pipeline import BufferSpec, LoopStage, Pipeline, Stage
+    from loopty.pipeline.arena import BufferSpec, LoopStage, Pipeline, Stage
 
     if d_model <= 0 or d_ff <= 0:
         raise ValueError(f"d_model and d_ff must be positive, got ({d_model}, {d_ff})")
@@ -1330,7 +1330,7 @@ def w7a8_linear_block(
     bias_stride: str | int | None = None,
 ) -> list[Any]:
     """Build a cache-line-packed W7A8 linear projection stage."""
-    from loopty.pipeline import Stage
+    from loopty.pipeline.arena import Stage
 
     knls = _wasm_zero_glue_kernels()
     wu7_ref = _maybe_slice(w_u7, layer_var, w_stride)
@@ -1386,7 +1386,7 @@ def layernorm_quant_block(
     norm_stride: str | int | None = None,
 ) -> list[Any]:
     """Build a fused LayerNorm (+ optional residual add) + per-row int8 quant stage."""
-    from loopty.pipeline import Stage
+    from loopty.pipeline.arena import Stage
 
     if inv_d is None:
         if d_model is None or d_model <= 0:
