@@ -25,6 +25,7 @@ _SUBMODULES = frozenset(
         "kernel_key",
         "lir_emitters",
         "lir_lower",
+        "loopy_outline",
         "lower",
         "native_c",
         "opencl_vec",

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -43,17 +43,20 @@ __all__ = [
     "U32",
     "U64",
     "AddressSpace",
+    "LIRAffineRegion",
     "LIRAlloc",
     "LIRAtomic",
     "LIRBarrier",
     "LIRBinary",
     "LIRCall",
+    "LIRCallStmt",
     "LIRCast",
     "LIRConst",
     "LIRExpr",
     "LIRFor",
     "LIRIf",
     "LIRKernel",
+    "LIRKernelCall",
     "LIRLet",
     "LIRLoad",
     "LIRParam",
@@ -63,8 +66,11 @@ __all__ = [
     "LIRType",
     "LIRUnary",
     "LIRVar",
+    "LIRWhile",
     "arena_expr_to_lir",
     "emit_c",
+    "is_affine_expr",
+    "is_affine_region",
     "lower_term_to_lir",
     "lower_transformed_term_to_lir",
     "optimize_lir",
@@ -474,13 +480,93 @@ class LIRIf:
 
 
 @dataclass(frozen=True)
+class LIRWhile:
+    """Structured data-dependent loop ``while (cond) { body }`` (MLIR scf.while).
+
+    Enables non-affine control flow inside LIR (adaptive tree stack walks,
+    iterative convergence loops, dynamic CSR traversals). Optional ``max_iters``
+    imposes a trip-count upper bound guard.
+    """
+
+    cond: LIRExpr
+    body: tuple[LIRStmt, ...] = ()
+    max_iters: LIRExpr | None = None
+    name: str | None = None
+    uniform: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "body", tuple(self.body))
+        if self.max_iters is not None:
+            object.__setattr__(
+                self, "max_iters", _coerce_index_expr(self.max_iters)
+            )
+
+
+@dataclass(frozen=True)
+class LIRKernelCall:
+    """Statement-level call to an outlined sub-kernel or helper routine.
+
+    Unlike :class:`LIRCall` (pure value-level math/intrinsic expression),
+    :class:`LIRKernelCall` invokes a callable from enclosing structured LIR
+    control flow and passes buffer references (by name ``str``) alongside
+    scalar :class:`LIRExpr` arguments.
+    """
+
+    callee: str
+    args: tuple[LIRExpr | str, ...] = ()
+    result: str | None = None
+    result_dtype: LIRType | None = None
+    is_outlined_region: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "args", tuple(self.args))
+
+
+#: Convenient alias for statement-level kernel/routine calls.
+LIRCallStmt = LIRKernelCall
+
+
+@dataclass(frozen=True)
+class LIRAffineRegion:
+    """Explicitly marked affine sub-region enclosed within an :class:`LIRKernel`.
+
+    Models an MLIR ``affine.execute_region``-style structured region whose body
+    contains strictly quasi-affine loops, conditions, and buffer accesses
+    eligible for outlining and specialization by an affine peer backend.
+    """
+
+    name: str
+    body: tuple[LIRStmt, ...] = ()
+    inputs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    params: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "body", tuple(self.body))
+        object.__setattr__(self, "inputs", tuple(self.inputs))
+        object.__setattr__(self, "outputs", tuple(self.outputs))
+        object.__setattr__(self, "params", tuple(self.params))
+
+
+@dataclass(frozen=True)
 class LIRBarrier:
     """Execution and memory barrier over ``SHARED`` or ``GLOBAL`` address space."""
 
     scope: AddressSpace = AddressSpace.SHARED
 
 
-LIRStmt = LIRAlloc | LIRLet | LIRStore | LIRAtomic | LIRFor | LIRIf | LIRBarrier
+LIRStmt = (
+    LIRAlloc
+    | LIRLet
+    | LIRStore
+    | LIRAtomic
+    | LIRFor
+    | LIRWhile
+    | LIRIf
+    | LIRBarrier
+    | LIRKernelCall
+    | LIRAffineRegion
+)
 
 
 @dataclass(frozen=True)
@@ -909,6 +995,101 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         stmt.else_body, local_vars, local_bufs, branch_divergent
                     )
 
+            elif isinstance(stmt, LIRWhile):
+                ctx = f"LIRWhile({stmt.name})" if stmt.name else "LIRWhile"
+                if stmt.name is not None and not _IDENT_RE.match(stmt.name):
+                    errors.append(f"{ctx}: invalid loop name {stmt.name!r}")
+                cty = check_expr(stmt.cond, local_vars, local_bufs, f"{ctx}.cond")
+                if not cty.is_bool:
+                    errors.append(
+                        f"{ctx}: condition must be bool, got {cty.scalar}"
+                    )
+                if stmt.max_iters is not None:
+                    mty = check_expr(
+                        stmt.max_iters, local_vars, local_bufs, f"{ctx}.max_iters"
+                    )
+                    if not mty.is_int:
+                        errors.append(
+                            f"{ctx}: max_iters must be integer, got {mty.scalar}"
+                        )
+                    if isinstance(stmt.max_iters, LIRConst):
+                        if (
+                            isinstance(stmt.max_iters.value, bool)
+                            or stmt.max_iters.value < 0
+                        ):
+                            errors.append(
+                                f"{ctx}: max_iters must be non-negative, "
+                                f"got {stmt.max_iters.value!r}"
+                            )
+                loop_divergent = in_divergent_if or (not stmt.uniform)
+                check_block(stmt.body, local_vars, local_bufs, loop_divergent)
+
+            elif isinstance(stmt, LIRKernelCall):
+                ctx = f"LIRKernelCall({stmt.callee})"
+                if not _IDENT_RE.match(stmt.callee):
+                    errors.append(f"{ctx}: invalid callee name {stmt.callee!r}")
+                for pos, arg in enumerate(stmt.args):
+                    if isinstance(arg, str):
+                        if arg not in local_bufs and arg not in local_vars:
+                            errors.append(
+                                f"{ctx}: arg {pos} references undefined "
+                                f"buffer/variable {arg!r}"
+                            )
+                    else:
+                        check_expr(arg, local_vars, local_bufs, f"{ctx}.args[{pos}]")
+                if stmt.result is not None:
+                    if not _IDENT_RE.match(stmt.result):
+                        errors.append(f"{ctx}: invalid result name {stmt.result!r}")
+                    existing_buf = local_bufs.get(stmt.result)
+                    if existing_buf is not None and existing_buf.is_scalar_alloc:
+                        if (
+                            stmt.result_dtype is not None
+                            and stmt.result_dtype.scalar != existing_buf.dtype.scalar
+                        ):
+                            errors.append(
+                                f"{ctx}: result_dtype {stmt.result_dtype.scalar} "
+                                f"mismatches scalar alloc {stmt.result!r} "
+                                f"({existing_buf.dtype.scalar})"
+                            )
+                    elif existing_buf is not None:
+                        errors.append(
+                            f"{ctx}: result {stmt.result!r} shadows buffer name"
+                        )
+                    else:
+                        if stmt.result_dtype is None:
+                            errors.append(
+                                f"{ctx}: result_dtype is required when binding "
+                                f"fresh result variable {stmt.result!r}"
+                            )
+                        else:
+                            local_vars[stmt.result] = stmt.result_dtype
+
+            elif isinstance(stmt, LIRAffineRegion):
+                ctx = f"LIRAffineRegion({stmt.name})"
+                if not _IDENT_RE.match(stmt.name):
+                    errors.append(f"{ctx}: invalid region name {stmt.name!r}")
+                for inp in stmt.inputs:
+                    if inp not in local_bufs:
+                        errors.append(
+                            f"{ctx}: input buffer {inp!r} is not defined in scope"
+                        )
+                for out_name in stmt.outputs:
+                    info = local_bufs.get(out_name)
+                    if info is None:
+                        errors.append(
+                            f"{ctx}: output buffer {out_name!r} is not defined in scope"
+                        )
+                    elif info.readonly or info.address_space is AddressSpace.CONSTANT:
+                        errors.append(
+                            f"{ctx}: output buffer {out_name!r} is read-only/CONSTANT"
+                        )
+                for pname in stmt.params:
+                    if pname not in local_vars:
+                        errors.append(
+                            f"{ctx}: scalar parameter {pname!r} is not defined in scope"
+                        )
+                check_block(stmt.body, local_vars, local_bufs, in_divergent_if)
+
             elif isinstance(stmt, LIRBarrier):
                 if stmt.scope not in (AddressSpace.SHARED, AddressSpace.GLOBAL):
                     errors.append(
@@ -925,6 +1106,254 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
 
     check_block(kernel.body, defined_vars, defined_buffers, in_divergent_if=False)
     return errors
+
+
+# ---------------------------------------------------------------------------
+# Structural Quasi-Affine Region Predicates (ZERO loopy imports!)
+# ---------------------------------------------------------------------------
+
+
+def _eval_const_int(expr: LIRExpr) -> int | None:
+    """Evaluate a constant integer LIR expression if purely constant."""
+    if isinstance(expr, LIRConst):
+        if expr.dtype.is_int and not isinstance(expr.value, bool):
+            return int(expr.value)
+        return None
+    if isinstance(expr, LIRUnary) and expr.op == "-":
+        val = _eval_const_int(expr.operand)
+        return None if val is None else -val
+    if isinstance(expr, LIRCast) and expr.dtype.is_int:
+        return _eval_const_int(expr.expr)
+    if isinstance(expr, LIRBinary) and expr.dtype.is_int:
+        lv = _eval_const_int(expr.left)
+        rv = _eval_const_int(expr.right)
+        if lv is None or rv is None:
+            return None
+        if expr.op == "+":
+            return lv + rv
+        if expr.op == "-":
+            return lv - rv
+        if expr.op == "*":
+            return lv * rv
+        if expr.op == "//" and rv != 0:
+            return lv // rv
+        if expr.op == "%" and rv != 0:
+            return lv % rv
+        if expr.op == "min":
+            return min(lv, rv)
+        if expr.op == "max":
+            return max(lv, rv)
+    return None
+
+
+def is_affine_expr(
+    expr: LIRExpr,
+    affine_vars: Collection[str],
+    *,
+    allow_piecewise: bool = True,
+) -> bool:
+    """Return True if ``expr`` is a strictly quasi-affine integer expression.
+
+    Quasi-affine expressions permit integer constants, variables in
+    ``affine_vars``, unary negation, ``+``/``-``, multiplication where at least
+    one factor is a compile-time integer constant, floor-division ``//`` and
+    modulo ``%`` by a positive compile-time integer constant, integer casts,
+    and (when ``allow_piecewise=True``) ``min``/``max`` of quasi-affine terms.
+    Indirect memory loads (:class:`LIRLoad`), non-linear products ``i * j``,
+    function calls, and non-affine variables return ``False``.
+    """
+    allowed = (
+        affine_vars
+        if isinstance(affine_vars, (set, frozenset))
+        else set(affine_vars)
+    )
+
+    def _check(node: LIRExpr) -> bool:
+        if isinstance(node, LIRConst):
+            return node.dtype.is_int and not isinstance(node.value, bool)
+        if isinstance(node, LIRVar):
+            return node.dtype.is_int and node.name in allowed
+        if isinstance(node, LIRUnary):
+            return node.op == "-" and node.dtype.is_int and _check(node.operand)
+        if isinstance(node, LIRCast):
+            return node.dtype.is_int and _check(node.expr)
+        if isinstance(node, LIRBinary):
+            if not node.dtype.is_int:
+                return False
+            if node.op in ("+", "-"):
+                return _check(node.left) and _check(node.right)
+            if node.op == "*":
+                lc = _eval_const_int(node.left)
+                rc = _eval_const_int(node.right)
+                if lc is not None:
+                    return _check(node.right)
+                if rc is not None:
+                    return _check(node.left)
+                return False
+            if node.op in ("//", "%"):
+                rc = _eval_const_int(node.right)
+                return rc is not None and rc > 0 and _check(node.left)
+            if node.op in ("min", "max"):
+                return allow_piecewise and _check(node.left) and _check(node.right)
+            return False
+        return False
+
+    return _check(expr)
+
+
+def _is_affine_cond(expr: LIRExpr, affine_vars: set[str]) -> bool:
+    """Return True if ``expr`` is a boolean combination of quasi-affine comparisons."""
+    if isinstance(expr, LIRConst):
+        return expr.dtype.is_bool
+    if isinstance(expr, LIRUnary):
+        return expr.op == "!" and _is_affine_cond(expr.operand, affine_vars)
+    if isinstance(expr, LIRBinary):
+        if expr.op in _LOGIC_BINARY_OPS:
+            return _is_affine_cond(expr.left, affine_vars) and _is_affine_cond(
+                expr.right, affine_vars
+            )
+        if expr.op in _CMP_BINARY_OPS:
+            return is_affine_expr(
+                expr.left, affine_vars, allow_piecewise=True
+            ) and is_affine_expr(expr.right, affine_vars, allow_piecewise=True)
+    return False
+
+
+def _expr_has_only_affine_loads(expr: LIRExpr, affine_vars: set[str]) -> bool:
+    """Return True if every :class:`LIRLoad` inside ``expr`` uses affine indices."""
+    if isinstance(expr, (LIRConst, LIRVar)):
+        return True
+    if isinstance(expr, LIRUnary):
+        return _expr_has_only_affine_loads(expr.operand, affine_vars)
+    if isinstance(expr, LIRBinary):
+        return _expr_has_only_affine_loads(
+            expr.left, affine_vars
+        ) and _expr_has_only_affine_loads(expr.right, affine_vars)
+    if isinstance(expr, LIRSelect):
+        return (
+            _expr_has_only_affine_loads(expr.cond, affine_vars)
+            and _expr_has_only_affine_loads(expr.then_val, affine_vars)
+            and _expr_has_only_affine_loads(expr.else_val, affine_vars)
+        )
+    if isinstance(expr, LIRLoad):
+        return all(
+            is_affine_expr(idx, affine_vars, allow_piecewise=False)
+            for idx in expr.indices
+        )
+    if isinstance(expr, LIRCall):
+        return all(
+            _expr_has_only_affine_loads(arg, affine_vars) for arg in expr.args
+        )
+    if isinstance(expr, LIRCast):
+        return _expr_has_only_affine_loads(expr.expr, affine_vars)
+    return False
+
+
+def is_affine_region(
+    stmts: Sequence[LIRStmt],
+    *,
+    affine_vars: Collection[str] = (),
+    mutated_scalars: Collection[str] = (),
+) -> bool:
+    """Return True if ``stmts`` forms a strictly quasi-affine LIR sub-region.
+
+    Rejects :class:`LIRWhile`, :class:`LIRKernelCall`, non-affine loop bounds
+    or non-constant loop strides, data-dependent :class:`LIRIf` conditions,
+    indirect buffer subscripts (e.g. ``A[row_ptr[i]]``), and any index or bound
+    referencing a scalar mutated within the region.
+    """
+    mutated: set[str] = set(mutated_scalars)
+
+    def _collect_mutated_scalars(block: Sequence[LIRStmt]) -> None:
+        for s in block:
+            if isinstance(s, LIRStore) and not s.indices:
+                mutated.add(s.buffer)
+            elif isinstance(s, LIRFor):
+                _collect_mutated_scalars(s.body)
+            elif isinstance(s, LIRWhile):
+                _collect_mutated_scalars(s.body)
+            elif isinstance(s, LIRIf):
+                _collect_mutated_scalars(s.then_body)
+                _collect_mutated_scalars(s.else_body)
+            elif isinstance(s, LIRAffineRegion):
+                _collect_mutated_scalars(s.body)
+
+    _collect_mutated_scalars(stmts)
+
+    def _check_block(block: Sequence[LIRStmt], cur_affine: set[str]) -> bool:
+        local_affine = set(cur_affine) - mutated
+        for s in block:
+            if isinstance(s, (LIRWhile, LIRKernelCall)):
+                return False
+            if isinstance(s, LIRAlloc):
+                if not all(
+                    is_affine_expr(dim, local_affine, allow_piecewise=False)
+                    for dim in s.shape
+                ):
+                    return False
+                if s.init is not None and not _expr_has_only_affine_loads(
+                    s.init, local_affine
+                ):
+                    return False
+                if not s.is_buffer:
+                    # Mutable scalar alloc cannot appear as an affine index var.
+                    local_affine.discard(s.name)
+            elif isinstance(s, LIRLet):
+                if not _expr_has_only_affine_loads(s.value, local_affine):
+                    return False
+                if (
+                    s.name not in mutated
+                    and is_affine_expr(s.value, local_affine, allow_piecewise=False)
+                ):
+                    local_affine.add(s.name)
+                else:
+                    local_affine.discard(s.name)
+            elif isinstance(s, LIRStore):
+                if not all(
+                    is_affine_expr(idx, local_affine, allow_piecewise=False)
+                    for idx in s.indices
+                ):
+                    return False
+                if not _expr_has_only_affine_loads(s.value, local_affine):
+                    return False
+            elif isinstance(s, LIRAtomic):
+                if not all(
+                    is_affine_expr(idx, local_affine, allow_piecewise=False)
+                    for idx in s.indices
+                ):
+                    return False
+                if not _expr_has_only_affine_loads(s.value, local_affine):
+                    return False
+            elif isinstance(s, LIRFor):
+                step_val = _eval_const_int(s.step)
+                if step_val is None or step_val <= 0:
+                    return False
+                if not is_affine_expr(
+                    s.start, local_affine, allow_piecewise=True
+                ) or not is_affine_expr(s.stop, local_affine, allow_piecewise=True):
+                    return False
+                body_affine = set(local_affine)
+                if s.var not in mutated:
+                    body_affine.add(s.var)
+                if not _check_block(s.body, body_affine):
+                    return False
+            elif isinstance(s, LIRIf):
+                if not _is_affine_cond(s.cond, local_affine):
+                    return False
+                if not _check_block(s.then_body, local_affine):
+                    return False
+                if s.else_body and not _check_block(s.else_body, local_affine):
+                    return False
+            elif isinstance(s, LIRAffineRegion):
+                if not _check_block(s.body, local_affine):
+                    return False
+            elif isinstance(s, LIRBarrier):
+                continue
+            else:
+                return False
+        return True
+
+    return _check_block(stmts, set(affine_vars))
 
 
 # ---------------------------------------------------------------------------
@@ -3734,7 +4163,7 @@ def _count_stmts(stmts: Sequence[LIRStmt]) -> int:
     total = 0
     for s in stmts:
         total += 1
-        if isinstance(s, LIRFor):
+        if isinstance(s, (LIRFor, LIRWhile, LIRAffineRegion)):
             total += _count_stmts(s.body)
         elif isinstance(s, LIRIf):
             total += _count_stmts(s.then_body) + _count_stmts(s.else_body)
@@ -3762,7 +4191,10 @@ def _all_inner_loops_small_tile(stmts: Sequence[LIRStmt]) -> bool:
                 and _all_inner_loops_small_tile(s.else_body)
             ):
                 return False
-        elif isinstance(s, (LIRBarrier, LIRAtomic)):
+        elif isinstance(s, LIRAffineRegion):
+            if not _all_inner_loops_small_tile(s.body):
+                return False
+        elif isinstance(s, (LIRWhile, LIRKernelCall, LIRBarrier, LIRAtomic)):
             return False
     return True
 
@@ -3892,6 +4324,26 @@ def _specialize_full_tiles(kernel: LIRKernel) -> LIRKernel:
                         _transform_block(s.then_body),
                         _transform_block(s.else_body),
                         uniform=s.uniform,
+                    )
+                )
+            elif isinstance(s, LIRWhile):
+                out.append(
+                    LIRWhile(
+                        cond=s.cond,
+                        body=_transform_block(s.body),
+                        max_iters=s.max_iters,
+                        name=s.name,
+                        uniform=s.uniform,
+                    )
+                )
+            elif isinstance(s, LIRAffineRegion):
+                out.append(
+                    LIRAffineRegion(
+                        name=s.name,
+                        body=_transform_block(s.body),
+                        inputs=s.inputs,
+                        outputs=s.outputs,
+                        params=s.params,
                     )
                 )
             else:
@@ -4260,6 +4712,26 @@ def _promote_register_accumulators(kernel: LIRKernel) -> LIRKernel:
                         uniform=s.uniform,
                     )
                 )
+            elif isinstance(s, LIRWhile):
+                out.append(
+                    LIRWhile(
+                        cond=s.cond,
+                        body=_transform_block(s.body, local_bufs),
+                        max_iters=s.max_iters,
+                        name=s.name,
+                        uniform=s.uniform,
+                    )
+                )
+            elif isinstance(s, LIRAffineRegion):
+                out.append(
+                    LIRAffineRegion(
+                        name=s.name,
+                        body=_transform_block(s.body, local_bufs),
+                        inputs=s.inputs,
+                        outputs=s.outputs,
+                        params=s.params,
+                    )
+                )
             else:
                 out.append(s)
         return tuple(out)
@@ -4349,9 +4821,11 @@ _C_MATH_F64: dict[str, str] = {
 
 
 def _contains_loop_or_sync(stmts: Sequence[LIRStmt]) -> bool:
-    """Return True if ``stmts`` contains a nested loop, barrier, or atomic."""
+    """Return True if ``stmts`` contains a nested loop, call, barrier, or atomic."""
     for s in stmts:
-        if isinstance(s, (LIRFor, LIRBarrier, LIRAtomic)):
+        if isinstance(s, (LIRFor, LIRWhile, LIRKernelCall, LIRBarrier, LIRAtomic)):
+            return True
+        if isinstance(s, LIRAffineRegion) and _contains_loop_or_sync(s.body):
             return True
         if isinstance(s, LIRIf) and (
             _contains_loop_or_sync(s.then_body) or _contains_loop_or_sync(s.else_body)
@@ -4371,19 +4845,60 @@ class _CEmitter:
         simd: bool = True,
         unroll_pragmas: bool = True,
         restrict: bool = True,
+        callees: Sequence[LIRKernel] = (),
+        emit_callee_defs: bool = False,
     ) -> None:
         self.kernel = kernel
         self.openmp = openmp
         self.simd = simd
         self.unroll_pragmas = unroll_pragmas
         self.restrict = restrict
+        self.callees = tuple(callees)
+        self.emit_callee_defs = emit_callee_defs
         self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {}
+        self.scalar_allocs: set[str] = set()
         self.helpers: set[str] = set()
+        self._while_counter = 0
         for p in kernel.params:
             if p.is_buffer:
                 self.buffer_shapes[p.name] = p.shape
 
+    def _format_signature(self, knl: LIRKernel) -> str:
+        ret_c = "void" if knl.return_type is None else knl.return_type.c_type
+        sig_params: list[str] = []
+        for p in knl.params:
+            if p.is_buffer:
+                qual = (
+                    "const "
+                    if (p.readonly or p.address_space is AddressSpace.CONSTANT)
+                    else ""
+                )
+                r_qual = "__restrict__ " if self.restrict else ""
+                sig_params.append(f"{qual}{p.dtype.c_type} *{r_qual}{p.name}")
+            else:
+                sig_params.append(f"{p.dtype.c_type} {p.name}")
+        param_str = ", ".join(sig_params) if sig_params else "void"
+        return f"{ret_c} {knl.name}({param_str})"
+
     def emit(self) -> str:
+        callee_blocks: list[list[str]] = []
+        for callee in self.callees:
+            if self.emit_callee_defs:
+                sub = _CEmitter(
+                    callee,
+                    openmp=self.openmp,
+                    simd=self.simd,
+                    unroll_pragmas=self.unroll_pragmas,
+                    restrict=self.restrict,
+                )
+                sub_body: list[str] = []
+                sub._emit_block(callee.body, sub_body, indent=1, in_parallel=False)
+                self.helpers.update(sub.helpers)
+                sig = self._format_signature(callee)
+                callee_blocks.append([f"static {sig} {{", *sub_body, "}", ""])
+            else:
+                callee_blocks.append([f"extern {self._format_signature(callee)};", ""])
+
         body_lines: list[str] = []
         self._emit_block(self.kernel.body, body_lines, indent=1, in_parallel=False)
 
@@ -4439,26 +4954,10 @@ class _CEmitter:
                 ]
             )
 
-        ret_c = (
-            "void"
-            if self.kernel.return_type is None
-            else self.kernel.return_type.c_type
-        )
-        sig_params: list[str] = []
-        for p in self.kernel.params:
-            if p.is_buffer:
-                qual = (
-                    "const "
-                    if (p.readonly or p.address_space is AddressSpace.CONSTANT)
-                    else ""
-                )
-                r_qual = "__restrict__ " if self.restrict else ""
-                sig_params.append(f"{qual}{p.dtype.c_type} *{r_qual}{p.name}")
-            else:
-                sig_params.append(f"{p.dtype.c_type} {p.name}")
-        param_str = ", ".join(sig_params) if sig_params else "void"
+        for block in callee_blocks:
+            lines.extend(block)
 
-        lines.append(f"{ret_c} {self.kernel.name}({param_str}) {{")
+        lines.append(f"{self._format_signature(self.kernel)} {{")
         lines.extend(body_lines)
         lines.append("}")
         lines.append("")
@@ -4643,6 +5142,7 @@ class _CEmitter:
                         out.append(f"{pad}    {stmt.name}[{idx_var}] = {init_c};")
                         out.append(f"{pad}}}")
                 else:
+                    self.scalar_allocs.add(stmt.name)
                     if stmt.init is not None:
                         init_c = self._emit_expr(stmt.init)
                         out.append(f"{pad}{stmt.dtype.c_type} {stmt.name} = {init_c};")
@@ -4764,6 +5264,52 @@ class _CEmitter:
                     )
                 out.append(f"{pad}}}")
 
+            elif isinstance(stmt, LIRWhile):
+                if stmt.name:
+                    out.append(f"{pad}/* lir.while: {stmt.name} */")
+                cond_c = self._emit_expr(stmt.cond)
+                if stmt.max_iters is None:
+                    out.append(f"{pad}while ({cond_c}) {{")
+                else:
+                    iter_var = f"__while_iter_{self._while_counter}"
+                    self._while_counter += 1
+                    max_c = self._emit_expr(stmt.max_iters)
+                    out.append(
+                        f"{pad}for (int64_t {iter_var} = 0LL; "
+                        f"({iter_var} < ({max_c})) && ({cond_c}); "
+                        f"++{iter_var}) {{"
+                    )
+                self._emit_block(
+                    stmt.body, out, indent + 1, in_parallel=in_parallel
+                )
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRKernelCall):
+                args_c = ", ".join(
+                    a if isinstance(a, str) else self._emit_expr(a)
+                    for a in stmt.args
+                )
+                if stmt.is_outlined_region:
+                    out.append(f"{pad}/* lir.outlined_call: {stmt.callee} */")
+                if stmt.result is None:
+                    out.append(f"{pad}{stmt.callee}({args_c});")
+                elif stmt.result in self.scalar_allocs:
+                    out.append(f"{pad}{stmt.result} = {stmt.callee}({args_c});")
+                else:
+                    assert stmt.result_dtype is not None
+                    out.append(
+                        f"{pad}const {stmt.result_dtype.c_type} {stmt.result} = "
+                        f"{stmt.callee}({args_c});"
+                    )
+
+            elif isinstance(stmt, LIRAffineRegion):
+                out.append(f"{pad}/* lir.affine_region: {stmt.name} */")
+                out.append(f"{pad}{{")
+                self._emit_block(
+                    stmt.body, out, indent + 1, in_parallel=in_parallel
+                )
+                out.append(f"{pad}}}")
+
             elif isinstance(stmt, LIRBarrier):
                 out.append(f"{pad}/* lir.barrier({stmt.scope.value}) */")
 
@@ -4778,6 +5324,8 @@ def emit_c(
     simd: bool = True,
     unroll_pragmas: bool = True,
     restrict: bool = True,
+    callees: Sequence[LIRKernel] = (),
+    emit_callee_defs: bool = False,
 ) -> str:
     """Emit standalone C99 source code for ``kernel`` with zero ``loopy`` deps."""
     return _CEmitter(
@@ -4786,4 +5334,6 @@ def emit_c(
         simd=simd,
         unroll_pragmas=unroll_pragmas,
         restrict=restrict,
+        callees=callees,
+        emit_callee_defs=emit_callee_defs,
     ).emit()
