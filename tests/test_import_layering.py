@@ -153,7 +153,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "verify/read_back.py",
             "verify/reference.py",
             "verify/refusal.py",
-            "verify/rewriting.py",
+            "verify/rewriting/compare.py",
             "verify/selection.py",
             "verify/storage_input.py",
             "verify/upstream.py",
@@ -167,12 +167,12 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
     ("verify", "schedule"): frozenset(
         {
             "verify/cooperative.py",
-            "verify/obligations.py",
+            "verify/obligations/casts.py",
             "verify/precision/mixed.py",
             "verify/precision/transform.py",
             "verify/proof_gate.py",
             "verify/storage_input.py",
-            "verify/typing.py",
+            "verify/typing/assemble.py",
         }
     ),
 }
