@@ -582,6 +582,7 @@ def test_a_row_picked_by_an_index_array_still_traces_and_runs() -> None:
 def test_a_clause_on_a_length_is_kept_to_the_bound_of_its_loop() -> None:
     with pytest.raises(TraceError, match="bounds none of the sum's loops"):
         clause_on_a_length.trace()
+    compiled_fn = Schedule(all_but_last, target="c").compiled()
     for layout, offsets in LAYOUTS.items():
         values = distinct_values(int(offsets[-1]))
         want = np.array([row[:-1].sum() for row in rows_of(offsets, values)])
@@ -589,9 +590,7 @@ def test_a_clause_on_a_length_is_kept_to_the_bound_of_its_loop() -> None:
         all_but_last(Arr.ragged(offsets=offsets, values=values.copy()), native)
         np.testing.assert_allclose(native, want, rtol=1e-14, err_msg=layout)
         compiled = np.full(offsets.size - 1, 99.0)
-        Schedule(all_but_last, target="c").compiled()(
-            val=Rows(values.copy(), offsets=offsets), out=compiled
-        )
+        compiled_fn(val=Rows(values.copy(), offsets=offsets), out=compiled)
         np.testing.assert_allclose(compiled, want, rtol=1e-14, err_msg=layout)
 
 
@@ -631,63 +630,72 @@ def test_the_code_reads_the_length_from_the_offsets_as_the_loop_does() -> None:
 # {{{ runs
 
 
-@pytest.mark.parametrize("layout", sorted(LAYOUTS))
 @pytest.mark.parametrize("kern", NAMED[:-1], ids=lambda k: k.__name__)
-def test_named_family_natively_and_on_c_against_numpy(kern, layout) -> None:
-    offsets = LAYOUTS[layout]
-    name, values = values_for(kern, int(offsets[-1]))
-    want = reference(kern, offsets, values)
+def test_named_family_natively_and_on_c_against_numpy(kern) -> None:
+    compiled_fn = Schedule(kern, target="c").compiled()
+    for layout in sorted(LAYOUTS):
+        offsets = LAYOUTS[layout]
+        name, values = values_for(kern, int(offsets[-1]))
+        want = reference(kern, offsets, values)
 
-    native = outputs(kern, offsets)
-    kern(**{name: Arr.ragged(offsets=offsets, values=values.copy())}, **native)
-    for key, value in want.items():
-        np.testing.assert_allclose(native[key], value, rtol=1e-14, err_msg=key)
+        native = outputs(kern, offsets)
+        kern(**{name: Arr.ragged(offsets=offsets, values=values.copy())}, **native)
+        for key, value in want.items():
+            np.testing.assert_allclose(
+                native[key], value, rtol=1e-14, err_msg=f"{layout}:{key}"
+            )
 
-    compiled = outputs(kern, offsets)
-    Schedule(kern, target="c").compiled()(
-        **{name: Rows(values.copy(), offsets=offsets)}, **compiled
-    )
-    for key, value in want.items():
-        np.testing.assert_allclose(compiled[key], value, rtol=1e-14, err_msg=key)
-
-
-@pytest.mark.parametrize("layout", sorted(LAYOUTS))
-def test_forward_difference_natively_and_on_c_against_numpy(layout) -> None:
-    offsets = LAYOUTS[layout]
-    values = distinct_values(int(offsets[-1]))
-    want = reference(forward_difference, offsets, values)["diff"]
-
-    diff = Arr.ragged(offsets=offsets, values=np.full(int(offsets[-1]), 99.0))
-    forward_difference(Arr.ragged(offsets=offsets, values=values.copy()), diff)
-    np.testing.assert_allclose(diff.numpy(), want)
-
-    flat = np.full(int(offsets[-1]), 99.0)
-    Schedule(forward_difference, target="c").compiled()(
-        val=Rows(values.copy(), offsets=offsets), diff=Rows(flat, offsets=offsets)
-    )
-    np.testing.assert_allclose(flat, want)
+        compiled = outputs(kern, offsets)
+        compiled_fn(**{name: Rows(values.copy(), offsets=offsets)}, **compiled)
+        for key, value in want.items():
+            np.testing.assert_allclose(
+                compiled[key], value, rtol=1e-14, err_msg=f"{layout}:{key}"
+            )
 
 
-@pytest.mark.parametrize("layout", sorted(LAYOUTS))
+def test_forward_difference_natively_and_on_c_against_numpy() -> None:
+    compiled_fn = Schedule(forward_difference, target="c").compiled()
+    for layout in sorted(LAYOUTS):
+        offsets = LAYOUTS[layout]
+        values = distinct_values(int(offsets[-1]))
+        want = reference(forward_difference, offsets, values)["diff"]
+
+        diff = Arr.ragged(offsets=offsets, values=np.full(int(offsets[-1]), 99.0))
+        forward_difference(Arr.ragged(offsets=offsets, values=values.copy()), diff)
+        np.testing.assert_allclose(diff.numpy(), want, err_msg=layout)
+
+        flat = np.full(int(offsets[-1]), 99.0)
+        compiled_fn(
+            val=Rows(values.copy(), offsets=offsets), diff=Rows(flat, offsets=offsets)
+        )
+        np.testing.assert_allclose(flat, want, err_msg=layout)
+
+
 @pytest.mark.parametrize("kern", COUNTED, ids=lambda k: k.__name__)
-def test_counts_form_natively_and_on_c_against_numpy(kern, layout) -> None:
-    offsets = LAYOUTS[layout]
-    counts = np.diff(offsets)
-    name, values = values_for(kern, int(offsets[-1]))
-    want = reference(kern, offsets, values)
+def test_counts_form_natively_and_on_c_against_numpy(kern) -> None:
+    compiled_fn = Schedule(kern, target="c").compiled()
+    for layout in sorted(LAYOUTS):
+        offsets = LAYOUTS[layout]
+        counts = np.diff(offsets)
+        name, values = values_for(kern, int(offsets[-1]))
+        want = reference(kern, offsets, values)
 
-    native = outputs(kern, offsets)
-    kern(counts, Arr.ragged(counts, values=values.copy()), *native.values())
-    for key, value in want.items():
-        np.testing.assert_allclose(native[key], value, rtol=1e-14, err_msg=key)
+        native = outputs(kern, offsets)
+        kern(counts, Arr.ragged(counts, values=values.copy()), *native.values())
+        for key, value in want.items():
+            np.testing.assert_allclose(
+                native[key], value, rtol=1e-14, err_msg=f"{layout}:{key}"
+            )
 
-    compiled = outputs(kern, offsets)
-    starts = offsets.astype(np.int64)
-    Schedule(kern, target="c").compiled()(
-        cnt=counts, **{name: Rows(values.copy(), offsets=starts)}, **compiled
-    )
-    for key, value in want.items():
-        np.testing.assert_allclose(compiled[key], value, rtol=1e-14, err_msg=key)
+        compiled = outputs(kern, offsets)
+        starts = offsets.astype(np.int64)
+        compiled_fn(
+            cnt=counts, **{name: Rows(values.copy(), offsets=starts)}, **compiled
+        )
+        for key, value in want.items():
+            np.testing.assert_allclose(
+                compiled[key], value, rtol=1e-14, err_msg=f"{layout}:{key}"
+            )
 
 
 def test_named_family_on_opencl_against_numpy() -> None:

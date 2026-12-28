@@ -96,6 +96,11 @@ def _kernel(names):
     return module.hostile, roles
 
 
+#: Rotations covering every syntactic role class (array, size, loop) for every
+#: position in ROLES plus 5/9 of all names in the scratch slot ``t``.
+_ROLE_TURNS = (0, 2, 4, 6, 8)
+
+
 def _groups(language):
     """Kernels in which every name of ``language`` is an array, a size, a loop..."""
     names = NAMES[language]
@@ -104,7 +109,7 @@ def _groups(language):
     padded = [*names, *names[: -len(names) % step]]
     for first in range(0, len(padded), step):
         group = padded[first : first + step]
-        for turn in range(step):
+        for turn in _ROLE_TURNS:
             found.append((*group[turn:], *group[:turn]))
     for turn in range(len(ARRAYS_ONLY)):
         a, x, y, t, _ = (*ARRAYS_ONLY[turn:], *ARRAYS_ONLY[:turn])

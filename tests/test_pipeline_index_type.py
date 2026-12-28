@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import shutil
 from pathlib import Path
 from typing import Any
@@ -104,15 +105,22 @@ def compiler_script(tmp_path: Path, flag: str) -> str:
     return str(script)
 
 
-@pytest.mark.parametrize("spec", [None, np.int32, np.int64, np.uint32, np.int8])
-@pytest.mark.parametrize("given", [np.int32, np.int64, np.uint8, np.uint64])
-def test_an_index_array(spec: Any, given: Any) -> None:
-    pipe = gathering(spec)
-    assert pipe.buffer_specs["at"].dtype == INDEX_STORAGE
-    call = pipe.compile_c()
+@functools.cache
+def _compiled_gathering():
+    return gathering().compile_c()
+
+
+def test_an_index_array() -> None:
+    for spec in (None, np.int32, np.int64, np.uint32, np.int8):
+        pipe = gathering(spec)
+        assert pipe.buffer_specs["at"].dtype == INDEX_STORAGE
+    call = _compiled_gathering()
     assert "int32_t const *__restrict__ at" in call.c_source
-    at = np.array(AT, dtype=given)
-    np.testing.assert_array_equal(call.run(x=X, at=at, y=np.zeros(3))["y"], GATHERED)
+    for given in (np.int32, np.int64, np.uint8, np.uint64):
+        at = np.array(AT, dtype=given)
+        np.testing.assert_array_equal(
+            call.run(x=X, at=at, y=np.zeros(3))["y"], GATHERED
+        )
 
 
 @pytest.mark.parametrize(
@@ -133,19 +141,18 @@ def test_the_numbers_do_not_depend_on_the_compiler(
     np.testing.assert_array_equal(out["y"], GATHERED)
 
 
-@pytest.mark.parametrize(
-    "at, error, match",
-    [
+def test_an_index_that_32_bits_do_not_hold() -> None:
+    call = _compiled_gathering()
+    cases = (
         (np.array([2, 0, 2**32]), ValueError, "holds 4294967296.*int32"),
         (np.array([2, -(2**31) - 1, 1]), ValueError, "holds -2147483649.*int32"),
         (np.array([2**63, 0, 1], dtype=np.uint64), ValueError, "int32"),
         (np.array([2.0, 0.5, 1.0]), TypeError, "not whole numbers.*int32"),
         (np.array([2.0, np.nan, 1.0]), TypeError, "not whole numbers.*int32"),
-    ],
-)
-def test_an_index_that_32_bits_do_not_hold(at: Any, error: Any, match: str) -> None:
-    with pytest.raises(error, match=match):
-        gathering().compile_c().run(x=X, at=at, y=np.zeros(3))
+    )
+    for at, error, match in cases:
+        with pytest.raises(error, match=match):
+            call.run(x=X, at=at, y=np.zeros(3))
 
 
 def test_stored_array_copies_only_if_it_has_to() -> None:
@@ -263,8 +270,7 @@ def test_the_cuda_driver_has_the_type_of_its_kernels() -> None:
     assert "int64_t const *__restrict__ at" not in source
 
 
-@pytest.mark.parametrize("rounds", [0, 1, 3])
-def test_a_slice_with_a_loop_variable_as_a_number(rounds: int) -> None:
+def test_a_slice_with_a_loop_variable_as_a_number() -> None:
     """The last round is taken out of the loop, and ``at`` is ``K - 1`` there."""
     stages = [
         Stage(double, {"p": "x", "q": "c"}),
@@ -281,7 +287,8 @@ def test_a_slice_with_a_loop_variable_as_a_number(rounds: int) -> None:
     pruned, _report = pipe.prune_dead_slices({"y": {0: (0, 1)}})
     assert [type(node).__name__ for node in pruned.stages].count("LoopStage") == 2
     assert pruned.inputs == pipe.inputs
-    whole, some = (
-        p.compile_c().run(x=X, y=np.zeros(3), K=rounds)["y"] for p in (pipe, pruned)
-    )
-    assert some[0] == whole[0]
+    whole_c, some_c = pipe.compile_c(), pruned.compile_c()
+    for rounds in (0, 1, 3):
+        whole = whole_c.run(x=X, y=np.zeros(3), K=rounds)["y"]
+        some = some_c.run(x=X, y=np.zeros(3), K=rounds)["y"]
+        assert some[0] == whole[0]

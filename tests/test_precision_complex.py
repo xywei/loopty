@@ -110,14 +110,15 @@ def test_a_complex_kernel_in_fp32_has_no_double_array(knl, target) -> None:
 
 @pytest.mark.parametrize("knl", KERNELS, ids=lambda k: k.__name__)
 @pytest.mark.parametrize("accum", [None, "fp64"])
-@pytest.mark.parametrize("size", [1, 5])
-def test_a_complex_kernel_in_fp32_computes_the_same(knl, accum, size) -> None:
-    given, out = inputs(knl, size=size)
-    knl(**given)
-    single, _ = inputs(knl, np.float32, size)
-    Schedule(knl, target="c").precision("fp32", accum=accum).compiled()(**single)
-    assert np.any(single[out])
-    np.testing.assert_allclose(single[out], given[out], rtol=2e-5, atol=1e-6)
+def test_a_complex_kernel_in_fp32_computes_the_same(knl, accum) -> None:
+    compiled = Schedule(knl, target="c").precision("fp32", accum=accum).compiled()
+    for size in (1, 5):
+        given, out = inputs(knl, size=size)
+        knl(**given)
+        single, _ = inputs(knl, np.float32, size)
+        compiled(**single)
+        assert np.any(single[out])
+        np.testing.assert_allclose(single[out], given[out], rtol=2e-5, atol=1e-6)
 
 
 def test_the_accumulator_of_a_complex_sum_is_complex() -> None:

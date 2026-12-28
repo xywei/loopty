@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  schedule:
+    # Weekly full-matrix sweep across every supported compatibility pair.
+    - cron: "23 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Run the full pytest suite across every compatibility leg"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -30,8 +40,210 @@ jobs:
           cat install.log
           grep -F "Package 'loopty' requires a different Python: 3.14" install.log
 
+  # Primary full test suite on the flagship pair, 4-way sharded across runners
+  # with deterministic weight-balanced LPT file partitioning.
   test:
-    name: test (${{ matrix.leg }}, python ${{ matrix.python-version }})
+    name: test (loopy 2025.2, islpy 2026.1, python 3.13, shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      # loopty depends on lanky, and lanky's Lean oracle is absent here by
+      # design: nothing installs the `lean` extra, and this makes the oracle a
+      # declared no-op even if a runner image ships `lean` on PATH. loopty's
+      # obligations are decided by isl and by the typing rules, so the ledger a
+      # check prints in CI is the same one it prints on a machine without Lean.
+      LANKY_LEAN_DISABLE: "1"
+    steps:
+      - name: Check out loopty
+        uses: actions/checkout@v5
+        with:
+          path: loopty
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        working-directory: loopty
+        run: uv sync --group dev --python 3.13
+
+      - name: Install this leg's packages over the lock
+        working-directory: loopty
+        run: uv pip install loopy==2025.2 islpy==2026.1
+
+      - name: Install the optional equality engine
+        working-directory: loopty
+        run: |
+          uv pip install egglog==14.0.0
+          uv run --no-sync python -c "import egglog"
+
+      - name: Say which loopy and lanky these are
+        working-directory: loopty
+        run: |
+          uv run --no-sync loopty --version
+          uv run --no-sync python - <<'PY'
+          import importlib.metadata as m
+          import json
+
+          for name in ("loopy", "islpy", "namedisl", "lanky"):
+              try:
+                  dist = m.distribution(name)
+              except m.PackageNotFoundError:
+                  print(name, "not installed")
+                  continue
+              url = dist.read_text("direct_url.json")
+              commit = json.loads(url).get("vcs_info", {}).get("commit_id") if url else None
+              print(f"{name} {dist.version}", f"at {commit}" if commit else "")
+          PY
+
+      - name: Pytest (shard ${{ matrix.shard }}/4)
+        working-directory: loopty
+        run: >-
+          uv run --no-sync python .github/scripts/shard_pytest.py
+          --shard ${{ matrix.shard }} --total 4 --run --
+          -q -n auto --dist worksteal
+
+  # Lint, shard-partition verification, strict library build, static type checks,
+  # and the worked example on the flagship pair.
+  strict-and-types:
+    name: strict library, lint, and type checkers
+    runs-on: ubuntu-latest
+    env:
+      LANKY_LEAN_DISABLE: "1"
+    steps:
+      - name: Check out loopty
+        uses: actions/checkout@v5
+        with:
+          path: loopty
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        working-directory: loopty
+        run: uv sync --group dev --python 3.13
+
+      - name: Install flagship packages and optional equality engine
+        working-directory: loopty
+        run: |
+          uv pip install loopy==2025.2 islpy==2026.1 egglog==14.0.0
+          uv run --no-sync python -c "import egglog"
+
+      - name: Ruff
+        working-directory: loopty
+        run: uv run --no-sync ruff check .
+
+      - name: Verify pytest shard partition
+        working-directory: loopty
+        run: uv run --no-sync python .github/scripts/shard_pytest.py --verify --total 4
+
+      # A build of the library that rests on a fact nobody proved is refused
+      # in strict mode, which loopty 0.17 makes the default.
+      - name: Build the library in strict mode
+        working-directory: loopty
+        env:
+          LOOPTY_STRICT: "1"
+        run: |
+          uv run --no-sync python scripts/undecided_facts.py library --strict
+          uv run --no-sync pytest -q -n auto --dist worksteal tests/test_derive_*.py tests/test_library.py tests/test_stdlib_ml_primitives.py
+
+      - name: Check that a claim is not a decided fact for a type checker
+        working-directory: loopty
+        run: |
+          uv pip install mypy==1.18.2
+          uv run --no-sync pytest -q tests/test_undecided_facts.py -k type_checker
+
+      # ruff reads the file with the rest, above.
+      - name: Check that a compile-time size needs no silenced type checker
+        working-directory: loopty
+        run: |
+          uv pip install basedpyright==1.40.3
+          uv run --no-sync mypy tests/data/compile_time_size.py
+          uv run --no-sync basedpyright --level error tests/data/compile_time_size.py
+
+      # The three commands the project promises, on the worked example.
+      - name: Check the worked example
+        working-directory: loopty
+        run: uv run --no-sync lanky check examples/spmv.py
+
+      - name: Run the worked example
+        working-directory: loopty
+        run: uv run --no-sync loopty run examples/spmv.py
+
+  # Every console block in the documentation that shows one command is that
+  # command's output, checked once on the flagship pair instead of once per leg.
+  docs-transcripts:
+    name: Check documentation transcripts
+    runs-on: ubuntu-latest
+    env:
+      LANKY_LEAN_DISABLE: "1"
+      UV_NO_SYNC: "1"
+    steps:
+      - name: Check out loopty
+        uses: actions/checkout@v5
+        with:
+          path: loopty
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        working-directory: loopty
+        run: uv sync --group dev --python 3.13
+
+      - name: Install flagship packages
+        working-directory: loopty
+        run: uv pip install loopy==2025.2 islpy==2026.1
+
+      - name: Check the transcripts in the documentation
+        working-directory: loopty
+        run: uv run --no-sync python scripts/refresh_example_outputs.py --check
+
+  # Run every top-level example three ways (python, lanky check, loopty run)
+  # in parallel across CPU workers.
+  examples:
+    name: Run every example three ways
+    runs-on: ubuntu-latest
+    env:
+      LANKY_LEAN_DISABLE: "1"
+    steps:
+      - name: Check out loopty
+        uses: actions/checkout@v5
+        with:
+          path: loopty
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        working-directory: loopty
+        run: uv sync --group dev --python 3.13
+
+      - name: Install flagship packages
+        working-directory: loopty
+        run: uv pip install loopy==2025.2 islpy==2026.1
+
+      - name: Run every example three ways
+        working-directory: loopty
+        run: uv run --no-sync python .github/scripts/run_examples.py --jobs 4
+
+  # Compatibility matrix across Python 3.12, islpy 2025.2.5, loopy main,
+  # loopy main 8807bdd, and loopy+lanky main heads.
+  # On pull requests, non-smoke legs run the fast version-sensitive suite (~2-3 min).
+  # On push to main, release tags, weekly schedules, or manual full_matrix dispatch,
+  # they run the full test suite and examples.
+  compat:
+    name: compat (${{ matrix.leg }}, python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     # The leg on the heads of loopy's and lanky's main branches is
     # informational: a change there shows here before anyone meets it, and does
@@ -59,14 +271,9 @@ jobs:
           - leg: loopy 2025.2, islpy 2025.2.5
             python-version: "3.13"
             pair: "loopy==2025.2 islpy==2025.2.5"
-          # loopy 2025.2 on the newest islpy it runs on, which is the islpy a
-          # project that pins loopy main shares with it.
+          # loopy 2025.2 on Python 3.12 with islpy 2026.1.
           - leg: loopy 2025.2, islpy 2026.1
             python-version: "3.12"
-            pair: "loopy==2025.2 islpy==2026.1"
-            every-example: true
-          - leg: loopy 2025.2, islpy 2026.1
-            python-version: "3.13"
             pair: "loopy==2025.2 islpy==2026.1"
             every-example: true
           # loopy main at the commit loopty is tested against, with namedisl's
@@ -94,12 +301,13 @@ jobs:
               lanky@git+https://github.com/xywei/lanky.git@main
             every-example: true
     env:
-      # loopty depends on lanky, and lanky's Lean oracle is absent here by
-      # design: nothing installs the `lean` extra, and this makes the oracle a
-      # declared no-op even if a runner image ships `lean` on PATH. loopty's
-      # obligations are decided by isl and by the typing rules, so the ledger a
-      # check prints in CI is the same one it prints on a machine without Lean.
       LANKY_LEAN_DISABLE: "1"
+      FULL_COMPAT: >-
+        ${{
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+          || github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)
+        }}
     steps:
       - name: Check out loopty
         uses: actions/checkout@v5
@@ -138,49 +346,36 @@ jobs:
               print(f"{name} {dist.version}", f"at {commit}" if commit else "")
           PY
 
-      - name: Ruff
-        if: ${{ !matrix.smoke }}
+      - name: Pytest (version-sensitive compatibility suite)
+        if: ${{ !matrix.smoke && env.FULL_COMPAT != 'true' }}
         working-directory: loopty
-        run: uv run --no-sync ruff check .
+        run: >-
+          uv run --no-sync pytest -q -n auto --dist worksteal
+          tests/test_backend_pair.py
+          tests/test_loopy_main.py
+          tests/test_isl*.py
+          tests/test_lanky*.py
+          tests/test_lower*.py
+          tests/test_fusion.py
+          tests/test_storage*.py
+          tests/test_window.py
+          tests/test_derive_accuracy.py
+          tests/test_derive_recurrence.py
+          tests/test_package_boundary.py
+          tests/test_import_layering.py
+          tests/test_hoist.py
 
-      - name: Install the optional equality engine on one supported pair
-        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
-        working-directory: loopty
-        run: |
-          uv pip install egglog==14.0.0
-          uv run --no-sync python -c "import egglog"
-
-      - name: Pytest
-        if: ${{ !matrix.smoke }}
-        working-directory: loopty
-        run: uv run --no-sync pytest -q -n auto --dist worksteal
-
-      # A build of the library that rests on a fact nobody proved is refused
-      # in strict mode, which loopty 0.17 makes the default.
-      - name: Build the library in strict mode
-        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+      - name: Check strict library build
+        if: ${{ !matrix.smoke && env.FULL_COMPAT != 'true' }}
         working-directory: loopty
         env:
           LOOPTY_STRICT: "1"
-        run: |
-          uv run --no-sync python scripts/undecided_facts.py library --strict
-          uv run --no-sync pytest -q -n auto --dist worksteal tests/test_derive_*.py tests/test_library.py tests/test_stdlib_ml_primitives.py
+        run: uv run --no-sync python scripts/undecided_facts.py library --strict
 
-      - name: Check that a claim is not a decided fact for a type checker
-        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
+      - name: Pytest (full compatibility suite)
+        if: ${{ !matrix.smoke && env.FULL_COMPAT == 'true' }}
         working-directory: loopty
-        run: |
-          uv pip install mypy==1.18.2
-          uv run --no-sync pytest -q tests/test_undecided_facts.py -k type_checker
-
-      # ruff reads the file with the rest, above.
-      - name: Check that a compile-time size needs no silenced type checker
-        if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
-        working-directory: loopty
-        run: |
-          uv pip install basedpyright==1.40.3
-          uv run --no-sync mypy tests/data/compile_time_size.py
-          uv run --no-sync basedpyright --level error tests/data/compile_time_size.py
+        run: uv run --no-sync pytest -q -n auto --dist worksteal
 
       - name: Smoke the crossing
         if: ${{ matrix.smoke }}
@@ -189,9 +384,6 @@ jobs:
           uv run --no-sync pytest -q tests/test_backend_pair.py
           tests/test_loopy_main.py tests/test_isl_reading.py tests/test_hoist.py
 
-      # The three commands the project promises, on the worked example, so
-      # that a change which keeps the unit tests green but breaks the ledger or
-      # the C-target run is still caught.
       - name: Check the worked example
         working-directory: loopty
         run: uv run --no-sync lanky check examples/spmv.py
@@ -200,37 +392,10 @@ jobs:
         working-directory: loopty
         run: uv run --no-sync loopty run examples/spmv.py
 
-      # On the legs whose pair is not the lock's, the three commands on every
-      # example: a change in loopy or islpy that keeps the unit tests green
-      # but breaks a ledger or a compiled run is caught here.
       - name: Run every example three ways
-        if: ${{ matrix.every-example }}
+        if: ${{ matrix.every-example && env.FULL_COMPAT == 'true' }}
         working-directory: loopty
-        run: |
-          set -euo pipefail
-          for file in examples/*.py; do
-            echo "::group::${file}"
-            uv run --no-sync python "${file}"
-            uv run --no-sync lanky check "${file}"
-            uv run --no-sync loopty run "${file}"
-            echo "::endgroup::"
-          done
-
-      # Every console block in the documentation that shows one command is that
-      # command's output, and an excerpt marked with `...` keeps only lines of
-      # it, verbatim. A change that moves a line number, a fact count or a
-      # tolerance fails here until the script is rerun without --check and the
-      # documents are committed. The same on both loopies. Lanky's main may
-      # word an answer differently before its next release, so the leg that
-      # runs it does not check them.
-      - name: Check the transcripts in the documentation
-        if: ${{ !matrix.smoke && matrix.leg != 'loopy and lanky main heads' }}
-        working-directory: loopty
-        env:
-          # The documented commands are `uv run ...`; this keeps them on the
-          # leg's pair rather than the lock's.
-          UV_NO_SYNC: "1"
-        run: uv run --no-sync python scripts/refresh_example_outputs.py --check
+        run: uv run --no-sync python .github/scripts/run_examples.py --jobs 4
 
   # What `pip install loopty` gets: the newest releases that pyproject.toml
   # allows, and not the versions of uv.lock, which the job above installs
@@ -241,6 +406,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LANKY_LEAN_DISABLE: "1"
+      FULL_COMPAT: >-
+        ${{
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+          || github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)
+        }}
     steps:
       - name: Check out loopty
         uses: actions/checkout@v5
@@ -257,7 +428,32 @@ jobs:
           uv pip install --no-sources -e . pytest pytest-xdist
           .venv/bin/python -c "import importlib.metadata as m; print('lanky', m.version('lanky'), 'from PyPI')"
 
-      - name: Pytest
+      - name: Pytest (version-sensitive compatibility suite)
+        if: ${{ env.FULL_COMPAT != 'true' }}
+        run: >-
+          .venv/bin/python -m pytest -q -n auto --dist worksteal
+          tests/test_backend_pair.py
+          tests/test_loopy_main.py
+          tests/test_isl*.py
+          tests/test_lanky*.py
+          tests/test_lower*.py
+          tests/test_fusion.py
+          tests/test_storage*.py
+          tests/test_window.py
+          tests/test_derive_accuracy.py
+          tests/test_derive_recurrence.py
+          tests/test_package_boundary.py
+          tests/test_import_layering.py
+          tests/test_hoist.py
+
+      - name: Check strict library build
+        if: ${{ env.FULL_COMPAT != 'true' }}
+        env:
+          LOOPTY_STRICT: "1"
+        run: .venv/bin/python scripts/undecided_facts.py library --strict
+
+      - name: Pytest (full compatibility suite)
+        if: ${{ env.FULL_COMPAT == 'true' }}
         run: .venv/bin/python -m pytest -q -n auto --dist worksteal
 
       - name: Check the worked example
