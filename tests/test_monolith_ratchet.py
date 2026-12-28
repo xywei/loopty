@@ -1,4 +1,4 @@
-"""Modularity ratchet tests for decomposed loopty subpackages (#964 Wave M1)."""
+"""Modularity ratchet tests for decomposed loopty subpackages (#964 Waves M1-M2)."""
 
 from __future__ import annotations
 
@@ -9,16 +9,23 @@ import loopty
 #: Maximum allowed line count for any Python module in a decomposed subpackage.
 DECOMPOSED_MAX_LOC = 1500
 
-#: Subpackages decomposed in Wave M1 of #964 (formerly >= 4,000 LOC monoliths).
+#: Subpackages decomposed in Waves M1-M2 of #964.
 DECOMPOSED_SUBPACKAGES: tuple[str, ...] = (
+    # Wave M1 (formerly >= 4,000 LOC monoliths)
     "derive/recurrence",
     "backends/c_isa_simd",
     "derive/accuracy",
     "backends/compiled",
+    # Wave M2 (formerly 3,200-3,900 LOC monoliths)
+    "schedule/streaming",
+    "pipeline/mpi",
+    "derive/pde_recurrence",
+    "perf/roofline",
+    "perf/profiler",
 )
 
-#: Upper bound on >= 1,500 LOC files across ``src/loopty/`` (dropped from 73 to <= 69).
-MAX_REMAINING_LARGE_FILES = 69
+#: Upper bound on >= 1,500 LOC files across ``src/loopty/`` (73 -> 69 -> <= 64).
+MAX_REMAINING_LARGE_FILES = 64
 
 
 def _line_count(path: Path) -> int:
@@ -27,7 +34,7 @@ def _line_count(path: Path) -> int:
 
 
 def test_decomposed_subpackages_strictly_below_loc_cap() -> None:
-    """Every module in each Wave M1 decomposed subpackage is strictly < 1,500 LOC."""
+    """Every module in each decomposed subpackage is strictly < 1,500 LOC."""
     root = Path(loopty.__file__).parent
     violations: list[str] = []
 
@@ -59,7 +66,7 @@ def test_decomposed_subpackages_strictly_below_loc_cap() -> None:
 
 
 def test_total_large_files_ratchet() -> None:
-    """Total >= 1,500 LOC files in ``src/loopty/`` stays <= 69 (down from 73)."""
+    """Total >= 1,500 LOC files in ``src/loopty/`` stays <= 64 (down from 73)."""
     root = Path(loopty.__file__).parent
     large = sorted(
         (
