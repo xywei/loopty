@@ -924,7 +924,11 @@ def _build_of(compiled: Any) -> tuple[str, str, Any]:
             "Schedule.compile_c() of its schedule can be read"
         ) from None
     _symbol, shim, _types = _called(compiled.name, compiled.c_params)
-    return compiler, compiled.c_source + shim, None
+    source = compiled.c_source + shim
+    ec = getattr(compiled, "_entry_check_artifact", None)
+    if ec is not None and getattr(ec, "c_source", ""):
+        source = source + "\n" + ec.c_source
+    return compiler, source, None
 
 
 def _with_lines(compiled: Any, compiler: str, source: str) -> str:

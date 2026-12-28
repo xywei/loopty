@@ -69,7 +69,7 @@ def test_keys_survives_intermediate_gc_and_id_reuse() -> None:
 def test_sibling_lets_indexing_different_arrays_with_same_let_index() -> None:
     """Sibling ``let``s sharing one index ``let`` (Morton traversal pattern)."""
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def sibling_lets(
         query_boxes: Arr[Fin[m], Int],
         box_cx: Arr[Fin[n], Real],
@@ -138,7 +138,7 @@ def test_sibling_lets_indexing_different_arrays_with_same_let_index() -> None:
 def test_chained_and_duplicate_lets_across_statements() -> None:
     """Multi-level chained ``let``s and duplicate ``let``s stay in bottom-up order."""
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def chained_lets(
         idx1: Arr[Fin[m], Int],
         idx2: Arr[Fin[n], Int],
@@ -179,7 +179,7 @@ def test_chained_and_duplicate_lets_across_statements() -> None:
 def test_let_hoisted_outside_reduce_max_and_reduce_sum() -> None:
     """Loop-invariant ``let`` bindings used inside reductions hoist out cleanly."""
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def lets_in_reductions(
         query_boxes: Arr[Fin[m], Int],
         box_cx: Arr[Fin[n + 1], Real],
@@ -227,7 +227,7 @@ def test_let_hoisted_outside_reduce_max_and_reduce_sum() -> None:
 def test_let_in_where_and_reduce_max_never_reads_uninitialized_temp() -> None:
     """A ``let`` in both a ``where`` arm and a reduction must hoist unconditionally."""
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def where_plus_reduce(
         query_boxes: Arr[Fin[m], Int],
         box_cx: Arr[Fin[n + 1], Real],
@@ -284,7 +284,7 @@ def test_let_referencing_reduction_iname_is_not_mis_hoisted() -> None:
 def test_let_in_where_condition_and_guarded_branch_and_widened_index() -> None:
     """Guarded ``let`` under ``if b >= 0`` ternary and widened subscript ``let``."""
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def guarded_and_widened(
         query_boxes: Arr[Fin[m], Int],
         box_cx: Arr[Fin[n + 1], Real],
