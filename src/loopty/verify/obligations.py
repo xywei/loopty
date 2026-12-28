@@ -3043,9 +3043,19 @@ def _refusal(
             continue
         if crossing and (first[3], second[3]) != (dep.source_part, dep.sink_part):
             continue
-        if first[1] != dep.array or not structurally_equal(
-            tuple(first[2]), tuple(dep.source_indices)
-        ) or not structurally_equal(tuple(second[2]), tuple(dep.sink_indices)):
+        from loopty.ir.expr import loopty_from_pymbolic
+
+        if (
+            first[1] != dep.array
+            or not structurally_equal(
+                tuple(loopty_from_pymbolic(e) for e in first[2]),
+                tuple(loopty_from_pymbolic(e) for e in dep.source_indices),
+            )
+            or not structurally_equal(
+                tuple(loopty_from_pymbolic(e) for e in second[2]),
+                tuple(loopty_from_pymbolic(e) for e in dep.sink_indices),
+            )
+        ):
             continue
         name = f"{found.name}_work_item" if crossing else found.name
         part = next((p for p in parts if p.name == name), None)
