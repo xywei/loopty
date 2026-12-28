@@ -223,21 +223,27 @@ def _make_lir_floordiv_kernel(name: str) -> LIRKernel:
 class TestZeroLoopyAndLazyExports:
     @pytest.mark.parametrize(
         "rel_path",
-        ["loopty/backends/aot.py", "loopty/ir/lir.py", "loopty/backends/lir_lower.py"],
+        ["loopty/backends/aot", "loopty/ir/lir.py", "loopty/backends/lir_lower.py"],
     )
     def test_ast_zero_loopy_imports(self, rel_path: str) -> None:
-        path = REPO_SRC / rel_path
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        target = REPO_SRC / rel_path
+        paths = sorted(target.rglob("*.py")) if target.is_dir() else [target]
+        assert paths, f"No Python files found for {rel_path}"
         found: list[str] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "loopy" or alias.name.startswith("loopy."):
-                        found.append(f"line {node.lineno}: import {alias.name}")
-            elif isinstance(node, ast.ImportFrom):
-                mod = node.module or ""
-                if mod == "loopy" or mod.startswith("loopy."):
-                    found.append(f"line {node.lineno}: from {mod} import ...")
+        for path in paths:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            label = path.relative_to(REPO_SRC).as_posix()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "loopy" or alias.name.startswith("loopy."):
+                            found.append(f"{label}:{node.lineno}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if mod == "loopy" or mod.startswith("loopy."):
+                        found.append(
+                            f"{label}:{node.lineno}: from {mod} import ..."
+                        )
         assert not found, f"Forbidden loopy import(s) in {rel_path}: {found}"
 
     def test_lazy_exports_from_loopty_and_backends(self) -> None:
