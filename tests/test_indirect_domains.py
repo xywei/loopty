@@ -5,7 +5,7 @@ import pytest
 from lanky.prelude import Fin, Real
 from lanky.terms import Var, render
 
-from loopty import Arr, Schedule, Sigma, Where, kernel, program, reduce_sum
+from loopty import Arr, Schedule, Sigma, Where, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor
 from loopty.ir.interpret import interpret
 
@@ -159,7 +159,7 @@ def unsigned(L: Arr[INCLUSIVE, Real], p: Arr[Fin[m], np.uint64], y: Arr[Fin[m], 
         y[k] = reduce_sum(L[p[k], j] for j in L.dom[p[k]])
 
 
-@program
+@kernel
 def composed(L: Arr[RECT, Real], p: Arr[Fin[m], np.int64], y: Arr[Fin[m], Real]):
     rectangle(L, p, y)
 

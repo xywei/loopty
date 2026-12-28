@@ -52,7 +52,9 @@ class WaterfallSchedule:
 
     def emit_code(self, *, simd128: bool = True, relaxed_simd: bool = False) -> str:
         """Emit C99 or freestanding Wasm C99 code for the waterfall schedule."""
-        if self.target == "wasm":
+        from loopty.backends.protocol import get_target_caps
+
+        if get_target_caps(self.target).is_wasm:
             from loopty.backends.wasm import emit_wasm_c
 
             return emit_wasm_c(
@@ -71,11 +73,12 @@ class WaterfallSchedule:
         fast_math: bool | None = None,
     ) -> Any:
         """Compile this waterfall schedule into a standalone ``.wasm`` module."""
+        from loopty.backends.protocol import get_target_caps
         from loopty.backends.wasm import compile_wasm
 
         sched = (
             self.schedule
-            if self.schedule.target == "wasm"
+            if get_target_caps(self.schedule.target).is_wasm
             else self.schedule.retarget("wasm")
         )
         return compile_wasm(
@@ -925,6 +928,7 @@ def tile_waterfall(
         SOURCE_STARTS,
         _build_size_to_dom_expr,
         _discharge_obligations,
+        _format_local_decls,
         _format_param_sig,
         _isl_dim_bounds,
     )
@@ -1019,12 +1023,14 @@ def tile_waterfall(
         )
 
     # 2. Synthesize waterfall @kernel body
+    local_lines = _format_local_decls(scratch_list) if scratch_list else []
     body_lines, hoisted_arrays, emitted = _emit_waterfall_body(
         term, loop_var, strips, dom_lookup, size_lookup, hoist_filter, step
     )
-    sig_str = _format_param_sig(term.params, scratch_list)
+    sig_str = _format_param_sig(term.params)
     head = f"@kernel\ndef {wf_name}(\n{sig_str}\n):\n"
-    source = head + "\n".join(body_lines)
+    all_body = [*local_lines, *body_lines]
+    source = head + "\n".join(all_body)
 
     extra_ns: dict[str, Any] = {}
     fn = getattr(orig_kernel, "fn", None)
@@ -1046,7 +1052,7 @@ def tile_waterfall(
 
     # 4. The strips run what the loop ran, in an order its dependences allow
     made = wf_kernel.term
-    above = SOURCE_STARTS + head.count("\n")
+    above = SOURCE_STARTS + head.count("\n") + len(local_lines)
     record = _strip_record(
         term, made, emitted, loop_var, widths, extent_str, step, above
     )

@@ -33,7 +33,6 @@ from loopty import (
     Dim,
     Fin,
     Schedule,
-    Scratch,
     Sigma,
     Where,
     emit_code,
@@ -66,9 +65,9 @@ def _dense_attn(
     q: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
     k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
 ):
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], np.float32]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -84,12 +83,12 @@ def _causal_attn(
     q: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
     k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
-    s: Scratch[
-        Where[b : Fin[nb], h : Fin[GROUP * nkv], i : Fin[n], j : Fin[n], j <= i],
-        np.float32,
-    ],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
 ):
+    s: Arr[
+        Where[b : Fin[nb], h : Fin[GROUP * nkv], i : Fin[n], j : Fin[n], j <= i],
+        np.float32,
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -105,7 +104,9 @@ def _sliding_window_attn(
     q: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
     k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
+):
+    s: Arr[
         Where[
             b : Fin[nb],
             h : Fin[GROUP * nkv],
@@ -115,9 +116,7 @@ def _sliding_window_attn(
             j <= i,
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],
-):
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]

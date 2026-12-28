@@ -153,7 +153,7 @@ jobs:
       - name: Pytest
         if: ${{ !matrix.smoke }}
         working-directory: loopty
-        run: uv run --no-sync pytest -q
+        run: uv run --no-sync pytest -q -n auto --dist worksteal
 
       # A build of the library that rests on a fact nobody proved is refused
       # in strict mode, which loopty 0.17 makes the default.
@@ -164,7 +164,7 @@ jobs:
           LOOPTY_STRICT: "1"
         run: |
           uv run --no-sync python scripts/undecided_facts.py library --strict
-          uv run --no-sync pytest -q tests/test_derive_*.py tests/test_library.py tests/test_stdlib_ml_primitives.py
+          uv run --no-sync pytest -q -n auto --dist worksteal tests/test_derive_*.py tests/test_library.py tests/test_stdlib_ml_primitives.py
 
       - name: Check that a claim is not a decided fact for a type checker
         if: matrix.leg == 'loopy 2025.2, islpy 2026.1' && matrix.python-version == '3.13'
@@ -254,11 +254,11 @@ jobs:
         run: |
           set -euo pipefail
           uv venv --python 3.13
-          uv pip install --no-sources -e . pytest
+          uv pip install --no-sources -e . pytest pytest-xdist
           .venv/bin/python -c "import importlib.metadata as m; print('lanky', m.version('lanky'), 'from PyPI')"
 
       - name: Pytest
-        run: .venv/bin/python -m pytest -q
+        run: .venv/bin/python -m pytest -q -n auto --dist worksteal
 
       - name: Check the worked example
         run: .venv/bin/lanky check examples/spmv.py
@@ -363,7 +363,7 @@ jobs:
       # wrote them, which Lean has to refuse.
       - name: Certify schedules for all sizes in Lean
         working-directory: loopty
-        run: uv run --no-sync pytest -q tests/test_certificate.py
+        run: uv run --no-sync pytest -q tests/test_certificate.py tests/test_proof_l2_certificates.py
 
       # The C of every kernel in the repository, read and compared with the
       # schedule, and a few of both given to the checker. The addresses in the C,

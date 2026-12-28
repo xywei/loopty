@@ -19,9 +19,9 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 from lanky.terms import Call, Var
-from loopy.symbolic import IdentityMapper
 
 from loopty.ir.term import Term
+from loopty.ir.visitor import walk_expr
 
 __all__ = [
     "SUBGROUP_SIZE",
@@ -102,9 +102,7 @@ def _expr_uses_subgroup(expr: Any) -> bool:
     """Whether ``expr`` contains a ``subgroup_ballot`` or ``subgroup_lane_id`` call."""
     if expr is None:
         return False
-    from loopty.backends.exprs import walk
-
-    for node in walk(expr):
+    for node in walk_expr(expr):
         if (
             isinstance(node, prim.Call)
             and isinstance(node.function, prim.Variable)
@@ -146,9 +144,7 @@ def _call_name(fn: Any) -> str | None:
 
 
 def _expr_uses_subgroup_ir(expr: Any) -> bool:
-    from loopty.backends.exprs import walk
-
-    for node in walk(expr):
+    for node in walk_expr(expr):
         if (
             isinstance(node, prim.Call)
             and _call_name(node.function) in _SUBGROUP_IR_NAMES
@@ -227,26 +223,21 @@ def _pick_lane_iname(kernel: Any, within_inames: frozenset[str]) -> str | None:
     return ordered[-1]
 
 
-class _SubgroupReplacer(IdentityMapper):
-    """Rewrite ``loopty_subgroup_lane_id`` and ``loopty_subgroup_ballot`` calls."""
+def _make_subgroup_replacer(lane_expr: Any, ballot_handler: Any) -> Any:
+    """Build a Loopy mapper rewriting ``loopty_subgroup_*`` calls."""
+    from loopy.symbolic import IdentityMapper
 
-    def __init__(
-        self,
-        lane_expr: Any,
-        ballot_handler: Any,
-    ) -> None:
-        super().__init__()
-        self._lane_expr = lane_expr
-        self._ballot_handler = ballot_handler
+    class _SubgroupReplacer(IdentityMapper):
+        def map_call(self, expr: Any) -> Any:
+            name = _call_name(expr.function)
+            if name == "loopty_subgroup_lane_id" and not expr.parameters:
+                return lane_expr
+            if name == "loopty_subgroup_ballot" and len(expr.parameters) == 1:
+                arg = self.rec(expr.parameters[0])
+                return ballot_handler(arg)
+            return super().map_call(expr)
 
-    def map_call(self, expr: Any) -> Any:
-        name = _call_name(expr.function)
-        if name == "loopty_subgroup_lane_id" and not expr.parameters:
-            return self._lane_expr
-        if name == "loopty_subgroup_ballot" and len(expr.parameters) == 1:
-            arg = self.rec(expr.parameters[0])
-            return self._ballot_handler(arg)
-        return super().map_call(expr)
+    return _SubgroupReplacer()
 
 
 def lower_subgroup_ops(kernel: Any) -> Any:
@@ -352,6 +343,8 @@ def lower_subgroup_ops(kernel: Any) -> Any:
         if (is_cuda or is_opencl) and _has_local0(insn.within_inames):
             # Already resolved to loopty_subgroup_lane_id / loopty_subgroup_ballot;
             # keep resolved functions intact and normalize ballot predicates to int32.
+            from loopy.symbolic import IdentityMapper
+
             class _NormalizePred(IdentityMapper):
                 def map_call(self, expr: Any) -> Any:
                     if _call_name(expr.function) == "loopty_subgroup_ballot" and len(
@@ -377,7 +370,7 @@ def lower_subgroup_ops(kernel: Any) -> Any:
         lane_iname = _pick_lane_iname(kernel, insn.within_inames)
         if lane_iname is None:
             zero_lane: Any = np.int32(0)
-            replacer = _SubgroupReplacer(
+            replacer = _make_subgroup_replacer(
                 zero_lane,
                 lambda pred: prim.If(
                     _predicate_cond(pred), np.uint32(1), np.uint32(0)
@@ -450,7 +443,7 @@ def lower_subgroup_ops(kernel: Any) -> Any:
             _added.append(acc_id)
             return prim.Variable(mask_name)
 
-        replacer = _SubgroupReplacer(lane_expr, _make_cpu_ballot)
+        replacer = _make_subgroup_replacer(lane_expr, _make_cpu_ballot)
         new_expr = replacer(insn.expression)
         new_preds = frozenset(replacer(p) for p in insn.predicates)
         new_deps = insn.depends_on | frozenset(added_dep_ids)

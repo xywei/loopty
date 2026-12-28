@@ -12,20 +12,8 @@ import numpy as np
 import pytest
 from lanky.ledger import Status
 
-from loopty import (
-    Arr,
-    Fin,
-    Nat,
-    Pipeline,
-    Ragged,
-    Real,
-    Rows,
-    Schedule,
-    Stage,
-    dims,
-    kernel,
-    reduce_sum,
-)
+from loopty import Arr, Fin, Nat, Ragged, Real, Rows, Schedule, dims, kernel, reduce_sum
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.pipeline.mpi import (
     CSRHaloPlan,
     DistributedMPISchedule,

@@ -6,7 +6,7 @@ from __future__ import annotations
 from lanky import Int
 from lanky.ledger import Status
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 
 
 @kernel
@@ -25,12 +25,12 @@ def put_one(y: Arr[Fin[n], Int]):
         y[i] = 1
 
 
-@program
+@kernel
 def finish(p, y) -> all(y[i] == 0 for i in Fin[n]):
     scatter_then_clear(p, y)
 
 
-@program
+@kernel
 def overwritten(p, y) -> all(y[i] == 0 for i in Fin[n]):
     scatter_then_clear(p, y)
     put_one(y)
@@ -60,7 +60,7 @@ def copy_all(source: Arr[Fin[n], Int], output: Arr[Fin[n], Int]):
         output[i] = source[i]
 
 
-@program
+@kernel
 def zero_boundary(output) -> all(output[i] == 0 for i in Fin[n] if i == 0):
     field = Arr.zeros_like(output)
     write_interior(field)

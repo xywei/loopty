@@ -22,7 +22,7 @@ from time import perf_counter_ns, time
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.stdlib.billing import SECOND, Market, Offer, Rate, Reservation
 from loopty.stdlib.partitions import TileProgram
 from loopty.stdlib.transforms import fuse_producer
@@ -47,7 +47,7 @@ def row_sum(weighted: Arr[Fin[n], Fin[m], Real], total: Arr[Fin[n], Real]):
         total[r] = reduce_sum(weighted[r, q] for q in weighted.dom[r])
 
 
-@program
+@kernel
 def load(x, w, total):
     weighted = Arr.zeros_like(x)
     multiply(x, w, weighted)

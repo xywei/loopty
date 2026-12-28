@@ -169,7 +169,7 @@ def _calls(rng: random.Random) -> str:
         f"        {rng.choice(_CONSUMERS)}", "",
         "@kernel", f"def change(w: {line}):", "    for k in Fin[n]:",
         "        w[k] = w[k] + 1.0", "",
-        "@program", f"def both(x: {line}, y: {line}, z: {line}):",
+        "@kernel", f"def both(x: {line}, y: {line}, z: {line}):",
         "    t = Arr.zeros_like(x)",
     ]
     if rng.random() < 0.25:  # two calls that share nothing

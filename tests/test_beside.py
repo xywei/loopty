@@ -7,7 +7,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel
 from loopty.backends.executor import emit_code
 from loopty.pipeline.launches import launch_plan
 
@@ -30,7 +30,7 @@ def bump(
         v[r, c] = u[r, c] + 1
 
 
-@program
+@kernel
 def two_calls(x, y, u, v):
     twice(x, y)
     bump(u, v)
@@ -54,7 +54,7 @@ def read_back(
         y[i, t] = buf[i, 7 - t]
 
 
-@program
+@kernel
 def chained_calls(x, y):
     buf = Arr.zeros_like(x)
     produce(x, buf)

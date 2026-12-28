@@ -110,6 +110,15 @@ wheels = [
 ]
 
 [[package]]
+name = "execnet"
+version = "2.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/89/780e11f9588d9e7128a3f87788354c7946a9cbb1401ad38a48c4db9a4f07/execnet-2.1.2.tar.gz", hash = "sha256:63d83bfdd9a23e35b9c6a3261412324f964c2ec8dcd8d3c6916ee9373e0befcd", size = 166622, upload-time = "2025-11-12T09:56:37.75Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ab/84/02fc1827e8cdded4aa65baef11296a9bbe595c474f0d6d758af082d849fd/execnet-2.1.2-py3-none-any.whl", hash = "sha256:67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec", size = 40708, upload-time = "2025-11-12T09:56:36.333Z" },
+]
+
+[[package]]
 name = "genpy"
 version = "2022.1"
 source = { registry = "https://pypi.org/simple" }
@@ -150,16 +159,16 @@ wheels = [
 
 [[package]]
 name = "lanky"
-version = "0.12.0"
+version = "0.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle", marker = "sys_platform == 'win32'" },
     { name = "numpy" },
     { name = "pymbolic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/c6/c5c1f9931d4c9886d70b31557c2da2587def19474a8dabfce66177a2553f/lanky-0.12.0.tar.gz", hash = "sha256:72e500f37bc812ec084c99c2cc75847da457916b8147df53ad9e26ca711eb545", size = 1123527, upload-time = "2026-12-25T02:25:18.299Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/10/e4/7b0907b450336b80710da403d3f1e18ff659b7205c84d47302fc0488df42/lanky-0.13.0.tar.gz", hash = "sha256:0cd8a917b0df035f204a3625956087b003eb6a94008dd26a2e1f67a6fdc63226", size = 1272861, upload-time = "2026-12-26T16:06:25.578Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/6e/2226adb74fa76dffff5dbaaf4909cf1314071b201be1a00b52389cbfb467/lanky-0.12.0-py3-none-any.whl", hash = "sha256:c91a96d2abe7f3f8f0842bdd327a09436d6743e000e671e0051fdfe8fe420803", size = 485688, upload-time = "2026-12-25T02:25:16.871Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/bc/67fbc562337a356facb3cca46ec83ed29341f8d18eba00f457de37badd6b/lanky-0.13.0-py3-none-any.whl", hash = "sha256:08e8489d38d9b2e5a5a5f7c9a4bd15e612dc8d1fcb16ad396b1b9a7aae00fb3f", size = 611538, upload-time = "2026-12-26T16:06:24.077Z" },
 ]
 
 [package.optional-dependencies]
@@ -169,7 +178,7 @@ cas = [
 
 [[package]]
 name = "loopty"
-version = "0.16.3"
+version = "0.18.0"
 source = { editable = "." }
 dependencies = [
     { name = "islpy" },
@@ -202,6 +211,7 @@ wasm = [
 dev = [
     { name = "lanky", extra = ["cas"] },
     { name = "pytest" },
+    { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "scipy" },
 ]
@@ -210,7 +220,7 @@ dev = [
 requires-dist = [
     { name = "cuda-core", extras = ["minimal-sysctk13"], marker = "extra == 'cuda'", specifier = ">=1.3" },
     { name = "islpy", specifier = ">=2025.2.5,<2026.2" },
-    { name = "lanky", specifier = ">=0.12.0" },
+    { name = "lanky", specifier = ">=0.13.0" },
     { name = "loopy", specifier = ">=2025.2,<2026.2" },
     { name = "ml-dtypes", marker = "extra == 'cuda'", specifier = ">=0.5" },
     { name = "mpmath", marker = "extra == 'precision'", specifier = ">=1.3" },
@@ -227,6 +237,7 @@ provides-extras = ["opencl", "precision", "special", "cuda", "wasm"]
 dev = [
     { name = "lanky", extras = ["cas"] },
     { name = "pytest" },
+    { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "scipy", specifier = ">=1.13" },
 ]
@@ -458,6 +469,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/e4/47/b9efed96c114afcfa3c9d3fe98a76a1d14c74a9e266d397cf6eb64be5e01/pytest-9.1.1.tar.gz", hash = "sha256:1088fbde8f2b49d95a549a195707afa7a76a3ce9bcadc26b6d71f0ffda5fe313", size = 1636369, upload-time = "2026-06-19T10:58:32.857Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/24/25/1de2678b631f5a49215c6c96fff41ba892b0a34df68d6d80292b1b48aa7f/pytest-9.1.1-py3-none-any.whl", hash = "sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c", size = 386536, upload-time = "2026-06-19T10:58:31.347Z" },
+]
+
+[[package]]
+name = "pytest-xdist"
+version = "3.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "execnet" },
+    { name = "pluggy" },
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c4/b3/4ffa3bf16345aa32a161d0cc68de837fb9a01824e37d855d6bedbe5ee57c/pytest_xdist-3.9.0.tar.gz", hash = "sha256:be6fc4abb8221993f209b7b10ff02a00c98c42b14cf891b917bd56910ac2d1c8", size = 95780, upload-time = "2026-12-11T10:54:03.92Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/9e/9993bf7c539a34201a31328348358bab41816f938a448eb59f25b31a2f73/pytest_xdist-3.9.0-py3-none-any.whl", hash = "sha256:e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186", size = 48406, upload-time = "2026-12-11T10:54:02.553Z" },
 ]
 
 [[package]]

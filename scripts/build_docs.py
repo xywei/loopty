@@ -66,6 +66,7 @@ GROUPS = {
         "quantize-storage": "Inputs in 16 or 8 bits",
     },
     "Backends": {
+        "aot": "AOT libraries & peer backends",
         "exchange": "Measure a GPU swap",
         "cuda": "CUDA",
         "wasm": "WebAssembly & SIMD128",
@@ -74,6 +75,7 @@ GROUPS = {
         "loopy-extensions": "Benchmarks",
         "loopy-main": "Loopy main",
         "loopy-notes": "Compatibility notes",
+        "lir-and-loopy-outlining": "LIR & Loopy outlining",
     },
     "Methods": {
         "derive": "Mathematical derivations",

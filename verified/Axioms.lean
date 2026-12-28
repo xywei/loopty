@@ -1,5 +1,7 @@
+import Batch
 import Certificate
 import Examples
+import Remap
 import Storage
 import Values
 
@@ -26,6 +28,8 @@ open Loopty
 #print axioms Certificate.one_at_a_time
 #print axioms Certificate.same_memory_but
 #print axioms Certificate.same_memory
+#print axioms RemapCert.same_memory
+#print axioms BatchCert.same_memory
 #print axioms holds_of_open
 #print axioms Examples.matvec_accepted
 #print axioms Examples.waves_accepted
@@ -57,6 +61,8 @@ open Loopty
 #print axioms sum_within
 #print axioms numbers_within
 #print axioms dot_within
+#print axioms numbers_diff_within
+#print axioms dot_diff_within
 #print axioms givesWithin_sound
 #print axioms Values.dot_value
 #print axioms Values.matvec_value

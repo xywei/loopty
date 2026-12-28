@@ -35,7 +35,7 @@ def emit():
     global Arr, Fin, Real
     from lanky.prelude import Real
 
-    from loopty import Arr, Fin, Schedule, kernel, program
+    from loopty import Arr, Fin, Schedule, kernel
     from loopty.backends.executor import emit_code
 
     @kernel
@@ -92,7 +92,7 @@ def emit():
         for i, t in y.dom:
             y[i, t] = buf[i, (t % 4) * 32 + t // 4]
 
-    @program
+    @kernel
     def permute(x, y):
         buf = Arr.zeros_like(x)
         fill(x, buf)
@@ -113,7 +113,7 @@ def emit():
 
 
 def _transpose():
-    from loopty import Schedule, kernel, program
+    from loopty import Schedule, kernel
     from loopty.backends.executor import emit_code
 
     @kernel
@@ -131,7 +131,7 @@ def _transpose():
         for i, j, t in buf.dom:
             y[j * T + t // T, i * T + t % T] = buf[i, j, (t % T) * T + t // T]
 
-    @program
+    @kernel
     def transpose(x, y):
         buf = Arr.zeros((B, B, W))
         fill(x, buf)

@@ -30,6 +30,7 @@ from lanky.ledger import Fact, Status
 
 __all__ = [
     "ENV_STRICT",
+    "ENV_STRICT_SOUNDNESS",
     "Basis",
     "Cause",
     "Claim",
@@ -51,6 +52,8 @@ __all__ = [
 
 #: Set to ``1`` to refuse a build that rests on an undecided fact.
 ENV_STRICT = "LOOPTY_STRICT"
+#: Alias for :data:`ENV_STRICT` controlling strict soundness mode.
+ENV_STRICT_SOUNDNESS = "LOOPTY_STRICT_SOUNDNESS"
 
 #: Where the provenance of an undecided fact keeps its :class:`Cause`.
 CAUSE = "undecided_cause"
@@ -81,12 +84,48 @@ class Cause(StrEnum):
     CHECKED_IN_USE = "checked when it runs"
 
 
+_CAUSE_CODES: Mapping[Cause, str] = {
+    Cause.TOO_HARD: "too_hard",
+    Cause.NOT_AFFINE: "not_affine",
+    Cause.TIME_LIMIT: "time_limit",
+    Cause.EXCEPTION: "exception",
+    Cause.NO_SOLVER: "no_solver",
+    Cause.TESTED: "tested",
+    Cause.CHECKED_IN_USE: "checked_in_use",
+}
+
+
 @dataclass(frozen=True)
 class Undecided:
     """Why a fact is undecided: the cause, and the details in words."""
 
     cause: Cause
     detail: str = ""
+
+    @property
+    def code(self) -> str:
+        """Canonical snake_case machine code for :attr:`cause`."""
+        return _CAUSE_CODES[self.cause]
+
+    @property
+    def exception_type(self) -> str | None:
+        """Exception class name when :attr:`cause` is :attr:`Cause.EXCEPTION`."""
+        if self.cause is not Cause.EXCEPTION or not self.detail:
+            return None
+        head, sep, _rest = self.detail.partition(": ")
+        if sep and head.isidentifier():
+            return head
+        return head if head.isidentifier() else None
+
+    @property
+    def exception_message(self) -> str | None:
+        """Exception message when :attr:`cause` is :attr:`Cause.EXCEPTION`."""
+        if self.cause is not Cause.EXCEPTION:
+            return None
+        head, sep, rest = self.detail.partition(": ")
+        if sep and head.isidentifier():
+            return rest
+        return self.detail
 
     def __str__(self) -> str:
         return f"{self.cause}: {self.detail}" if self.detail else str(self.cause)
@@ -106,7 +145,12 @@ def cause_of(exc: BaseException) -> Cause:
 
 def why_not(exc: BaseException) -> dict[str, str]:
     """What an undecided fact keeps of the exception that left it so."""
-    return {CAUSE: cause_of(exc).value, "reason": f"{type(exc).__name__}: {exc}"}
+    return {
+        CAUSE: cause_of(exc).value,
+        "exception_type": type(exc).__name__,
+        "exception_message": str(exc),
+        "reason": f"{type(exc).__name__}: {exc}",
+    }
 
 
 @dataclass(frozen=True)
@@ -185,7 +229,7 @@ class DecidedFact(Fact):
             return Undecided(Cause.TESTED, str(said.get("detail") or detail))
         if (
             self.kind == "assumption"
-            or self.status is Status.CHECKED
+            or self.status is getattr(Status, "CHECKED", None)
             or said.get("runtime_check") is True
             or said.get("checked")
         ):
@@ -199,6 +243,11 @@ class DecidedFact(Fact):
 
 def as_decided(fact: Fact) -> DecidedFact:
     """``fact`` as a decided fact. Only :func:`settle` may say so."""
+    if isinstance(fact, Claim):
+        raise TypeError(
+            f"{fact.id} is a Claim, which cannot be coerced to DecidedFact without "
+            "deciding it. Call settle(claim) or decided_facts(term)"
+        )
     if isinstance(fact, DecidedFact):
         return fact
     return DecidedFact(
@@ -224,8 +273,8 @@ def require_decided(facts: Iterable[DecidedFact]) -> list[DecidedFact]:
             name = getattr(fact, "id", None) or repr(fact)
             raise TypeError(
                 f"{name} is a {type(fact).__name__}, and a DecidedFact is needed "
-                "here: nothing has decided it. Call decided_facts(term), or "
-                "settle(fact) for one fact"
+                "here: it has no status until it is decided. Call "
+                "decided_facts(term), or settle(fact) for one fact"
             )
     return out
 
@@ -239,6 +288,8 @@ def require_decided(facts: Iterable[DecidedFact]) -> list[DecidedFact]:
 #: The facts of a term by its content, for as long as the process runs.
 _KNOWN: dict[tuple[Any, ...], tuple[DecidedFact, ...]] = {}
 _MAX_KNOWN = 256
+#: Bump when the fact checker or undecided-classification logic changes.
+_FACT_CACHE_VERSION = 1
 
 
 def _content_key(term: Any, assumed: tuple[Any, ...]) -> tuple[Any, ...] | None:
@@ -254,7 +305,13 @@ def _content_key(term: Any, assumed: tuple[Any, ...]) -> tuple[Any, ...] | None:
         return None
     # A fact left undecided at a time limit may be decided under a longer one.
     limits = (default_isl_max_ops(), limit_in_force(isl.DEFAULT_CONTEXT))
-    return (content, tuple(map(str, assumed)), _VERSION[0], *limits)
+    return (
+        _FACT_CACHE_VERSION,
+        content,
+        tuple(map(str, assumed)),
+        _VERSION[0],
+        *limits,
+    )
 
 
 def known_facts(
@@ -333,6 +390,10 @@ class Basis:
     open: tuple[DecidedFact, ...] = ()
     #: Accepted by name, each with the reason given.
     waived: tuple[tuple[DecidedFact, str], ...] = ()
+    #: Waivers attached directly to a :class:`~loopty.Schedule` via ``.waive()``.
+    schedule_waivers: tuple[tuple[str, str], ...] = field(
+        default=(), repr=False, compare=False
+    )
 
     def __str__(self) -> str:
         if not self.open and not self.waived:
@@ -396,12 +457,18 @@ def basis_of(obj: Any, *, checked_by_calls: bool = False) -> Basis:
     ``checked_by_calls`` is for a build whose calls check an undecided access on
     their arguments. Code handed out as text makes no such check.
     """
+    if isinstance(obj, Claim):
+        raise TypeError(
+            f"{obj.id} is a Claim, and a DecidedFact (or Kernel/Program/Schedule/"
+            "Term) is needed here: it has no status until it is decided"
+        )
     from loopty.ir.term import Term
 
     term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
     if term is None:
         term = obj.trace()
     assumed = getattr(obj, "_assumptions", None) or ()
+    sched_waivers = getattr(obj, "_waivers", None) or None
     try:
         facts = known_facts(term, tuple(assumed))
     except Exception as exc:  # noqa: BLE001 - said as an undecided fact
@@ -415,19 +482,33 @@ def basis_of(obj: Any, *, checked_by_calls: bool = False) -> Basis:
                 owner=term.name,
             ),
         )
-    return _basis(term.name, _rested_on(facts, checked_by_calls=checked_by_calls))
+    return _basis(
+        term.name,
+        _rested_on(facts, checked_by_calls=checked_by_calls),
+        extra_waivers=sched_waivers,
+    )
 
 
-def _basis(name: str, unproved: Iterable[DecidedFact]) -> Basis:
+def _basis(
+    name: str,
+    unproved: Iterable[DecidedFact],
+    *,
+    extra_waivers: Mapping[str, str] | None = None,
+) -> Basis:
     """The facts ``unproved``, by whether a waiver in force accepts them."""
-    waivers = _WAIVERS.get()
-    unproved = tuple(unproved)
+    waivers: dict[str, str] = dict(_WAIVERS.get())
+    sched_waivers: tuple[tuple[str, str], ...] = ()
+    if extra_waivers:
+        waivers.update(extra_waivers)
+        sched_waivers = tuple(sorted(extra_waivers.items()))
+    unproved = tuple(require_decided(unproved))
     return Basis(
         name=name,
         open=tuple(fact for fact in unproved if fact.id not in waivers),
         waived=tuple(
             (fact, waivers[fact.id]) for fact in unproved if fact.id in waivers
         ),
+        schedule_waivers=sched_waivers,
     )
 
 
@@ -437,7 +518,7 @@ def kept_basis(basis: Basis) -> Basis:
     def plain(fact: DecidedFact) -> DecidedFact:
         said = {
             name: str(fact.provenance[name])
-            for name in (CAUSE, "reason")
+            for name in (CAUSE, "reason", "exception_type", "exception_message")
             if name in fact.provenance
         }
         return dataclasses.replace(fact, term=None, provenance=said)
@@ -446,6 +527,7 @@ def kept_basis(basis: Basis) -> Basis:
         name=basis.name,
         open=tuple(plain(fact) for fact in basis.open),
         waived=tuple((plain(fact), reason) for fact, reason in basis.waived),
+        schedule_waivers=basis.schedule_waivers,
     )
 
 
@@ -488,18 +570,30 @@ def _what_to_do(fact: DecidedFact) -> str:
     )
 
 
-def check_basis(obj: Any, *, checked_by_calls: bool) -> Basis:
+def check_basis(
+    obj: Any, *, checked_by_calls: bool, strict_soundness: bool | None = None
+) -> Basis:
     """What building ``obj`` rests on, said aloud.
 
     Each fact not said before is a warning. In strict mode the build is refused.
     """
-    return _say(basis_of(obj, checked_by_calls=checked_by_calls))
+    basis = basis_of(obj, checked_by_calls=checked_by_calls)
+    effective_strict = (
+        strict_soundness
+        if strict_soundness is not None
+        else getattr(obj, "_strict_soundness", None)
+    )
+    if effective_strict is not None:
+        with strict(effective_strict):
+            return _say(basis)
+    return _say(basis)
 
 
 def check_kept_basis(basis: Basis) -> Basis:
     """:func:`check_basis` of code built earlier, under the waivers in force now."""
     accepted = (fact for fact, _reason in basis.waived)
-    return _say(_basis(basis.name, (*basis.open, *accepted)))
+    extra = dict(basis.schedule_waivers) if basis.schedule_waivers else None
+    return _say(_basis(basis.name, (*basis.open, *accepted), extra_waivers=extra))
 
 
 def _say(basis: Basis) -> Basis:
@@ -535,7 +629,11 @@ def strict_mode() -> bool:
     chosen = _STRICT.get()
     if chosen is not None:
         return chosen
-    return os.environ.get(ENV_STRICT, "").strip().lower() in ("1", "true", "yes", "on")
+    truthy = ("1", "true", "yes", "on")
+    for var in (ENV_STRICT, ENV_STRICT_SOUNDNESS):
+        if os.environ.get(var, "").strip().lower() in truthy:
+            return True
+    return False
 
 
 @contextlib.contextmanager

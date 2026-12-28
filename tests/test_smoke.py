@@ -34,11 +34,11 @@ def test_top_level_names_are_re_exported() -> None:
         "Schedule",
         "Term",
         "kernel",
-        "program",
         "sum",
-        "when",
     ):
         assert hasattr(loopty, name), name
+    assert not hasattr(loopty, "program")
+    assert not hasattr(loopty, "when")
 
 
 def test_cli_without_a_verb_prints_help(capsys) -> None:

@@ -25,7 +25,6 @@ from loopty import (
     TraceError,
     Where,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.backends.executor import LoopyExecutor, emit_code
@@ -284,21 +283,21 @@ def triangle(
 # {{{ the programs
 
 
-@program
+@kernel
 def solve(cnt, col, val, x, y, off):
     """Lay the rows out, then multiply: two calls with no edge between them."""
     scan(cnt, off)
     spmv(cnt, col, val, x, y)
 
 
-@program
+@kernel
 def both(cnt, off, a):
     """Lay out the rows and then shift the offsets."""
     scan(cnt, off)
     shift(a, off)
 
 
-@program
+@kernel
 def burgers(u, rhs):
     """The flux into an array the program makes, and its divergence."""
     f = Arr.zeros_like(u)
@@ -306,26 +305,26 @@ def burgers(u, rhs):
     divergence(f, rhs)
 
 
-@program
+@kernel
 def twice(x):
     """One kernel, called twice."""
     scale(2.0, x)
     scale(3.0, x)
 
 
-@program
+@kernel
 def outer(u, rhs):
     """A program that calls a program."""
     burgers(u, rhs)
 
 
-@program
+@kernel
 def clears(off):
     """A program with one callee that states a postcondition."""
     clear(off)
 
 
-@program
+@kernel
 def wraps_clears(off):
     """A program whose only call is to a program."""
     clears(off)
@@ -406,7 +405,7 @@ def test_sizes_are_unified_through_the_arrays_passed() -> None:
 def test_two_shifted_sizes_are_unified() -> None:
     # bump_two's x is n + 2 long and bump_one's is n + 1: bump_one's n is the
     # program's n + 1, which no bare size of either call says on its own.
-    @program
+    @kernel
     def bumps(x):
         bump_two(x)
         bump_one(x)
@@ -423,7 +422,7 @@ def test_two_shifted_sizes_are_unified() -> None:
     # The other way round, the size of the first call is the one that goes:
     # its n is the second call's n + 1, and never the other way round, which
     # would make the second call's n negative for an x of one cell.
-    @program
+    @kernel
     def bumps_back(x):
         bump_one(x)
         bump_two(x)
@@ -437,7 +436,7 @@ def test_two_shifted_sizes_are_unified() -> None:
 def test_two_element_sorts_for_one_array_are_refused() -> None:
     # The lowered program declares off once; scan says it holds naturals and
     # scale says reals, and choosing either would change what one of them does.
-    @program
+    @kernel
     def mixed(cnt, off, a):
         scan(cnt, off)
         scale(a, off)
@@ -447,7 +446,7 @@ def test_two_element_sorts_for_one_array_are_refused() -> None:
 
 
 def test_sizes_that_cannot_agree_are_refused() -> None:
-    @program
+    @kernel
     def mismatched(cnt, off):
         scan(cnt, off)
         pair(cnt, off)
@@ -473,7 +472,7 @@ def test_a_program_called_by_a_program_is_inlined() -> None:
 
 
 def test_a_kernel_called_by_keyword_is_recorded_by_parameter() -> None:
-    @program
+    @kernel
     def by_keyword(u, rhs):
         f = Arr.zeros_like(u)
         flux(f=f, u=u)
@@ -525,7 +524,7 @@ def test_an_exact_temporary_is_as_exact_as_an_exact_argument() -> None:
     # an argument of that sort, and contraction is pinned off.
     from loopty import IllegalCast
 
-    @program
+    @kernel
     def exact_sum(x, y):
         t = Arr.zeros_like(x)
         accumulate(x, t)
@@ -564,7 +563,7 @@ def test_the_interpreter_stores_a_temporary_as_both_runs_do() -> None:
     # and y comes out u. A float64 f in the interpreter kept the 1.
     from loopty.ir.interpret import interpret
 
-    @program
+    @kernel
     def round_trip(u, y):
         f = Arr.zeros_like(u)
         count_up(f)
@@ -586,7 +585,7 @@ def test_the_interpreter_stores_a_temporary_as_both_runs_do() -> None:
 
 
 def test_the_array_made_is_shaped_like_what_it_was_made_like() -> None:
-    @program
+    @kernel
     def made_short(cnt, off, a):
         scan(cnt, off)
         other = Arr.zeros_like(cnt)
@@ -606,7 +605,7 @@ def test_the_array_made_is_shaped_like_what_it_was_made_like() -> None:
 
 
 def test_an_array_made_like_a_ragged_one_is_refused() -> None:
-    @program
+    @kernel
     def ragged_temporary(cnt, col, val, x, y):
         v = Arr.zeros_like(val)
         spmv(cnt, col, val, x, y)
@@ -688,7 +687,7 @@ def test_a_program_parameter_called_off_is_not_taken_for_the_offsets() -> None:
 
 
 def test_offsets_a_kernel_declares_are_read_through_what_the_program_passed() -> None:
-    @program
+    @kernel
     def rows(cnt, offs, val, x, y):
         spmv_declared(cnt, offs, val, x, y)
 
@@ -708,7 +707,7 @@ def test_offsets_a_kernel_declares_are_read_through_what_the_program_passed() ->
 
 
 def test_calls_reading_one_family_through_two_offsets_are_refused() -> None:
-    @program
+    @kernel
     def two_layouts(cnt, col, val, x, y, off):
         spmv(cnt, col, val, x, y)
         spmv_declared(cnt, off, val, x, y)
@@ -743,14 +742,14 @@ def test_a_body_that_touches_an_argument_is_refused(body, said) -> None:
 
     touches.__name__ = "touches"
     with pytest.raises(TraceError, match=said) as refused:
-        program(touches).trace()
+        kernel(touches).trace()
     assert "Do the work in a kernel" in str(refused.value)
 
 
 def test_an_array_from_outside_the_program_is_refused() -> None:
     outside = Arr.zeros(4)
 
-    @program
+    @kernel
     def borrows(u):
         flux(u, outside)
 
@@ -760,7 +759,7 @@ def test_an_array_from_outside_the_program_is_refused() -> None:
 
 def test_one_array_for_two_parameters_of_a_call_is_refused() -> None:
     # flux writes its f, so natively its contract refuses u for both.
-    @program
+    @kernel
     def aliased(u):
         flux(u, u)
 
@@ -797,7 +796,7 @@ def sum_counts(
 def test_one_array_for_two_parameters_a_call_only_reads() -> None:
     # #221: natively outer_product(u, u, z) runs, since reads do not race,
     # and the program's term names u once, its n and m the one length of u.
-    @program
+    @kernel
     def gram(u, z):
         outer_product(u, u, z)
 
@@ -819,7 +818,7 @@ def test_one_array_for_two_parameters_a_call_only_reads() -> None:
 
     # An array an earlier call wrote owes what the call's contract checks of
     # it once, however many parameters it is given for.
-    @program
+    @kernel
     def doubled(u, y):
         c = Arr.zeros_like(u, dtype=np.int64)
         truncate(u, c)
@@ -833,7 +832,7 @@ def test_one_array_for_two_parameters_a_call_only_reads() -> None:
 
 
 def test_an_array_passed_as_a_scalar_is_refused() -> None:
-    @program
+    @kernel
     def confused(a, x):
         scale(a, x)
         scale(x, a)
@@ -843,7 +842,7 @@ def test_an_array_passed_as_a_scalar_is_refused() -> None:
 
 
 def test_a_parameter_no_kernel_is_given_is_refused() -> None:
-    @program
+    @kernel
     def idle(u, rhs, spare):
         burgers(u, rhs)
 
@@ -858,7 +857,7 @@ def test_a_callee_that_cannot_be_traced_is_named() -> None:
             while u[i] < 1.0:
                 u[i] = u[i] + 1.0
 
-    @program
+    @kernel
     def calls_looping(u):
         looping(u)
 
@@ -883,11 +882,11 @@ def test_a_number_for_a_scalar_is_checked_against_its_sort(body, said) -> None:
 
     literal.__name__ = "literal"
     with pytest.raises(TraceError, match=said):
-        program(literal).trace()
+        kernel(literal).trace()
 
 
 def test_a_number_the_sort_allows_is_substituted() -> None:
-    @program
+    @kernel
     def shifted(x):
         shift(2, x)
 
@@ -897,7 +896,7 @@ def test_a_number_the_sort_allows_is_substituted() -> None:
 
 
 def test_an_index_the_program_is_passed_is_checked_by_its_contract() -> None:
-    @program
+    @kernel
     def pokes(i, x):
         poke(i, x)
 
@@ -914,7 +913,7 @@ def test_a_scalar_that_sizes_an_array_sizes_it_in_the_programs_names() -> None:
     # whatever the program passed for m, as the loop over it is. Left in the
     # callee's name, x's length was nobody's, and a k longer than x ran the
     # loop past the end of it.
-    @program
+    @kernel
     def numbered(k, x):
         fill(k, x)
 
@@ -927,7 +926,7 @@ def test_a_scalar_that_sizes_an_array_sizes_it_in_the_programs_names() -> None:
     with pytest.raises(ValueError, match="shape mismatch"):
         LoopyExecutor().run(numbered, k=5, x=Arr.zeros(4))
 
-    @program
+    @kernel
     def five(x):
         fill(5, x)
 
@@ -943,7 +942,7 @@ def test_a_scalar_that_sizes_an_array_sizes_it_in_the_programs_names() -> None:
 def test_a_program_that_returns_something_is_refused() -> None:
     # Natively it returns the array it made; compiled, it is one kernel, which
     # returns what it writes into its parameters.
-    @program
+    @kernel
     def made_and_returned(u):
         f = Arr.zeros_like(u)
         flux(u, f)
@@ -953,7 +952,7 @@ def test_a_program_that_returns_something_is_refused() -> None:
         made_and_returned.trace()
 
     # Called by a program, it hands the caller an array to pass on.
-    @program
+    @kernel
     def passes_it_on(u, rhs):
         divergence(made_and_returned(u), rhs)
 
@@ -969,7 +968,7 @@ def test_an_index_bounded_through_an_offset_axis_is_checked() -> None:
     # i: Fin[n] beside off: Arr[Fin[n + 1]] alone. The program's sizes are
     # lanky's variables, as a kernel's are, so the contract solves n from
     # off's four cells and holds i below 3, and the lowering can say so.
-    @program
+    @kernel
     def pokes_offsets(i, off):
         poke_offsets(i, off)
 
@@ -983,7 +982,7 @@ def test_an_index_bounded_through_an_offset_axis_is_checked() -> None:
 def test_a_number_is_checked_against_the_programs_sizes() -> None:
     # fill makes x five cells long, so poke's n is 5 there, and 3 is a point
     # of Fin[5] and 7 is not.
-    @program
+    @kernel
     def fills_and_pokes(x):
         fill(5, x)
         poke(3, x)
@@ -992,7 +991,7 @@ def test_a_number_is_checked_against_the_programs_sizes() -> None:
     LoopyExecutor().run(fills_and_pokes, x=x)
     assert list(x.numpy()) == [1.0, 2.0, 3.0, 1.0, 5.0]
 
-    @program
+    @kernel
     def pokes_past(x):
         fill(5, x)
         poke(7, x)
@@ -1016,7 +1015,7 @@ def test_a_count_written_before_a_ragged_call_is_checked_at_that_call(target) ->
         except cl.Error as exc:
             pytest.skip(str(exc))
 
-    @program
+    @kernel
     def changed(source, cnt, col, val, x, y):
         update_counts(source, cnt)
         spmv(cnt, col, val, x, y)
@@ -1053,7 +1052,7 @@ def test_a_count_written_before_a_ragged_call_is_checked_at_that_call(target) ->
 
 
 def test_initial_counts_are_checked_if_a_ragged_call_precedes_the_writer() -> None:
-    @program
+    @kernel
     def two_reads(source, cnt, col, val, x, y):
         spmv(cnt, col, val, x, y)
         update_counts(source, cnt)
@@ -1073,7 +1072,7 @@ def test_initial_counts_are_checked_if_a_ragged_call_precedes_the_writer() -> No
 
 
 def test_matching_rewritten_offsets_do_not_replace_stored_row_lengths() -> None:
-    @program
+    @kernel
     def scanned(source, cnt, off, val, x, y):
         update_counts(source, cnt)
         scan(cnt, off)
@@ -1109,7 +1108,7 @@ def test_an_element_an_earlier_call_writes_is_checked_between_the_calls() -> Non
     # #65: number writes n into perm[n - 1] and says nothing about perm, and
     # gather reads x[perm[i]] in bounds by type. The program used to be
     # refused; now gather's requirement on perm is checked between the calls.
-    @program
+    @kernel
     def permuted(perm, x, y):
         number(perm)
         gather(perm, x, y)
@@ -1142,7 +1141,7 @@ def test_an_element_an_earlier_call_writes_is_checked_between_the_calls() -> Non
 
 def test_offsets_an_earlier_call_moves_are_checked_between_the_calls() -> None:
     # move shifts the row starts spmv_declared reads val through.
-    @program
+    @kernel
     def moved(cnt, off, val, x, y):
         move(off)
         spmv_declared(cnt, off, val, x, y)
@@ -1173,7 +1172,7 @@ def test_offsets_an_earlier_call_moves_are_checked_between_the_calls() -> None:
 def test_an_index_array_the_program_makes_is_zeros() -> None:
     # Zeros are points of Fin[n] wherever perm has a cell, which isl decides
     # from the zeros the Arr.zeros_like starts perm with.
-    @program
+    @kernel
     def gathers(x, y):
         perm = Arr.zeros_like(y, dtype=np.int64)
         gather(perm, x, y)
@@ -1234,7 +1233,7 @@ def test_a_natural_array_an_earlier_call_writes_is_checked_where_undecided() -> 
 
 
 def test_a_default_is_refused() -> None:
-    @program
+    @kernel
     def scaled(x, a=2.0):
         scale(a, x)
 
@@ -1250,7 +1249,7 @@ def test_a_temporary_of_reals_is_stored_as_the_compiled_one_is() -> None:
     # zeros_like(c) is natively an array of c's dtype. For an integer c that
     # truncates halve's halves, which the compiled temporary, a Real stored as
     # float64, keeps: the compiled run refuses the call, naming the dtype.
-    @program
+    @kernel
     def halves(c, y):
         f = Arr.zeros_like(c)
         halve(c, f)
@@ -1280,7 +1279,7 @@ def test_a_temporary_of_reals_is_stored_as_the_compiled_one_is() -> None:
         )
 
     # A dtype given is the native array's, and checked when the term is built.
-    @program
+    @kernel
     def real_halves(c, y):
         f = Arr.zeros_like(c, dtype=np.float64)
         halve(c, f)
@@ -1295,7 +1294,7 @@ def test_a_temporary_of_reals_is_stored_as_the_compiled_one_is() -> None:
 
     for dtype in (np.int64, np.float32):
 
-        @program
+        @kernel
         def other_dtype(c, y):
             f = Arr.zeros_like(c, dtype=dtype)
             halve(c, f)
@@ -1369,19 +1368,19 @@ def test_a_refused_storage_names_only_the_fixes_that_keep_the_parameter() -> Non
     # Passing the parameter in the temporary's dtype is named as a fix only
     # when that dtype holds the parameter's own sort too: a real u passed as
     # a bool or an integer to make b or c of it would be another u.
-    @program
+    @kernel
     def unmarked(u, y):
         b = Arr.zeros_like(u)
         mark(u, b)
         keep_unmarked(b, u, y)
 
-    @program
+    @kernel
     def counted(u, y):
         c = Arr.zeros_like(u)
         truncate(u, c)
         count(c, y)
 
-    @program
+    @kernel
     def rotated(u, g):
         f = Arr.zeros_like(u)
         rotate(u, f)
@@ -1408,7 +1407,7 @@ def test_a_refused_storage_names_only_the_fixes_that_keep_the_parameter() -> Non
             assert f"or pass u as {passed}" in message, message
         assert "<class" not in message, message
 
-    @program
+    @kernel
     def given_reals(u, g):
         f = Arr.zeros_like(u, dtype=np.float64)
         rotate(u, f)
@@ -1422,7 +1421,7 @@ def test_a_complex_temporary_is_stored_as_the_compiled_one_is() -> None:
     # zeros_like(u) of a real u is real natively, so rotate's quarter turn
     # cannot be stored in it, where the compiled temporary, complex, keeps it:
     # the compiled run refuses the call, naming the dtype.
-    @program
+    @kernel
     def rotated(u, g):
         f = Arr.zeros_like(u)
         rotate(u, f)
@@ -1440,7 +1439,7 @@ def test_a_complex_temporary_is_stored_as_the_compiled_one_is() -> None:
     with pytest.raises(ValueError, match="Give that Arr.zeros_like dtype=complex128"):
         LoopyExecutor().differential(rotated, Schedule(rotated), make())
 
-    @program
+    @kernel
     def rotated_given(u, g):
         f = Arr.zeros_like(u, dtype=np.complex128)
         rotate(u, f)
@@ -1457,7 +1456,7 @@ def test_a_complex_temporary_is_stored_as_the_compiled_one_is() -> None:
 
     for dtype in (np.float64, np.complex64):
 
-        @program
+        @kernel
         def other_dtype(u, g):
             f = Arr.zeros_like(u, dtype=dtype)
             rotate(u, f)
@@ -1472,7 +1471,7 @@ def test_a_temporary_of_truth_values_is_a_bool_natively() -> None:
     # with ~ logical on it: ~ on a float refuses, and on an integer is
     # bitwise, which when refuses. So b is made a bool, or refused: natively
     # by mark, which writes it, and compiled by the program.
-    @program
+    @kernel
     def unmarked(u, y):
         b = Arr.zeros_like(u)
         mark(u, b)
@@ -1487,7 +1486,7 @@ def test_a_temporary_of_truth_values_is_a_bool_natively() -> None:
     with pytest.raises(ValueError, match="Give that Arr.zeros_like dtype=bool"):
         LoopyExecutor().run(unmarked, **make())
 
-    @program
+    @kernel
     def unmarked_given(u, y):
         b = Arr.zeros_like(u, dtype=bool)
         mark(u, b)
@@ -1501,7 +1500,7 @@ def test_a_temporary_of_truth_values_is_a_bool_natively() -> None:
     )
     assert fact.status.value == "tested", fact.provenance
 
-    @program
+    @kernel
     def unmarked_bytes(u, y):
         b = Arr.zeros_like(u, dtype=np.int8)
         mark(u, b)
@@ -1514,7 +1513,7 @@ def test_a_temporary_of_truth_values_is_a_bool_natively() -> None:
 def test_a_temporary_of_naturals_is_an_integer_natively() -> None:
     # A real u would keep the fraction truncate drops compiled. Only int64
     # holds a Nat as the compiled one does, which is 64 bits wide (#101).
-    @program
+    @kernel
     def counted(u, y):
         c = Arr.zeros_like(u)
         truncate(u, c)
@@ -1527,7 +1526,7 @@ def test_a_temporary_of_naturals_is_an_integer_natively() -> None:
     with pytest.raises(ValueError, match="has to store as int64"):
         LoopyExecutor().run(counted, **make())
 
-    @program
+    @kernel
     def counted_given(u, y):
         c = Arr.zeros_like(u, dtype=np.int64)
         truncate(u, c)
@@ -1551,7 +1550,7 @@ def test_a_temporary_of_naturals_is_an_integer_natively() -> None:
     # checked point is asked of it (#128).
     for dtype in (np.float64, np.int16, np.int32):
 
-        @program
+        @kernel
         def counted_other(u, y):
             c = Arr.zeros_like(u, dtype=dtype)
             truncate(u, c)
@@ -1566,13 +1565,13 @@ def test_the_interpreter_stores_a_temporary_of_any_sort_as_natively() -> None:
     # a Bool one as reals refused ~.
     from loopty.ir.interpret import interpret
 
-    @program
+    @kernel
     def rotated(u, g):
         f = Arr.zeros_like(u, dtype=np.complex128)
         rotate(u, f)
         square(f, g)
 
-    @program
+    @kernel
     def unmarked(u, y):
         b = Arr.zeros_like(u, dtype=bool)
         mark(u, b)
@@ -1597,7 +1596,7 @@ def test_a_callee_with_an_array_over_a_domain_composes() -> None:
     # The domain's sizes are the program's (#74), so the term knows f's
     # cells. Natively the program runs, and zeros_like keeps f's domain and
     # storage.
-    @program
+    @kernel
     def pairs_of(x, f):
         triangle(x, f)
 
@@ -1618,7 +1617,7 @@ def test_a_callee_with_an_array_over_a_domain_composes() -> None:
 def test_an_array_made_like_a_made_array_is_laid_out_as_the_first() -> None:
     # g is made like f, which is made like u and given to no kernel: g is u's
     # length, as it is natively, and so is y, which pair makes g's.
-    @program
+    @kernel
     def chained(u, rhs, y):
         f = Arr.zeros_like(u)
         g = Arr.zeros_like(f)
@@ -1634,7 +1633,7 @@ def test_an_array_made_like_a_made_array_is_laid_out_as_the_first() -> None:
 
 def test_a_program_that_returns_a_parameter_is_not_refused() -> None:
     # The compiled program writes y, which is what the native one returns.
-    @program
+    @kernel
     def returns_rhs(u, rhs):
         burgers(u, rhs)
         return rhs
@@ -1643,7 +1642,7 @@ def test_a_program_that_returns_a_parameter_is_not_refused() -> None:
 
 
 def test_a_program_that_writes_no_parameter_is_refused() -> None:
-    @program
+    @kernel
     def keeps_it(u):
         f = Arr.zeros_like(u)
         flux(u, f)
@@ -1674,7 +1673,7 @@ def test_the_native_run_is_not_refused() -> None:
     # A program runs natively whether or not it has a term.
     x = Arr.from_numpy(np.array([1.0, 2.0]))
 
-    @program
+    @kernel
     def natively(x):
         scale(2.0, x)
         x.numpy()[0] = 7.0
@@ -1747,7 +1746,7 @@ def clear_next(
             cnt[r + 1] = 0
 
 
-@program
+@kernel
 def clears_next(cnt, val, y):
     """One call that rewrites the counts its rows are read through."""
     clear_next(cnt, val, y)
@@ -1797,7 +1796,7 @@ def doubles(x: Arr[Fin[n], Real]):  # noqa: F821
         x[i] = 2.0 * x[i]
 
 
-@program
+@kernel
 def probing(x):
     """The issue's program: the second call only when ``x`` is an array."""
     plus_one(x)
@@ -1858,7 +1857,7 @@ def test_a_program_whose_term_cannot_be_built_is_assumed() -> None:
     # Nothing to interpret: the fact says why, and the program still runs.
     from lanky.ledger import Status
 
-    @program
+    @kernel
     def touches(x):
         scale(2.0, x)
         x.numpy()[0] = 7.0
@@ -1874,7 +1873,7 @@ from __future__ import annotations
 
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 
 
 @kernel
@@ -1889,7 +1888,7 @@ def doubles(x: Arr[Fin[n], Real]):
         x[i] = 2.0 * x[i]
 
 
-@program
+@kernel
 def probing(x):
     plus_one(x)
     if isinstance(x, Arr):
@@ -1925,7 +1924,7 @@ def first_entries(
         y[r] = reduce_sum(val[r, t] for t in val.dom[r] if t == 0)
 
 
-@program
+@kernel
 def first_entries_twice(cnt, val, y, cnt_b, val_b, y_b):
     """Two calls whose sizes are renamed apart."""
     first_entries(cnt, val, y)

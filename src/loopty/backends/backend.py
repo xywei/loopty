@@ -263,6 +263,9 @@ def _substitute_iname_in_domain(
         return bsets[0]
     if not bsets:
         return isl.BasicSet.empty(d.get_space())
+    hull = d.simple_hull()
+    if hull.is_bounded() or not d.is_bounded():
+        return hull
     return d.convex_hull()
 
 

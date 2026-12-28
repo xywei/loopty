@@ -174,6 +174,8 @@ def scoped_map(schedule: Any, mapping: Mapping) -> tuple:
                     f"{text}: {schedule._stmt_shown(sid)} is given two maps"
                 )
             pieces[sid] = piece
+            if schedule._lowering is None:
+                schedule._ensure_loopy()
             named = piece.set_tuple_name(
                 isl.dim_type.in_, schedule._lowering.insn_ids[sid]
             )

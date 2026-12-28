@@ -14,7 +14,7 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Fn, Int, Nat, Real
 
-from loopty import Arr, Fin, kernel, program, reduce_sum
+from loopty import Arr, Fin, kernel, reduce_sum
 
 # {{{ a permutation, computed and then used
 
@@ -42,14 +42,14 @@ def gather(
         y[i] = x[perm[i]]
 
 
-@program
+@kernel
 def permuted(perm, x, y):
     """#65's program: gather's requirement is number's postcondition."""
     number(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def permuted_up(perm, x, y):
     """The same with a permutation off by one: gather's requirement is checked."""
     number_up(perm)
@@ -102,14 +102,14 @@ def bump(off: Arr[Fin[n], Nat]):
         off[r] = off[r] + 1
 
 
-@program(uses=[scan_monotone])
+@kernel(uses=[scan_monotone])
 def through(cnt, off, val, y):
     """Scan the counts into the offsets, then read the rows through them."""
     scan(cnt, off)
     rowsums(cnt, off, val, y)
 
 
-@program
+@kernel
 def bumped(cnt, off, val, y):
     """A write after the scan retires its postcondition: the layout is checked."""
     scan(cnt, off)
@@ -157,14 +157,14 @@ def pick(
         y[i] = x[off[i]]
 
 
-@program(uses=[scan_monotone_int])
+@kernel(uses=[scan_monotone_int])
 def picked(cnt, off, x, y):
     """``0 = off[0] <= off[i] <= off[n] <= n`` needs the offsets monotone."""
     scan_unit(cnt, off)
     pick(off, x, y)
 
 
-@program
+@kernel
 def picked_alone(cnt, off, x, y):
     """Without the theorem the requirement is checked between the calls."""
     scan_unit(cnt, off)
@@ -205,7 +205,7 @@ def weigh_flat(
         y[r] = reduce_sum(wt[r, j] * val[off[r] + j] for j in wt.dom[r])
 
 
-@program
+@kernel
 def flat(cnt, off, wt, val, y):
     """The flat access is in bounds under the scan's postcondition."""
     scan_csr(cnt, off)

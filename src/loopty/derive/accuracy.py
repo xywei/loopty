@@ -120,6 +120,44 @@ class DerivationError(ValueError):
     """Raised when a derivation transform cannot match or fails a check."""
 
 
+def _resolve_lanky_known_refs(
+    *names: str,
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Resolve ``lanky.known`` theorem names into canonical refs and live ``fact_id``s.
+
+    Works across both ``lanky>=0.12.1`` (where Horner/Estrin rounding, downward
+    recurrence, orthogonal conditioning, and radix-2 similarity bounds are
+    registered claims) and older ``lanky`` releases (falling back cleanly
+    without raising ``AttributeError``).
+    """
+    canonical: list[str] = []
+    short_names: list[str] = []
+    seen: set[str] = set()
+    for raw in names:
+        short = raw.removeprefix("lanky.known.")
+        full = f"lanky.known.{short}"
+        if full not in seen:
+            seen.add(full)
+            canonical.append(full)
+            short_names.append(short)
+    if not canonical:
+        return (), {}
+
+    fact_ids: dict[str, str] = {}
+    try:
+        import lanky.known as lanky_known
+    except Exception:
+        lanky_known = None
+
+    if lanky_known is not None:
+        for full, short in zip(canonical, short_names, strict=True):
+            claim = getattr(lanky_known, short, None)
+            fid = getattr(claim, "fact_id", None) if claim is not None else None
+            if isinstance(fid, str) and fid:
+                fact_ids[full] = fid
+    return tuple(canonical), fact_ids
+
+
 @dataclass(frozen=True)
 class TransformEvidence(Checked):
     """What a transform claims, and the ledger facts of what was checked.
@@ -137,6 +175,7 @@ class TransformEvidence(Checked):
     ledger_facts: tuple[Any, ...] = ()
     domain: tuple[float, float] | None = None
     notes: str = ""
+    lanky_known_refs: tuple[str, ...] = ()
 
 
 class DerivedKernel(TermKernel):
@@ -162,6 +201,11 @@ class DerivedKernel(TermKernel):
             module=getattr(origin, "module", ""),
         )
         self.evidence: TransformEvidence = evidence
+
+    @property
+    def lanky_known_refs(self) -> tuple[str, ...]:
+        """Canonical ``lanky.known`` theorem references backing this derivation."""
+        return self.evidence.lanky_known_refs
 
     def facts(self) -> tuple[Any, ...]:
         """Return ISL verification facts plus the derivation ledger facts."""
@@ -767,6 +811,7 @@ def _verify_and_wrap(
     notes: str = "",
     same_loops: bool = True,
     formula: str = "",
+    lanky_known_refs: Sequence[str] = (),
 ) -> DerivedResult:
     """Verify ``new_term`` with ``IslOracle`` (0 REFUTED) and wrap result.
 
@@ -806,12 +851,26 @@ def _verify_and_wrap(
     except IllegalCast as exc:
         raise DerivationError(str(exc)) from exc
 
+    known_refs, known_fact_ids = (
+        _resolve_lanky_known_refs(*lanky_known_refs)
+        if lanky_known_refs
+        else ((), {})
+    )
     prov = {
         "transform": name,
         "tier": tier,
         "verified_isl_obligations": evidence_of(new_term).proved,
         **(dict(provenance) if provenance else {}),
     }
+    if known_refs:
+        prov.setdefault("lanky_known_refs", known_refs)
+        if known_fact_ids:
+            prov.setdefault("lanky_known_fact_ids", known_fact_ids)
+    report_dict = dict(higham_report)
+    if known_refs:
+        report_dict.setdefault("lanky_known_refs", known_refs)
+        if known_fact_ids:
+            report_dict.setdefault("lanky_known_fact_ids", known_fact_ids)
     said = {
         "term": None,
         "where": new_term.where or "<derive>",
@@ -844,10 +903,11 @@ def _verify_and_wrap(
         name=name,
         tier=tier,
         max_error_bound=max_error_bound,
-        higham_report=dict(higham_report),
+        higham_report=report_dict,
         ledger_facts=facts,
         domain=domain,
         notes=notes,
+        lanky_known_refs=known_refs,
     )
     dk = kernel_of(DerivedKernel, new_term, origin=origin, evidence=evidence)
     return DerivedResult(dk, evidence)
@@ -3942,6 +4002,7 @@ def equilibrate_operator(
     min_norm_exp, max_norm_exp = _dtype_normal_exp_bounds(arr.dtype)
     scale_cap = min(abs(min_norm_exp) - 2, max_norm_exp - 2, 1000)
 
+    exp_span: int | None = None
     if axis == "col":
         norms = _safe_axis_norms(arr, axis=0, norm=norm)
         orig_dyn = _nonzero_dynamic_range(norms)
@@ -3960,6 +4021,7 @@ def equilibrate_operator(
                 lo = max(k_min, -scale_cap)
                 hi = min(k_max, scale_cap)
                 shift_exp[j] = max(lo, min(hi, desired)) if lo <= hi else 0
+            exp_span = int(np.max(shift_exp) - np.min(shift_exp)) if n > 0 else 0
             scaled = _ldexp_any(arr, shift_exp[None, :])
             s_typed = np.ldexp(1.0, -shift_exp).astype(real_dtype)
             inv_s_typed = np.ldexp(1.0, shift_exp).astype(real_dtype)
@@ -4013,6 +4075,7 @@ def equilibrate_operator(
                 lo = max(k_min, -scale_cap)
                 hi = min(k_max, scale_cap)
                 shift_exp[i] = max(lo, min(hi, desired)) if lo <= hi else 0
+            exp_span = int(np.max(shift_exp) - np.min(shift_exp)) if m > 0 else 0
             scaled = _ldexp_any(arr, shift_exp[:, None])
             s_typed = np.ldexp(1.0, -shift_exp).astype(real_dtype)
             inv_s_typed = np.ldexp(1.0, shift_exp).astype(real_dtype)
@@ -4059,6 +4122,10 @@ def equilibrate_operator(
             )
             r_shift = np.clip(r_shift, -scale_cap, scale_cap)
             c_shift = np.clip(c_shift, -scale_cap, scale_cap)
+            both_exps = np.concatenate((r_shift, c_shift))
+            exp_span = (
+                int(np.max(both_exps) - np.min(both_exps)) if both_exps.size > 0 else 0
+            )
             scaled = _ldexp_any(_ldexp_any(arr, r_shift[:, None]), c_shift[None, :])
             r_s = np.ldexp(1.0, -r_shift).astype(real_dtype)
             c_s = np.ldexp(1.0, -c_shift).astype(real_dtype)
@@ -4174,7 +4241,7 @@ def equilibrate_operator(
             f"rel_err={rel_err:.3e})"
         )
 
-    prov_single = {
+    prov_single: dict[str, Any] = {
         "axis": axis,
         "radix2": radix2,
         "norm": norm,
@@ -4185,6 +4252,22 @@ def equilibrate_operator(
         "error_bound": error_bound,
     }
     if radix2:
+        ref_names = [
+            "power_of_two_keeps_digits",
+            "power_of_two_moves_range",
+            "radix2_diagonal_norm_bound",
+        ]
+        if axis == "both":
+            ref_names.append("radix2_similarity_condition_bound")
+        known_refs, known_fact_ids = _resolve_lanky_known_refs(*ref_names)
+        prov_single["lanky_known_refs"] = known_refs
+        if known_fact_ids:
+            prov_single["lanky_known_fact_ids"] = known_fact_ids
+        if exp_span is not None:
+            prov_single["exponent_span"] = exp_span
+            prov_single["condition_factor_bound_log2"] = (
+                2 * exp_span if axis == "both" else exp_span
+            )
         tier = SoundnessTier.EXACT
         cert = Fact(
             id=f"derive:equilibrate_operator:{name}:{axis}",
@@ -4298,6 +4381,7 @@ def equilibrate_operator_pair(
         elif bn > 0.0:
             desired_log2[j] = ref_log2 - math.log2(bn)
 
+    pair_exp_span: int | None = None
     if radix2:
         exp = np.zeros(k, dtype=np.int64)
         for j in range(k):
@@ -4312,6 +4396,7 @@ def equilibrate_operator_pair(
             hi = min(kb_max, -ka_min, scale_cap)
             des = int(round(float(desired_log2[j])))
             exp[j] = max(lo, min(hi, des)) if lo <= hi else 0
+        pair_exp_span = int(np.max(exp) - np.min(exp)) if k > 0 else 0
         d = np.ldexp(1.0, exp)
         inv_d = np.ldexp(1.0, -exp)
         B_scaled = _ldexp_any(B_arr, exp[None, :])
@@ -4400,7 +4485,7 @@ def equilibrate_operator_pair(
             f"round-trip verification (max_scaling_ulp={max_ulp})"
         )
 
-    prov_pair = {
+    prov_pair: dict[str, Any] = {
         "B_shape": B_arr.shape,
         "A_shape": A_arr.shape,
         "radix2": radix2,
@@ -4414,6 +4499,18 @@ def equilibrate_operator_pair(
         "error_bound": error_bound,
     }
     if radix2:
+        known_refs, known_fact_ids = _resolve_lanky_known_refs(
+            "radix2_similarity_condition_bound",
+            "radix2_diagonal_norm_bound",
+            "power_of_two_keeps_digits",
+            "power_of_two_moves_range",
+        )
+        prov_pair["lanky_known_refs"] = known_refs
+        if known_fact_ids:
+            prov_pair["lanky_known_fact_ids"] = known_fact_ids
+        if pair_exp_span is not None:
+            prov_pair["exponent_span"] = pair_exp_span
+            prov_pair["condition_factor_bound_log2"] = 2 * pair_exp_span
         tier = SoundnessTier.EXACT
         cert = Fact(
             id=f"derive:equilibrate_operator_pair:{name}",
@@ -4641,6 +4738,9 @@ def equilibrate(
             provenance=dict(eq_pair.certificate.provenance),
             notes=eq_pair.summary(),
             same_loops=False,
+            lanky_known_refs=eq_pair.certificate.provenance.get(
+                "lanky_known_refs", ()
+            ),
         )
 
     if matrix is not None:
@@ -4677,6 +4777,9 @@ def equilibrate(
             provenance=dict(eq_single.certificate.provenance),
             notes=eq_single.summary(),
             same_loops=False,
+            lanky_known_refs=eq_single.certificate.provenance.get(
+                "lanky_known_refs", ()
+            ),
         )
 
     # In-place table equilibration on kernel_or_term
@@ -4852,6 +4955,7 @@ def equilibrate(
         provenance=dict(eq_tbl.certificate.provenance),
         notes=eq_tbl.summary(),
         same_loops=False,
+        lanky_known_refs=eq_tbl.certificate.provenance.get("lanky_known_refs", ()),
     )
 
 

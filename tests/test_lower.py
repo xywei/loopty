@@ -607,7 +607,7 @@ def test_a_program_whose_intermediate_is_larger_than_the_stack_runs(tmp_path):
             import numpy as np
             from lanky.prelude import Real
 
-            from loopty import Arr, Fin, kernel, program
+            from loopty import Arr, Fin, kernel
             from loopty.backends.executor import LoopyExecutor
 
             @kernel
@@ -621,7 +621,7 @@ def test_a_program_whose_intermediate_is_larger_than_the_stack_runs(tmp_path):
                     if (i > 0) & (i + 1 < rhs.dom.size):
                         rhs[i] = -(f[i + 1] - f[i - 1]) / 2
 
-            @program
+            @kernel
             def burgers_rhs(u, rhs):
                 f = Arr.zeros_like(u)
                 flux(u, f)
@@ -830,6 +830,72 @@ def test_an_array_read_only_through_an_index_array_keeps_its_rows() -> None:
         x[:, 2, 0] - x[:, 0, 0]
     ) * (x[:, 1, 1] - x[:, 0, 1])
     assert np.allclose(out["J"], want)
+
+
+def test_merge_domains_sliding_window_cluster_stays_fast() -> None:
+    """_merge_domains avoids convex_hull blowup on sliding-window unions (#805)."""
+    import time
+
+    import islpy as isl
+
+    from loopty.backends.lower import _merge_domains, _single_basic_set_hull
+
+    cluster = [
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d }"
+        ),
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d and i - w <= 0 }"
+        ),
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d and i - w >= 1 }"
+        ),
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d and i + w < n }"
+        ),
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d and i + w >= n }"
+        ),
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d and 0 <= i - w and i + w < n }"
+        ),
+        isl.Set(
+            "[d, n, nb, nkv, w] -> { [b, h, i, e] : d >= 0 and n >= 0 and nb >= 0 "
+            "and nkv >= 0 and w >= 0 and 0 <= b < nb and 0 <= h < 2*nkv "
+            "and 0 <= i < n and 0 <= e < d and i <= 2*w and n >= 1 }"
+        ),
+    ]
+    t0 = time.monotonic()
+    merged = _merge_domains(cluster)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert len(merged) == 1
+    assert merged[0].n_basic_set() == 1
+    assert merged[0].is_bounded()
+    for dom in cluster:
+        assert dom.is_subset(merged[0])
+
+    # Bounded union whose simple_hull stays bounded and covers every piece.
+    disjoint = isl.Set(
+        "[n] -> { [i] : 0 <= i < n and i <= 3 } union "
+        "[n] -> { [i] : 0 <= i < n and i >= n - 4 }"
+    )
+    hull = _single_basic_set_hull(disjoint)
+    assert hull.n_basic_set() == 1
+    assert hull.is_bounded()
+    assert disjoint.is_subset(hull)
 
 
 # }}}

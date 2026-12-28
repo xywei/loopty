@@ -18,7 +18,7 @@ of such a schedule says so and points here.
 ```python
 from __future__ import annotations
 from lanky.prelude import Real
-from loopty import Arr, Fin, Schedule, kernel, program
+from loopty import Arr, Fin, Schedule, kernel
 
 @kernel
 def twice(x: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
@@ -30,7 +30,7 @@ def bump(u: Arr[Fin[m], Fin[4], Real], v: Arr[Fin[m], Fin[4], Real]):
     for r, c in v.dom:
         v[r, c] = u[r, c] + 1
 
-@program
+@kernel
 def two_calls(x, y, u, v):
     twice(x, y)
     bump(u, v)
@@ -81,7 +81,7 @@ def read_back(buf: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
     for i, t in y.dom:
         y[i, t] = buf[i, 7 - t]
 
-@program
+@kernel
 def chained(x, y):
     buf = Arr.zeros_like(x)
     produce(x, buf)

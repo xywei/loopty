@@ -865,4 +865,140 @@ def test_schedule_quantize_w7a8_wasm_live_v8_parity_and_0x113() -> None:
         assert _cosine(got, x @ w.T + b[None, :]) > 0.998
 
 
+def test_structured_wasm_lowering_recognition_and_schedule_metadata() -> None:
+    """Wasm SIMD epilogue/GELU lowering is decided on the Loopty Term (#921)."""
+    from loopty.backends.wasm import recognize_wasm_lowering
+    from loopty.pipeline.blocks import (
+        embedding_lookup_i8_layernorm_quant,
+        gelu_quant_row,
+        layernorm_quant_row,
+        quant_row_i8,
+        residual_layernorm_quant_row,
+    )
+
+    expected = [
+        (
+            quant_row_i8,
+            False,
+            "wasm_simd_quant_row_i8",
+            "loopty_wasm_quant_row_i8",
+        ),
+        (
+            gelu_quant_row,
+            False,
+            "wasm_simd_gelu_quant_row",
+            "loopty_wasm_gelu_quant_row_exact",
+        ),
+        (
+            gelu_quant_row,
+            True,
+            "wasm_simd_gelu_quant_row",
+            "loopty_wasm_gelu_quant_row_fast",
+        ),
+        (
+            layernorm_quant_row,
+            False,
+            "wasm_simd_layernorm_quant_row",
+            "loopty_wasm_layernorm_quant_row",
+        ),
+        (
+            residual_layernorm_quant_row,
+            False,
+            "wasm_simd_layernorm_quant_row",
+            "loopty_wasm_layernorm_quant_row",
+        ),
+        (
+            embedding_lookup_i8_layernorm_quant,
+            False,
+            "wasm_simd_embedding_layernorm_quant",
+            "loopty_wasm_embedding_i8_layernorm_quant_row",
+        ),
+    ]
+    for knl, fast_math, want_kind, want_helper in expected:
+        match = recognize_wasm_lowering(knl, simd128=True, fast_math=fast_math)
+        assert match is not None, knl.name
+        assert match.kind == want_kind
+        assert match.helper == want_helper
+        # Schedule exposes the structured lowering decision before C emission.
+        sched = Schedule(knl, target="wasm")
+        if not fast_math:
+            assert sched.wasm_lowering is not None
+            assert sched.wasm_lowering.kind == want_kind
+            assert sched.wasm_lowering.helper == want_helper
+
+    # Non-wasm schedules report None.
+    assert Schedule(quant_row_i8, target="c").wasm_lowering is None
+
+
+def test_structured_wasm_lowering_invariant_to_operand_order_and_casts() -> None:
+    """Reordered commutative operands and cast() wrappers still hit SIMD (#921)."""
+    from loopty.backends.wasm import recognize_wasm_lowering
+    from loopty.math import cast
+
+    nt, k = dims("nt k")
+
+    @kernel
+    def _reordered_gelu(
+        x: Arr[Fin[k], np.float32],
+        out: Arr[Fin[k], np.float32],
+    ):
+        for i in out.dom:
+            out[i] = (
+                (
+                    tanh(
+                        (
+                            (x[i] * x[i] * x[i]) * np.float32(0.044715)
+                            + cast(x[i], np.float32)
+                        )
+                        * np.float32(0.7978845608)
+                    )
+                    + np.float32(1.0)
+                )
+                * x[i]
+                * np.float32(0.5)
+            )
+
+    @kernel
+    def _reordered_quant_row(
+        x: Arr[Fin[nt], Fin[k], np.float32],
+        x_q: Arr[Fin[nt], Fin[k], np.int8],
+        x_scale: Arr[Fin[nt], np.float32],
+        x_sum: Arr[Fin[nt], np.int32],
+    ):
+        amax: Arr[Fin[nt], np.float32]
+        inv_s: Arr[Fin[nt], np.float32]
+        for p in x_scale.dom:
+            amax[p] = np.float32(0.0)
+            for j1 in x.dom[p]:
+                amax[p] = fmax(l_abs(x[p, j1]), amax[p])
+            x_scale[p] = fmax(np.float32(1e-30), amax[p] / np.float32(127.0))
+            inv_s[p] = np.float32(1.0) / x_scale[p]
+            for j2 in x.dom[p]:
+                x_q[p, j2] = cast(
+                    rint(
+                        fmax(
+                            np.float32(-127.0),
+                            fmin(
+                                np.float32(127.0),
+                                inv_s[p] * x[p, j2],
+                            ),
+                        )
+                    ),
+                    np.int8,
+                )
+            x_sum[p] = reduce_sum(cast(x_q[p, j3], np.int32) for j3 in x.dom[p])
+
+    m_gelu = recognize_wasm_lowering(_reordered_gelu, simd128=True, fast_math=True)
+    assert m_gelu is not None
+    assert m_gelu.kind == "wasm_simd_pade_gelu"
+    c_gelu = emit_wasm_c(_reordered_gelu, simd128=True, fast_math=True)
+    assert "loopty_wasm_pade_gelu_vec(" in c_gelu
+
+    m_qrow = recognize_wasm_lowering(_reordered_quant_row, simd128=True)
+    assert m_qrow is not None
+    assert m_qrow.kind == "wasm_simd_quant_row_i8"
+    c_qrow = emit_wasm_c(_reordered_quant_row, simd128=True)
+    assert "loopty_wasm_quant_row_i8(" in c_qrow
+
+
 # }}}

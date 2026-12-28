@@ -5408,6 +5408,15 @@ class CCompiledBF16FlashAttention:
 
         eff_causal = self.is_causal if is_causal is None else bool(is_causal)
         eff_win = self.window_size if window_size is None else window_size
+        if self.certificate is not None and (
+            is_causal is not None or window_size is not None
+        ):
+            eff_causal, eff_win = _validate_flash_attention_mask_against_cert(
+                self.certificate,
+                is_causal=eff_causal,
+                window_size=eff_win,
+                explicit_is_causal=is_causal is not None,
+            )
         left_win, right_win = _resolve_flash_attention_windows(
             is_causal=eff_causal, window_size=eff_win
         )
@@ -5497,6 +5506,128 @@ class CCompiledBF16FlashAttention:
         )
 
 
+def _validate_flash_attention_mask_against_cert(
+    cert: Any,
+    *,
+    is_causal: bool,
+    window_size: int | tuple[int, int] | None,
+    explicit_is_causal: bool = False,
+) -> tuple[bool, int | tuple[int, int] | None]:
+    """Verify caller mask/window arguments against a TCB attention certificate.
+
+    Returns ``(eff_causal, eff_win)`` when the caller's mask/window agrees with
+    ``cert`` (inferring constant parameters when omitted), and refuses any
+    mismatch with :class:`~loopty.verify.tcb_gate.UnsupportedTemplateLowering`.
+    """
+    from loopty.verify.tcb_gate import UnsupportedTemplateLowering
+
+    matched = cert.matched_mask
+    tname = cert.template_name
+    stmt_ref = cert.checked_stmts[0] if cert.checked_stmts else tname
+
+    if matched == "sliding_window":
+        win_val = cert.mask_params.get("window")
+        if isinstance(win_val, int) and win_val >= 1:
+            expected = (win_val - 1, 0)
+            if window_size is None:
+                if explicit_is_causal and not is_causal:
+                    raise UnsupportedTemplateLowering(
+                        f"TCB template gate for {tname!r} matched a sliding_window "
+                        f"mask with window={win_val} (left={expected[0]}, right=0), "
+                        "refusing is_causal=False with window_size=None",
+                        template_name=tname,
+                        stmt_id=stmt_ref,
+                        constraint=f"sliding_window window={win_val}",
+                    )
+                return True, win_val
+            caller_win = _resolve_flash_attention_windows(
+                is_causal=bool(is_causal), window_size=window_size
+            )
+            if caller_win != expected:
+                raise UnsupportedTemplateLowering(
+                    f"TCB template gate for {tname!r} matched sliding_window "
+                    f"window={win_val} (left={expected[0]}, right={expected[1]}), "
+                    f"refusing mismatched caller window_size={window_size!r} "
+                    f"(resolved left={caller_win[0]}, right={caller_win[1]})",
+                    template_name=tname,
+                    stmt_id=stmt_ref,
+                    constraint=(
+                        f"kernel window={win_val} != caller window_size={window_size!r}"
+                    ),
+                )
+            return True, window_size
+        if window_size is None:
+            raise UnsupportedTemplateLowering(
+                f"TCB template gate for {tname!r} matched a sliding_window "
+                f"mask with non-constant window {win_val!r}; pass explicit "
+                "window_size=<int> to compile_c_bf16_flash_attention(...)",
+                template_name=tname,
+                stmt_id=stmt_ref,
+                constraint=f"sliding_window window={win_val!r}",
+            )
+        caller_win = _resolve_flash_attention_windows(
+            is_causal=bool(is_causal), window_size=window_size
+        )
+        if caller_win[0] < 0 or caller_win[1] != 0:
+            raise UnsupportedTemplateLowering(
+                f"TCB template gate for {tname!r} matched a causal sliding_window "
+                f"mask (window={win_val!r}), refusing incompatible "
+                f"window_size={window_size!r} (resolved left={caller_win[0]}, "
+                f"right={caller_win[1]})",
+                template_name=tname,
+                stmt_id=stmt_ref,
+                constraint=f"sliding_window window={win_val!r} vs {window_size!r}",
+            )
+        return True, window_size
+
+    if matched == "causal":
+        if window_size is not None:
+            caller_win = _resolve_flash_attention_windows(
+                is_causal=True if not explicit_is_causal else bool(is_causal),
+                window_size=window_size,
+            )
+            if caller_win != (-1, 0):
+                raise UnsupportedTemplateLowering(
+                    f"TCB template gate for {tname!r} matched causal mask "
+                    "(left=-1, right=0), refusing mismatched caller "
+                    f"window_size={window_size!r} (resolved left={caller_win[0]}, "
+                    f"right={caller_win[1]})",
+                    template_name=tname,
+                    stmt_id=stmt_ref,
+                    constraint=f"causal mask != caller window_size={window_size!r}",
+                )
+        elif explicit_is_causal and not is_causal:
+            raise UnsupportedTemplateLowering(
+                f"TCB template gate for {tname!r} matched causal mask "
+                "(left=-1, right=0), refusing is_causal=False",
+                template_name=tname,
+                stmt_id=stmt_ref,
+                constraint="causal mask != is_causal=False",
+            )
+        return True, None
+
+    if matched == "dense":
+        caller_win = _resolve_flash_attention_windows(
+            is_causal=bool(is_causal), window_size=window_size
+        )
+        if caller_win != (-1, -1):
+            raise UnsupportedTemplateLowering(
+                f"TCB template gate for {tname!r} matched dense mask "
+                "(left=-1, right=-1), refusing mismatched caller "
+                f"is_causal={is_causal!r}, window_size={window_size!r} "
+                f"(resolved left={caller_win[0]}, right={caller_win[1]})",
+                template_name=tname,
+                stmt_id=stmt_ref,
+                constraint=(
+                    f"dense mask != (is_causal={is_causal!r}, "
+                    f"window_size={window_size!r})"
+                ),
+            )
+        return False, None
+
+    return bool(is_causal), window_size
+
+
 def compile_c_bf16_flash_attention(
     *,
     block_r: int = 32,
@@ -5517,17 +5648,24 @@ def compile_c_bf16_flash_attention(
     (``_mm512_dpbf16_ps`` + ``_mm512_cvtne2ps_pbh`` + vectorized minimax
     ``exp2``), AVX2/FMA, and portable C99 fallbacks.
 
-    When ``schedule`` or ``kernel`` is provided, verifies the permanent TCB
-    attention domain contract gate (``dense``, ``causal``, or
-    ``sliding_window``) before lowering and infers mask parameters if not
-    explicitly overridden.
+    When ``schedule`` or ``kernel`` is provided, verifies both the permanent TCB
+    attention domain contract (``dense``, ``causal``, or ``sliding_window``) and
+    the FlashAttention body structure (Q·K dot product, ``exp``/softmax
+    normalization, and V aggregation) before lowering, refusing non-attention
+    kernels or mismatched caller ``window_size``/``is_causal`` overrides with
+    :class:`~loopty.verify.tcb_gate.UnsupportedTemplateLowering` and inferring
+    constant mask parameters if not explicitly supplied. When neither
+    ``schedule`` nor ``kernel`` is provided, compiles the standalone BF16
+    FlashAttention-2 template directly with ``certificate=None``.
     """
     cert = None
     eff_causal = bool(is_causal)
     eff_win = window_size
     target_obj = schedule if schedule is not None else kernel
     if target_obj is not None:
-        from loopty.verify.tcb_gate import verify_template_domain_contract
+        from loopty.verify.tcb_gate import (
+            verify_template_domain_contract,
+        )
 
         knl_name = getattr(
             getattr(target_obj, "term", getattr(target_obj, "_origin", target_obj)),
@@ -5540,14 +5678,14 @@ def compile_c_bf16_flash_attention(
             template_name=tname,
             supported_masks=("dense", "causal", "sliding_window"),
             allow_guards=False,
+            template_kind="flash_attention",
         )
-        if cert.matched_mask == "causal" and not is_causal and window_size is None:
-            eff_causal = True
-        elif cert.matched_mask == "sliding_window" and window_size is None:
-            win_val = cert.mask_params.get("window")
-            if isinstance(win_val, int) and win_val >= 1:
-                eff_causal = True
-                eff_win = win_val
+        eff_causal, eff_win = _validate_flash_attention_mask_against_cert(
+            cert,
+            is_causal=bool(is_causal),
+            window_size=window_size,
+            explicit_is_causal=False,
+        )
     return CCompiledBF16FlashAttention(
         block_r=block_r,
         block_c=block_c,

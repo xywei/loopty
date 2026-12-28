@@ -299,6 +299,7 @@ STEPS: dict[str, Step] = {
         *_each_loop("s.tile_sums({loop}, 4).parallel({loop}.outer)")(x),
     ],
     "reorder": _each_pair("s.reorder({b}, {a})"),
+    "rename": _own("s.rename({a})"),
     "retarget": _each_loop("s.split({loop}, {w}).retarget('opencl').retarget('c')"),
     "ring_buffer": _rings,
     "rewrite": lambda x: [
@@ -411,11 +412,17 @@ _ROUNDS = "its result is approximate; test_approximate_steps compares within a b
 NOT_TRIED: dict[str, str] = {
     **dict.fromkeys(
         (
-            "artifact_facts", "certify", "check_contracts", "cross_check",
-            "distribute_mpi", "enforce_contracts", "example", "explain",
-            "fact_id", "facts", "listing", "precision_report", "profile",
-            "prove_value", "require_buildable", "roofline", "scheduled_facts",
-            "storage_facts", "store", "suggest_optimizations",
+            "arena_plan", "artifact_facts", "audit_conditioning", "build_aot",
+            "certify", "check_contracts", "compile_cuda", "compile_opencl",
+            "compile_wasm", "conditioning_report", "cross_check",
+            "distribute_mpi", "emit_c", "emit_cuda_driver", "enforce_contracts",
+            "example", "explain", "fact_id", "facts", "fit_budget", "listing",
+            "loop", "loop_names", "minimal_order", "overlap_mpi_halo",
+            "precision_report", "profile",
+            "prove_value", "region", "region_lineage", "regions",
+            "require_buildable", "roofline", "scheduled_facts", "show_regions",
+            "storage_facts", "store", "strict_soundness",
+            "suggest_optimizations", "to_aot_spec", "waive", "wasm_arena_layout",
         ),
         _READS,
     ),
@@ -423,6 +430,20 @@ NOT_TRIED: dict[str, str] = {
     **dict.fromkeys(("offset", "quantize", "tabulate"), _ROUNDS),
     "use_tensor_core": "it takes sums of products of bytes, which no generated kernel "
     "has; test_tensor_core.py compares random bytes of every signedness",
+    "apply_preset": "it composes named presets over target-specific schedules; "
+    "test_presets_and_c_cache.py tests every preset end to end",
+    **dict.fromkeys(
+        (
+            "chunk_ragged", "fission", "hoist_invariant", "on_region",
+            "optimize_lir", "parallelize_disjoint", "stage_gather",
+        ),
+        "it operates on LIR regions outside random polyhedral kernels; "
+        "test_lir_schedule.py and test_u2a_unified_kernel_and_regions.py test it",
+    ),
+    **dict.fromkeys(
+        ("equilibrate_edges", "propagate_layouts", "prune_dead_slices"),
+        "it transforms multi-stage schedules; multi-stage test suites check parity",
+    ),
 }
 
 

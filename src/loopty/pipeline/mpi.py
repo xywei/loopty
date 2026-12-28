@@ -1177,29 +1177,36 @@ def _make_ledger_fact(
     statement: str,
     decided_by: str,
     provenance: dict[str, Any],
+    status: Any = None,
+    rests_on: tuple[str, ...] = (),
 ) -> Any:
     try:
         from lanky.ledger import Fact, Status, fact_id
+
+        from loopty.verify.decided import as_decided
     except ImportError:
         return _LocalPartitionFact(
             id=f"{kind}:{owner}:{detail}",
             kind=kind,
             statement=statement,
             term=None,
-            status="DECIDED",
+            status="DECIDED" if status is None else str(status),
             decided_by=decided_by,
             provenance=provenance,
             owner=owner,
         )
-    return Fact(
-        id=fact_id(kind, owner, detail=detail),
-        kind=kind,
-        statement=statement,
-        term=None,
-        status=Status.DECIDED,
-        decided_by=decided_by,
-        provenance=provenance,
-        owner=owner,
+    return as_decided(
+        Fact(
+            id=fact_id(kind, owner, detail=detail),
+            kind=kind,
+            statement=statement,
+            term=None,
+            status=Status.DECIDED if status is None else status,
+            decided_by=decided_by,
+            provenance=provenance,
+            owner=owner,
+            rests_on=rests_on,
+        )
     )
 
 
@@ -1207,11 +1214,17 @@ def verify_mpi_partition(
     partition: DomainPartition | Sequence[RankSubdomain],
     total_size: int | None = None,
     *,
+    axis: int | None = None,
     halo: int | tuple[int, int] | None = None,
     periodic: bool | None = None,
     owner: str = "mpi_partition",
     use_isl: bool = True,
     schedule: Any = None,
+    distributed_inputs: Sequence[str] | None = None,
+    halo_inputs: Sequence[str] | None = None,
+    distributed_outputs: Sequence[str] | None = None,
+    halo_offset_arg: str | None = None,
+    reduce_op: str | None = None,
 ) -> Any:
     """Statically verify MPI rank partition, overlap safety, and ghost completeness.
 
@@ -1223,14 +1236,24 @@ def verify_mpi_partition(
          (proving safe concurrent overlap with non-blocking ``Isend``/``Irecv``).
       4. Every boundary element reads strictly within ``owned U received_ghosts``.
       5. All ghost sends/recvs respect peer ownership and match 1-to-1 by tag.
-      6. If ``schedule`` is supplied, also runs ``facts_for(term, IslOracle())``
-         and asserts ``0 Status.REFUTED``.
+      6. If ``schedule`` is supplied, also runs ``decided_facts(term)`` (0
+         ``Status.REFUTED``) AND verifies kernel reads and loop-carried
+         dependences along the divided axis via
+         :func:`loopty.verify.mpi_halo.check_mpi_halo_soundness`.
 
-    Returns a ``lanky.ledger.Fact`` with ``status == Status.DECIDED``.
+    Returns a :class:`~loopty.verify.decided.DecidedFact` (subclass of
+    ``lanky.ledger.Fact``) with ``status == Status.DECIDED`` when all kernel
+    subscripts along the divided axis are proved within the declared halo (or
+    when no ``schedule`` is supplied), or ``status == Status.ASSUMED``
+    (``outcome == Outcome.UNDECIDED``, ``cause == Cause.NOT_AFFINE``) when a
+    kernel read subscript along the divided axis is non-affine.
     """
     if isinstance(partition, DomainPartition):
         subdomains = partition.subdomains
         n = partition.total_size if total_size is None else total_size
+        eff_axis = (
+            partition.axis if axis is None else _require_int(axis, "axis", minimum=0)
+        )
         h_tuple = partition.halo if halo is None else _normalize_halo(halo)
         is_periodic = partition.periodic if periodic is None else bool(periodic)
     else:
@@ -1240,6 +1263,7 @@ def verify_mpi_partition(
                 "total_size is required when verifying raw RankSubdomain sequences"
             )
         n = _require_int(total_size, "total_size", minimum=0)
+        eff_axis = 0 if axis is None else _require_int(axis, "axis", minimum=0)
         h_tuple = (0, 0) if halo is None else _normalize_halo(halo)
         is_periodic = False if periodic is None else bool(periodic)
 
@@ -1258,9 +1282,15 @@ def verify_mpi_partition(
 
     kernel_refuted = 0
     kernel_decided = 0
+    halo_res = None
+    fact_status: Any = None
+    fact_rests_on: tuple[str, ...] = ()
+    extra_prov: dict[str, Any] = {}
     if schedule is not None:
         from lanky.ledger import Status
 
+        from loopty.verify.decided import CAUSE, Cause
+        from loopty.verify.mpi_halo import check_mpi_halo_soundness
         from loopty.verify.typing import decided_facts
 
         term = getattr(schedule, "_term", getattr(schedule, "term", schedule))
@@ -1274,19 +1304,72 @@ def verify_mpi_partition(
                 f"schedule kernel has {kernel_refuted} REFUTED ISL fact(s): {msgs}"
             )
 
+        halo_res = check_mpi_halo_soundness(
+            schedule,
+            axes=(eff_axis,),
+            halos=(h_tuple,),
+            periodics=(is_periodic,),
+            owner=owner,
+            distributed_inputs=distributed_inputs,
+            halo_inputs=halo_inputs,
+            distributed_outputs=distributed_outputs,
+            halo_offset_arg=halo_offset_arg,
+            reduce_op=reduce_op,
+        )
+        if halo_res is not None:
+            if halo_res.is_refuted:
+                raise MPIPartitionError(halo_res.refusal_message())
+            if halo_res.is_undecided:
+                fact_status = Status.ASSUMED
+                fact_rests_on = (halo_res.primary_fact.id,)
+                extra_prov.update(
+                    {
+                        CAUSE: Cause.NOT_AFFINE.value,
+                        "reason": halo_res.primary_fact.provenance.get("reason", ""),
+                        "halo_sufficiency": "assumed",
+                        "halo_fact_id": halo_res.primary_fact.id,
+                        "carried_dependence": False,
+                        "non_affine_reads": halo_res.primary_fact.provenance.get(
+                            "non_affine_reads", ()
+                        ),
+                    }
+                )
+            else:
+                fact_status = Status.DECIDED
+                fact_rests_on = (halo_res.primary_fact.id,)
+                extra_prov.update(
+                    {
+                        "halo_sufficiency": "proved",
+                        "halo_fact_id": halo_res.primary_fact.id,
+                        "required_halo": halo_res.required_halos[0],
+                        "carried_dependence": False,
+                    }
+                )
+
     verifier = "isl" if used_isl else "interval_arithmetic"
+    is_assumed = halo_res is not None and halo_res.is_undecided
+    stmt_text = (
+        f"{owner}: {len(subdomains)} MPI rank(s) bijectively partition "
+        f"[0, {n}) with halo {h_tuple} along axis {eff_axis} assumed sufficient "
+        "(non-affine kernel subscript)"
+        if is_assumed
+        else (
+            f"{owner}: {len(subdomains)} MPI rank(s) bijectively partition "
+            f"[0, {n}) with safe interior/comm overlap and complete ghost coverage"
+        )
+    )
     return _make_ledger_fact(
         kind="mpi-domain-partition",
         owner=owner,
         detail=f"N={n}:P={len(subdomains)}:halo={h_tuple}:per={int(is_periodic)}",
-        statement=(
-            f"{owner}: {len(subdomains)} MPI rank(s) bijectively partition "
-            f"[0, {n}) with safe interior/comm overlap and complete ghost coverage"
-        ),
-        decided_by=verifier,
+        statement=stmt_text,
+        decided_by="" if is_assumed else verifier,
+        status=fact_status,
+        rests_on=fact_rests_on,
         provenance={
             "total_size": n,
             "comm_size": len(subdomains),
+            "axis": eff_axis,
             "halo": h_tuple,
             "periodic": is_periodic,
             "verifier": verifier,
@@ -1296,6 +1379,7 @@ def verify_mpi_partition(
             "boundary_ghost_complete": True,
             "kernel_facts_decided": kernel_decided,
             "kernel_facts_refuted": kernel_refuted,
+            **extra_prov,
         },
     )
 
@@ -2406,6 +2490,7 @@ class DistributedMPISchedule:
         backend: str = "native_c",
         compile_kwargs: Mapping[str, Any] | None = None,
         use_isl: bool = True,
+        strict_soundness: bool | None = None,
     ) -> None:
         self._schedule = schedule
         self._axis = _require_int(axis, "axis", minimum=0)
@@ -2425,9 +2510,37 @@ class DistributedMPISchedule:
         self._backend = backend
         self._compile_kwargs = dict(compile_kwargs or {})
         self._use_isl = bool(use_isl)
+        self._strict_soundness: bool | None = (
+            bool(strict_soundness)
+            if strict_soundness is not None
+            else getattr(schedule, "_strict_soundness", None)
+        )
+        self._waivers: dict[str, str] = dict(getattr(schedule, "_waivers", None) or {})
         self._compiled_runner: Callable[..., Any] | None = None
         self._compile_lock = threading.Lock()
         self._last_stats: MPIRunStats | None = None
+        self._halo_check: Any = None
+        if (
+            getattr(schedule, "_term", None) is not None
+            or getattr(schedule, "term", None) is not None
+            or hasattr(schedule, "trace")
+        ):
+            from loopty.verify.mpi_halo import check_mpi_halo_soundness
+
+            self._halo_check = check_mpi_halo_soundness(
+                schedule,
+                axes=(self._axis,),
+                halos=(self._halo,),
+                periodics=(self._periodic,),
+                owner=self._owner_name(),
+                distributed_inputs=self._distributed_inputs,
+                halo_inputs=self._halo_inputs,
+                distributed_outputs=self._distributed_outputs,
+                halo_offset_arg=self._halo_offset_arg,
+                reduce_op=self._reduce_op,
+            )
+            if self._halo_check is not None and self._halo_check.is_refuted:
+                raise MPIPartitionError(self._halo_check.refusal_message())
 
     @property
     def schedule(self) -> Any:
@@ -2453,8 +2566,74 @@ class DistributedMPISchedule:
     def last_stats(self) -> MPIRunStats | None:
         return self._last_stats
 
-    def compiled(self) -> Callable[..., Any]:
-        """Compile (once, thread-safely) and return the local kernel runner."""
+    @property
+    def halo_check(self) -> Any:
+        """Static halo-width and carried-dependence analysis result (or ``None``)."""
+        return self._halo_check
+
+    @property
+    def halo_fact(self) -> Any:
+        """The :class:`~loopty.verify.decided.DecidedFact` for halo sufficiency."""
+        return (
+            self._halo_check.primary_fact if self._halo_check is not None else None
+        )
+
+    def _clone_meta(self) -> DistributedMPISchedule:
+        out = DistributedMPISchedule.__new__(DistributedMPISchedule)
+        out._schedule = self._schedule
+        out._axis = self._axis
+        out._halo = self._halo
+        out._periodic = self._periodic
+        out._distributed_inputs = self._distributed_inputs
+        out._halo_inputs = self._halo_inputs
+        out._distributed_outputs = self._distributed_outputs
+        out._halo_offset_arg = self._halo_offset_arg
+        out._reduce_op = self._reduce_op
+        out._backend = self._backend
+        out._compile_kwargs = dict(self._compile_kwargs)
+        out._use_isl = self._use_isl
+        out._strict_soundness = self._strict_soundness
+        out._waivers = dict(self._waivers)
+        out._compiled_runner = self._compiled_runner
+        out._compile_lock = threading.Lock()
+        out._last_stats = None
+        out._halo_check = self._halo_check
+        return out
+
+    def strict_soundness(self, enabled: bool = True) -> DistributedMPISchedule:
+        """Return a copy that refuses (or allows) unwaived undecided halo facts."""
+        out = self._clone_meta()
+        out._strict_soundness = bool(enabled)
+        return out
+
+    def waive(self, name: str, *, reason: str) -> DistributedMPISchedule:
+        """Return a copy waiving undecided halo fact ``name`` with ``reason``."""
+        from loopty.verify.decided import waive as _validate_waive
+
+        _validate_waive(name, reason=reason)
+        out = self._clone_meta()
+        out._waivers[name] = reason
+        return out
+
+    def _enforce_halo_basis(self, *, strict_soundness: bool | None = None) -> Any:
+        if self._halo_check is None:
+            return None
+        from loopty.verify.mpi_halo import enforce_mpi_halo_basis
+
+        eff_strict = (
+            self._strict_soundness
+            if strict_soundness is None
+            else bool(strict_soundness)
+        )
+        return enforce_mpi_halo_basis(
+            self._halo_check,
+            schedule=self._schedule,
+            extra_waivers=self._waivers,
+            strict_soundness=eff_strict,
+            error_cls=MPIPartitionError,
+        )
+
+    def _compile_runner_unchecked(self) -> Callable[..., Any]:
         if self._compiled_runner is None:
             with self._compile_lock:
                 if self._compiled_runner is None:
@@ -2462,6 +2641,13 @@ class DistributedMPISchedule:
                         self._schedule, self._backend, self._compile_kwargs
                     )
         return self._compiled_runner
+
+    def compiled(
+        self, *, strict_soundness: bool | None = None
+    ) -> Callable[..., Any]:
+        """Compile (once, thread-safely) and return the local kernel runner."""
+        self._enforce_halo_basis(strict_soundness=strict_soundness)
+        return self._compile_runner_unchecked()
 
     def partition(
         self,
@@ -2498,9 +2684,15 @@ class DistributedMPISchedule:
         )
         return verify_mpi_partition(
             part,
+            axis=self._axis,
             owner=self._owner_name(),
             use_isl=self._use_isl if use_isl is None else bool(use_isl),
             schedule=self._schedule if verify_kernel_facts else None,
+            distributed_inputs=self._distributed_inputs,
+            halo_inputs=self._halo_inputs,
+            distributed_outputs=self._distributed_outputs,
+            halo_offset_arg=self._halo_offset_arg,
+            reduce_op=self._reduce_op,
         )
 
     def _owner_name(self) -> str:
@@ -2546,6 +2738,8 @@ class DistributedMPISchedule:
         fixed_kwargs: Mapping[str, Any] | None = None,
         partition: DomainPartition | None = None,
         overlap: bool = True,
+        strict_soundness: bool | None = None,
+        _halo_checked: bool = False,
     ) -> tuple[dict[str, np.ndarray], MPIRunStats]:
         """Run the 3-stage overlapped MPI pipeline on ``comm.rank``.
 
@@ -2558,6 +2752,8 @@ class DistributedMPISchedule:
         """
         import numpy as np
 
+        if not _halo_checked:
+            self._enforce_halo_basis(strict_soundness=strict_soundness)
         t_total0 = time.perf_counter()
         adapter = auto_comm(comm)
         fixed = dict(fixed_kwargs or {})
@@ -2572,7 +2768,7 @@ class DistributedMPISchedule:
         sub = part.for_rank(adapter.rank)
         ax = self._axis
         h_lo, h_hi = self._halo
-        runner = self.compiled()
+        runner = self._compile_runner_unchecked()
 
         # Classify distributed vs replicated inputs.
         dist_in_names: list[str] = []
@@ -2910,7 +3106,7 @@ class DistributedMPISchedule:
         t_total0 = time.perf_counter()
         adapter = auto_comm(comm)
         rh = plan.for_rank(adapter.rank)
-        runner = self.compiled()
+        runner = self._compile_runner_unchecked()
         idx_dt = np.int32 if index_dtype is None else np.dtype(index_dtype)
         edges = dict(edge_arrays or {})
         fixed = dict(fixed_kwargs or {})
@@ -3050,6 +3246,7 @@ class DistributedMPISchedule:
         fixed_kwargs: Mapping[str, Any] | None = None,
         simulated_latency_s: float = 0.0,
         overlap: bool = True,
+        strict_soundness: bool | None = None,
     ) -> tuple[dict[str, np.ndarray], list[MPIRunStats]]:
         """Scatter global arrays, run concurrently on ``LoopbackMPIComm``, and gather.
 
@@ -3059,6 +3256,7 @@ class DistributedMPISchedule:
         """
         import numpy as np
 
+        self._enforce_halo_basis(strict_soundness=strict_soundness)
         ax = self._axis
         candidates = (
             self._distributed_inputs
@@ -3078,7 +3276,7 @@ class DistributedMPISchedule:
 
         part = self.partition(n_global, comm_size, rank_splits=rank_splits)
         # Pre-compile once before spawning threads so all ranks share one binary.
-        self.compiled()
+        self._compile_runner_unchecked()
 
         dist_in_set = (
             set(self._distributed_inputs)
@@ -3124,6 +3322,7 @@ class DistributedMPISchedule:
                 partition=part,
                 fixed_kwargs=fixed_kwargs,
                 overlap=overlap,
+                _halo_checked=True,
             )
 
         per_rank = LoopbackMPIComm.run_world(
@@ -3164,8 +3363,11 @@ class DistributedMPISchedule:
         dtype: str = "double",
         embed_kernel: bool = False,
         irregular_csr: bool = False,
+        strict_soundness: bool | None = None,
     ) -> str:
         """Emit a standalone C99 + MPI 3-stage overlapped driver for this schedule."""
+        if not irregular_csr:
+            self._enforce_halo_basis(strict_soundness=strict_soundness)
         return emit_mpi_halo_driver_c(
             self._schedule,
             halo=self._halo,
@@ -3476,6 +3678,45 @@ def emit_mpi_halo_driver_c(
     text = "\n".join(lines)
     text = text.replace("    int64_t row_width\n\n)", "    int64_t row_width\n)")
     return text + "\n"
+
+
+# }}}
+
+
+# {{{ Thin lazy re-exports from sibling module loopty.pipeline.mpi_nd
+
+_MPI_ND_REEXPORTS = frozenset(
+    {
+        "BoxND",
+        "CartesianProcessGrid",
+        "DistributedReduction",
+        "DomainDecompositionND",
+        "HaloExchangeND",
+        "HaloTransferND",
+        "InProcessMPIComm",
+        "LocalCopyND",
+        "MPI4PyCommAdapter",
+        "MPIRunStatsND",
+        "PendingHaloExchangeND",
+        "RankSubdomainND",
+        "allgather_nd",
+        "allreduce_nd",
+        "emit_mpi_nd_halo_driver_c",
+        "overlap_nd_halo",
+        "verify_partition_nd",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _MPI_ND_REEXPORTS:
+        import importlib
+
+        mod = importlib.import_module("loopty.pipeline.mpi_nd")
+        value = getattr(mod, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # }}}

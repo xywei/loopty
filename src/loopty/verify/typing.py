@@ -4047,6 +4047,23 @@ def _argument_fact(
                 owner=owner,
                 rests_on=_by_type_rests_on([(value,)], types, sorts, layouts),
             )
+    elif natural and isinstance(value, prim.Variable) and value.name in types:
+        vsort = types[value.name]
+        vbase = vsort.base if isinstance(vsort, Refined) else vsort
+        if getattr(vbase, "name", None) == "Nat" or isinstance(vbase, FinType):
+            reason = f"{value.name} has declared type {vbase}"
+            return Fact(
+                id=identifier,
+                kind="argument",
+                statement=f"{passed} by type ({reason})",
+                term=None,
+                status=Status.DECIDED,
+                decided_by="type",
+                provenance={**common, "rule": "index type", "reason": reason},
+                where=call.where,
+                owner=owner,
+                rests_on=_by_type_rests_on([(value,)], types, sorts, layouts),
+            )
     if call.unknown:
         return assumed(call.unknown)
     try:

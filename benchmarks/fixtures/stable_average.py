@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """stable average · Average measurements without overflowing the weights.
 
 Run python stable_average.py with Loopty, Lanky and NumPy.
@@ -12,7 +13,7 @@ import argparse
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, Scratch, kernel, reduce_sum, running_max
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum, running_max
 from loopty.math import exp
 
 
@@ -26,8 +27,8 @@ def average(
     energy: Arr[Fin[m], Fin[n], Real],
     value: Arr[Fin[n], Real],
     mean: Arr[Fin[m], Real],
-    score: Scratch[Fin[m], Fin[n], Real],
 ):
+    score: Arr[Fin[m], Fin[n], Real]
     for i, j in score.dom:
         score[i, j] = -energy[i, j]
     for i in mean.dom:

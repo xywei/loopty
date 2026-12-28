@@ -53,7 +53,6 @@ from loopty import (
     Fin,
     IllegalCast,
     Schedule,
-    Scratch,
     Where,
     kernel,
     launch_plan,
@@ -86,10 +85,10 @@ def dense(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], Number],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """Every query sees every key."""
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[n], Number]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -107,13 +106,13 @@ def causal(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Scratch[
-        Where[b : Fin[nb], h : Fin[GROUP * nkv], i : Fin[n], j : Fin[n], j <= i],
-        Number,
-    ],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
 ):
     """A query sees the keys up to its own position."""
+    s: Arr[
+        Where[b : Fin[nb], h : Fin[GROUP * nkv], i : Fin[n], j : Fin[n], j <= i],
+        Number,
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -131,7 +130,11 @@ def sliding_window(
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
+):
+    """A query sees the last WINDOW keys up to its own position, as gpt-oss's
+    window layers do."""
+    s: Arr[
         Where[
             b : Fin[nb],
             h : Fin[GROUP * nkv],
@@ -141,11 +144,7 @@ def sliding_window(
             j <= i,
         ],
         Number,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], Number],
-):
-    """A query sees the last WINDOW keys up to its own position, as gpt-oss's
-    window layers do."""
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -163,10 +162,10 @@ def decode(
     v: Arr[Fin[nb], Fin[nkv], Fin[nk], Fin[d], Number],
     sink: Arr[Fin[GROUP * nkv], Number],
     scale: Number,
-    s: Scratch[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], Number],
     o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[d], Number],
 ):
     """Autoregressive decode attention: ``nq`` queries against ``nk`` KV tokens."""
+    s: Arr[Fin[nb], Fin[GROUP * nkv], Fin[nq], Fin[nk], Number]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]

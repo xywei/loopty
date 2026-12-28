@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Tests for Loopty's WebAssembly + SIMD128 backend, workerd export, and Edge-LLM."""
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ from loopty import (
     Fin,
     Real,
     Schedule,
-    Scratch,
     WasmCompiled,
     WasmModule,
     compile_wasm,
@@ -80,9 +80,9 @@ def rmsnorm_k(
     w: Arr[N, np.float32],
     inv_n: np.float32,
     eps: np.float32,
-    scale: Scratch[Fin[1], np.float32],
     out: Arr[N, np.float32],
 ):
+    scale: Arr[Fin[1], np.float32]
     for k in scale.dom:
         scale[k] = np.float32(1.0) / sqrt(
             reduce_sum(x[j] * x[j] for j in x.dom) * inv_n + eps
@@ -1041,3 +1041,31 @@ def test_wasm_gen45_relaxed_dot_i32_entry_glue_and_prefill(tmp_path: Path) -> No
     dots64 = np.sum(q_s64 * xq64[None, :, :].astype(np.int32), axis=-1)
     ref_g64 = np.sum(w_sc64 * xs64[None, :] * dots64, axis=-1).astype(np.float32)
     np.testing.assert_allclose(out_g64, ref_g64, rtol=1e-4, atol=1e-4)
+
+
+def test_wasm_dot_idioms_handle_mid_expression_lane_var_and_unsimplified_products():
+    """Dot/4-row fusion handles loopy-main index ordering and products (#849)."""
+    from loopty.backends.wasm.simd128 import _index_offset, _lower_dot_idioms_core
+
+    # loopy main emits ``128 * b + j + 32`` (with ``+ j`` before the trailing offset)
+    # and unsimplified products like ``4 * m4 * 2`` and ``16 * 3``.
+    assert _index_offset("4 * m4 * 2 + 4 * t", "4 * m4 * 2 + 4 * t + 3") == 3
+    assert _index_offset("64 * nb * t + 64 * b", "64 * nb * t + 64 * b + 16 * 3") == 48
+
+    snippet = (
+        "    acc_j = 0;\n"
+        "    for (int32_t j = 0; j <= 31; ++j)\n"
+        "      acc_j = acc_j + (0 + w_q[128 * nb * t + 128 * b + j + 32]) * "
+        "(0 + x_q[128 * b + j + 32]);\n"
+        "    acc_k = 0;\n"
+        "    for (int32_t k = 0; k <= 15; ++k)\n"
+        "      acc_k = acc_k + ((0 + (uint8_t) (w_q4[64 * nb * t + 64 * b + k + 16]"
+        " & 15)) * (0 + x_q[128 * b + k + 32]) + (0 + loopty_rshift_uint8("
+        "w_q4[64 * nb * t + 64 * b + k + 16], 4)) * "
+        "(0 + x_q[128 * b + k + 48]));\n"
+    )
+    lowered = _lower_dot_idioms_core(snippet)
+    assert "loopty_wasm_dot_i8_32(" in lowered
+    assert "loopty_wasm_dot_u4_i8_32(" in lowered
+    assert "for (int32_t j" not in lowered
+    assert "for (int32_t k" not in lowered

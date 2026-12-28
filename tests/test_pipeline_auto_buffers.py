@@ -8,25 +8,19 @@ import warnings
 import numpy as np
 import pytest
 
-from loopty import (
-    Arr,
-    Dim,
-    Pipeline,
-    Schedule,
-    Stage,
-    compile_pipeline,
-    dims,
-    emit_pipeline_c,
-    kernel,
-    pipeline_from_program,
-    program,
-    reduce_sum,
-)
+from loopty import Arr, Dim, Schedule, dims, kernel, reduce_sum
 from loopty.backends.wasm import detect_wasm_toolchain
 from loopty.pipeline import (
     BufferSpec,
     emit_wasm_pipeline_driver,
     plan_wasm_arena,
+)
+from loopty.pipeline.arena import (
+    Pipeline,
+    Stage,
+    compile_pipeline,
+    emit_pipeline_c,
+    pipeline_from_program,
 )
 from loopty.pipeline.blocks import encoder_stack
 
@@ -429,7 +423,7 @@ def test_pipeline_from_program_emits_zero_deprecation_warnings() -> None:
             "ignore", category=DeprecationWarning, module=r"^loopy\."
         )
 
-        @program
+        @kernel
         def two_step(x, b, out):
             tmp = Arr.zeros_like(x)
             _scale_f32(x, np.float32(2.0), tmp)

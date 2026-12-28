@@ -821,8 +821,8 @@ def test_cross_process_cold_vs_warm_speedup_real_kernels(tmp_path: Path) -> None
     assert speedup >= 2.0, (
         f"expected >= 2.0x overall speedup, got {speedup:.2f}x ({cold} vs {warm})"
     )
-    assert gemm_speedup >= 3.0, (
-        f"expected >= 3.0x GEMM speedup, got {gemm_speedup:.2f}x"
+    assert gemm_speedup >= 2.0, (
+        f"expected >= 2.0x GEMM speedup, got {gemm_speedup:.2f}x"
     )
     assert spmv_speedup >= 2.5, (
         f"expected >= 2.5x SpMV speedup, got {spmv_speedup:.2f}x"

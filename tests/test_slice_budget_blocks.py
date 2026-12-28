@@ -10,20 +10,16 @@ import pytest
 from lanky.ledger import Status
 
 import loopty
-from loopty import (
-    Arr,
-    Dim,
+from loopty import Arr, Dim, SliceReport, kernel, reduce_sum
+from loopty.perf.budget import BudgetPlan, fit_budget
+from loopty.pipeline import BufferSpec, SliceRef
+from loopty.pipeline.arena import (
     LoopStage,
     Pipeline,
-    SliceReport,
     Stage,
     compile_pipeline,
     emit_pipeline_c,
-    kernel,
-    reduce_sum,
 )
-from loopty.perf.budget import BudgetPlan, fit_budget
-from loopty.pipeline import BufferSpec, SliceRef
 from loopty.pipeline.blocks import (
     attention_block,
     encoder_stack,

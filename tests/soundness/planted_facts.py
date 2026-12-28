@@ -161,12 +161,53 @@ def _chunks(wrong: bool) -> list:
     return [verify_partition([ChunkSpec(0, 0, 40), ChunkSpec(1, middle, 70)], 70)]
 
 
+def _mpi_halo(wrong: bool) -> list:
+    from loopty import Schedule
+    from loopty.verify.mpi_halo import check_mpi_halo_soundness
+
+    knl = load(
+        "@kernel\n"
+        "def stencil(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
+        "    for i in y.dom:\n"
+        "        if (i >= 2) & (i + 2 < n):\n"
+        "            y[i] = x[i - 2] + x[i] + x[i + 2]\n"
+        "        else:\n"
+        "            y[i] = x[i]\n"
+    )
+    halo = (1, 1) if wrong else (2, 2)
+    res = check_mpi_halo_soundness(
+        Schedule(knl),
+        axes=(0,),
+        halos=(halo,),
+        periodics=(False,),
+        owner="mpi:stencil",
+    )
+    assert res is not None
+    return [res.primary_fact]
+
+
 def _mpi_domain_partition(wrong: bool) -> list:
     from loopty.pipeline.mpi import compute_halo_regions
 
     middle = 8 if wrong else 10
     part = compute_halo_regions(20, 2, halo=(1, 1), rank_splits=[(0, 10), (middle, 20)])
     return [part.fact]
+
+
+def _mpi_nd_domain_partition(wrong: bool) -> list:
+    from loopty.pipeline.mpi_nd import (
+        CartesianProcessGrid,
+        DomainDecompositionND,
+    )
+
+    middle = 6 if wrong else 8
+    decomp = DomainDecompositionND(
+        (16, 16),
+        CartesianProcessGrid((2, 2)),
+        halo=1,
+        axis_splits=[[(0, 8), (middle, 16)], [(0, 8), (8, 16)]],
+    )
+    return [decomp.fact]
 
 
 def _mpi_csr_halo_partition(wrong: bool) -> list:
@@ -458,6 +499,8 @@ PLANTED: dict[str, Case] = {
     "monotone": _of_step("affine"),
     "mpi-csr-halo-partition": _mpi_csr_halo_partition,
     "mpi-domain-partition": _mpi_domain_partition,
+    "mpi-halo": _mpi_halo,
+    "mpi-nd-domain-partition": _mpi_nd_domain_partition,
     "no-clobber": _of_step("contract"),
     "nonempty": _of_kernel(
         "n", "i", "for i in Fin[n]:", "    y[i] = reduce_max(x[j] for j in Fin[@@])",
@@ -573,6 +616,9 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     "rounding-bound":
         "assumed from a paper, or worked out from the numbers of a polynomial that "
         "loopty made; test_approx_calls changes those numbers",
+    "argument-error-bound":
+        "worked out from exact Lipschitz bounds on the domain and caller arg_error; "
+        "test_approx_calls checks that excessive or negative arg_error is refused",
     "derive-bound":
         "intervals decide it for a function loopty knows; for a caller's function it "
         "is tested or assumed, so nothing a caller gives makes a decided one false",
@@ -605,7 +651,7 @@ NOTHING_TO_REFUTE: dict[str, str] = {
 UNREAD: dict[str, tuple[str, ...]] = {
     "derive/structured.py:_build_evidence": ("derive.exact", "derive.accuracyrescue"),
     "ir/kernel.py:_decided": (),
-    "ir/kernel.py:_postcondition": (),
+    "ir/kernel.py:_composition_postcondition": (),
     "ir/layout.py:_make_facts": (
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
     "verify/reals.py:cited_over_the_reals": (),

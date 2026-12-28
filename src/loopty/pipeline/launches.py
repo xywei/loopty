@@ -27,6 +27,7 @@ from loopty.backends.lower import (
     InKernelOpenCLTarget,
     LaunchWithoutConditionals,
 )
+from loopty.backends.protocol import get_target_caps
 from loopty.ir.handles import Array, Call, _call_statements
 from loopty.ir.term import ArrType, Reduction, Term
 from loopty.schedule import Schedule
@@ -1352,7 +1353,7 @@ def _has_loop_transforms(s: Schedule) -> bool:
 
 
 def _partition(s, unit, cuts):
-    if s.target not in ("opencl", "cuda") or _has_loop_transforms(s):
+    if not get_target_caps(s.target).is_gpu or _has_loop_transforms(s):
         raise ValueError(
             "cut an original OpenCL or CUDA schedule before loop transforms"
         )
@@ -1497,7 +1498,7 @@ def _build_scheduled_plan(
     from loopty.verify.execution_evidence import _linearized
     from loopty.verify.refusal import naming_the_fix
 
-    if schedule.target not in ("opencl", "cuda") or _has_loop_transforms(schedule):
+    if not get_target_caps(schedule.target).is_gpu or _has_loop_transforms(schedule):
         raise ValueError(
             "cut an original OpenCL or CUDA schedule before loop transforms"
         )
@@ -1586,7 +1587,7 @@ def launch_plan(
     cuts = after if isinstance(after, tuple) else (after,)
     if (
         not cuts
-        and schedule.target in ("opencl", "cuda")
+        and get_target_caps(schedule.target).is_gpu
         and not _has_loop_transforms(schedule)
     ):
         split_red = schedule.__dict__.get("_split_reduce")
@@ -1628,7 +1629,9 @@ def launch_plan(
     expected = None
     if cuts:
         unit, expected = _partition(schedule, unit, cuts)
-    physical = _off_the_stack(unit, term)[0] if target == "c" else unit
+    physical = (
+        _off_the_stack(unit, term)[0] if get_target_caps(target).host_callable else unit
+    )
     with naming_the_fix(lowering):
         linear = _linearized(physical)
         launches = tuple(_launches(linear.default_entrypoint))

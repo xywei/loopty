@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """``examples/attention.py``: attention with sinks, its derived loop, its ledger.
 
 The kernels compute in single precision and are compared with attention in
@@ -40,7 +41,7 @@ import pytest
 pytest.importorskip("loopy")
 
 from conftest import close_lean  # noqa: E402
-from loopty import Arr, Fin, Scratch, Where, kernel, reduce_sum  # noqa: E402
+from loopty import Arr, Fin, Where, kernel, reduce_sum  # noqa: E402
 from loopty.math import exp  # noqa: E402
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -55,7 +56,10 @@ def causal_softmax(
     k: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     v: Arr[Fin[nb], Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[
+    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
+):
+    """Causal attention with no sink: the softmax as most models have it."""
+    s: Arr[
         Where[
             b : Fin[nb],  # noqa: F821
             h : Fin[GROUP * nkv],  # noqa: F821
@@ -64,10 +68,7 @@ def causal_softmax(
             j <= i,  # noqa: F821
         ],
         np.float32,
-    ],
-    o: Arr[Fin[nb], Fin[GROUP * nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
-):
-    """Causal attention with no sink: the softmax as most models have it."""
+    ]
     for b, h, i, j in s.dom:
         s[b, h, i, j] = scale * reduce_sum(
             q[b, h, i, e] * k[b, h // GROUP, j, e] for e in q.dom[b, h, i]
@@ -357,10 +358,10 @@ def decode(
     v: Arr[Fin[nkv], Fin[n], Fin[d], np.float32],  # noqa: F821
     sink: Arr[Fin[GROUP * nkv], np.float32],  # noqa: F821
     scale: np.float32,
-    s: Scratch[Fin[GROUP * nkv], Fin[n], np.float32],  # noqa: F821
     o: Arr[Fin[GROUP * nkv], Fin[d], np.float32],  # noqa: F821
 ):
     """One new query row per head against every cached key: a decode step."""
+    s: Arr[Fin[GROUP * nkv], Fin[n], np.float32]  # noqa: F821
     for h, j in s.dom:
         s[h, j] = scale * reduce_sum(q[h, e] * k[h // GROUP, j, e] for e in q.dom[h])
     for h, e in o.dom:
@@ -702,10 +703,10 @@ def test_the_derivation_rows_are_proved_with_mathlib(attention, lean):
 @kernel
 def stale(
     x: Arr[Fin[n], np.float32],  # noqa: F821
-    t: Scratch[Fin[n], np.float32],  # noqa: F821
     y: Arr[Fin[n], np.float32],  # noqa: F821
 ):
     """t read before it is written: a scratch holds nothing when the kernel starts."""
+    t: Arr[Fin[n], np.float32]  # noqa: F821
     for i in y.dom:
         y[i] = t[i] + x[i]
     for i in t.dom:

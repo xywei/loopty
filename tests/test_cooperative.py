@@ -10,7 +10,7 @@ from lanky.ledger import Status
 from lanky.prelude import Real
 from loopy.schedule import Barrier
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel
 from loopty.backends.executor import emit_code
 from loopty.schedule.storage import UnsupportedStoragePlan
 from loopty.stdlib.transforms import compose
@@ -36,7 +36,7 @@ def consume(
         y[i, t] = buf[i, 7 - t]
 
 
-@program
+@kernel
 def reverse_rows(x, y):
     buf = Arr.zeros_like(x)
     fill(x, buf)

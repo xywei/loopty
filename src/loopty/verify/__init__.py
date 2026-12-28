@@ -11,6 +11,7 @@ _SUBMODULES = frozenset(
         "array_witness",
         "artifact",
         "backend_evidence",
+        "c_readback",
         "claim_bounds",
         "contracts",
         "cooperative",
@@ -58,9 +59,12 @@ _SUBMODULES = frozenset(
 )
 
 _LAZY_EXPORTS: dict[str, str] = {
+    "CReadbackReport": "loopty.verify.c_readback",
     "ConditioningReport": "loopty.verify.precision",
     "check_conditioning": "loopty.verify.precision",
     "check_sparse_pack": "loopty.verify.precision",
+    "parse_c99_kernel": "loopty.verify.c_readback",
+    "verify_c_readback": "loopty.verify.c_readback",
 }
 
 __all__ = sorted({*_SUBMODULES, *_LAZY_EXPORTS})
@@ -81,6 +85,15 @@ def __getattr__(name: str) -> Any:
 
 
 if TYPE_CHECKING:
+    from loopty.verify.c_readback import (
+        CReadbackReport as CReadbackReport,
+    )
+    from loopty.verify.c_readback import (
+        parse_c99_kernel as parse_c99_kernel,
+    )
+    from loopty.verify.c_readback import (
+        verify_c_readback as verify_c_readback,
+    )
     from loopty.verify.precision import (
         ConditioningReport as ConditioningReport,
     )

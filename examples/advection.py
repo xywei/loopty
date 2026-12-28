@@ -136,7 +136,7 @@ import numpy as np
 from lanky import claim, condition
 from lanky.prelude import Fn, Nat, Real
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel, reduce_sum
 
 #: The order of the demo: four Gauss-Lobatto-Legendre nodes per axis.
 ORDER = 3
@@ -600,7 +600,7 @@ def weak_rhs(
         )
 
 
-@program
+@kernel
 def advection_rhs(u, G, v, normal, sJ, invJ, nbr, inside, outside, D, L, rhs):
     """grudge's ``WeakAdvectionOperator.operator``, from grudge's own geometry."""
     nodes = D.dom.size
@@ -614,7 +614,7 @@ def advection_rhs(u, G, v, normal, sJ, invJ, nbr, inside, outside, D, L, rhs):
     lift(L, invJ, flux, rhs)
 
 
-@program
+@kernel
 def folded_rhs(u, V, invJ, nbr, inside, outside, vn, D, L, rhs):
     """The same, the velocity folded into ``V`` and ``vn`` once per mesh."""
     flux = Arr.zeros_like(vn)
@@ -649,7 +649,7 @@ derived = Schedule(weak_rhs).rewrite(
 )
 
 
-@program
+@kernel
 def surface(u, nbr, inside, outside, vn, L, invJ, rhs):
     """libParanumal's second launch: the fluxes, and the lift into the volume term."""
     flux = Arr.zeros_like(vn)
@@ -657,7 +657,7 @@ def surface(u, nbr, inside, outside, vn, L, invJ, rhs):
     lift(L, invJ, flux, rhs)
 
 
-@program
+@kernel
 def volume_and_lift(D, V, invJ, u, L, flux, rhs):
     """The other split's second launch: the volume term and the lift."""
     volume(D, V, invJ, u, rhs)

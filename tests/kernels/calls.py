@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from lanky.prelude import Fn, Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel, layout, program, reduce_sum, table
+from loopty import Arr, Fin, Schedule, kernel, layout, reduce_sum, table
 
 #: The 3-point rule on the reference triangle, and the P1 basis at its points.
 W = table([1 / 6, 1 / 6, 1 / 6])
@@ -220,7 +220,7 @@ def row_divergences(f: Arr[Fin[m], Fin[n], Real], rhs: Arr[Fin[m], Fin[n], Real]
         centred(f[e], rhs[e])
 
 
-@program
+@kernel
 def burgers_rows(u, rhs):
     """The flux of every row into an array of the program's own, then its divergence."""
     f = Arr.zeros_like(u)

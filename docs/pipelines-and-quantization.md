@@ -31,15 +31,16 @@ per-stage heap allocations:
   relations to eliminate dead producer work, returning a verified `SliceReport`.
 
 ```python
-from loopty import Pipeline, compile_pipeline, emit_pipeline_c, pipeline_from_program
+from loopty import Schedule
 
-pipe = pipeline_from_program(my_program, name="forward")
-arena = pipe.arena_plan(sizes={"seq": 64, "d": 256})
+sched = Schedule(my_multistage_kernel)
+arena = sched.arena_plan(sizes={"seq": 64, "d": 256})
 assert arena.verify_disjoint()
 print(f"Arena savings: {arena.savings_bytes} bytes ({arena.savings_ratio:.1%})")
 
-c_src = emit_pipeline_c(pipe, target="c", sizes={"seq": 64, "d": 256})
-compiled = compile_pipeline(pipe, target="c", sizes={"seq": 64, "d": 256})
+compiled = sched.compile("c", preset="cpu_fast")
+# Or build a self-contained native/Wasm library:
+# art = sched.build_aot(name="forward", output_dir="build/forward", target="native")
 ```
 
 ### A buffer has one shape
@@ -51,7 +52,7 @@ the shapes for all sizes when you make the pipeline:
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Pipeline, dims, kernel
+from loopty import Arr, Fin, Schedule, dims, kernel
 
 n, m = dims("n m")
 
@@ -63,26 +64,16 @@ def every_fourth(x: Arr[Fin[n], np.float64], t: Arr[Fin[(n + 3) // 4], np.float6
 
 
 @kernel
-def twice(t: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
-    for i in y.dom:
-        y[i] = 2 * t[i]
-
-
-with pytest.raises(ValueError, match="1 and 2 at n = 2. They agree only for n = 0 and 1"):
-    Pipeline("two", [every_fourth, twice], inputs=["x"], outputs=["y"])
-```
-
-Give the second stage a length of its own, and it takes the one of the buffer:
-
-```python
-@kernel
 def twice(t: Arr[Fin[m], np.float64], y: Arr[Fin[m], np.float64]):
     for i in y.dom:
         y[i] = 2 * t[i]
 
 
-pipe = Pipeline("two", [every_fourth, twice], inputs=["x"], outputs=["y"])
-assert str(pipe.buffer_specs["y"].shape[0]) == "(n + 3) // 4"
+@kernel
+def two_stages(x, y):
+    t = Arr.zeros(((x.dom.size + 3) // 4,))
+    every_fourth(x, t)
+    twice(t, y)
 ```
 
 A stage that declares `t` with `(m + 3) // 4` where the buffer has `(n + 3) // 4` means
@@ -101,7 +92,7 @@ of a call do:
 ```python
 import numpy as np
 
-from loopty import Arr, Fin, Pipeline, compile_pipeline, dims, kernel
+from loopty import Arr, Fin, Schedule, dims, kernel
 
 (n,) = dims("n")
 
@@ -118,10 +109,14 @@ def plus_one(t: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
         y[i] = t[i] + 1
 
 
-pipe = Pipeline(
-    "two", [twice, plus_one], inputs=["x"], outputs=["y"], size_hints={"n": 3}
-)
-run = compile_pipeline(pipe)
+@kernel
+def two_step(x, y):
+    t = Arr.zeros_like(x)
+    twice(x, t)
+    plus_one(t, y)
+
+
+run = Schedule(two_step).compile_c(shape_hints={"n": 3})
 y = np.zeros(6)
 run(x=np.arange(6.0), y=y)
 assert y.tolist() == [1, 3, 5, 7, 9, 11]
@@ -147,7 +142,7 @@ of two from one table to the other:
 ```python
 import math
 import numpy as np
-from loopty import Arr, Fin, Pipeline, dims, kernel, reduce_sum, table
+from loopty import Arr, Fin, Schedule, dims, kernel, reduce_sum, table
 
 (n,) = dims("n",)
 P, f32 = 24, np.float32
@@ -164,14 +159,15 @@ def total(u: Arr[n, P, f32], y: Arr[n, f32]):
     for i in y.dom:
         y[i] = reduce_sum(POWERS[k] * u[i, k] for k in Fin.loop(P))
 
-pipe = Pipeline("expansion", [moments, total], inputs=("x",), outputs=("y",))
-print(pipe.audit_conditioning())
-# expansion: 1 scale cliff
-#   u, from moments to total: at index 23 of axis 1 the producer's table has 3.9e-23
-#   and the consumer's 7.9e+17, a factor 2.0e+40 apart
-#     equilibrate_edges() divides the difference between the two
-#   ...
-pipe = pipe.equilibrate_edges()
+@kernel
+def expansion(x, y):
+    u = Arr.zeros_like(x)
+    moments(x, u)
+    total(u, y)
+
+sched = Schedule(expansion)
+print(sched.audit_conditioning())
+sched = sched.equilibrate_edges()
 ```
 
 A power of two changes no digit, and no operation is added. So the results are the same
@@ -192,7 +188,7 @@ at once:
 
 ```python
 import numpy as np
-from loopty import Arr, Fin, Pipeline, dims, kernel, reduce_sum
+from loopty import Arr, Fin, Schedule, dims, kernel, reduce_sum
 
 (n,) = dims("n",)
 f32 = np.float32
@@ -214,10 +210,15 @@ def squares(v: Tiles, y: Arr[Fin[(n + 7) // 8], Fin[8], f32]):
     for g, t in y.dom:
         y[g, t] = reduce_sum(v[g, c, t] * v[g, c, t] for c in Fin[3])
 
-pipe = Pipeline("norms", [shift, to_tiles, squares], inputs=("x",), outputs=("y",))
-pipe = pipe.propagate_layouts()   # shift, squares
-print(pipe.stages[0].schedule.term.stmts[0].assignee)
-# u[i // 8, c, i % 8]
+@kernel
+def norms(x, y):
+    u = Arr.zeros_like(x)
+    v = Arr.zeros(((x.dom.size + 7) // 8, 3, 8), dtype=f32)
+    shift(x, u)
+    to_tiles(u, v)
+    squares(v, y)
+
+sched = Schedule(norms).propagate_layouts()   # shift, squares
 ```
 
 The zeros at the end of the last tile stay: `v` starts as zeros now. isl checks that the

@@ -80,7 +80,7 @@ from __future__ import annotations
 import numpy as np
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel
 
 #: Sixteen points, as in ``composition.py``.
 N = 16
@@ -101,7 +101,7 @@ def divergence(f: Arr[Fin[n], Real], rhs: Arr[Fin[n], Real]):
             rhs[i] = -(f[i + 1] - f[i - 1]) / 2
 
 
-@program
+@kernel
 def burgers_rhs(u, rhs):
     """The flux into an array of the program's own, then its divergence."""
     f = Arr.zeros_like(u)

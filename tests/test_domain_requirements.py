@@ -7,7 +7,7 @@ import pytest
 from lanky.prelude import Fin, Int, Nat
 from lanky.terms import Var, render
 
-from loopty import Arr, Sigma, Where, kernel, program
+from loopty import Arr, Sigma, Where, kernel
 from loopty.backends.executor import LoopyExecutor
 
 i, j, n = Var("i"), Var("j"), Var("n")
@@ -30,7 +30,7 @@ def copy_triangle(a: Arr[SIMPLEX, Fin[3]], y: Arr[SIMPLEX, Int]):
             y[i, j] = a[i, j]
 
 
-@program
+@kernel
 def triangle(k, a, y):
     fill_triangle(k, a)
     copy_triangle(a, y)
@@ -45,7 +45,7 @@ def known_zero(a: Arr[TRIANGLE, Fin[3]]) -> all(
             a[i, j] = 0
 
 
-@program
+@kernel
 def decided_triangle(a, y):
     known_zero(a)
     copy_triangle(a, y)
@@ -64,7 +64,7 @@ def copy_union(a: Arr[PIECES, Nat], y: Arr[PIECES, Int]):
             y[p, i] = a[p, i]
 
 
-@program
+@kernel
 def union(k, a, y):
     fill_piece(k, a)
     copy_union(a, y)

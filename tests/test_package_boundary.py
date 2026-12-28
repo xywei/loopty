@@ -18,8 +18,10 @@ PACKAGE_LAYERS: dict[str, int] = {
     "derive": 4,
     "pipeline": 4,
     "perf": 5,
+    "runtime": 5,
     "migrate": 6,
     "stdlib": 6,
+    "methods": 7,
 }
 
 #: Minimal allowed top-level Python files at ``src/loopty/`` root.
@@ -28,7 +30,6 @@ ALLOWED_ROOT_PY_FILES: frozenset[str] = frozenset(
         "__init__.py",
         "_skill.py",
         "cli.py",
-        "diagnose.py",
         "math.py",
         "plugin.py",
     }
@@ -36,7 +37,7 @@ ALLOWED_ROOT_PY_FILES: frozenset[str] = frozenset(
 
 #: Exact allowed top-level package/data directories at ``src/loopty/`` root.
 ALLOWED_ROOT_DIRS: frozenset[str] = frozenset(
-    {*PACKAGE_LAYERS.keys(), "_skills", "__pycache__"}
+    {*PACKAGE_LAYERS.keys(), "diagnose", "_skills", "__pycache__"}
 )
 
 
@@ -149,8 +150,10 @@ def test_import_direction() -> None:
         rel_posix = relative.as_posix()
         top = relative.parts[0]
         forbidden = {"benchmarks", "examples", "tests", "egglog"}
-        if top != "stdlib":
+        if top not in ("stdlib", "methods"):
             forbidden.add("loopty.stdlib")
+        if top != "methods":
+            forbidden.add("loopty.methods")
         if not rel_posix.startswith("perf/tools/"):
             forbidden.add("loopty.perf.tools")
         if top != "migrate" and rel_posix != "cli.py":
@@ -216,10 +219,10 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
         "Int",
         "LaunchPlan",
         "Nat",
-        "Pipeline",
         "Real",
         "Schedule",
-        "Stage",
+        "SliceReport",
+        "kernel",
         "launch_plan",
     }
     missing = expected_core - set(loopty.__all__)
@@ -228,6 +231,14 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
         "when",
         "Scratch",
         "ScratchBuffer",
+        "program",
+        "Program",
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
         "RaggedFamily",
         "store",
         "last_event",
@@ -264,8 +275,19 @@ def test_top_level_surface_excludes_tools_and_evicted_symbols() -> None:
     }
     leaked = removed.intersection(loopty.__all__)
     assert not leaked, leaked
-    # Scratch remains lazily importable until v0.15 removal (omitted from __all__).
-    assert hasattr(loopty, "Scratch")
+    for retired in (
+        "Scratch",
+        "when",
+        "program",
+        "Program",
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
+    ):
+        assert not hasattr(loopty, retired), f"retired symbol still exposed: {retired}"
     assert len(loopty.__all__) <= 100
 
 

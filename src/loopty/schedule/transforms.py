@@ -3,15 +3,34 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import pymbolic.primitives as prim
 
+from loopty import _lazy_module
 from loopty.schedule.helpers import _dim_names, _loopy_dtype, _widens
 from loopty.schedule.private_axes import shrink_private_axes
-from loopty.verify.named import as_isl, domains_of, with_domains
+
+if TYPE_CHECKING:
+    import islpy as isl
+    import loopy as lp
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+
+_named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
+
+
+def as_isl(obj: Any) -> Any:
+    return _named.as_isl(obj)
+
+
+def domains_of(entry: Any) -> Any:
+    return _named.domains_of(entry)
+
+
+def with_domains(entry: Any, domains: Any, **kwargs: Any) -> Any:
+    return _named.with_domains(entry, domains, **kwargs)
 
 
 def _unconverted_in_subscripts(kernel: Any, rules: Mapping[str, Any]) -> Any:

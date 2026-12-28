@@ -7,7 +7,7 @@ analysis examples run offline on a CPU host.
 Loopty supports two complementary CUDA workflows:
 
 1. **Direct `Schedule(..., target="cuda")` lowering (v0.13+):** Schedule an
-   ordinary `@kernel` or `@program` for NVIDIA GPUs with automatic SM
+   ordinary `@kernel` for NVIDIA GPUs with automatic SM
    detection (`detect_cuda_arch()`), warp-shuffle reductions, checked WMMA
    tensor-core tiles (`Schedule.mma_tile`), 128-bit vector loads
    (`vector_load_preamble`), `sm_80+` `cp.async` double-buffering helpers

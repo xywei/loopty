@@ -168,6 +168,9 @@ PLANTED: dict[str, Pair] = {
         "z", "x", _kernel("for i in Fin[n]:", "    @@[i] = 1.0", "    y[i] = x[i]"),
         "s.cache_private(k.x, at=k.i, name='held')", "written",
     ),
+    "apply_preset": Pair(
+        "i", "i + 1", BOUND, "s.apply_preset('cpu_fast').compile()", "out-of-bounds"
+    ),
     "compile": Pair("i", "i + 1", BOUND, "s.compile()", "out-of-bounds"),
     "compile_c": Pair("i", "i + 1", BOUND, "s.compile_c()", "out-of-bounds"),
     "compiled": Pair("i", "i + 1", BOUND, "s.compiled()", "out-of-bounds"),
@@ -293,6 +296,15 @@ PLANTED: dict[str, Pair] = {
             also="B",
         ), "s.rewrite(k.Y, by=two_passes, keep=('V',))", "illegal",
     ),
+    "rename": Pair(
+        "t", "y", _kernel(
+            "t: Arr[Fin[n], Real]",
+            "for i in Fin[n]:", "    t[i] = 2.0 * x[i]",
+            "for i in Fin[n]:", "    y[i] = t[i] + 1.0",
+            "for i in Fin[n]:", "    t[i] = 3.0 * x[i]",
+            "for i in Fin[n]:", "    z[i] = t[i] + 2.0",
+        ), "s.rename(k.@@)", "illegal",
+    ),
     "ring_buffer": Pair(
         "j - 1", "0", _kernel(
             "u: Arr[Fin[n], Real]", "for i in Fin[1]:", "    for j in Fin[n]:",
@@ -407,10 +419,16 @@ _READS = "it reads the schedule and changes no kernel"
 NO_BUG_TO_PLANT: dict[str, str] = {
     **dict.fromkeys(
         (
-            "artifact_facts", "cross_check",
-            "example", "explain", "fact_id", "facts", "listing",
-            "precision_report", "profile", "prove_value", "roofline", "scheduled_facts",
-            "storage_facts", "suggest_optimizations",
+            "arena_plan", "artifact_facts", "audit_conditioning", "build_aot",
+            "compile_cuda", "compile_opencl", "compile_wasm",
+            "conditioning_report", "cross_check", "emit_c", "emit_cuda_driver",
+            "example", "explain", "fact_id", "facts", "fit_budget", "listing",
+            "loop", "loop_names", "minimal_order", "precision_report",
+            "profile", "prove_value",
+            "region", "region_lineage", "regions", "roofline",
+            "scheduled_facts", "show_regions", "storage_facts",
+            "strict_soundness", "suggest_optimizations", "to_aot_spec",
+            "waive", "wasm_arena_layout",
         ),
         _READS,
     ),
@@ -423,8 +441,22 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     "certify": "it changes no kernel; test_certificate plants bugs in what Lean reads",
     "distribute_mpi": "it wraps an unchanged schedule in an MPI runtime; "
     "test_mpi_distributed checks partition and overlap refusals",
+    "overlap_mpi_halo": "it wraps a compiled schedule in an overlapped MPI halo "
+    "runtime; test_mpi_distributed and test_mpi_halo_soundness_992 check refusals",
     "launch": "it needs a device, and builds what compiled builds",
     "store": "it changes no kernel; test_quantize_storage compares what it rounds",
+    **dict.fromkeys(
+        (
+            "chunk_ragged", "fission", "hoist_invariant", "on_region",
+            "optimize_lir", "parallelize_disjoint", "stage_gather",
+        ),
+        "it transforms enclosing LIR regions under Lanky/ISL legality checks; "
+        "test_lir_schedule.py and test_u2a_unified_kernel_and_regions.py test refusals",
+    ),
+    **dict.fromkeys(
+        ("equilibrate_edges", "propagate_layouts", "prune_dead_slices"),
+        "it transforms multi-stage schedules; multi-stage test suites check refusals",
+    ),
 }
 
 #: Bugs of the table that are taken today, with the issue.

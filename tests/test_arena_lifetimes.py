@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 from loopty.pipeline.arena import (
     BufferSpec,
     IndexView,
@@ -160,7 +160,7 @@ def shares(pipe: Pipeline, one: str, other: str) -> bool:
 # {{{ the two issues
 
 
-@program
+@kernel
 def late_zeros(x, y):
     a = Arr.zeros_like(x)
     double(x, a)

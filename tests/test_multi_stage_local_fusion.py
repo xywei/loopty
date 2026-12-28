@@ -18,7 +18,6 @@ from loopty import (
     IllegalCast,
     Schedule,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.backends.executor import emit_code
@@ -58,7 +57,7 @@ def ax1_2d(
         out[b, i, j] = reduce_sum(A1[j, r] * t1[b, i, r] for r in A1.dom[0])
 
 
-@program
+@kernel
 def tensor_contract_2d(A0, A1, u, out, *, p: Const[int] = 4, q: Const[int] = 4):
     t1 = Arr.zeros((u.dom.size, p, q), dtype=T)
     ax0_2d(A0, u, t1, p=p, q=q)
@@ -104,7 +103,7 @@ def s2_3d(
         out[b, i, j, k] = reduce_sum(A2[k, r] * t2[b, i, j, r] for r in A2.dom[0])
 
 
-@program
+@kernel
 def tensor_contract_3d(A0, A1, A2, u, out, *, p: Const[int] = 4, q: Const[int] = 4):
     t1 = Arr.zeros((u.dom.size, p, q, q), dtype=T)
     t2 = Arr.zeros((u.dom.size, p, p, q), dtype=T)
@@ -323,7 +322,7 @@ def test_3d_fused_local_with_local_size_tiling_and_symbolic_sizes():
         for b, i, j, k in out.dom:
             out[b, i, j, k] = reduce_sum(A2[k, r] * t2[b, i, j, r] for r in A2.dom[0])
 
-    @program
+    @kernel
     def sym_3d(A0, A1, A2, u, out):
         t1 = Arr.zeros((u.dom.size, A0.dom.size, u.dom[0][0].size, u.dom[0][0][0].size))
         t2 = Arr.zeros((u.dom.size, A0.dom.size, A1.dom.size, u.dom[0][0][0].size))
@@ -498,7 +497,7 @@ def test_alias_shared_reuses_disjoint_local_buffers():
         for b, j in y.dom:
             y[b, j] = t3[b, 7 - j] * 0.5
 
-    @program
+    @kernel
     def four_stage(x, y):
         t1 = Arr.zeros_like(x)
         t2 = Arr.zeros_like(x)
@@ -684,7 +683,7 @@ def test_intra_statement_write_race_still_refused():
         for b, j in y.dom:
             y[b, j] = buf[b, 7 - j]
 
-    @program
+    @kernel
     def racy(x, y):
         buf = Arr.zeros_like(x)
         race_fill(x, buf)

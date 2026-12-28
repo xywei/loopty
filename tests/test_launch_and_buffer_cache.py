@@ -22,7 +22,6 @@ from loopty import (
     Schedule,
     invalidate_checked,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty.pipeline.launches import launch_plan
@@ -99,7 +98,7 @@ def mp_gather(
             out[t] = tmp[tgt_box[t]]
 
 
-@program
+@kernel
 def mp_prog(x, tgt_box, out, *, double: Const[bool] = False):
     tmp = Arr.zeros((x.dom.size,), dtype=T)
     mp_reduce(x, tmp)

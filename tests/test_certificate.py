@@ -482,16 +482,12 @@ def test_lean_refuses_a_proof_that_rests_on_an_axiom(
 
 def test_a_step_without_a_rule_is_not_certified_by_name() -> None:
     k = certificates.stages
-    result = _fused().contract(k.y).certify()
+    result = _fused().substitute(k.y).certify()
     assert not result.certified
-    loops, step = result.steps  # the steps on loops have a verdict of their own
-    assert loops.verdict in ("certified", "not checked")
-    assert "contract" not in loops.step
-    assert (step.verdict, step.reason) == (
-        "not certified",
-        "no rule covers contract: it puts values in other cells",
-    )
-    assert "contract" in step.step and step.certificate is None
+    step = result.steps[-1]
+    assert step.verdict == "not certified"
+    assert "no rule covers substitute" in step.reason
+    assert "substitute" in step.step and step.certificate is None
     k = kernels.matvec
     split = Schedule(k).split(k.loops.j, 4).certify().steps[-1]
     assert (split.verdict, split.reason) == (

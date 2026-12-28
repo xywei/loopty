@@ -113,6 +113,7 @@ class TransformEvidence(Checked):
     ledger_facts: tuple[Any, ...] = ()
     summary: str = ""
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    lanky_known_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,11 @@ class DerivedKernel:
     kernel: Any
     evidence: TransformEvidence
     auxiliary: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def lanky_known_refs(self) -> tuple[str, ...]:
+        """Canonical ``lanky.known`` theorem references backing this derivation."""
+        return self.evidence.lanky_known_refs
 
     def __post_init__(self) -> None:
         from loopty.backends.fast_math import mark_rounding_step
@@ -173,6 +179,7 @@ def _build_evidence(
     metadata: Mapping[str, Any] | None = None,
     extra_kernels: tuple[Any, ...] = (),
     claims: tuple[Any, ...] = (),
+    lanky_known_refs: Sequence[str] = (),
 ) -> TransformEvidence:
     """Check the indexing of ``kern`` (and any ``extra_kernels``) with isl, and write
     down what is known of the mathematics.
@@ -182,6 +189,19 @@ def _build_evidence(
     place.
     """
     from lanky.ledger import Fact, Status
+
+    from loopty.derive.accuracy import _resolve_lanky_known_refs
+
+    known_refs, known_fact_ids = (
+        _resolve_lanky_known_refs(*lanky_known_refs)
+        if lanky_known_refs
+        else ((), {})
+    )
+    meta_dict = dict(metadata or {})
+    if known_refs:
+        meta_dict.setdefault("lanky_known_refs", known_refs)
+        if known_fact_ids:
+            meta_dict.setdefault("lanky_known_fact_ids", known_fact_ids)
 
     isl_facts: list[Any] = []
     for k in (kern, *extra_kernels):
@@ -206,7 +226,7 @@ def _build_evidence(
                 provenance={
                     "tier": tier,
                     "max_error_bound": max_error_bound,
-                    **dict(metadata or {}),
+                    **meta_dict,
                     "reason": reason,
                 },
                 owner=kern.term.name,
@@ -219,7 +239,8 @@ def _build_evidence(
         max_error_bound=max_error_bound,
         ledger_facts=all_facts,
         summary=summary or statement,
-        metadata=dict(metadata or {}),
+        metadata=meta_dict,
+        lanky_known_refs=known_refs,
     )
 
 
@@ -1228,6 +1249,10 @@ def householder_reflect(
         summary=summary,
         metadata=meta,
         extra_kernels=extra,
+        lanky_known_refs=(
+            "orthogonal_preserves_condition",
+            "orthogonal_preserves_norm",
+        ),
     )
     aux = {
         "mode": mode,

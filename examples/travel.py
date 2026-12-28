@@ -64,7 +64,7 @@ import numpy as np
 from lanky import claim
 from lanky.prelude import Fn, Nat, Real
 
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 
 # {{{ a permutation, computed and then used
 
@@ -92,14 +92,14 @@ def gather(
         y[i] = x[perm[i]]
 
 
-@program
+@kernel
 def permuted(perm, x, y):
     """gather's requirement on perm is number's postcondition."""
     number(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def checked(perm, x, y):
     """The gather uses the proved range of number_quiet's stores."""
     number_quiet(perm)
@@ -145,7 +145,7 @@ def rowsums(
         y[r] = reduce_sum(val[r, j] for j in val.dom[r])
 
 
-@program(uses=[scan_monotone])
+@kernel(uses=[scan_monotone])
 def through(cnt, off, val, y):
     """Scan the counts into the offsets, then read the rows through them."""
     scan(cnt, off)
@@ -186,7 +186,7 @@ def weigh(
         y[r] = reduce_sum(wt[r, j] * val[off[r] + j] for j in wt.dom[r])
 
 
-@program
+@kernel
 def flat(cnt, off, wt, val, y):
     """After the scan, the flat access is in bounds."""
     scan_flat(cnt, off)

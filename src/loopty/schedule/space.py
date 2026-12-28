@@ -5,13 +5,19 @@ from __future__ import annotations
 import functools
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-
-from loopty.ir.flow import independent_fibers
-from loopty.ir.term import Term
+from loopty import _lazy_module
 from loopty.schedule.helpers import _HOST_TAGS, parallel_tag
+
+if TYPE_CHECKING:
+    import islpy as isl
+
+    from loopty.ir.term import Term
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+
+_flow: Any = _lazy_module("loopty.ir.flow", globals(), "_flow")
 
 
 @dataclass(frozen=True)
@@ -87,7 +93,9 @@ def _instances(term: Term, layout: _Layout, domains: dict[str, isl.Set]) -> isl.
     """The set of all statement instances of a term, in one space."""
     out: isl.Set | None = None
     for stmt_id, domain in domains.items():
-        lifted = _embed(independent_fibers(term, domain), layout.index(stmt_id), layout)
+        lifted = _embed(
+            _flow.independent_fibers(term, domain), layout.index(stmt_id), layout
+        )
         out = lifted if out is None else out.union(lifted)
     if out is None:  # pragma: no cover - a term always has a statement
         raise ValueError("a term with no statements has no instances")

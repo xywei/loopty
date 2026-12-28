@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Loop-scoped ``scratch(...)`` arrays without dummy global arguments."""
 
 from __future__ import annotations
@@ -19,11 +20,9 @@ from loopty import (
     Rows,
     Schedule,
     ScopedTemp,
-    Scratch,
     TraceError,
     UnbuildableSchedule,
     kernel,
-    program,
     reduce_sum,
     scratch,
 )
@@ -191,7 +190,7 @@ def stage_b(
             out[i, j] = buf[j] - 1.0
 
 
-@program
+@kernel
 def two_stage_program(x, out):
     mid = Arr.zeros_like(x)
     stage_a(x, mid)
@@ -660,8 +659,8 @@ def test_backward_compatibility_with_arr_zeros_and_scratch_annotation() -> None:
     def with_scratch_param(
         x: Arr[Fin[n], Real],  # noqa: F821
         y: Arr[Fin[n], Real],  # noqa: F821
-        tmp: Scratch[Fin[n], Real],  # noqa: F821
     ):
+        tmp: Arr[Fin[n], Real]  # noqa: F821
         for i in x.dom:
             tmp[i] = x[i] * 2.0
         for i in y.dom:

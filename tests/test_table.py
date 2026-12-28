@@ -23,7 +23,6 @@ from loopty import (
     Table,
     TraceError,
     kernel,
-    program,
     reduce_sum,
 )
 from loopty import table as make_table
@@ -58,7 +57,7 @@ def wrong_table(y: Arr[Fin[n], Int]) -> all(  # noqa: F821
         y[i] = 0
 
 
-@program
+@kernel
 def wrong_table_program(y) -> all(
     y[q] == PERMUTATION[q % 3] for q in Fin[n]  # noqa: F821
 ):
@@ -165,7 +164,7 @@ def scale(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):  # noqa: F821
         v[i] = W[i % 3] * u[i]
 
 
-@program
+@kernel
 def scaled_twice(u, w):
     """Two calls that read one table."""
     v = Arr.zeros_like(u)
@@ -220,7 +219,7 @@ def times(t: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = t[i] * y[i]
 
 
-@program
+@kernel
 def passes_the_weights(y):
     """A program that passes a table to a kernel."""
     times(W, y)

@@ -34,7 +34,6 @@ from loopty import (
     TraceError,
     Where,
     kernel,
-    program,
     reduce_sum,
     table,
 )
@@ -642,7 +641,7 @@ def test_a_rule_applied_to_a_function_that_applies_it_again() -> None:
 
 
 def test_a_program_calls_kernels_and_not_rules() -> None:
-    @program
+    @kernel
     def ruled(a, b):
         calls.dot(a, b)
 
@@ -650,23 +649,25 @@ def test_a_program_calls_kernels_and_not_rules() -> None:
         ruled.term
 
 
-def test_a_kernel_calls_kernels_and_not_programs() -> None:
+def test_a_kernel_calls_composite_kernels_seamlessly() -> None:
     @kernel
     def scaled(x: Arr[Fin[n], Real]):  # noqa: F821
         for i in x.dom:
             x[i] = 2.0 * x[i]
 
-    @program
+    @kernel
     def twice(x):
         scaled(x)
         scaled(x)
 
     @kernel
-    def calls_a_program(x: Arr[Fin[n], Real]):  # noqa: F821
+    def calls_composite(x: Arr[Fin[n], Real]):  # noqa: F821
         twice(x)
 
-    with pytest.raises(TraceError, match="calls the program twice"):
-        calls_a_program.term
+    assert len(calls_composite.term.stmts) == 2
+    x = np.array([1.0, 2.0, 3.0])
+    calls_composite(x)
+    np.testing.assert_allclose(x, [4.0, 8.0, 12.0])
 
 
 def test_a_scalar_and_a_function_are_given_what_they_are() -> None:
@@ -837,7 +838,7 @@ def test_a_program_calls_a_kernel_that_calls_a_rule() -> None:
         for i in y.dom:
             y[i] = 2.0 * x[i]
 
-    @program
+    @kernel
     def solve(A, x, y):
         z = Arr.zeros_like(x)
         double(x, z)

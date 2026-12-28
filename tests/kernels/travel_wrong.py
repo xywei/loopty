@@ -19,7 +19,7 @@ from __future__ import annotations
 from lanky import claim
 from lanky.prelude import Fn, Int, Nat, Real
 
-from loopty import Arr, Fin, kernel, program, reduce_sum
+from loopty import Arr, Fin, kernel, reduce_sum
 
 # {{{ an index array, and the reads through it
 
@@ -103,55 +103,55 @@ def both(perm: Arr[Fin[n], Fin[n]]) -> (perm[0] == 0) & (perm[0] == 1):
         perm[i] = 0
 
 
-@program
+@kernel
 def past_the_end_then_gather(perm, x, y):
     past_the_end(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def the_other_then_gather(perm, q, x, y):
     the_other(perm, q)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def all_but_the_last_then_gather(perm, x, y):
     all_but_the_last(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def all_but_the_first_then_gather(perm, x, y):
     all_but_the_first(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def either_then_gather(perm, x, y):
     either(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def doubled_then_gather(perm, x, y):
     doubled(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def squared_then_gather(perm, x, y):
     squared(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def at_some_then_gather(perm, x, y):
     at_some(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def both_then_gather(perm, x, y):
     both(perm)
     gather(perm, x, y)
@@ -186,7 +186,7 @@ def every_cell(lim: Arr[Fin[1], Nat], x: Arr[Fin[n], Real]) -> lim[0] == n:
     lim[0] = x.dom.size
 
 
-@program
+@kernel
 def cleared(perm, lim, x, y):
     """clear_some's claim is about lim[0] cells, and every_cell changes lim."""
     one_cell(lim)
@@ -217,7 +217,7 @@ def capped(perm: Arr[Fin[n], Fin[n]]) -> all(
         perm[i] = perm.dom.size
 
 
-@program
+@kernel
 def capped_then_gather(perm, x, y):
     """The program's k is x's length, which capped's k never meant."""
     touch(x)
@@ -235,7 +235,7 @@ def scan_at_q(
         off[r + 1] = off[r] + cnt[r] + 1
 
 
-@program
+@kernel
 def scanned_at_q(cnt, off, val, y):
     """The layout requirement is asked about every q, which scan_at_q's is not."""
     scan_at_q(cnt, off)
@@ -270,7 +270,7 @@ def rowsums(
         y[r] = reduce_sum(val[r, j] for j in val.dom[r])
 
 
-@program
+@kernel
 def gapped(cnt, off, val, y):
     scan_gapped(cnt, off)
     rowsums(cnt, off, val, y)
@@ -299,7 +299,7 @@ def weigh(
         y[r] = reduce_sum(wt[r, j] * val[off[r] + j] for j in wt.dom[r])
 
 
-@program
+@kernel
 def gapped_flat(cnt, off, wt, val, y):
     """The layout ``weigh`` reads ``wt`` through contradicts the gapped scan."""
     scan_gapped_flat(cnt, off)
@@ -322,7 +322,7 @@ def scan_flat(
         off[r + 1] = off[r] + cnt[r]
 
 
-@program
+@kernel
 def two_buffers(cnt, off, wt, val, y, cnt2, off2, wt2, val2, y2):
     """Two matrices: ``val`` and ``val2`` need not be equally long."""
     scan_flat(cnt, off)
@@ -344,7 +344,7 @@ def liar(perm: Arr[Fin[n], Fin[n]]) -> all(perm[i] == n - 1 - i for i in Fin[n])
         perm[i] = i + 1
 
 
-@program
+@kernel
 def lied_to(perm, x, y):
     """Decided under liar's postcondition, which its own runs refute."""
     liar(perm)
@@ -366,7 +366,7 @@ def two_faced(perm: Arr[Fin[n], Fin[n]]) -> all(perm[i] == n - 1 - i for i in Fi
             perm[i] = i + 1
 
 
-@program
+@kernel
 def faced(perm, x, y):
     """Decided under a postcondition of the body, which the term does not keep."""
     two_faced(perm)
@@ -389,7 +389,7 @@ def bounded(
     """True: ``f(a) = a + 1 <= n`` where ``a < n``. Its binder is called ``a``."""
 
 
-@program(uses=[bounded])
+@kernel(uses=[bounded])
 def captured(perm, x, y):
     """bounded at n = a is about the size a, not about its own binder a."""
     up_to_a(perm)
@@ -414,7 +414,7 @@ def clamp(
             perm[i] = src[i]
 
 
-@program
+@kernel
 def clamped(src, perm, x, y):
     """clamp's contract refuses src natively; the program checks it compiled."""
     below_zero(src)
@@ -429,7 +429,7 @@ def counted(src: Arr[Fin[n], Nat]) -> all(src[i] == i for i in Fin[n]):
         src[i] = i
 
 
-@program
+@kernel
 def counted_then_clamped(src, perm, x, y):
     """clamp's requirement on src is decided under counted's postcondition."""
     counted(src)
@@ -471,7 +471,7 @@ def pick(
         y[i] = x[off[i]]
 
 
-@program(uses=[scan_monotone_cited])
+@kernel(uses=[scan_monotone_cited])
 def picked_on_a_citation(cnt, off, x, y):
     """Decided under the axiom, which is assumed: checked all the same."""
     scan_unit(cnt, off)
@@ -491,14 +491,14 @@ def past_32_bits(perm: Arr[Fin[n], Fin[n]]):
         perm[i] = 2**32 + i
 
 
-@program
+@kernel
 def narrowed(perm, x, y):
     """gather's contract refuses 2**32 natively; the program checks it."""
     past_32_bits(perm)
     gather(perm, x, y)
 
 
-@program
+@kernel
 def narrowed_made(x, y):
     """The same, through an array the program makes."""
     perm = Arr.zeros_like(x, dtype=int)

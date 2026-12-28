@@ -6,12 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
-
-from loopty.backends.lower import (
-    _reduction_nesting,
-)
+from loopty import _lazy_module
 from loopty.ir.description import MapText, Unstatable, describe, map_text, map_text_of
 from loopty.ir.handles import (
     Loop,
@@ -21,7 +16,6 @@ from loopty.ir.handles import (
 from loopty.ir.handles import (
     _index as _handles_of,
 )
-from loopty.ir.term import Stmt, Term
 from loopty.schedule.helpers import (
     _HOST_TAGS,
     _dim_names,
@@ -47,12 +41,155 @@ from loopty.schedule.transforms import (
 from loopty.schedule.transforms import (
     _picking,
 )
-from loopty.verify.obligations import IslOnly
+
+if TYPE_CHECKING:
+    import islpy as isl
+    import loopy as lp
+
+    from loopty.ir.term import Stmt, Term
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+_term_mod: Any = _lazy_module("loopty.ir.term", globals(), "_term_mod")
 
 if TYPE_CHECKING:
     pass
 
 _C_TARGETS = frozenset({"c", "c-source", "wasm"})
+
+_C99_RESERVED_WORDS = frozenset(
+    {
+        "auto", "break", "case", "char", "const", "continue", "default", "do",
+        "double", "else", "enum", "extern", "float", "for", "goto", "if",
+        "inline", "int", "long", "register", "restrict", "return", "short",
+        "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+        "unsigned", "void", "volatile", "while", "_Bool", "_Complex",
+        "_Imaginary", "bool", "true", "false", "NULL", "size_t", "ptrdiff_t",
+        "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
+        "uint32_t", "uint64_t",
+    }
+)
+
+
+def _normalize_target_name(target: Any) -> str:
+    """Normalize a Schedule target string without importing ``loopy``."""
+    if not isinstance(target, str):
+        return _lower.normalize_target_name(target)
+    low = target.strip().lower()
+    if low in ("c", "c-source", "opencl", "wasm", "cuda"):
+        return low
+    if low.startswith("cuda:"):
+        return "cuda"
+    return _lower.normalize_target_name(target)
+
+
+def _is_reserved_name(name: str) -> bool:
+    """Return True if ``name`` is reserved in C99/generated code (zero ``loopy``)."""
+    import sys
+
+    if "loopty.backends.lower" in sys.modules:
+        return bool(_lower.is_reserved(name))
+    if name in _C99_RESERVED_WORDS:
+        return True
+    if name.startswith("__"):
+        return True
+    return len(name) >= 2 and name[0] == "_" and name[1].isupper()
+
+
+def _reduction_nesting_of(expr: Any) -> list[tuple[Any, tuple[int, ...]]]:
+    """Every ``Reduction`` in ``expr`` with enclosing indices (zero ``loopy``)."""
+    from loopty.ir.term import Reduction
+    from loopty.ir.visitor import iter_expr_children
+
+    out: list[tuple[Any, tuple[int, ...]]] = []
+
+    def visit(node: Any, enclosing: tuple[int, ...]) -> None:
+        if isinstance(node, Reduction):
+            position = len(out)
+            out.append((node, enclosing))
+            visit(node.body, (*enclosing, position))
+            return
+        for child in iter_expr_children(node):
+            visit(child, enclosing)
+
+    visit(expr, ())
+    return out
+
+
+def _reductions_of_expr(expr: Any) -> tuple[Any, ...]:
+    """Every ``Reduction`` in ``expr``, outermost first (zero ``loopy``)."""
+    return tuple(red for red, _ in _reduction_nesting_of(expr))
+
+
+def _plain_expr(expr: Any) -> Any:
+    """Convert an index/size expression to plain pymbolic nodes with zero ``loopy``."""
+    import pymbolic.primitives as prim
+
+    if isinstance(expr, bool | int | float):
+        return expr
+    cls_name = type(expr).__name__
+    if cls_name == "Var" and hasattr(expr, "name"):
+        return prim.Variable(expr.name)
+    if cls_name == "Const" and hasattr(expr, "value"):
+        return expr.value
+    if type(expr) is prim.Variable:
+        return expr
+    if isinstance(expr, prim.Variable):
+        return prim.Variable(expr.name)
+    if isinstance(expr, prim.Sum) or (
+        hasattr(expr, "children") and cls_name in ("Sum", "Add")
+    ):
+        return prim.Sum(tuple(_plain_expr(c) for c in expr.children))
+    if isinstance(expr, prim.Product) or (
+        hasattr(expr, "children") and cls_name in ("Product", "Mul", "ExplicitProduct")
+    ):
+        return prim.Product(tuple(_plain_expr(c) for c in expr.children))
+    if isinstance(expr, prim.FloorDiv):
+        return prim.FloorDiv(
+            _plain_expr(expr.numerator), _plain_expr(expr.denominator)
+        )
+    if isinstance(expr, prim.Remainder):
+        return prim.Remainder(
+            _plain_expr(expr.numerator), _plain_expr(expr.denominator)
+        )
+    if isinstance(expr, prim.Quotient):
+        return prim.Quotient(
+            _plain_expr(expr.numerator), _plain_expr(expr.denominator)
+        )
+    if isinstance(expr, prim.Subscript):
+        idx_part = (
+            tuple(_plain_expr(i) for i in expr.index)
+            if isinstance(expr.index, tuple)
+            else _plain_expr(expr.index)
+        )
+        return prim.Subscript(_plain_expr(expr.aggregate), idx_part)
+    if cls_name == "Access" and hasattr(expr, "array") and hasattr(expr, "indices"):
+        var = prim.Variable(expr.array)
+        if not expr.indices:
+            return var
+        return prim.Subscript(var, tuple(_plain_expr(i) for i in expr.indices))
+    if hasattr(expr, "left") and hasattr(expr, "right"):
+        if cls_name == "Add":
+            return prim.Sum((_plain_expr(expr.left), _plain_expr(expr.right)))
+        if cls_name == "Sub":
+            return prim.Sum(
+                (_plain_expr(expr.left), prim.Product((-1, _plain_expr(expr.right))))
+            )
+        if cls_name == "Mul":
+            return prim.Product((_plain_expr(expr.left), _plain_expr(expr.right)))
+        if cls_name == "FloorDiv":
+            return prim.FloorDiv(_plain_expr(expr.left), _plain_expr(expr.right))
+        if cls_name in ("Mod", "Remainder"):
+            return prim.Remainder(_plain_expr(expr.left), _plain_expr(expr.right))
+    if cls_name == "Neg" and hasattr(expr, "operand"):
+        return prim.Product((-1, _plain_expr(expr.operand)))
+    import sys
+
+    if "loopty.backends.lower" in sys.modules or sys.modules.get("loopy") is not None:
+        return _lower._plain(expr)
+    return expr
 _GPU_TARGETS = frozenset({"opencl", "cuda"})
 
 if TYPE_CHECKING:
@@ -211,7 +348,7 @@ def definition_of(obj: Any, term: Term) -> dict[str, Any]:
     if isinstance(obj, Schedule):
         return dict(obj._definition)
     qualname = getattr(obj, "qualname", None)
-    if isinstance(qualname, str) and qualname and not isinstance(obj, Term):
+    if isinstance(qualname, str) and qualname and not isinstance(obj, _term_mod.Term):
         line = getattr(obj, "line", None)
         return {
             "owner": qualname,
@@ -223,12 +360,12 @@ def definition_of(obj: Any, term: Term) -> dict[str, Any]:
 
 def _term_of(obj: Any) -> Term:
     """The term of a kernel, a schedule, or a term."""
-    if isinstance(obj, Term):
+    if isinstance(obj, _term_mod.Term):
         return obj
     term = getattr(obj, "term", None)
     if term is None and hasattr(obj, "trace"):
         term = obj.trace()
-    if isinstance(term, Term):
+    if isinstance(term, _term_mod.Term):
         return term
     raise TypeError(f"{obj!r} is not a kernel and has no term to schedule")
 
@@ -331,7 +468,7 @@ def _first_loops(
     lowered: dict[str, list[str]] = {}
     for stmt in term.stmts:
         for position, (reduction, _enclosing) in enumerate(
-            _reduction_nesting(stmt.expr)
+            _reduction_nesting_of(stmt.expr)
         ):
             names = reduction_inames.get(f"{stmt.id}:{position}", reduction.inames)
             for name, low in zip(reduction.inames, names, strict=False):
@@ -364,7 +501,7 @@ def _first_loops(
 
 def _names_index(source: Any, term: Term) -> _Index:
     """The names a handle of what a schedule schedules can have."""
-    if isinstance(source, Term):
+    if isinstance(source, _term_mod.Term):
         return _Index(term, source)
     try:
         index = _handles_of(source)
@@ -625,6 +762,8 @@ class Defined:
         term = self.term
         places, writers, found = self.written_before()
         if found is None:
+            from loopty.verify.obligations import IslOnly
+
             return IslOnly(
                 f"a read of {self.array} or its write is one isl cannot list, so "
                 "the last writer of each read is not known"

@@ -17,7 +17,6 @@ from loopty import (
     TraceError,
     decided_facts,
     kernel,
-    program,
     reduce_sum,
 )
 
@@ -65,14 +64,14 @@ def csr_scale_in_place_no_dense(
             b[r, j] = 3.0 * a[r, j]
 
 
-@program
+@kernel
 def csr_pipeline(col, val, x, y):
     scaled = Arr.zeros_like(x)
     csr_spmv_shared(col, val, x, y)
     _ = scaled
 
 
-@program
+@kernel
 def csr_spmv_then_double(col, val, x, y):
     csr_spmv_shared(col, val, x, y)
 

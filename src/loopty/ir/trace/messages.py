@@ -122,12 +122,103 @@ _LIBRARY_NAMES = ("erf", "erfc")
 _SPECIAL_NAMES = ("exp1", "ein", "owens_t")
 
 
+#: Python's message when ``range(n)`` (or another int-requiring builtin) meets a
+#: symbolic size/expression node during tracing.
+_NOT_AN_INTEGER = re.compile(
+    r"'([^']+)' object cannot be interpreted as an integer"
+)
+
+#: Symbolic expression class names that cannot be passed to Python's ``range()``.
+_SYMBOLIC_INT_TYPES = frozenset(
+    {
+        "Var",
+        "Variable",
+        "Dim",
+        "Sum",
+        "Add",
+        "Product",
+        "Quotient",
+        "FloorDiv",
+        "Remainder",
+        "Subscript",
+        "Access",
+        "Call",
+    }
+)
+
+_RANGE_CALL_RE = re.compile(r"\brange\s*\(([^)]*)\)")
+
+
+def _range_message(exc: BaseException, at: str) -> str | None:
+    """Friendly message when a kernel body writes ``for i in range(n):``."""
+    match = _NOT_AN_INTEGER.search(str(exc))
+    if match is None or match.group(1) not in _SYMBOLIC_INT_TYPES:
+        return None
+    from loopty.ir.trace.state import _machinery_module
+
+    tb = exc.__traceback__
+    last_tb = None
+    while tb is not None:
+        frame = tb.tb_frame
+        filename = frame.f_code.co_filename
+        module = frame.f_globals.get("__name__")
+        if not _machinery_module(module, filename):
+            last_tb = tb
+        tb = tb.tb_next
+    if last_tb is None:
+        return None
+    frame = last_tb.tb_frame
+    filename = frame.f_code.co_filename
+    lineno = last_tb.tb_lineno
+    line = ""
+    if not filename.startswith("<"):
+        import linecache
+
+        line = linecache.getline(filename, lineno).strip()
+    range_match = _RANGE_CALL_RE.search(line) if line else None
+    is_range_call = range_match is not None
+    if not is_range_call and "range" in frame.f_code.co_names:
+        import dis
+
+        prev_global: str | None = None
+        for instr in dis.get_instructions(frame.f_code):
+            if instr.offset == last_tb.tb_lasti:
+                if instr.opname.startswith("CALL") and prev_global == "range":
+                    is_range_call = True
+                break
+            if instr.opname in ("LOAD_GLOBAL", "LOAD_BUILTIN", "LOAD_NAME"):
+                prev_global = str(instr.argval)
+            elif instr.opname.startswith("CALL"):
+                prev_global = None
+    if not is_range_call:
+        return None
+    if range_match is not None:
+        arg_text = range_match.group(1).strip()
+        if arg_text and "," not in arg_text:
+            return (
+                f"Cannot iterate with Python range({arg_text}) over symbolic size "
+                f"{arg_text}{at}; use 'for i in Fin[{arg_text}]:' instead."
+            )
+        if arg_text:
+            return (
+                f"Cannot iterate with Python range({arg_text}) over a symbolic size"
+                f"{at}; use 'for i in Fin[...]:' (or Where[...]) instead."
+            )
+    return (
+        f"Cannot iterate with Python range(...) over a symbolic size{at}; "
+        "use 'for i in Fin[n]:' instead."
+    )
+
+
 def _numbers_message(exc: BaseException) -> str | None:
     """What to say about numpy or Python's ``math`` given a traced value, or ``None``.
     """
     where = _body_location(exc)
     at = f" at {where}" if where else ""
     if isinstance(exc, TypeError):
+        range_msg = _range_message(exc, at)
+        if range_msg is not None:
+            return range_msg
         match = _UFUNC_OF_AN_OBJECT.search(str(exc))
         if match is None:
             match = _UFUNC_WITHOUT_OBJECTS.search(str(exc))

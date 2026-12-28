@@ -3959,10 +3959,13 @@ def prove(fact: Any) -> Any:
                 continue
             result = oracle.establish(fact)
         except Exception as exc:  # noqa: BLE001 - said, and the next one is asked
+            from loopty.verify.decided import why_not
+
             said = f"{oracle.name}: {type(exc).__name__}: {exc}"
             before = fact.provenance.get("declined") or []
             before = [before] if isinstance(before, str) else list(before)
-            fact = fact.with_status(fact.status, declined=[*before, said])
+            extra = why_not(exc) if fact.status is Status.ASSUMED else {}
+            fact = fact.with_status(fact.status, declined=[*before, said], **extra)
             continue
         if result is None:
             continue

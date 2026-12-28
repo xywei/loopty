@@ -1,10 +1,9 @@
-"""The ``@kernel`` and ``@program`` decorators: inert, registering, traceable."""
+"""The ``@kernel`` decorator: inert, registering, traceable."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import ModuleType
 
 import numpy as np
 import pytest
@@ -15,17 +14,11 @@ from lanky.terms import render
 
 import loopty
 from checked import check
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 from loopty.ir.kernel import KernelTheory
-from loopty.ir.trace import TraceError
 from loopty.verify.faithful import KIND
 
 KERNELS = Path(__file__).parent / "kernels"
-
-#: A module that re-exports loopty 0.3's guard under another name, so that a
-#: body can reach it as an attribute without the identifier ``when`` anywhere.
-guards = ModuleType("guards")
-guards.mask = loopty.when
 
 
 def shift_guarded(v, i, u, size) -> None:
@@ -72,7 +65,7 @@ def scan(cnt: Arr[Fin[n], Nat], off: Arr[Fin[n + 1], Nat]) -> all(  # noqa: F821
         off[r + 1] = off[r] + cnt[r]
 
 
-@program
+@kernel
 def both(cnt, off, a):
     """Lay out the rows and then scale the offsets, as a composition."""
     scan(cnt, off)
@@ -255,10 +248,10 @@ from __future__ import annotations
 
 from loopty_test_callee import scan
 
-from loopty import program
+from loopty import kernel
 
 
-@program
+@kernel
 def solve(cnt, off):
     \"\"\"Runs a kernel of another file.\"\"\"
     scan(cnt, off)
@@ -304,7 +297,7 @@ from __future__ import annotations
 from lanky.prelude import Nat
 from loopty_test_helpers_scan import scan as helper_scan
 
-from loopty import Arr, Fin, kernel, program
+from loopty import Arr, Fin, kernel
 
 
 @kernel
@@ -314,13 +307,13 @@ def scan(cnt: Arr[Fin[n], Nat], out: Arr[Fin[n], Nat]) -> out[0] == cnt[0]:
         out[r] = cnt[r]
 
 
-@program
+@kernel
 def solve(cnt, off):
     \"\"\"Runs the helper's scan, imported under another name.\"\"\"
     helper_scan(cnt, off)
 
 
-@program
+@kernel
 def solve_both(cnt, off, out):
     \"\"\"Runs both kernels called scan.\"\"\"
     helper_scan(cnt, off)
@@ -387,38 +380,11 @@ def test_a_restatement_rests_on_the_callees_fact_and_not_a_namesake(
     assert post["id"] == theirs
 
 
-def test_when_is_refused_with_the_if_to_write_under_an_aliased_import() -> None:
-    # loopty 0.4 removed ``with when(...)``: whatever name it is reached by,
-    # using it raises, natively and traced, and shows the ``if`` to write.
-    from loopty import when as guard
-
-    @kernel
-    def aliased(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):  # noqa: F821
-        for i in u.dom:
-            with guard(i + 1 < u.dom.size):
-                v[i] = u[i + 1]
-
-    out = Arr.zeros(3)
-    with pytest.raises(TraceError, match="removed") as native:
-        aliased(Arr.from_numpy(np.array([1.0, 2.0, 3.0])), out)
-    assert "    if i + 1 < u.dom.size:\n        ..." in str(native.value)
-    with pytest.raises(TraceError, match="removed") as traced:
-        aliased.trace()
-    assert "    if i + 1 < u.dom.size:\n        ..." in str(traced.value)
-
-
-def test_when_is_refused_through_a_renamed_module_attribute() -> None:
-    # Neither the name ``when`` nor a global bound to it appears: the body
-    # reaches loopty 0.3's guard as ``guards.mask``.
-    @kernel
-    def renamed(u: Arr[Fin[n], Real], v: Arr[Fin[n], Real]):  # noqa: F821
-        for i in u.dom:
-            with guards.mask(i + 1 < u.dom.size):
-                v[i] = u[i + 1]
-
-    assert "when" not in renamed.fn.__code__.co_names
-    with pytest.raises(TraceError, match="if i \\+ 1 < u.dom.size:"):
-        renamed(Arr.from_numpy(np.array([1.0, 2.0, 3.0])), Arr.zeros(3))
+def test_retired_when_shim_is_gone() -> None:
+    """The legacy ``loopty.when`` shim is cleanly retired."""
+    assert not hasattr(loopty, "when")
+    with pytest.raises(AttributeError):
+        _ = loopty.when
 
 
 def test_an_if_through_a_module_attribute_runs_as_python_runs_it() -> None:

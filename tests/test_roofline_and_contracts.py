@@ -13,10 +13,8 @@ from loopty import (
     Const,
     DType,
     Fin,
-    Pipeline,
     Real,
     Schedule,
-    Stage,
     emit_code,
     kernel,
     reduce_sum,
@@ -31,6 +29,7 @@ from loopty.perf.roofline import (
     resolve_hardware_profile,
     suggest_optimizations,
 )
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.verify.contracts import (
     ContractReport,
     ContractViolation,

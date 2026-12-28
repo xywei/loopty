@@ -26,11 +26,27 @@ def _split_additive_index(expr: str) -> tuple[tuple[str, ...], int] | None:
         if _INT_RE.fullmatch(part):
             const += int(part)
             continue
-        mul_m = _MUL_CONST_RE.fullmatch(part)
-        if mul_m:
-            const += int(mul_m.group(1)) * int(mul_m.group(2))
+        factors = [f.strip() for f in part.split("*")]
+        if any(not f for f in factors):
+            return None
+        if all(_INT_RE.fullmatch(f) for f in factors):
+            prod = 1
+            for f in factors:
+                prod *= int(f)
+            const += prod
             continue
-        terms.append(_WS_RE.sub(" ", part))
+        coeff = 1
+        syms: list[str] = []
+        for f in factors:
+            if _INT_RE.fullmatch(f):
+                coeff *= int(f)
+            else:
+                syms.append(_WS_RE.sub(" ", f))
+        if coeff == 0:
+            continue
+        syms.sort()
+        term = " * ".join([str(coeff), *syms] if coeff != 1 else syms)
+        terms.append(term)
     terms.sort()
     return tuple(terms), const
 
@@ -535,9 +551,9 @@ _DOT_I8_32_RE = re.compile(
     r"[ \t]*for\s*\(\s*int(?:32|64)_t\s+(?P<j>[A-Za-z_]\w*)\s*=\s*0;\s*(?P=j)"
     r"\s*<=\s*31;\s*\+\+(?P=j)\s*\)\n"
     r"[ \t]*(?P=acc)\s*=\s*(?P=acc)\s*\+\s*(?:\(\s*0\s*\+\s*|\(int32_t\)\s*\(\s*)"
-    r"(?P<a>[A-Za-z_]\w*)\[(?P<abase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\*\s*"
-    r"(?:\(\s*0\s*\+\s*|\(int32_t\)\s*\(\s*)(?P<b>[A-Za-z_]\w*)\[(?P<bbase>[^\]]+?)"
-    r"\s*\+\s*(?P=j)\]\s*\);"
+    r"(?P<a>[A-Za-z_]\w*)\[(?P<aidx>[^\]]+)\]\s*\)\s*\*\s*"
+    r"(?:\(\s*0\s*\+\s*|\(int32_t\)\s*\(\s*)(?P<b>[A-Za-z_]\w*)\[(?P<bidx>[^\]]+)"
+    r"\]\s*\);"
 )
 
 
@@ -551,14 +567,14 @@ def _compile_nibble_dot_regex(half: int, bias: int) -> re.Pattern[str]:
         r"?\(\s*(?:\(int(?:16|32)_t\)\s*\(\s*)?"
         r"(?:\(int(?:16|32)_t\)\s*)"
         rf"?\(\s*{bias}\s*\+\s*\(uint8_t\)\s*\((?P<w>[A-Za-z_]\w*)"
-        r"\[(?P<wbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*&\s*15\)\s*\)\s*\*\s*(?:\(int(?:16|"
+        r"\[(?P<widx>[^\]]+)\]\s*&\s*15\)\s*\)\s*\*\s*(?:\(int(?:16|"
         r"32)_t\)\s*)?\(\s*0\s*\+\s*(?P<x>[A-Za-z_]\w*)"
-        r"\[(?P<xbase>[^\]]+?)\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\+\s*(?:\(int(?:16|32)"
+        r"\[(?P<xidx>[^\]]+)\]\s*\)\s*\)?\s*\+\s*(?:\(int(?:16|32)"
         r"_t\)\s*\(\s*)?"
         rf"(?:\(int(?:16|32)_t\)\s*)?\(\s*{bias}\s*\+\s*loopty_rshift_uint8\((?P=w)"
-        r"\[(?P=wbase)\s*\+\s*(?P=j)\],\s*4\)\s*\)"
-        r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)\[(?P<xbase2>[^\]]+?)"
-        r"\s*\+\s*(?P=j)\]\s*\)\s*\)?\s*\);"
+        r"\[(?P<widx2>[^\]]+)\],\s*4\)\s*\)"
+        r"\s*\*\s*(?:\(int(?:16|32)_t\)\s*)?\(\s*0\s*\+\s*(?P=x)\[(?P<xidx2>[^\]]+)"
+        r"\]\s*\)\s*\)?\s*\);"
     )
 
 
@@ -792,24 +808,42 @@ def _fuse_simd128_dot4_kbatch_loops(c_body: str) -> str:
 def _lower_dot_idioms_core(c_body: str) -> str:
     """Lower single-row dot loops and fuse 4-row / batch / kbatch dot patterns."""
     if "<= 31;" in c_body or "<= 15;" in c_body:
-        c_body = _DOT_I8_32_RE.sub(
-            lambda m: (
+
+        def _sub_i8(m: re.Match[str]) -> str:
+            j = m.group("j")
+            abase = _strip_linear_var(m.group("aidx"), j, 1)
+            bbase = _strip_linear_var(m.group("bidx"), j, 1)
+            if abase is None or bbase is None:
+                return m.group(0)
+            return (
                 f"{m.group('indent')}{m.group('acc')} = "
-                f"loopty_wasm_dot_i8_32(&({m.group('a')}[{m.group('abase')}]), "
-                f"&({m.group('b')}[{m.group('bbase')}]));"
-            ),
-            c_body,
-        )
+                f"loopty_wasm_dot_i8_32(&({m.group('a')}[{abase}]), "
+                f"&({m.group('b')}[{bbase}]));"
+            )
+
+        c_body = _DOT_I8_32_RE.sub(_sub_i8, c_body)
         if "loopty_rshift_uint8(" in c_body:
 
             def _sub_nib(fn: str, half: int):
                 def _r(m: re.Match[str]) -> str:
-                    if _index_offset(m.group("xbase"), m.group("xbase2")) != half:
+                    j = m.group("j")
+                    wbase = _strip_linear_var(m.group("widx"), j, 1)
+                    wbase2 = _strip_linear_var(m.group("widx2"), j, 1)
+                    xbase = _strip_linear_var(m.group("xidx"), j, 1)
+                    xbase2 = _strip_linear_var(m.group("xidx2"), j, 1)
+                    if (
+                        wbase is None
+                        or wbase2 is None
+                        or xbase is None
+                        or xbase2 is None
+                        or _index_offset(wbase, wbase2) != 0
+                        or _index_offset(xbase, xbase2) != half
+                    ):
                         return m.group(0)
                     return (
                         f"{m.group('indent')}{m.group('acc')} = {fn}("
-                        f"&({m.group('w')}[{m.group('wbase')}]), "
-                        f"&({m.group('x')}[{m.group('xbase')}]));"
+                        f"&({m.group('w')}[{wbase}]), "
+                        f"&({m.group('x')}[{xbase}]));"
                     )
 
                 return _r

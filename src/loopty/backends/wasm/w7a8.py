@@ -1270,6 +1270,17 @@ _TPL_KIND_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
+def _detect_template_kind(c_body: str) -> str:
+    return next(
+        (
+            kind
+            for needles, kind in _TPL_KIND_RULES
+            if any(n in c_body for n in needles)
+        ),
+        "wasm_simd_dot",
+    )
+
+
 def _lower_simd128_dot_idioms(
     c_body: str,
     *,
@@ -1277,27 +1288,53 @@ def _lower_simd128_dot_idioms(
     fast_math: bool = False,
     term: Any = None,
     export_name: str | None = None,
+    schedule: Any = None,
 ) -> str:
     """Lower dense int8/Q4/W7A8 dot loops and epilogues to Wasm SIMD128 helpers.
 
-    Enforces the TCB domain-contract gate whenever any dense template fires.
+    For GELU, tanh, per-row int8 quantization, LayerNorm+quantization, and
+    embedding+LayerNorm+quantization kernels, recognizes the shape directly from
+    the Loopty ``Term`` before matching C text (#921). Enforces the TCB
+    domain-contract gate whenever any dense template fires.
     """
     if not simd128:
         return c_body
+
+    # 1. Structured Term-based recognition (immune to C-text formatting/order)
+    if term is not None:
+        from loopty.backends.wasm.recognize import (
+            recognize_wasm_lowering,
+            replace_c_function_body,
+        )
+
+        match = recognize_wasm_lowering(
+            schedule if schedule is not None else term,
+            simd128=simd128,
+            fast_math=fast_math,
+        )
+        if match is not None:
+            replaced = replace_c_function_body(c_body, match, fast_math=fast_math)
+            if replaced is not None:
+                from loopty.verify.tcb_gate import verify_template_domain_contract
+
+                verify_template_domain_contract(
+                    term,
+                    template_name=(
+                        f"{match.kind}:{export_name}" if export_name else match.kind
+                    ),
+                    supported_masks=("dense",),
+                    allow_guards=False,
+                )
+                return replaced
+
+    # 2. Dot-product fusion, W7A8 GEMM, and raw-C fallback (e.g. when term=None)
     rewritten = _lower_dot_idioms_core(c_body)
     rewritten = _lower_simd128_w7a8_gemm(rewritten)
     rewritten = _lower_simd128_epilogues(rewritten, fast_math=fast_math, term=term)
     if rewritten != c_body and term is not None:
         from loopty.verify.tcb_gate import verify_template_domain_contract
 
-        tpl_kind = next(
-            (
-                kind
-                for needles, kind in _TPL_KIND_RULES
-                if any(n in rewritten for n in needles)
-            ),
-            "wasm_simd_dot",
-        )
+        tpl_kind = _detect_template_kind(rewritten)
         verify_template_domain_contract(
             term,
             template_name=f"{tpl_kind}:{export_name}" if export_name else tpl_kind,

@@ -199,7 +199,7 @@ def load(source: str, filename: str = "") -> Any:
     n, m = loopty.dims("n m")
     scope = {
         "Arr": loopty.Arr, "Fin": loopty.Fin, "Real": loopty.Real, "n": n, "m": m,
-        "kernel": loopty.kernel, "program": loopty.program, "exp": loopty.math.exp,
+        "kernel": loopty.kernel, "exp": loopty.math.exp,
         "T": ELEMENT, "np": np,
         "reduce_sum": loopty.reduce_sum, "reduce_max": loopty.reduce_max,
         "scratch": loopty.scratch, "__name__": "soundness_kernel",

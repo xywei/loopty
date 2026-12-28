@@ -14,7 +14,7 @@ import pytest
 from lanky.ledger import Status
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, Schedule, dims, kernel, program, reduce_sum, scratch
+from loopty import Arr, Fin, Schedule, dims, kernel, reduce_sum, scratch
 from loopty.schedule import IllegalCast, UnbuildableSchedule
 from loopty.verify.oracle import settle
 from loopty.verify.typing import facts_for
@@ -188,7 +188,7 @@ def test_a_buffer_of_a_program_stays_strict() -> None:
         for i in Fin[n]:
             y[i] = t[0]
 
-    @program
+    @kernel
     def stages(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
         t = Arr.zeros_like(x)
         store_last(x, t)

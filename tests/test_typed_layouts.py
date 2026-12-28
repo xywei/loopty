@@ -186,9 +186,9 @@ def test_bad_typed_coordinates_and_explicit_schedule_overrides_fail_before_write
 
 
 def test_program_calls_preserve_the_layout_of_the_logical_argument():
-    from loopty import program
+    from loopty import kernel
 
-    @program
+    @kernel
     def twice(x, middle, y):
         add_coefficients(x, middle)
         add_coefficients(middle, y)
@@ -196,7 +196,7 @@ def test_program_calls_preserve_the_layout_of_the_logical_argument():
     source = Arr.from_cells(STORED, np.arange(9.0), storage=storage_index)
     middle = Arr.zeros(STORED)
     dest = Arr.zeros(STORED)
-    @program
+    @kernel
     def through_temporary(x, y):
         middle = Arr.zeros_like(x)
         add_coefficients(x, middle)

@@ -11,7 +11,7 @@ from __future__ import annotations
 from lanky.prelude import Fin, Real
 from lanky.terms import Var
 
-from loopty import Arr, Where, kernel, program, reduce_sum
+from loopty import Arr, Where, kernel, reduce_sum
 
 i, j, n = Var("i"), Var("j"), Var("n")
 
@@ -41,14 +41,14 @@ def diagonal(f: Arr[Where[i : Fin[n], j : Fin[n], j <= i], Real], e: Arr[Fin[n],
         e[p] = f[p, p]
 
 
-@program
+@kernel
 def through(x, L, e):
     """The triangle an argument."""
     fill(x, L)
     rowsum(L, e)
 
 
-@program
+@kernel
 def like(x, L, e):
     """An array made like the argument over the triangle."""
     f = Arr.zeros_like(L)
@@ -57,7 +57,7 @@ def like(x, L, e):
     rowsum(L, e)
 
 
-@program
+@kernel
 def declared(x, e):
     """An array over the triangle, its size read off ``x``."""
     f = Arr.zeros(TRIANGLE, n=x.dom.size)

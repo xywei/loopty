@@ -25,7 +25,7 @@ def test_graph_evidence_and_recurrence():
 
 
 def test_bad_edge_fails_at_boundary():
-    starts = np.array([0, 1, 3, 3, 4], dtype=np.int32)
+    starts = np.array([0, 1, 3, 3, 4], dtype=np.int64)
     bad = SOURCE.copy()
     bad[0] = len(SIGNAL)
     out = np.full_like(SIGNAL, np.nan)

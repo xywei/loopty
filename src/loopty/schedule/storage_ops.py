@@ -7,16 +7,11 @@ import functools
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import pymbolic.primitives as prim
 from lanky.ledger import fact_id
 from pymbolic.mapper.substitutor import substitute
 
-from loopty.backends.lower import (
-    _plain,
-    _sanitize,
-)
+from loopty import _lazy_module
 from loopty.ir import idx
 from loopty.ir.handles import (
     Array,
@@ -24,7 +19,22 @@ from loopty.ir.handles import (
     Kept,
     Loop,
 )
-from loopty.ir.term import Stmt
+from loopty.schedule.buildable import (
+    _C_TARGETS,
+    _GPU_TARGETS,
+    _replicate_row_lengths,
+    _sum_priorities,
+)
+from loopty.schedule.dependences import (
+    _accesses,
+    _CarriedRead,
+    _Dep,
+    _grid_axis,
+    _same_cell,
+    _scoped_indices,
+    _union,
+    _zeros_tags,
+)
 from loopty.schedule.helpers import (
     _REPLAYED_AT,
     IllegalCast,
@@ -51,6 +61,22 @@ from loopty.schedule.private_axes import (
 from loopty.schedule.private_axes import (
     shrink_private_axes as shrink_private_axes,
 )
+from loopty.schedule.records import (
+    Defined,
+    Step,
+    Window,
+    _Definedness,
+    _Draft,
+    _reindexing,
+    _taken_loops,
+    _transformed,
+    _with_priority,
+)
+from loopty.schedule.space import (
+    _codegen_nests,
+    _embed,
+    _time_map,
+)
 from loopty.schedule.transforms import (
     _affine_kernel,
     _prepare_opencl_local,
@@ -64,48 +90,21 @@ from loopty.schedule.transforms import (
 from loopty.schedule.transforms import (
     _counted as _counted,
 )
-from loopty.verify import oracle as isl_oracle
 from loopty.verify.isl_reading import declining_methods
-from loopty.verify.obligations import IslOnly
 
 if TYPE_CHECKING:
-    pass
+    import islpy as isl
+    import loopy as lp
 
-from loopty.schedule.buildable import (
-    _C_TARGETS,
-    _GPU_TARGETS,
-    _replicate_row_lengths,
-    _sum_priorities,
-)
-from loopty.schedule.dependences import (
-    _accesses,
-    _CarriedRead,
-    _Dep,
-    _grid_axis,
-    _same_cell,
-    _scoped_indices,
-    _union,
-    _zeros_tags,
-)
-from loopty.schedule.records import (
-    Defined,
-    Step,
-    Window,
-    _Definedness,
-    _Draft,
-    _reindexing,
-    _taken_loops,
-    _transformed,
-    _with_priority,
-)
-
-if TYPE_CHECKING:
+    from loopty.ir.term import Stmt
     from loopty.schedule import Schedule
-from loopty.schedule.space import (
-    _codegen_nests,
-    _embed,
-    _time_map,
-)
+    from loopty.verify import oracle as isl_oracle
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+    isl_oracle: Any = _lazy_module("loopty.verify.oracle", globals(), "isl_oracle")
+
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
 
 @declining_methods
@@ -114,26 +113,77 @@ class _ScheduleStorageMixin:
         self, *loops: Any, shift: int | Sequence[int] = 0, **spelled: Any
     ) -> Schedule:
         """Run the calls of the named loops in one loop nest, along those loops."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            if len(loops) != 2:
+                raise TypeError(
+                    "fuse() on an LIR-backed schedule expects two region/loop handles"
+                )
+            return self._wrap_lir_schedule(
+                self._lir_schedule.fuse(
+                    loops[0], loops[1], name=spelled.get("name")
+                )
+            )
         if spelled or any(isinstance(item, str | Call) for item in loops):
             raise TypeError(self._fuse_spelled(loops, spelled))
         return self._fuse(loops, shift, hint=True)
 
     def fuse_stages(
         self,
-        loops: Sequence[Any],
+        loops: Sequence[Any] | str | Any,
+        second: Any = None,
         *,
         shared: Sequence[Any] = (),
         memory: str = "auto",
         group_axis: int | None = 0,
         local_size: int | bool | None = None,
         alias_shared: bool = False,
+        name: str | None = None,
     ) -> Schedule:
         """Fuse sequential stages over a shared outer loop and contract intermedia..."""
-        from loopy.diagnostic import StaticValueFindingError
-
+        from loopty.ir.region_lineage import (
+            AFFINE_STATUS,
+            RegionHandle,
+            RegionLineage,
+            RegionLineageEdge,
+        )
         from loopty.schedule.storage import UnsupportedStoragePlan
 
-        stage_loops = tuple(loops)
+        if getattr(self, "_pipeline", None) is not None:
+            new_pipe = self._pipeline.fuse_stages(loops, second, name=name)
+            return self._wrap_internal_pipeline(new_pipe)
+
+        if getattr(self, "_lir_schedule", None) is not None:
+            if second is not None:
+                nxt = self._lir_schedule.fuse_stages(loops, second, name=name)
+            else:
+                nxt = self._lir_schedule.fuse_stages(loops, name=name)
+            return self._wrap_lir_schedule(nxt)
+
+        # Normalize stage/region-handle arguments (e.g. fuse_stages("k1", "k2")).
+        raw_items: tuple[Any, ...]
+        if second is not None:
+            raw_items = (loops, second)
+        elif isinstance(loops, (str, RegionHandle)):
+            raise ValueError(
+                "fuse_stages() requires at least two stage loops or region handles"
+            )
+        else:
+            raw_items = tuple(loops)
+
+        stage_parent_ids: list[str] = []
+        resolved_loops: list[Any] = []
+        for item in raw_items:
+            if isinstance(item, (str, RegionHandle)):
+                rh = self.region(item)
+                if not rh.loops:
+                    raise ValueError(
+                        f"fuse_stages(): region {rh.id!r} has no loop to fuse"
+                    )
+                stage_parent_ids.append(rh.id)
+                resolved_loops.append(self._handle_of(rh.loops[0]))
+            else:
+                resolved_loops.append(item)
+        stage_loops = tuple(resolved_loops)
         if len(stage_loops) < 2:
             raise ValueError(
                 "fuse_stages() requires a sequence of at least two stage loops"
@@ -233,6 +283,8 @@ class _ScheduleStorageMixin:
                     and inner_names
                     and sched._kernel is not None
                 ):
+                    from loopy.diagnostic import StaticValueFindingError
+
                     entry = sched._kernel.default_entrypoint
                     all_const = True
                     for name in inner_names:
@@ -255,6 +307,20 @@ class _ScheduleStorageMixin:
                 and len(shared_handles) >= 2
             ):
                 sched = sched.alias_scratchpads(*shared_handles)
+            if len(stage_parent_ids) >= 2:
+                fused_id = name if name is not None else "+".join(stage_parent_ids)
+                prev_lin = self.region_lineage()
+                edge = RegionLineageEdge(
+                    transform="fuse",
+                    parents=tuple(stage_parent_ids),
+                    children=(fused_id,),
+                    child_statuses=((fused_id, AFFINE_STATUS),),
+                    details=f"fused stages {stage_parent_ids} into {fused_id!r}",
+                )
+                sched._region_lineage = RegionLineage(
+                    edges=(*prev_lin.edges, edge),
+                    active=sched.regions(),
+                )
             return sched
         finally:
             _REPLAYED_AT.reset(token)
@@ -899,6 +965,46 @@ class _ScheduleStorageMixin:
                 break
         return out
 
+    def loop_names(self) -> tuple[str, ...]:
+        """Return the names of all active loops in this schedule, outermost first.
+
+        Includes loops introduced by transforms such as :meth:`expand_reduction`,
+        :meth:`split`, :meth:`tile`, :meth:`batch`, and :meth:`affine`, as well
+        as any remaining inline reduction binders.
+        """
+        seen: list[str] = list(self._order)
+        known = set(seen)
+        for name in self._reductions:
+            if name not in known:
+                seen.append(name)
+                known.add(name)
+        return tuple(seen)
+
+    def loop(self, name: str) -> Loop:
+        """Return a :class:`~loopty.ir.handles.Loop` handle for ``name``.
+
+        Provides public, handle-safe lookup for loops created dynamically by
+        transforms such as :meth:`expand_reduction`, :meth:`split`,
+        :meth:`tile`, or :meth:`batch` without reaching into private internals.
+        Raises :class:`ValueError` listing available loop names when ``name``
+        is not an active loop of this schedule.
+        """
+        if not isinstance(name, str):
+            raise TypeError(f"loop() expects a loop name (str), got {name!r}")
+        available = self.loop_names()
+        if name not in available:
+            shown = ", ".join(available) if available else "(none)"
+            raise ValueError(
+                f"unknown loop {name!r} in {self!r}; available loops: {shown}"
+            )
+        try:
+            return self._handle_of(name)
+        except ValueError as exc:
+            shown = ", ".join(available) if available else "(none)"
+            raise ValueError(
+                f"unknown loop {name!r} in {self!r}; available loops: {shown}"
+            ) from exc
+
     def _handle_of(self, name: str) -> Loop:
         """The handle a loop of the kernel is printed by (see :meth:`_shown`)."""
         best = None
@@ -983,6 +1089,8 @@ class _ScheduleStorageMixin:
             | set(self._term.sizes)
             | {name for name, _ in self._term.params}
         )
+        if self._lowering is None:
+            self._ensure_loopy()
         entry = self._lowering.kernel.default_entrypoint
         taken |= set(entry.all_variable_names())
 
@@ -1176,7 +1284,17 @@ class _ScheduleStorageMixin:
 
     def _statements_named(self, pieces: Mapping[str, isl.Map]) -> dict[str, isl.Map]:
         """The maps per statement of :meth:`affine`, by statement id."""
-        spelled = {insn: stmt_id for stmt_id, insn in self._lowering.insn_ids.items()}
+        if self._lowering is not None:
+            spelled = {
+                insn: stmt_id for stmt_id, insn in self._lowering.insn_ids.items()
+            }
+        else:
+            import re
+
+            spelled = {
+                re.sub(r"[^A-Za-z0-9_]", "_", stmt.id): stmt.id
+                for stmt in self._term.stmts
+            }
         ids = {stmt.id for stmt in self._term.stmts}
         # isl reads no id that differs from its spelling, so no two names
         # given here are one statement's.
@@ -1192,11 +1310,13 @@ class _ScheduleStorageMixin:
         named = [
             stmt.id
             for stmt in self._term.stmts
-            if _sanitize(stmt.id) != stmt.id and f"{stmt.id}[" in mapping
+            if _lower._sanitize(stmt.id) != stmt.id and f"{stmt.id}[" in mapping
         ]
         if not named:
             return None
-        spellings = ", ".join(f"{stmt_id} as {_sanitize(stmt_id)}" for stmt_id in named)
+        spellings = ", ".join(
+            f"{stmt_id} as {_lower._sanitize(stmt_id)}" for stmt_id in named
+        )
         return (
             "A statement whose id isl cannot read as a tuple name is named with "
             "every character other than a letter, a digit or an underscore "
@@ -1230,6 +1350,8 @@ class _ScheduleStorageMixin:
         if not handles:
             raise ValueError("pack() names the arrays to store packed")
         arrays = [self._array(handle, text) for handle in handles]
+        if self._lowering is None:
+            self._ensure_loopy()
         for handle, name in zip(handles, arrays, strict=True):
             if name not in self._lowering.storage:
                 raise ValueError(
@@ -1255,6 +1377,8 @@ class _ScheduleStorageMixin:
 
     def substitute(self, handle: Any) -> Schedule:
         """Compute an array the program makes where it is read, and store none of it."""
+        if self._kernel is None:
+            self._ensure_loopy()
         found = self._precomputed(handle)
         if found is not None:
             return self._recompute(handle, *found)
@@ -1534,10 +1658,32 @@ class _ScheduleStorageMixin:
         return self._substituted
 
     def explain(
-        self, *, point: Mapping[str, int], sizes: Mapping[str, int] | None = None,
+        self,
+        *,
+        point: Mapping[str, int] | None = None,
+        sizes: Mapping[str, int] | None = None,
         of: Any = None,
     ) -> Any:
-        """Trace a statement's original loop indices through the schedule edits."""
+        """Trace a statement point or summarize this schedule's checked transforms."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            return self._lir_schedule.explain()
+        if point is None:
+            preset_report = self.__dict__.get("_preset_report")
+            lines = [
+                f"Schedule({self._term.name!r}, target={self._target!r})",
+                f"Order: {tuple(self._order)}",
+                f"Tags: {dict(self._tags)}",
+                "History:",
+            ]
+            if self._history:
+                lines.extend(f"  - {step}" for step in self._history)
+            else:
+                lines.append("  (identity schedule)")
+            if preset_report is not None:
+                lines.append("")
+                lines.append(preset_report.explain())
+            return "\n".join(lines)
+
         from loopty.schedule.explain import explain
 
         return explain(self, point=point, sizes=sizes, of=of)
@@ -1638,6 +1784,8 @@ class _ScheduleStorageMixin:
         pad: int | Sequence[int] = 0,
     ) -> Schedule:
         """Keep an array the program makes in the cells live at once: a window."""
+        if self._kernel is None:
+            self._ensure_loopy()
         from loopty.verify import window as win
 
         if memory not in ("auto", "private", "local"):
@@ -1833,14 +1981,14 @@ class _ScheduleStorageMixin:
             source = source.intersect_domain(instances)
             selected = [win.last_writers(read, writes, source) for read in reads]
         if domain is None:
-            sizes = tuple(_plain(size) for size in arrtype.axes)
+            sizes = tuple(_lower._plain(size) for size in arrtype.axes)
             names = _cell_names(
                 [p for p in producers if p.id != f"{array}.zeros"],
                 rank, {*term.sizes, *term.param_names, *self._params},
             )
         else:
             # the box the domain's binders span, which the array is stored in
-            sizes = tuple(_plain(size) for size in domain.box())
+            sizes = tuple(_lower._plain(size) for size in domain.box())
             names = tuple(domain.names)
 
         def smallest() -> Any:
@@ -2173,7 +2321,7 @@ class _ScheduleStorageMixin:
                 from pymbolic import evaluate
 
                 values = [
-                    evaluate(_plain(index), {**params, **stored})
+                    evaluate(_lower._plain(index), {**params, **stored})
                     for index in producer.assignee.indices
                 ]
                 found_slot = [
@@ -2483,6 +2631,9 @@ class _ScheduleStorageMixin:
             for loop in coords
         }
         self._order = [loop for loop in self._order if loop in live]
+        self._facts = tuple(self._unseen.values())
+        if self._lowering is None or self._kernel is None:
+            return
         ids = self._lowering.insn_ids
         removed = {ids[stmt_id] for stmt_id in gone}
         entry = self._kernel.default_entrypoint
@@ -2506,7 +2657,6 @@ class _ScheduleStorageMixin:
             ],
         )
         self._code = self._kernel
-        self._facts = tuple(self._unseen.values())
 
     def _kept_zeros_hint(self, array: str, axis: str) -> str:
         """Why the zeros of ``array`` run on every work item of ``axis``, and the..."""
@@ -2640,6 +2790,8 @@ class _ScheduleStorageMixin:
             if found is not None:
                 why, witness = "", None
                 detail = "every cell read has a strictly earlier source writer"
+        from loopty.verify.obligations import IslOnly
+
         is_undecided = verdict.ok is None or unproved
         return _Definedness(
             status=(
@@ -2742,7 +2894,7 @@ class _ScheduleStorageMixin:
                 if kind != "read" or name != array:
                     continue
                 renaming = {
-                    index.name: _plain(value)
+                    index.name: _lower._plain(value)
                     for index, value in zip(stored, at, strict=True)
                 }
                 to_producer = (
@@ -2762,7 +2914,7 @@ class _ScheduleStorageMixin:
                 for read, indices, _producer_part in reads:
                     carried_read = _CarriedRead(producer.id, tuple(indices), tuple(at))
                     moved = tuple(
-                        substitute(_plain(index), renaming) for index in indices
+                        substitute(_lower._plain(index), renaming) for index in indices
                     )
                     for writer, written, cells, writer_part in writes:
                         if written != read or len(cells) != len(moved):

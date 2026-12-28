@@ -6,14 +6,10 @@ import dataclasses
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-import islpy as isl
-import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 
-from loopty.backends.lower import (
-    _reduction_nesting,
-)
+from loopty import _lazy_module
 from loopty.ir.handles import (
     Array,
     Expression,
@@ -23,7 +19,14 @@ from loopty.ir.handles import (
     _Several,
     binders_of,
 )
-from loopty.ir.term import Stmt, Term
+from loopty.schedule.buildable import (
+    _GPU_TARGETS,
+    _sum_priorities,
+)
+from loopty.schedule.dependences import (
+    _Dep,
+    _grid_axis,
+)
 from loopty.schedule.helpers import (
     _REPLAYED_AT,
     IllegalCast,
@@ -44,6 +47,24 @@ from loopty.schedule.private_axes import (
 from loopty.schedule.private_axes import (
     shrink_private_axes as shrink_private_axes,
 )
+from loopty.schedule.records import (
+    Step,
+    Window,
+    _Gone,
+    _keep_text,
+    _names_index,
+    _one_first_cell,
+    _reduction_nesting_of,
+    _streaming_project,
+    _streaming_shown,
+    _streaming_top,
+    _transformed,
+    _with_priority,
+)
+from loopty.schedule.space import (
+    _codegen_nests,
+    _Layout,
+)
 from loopty.schedule.transforms import (
     _common_strides as _common_strides,
 )
@@ -55,41 +76,20 @@ from loopty.schedule.transforms import (
     _stepped,
 )
 from loopty.verify.isl_reading import declining_methods
-from loopty.verify.named import domains_of, with_domains
-from loopty.verify.obligations import IslOnly
 
 if TYPE_CHECKING:
-    pass
+    import islpy as isl
+    import loopy as lp
 
-from loopty.schedule import rewrites
-from loopty.schedule.buildable import (
-    _GPU_TARGETS,
-    _sum_priorities,
-)
-from loopty.schedule.dependences import (
-    _Dep,
-    _grid_axis,
-)
-from loopty.schedule.records import (
-    Step,
-    Window,
-    _Gone,
-    _keep_text,
-    _names_index,
-    _one_first_cell,
-    _streaming_project,
-    _streaming_shown,
-    _streaming_top,
-    _transformed,
-    _with_priority,
-)
+    from loopty.ir.term import Stmt, Term
+    from loopty.schedule import Schedule, rewrites
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+    lp: Any = _lazy_module("loopy", globals(), "lp")
+    rewrites: Any = _lazy_module("loopty.schedule.rewrites", globals(), "rewrites")
 
-if TYPE_CHECKING:
-    from loopty.schedule import Schedule
-from loopty.schedule.space import (
-    _codegen_nests,
-    _Layout,
-)
+_lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+_named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
 
 
 def _theorem_names(by: Any) -> str:
@@ -291,6 +291,8 @@ class _ScheduleTermMixin:
         witness: Any = None,
     ) -> Any:
         """Whether the term a step left runs the dependences of the one it took."""
+        from loopty.verify.obligations import IslOnly
+
         return self._fact(
             "monotone",
             f"the order after {text} runs every dependence of "
@@ -354,10 +356,14 @@ class _ScheduleTermMixin:
             if stmt.assignee.array != array:
                 continue
             for position, (reduction, _enclosing) in enumerate(
-                _reduction_nesting(stmt.expr)
+                _reduction_nesting_of(stmt.expr)
             ):
-                lowered = self._lowering.reduction_inames.get(
-                    f"{stmt.id}:{position}", reduction.inames
+                lowered = (
+                    self._lowering.reduction_inames.get(
+                        f"{stmt.id}:{position}", reduction.inames
+                    )
+                    if self._lowering is not None
+                    else reduction.inames
                 )
                 for name, low in zip(reduction.inames, lowered, strict=False):
                     if spelled.get(name, name) == key.binder and low not in found:
@@ -427,10 +433,14 @@ class _ScheduleTermMixin:
         inner: list[str] = []
         for stmt in self._term.stmts:
             for position, (reduction, _enclosing) in enumerate(
-                _reduction_nesting(stmt.expr)
+                _reduction_nesting_of(stmt.expr)
             ):
-                lowered = self._lowering.reduction_inames.get(
-                    f"{stmt.id}:{position}", reduction.inames
+                lowered = (
+                    self._lowering.reduction_inames.get(
+                        f"{stmt.id}:{position}", reduction.inames
+                    )
+                    if self._lowering is not None
+                    else reduction.inames
                 )
                 for name, low in zip(reduction.inames, lowered, strict=False):
                     if name == blocks.t and low not in outer:
@@ -477,7 +487,7 @@ class _ScheduleTermMixin:
         stmt = after.stmt(blocks.stmt)
         reductions = [
             node
-            for node in _reduction_nesting(stmt.expr)
+            for node in _reduction_nesting_of(stmt.expr)
             if node[0].inames == (blocks.t,)
         ]
         decided = []
@@ -1110,7 +1120,11 @@ class _ScheduleTermMixin:
                 # Map lowered reduction inames back to term reduction binder names.
                 red_map: dict[str, str] = {}
                 key0 = f"{stmt_id}:0"
-                lowered_names = self._lowering.reduction_inames.get(key0)
+                lowered_names = (
+                    self._lowering.reduction_inames.get(key0)
+                    if self._lowering is not None
+                    else None
+                )
                 red_node = (
                     plain_sums(stmt.expr)[0]
                     if into is not None
@@ -1475,7 +1489,7 @@ class _ScheduleTermMixin:
                             used_vars |= _expr_var_names(ix)
                 # Order candidate axes by statement loops then reduction binders.
                 stmt_red_inames: list[str] = []
-                for red, _enc in _reduction_nesting(reader_stmt.expr):
+                for red, _enc in _reduction_nesting_of(reader_stmt.expr):
                     for b in red.inames:
                         if b not in stmt_red_inames:
                             stmt_red_inames.append(b)
@@ -1618,6 +1632,8 @@ class _ScheduleTermMixin:
         )
         from loopty.verify.window import normalize_pad, placement_of
 
+        if self._kernel is None:
+            self._ensure_loopy()
         if self._kernel is None:
             raise UnsupportedStoragePlan(
                 f"{text}: caching a read-only input requires a lowered kernel"
@@ -1937,9 +1953,9 @@ class _ScheduleTermMixin:
                 new_insns.append(insn)
         new_temps = dict(entry.temporary_variables)
         new_temps[temp_name] = new_temp
-        new_entry = with_domains(
+        new_entry = _named.with_domains(
             entry,
-            [*domains_of(entry), fill_root_dom],
+            [*_named.domains_of(entry), fill_root_dom],
             instructions=new_insns,
             temporary_variables=new_temps,
         )

@@ -52,6 +52,16 @@ def _around(tree: ast.Module) -> dict[ast.AST, ast.FunctionDef]:
     return around
 
 
+def _imported_names(tree: ast.Module) -> set[str]:
+    """Names imported into a module via ``from ... import ...``."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                names.add(alias.asname or alias.name)
+    return names
+
+
 def fact_kinds() -> tuple[dict[str, list[str]], list[str]]:
     """``{kind: places}``, and the ``module:function`` whose kind is not readable."""
     import loopty
@@ -59,7 +69,7 @@ def fact_kinds() -> tuple[dict[str, list[str]], list[str]]:
     root = Path(loopty.__file__).parent
     kinds: dict[str, set[str]] = defaultdict(set)
     unread = set()
-    modules, calls, around = {}, [], {}
+    modules, imports, calls, around = {}, {}, [], {}
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         if "fact(" not in text and "Fact(" not in text:
@@ -67,6 +77,7 @@ def fact_kinds() -> tuple[dict[str, list[str]], list[str]]:
         tree = ast.parse(text)
         name = str(path.relative_to(root))
         modules[name] = _constants(tree)
+        imports[name] = _imported_names(tree)
         around.update(_around(tree))
         calls += [(name, node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
 
@@ -93,10 +104,17 @@ def fact_kinds() -> tuple[dict[str, list[str]], list[str]]:
                     positional.index(value.id) - method
                     if value.id in positional else None
                 )
+                pkg_dir = Path(module).parent
                 for where, other in calls:
-                    # a method is called from other modules too, through an object
+                    # a method is called from other modules too, through an object;
+                    # a package helper may be called from sibling modules that import it
+                    same_pkg_import = (
+                        Path(where).parent == pkg_dir
+                        and function.name in imports[where]
+                    )
                     if _called(other) == function.name and (
                         where == module
+                        or same_pkg_import
                         or method and isinstance(other.func, ast.Attribute)
                     ):
                         read(

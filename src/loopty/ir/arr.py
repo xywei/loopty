@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
-import contextvars
 import keyword
 import sys
-import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -33,7 +30,6 @@ __all__ = [
     "LayoutError",
     "Ragged",
     "RaggedSpec",
-    "Scratch",
     "atomic_max",
     "atomic_min",
     "atomic_or",
@@ -210,72 +206,7 @@ class ArrSpec:
         inner = ", ".join(repr(a) for a in (*self.axes, self.dtype))
         if self.layout is not None:
             inner += f", {self.layout.name}"
-        return f"{'Scratch' if self.scratch else 'Arr'}[{inner}]"
-
-
-#: Deprecation message emitted whenever parameter-level ``Scratch[...]`` is used.
-SCRATCH_DEPRECATION_MESSAGE = (
-    "Scratch[...] in kernel parameters is deprecated; declare kernel-local "
-    "arrays in the body instead as `name: Arr[...]`."
-)
-
-_SUPPRESS_SCRATCH_DEPRECATION: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "loopty_suppress_scratch_deprecation", default=False
-)
-
-
-@contextlib.contextmanager
-def _suppress_scratch_deprecation() -> Iterator[None]:
-    """Suppress duplicate ``Scratch[...]`` warnings during postponed annotation eval."""
-    token = _SUPPRESS_SCRATCH_DEPRECATION.set(True)
-    try:
-        yield
-    finally:
-        _SUPPRESS_SCRATCH_DEPRECATION.reset(token)
-
-
-def _user_warning_stacklevel() -> int:
-    """Stacklevel pointing at the first user frame outside loopty/lanky internals."""
-    frame = sys._getframe(1)
-    level = 1
-    while frame is not None:
-        module = frame.f_globals.get("__name__", "")
-        filename = frame.f_code.co_filename
-        if (
-            not isinstance(module, str)
-            or (
-                not module.startswith("loopty.")
-                and module != "loopty"
-                and not module.startswith("lanky.")
-                and module != "lanky"
-                and filename != "<string>"
-            )
-        ):
-            return level
-        frame = frame.f_back
-        level += 1
-    return 2
-
-
-class _ScratchMeta(type):
-    """Metaclass enabling typed value-level ``Scratch[...]`` indexing."""
-
-    def __getitem__(cls, item: Any) -> ArrSpec:
-        """``Scratch[Fin[n], ..., Real]``, as ``Arr[...]`` is written."""
-        from dataclasses import replace
-
-        if not _SUPPRESS_SCRATCH_DEPRECATION.get():
-            warnings.warn(
-                SCRATCH_DEPRECATION_MESSAGE,
-                DeprecationWarning,
-                stacklevel=_user_warning_stacklevel(),
-            )
-        return replace(Arr[item], scratch=True)
-
-
-class Scratch(metaclass=_ScratchMeta):
-    """Deprecated parameter-level scratch annotation: ``s: Scratch[Where[...], Real]``.
-    """
+        return f"Arr[{inner}]"
 
 
 class _ArrMeta(type):
@@ -308,12 +239,6 @@ def normalize_annotation(ann: Any) -> Any:
         if len(metadata) == 1 and isinstance(metadata[0], ArrSpec):
             return metadata[0]
         return Arr[metadata]
-    if origin is Scratch:
-        from dataclasses import replace
-
-        if len(metadata) == 1 and isinstance(metadata[0], ArrSpec):
-            return replace(metadata[0], scratch=True)
-        return Scratch[metadata]
     if len(metadata) == 1:
         meta = metadata[0]
         from lanky.prelude import LankyType

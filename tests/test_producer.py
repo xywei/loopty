@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Real
 
-from loopty import Arr, Fin, IllegalCast, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, IllegalCast, Schedule, kernel, reduce_sum
 from loopty.stdlib.transforms import fuse_producer
 
 
@@ -37,14 +37,14 @@ def row_sum(weighted: Arr[Fin[n], Fin[m], Real], total: Arr[Fin[n], Real]):
         total[r] = reduce_sum(weighted[r, q] for q in weighted.dom[r])
 
 
-@program
+@kernel
 def load(x, w, total):
     weighted = Arr.zeros_like(x)
     multiply(x, w, weighted)
     row_sum(weighted, total)
 
 
-@program
+@kernel
 def load2(x, w, total):
     weighted = Arr.zeros_like(x)
     multiply2(x, w, weighted)

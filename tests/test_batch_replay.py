@@ -15,12 +15,12 @@ from loopty import (
     Fin,
     Real,
     Schedule,
-    Stage,
     dims,
     emit_code,
     kernel,
     reduce_sum,
 )
+from loopty.pipeline.arena import Stage
 from loopty.pipeline.stage_rewrites import source_term, with_term
 
 n, m = dims("n m")

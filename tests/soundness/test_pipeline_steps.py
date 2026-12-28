@@ -13,7 +13,8 @@ from unittest import mock
 
 import numpy as np
 
-from loopty import IllegalCast, Pipeline, Stage
+from loopty import IllegalCast
+from loopty.pipeline.arena import Pipeline, Stage
 from loopty.verify.random_kernels.kernels import load
 
 #: How many pipelines are written for each step, and how many of them the step has

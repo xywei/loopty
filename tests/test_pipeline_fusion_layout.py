@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """Comprehensive tests for Proposals #2, #5, and #6.
 
 * Proposal #2: Whole-pipeline single-entrypoint lowering + liveness-colored arena
@@ -27,24 +28,16 @@ from loopty import (
     IllegalCast,
     Int4,
     LayoutTransform,
-    LoopStage,
-    Pipeline,
     QuantBlockLayout,
     Real,
     RowBlockLayout,
     Schedule,
-    Scratch,
-    Stage,
     TilePackLayout,
     UInt4,
-    compile_pipeline,
-    emit_pipeline_c,
     emit_wasm_c,
     fuse_chain,
     fuse_kernels,
     kernel,
-    pipeline_from_program,
-    program,
     reduce_sum,
 )
 from loopty.backends.executor import LoopyExecutor
@@ -52,6 +45,14 @@ from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
 from loopty.ir.layout import LayoutError
 from loopty.math import exp, sqrt
 from loopty.pipeline import SliceRef
+from loopty.pipeline.arena import (
+    LoopStage,
+    Pipeline,
+    Stage,
+    compile_pipeline,
+    emit_pipeline_c,
+    pipeline_from_program,
+)
 
 HAS_WASM = detect_wasm_toolchain() is not None and detect_wasm_runtime() is not None
 
@@ -121,7 +122,7 @@ import loopty
 for mod in ("loopy", "islpy", "pyopencl"):
     assert mod not in sys.modules, f"{mod} eagerly imported"
 required = {
-    "Pipeline", "Stage", "emit_pipeline_c", "compile_pipeline",
+    "Schedule", "kernel",
     "fuse_kernels", "fuse_chain", "FusedKernelResult",
     "UInt4", "Int4", "RowBlockLayout", "LayoutTransform",
 }
@@ -262,7 +263,7 @@ def test_pipeline_symbolic_sizes_and_multi_layer_loop_stage() -> None:
 
 
 def test_pipeline_from_program_matches_native() -> None:
-    @program
+    @kernel
     def four_step(x, b, w, out):
         t1 = Arr.zeros_like(x)
         t2 = Arr.zeros_like(x)
@@ -459,9 +460,9 @@ def test_fuse_elementwise_to_reduction_residual_rmsnorm_and_chain() -> None:
         w: Arr[Fin[n], Real],  # noqa: F821
         inv_n: Real,
         eps: Real,
-        scale: Scratch[Fin[1], Real],
         out: Arr[Fin[n], Real],  # noqa: F821
     ):
+        scale: Arr[Fin[1], Real]
         for k in scale.dom:
             scale[k] = 1.0 / sqrt(
                 reduce_sum(g[j] * g[j] for j in g.dom) * inv_n + eps

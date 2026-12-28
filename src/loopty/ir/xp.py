@@ -445,7 +445,7 @@ def program_source(function, /, **examples):
     code = [
         "from __future__ import annotations",
         "import numpy as np",
-        "from loopty import Arr, Fin, kernel, program, reduce_sum",
+        "from loopty import Arr, Fin, kernel, reduce_sum",
         "from loopty import math as lm",
         "from loopty.ir.xp import gather_index, scalar_cast",
         "",
@@ -543,7 +543,7 @@ def program_source(function, /, **examples):
     args = [f"{key}: {_annotation(value)}" for key, value in inputs.items()]
     code.extend(
         [
-            "@program",
+            "@kernel",
             f"def {name}({', '.join([*args, f'result: {_annotation(root)}'])}):",
         ]
     )

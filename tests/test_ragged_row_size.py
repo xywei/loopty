@@ -682,7 +682,7 @@ def test_counts_form_natively_and_on_c_against_numpy(kern, layout) -> None:
         np.testing.assert_allclose(native[key], value, rtol=1e-14, err_msg=key)
 
     compiled = outputs(kern, offsets)
-    starts = offsets.astype(np.int32)
+    starts = offsets.astype(np.int64)
     Schedule(kern, target="c").compiled()(
         cnt=counts, **{name: Rows(values.copy(), offsets=starts)}, **compiled
     )

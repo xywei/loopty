@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from loopty.backends.wasm import detect_wasm_runtime, detect_wasm_toolchain
-from loopty.pipeline import BufferSpec, Pipeline, Stage, compile_pipeline
+from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.verify.random_kernels.kernels import load
 
 #: Lengths of a buffer, as the annotation of a kernel has them.

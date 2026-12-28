@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import numpy as np
 from lanky.prelude import Real
-from loopty import Arr, Fin, Schedule, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, kernel, reduce_sum
 
 labels = ["Mon", "Tue", "Wed", "Thu", "Fri"]
 #             books  fragile  oversize
@@ -152,14 +152,14 @@ def row_sum(weighted: Arr[Fin[n], Fin[m], Real], total: Arr[Fin[n], Real]):
         total[r] = reduce_sum(weighted[r, q] for q in weighted.dom[r])
 ```
 
-Connect the kernels with `@program`. Name the intermediate table
+Connect the kernels with a composite `@kernel`. Name the intermediate table
 `weighted` inside the program so Loopty can track its writers and
 readers. Only the order counts, durations and final totals cross the
 program boundary.
 
 <!-- include: load -->
 ```python
-@program
+@kernel
 def load(x, w, total):
     weighted = Arr.zeros_like(x)
     multiply(x, w, weighted)

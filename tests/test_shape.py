@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from lanky.prelude import Nat, Real
 
-from loopty import Arr, Fin, Schedule, TraceError, kernel, program, reduce_sum
+from loopty import Arr, Fin, Schedule, TraceError, kernel, reduce_sum
 from loopty.verify.typing import decided_facts
 
 pytest.importorskip("loopy")
@@ -42,7 +42,7 @@ def doubled(u: Arr[Fin[r], Fin[c], Real], v: Arr[Fin[r], Fin[c], Real]):  # noqa
         v[i, j] = 2 * u[i, j]
 
 
-@program
+@kernel
 def doubled_sum(u, y):
     v = Arr.zeros((u.shape[0], u.shape[-1]))
     doubled(u, v)
@@ -98,4 +98,4 @@ def test_what_a_program_may_not_ask_of_a_shape(size, said) -> None:
         summed(v, y)
 
     with pytest.raises(TraceError, match=said):
-        program(made).trace()
+        kernel(made).trace()

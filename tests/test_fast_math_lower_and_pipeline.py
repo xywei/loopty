@@ -16,9 +16,6 @@ from lanky.prelude import Real
 from loopty import (
     Arr,
     MathPolicy,
-    Pipeline,
-    Stage,
-    compile_pipeline,
     dims,
     kernel,
     math_policy_for,
@@ -29,6 +26,7 @@ from loopty.backends.fast_math import c_compiler_flags
 from loopty.backends.lower import _CudaFastExp2, _RealExp2, lower_generic
 from loopty.math import exp, exp2
 from loopty.pipeline import BufferSpec, _host_c_math_flags
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.verify.isl_reading import declining
 
 lp = pytest.importorskip("loopy")
@@ -356,10 +354,21 @@ def test_pipeline_modularization_and_facade_identity() -> None:
     for i in range(len(sets)):
         for j in range(i + 1, len(sets)):
             assert sets[i].isdisjoint(sets[j])
-    assert set(facade.__all__) == set().union(*sets)
+    retired_public = {
+        "Pipeline",
+        "Stage",
+        "LoopStage",
+        "pipeline_from_program",
+        "compile_pipeline",
+        "emit_pipeline_c",
+    }
+    assert set(facade.__all__) == set().union(*sets) - retired_public
+    assert not (set(facade.__all__) & retired_public)
 
     for _name, mod in subsystems:
         for sym in mod.__all__:
+            if sym in retired_public:
+                continue
             assert getattr(facade, sym) is getattr(mod, sym)
 
     # Private helpers imported by budget.py and internal callers remain re-exported

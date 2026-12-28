@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.protocol import get_target_caps
+
 __all__ = [
     "TilePlan",
     "auto_tile",
@@ -79,7 +81,7 @@ class TilePlan:
 
     def summary(self) -> str:
         """Human-readable one-line summary of the derived tile hierarchy."""
-        if self.target in ("opencl", "cuda"):
+        if get_target_caps(self.target).is_gpu:
             return (
                 f"TilePlan({self.device_label}/{self.target}: "
                 f"MC={self.mc}, KC={self.kc}, NC={self.nc}, "
@@ -123,18 +125,17 @@ def _extract_hw_specs(
         resolve_hardware_profile,
     )
 
-    t_norm = str(target or "c").strip().lower()
-    if t_norm.startswith("cuda:"):
-        t_norm = "cuda"
+    caps = get_target_caps(str(target or "c"))
+    t_norm = caps.name
 
     hw: HardwareProfile
     cal: Any = None
     if device is None:
-        if t_norm in ("c", "c-source"):
+        if caps.is_cpu:
             hw = HARDWARE_PROFILES["cpu"]
-        elif t_norm == "wasm":
+        elif caps.is_wasm:
             hw = HARDWARE_PROFILES["wasm_simd128"]
-        elif t_norm == "cuda":
+        elif caps.supports_tensor_cores:
             hw = HARDWARE_PROFILES["hopper_gpu"]
         else:
             hw = HARDWARE_PROFILES["generic_gpu"]
@@ -330,7 +331,7 @@ def derive_tile_plan(
     cu = specs["compute_units"]
     t_norm = specs["target"]
 
-    if specs["kind"] == "gpu" or t_norm in ("opencl", "cuda"):
+    if specs["kind"] == "gpu" or get_target_caps(t_norm).is_gpu:
         # GPU shared-memory + thread-coarsened register tile model
         local_mem = specs["local_mem_bytes"]
         max_wg = specs["max_wg"]
@@ -478,13 +479,14 @@ def auto_tile(
     from loopty.schedule.pack import _detect_gemm_structure
 
     sched = schedule if isinstance(schedule, Schedule) else Schedule(schedule)
+    caps = get_target_caps(sched.target)
     dtype = _infer_primary_dtype(sched)
     plan = derive_tile_plan(device, dtype=dtype, target=sched.target, shapes=shapes)
     ku = plan.k_unroll if k_unroll is None else int(k_unroll)
 
     # Case 1: Dense GEMM on CPU with BLIS panel packing
     gemm = _detect_gemm_structure(sched)
-    if gemm is not None and sched.target in ("c", "c-source") and pack:
+    if gemm is not None and caps.c_flags_applicable and pack:
         out = (
             sched.pack(
                 gemm.b_name,
@@ -529,7 +531,7 @@ def auto_tile(
     ]
 
     cur = sched
-    if sched.target in ("opencl", "cuda"):
+    if caps.is_gpu:
         if len(non_red) >= 2:
             la, lb = non_red[0][0], non_red[1][0]
             try:
@@ -549,7 +551,7 @@ def auto_tile(
             la, lb = non_red[0][0], non_red[1][0]
             try:
                 cur = cur.tile(la, lb, plan.mr, plan.nr)
-                if sched.target in ("c", "c-source"):
+                if caps.supports_openmp:
                     try:
                         cur = cur.parallel(la.outer)
                     except (IllegalCast, UnbuildableSchedule, ValueError):
@@ -564,7 +566,7 @@ def auto_tile(
             la = non_red[0][0]
             try:
                 cur = cur.split(la, plan.simd_lanes)
-                if sched.target in ("c", "c-source"):
+                if caps.supports_openmp:
                     try:
                         cur = cur.parallel(la.outer)
                     except (IllegalCast, UnbuildableSchedule, ValueError):
@@ -575,7 +577,7 @@ def auto_tile(
                     pass
             except (IllegalCast, UnbuildableSchedule, ValueError):
                 pass
-        if host_isa and sched.target in ("c", "c-source"):
+        if host_isa and caps.c_flags_applicable:
             try:
                 cur = cur.with_host_isa()
             except ValueError:

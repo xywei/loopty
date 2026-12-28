@@ -11,7 +11,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Nat, Schedule, Scratch, emit_code, kernel, reduce_sum
+from loopty import Arr, Fin, Nat, Schedule, emit_code, kernel, reduce_sum
 from loopty.backends.executor import LoopyExecutor
 from loopty.ir.bytecode import for_targets, normalize_offset, overwritten_before_read
 from loopty.perf.cost_model import analyze_schedule
@@ -61,9 +61,9 @@ def test_py312_for_iter_gen_branched_fin_loop_no_trace_error():
         n_c0: Nat,
         x: Arr[Fin[n_c0], np.float64],
         mask: Arr[Fin[n_c0], np.int32],
-        acc: Scratch[Fin[n_c0], np.float64],
         out: Arr[Fin[n_c0], np.float64],
     ):
+        acc: Arr[Fin[n_c0], np.float64]
         for c0 in Fin[n_c0]:
             if mask[c0] > 0:
                 acc[c0] = 2.0 * x[c0]

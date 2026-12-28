@@ -1015,14 +1015,8 @@ SOURCE_STARTS = _SOURCE_HEAD.count("\n")
 
 def _format_param_sig(
     params: Sequence[tuple[str, Any]],
-    scratch: Sequence[tuple[str, Any]] = (),
 ) -> str:
-    """Format fused/remapped ``@kernel`` parameter list with type annotations.
-
-    ``scratch`` is accepted for caller compatibility; new synthesized kernels
-    should emit body-level ``name: Arr[...]`` declarations via
-    :func:`_format_local_decls` instead of parameter-level ``Scratch[...]``.
-    """
+    """Format fused/remapped ``@kernel`` parameter list with type annotations."""
     from loopty.ir.term import ArrType
 
     parts: list[str] = []
@@ -1033,13 +1027,6 @@ def _format_param_sig(
             parts.append(f"    {pname}: Arr[{axes_s}, {dt_s}],")
         else:
             parts.append(f"    {pname}: {_dtype_to_annotation(ptype)},")
-    if scratch:
-        # Backward compat for external callers (layout.py / waterfall.py) that
-        # still pass temporaries through the parameter list.
-        for sname, stype in scratch:
-            axes_s = ", ".join(f"Fin[{_render_expr(ax)}]" for ax in stype.axes)
-            dt_s = _dtype_to_annotation(stype.dtype)
-            parts.append(f"    {sname}: Scratch[{axes_s}, {dt_s}],")
     return "\n".join(parts)
 
 
@@ -1182,11 +1169,6 @@ def _compile_kernel_from_source(
     if extra_globals:
         for k, v in extra_globals.items():
             ns.setdefault(k, v)
-
-    if "Scratch[" in source:
-        from loopty.ir.arr import Scratch
-
-        ns["Scratch"] = Scratch
 
     full_src = f"{_SOURCE_HEAD}{source}\n"
     filename = f"<loopty:{fn_name}:{next(_SYNTH_COUNTER)}>"

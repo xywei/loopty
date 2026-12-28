@@ -28,6 +28,7 @@ from loopty import (
     local,
 )
 from loopty.backends.executor import LoopyExecutor
+from loopty.backends.protocol import get_target_caps
 from loopty.math import where
 
 __all__ = [
@@ -227,10 +228,11 @@ class ScanPlan:
         ao_knl = self.add_offsets_kernel
         n_levels = int(math.log2(self.block_size))
 
-        if target in ("c", "c-source", "wasm"):
+        caps = get_target_caps(target)
+        if not caps.is_gpu:
             s_block = Schedule(bs_knl, target=target)
             s_add = Schedule(ao_knl, target=target)
-            if target == "c":
+            if caps.host_callable and caps.supports_openmp:
                 s_block = s_block.parallel(bs_knl.b)
                 s_add = s_add.parallel(ao_knl.g)
             return s_block, s_add

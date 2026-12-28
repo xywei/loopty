@@ -12,10 +12,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Pipeline, Real, Schedule, Stage, compile_pipeline, kernel
+from loopty import Arr, Fin, Real, Schedule, kernel
 from loopty.backends import c_isa_simd, lower
 from loopty.backends.native_c import clear_native_c_cache
 from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.schedule.guards import Divisible
 from planted_compiler import FLAG, commands_of, log_of, plant
 

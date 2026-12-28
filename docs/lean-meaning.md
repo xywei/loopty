@@ -186,6 +186,26 @@ Two kinds of steps do more than reorder, and have a weaker theorem,
 - **Zeros left out.** `Arr.zeros_like` fills an array of a program, and Loopty drops the
   fill where no read sees a zero. The certificate names, for each read, a store that ran
   after the last fill before the read.
+- **Atomic sum updates.** `atomic` lets two updates `y[...] += term` of one cell run in
+  parallel. Lean proves `same_memory_but` in exact arithmetic (associative, commutative
+  addition with zero and unrounded stores), and still proves race-freedom for every
+  non-atomic conflict.
+
+Two additional all-size theorems cover steps that change storage or lift a kernel:
+
+- **Contracting and renaming storage ([`Remap.lean`](../verified/Remap.lean)).**
+  `contract` maps a scratch array's indices into a smaller window (such as `y[i]` to
+  `y[0]` or `y[i % 2]`), and `rename` expands a scratch array along an enclosing loop or
+  splits disjoint write groups into separate arrays. `RemapCert.same_memory` is
+  Lean-proved for all sizes: every remapped read names its source write (or initial
+  memory) with Lean's `omega` proving no intervening clobber in either program, and any
+  write moved out of a caller-visible array is overwritten later by an unmoved write.
+  Nothing is regrouped, so bit-for-bit equality holds in floating point as well.
+- **Batching ([`Batch.lean`](../verified/Batch.lean)).** `batch` lifts a kernel over a
+  new batch axis `0 <= b < B` (symbolic or literal, trailing or leading layout).
+  `BatchCert.same_memory` is Lean-proved for all sizes and batch extents: every lane `b`
+  runs the exact unbatched kernel on its own memory slice, and shared or out-of-range
+  cells are untouched.
 
 The result is then compared in every array but the ones named here: the accumulators of
 the sums, and the arrays that lost their zeros. No caller sees either.
@@ -230,19 +250,24 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | --- | --- | --- |
 | `affine` | certified | for all sizes |
 | `alias_scratchpads` | tested only | it puts values in other cells |
+| `apply_preset` | tested only | it applies a preset of schedule and LIR steps; individual loop steps are certified when enabled |
 | `assume` | certified | what is assumed is a premise of the theorem |
-| `atomic` | tested only | it lets two updates of one cell run at once |
+| `atomic` | certified | concurrent updates of one sum cell: Lean-proved in exact arithmetic |
 | `auto_tile` | certified | as the `split`, `tile`, `parallel` and `simd` it takes; not where it takes `pack` |
-| `batch` | tested only | it runs a copy of the kernel for each index of a new axis |
+| `batch` | certified | per-lane equivalence and untouched shared/out-of-range cells for all sizes and batch extents |
 | `beside` | tested only | it runs calls at the same time in groups of their own |
 | `cache_local` | tested only | it puts values in other cells |
 | `cache_private` | tested only | it puts values in other cells |
-| `contract` | tested only | it puts values in other cells |
+| `chunk_ragged` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
+| `contract` | certified | Lean-proved value flow and no-clobber on contracted scratch cells for all sizes |
+| `equilibrate_edges` | tested only | it rescales inter-stage buffers and tables across a multi-stage schedule |
 | `expand_reduction` | certified | a sum added to what is there is regrouped: exact arithmetic |
 | `fast_path` | tested only | it makes several programs and a check that chooses one |
+| `fission` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
 | `fold_symmetric` | tested only | it computes with other operations |
 | `fuse` | certified | the zeros of an array that no read sees are left out |
-| `fuse_stages` | tested only | it is a `fuse`, then a `contract` of the arrays in between |
+| `fuse_stages` | certified | as `fuse` and `contract`; not where a parallel loop wraps private contracted storage or `alias_shared` |
+| `hoist_invariant` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
 | `implement` | tested only | it computes with other operations |
 | `interchange` | certified | a sum whose terms change places: exact arithmetic |
 | `materialize` | tested only | it puts values in other cells |
@@ -250,16 +275,22 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `offset` | tested only | it computes with other operations; compared within a bound |
 | `on_groups` | certified | without barriers |
 | `on_items` | certified | without barriers |
+| `on_region` | tested only | it transforms a named region inside an enclosing LIR loop nest |
+| `optimize_lir` | tested only | it optimizes lowered LIR instructions outside the Lean syntax |
 | `pack` | tested only | it puts values in other cells |
 | `parallel` | certified | without barriers |
 | `parallel_for` | certified | as `split`, `on_groups` and `on_items`; not where the size is chosen at the launch |
 | `parallel_reduce` | tested only | it adds up the parts of a sum on their own |
+| `parallelize_disjoint` | tested only | it parallelizes an enclosing LIR loop under a Lanky disjointness contract |
 | `precision` | tested only | it computes with other types |
 | `precompute` | tested only | it computes with other operations |
 | `prioritize` | certified | as `interchange` |
+| `propagate_layouts` | tested only | it puts values in other cells across a multi-stage schedule |
+| `prune_dead_slices` | tested only | it leaves out slices that no output needs across a multi-stage schedule |
 | `quantize` | tested only | it computes with other operations; compared within a bound |
 | `quantize_storage` | tested only | it computes with other operations, on rounded numbers |
 | `realize` | tested only | it computes with other operations |
+| `rename` | certified | Lean-proved value flow for privatized scratch arrays and split write groups for all sizes |
 | `reorder` | certified | as `interchange` |
 | `retarget` | certified | the same steps for another target |
 | `rewrite` | tested only | it computes with other operations |
@@ -273,6 +304,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `split` | certified | not of a sum that is not written out |
 | `split_complex` | tested only | it puts values in other cells, and computes them with other operations |
 | `split_reduce` | tested only | it adds up the parts of a sum on their own |
+| `stage_gather` | tested only | it stages indirect loads inside an enclosing LIR loop nest |
 | `substitute` | tested only | it computes with other operations |
 | `swizzle_local` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
 | `tabulate` | tested only | it computes with other operations; compared within a bound |
@@ -414,8 +446,9 @@ How C rounds `x ** n` is not compared: loopy prints a call of `pow` or a loop of
 - **Regrouped sums in the checker for fixed sizes.** `check` refuses the terms of a sum
   in another order, also for integers. A [certificate](#a-schedule-for-every-size) allows
   it, as a claim about exact arithmetic.
-- **Renamed storage.** If the target gives each row a scratch array of its own, it
-  writes other cells, and the checker refuses it.
+- **Renamed storage in the fixed-size checker.** `check` refuses renamed or contracted
+  storage at one size; all-size certificates cover `contract` and `rename` through
+  [`Remap.lean`](../verified/Remap.lean).
 - **Accesses in bounds, and integer overflow.** Lean's memory has no end and its
   integers no limit. Other checks cover these.
 - **Threads inside an instance.** In Lean one instance runs as a whole. Real threads

@@ -13,10 +13,11 @@ import sys
 import numpy as np
 import pytest
 
-from loopty import Arr, Fin, Pipeline, Schedule, Stage, compile_pipeline, kernel
+from loopty import Arr, Fin, Schedule, kernel
 from loopty.backends import wasm
 from loopty.backends.executor import LoopyExecutor, emit_code
 from loopty.pipeline import BufferSpec
+from loopty.pipeline.arena import Pipeline, Stage, compile_pipeline
 from loopty.schedule.guards import Divisible
 from loopty.verify.read_back import read_back
 from test_window import WINDOWS
@@ -107,12 +108,15 @@ def test_an_index_from_32_bit_data_is_widened_before_the_product(build: str) -> 
 
 @needs_room
 @pytest.mark.parametrize("build", ["compiled", "compile_c", "run"])
-def test_a_row_past_32_bits_is_refused_by_name(build: str) -> None:
+def test_a_row_past_32_bits_works_with_int64_offsets(build: str) -> None:
+    """Ragged CSR row_ptr lowers to int64 by default (#950), scaling past 2^31."""
     counts = np.array([2**31, 3])
     values = np.zeros(counts.sum(), np.int8)
+    values[0], values[2**31] = 7, 11
+    y = np.zeros(2, np.int8)
     run = BUILDS[build](heads)
-    with pytest.raises(ValueError, match=r"(val\.offsets|off_cnt) holds .* as int32"):
-        run(cnt=counts, val=Arr.ragged(counts, values), y=np.zeros(2, np.int8))
+    out = run(cnt=counts, val=Arr.ragged(counts, values), y=y)
+    np.testing.assert_array_equal(out["y"] if build == "run" else y, [7, 11])
 
 
 def test_the_types_in_the_c() -> None:

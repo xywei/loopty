@@ -129,7 +129,9 @@ def test_a_bound_that_reached_no_point_drops_a_candidate() -> None:
 
 
 def test_an_assumption_the_kernel_as_written_has_too_is_no_reason() -> None:
-    fact = Fact(id="a", kind="claim", statement="p", status=Status.ASSUMED)
+    from loopty.verify.decided import DecidedFact
+
+    fact = DecidedFact(id="a", kind="claim", statement="p", status=Status.ASSUMED)
     reason, _weakest, _facts = proof_gate(_Facts([fact]), [fact])
     assert reason is None
     reason, _weakest, _facts = proof_gate(_Facts([fact]), [])

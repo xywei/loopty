@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import inspect
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import islpy as isl
 import numpy as np
 
-from loopty.verify.named import NAMEDISL
+from loopty import _lazy_module
+
+if TYPE_CHECKING:
+    import islpy as isl
+else:
+    isl: Any = _lazy_module("islpy", globals(), "isl")
+
+_named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
 
 __all__ = [
     "ReadingsInactive",
@@ -31,8 +38,9 @@ _ABSENT = object()
 _LOCK = threading.Lock()
 
 #: How many :func:`declining` contexts are open, in every thread. The
-#: readings are installed while it is not zero.
+#: readings are installed while it is not zero and ``loopy`` is loaded.
 _OPEN = 0
+_INSTALLED = False
 
 #: Each name the readings replace, as ``(owner, name)``, with what loopy had
 #: there in the owner's own namespace (or :data:`_ABSENT`), to put back.
@@ -87,7 +95,7 @@ def require_active(what: str) -> None:
 
 def _declined(message: str) -> Exception:
     """What a reading raises to decline an expression, which loopy's guard catches."""
-    if not NAMEDISL:
+    if not _named.NAMEDISL:
         return TypeError(message)
     from loopy.diagnostic import ExpressionToAffineConversionError
 
@@ -278,7 +286,7 @@ def _readings() -> tuple[tuple[Any, str, Any], ...]:
         (PwAffEvaluationMapper, "map_type_cast", _map_type_cast),
         (instruction, "get_insn_domain", _get_insn_domain),
     )
-    if NAMEDISL:
+    if _named.NAMEDISL:
         return (
             *both,
             (symbolic, "with_aff_conversion_guard", _with_aff_conversion_guard),
@@ -311,10 +319,11 @@ def _restore() -> None:
 @contextmanager
 def declining() -> Iterator[None]:
     """Have loopy read with loopty's readings in this thread, until it exits."""
-    global _OPEN
+    global _OPEN, _INSTALLED
     with _LOCK:
-        if _OPEN == 0:
+        if not _INSTALLED and sys.modules.get("loopy") is not None:
             _install()
+            _INSTALLED = True
         _OPEN += 1
     _DEPTH.value = getattr(_DEPTH, "value", 0) + 1
     try:
@@ -323,8 +332,9 @@ def declining() -> Iterator[None]:
         _DEPTH.value -= 1
         with _LOCK:
             _OPEN -= 1
-            if _OPEN == 0:
+            if _OPEN == 0 and _INSTALLED:
                 _restore()
+                _INSTALLED = False
 
 
 def declining_methods[T: type](cls: T) -> T:

@@ -9,8 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from loopty import Arr, Complex, Fin, Int, Real, Schedule, kernel, program
-from loopty.pipeline.arena import pipeline_from_program
+from loopty import Arr, Complex, Fin, Int, Real, Schedule, kernel
 from loopty.schedule.guards import Divisible
 
 
@@ -34,7 +33,7 @@ def two(
         y[i] = a * s + b * k
 
 
-@program
+@kernel
 def steps(c: Complex, z: Arr[Fin[n], Complex], y: Arr[Fin[n], Complex]):
     scaled(c, z, y)
 
@@ -137,7 +136,7 @@ def test_on_an_opencl_device(how: str) -> None:
         "dispatch": lambda: schedule.fast_path(
             Divisible("n", 2), lambda b: b
         ).compiled(queue),
-        "pipeline": lambda: pipeline_from_program(steps).compile_opencl(queue),
+        "pipeline": lambda: Schedule(steps).compile_opencl(queue),
     }[how]()
     for c in NUMBERS:
         want = arrays(scaled)

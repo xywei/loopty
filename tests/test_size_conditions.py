@@ -16,7 +16,6 @@ from loopty import (
     dims,
     facts_for,
     kernel,
-    program,
     require,
 )
 from loopty.ir.trace import TraceError
@@ -183,7 +182,7 @@ def caller_asks(x: Arr[Fin[m], Real], y: Arr[Fin[m], Real]):
         ends(x, y)
 
 
-@program
+@kernel
 def twice(x, z, y):
     rows(x, z)
     rows(z, y)
