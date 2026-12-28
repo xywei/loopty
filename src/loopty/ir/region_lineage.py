@@ -147,6 +147,8 @@ class RegionHandle:
     labels: tuple[str, ...] = ()
     path: tuple[int | str, ...] = ()
     stmt_slice: tuple[int, int] = (0, 0)
+    hierarchical_path: str = ""
+    parent_region: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "enclosing_loops", tuple(self.enclosing_loops))
@@ -205,25 +207,38 @@ class RegionHandle:
         return tuple(out)
 
     def matches_name(self, query: str) -> bool:
-        """Whether ``query`` addresses this region directly."""
-        return (
+        """Whether ``query`` addresses this region directly or via nested path."""
+        if (
             query == self.id
             or query == self.semantic_path
             or (self.anchor is not None and query == self.anchor)
             or query in self.labels
-        )
+        ):
+            return True
+        if self.hierarchical_path:
+            if query == self.hierarchical_path:
+                return True
+            if "/" in query:
+                if self.hierarchical_path.endswith(f"/{query}"):
+                    return True
+            else:
+                leaf = self.hierarchical_path.rsplit("/", 1)[-1]
+                if query == leaf:
+                    return True
+        return False
 
     def summary_line(self) -> str:
         """Concise one-line description for diagnostics and ``show_regions()``."""
+        display_id = self.hierarchical_path or self.id
         sem = (
             f" [{self.semantic_path}]"
-            if self.semantic_path and self.semantic_path != self.id
+            if self.semantic_path and self.semantic_path != display_id
             else ""
         )
         writes = ", ".join(self.outputs) if self.outputs else "-"
         loops = ", ".join(self.loops) if self.loops else "-"
         return (
-            f"{self.id}{sem} ({self.status}) "
+            f"{display_id}{sem} ({self.status}) "
             f"loops=({loops}) writes=({writes})"
         )
 
@@ -273,12 +288,32 @@ class RegionLineage:
         object.__setattr__(self, "active", tuple(self.active))
 
     def active_map(self) -> dict[str, RegionHandle]:
-        return {h.id: h for h in self.active}
+        out: dict[str, RegionHandle] = {}
+        for h in self.active:
+            out[h.id] = h
+            if h.hierarchical_path:
+                out.setdefault(h.hierarchical_path, h)
+        return out
+
+    def _parent_matches(self, parent_id: str, query: str) -> bool:
+        if parent_id == query:
+            return True
+        if "/" in parent_id and "/" not in query:
+            return parent_id.rsplit("/", 1)[-1] == query
+        if "/" in parent_id and "/" in query:
+            return parent_id.endswith(f"/{query}")
+        return False
 
     def edge_for_parent(self, region_id: str) -> RegionLineageEdge | None:
         """Return the most recent edge that replaced ``region_id``, if any."""
         for edge in reversed(self.edges):
             if region_id in edge.parents and region_id not in edge.children:
+                return edge
+        # Also match hierarchical parent paths (e.g. `"outer/inner"` vs `"inner"`).
+        for edge in reversed(self.edges):
+            if any(
+                self._parent_matches(p, region_id) for p in edge.parents
+            ) and not any(self._parent_matches(c, region_id) for c in edge.children):
                 return edge
         return None
 
@@ -306,7 +341,9 @@ class RegionLineage:
                 found_ids.add(cur)
                 continue
             for edge in self.edges:
-                if cur in edge.parents:
+                if cur in edge.parents or any(
+                    self._parent_matches(p, cur) for p in edge.parents
+                ):
                     for ch in edge.children:
                         if ch not in visited:
                             queue.append(ch)
@@ -461,15 +498,25 @@ def resolve_region_selector(
             selector={},
         )
 
-    # Mode 1 & 2: Explicit anchor / lineage ID / semantic path lookup.
+    # Mode 1 & 2: Explicit anchor / hierarchical path / lineage ID / semantic path.
     if name is not None:
-        exact = [h for h in handles if h.id == name]
+        exact = [
+            h
+            for h in handles
+            if (h.id == name or (h.hierarchical_path and h.hierarchical_path == name))
+            and _matches_filters(
+                h, writes=writes, reads=reads, loop=loop, affine=affine
+            )
+        ]
         if len(exact) == 1:
-            cand = exact[0]
-            if _matches_filters(
-                cand, writes=writes, reads=reads, loop=loop, affine=affine
-            ):
-                return cand
+            return exact[0]
+        if len(exact) > 1:
+            raise AmbiguousRegionError(
+                f"Region query {name!r} matched {len(exact)} regions:\n  "
+                + "\n  ".join(h.summary_line() for h in exact),
+                matches=exact,
+                selector={"name": name, "writes": writes, "reads": reads, "loop": loop},
+            )
         matches = [
             h
             for h in handles
@@ -490,7 +537,7 @@ def resolve_region_selector(
         # Check if stale in lineage DAG!
         if lineage is not None and lineage.is_stale(name):
             raise lineage.make_stale_error(name)
-        avail = [h.id for h in handles]
+        avail = [h.hierarchical_path or h.id for h in handles]
         raise RegionNotFoundError(
             f"Region {name!r} not found; active regions: {avail}",
             requested=name,

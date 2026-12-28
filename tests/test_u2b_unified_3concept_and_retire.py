@@ -263,7 +263,7 @@ for retired in (
 ):
     assert not hasattr(loopty, retired), retired
 
-@kernel
+@kernel(non_polyhedral=True)
 def iter_glue(n: Nat, x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]) -> None:
     step = 0
     while step < 2:

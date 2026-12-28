@@ -443,7 +443,7 @@ def const_fin_argmin_match(
         )
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def gather_at_argmin(x: Arr[m, n, Real], y: Arr[m, n, Real], out: Arr[m, Real]) -> None:
     for i in out.dom:
         if x.dom[i].size > 0:

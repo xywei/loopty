@@ -70,7 +70,7 @@ def gather_plus_one(
         y[i] = x[idx[i] + 1]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def inner_narrow(
     b: Arr[Fin[n], np.int8], k: Int, x: Arr[Fin[m], Real], y: Arr[Fin[n], Real],  # noqa: F821
 ):
@@ -78,7 +78,7 @@ def inner_narrow(
         y[i] = x[b[i] + 1 + k]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def one_node(
     b: Arr[Fin[n], np.int8], k: Int, x: Arr[Fin[m], Real], y: Arr[Fin[n], Real],  # noqa: F821
 ):
@@ -113,7 +113,7 @@ def narrow_fin(
         y[i] = x[idx[i] + 1]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def absolute(
     b: Arr[Fin[n], np.int8], x: Arr[Fin[200], Real], y: Arr[Fin[n], Real],  # noqa: F821
 ):
@@ -382,7 +382,7 @@ def test_a_fin_array_passed_narrow_is_read_in_int64():
 def test_a_body_int64_conversion_does_not_trace_and_no_message_names_it():
     with pytest.raises(TypeError):
 
-        @kernel
+        @kernel(non_polyhedral=True)
         def converted(
             b: Arr[Fin[n], np.int8], x: Arr[Fin[300], Real], y: Arr[Fin[n], Real],  # noqa: F821
         ):
@@ -525,7 +525,7 @@ def test_refusal_replays_the_bound_in_the_native_dtype():
 
 
 def test_discarded_condition_checks_the_native_index():
-    @kernel
+    @kernel(non_polyhedral=True)
     def ignored(
         b: Arr[Fin[n], np.int8],  # noqa: F821
         x: Arr[Fin[256], Real],

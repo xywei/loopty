@@ -275,7 +275,7 @@ def test_a_masked_sum_adds_the_same_bits_as_skipping_the_points() -> None:
     )
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def neighbours(
     nbr: Arr[Fin[ne], Fin[q], Int],  # noqa: F821
     x: Arr[Fin[m], Real],  # noqa: F821

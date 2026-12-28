@@ -89,7 +89,7 @@ def gather_checked(
         y[i] = 2.0 * x[idx[i]]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def gather_undecided(
     x: Arr[Fin[m], Real],  # noqa: F821
     idx: Arr[Fin[n], Int],  # noqa: F821

@@ -50,6 +50,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "LayoutTransform": "loopty.ir.layout",
     "MathPolicy": "loopty.backends.fast_math",
     "Nat": "lanky.prelude",
+    "NonPolyhedralError": "loopty.ir.trace.messages",
     "PerformanceWarning": "loopty.perf.cost_model",
     "PrecisionBudgetError": "loopty.verify.precision",
     "PrecisionReport": "loopty.verify.precision",
@@ -234,6 +235,7 @@ __all__ = [
     "LayoutTransform",
     "MathPolicy",
     "Nat",
+    "NonPolyhedralError",
     "PerformanceWarning",
     "PrecisionBudgetError",
     "PrecisionReport",
@@ -578,7 +580,7 @@ if TYPE_CHECKING:
     )
     from loopty.ir.table import Table, table
     from loopty.ir.term import Access, ArrType, Reduction, ScopedTemp, Stmt, Term
-    from loopty.ir.trace import TraceError, trace
+    from loopty.ir.trace import NonPolyhedralError, TraceError, trace
     from loopty.math import let
     from loopty.perf.cost_model import PerformanceWarning
     from loopty.pipeline import (

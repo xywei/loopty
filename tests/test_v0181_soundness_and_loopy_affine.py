@@ -489,7 +489,7 @@ def test_reproducer_5_affine_uses_loopy_and_nonaffine_lir_outlines_to_loopy(
 
     # 2. Non-affine enclosing @kernel (while loop + affine region) uses LIR as glue
     #    and outlines its LIRAffineRegion to loopy via loopy_outline!
-    @kernel
+    @kernel(non_polyhedral=True)
     def iter_with_affine_core(
         n: Nat,
         iters: Nat,

@@ -2668,7 +2668,7 @@ def narrow_scalar_index(
         y[i] = x[s + i]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def narrow_index(
     a: Arr[Fin[n], np.uint8],  # noqa: F821
     b: Arr[Fin[n], np.int8],  # noqa: F821

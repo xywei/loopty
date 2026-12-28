@@ -271,7 +271,7 @@ def test_array_returning_subkernel_calls_and_inner_loop_subroutine() -> None:
     def poly_eval(u: Real, v: Real) -> Real:
         return u * u + 3.0 * v - 0.5
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def inner_subroutine_with_while(
         n: Nat,
         max_it: Int,
@@ -353,7 +353,7 @@ def test_unified_kernel_csr_gather_while_recurrence_and_complex128() -> None:
     """Unified @kernel handles CSR gather, while, scalar recurrence, complex128."""
 
     # (A) Indirect CSR gather inside `with region("csr_core"):`
-    @kernel
+    @kernel(non_polyhedral=True)
     def csr_spmm_kernel(
         n_rows: Nat,
         n_cols: Nat,
@@ -410,7 +410,7 @@ def test_unified_kernel_csr_gather_while_recurrence_and_complex128() -> None:
     np.testing.assert_allclose(y_c, y_native, atol=1e-13, rtol=1e-13)
 
     # (B) Scalar-carry recurrence (3-term Legendre recurrence with tuple shift)
-    @kernel
+    @kernel(non_polyhedral=True)
     def legendre_eval(
         n: Nat,
         order: Int,
@@ -436,7 +436,7 @@ def test_unified_kernel_csr_gather_while_recurrence_and_complex128() -> None:
     np.testing.assert_allclose(leg_c, leg_native, atol=1e-13, rtol=1e-13)
 
     # (C) Complex128 kernel with phase-shift + conj + while convergence
-    @kernel
+    @kernel(non_polyhedral=True)
     def complex_phase_kernel(
         n: Nat,
         k_wave: Real,
@@ -502,7 +502,7 @@ def test_region_addressing_lineage_dag_label_fission_and_stale_errors() -> None:
     assert len(amb_exc.value.matches) == 2
 
     # (B) Lineage DAG: core -> (core.gather, core.compute) -> (main_tile, tail)
-    @kernel
+    @kernel(non_polyhedral=True)
     def csr_lineage_demo(
         n_rows: Nat,
         n_cols: Nat,
@@ -571,7 +571,7 @@ def test_region_addressing_lineage_dag_label_fission_and_stale_errors() -> None:
     assert "core.compute.tail" in msg2
 
     # (C) Label-based fission: `sched.fission("i", at="scatter")`
-    @kernel
+    @kernel(non_polyhedral=True)
     def mixed_leaf_scatter(
         n: Nat,
         m: Nat,
@@ -615,7 +615,7 @@ def test_region_addressing_lineage_dag_label_fission_and_stale_errors() -> None:
     np.testing.assert_allclose(out_c, out_ref, atol=1e-13, rtol=1e-13)
 
     # (D) Fuse two adjacent LIR loops -> lineage edge (a, b) -> a+b
-    @kernel
+    @kernel(non_polyhedral=True)
     def two_while_then_loops(
         n: Nat,
         x: Arr[Fin[n], Real],  # noqa: F821
@@ -663,7 +663,7 @@ from loopty import (
 
 assert not hasattr(loopty, "lir_kernel")
 
-@kernel
+@kernel(non_polyhedral=True)
 def csr_complex_while(
     n_rows: Nat,
     n_cols: Nat,
@@ -686,7 +686,7 @@ def csr_complex_while(
                         y[row, j] += vals[p] * b_mat[col_idx[p], j]
         it += 1
 
-@kernel
+@kernel(non_polyhedral=True)
 def cplx_k(
     n: Nat,
     z: Arr[Fin[n], Complex],

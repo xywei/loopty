@@ -91,7 +91,7 @@ def _k_recurrence_1d(x: Arr[Fin[n], Real]):  # noqa: F821
             x[i] = x[i] + 0.5 * x[i - 1]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _k_gather_undecided(
     idx: Arr[Fin[n], Int],  # noqa: F821
     x: Arr[Fin[m], Real],  # noqa: F821

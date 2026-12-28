@@ -142,7 +142,7 @@ def _k_p2p(
         )
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _k_gather_undecided(
     idx: Arr[Fin[n], Int],  # noqa: F821
     x: Arr[Fin[m], Real],  # noqa: F821

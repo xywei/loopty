@@ -359,6 +359,8 @@ class LIRAffineRegionInfo:
     enclosing_loops: tuple[str, ...] = ()
     anchor_kind: str = "auto"
     labels: tuple[str, ...] = ()
+    hierarchical_path: str = ""
+    parent_region: str | None = None
 
     @property
     def id(self) -> str:
@@ -405,6 +407,10 @@ class LIRAffineRegionInfo:
             labels=self.labels,
             path=self.path,
             stmt_slice=self.stmt_slice,
+            hierarchical_path=(
+                self.hierarchical_path or (self.name if self.explicit else "")
+            ),
+            parent_region=self.parent_region,
         )
 
 
@@ -1527,6 +1533,7 @@ def _discover_regions(
         *,
         is_affine_flag: bool = True,
         anchor_kind: str = "auto",
+        enclosing_regions: tuple[str, ...] = (),
     ) -> LIRAffineRegionInfo | None:
         inner = region_node.body if region_node is not None else stmts
         eff = _analyze_effects(inner)
@@ -1569,6 +1576,12 @@ def _discover_regions(
             fallback=name or "region",
         )
         resolved_name = name if name is not None else _dedup_auto_name(sem_path)
+        hier_path = (
+            "/".join((*enclosing_regions, resolved_name))
+            if explicit and enclosing_regions
+            else (resolved_name if explicit else "")
+        )
+        parent_reg = "/".join(enclosing_regions) if enclosing_regions else None
         liftable = is_affine_flag and _can_lift_region_stmts(inner)
         nested_labels = _collect_nested_labels(inner)
         if anchor_kind == "label" and resolved_name not in nested_labels:
@@ -1592,6 +1605,8 @@ def _discover_regions(
             enclosing_loops=enclosing_loops,
             anchor_kind=anchor_kind,
             labels=nested_labels,
+            hierarchical_path=hier_path,
+            parent_region=parent_reg,
         )
 
     def _scan(
@@ -1600,6 +1615,7 @@ def _discover_regions(
         vars_scope: dict[str, LIRType],
         bufs_scope: dict[str, _BufSpec],
         enclosing_loops: tuple[str, ...],
+        enclosing_regions: tuple[str, ...] = (),
     ) -> None:
         lvars = dict(vars_scope)
         lbufs = dict(bufs_scope)
@@ -1629,6 +1645,7 @@ def _discover_regions(
             int_vars = {k for k, v in lvars.items() if v.is_int}
             if isinstance(stmt, LIRAffineRegion):
                 is_aff = is_affine_region(stmt.body, affine_vars=int_vars)
+                child_regions = (*enclosing_regions, stmt.name)
                 if is_aff:
                     info = _build_info(
                         name=stmt.name,
@@ -1642,12 +1659,22 @@ def _discover_regions(
                         enclosing_loops=enclosing_loops,
                         is_affine_flag=True,
                         anchor_kind=stmt.anchor_kind,
+                        enclosing_regions=enclosing_regions,
                     )
                     if info is not None and (info.is_affine or include_non_affine):
                         results.append(info)
                         if stmt.anchor_kind == "label":
                             for inner_s in stmt.body:
                                 _reg(inner_s)
+                        if _stmts_contain_explicit_region(stmt.body):
+                            _scan(
+                                stmt.body,
+                                (*path, idx, "region"),
+                                lvars,
+                                lbufs,
+                                enclosing_loops,
+                                child_regions,
+                            )
                         continue
                 elif include_non_affine:
                     info = _build_info(
@@ -1662,14 +1689,13 @@ def _discover_regions(
                         enclosing_loops=enclosing_loops,
                         is_affine_flag=False,
                         anchor_kind=stmt.anchor_kind,
+                        enclosing_regions=enclosing_regions,
                     )
                     if info is not None:
                         results.append(info)
                     if stmt.anchor_kind == "label":
                         for inner_s in stmt.body:
                             _reg(inner_s)
-                    # Do not double-report direct inner loop when already anchored
-                    # unless it contains nested explicit regions.
                     if _stmts_contain_explicit_region(stmt.body):
                         _scan(
                             stmt.body,
@@ -1677,6 +1703,7 @@ def _discover_regions(
                             lvars,
                             lbufs,
                             enclosing_loops,
+                            child_regions,
                         )
                     continue
                 _scan(
@@ -1685,6 +1712,7 @@ def _discover_regions(
                     lvars,
                     lbufs,
                     enclosing_loops,
+                    child_regions,
                 )
                 if stmt.anchor_kind == "label":
                     for inner_s in stmt.body:
@@ -1709,6 +1737,7 @@ def _discover_regions(
                     enclosing_loops=enclosing_loops,
                     is_affine_flag=True,
                     anchor_kind="auto",
+                    enclosing_regions=enclosing_regions,
                 )
                 if info is not None and (info.is_affine or include_non_affine):
                     results.append(info)
@@ -1724,6 +1753,7 @@ def _discover_regions(
                     bvars,
                     lbufs,
                     (*enclosing_loops, stmt.var),
+                    enclosing_regions,
                 )
                 if include_non_affine and len(results) == before_len:
                     info = _build_info(
@@ -1738,6 +1768,7 @@ def _discover_regions(
                         enclosing_loops=enclosing_loops,
                         is_affine_flag=False,
                         anchor_kind="auto",
+                        enclosing_regions=enclosing_regions,
                     )
                     if info is not None:
                         results.append(info)
@@ -1750,6 +1781,7 @@ def _discover_regions(
                     lvars,
                     lbufs,
                     (*enclosing_loops, wlabel),
+                    enclosing_regions,
                 )
                 if include_non_affine and len(results) == before_len:
                     info = _build_info(
@@ -1764,6 +1796,7 @@ def _discover_regions(
                         enclosing_loops=enclosing_loops,
                         is_affine_flag=False,
                         anchor_kind="region" if stmt.name else "auto",
+                        enclosing_regions=enclosing_regions,
                     )
                     if info is not None:
                         results.append(info)
@@ -1774,6 +1807,7 @@ def _discover_regions(
                     lvars,
                     lbufs,
                     enclosing_loops,
+                    enclosing_regions,
                 )
                 if stmt.else_body:
                     _scan(
@@ -1782,12 +1816,26 @@ def _discover_regions(
                         lvars,
                         lbufs,
                         enclosing_loops,
+                        enclosing_regions,
                     )
             else:
                 _reg(stmt)
 
-    _scan(kernel.body, (), top_vars, top_bufs, ())
-    return tuple(results)
+    _scan(kernel.body, (), top_vars, top_bufs, (), ())
+    # When multiple explicit nested regions share the same leaf name (e.g.
+    # `up/smoother` and `down/smoother`), disambiguate their canonical `name`
+    # to their hierarchical path so `RegionHandle.id` is always unique while
+    # querying the bare leaf name raises `AmbiguousRegionError`.
+    name_counts: dict[str, int] = {}
+    for r in results:
+        name_counts[r.name] = name_counts.get(r.name, 0) + 1
+    disambiguated: list[LIRAffineRegionInfo] = []
+    for r in results:
+        if name_counts[r.name] > 1 and r.hierarchical_path:
+            disambiguated.append(replace(r, name=r.hierarchical_path))
+        else:
+            disambiguated.append(r)
+    return tuple(disambiguated)
 
 
 # ---------------------------------------------------------------------------
@@ -3222,7 +3270,11 @@ class LIRSchedule:
         transform_name: str,
     ) -> tuple[tuple[int | str, ...], int, LIRFor | LIRWhile, str | None]:
         """Resolve ``target`` as a loop var, dot-path, or active region handle."""
-        tname = target.id if isinstance(target, RegionHandle) else target
+        tname = (
+            (target.hierarchical_path or target.id)
+            if isinstance(target, RegionHandle)
+            else target
+        )
         if self._lineage.is_stale(tname):
             raise self._lineage.make_stale_error(tname)
 
@@ -3242,13 +3294,32 @@ class LIRSchedule:
             enc = _enclosing_region_at_path(self._kernel, path, idx)
             return path, idx, node, (enc[2].name if enc is not None else None)
 
-        # Try resolving as an active region handle (explicit anchor or semantic path).
+        # Try resolving as an active region handle (explicit anchor, hierarchical
+        # path, or semantic path).
         all_regs = self._all_region_infos()
-        reg_matches = [
-            r for r in all_regs if r.to_handle().matches_name(tname)
+        exact_regs = [
+            r
+            for r in all_regs
+            if r.name == tname or (r.hierarchical_path and r.hierarchical_path == tname)
         ]
+        reg_matches = (
+            exact_regs
+            if exact_regs
+            else [r for r in all_regs if r.to_handle().matches_name(tname)]
+        )
+        if len(reg_matches) > 1:
+            from loopty.ir.region_lineage import AmbiguousRegionError
+
+            raise AmbiguousRegionError(
+                f"{transform_name}: region query {tname!r} matched "
+                f"{len(reg_matches)} regions:\n  "
+                + "\n  ".join(r.to_handle().summary_line() for r in reg_matches),
+                matches=[r.to_handle() for r in reg_matches],
+                selector={"name": tname},
+            )
         if len(reg_matches) == 1:
             reg = reg_matches[0]
+            reg_lineage_id = reg.hierarchical_path or reg.name
             inner_block = (
                 reg.region_node.body if reg.region_node is not None else reg.stmts
             )
@@ -3261,8 +3332,8 @@ class LIRSchedule:
             for sub_i, sub_s in enumerate(inner_block):
                 if isinstance(sub_s, loop_type):
                     if reg.region_node is not None:
-                        return inner_path, sub_i, sub_s, reg.name
-                    return reg.path, reg.stmt_slice[0] + sub_i, sub_s, reg.name
+                        return inner_path, sub_i, sub_s, reg_lineage_id
+                    return reg.path, reg.stmt_slice[0] + sub_i, sub_s, reg_lineage_id
                 if (
                     isinstance(sub_s, LIRAffineRegion)
                     and len(sub_s.body) == 1
@@ -3272,7 +3343,7 @@ class LIRSchedule:
                         (*inner_path, sub_i, "region"),
                         0,
                         sub_s.body[0],
-                        reg.name,
+                        reg_lineage_id,
                     )
 
         path, idx, node = _resolve_single_loop(
@@ -3290,11 +3361,8 @@ class LIRSchedule:
     ) -> tuple[str, str]:
         """Return ``(lineage_parent_id, valid_lir_stem)`` for a loop transform."""
         if parent_reg_id is not None:
-            stem = (
-                parent_reg_id
-                if _VALID_LIR_REGION_NAME_RE.match(parent_reg_id)
-                else loop_node.var
-            )
+            leaf = parent_reg_id.rsplit("/", 1)[-1]
+            stem = leaf if _VALID_LIR_REGION_NAME_RE.match(leaf) else loop_node.var
             return parent_reg_id, stem
         enc_loops: list[str] = []
         block: Sequence[LIRStmt] = self._kernel.body
@@ -4750,6 +4818,73 @@ class LIRSchedule:
         )
 
     # -----------------------------------------------------------------------
+    # Multi-Layer Transforms (v0.19.0 — delegated to loopty.ir.lir_multilayer)
+    # -----------------------------------------------------------------------
+
+    def schedule_dynamic(
+        self,
+        loop: str | RegionHandle,
+        *,
+        policy: str = "guided",
+        chunk: int | None = None,
+        contract: DisjointWriteContract | None = None,
+        waive_reason: str | None = None,
+    ) -> LIRSchedule:
+        """Mark an imbalanced/non-polyhedral loop with dynamic OpenMP scheduling."""
+        from loopty.ir.lir_multilayer import apply_schedule_dynamic
+
+        return apply_schedule_dynamic(
+            self,
+            loop,
+            policy=policy,
+            chunk=chunk,
+            contract=contract,
+            waive_reason=waive_reason,
+        )
+
+    def double_buffer(
+        self,
+        loop: str | RegionHandle,
+        buf: str,
+        *,
+        stages: int = 2,
+    ) -> LIRSchedule:
+        """Transform a staged temporary buffer into a ``stages``-deep ring buffer."""
+        from loopty.ir.lir_multilayer import apply_double_buffer
+
+        return apply_double_buffer(self, loop, buf, stages=stages)
+
+    def overlap_comm(
+        self,
+        halo_stage: str | RegionHandle,
+        interior_region: str | RegionHandle,
+        boundary_region: str | RegionHandle,
+    ) -> LIRSchedule:
+        """Structure async halo exchange overlapped with local interior compute."""
+        from loopty.ir.lir_multilayer import apply_overlap_comm
+
+        return apply_overlap_comm(self, halo_stage, interior_region, boundary_region)
+
+    def split_roles(
+        self,
+        loop_or_block: str | RegionHandle,
+        *,
+        producer: str | RegionHandle,
+        consumer: str | RegionHandle,
+        barrier_stages: int = 2,
+    ) -> LIRSchedule:
+        """Split a loop or block into producer/consumer roles with explicit barriers."""
+        from loopty.ir.lir_multilayer import apply_split_roles
+
+        return apply_split_roles(
+            self,
+            loop_or_block,
+            producer=producer,
+            consumer=consumer,
+            barrier_stages=barrier_stages,
+        )
+
+    # -----------------------------------------------------------------------
     # Pure-LIR Optimization Pass
     # -----------------------------------------------------------------------
 
@@ -4775,13 +4910,38 @@ class LIRSchedule:
     def _find_region_info(
         self, name: str | RegionHandle
     ) -> LIRAffineRegionInfo:
-        query = name.id if isinstance(name, RegionHandle) else name
+        query = (
+            (name.hierarchical_path or name.id)
+            if isinstance(name, RegionHandle)
+            else name
+        )
         if self._lineage.is_stale(query):
             raise self._lineage.make_stale_error(query)
         regions = self.regions(require_loop=False)
-        for reg in regions:
-            if reg.name == query or reg.semantic_path == query or query in reg.labels:
-                return reg
+        exact = [
+            reg
+            for reg in regions
+            if reg.name == query
+            or (reg.hierarchical_path and reg.hierarchical_path == query)
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        matches = [
+            reg
+            for reg in regions
+            if reg.to_handle().matches_name(query)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            from loopty.ir.region_lineage import AmbiguousRegionError
+
+            raise AmbiguousRegionError(
+                f"Affine region query {query!r} matched {len(matches)} regions:\n  "
+                + "\n  ".join(r.to_handle().summary_line() for r in matches),
+                matches=[r.to_handle() for r in matches],
+                selector={"name": query},
+            )
         # Check if it refers to a non-affine region to give a crisp diagnostic.
         all_regs = self._all_region_infos()
         for reg in all_regs:
@@ -4791,7 +4951,7 @@ class LIRSchedule:
                     "be lifted directly to Schedule; shape it first with "
                     "stage_gather(), fission(), or chunk_ragged()."
                 )
-        avail = [r.name for r in regions]
+        avail = [r.hierarchical_path or r.name for r in regions]
         raise LIRTransformError(
             f"Affine region {query!r} not found in kernel {self._kernel.name!r}; "
             f"available regions: {avail}"

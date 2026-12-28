@@ -422,7 +422,7 @@ def test_numpy_where_on_a_number_is_refused_at_trace():
 
 def test_numpy_where_on_an_array_element_is_refused_at_trace():
     # The same, in a subscript: natively x[128], compiled IndexError -128.
-    @kernel
+    @kernel(non_polyhedral=True)
     def chosen(
         s: np.int8, t: np.int16, m: Arr[Fin[n], Int],  # noqa: F821
         x: Arr[Fin[300], Real], y: Arr[Fin[n], Real],  # noqa: F821

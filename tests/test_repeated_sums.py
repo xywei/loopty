@@ -84,7 +84,7 @@ def two_precisions(
         y[i] = s * s + single + double
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def beside_a_neighbour(
     u: Arr[Fin[n], Fin[m], Real],  # noqa: F821
     nbr: Arr[Fin[n], Int],  # noqa: F821

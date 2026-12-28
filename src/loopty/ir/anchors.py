@@ -142,6 +142,33 @@ class SourceAnchors:
                     best_span = span
         return None if best is None else best.name
 
+    def region_chain_for_line(
+        self, lineno: int, *, file_lineno: bool = False
+    ) -> tuple[str, ...]:
+        """Return enclosing ``with region(...)`` names outermost-to-innermost."""
+        rel = lineno - self.source_start_lineno + 1 if file_lineno else lineno
+        enclosing = [r for r in self.regions if r.lineno <= rel <= r.end_lineno]
+        enclosing.sort(key=lambda r: (-(r.end_lineno - r.lineno), r.lineno))
+        return tuple(r.name for r in enclosing)
+
+    def region_path_for_line(
+        self, lineno: int, *, file_lineno: bool = False
+    ) -> str | None:
+        """Return hierarchical ``'outer/inner'`` path enclosing ``lineno``."""
+        chain = self.region_chain_for_line(lineno, file_lineno=file_lineno)
+        return "/".join(chain) if chain else None
+
+    @property
+    def hierarchical_paths(self) -> tuple[str, ...]:
+        """All hierarchical ``'outer/inner'`` region paths in source order."""
+        out: list[str] = []
+        for r in self.regions:
+            chain = self.region_chain_for_line(r.lineno, file_lineno=False)
+            path = "/".join(chain) if chain else r.name
+            if path not in out:
+                out.append(path)
+        return tuple(out)
+
     def labels_for_line(
         self, lineno: int, *, file_lineno: bool = False
     ) -> tuple[str, ...]:

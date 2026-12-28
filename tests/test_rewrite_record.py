@@ -424,7 +424,7 @@ def test_a_term_with_a_refuted_fact_is_refused():
 
 
 def test_an_undecided_fact_is_kept_as_undecided():
-    @kernel
+    @kernel(non_polyhedral=True)
     def scattered(
         x: Arr[Fin[n], np.float64], p: Arr[Fin[n], Int], y: Arr[Fin[n], np.float64]
     ):

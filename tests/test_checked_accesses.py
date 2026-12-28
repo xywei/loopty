@@ -29,7 +29,7 @@ def shifted(x: Arr[Fin[m], Real], s: np.int8, y: Arr[Fin[n], Real]):  # noqa: F8
         y[i] = x[s + i]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def masked_gather(
     x: Arr[Fin[m], Real], a: Arr[Fin[n], np.int8], y: Arr[Fin[n], Real],  # noqa: F821
 ):
@@ -38,14 +38,14 @@ def masked_gather(
             y[i] = x[a[i] + a[i]]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def sum_indices(
     x: Arr[Fin[m], Real], a: Arr[Fin[n], np.int8], y: Arr[Fin[1], Real],  # noqa: F821
 ):
     y[0] = reduce_sum(x[a[j] + a[j]] for j in a.dom)
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def float_mask(
     x: Arr[Fin[m], Real], a: Arr[Fin[n], np.int8],  # noqa: F821
     w: Arr[Fin[n], Real], y: Arr[Fin[n], Real],  # noqa: F821

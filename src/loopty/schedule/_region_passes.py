@@ -62,33 +62,63 @@ def _term_region_handles(sched: Any) -> tuple[RegionHandle, ...]:
             stmt_to_call.setdefault(sid, scope.call)
 
     # Group live statements by anchor (`with region(...)` > call > `# @label:` > auto).
+    # For nested `with region("outer"): with region("inner"):`, also synthesize
+    # ancestor group handles so both `"outer"` and `"outer/inner"` are addressable.
     grouped: dict[str, list[Any]] = {}
-    group_meta: dict[str, tuple[str | None, str, tuple[str, ...]]] = {}
+    group_meta: dict[str, tuple[str | None, str, tuple[str, ...], str, str | None]] = {}
     auto_counts: dict[str, int] = {}
 
     for stmt in term.stmts:
         if stmt.id in getattr(sched, "_gone", frozenset()):
             continue
         file_ln = _extract_file_lineno(getattr(stmt, "where", ""))
-        reg_anchor: str | None = None
+        reg_chain: tuple[str, ...] = ()
         lbl_anchors: tuple[str, ...] = ()
         if anchors is not None and file_ln is not None:
-            reg_anchor = anchors.region_for_line(file_ln, file_lineno=True)
+            reg_chain = anchors.region_chain_for_line(file_ln, file_lineno=True)
             lbl_anchors = anchors.labels_for_line(file_ln, file_lineno=True)
 
         call_anchor = stmt_to_call.get(stmt.id)
-        if reg_anchor is not None:
-            key = reg_anchor
-            akind = "region"
-            explicit_anchor: str | None = reg_anchor
+        if reg_chain:
+            # Record every prefix in the nested chain (outermost -> innermost) so
+            # both `"vcycle"` and `"vcycle/smoother"` resolve cleanly!
+            for depth in range(len(reg_chain)):
+                prefix = reg_chain[: depth + 1]
+                hier = "/".join(prefix)
+                leaf = prefix[-1]
+                parent = "/".join(prefix[:-1]) if depth > 0 else None
+                key = hier
+                akind = "region"
+                explicit_anchor: str | None = leaf
+                lbls_here = lbl_anchors if depth == len(reg_chain) - 1 else ()
+                grouped.setdefault(key, []).append(stmt)
+                if key not in group_meta:
+                    group_meta[key] = (explicit_anchor, akind, lbls_here, hier, parent)
+                else:
+                    prev_anc, prev_kind, prev_lbls, prev_hier, prev_parent = group_meta[
+                        key
+                    ]
+                    merged_lbls = tuple(dict.fromkeys((*prev_lbls, *lbls_here)))
+                    group_meta[key] = (
+                        prev_anc,
+                        prev_kind,
+                        merged_lbls,
+                        prev_hier,
+                        prev_parent,
+                    )
+            continue
         elif call_anchor is not None:
             key = call_anchor
             akind = "callee"
             explicit_anchor = call_anchor
+            hier = call_anchor
+            parent = None
         elif lbl_anchors:
             key = lbl_anchors[0]
             akind = "label"
             explicit_anchor = lbl_anchors[0]
+            hier = lbl_anchors[0]
+            parent = None
         else:
             sem = build_semantic_path(
                 (),
@@ -101,20 +131,28 @@ def _term_region_handles(sched: Any) -> tuple[RegionHandle, ...]:
             key = sem if cnt == 1 else f"{sem}@{cnt}"
             akind = "auto"
             explicit_anchor = None
+            hier = ""
+            parent = None
 
         grouped.setdefault(key, []).append(stmt)
         if key not in group_meta:
-            group_meta[key] = (explicit_anchor, akind, lbl_anchors)
+            group_meta[key] = (explicit_anchor, akind, lbl_anchors, hier, parent)
         else:
-            prev_anc, prev_kind, prev_lbls = group_meta[key]
+            prev_anc, prev_kind, prev_lbls, prev_hier, prev_parent = group_meta[key]
             merged_lbls = tuple(dict.fromkeys((*prev_lbls, *lbl_anchors)))
-            group_meta[key] = (prev_anc, prev_kind, merged_lbls)
+            group_meta[key] = (
+                prev_anc,
+                prev_kind,
+                merged_lbls,
+                prev_hier,
+                prev_parent,
+            )
 
     handles: list[RegionHandle] = []
     from loopty.ir.trace.reductions import accesses_in
 
     for key, stmts in grouped.items():
-        explicit_anchor, akind, lbls = group_meta[key]
+        explicit_anchor, akind, lbls, hier, parent = group_meta[key]
         loops: list[str] = []
         outputs: list[str] = []
         reads: list[str] = []
@@ -150,6 +188,8 @@ def _term_region_handles(sched: Any) -> tuple[RegionHandle, ...]:
                 read_write=rw,
                 params=tuple(term.sizes),
                 labels=lbls,
+                hierarchical_path=hier,
+                parent_region=parent,
             )
         )
     return tuple(handles)
@@ -489,6 +529,65 @@ class _ScheduleRegionMixin:
         """Mark a write-disjoint outer non-affine loop parallel."""
         nxt = self._as_lir_schedule().parallelize_disjoint(
             loop, contract=contract, waive_reason=waive_reason
+        )
+        return self._wrap_lir_schedule(nxt)
+
+    def schedule_dynamic(
+        self,
+        loop: str | RegionHandle,
+        *,
+        policy: str = "guided",
+        chunk: int | None = None,
+        contract: Any = None,
+        waive_reason: str | None = None,
+    ) -> Any:
+        """Mark an imbalanced/non-polyhedral loop with dynamic OpenMP scheduling."""
+        nxt = self._as_lir_schedule().schedule_dynamic(
+            loop,
+            policy=policy,
+            chunk=chunk,
+            contract=contract,
+            waive_reason=waive_reason,
+        )
+        return self._wrap_lir_schedule(nxt)
+
+    def double_buffer(
+        self,
+        loop: str | RegionHandle,
+        buf: str,
+        *,
+        stages: int = 2,
+    ) -> Any:
+        """Transform a staged temporary buffer into a ``stages``-deep ring buffer."""
+        nxt = self._as_lir_schedule().double_buffer(loop, buf, stages=stages)
+        return self._wrap_lir_schedule(nxt)
+
+    def overlap_comm(
+        self,
+        halo_stage: str | RegionHandle,
+        interior_region: str | RegionHandle,
+        boundary_region: str | RegionHandle,
+    ) -> Any:
+        """Structure async halo exchange overlapped with local interior compute."""
+        nxt = self._as_lir_schedule().overlap_comm(
+            halo_stage, interior_region, boundary_region
+        )
+        return self._wrap_lir_schedule(nxt)
+
+    def split_roles(
+        self,
+        loop_or_block: str | RegionHandle,
+        *,
+        producer: str | RegionHandle,
+        consumer: str | RegionHandle,
+        barrier_stages: int = 2,
+    ) -> Any:
+        """Split a loop or block into producer/consumer roles with explicit barriers."""
+        nxt = self._as_lir_schedule().split_roles(
+            loop_or_block,
+            producer=producer,
+            consumer=consumer,
+            barrier_stages=barrier_stages,
         )
         return self._wrap_lir_schedule(nxt)
 
