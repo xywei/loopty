@@ -492,12 +492,17 @@ class TestZeroLoopyTransformedScheduleIsolation:
         return roots
 
     def test_static_ast_has_zero_loopy_in_lir_modules(self) -> None:
-        for rel in (
-            "loopty/ir/lir.py",
-            "loopty/backends/lir_lower.py",
-            "loopty/backends/lir_emitters.py",
+        emitters_files = sorted(
+            (REPO_SRC / "loopty/backends/lir_emitters").rglob("*.py")
+        )
+        assert emitters_files, "Expected lir_emitters package files"
+        for path in (
+            REPO_SRC / "loopty/ir/lir.py",
+            REPO_SRC / "loopty/backends/lir_lower.py",
+            *emitters_files,
         ):
-            roots = self._ast_imported_roots(REPO_SRC / rel)
+            roots = self._ast_imported_roots(path)
+            rel = path.relative_to(REPO_SRC)
             assert "loopy" not in roots, f"Unexpected loopy import in {rel}"
 
     def test_subprocess_transformed_schedule_lir_c99_runs_without_loopy(

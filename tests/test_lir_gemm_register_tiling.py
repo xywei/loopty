@@ -496,18 +496,23 @@ def test_3lvl_4x12_gemm_live_lean_l2_certified_and_lir_compiled() -> None:
 
 
 def test_zero_loopy_ast_and_subprocess_register_tiled_gemm(tmp_path: Path) -> None:
-    for rel in (
-        "loopty/ir/lir.py",
-        "loopty/backends/lir_lower.py",
-        "loopty/backends/lir_emitters.py",
+    emitters_files = sorted(
+        (REPO_SRC / "loopty/backends/lir_emitters").rglob("*.py")
+    )
+    assert emitters_files, "Expected lir_emitters package files"
+    for path in (
+        REPO_SRC / "loopty/ir/lir.py",
+        REPO_SRC / "loopty/backends/lir_lower.py",
+        *emitters_files,
     ):
-        tree = ast.parse((REPO_SRC / rel).read_text(encoding="utf-8"))
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         roots: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 roots.update(a.name.split(".")[0] for a in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 roots.add(node.module.split(".")[0])
+        rel = path.relative_to(REPO_SRC)
         assert "loopy" not in roots, f"Unexpected loopy import in {rel}"
 
     cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
