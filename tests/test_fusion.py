@@ -571,7 +571,7 @@ def narrow_index(t: Arr[Fin[n], Fin[n]], p: Arr[Fin[n], np.int16]):  # noqa: F82
         p[j] = t[j]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def scatter_narrow(
     p: Arr[Fin[n], np.int16],  # noqa: F821
     w: Arr[Fin[n], np.int16],  # noqa: F821
@@ -583,7 +583,7 @@ def scatter_narrow(
         y[p[i]] = x[i] + w[i]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def narrowed(t, w, x, y):
     """The index array stored in sixteen bits, which converts it."""
     p = Arr.zeros_like(w)
@@ -613,7 +613,7 @@ def widen(t: Arr[Fin[n], Fin[n]], q: Arr[Fin[n], Nat]):  # noqa: F821
         q[j] = t[j]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def gather_whole(
     q: Arr[Fin[n], Nat],  # noqa: F821
     x: Arr[Fin[n], Real],  # noqa: F821
@@ -624,7 +624,7 @@ def gather_whole(
         y[i] = x[q[i]]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def widened(t, x, y):
     """An index array computed in 32 bits and stored in 64, then read through."""
     q = Arr.zeros_like(t)
@@ -632,7 +632,7 @@ def widened(t, x, y):
     gather_whole(q, x, y)
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def gather_and_cube(
     q: Arr[Fin[n], Nat],  # noqa: F821
     x: Arr[Fin[n], Real],  # noqa: F821
@@ -645,7 +645,7 @@ def gather_and_cube(
         z[i] = q[i] * q[i] * q[i]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def widened_twice(t, x, y, z):
     """An index read in a subscript and as a value, after its store widened it."""
     q = Arr.zeros_like(t, dtype=np.int64)
@@ -660,7 +660,7 @@ def reversal(q: Arr[Fin[n], Nat]):  # noqa: F821
         q[j] = q.dom.size - 1 - j
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def reversed_whole(x, y):
     """An index computed in 32 bits from the sizes, stored in 64, then read."""
     q = Arr.zeros_like(x, dtype=np.int64)

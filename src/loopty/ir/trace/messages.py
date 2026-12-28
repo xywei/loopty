@@ -540,3 +540,30 @@ class TraceError(RuntimeError):
     """A body did something tracing cannot follow, with the fix in the message."""
 
 
+class NonPolyhedralError(TraceError):
+    """Raised when a plain ``@kernel`` uses a non-polyhedral construct.
+
+    Plain ``@kernel`` stays strictly inside the ISL-decidable quasi-affine
+    (Presburger) fragment lowered by ``loopy``. Opt in explicitly with
+    ``@kernel(non_polyhedral=True)`` for ``while`` loops, data-dependent
+    CSR/ragged loop bounds, indirect data-dependent indexing, scalar-carry
+    recurrences, or calling ``@kernel(non_polyhedral=True)`` callees.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        construct: str = "non_polyhedral",
+        kernel_name: str = "",
+        where: str = "",
+        lineno: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.construct = construct
+        self.kernel_name = kernel_name
+        self.where = where
+        self.lineno = lineno
+
+
+

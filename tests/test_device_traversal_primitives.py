@@ -103,7 +103,7 @@ def _assert_zero_refuted(knl) -> list:
 # =========================================================================
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _bitwise_width_pinned(
     k1: Arr[Fin[n], np.uint64],
     k2: Arr[Fin[n], np.uint64],

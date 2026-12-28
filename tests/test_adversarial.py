@@ -289,7 +289,7 @@ def test_a_kernel_with_no_rows_at_all_returns_the_empty_shape() -> None:
 # {{{ what the reflected ragged bound cannot know
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def flat_csr(
     off: Arr[Fin[n], Nat],  # noqa: F821
     val: Arr[Fin[nnz], Real],  # noqa: F821

@@ -436,6 +436,8 @@ class Schedule(
             self._preset_report = None
             self._waivers = {}
             return
+        if _term is None and hasattr(kernel, "_enforce_polyhedral"):
+            kernel._enforce_polyhedral()
         if _term is None and getattr(kernel, "requires_lir_frontend", False):
             lowered = kernel.to_lir()
             lir_sched = LIRSchedule(lowered.kernel, _callees=lowered.callees)
@@ -478,7 +480,31 @@ class Schedule(
         try:
             self._traced = _term_of(kernel)
         except Exception as trace_exc:  # noqa: BLE001
-            if _term is None and hasattr(kernel, "to_lir") and hasattr(kernel, "fn"):
+            from loopty.ir.arr import ArrSpec
+            from loopty.ir.term import ArrType
+            from loopty.ir.trace.messages import NonPolyhedralError
+
+            if isinstance(trace_exc, NonPolyhedralError):
+                raise
+            has_arr_return_callee = (
+                hasattr(kernel, "callees")
+                and any(
+                    isinstance(
+                        getattr(c, "annotations", {}).get("return"),
+                        (ArrSpec, ArrType),
+                    )
+                    for c in kernel.callees()
+                )
+            )
+            if (
+                _term is None
+                and (
+                    getattr(kernel, "non_polyhedral", False)
+                    or has_arr_return_callee
+                )
+                and hasattr(kernel, "to_lir")
+                and hasattr(kernel, "fn")
+            ):
                 try:
                     lowered = kernel.to_lir()
                     lir_sched = LIRSchedule(lowered.kernel, _callees=lowered.callees)

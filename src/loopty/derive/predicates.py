@@ -2939,7 +2939,7 @@ def singularity_subtract(
 # ---------------------------------------------------------------------------
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _branchless_bsearch_le_kernel(
     table: Arr[Fin[n], Real],  # noqa: F821
     steps: Arr[Fin[d], Int],  # noqa: F821
@@ -2966,7 +2966,7 @@ def _branchless_bsearch_le_kernel(
             out[i] = 0
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _branchless_bsearch_lt_kernel(
     table: Arr[Fin[n], Real],  # noqa: F821
     steps: Arr[Fin[d], Int],  # noqa: F821

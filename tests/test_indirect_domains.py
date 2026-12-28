@@ -32,7 +32,7 @@ def run(body, target, **args):
     return LoopyExecutor().run(schedule, **args)
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def gather(L: Arr[TRIANGLE, Real], p: Arr[Fin[m], np.int32], y: Arr[Fin[m], Real]):
     for k in y.dom:
         y[k] = reduce_sum(L[p[k], j] for j in L.dom[p[k]])
@@ -61,7 +61,7 @@ def rectangle(L: Arr[RECT, Real], p: Arr[Fin[m], np.int64], y: Arr[Fin[m], Real]
         y[k] = reduce_sum(L[0, j] for j in L.dom[p[k]])
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def access(L: Arr[TRIANGLE, Real], p: Arr[Fin[m], np.int32], y: Arr[Fin[m], Real]):
     for k in y.dom:
         y[k] = L[p[k], 1]
@@ -87,7 +87,7 @@ def test_an_indirect_read_outside_the_logical_triangle_refuses(storage, target):
     assert y.numpy().tolist() == [5, -1, -1]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def different(L: Arr[TRIANGLE, Real], p: Arr[Fin[m], np.int32], y: Arr[Fin[m], Real]):
     for k in y.dom:
         y[k] = reduce_sum(L[p[0], j] for j in L.dom[p[k]])
@@ -119,7 +119,7 @@ def test_same_selected_row_is_proved_but_another_row_is_checked():
             assert body.term.access_check_sizes is None
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def changed(L: Arr[TRIANGLE, Real], p: Arr[Fin[m], np.int32], y: Arr[Fin[m], Real]):
     for k in p.dom:
         for j in L.dom[p[k]]:
@@ -153,7 +153,7 @@ def test_repeated_row_writes_keep_their_source_order(target):
     assert L.cells().tolist() == [10.0, 0.0, 0.0, 20.0, 21.0, 22.0]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def unsigned(L: Arr[INCLUSIVE, Real], p: Arr[Fin[m], np.uint64], y: Arr[Fin[m], Real]):
     for k in y.dom:
         y[k] = reduce_sum(L[p[k], j] for j in L.dom[p[k]])

@@ -575,6 +575,8 @@ class LIRFor:
     parallel: bool = False
     unroll: int | None = None
     vector_lanes: int = 1
+    schedule_policy: str | None = None
+    schedule_chunk: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "start", _coerce_index_expr(self.start))
@@ -1322,6 +1324,25 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                 if stmt.vector_lanes < 1:
                     errors.append(
                         f"{ctx}: vector_lanes must be >= 1, got {stmt.vector_lanes!r}"
+                    )
+                if stmt.schedule_policy is not None and stmt.schedule_policy not in (
+                    "static",
+                    "dynamic",
+                    "guided",
+                    "worksteal",
+                ):
+                    errors.append(
+                        f"{ctx}: invalid schedule_policy {stmt.schedule_policy!r}; "
+                        "expected 'static', 'dynamic', 'guided', or 'worksteal'"
+                    )
+                if stmt.schedule_chunk is not None and (
+                    isinstance(stmt.schedule_chunk, bool)
+                    or not isinstance(stmt.schedule_chunk, int)
+                    or stmt.schedule_chunk < 1
+                ):
+                    errors.append(
+                        f"{ctx}: schedule_chunk must be a positive integer, "
+                        f"got {stmt.schedule_chunk!r}"
                     )
                 body_vars = dict(local_vars)
                 body_vars[stmt.var] = sty if sty.is_int else I64
@@ -6083,6 +6104,13 @@ class _CEmitter:
                 hints: list[str] = []
                 if stmt.parallel:
                     hints.append("parallel")
+                if stmt.schedule_policy is not None:
+                    if stmt.schedule_chunk is not None:
+                        hints.append(
+                            f"schedule={stmt.schedule_policy}({stmt.schedule_chunk})"
+                        )
+                    else:
+                        hints.append(f"schedule={stmt.schedule_policy}")
                 if stmt.unroll is not None and stmt.unroll > 1:
                     hints.append(f"unroll={stmt.unroll}")
                 if stmt.vector_lanes > 1:
@@ -6105,8 +6133,20 @@ class _CEmitter:
                     and not emit_simd
                 )
                 if emit_omp_par:
+                    raw_policy = stmt.schedule_policy or "static"
+                    omp_policy = (
+                        "guided" if raw_policy == "worksteal" else raw_policy
+                    )
+                    if stmt.schedule_chunk is not None:
+                        sched_clause = f"schedule({omp_policy}, {stmt.schedule_chunk})"
+                    else:
+                        sched_clause = f"schedule({omp_policy})"
                     out.append(f"{pad}#ifdef _OPENMP")
-                    out.append(f"{pad}#pragma omp parallel for schedule(static)")
+                    if raw_policy == "worksteal":
+                        out.append(
+                            f"{pad}/* worksteal lowered to OpenMP {sched_clause} */"
+                        )
+                    out.append(f"{pad}#pragma omp parallel for {sched_clause}")
                     out.append(f"{pad}#endif")
                 elif emit_simd:
                     out.append(f"{pad}#ifdef _OPENMP")

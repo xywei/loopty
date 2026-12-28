@@ -1538,6 +1538,7 @@ class _Decorated:
         if isinstance(self, Kernel):
             extra_kw["_precision_overrides"] = prec_overrides or None
             extra_kw["_accum_dtype"] = accum_dtype
+            extra_kw["non_polyhedral"] = origin.non_polyhedral
         specialized = type(self)(
             origin.fn,
             uses=origin.uses,
@@ -1804,6 +1805,7 @@ class Kernel(_Decorated):
         fn: Any,
         *,
         uses: Any = (),
+        non_polyhedral: bool = False,
         _origin: Kernel | None = None,
         _type_bindings: dict[DType, Any] | None = None,
         _const_values: dict[str, Any] | None = None,
@@ -1812,6 +1814,10 @@ class Kernel(_Decorated):
         _warn: bool = True,
         _annotation_locals: dict[str, Any] | None = None,
     ) -> None:
+        if not isinstance(non_polyhedral, bool):
+            raise TypeError(
+                f"@kernel(non_polyhedral=...) expects a bool, got {non_polyhedral!r}"
+            )
         if _annotation_locals is None:
             if _origin is not None:
                 _annotation_locals = _origin._annotation_locals
@@ -1819,6 +1825,9 @@ class Kernel(_Decorated):
                 _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
         super().__init__(fn, _annotation_locals=_annotation_locals)
         self._origin: Kernel | None = _origin
+        self._non_polyhedral: bool = (
+            _origin._non_polyhedral if _origin is not None else non_polyhedral
+        )
         self._type_bindings: dict[DType, Any] = dict(_type_bindings or {})
         self._const_values: dict[str, Any] = dict(_const_values or {})
         self._precision_overrides: dict[str, Any] = dict(_precision_overrides or {})
@@ -2067,6 +2076,7 @@ class Kernel(_Decorated):
         refined = Kernel(
             origin.fn,
             uses=origin.uses,
+            non_polyhedral=origin.non_polyhedral,
             _origin=origin,
             _type_bindings=ordered_types,
             _const_values=ordered_consts,
@@ -3051,6 +3061,19 @@ class Kernel(_Decorated):
         return self._anchors_cache
 
     @property
+    def non_polyhedral(self) -> bool:
+        """Whether this kernel opted in via ``@kernel(non_polyhedral=True)``."""
+        return self._non_polyhedral
+
+    def _enforce_polyhedral(self) -> None:
+        """Reject genuinely non-polyhedral constructs when ``non_polyhedral=False``."""
+        if self._non_polyhedral:
+            return
+        from loopty.ir.lir_frontend import check_non_polyhedral_constructs
+
+        check_non_polyhedral_constructs(self)
+
+    @property
     def requires_lir_frontend(self) -> bool:
         """Whether this kernel uses non-affine LIR constructs (while/ragged/carry)."""
         from loopty.ir.lir_frontend import kernel_requires_lir_frontend
@@ -3059,6 +3082,7 @@ class Kernel(_Decorated):
 
     def to_lir(self) -> Any:
         """Lower this ``@kernel`` directly to internal ``LIRLoweredKernel``."""
+        self._enforce_polyhedral()
         if self._lir_lowered_cache is None:
             from loopty.ir.lir_frontend import lower_kernel_ast_to_lir
 
@@ -3097,6 +3121,7 @@ class Kernel(_Decorated):
     # {{{ the term
 
     def _traced(self) -> Term:
+        self._enforce_polyhedral()
         if self._is_composition:
             effective_consts = self._effective_const_values()
             with _specialize.push_specialization(self._type_bindings, effective_consts):
@@ -3127,6 +3152,56 @@ class Kernel(_Decorated):
             return known
         if self._is_composition:
             return self._composition_facts()
+        if self._non_polyhedral and self.requires_lir_frontend:
+            try:
+                lowered = self.to_lir()
+            except Exception as exc:  # noqa: BLE001 - reported as a fact, not raised
+                error = f"{type(exc).__name__}: {exc}"
+                self._facts = known = (
+                    _lanky_ledger.Fact(
+                        id=_lanky_ledger.fact_id(
+                            "trace", self.qualname, module=self.module, line=self.line
+                        ),
+                        kind="trace",
+                        statement=f"{self.qualname} can be lowered to LIR",
+                        term=None,
+                        status=_lanky_ledger.Status.REFUTED,
+                        decided_by="lir",
+                        provenance={
+                            "error": error,
+                            "reason": error,
+                            "non_polyhedral": True,
+                        },
+                        where=self.where,
+                        owner=self.qualname,
+                    ),
+                )
+                return known
+            self._facts = known = (
+                _lanky_ledger.Fact(
+                    id=_lanky_ledger.fact_id(
+                        "non-polyhedral",
+                        self.qualname,
+                        module=self.module,
+                        line=self.line,
+                    ),
+                    kind="non-polyhedral",
+                    statement=(
+                        f"{self.qualname} explicitly opted in via "
+                        "@kernel(non_polyhedral=True) and lowered to verified LIR"
+                    ),
+                    term=None,
+                    status=_lanky_ledger.Status.DECIDED,
+                    decided_by="lir",
+                    provenance={
+                        "non_polyhedral": True,
+                        "callees": [c.name for c in lowered.callees],
+                    },
+                    where=self.where,
+                    owner=self.qualname,
+                ),
+            )
+            return known
         try:
             term = self.term
         except Exception as exc:  # noqa: BLE001 - reported as a fact, not raised
@@ -3190,9 +3265,18 @@ class Kernel(_Decorated):
             else fact
             for fact in stated
         ]
-        self._facts = known = (
-            *self._applied(term, self._decided(term, tested)), faithful
+        assembled = (
+            *self._applied(term, self._decided(term, tested)),
+            faithful,
         )
+        if self._non_polyhedral:
+            assembled = tuple(
+                dataclasses.replace(
+                    f, provenance={**f.provenance, "non_polyhedral": True}
+                )
+                for f in assembled
+            )
+        self._facts = known = assembled
         return known
 
     def _applied(self, term: Term, facts: list[Fact]) -> list[Fact]:
@@ -3752,25 +3836,58 @@ def ensure_registered() -> KernelTheory:
 
 
 @overload
-def kernel(fn: Callable[..., Any], /, *, uses: Any = ()) -> Kernel: ...
+def kernel(
+    fn: Callable[..., Any],
+    /,
+    *,
+    uses: Any = (),
+    non_polyhedral: bool = False,
+) -> Kernel: ...
 
 
 @overload
 def kernel(
-    fn: None = None, /, *, uses: Any = ()
+    fn: None = None,
+    /,
+    *,
+    uses: Any = (),
+    non_polyhedral: bool = False,
 ) -> Callable[[Callable[..., Any]], Kernel]: ...
 
 
-def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
-    """Decorate ``fn`` as a loopty kernel and register it with lanky."""
+def kernel(
+    fn: Any = None,
+    /,
+    *,
+    uses: Any = (),
+    non_polyhedral: bool = False,
+) -> Any:
+    """Decorate ``fn`` as a loopty kernel and register it with lanky.
+
+    Plain ``@kernel`` (``non_polyhedral=False``, the default) enforces the
+    strictly polyhedral (quasi-affine / Presburger) fragment lowered by
+    ``loopy``. Pass ``@kernel(non_polyhedral=True)`` to opt in explicitly to
+    non-polyhedral LIR constructs (``while`` loops, data-dependent CSR/ragged
+    bounds, indirect data-dependent indexing, scalar-carry recurrences, or
+    calling ``@kernel(non_polyhedral=True)`` callees).
+    """
     ensure_registered()
+    if not isinstance(non_polyhedral, bool):
+        raise TypeError(
+            f"@kernel(non_polyhedral=...) expects a bool, got {non_polyhedral!r}"
+        )
     if fn is None:
         theorems = _theorems(uses, "the kernel")
 
         def decorate(function: Any) -> Kernel:
             locals_map = _capture_annotation_locals(function, sys._getframe(1))
             return _lanky_plugins.registry.register_object(
-                Kernel(function, uses=theorems, _annotation_locals=locals_map)
+                Kernel(
+                    function,
+                    uses=theorems,
+                    non_polyhedral=non_polyhedral,
+                    _annotation_locals=locals_map,
+                )
             )
 
         return decorate
@@ -3781,7 +3898,12 @@ def kernel(fn: Any = None, /, *, uses: Any = ()) -> Any:
         )
     locals_map = _capture_annotation_locals(fn, sys._getframe(1))
     return _lanky_plugins.registry.register_object(
-        Kernel(fn, uses=uses, _annotation_locals=locals_map)
+        Kernel(
+            fn,
+            uses=uses,
+            non_polyhedral=non_polyhedral,
+            _annotation_locals=locals_map,
+        )
     )
 
 

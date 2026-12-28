@@ -79,7 +79,7 @@ def scattered(idx: Arr[Fin[n], Fin[n]], x: Arr[Fin[n], F], y: Arr[Fin[n], F]):
         y[i] = t[i]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def gathered(idx: Arr[Fin[n], np.int64], x: Arr[Fin[m], F], y: Arr[Fin[n], F]):
     for i in y.dom:
         y[i] = x[idx[i]]

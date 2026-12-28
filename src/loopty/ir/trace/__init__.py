@@ -97,6 +97,7 @@ from loopty.ir.term import (
 __all__ = [
     "EXACTNESS_ORDER",
     "MAX_RUNS",
+    "NonPolyhedralError",
     "TraceError",
     "Tracer",
     "SymArr",
@@ -133,6 +134,7 @@ from loopty.ir.trace.messages import (  # noqa: F401
     _NUMPY_NAMES,
     _TRACERS,
     _UNBOUND,
+    NonPolyhedralError,
     TraceError,
     _abandoned_message,
     _body_location,

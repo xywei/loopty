@@ -54,7 +54,7 @@ def _gemm_typed(
             C[i, j] = reduce_sum(A[i, k] * B[k, j] for k in A.dom[i])
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _scratch_indirect_gather(
     src: Arr[Fin[n_boxes], Fin[n_q], np.float64],  # noqa: F821
     sbox_idx: Arr[Fin[n_pairs], np.int32],  # noqa: F821
@@ -102,7 +102,7 @@ def _scratch_no_large_reduction(
             out[b, q] = acc[0]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _small_table_lookup(
     src: Arr[Fin[n_boxes], Fin[n_q], np.float64],  # noqa: F821
     tiny_weights: Arr[Fin[n_q], np.float64],  # noqa: F821
