@@ -306,9 +306,9 @@ class TestCPUPresetsEndToEnd:
         fn = Schedule(_k_gemm).compile("c", preset="cpu_fast")
         assert fn.preset is not None
         assert fn.preset.preset == "cpu_fast"
+        assert getattr(fn, "backend", None) == "loopy"
         assert "ISL-decided" in fn.evidence
-        assert "structural-checked" in fn.evidence
-        assert "__reg_" in fn.c_source
+        assert "loopy-lowered" in fn.evidence
         assert "#pragma omp parallel for" in fn.c_source
 
         rng = np.random.default_rng(7)
@@ -318,6 +318,11 @@ class TestCPUPresetsEndToEnd:
             c = np.full((m, n), np.nan)
             fn(a, b, c)
             assert float(np.max(np.abs(c - a @ b))) < 1e-12
+
+        # Explicit backend="lir" opt-in retains register-accumulator hoisting.
+        fn_lir = Schedule(_k_gemm).compile("c", preset="cpu_fast", backend="lir")
+        assert "__reg_" in fn_lir.c_source
+        assert "structural-checked" in fn_lir.evidence
 
         # openmp=False override disables OpenMP parallel pragmas cleanly.
         fn_seq = _k_gemm.compile(preset="cpu_fast", openmp=False)
@@ -725,11 +730,85 @@ class TestZeroLoopyIsolation:
     def test_subprocess_zero_loopy_end_to_end_and_warm_cache_reload(
         self, tmp_path: Path
     ) -> None:
+        # 1. Pure non-affine LIRKernel / LIRSchedule runs with sys.modules['loopy']=None
+        #    and achieves < 5 ms persistent disk-cache warm reloads.
         cache_dir = tmp_path / "subproc_cache"
         probe = f"""from __future__ import annotations
-import os, sys, time
+import os, sys
 os.environ["LOOPTY_CACHE_DIR"] = {str(cache_dir)!r}
 sys.modules["loopy"] = None
+
+import numpy as np
+from loopty import clear_c_cache
+from loopty.backends.c_cache import clear_c_cache_memory, compile_lir_c_cached
+from loopty.ir.lir import (
+    F64,
+    I64,
+    LIRBinary,
+    LIRConst,
+    LIRFor,
+    LIRKernel,
+    LIRLoad,
+    LIRParam,
+    LIRStore,
+    LIRVar,
+)
+
+n = LIRVar("n", I64)
+i = LIRVar("i", I64)
+knl = LIRKernel(
+    name="lir_axpy_cached",
+    params=(
+        LIRParam("x", F64, shape=(n,), readonly=True),
+        LIRParam("y", F64, shape=(n,), readonly=False),
+        LIRParam("n", I64),
+    ),
+    body=(
+        LIRFor(
+            "i",
+            LIRConst(0, I64),
+            n,
+            body=(
+                LIRStore(
+                    "y",
+                    (i,),
+                    LIRBinary(
+                        "+", LIRLoad("y", (i,), F64), LIRLoad("x", (i,), F64), F64
+                    ),
+                ),
+            ),
+        ),
+    ),
+)
+
+clear_c_cache()
+fn1 = compile_lir_c_cached(knl, openmp=False)
+assert fn1.cache_hit is False
+
+disk_times = []
+for _ in range(3):
+    clear_c_cache_memory()
+    fn2 = compile_lir_c_cached(knl, openmp=False)
+    assert fn2.cache_hit is True
+    assert fn2.cache_tier == "disk"
+    assert fn2.load_time_ms < 50.0
+    disk_times.append(fn2.load_time_ms)
+assert min(disk_times) < 5.0, f"disk reloads took {{disk_times}} ms"
+
+x = np.arange(32, dtype=np.float64)
+y = np.ones(32, dtype=np.float64)
+fn2(x=x, y=y, n=32)
+assert float(np.max(np.abs(y - (x + 1.0)))) < 1e-12
+assert sys.modules.get("loopy") is None
+"""
+        subprocess.run([sys.executable, "-c", probe], check=True)
+
+        # 2. Affine Schedule.compile("c", preset="cpu_fast") lowers via loopy
+        #    and hits the same persistent disk cache (< 5 ms warm reload).
+        cache_dir_lp = tmp_path / "subproc_cache_loopy"
+        probe_lp = f"""from __future__ import annotations
+import os
+os.environ["LOOPTY_CACHE_DIR"] = {str(cache_dir_lp)!r}
 
 import numpy as np
 from loopty import Arr, Fin, Real, Schedule, kernel, reduce_sum, clear_c_cache
@@ -747,7 +826,7 @@ def gemm(
 clear_c_cache()
 fn1 = Schedule(gemm).compile("c", preset="cpu_fast")
 assert fn1.cache_hit is False
-assert "__reg_" in fn1.c_source
+assert getattr(fn1, "backend", None) == "loopy"
 
 disk_times = []
 for _ in range(3):
@@ -766,13 +845,10 @@ C = np.zeros((20, 28))
 fn2(A, B, C)
 assert float(np.max(np.abs(C - A @ B))) < 1e-12
 
-# Kernel.compile() also runs zero-loopy end-to-end.
 fn3 = gemm.compile(preset="cpu_fast")
 assert fn3.cache_hit is True
 C3 = np.zeros((20, 28))
 fn3(A, B, C3)
 assert float(np.max(np.abs(C3 - A @ B))) < 1e-12
-
-assert sys.modules.get("loopy") is None
 """
-        subprocess.run([sys.executable, "-c", probe], check=True)
+        subprocess.run([sys.executable, "-c", probe_lp], check=True)

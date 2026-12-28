@@ -996,7 +996,9 @@ def index_domain(obj: Any) -> Polyhedron | Union | None:
                     fresh += "_"
                 taken.add(fresh)
                 binders.append((fresh, substitute(bound, renames)))
-                renames[name] = prim.Variable(fresh)
+                from lanky.ir import Var
+
+                renames[name] = Var(fresh)
             constraints.extend(substitute(prop, renames) for prop in axis.constraints)
         return Polyhedron.build(binders, constraints, "Where")
     if isinstance(obj, Polyhedron):

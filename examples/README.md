@@ -2410,7 +2410,7 @@ tested   property-test  advection.py:176  inverse_mass_inward            under i
 tested   python         advection.py:176  inverse_mass_inward            the term computes what the annotations compute
 tested   property-test  advection.py:208  lift_inward                    under inverse_of_the_mass (inverse):
                                                                            end : Fn[Fin(n), Real], g : Fn[Fin(n), Fin(n), Real], k : Fin(n), j : Fin(n), i : Fin(n)
-                                                                         |- sum(Mi[k, c]*Mi[j, b]*Mi[i, a]*(end[a]*sum(M[c, t]*M[b, s]*g[t, s] for t in Fin(n), s in Fin(n)))
+                                                                         |- sum(Mi[k, c]*Mi[j, b]*Mi[i, a]*end[a]*sum(M[c, t]*M[b, s]*g[t, s] for t in Fin(n), s in Fin(n))
                                                                                for c in Fin(n), b in Fin(n), a in Fin(n)) == sum(Mi[i, a]*end[a] for a in Fin(n))*g[k, j]
 tested   python         advection.py:208  lift_inward                    the term computes what the annotations compute
 tested   property-test  advection.py:235  lift_is_the_gather_transposed  faces : Nat, n : Nat, nodes : Nat, node : Fn[Fin(faces), Fin(n), Fin(n), Fin(nodes)],

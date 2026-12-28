@@ -267,9 +267,19 @@ def proposals(base, request: RewriteSearch | ContractionSearch | None, *, cache=
         raise Unsupported
 
     def encode(e, variables=None):
-        if type(e) in (Add, Product) and len(e.children) == 2:
-            a, b = (encode(child, variables) for child in e.children)
-            return a + b if type(e) is Add else a * b
+        if type(e) in (Add, Product) and len(e.children) >= 2:
+            nodes = [encode(child, variables) for child in e.children]
+            is_add = type(e) is Add
+            while len(nodes) > 1:
+                paired = []
+                for idx in range(0, len(nodes), 2):
+                    if idx + 1 < len(nodes):
+                        a, b = nodes[idx], nodes[idx + 1]
+                        paired.append(a + b if is_add else a * b)
+                    else:
+                        paired.append(nodes[idx])
+                nodes = paired
+            return nodes[0]
         if variables is not None:
             if type(e) is Var and e.name in variables:
                 return variables[e.name]

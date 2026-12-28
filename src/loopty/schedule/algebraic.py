@@ -14,14 +14,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from lanky.ir import Comparison as _lanky_Comparison
-from lanky.ir import FloorDiv as _lanky_FloorDiv
-from lanky.ir import LogicalAnd as _lanky_LogicalAnd
-from lanky.ir import Remainder as _lanky_Remainder
-from lanky.ir import Subscript as _lanky_Subscript
-
-from loopty.ir.expr import Select as _loopty_Select
-
 if TYPE_CHECKING:
     from loopty.ir.term import Term
     from loopty.schedule import Schedule
@@ -381,9 +373,10 @@ def _rect_isl_set(
 
 
 def _half_extent(ext: Any) -> Any:
-
     if isinstance(ext, int):
         return ext // 2
+    from lanky.ir import FloorDiv as _lanky_FloorDiv
+
     return _lanky_FloorDiv(ext, 2)
 
 
@@ -613,6 +606,10 @@ def _fold_symmetric_term(
 ) -> tuple[Term, tuple[SymmetryGuard, ...], tuple[Any, ...]]:
     """Apply checked even/odd symmetric folding to ``term`` along ``axis_name``."""
     import numpy as np
+    from lanky.ir import Comparison as _lanky_Comparison
+    from lanky.ir import LogicalAnd as _lanky_LogicalAnd
+    from lanky.ir import Remainder as _lanky_Remainder
+    from lanky.ir import Subscript as _lanky_Subscript
     from lanky.ledger import Fact, Status
     from lanky.terms import Add, Product, Var
 
@@ -620,6 +617,7 @@ def _fold_symmetric_term(
         SUBSCRIPT_TYPES,
         VAR_TYPES,
     )
+    from loopty.ir.expr import Select as _loopty_Select
     from loopty.ir.term import (
         Access,
         ArrType,

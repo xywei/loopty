@@ -2134,7 +2134,6 @@ def _same_cell(
 ) -> Any:
     """The two accesses touch one cell, axis by axis, as the checker reads it."""
     schedule = _schedule_module()
-    plain = schedule._plain
     scope_vars = (
         tuple(Var(iname) for iname in origin._term.scope_of(array))
         if array is not None
@@ -2663,8 +2662,10 @@ def _within_parts(
 
 
 def plain(expr: Any) -> Any:
-    """``expr`` with the casts of the trace taken off, as the checker reads it."""
-    return _schedule_module()._plain(expr)
+    """``expr`` with the casts of the trace taken off, as native Lanky TermIR."""
+    from loopty.ir.expr import loopty_from_pymbolic
+
+    return loopty_from_pymbolic(_schedule_module()._plain(expr))
 
 
 def _stage_time(
@@ -3042,9 +3043,19 @@ def _refusal(
             continue
         if crossing and (first[3], second[3]) != (dep.source_part, dep.sink_part):
             continue
-        if first[1] != dep.array or not structurally_equal(
-            tuple(first[2]), tuple(dep.source_indices)
-        ) or not structurally_equal(tuple(second[2]), tuple(dep.sink_indices)):
+        from loopty.ir.expr import loopty_from_pymbolic
+
+        if (
+            first[1] != dep.array
+            or not structurally_equal(
+                tuple(loopty_from_pymbolic(e) for e in first[2]),
+                tuple(loopty_from_pymbolic(e) for e in dep.source_indices),
+            )
+            or not structurally_equal(
+                tuple(loopty_from_pymbolic(e) for e in second[2]),
+                tuple(loopty_from_pymbolic(e) for e in dep.sink_indices),
+            )
+        ):
             continue
         name = f"{found.name}_work_item" if crossing else found.name
         part = next((p for p in parts if p.name == name), None)

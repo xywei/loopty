@@ -788,8 +788,13 @@ class RaggedLayout:
 
     def flat_index(self, row: Any, column: Any) -> Any:
         """The flat address of ``(row, column)`` as a term: ``off[r] + j``."""
+        import pymbolic.primitives as prim
         from lanky.ir import Subscript, Var
 
+        if isinstance(row, prim.ExpressionNode) or isinstance(
+            column, prim.ExpressionNode
+        ):
+            return prim.Subscript(prim.Variable(self.name), row) + column
         return Subscript(Var(self.name), row) + column
 
     def to_set(self) -> isl.Set:

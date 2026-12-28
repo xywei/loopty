@@ -544,6 +544,7 @@ def compile_c_source_cached(
     extra_flags: Sequence[str] = (),
     explicit_cc: str | None = None,
     cache: bool = True,
+    fp_contract: bool | None = None,
 ) -> CachedCSharedLib:
     """Compile C99 source to a shared lib with content-addressed disk caching."""
     t0 = time.perf_counter()
@@ -567,7 +568,9 @@ def compile_c_source_cached(
     ]
     if wants_native:
         cflags_list.append("-march=native")
-    if supports_fma and opt_level >= 2:
+    if fp_contract is False:
+        cflags_list.append("-ffp-contract=off")
+    elif supports_fma and opt_level >= 2:
         cflags_list.append("-ffp-contract=fast")
     if wants_omp:
         cflags_list.append("-fopenmp")
@@ -739,53 +742,9 @@ def _solve_symbolic_sizes_from_shapes(
     bound: Mapping[str, Any],
 ) -> dict[str, int]:
     """Infer implicit symbolic integer size parameters from NumPy buffer shapes."""
-    sizes: dict[str, int] = {}
-    # Seed from explicitly passed scalar integer parameters.
-    for p in lir_params:
-        if not p.is_buffer and p.name in bound:
-            val = bound[p.name]
-            if isinstance(val, (int, float)) or hasattr(val, "__index__"):
-                with contextlib.suppress(TypeError, ValueError):
-                    sizes[p.name] = int(val)
+    from loopty.ir._lir_shapes import solve_lir_symbolic_sizes
 
-    # Extract direct and affine `sym +/- c` size bindings from buffer shapes.
-    from loopty.ir.lir import LIRBinary, LIRConst, LIRVar
-
-    for p in lir_params:
-        if not p.is_buffer or p.name not in bound:
-            continue
-        arr = bound[p.name]
-        shape = getattr(arr, "shape", None)
-        if shape is None:
-            continue
-        for ax, dim_expr in enumerate(p.shape):
-            if ax >= len(shape):
-                continue
-            dim_val = int(shape[ax])
-            if isinstance(dim_expr, LIRVar):
-                sizes.setdefault(dim_expr.name, dim_val)
-            elif (
-                isinstance(dim_expr, LIRBinary)
-                and dim_expr.op in ("+", "-")
-                and isinstance(dim_expr.left, LIRVar)
-                and isinstance(dim_expr.right, LIRConst)
-                and isinstance(dim_expr.right.value, int)
-            ):
-                off = int(dim_expr.right.value)
-                inferred = dim_val - off if dim_expr.op == "+" else dim_val + off
-                sizes.setdefault(dim_expr.left.name, inferred)
-            else:
-                text = str(dim_expr).strip()
-                if _IDENT_RE.match(text):
-                    sizes.setdefault(text, dim_val)
-                else:
-                    m = _AFFINE_EXPR_RE.match(text)
-                    if m is not None:
-                        sym, sign, num_s = m.group(1), m.group(2), m.group(3)
-                        off = int(num_s)
-                        inferred = dim_val - off if sign == "+" else dim_val + off
-                        sizes.setdefault(sym, inferred)
-    return sizes
+    return solve_lir_symbolic_sizes(lir_params, bound)
 
 
 class CachedLIRCKernel:
@@ -973,6 +932,22 @@ class CachedLIRCKernel:
         # Infer implicit size scalars from NumPy buffer shapes.
         sizes = _solve_symbolic_sizes_from_shapes(self.lir_kernel.params, unwrapped)
 
+        # Strict runtime array-rank & per-axis shape validation BEFORE touching C!
+        from loopty.ir._lir_shapes import validate_lir_buffer_shapes
+
+        validate_lir_buffer_shapes(
+            self.name, self.lir_kernel.params, unwrapped, sizes
+        )
+        if self._term_params:
+            from loopty.ir.contract import shape_checks
+
+            supplied_for_shape = {
+                pname: unwrapped[pname]
+                for pname in self._term_params
+                if pname in unwrapped
+            }
+            shape_checks(self._term_params, supplied_for_shape, sizes)
+
         c_args: list[Any] = []
         keepalive: list[Any] = []
         outputs: dict[str, Any] = {}
@@ -1003,6 +978,10 @@ class CachedLIRCKernel:
                         )
                     arr = np.ascontiguousarray(arr)
                     keepalive.append(arr)
+                elif not readonly and not arr.flags.writeable:
+                    raise ValueError(
+                        f"{self.name}(): output buffer {pname!r} must be writeable"
+                    )
                 ptr = _dummy_ptr(np_dt) if arr.size == 0 else int(arr.ctypes.data)
                 c_args.append(ctypes.c_void_p(ptr))
                 if not readonly:
@@ -1334,7 +1313,14 @@ def compile_lir_c_cached(
     if verify_readback:
         from loopty.verify.c_readback import verify_c_readback
 
-        readback_report = verify_c_readback(lir_kernel, c_source)
+        rb_orig_term = target._term if is_schedule else None
+        rb_schedule = target if is_schedule else None
+        readback_report = verify_c_readback(
+            lir_kernel,
+            c_source,
+            original_term=rb_orig_term,
+            schedule=rb_schedule,
+        )
         verdict = getattr(readback_report, "verdict", "not read back")
         if verdict in ("accepted", "proved"):
             evidence.append("readback-checked")
@@ -1361,7 +1347,12 @@ def compile_lir_c_cached(
                 callees=callees,
                 emit_callee_defs=bool(callees),
             )
-            plain_readback_report = verify_c_readback(lir_kernel, plain_c)
+            plain_readback_report = verify_c_readback(
+                lir_kernel,
+                plain_c,
+                original_term=rb_orig_term,
+                schedule=rb_schedule,
+            )
             if getattr(plain_readback_report, "verdict", "") in ("refused", "refuted"):
                 raise ValueError(
                     f"L3 plain-C99 readback REFUSED kernel {lir_kernel.name!r}: "

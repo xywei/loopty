@@ -7,7 +7,6 @@ import dataclasses
 import re
 
 import numpy as np
-import pymbolic.primitives as prim
 import pytest
 from lanky.ledger import Status
 from lanky.terms import Var
@@ -195,8 +194,10 @@ def test_a_wrong_register_does_not_pass_the_check(monkeypatch, old, new) -> None
 
     def with_a_fault(before, after, record, **kw):
         def other(indices):
+            from lanky.ir import Subscript
+
             index = indices if len(indices) > 1 else indices[0]
-            return prim.Subscript(Var(new), index)
+            return Subscript(Var(new), index)
 
         stmts = []
         for s in after.stmts:
@@ -224,8 +225,10 @@ def test_a_wrong_slot_does_not_pass_the_check(monkeypatch, slot: int) -> None:
         stmts = []
         for s in after.stmts:
             if "k" in s.inames and s.assignee.array == text:
+                from lanky.ir import Subscript
+
                 expr = _rewrite_expr_subscripts(
-                    s.expr, text, lambda ix: prim.Subscript(Var(text), (slot, *ix[1:]))
+                    s.expr, text, lambda ix: Subscript(Var(text), (slot, *ix[1:]))
                 )
                 planted.append(s.id)
                 s = dataclasses.replace(s, expr=expr)

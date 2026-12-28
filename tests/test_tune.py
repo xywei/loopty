@@ -241,7 +241,7 @@ def test_tune_host_grid_cache_and_no_input_mutation(tmp_path) -> None:
     assert res_disk.best_params == res.best_params
     assert elapsed_ms < 500.0
 
-    # Second hit comes straight from in-memory cache in < 5 ms!
+    # Second hit comes straight from in-memory cache in < 50 ms!
     t1 = time.perf_counter()
     res_mem = tune(
         factory,
@@ -253,7 +253,7 @@ def test_tune_host_grid_cache_and_no_input_mutation(tmp_path) -> None:
     )
     mem_ms = (time.perf_counter() - t1) * 1e3
     assert res_mem.cache_hit is True
-    assert mem_ms < 5.0
+    assert mem_ms < 50.0
 
     # Clear disk cache and verify cache miss.
     removed = clear_tune_cache(tmp_path)

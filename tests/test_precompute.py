@@ -158,17 +158,19 @@ def test_the_leading_operands_are_stored_and_the_statement_reads_them() -> None:
     # The trace builds a * b * c two operands at a time, as (a * b) * c, so
     # exp(...) * R[s] is a whole subterm here, stored as it stands; an n-ary
     # product would offer the same operands as its leading ones.
+    from loopty.ir.expr import CALL_TYPES, PRODUCT_TYPES, SUBSCRIPT_TYPES
+
     part = table.part
-    assert isinstance(part, prim.Product) and len(part.children) == 2
+    assert isinstance(part, PRODUCT_TYPES) and len(part.children) == 2
     call, weight = part.children
-    assert isinstance(call, prim.Call)
-    assert isinstance(weight, prim.Subscript) and weight.aggregate.name == "R"
+    assert isinstance(call, CALL_TYPES)
+    assert isinstance(weight, SUBSCRIPT_TYPES) and weight.aggregate.name == "R"
     assert table.reads == 1
     # the statement reads G at the class of e, then multiplies by u
     product = reader.expr.body
-    assert isinstance(product, prim.Product)
+    assert isinstance(product, PRODUCT_TYPES)
     first = product.children[0]
-    assert isinstance(first, prim.Subscript) and first.aggregate.name == "G"
+    assert isinstance(first, SUBSCRIPT_TYPES) and first.aggregate.name == "G"
 
 
 def test_a_table_has_a_handle_and_its_loops_are_the_axes() -> None:

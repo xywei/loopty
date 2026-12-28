@@ -100,6 +100,7 @@ from loopty.ir.expr import (
     BitwiseOr,
     Cast,
     Select,
+    structural_value_key,
 )
 from loopty.ir.library import lowered_call
 from loopty.ir.operations import ScalarLiteral
@@ -213,7 +214,8 @@ def _distinguish_scalars(insns: list[Any]) -> list[Any]:
             values = tuple(scalars(_children(node)))
             if not values:
                 continue
-            before = seen.setdefault(node, values)
+            node_key = structural_value_key(node)
+            before = seen.setdefault(node_key, values)
             if before is values:
                 continue
             for left, right in zip(before, values, strict=True):

@@ -86,10 +86,14 @@ def test_the_steps_add_in_the_sort_of_the_sum(fn) -> None:
 def test_a_sum_expanded_in_part_keeps_its_sort_in_both_parts() -> None:
     whole = Schedule(planes, target="c")
     out = whole.expand_reduction(planes.y, over=planes.y.j)
+    def _kids(node):
+        raw = getattr(node, "children", ())
+        return raw() if callable(raw) else raw
+
     (inner,) = (
         part
         for stmt in out.term.stmts
-        for part in getattr(stmt.expr, "children", ())
+        for part in _kids(stmt.expr)
         if isinstance(part, Reduction)
     )
     assert inner.dtype is np.float64

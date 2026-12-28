@@ -679,6 +679,7 @@ class Layout:
         from loopty.verify.hypotheses import substitute
 
         result: tuple[Any, ...] = ()
+        use_pymbolic = any(isinstance(i, prim.ExpressionNode) for i in indices)
         for piece in reversed(self.pieces):
             at = dict(zip(piece.names, indices, strict=True))
             values = tuple(
@@ -691,10 +692,16 @@ class Layout:
             if source is None:
                 raise LayoutError(f"{piece.label} has no source guard for its cells")
             condition = _plain(source.predicate(indices))
-            result = tuple(
-                _loopty_Select(condition, value, fallback)
-                for value, fallback in zip(values, result, strict=True)
-            )
+            if use_pymbolic or isinstance(condition, prim.ExpressionNode):
+                result = tuple(
+                    prim.If(condition, value, fallback)
+                    for value, fallback in zip(values, result, strict=True)
+                )
+            else:
+                result = tuple(
+                    _loopty_Select(condition, value, fallback)
+                    for value, fallback in zip(values, result, strict=True)
+                )
         return result
 
     def addresses(self) -> isl.Set:

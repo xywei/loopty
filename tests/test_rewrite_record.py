@@ -13,8 +13,8 @@ from pathlib import Path
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as prim
 import pytest
+from lanky.ir import Add, Product, Subscript, Var
 from lanky.prelude import Int
 
 import loopty.derive
@@ -42,7 +42,6 @@ from loopty.schedule.rewrites import (
 from loopty.verify.decided import Outcome
 
 n, m = dims("n m")
-Var = prim.Variable
 
 
 @kernel
@@ -264,8 +263,8 @@ def one_cell(term: Term) -> tuple[Term, Rewrite]:
     """``t`` in one cell, whether or not that is enough."""
 
     def at_zero(expr):
-        if isinstance(expr, prim.Subscript) and expr.aggregate.name == "t":
-            return prim.Subscript(Var("t"), (0,))
+        if isinstance(expr, Subscript) and expr.aggregate.name == "t":
+            return Subscript(Var("t"), (0,))
         return expr
 
     stmts = [
@@ -306,9 +305,9 @@ def test_a_stored_copy_of_an_input_is_not_read_after_the_input_changed():
         first,
         id="copy",
         assignee=Access("early", (Var("i"),)),
-        expr=prim.Subscript(Var("x"), (Var("i"),)),
+        expr=Subscript(Var("x"), (Var("i"),)),
     )
-    late = replace(second, expr=prim.Subscript(Var("early"), (Var("k"),)))
+    late = replace(second, expr=Subscript(Var("early"), (Var("k"),)))
     new = replace(
         term,
         stmts=tuple(
@@ -342,7 +341,7 @@ def test_a_stored_copy_of_an_input_is_not_read_after_the_input_changed():
 def test_an_expression_that_changed_needs_a_law():
     term = scaled.term
     (stmt,) = term.stmts
-    new = with_stmts(term, replace(stmt, expr=prim.Product((3.0, stmt.expr))))
+    new = with_stmts(term, replace(stmt, expr=Product((3.0, stmt.expr))))
     refused(term, new, kept(term, new, "triple()"), "is said to compute what")
 
 
@@ -350,7 +349,7 @@ def written_out(term: Term, law, *, backwards=False, short=False) -> tuple:
     """The sum of ``term`` as a statement that starts it and one that adds."""
     (stmt,) = term.stmts
     (red,) = [stmt.expr] if isinstance(stmt.expr, Reduction) else stmt.expr.children
-    cell = prim.Subscript(Var("y"), (Var("i"),))
+    cell = Subscript(Var("y"), (Var("i"),))
     j = m - 1 - Var("j") if backwards else Var("j")
     start = replace(stmt, id="start", expr=0, order=(0, 0))
     points = red.domain.to_set() if isinstance(red.domain, isl.BasicSet) else red.domain
@@ -363,7 +362,7 @@ def written_out(term: Term, law, *, backwards=False, short=False) -> tuple:
         domain=points,
         loop_domain=None,
         kind="accumulate",
-        expr=prim.Sum((cell, rename_expr(red.body, {}, {"j": j}))),
+        expr=Add((cell, rename_expr(red.body, {}, {"j": j}))),
         order=(0, 1, 0),
     )
     new = replace(term, stmts=(start, step))
@@ -408,7 +407,7 @@ def test_a_term_left_out_of_a_sum_is_refused():
 def past_the_end() -> tuple[Term, Rewrite]:
     term = scaled.term
     (stmt,) = term.stmts
-    wrong = prim.Subscript(Var("x"), (Var("i") + 1,))
+    wrong = Subscript(Var("x"), (Var("i") + 1,))
     new = with_stmts(term, replace(stmt, expr=wrong))
     at = (("i", Var("i")),)
     origins = {stmt.id: Origin(stmt.id, at, decided("nothing"))}

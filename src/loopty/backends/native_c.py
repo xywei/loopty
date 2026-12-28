@@ -200,6 +200,22 @@ def _ephemeral_build_dir() -> Path:
         return _EPHEMERAL_DIR
 
 
+def _array_arg_ndim(arg: Any) -> int:
+    """Return the rank of a loopy ``ArrayArg`` even when ``arg.shape`` is ``None``."""
+    if isinstance(arg.shape, tuple):
+        return len(arg.shape)
+    dim_tags = getattr(arg, "dim_tags", None)
+    if isinstance(dim_tags, tuple) and dim_tags:
+        return len(dim_tags)
+    num_axes = getattr(arg, "num_user_axes", None)
+    if callable(num_axes):
+        with contextlib.suppress(Exception):
+            val = num_axes()
+            if isinstance(val, int) and val >= 1:
+                return val
+    return 1
+
+
 def _dummy_ptr(dtype: Any) -> int:
     """Return a valid non-null address of a 1-element zero array for *dtype*."""
     import numpy as np
@@ -1435,11 +1451,18 @@ class NativeCKernel:
                     isinstance(arg, lp.ArrayArg)
                     and arg.name in self._stride_axes_by_array
                 ):
-                    ndim = len(arg.shape) if isinstance(arg.shape, tuple) else 1
+                    stride_axes = set(self._stride_axes_by_array[arg.name])
+                    ndim = _array_arg_ndim(arg)
                     if ndim >= 1:
-                        arg = arg.copy(
-                            dim_tags=tuple("stride:auto" for _ in range(ndim))
-                        )
+                        orig_tags = getattr(arg, "dim_tags", None)
+                        if isinstance(orig_tags, tuple) and len(orig_tags) == ndim:
+                            new_tags = tuple(
+                                "stride:auto" if ax in stride_axes else orig_tags[ax]
+                                for ax in range(ndim)
+                            )
+                        else:
+                            new_tags = tuple("stride:auto" for _ in range(ndim))
+                        arg = arg.copy(dim_tags=new_tags)
                 new_args.append(arg)
             kernel = kernel.with_kernel(entry.copy(args=new_args))
         with declining(), naming_the_fix(lowering):
@@ -2039,7 +2062,7 @@ def _emit_schedule_c_source(
             and arg.name not in ragged_names
             and (target_names is None or arg.name in target_names)
         ):
-            ndim = len(arg.shape) if isinstance(arg.shape, tuple) else 1
+            ndim = _array_arg_ndim(arg)
             if ndim >= 1:
                 arg = arg.copy(dim_tags=tuple("stride:auto" for _ in range(ndim)))
         new_args.append(arg)

@@ -1554,8 +1554,10 @@ def test_a_comparison_of_an_xor_or_a_shift_is_traced():
     assert list(native["z"]) == [1.0, 1.0, 0.0, 1.0, 3.0, 3.0]
     assert list(native["w"]) == [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
     assert list(native["v"]) == [2.0, 1.0, 2.0, 2.0, 1.0, 1.0]
+    from loopty.ir.expr import COMPARISON_TYPES
+
     (statement, *_) = bits_compared.term.stmts
-    assert isinstance(statement.guard, prim.Comparison)
+    assert isinstance(statement.guard, COMPARISON_TYPES)
     agrees(bits_compared, make)
 
 
@@ -3063,7 +3065,9 @@ def _root(value):
     """``sqrt``, of a number natively and as a call in a term, as p2p.py writes it."""
     if isinstance(value, float | np.floating):
         return np.sqrt(value)
-    return prim.Call(prim.Variable("sqrt"), (value,))
+    from lanky.ir import Call, Var
+
+    return Call(Var("sqrt"), (value,))
 
 
 @kernel

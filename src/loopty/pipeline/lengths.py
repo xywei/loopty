@@ -115,12 +115,18 @@ def _piecewise(length: Any, space: isl.Space) -> isl.PwAff:
             isl.LocalSpace.from_space(space), _PARAM,
             space.find_dim_by_name(_PARAM, length.name),
         ))
-    if isinstance(length, ADD_TYPES | PRODUCT_TYPES | prim.Min | prim.Max):
-        parts = [_piecewise(child, space) for child in length.children]
+    from lanky.ir import Extremum
+
+    if isinstance(length, ADD_TYPES | PRODUCT_TYPES | Extremum | prim.Min | prim.Max):
+        raw_kids = length.children
+        kids = raw_kids() if callable(raw_kids) else raw_kids
+        parts = [_piecewise(child, space) for child in kids]
         if isinstance(length, PRODUCT_TYPES):
             if sum(not part.is_cst() for part in parts) > 1:
                 raise NotImplementedError(length)
             combine = isl.PwAff.mul
+        elif isinstance(length, Extremum):
+            combine = isl.PwAff.min if length.function == "min" else isl.PwAff.max
         else:
             combine = {
                 prim.Min: isl.PwAff.min, prim.Max: isl.PwAff.max,

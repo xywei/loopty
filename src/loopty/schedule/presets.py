@@ -1568,20 +1568,20 @@ def apply_preset(
         else:  # pragma: no cover - defensive
             raise ValueError(f"Unsupported preset {spec.name!r}")
     else:
-        # Schedule path
+        # Schedule path (affine schedules lower through `loopy` with disk-cached C99).
         if spec.name == "cpu_fast":
             out = _apply_cpu_fast_schedule(target, opts, steps)
-            compile_hints["backend"] = "lir"
+            compile_hints["backend"] = "loopy"
         elif spec.name == "cpu_ragged_csr":
             # On a Schedule, apply checked inner split/SIMD + outer parallel.
             out = _apply_cpu_fast_schedule(target, opts, steps)
-            compile_hints["backend"] = "lir"
+            compile_hints["backend"] = "loopy"
         elif spec.name == "cpu_tensor_sweep":
             out = _apply_cpu_tensor_sweep_schedule(target, opts, steps)
-            compile_hints["backend"] = "lir"
+            compile_hints["backend"] = "loopy"
         elif spec.name == "cpu_recurrence":
             out = _apply_cpu_recurrence_schedule(target, opts, steps)
-            compile_hints["backend"] = "lir"
+            compile_hints["backend"] = "loopy"
         elif spec.name in ("gpu_opencl", "gpu_cuda"):
             gpu_tgt = "opencl" if spec.name == "gpu_opencl" else "cuda"
             out = _apply_gpu_schedule(target, gpu_tgt, opts, steps)

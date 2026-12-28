@@ -154,19 +154,23 @@ class _ScheduleCompileMixin:
         strict_soundness: bool | None = None,
         **preset_overrides: Any,
     ) -> Compiled | Any:
-        """Compile this schedule (defaulting to zero-``loopy`` disk-cached C99).
+        """Compile this schedule (disk-cached ``loopy`` C99 default for affine).
 
         Supports both the legacy positional ``queue`` form
         (``sched.compile(queue)``) and the unified target/preset form
         (``sched.compile("c", preset="cpu_fast", cache=True)``).
 
-        For ``target="c"`` (default), any schedule supported by
-        :func:`~loopty.backends.lir_lower.lower_schedule_to_lir` compiles via
-        the zero-``loopy`` ``LIR -> optimize_lir() -> emit_c() -> c_cache``
-        path while enforcing identical S2, ISL, optional L2 Lean, and optional
-        L3 C99 readback gates. Schedules using legacy transforms not yet in LIR
-        transparently fall back to the lazy ``LoopyBackend`` (unless
-        ``backend="lir"`` is forced).
+        Architecture:
+        - **Affine ``Schedule``s** (including ``substitute``,
+          ``fuse(..., shift=...)``, ``tile``, ``split``, ``skew``, ``window``,
+          ``expand_reduction``, and CPU presets) lower through **``loopy``**
+          (``LoopyBackend`` / ``compile_loopy_c_cached`` or :meth:`compiled`)
+          with persistent content-addressed disk caching and full S2/ISL/L2/L3
+          readback verification.
+        - **Non-affine LIR-backed schedules** (``while``, sub-``@kernel`` calls,
+          ragged/CSR control flow) use ``LIR`` strictly as the non-polyhedral
+          glue layer above ``loopy`` below ``TermIR``, lowering affine regions
+          via ``loopy_outline``.
         """
         if isinstance(target_or_queue, str):
             if target is not None and target != target_or_queue:
@@ -324,11 +328,11 @@ class _ScheduleCompileMixin:
                 strict_soundness=eff_strict,
             )
 
-        # 3. Default zero-loopy disk-cached C99 compilation path.
+        # 3. Explicit `backend="lir"` opt-in (pure-LIR C99 glue path).
         if (
             sched._target == "c"
             and queue is None
-            and eff_backend != "loopy"
+            and eff_backend == "lir"
             and sched._resolve_c_ozaki_lowering() is None
         ):
             from loopty.backends.c_cache import (
@@ -355,19 +359,9 @@ class _ScheduleCompileMixin:
                     auto_check_once=auto_check_once,
                     preset_record=preset_report,
                 )
-            except LIRCFallbackNeeded as exc:
+            except LIRCFallbackNeeded:
                 if backend == "lir":
                     raise
-                # Transparent fallback to lazy LoopyBackend for legacy features.
-                try:
-                    import importlib
-
-                    importlib.import_module("loopy")
-                except Exception as imp_exc:
-                    raise ImportError(
-                        f"Schedule requires legacy LoopyBackend fallback ({exc}), "
-                        "but 'loopy' is not installed or unavailable."
-                    ) from imp_exc
             else:
                 sym_guards = sched.__dict__.get("_symmetry_guards")
                 if sym_guards:
@@ -382,7 +376,53 @@ class _ScheduleCompileMixin:
                     inner = taking_arguments(inner, sched)
                 return inner
 
-        # 4. Explicit `backend="loopy"`, Ozaki path, or transparent fallback.
+        # 4. Default affine C99 path: lower via `loopy` with persistent disk cache.
+        if (
+            sched._target == "c"
+            and queue is None
+            and eff_backend in (None, "loopy")
+            and sched._resolve_c_ozaki_lowering() is None
+        ):
+            from loopty.backends.loopy_c_cache import (
+                LoopyCCacheFallbackNeeded,
+                compile_loopy_c_cached,
+            )
+
+            try:
+                inner = compile_loopy_c_cached(
+                    sched,
+                    cache=cache,
+                    openmp=eff_openmp,
+                    native=True if native is None else bool(native),
+                    opt_level=opt_level,
+                    extra_flags=extra_flags,
+                    explicit_cc=explicit_cc,
+                    check_soundness=True,
+                    strict_soundness=eff_strict,
+                    certify=eff_certify,
+                    verify_readback=eff_readback,
+                    static_inputs=static_inputs,
+                    checking_once=checking_once,
+                    auto_check_once=auto_check_once,
+                    preset_record=preset_report,
+                )
+            except LoopyCCacheFallbackNeeded:
+                pass
+            else:
+                sym_guards = sched.__dict__.get("_symmetry_guards")
+                if sym_guards:
+                    from loopty.schedule.algebraic import SymmetryGuardedCompiled
+
+                    inner = SymmetryGuardedCompiled(
+                        inner, sym_guards, tuple(sched._term.param_names)
+                    )
+                if sched.__dict__.get("_split_complex_meta") is not None:
+                    from loopty.schedule.split_complex import taking_arguments
+
+                    inner = taking_arguments(inner, sched)
+                return inner
+
+        # 5. Ozaki path or `loopy` Compiled runtime fallback (polymorphic/ragged/etc.).
         return sched.compiled(
             queue,
             static_inputs=static_inputs,

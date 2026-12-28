@@ -252,10 +252,12 @@ def test_a_kernel_whose_body_never_runs_is_assumed() -> None:
 
 def _mystery(value):
     """A call the interpreter has no numpy counterpart for."""
-    import pymbolic.primitives as prim
+    from lanky.ir import Call, Var
 
-    if isinstance(value, prim.ExpressionNode):
-        return prim.Call(prim.Variable("mystery"), (value,))
+    from loopty.ir.expr import EXPR_NODE_TYPES
+
+    if isinstance(value, EXPR_NODE_TYPES):
+        return Call(Var("mystery"), (value,))
     return value
 
 

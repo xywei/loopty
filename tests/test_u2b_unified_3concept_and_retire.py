@@ -248,7 +248,7 @@ def test_multistage_body_local_schedule_prune_and_fuse() -> None:
 
 
 def test_zero_loopy_subprocess_unified_3concept_workflow(tmp_path: Path) -> None:
-    """The unified 3-concept workflow runs with ``sys.modules['loopy'] = None``."""
+    """Non-affine LIR/AOT run without ``loopy``; affine ``Schedule`` uses ``loopy``."""
     probe = f"""from __future__ import annotations
 import sys
 sys.modules["loopy"] = None
@@ -264,31 +264,22 @@ for retired in (
     assert not hasattr(loopty, retired), retired
 
 @kernel
-def s1(n: Nat, x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]) -> None:
-    for i in Fin[n]:
-        y[i] = 2.0 * x[i] + 1.0
+def iter_glue(n: Nat, x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]) -> None:
+    step = 0
+    while step < 2:
+        for i in Fin[n]:
+            out[i] = out[i] + x[i]
+        step += 1
 
-@kernel
-def s2(n: Nat, x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]) -> None:
-    for i in Fin[n]:
-        y[i] = x[i] * x[i]
-
-@kernel
-def composed(n: Nat, x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]) -> None:
-    t: Arr[Fin[n], Real]
-    s1(n, x, t)
-    s2(n, t, out)
-
-sched = Schedule(composed)
-plan = sched.arena_plan(sizes={{"n": 32}})
-assert plan.verify_disjoint()
-fn = sched.compile("c", preset="cpu_fast")
+sched_na = Schedule(iter_glue)
+assert sched_na._is_lir_backed()
+fn_na = sched_na.compile("c", preset="cpu_fast")
 x = np.linspace(-1.0, 1.0, 32)
 out = np.zeros_like(x)
-fn(32, x, out)
-np.testing.assert_allclose(out, (2.0 * x + 1.0) ** 2, atol=1e-13)
+fn_na(32, x, out)
+np.testing.assert_allclose(out, 2.0 * x, atol=1e-13)
 
-art = sched.build_aot(
+art = sched_na.build_aot(
     name="zlp_u2b",
     output_dir={str(tmp_path / "aot_zlp")!r},
     target="native",
@@ -296,7 +287,7 @@ art = sched.build_aot(
 )
 lib = art.load(verify_sha256=True)
 out2 = np.zeros_like(x)
-lib.composed(n=32, x=x, out=out2)
+lib.iter_glue(n=32, x=x, out=out2)
 np.testing.assert_allclose(out2, out, atol=1e-13)
 assert sys.modules["loopy"] is None
 print("ZERO_LOOPY_U2B_OK")
@@ -313,3 +304,43 @@ print("ZERO_LOOPY_U2B_OK")
         f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     )
     assert "ZERO_LOOPY_U2B_OK" in proc.stdout
+
+    # Affine multi-stage @kernel lowers via loopy + AOT end-to-end.
+    @kernel
+    def s1(n: Nat, x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]) -> None:  # noqa: F821
+        for i in Fin[n]:  # noqa: F821
+            y[i] = 2.0 * x[i] + 1.0
+
+    @kernel
+    def s2(n: Nat, x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]) -> None:  # noqa: F821
+        for i in Fin[n]:  # noqa: F821
+            y[i] = x[i] * x[i]
+
+    @kernel
+    def composed(
+        n: Nat,
+        x: Arr[Fin[n], Real],  # noqa: F821
+        out: Arr[Fin[n], Real],  # noqa: F821
+    ) -> None:
+        t: Arr[Fin[n], Real]  # noqa: F821
+        s1(n, x, t)  # noqa: F821
+        s2(n, t, out)  # noqa: F821
+
+    sched = Schedule(composed)
+    plan = sched.arena_plan(sizes={"n": 32})
+    assert plan.verify_disjoint()
+    fn = sched.compile("c", preset="cpu_fast")
+    x = np.linspace(-1.0, 1.0, 32)
+    out = np.zeros_like(x)
+    fn(32, x, out)
+    np.testing.assert_allclose(out, (2.0 * x + 1.0) ** 2, atol=1e-13)
+    art2 = sched.build_aot(
+        name="lp_u2b",
+        output_dir=tmp_path / "aot_lp_u2b",
+        target="native",
+        openmp=False,
+    )
+    lib2 = art2.load(verify_sha256=True)
+    out3 = np.zeros_like(x)
+    lib2.composed(n=32, x=x, out=out3)
+    np.testing.assert_allclose(out3, out, atol=1e-13)

@@ -9,17 +9,20 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+import pymbolic.primitives as _prim
 from lanky import terms
+from lanky.ir import Term as _LankyTerm
 from lanky.terms import Call, Elementary, Product, Quotient, Var, init_args
 
-from loopty.ir.expr import (
-    CALL_TYPES,
-    EXPR_NODE_TYPES,
-    PRODUCT_TYPES,
-    QUOTIENT_TYPES,
-    VAR_TYPES,
-)
 from loopty.ir.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
+
+# Use plain tuples (not Python UnionType objects) so ``lanky.faithful`` can copy
+# every global reached by ``@claim`` annotations without declining.
+CALL_TYPES: tuple[type[Any], ...] = (Call, _prim.Call)
+EXPR_NODE_TYPES: tuple[type[Any], ...] = (_LankyTerm, _prim.ExpressionNode)
+PRODUCT_TYPES: tuple[type[Any], ...] = (Product, _prim.Product)
+QUOTIENT_TYPES: tuple[type[Any], ...] = (Quotient, _prim.Quotient)
+VAR_TYPES: tuple[type[Any], ...] = (Var, _prim.Variable)
 
 __all__ = [
     "abs", "arccos", "arcsin", "arctan", "arctan2", "as_stated", "as_traced", "asinh",

@@ -10,7 +10,6 @@ from threading import Lock
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as p
 from lanky.terms import structurally_equal
 
 from loopty import Schedule
@@ -91,7 +90,9 @@ def _check_output(stmt, source, target, inputs):
         if red.op != "sum" or len(red.inames) != 1 or red.clause is not None:
             raise ValueError("expected an unfiltered sum over the last axis")
         _full(red.domain, source.axes)
-        indices = (*indices, p.Variable(red.inames[0]))
+        from lanky.ir import Var
+
+        indices = (*indices, Var(red.inames[0]))
     _formula(
         red.body if red is not None else stmt.expr,
         indices,

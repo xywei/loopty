@@ -15,8 +15,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from lanky.ir import Subscript
-
 if TYPE_CHECKING:
     from loopty.ir.term import Term
     from loopty.schedule import Schedule
@@ -611,6 +609,8 @@ def _rebuild_expr_children(node: Any, map_fn: Any) -> Any:
     if isinstance(node, VAR_TYPES):
         return node
     if isinstance(node, SUBSCRIPT_TYPES):
+        from lanky.ir import Subscript
+
         return Subscript(map_fn(node.aggregate), map_fn(node.index))
     if isinstance(node, Difference):
         return Difference(tuple(map_fn(c) for c in node.children))
@@ -721,6 +721,8 @@ def _lift_expr(
                 dtype=node.dtype,
             )
         if isinstance(node, SUBSCRIPT_TYPES):
+            from lanky.ir import Subscript
+
             new_index = _walk(node.index)
             if (
                 isinstance(node.aggregate, VAR_TYPES)

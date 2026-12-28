@@ -2202,7 +2202,7 @@ class _Composer:
             condition = SizeCondition.of(self.resolve(expr), where)
             if not condition.names:
                 check_size_conditions(self.program, [condition], {})
-            elif condition not in out:
+            elif not any(structurally_equal(condition, existing) for existing in out):
                 out.append(condition)
         return tuple(out)
 

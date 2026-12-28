@@ -6,6 +6,51 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-27
+
+### Fixed
+
+- **Route all affine `Schedule.compile("c")` calls through `loopy` with persistent disk caching**
+  (`loopty.backends.loopy_c_cache`, `loopty.schedule._compile_passes`, `loopty.schedule.presets`):
+  enforces the core architectural boundary that **`loopy` is a hard runtime dependency lowering all
+  affine pieces** (including `substitute`, `fuse(..., shift=...)`, `tile`, `split`, `skew`,
+  `window`, `expand_reduction`, and CPU/GPU presets) via `isl.AstBuild`, while **`LIR` is strictly
+  the non-polyhedral glue layer above `loopy` and below `TermIR`** (`LIRWhile`, `LIRKernelCall`,
+  ragged/CSR control flow, explicit `LIRKernel`/`LIRSchedule`, and AOT wrapper glue), with
+  `loopy_outline` lowering `LIRAffineRegion` blocks via `loopy`. Preserves `< 2 ms` warm shared
+  library reloads via content-addressed `compile_c_source_cached`.
+- **Defense-in-depth refusal of `substitute` and shifted `fuse(..., shift=...)` in `LIR` lowering**
+  (`loopty.backends.lir_lower`, `loopty.ir.lir`): fixes silent miscompilation where
+  `lower_schedule_to_lir` previously dropped `gone` producer statements without inlining
+  `Schedule.substitute` into consumers (leaving uninitialized local stack arrays) and allowed
+  shifted multi-statement fusions without `isl.AstBuild` guards. `lower_schedule_to_lir` now
+  refuses both loudly (`NotImplementedError`), `_TransformedTermLowerer` refuses active reads of
+  any `gone` producer's array, and `verify_lir()` rejects any local uninitialized `LIRAlloc`
+  buffer that is read without ever being written.
+- **Strict C99 readback now verifies against the original `@kernel` `Term` / `Schedule`**
+  (`loopty.verify.c_readback`, `loopty.backends.c_cache`, `loopty.backends.loopy_c_cache`,
+  `loopty.backends.aot`): fixes a soundness gap where `verify_c_readback(lir_kernel, c_source)`
+  only checked `C == LIR` and rubber-stamped `Schedule -> LIR` lowering bugs as `"accepted"`.
+  Readback now verifies emitted C against the originating `Schedule` / `Term` specification (using
+  Term/Schedule-level `read_back` and Term I/O + producer invariants), refusing dropped producers
+  and mismatched shift offsets under `verify_readback="strict"` / `LOOPTY_STRICT=1`.
+- **Strict runtime array-rank and per-axis shape bounds checking on every compiled call**
+  (`loopty.ir._lir_shapes`, `loopty.backends.loopy_c_cache`, `loopty.backends.c_cache`,
+  `loopty.backends.aot`, `loopty.ir.lir_schedule`, `loopty.backends.loopy_outline`): validates
+  `arr.ndim` and every axis extent against symbolic and concrete shape expressions BEFORE calling
+  into C on `CachedLoopyCKernel`, `CachedLIRCKernel`, `CompiledLIRKernel`, `AOTKernelHandle`, and
+  hybrid LIR+Loopy calls — raising `ValueError` on too-short or mismatched input/output buffers
+  instead of overflowing C memory.
+- **Preserve multi-dimensional `ArrayArg` rank in `NativeCKernel._variant_for`**
+  (`loopty.backends.native_c`): fixes polymorphic index/offset dtype specialization collapsing
+  2D/3D `ArrayArg` `dim_tags` to 1D when `arg.shape` is `None`.
+- **Native zero-`pymbolic` `lanky>=0.14.0` `TermIR` compatibility** (#1012): migrated Loopty's
+  plugin IR nodes onto `lanky>=0.14.0` native `ExprTerm` / `OpTrait`, confining `pymbolic`
+  translation strictly to the `loopy` lowering boundary.
+- **Updated documentation and `idiomatic-loopty` skill** (`docs/lir-and-loopy-outlining.md`,
+  `docs/compilation.md`, `docs/preparation.md`, `SKILL.md`) to reflect the `loopy`-for-affine /
+  `LIR`-for-non-polyhedral-glue architecture and fix post-monolith-split source links.
+
 ## [0.18.0] - 2026-12-27
 
 ### Added

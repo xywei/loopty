@@ -72,7 +72,14 @@ _UNREADABLE = frozenset(
 
 #: Attributes that only remember what the others already say.
 _MEMOS = frozenset(
-    {"_hash_value", "_hash", "__weakref__", "_pytools_persistent_hash_digest"}
+    {
+        "_hash_value",
+        "_hash",
+        "_cached_hash",
+        "_cached_key",
+        "__weakref__",
+        "_pytools_persistent_hash_digest",
+    }
 )
 
 #: The packages whose own code the key already holds.

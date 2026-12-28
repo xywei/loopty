@@ -138,7 +138,8 @@ def _index_text(expr: Any, renaming: dict[str, Any], allowed: set[str]) -> str |
     from loopty.schedule.records import _plain_expr
 
     try:
-        plain = substitute(_plain_expr(expr), renaming)
+        plain_renaming = {k: _plain_expr(v) for k, v in renaming.items()}
+        plain = substitute(_plain_expr(expr), plain_renaming)
     except Exception:  # pragma: no cover - defensive against exotic terms
         return None
     if not idx.is_affine(plain):

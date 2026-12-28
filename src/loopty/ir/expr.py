@@ -103,6 +103,22 @@ __all__ = [
 
 def structural_value_key(value: Any) -> Any:
     """Return a hashable, ``==``-safe structural key for ``value``."""
+    if isinstance(value, prim.ExpressionNode):
+        if dataclasses.is_dataclass(value):
+            args = tuple(
+                getattr(value, f.name) for f in dataclasses.fields(value)
+            )
+        else:
+            args = value.__getinitargs__()
+        return (
+            "pymbolic",
+            type(value).__qualname__,
+            tuple(structural_value_key(a) for a in args),
+        )
+    if isinstance(value, tuple):
+        return tuple(structural_value_key(item) for item in value)
+    if isinstance(value, list):
+        return ("list", tuple(structural_value_key(item) for item in value))
     return _structural_value_key(value)
 
 
@@ -237,6 +253,9 @@ class _NaryPluginExpr(ExprTerm):
 
     def __init__(self, children: Iterable[Any]) -> None:
         object.__setattr__(self, "_children", _ChildTuple(children))
+
+    def __getinitargs__(self) -> tuple[tuple[Any, ...]]:
+        return (tuple(self._children),)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({tuple(self._children)!r})"

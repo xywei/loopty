@@ -164,12 +164,24 @@ class PackedPlace:
 
     def at(self, indices: Sequence[Any], sizes: Mapping[str, Any] | None = None) -> Any:
         """The place of the cell ``indices``: a number, or a term in what they name."""
+        import pymbolic.primitives as prim
         from lanky.terms import Var
 
         values = {**(sizes or {}), **dict(zip(self.names, indices, strict=True))}
+        use_pymbolic = any(isinstance(v, prim.ExpressionNode) for v in values.values())
+        var_ctor = prim.Variable if use_pymbolic else Var
 
         def value(name: str) -> Any:
-            return values[name] if name in values else Var(name)
+            if name in values:
+                v = values[name]
+                if use_pymbolic and not isinstance(
+                    v, prim.ExpressionNode | int | float | complex | bool
+                ):
+                    from loopty.ir.expr import loopty_to_pymbolic
+
+                    return loopty_to_pymbolic(v)
+                return v
+            return var_ctor(name)
 
         total: Any = 0
         for part in self.parts:

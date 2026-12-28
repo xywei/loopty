@@ -2859,11 +2859,10 @@ def lower_generic(
         if stmt.guard is not None:
             condition = expr.condition(stmt.guard)
             if written in _names_in(condition):
+                from lanky.ir import Subscript, Var
                 from lanky.terms import render
 
-                cell = render(
-                    prim.Subscript(prim.Variable(written), stmt.assignee.indices)
-                )
+                cell = render(Subscript(Var(written), stmt.assignee.indices))
                 text = stmt.text or f"{cell} = {render(stmt.expr)}"
                 raise LoweringError(
                     f"{text} at {stmt.where}: its guard {render(stmt.guard)} "

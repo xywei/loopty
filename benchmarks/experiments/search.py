@@ -450,10 +450,10 @@ def _floating(term: Any, stmt: Any) -> bool:
 
 def _index_arrays(term: Any, stmt: Any) -> list[str]:
     """The arrays of ``Fin`` elements nothing writes that ``stmt`` reads."""
-    import pymbolic.primitives as prim
     from lanky.prelude import FinType
 
     from loopty.backends.lower import walk
+    from loopty.ir.expr import SUBSCRIPT_TYPES, VAR_TYPES
     from loopty.ir.term import ArrType
     from loopty.verify.rewriting import _base
 
@@ -461,8 +461,8 @@ def _index_arrays(term: Any, stmt: Any) -> list[str]:
     params = dict(term.params)
     found = []
     for node in walk(stmt.expr):
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             name = node.aggregate.name
             typ = params.get(name)
@@ -670,17 +670,16 @@ def tabulate_options(
 
 def _calling(term: Any, name: str) -> list[str]:
     """The arrays whose statement calls the function ``name``, sorted."""
-    import pymbolic.primitives as prim
-
     from loopty.backends.lower import walk
+    from loopty.ir.expr import CALL_TYPES, VAR_TYPES
 
     return sorted(
         {
             stmt.assignee.array
             for stmt in term.stmts
             if any(
-                isinstance(node, prim.Call)
-                and isinstance(node.function, prim.Variable)
+                isinstance(node, CALL_TYPES)
+                and isinstance(node.function, VAR_TYPES)
                 and node.function.name == name
                 for node in walk(stmt.expr)
             )
@@ -876,8 +875,17 @@ def _outermost(base: Any, array: str, over: Sequence[Any]) -> bool:
 
 def _op_cost(node: Any, platform: Any) -> float:
     """The predicted nanoseconds of one evaluation of ``node``, operands included."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        IF_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_OR_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     def ns(key: str, fallback: float) -> float:
@@ -887,34 +895,34 @@ def _op_cost(node: Any, platform: Any) -> float:
     add, mul = ns("add.f64", 0.3), ns("mul.f64", 0.3)
     if isinstance(node, Reduction):
         return _op_cost(node.body, platform) + add
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return add + _op_cost(node.condition, platform) + _op_cost(node.then, platform)
-    if isinstance(node, prim.Sum):
+    if isinstance(node, ADD_TYPES):
         return add * (len(node.children) - 1) + sum(
             _op_cost(child, platform) for child in node.children
         )
-    if isinstance(node, prim.Product):
+    if isinstance(node, PRODUCT_TYPES):
         return mul * (len(node.children) - 1) + sum(
             _op_cost(child, platform) for child in node.children
         )
-    if isinstance(node, prim.Quotient):
+    if isinstance(node, QUOTIENT_TYPES):
         return (
             ns("div.f64", 2.0)
             + _op_cost(node.numerator, platform)
             + _op_cost(node.denominator, platform)
         )
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         exponent = node.exponent
         if isinstance(exponent, int) and 0 <= exponent <= 4:
             return mul * max(exponent - 1, 0) + _op_cost(node.base, platform)
         return ns("pow.f64", 15.0) + _op_cost(node.base, platform)
-    if isinstance(node, prim.Call):
+    if isinstance(node, CALL_TYPES):
         name = getattr(node.function, "name", "")
         own = ns(f"{name}.f64", 20 * ns("fma.f64", 0.33))
         return own + sum(_op_cost(arg, platform) for arg in node.parameters)
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return add + _op_cost(node.left, platform) + _op_cost(node.right, platform)
-    if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         return sum(_op_cost(child, platform) for child in node.children)
     return 0.0
 
@@ -928,20 +936,19 @@ def _reads(node: Any) -> list[str]:
     once per panel. A read spelled twice (``d * d``) is loaded once, as
     the compiler loads it.
     """
-    import pymbolic.primitives as prim
-
     from loopty.backends.lower import _children
+    from loopty.ir.expr import IF_TYPES, SUBSCRIPT_TYPES, VAR_TYPES
 
     out: list[str] = []
     seen: set[Any] = set()
 
     def visit(item: Any) -> None:
-        if isinstance(item, prim.If):
+        if isinstance(item, IF_TYPES):
             visit(item.condition)
             visit(item.then)
             return
-        if isinstance(item, prim.Subscript) and isinstance(
-            item.aggregate, prim.Variable
+        if isinstance(item, SUBSCRIPT_TYPES) and isinstance(
+            item.aggregate, VAR_TYPES
         ):
             key = _key(item)
             if key not in seen:

@@ -1554,7 +1554,12 @@ def expand_reduction_term(
             )
     remaining_binders = tuple(b for b in red.inames if b not in expanded_binders)
     reordered_binders = (expanded_binders + remaining_binders) != red.inames
-    reassociates = is_accumulate or reordered_binders or (init_expr != 0)
+    init_is_zero = (
+        isinstance(init_expr, int | float)
+        and not isinstance(init_expr, bool)
+        and init_expr == 0
+    )
+    reassociates = is_accumulate or reordered_binders or (not init_is_zero)
 
     # Determine which statement loops have reduction bounds depending on them.
     check_dom = red.loop_domain if red.loop_domain is not None else red.domain
@@ -1606,7 +1611,7 @@ def expand_reduction_term(
 
     if (
         not is_accumulate
-        and init_expr != 0
+        and not init_is_zero
         and (*outer, *inner) != stmt.inames
         and any(a.array == stmt.assignee.array for a in accesses_in(init_expr))
     ):
@@ -1815,7 +1820,7 @@ def expand_reduction_term(
         )
         zero_id = _fresh_term_name(f"{stmt.id}_zero", taken)
         zero_expr = (
-            0 if init_expr == 0 else rename_expr(init_expr, zero_rename, {})
+            0 if init_is_zero else rename_expr(init_expr, zero_rename, {})
         )
         s_zero = Stmt(
             id=zero_id,
@@ -1829,7 +1834,7 @@ def expand_reduction_term(
             loop_domain=zero_loop_domain,
             unnarrowed=stmt.unnarrowed,
             exactness=None,
-            text=f"{stmt.assignee.array}[...] = {'0' if init_expr == 0 else 'init'}",
+            text=f"{stmt.assignee.array}[...] = {'0' if init_is_zero else 'init'}",
             spelled=zero_inames,
             path=zero_path,
             role="expanded reduction zero",

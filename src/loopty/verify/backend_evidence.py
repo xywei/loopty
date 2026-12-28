@@ -24,6 +24,25 @@ def _versions() -> tuple[str, ...]:
     return tuple(version(package) for package in ("loopy", "islpy", "pymbolic"))
 
 
+def _keyable(value: Any) -> Any:
+    """Convert ``lanky.ir.Term`` and tuple subclasses to ``LoopyKeyBuilder`` keys."""
+    from lanky.ir import Term as LankyTerm
+
+    from loopty.ir.expr import structural_value_key
+
+    if isinstance(value, LankyTerm):
+        return structural_value_key(value)
+    if isinstance(value, tuple):
+        return tuple(_keyable(item) for item in value)
+    if isinstance(value, list):
+        return tuple(_keyable(item) for item in value)
+    if isinstance(value, frozenset):
+        return frozenset(_keyable(item) for item in value)
+    if isinstance(value, dict):
+        return tuple((_keyable(k), _keyable(v)) for k, v in value.items())
+    return value
+
+
 def _request_key(request: Any, name: str, space: Any) -> str:
     pad = getattr(request, "pad", ())
     parts: list[Any] = [
@@ -44,7 +63,7 @@ def _request_key(request: Any, name: str, space: Any) -> str:
     ]
     if any(pad):
         parts.append(tuple(pad))
-    return LoopyKeyBuilder()(tuple(parts))
+    return LoopyKeyBuilder()(_keyable(tuple(parts)))
 
 
 @dataclass(frozen=True)
