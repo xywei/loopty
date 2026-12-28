@@ -43,10 +43,10 @@ TARGET_LAYERS: dict[str, int] = {
 #: Snapshot of legacy upward runtime imports (eager + function-local) per
 #: ``(src_pkg, tgt_pkg)`` pair. Do NOT add new entries here — refactor instead.
 LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
-    ("backends", "perf"): frozenset({"backends/compiled.py", "backends/protocol.py"}),
-    ("backends", "pipeline"): frozenset(
-        {"backends/c_isa_simd.py", "backends/compiled.py"}
+    ("backends", "perf"): frozenset(
+        {"backends/compiled/core.py", "backends/protocol.py"}
     ),
+    ("backends", "pipeline"): frozenset({"backends/compiled/core.py"}),
     ("derive", "backends"): frozenset(
         {
             "derive/egraph_opt.py",
