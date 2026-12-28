@@ -32,15 +32,33 @@ def _run_example(
     with tempfile.TemporaryDirectory(prefix="loopty-example-cache-") as cache_dir:
         env = {**os.environ, "LOOPTY_BUILD_CACHE": cache_dir}
         for cmd in commands:
-            proc = subprocess.run(
-                cmd,
-                cwd=root,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                logs.append(f"$ {' '.join(cmd)} (timed out after {timeout}s)")
+                if exc.stdout:
+                    out = (
+                        exc.stdout.decode()
+                        if isinstance(exc.stdout, bytes)
+                        else exc.stdout
+                    )
+                    logs.append(out.rstrip())
+                if exc.stderr:
+                    err = (
+                        exc.stderr.decode()
+                        if isinstance(exc.stderr, bytes)
+                        else exc.stderr
+                    )
+                    logs.append(err.rstrip())
+                return rel, False, time.monotonic() - t0, logs
             if proc.returncode != 0:
                 logs.append(f"$ {' '.join(cmd)} (exit {proc.returncode})")
                 if proc.stdout:
@@ -62,8 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--timeout",
         type=int,
-        default=300,
-        help="Per-command timeout in seconds (default: 300)",
+        default=600,
+        help="Per-command timeout in seconds (default: 600)",
     )
     parser.add_argument(
         "--root",

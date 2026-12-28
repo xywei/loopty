@@ -64,7 +64,7 @@ def test_fixed_count_and_python_bindings():
         with pytest.raises(TypeError, match="integer"):
             Fin.loop(invalid)
 
-    @kernel
+    @kernel(non_polyhedral=True)
     def bad(y: Arr[Fin[n], Real]):  # noqa: F821
         value = 0.0
         for step in Fin.loop(6):

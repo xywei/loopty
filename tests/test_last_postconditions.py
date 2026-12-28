@@ -39,7 +39,7 @@ def copy_to_even_cells(
         y[2 * i] = x[i]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def final_nonempty_row(
     counts: Arr[Fin[n], Nat], row: Arr[Fin[1], Int], y: Arr[Fin[n], Int]
 ) -> all(y[i] == 2 for i in Fin[n]):

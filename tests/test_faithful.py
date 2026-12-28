@@ -125,15 +125,16 @@ def test_a_name_first_bound_behind_a_dir_probe_is_refused_by_the_fact() -> None:
 
 def test_a_loop_over_a_wrapping_generator_is_refuted() -> None:
     # The loop's snapshot is taken in the generator's frame, which carries
-    # nothing; ``s`` lives in the body's frame and is never compared.
+    # nothing; ``acc`` lives in the body's frame and is never compared (even
+    # though a direct loop over ``x.dom`` catches the 1-level list mutation).
     def points(dom):
         yield from dom
 
     def counted(x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):  # noqa: F821
-        s = 0.0
+        acc = [0.0]
         for _i in points(x.dom):
-            s = s + 1.0
-        y[0] = s
+            acc[0] = acc[0] + 1.0
+        y[0] = acc[0]
 
     assert_refuted(faithful(counted))
 

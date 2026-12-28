@@ -950,7 +950,7 @@ def levinson_toeplitz(
 # =========================================================================
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _cyclic_reduction_tridiag_kernel(
     a: Arr[Fin[N], Real],
     b: Arr[Fin[N], Real],

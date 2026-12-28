@@ -630,7 +630,7 @@ NOTHING_TO_REFUTE: dict[str, str] = {
         "to that for every family; what the rule integrates is gauss-rule-exactness",
     **dict.fromkeys((
         "assumption", "implementation", "implementation-output",
-        "storage-call-contract",
+        "non-polyhedral", "storage-call-contract",
     ), _STATED),
     **dict.fromkeys((
         "by-theorem", "last-writer", "read-version", "single-assignment",
@@ -656,7 +656,12 @@ UNREAD: dict[str, tuple[str, ...]] = {
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
     "verify/reals.py:cited_over_the_reals": (),
     "verify/reals.py:proved_over_the_reals": (),
-    "verify/typing.py:_argument_fact": (),
-    "verify/typing.py:_settled_where": (),
+    "verify/rewriting/compare.py:fact": ("rewrite-compared",),
+    "verify/rewriting/conditions.py:fact": ("rewrite-condition",),
+    "verify/rewriting/equality.py:equality_facts": (),
+    "verify/rewriting/structural.py:hoisted_facts": (),
+    "verify/rewriting/structural.py:structural_facts": (),
+    "verify/typing/assemble.py:_settled_where": (),
+    "verify/typing/calls.py:_argument_fact": (),
     "verify/upstream.py:facts": ("upstream",),
 }

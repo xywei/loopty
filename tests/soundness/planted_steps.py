@@ -447,11 +447,13 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     "store": "it changes no kernel; test_quantize_storage compares what it rounds",
     **dict.fromkeys(
         (
-            "chunk_ragged", "fission", "hoist_invariant", "on_region",
-            "optimize_lir", "parallelize_disjoint", "stage_gather",
+            "chunk_ragged", "double_buffer", "fission", "hoist_invariant",
+            "on_region", "optimize_lir", "overlap_comm", "parallelize_disjoint",
+            "schedule_dynamic", "split_roles", "stage_gather",
         ),
         "it transforms enclosing LIR regions under Lanky/ISL legality checks; "
-        "test_lir_schedule.py and test_u2a_unified_kernel_and_regions.py test refusals",
+        "test_lir_schedule.py, test_u2a_unified_kernel_and_regions.py, and "
+        "test_non_polyhedral_ux_and_multilayer.py test refusals",
     ),
     **dict.fromkeys(
         ("equilibrate_edges", "propagate_layouts", "prune_dead_slices"),

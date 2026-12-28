@@ -788,7 +788,7 @@ def _bitrev_u32_expr(v: Any, shift_amt: Any) -> Any:
     return rshift(x, shift_amt)
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _makhoul_dct2_kernel(
     x: Arr[Fin[N], Real],
     log2_n: Nat,
@@ -856,7 +856,7 @@ def _makhoul_dct2_kernel(
         out[k] = 2.0 * (re0[k] * cos(theta) + im0[k] * sin(theta))
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _makhoul_dst2_kernel(
     x: Arr[Fin[N], Real],
     log2_n: Nat,
@@ -966,7 +966,7 @@ def _bitrev_load_complex_kernel(
             out_im[i] = x_im[idx]
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def _radix2_fft_kernel(
     x_re: Arr[Fin[N], Real],
     x_im: Arr[Fin[N], Real],

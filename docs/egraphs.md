@@ -69,7 +69,7 @@ existing search. A cheaper expression can still lose on a particular machine.
    Storage and loop costs enter after replay. Check the 10,000-row limit between rounds. A single round may
    temporarily exceed it, in which case the proposal is discarded.
    Lanky searches breadth first for a sequence of directed
-   [`Schedule.rewrite` steps](../src/loopty/verify/rewriting.py) that produces that
+   [`Schedule.rewrite` steps](../src/loopty/verify/rewriting/__init__.py) that produces that
    exact syntax. The defaults allow `depth=3` steps per path and
    `attempts=64` rule applications across paths, including refusals.
    A schedule step can rewrite several occurrences while the graph changes

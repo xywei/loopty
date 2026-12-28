@@ -418,7 +418,12 @@ class TestZeroLoopyIsolation:
     @pytest.mark.parametrize(
         "rel_path",
         [
-            "loopty/backends/aot.py",
+            "loopty/backends/aot/__init__.py",
+            "loopty/backends/aot/builder.py",
+            "loopty/backends/aot/codegen.py",
+            "loopty/backends/aot/models.py",
+            "loopty/backends/aot/prepare.py",
+            "loopty/backends/aot/runtime.py",
             "loopty/ir/lir.py",
             "loopty/backends/lir_emitters.py",
         ],
