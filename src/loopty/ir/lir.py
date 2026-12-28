@@ -2980,19 +2980,23 @@ def _extract_dim_bounds(
 
 def _stmt_read_arrays(stmt: Any) -> set[str]:
     """Return every array name read by ``stmt`` (excluding its write target)."""
-    import pymbolic.primitives as prim
-
-    from loopty.ir.term import Reduction
+    from loopty.ir.expr import SUBSCRIPT_TYPES, VAR_TYPES
+    from loopty.ir.term import Access, Reduction
 
     found: set[str] = set()
 
     def _walk(node: Any) -> None:
         if node is None or isinstance(node, (bool, int, float, str)):
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return
-        if isinstance(node, prim.Subscript):
-            if isinstance(node.aggregate, prim.Variable):
+        if isinstance(node, Access):
+            found.add(node.array)
+            for sub in node.indices:
+                _walk(sub)
+            return
+        if isinstance(node, SUBSCRIPT_TYPES):
+            if isinstance(node.aggregate, VAR_TYPES):
                 found.add(node.aggregate.name)
             idx = node.index
             for sub in (idx if isinstance(idx, tuple) else (idx,)):
@@ -3004,6 +3008,8 @@ def _stmt_read_arrays(stmt: Any) -> set[str]:
             return
         for attr in ("children", "arguments", "parameters"):
             kids = getattr(node, attr, None)
+            if callable(kids):
+                kids = kids()
             if kids is not None:
                 for k in kids:
                     _walk(k)
@@ -3034,58 +3040,7 @@ def _stmt_read_arrays(stmt: Any) -> set[str]:
 
 def _stmt_referenced_arrays(stmt: Any) -> set[str]:
     """Return every array name read or written by ``stmt``."""
-    from loopty.ir.expr import (
-        SUBSCRIPT_TYPES,
-        VAR_TYPES,
-    )
-    from loopty.ir.term import Reduction
-
-    found: set[str] = {stmt.assignee.array}
-
-    def _walk(node: Any) -> None:
-        if node is None or isinstance(node, (bool, int, float, str)):
-            return
-        if isinstance(node, VAR_TYPES):
-            return
-        if isinstance(node, SUBSCRIPT_TYPES):
-            if isinstance(node.aggregate, VAR_TYPES):
-                found.add(node.aggregate.name)
-            idx = node.index
-            for sub in (idx if isinstance(idx, tuple) else (idx,)):
-                _walk(sub)
-            return
-        if isinstance(node, Reduction):
-            _walk(node.body)
-            _walk(node.clause)
-            return
-        for attr in ("children", "arguments", "parameters"):
-            kids = getattr(node, attr, None)
-            if kids is not None:
-                for k in kids:
-                    _walk(k)
-        for attr in (
-            "operand",
-            "argument",
-            "child",
-            "numerator",
-            "denominator",
-            "base",
-            "exponent",
-            "left",
-            "right",
-            "condition",
-            "then",
-            "else_",
-        ):
-            sub = getattr(node, attr, None)
-            if sub is not None:
-                _walk(sub)
-
-    for idx in stmt.assignee.indices:
-        _walk(idx)
-    _walk(stmt.expr)
-    _walk(stmt.guard)
-    return found
+    return {stmt.assignee.array} | _stmt_read_arrays(stmt)
 
 
 @dataclass(frozen=True)

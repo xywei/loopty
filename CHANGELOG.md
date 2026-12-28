@@ -41,6 +41,12 @@ All notable changes to loopty are recorded here. The format follows
   into C on `CachedLoopyCKernel`, `CachedLIRCKernel`, `CompiledLIRKernel`, `AOTKernelHandle`, and
   hybrid LIR+Loopy calls — raising `ValueError` on too-short or mismatched input/output buffers
   instead of overflowing C memory.
+- **Preserve multi-dimensional `ArrayArg` rank in `NativeCKernel._variant_for`**
+  (`loopty.backends.native_c`): fixes polymorphic index/offset dtype specialization collapsing
+  2D/3D `ArrayArg` `dim_tags` to 1D when `arg.shape` is `None`.
+- **Native zero-`pymbolic` `lanky>=0.14.0` `TermIR` compatibility** (#1012): migrated Loopty's
+  plugin IR nodes onto `lanky>=0.14.0` native `ExprTerm` / `OpTrait`, confining `pymbolic`
+  translation strictly to the `loopy` lowering boundary.
 - **Updated documentation and `idiomatic-loopty` skill** (`docs/lir-and-loopy-outlining.md`,
   `docs/compilation.md`, `docs/preparation.md`, `SKILL.md`) to reflect the `loopy`-for-affine /
   `LIR`-for-non-polyhedral-glue architecture and fix post-monolith-split source links.
