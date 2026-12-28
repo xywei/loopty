@@ -691,9 +691,10 @@ def test_schedule_loop_and_loop_names_reach_expand_reduction_loops() -> None:
     zero_loop = next(n for n in names if n.endswith("_zero"))
     assert isinstance(expanded.loop(zero_loop), Loop)
 
-    # Tile and unroll using public Schedule.loop(...) without touching _handle_of.
+    # Split and unroll using public Schedule.loop(...) without touching _handle_of.
     tiled = (
-        expanded.tile(expanded.loop("i"), expanded.loop("j"), 2, 2)
+        expanded.split(expanded.loop("i"), 2)
+        .split(expanded.loop("j"), 2)
         .unroll(expanded.loop("r"), 2)
     )
     assert "i_outer" in tiled.loop_names()
