@@ -189,6 +189,40 @@ def _check_schedule_soundness(
             )
 
 
+def _has_nonzero_shift_fuse(schedule: Any) -> bool:
+    """Return True if ``schedule`` recorded a ``fuse(..., shift!=0)`` step."""
+    for step in getattr(schedule, "_steps", ()) or ():
+        if not isinstance(step, tuple) or len(step) < 3 or step[0] != "fuse":
+            continue
+        kwargs = step[2]
+        if not isinstance(kwargs, Mapping):
+            continue
+        shift = kwargs.get("shift", 0)
+        if isinstance(shift, int) and not isinstance(shift, bool) and shift != 0:
+            return True
+        if isinstance(shift, (tuple, list)) and any(
+            isinstance(s, int) and not isinstance(s, bool) and s != 0 for s in shift
+        ):
+            return True
+    return False
+
+
+def _refuse_unsupported_affine_schedule_for_lir(schedule: Any) -> None:
+    """Refuse affine transforms that MUST be lowered via ``loopy``."""
+    substituted = getattr(schedule, "_substituted", ())
+    if substituted:
+        raise NotImplementedError(
+            f"Schedule.substitute({', '.join(map(str, substituted))}) requires "
+            "loopy lowering; LIR is strictly non-polyhedral glue and never drops "
+            "a producer without substituting into every consumer."
+        )
+    if _has_nonzero_shift_fuse(schedule):
+        raise NotImplementedError(
+            "Shifted fuse(..., shift=...) requires loopy lowering "
+            "(isl.AstBuild emits exact per-statement domain guards)."
+        )
+
+
 def lower_schedule_to_lir(
     schedule: Any,
     *,
@@ -254,6 +288,7 @@ def lower_schedule_to_lir(
         and hasattr(schedule, "_order")
         and hasattr(schedule, "_domains")
     ):
+        _refuse_unsupported_affine_schedule_for_lir(schedule)
         layout = schedule._layout
         origin_layout = getattr(schedule, "_origin_layout", None)
         lir_kernel = lower_transformed_term_to_lir(

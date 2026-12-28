@@ -455,33 +455,17 @@ class CompiledLIRKernel:
             else:
                 unwrapped[k] = v
 
-        # Infer implicit integer size parameters from passed buffer shapes.
-        inferred_sizes: dict[str, int] = {}
-        for p in self.kernel.params:
-            if not p.is_buffer or p.name not in unwrapped:
-                continue
-            shape = getattr(unwrapped[p.name], "shape", None)
-            if shape is None:
-                continue
-            for ax, dim_expr in enumerate(p.shape):
-                if ax >= len(shape):
-                    continue
-                if isinstance(dim_expr, LIRVar):
-                    inferred_sizes.setdefault(dim_expr.name, int(shape[ax]))
-                elif (
-                    isinstance(dim_expr, LIRBinary)
-                    and dim_expr.op in ("+", "-")
-                    and isinstance(dim_expr.left, LIRVar)
-                    and isinstance(dim_expr.right, LIRConst)
-                    and isinstance(dim_expr.right.value, int)
-                ):
-                    off = int(dim_expr.right.value)
-                    inferred = (
-                        int(shape[ax]) - off
-                        if dim_expr.op == "+"
-                        else int(shape[ax]) + off
-                    )
-                    inferred_sizes.setdefault(dim_expr.left.name, inferred)
+        # Infer implicit integer size parameters from passed buffer shapes
+        # and validate every buffer's rank & per-axis extents before calling C.
+        from loopty.ir._lir_shapes import (
+            solve_lir_symbolic_sizes,
+            validate_lir_buffer_shapes,
+        )
+
+        inferred_sizes = solve_lir_symbolic_sizes(self.kernel.params, unwrapped)
+        validate_lir_buffer_shapes(
+            self.kernel.name, self.kernel.params, unwrapped, inferred_sizes
+        )
 
         call_vals: list[Any] = []
         outputs: dict[str, Any] = {}

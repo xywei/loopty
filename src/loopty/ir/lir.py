@@ -751,6 +751,9 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
     defined_vars: dict[str, LIRType] = {}
     defined_buffers: dict[str, _BufferInfo] = {}
     seen_params: set[str] = set()
+    uninit_local_bufs: set[str] = set()
+    read_local_bufs: set[str] = set()
+    written_local_bufs: set[str] = set()
 
     # Pass 1: register all scalar parameters so buffer shapes can reference them.
     for param in kernel.params:
@@ -983,6 +986,7 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
             return expr.dtype
 
         if isinstance(expr, LIRLoad):
+            read_local_bufs.add(expr.buffer)
             info = bufs_scope.get(expr.buffer)
             if info is None:
                 errors.append(f"{ctx}: load from undefined buffer {expr.buffer!r}")
@@ -1163,6 +1167,8 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                             f"match alloc dtype {stmt.dtype.scalar}"
                         )
                 if stmt.is_buffer:
+                    if stmt.init is None:
+                        uninit_local_bufs.add(stmt.name)
                     local_bufs[stmt.name] = _BufferInfo(
                         dtype=stmt.dtype,
                         rank=len(stmt.shape),
@@ -1194,6 +1200,7 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                 local_vars[stmt.name] = stmt.resolved_dtype
 
             elif isinstance(stmt, LIRStore):
+                written_local_bufs.add(stmt.buffer)
                 ctx = f"LIRStore({stmt.buffer})"
                 info = local_bufs.get(stmt.buffer)
                 if info is None:
@@ -1232,6 +1239,7 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     )
 
             elif isinstance(stmt, LIRAtomic):
+                written_local_bufs.add(stmt.buffer)
                 ctx = f"LIRAtomic({stmt.op}, {stmt.buffer})"
                 if stmt.op not in _VALID_ATOMIC_OPS:
                     errors.append(f"{ctx}: invalid atomic op {stmt.op!r}")
@@ -1365,6 +1373,7 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     errors.append(f"{ctx}: invalid callee name {stmt.callee!r}")
                 for pos, arg in enumerate(stmt.args):
                     if isinstance(arg, str):
+                        written_local_bufs.add(arg)
                         if arg not in local_bufs and arg not in local_vars:
                             errors.append(
                                 f"{ctx}: arg {pos} references undefined "
@@ -1458,6 +1467,11 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                 errors.append(f"Unrecognized LIRStmt node: {type(stmt).__name__}")
 
     check_block(kernel.body, defined_vars, defined_buffers, in_divergent_if=False)
+    for buf_name in sorted((uninit_local_bufs & read_local_bufs) - written_local_bufs):
+        errors.append(
+            f"Local buffer {buf_name!r} is read without ever being written "
+            "(uninitialized memory / dropped producer)"
+        )
     return errors
 
 
@@ -2964,6 +2978,60 @@ def _extract_dim_bounds(
     return start_expr, stop_expr, extra_guards, min_const, max_const
 
 
+def _stmt_read_arrays(stmt: Any) -> set[str]:
+    """Return every array name read by ``stmt`` (excluding its write target)."""
+    import pymbolic.primitives as prim
+
+    from loopty.ir.term import Reduction
+
+    found: set[str] = set()
+
+    def _walk(node: Any) -> None:
+        if node is None or isinstance(node, (bool, int, float, str)):
+            return
+        if isinstance(node, prim.Variable):
+            return
+        if isinstance(node, prim.Subscript):
+            if isinstance(node.aggregate, prim.Variable):
+                found.add(node.aggregate.name)
+            idx = node.index
+            for sub in (idx if isinstance(idx, tuple) else (idx,)):
+                _walk(sub)
+            return
+        if isinstance(node, Reduction):
+            _walk(node.body)
+            _walk(node.clause)
+            return
+        for attr in ("children", "arguments", "parameters"):
+            kids = getattr(node, attr, None)
+            if kids is not None:
+                for k in kids:
+                    _walk(k)
+        for attr in (
+            "operand",
+            "argument",
+            "child",
+            "numerator",
+            "denominator",
+            "base",
+            "exponent",
+            "left",
+            "right",
+            "condition",
+            "then",
+            "else_",
+        ):
+            sub = getattr(node, attr, None)
+            if sub is not None:
+                _walk(sub)
+
+    for idx in stmt.assignee.indices:
+        _walk(idx)
+    _walk(stmt.expr)
+    _walk(stmt.guard)
+    return found
+
+
 def _stmt_referenced_arrays(stmt: Any) -> set[str]:
     """Return every array name read or written by ``stmt``."""
     from loopty.ir.expr import (
@@ -3792,6 +3860,29 @@ class _TransformedTermLowerer(_TermLowerer):
                 )
                 proj_sets.append(ps)
 
+            # Refuse shifted/differing-domain multi-statement fusions in LIR:
+            # compare loop bounds on the common parameter domain so harmless
+            # parameter-only guards (e.g. `k >= 1` on a reduction update paired
+            # with its zero-init) are preserved while shifted loops are refused.
+            if (
+                len(group) > 1
+                and self.reindex is not None
+                and not any(item.stmt.id in self._cache_fill_src for item in group)
+            ):
+                p0 = proj_sets[0]
+                for ps in proj_sets[1:]:
+                    a0 = p0.align_params(ps.get_space())
+                    ap = ps.align_params(a0.get_space())
+                    common_p = a0.params().intersect(ap.params())
+                    if not a0.intersect_params(common_p).is_equal(
+                        ap.intersect_params(common_p)
+                    ):
+                        raise NotImplementedError(
+                            f"Refused shifted/differing-domain fusion on loop "
+                            f"{loop_var!r} in LIR lowering; delegate to loopy "
+                            "so isl.AstBuild emits exact per-statement guards."
+                        )
+
             union_dom = proj_sets[0]
             for ps in proj_sets[1:]:
                 union_dom = union_dom.align_params(ps.get_space()).union(
@@ -4067,6 +4158,25 @@ class _TransformedTermLowerer(_TermLowerer):
             if sid in self.gone or sid not in stmt_by_id:
                 continue
             active_descs.append(self._extract_stmt_desc(stmt_by_id[sid]))
+
+        # Hard soundness invariant: never drop a producer statement via `gone`
+        # while an active consumer still reads that array without a remaining writer!
+        if self.gone:
+            active_written = {d.stmt.assignee.array for d in active_descs}
+            gone_producers = {
+                stmt_by_id[sid].assignee.array
+                for sid in self.gone
+                if sid in stmt_by_id and not sid.endswith(".zeros")
+            }
+            for desc in active_descs:
+                for arr in sorted(_stmt_read_arrays(desc.stmt)):
+                    if arr in gone_producers and arr not in active_written:
+                        raise ValueError(
+                            f"Refused LIR lowering for {self.term.name!r}: active "
+                            f"statement {desc.stmt.id!r} reads array {arr!r} whose "
+                            "producer was marked gone without substitution "
+                            "(use loopy lowering for Schedule.substitute())."
+                        )
 
         active_ids = {d.stmt.id for d in active_descs}
         for wname, alloc, users, space in extra_window_allocs:

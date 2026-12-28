@@ -7,7 +7,7 @@ authors:
   - family-names: "Wei"
     given-names: "Xiaoyu"
     email: "xywei@illinois.edu"
-version: "0.18.0"
+version: "0.18.1"
 date-released: "2026-12-27"
 doi: "10.5281/zenodo.25638406"
 license: MIT

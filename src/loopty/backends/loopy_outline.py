@@ -2209,6 +2209,14 @@ def _prepare_ctypes_call(
     """Build ctypes ``argtypes``, marshaled call values, and output array dict."""
     import numpy as np
 
+    from loopty.ir._lir_shapes import (
+        solve_lir_symbolic_sizes,
+        validate_lir_buffer_shapes,
+    )
+
+    sizes = solve_lir_symbolic_sizes(kernel.params, args)
+    validate_lir_buffer_shapes(kernel.name, kernel.params, args, sizes)
+
     argtypes: list[Any] = []
     call_vals: list[Any] = []
     outputs: dict[str, Any] = {}

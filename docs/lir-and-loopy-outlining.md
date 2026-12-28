@@ -1,11 +1,20 @@
-# LIR Superset & Affine-Region Outlining to Loopy
+# LIR Non-Polyhedral Glue & Affine Lowering via Loopy
 
-Loopty separates **what to compute** (`Term`), **how to transform it**
-(`Schedule`), and **how to emit structured imperative code** (`LIR`). Within
-that three-dialect pipeline, `LIR` acts as an `scf`-style structured superset
-that expresses both affine loop nests and enclosing non-affine control flow
-with **zero** `loopy` imports, while `LoopyBackend` serves as a peer
-specialization backend for strictly quasi-affine sub-regions.
+Loopty enforces a strict, three-layer compilation architecture:
+
+- **`Term` (`loopty.ir.term`)** is the mathematical specification frontend
+  (`@kernel`), supporting `lanky`, E-graphs, ISL dependence analysis, and Lean 4
+  proofs.
+- **`LIR` (`loopty.ir.lir`)** is strictly the **non-polyhedral glue layer above
+  `loopy` and below `TermIR`**, handling control flow and structure that do not
+  fall into polyhedral models (`LIRWhile`, `LIRKernelCall`, ragged/data-dependent
+  CSR loops, dynamic branches, explicit `LIRKernel`/`LIRSchedule`, and AOT
+  wrapper glue).
+- **`loopy` (`LoopyBackend` / `Compiled`)** is a **hard runtime dependency** and
+  lowers **all affine pieces** — both standalone affine `Schedule`s (including
+  `substitute`, `fuse(..., shift=...)`, `tile`, `split`, `skew`, `window`,
+  `expand_reduction`, and CPU/GPU presets) and every `LIRAffineRegion` outlined
+  from enclosing non-affine `LIR` via `loopy_outline.py`.
 
 ## Architecture overview
 
@@ -13,59 +22,53 @@ specialization backend for strictly quasi-affine sub-regions.
            Term (pure math, non-SSA, lanky / E-graph / Lean L2)
                                   │
                          Schedule (S2 / ISL / L2)
-                                  │
-                                  ▼
-     LIR (scf-style superset — ZERO loopy imports in src/loopty/ir/lir.py)
-       ├── Non-affine outer control flow: LIRWhile, CSR bounds, dynamic LIRIf,
-       │   LIRAlloc, LIRKernelCall, LIRAffineRegion
-       │
-       ├── Pure LIR zero-loopy emitters:
-       │     C99 (emit_c) · OpenCL (emit_opencl) · CUDA (emit_cuda)
-       │     WebAssembly C99+SIMD128 (emit_wasm_c) · WAT (emit_wasm_wat) · AOT
-       │
-       └── Affine-region outliner (loopty.backends.loopy_outline, lazy loopy):
-             find_affine_regions() -> outline_affine_region()
-                                          │
-                                          ▼
-             LoopyBackend peer (specialize_region_with_loopy):
-               loopy.TranslationUnit · split_iname · tag_inames · add_prefetch
-               OpenCL / CUDA local-memory staging · sumpy / pytential interop
+                       ┌──────────┴──────────┐
+                       │                     │
+              Affine Schedule        Non-affine @kernel / LIRSchedule
+                       │                     │
+                       ▼                     ▼
+     loopy (HARD DEPENDENCY —        LIR (strictly non-polyhedral glue
+     lowers ALL affine pieces)       above loopy, below TermIR:
+       · isl.AstBuild exact guards     LIRWhile · LIRKernelCall · CSR ·
+       · substitute / shift-fuse       dynamic LIRIf · LIRAlloc · AOT glue)
+       · tile / split / skew / SIMD          │
+       · disk-cached C99 (c_cache)           ▼
+       · OpenCL / CUDA GPU codegen   Affine-region outliner (loopy_outline):
+       · L3 Term-level read_back       find_affine_regions()
+                                         -> outline_affine_region()
+                                         -> specialize_region_with_loopy()
 ```
 
 ### Core separation of responsibilities
 
-- **`LIR` (`loopty.ir.lir`) is the enclosing superset.** It models counted
-  loops (`LIRFor`), data-dependent loops (`LIRWhile` with optional
-  `max_iters` trip-count guard), conditionals (`LIRIf`), scoped memory
-  allocations (`LIRAlloc`), immutable bindings (`LIRLet`), buffer stores and
-  atomics (`LIRStore`, `LIRAtomic`), barriers (`LIRBarrier`), statement-level
-  kernel calls (`LIRKernelCall` / `LIRCallStmt`), and explicit affine region
-  markers (`LIRAffineRegion`). `src/loopty/ir/lir.py` has **zero** `loopy`
-  imports and emits clean C99 directly.
+- **`loopy` is a hard dependency and lowers ALL affine pieces.** Every affine
+  `Schedule.compile("c")` lowers through `loopy` (`LoopyBackend` /
+  `compile_loopy_c_cached` / `Compiled`), using `isl.AstBuild` for exact
+  per-statement domain guards, `substitute`, shifted `fuse(..., shift=...)`,
+  tiling, vectorization, OpenMP, and OpenCL/CUDA code generation, with
+  persistent SHA-256 disk caching (`c_cache`) and Term/Schedule-level L3 C99
+  readback (`read_back`).
+- **`LIR` (`loopty.ir.lir`) is strictly the non-polyhedral glue layer above
+  `loopy` and below `TermIR`.** It models enclosing non-affine control flow that
+  cannot be expressed in polyhedral models: data-dependent `LIRWhile` loops
+  (with optional `max_iters` trip-count guards), indirect CSR/ragged loops,
+  dynamic `LIRIf` branches, scoped allocations (`LIRAlloc`), statement-level
+  sub-kernel calls (`LIRKernelCall`), explicit `LIRAffineRegion` markers, and
+  self-contained AOT/WASM wrapper glue.
 - **`LIRSchedule` (`loopty.ir.lir_schedule`) shapes enclosing non-affine LIR
   into affine islands.** Programs that start with zero affine sub-regions
   (such as indirect CSR SpMM, mixed compute + scatter loops, or iterative
   `LIRWhile` solvers) can apply checked structural transforms
   (`stage_gather`, `fission`, `chunk_ragged`, `hoist_invariant`,
-  `parallelize_disjoint`) to create and reshape named `LIRAffineRegion`
-  islands, then lift those islands bidirectionally into Loopty's checked
-  `Schedule` via `on_region()` or hand them to `LoopyBackend` via
-  `specialize_region_with_loopy()`. `src/loopty/ir/lir_schedule.py` has
-  **zero** `loopy` imports.
-- **`LoopyBackend` (`loopty.backends.loopy_outline`) is a peer backend for
-  strictly quasi-affine regions.** Instead of forcing the entire program
-  (including `while` convergence loops, octree stack walks, or CSR outer
-  loops) into a single polyhedral domain, Loopty scans the enclosing
+  `parallelize_disjoint`) to isolate named `LIRAffineRegion` islands, then lift
+  those islands into Loopty's checked `Schedule` via `on_region()` or lower them
+  through `loopy` via `loopy_outline.py` (`specialize_region_with_loopy()`).
+- **`loopy_outline.py` bridges non-affine `LIR` glue to `loopy`.** Instead of
+  forcing the entire program (`while` convergence loops, octree stack walks, or
+  CSR outer loops) into a single polyhedral domain, Loopty scans the enclosing
   `LIRKernel` with `find_affine_regions()`, outlines each maximal quasi-affine
-  sub-region into a standalone affine `LIRKernel` invoked via
-  `LIRKernelCall`, and translates **only** that sub-kernel into a genuine
-  `loopy.TranslationUnit`.
-- **Zero `loopy` on pure-LIR paths.** Importing `loopty.ir.lir`,
-  `loopty.backends.lir_emitters`, `loopty.backends.protocol`, or even
-  `loopty.backends.loopy_outline` never imports `loopy`, `islpy`, or
-  `pyopencl`. `loopy` is imported lazily only when
-  `lir_to_loopy()`, `specialize_region_with_loopy()`, or
-  `LoopyBackend.compile_schedule()` is actually called.
+  sub-region into a standalone affine `LIRKernel` invoked via `LIRKernelCall`,
+  and lowers **that affine sub-kernel** via `loopy` (`loopy.TranslationUnit`).
 
 ## Detecting, outlining, and specializing an affine region
 
@@ -315,22 +318,22 @@ barriers, counted `LIRFor` loops, data-dependent `LIRWhile` loops, structured
   an MLIR emitter can always be added as a downstream `Backend` adapter later
   without complicating the core IR or verification layers.
 
-### 3. Why keep `loopy` as a peer backend instead of deleting it?
+### 3. Why is `loopy` a hard dependency while `LIR` handles non-polyhedral glue?
 
-`loopy` excels at polyhedral GPU code generation for strictly affine loop
-nests: OpenCL and CUDA code emission, `add_prefetch`, `__local` / `__shared__`
-memory staging with automatic barriers, work-group/work-item hardware axis
-tagging, and interoperability with the `sumpy` / `pytential` ecosystem.
-Keeping `LIR` as the enclosing `scf`-style superset and outlining affine
-sub-regions to `LoopyBackend` gives the best of both worlds:
+`loopy` is Loopty's battle-tested polyhedral code generator for **all affine
+pieces** (exact `isl.AstBuild` guards, `substitute`, shifted `fuse`, tiling,
+prefetching, local/shared memory staging, CPU C99 + OpenMP/SIMD, OpenCL/CUDA
+GPU emission, and `sumpy`/`pytential` interoperability). Meanwhile, `LIR` is
+strictly the **non-polyhedral glue layer above `loopy` and below `TermIR`**:
 
-- Pure-LIR CPU C99, AOT, and WebAssembly paths have **zero** `loopy`
-  dependency.
-- Non-affine outer algorithms (`LIRWhile`, CSR traversals, adaptive trees)
-  are expressed natively in `LIR` instead of fighting polyhedral domain
-  limits.
-- Affine inner compute kernels can still opt into `loopy`'s mature GPU
-  transformations and ecosystem interoperability whenever desired.
+- **All affine `Schedule`s lower via `loopy`** (never hand-rolled ad-hoc C
+  lowerers), with disk-cached shared libraries (`c_cache`) and strict Term-level
+  L3 readback (`read_back`).
+- **Non-affine outer algorithms** (`LIRWhile`, CSR/ragged traversals,
+  sub-`@kernel` call graphs, adaptive trees, AOT wrapper glue) are expressed
+  cleanly in `LIR` instead of fighting polyhedral domain limits.
+- **Affine inner regions inside non-affine `LIR`** (`LIRAffineRegion`) are
+  outlined and lowered through `loopy` via `loopy_outline.py`.
 
 ### 4. Why AOT `.so`, standalone native binaries, and `.wasm` alongside Python?
 
@@ -356,7 +359,7 @@ evidence labels to every check:
 | **ISL-decided** | Decided symbolically by the Integer Set Library (polyhedral bijections, dependence preservation, halo sufficiency, affine bounds). |
 | **structural-checked** | Statically checked by `verify_lir()` and LIR effect/dependence/injectivity analysis (zero mutation, no backward/WAW dependences, injective affine write axes). |
 | **Lanky-contract** | Justified by an explicit `DisjointWriteContract` backed by a non-refuted `lanky` `Fact`/`Claim`/`Theorem` or structured injectivity/partition contract. |
-| **readback-checked** | Emitted C99 source parsed independently by the zero-`loopy` L3 readback checker and matched structurally against the `LIRKernel` spec. |
+| **readback-checked** | Emitted C99 source parsed independently by L3 readback and matched against the original `@kernel` `Term` / `Schedule` (or `LIRKernel`) specification. |
 | **numerically tested** | Executed on concrete inputs and checked within an explicit floating-point tolerance (e.g. `< 1e-13`) against pure-LIR C99 and NumPy references. |
 | **waived** | Explicitly accepted by the caller with a recorded `waive_reason` in `LIRSchedule.history` or the S2 soundness ledger. |
 | **0 refuted** | No proof obligation or soundness fact was refuted under the S2 soundness ledger (`Claim` vs. `DecidedFact`). |

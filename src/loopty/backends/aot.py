@@ -1276,8 +1276,16 @@ def _prepare_kernel(
     if eff_readback:
         from loopty.verify.c_readback import verify_c_readback
 
+        rb_orig_term = getattr(src_for_lower, "_term", None)
+        rb_schedule = src_for_lower if rb_orig_term is not None else None
+
         if target == "c":
-            report = verify_c_readback(lir_kernel, code=emitted_c)
+            report = verify_c_readback(
+                lir_kernel,
+                code=emitted_c,
+                original_term=rb_orig_term,
+                schedule=rb_schedule,
+            )
             if report.verdict == "refused":
                 raise AOTVerificationError(
                     f"Proof L3 C99 readback refused kernel {lir_kernel.name!r}: "
@@ -1299,7 +1307,12 @@ def _prepare_kernel(
                         f"kernel {lir_kernel.name!r}: {report.reason}"
                     )
                 if spec.c_source_override is None:
-                    plain_report = verify_c_readback(lir_kernel, code=plain_c_source)
+                    plain_report = verify_c_readback(
+                        lir_kernel,
+                        code=plain_c_source,
+                        original_term=rb_orig_term,
+                        schedule=rb_schedule,
+                    )
                     if plain_report.verdict == "refused":
                         raise AOTVerificationError(
                             f"Proof L3 plain-C99 readback refused kernel "
@@ -1310,7 +1323,12 @@ def _prepare_kernel(
         else:
             # Target is WASM: verify the plain-C99 LIR projection honestly while
             # recording that WASM output itself is not directly C99-readback-parsed.
-            plain_report = verify_c_readback(lir_kernel, code=plain_c_source)
+            plain_report = verify_c_readback(
+                lir_kernel,
+                code=plain_c_source,
+                original_term=rb_orig_term,
+                schedule=rb_schedule,
+            )
             if plain_report.verdict == "refused":
                 raise AOTVerificationError(
                     f"Proof L3 plain-C99 readback refused kernel "
@@ -3019,6 +3037,11 @@ class AOTKernelHandle:
                 )
 
         self._infer_scalars(bound)
+
+        # Strict runtime array-rank & per-axis shape validation BEFORE calling C!
+        from loopty.ir._lir_shapes import validate_aot_buffer_shapes
+
+        validate_aot_buffer_shapes(self.name, self._params, bound)
 
         c_args: list[Any] = []
         for p in self._params:
