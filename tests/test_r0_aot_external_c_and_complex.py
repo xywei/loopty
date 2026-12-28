@@ -418,29 +418,28 @@ class TestZeroLoopyIsolation:
     @pytest.mark.parametrize(
         "rel_path",
         [
-            "loopty/backends/aot/__init__.py",
-            "loopty/backends/aot/builder.py",
-            "loopty/backends/aot/codegen.py",
-            "loopty/backends/aot/models.py",
-            "loopty/backends/aot/prepare.py",
-            "loopty/backends/aot/runtime.py",
+            "loopty/backends/aot",
             "loopty/ir/lir.py",
-            "loopty/backends/lir_emitters.py",
+            "loopty/backends/lir_emitters",
         ],
     )
     def test_ast_zero_loopy_imports(self, rel_path: str) -> None:
-        path = REPO_SRC / rel_path
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        target = REPO_SRC / rel_path
+        paths = sorted(target.rglob("*.py")) if target.is_dir() else [target]
+        assert paths, f"Expected Python source file(s) under {rel_path}"
         found: list[str] = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "loopy" or alias.name.startswith("loopy."):
-                        found.append(f"line {node.lineno}: import {alias.name}")
-            elif isinstance(node, ast.ImportFrom):
-                mod = node.module or ""
-                if mod == "loopy" or mod.startswith("loopy."):
-                    found.append(f"line {node.lineno}: from {mod} import ...")
+        for path in paths:
+            rel = path.relative_to(REPO_SRC)
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "loopy" or alias.name.startswith("loopy."):
+                            found.append(f"{rel}:{node.lineno}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if mod == "loopy" or mod.startswith("loopy."):
+                        found.append(f"{rel}:{node.lineno}: from {mod} import ...")
         assert not found, f"Forbidden loopy import(s) in {rel_path}: {found}"
 
     def test_subprocess_sys_modules_loopy_none(self, tmp_path: Path) -> None:

@@ -1005,11 +1005,15 @@ class TestZeroLoopyZeroRegexIsolation:
         return roots
 
     def test_static_ast_has_zero_loopy_islpy_and_re(self) -> None:
-        emitters_path = REPO_SRC / "loopty" / "backends" / "lir_emitters.py"
-        imported = self._ast_imported_roots(emitters_path)
-        assert "loopy" not in imported
-        assert "islpy" not in imported
-        assert "re" not in imported
+        emitters_dir = REPO_SRC / "loopty" / "backends" / "lir_emitters"
+        emitters_files = sorted(emitters_dir.rglob("*.py"))
+        assert emitters_files, "Expected lir_emitters package files"
+        for path in emitters_files:
+            imported = self._ast_imported_roots(path)
+            rel = path.relative_to(REPO_SRC)
+            assert "loopy" not in imported, f"Unexpected loopy import in {rel}"
+            assert "islpy" not in imported, f"Unexpected islpy import in {rel}"
+            assert "re" not in imported, f"Unexpected re import in {rel}"
 
     def test_subprocess_emission_imports_zero_loopy_and_zero_islpy(self) -> None:
         env = dict(os.environ)

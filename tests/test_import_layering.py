@@ -51,7 +51,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
         {
             "derive/egraph_opt.py",
             "derive/pde_recurrence/taylor.py",
-            "derive/predicates.py",
+            "derive/predicates/core.py",
             "derive/series.py",
             "derive/structured.py",
         }

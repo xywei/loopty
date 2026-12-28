@@ -255,7 +255,7 @@ _SOURCES = (
     "ir/library.py",
     "ir/promotion.py",
     "ir/subgroup.py",
-    "backends/lower.py",
+    "backends/lower",
     "backends/names.py",
     "backends/targets.py",
     "backends/widths.py",
@@ -268,9 +268,16 @@ def _digest() -> str:
     digest = hashlib.sha256()
     pkg_root = os.path.dirname(os.path.dirname(__file__))
     for name in _SOURCES:
+        full_path = os.path.join(pkg_root, name)
         try:
-            with open(os.path.join(pkg_root, name), "rb") as source:
-                digest.update(source.read())
+            if os.path.isdir(full_path):
+                for entry in sorted(os.listdir(full_path)):
+                    if entry.endswith(".py"):
+                        with open(os.path.join(full_path, entry), "rb") as source:
+                            digest.update(source.read())
+            else:
+                with open(full_path, "rb") as source:
+                    digest.update(source.read())
         except OSError:  # pragma: no cover - a module with no source on disk
             digest.update(name.encode())
             if name == "ir/operations.py":

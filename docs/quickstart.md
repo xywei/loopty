@@ -878,7 +878,7 @@ def gamma(x: Real) -> Real:
 | footprints and dependences | `src/loopty/ir/flow.py` |
 | typing rules, the facts | `src/loopty/verify/typing/__init__.py` |
 | the isl oracle and its witnesses | `src/loopty/verify/oracle.py` |
-| lowering to loopy | `src/loopty/backends/lower.py` |
+| lowering to loopy | `src/loopty/backends/lower/__init__.py` |
 | transformations as casts | `src/loopty/schedule/schedule.py` |
 | a sum split, kept running and offset: streaming, derived | `src/loopty/schedule/streaming/__init__.py` |
 | running and differential testing | `src/loopty/backends/executor.py` |
