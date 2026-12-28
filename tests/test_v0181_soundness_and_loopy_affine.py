@@ -531,3 +531,44 @@ def test_reproducer_5_affine_uses_loopy_and_nonaffine_lir_outlines_to_loopy(
     for _ in range(3):
         y_ref = 0.5 * y_ref + x_in
     np.testing.assert_allclose(res.outputs["y"], y_ref, atol=1e-13, rtol=1e-13)
+
+
+def test_native_c_variant_for_preserves_multidim_dim_tags_when_shape_is_none() -> None:
+    """Polymorphic index-dtype variants must preserve 2D/3D rank when shape=None."""
+    from loopty.backends.native_c import _array_arg_ndim
+
+    (_m, _d) = dims("m d")
+
+    @kernel
+    def gather_2d(
+        idx: Arr[Fin[_m], Fin[_n]],
+        src: Arr[Fin[_n], Fin[_d], Real],
+        out: Arr[Fin[_m], Fin[_d], Real],
+    ):
+        for i, j in out.dom:
+            out[i, j] = src[idx[i], j]
+
+    # Verify _array_arg_ndim preserves rank from dim_tags when arg.shape is None.
+    import loopy as lp
+
+    arg_3d = lp.GlobalArg(
+        "mpole",
+        dtype=np.float64,
+        shape=None,
+        dim_tags=("stride:auto", "stride:auto", "stride:1"),
+    )
+    assert _array_arg_ndim(arg_3d) == 3
+
+    # Verify compile_c(strided=True) polymorphic int64 index variant works on 2D array.
+    fn = Schedule(gather_2d).compile_c(strided=True)
+    rng = np.random.default_rng(181)
+    src = rng.standard_normal((12, 5))
+    idx32 = np.array([0, 3, 7, 2], dtype=np.int32)
+    idx64 = idx32.astype(np.int64)
+    out32 = np.zeros((4, 5), dtype=np.float64)
+    out64 = np.zeros((4, 5), dtype=np.float64)
+    fn(idx=idx32, src=src, out=out32)
+    fn(idx=idx64, src=src, out=out64)
+    np.testing.assert_allclose(out32, src[idx32])
+    np.testing.assert_allclose(out64, src[idx64])
+
