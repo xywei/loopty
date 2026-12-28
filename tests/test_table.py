@@ -236,7 +236,7 @@ def counted(y: Arr[Fin[n], Real]):  # noqa: F821
         y[i] = reduce_sum(1.0 for j in Fin[COUNTS[i % 3]])
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def counted_loop(counts: Arr[Fin[3], Nat], y: Arr[Fin[n], Int]):  # noqa: F821
     for i in y.dom:
         for j in Fin[counts[i % 3]]:
@@ -250,7 +250,7 @@ def guarded_count(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
             y[i] = reduce_sum(1 for j in Fin[counts[i - 1]])
 
 
-@kernel
+@kernel(non_polyhedral=True)
 def guarded_count_loop(counts: Arr[Fin[2], Nat], y: Arr[Fin[3], Int]):
     for i in y.dom:
         if i > 0:
