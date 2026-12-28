@@ -475,9 +475,14 @@ class TestImportIsolation:
         return roots
 
     def test_static_ast_has_zero_loopy_imports(self) -> None:
-        roots = self._ast_imported_roots(
+        rsi_pkg = REPO_SRC / "loopty" / "perf" / "rsi_loop"
+        py_files = sorted(rsi_pkg.glob("*.py")) if rsi_pkg.is_dir() else [
             REPO_SRC / "loopty" / "perf" / "rsi_loop.py"
-        )
+        ]
+        assert py_files
+        roots: set[str] = set()
+        for path in py_files:
+            roots |= self._ast_imported_roots(path)
         assert "loopy" not in roots
 
     def test_subprocess_import_has_zero_loopy_and_zero_islpy(self) -> None:
