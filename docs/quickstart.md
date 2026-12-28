@@ -872,15 +872,15 @@ def gamma(x: Real) -> Real:
 | elementary functions, numpy's in both runs | `src/loopty/math.py` |
 | functions of a target's library, with a Python reference | `src/loopty/ir/library.py` |
 | constant tables a kernel reads | `src/loopty/ir/table.py` |
-| a program's term, composed from its calls | `src/loopty/ir/compose.py` |
+| a program's term, composed from its calls | `src/loopty/ir/compose/__init__.py` |
 | a kernel called in a kernel's loop, inlined | `src/loopty/ir/calls.py` |
 | facts that travel: hypotheses decided by isl | `src/loopty/verify/hypotheses.py` |
 | footprints and dependences | `src/loopty/ir/flow.py` |
-| typing rules, the facts | `src/loopty/verify/typing.py` |
+| typing rules, the facts | `src/loopty/verify/typing/__init__.py` |
 | the isl oracle and its witnesses | `src/loopty/verify/oracle.py` |
 | lowering to loopy | `src/loopty/backends/lower.py` |
 | transformations as casts | `src/loopty/schedule/schedule.py` |
-| a sum split, kept running and offset: streaming, derived | `src/loopty/schedule/streaming.py` |
+| a sum split, kept running and offset: streaming, derived | `src/loopty/schedule/streaming/__init__.py` |
 | running and differential testing | `src/loopty/backends/executor.py` |
 
 Everything above runs on the C target, which is what a laptop has. The same

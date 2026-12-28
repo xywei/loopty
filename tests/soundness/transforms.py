@@ -434,11 +434,13 @@ NOT_TRIED: dict[str, str] = {
     "test_presets_and_c_cache.py tests every preset end to end",
     **dict.fromkeys(
         (
-            "chunk_ragged", "fission", "hoist_invariant", "on_region",
-            "optimize_lir", "parallelize_disjoint", "stage_gather",
+            "chunk_ragged", "double_buffer", "fission", "hoist_invariant",
+            "on_region", "optimize_lir", "overlap_comm", "parallelize_disjoint",
+            "schedule_dynamic", "split_roles", "stage_gather",
         ),
         "it operates on LIR regions outside random polyhedral kernels; "
-        "test_lir_schedule.py and test_u2a_unified_kernel_and_regions.py test it",
+        "test_lir_schedule.py, test_u2a_unified_kernel_and_regions.py, and "
+        "test_non_polyhedral_ux_and_multilayer.py test it",
     ),
     **dict.fromkeys(
         ("equilibrate_edges", "propagate_layouts", "prune_dead_slices"),

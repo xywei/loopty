@@ -1035,6 +1035,9 @@ NO_RULE = {
     "tile_waterfall": "it gives a statement a loop for each part of its domain",
     "apply_preset": "it applies a preset of schedule and LIR steps",
     "chunk_ragged": "it transforms an enclosing LIR loop nest outside the Lean syntax",
+    "double_buffer": (
+        "it double-buffers a staged region inside an enclosing LIR loop nest"
+    ),
     "equilibrate_edges": (
         "it rescales inter-stage buffers and tables across a multi-stage schedule"
     ),
@@ -1044,12 +1047,21 @@ NO_RULE = {
     ),
     "on_region": "it transforms a named region inside an enclosing LIR loop nest",
     "optimize_lir": "it optimizes lowered LIR instructions outside the Lean syntax",
+    "overlap_comm": (
+        "it overlaps communication and compute across an enclosing LIR loop nest"
+    ),
     "parallelize_disjoint": (
         "it parallelizes an enclosing LIR loop under a Lanky disjointness contract"
     ),
     "propagate_layouts": "it puts values in other cells across a multi-stage schedule",
     "prune_dead_slices": (
         "it leaves out slices that no output needs across a multi-stage schedule"
+    ),
+    "schedule_dynamic": (
+        "it attaches dynamic OpenMP scheduling to an enclosing LIR loop nest"
+    ),
+    "split_roles": (
+        "it splits producer and consumer roles inside an enclosing LIR loop nest"
     ),
     "stage_gather": "it stages indirect loads inside an enclosing LIR loop nest",
 }

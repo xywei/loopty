@@ -6,6 +6,73 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-28
+
+### Added
+
+- **`LIRTarget(lp.CTarget)` + `LIRASTBuilder` direct `loopy -> LIR` lowering and bidirectional `loopy <-> LIR` composition** (#1009, #1017):
+  - Added `loopty.backends.lir_target` (`LIRTarget`, `LIRASTBuilder`, `lower_loopy_to_lir`,
+    `lower_loopy_to_lir_unit`, `LIRLoweredUnit`, `LIRCalleeCallable`, `register_lir_callee`,
+    `compose_lir_dag`, `lower_affine_regions_via_loopy`), translating `loopy.generate_code_v2`
+    directly into typed `LIRKernel` AST nodes without C-string parsing or `loopy` forks.
+  - Supports arbitrary-depth `loopy <-> LIR <-> loopy` nesting (e.g., parallel `loopy` loops
+    calling non-polyhedral `LIR` helpers containing outlined `loopy` regions, compiled into one
+    shared library via `loopty.aot.build_library`), custom `pytools.tag.Tag` subclasses
+    (`LooptySimdTag`, `LooptyOmpTag`, `LooptyUnrollTag`, `LooptyPrefetchTag`, `LooptyNoAliasTag`,
+    `LooptyIntrinsicTag`), and mangled `IntrinsicSpec` hooks (`fma`, `rsqrt`, `sincos_sum`,
+    AVX-512, CUDA, and WASM SIMD128).
+  - Switched `lower_schedule_to_lir` onto `loopy -> LIRTarget` and retired the hand-rolled
+    `_TransformedTermLowerer` from `loopty.ir.lir`, so `substitute`, `fuse(..., shift=...)`,
+    `split`, `tile`, `interchange`, `skew`, `window`, and `expand_reduction` all lower through
+    `loopy`'s ISL AST builder with exact domain guards (**ISL-decided**, **structural-checked**,
+    **readback-checked**, **numerically tested**, `0 refuted`).
+  - Added whole-stage `LIRKernelCall` inner-contract implication proving
+    (`verify_and_instrument_inner_calls`, `compose_stage_with_contracts`): statically discharges
+    inner callee contracts from outer caller entry facts, enclosing loop/branch bounds, ISL
+    Presburger implication, and `DisjointWriteContract` proofs (recording
+    `"inner-contract-proved-from-caller"` with zero redundant per-iteration checks), and
+    fail-closed emits compiled LIR/C99 runtime checks (`LIRReturn`) before any unprovable call.
+- **Safe-by-default polyhedral `@kernel`, `@kernel(non_polyhedral=True)`, multi-layer `LIRSchedule` transforms, and hierarchical `Region` paths** (#1011):
+  - Plain `@kernel` stays strictly inside the **ISL-decided** quasi-affine (Presburger) fragment
+    and raises `NonPolyhedralError` (with source-location diagnostics and remediation hint) on
+    `while`, data-dependent ragged/indirect indexing, loop-carried scalar recurrences, or calls to
+    non-polyhedral callees — eliminating silent polyhedral downgrades.
+  - Added explicit `@kernel(non_polyhedral=True)` opt-in (propagated through `.specialize()` and
+    `.refine_precision()` and recorded in `Kernel.facts()` provenance) and opted in genuinely
+    non-polyhedral library kernels.
+  - Added multi-layer `LIRSchedule` / `Schedule` transforms (`loopty.ir.lir_multilayer`):
+    `schedule_dynamic` (OpenMP `guided`/`dynamic`/`worksteal` with disjoint-write legality),
+    `double_buffer`, `overlap_comm`, and `split_roles`, plus hierarchical nested `Region` paths.
+- **Shared safe-and-fast `CallPlan`, bounded LRU layout lookup, `.bind()`, and freestanding compiled entry checks** (#1016):
+  - Unified host C call validation across `CachedLoopyCKernel`, `CachedLIRCKernel`,
+    `NativeCKernel`, `.bind()`, and `Prepared` via `CallPlan` and explicit 4-class contract
+    partitioning (`compile_time`, `layout`, `address`, `value`, defaulting unclassified checks
+    conservatively to `value`).
+  - Added a bounded thread-safe multi-slot LRU layout table (`max_entries=64`, zero strong
+    references to user arrays), reducing repeated host call overhead to **7.7–9.5 µs** (10-arg
+    known-layout) and **2.1–3.0 µs** (bound) while preserving address-overlap and value checks on
+    every call and supporting zero-copy same-layout buffer swaps via `bound(...)` / `.replace(...)`.
+  - Added freestanding compiled C99/WASM entry-check generation (`<name>__loopty_entry_check` in
+    `loopty.backends.entry_check`) alongside compiled host kernels, `loopty.aot` libraries, and
+    WASM builds, fail-closed on any disagreement with the Python reference validator
+    (**structural-checked**, **numerically tested** across 220 differential fuzz cases).
+
+### Changed
+
+- **Modularity decomposition of 21 monoliths (~79k LOC) into `< 1,500 LOC/file` subpackages**
+  (#1007, #1010, #1013, #1014, #1015): split `derive/recurrence`, `backends/c_isa_simd`,
+  `derive/accuracy`, `backends/compiled`, `schedule/streaming`, `pipeline/mpi`,
+  `derive/pde_recurrence`, `perf/roofline`, `perf/profiler`, `verify/typing`,
+  `verify/obligations`, `verify/rewriting`, `verify/isl_fastpaths`, `derive/approx`,
+  `derive/tricks`, `pipeline/arena`, `perf/rsi_loop`, `backends/aot`, `pipeline/mpi_nd`,
+  `ir/compose`, and `schedule/storage_ops` into acyclic subpackages while preserving public and
+  internal import paths, lazy boundaries, and import-layering invariants (tightening the
+  `>= 1,500 LOC` file ratchet from 73 down to `<= 52`).
+- **4-way balanced sharded CI and test-suite compile-deduplication pass** (#1018): added
+  deterministic LPT 4-way pytest sharding (`.github/scripts/shard_pytest.py`), single-run
+  documentation transcript verification, parallelized example runs, and cached/grouped compiled
+  kernels across high-compile-count tests without reducing soundness or branch coverage.
+
 ## [0.18.1] - 2026-12-27
 
 ### Fixed

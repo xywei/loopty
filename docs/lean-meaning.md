@@ -260,6 +260,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `cache_private` | tested only | it puts values in other cells |
 | `chunk_ragged` | tested only | it transforms an enclosing LIR loop nest outside the Lean syntax |
 | `contract` | certified | Lean-proved value flow and no-clobber on contracted scratch cells for all sizes |
+| `double_buffer` | tested only | it double-buffers a staged region inside an enclosing LIR loop nest |
 | `equilibrate_edges` | tested only | it rescales inter-stage buffers and tables across a multi-stage schedule |
 | `expand_reduction` | certified | a sum added to what is there is regrouped: exact arithmetic |
 | `fast_path` | tested only | it makes several programs and a check that chooses one |
@@ -277,6 +278,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `on_items` | certified | without barriers |
 | `on_region` | tested only | it transforms a named region inside an enclosing LIR loop nest |
 | `optimize_lir` | tested only | it optimizes lowered LIR instructions outside the Lean syntax |
+| `overlap_comm` | tested only | it overlaps communication and compute across an enclosing LIR loop nest |
 | `pack` | tested only | it puts values in other cells |
 | `parallel` | certified | without barriers |
 | `parallel_for` | certified | as `split`, `on_groups` and `on_items`; not where the size is chosen at the launch |
@@ -296,6 +298,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `rewrite` | tested only | it computes with other operations |
 | `ring_buffer` | tested only | it puts values in other cells |
 | `running` | tested only | it computes with other operations |
+| `schedule_dynamic` | tested only | it attaches dynamic OpenMP scheduling to an enclosing LIR loop nest |
 | `set_memory` | tested only | it puts values in other cells |
 | `simd` | certified | for all sizes |
 | `skew` | certified | for all sizes |
@@ -304,6 +307,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `split` | certified | not of a sum that is not written out |
 | `split_complex` | tested only | it puts values in other cells, and computes them with other operations |
 | `split_reduce` | tested only | it adds up the parts of a sum on their own |
+| `split_roles` | tested only | it splits producer and consumer roles inside an enclosing LIR loop nest |
 | `stage_gather` | tested only | it stages indirect loads inside an enclosing LIR loop nest |
 | `substitute` | tested only | it computes with other operations |
 | `swizzle_local` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
