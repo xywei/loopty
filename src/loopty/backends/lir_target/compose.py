@@ -39,6 +39,7 @@ from loopty.backends.lir_target.target import LIRTarget
 from loopty.ir.lir import (
     LIRAffineRegion,
     LIRBinary,
+    LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRExpr,
@@ -48,6 +49,7 @@ from loopty.ir.lir import (
     LIRKernelCall,
     LIRLet,
     LIRLoad,
+    LIRReturn,
     LIRSelect,
     LIRStmt,
     LIRStore,
@@ -163,7 +165,13 @@ def _collect_called_names(kernel: LIRKernel) -> set[str]:
             if isinstance(st, LIRKernelCall):
                 called.add(st.callee)
                 for a in st.args:
-                    if not isinstance(a, str):
+                    if isinstance(a, LIRBufferSlice):
+                        walk_expr(a.offset)
+                        for ix in a.indices:
+                            walk_expr(ix)
+                        for ex in a.extent:
+                            walk_expr(ex)
+                    elif not isinstance(a, str):
                         walk_expr(a)
             elif isinstance(st, LIRStore):
                 for idx in st.indices:
@@ -185,6 +193,9 @@ def _collect_called_names(kernel: LIRKernel) -> set[str]:
                 walk_stmts(st.else_body)
             elif isinstance(st, LIRAffineRegion):
                 walk_stmts(st.body)
+            elif isinstance(st, LIRReturn):
+                if st.value is not None:
+                    walk_expr(st.value)
 
     walk_stmts(kernel.body)
     return called
@@ -630,6 +641,391 @@ def register_lir_callee(
 # ---------------------------------------------------------------------------
 
 
+def _infer_iname_unroll_factor(entry: Any, iname: str, default: int = 4) -> int:
+    """Infer a constant unroll trip-count bound for ``iname`` from ISL domains."""
+    try:
+        import islpy as isl
+
+        for dom in entry.domains:
+            names = dom.get_var_names(isl.dim_type.set)
+            if iname not in names:
+                continue
+            pos = names.index(iname)
+            lo = dom.dim_min_val(pos)
+            hi = dom.dim_max_val(pos)
+            if lo.is_int() and hi.is_int():
+                trip = int(hi.to_python()) - int(lo.to_python()) + 1
+                if 2 <= trip <= 64:
+                    return trip
+    except Exception:  # noqa: BLE001
+        pass
+    return default
+
+
+def _upgrade_schedule_t_unit_for_lir(
+    tu: lp.TranslationUnit, schedule: Any
+) -> lp.TranslationUnit:
+    """Normalize a Loopty ``Schedule``'s ``TranslationUnit`` for ``LIRTarget``:
+
+    1. Promote ``index_dtype`` and implicit size ``ValueArg``s to ``int64``.
+    2. Forward ``Schedule`` tags (``threads``/``lanes``/``unr``/``unroll:N``) as
+       Loopty custom tags, converting ``UnrollTag`` -> ``LooptyUnrollTag(factor)``
+       so structured ``LIRFor(..., unroll=factor)`` loops are preserved for C99
+       unroll pragmas and downstream LIR register-accumulator promotion.
+    """
+    from loopy.kernel.data import UnrollTag, ValueArg
+    from loopy.types import to_loopy_type
+
+    entry = tu.default_entrypoint
+    term = getattr(schedule, "_term", None)
+    term_sizes = frozenset(getattr(term, "sizes", ()) or ())
+    term_param_types = dict(getattr(term, "params", ()) or ())
+
+    # 1. Promote index_dtype & implicit size ValueArgs to int64.
+    i64_lp = to_loopy_type(np.int64)
+    new_args = []
+    args_changed = False
+    for arg in entry.args:
+        if (
+            isinstance(arg, ValueArg)
+            and arg.name in term_sizes
+            and arg.name not in term_param_types
+            and arg.dtype != i64_lp
+        ):
+            new_args.append(arg.copy(dtype=i64_lp))
+            args_changed = True
+        else:
+            new_args.append(arg)
+    if entry.index_dtype != i64_lp or args_changed:
+        entry = entry.copy(index_dtype=i64_lp, args=new_args)
+        tu = tu.with_kernel(entry)
+
+    # 2. Convert UnrollTag -> LooptyUnrollTag and forward Schedule tags.
+    sched_tags = dict(getattr(schedule, "tags", {}) or {})
+    new_inames = dict(entry.inames)
+    inames_changed = False
+    for iname, iname_obj in entry.inames.items():
+        existing = frozenset(iname_obj.tags)
+        tag_val = sched_tags.get(iname)
+        updated = set(existing)
+        has_unroll_tag = any(isinstance(t, UnrollTag) for t in existing)
+
+        if tag_val in ("threads", "parallel", "omp") and not any(
+            isinstance(t, LooptyOmpTag) for t in existing
+        ):
+            updated.add(LooptyOmpTag())
+        elif tag_val in ("lanes", "simd", "vectorize", "vec") and not any(
+            isinstance(t, LooptySimdTag) for t in existing
+        ):
+            updated.add(LooptySimdTag(4))
+
+        if has_unroll_tag or tag_val == "unr" or (
+            isinstance(tag_val, str) and tag_val.startswith("unroll:")
+        ):
+            updated = {t for t in updated if not isinstance(t, UnrollTag)}
+            if not any(isinstance(t, LooptyUnrollTag) for t in updated):
+                if isinstance(tag_val, str) and tag_val.startswith("unroll:"):
+                    factor = int(tag_val.split(":", 1)[1])
+                else:
+                    factor = _infer_iname_unroll_factor(entry, iname, default=4)
+                updated.add(LooptyUnrollTag(factor))
+
+        if updated != existing:
+            new_inames[iname] = iname_obj.copy(tags=frozenset(updated))
+            inames_changed = True
+
+    if inames_changed:
+        tu = tu.with_kernel(entry.copy(inames=constantdict(new_inames)))
+
+    return tu
+
+
+def _rename_buffer_in_kernel(
+    kernel: LIRKernel, mapping: Mapping[str, str]
+) -> LIRKernel:
+    """Alpha-rename local buffer names (e.g. ``b_panel_window`` -> ``b_panel``)."""
+    if not mapping:
+        return kernel
+
+    from loopty.ir.lir import LIRAlloc, LIRAtomic
+
+    def rw_expr(expr: LIRExpr) -> LIRExpr:
+        if isinstance(expr, LIRLoad):
+            return LIRLoad(
+                mapping.get(expr.buffer, expr.buffer),
+                tuple(rw_expr(ix) for ix in expr.indices),
+                expr.dtype,
+                expr.address_space,
+            )
+        if isinstance(expr, LIRUnary):
+            return LIRUnary(expr.op, rw_expr(expr.operand), expr.dtype)
+        if isinstance(expr, LIRBinary):
+            return LIRBinary(
+                expr.op, rw_expr(expr.left), rw_expr(expr.right), expr.dtype
+            )
+        if isinstance(expr, LIRSelect):
+            return LIRSelect(
+                rw_expr(expr.cond),
+                rw_expr(expr.then_val),
+                rw_expr(expr.else_val),
+                expr.dtype,
+            )
+        if isinstance(expr, LIRCall):
+            return LIRCall(
+                expr.func, tuple(rw_expr(a) for a in expr.args), expr.dtype
+            )
+        if isinstance(expr, LIRCast):
+            return LIRCast(rw_expr(expr.expr), expr.dtype)
+        return expr
+
+    def rw_stmts(stmts: Sequence[LIRStmt]) -> tuple[LIRStmt, ...]:
+        out: list[LIRStmt] = []
+        for st in stmts:
+            if isinstance(st, LIRAlloc):
+                out.append(
+                    replace(
+                        st,
+                        name=mapping.get(st.name, st.name),
+                        shape=tuple(rw_expr(s) for s in st.shape),
+                        init=rw_expr(st.init) if st.init is not None else None,
+                    )
+                )
+            elif isinstance(st, LIRLet):
+                out.append(replace(st, value=rw_expr(st.value)))
+            elif isinstance(st, LIRStore):
+                out.append(
+                    replace(
+                        st,
+                        buffer=mapping.get(st.buffer, st.buffer),
+                        indices=tuple(rw_expr(ix) for ix in st.indices),
+                        value=rw_expr(st.value),
+                    )
+                )
+            elif isinstance(st, LIRAtomic):
+                out.append(
+                    replace(
+                        st,
+                        buffer=mapping.get(st.buffer, st.buffer),
+                        indices=tuple(rw_expr(ix) for ix in st.indices),
+                        value=rw_expr(st.value),
+                    )
+                )
+            elif isinstance(st, LIRFor):
+                out.append(
+                    replace(
+                        st,
+                        start=rw_expr(st.start),
+                        stop=rw_expr(st.stop),
+                        step=rw_expr(st.step),
+                        body=rw_stmts(st.body),
+                    )
+                )
+            elif isinstance(st, LIRIf):
+                out.append(
+                    replace(
+                        st,
+                        cond=rw_expr(st.cond),
+                        then_body=rw_stmts(st.then_body),
+                        else_body=rw_stmts(st.else_body),
+                    )
+                )
+            elif isinstance(st, LIRWhile):
+                out.append(
+                    replace(
+                        st,
+                        cond=rw_expr(st.cond),
+                        max_iters=(
+                            rw_expr(st.max_iters) if st.max_iters is not None else None
+                        ),
+                        body=rw_stmts(st.body),
+                    )
+                )
+            elif isinstance(st, LIRKernelCall):
+                new_args = tuple(
+                    (
+                        mapping.get(a, a)
+                        if isinstance(a, str)
+                        else (
+                            LIRBufferSlice(
+                                buffer=mapping.get(a.buffer, a.buffer),
+                                offset=rw_expr(a.offset),
+                                indices=tuple(rw_expr(ix) for ix in a.indices),
+                                extent=tuple(rw_expr(ex) for ex in a.extent),
+                            )
+                            if isinstance(a, LIRBufferSlice)
+                            else rw_expr(a)
+                        )
+                    )
+                    for a in st.args
+                )
+                out.append(replace(st, args=new_args))
+            elif isinstance(st, LIRAffineRegion):
+                out.append(
+                    replace(
+                        st,
+                        inputs=tuple(mapping.get(i, i) for i in st.inputs),
+                        outputs=tuple(mapping.get(o, o) for o in st.outputs),
+                        body=rw_stmts(st.body),
+                    )
+                )
+            elif isinstance(st, LIRReturn):
+                out.append(
+                    LIRReturn(rw_expr(st.value)) if st.value is not None else st
+                )
+            else:
+                out.append(st)
+        return tuple(out)
+
+    return replace(kernel, body=rw_stmts(kernel.body))
+
+
+def _term_axis_expr_to_lir(expr: Any) -> LIRExpr:
+    """Convert a pure Term/pymbolic symbolic shape axis expression to ``LIRExpr``."""
+    from loopty.ir.lir import I64, LIRBinary, LIRConst, LIRUnary, LIRVar
+
+    if isinstance(expr, (int, np.integer)) and not isinstance(expr, bool):
+        return LIRConst(int(expr), I64)
+    # pymbolic Variable / lanky Var (both expose `.name` without children)
+    cls_name = type(expr).__name__
+    if cls_name in ("Variable", "Var") and hasattr(expr, "name"):
+        return LIRVar(str(expr.name), I64)
+    if cls_name in ("Sum", "Add") and hasattr(expr, "children"):
+        kids = [_term_axis_expr_to_lir(c) for c in expr.children]
+        acc = kids[0]
+        for k in kids[1:]:
+            acc = LIRBinary("+", acc, k, I64)
+        return acc
+    if cls_name in ("Product", "Mul") and hasattr(expr, "children"):
+        kids = [_term_axis_expr_to_lir(c) for c in expr.children]
+        acc = kids[0]
+        for k in kids[1:]:
+            acc = LIRBinary("*", acc, k, I64)
+        return acc
+    if cls_name == "FloorDiv" and hasattr(expr, "numerator"):
+        return LIRBinary(
+            "//",
+            _term_axis_expr_to_lir(expr.numerator),
+            _term_axis_expr_to_lir(expr.denominator),
+            I64,
+        )
+    if cls_name == "Remainder" and hasattr(expr, "numerator"):
+        return LIRBinary(
+            "%",
+            _term_axis_expr_to_lir(expr.numerator),
+            _term_axis_expr_to_lir(expr.denominator),
+            I64,
+        )
+    if cls_name == "Min" and hasattr(expr, "children"):
+        kids = [_term_axis_expr_to_lir(c) for c in expr.children]
+        acc = kids[0]
+        for k in kids[1:]:
+            acc = LIRBinary("min", acc, k, I64)
+        return acc
+    if cls_name == "Max" and hasattr(expr, "children"):
+        kids = [_term_axis_expr_to_lir(c) for c in expr.children]
+        acc = kids[0]
+        for k in kids[1:]:
+            acc = LIRBinary("max", acc, k, I64)
+        return acc
+    if cls_name == "Neg" and hasattr(expr, "child"):
+        return LIRUnary("-", _term_axis_expr_to_lir(expr.child), I64)
+    raise TypeError(f"Unsupported symbolic axis expression {expr!r} ({cls_name})")
+
+
+def _collect_lir_expr_vars(expr: LIRExpr) -> list[str]:
+    """Return variable names referenced inside ``expr`` in encounter order."""
+    from loopty.ir.lir import LIRBinary, LIRUnary, LIRVar
+
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def walk(e: LIRExpr) -> None:
+        if isinstance(e, LIRVar):
+            if e.name not in seen:
+                seen.add(e.name)
+                out.append(e.name)
+        elif isinstance(e, LIRBinary):
+            walk(e.left)
+            walk(e.right)
+        elif isinstance(e, LIRUnary):
+            walk(e.operand)
+
+    walk(expr)
+    return out
+
+
+def _postprocess_schedule_lir_kernel(kernel: LIRKernel, schedule: Any) -> LIRKernel:
+    """Align lowered ``Schedule`` parameter order, symbolic shapes & window names."""
+    term = getattr(schedule, "_term", None) or getattr(schedule, "term", None)
+    if term is not None:
+        from loopty.ir.lir import I64, LIRConst, LIRParam
+        from loopty.ir.term import ArrType
+
+        by_name: dict[str, LIRParam] = {p.name: p for p in kernel.params}
+        term_param_map = dict(getattr(term, "params", ()) or ())
+
+        # Restore exact symbolic buffer shapes from Term when loopy erased an
+        # unused extent (e.g. `src: Arr[Fin[n], Real]` in an indirect gather
+        # where loopy had `shape=None` -> fallback `(1,)`).
+        extra_size_vars: list[str] = []
+        for pname, ptyp in term_param_map.items():
+            if not isinstance(ptyp, ArrType) or pname not in by_name:
+                continue
+            if any(ptyp.ragged) or ptyp.domain is not None:
+                continue
+            cur_p = by_name[pname]
+            is_placeholder_one = (
+                len(cur_p.shape) == 1
+                and isinstance(cur_p.shape[0], LIRConst)
+                and cur_p.shape[0].value == 1
+            )
+            if is_placeholder_one or len(cur_p.shape) != len(ptyp.axes):
+                try:
+                    restored = tuple(_term_axis_expr_to_lir(ax) for ax in ptyp.axes)
+                except Exception:  # noqa: BLE001
+                    continue
+                by_name[pname] = replace(cur_p, shape=restored)
+                for ax_e in restored:
+                    for vname in _collect_lir_expr_vars(ax_e):
+                        if vname not in by_name and vname not in extra_size_vars:
+                            extra_size_vars.append(vname)
+
+        for sz in extra_size_vars:
+            by_name[sz] = LIRParam(name=sz, dtype=I64, shape=(), readonly=True)
+
+        ordered: list[LIRParam] = []
+        seen: set[str] = set()
+        for nm in getattr(term, "param_names", ()):
+            if nm in by_name and nm not in seen:
+                ordered.append(by_name[nm])
+                seen.add(nm)
+        for nm in getattr(term, "sizes", ()):
+            if nm in by_name and nm not in seen:
+                ordered.append(by_name[nm])
+                seen.add(nm)
+        for p in kernel.params:
+            if p.name not in seen:
+                ordered.append(by_name[p.name])
+                seen.add(p.name)
+        for sz in extra_size_vars:
+            if sz not in seen:
+                ordered.append(by_name[sz])
+                seen.add(sz)
+        kernel = replace(kernel, params=tuple(ordered))
+
+    windows = getattr(schedule, "_windows", None)
+    if windows:
+        used_names = {p.name for p in kernel.params}
+        rename_map: dict[str, str] = {}
+        for arr_name in windows:
+            win_name = f"{arr_name}_window"
+            if arr_name not in used_names:
+                rename_map[win_name] = arr_name
+        if rename_map:
+            kernel = _rename_buffer_in_kernel(kernel, rename_map)
+    return kernel
+
+
 def _extract_t_unit_from_input(t_unit_or_schedule: Any) -> lp.TranslationUnit:
     """Normalize a ``TranslationUnit``, ``LoopKernel``, ``Schedule``, or ``@kernel``."""
     import loopy as lp
@@ -643,32 +1039,7 @@ def _extract_t_unit_from_input(t_unit_or_schedule: Any) -> lp.TranslationUnit:
     if hasattr(t_unit_or_schedule, "kernel") and hasattr(t_unit_or_schedule, "tags"):
         tu = t_unit_or_schedule.kernel
         if isinstance(tu, lp.TranslationUnit):
-            # Forward any Schedule tags that aren't already encoded as Loopty*Tags.
-            sched_tags = dict(getattr(t_unit_or_schedule, "tags", {}) or {})
-            entry = tu.default_entrypoint
-            tag_updates: dict[str, Any] = {}
-            for iname, tag_val in sched_tags.items():
-                if iname not in entry.inames:
-                    continue
-                existing = entry.inames[iname].tags
-                if tag_val in ("threads", "parallel", "omp") and not any(
-                    isinstance(t, LooptyOmpTag) for t in existing
-                ):
-                    tag_updates[iname] = LooptyOmpTag()
-                elif tag_val in ("lanes", "simd", "vectorize") and not any(
-                    isinstance(t, LooptySimdTag) for t in existing
-                ):
-                    tag_updates[iname] = LooptySimdTag(4)
-                elif (
-                    isinstance(tag_val, str)
-                    and tag_val.startswith("unroll:")
-                    and not any(isinstance(t, LooptyUnrollTag) for t in existing)
-                ):
-                    factor = int(tag_val.split(":", 1)[1])
-                    tag_updates[iname] = LooptyUnrollTag(factor)
-            if tag_updates:
-                tu = lp.tag_inames(tu, tag_updates)
-            return tu
+            return _upgrade_schedule_t_unit_for_lir(tu, t_unit_or_schedule)
 
     # Loopty @kernel (lazy import of Schedule only when needed).
     if hasattr(t_unit_or_schedule, "term"):
@@ -787,11 +1158,14 @@ def lower_loopy_to_lir_unit(
         if tag_info.get("preamble"):
             raw_preambles.append((f"46_tag_{tag_info['name']}", tag_info["preamble"]))
 
-    ordered_callees = _toposort_callees(entry_def.kernel, callee_kernels)
+    entry_kernel = _postprocess_schedule_lir_kernel(
+        entry_def.kernel, t_unit_or_schedule
+    )
+    ordered_callees = _toposort_callees(entry_kernel, callee_kernels)
     clean_preambles = _filter_custom_preambles(raw_preambles)
 
     unit = LIRLoweredUnit(
-        kernel=entry_def.kernel,
+        kernel=entry_kernel,
         callees=ordered_callees,
         preambles=clean_preambles,
         metadata=constantdict(entry_def.metadata),

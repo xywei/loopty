@@ -53,6 +53,7 @@ __all__ = [
     "LIRAtomic",
     "LIRBarrier",
     "LIRBinary",
+    "LIRBufferSlice",
     "LIRCall",
     "LIRCallStmt",
     "LIRCast",
@@ -65,6 +66,7 @@ __all__ = [
     "LIRLet",
     "LIRLoad",
     "LIRParam",
+    "LIRReturn",
     "LIRSelect",
     "LIRStmt",
     "LIRStore",
@@ -628,17 +630,43 @@ class LIRWhile:
 
 
 @dataclass(frozen=True)
+class LIRBufferSlice:
+    """Pointer slice ``buffer + offset`` passed to an inner :class:`LIRKernelCall`.
+
+    Supports two forms:
+    - Leading-axis slice ``buffer[i0, i1, :, ...]`` via ``indices=(i0, i1)``,
+      where the flat element offset is computed from the buffer's trailing shape.
+    - Explicit flat element offset ``buffer + offset`` via ``offset=expr``
+      (with optional ``extent`` tuple describing the callee's expected slice shape).
+    """
+
+    buffer: str
+    offset: LIRExpr = LIRConst(0, I64)
+    indices: tuple[LIRExpr, ...] = ()
+    extent: tuple[LIRExpr, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "offset", _coerce_index_expr(self.offset))
+        object.__setattr__(
+            self, "indices", tuple(_coerce_index_expr(i) for i in self.indices)
+        )
+        object.__setattr__(
+            self, "extent", tuple(_coerce_index_expr(e) for e in self.extent)
+        )
+
+
+@dataclass(frozen=True)
 class LIRKernelCall:
     """Statement-level call to an outlined sub-kernel or helper routine.
 
     Unlike :class:`LIRCall` (pure value-level math/intrinsic expression),
     :class:`LIRKernelCall` invokes a callable from enclosing structured LIR
-    control flow and passes buffer references (by name ``str``) alongside
-    scalar :class:`LIRExpr` arguments.
+    control flow and passes buffer references (by name ``str`` or
+    :class:`LIRBufferSlice`) alongside scalar :class:`LIRExpr` arguments.
     """
 
     callee: str
-    args: tuple[LIRExpr | str, ...] = ()
+    args: tuple[LIRExpr | str | LIRBufferSlice, ...] = ()
     result: str | None = None
     result_dtype: LIRType | None = None
     is_outlined_region: bool = False
@@ -687,6 +715,13 @@ class LIRBarrier:
     scope: AddressSpace = AddressSpace.SHARED
 
 
+@dataclass(frozen=True)
+class LIRReturn:
+    """Structured return statement ``return [value];``."""
+
+    value: LIRExpr | None = None
+
+
 LIRStmt = (
     LIRAlloc
     | LIRLet
@@ -698,6 +733,7 @@ LIRStmt = (
     | LIRBarrier
     | LIRKernelCall
     | LIRAffineRegion
+    | LIRReturn
 )
 
 
@@ -1405,6 +1441,55 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                                 f"{ctx}: arg {pos} references undefined "
                                 f"buffer/variable {arg!r}"
                             )
+                    elif isinstance(arg, LIRBufferSlice):
+                        written_local_bufs.add(arg.buffer)
+                        binfo = local_bufs.get(arg.buffer)
+                        if binfo is None or binfo.is_scalar_alloc:
+                            errors.append(
+                                f"{ctx}: arg {pos} slice references undefined "
+                                f"buffer {arg.buffer!r}"
+                            )
+                        elif len(arg.indices) > binfo.rank:
+                            errors.append(
+                                f"{ctx}: arg {pos} slice has {len(arg.indices)} "
+                                f"leading indices for rank-{binfo.rank} buffer "
+                                f"{arg.buffer!r}"
+                            )
+                        oty = check_expr(
+                            arg.offset,
+                            local_vars,
+                            local_bufs,
+                            f"{ctx}.args[{pos}].offset",
+                        )
+                        if not oty.is_int:
+                            errors.append(
+                                f"{ctx}: arg {pos} slice offset must be integer, "
+                                f"got {oty.scalar}"
+                            )
+                        for i_idx, ix in enumerate(arg.indices):
+                            ity = check_expr(
+                                ix,
+                                local_vars,
+                                local_bufs,
+                                f"{ctx}.args[{pos}].indices[{i_idx}]",
+                            )
+                            if not ity.is_int:
+                                errors.append(
+                                    f"{ctx}: arg {pos} slice index {i_idx} must be "
+                                    f"integer, got {ity.scalar}"
+                                )
+                        for e_idx, ex in enumerate(arg.extent):
+                            ety = check_expr(
+                                ex,
+                                local_vars,
+                                local_bufs,
+                                f"{ctx}.args[{pos}].extent[{e_idx}]",
+                            )
+                            if not ety.is_int:
+                                errors.append(
+                                    f"{ctx}: arg {pos} slice extent {e_idx} must be "
+                                    f"integer, got {ety.scalar}"
+                                )
                     else:
                         check_expr(arg, local_vars, local_bufs, f"{ctx}.args[{pos}]")
                 if stmt.result is not None:
@@ -1488,6 +1573,28 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     errors.append(
                         "LIRBarrier: barrier inside non-uniform (divergent) LIRIf"
                     )
+
+            elif isinstance(stmt, LIRReturn):
+                if kernel.return_type is None:
+                    if stmt.value is not None:
+                        errors.append(
+                            "LIRReturn: void kernel cannot return a value"
+                        )
+                else:
+                    if stmt.value is None:
+                        errors.append(
+                            f"LIRReturn: kernel with return_type "
+                            f"{kernel.return_type.scalar} must return a value"
+                        )
+                    else:
+                        rty = check_expr(
+                            stmt.value, local_vars, local_bufs, "LIRReturn.value"
+                        )
+                        if rty.scalar != kernel.return_type.scalar:
+                            errors.append(
+                                f"LIRReturn: return value type {rty.scalar} does not "
+                                f"match kernel return_type {kernel.return_type.scalar}"
+                            )
 
             else:
                 errors.append(f"Unrecognized LIRStmt node: {type(stmt).__name__}")
@@ -2254,7 +2361,7 @@ class _TermLowerer:
         self._fresh_counter += 1
         return name
 
-    def lower(self) -> LIRKernel:
+    def _build_params_and_allocs(self) -> tuple[list[LIRParam], list[LIRStmt]]:
         from loopty.ir.term import ArrType
 
         params: list[LIRParam] = []
@@ -2313,7 +2420,7 @@ class _TermLowerer:
                     )
                 )
 
-        body: list[LIRStmt] = []
+        allocs: list[LIRStmt] = []
 
         # Lower kernel temporaries to LIRAlloc statements.
         scoped_mem = {st.name: st.memory for st in self.term.scoped_temporaries}
@@ -2332,7 +2439,7 @@ class _TermLowerer:
                 else AddressSpace.PRIVATE
             )
             self.buffer_info[temp_name] = (elem_ty, space)
-            body.append(
+            allocs.append(
                 LIRAlloc(
                     name=temp_name,
                     dtype=elem_ty,
@@ -2340,6 +2447,10 @@ class _TermLowerer:
                     address_space=space,
                 )
             )
+        return params, allocs
+
+    def lower(self) -> LIRKernel:
+        params, body = self._build_params_and_allocs()
 
         # Sort statements by schedule order when present.
         stmts = list(self.term.stmts)
@@ -2356,39 +2467,46 @@ class _TermLowerer:
             return_type=None,
         )
 
+    def _lower_stmt_body(
+        self, stmt: Any, active_inames: Sequence[str] | None = None
+    ) -> tuple[LIRStmt, ...]:
+        inames = tuple(stmt.inames) if active_inames is None else tuple(active_inames)
+        prelude: list[LIRStmt] = []
+        rhs = self._lower_expr(stmt.expr, inames, prelude)
+
+        target_arr = stmt.assignee.array
+        target_ty, target_space = self.buffer_info[target_arr]
+        indices = tuple(
+            self._lower_expr(idx, inames, prelude, target_type=I64)
+            for idx in stmt.assignee.indices
+        )
+        if rhs.dtype.scalar != target_ty.scalar:
+            rhs = LIRCast(rhs, target_ty)
+
+        store = LIRStore(
+            buffer=target_arr,
+            indices=indices,
+            value=rhs,
+            address_space=target_space,
+        )
+        leaf_stmts: tuple[LIRStmt, ...] = (*prelude, store)
+
+        if stmt.guard is not None:
+            guard_prelude: list[LIRStmt] = []
+            guard_expr = self._lower_expr(stmt.guard, inames, guard_prelude)
+            leaf_stmts = (
+                *guard_prelude,
+                LIRIf(guard_expr, leaf_stmts, uniform=False),
+            )
+        return leaf_stmts
+
     def _lower_stmt(self, stmt: Any) -> tuple[LIRStmt, ...]:
         saved_vars = dict(self.var_types)
         for iname in stmt.inames:
             self.var_types[iname] = I64
 
         try:
-            prelude: list[LIRStmt] = []
-            rhs = self._lower_expr(stmt.expr, stmt.inames, prelude)
-
-            target_arr = stmt.assignee.array
-            target_ty, target_space = self.buffer_info[target_arr]
-            indices = tuple(
-                self._lower_expr(idx, stmt.inames, prelude, target_type=I64)
-                for idx in stmt.assignee.indices
-            )
-            if rhs.dtype.scalar != target_ty.scalar:
-                rhs = LIRCast(rhs, target_ty)
-
-            store = LIRStore(
-                buffer=target_arr,
-                indices=indices,
-                value=rhs,
-                address_space=target_space,
-            )
-            leaf_stmts: tuple[LIRStmt, ...] = (*prelude, store)
-
-            if stmt.guard is not None:
-                guard_prelude: list[LIRStmt] = []
-                guard_expr = self._lower_expr(stmt.guard, stmt.inames, guard_prelude)
-                leaf_stmts = (
-                    *guard_prelude,
-                    LIRIf(guard_expr, leaf_stmts, uniform=False),
-                )
+            leaf_stmts = self._lower_stmt_body(stmt)
 
             if stmt.inames:
                 return _wrap_in_isl_loops(stmt.domain, stmt.inames, leaf_stmts)
@@ -2804,45 +2922,6 @@ def _isl_pw_aff_to_lir(
     return expr
 
 
-def _simplify_mod_expr(
-    lhs: LIRExpr,
-    modulus: int,
-    loop_bounds: Mapping[str, tuple[int | None, int | None]],
-) -> LIRExpr | None:
-    """Simplify ``(k*q + r) % B`` to ``r`` when ``B | k`` and ``0 <= r < B``."""
-    if modulus <= 0:
-        return None
-
-    def _is_multiple(e: LIRExpr) -> bool:
-        if isinstance(e, LIRConst) and e.dtype.is_int and not isinstance(e.value, bool):
-            return int(e.value) % modulus == 0
-        if isinstance(e, LIRBinary) and e.op == "*":
-            return _is_multiple(e.left) or _is_multiple(e.right)
-        if isinstance(e, LIRBinary) and e.op in ("+", "-"):
-            return _is_multiple(e.left) and _is_multiple(e.right)
-        if isinstance(e, LIRUnary) and e.op == "-":
-            return _is_multiple(e.operand)
-        return False
-
-    def _in_range(e: LIRExpr) -> bool:
-        if isinstance(e, LIRConst) and e.dtype.is_int and not isinstance(e.value, bool):
-            return 0 <= int(e.value) < modulus
-        if isinstance(e, LIRVar):
-            b = loop_bounds.get(e.name)
-            if b is not None and b[0] is not None and b[1] is not None:
-                return 0 <= b[0] and b[1] < modulus
-        return False
-
-    if _in_range(lhs):
-        return lhs
-    if isinstance(lhs, LIRBinary) and lhs.op == "+":
-        if _is_multiple(lhs.left) and _in_range(lhs.right):
-            return lhs.right
-        if _is_multiple(lhs.right) and _in_range(lhs.left):
-            return lhs.left
-    return None
-
-
 def _extract_dim_bounds(
     bs: Any,
     dim_idx: int,
@@ -3064,24 +3143,16 @@ def _stmt_read_arrays(stmt: Any) -> set[str]:
     return found
 
 
-def _stmt_referenced_arrays(stmt: Any) -> set[str]:
-    """Return every array name read or written by ``stmt``."""
-    return {stmt.assignee.array} | _stmt_read_arrays(stmt)
 
+class _MinimalSpecLowerer(_TermLowerer):
+    """Minimal zero-``loopy`` ISL-reindex lowerer for standalone ``LIRScheduleSpec``.
 
-@dataclass(frozen=True)
-class _ScheduledStmtDesc:
-    """Polyhedral description of one active statement in transformed coordinates."""
-
-    stmt: Any
-    nest: tuple[str, ...]
-    dom_nest: Any
-    var_subst: Mapping[str, LIRExpr]
-    referenced_arrays: frozenset[str]
-
-
-class _TransformedTermLowerer(_TermLowerer):
-    """Lower a transformed polyhedral schedule (Term + ISL maps/order/tags) to LIR."""
+    All real Loopty :class:`~loopty.schedule.Schedule` objects lower through
+    ``loopy -> LIRTarget``
+    (:func:`~loopty.backends.lir_target.compose.lower_loopy_to_lir`).
+    This compact fallback handles simple tiled/reordered/tagged ``LIRScheduleSpec``
+    snapshots in processes that explicitly block ``loopy`` imports.
+    """
 
     def __init__(
         self,
@@ -3095,10 +3166,6 @@ class _TransformedTermLowerer(_TermLowerer):
         origin_coords: Mapping[str, tuple[str, ...]] | None = None,
         ordered_stmt_ids: Sequence[str] | None = None,
         tags: Mapping[str, str] | None = None,
-        windows: Mapping[str, Any] | None = None,
-        gone: Sequence[str] | frozenset[str] = (),
-        sums: Mapping[str, tuple[str, ...]] | None = None,
-        reduction_splits: Sequence[tuple[str, str, str, int]] = (),
     ) -> None:
         super().__init__(term)
         self.layout_coords = dict(layout_coords)
@@ -3121,64 +3188,7 @@ class _TransformedTermLowerer(_TermLowerer):
             else tuple(s.id for s in term.stmts)
         )
         self.tags = dict(tags) if tags is not None else {}
-        self.windows = dict(windows) if windows is not None else {}
-        self.gone = frozenset(gone)
-        self.sums = dict(sums) if sums is not None else {}
-        self.reduction_splits = tuple(reduction_splits)
-        # Recompute written_arrays ignoring gone statements.
-        self.written_arrays = {
-            s.assignee.array for s in term.stmts if s.id not in self.gone
-        }
-        # Current lexical variable substitution (orig_iname -> LIRExpr in new coords).
         self._var_subst: dict[str, LIRExpr] = {}
-        # Active loop variable constant bounds (iname -> (min_const, max_const)).
-        self._loop_bounds: dict[str, tuple[int | None, int | None]] = {}
-        # Counter of reductions lowered inside the current statement.
-        self._cur_stmt_id: str = ""
-        self._cur_red_pos: int = 0
-        # Deferred LIRAlloc nodes placed at lowest common ancestor loop of users.
-        self._deferred_allocs: dict[str, LIRAlloc] = {}
-        self._temp_users: dict[str, set[str]] = {}
-        self._emitted_allocs: set[str] = set()
-        # Parameter raw axes for input-cache bounds tightening & guards.
-        self._param_raw_axes: dict[str, tuple[Any, ...]] = {}
-        self._cache_fill_src: dict[str, str] = {}
-        self._cache_fill_guards: dict[str, list[tuple[Any, Any]]] = {}
-        # (reader_id, src_arr) -> list of (cache_arr, space, fill_vars, fill_raw_idx)
-        self._cache_reader_map: dict[
-            tuple[str, str],
-            list[tuple[str, AddressSpace, tuple[str, ...], tuple[Any, ...]]],
-        ] = {}
-        self._extra_stmt_refs: dict[str, set[str]] = {}
-
-    def _remap_buffer_indices(
-        self,
-        arr_name: str,
-        raw_indices: Sequence[Any],
-        outer_inames: Sequence[str],
-        prelude: list[LIRStmt],
-    ) -> tuple[LIRExpr, ...]:
-        """Lower buffer indices, applying window contraction placement if active."""
-        lowered = tuple(
-            self._lower_expr(idx, outer_inames, prelude, target_type=I64)
-            for idx in raw_indices
-        )
-        window = self.windows.get(arr_name)
-        if window is None:
-            return lowered
-        placement = window.placement
-        saved_subst = dict(self._var_subst)
-        try:
-            for pname, expr in zip(placement.names, lowered, strict=True):
-                self._var_subst[pname] = expr
-            mapped: list[LIRExpr] = []
-            for slot_expr in placement.slots:
-                mapped.append(
-                    self._lower_expr(slot_expr, outer_inames, prelude, target_type=I64)
-                )
-            return tuple(mapped)
-        finally:
-            self._var_subst = saved_subst
 
     def _lower_expr(
         self,
@@ -3188,1048 +3198,137 @@ class _TransformedTermLowerer(_TermLowerer):
         *,
         target_type: LIRType | None = None,
     ) -> LIRExpr:
-        from loopty.ir.expr import (
-            REMAINDER_TYPES,
-            SUBSCRIPT_TYPES,
-            VAR_TYPES,
-        )
+        from loopty.ir.expr import VAR_TYPES
 
         if isinstance(expr, VAR_TYPES) and expr.name in self._var_subst:
-            res = self._var_subst[expr.name]
-            if target_type is not None and res.dtype.scalar != target_type.scalar:
-                res = LIRCast(res, target_type)
-            return res
-
-        if isinstance(expr, REMAINDER_TYPES):
-            num = self._lower_expr(expr.numerator, outer_inames, prelude)
-            den = self._lower_expr(expr.denominator, outer_inames, prelude)
-            a, b, ty = _promote_numeric(num, den)
-            if (
-                ty.is_int
-                and isinstance(b, LIRConst)
-                and not isinstance(b.value, bool)
-                and int(b.value) > 0
-            ):
-                simplified = _simplify_mod_expr(a, int(b.value), self._loop_bounds)
-                if simplified is not None:
-                    res = simplified
-                    if (
-                        target_type is not None
-                        and res.dtype.scalar != target_type.scalar
-                    ):
-                        res = LIRCast(res, target_type)
-                    return res
-            res = LIRBinary("%", a, b, ty)
-            if target_type is not None and res.dtype.scalar != target_type.scalar:
-                res = LIRCast(res, target_type)
-            return res
-
-        if isinstance(expr, SUBSCRIPT_TYPES):
-            agg = expr.aggregate
-            if not isinstance(agg, VAR_TYPES):
-                raise TypeError(
-                    f"Expected Variable in Subscript, got {type(agg).__name__}"
-                )
-            arr_name = agg.name
-            elem_ty, space = self.buffer_info[arr_name]
-            raw_idx = expr.index
-            idx_tuple = raw_idx if isinstance(raw_idx, tuple) else (raw_idx,)
-            indices = self._remap_buffer_indices(
-                arr_name, idx_tuple, outer_inames, prelude
-            )
-            # Rewrite cached read-only input loads (from Schedule.cache_private/local)
-            # to read from the contracted tile buffer with exact affine local indices.
-            cache_entries = self._cache_reader_map.get((self._cur_stmt_id, arr_name))
-            if cache_entries:
-                rewritten = self._try_rewrite_cached_load(
-                    cache_entries, indices, elem_ty
-                )
-                if rewritten is not None:
-                    res: LIRExpr = rewritten
-                    if (
-                        target_type is not None
-                        and res.dtype.scalar != target_type.scalar
-                    ):
-                        res = LIRCast(res, target_type)
-                    return res
-            res = LIRLoad(arr_name, indices, elem_ty, space)
-            if target_type is not None and res.dtype.scalar != target_type.scalar:
-                res = LIRCast(res, target_type)
-            return res
-
+            val = self._var_subst[expr.name]
+            if target_type is not None and val.dtype.scalar != target_type.scalar:
+                return LIRCast(val, target_type)
+            return val
         return super()._lower_expr(
             expr, outer_inames, prelude, target_type=target_type
         )
 
-    def _lower_reduction(
-        self,
-        red: Any,
-        outer_inames: Sequence[str],
-        prelude: list[LIRStmt],
-    ) -> LIRExpr:
-        import islpy as isl
-
-        key = f"{self._cur_stmt_id}:{self._cur_red_pos}"
-        self._cur_red_pos += 1
-
-        target_inames = self.sums.get(key, tuple(red.inames))
-        red_dom = red.domain
-        if type(red_dom).__module__.split(".")[0] == "namedisl":
-            red_dom = red_dom.as_isl()
-
-        # Check if any reduction loop was split (without expand_reduction).
-        active_splits = [
-            sp
-            for sp in self.reduction_splits
-            if sp[0] in red.inames or sp[1] in target_inames
-        ]
-
-        saved_vars = dict(self.var_types)
-        saved_subst = dict(self._var_subst)
-        try:
-            # First substitute outer inames in red_dom if outer loops were transformed.
-            # Without reduction splits, delegate directly with tag metadata.
-            if not active_splits and tuple(target_inames) == tuple(red.inames):
-                # Lower unsplit reduction with outer coordinate substitutions active.
-                for iname in red.inames:
-                    self.var_types[iname] = I64
-                body_prelude: list[LIRStmt] = []
-                body_expr = self._lower_expr(
-                    red.body, (*outer_inames, *red.inames), body_prelude
-                )
-                acc_ty = (
-                    LIRType.from_dtype(red.dtype)
-                    if red.dtype is not None
-                    else (BOOL if red.op in ("any", "all") else body_expr.dtype)
-                )
-                if body_expr.dtype.scalar != acc_ty.scalar:
-                    body_expr = LIRCast(body_expr, acc_ty)
-                acc_name = self._fresh(f"red_{red.op}")
-                prelude.append(
-                    LIRAlloc(
-                        name=acc_name,
-                        dtype=acc_ty,
-                        shape=(),
-                        address_space=AddressSpace.PRIVATE,
-                        init=_reduction_identity(red.op, acc_ty),
-                    )
-                )
-                combine = _REDUCTION_COMBINE_OP[red.op]
-                update = LIRStore(
-                    buffer=acc_name,
-                    indices=(),
-                    value=LIRBinary(
-                        combine, LIRVar(acc_name, acc_ty), body_expr, acc_ty
-                    ),
-                    address_space=AddressSpace.PRIVATE,
-                )
-                inner_stmts: tuple[LIRStmt, ...] = (*body_prelude, update)
-                if red.clause is not None:
-                    clause_prelude: list[LIRStmt] = []
-                    clause_expr = self._lower_expr(
-                        red.clause, (*outer_inames, *red.inames), clause_prelude
-                    )
-                    inner_stmts = (
-                        *clause_prelude,
-                        LIRIf(clause_expr, inner_stmts, uniform=False),
-                    )
-                loop_stmts = _wrap_in_isl_loops(
-                    red_dom,
-                    red.inames,
-                    inner_stmts,
-                    already_bound=outer_inames,
-                )
-                outer_env = {
-                    k: v for k, v in saved_subst.items() if k not in set(red.inames)
-                }
-                if outer_env:
-                    loop_stmts = self._subst_outer_in_loops(loop_stmts, outer_env)
-                loop_stmts = self._apply_loop_tags(loop_stmts)
-                prelude.extend(loop_stmts)
-                return LIRVar(acc_name, acc_ty)
-
-            # Build split reduction domain in ISL.
-            cur_dom = red_dom
-            n_set = cur_dom.dim(isl.dim_type.set)
-            cur_names = [
-                cur_dom.get_dim_name(isl.dim_type.set, d) for d in range(n_set)
-            ]
-            subst_map: dict[str, LIRExpr] = {}
-            for orig_name, out_name, in_name, factor in active_splits:
-                if orig_name not in cur_names:
-                    continue
-                pos = cur_names.index(orig_name)
-                before_n = cur_names[:pos]
-                after_n = cur_names[pos + 1 :]
-                new_names = [*before_n, out_name, in_name, *after_n]
-                in_str = ", ".join(cur_names)
-                out_str = ", ".join(new_names)
-                eq_parts = [f"{nm} = {nm}" for nm in before_n + after_n]
-                eq_parts.append(f"{orig_name} = {factor} * {out_name} + {in_name}")
-                eq_parts.append(f"0 <= {in_name} < {factor}")
-                split_map = isl.Map(
-                    f"{{ [{in_str}] -> [{out_str}] : {' and '.join(eq_parts)} }}"
-                )
-                cur_dom = cur_dom.apply(split_map).coalesce()
-                for d_i, nm in enumerate(new_names):
-                    cur_dom = cur_dom.set_dim_name(isl.dim_type.set, d_i, nm)
-                cur_names = new_names
-                subst_map[orig_name] = LIRBinary(
-                    "+",
-                    LIRBinary("*", LIRConst(factor, I64), LIRVar(out_name, I64), I64),
-                    LIRVar(in_name, I64),
-                    I64,
-                )
-
-            # Reorder reduction set dimensions to match target_inames.
-            outer_present = [nm for nm in cur_names if nm not in target_inames]
-            desired_names = [
-                *outer_present,
-                *(nm for nm in target_inames if nm in cur_names),
-            ]
-            if desired_names != cur_names:
-                cur_dom = _permute_set_dims(cur_dom, cur_names, desired_names)
-
-            for nm in target_inames:
-                self.var_types[nm] = I64
-            # Chain substitutions if a reduction was split multiple times.
-            for k_nm, v_expr in subst_map.items():
-                self._var_subst[k_nm] = v_expr
-
-            body_prelude = []
-            body_expr = self._lower_expr(
-                red.body, (*outer_inames, *target_inames), body_prelude
-            )
-            acc_ty = (
-                LIRType.from_dtype(red.dtype)
-                if red.dtype is not None
-                else (BOOL if red.op in ("any", "all") else body_expr.dtype)
-            )
-            if body_expr.dtype.scalar != acc_ty.scalar:
-                body_expr = LIRCast(body_expr, acc_ty)
-            acc_name = self._fresh(f"red_{red.op}")
-            prelude.append(
-                LIRAlloc(
-                    name=acc_name,
-                    dtype=acc_ty,
-                    shape=(),
-                    address_space=AddressSpace.PRIVATE,
-                    init=_reduction_identity(red.op, acc_ty),
-                )
-            )
-            combine = _REDUCTION_COMBINE_OP[red.op]
-            update = LIRStore(
-                buffer=acc_name,
-                indices=(),
-                value=LIRBinary(combine, LIRVar(acc_name, acc_ty), body_expr, acc_ty),
-                address_space=AddressSpace.PRIVATE,
-            )
-            inner_stmts = (*body_prelude, update)
-            if red.clause is not None:
-                clause_prelude = []
-                clause_expr = self._lower_expr(
-                    red.clause, (*outer_inames, *target_inames), clause_prelude
-                )
-                inner_stmts = (
-                    *clause_prelude,
-                    LIRIf(clause_expr, inner_stmts, uniform=False),
-                )
-            loop_stmts = _wrap_in_isl_loops(
-                cur_dom,
-                target_inames,
-                inner_stmts,
-                already_bound=outer_inames,
-            )
-            outer_env = {
-                k: v for k, v in saved_subst.items() if k not in set(target_inames)
-            }
-            if outer_env:
-                loop_stmts = self._subst_outer_in_loops(loop_stmts, outer_env)
-            loop_stmts = self._apply_loop_tags(loop_stmts)
-            prelude.extend(loop_stmts)
-            return LIRVar(acc_name, acc_ty)
-        finally:
-            self.var_types = saved_vars
-            self._var_subst = saved_subst
-
-    def _subst_outer_in_loops(
-        self,
-        stmts: Sequence[LIRStmt],
-        env: Mapping[str, LIRExpr],
-    ) -> tuple[LIRStmt, ...]:
-        """Substitute transformed outer loop coordinates in reduction loop wrappers."""
-        out: list[LIRStmt] = []
-        for s in stmts:
-            if isinstance(s, LIRFor):
-                sub_env = {k: v for k, v in env.items() if k != s.var}
-                out.append(
-                    LIRFor(
-                        var=s.var,
-                        start=_subst_expr(s.start, env),
-                        stop=_subst_expr(s.stop, env),
-                        step=_subst_expr(s.step, env),
-                        body=self._subst_outer_in_loops(s.body, sub_env)
-                        if sub_env
-                        else s.body,
-                        parallel=s.parallel,
-                        unroll=s.unroll,
-                        vector_lanes=s.vector_lanes,
-                    )
-                )
-            elif isinstance(s, LIRIf):
-                out.append(
-                    LIRIf(
-                        cond=_subst_expr(s.cond, env),
-                        then_body=self._subst_outer_in_loops(s.then_body, env),
-                        else_body=self._subst_outer_in_loops(s.else_body, env),
-                        uniform=s.uniform,
-                    )
-                )
-            else:
-                out.append(s)
-        return tuple(out)
-
-    def _apply_loop_tags(self, stmts: Sequence[LIRStmt]) -> tuple[LIRStmt, ...]:
-        """Attach schedule tags (unroll/simd/parallel) to emitted reduction loops."""
-        out: list[LIRStmt] = []
-        for s in stmts:
-            if isinstance(s, LIRFor):
-                new_body = self._apply_loop_tags(s.body)
-                tag = self.tags.get(s.var, "")
-                parallel = s.parallel or tag == "threads" or tag.startswith("g.")
-                unroll = s.unroll
-                vector_lanes = s.vector_lanes
-                trip = _const_trip_upper(s.start, s.stop)
-                if tag == "unr":
-                    unroll = trip if trip is not None and trip > 1 else 4
-                elif tag in ("lanes", "omp_simd", "vec", "c_vec"):
-                    vector_lanes = trip if trip is not None and 2 <= trip <= 64 else 4
-                out.append(
-                    LIRFor(
-                        var=s.var,
-                        start=s.start,
-                        stop=s.stop,
-                        step=s.step,
-                        body=new_body,
-                        parallel=parallel,
-                        unroll=unroll,
-                        vector_lanes=vector_lanes,
-                    )
-                )
-            elif isinstance(s, LIRIf):
-                out.append(
-                    LIRIf(
-                        s.cond,
-                        self._apply_loop_tags(s.then_body),
-                        self._apply_loop_tags(s.else_body),
-                        uniform=s.uniform,
-                    )
-                )
-            else:
-                out.append(s)
-        return tuple(out)
-
-    def _extract_stmt_desc(self, stmt: Any) -> _ScheduledStmtDesc:
+    def _build_stmt_nest(self, stmt: Any) -> list[LIRStmt]:
         import islpy as isl
 
         sid = stmt.id
         orig_c = tuple(self.origin_coords.get(sid, stmt.inames))
-        new_c = tuple(self.layout_coords.get(sid, stmt.inames))
-        nest = tuple(iname for iname in self.order if iname in new_c)
-        # Preserve any coordinate not listed in order at the end.
-        for c in new_c:
-            if c not in nest:
-                nest = (*nest, c)
-
+        new_c = tuple(self.layout_coords.get(sid, orig_c))
         dom_orig = self.domains.get(sid, stmt.domain)
         if type(dom_orig).__module__.split(".")[0] == "namedisl":
             dom_orig = dom_orig.as_isl()
+        nest = tuple(v for v in self.order if v in new_c) + tuple(
+            v for v in new_c if v not in self.order
+        )
+        p_names = tuple(
+            dom_orig.get_dim_name(isl.dim_type.param, p) or f"_p{p}"
+            for p in range(dom_orig.dim(isl.dim_type.param))
+        )
 
+        var_subst: dict[str, LIRExpr] = {}
         if self.reindex is not None and sid in self.origin_stmt_ids:
-            stmt_idx = self.origin_stmt_ids.index(sid)
+            s_idx = self.origin_stmt_ids.index(sid)
             w_orig = max((len(c) for c in self.origin_coords.values()), default=0)
-            e_orig = _embed_isl_set(dom_orig, stmt_idx, w_orig)
-            r_map = self.reindex.intersect_domain(e_orig)
-            w_in = r_map.dim(isl.dim_type.in_)
-            w_out = r_map.dim(isl.dim_type.out)
-            m = r_map
-            if w_in > 1 + len(orig_c):
-                m = m.project_out(
-                    isl.dim_type.in_, 1 + len(orig_c), w_in - 1 - len(orig_c)
-                )
-            m = m.project_out(isl.dim_type.in_, 0, 1)
-            if w_out > 1 + len(new_c):
-                m = m.project_out(
-                    isl.dim_type.out, 1 + len(new_c), w_out - 1 - len(new_c)
-                )
+            e_orig = _embed_isl_set(dom_orig, s_idx, w_orig)
+            m = self.reindex.intersect_domain(e_orig)
+            w_out = m.dim(isl.dim_type.out)
+            k_new = len(new_c)
             m = m.project_out(isl.dim_type.out, 0, 1)
-            for p, nm in enumerate(orig_c):
-                m = m.set_dim_name(isl.dim_type.in_, p, nm)
-            for p, nm in enumerate(new_c):
-                m = m.set_dim_name(isl.dim_type.out, p, nm)
-            # Permute output dimensions from new_c to nest order.
-            if nest != new_c:
+            if w_out - 1 > k_new:
+                m = m.project_out(isl.dim_type.out, k_new, (w_out - 1) - k_new)
+            m = m.project_out(isl.dim_type.in_, 0, 1)
+            if w_orig > len(orig_c):
+                m = m.project_out(isl.dim_type.in_, len(orig_c), w_orig - len(orig_c))
+            for idx, nm in enumerate(orig_c):
+                m = m.set_dim_name(isl.dim_type.in_, idx, nm)
+            for idx, nm in enumerate(new_c):
+                m = m.set_dim_name(isl.dim_type.out, idx, nm)
+            if new_c != nest:
                 m = m.apply_range(_perm_map(new_c, nest))
             dom_nest = m.range().coalesce()
-            p_names = [
-                dom_nest.get_dim_name(isl.dim_type.param, p)
-                for p in range(dom_nest.dim(isl.dim_type.param))
-            ]
-            var_subst: dict[str, LIRExpr] = {}
-            if orig_c:
-                inv_pma = isl.PwMultiAff.from_map(m.reverse())
-                for k, orig_nm in enumerate(orig_c):
-                    pa = inv_pma.get_pw_aff(k)
-                    var_subst[orig_nm] = _isl_pw_aff_to_lir(pa, p_names, nest)
+            inv = m.reverse()
+            for idx, orig_nm in enumerate(orig_c):
+                pa = inv.dim_max(idx)
+                var_subst[orig_nm] = _isl_pw_aff_to_lir(pa, p_names, nest)
         else:
             dom_nest = (
                 _permute_set_dims(dom_orig, orig_c, nest)
-                if nest != orig_c
+                if orig_c != nest
                 else dom_orig
             )
-            var_subst = {nm: LIRVar(nm, I64) for nm in orig_c}
+            for orig_nm, new_nm in zip(orig_c, new_c):
+                if orig_nm != new_nm:
+                    var_subst[orig_nm] = LIRVar(new_nm, I64)
 
-        # Tighten read-only cache fill domains against the source array's bounds
-        # so edge tiles never read out of bounds without inner-loop branches.
-        src_arr = self._cache_fill_src.get(sid)
-        if src_arr is not None:
-            dom_nest = self._tighten_cache_fill_domain(stmt, dom_nest, src_arr)
-
-        refs = _stmt_referenced_arrays(stmt) | self._extra_stmt_refs.get(sid, set())
-        return _ScheduledStmtDesc(
-            stmt=stmt,
-            nest=nest,
-            dom_nest=dom_nest,
-            var_subst=var_subst,
-            referenced_arrays=frozenset(refs),
-        )
-
-    def _tighten_cache_fill_domain(
-        self, stmt: Any, dom_nest: Any, src_arr: str
-    ) -> Any:
-        """Intersect a cache-fill domain with ``0 <= idx < dim`` on ``src_arr``."""
-        import islpy as isl
-
-        from loopty.ir.expr import SUBSCRIPT_TYPES
-
-        raw_axes = self._param_raw_axes.get(src_arr)
-        if raw_axes is None or not isinstance(stmt.expr, SUBSCRIPT_TYPES):
-            return dom_nest
-        raw_idx = stmt.expr.index
-        idx_tuple = raw_idx if isinstance(raw_idx, tuple) else (raw_idx,)
-        if len(idx_tuple) != len(raw_axes):
-            return dom_nest
-
-        # Ensure all declared kernel sizes exist as params in dom_nest's space.
-        cur_params = [
-            dom_nest.get_dim_name(isl.dim_type.param, p)
-            for p in range(dom_nest.dim(isl.dim_type.param))
-        ]
-        missing_params = [sz for sz in self.term.sizes if sz not in cur_params]
-        if missing_params:
-            base_n = dom_nest.dim(isl.dim_type.param)
-            dom_nest = dom_nest.add_dims(isl.dim_type.param, len(missing_params))
-            for off, sz in enumerate(missing_params):
-                dom_nest = dom_nest.set_dim_name(
-                    isl.dim_type.param, base_n + off, sz
-                )
-
-        sp = dom_nest.get_space()
-        local_sp = isl.LocalSpace.from_space(sp)
-        zero_aff = isl.Aff.zero_on_domain(local_sp)
-        guards: list[tuple[Any, Any]] = []
-
-        for idx_expr, dim_expr in zip(idx_tuple, raw_axes, strict=True):
-            idx_aff = _pymbolic_to_isl_aff(idx_expr, sp)
-            dim_aff = _pymbolic_to_isl_aff(dim_expr, sp)
-            if idx_aff is not None and dim_aff is not None:
-                lo_set = idx_aff.ge_set(zero_aff)
-                hi_set = idx_aff.lt_set(dim_aff)
-                dom_nest = dom_nest.intersect(lo_set).intersect(hi_set).coalesce()
-            else:
-                guards.append((idx_expr, dim_expr))
-
-        if guards:
-            self._cache_fill_guards[stmt.id] = guards
-        return dom_nest
-
-    def _try_rewrite_cached_load(
-        self,
-        entries: Sequence[tuple[str, AddressSpace, tuple[str, ...], tuple[Any, ...]]],
-        lowered_indices: Sequence[LIRExpr],
-        elem_ty: LIRType,
-    ) -> LIRLoad | None:
-        """Rewrite a reader's ``LIRLoad`` to its private/shared cache tile."""
-        saved_subst = dict(self._var_subst)
-        try:
-            for wname, wspace, fill_vars, fill_raw_indices in entries:
-                if len(fill_raw_indices) != len(lowered_indices):
-                    continue
-                if len(fill_vars) != len(lowered_indices):
-                    continue
-                # Lower fill_raw_indices with fill_vars = 0 (already in transformed
-                # coordinates, so clear _var_subst) and verify unit coefficient on
-                # each fill_var.
-                self._var_subst = {fv: LIRConst(0, I64) for fv in fill_vars}
-                dummy_prelude: list[LIRStmt] = []
-                ok = True
-                local_indices: list[LIRExpr] = []
-                for ax, (f_idx, fv, l_idx) in enumerate(
-                    zip(fill_raw_indices, fill_vars, lowered_indices, strict=True)
-                ):
-                    try:
-                        base_expr = self._lower_expr(
-                            f_idx, (), dummy_prelude, target_type=I64
-                        )
-                    except Exception:  # noqa: BLE001
-                        ok = False
-                        break
-                    if dummy_prelude:
-                        ok = False
-                        break
-                    # Check coefficient of fv in f_idx by evaluating at fv=1.
-                    self._var_subst[fv] = LIRConst(1, I64)
-                    try:
-                        at_one = self._lower_expr(
-                            f_idx, (), dummy_prelude, target_type=I64
-                        )
-                    except Exception:  # noqa: BLE001
-                        ok = False
-                        break
-                    self._var_subst[fv] = LIRConst(0, I64)
-                    step_expr = _simplify_affine_diff(at_one, base_expr)
-                    if not (
-                        isinstance(step_expr, LIRConst)
-                        and step_expr.dtype.is_int
-                        and int(step_expr.value) in (1, -1)
-                    ):
-                        ok = False
-                        break
-                    diff = _simplify_affine_diff(l_idx, base_expr)
-                    if int(step_expr.value) == -1:
-                        diff = _simplify_arith(LIRUnary("-", diff, I64))
-                    if not (_expr_vars(diff) <= set(self.var_types)):
-                        ok = False
-                        break
-                    local_indices.append(diff)
-                if ok:
-                    return LIRLoad(wname, tuple(local_indices), elem_ty, wspace)
-            return None
-        finally:
-            self._var_subst = saved_subst
-
-    def _emit_leaf(
-        self,
-        desc: _ScheduledStmtDesc,
-        bound_vars: tuple[str, ...],
-        enclosing_dom: Any | None,
-    ) -> tuple[LIRStmt, ...]:
-        import islpy as isl
-
-        stmt = desc.stmt
+        saved_subst = self._var_subst
         saved_vars = dict(self.var_types)
-        saved_subst = dict(self._var_subst)
-        self._cur_stmt_id = stmt.id
-        self._cur_red_pos = 0
-        for v in bound_vars:
-            self.var_types[v] = I64
-        self._var_subst.update(desc.var_subst)
+        self._var_subst = var_subst
+        for nm in nest:
+            self.var_types[nm] = I64
         try:
-            prelude: list[LIRStmt] = []
-            rhs = self._lower_expr(stmt.expr, bound_vars, prelude)
-
-            target_arr = stmt.assignee.array
-            target_ty, target_space = self.buffer_info[target_arr]
-            indices = self._remap_buffer_indices(
-                target_arr, stmt.assignee.indices, bound_vars, prelude
-            )
-            if rhs.dtype.scalar != target_ty.scalar:
-                rhs = LIRCast(rhs, target_ty)
-
-            store = LIRStore(
-                buffer=target_arr,
-                indices=indices,
-                value=rhs,
-                address_space=target_space,
-            )
-            leaf: tuple[LIRStmt, ...] = (*prelude, store)
-
-            if stmt.guard is not None:
-                guard_prelude: list[LIRStmt] = []
-                guard_expr = self._lower_expr(stmt.guard, bound_vars, guard_prelude)
-                leaf = (*guard_prelude, LIRIf(guard_expr, leaf, uniform=False))
-
-            fill_guards = self._cache_fill_guards.get(stmt.id)
-            if fill_guards:
-                fg_conds: list[LIRExpr] = []
-                fg_prelude: list[LIRStmt] = []
-                for idx_raw, dim_raw in fill_guards:
-                    iv = self._lower_expr(
-                        idx_raw, bound_vars, fg_prelude, target_type=I64
-                    )
-                    dv = self._lower_expr(
-                        dim_raw, bound_vars, fg_prelude, target_type=I64
-                    )
-                    fg_conds.append(LIRBinary(">=", iv, LIRConst(0, I64), BOOL))
-                    fg_conds.append(LIRBinary("<", iv, dv, BOOL))
-                fg_expr = _conjoin(fg_conds)
-                if fg_expr is not None:
-                    leaf = (*fg_prelude, LIRIf(fg_expr, leaf, uniform=False))
-
-            # Add any domain constraints not already guaranteed by enclosing loops.
-            dom = desc.dom_nest
-            p_names = [
-                dom.get_dim_name(isl.dim_type.param, p)
-                for p in range(dom.dim(isl.dim_type.param))
-            ]
-            if enclosing_dom is not None:
-                aligned_enc = enclosing_dom.align_params(dom.get_space())
-                aligned_dom = dom.align_params(aligned_enc.get_space())
-                if not aligned_enc.is_subset(aligned_dom):
-                    residual = aligned_dom.gist(aligned_enc)
-                    cond = _isl_set_to_cond(residual, p_names, bound_vars)
-                    if cond is not None:
-                        leaf = (LIRIf(cond, leaf, uniform=False),)
-            else:
-                cond = _isl_set_to_cond(dom, p_names, bound_vars)
-                if cond is not None:
-                    leaf = (LIRIf(cond, leaf, uniform=True),)
-            return leaf
+            body_stmts = self._lower_stmt_body(stmt, active_inames=nest)
         finally:
-            self.var_types = saved_vars
             self._var_subst = saved_subst
+            self.var_types = saved_vars
 
-    def _build_loop_tree(
-        self,
-        items: Sequence[_ScheduledStmtDesc],
-        depth: int,
-        bound_vars: tuple[str, ...],
-        enclosing_dom: Any | None,
-    ) -> tuple[LIRStmt, ...]:
-        import islpy as isl
-
-        out: list[LIRStmt] = []
-        n_items = len(items)
-        idx = 0
-        while idx < n_items:
-            cur = items[idx]
-            if depth >= len(cur.nest):
-                out.extend(self._emit_leaf(cur, bound_vars, enclosing_dom))
-                idx += 1
-                continue
-
-            loop_var = cur.nest[depth]
-            j = idx + 1
-            while (
-                j < n_items
-                and depth < len(items[j].nest)
-                and items[j].nest[depth] == loop_var
-            ):
-                j += 1
-            group = items[idx:j]
-            idx = j
-
-            # Project each statement's domain onto bound_vars + (loop_var,).
-            proj_sets: list[Any] = []
-            for item in group:
-                n_set = item.dom_nest.dim(isl.dim_type.set)
-                tail = n_set - (depth + 1)
-                ps = (
-                    item.dom_nest.project_out(isl.dim_type.set, depth + 1, tail)
-                    if tail > 0
-                    else item.dom_nest
+        bs_list = dom_nest.make_disjoint().coalesce().get_basic_sets()
+        if not bs_list:
+            return []
+        bs = bs_list[0]
+        cur: tuple[LIRStmt, ...] = tuple(body_stmts)
+        for lvl in range(len(nest) - 1, -1, -1):
+            iname = nest[lvl]
+            proj = bs
+            if lvl + 1 < len(nest):
+                proj = proj.project_out(
+                    isl.dim_type.set, lvl + 1, len(nest) - (lvl + 1)
                 )
-                proj_sets.append(ps)
-
-            # Refuse shifted/differing-domain multi-statement fusions in LIR:
-            # compare loop bounds on the common parameter domain so harmless
-            # parameter-only guards (e.g. `k >= 1` on a reduction update paired
-            # with its zero-init) are preserved while shifted loops are refused.
-            if (
-                len(group) > 1
-                and self.reindex is not None
-                and not any(item.stmt.id in self._cache_fill_src for item in group)
-            ):
-                p0 = proj_sets[0]
-                for ps in proj_sets[1:]:
-                    a0 = p0.align_params(ps.get_space())
-                    ap = ps.align_params(a0.get_space())
-                    common_p = a0.params().intersect(ap.params())
-                    if not a0.intersect_params(common_p).is_equal(
-                        ap.intersect_params(common_p)
-                    ):
-                        raise NotImplementedError(
-                            f"Refused shifted/differing-domain fusion on loop "
-                            f"{loop_var!r} in LIR lowering; delegate to loopy "
-                            "so isl.AstBuild emits exact per-statement guards."
-                        )
-
-            union_dom = proj_sets[0]
-            for ps in proj_sets[1:]:
-                union_dom = union_dom.align_params(ps.get_space()).union(
-                    ps.align_params(union_dom.get_space())
-                )
-            union_dom = union_dom.coalesce()
-            if union_dom.is_empty():
-                continue
-
-            # If statements share this loop with differing sub-domains, use convex
-            # hull for shared loop bounds; per-leaf gist() adds exact guards inside.
-            basic_sets = union_dom.make_disjoint().coalesce().get_basic_sets()
-            if len(basic_sets) > 1 and len(group) > 1:
-                basic_sets = [union_dom.convex_hull()]
-
-            for bs in basic_sets:
-                n_param = bs.dim(isl.dim_type.param)
-                p_names = [
-                    bs.get_dim_name(isl.dim_type.param, p) for p in range(n_param)
-                ]
-                level_s_names = [*bound_vars, loop_var]
-
-                # Parameter guard when at top level (depth == 0).
-                outer_guard: LIRExpr | None = None
-                if depth == 0:
-                    param_bs = bs.project_out(isl.dim_type.set, 0, 1)
-                    param_conds: list[LIRExpr] = []
-                    for c in param_bs.get_constraints():
-                        aff = c.get_aff()
-                        if aff.dim(isl.dim_type.div) > 0:
-                            continue
-                        cond = _aff_constraint_to_cond(
-                            aff, c.is_equality(), p_names, ()
-                        )
-                        if cond is not None:
-                            param_conds.append(cond)
-                    outer_guard = _conjoin(param_conds)
-
-                start_expr, stop_expr, extra_guards, min_c, max_c = _extract_dim_bounds(
-                    bs, depth, p_names, level_s_names
-                )
-
-                # Determine which deferred private allocations belong in this loop.
-                group_stmt_ids = {item.stmt.id for item in group}
-                # Partition group at depth+1 to see if any alloc is shared across
-                # multiple child sub-groups (or lives at this exact leaf loop).
-                child_groups: list[set[str]] = []
-                ci = 0
-                while ci < len(group):
-                    if depth + 1 >= len(group[ci].nest):
-                        child_groups.append({group[ci].stmt.id})
-                        ci += 1
-                    else:
-                        cv = group[ci].nest[depth + 1]
-                        cj = ci + 1
-                        while (
-                            cj < len(group)
-                            and depth + 1 < len(group[cj].nest)
-                            and group[cj].nest[depth + 1] == cv
-                        ):
-                            cj += 1
-                        child_groups.append({group[k].stmt.id for k in range(ci, cj)})
-                        ci = cj
-
-                local_allocs: list[LIRStmt] = []
-                for tname, alloc in list(self._deferred_allocs.items()):
-                    if tname in self._emitted_allocs:
-                        continue
-                    users = self._temp_users.get(tname, set())
-                    if users and users <= group_stmt_ids:
-                        # Place here unless completely contained inside one child group.
-                        in_single_child = any(users <= cg for cg in child_groups)
-                        if not in_single_child:
-                            local_allocs.append(alloc)
-                            self._emitted_allocs.add(tname)
-
-                # Recurse inside loop_var.
-                next_enclosing = isl.Set.from_basic_set(bs)
-                if enclosing_dom is not None:
-                    # Intersect with lifted enclosing_dom.
-                    enc_lifted = enclosing_dom.insert_dims(isl.dim_type.set, depth, 1)
-                    enc_lifted = enc_lifted.set_dim_name(
-                        isl.dim_type.set, depth, loop_var
-                    )
-                    enc_lifted = enc_lifted.align_params(next_enclosing.get_space())
-                    next_enclosing = next_enclosing.align_params(
-                        enc_lifted.get_space()
-                    ).intersect(enc_lifted)
-
-                prev_bound = self._loop_bounds.get(loop_var)
-                self._loop_bounds[loop_var] = (min_c, max_c)
-                try:
-                    inner_body = self._build_loop_tree(
-                        group, depth + 1, (*bound_vars, loop_var), next_enclosing
-                    )
-                finally:
-                    if prev_bound is None:
-                        self._loop_bounds.pop(loop_var, None)
-                    else:
-                        self._loop_bounds[loop_var] = prev_bound
-
-                body_stmts: tuple[LIRStmt, ...] = (*local_allocs, *inner_body)
-                guard = _conjoin(extra_guards)
-                if guard is not None:
-                    body_stmts = (LIRIf(guard, body_stmts, uniform=False),)
-
-                tag = self.tags.get(loop_var, "")
-                parallel = tag == "threads" or tag.startswith("g.")
-                trip_upper = (
+            start_e, stop_e, extra_g, min_c, max_c = _extract_dim_bounds(
+                proj, lvl, p_names, nest[: lvl + 1]
+            )
+            inner = cur
+            if extra_g:
+                gc = _conjoin(extra_g)
+                if gc is not None:
+                    inner = (LIRIf(gc, inner, (), uniform=False),)
+            tag = self.tags.get(iname, "")
+            parallel = tag in ("threads", "parallel", "omp")
+            lanes = 4 if tag in ("lanes", "simd", "vectorize", "vec") else 1
+            unroll: int | None = None
+            if tag == "unr":
+                unroll = (
                     (max_c - min_c + 1)
                     if (min_c is not None and max_c is not None and max_c >= min_c)
-                    else _const_trip_upper(start_expr, stop_expr)
+                    else (_const_trip_upper(start_e, stop_e) or 4)
                 )
-                unroll: int | None = None
-                vector_lanes = 1
-                if tag == "unr":
-                    unroll = (
-                        trip_upper if trip_upper is not None and trip_upper > 1 else 4
-                    )
-                elif tag in ("lanes", "omp_simd", "vec", "c_vec"):
-                    vector_lanes = (
-                        trip_upper
-                        if trip_upper is not None and 2 <= trip_upper <= 64
-                        else 4
-                    )
-
-                loop_stmt: LIRStmt = LIRFor(
-                    var=loop_var,
-                    start=start_expr,
-                    stop=stop_expr,
+            elif isinstance(tag, str) and tag.startswith("unroll:"):
+                unroll = int(tag.split(":", 1)[1])
+            cur = (
+                LIRFor(
+                    var=iname,
+                    start=start_e,
+                    stop=stop_e,
                     step=LIRConst(1, I64),
-                    body=body_stmts,
+                    body=inner,
                     parallel=parallel,
                     unroll=unroll,
-                    vector_lanes=vector_lanes,
-                )
-                if outer_guard is not None:
-                    out.append(LIRIf(outer_guard, (loop_stmt,), uniform=True))
-                else:
-                    out.append(loop_stmt)
-
-        return tuple(out)
+                    vector_lanes=lanes,
+                ),
+            )
+        return list(cur)
 
     def lower(self) -> LIRKernel:
-        from loopty.ir.term import ArrType
-
-        params: list[LIRParam] = []
-        param_names: set[str] = set()
-
-        for name, typ in self.term.params:
-            param_names.add(name)
-            if not isinstance(typ, ArrType):
-                self.var_types[name] = LIRType.from_dtype(typ)
-        for sz in self.term.sizes:
-            if sz not in self.var_types:
-                self.var_types[sz] = I64
-
-        for name, typ in self.term.params:
-            if isinstance(typ, ArrType):
-                if any(typ.ragged) or typ.domain is not None:
-                    raise NotImplementedError(
-                        f"Ragged/domain array {name!r} is not yet lowered to LIR"
-                    )
-                elem_ty = LIRType.from_dtype(typ.dtype)
-                shape = tuple(
-                    self._lower_pure_expr(ax, target_type=I64) for ax in typ.axes
-                )
-                readonly = name not in self.written_arrays
-                self.buffer_info[name] = (elem_ty, AddressSpace.GLOBAL)
-                self._param_raw_axes[name] = tuple(typ.axes)
-                params.append(
-                    LIRParam(
-                        name=name,
-                        dtype=elem_ty,
-                        shape=shape,
-                        address_space=AddressSpace.GLOBAL,
-                        readonly=readonly,
-                    )
-                )
-            else:
-                sty = self.var_types[name]
-                params.append(
-                    LIRParam(
-                        name=name,
-                        dtype=sty,
-                        shape=(),
-                        address_space=AddressSpace.PRIVATE,
-                    )
-                )
-
-        for sz in self.term.sizes:
-            if sz not in param_names:
-                params.append(
-                    LIRParam(
-                        name=sz,
-                        dtype=I64,
-                        shape=(),
-                        address_space=AddressSpace.PRIVATE,
-                    )
-                )
-
-        # Build active statement descriptors in scheduled statement order.
-        stmt_by_id = {s.id: s for s in self.term.stmts}
-        scoped_mem = {st.name: st.memory for st in self.term.scoped_temporaries}
-        top_allocs: list[LIRStmt] = []
-
-        # Register read-only input cache windows introduced by Schedule.cache_private
-        # / cache_local (whose array is not in term.temporaries and whose producer
-        # fills live in window.producers).
-        from loopty.ir.expr import (
-            SUBSCRIPT_TYPES,
-            VAR_TYPES,
-        )
-
-        term_temp_names = {tn for tn, _ in self.term.temporaries}
-        extra_window_allocs: list[tuple[str, LIRAlloc, set[str], AddressSpace]] = []
-        for wname, window in self.windows.items():
-            if wname in term_temp_names:
-                continue
-            producers = tuple(getattr(window, "producers", ()) or ())
-            readers = tuple(getattr(window, "readers", ()) or ())
-            if not producers:
-                continue
-            prod0 = producers[0]
-            if not (
-                isinstance(prod0.expr, SUBSCRIPT_TYPES)
-                and isinstance(prod0.expr.aggregate, VAR_TYPES)
-            ):
-                continue
-            src_arr = prod0.expr.aggregate.name
-            if src_arr not in self.buffer_info:
-                continue
-            elem_ty, _ = self.buffer_info[src_arr]
-            extents = getattr(window, "padded_extents", window.extents)
-            shape = tuple(
-                self._lower_pure_expr(ax, target_type=I64) for ax in extents
-            )
-            space = (
-                AddressSpace.SHARED
-                if getattr(window, "scratchpad", False)
-                else AddressSpace.PRIVATE
-            )
-            self.buffer_info[wname] = (elem_ty, space)
-            users = {p.id for p in producers} | {r.id for r in readers}
-            for prod in producers:
-                stmt_by_id[prod.id] = prod
-                self._cache_fill_src[prod.id] = src_arr
-                self._extra_stmt_refs.setdefault(prod.id, set()).add(wname)
-            fill_vars = tuple(
-                v.name
-                for v in prod0.assignee.indices
-                if isinstance(v, VAR_TYPES)
-            )
-            raw_fill_idx = prod0.expr.index
-            fill_idx_tuple = (
-                raw_fill_idx if isinstance(raw_fill_idx, tuple) else (raw_fill_idx,)
-            )
-            for reader in readers:
-                self._extra_stmt_refs.setdefault(reader.id, set()).add(wname)
-                self._cache_reader_map.setdefault((reader.id, src_arr), []).append(
-                    (wname, space, fill_vars, fill_idx_tuple)
-                )
-            alloc = LIRAlloc(
-                name=wname,
-                dtype=elem_ty,
-                shape=shape,
-                address_space=space,
-            )
-            extra_window_allocs.append((wname, alloc, users, space))
-
-        active_descs: list[_ScheduledStmtDesc] = []
+        params, allocs = self._build_params_and_allocs()
+        by_id = {s.id: s for s in self.term.stmts}
+        stmts_out: list[LIRStmt] = list(allocs)
         for sid in self.ordered_stmt_ids:
-            if sid in self.gone or sid not in stmt_by_id:
-                continue
-            active_descs.append(self._extract_stmt_desc(stmt_by_id[sid]))
-
-        # Hard soundness invariant: never drop a producer statement via `gone`
-        # while an active consumer still reads that array without a remaining writer!
-        if self.gone:
-            active_written = {d.stmt.assignee.array for d in active_descs}
-            gone_producers = {
-                stmt_by_id[sid].assignee.array
-                for sid in self.gone
-                if sid in stmt_by_id and not sid.endswith(".zeros")
-            }
-            for desc in active_descs:
-                for arr in sorted(_stmt_read_arrays(desc.stmt)):
-                    if arr in gone_producers and arr not in active_written:
-                        raise ValueError(
-                            f"Refused LIR lowering for {self.term.name!r}: active "
-                            f"statement {desc.stmt.id!r} reads array {arr!r} whose "
-                            "producer was marked gone without substitution "
-                            "(use loopy lowering for Schedule.substitute())."
-                        )
-
-        active_ids = {d.stmt.id for d in active_descs}
-        for wname, alloc, users, space in extra_window_allocs:
-            active_users = users & active_ids
-            if not active_users:
-                continue
-            if space is AddressSpace.PRIVATE:
-                self._deferred_allocs[wname] = alloc
-                self._temp_users[wname] = active_users
-            else:
-                top_allocs.append(alloc)
-
-        # Register temporaries (honoring contracted windows & LCA loop scoping).
-        for temp_name, arr_type in self.term.temporaries:
-            if any(arr_type.ragged) or arr_type.domain is not None:
-                raise NotImplementedError(
-                    f"Ragged/domain temporary {temp_name!r} is not yet lowered to LIR"
-                )
-            users = {
-                d.stmt.id for d in active_descs if temp_name in d.referenced_arrays
-            }
-            if not users:
-                continue  # Dead temporary (e.g. eliminated by substitute).
-            elem_ty = LIRType.from_dtype(arr_type.dtype)
-            window = self.windows.get(temp_name)
-            if window is not None:
-                extents = getattr(window, "padded_extents", window.extents)
-                shape = tuple(
-                    self._lower_pure_expr(ax, target_type=I64) for ax in extents
-                )
-                space = (
-                    AddressSpace.SHARED
-                    if getattr(window, "scratchpad", False)
-                    else AddressSpace.PRIVATE
-                )
-            else:
-                shape = tuple(
-                    self._lower_pure_expr(ax, target_type=I64) for ax in arr_type.axes
-                )
-                space = (
-                    AddressSpace.SHARED
-                    if scoped_mem.get(temp_name) == "local"
-                    else AddressSpace.PRIVATE
-                )
-            self.buffer_info[temp_name] = (elem_ty, space)
-            alloc = LIRAlloc(
-                name=temp_name,
-                dtype=elem_ty,
-                shape=shape,
-                address_space=space,
-            )
-            if space is AddressSpace.PRIVATE:
-                self._deferred_allocs[temp_name] = alloc
-                self._temp_users[temp_name] = users
-            else:
-                top_allocs.append(alloc)
-
-        tree_stmts = self._build_loop_tree(
-            active_descs, depth=0, bound_vars=(), enclosing_dom=None
-        )
-
-        # Private temps whose users span distinct top-level loops go at kernel scope.
-        remaining_allocs = [
-            alloc
-            for tname, alloc in self._deferred_allocs.items()
-            if tname not in self._emitted_allocs
-        ]
-
+            if sid in by_id:
+                stmts_out.extend(self._build_stmt_nest(by_id[sid]))
         return LIRKernel(
             name=self.term.name,
             params=tuple(params),
-            body=(*top_allocs, *remaining_allocs, *tree_stmts),
+            body=tuple(stmts_out),
             return_type=None,
         )
 
@@ -4325,14 +3424,18 @@ def lower_transformed_term_to_lir(
     reduction_splits: Sequence[tuple[str, str, str, int]] = (),
     optimize: bool = True,
 ) -> LIRKernel:
-    """Lower a transformed polyhedral schedule directly to :class:`LIRKernel`.
+    """Lower a lightweight zero-``loopy`` ``LIRScheduleSpec`` to :class:`LIRKernel`.
 
-    Consumes a :class:`~loopty.ir.term.Term` plus its transformed polyhedral
-    coordinate layout, loop nest order, ISL domains, reindexing map, loop tags
-    (parallel/SIMD/unroll), and contracted storage windows — with **zero**
-    ``loopy`` imports.
+    Real transformed :class:`~loopty.schedule.Schedule` objects lower through
+    ``loopy -> LIRTarget`` via :func:`~loopty.backends.lir_lower.lower_schedule_to_lir`.
     """
-    kernel = _TransformedTermLowerer(
+    if windows or gone or sums or reduction_splits:
+        raise NotImplementedError(
+            "Contracted windows, eliminated statements, and reduction splits "
+            "require lowering a Schedule through loopy -> LIRTarget via "
+            "lower_schedule_to_lir(schedule)."
+        )
+    kernel = _MinimalSpecLowerer(
         term,
         layout_coords=layout_coords,
         order=order,
@@ -4342,10 +3445,6 @@ def lower_transformed_term_to_lir(
         origin_coords=origin_coords,
         ordered_stmt_ids=ordered_stmt_ids,
         tags=tags,
-        windows=windows,
-        gone=gone,
-        sums=sums,
-        reduction_splits=reduction_splits,
     ).lower()
     if optimize:
         kernel = optimize_lir(kernel)
@@ -4356,59 +3455,6 @@ def lower_transformed_term_to_lir(
 # Generic LIR AST Passes: Affine Algebra, Full-Tile Specialization, &
 # Register-Accumulator Promotion (ZERO kernel-specific templates!)
 # ---------------------------------------------------------------------------
-
-
-def _pymbolic_to_isl_aff(expr: Any, space: Any) -> Any | None:
-    """Convert a simple affine pymbolic expression into ``isl.Aff`` on ``space``."""
-    import islpy as isl
-
-    from loopty.ir.expr import (
-        ADD_TYPES,
-        PRODUCT_TYPES,
-        VAR_TYPES,
-    )
-
-    ls = isl.LocalSpace.from_space(space)
-    if isinstance(expr, bool):
-        return None
-    if isinstance(expr, int):
-        return isl.Aff.val_on_domain(ls, isl.Val.int_from_si(space.get_ctx(), expr))
-    if isinstance(expr, VAR_TYPES):
-        pos = space.find_dim_by_name(isl.dim_type.set, expr.name)
-        if pos >= 0:
-            return isl.Aff.var_on_domain(ls, isl.dim_type.set, pos)
-        ppos = space.find_dim_by_name(isl.dim_type.param, expr.name)
-        if ppos >= 0:
-            return isl.Aff.var_on_domain(ls, isl.dim_type.param, ppos)
-        return None
-    if isinstance(expr, ADD_TYPES):
-        acc = None
-        for ch in expr.children:
-            sub = _pymbolic_to_isl_aff(ch, space)
-            if sub is None:
-                return None
-            acc = sub if acc is None else acc.add(sub)
-        return acc
-    if isinstance(expr, PRODUCT_TYPES):
-        coeff = 1
-        aff_part = None
-        for ch in expr.children:
-            if isinstance(ch, int) and not isinstance(ch, bool):
-                coeff *= ch
-            else:
-                if aff_part is not None:
-                    return None
-                aff_part = _pymbolic_to_isl_aff(ch, space)
-                if aff_part is None:
-                    return None
-        if aff_part is None:
-            return isl.Aff.val_on_domain(
-                ls, isl.Val.int_from_si(space.get_ctx(), coeff)
-            )
-        if coeff == 1:
-            return aff_part
-        return aff_part.scale_val(isl.Val.int_from_si(space.get_ctx(), coeff))
-    return None
 
 
 def _expr_vars(expr: LIRExpr) -> set[str]:
@@ -4777,7 +3823,7 @@ def _specialize_full_tiles(kernel: LIRKernel) -> LIRKernel:
                     _collect_invar_bounds(s.body, {s.var}, bounds)
                     if bounds:
                         conds = [
-                            LIRBinary(">=", b_expr, LIRConst(cst, I64), BOOL)
+                            LIRBinary(">=", b_expr, LIRConst(cst, b_expr.dtype), BOOL)
                             for b_expr, cst in bounds
                         ]
                         cond = _conjoin(conds)
@@ -5074,11 +4120,13 @@ def _promote_register_accumulators(kernel: LIRKernel) -> LIRKernel:
         pre_allocs: list[LIRStmt] = []
         reg_names: list[list[str]] = []
         cell_indices: list[list[tuple[LIRExpr, ...]]] = []
+        li_dt = li.start.dtype
+        lj_dt = lj.start.dtype
         for r in range(mr):
             row_regs: list[str] = []
             row_idxs: list[tuple[LIRExpr, ...]] = []
             for c in range(nr):
-                env_rc = {li.var: LIRConst(r, I64), lj.var: LIRConst(c, I64)}
+                env_rc = {li.var: LIRConst(r, li_dt), lj.var: LIRConst(c, lj_dt)}
                 idx_rc = tuple(_subst_expr(idx, env_rc) for idx in st_indices)
                 rname = f"__reg_{tag}_{r}_{c}"
                 row_regs.append(rname)
@@ -5110,7 +4158,7 @@ def _promote_register_accumulators(kernel: LIRKernel) -> LIRKernel:
         for l_idx, ld in enumerate(j_loads):
             for c in range(nr):
                 lname = f"__sh_{tag}_{l_idx}_{c}"
-                ld_c = _subst_expr(ld, {lj.var: LIRConst(c, I64)})
+                ld_c = _subst_expr(ld, {lj.var: LIRConst(c, lj_dt)})
                 k_body.append(LIRLet(lname, ld_c, ld.dtype))
                 j_maps[c][ld] = LIRVar(lname, ld.dtype)
 
@@ -5118,7 +4166,7 @@ def _promote_register_accumulators(kernel: LIRKernel) -> LIRKernel:
             row_map: dict[LIRLoad, LIRVar] = {}
             for l_idx, ld in enumerate(i_loads):
                 lname = f"__row_{tag}_{l_idx}_{r}"
-                ld_r = _subst_expr(ld, {li.var: LIRConst(r, I64)})
+                ld_r = _subst_expr(ld, {li.var: LIRConst(r, li_dt)})
                 k_body.append(LIRLet(lname, ld_r, ld.dtype))
                 row_map[ld] = LIRVar(lname, ld.dtype)
 
@@ -5126,7 +4174,7 @@ def _promote_register_accumulators(kernel: LIRKernel) -> LIRKernel:
                 combined_map = {**j_maps[c], **row_map}
                 expr_rc = _replace_loads(contrib, combined_map)
                 expr_rc = _subst_expr(
-                    expr_rc, {li.var: LIRConst(r, I64), lj.var: LIRConst(c, I64)}
+                    expr_rc, {li.var: LIRConst(r, li_dt), lj.var: LIRConst(c, lj_dt)}
                 )
                 k_body.append(
                     LIRStore(
@@ -5898,6 +4946,41 @@ class _CEmitter:
             return f"(({expr.dtype.c_type})({inner}))"
         raise TypeError(f"Unsupported LIRExpr in emit_c: {type(expr).__name__}")
 
+    def _emit_buffer_slice(
+        self,
+        sl: LIRBufferSlice,
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
+        shape = self.buffer_shapes.get(sl.buffer, ())
+        parts: list[str] = []
+        if sl.indices:
+            acc = self._emit_expr(sl.indices[0], pre, pad)
+            for k in range(1, len(sl.indices)):
+                stride_e = (
+                    self._emit_expr(shape[k], pre, pad) if k < len(shape) else "1LL"
+                )
+                idx_e = self._emit_expr(sl.indices[k], pre, pad)
+                acc = f"(({acc}) * ({stride_e}) + ({idx_e}))"
+            for k in range(len(sl.indices), len(shape)):
+                stride_e = self._emit_expr(shape[k], pre, pad)
+                acc = f"(({acc}) * ({stride_e}))"
+            parts.append(acc)
+        if not (
+            isinstance(sl.offset, LIRConst)
+            and sl.offset.dtype.is_int
+            and not isinstance(sl.offset.value, bool)
+            and int(sl.offset.value) == 0
+        ):
+            parts.append(self._emit_expr(sl.offset, pre, pad))
+        if not parts:
+            return sl.buffer
+        flat_off = parts[0] if len(parts) == 1 else f"(({parts[0]}) + ({parts[1]}))"
+        bdt = self.buffer_dtypes.get(sl.buffer)
+        if bdt is not None and bdt.is_complex:
+            flat_off = f"(2LL * ({flat_off}))"
+        return f"({sl.buffer} + ({flat_off}))"
+
     def _emit_block(
         self,
         stmts: Sequence[LIRStmt],
@@ -6252,6 +5335,8 @@ class _CEmitter:
                             formatted_args.extend((f"{a}_re", f"{a}_im"))
                         else:
                             formatted_args.append(a)
+                    elif isinstance(a, LIRBufferSlice):
+                        formatted_args.append(self._emit_buffer_slice(a, call_pre, pad))
                     elif a.dtype.is_complex:
                         are, aim = self._emit_complex_expr(a, call_pre, pad)
                         formatted_args.extend((are, aim))
@@ -6289,6 +5374,15 @@ class _CEmitter:
 
             elif isinstance(stmt, LIRBarrier):
                 out.append(f"{pad}/* lir.barrier({stmt.scope.value}) */")
+
+            elif isinstance(stmt, LIRReturn):
+                if stmt.value is None:
+                    out.append(f"{pad}return;")
+                else:
+                    ret_pre: list[str] = []
+                    ret_c = self._emit_expr(stmt.value, ret_pre, pad)
+                    out.extend(ret_pre)
+                    out.append(f"{pad}return {ret_c};")
 
             else:
                 raise TypeError(f"Unsupported LIRStmt in emit_c: {type(stmt).__name__}")

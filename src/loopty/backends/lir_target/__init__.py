@@ -27,6 +27,16 @@ from loopty.backends.lir_target.compose import (
     lower_loopy_to_lir_unit,
     register_lir_callee,
 )
+from loopty.backends.lir_target.inner_contracts import (
+    EVIDENCE_PROVED_FROM_CALLER,
+    EVIDENCE_RUNTIME_CHECK_EMITTED,
+    CalleeContractSpec,
+    ComposedStageUnit,
+    InnerContractObligation,
+    InnerContractReport,
+    compose_stage_with_contracts,
+    verify_and_instrument_inner_calls,
+)
 from loopty.backends.lir_target.tags import (
     BUILTIN_INTRINSICS,
     IntrinsicSpec,
@@ -44,6 +54,12 @@ from loopty.backends.lir_target.target import LIRTarget
 
 __all__ = [
     "BUILTIN_INTRINSICS",
+    "EVIDENCE_PROVED_FROM_CALLER",
+    "EVIDENCE_RUNTIME_CHECK_EMITTED",
+    "CalleeContractSpec",
+    "ComposedStageUnit",
+    "InnerContractObligation",
+    "InnerContractReport",
     "IntrinsicSpec",
     "LIRASTBuilder",
     "LIRCalleeCallable",
@@ -57,10 +73,12 @@ __all__ = [
     "LooptySimdTag",
     "LooptyUnrollTag",
     "compose_lir_dag",
+    "compose_stage_with_contracts",
     "lower_affine_regions_via_loopy",
     "lower_loopy_to_lir",
     "lower_loopy_to_lir_unit",
     "make_mangle_info",
     "register_lir_callee",
     "register_loopty_intrinsics",
+    "verify_and_instrument_inner_calls",
 ]
