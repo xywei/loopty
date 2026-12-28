@@ -51,8 +51,9 @@ def _with_auto_offsets(kernel: Any, lowering: Any) -> Any:
 
 def _value_deps(expr: Any, promoted: set[str]) -> set[str]:
     """Variable names in ``expr`` whose element/scalar dtype drives its value."""
-    import pymbolic.primitives as prim
     from loopy.symbolic import CombineMapper
+
+    from loopty.ir.expr import VAR_TYPES
 
     class _Mapper(CombineMapper):
         def __init__(self) -> None:
@@ -71,7 +72,7 @@ def _value_deps(expr: Any, promoted: set[str]) -> set[str]:
             return {node.name} if node.name in promoted else set()
 
         def map_subscript(self, node: Any) -> set[str]:
-            if isinstance(node.aggregate, prim.Variable):
+            if isinstance(node.aggregate, VAR_TYPES):
                 return (
                     {node.aggregate.name}
                     if node.aggregate.name in promoted

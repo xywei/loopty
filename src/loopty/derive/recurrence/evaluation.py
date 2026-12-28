@@ -45,6 +45,18 @@ if TYPE_CHECKING:
     from loopty.ir.term import Stmt
 
 
+def _lanky_Subscript(aggregate: Any, index: Any) -> Any:
+    from lanky.ir import Subscript
+
+    return Subscript(aggregate, index)
+
+
+def _lanky_FloorDiv(numerator: Any, denominator: Any) -> Any:
+    from lanky.ir import FloorDiv
+
+    return FloorDiv(numerator, denominator)
+
+
 # ---------------------------------------------------------------------------
 # 1. Derivation.horner(target, axis, *, verify="cas")
 # ---------------------------------------------------------------------------
@@ -58,7 +70,6 @@ def apply_horner(
     verify: Literal["cas", "lean"] = "cas",
 ) -> Derivation:
     """Lower ``sum_{d=0}^{p-1} c_d * x**d`` into Horner's rule."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
@@ -97,7 +108,7 @@ def apply_horner(
     rev_idx = _sub(_sub(p_expr, 1), Var(t_name))
     coeff_rev = _substitute_var(coeff_expr, axis_name, rev_idx)
 
-    acc_ref = prim.Subscript(Var(acc_name), 0)
+    acc_ref = _lanky_Subscript(Var(acc_name), 0)
     acc_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
     acc_scoped = ScopedTemp(
         name=acc_name, typ=acc_type, scope=outer_inames, memory="private"
@@ -213,7 +224,6 @@ def apply_estrin(
     verify: Literal["cas", "lean"] = "cas",
 ) -> Derivation:
     """Lower ``sum_{d=0}^{p-1} c_d * x**d`` into Estrin's binary-tree ILP scheme."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
@@ -296,7 +306,7 @@ def apply_estrin(
                         )
                     )
                     step_seq += 1
-                    x_pow_expr = prim.Subscript(Var(xp_name), 0)
+                    x_pow_expr = _lanky_Subscript(Var(xp_name), 0)
 
                 n_pairs = len(level_exprs) // 2
                 for j in range(n_pairs):
@@ -323,7 +333,7 @@ def apply_estrin(
                         )
                     )
                     step_seq += 1
-                    next_exprs.append(prim.Subscript(Var(node_name), 0))
+                    next_exprs.append(_lanky_Subscript(Var(node_name), 0))
                 if len(level_exprs) % 2 == 1:
                     next_exprs.append(level_exprs[-1])
                 level_exprs = next_exprs
@@ -356,11 +366,11 @@ def apply_estrin(
             extra_temps.append((nm, s_type))
             extra_scoped.append(ScopedTemp(nm, s_type, outer_inames, "private"))
 
-        acc_ref = prim.Subscript(Var(acc_name), 0)
-        x2_ref = prim.Subscript(Var(x2_name), 0)
-        x4_ref = prim.Subscript(Var(x4_name), 0)
+        acc_ref = _lanky_Subscript(Var(acc_name), 0)
+        x2_ref = _lanky_Subscript(Var(x2_name), 0)
+        x4_ref = _lanky_Subscript(Var(x4_name), 0)
 
-        n_full_expr = prim.FloorDiv(p_expr, 4)
+        n_full_expr = _lanky_FloorDiv(p_expr, 4)
         rem_cnt_expr = _sub(p_expr, _mul(4, n_full_expr))
         rem_dom = _extend_domain_with_axis(outer_dom, rem_iname, 0, rem_cnt_expr)
         blk_dom = _extend_domain_with_axis(outer_dom, blk_iname, 0, n_full_expr)
@@ -525,7 +535,6 @@ def apply_paterson_stockmeyer(
     verify: Literal["cas", "lean"] = "cas",
 ) -> Derivation:
     """Lower ``sum_{d=0}^{p-1} c_d * x**d`` via Paterson-Stockmeyer O(sqrt(p))."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
@@ -596,14 +605,14 @@ def apply_paterson_stockmeyer(
         ScopedTemp(blk_name, s_type, outer_inames, "private"),
     )
 
-    acc_ref = prim.Subscript(Var(acc_name), 0)
-    blk_ref = prim.Subscript(Var(blk_name), 0)
+    acc_ref = _lanky_Subscript(Var(acc_name), 0)
+    blk_ref = _lanky_Subscript(Var(blk_name), 0)
 
     # Baby steps: xp[0] = 1, xp[j] = xp[j - 1] * x for j = 1..m
     baby_dom = _extend_domain_with_axis(outer_dom, j_baby, 1, m + 1)
 
     # Giant steps: n_full = p // m, rem = p - m * n_full
-    n_full_expr = prim.FloorDiv(p_expr, m) if p_const is None else (p_const // m)
+    n_full_expr = _lanky_FloorDiv(p_expr, m) if p_const is None else (p_const // m)
     rem_expr = _sub(p_expr, _mul(m, n_full_expr)) if p_const is None else (p_const % m)
 
     rem_dom = _extend_domain_with_axis(outer_dom, r_iname, 0, rem_expr)
@@ -633,7 +642,7 @@ def apply_paterson_stockmeyer(
             inames=(*outer_inames, j_baby),
             domain=baby_dom,
             assignee=Access(xp_name, (Var(j_baby),)),
-            expr=_mul(prim.Subscript(Var(xp_name), _sub(Var(j_baby), 1)), x_expr),
+            expr=_mul(_lanky_Subscript(Var(xp_name), _sub(Var(j_baby), 1)), x_expr),
             kind="assign",
             guard=None,
             where=stmt.where,
@@ -660,7 +669,7 @@ def apply_paterson_stockmeyer(
                 assignee=Access(acc_name, (0,)),
                 expr=_add(
                     acc_ref,
-                    _mul(c_rem, prim.Subscript(Var(xp_name), Var(r_iname))),
+                    _mul(c_rem, _lanky_Subscript(Var(xp_name), Var(r_iname))),
                 ),
                 kind="assign",
                 guard=None,
@@ -689,7 +698,7 @@ def apply_paterson_stockmeyer(
                     assignee=Access(blk_name, (0,)),
                     expr=_add(
                         blk_ref,
-                        _mul(c_giant, prim.Subscript(Var(xp_name), Var(j_inner))),
+                        _mul(c_giant, _lanky_Subscript(Var(xp_name), Var(j_inner))),
                     ),
                     kind="assign",
                     guard=None,
@@ -702,7 +711,7 @@ def apply_paterson_stockmeyer(
                     domain=g_dom,
                     assignee=Access(acc_name, (0,)),
                     expr=_add(
-                        _mul(acc_ref, prim.Subscript(Var(xp_name), m)),
+                        _mul(acc_ref, _lanky_Subscript(Var(xp_name), m)),
                         blk_ref,
                     ),
                     kind="assign",
@@ -790,7 +799,6 @@ def apply_clenshaw(
     :meth:`Schedule.ring_buffer(..., mode="registers")` to collapse storage to
     3 scalar shift registers with zero basis materialization.
     """
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
@@ -854,7 +862,7 @@ def apply_clenshaw(
 
     def _buf_ref(bname: str, t_val: Any) -> Any:
         idx_t = _buf_idx(t_val)
-        return prim.Subscript(Var(bname), idx_t if len(idx_t) > 1 else idx_t[0])
+        return _lanky_Subscript(Var(bname), idx_t if len(idx_t) > 1 else idx_t[0])
 
     buf_type = ArrType(
         axes=(*outer_extents, p_expr),
@@ -886,9 +894,9 @@ def apply_clenshaw(
         sphi_name = _fresh_name("s_phi", taken)
         twoc_name = _fresh_name("two_c", taken)
         s_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
-        cphi_ref = prim.Subscript(Var(cphi_name), 0)
-        sphi_ref = prim.Subscript(Var(sphi_name), 0)
-        twoc_ref = prim.Subscript(Var(twoc_name), 0)
+        cphi_ref = _lanky_Subscript(Var(cphi_name), 0)
+        sphi_ref = _lanky_Subscript(Var(sphi_name), 0)
+        twoc_ref = _lanky_Subscript(Var(twoc_name), 0)
 
         extra_temps.extend([(cphi_name, s_type), (twoc_name, s_type)])
         extra_scoped.extend(

@@ -127,6 +127,16 @@ def _plain_expr(expr: Any) -> Any:
     """Convert an index/size expression to plain pymbolic nodes with zero ``loopy``."""
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        FLOORDIV_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
+
     if isinstance(expr, bool | int | float):
         return expr
     cls_name = type(expr).__name__
@@ -136,29 +146,29 @@ def _plain_expr(expr: Any) -> Any:
         return expr.value
     if type(expr) is prim.Variable:
         return expr
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return prim.Variable(expr.name)
-    if isinstance(expr, prim.Sum) or (
+    if isinstance(expr, ADD_TYPES) or (
         hasattr(expr, "children") and cls_name in ("Sum", "Add")
     ):
         return prim.Sum(tuple(_plain_expr(c) for c in expr.children))
-    if isinstance(expr, prim.Product) or (
+    if isinstance(expr, PRODUCT_TYPES) or (
         hasattr(expr, "children") and cls_name in ("Product", "Mul", "ExplicitProduct")
     ):
         return prim.Product(tuple(_plain_expr(c) for c in expr.children))
-    if isinstance(expr, prim.FloorDiv):
+    if isinstance(expr, FLOORDIV_TYPES):
         return prim.FloorDiv(
             _plain_expr(expr.numerator), _plain_expr(expr.denominator)
         )
-    if isinstance(expr, prim.Remainder):
+    if isinstance(expr, REMAINDER_TYPES):
         return prim.Remainder(
             _plain_expr(expr.numerator), _plain_expr(expr.denominator)
         )
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         return prim.Quotient(
             _plain_expr(expr.numerator), _plain_expr(expr.denominator)
         )
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         idx_part = (
             tuple(_plain_expr(i) for i in expr.index)
             if isinstance(expr.index, tuple)

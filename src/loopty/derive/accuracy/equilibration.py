@@ -147,9 +147,8 @@ def _divided(
 
 def _refuse_reads_left(term: Any, table: str, step: str) -> None:
     """Refuse ``term`` where it still reads ``table``, and say in what."""
-    import pymbolic.primitives as prim
-
     from loopty.derive._core import DerivationRefusal
+    from loopty.ir.expr import VAR_TYPES
     from loopty.ir.trace import _nodes
 
     for st in term.stmts:
@@ -159,7 +158,7 @@ def _refuse_reads_left(term: Any, table: str, step: str) -> None:
             ("a statement", (st.expr, *st.lets)),
         ):
             if any(
-                isinstance(node, prim.Variable) and node.name == table
+                isinstance(node, VAR_TYPES) and node.name == table
                 for part in parts
                 if part is not None
                 for node in _nodes(part)
@@ -1111,8 +1110,11 @@ def equilibrate(
             "equilibrate() requires a kernel with a 2D constant Table, "
             "`matrix=A`, or `pair=(B, A)`"
         )
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.table import Table, table
 
     term, origin = _resolve_term(kernel_or_term)
@@ -1180,8 +1182,8 @@ def equilibrate(
 
     def _is_target_table_read(node: Any) -> bool:
         return (
-            isinstance(node, prim.Subscript)
-            and isinstance(node.aggregate, prim.Variable)
+            isinstance(node, SUBSCRIPT_TYPES)
+            and isinstance(node.aggregate, VAR_TYPES)
             and node.aggregate.name == tbl_name
             and isinstance(node.index, tuple)
             and len(node.index) == 2
@@ -1200,7 +1202,7 @@ def equilibrate(
             if row_s_name is not None:
                 res_expr = _make_mul(_make_sub(row_s_name, idx0), res_expr)
             return res_expr
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             tbl_pos = next(
                 (i for i, ch in enumerate(node.children) if _is_target_table_read(ch)),
                 None,
@@ -1209,7 +1211,7 @@ def equilibrate(
                 rewrote_reads += 1
                 other = _rewrite_expr(node.children[1 - tbl_pos])
                 tbl_child = node.children[tbl_pos]
-                assert isinstance(tbl_child, prim.Subscript)
+                assert isinstance(tbl_child, SUBSCRIPT_TYPES)
                 assert isinstance(tbl_child.index, tuple) and len(tbl_child.index) == 2
                 idx0, idx1 = tbl_child.index
                 eq_read = _make_sub(eq_tbl_name, (idx0, idx1))

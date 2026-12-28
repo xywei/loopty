@@ -18,17 +18,22 @@ from typing import Any
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.prelude import FinType, Refined, SumType
 from lanky.terms import (
     Subscript,
     Sum,
     SymbolicBoolError,
-    SymbolicMixin,
     Var,
     _untraced,
     render,
     structurally_equal,
+)
+
+from loopty.ir.expr import (
+    COMPARISON_TYPES,
+    LOGICAL_NOT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
 )
 
 try:
@@ -47,6 +52,25 @@ from loopty.ir.bytecode import (
 from loopty.ir.description import describe, description_of
 from loopty.ir.description import fast_init_args as init_args
 from loopty.ir.domain import Polyhedron, Union, index_domain
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+)
+from loopty.ir.expr import (
+    Chosen as Chosen,
+)
+from loopty.ir.expr import (
+    Masked as Masked,
+)
+from loopty.ir.expr import (
+    Select as Select,
+)
 from loopty.ir.flow import (
     NonAffine,
     access_relation,
@@ -981,8 +1005,8 @@ class Tracer:
     def row_length(self, bound: Any) -> Any:
         """``val.dom[r].size`` of a ragged row: the parameter its loop runs to."""
         if not (
-            isinstance(bound, prim.Subscript)
-            and isinstance(bound.aggregate, prim.Variable)
+            isinstance(bound, SUBSCRIPT_TYPES)
+            and isinstance(bound.aggregate, VAR_TYPES)
         ):
             return bound
         families = {
@@ -990,14 +1014,14 @@ class Tracer:
             for typ in self.array_types.values()
             if typ.domain is None
             for axis, ragged in zip(typ.axes, typ.ragged, strict=True)
-            if ragged and isinstance(axis, prim.Variable)
+            if ragged and isinstance(axis, VAR_TYPES)
         }
         if bound.aggregate.name not in families:
             return bound
         name = self.reflections.symbol(bound)
         self.lengths.add(name)
         row = bound.index[0] if isinstance(bound.index, tuple) else bound.index
-        if isinstance(row, prim.Variable) and row.name in self.inames:
+        if isinstance(row, VAR_TYPES) and row.name in self.inames:
             self.integers.add(name)
         return Var(name)
 
@@ -1226,7 +1250,7 @@ class Tracer:
         if value:
             return condition
         if (
-            isinstance(condition, prim.Comparison)
+            isinstance(condition, COMPARISON_TYPES)
             and condition.operator == "=="
             and _integral(condition, self)
         ):
@@ -1256,7 +1280,9 @@ class Tracer:
             return None
         if len(terms) == 1:
             return terms[0]
-        return prim.LogicalAnd(tuple(terms))
+        from lanky.ir import LogicalAnd
+
+        return LogicalAnd(tuple(terms))
 
     def path_guard(self) -> Any:
         """The path condition of what the body records now, or ``None``."""
@@ -1446,7 +1472,7 @@ class Tracer:
                 found.append(entry[1])
             if isinstance(node, tuple | list):
                 stack.extend(reversed(node))
-            elif isinstance(node, prim.ExpressionNode):
+            elif isinstance(node, EXPR_NODE_TYPES):
                 stack.extend(reversed(init_args(node)))
         return tuple(dict.fromkeys(found))
 
@@ -1580,7 +1606,7 @@ class Tracer:
                         )
                     if index is not None and index in self.in_sums:
                         raise TraceError(self._unjoined_message(index, stmt))
-            if isinstance(node, prim.ExpressionNode):
+            if isinstance(node, EXPR_NODE_TYPES):
                 for arg in init_args(node):
                     visit(arg, bound)
             elif isinstance(node, tuple | list):
@@ -2219,35 +2245,17 @@ MAX_RUNS = 256
 MAX_ASKS = 10_000
 
 
-class Select(prim.If):
-    """A value two paths choose between: ``a if c else b``, as the term says it."""
-
-    def __str__(self) -> str:
-        return (
-            f"({_shown(self.then)} if {_shown(self.condition)} else "
-            f"{_shown(self.else_)})"
-        )
-
-
-class Masked(Select):
-    """A sum's term where a part of its generator's ``if`` clause holds, else zero."""
-
-
-class Chosen(SymbolicMixin, Select):
-    """A select a body wrote, :func:`loopty.math.where`, as a term like any other."""
-
-
 #: The arithmetic a select goes inside of, so that it chooses between the
 #: smallest parts that differ: ``vn * (a if c else b)``. Not a read, whose
 #: indices isl has to read, and not a sum, whose domain is its own.
 _SELECT_INSIDE = (
-    prim.Sum,
-    prim.Product,
-    prim.Quotient,
-    prim.FloorDiv,
-    prim.Remainder,
-    prim.Power,
-    prim.Call,
+    ADD_TYPES
+    | PRODUCT_TYPES
+    | QUOTIENT_TYPES
+    | FLOORDIV_TYPES
+    | REMAINDER_TYPES
+    | POWER_TYPES
+    | CALL_TYPES
 )
 
 
@@ -2370,7 +2378,7 @@ def _unmasked(body: Any) -> Any:
 def _variable_names(expr: Any) -> frozenset[str]:
     """The names of the variables ``expr`` mentions, its arrays' included."""
     return frozenset(
-        node.name for node in _nodes(expr) if isinstance(node, prim.Variable)
+        node.name for node in _nodes(expr) if isinstance(node, VAR_TYPES)
     )
 
 
@@ -2419,7 +2427,7 @@ def _same(one: Any, other: Any) -> bool:
             and _same(one.loop_domain, other.loop_domain)
             and _same(one.body, other.body)
         )
-    if isinstance(one, prim.ExpressionNode) or isinstance(other, prim.ExpressionNode):
+    if isinstance(one, EXPR_NODE_TYPES) or isinstance(other, EXPR_NODE_TYPES):
         return type(one) is type(other) and _same(init_args(one), init_args(other))
     if isinstance(one, tuple | list) or isinstance(other, tuple | list):
         return (
@@ -2470,7 +2478,9 @@ _COMPLEMENT = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "==
 
 def _integral(condition: Any, tracer: Tracer) -> bool:
     """Whether a comparison is of integers isl states: of its sides with ``<``."""
-    probe = prim.Comparison(condition.left, "<", condition.right)
+    from lanky.ir import Comparison
+
+    probe = Comparison(condition.left, "<", condition.right)
     return all(text for _part, text, _why in _conjuncts(probe, tracer, ()))
 
 
@@ -2478,9 +2488,9 @@ def _negation(condition: Any, tracer: Tracer) -> Any:
     """``not condition``, as a guard says it."""
     from lanky.terms import Comparison, LogicalNot
 
-    if isinstance(condition, prim.LogicalNot):
+    if isinstance(condition, LOGICAL_NOT_TYPES):
         return condition.child
-    if isinstance(condition, prim.Comparison):
+    if isinstance(condition, COMPARISON_TYPES):
         if _integral(condition, tracer):
             return Comparison(
                 condition.left, _COMPLEMENT[condition.operator], condition.right
@@ -2679,7 +2689,7 @@ def _axis_size(axis: Any) -> Any:
     """The size term of one written axis (``Fin[n]``, an int, or a term)."""
     if isinstance(axis, FinType):
         return axis.bound
-    if isinstance(axis, int | prim.ExpressionNode):
+    if isinstance(axis, int | EXPR_NODE_TYPES):
         return axis
     bound = getattr(axis, "bound", None)
     if bound is not None:
@@ -2715,7 +2725,7 @@ def _normalize_dim(expr: Any) -> Any:
         if new_bound is not expr.bound:
             return type(expr)(new_bound)
         return expr
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new_args = tuple(
             tuple(_normalize_dim(item) for item in arg)
@@ -2832,7 +2842,7 @@ def array_type(
             ragged.append(True)
             continue
         size = _normalize_dim(_axis_size(axis))
-        if not isinstance(size, int | np.integer | prim.ExpressionNode):
+        if not isinstance(size, int | np.integer | EXPR_NODE_TYPES):
             at = f" of {name}" if name else ""
             builtin = _builtin_name(size)
             if builtin is not None:
@@ -2850,7 +2860,7 @@ def array_type(
                 "the file defines or imports) as that meaning. Rename the size"
             )
         axes_list.append(size)
-        named = isinstance(size, prim.Variable) and size.name in parameters
+        named = isinstance(size, VAR_TYPES) and size.name in parameters
         counts = parameters.get(size.name) if named else None
         ragged.append(
             bool(position >= 1 and named and isinstance(counts, ArrSpec))
@@ -2923,15 +2933,25 @@ def _difference_operator(name: str) -> Callable[[Any, Any], Any]:
     def operation(self: Any, other: Any) -> Any:
         inside = getattr(_SUBTRACTING, "depth", 0)
         if inside and name == "__sub__" and isinstance(other, bool | np.generic):
-            from lanky.terms import Product
+            from lanky.ir import Product
 
             return Difference((self, Product((-1, other))))
         if inside and isinstance(other, bool | np.bool_):
             _refuse_bool_operand(name, self, other, sys._getframe(1))
+        if inside:
+            from lanky.ir import Product, Term, as_term
+
+            converted = as_term(other)
+            if isinstance(converted, Term | int | float | complex | np.generic):
+                if name == "__sub__":
+                    if isinstance(converted, int | float | complex):
+                        return Difference((self, -converted))
+                    return Difference((self, Product((-1, converted))))
+                return Difference((converted, Product((-1, self))))
         result = _SUBTRACTION_OWN[name](self, other)
         if (
             inside
-            and isinstance(result, prim.Sum)
+            and isinstance(result, ADD_TYPES)
             and not isinstance(result, Difference)
         ):
             return Difference(tuple(result.children))
@@ -2960,13 +2980,12 @@ def _refuse_bool_operand(name: str, term: Any, truth: Any, frame: Any) -> None:
 
 
 def _written_operator(name: str) -> Callable[..., Any]:
-    """Retain a written product by -1 and diagnose literal bool operands."""
-    from lanky.terms import Product
+    """Retain written binary grouping (+, *), explicit -1 product, and refuse bools."""
+    from lanky.ir import Add, Product, Term, as_term
 
     def operation(self: Any, *operands: Any) -> Any:
         if getattr(_SUBTRACTING, "depth", 0):
             if name == "__neg__":
-                # Pymbolic implements unary minus by calling __rmul__(-1).
                 return Product((-1, self))
             (other,) = operands
             if isinstance(other, bool | np.bool_):
@@ -2974,6 +2993,21 @@ def _written_operator(name: str) -> Callable[..., Any]:
             if "mul" in name and isinstance(other, int | np.integer) and other == -1:
                 children = (other, self) if name == "__rmul__" else (self, other)
                 return ExplicitProduct(children)
+            # Preserve exact written binary grouping inside traced bodies:
+            # IEEE-754 arithmetic is non-associative, and loop-invariant
+            # hoisting as well as nested ``let(...)`` depend on written
+            # subexpressions remaining intact instead of flattening into n-ary
+            # Add/Product nodes.
+            converted = as_term(other)
+            if isinstance(converted, Term | int | float | complex | np.generic):
+                if name == "__add__":
+                    return Add((self, converted))
+                if name == "__radd__":
+                    return Add((converted, self))
+                if name == "__mul__":
+                    return Product((self, converted))
+                if name == "__rmul__":
+                    return Product((converted, self))
         return _SUBTRACTION_OWN[name](self, *operands)
 
     return operation
@@ -3191,7 +3225,7 @@ def _refuse_numpy_choice(frame: Any, prop: Any, tracer: Tracer) -> None:
     name = getattr(called, "__name__", repr(called))
     choice = _NUMPY_CHOICES.get(called)
     operands = (
-        (prop.left, prop.right) if isinstance(prop, prim.Comparison) else ()
+        (prop.left, prop.right) if isinstance(prop, COMPARISON_TYPES) else ()
     )
     if choice is not None and len(operands) == 2:
         promotion = Promotion.of_sorts({**tracer.params, **tracer.array_types})
@@ -3370,7 +3404,7 @@ def _explicit_dim_names(expr: Any) -> frozenset[str]:
                 walk(bbound)
             for cond in node.constraints:
                 walk(cond)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 walk(arg)
         elif isinstance(node, tuple | list):
@@ -3382,23 +3416,25 @@ def _explicit_dim_names(expr: Any) -> frozenset[str]:
 
 
 def _plain_size_expr(expr: Any) -> Any:
-    """Rebuild an affine size expression out of plain pymbolic nodes."""
+    """Rebuild an affine size expression out of plain lanky.ir nodes."""
+    from lanky.ir import Add, FloorDiv, Product, Remainder, Var
+
     if isinstance(expr, int) and not isinstance(expr, bool):
         return expr
     if isinstance(expr, np.integer) and not isinstance(expr, bool | np.bool_):
         return int(expr)
-    if isinstance(expr, prim.Variable):
-        return prim.Variable(expr.name)
-    if isinstance(expr, prim.Sum):
-        return prim.Sum(tuple(_plain_size_expr(c) for c in expr.children))
-    if isinstance(expr, prim.Product):
-        return prim.Product(tuple(_plain_size_expr(c) for c in expr.children))
-    if isinstance(expr, prim.FloorDiv):
-        return prim.FloorDiv(
+    if isinstance(expr, Var | VAR_TYPES):
+        return Var(expr.name)
+    if isinstance(expr, ADD_TYPES):
+        return Add(tuple(_plain_size_expr(c) for c in expr.children))
+    if isinstance(expr, PRODUCT_TYPES):
+        return Product(tuple(_plain_size_expr(c) for c in expr.children))
+    if isinstance(expr, FLOORDIV_TYPES):
+        return FloorDiv(
             _plain_size_expr(expr.numerator), _plain_size_expr(expr.denominator)
         )
-    if isinstance(expr, prim.Remainder):
-        return prim.Remainder(
+    if isinstance(expr, REMAINDER_TYPES):
+        return Remainder(
             _plain_size_expr(expr.numerator), _plain_size_expr(expr.denominator)
         )
     return expr
@@ -3406,14 +3442,16 @@ def _plain_size_expr(expr: Any) -> Any:
 
 def _proposition_of(annotation: Any) -> Any:
     """The postcondition carried by a return annotation, or ``None``."""
+    from lanky.ir import LogicalAnd
+
     if annotation is None:
         return None
     if isinstance(annotation, Refined):
         props = tuple(annotation.props)
         if not props:
             return None
-        return props[0] if len(props) == 1 else prim.LogicalAnd(props)
-    if isinstance(annotation, prim.ExpressionNode):
+        return props[0] if len(props) == 1 else LogicalAnd(props)
+    if isinstance(annotation, EXPR_NODE_TYPES):
         return annotation
     return None
 

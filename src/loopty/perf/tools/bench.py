@@ -94,13 +94,12 @@ def _extract_ragged_row_counts(
 def _build_ragged_param_map(
     term: Any, counts_map: Mapping[str, np.ndarray]
 ) -> dict[str, tuple[str, np.ndarray]]:
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import SUBSCRIPT_TYPES
     from loopty.ir.term import count_param_names
 
     result: dict[str, tuple[str, np.ndarray]] = {}
     for param_name, expr in getattr(term, "reflected", ()):
-        if isinstance(expr, prim.Subscript):
+        if isinstance(expr, SUBSCRIPT_TYPES):
             agg = getattr(expr.aggregate, "name", None)
             iname = getattr(expr.index, "name", None)
             if agg in counts_map and isinstance(iname, str):
@@ -209,9 +208,18 @@ def _expr_flops(
     dtypes: Mapping[str, np.dtype],
 ) -> tuple[int, bool, bool]:
     """Return ``(total_flops, is_complex, is_inexact)`` for ``expr``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Add, Product
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        IF_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, ExplicitProduct, Reduction
     from loopty.ir.trace import Masked
 
@@ -223,17 +231,17 @@ def _expr_flops(
         return 0, True, True
     if isinstance(expr, Access):
         return 0, *_dtype_flags(dtypes.get(expr.array))
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         agg = getattr(expr.aggregate, "name", None)
         return 0, *_dtype_flags(dtypes.get(agg) if agg is not None else None)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return 0, *_dtype_flags(dtypes.get(expr.name))
     if isinstance(expr, Reduction):
         red_count = _domain_cardinality(expr.domain, sizes, ragged_params)
         bf, bc, bi = _expr_flops(expr.body, red_count, sizes, ragged_params, dtypes)
         return bf + (red_count * (2 if bc else 1) if bi else 0), bc, bi
-    if isinstance(expr, prim.Sum | Add | prim.Product | Product):
-        is_mul = isinstance(expr, prim.Product | Product)
+    if isinstance(expr, ADD_TYPES | Add | PRODUCT_TYPES | Product):
+        is_mul = isinstance(expr, PRODUCT_TYPES | Product)
         children = list(expr.children)
         if (
             is_mul
@@ -258,7 +266,7 @@ def _expr_flops(
                 ops += 2 if (cur_c and cc) else 1
             cur_c = cur_c or cc
         return total + outer_count * ops, cur_c, True
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         nf, nc, _ = _expr_flops(
             expr.numerator, outer_count, sizes, ragged_params, dtypes
         )
@@ -267,7 +275,7 @@ def _expr_flops(
         )
         is_c = nc or dc
         return nf + df + outer_count * (11 if is_c else 1), is_c, True
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         bf, bc, bi = _expr_flops(expr.base, outer_count, sizes, ragged_params, dtypes)
         ef, ec, ei = _expr_flops(
             expr.exponent, outer_count, sizes, ragged_params, dtypes
@@ -282,11 +290,11 @@ def _expr_flops(
         return bf + ef + outer_count * cost, is_c, is_i
     if isinstance(expr, Masked):
         return _expr_flops(expr.then, outer_count, sizes, ragged_params, dtypes)
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         tf, tc, ti = _expr_flops(expr.then, outer_count, sizes, ragged_params, dtypes)
         ef, ec, ei = _expr_flops(expr.else_, outer_count, sizes, ragged_params, dtypes)
         return max(tf, ef), tc or ec, ti or ei
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         base_fn = (
             getattr(expr.function, "name", str(expr.function))
             .rsplit(".", 1)[-1]

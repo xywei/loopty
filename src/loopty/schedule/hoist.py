@@ -15,6 +15,18 @@ from loopy.symbolic import Reduction as LoopyReduction
 from loopy.symbolic import TypeCast, get_dependencies
 
 from loopty.backends.lower import walk
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.verify.named import as_isl, as_isl_set, slab
 
 __all__ = ["LeftInside", "hoist_invariants", "left_inside"]
@@ -123,7 +135,7 @@ def _is_invariant_syntax(expr: Any, bound: frozenset[str], substs: Any) -> bool:
     return not any(
         isinstance(node, LoopyReduction)
         or (
-            isinstance(node, prim.Call)
+            isinstance(node, CALL_TYPES)
             and getattr(node.function, "name", None) in substs
         )
         for node in walk(expr)
@@ -142,7 +154,7 @@ def _may_hoist(expr: Any, substs: Any) -> bool:
             return _inside(node.expr, bound | set(node.inames))
         if _computes(node) and _is_invariant_syntax(node, bound, substs):
             return True
-        if isinstance(node, prim.Sum | prim.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             children = node.children
             count = 0
             while count < len(children) and _is_invariant_syntax(
@@ -154,15 +166,15 @@ def _may_hoist(expr: Any, substs: Any) -> bool:
         return _descend(node, lambda c: _inside(c, bound))
 
     def _descend(node: Any, fn: Callable[[Any], bool]) -> bool:
-        if isinstance(node, prim.Sum | prim.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             return any(fn(c) for c in node.children)
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             return fn(node.numerator) or fn(node.denominator)
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             return fn(node.base) or fn(node.exponent)
         if isinstance(node, TypeCast):
             return fn(node.child)
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             if getattr(node.function, "name", None) in substs:
                 return False
             return any(fn(p) for p in node.parameters)
@@ -244,7 +256,7 @@ class _Operands:
                     return moved
             # A leaf, or an operand that cannot move as a whole: a part of it
             # may.
-        if isinstance(expr, prim.Sum | prim.Product) and self._real(typed):
+        if isinstance(expr, ADD_TYPES | PRODUCT_TYPES) and self._real(typed):
             led = self._leading(expr, typed, bound, context)
             if led is not None:
                 return led
@@ -292,7 +304,7 @@ class _Operands:
         """``expr`` with ``rec`` applied to each operand :data:`_OPERATIONS` evalu..."""
         if not isinstance(expr, _OPERATIONS) or type(typed) is not type(expr):
             return expr
-        if isinstance(expr, prim.Sum | prim.Product):
+        if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
             if len(typed.children) != len(expr.children):
                 return expr
             children = tuple(
@@ -304,13 +316,13 @@ class _Operands:
             ):
                 return expr
             return type(expr)(children)
-        if isinstance(expr, prim.Quotient):
+        if isinstance(expr, QUOTIENT_TYPES):
             numerator = rec(expr.numerator, typed.numerator, context)
             denominator = rec(expr.denominator, typed.denominator, context)
             if numerator is expr.numerator and denominator is expr.denominator:
                 return expr
             return prim.Quotient(numerator, denominator)
-        if isinstance(expr, prim.Power):
+        if isinstance(expr, POWER_TYPES):
             base = rec(expr.base, typed.base, context)
             exponent = rec(expr.exponent, typed.exponent, context)
             if base is expr.base and exponent is expr.exponent:
@@ -384,7 +396,7 @@ class _Operands:
         return not any(
             isinstance(node, LoopyReduction)
             or (
-                isinstance(node, prim.Call)
+                isinstance(node, CALL_TYPES)
                 and getattr(node.function, "name", None) in self.entry.substitutions
             )
             for node in walk(expr)
@@ -401,7 +413,7 @@ class _Operands:
         return all(
             self._in_bounds(node, domain)
             for node in walk(expr)
-            if isinstance(node, prim.Subscript)
+            if isinstance(node, SUBSCRIPT_TYPES)
         )
 
     def _domain(self) -> Any:
@@ -426,7 +438,7 @@ class _Operands:
         """Whether the cells subscript ``node`` reads are inside its array's shape."""
         from loopty.verify.isl_bridge import access_map
 
-        if not isinstance(node.aggregate, prim.Variable):
+        if not isinstance(node.aggregate, VAR_TYPES):
             return False
         name = node.aggregate.name
         array = self.entry.arg_dict.get(name) or self.entry.temporary_variables.get(
@@ -521,7 +533,7 @@ def _computes(expr: Any) -> bool:
     if isinstance(expr, TypeCast):
         return _computes(expr.child)
     if (
-        isinstance(expr, prim.Product)
+        isinstance(expr, PRODUCT_TYPES)
         and len(expr.children) == 2
         and _is_minus_one(expr.children[0])
     ):
@@ -611,7 +623,7 @@ def left_inside(unit: Any) -> Iterator[LeftInside]:
             name
             for insn in body
             for node in walk(insn.expression)
-            if isinstance(node, prim.Call) and get_dependencies(node) & varies
+            if isinstance(node, CALL_TYPES) and get_dependencies(node) & varies
             for name in (str(getattr(node.function, "name", node.function)),)
         )
         for insn in body:
@@ -622,7 +634,7 @@ def left_inside(unit: Any) -> Iterator[LeftInside]:
 
 def _calls(node: Any) -> Iterator[str]:
     for each in walk(node):
-        if isinstance(each, prim.Call):
+        if isinstance(each, CALL_TYPES):
             yield str(getattr(each.function, "name", each.function))
 
 
@@ -647,19 +659,19 @@ def _left_in(
         return LeftInside(insn.id, loop, shown, over, **more)
 
     def within(node: Any, of_a_sum: bool) -> Iterator[LeftInside]:
-        if not isinstance(node, prim.ExpressionNode) or isinstance(
-            node, prim.Subscript | prim.Variable
+        if not isinstance(node, EXPR_NODE_TYPES) or isinstance(
+            node, SUBSCRIPT_TYPES | VAR_TYPES
         ):
             return
         if same(node):
             if named := frozenset(_calls(node)) - again:
                 yield made([node], str(node), calls=tuple(sorted(named)))
             return
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             every = _factors(node)
             factors = [
                 child for child in every
-                if isinstance(child, prim.ExpressionNode) and same(child)
+                if isinstance(child, EXPR_NODE_TYPES) and same(child)
             ]
             leading = 0
             while leading < len(every) and same(every[leading]):
@@ -679,7 +691,7 @@ def _left_in(
             yield from within(child, False)
 
     expr = insn.expression
-    if isinstance(expr, prim.Sum) and insn.assignee in expr.children:
+    if isinstance(expr, ADD_TYPES) and insn.assignee in expr.children:
         for child in expr.children:
             if child != insn.assignee:
                 yield from within(child, _one_cell(insn.assignee, varies))
@@ -689,37 +701,37 @@ def _left_in(
 
 def _one_cell(assignee: Any, varies: frozenset[str]) -> bool:
     """Whether each turn of the loop stores into the same cell."""
-    if isinstance(assignee, prim.Subscript):
+    if isinstance(assignee, SUBSCRIPT_TYPES):
         return not get_dependencies(assignee.index_tuple) & varies
-    return isinstance(assignee, prim.Variable)
+    return isinstance(assignee, VAR_TYPES)
 
 
 def _factors(node: Any) -> tuple[Any, ...]:
     """The factors of a product, and of the products among them, from left to right."""
-    if isinstance(node, prim.Product):
+    if isinstance(node, PRODUCT_TYPES):
         return tuple(each for child in node.children for each in _factors(child))
     return (node,)
 
 
 def _in_brackets(node: Any) -> str:
-    return f"({node})" if isinstance(node, prim.Sum | prim.Quotient) else str(node)
+    return f"({node})" if isinstance(node, ADD_TYPES | QUOTIENT_TYPES) else str(node)
 
 
 def _operands_of(node: Any) -> tuple[Any, ...]:
     """The operands that a node computes with, without those of its subscripts."""
-    if isinstance(node, prim.Sum | prim.Product | prim.Min | prim.Max):
+    if isinstance(node, ADD_TYPES | PRODUCT_TYPES | prim.Min | prim.Max):
         return node.children
-    if isinstance(node, prim.Quotient):
+    if isinstance(node, QUOTIENT_TYPES):
         return (node.numerator, node.denominator)
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         return (node.base, node.exponent)
     if isinstance(node, TypeCast):
         return (node.child,)
-    if isinstance(node, prim.Call):
+    if isinstance(node, CALL_TYPES):
         return node.parameters
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return (node.condition, node.then, node.else_)
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return (node.left, node.right)
     return ()
 

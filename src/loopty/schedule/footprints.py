@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
 
 from loopty.ir import flow
+from loopty.ir.expr import IF_TYPES
 from loopty.ir.handles import Array, Loop
 from loopty.ir.layout import Layout
 from loopty.ir.term import ArrType, Reduction
@@ -138,7 +138,7 @@ def exact_access(access: window.Access, origin: _Layout, name: str) -> isl.Map:
         or access.part == "row"
         or not window.affine_indices(access.indices)
         or any(
-            isinstance(node, prim.If)
+            isinstance(node, IF_TYPES)
             or (isinstance(node, Reduction) and node.unnarrowed)
             for node in _nodes(stmt.expr)
         )

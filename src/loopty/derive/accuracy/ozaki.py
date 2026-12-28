@@ -247,10 +247,10 @@ def ozaki_slice(
         return pass_inames, renamed_dom, (pass_vec_indices, pass_vec_sub), rename_map
 
     def _subst_vars(expr: Any, rename_map: Mapping[str, str]) -> Any:
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import VAR_TYPES
 
         def _sub_v(node: Any) -> Any:
-            if isinstance(node, prim.Variable) and node.name in rename_map:
+            if isinstance(node, VAR_TYPES) and node.name in rename_map:
                 return Var(rename_map[node.name])
             return node
 

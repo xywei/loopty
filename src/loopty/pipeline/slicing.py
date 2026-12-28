@@ -14,10 +14,18 @@ from dataclasses import replace as dc_replace
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
 
 from loopty.ir import idx
+from loopty.ir.expr import (
+    CALL_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    POWER_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 from loopty.pipeline.arena import (
     IndexView,
     LoopStage,
@@ -73,7 +81,7 @@ def _shape_dim_to_isl(expr: Any, size_map: Mapping[str, str]) -> str | None:
         return str(int(expr))
     if isinstance(expr, str):
         return size_map.get(expr, expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return size_map.get(expr.name, expr.name)
     try:
         rendered = idx.isl_expr(expr)
@@ -155,7 +163,7 @@ def _resolve_demand_axis(
     key = str(axis_key).strip()
     key_lo = key.lower()
     for i, dim_expr in enumerate(shape):
-        dname = dim_expr.name if isinstance(dim_expr, prim.Variable) else str(dim_expr)
+        dname = dim_expr.name if isinstance(dim_expr, VAR_TYPES) else str(dim_expr)
         if dname == key or dname.lower() == key_lo:
             return i
     for flat in pipeline._flat_stages:
@@ -172,7 +180,7 @@ def _resolve_demand_axis(
             for i, sub_expr in enumerate(stmt.assignee.indices):
                 sname = (
                     sub_expr.name
-                    if isinstance(sub_expr, prim.Variable)
+                    if isinstance(sub_expr, VAR_TYPES)
                     else getattr(sub_expr, "name", str(sub_expr))
                 )
                 if sname == key or sname.lower() == key_lo:
@@ -322,34 +330,39 @@ def _narrow_expr_reductions(
             return dc_replace(
                 node, domain=new_rdom, outer=new_outer, body=_visit(node.body)
             )
-        if hasattr(node, "children"):
-            new_c = tuple(_visit(c) for c in node.children)
+        kids = getattr(node, "children", None)
+        if isinstance(kids, tuple):
+            new_c = tuple(_visit(c) for c in kids)
             return (
                 type(node)(new_c)
-                if any(a is not b for a, b in zip(new_c, node.children, strict=True))
+                if any(a is not b for a, b in zip(new_c, kids, strict=True))
                 else node
             )
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             new_p = tuple(_visit(p) for p in node.parameters)
-            return (
-                prim.Call(node.function, new_p)
-                if any(a is not b for a, b in zip(new_p, node.parameters, strict=True))
-                else node
-            )
-        if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+            if any(a is not b for a, b in zip(new_p, node.parameters, strict=True)):
+                from lanky.ir import Call
+
+                return Call(node.function, new_p)
+            return node
+        if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             n, d = _visit(node.numerator), _visit(node.denominator)
             if n is not node.numerator or d is not node.denominator:
                 return type(node)(n, d)
             return node
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             b, e = _visit(node.base), _visit(node.exponent)
             if b is not node.base or e is not node.exponent:
-                return prim.Power(b, e)
+                from lanky.ir import Power
+
+                return Power(b, e)
             return node
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             c, t, e = _visit(node.condition), _visit(node.then), _visit(node.else_)
             if c is not node.condition or t is not node.then or e is not node.else_:
-                return prim.If(c, t, e)
+                from loopty.ir.expr import Select
+
+                return Select(c, t, e)
         return node
 
     return _visit(expr)
@@ -398,11 +411,13 @@ def _estimate_term_work(
                 continue
             if isinstance(cur, Reduction):
                 red_vol += _estimate_domain_points(cur.domain, eff_hints)
-            elif hasattr(cur, "children"):
-                stack.extend(cur.children)
-            elif isinstance(cur, prim.Call):
+            elif isinstance(kids := getattr(cur, "children", None), tuple):
+                stack.extend(kids)
+            elif callable(kids):
+                stack.extend(kids())
+            elif isinstance(cur, CALL_TYPES):
                 stack.extend(cur.parameters)
-            elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+            elif isinstance(cur, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
                 stack.extend((cur.numerator, cur.denominator))
         total += red_vol if red_vol > 0.0 else pts
     return total

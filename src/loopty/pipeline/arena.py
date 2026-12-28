@@ -18,8 +18,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pymbolic.primitives as prim
-from pymbolic.mapper.substitutor import substitute
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    FLOORDIV_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 from loopty.pipeline.expr import align_up, eval_dim_expr, parse_dim
 
 _eval_dim_expr = eval_dim_expr
@@ -401,31 +407,34 @@ def _shape_expr_to_c(expr: Any, size_map: Mapping[str, str]) -> str:
         if "//" in expr:  # which starts a comment in C
             return _shape_expr_to_c(parse_dim(expr), {})
         return expr
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         mapped = size_map.get(expr.name, expr.name)
         return mapped if mapped == expr.name else _shape_expr_to_c(mapped, {})
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return (
             "(" + " + ".join(_shape_expr_to_c(c, size_map) for c in expr.children) + ")"
         )
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         return (
             "(" + " * ".join(_shape_expr_to_c(c, size_map) for c in expr.children) + ")"
         )
-    if isinstance(expr, prim.FloorDiv):
+    if isinstance(expr, FLOORDIV_TYPES):
         return (
             f"({_shape_expr_to_c(expr.numerator, size_map)} / "
             f"{_shape_expr_to_c(expr.denominator, size_map)})"
         )
-    if isinstance(expr, prim.Remainder):
+    if isinstance(expr, REMAINDER_TYPES):
         return (
             f"({_shape_expr_to_c(expr.numerator, size_map)} % "
             f"{_shape_expr_to_c(expr.denominator, size_map)})"
         )
-    from pymbolic.mapper.stringifier import StringifyMapper
+    from lanky.ir import Var
 
-    renamed = substitute(expr, {k: prim.Variable(v) for k, v in size_map.items()})
-    return str(StringifyMapper()(renamed))
+    from loopty.ir.expr import render_expr
+    from loopty.ir.visitor import substitute_expr
+
+    renamed = substitute_expr(expr, {k: Var(v) for k, v in size_map.items()})
+    return render_expr(renamed)
 
 
 def _binding_target(value: Any) -> tuple[str | None, str | None, Any]:
@@ -760,12 +769,11 @@ def _sizes_at(
     stage_smap: Mapping[str, str], sizes: Mapping[str, int]
 ) -> dict[str, int]:
     """The sizes of a stage where the pipeline has ``sizes``."""
-    from lanky.terms import evaluate
-
+    from loopty.ir.expr import eval_expr
     from loopty.pipeline.lengths import parsed, size_names
 
     return {
-        name: int(evaluate(parsed(length), dict(sizes)))
+        name: int(eval_expr(parsed(length), dict(sizes)))
         for name, length in stage_smap.items()
         if size_names(length) <= set(sizes)
     }
@@ -1135,7 +1143,7 @@ class Pipeline:
                                     f"(from stage {stage_label!r} param {pname!r})"
                                 )
                             continue
-                        if not isinstance(st_ax, prim.Variable):
+                        if not isinstance(st_ax, VAR_TYPES):
                             continue
                         cand = str(ex_ax if ex_c is None else ex_c).strip()
                         if not (cand.isidentifier() or cand.isdigit()):
@@ -1232,7 +1240,7 @@ class Pipeline:
 
         def reg_axes(axes: Sequence[Any]) -> None:
             for ax in axes:
-                if isinstance(ax, prim.Variable):
+                if isinstance(ax, VAR_TYPES):
                     reg_size(ax.name)
                 elif isinstance(ax, str) and ax.strip().isidentifier():
                     reg_size(ax.strip())
@@ -1326,7 +1334,7 @@ class Pipeline:
                         continue
                     (old,), (new,) = ours, theirs
                     if (
-                        isinstance(parsed(want), prim.Variable)
+                        isinstance(parsed(want), VAR_TYPES)
                         or old in declared
                         or any({old, new} <= names for names in used)
                         or compare(renamed(want, old, new), have) is not None

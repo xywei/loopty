@@ -33,6 +33,19 @@ from loopy.symbolic import (
 from loopy.types import NumpyType
 from pytools import memoize_on_first_arg
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_NOT_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 from loopty.verify.named import as_isl_set, to_named_set
 
 __all__ = ["WideAddresses", "WideDeclarations", "Widths", "argument_dtype", "widths_of",
@@ -183,11 +196,11 @@ def _is_literal(expr: Any) -> bool:
 
 def _children(expr: Any) -> tuple[Any, ...] | None:
     """The operands of integer arithmetic that Python ints and C agree on."""
-    if isinstance(expr, prim.Sum | prim.Product | prim.Min | prim.Max):
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES | prim.Min | prim.Max):
         return expr.children
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, FLOORDIV_TYPES | REMAINDER_TYPES):
         return expr.numerator, expr.denominator
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         return expr.then, expr.else_
     if _extremum(expr):
         return expr.parameters
@@ -196,17 +209,17 @@ def _children(expr: Any) -> tuple[Any, ...] | None:
 
 def _bitwise_operands(expr: Any) -> tuple[Any, ...]:
     """The operands of ``&``, ``|``, ``^`` and ``~``, whose widest one C computes in."""
-    if isinstance(expr, prim.BitwiseAnd | prim.BitwiseOr | prim.BitwiseXor):
+    if isinstance(expr, BITWISE_AND_TYPES | BITWISE_OR_TYPES | BITWISE_XOR_TYPES):
         return expr.children
-    return (expr.child,) if isinstance(expr, prim.BitwiseNot) else ()
+    return (expr.child,) if isinstance(expr, BITWISE_NOT_TYPES) else ()
 
 
 def _extremum(expr: Any) -> str | None:
     """``"min"`` or ``"max"`` where ``expr`` is a call of one."""
-    if not isinstance(expr, prim.Call) or len(expr.parameters) != 2:
+    if not isinstance(expr, CALL_TYPES) or len(expr.parameters) != 2:
         return None
     called = expr.function
-    name = called.name if isinstance(called, prim.Variable | ResolvedFunction) else None
+    name = called.name if isinstance(called, VAR_TYPES | ResolvedFunction) else None
     name = getattr(name, "name", name)
     return name if name in ("min", "max") else None
 
@@ -251,7 +264,7 @@ class WideAddresses:
             return 32 if _LEAST <= expr <= _MOST else 64
         if isinstance(expr, _HARDWARE):
             return 32 if _fits(self._widths.axis(expr)) else 64
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             name = expr.name
             if name in self.codegen_state.var_subst_map:
                 return self._bits(self.codegen_state.var_subst_map[name])
@@ -261,10 +274,10 @@ class WideAddresses:
         if children is not None and self._whole(expr):
             if any(self._bits(child) == 64 for child in children):
                 return 64
-            if isinstance(expr, prim.Sum | prim.Product):
+            if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
                 return 32 if self._any_order_fits(expr, children) else 64
             return 32
-        if isinstance(expr, prim.If) or _extremum(expr):
+        if isinstance(expr, IF_TYPES) or _extremum(expr):
             assert children is not None
             if any(self._bits(child) == 64 for child in children):
                 return 64
@@ -276,7 +289,7 @@ class WideAddresses:
     def _computed_bits(self, expr: Any) -> int:
         """:meth:`_bits`, of a sum or a product by the operands C is given."""
         if (
-            isinstance(expr, prim.Sum | prim.Product) and not self.typed_operations
+            isinstance(expr, ADD_TYPES | PRODUCT_TYPES) and not self.typed_operations
             and any(self._computed_bits(child) == 64 for child in expr.children)
         ):
             return 64
@@ -286,7 +299,7 @@ class WideAddresses:
         """Whether ``expr`` is made of counters, sizes and whole numbers alone."""
         if _is_literal(expr) or isinstance(expr, _HARDWARE):
             return True
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             return expr.name in self._widths.inames or expr.name in self._widths.sizes
         children = _children(expr)
         return children is not None and all(map(self._whole, children))
@@ -297,7 +310,7 @@ class WideAddresses:
             return int(expr), int(expr)
         if isinstance(expr, _HARDWARE):
             return self._widths.axis(expr)
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             name = expr.name
             if name in self.codegen_state.var_subst_map:
                 return self._interval(self.codegen_state.var_subst_map[name])
@@ -311,20 +324,20 @@ class WideAddresses:
             info = np.iinfo(dtype)
             return int(info.min), int(info.max)
         parts = [self._interval(child) for child in children]
-        if isinstance(expr, prim.Remainder):
+        if isinstance(expr, REMAINDER_TYPES):
             by = parts[1]
             return None if by is None or by[0] <= 0 else (0, by[1] - 1)
         if None in parts:
             return None
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             return sum(low for low, _ in parts), sum(high for _, high in parts)
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             out = parts[0]
             for part in parts[1:]:
                 ends = [a * b for a in out for b in part]
                 out = min(ends), max(ends)
             return out
-        if isinstance(expr, prim.FloorDiv):
+        if isinstance(expr, FLOORDIV_TYPES):
             over, by = parts
             if by[0] <= 0:
                 return None
@@ -339,7 +352,7 @@ class WideAddresses:
         loopy may still sort the terms of an affine subscript, and it leaves out a
         ``0`` that is added and a ``1`` that is multiplied by.
         """
-        nothing = 0 if isinstance(expr, prim.Sum) else 1
+        nothing = 0 if isinstance(expr, ADD_TYPES) else 1
         children = tuple(
             child for child in children if not (_is_literal(child) and child == nothing)
         )
@@ -351,7 +364,7 @@ class WideAddresses:
             if found is None:
                 return False
             sizes.append(max(abs(found[0]), abs(found[1])))
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             return sum(sizes) <= _MOST
         return math.prod(max(size, 1) for size in sizes) <= _MOST
 
@@ -372,7 +385,7 @@ class WideAddresses:
 
     def _converted(self, expr: Any, address: bool = False) -> Any:
         """A sum or a product, its operands converted where 32 bits may not do."""
-        if not self._wide or not isinstance(expr, prim.Sum | prim.Product):
+        if not self._wide or not isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
             return expr
         if not address and not self._whole(expr):
             return expr if self._counting else self._as_data(expr)
@@ -452,7 +465,7 @@ class WideAddresses:
             self._address = False
             expr = self._converted(expr, address=True)
         self._counting = (
-            (address or counting) and isinstance(expr, prim.Sum | prim.Product)
+            (address or counting) and isinstance(expr, ADD_TYPES | PRODUCT_TYPES)
         )
         try:
             return super().rec(expr, *args, **kwargs)
@@ -461,7 +474,7 @@ class WideAddresses:
 
     def map_subscript(self, expr: Any, type_context: Any) -> Any:
         # loopy hands the whole address, strides included, to the next rec
-        self._address = self._wide and isinstance(expr.aggregate, prim.Variable)
+        self._address = self._wide and isinstance(expr.aggregate, VAR_TYPES)
         return super().map_subscript(expr, type_context)
 
     def map_linear_subscript(self, expr: Any, type_context: Any) -> Any:

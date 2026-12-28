@@ -143,10 +143,10 @@ def cody_waite(
     # Extract the argument x to reduce:
     # If stmt.expr is `x - rint(x / P) * P` or `x - floor(x / P) * P`, extract x;
     # otherwise reduce stmt.expr directly.
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
     x_expr = stmt.expr
-    if isinstance(stmt.expr, prim.Sum):
+    if isinstance(stmt.expr, ADD_TYPES):
         signed = _split_signed_sum_terms(stmt.expr)
         if len(signed) == 2:
             (s0, t0), (s1, t1) = signed

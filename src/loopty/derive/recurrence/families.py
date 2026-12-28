@@ -85,10 +85,9 @@ def _fconst(val: float, dtype: Any) -> Any:
 
 
 def _call_expr(fn_name: str, *args: Any) -> Any:
-    import pymbolic.primitives as prim
-    from lanky.terms import Var
+    from lanky.ir import Call, Var
 
-    return prim.Call(Var(fn_name), tuple(args))
+    return Call(Var(fn_name), tuple(args))
 
 
 def _mul(*parts: Any) -> Any:
@@ -122,9 +121,9 @@ def _sub(a: Any, b: Any) -> Any:
 
 
 def _div(a: Any, b: Any) -> Any:
-    import pymbolic.primitives as prim
+    from lanky.ir import Quotient
 
-    return prim.Quotient(a, b)
+    return Quotient(a, b)
 
 
 def _fvar(k_expr: Any, dtype: Any) -> Any:

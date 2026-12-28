@@ -90,8 +90,14 @@ def _collect_reductions_and_ifs(
     expr: Any,
 ) -> tuple[list[Any], list[Any]]:
     """Collect every ``Reduction`` and ``prim.If`` node inside ``expr``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        POWER_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     reductions: list[Any] = []
@@ -105,25 +111,28 @@ def _collect_reductions_and_ifs(
             reductions.append(cur)
             stack.append(cur.body)
             continue
-        if isinstance(cur, prim.If):
+        if isinstance(cur, IF_TYPES):
             if_nodes.append(cur)
             stack.append(cur.condition)
             stack.append(cur.then)
             stack.append(cur.else_)
             continue
-        if hasattr(cur, "children"):
-            stack.extend(cur.children)
+        kids = getattr(cur, "children", None)
+        if isinstance(kids, tuple):
+            stack.extend(kids)
+        elif callable(kids):
+            stack.extend(kids())
         elif hasattr(cur, "parameters"):
             stack.extend(cur.parameters)
         elif hasattr(cur, "child"):
             stack.append(cur.child)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        elif isinstance(cur, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             stack.append(cur.numerator)
             stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
+        elif isinstance(cur, POWER_TYPES):
             stack.append(cur.base)
             stack.append(cur.exponent)
-        elif isinstance(cur, prim.Subscript):
+        elif isinstance(cur, SUBSCRIPT_TYPES):
             stack.append(cur.aggregate)
             idx = cur.index
             if isinstance(idx, tuple):
@@ -445,8 +454,14 @@ KNOWN_TEMPLATE_KINDS: frozenset[str] = frozenset({"flash_attention"})
 
 def _walk_expr_nodes(expr: Any) -> list[Any]:
     """Return every AST node reachable inside ``expr``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        POWER_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     nodes: list[Any] = []
@@ -459,26 +474,29 @@ def _walk_expr_nodes(expr: Any) -> list[Any]:
         if isinstance(cur, Reduction):
             stack.append(cur.body)
             continue
-        if isinstance(cur, prim.If):
+        if isinstance(cur, IF_TYPES):
             stack.append(cur.condition)
             stack.append(cur.then)
             stack.append(cur.else_)
             continue
-        if hasattr(cur, "children"):
-            stack.extend(cur.children)
+        kids = getattr(cur, "children", None)
+        if isinstance(kids, tuple):
+            stack.extend(kids)
+        elif callable(kids):
+            stack.extend(kids())
         elif hasattr(cur, "parameters"):
             stack.extend(cur.parameters)
         elif hasattr(cur, "arguments"):
             stack.extend(cur.arguments)
         elif hasattr(cur, "child"):
             stack.append(cur.child)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        elif isinstance(cur, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             stack.append(cur.numerator)
             stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
+        elif isinstance(cur, POWER_TYPES):
             stack.append(cur.base)
             stack.append(cur.exponent)
-        elif isinstance(cur, prim.Subscript):
+        elif isinstance(cur, SUBSCRIPT_TYPES):
             stack.append(cur.aggregate)
             idx = cur.index
             if isinstance(idx, tuple):
@@ -492,15 +510,14 @@ def _walk_expr_nodes(expr: Any) -> list[Any]:
 
 def _subscript_arrays(expr: Any) -> set[str]:
     """Return all array names read via ``Subscript``/``Access`` in ``expr``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import SUBSCRIPT_TYPES
     from loopty.ir.term import Access
 
     arrays: set[str] = set()
     for node in _walk_expr_nodes(expr):
         if isinstance(node, Access):
             arrays.add(str(node.array))
-        elif isinstance(node, prim.Subscript):
+        elif isinstance(node, SUBSCRIPT_TYPES):
             agg = node.aggregate
             name = getattr(agg, "name", None)
             if isinstance(name, str):
@@ -510,9 +527,9 @@ def _subscript_arrays(expr: Any) -> set[str]:
 
 def _is_exp_call(node: Any) -> bool:
     """Return True if ``node`` is an ``exp(...)`` or ``exp2(...)`` call."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import CALL_TYPES
 
-    if not isinstance(node, prim.Call):
+    if not isinstance(node, CALL_TYPES):
         return False
     fn_name = getattr(node.function, "name", None)
     return fn_name in ("exp", "exp2")
@@ -533,10 +550,10 @@ def _has_exp_on(expr: Any, score_arrays: set[str]) -> bool:
 
 def _has_product_of_distinct_arrays(expr: Any, allowed: set[str]) -> bool:
     """Return True if ``expr`` multiplies two distinct ``allowed`` array subscripts."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import PRODUCT_TYPES
 
     for node in _walk_expr_nodes(expr):
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             factor_arrays = [
                 _subscript_arrays(child).intersection(allowed)
                 for child in node.children
@@ -549,10 +566,10 @@ def _has_product_of_distinct_arrays(expr: Any, allowed: set[str]) -> bool:
 
 def _has_product_between(expr: Any, left: set[str], right: set[str]) -> bool:
     """Return True if ``expr`` multiplies a ``left`` array with a ``right`` array."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import PRODUCT_TYPES
 
     for node in _walk_expr_nodes(expr):
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             left_idx = [
                 k
                 for k, child in enumerate(node.children)
@@ -576,8 +593,10 @@ def _verify_flash_attention_body(
     allowed_masks: frozenset[str],
 ) -> dict[str, Any]:
     """Verify that ``term``'s body structure matches scaled dot-product attention."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     active_stmts = [s for s in getattr(term, "stmts", ()) if s.id not in gone]
@@ -631,7 +650,7 @@ def _verify_flash_attention_body(
                 # Does this reduction also multiply exp(score) by V?
                 has_v_factor = False
                 for node in _walk_expr_nodes(red.body):
-                    if isinstance(node, prim.Product):
+                    if isinstance(node, PRODUCT_TYPES):
                         exp_children = [
                             k
                             for k, ch in enumerate(node.children)
@@ -652,7 +671,7 @@ def _verify_flash_attention_body(
 
         # Check softmax normalization via Quotient(numerator, denominator) or Power(-1).
         for node in _walk_expr_nodes(expr):
-            if isinstance(node, prim.Quotient):
+            if isinstance(node, QUOTIENT_TYPES):
                 num_has_exp = _has_exp_on(node.numerator, score_arrays) or bool(
                     _subscript_arrays(node.numerator).intersection(weight_arrays)
                 )

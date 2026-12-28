@@ -78,35 +78,41 @@ def _is_one(node: Any) -> bool:
 
 
 def _var_name(node: Any) -> str | None:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
-    return node.name if isinstance(node, prim.Variable) else None
+    return node.name if isinstance(node, VAR_TYPES) else None
 
 
 def _call_name(node: Any) -> str | None:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        VAR_TYPES,
+    )
 
-    if not isinstance(node, prim.Call):
+    if not isinstance(node, CALL_TYPES):
         return None
     fn = node.function
-    return fn.name if isinstance(fn, prim.Variable) else None
+    return fn.name if isinstance(fn, VAR_TYPES) else None
 
 
 def _unwrap_cast(node: Any) -> Any:
     """Strip harmless casts, ``0 + expr``, and ``1 * expr`` wrappers."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+    )
 
     while True:
         cname = _call_name(node)
         if cname == "cast" and len(node.parameters) >= 1:
             node = node.parameters[0]
             continue
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             non_zero = [c for c in node.children if not _is_zero(c)]
             if len(non_zero) == 1 and len(non_zero) < len(node.children):
                 node = non_zero[0]
                 continue
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             non_one = [c for c in node.children if not _is_one(c)]
             if len(non_one) == 1 and len(non_one) < len(node.children):
                 node = non_one[0]
@@ -115,12 +121,11 @@ def _unwrap_cast(node: Any) -> Any:
 
 
 def _flatten_sum(node: Any) -> list[Any]:
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import ADD_TYPES
     from loopty.ir.term import Difference
 
     node = _unwrap_cast(node)
-    if isinstance(node, prim.Sum) and not isinstance(node, Difference):
+    if isinstance(node, ADD_TYPES) and not isinstance(node, Difference):
         out: list[Any] = []
         for child in node.children:
             out.extend(_flatten_sum(child))
@@ -129,10 +134,10 @@ def _flatten_sum(node: Any) -> list[Any]:
 
 
 def _flatten_prod(node: Any) -> list[Any]:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import PRODUCT_TYPES
 
     node = _unwrap_cast(node)
-    if isinstance(node, prim.Product):
+    if isinstance(node, PRODUCT_TYPES):
         out: list[Any] = []
         for child in node.children:
             out.extend(_flatten_prod(child))
@@ -141,10 +146,10 @@ def _flatten_prod(node: Any) -> list[Any]:
 
 
 def _subscript_parts(node: Any) -> tuple[str, tuple[Any, ...]] | None:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import SUBSCRIPT_TYPES
 
     node = _unwrap_cast(node)
-    if not isinstance(node, prim.Subscript):
+    if not isinstance(node, SUBSCRIPT_TYPES):
         return None
     arr = _var_name(node.aggregate)
     if arr is None:
@@ -171,9 +176,11 @@ def _is_neg_of(node: Any, target: Any) -> bool:
     """Return True if ``node`` is ``-target`` (i.e. ``-1 * target`` or unary neg)."""
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import PRODUCT_TYPES
+
     node = _unwrap_cast(node)
     target = _unwrap_cast(target)
-    if isinstance(node, prim.Product):
+    if isinstance(node, PRODUCT_TYPES):
         factors = _flatten_prod(node)
         neg_ones = [i for i, f in enumerate(factors) if _is_close(f, -1.0)]
         if len(neg_ones) == 1:
@@ -185,8 +192,16 @@ def _is_neg_of(node: Any, target: Any) -> bool:
 
 def _same_expr(a: Any, b: Any) -> bool:
     """Structural equality up to cast stripping and commutative Sum/Product."""
-    import pymbolic.primitives as prim
     from lanky.terms import Abs, Elementary
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        SUBSCRIPT_TYPES,
+    )
 
     a, b = _unwrap_cast(a), _unwrap_cast(b)
     if a is b:
@@ -203,7 +218,7 @@ def _same_expr(a: Any, b: Any) -> bool:
         return _same_expr(a.operand, b.operand)
     if isinstance(a, Elementary) and isinstance(b, Elementary):
         return a.function == b.function and _same_expr(a.argument, b.argument)
-    if isinstance(a, prim.Subscript) and isinstance(b, prim.Subscript):
+    if isinstance(a, SUBSCRIPT_TYPES) and isinstance(b, SUBSCRIPT_TYPES):
         pa, pb = _subscript_parts(a), _subscript_parts(b)
         return (
             pa is not None
@@ -212,7 +227,7 @@ def _same_expr(a: Any, b: Any) -> bool:
             and len(pa[1]) == len(pb[1])
             and all(_same_expr(x, y) for x, y in zip(pa[1], pb[1], strict=True))
         )
-    if isinstance(a, prim.Call) and isinstance(b, prim.Call):
+    if isinstance(a, CALL_TYPES) and isinstance(b, CALL_TYPES):
         return (
             _call_name(a) == _call_name(b)
             and len(a.parameters) == len(b.parameters)
@@ -221,11 +236,11 @@ def _same_expr(a: Any, b: Any) -> bool:
                 for x, y in zip(a.parameters, b.parameters, strict=True)
             )
         )
-    if isinstance(a, prim.Quotient) and isinstance(b, prim.Quotient):
+    if isinstance(a, QUOTIENT_TYPES) and isinstance(b, QUOTIENT_TYPES):
         return _same_expr(a.numerator, b.numerator) and _same_expr(
             a.denominator, b.denominator
         )
-    if isinstance(a, prim.Power) and isinstance(b, prim.Power):
+    if isinstance(a, POWER_TYPES) and isinstance(b, POWER_TYPES):
         return _same_expr(a.base, b.base) and _same_expr(a.exponent, b.exponent)
     from loopty.ir.term import Difference
 
@@ -238,8 +253,8 @@ def _same_expr(a: Any, b: Any) -> bool:
             and _same_expr(da[1], db[1])
         )
     if (
-        isinstance(a, prim.Sum)
-        and isinstance(b, prim.Sum)
+        isinstance(a, ADD_TYPES)
+        and isinstance(b, ADD_TYPES)
         and not isinstance(a, Difference)
         and not isinstance(b, Difference)
     ):
@@ -258,7 +273,7 @@ def _same_expr(a: Any, b: Any) -> bool:
             if not matched:
                 return False
         return True
-    if isinstance(a, prim.Product) and isinstance(b, prim.Product):
+    if isinstance(a, PRODUCT_TYPES) and isinstance(b, PRODUCT_TYPES):
         ca = _flatten_prod(a)
         cb = _flatten_prod(b)
         if len(ca) != len(cb):
@@ -281,13 +296,17 @@ def _match_diff(node: Any) -> tuple[Any, Any] | None:
     """Match ``a - b`` (either ``Difference((a, -b))`` or ``Sum((a, -b))``)."""
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+    )
     from loopty.ir.term import Difference
 
     node = _unwrap_cast(node)
     if isinstance(node, Difference) and len(node.children) == 2:
         lhs, rhs = node.children
         rhs_u = _unwrap_cast(rhs)
-        if isinstance(rhs_u, prim.Product):
+        if isinstance(rhs_u, PRODUCT_TYPES):
             factors = _flatten_prod(rhs_u)
             neg_idx = next(
                 (i for i, f in enumerate(factors) if _is_close(f, -1.0)), None
@@ -296,13 +315,13 @@ def _match_diff(node: Any) -> tuple[Any, Any] | None:
                 rest = [f for i, f in enumerate(factors) if i != neg_idx]
                 pos_rhs = rest[0] if len(rest) == 1 else prim.Product(tuple(rest))
                 return _unwrap_cast(lhs), _unwrap_cast(pos_rhs)
-    if isinstance(node, prim.Sum):
+    if isinstance(node, ADD_TYPES):
         terms = _flatten_sum(node)
         if len(terms) == 2:
             for i in (0, 1):
                 other = terms[1 - i]
                 t_u = _unwrap_cast(terms[i])
-                if isinstance(t_u, prim.Product):
+                if isinstance(t_u, PRODUCT_TYPES):
                     factors = _flatten_prod(t_u)
                     neg_idx = next(
                         (k for k, f in enumerate(factors) if _is_close(f, -1.0)), None
@@ -318,8 +337,12 @@ def _match_diff(node: Any) -> tuple[Any, Any] | None:
 
 def _match_abs(node: Any) -> Any | None:
     """Match ``abs(v)``, ``fabs(v)``, ``fmax(v, -v)``, or ``v if v >= 0 else -v``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Abs
+
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        IF_TYPES,
+    )
 
     node = _unwrap_cast(node)
     if isinstance(node, Abs):
@@ -333,7 +356,7 @@ def _match_abs(node: Any) -> Any | None:
             return _unwrap_cast(a)
         if _is_neg_of(a, b):
             return _unwrap_cast(b)
-    if isinstance(node, prim.If) and isinstance(node.condition, prim.Comparison):
+    if isinstance(node, IF_TYPES) and isinstance(node.condition, COMPARISON_TYPES):
         cmp = node.condition
         left, op, right = cmp.left, cmp.operator, cmp.right
         if op in (">=", ">") and _is_zero(right):
@@ -347,10 +370,10 @@ def _match_abs(node: Any) -> Any | None:
 
 def _match_cube(node: Any, v: Any) -> bool:
     """Match ``v * v * v``, ``v ** 3``, or ``pow(v, 3)``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import POWER_TYPES
 
     node = _unwrap_cast(node)
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         return _same_expr(node.base, v) and _is_close(node.exponent, 3.0)
     if _call_name(node) in ("pow", "powf") and len(node.parameters) == 2:
         return _same_expr(node.parameters[0], v) and _is_close(node.parameters[1], 3.0)
@@ -628,8 +651,10 @@ def _match_quant_tail(
         return None
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import QUOTIENT_TYPES
+
     div_expr = _unwrap_cast(div_expr)
-    if isinstance(div_expr, prim.Quotient) and _is_close(div_expr.denominator, 127.0):
+    if isinstance(div_expr, QUOTIENT_TYPES) and _is_close(div_expr.denominator, 127.0):
         amax_val = _unwrap_cast(div_expr.numerator)
     else:
         return None
@@ -667,7 +692,7 @@ def _match_quant_tail(
             len(s_inv.inames) == 1
             and len(s_inv.assignee.indices) == 1
             and _var_name(s_inv.assignee.indices[0]) == s_inv.inames[0]
-            and isinstance(_unwrap_cast(s_inv.expr), prim.Quotient)
+            and isinstance(_unwrap_cast(s_inv.expr), QUOTIENT_TYPES)
         ):
             q = _unwrap_cast(s_inv.expr)
             if _is_one(q.numerator) and _is_sub_1d(
@@ -701,7 +726,7 @@ def _match_quant_tail(
         return None
     # Match either src * inv_s[p] (any order) or src / x_scale[p]
     src_val: Any | None = None
-    if isinstance(scaled, prim.Quotient) and _is_sub_1d(
+    if isinstance(scaled, QUOTIENT_TYPES) and _is_sub_1d(
         scaled.denominator, x_scale, p_q
     ):
         src_val = _unwrap_cast(scaled.numerator)
@@ -716,7 +741,7 @@ def _match_quant_tail(
                 inv_idx = k_i
                 break
             if (
-                isinstance(fu, prim.Quotient)
+                isinstance(fu, QUOTIENT_TYPES)
                 and _is_one(fu.numerator)
                 and _is_sub_1d(fu.denominator, x_scale, p_q)
             ):
@@ -801,8 +826,7 @@ def _match_layernorm_body(
     src_arr: str,
 ) -> dict[str, Any] | None:
     """Match ``mu``, ``inv_std``, ``y_out`` (+ ``amax``), and quant tail."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import QUOTIENT_TYPES
     from loopty.ir.term import Reduction
 
     if len(stmts) < 6:
@@ -844,7 +868,7 @@ def _match_layernorm_body(
     if _arr_shape_1d(term, inv_std_arr, np.float32) != nt:
         return None
     q_std = _unwrap_cast(s_std.expr)
-    if not isinstance(q_std, prim.Quotient) or not _is_one(q_std.numerator):
+    if not isinstance(q_std, QUOTIENT_TYPES) or not _is_one(q_std.numerator):
         return None
     sqrt_node = _unwrap_cast(q_std.denominator)
     if _call_name(sqrt_node) not in ("sqrt", "sqrtf") or len(sqrt_node.parameters) != 1:

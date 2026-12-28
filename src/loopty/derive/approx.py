@@ -1557,18 +1557,21 @@ def _build_poly_expr_estrin(
 
 def _match_newton_op_arg(expr: Any, op: str) -> Any | None:
     """Match ``1/x``, ``1/sqrt(x)``, or ``x**(1/3)`` and return argument ``x``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        POWER_TYPES,
+        QUOTIENT_TYPES,
+    )
 
     if op == "rcp":
-        if isinstance(expr, prim.Quotient) and _is_const_number(expr.numerator, 1.0):
+        if isinstance(expr, QUOTIENT_TYPES) and _is_const_number(expr.numerator, 1.0):
             return expr.denominator
-        if isinstance(expr, prim.Power) and _is_const_number(expr.exponent, -1.0):
+        if isinstance(expr, POWER_TYPES) and _is_const_number(expr.exponent, -1.0):
             return expr.base
     elif op == "rsqrt":
-        if isinstance(expr, prim.Quotient) and _is_const_number(expr.numerator, 1.0):
+        if isinstance(expr, QUOTIENT_TYPES) and _is_const_number(expr.numerator, 1.0):
             if _is_call(expr.denominator, "sqrt"):
                 return expr.denominator.parameters[0]
-        if isinstance(expr, prim.Power) and _is_const_number(
+        if isinstance(expr, POWER_TYPES) and _is_const_number(
             expr.exponent, -0.5, tol=1e-12
         ):
             return expr.base
@@ -1578,7 +1581,7 @@ def _match_newton_op_arg(expr: Any, op: str) -> Any | None:
     elif op == "cbrt":
         if _is_call(expr, "cbrt") and len(expr.parameters) == 1:
             return expr.parameters[0]
-        if isinstance(expr, prim.Power) and _is_const_number(
+        if isinstance(expr, POWER_TYPES) and _is_const_number(
             expr.exponent, 1.0 / 3.0, tol=1e-6
         ):
             return expr.base
@@ -1864,7 +1867,11 @@ def newton_refine(
 
 def _extract_func_arg(expr: Any, func_name: str | None) -> Any | None:
     """Extract input argument ``x`` from a matching function call in ``expr``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+    )
 
     if func_name is None:
         return None
@@ -1872,19 +1879,19 @@ def _extract_func_arg(expr: Any, func_name: str | None) -> Any | None:
         return expr.parameters[0]
     if func_name == "sigmoid":
         # Match 1 / (1 + exp(-x))
-        if isinstance(expr, prim.Quotient) and _is_const_number(expr.numerator, 1.0):
+        if isinstance(expr, QUOTIENT_TYPES) and _is_const_number(expr.numerator, 1.0):
             den = expr.denominator
-            if isinstance(den, prim.Sum) and len(den.children) == 2:
+            if isinstance(den, ADD_TYPES) and len(den.children) == 2:
                 for i, c in enumerate(den.children):
                     other = den.children[1 - i]
                     if _is_const_number(c, 1.0) and _is_call(other, "exp"):
                         arg = other.parameters[0]
-                        if isinstance(arg, prim.Product) and len(arg.children) == 2:
+                        if isinstance(arg, PRODUCT_TYPES) and len(arg.children) == 2:
                             if _is_const_number(arg.children[0], -1.0):
                                 return arg.children[1]
     if func_name == "gelu":
         # Match 0.5 * x * (1 + erf(x / sqrt(2))) or 0.5 * x * (1 + erf(x * 0.7071...))
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             # Look for erf(...) inside any factor
             found_x = None
 
@@ -1892,9 +1899,9 @@ def _extract_func_arg(expr: Any, func_name: str | None) -> Any | None:
                 nonlocal found_x
                 if _is_call(n, "erf") and len(n.parameters) == 1:
                     inner = n.parameters[0]
-                    if isinstance(inner, prim.Quotient):
+                    if isinstance(inner, QUOTIENT_TYPES):
                         found_x = inner.numerator
-                    elif isinstance(inner, prim.Product) and len(inner.children) == 2:
+                    elif isinstance(inner, PRODUCT_TYPES) and len(inner.children) == 2:
                         found_x = (
                             inner.children[1]
                             if isinstance(inner.children[0], int | float | np.floating)
@@ -1909,7 +1916,7 @@ def _extract_func_arg(expr: Any, func_name: str | None) -> Any | None:
                 return found_x
     if func_name == "erfcx":
         # Match exp(x*x) * erfc(x)
-        if isinstance(expr, prim.Product) and len(expr.children) == 2:
+        if isinstance(expr, PRODUCT_TYPES) and len(expr.children) == 2:
             c0, c1 = expr.children
             if _is_call(c0, "exp") and _is_call(c1, "erfc"):
                 return c1.parameters[0]
@@ -2046,10 +2053,13 @@ def _drawn_inside(
     arg: Any, domain: tuple[float, float]
 ) -> Callable[[dict[str, Any]], None]:
     """Draws the array or number that ``arg`` reads again, inside ``domain``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
-    node = arg.aggregate if isinstance(arg, prim.Subscript) else arg
-    name = node.name if isinstance(node, prim.Variable) else None
+    node = arg.aggregate if isinstance(arg, SUBSCRIPT_TYPES) else arg
+    name = node.name if isinstance(node, VAR_TYPES) else None
 
     def adjust(given: dict[str, Any]) -> None:
         value = given.get(name) if name is not None else None
@@ -2768,7 +2778,7 @@ def base_change(
     - ``pow(a, b)`` / ``a ** b`` (non-integer exponent) -> ``exp2(b * log2(a))``
     - ``log(x)`` -> ``log2(x) * ln(2)``
     """
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import POWER_TYPES
 
     term, origin = _resolve_term(kernel)
     target_name = _resolve_target_name(target)
@@ -2790,7 +2800,7 @@ def base_change(
                 if not (isinstance(b, int | np.integer) and not isinstance(b, bool)):
                     rewrites.append("pow->exp2_log2")
                     return _make_call("exp2", _make_mul(b, _make_call("log2", a)))
-            if isinstance(node, prim.Power):
+            if isinstance(node, POWER_TYPES):
                 if not (
                     isinstance(node.exponent, int | np.integer)
                     and not isinstance(node.exponent, bool)
@@ -3005,15 +3015,17 @@ def granlund_montgomery_u32(divisor: int) -> GranlundMontgomeryPlan:
 
 def _is_unsigned_32_expr(expr: Any, term: Any) -> bool:
     """Return True if ``expr`` reads a ``uint32`` array or scalar parameter."""
-    import pymbolic.primitives as prim
-
     from loopty.ir.contract import native_storage
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         typ = term.array_types.get(expr.aggregate.name)
         if typ is not None and native_storage(typ.dtype) == np.uint32:
             return True
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         params = dict(term.params)
         if expr.name in params and native_storage(params[expr.name]) == np.uint32:
             return True
@@ -3035,8 +3047,11 @@ def strength_reduce(
        constant ``d >= 1``) -> Granlund-Montgomery / Barrett magic
        multiply-shift (or single right-shift for powers of 2).
     """
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        POWER_TYPES,
+        QUOTIENT_TYPES,
+    )
     from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
@@ -3075,7 +3090,7 @@ def strength_reduce(
             # 1. Integer power -> optimal addition chain
             base_expr: Any = None
             exp_int: int | None = None
-            if isinstance(node, prim.Power):
+            if isinstance(node, POWER_TYPES):
                 if (
                     isinstance(node.exponent, int | np.integer)
                     and not isinstance(node.exponent, bool)
@@ -3138,7 +3153,7 @@ def strength_reduce(
                     refs[tgt] = pk_ref
 
             # 2. Unsigned constant integer division -> Granlund-Montgomery
-            if isinstance(node, prim.FloorDiv):
+            if isinstance(node, FLOORDIV_TYPES):
                 den = node.denominator
                 if (
                     isinstance(den, int | np.integer)
@@ -3200,7 +3215,7 @@ def strength_reduce(
                     return _make_call("rshift", summed, np.uint32(plan.shift))
 
             # 3. Division by known nonzero float constant -> reciprocal multiply
-            if isinstance(node, prim.Quotient):
+            if isinstance(node, QUOTIENT_TYPES):
                 den = node.denominator
                 if (
                     isinstance(den, int | float | np.integer | np.floating)

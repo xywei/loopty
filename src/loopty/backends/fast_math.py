@@ -560,8 +560,11 @@ def _detect_used_ops_from_source(source: Any) -> list[str]:
             params = getattr(cur, "parameters", ())
             stack.extend(params)
             continue
-        if hasattr(cur, "children"):
-            stack.extend(cur.children)
+        kids = getattr(cur, "children", None)
+        if isinstance(kids, tuple):
+            stack.extend(kids)
+        elif callable(kids):
+            stack.extend(kids())
         elif hasattr(cur, "expr"):
             stack.append(cur.expr)
         elif hasattr(cur, "child"):

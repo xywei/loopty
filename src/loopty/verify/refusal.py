@@ -20,6 +20,26 @@ from loopty.verify.isl_quota import IslQuotaExceeded, isl_quota
 
 if TYPE_CHECKING:
     from loopty.backends.lower import Lowering, LoweringError
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 
 def walk(expr: Any) -> Iterator[Any]:
@@ -169,7 +189,7 @@ def _size_spellings(term: Term, stmt: Stmt) -> dict[str, str]:
         if not isinstance(typ, ArrType) or typ.domain is not None:
             continue
         for axis, (extent, ragged) in enumerate(zip(typ.axes, typ.ragged, strict=True)):
-            if ragged or not isinstance(extent, prim.Variable) or extent.name in out:
+            if ragged or not isinstance(extent, VAR_TYPES) or extent.name in out:
                 continue
             fiber = f"[{', '.join(['0'] * axis)}]" if axis else ""
             out[extent.name] = f"{array}.dom{fiber}.size"
@@ -235,8 +255,8 @@ def _called_in_a_guard(error: KeyError, lowering: Lowering) -> LoweringError | N
 
     def calls(expr: Any) -> bool:
         return expr is not None and any(
-            isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
+            isinstance(node, CALL_TYPES)
+            and isinstance(node.function, VAR_TYPES)
             and node.function.name == name
             for node in walk(expr)
         )
@@ -539,10 +559,10 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
                 ))
             visit(expr.body, expr.domain, stmt, into)
             return
-        if isinstance(expr, Access | prim.Subscript):
+        if isinstance(expr, Access | SUBSCRIPT_TYPES):
             # Each nested access has its own entry in statement_accesses.
             return
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             visit(
                 expr.condition, points, stmt,
                 in_conditions if into is None else into,
@@ -554,7 +574,7 @@ def subscript_spans(term: Term) -> tuple[Span, ...]:
             for item in expr:
                 visit(item, points, stmt, into)
             return
-        if not isinstance(expr, prim.ExpressionNode):
+        if not isinstance(expr, EXPR_NODE_TYPES):
             return
         if into is not None and (
             isinstance(expr, (*_CONVERTING, Abs)) or _abs_call(expr)
@@ -643,8 +663,8 @@ def _traced(term: Term) -> bool:
 def _abs_call(expr: Any) -> bool:
     """Whether ``expr`` is Python's ``abs`` of one value, as the trace keeps it."""
     return (
-        isinstance(expr, prim.Call)
-        and isinstance(expr.function, prim.Variable)
+        isinstance(expr, CALL_TYPES)
+        and isinstance(expr.function, VAR_TYPES)
         and expr.function.name == "abs"
         and len(expr.parameters) == 1
     )
@@ -693,20 +713,20 @@ def _span_fault(
             if not isinstance(node, int):
                 leaves[id(node)] = int(node), int(node)
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             variables.add(node.name)
             return
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             # A call's function, ``abs``, is not a value it reads.
             collect(node.parameters)
             return
         if isinstance(node, Access):
             cells.append((node, node.array))
             return
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             name = (
                 node.aggregate.name
-                if isinstance(node.aggregate, prim.Variable)
+                if isinstance(node.aggregate, VAR_TYPES)
                 else None
             )
             cells.append((node, name))
@@ -715,7 +735,7 @@ def _span_fault(
             for item in node:
                 collect(item)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             from lanky.terms import init_args
 
             for arg in init_args(node):
@@ -796,13 +816,13 @@ def condition_spans(term: Term) -> tuple[Span, ...]:
     def operations(expr: Any, points: isl.Set | None, stmt: Stmt) -> None:
         from lanky.terms import init_args
 
-        if isinstance(expr, Access | prim.Subscript | Reduction):
+        if isinstance(expr, Access | SUBSCRIPT_TYPES | Reduction):
             return
         if isinstance(expr, tuple | list):
             for item in expr:
                 operations(item, points, stmt)
             return
-        if not isinstance(expr, prim.ExpressionNode):
+        if not isinstance(expr, EXPR_NODE_TYPES):
             return
         if isinstance(expr, (*_CONVERTING, Abs)) or _abs_call(expr):
             _add_spans(promotion, expr, points, stmt, found)
@@ -810,15 +830,15 @@ def condition_spans(term: Term) -> tuple[Span, ...]:
             operations(arg, points, stmt)
 
     def condition(expr: Any, points: isl.Set | None, stmt: Stmt) -> None:
-        if isinstance(expr, prim.Comparison):
+        if isinstance(expr, COMPARISON_TYPES):
             if expr.operator != "!=" and not _reads_an_array(expr):
                 operations((expr.left, expr.right), points, stmt)
             return
-        if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(expr, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
             for child in expr.children:
                 condition(child, points, stmt)
             return
-        if isinstance(expr, prim.LogicalNot):
+        if isinstance(expr, LOGICAL_NOT_TYPES):
             condition(expr.child, points, stmt)
 
     try:
@@ -852,7 +872,7 @@ def condition_spans(term: Term) -> tuple[Span, ...]:
 
 def _reads_an_array(expr: Any) -> bool:
     """Whether ``expr`` reads a cell of an array, which isl does not state."""
-    return any(isinstance(node, Access | prim.Subscript) for node in walk(expr))
+    return any(isinstance(node, Access | SUBSCRIPT_TYPES) for node in walk(expr))
 
 
 def wrapping_conditions(
@@ -1067,8 +1087,8 @@ def _rounded_address(term: Term, promotion: Any) -> bool:
         for node in walk(pending.pop()):
             if isinstance(node, Access):
                 name = node.array
-            elif isinstance(node, prim.Subscript) and isinstance(
-                node.aggregate, prim.Variable
+            elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+                node.aggregate, VAR_TYPES
             ):
                 name = node.aggregate.name
             else:
@@ -1076,7 +1096,7 @@ def _rounded_address(term: Term, promotion: Any) -> bool:
             if name in writes and name not in followed:
                 followed.add(name)
                 pending.extend(stmt.expr for stmt in writes[name])
-            if isinstance(node, (*_CONVERTING, prim.Quotient, prim.Call, Reduction)):
+            if isinstance(node, (*_CONVERTING, QUOTIENT_TYPES, CALL_TYPES, Reduction)):
                 dtype = promotion.types(node)[1]
                 if dtype is None or dtype.kind in "fc":
                     return True
@@ -1087,14 +1107,14 @@ def _rounded_address(term: Term, promotion: Any) -> bool:
 #: the integer's type, refusing one it does not hold. A comparison compares
 #: the two exactly, and ``/`` divides them in double.
 _CONVERTING = (
-    prim.Sum,
-    prim.Product,
-    prim.FloorDiv,
-    prim.Remainder,
-    prim.Power,
-    prim.BitwiseXor,
-    prim.LeftShift,
-    prim.RightShift,
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    FLOORDIV_TYPES,
+    REMAINDER_TYPES,
+    POWER_TYPES,
+    BITWISE_XOR_TYPES,
+    LEFT_SHIFT_TYPES,
+    RIGHT_SHIFT_TYPES,
 )
 
 
@@ -1580,8 +1600,8 @@ def _checks_before(stmt: Stmt, flags: set[str]) -> frozenset[str]:
         if isinstance(node, Access) and node.array in flags:
             out.add(node.array)
         elif (
-            isinstance(node, prim.Subscript)
-            and isinstance(node.aggregate, prim.Variable)
+            isinstance(node, SUBSCRIPT_TYPES)
+            and isinstance(node.aggregate, VAR_TYPES)
             and node.aggregate.name in flags
         ):
             out.add(node.aggregate.name)
@@ -1615,10 +1635,10 @@ def _operation_units(
     if isinstance(expr, Access):
         visit(expr.indices, value=False)
         return
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         visit(expr.index, value=False)
         return
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         visit(expr.condition)
         from loopty.ir.trace import _unstated, constraints_of
 
@@ -1645,7 +1665,7 @@ def _operation_units(
         for item in expr:
             visit(item)
         return
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, EXPR_NODE_TYPES):
         return
     if isinstance(expr, _CONVERTING):
         probes = _operation_probes(
@@ -1689,11 +1709,11 @@ def _summed_points(reduction: Reduction, stmt: Stmt) -> isl.Set:
 
 def _operands(node: Any) -> tuple[Any, ...]:
     """The operands of an operation of :data:`_CONVERTING`, in numpy's order."""
-    if isinstance(node, prim.Sum | prim.Product | prim.BitwiseXor):
+    if isinstance(node, ADD_TYPES | PRODUCT_TYPES | BITWISE_XOR_TYPES):
         return tuple(node.children)
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         return (node.base, node.exponent)
-    if isinstance(node, prim.LeftShift | prim.RightShift):
+    if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         return (node.shiftee, node.shift)
     return (node.numerator, node.denominator)
 
@@ -1752,7 +1772,9 @@ def _operation_probes(
         if position - 1 < len(steps):
             accumulated = steps[position - 1].native
             if (
-                isinstance(node, prim.Sum | prim.Product | prim.Power | prim.LeftShift)
+                isinstance(
+                    node, ADD_TYPES | PRODUCT_TYPES | POWER_TYPES | LEFT_SHIFT_TYPES
+                )
                 and _loop_arithmetic(node, accumulated)
             ):
                 prefix = node
@@ -1791,7 +1813,7 @@ def _overflows(
     sizes: Mapping[str, int],
 ) -> None:
     """Refuse loop arithmetic ``prefix`` where its value leaves a signed ``bits``."""
-    named = {node.name for node in walk(prefix) if isinstance(node, prim.Variable)}
+    named = {node.name for node in walk(prefix) if isinstance(node, VAR_TYPES)}
     for name in sorted(named & term.lengths_read):
         if loops.find_dim_by_name(isl.dim_type.param, name) < 0:
             last = loops.dim(isl.dim_type.param)
@@ -1858,13 +1880,14 @@ def _integer_span(
         return leaves[id(expr)]
     if isinstance(expr, int):
         return expr, expr
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return variables.get(expr.name)
     if affines is not None and region is not None and id(expr) in affines:
         values = affines[id(expr)].intersect_domain(region)
         return values.min_val().to_python(), values.max_val().to_python()
     if isinstance(
-        expr, prim.Comparison | prim.LogicalNot | prim.LogicalAnd | prim.LogicalOr
+        expr,
+        COMPARISON_TYPES | LOGICAL_NOT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES,
     ):
         # A truth value, which Python adds as 0 or 1.
         return 0, 1
@@ -1872,8 +1895,8 @@ def _integer_span(
     if isinstance(expr, Abs):
         absolute = expr.operand
     elif (
-        isinstance(expr, prim.Call)
-        and isinstance(expr.function, prim.Variable)
+        isinstance(expr, CALL_TYPES)
+        and isinstance(expr.function, VAR_TYPES)
         and expr.function.name == "abs"
         and len(expr.parameters) == 1
     ):
@@ -1895,10 +1918,10 @@ def _integer_span(
     largest = isinstance(expr, prim.Max) or (
         isinstance(expr, Extremum) and expr.function == "max"
     )
-    if smallest or largest or isinstance(expr, prim.If):
+    if smallest or largest or isinstance(expr, IF_TYPES):
         # A conditional expression is either branch, whichever the
         # condition picks.
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             parts = (expr.then, expr.else_)
         elif isinstance(expr, Extremum):
             parts = tuple(expr.arguments)
@@ -1924,12 +1947,12 @@ def _integer_span(
             return None
         low, high = current
         a, b = right
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             current = low + a, high + b
-        elif isinstance(expr, prim.Product):
+        elif isinstance(expr, PRODUCT_TYPES):
             ends = (low * a, low * b, high * a, high * b)
             current = min(ends), max(ends)
-        elif isinstance(expr, prim.Power | prim.LeftShift):
+        elif isinstance(expr, POWER_TYPES | LEFT_SHIFT_TYPES):
             if a < 0:
                 return None
             # Beyond 64, only the sign, parity and whether |base| exceeds
@@ -1939,27 +1962,27 @@ def _integer_span(
             if b > a:
                 exponents.update(min(x, 64 + x % 2) for x in (a + 1, b - 1))
             bases = {low, high} | {x for x in (-1, 0, 1) if low <= x <= high}
-            if isinstance(expr, prim.Power):
+            if isinstance(expr, POWER_TYPES):
                 ends = [x ** e for x in bases for e in exponents]
             else:
                 ends = [x << e for x in bases for e in exponents]
             current = min(ends), max(ends)
-        elif isinstance(expr, prim.FloorDiv):
+        elif isinstance(expr, FLOORDIV_TYPES):
             divisors = {a, b} | {x for x in (-1, 1) if a <= x <= b}
             divisors.discard(0)
             if not divisors:
                 return None
             ends = [x // d for x in (low, high) for d in divisors]
             current = min(ends), max(ends)
-        elif isinstance(expr, prim.Remainder):
+        elif isinstance(expr, REMAINDER_TYPES):
             if a == b and low == high and a != 0:
                 current = low % a, low % a
             else:
                 current = min(a + 1, 0), max(b - 1, 0)
-        elif isinstance(expr, prim.RightShift) and a >= 0:
+        elif isinstance(expr, RIGHT_SHIFT_TYPES) and a >= 0:
             ends = [x >> min(e, 64) for x in (low, high) for e in (a, b)]
             current = min(ends), max(ends)
-        elif isinstance(expr, prim.BitwiseXor):
+        elif isinstance(expr, BITWISE_XOR_TYPES):
             if low == high and a == b:
                 current = low ^ a, low ^ a
             else:
@@ -1982,7 +2005,7 @@ def _integer_overflow(
     expr: Any, loops: isl.Set, sizes: Mapping[str, int], *, bits: int = 64
 ) -> _Witness | None:
     """Find a point where exact index arithmetic may leave its compiled range."""
-    names = {node.name for node in walk(expr) if isinstance(node, prim.Variable)}
+    names = {node.name for node in walk(expr) if isinstance(node, VAR_TYPES)}
     index_limits = -(2**31), 2**31 - 1
     unresolved = tuple(
         name for name in loops.get_var_names(isl.dim_type.param) if name not in sizes
@@ -2031,7 +2054,9 @@ def _integer_overflow(
     known = {name: str(value) for name, value in sizes.items() if name not in dims}
     space = f"[{', '.join(params)}] -> {{ [{', '.join(dims)}] -> "
     for node in walk(expr):
-        if isinstance(node, prim.Sum | prim.Product | prim.FloorDiv | prim.Remainder):
+        if isinstance(
+            node, ADD_TYPES | PRODUCT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES
+        ):
             try:
                 reading = flow.expr_text(node, known)
                 affines[id(node)] = isl.PwAff(space + f"[{reading}] }}")
@@ -2173,7 +2198,7 @@ def _read_fits(
     term: Term, value: Any, stored: np.dtype, supplied: Mapping[str, Any]
 ) -> bool:
     """Fast path for a read-only integer array copied into a signed dtype."""
-    if isinstance(value, prim.Product) and len(value.children) == 2:
+    if isinstance(value, PRODUCT_TYPES) and len(value.children) == 2:
         left, right = value.children
         if isinstance(right, int) and right == 1:
             value = left
@@ -2182,7 +2207,7 @@ def _read_fits(
     if isinstance(value, Access):
         name = value.array
     elif (
-        isinstance(value, prim.Subscript) and isinstance(value.aggregate, prim.Variable)
+        isinstance(value, SUBSCRIPT_TYPES) and isinstance(value.aggregate, VAR_TYPES)
     ):
         name = value.aggregate.name
     else:
@@ -2345,8 +2370,8 @@ def _leaves(
         # i*i fits precisely when |i| <= floor(sqrt(max)). This gives isl an
         # affine query even for a billion-point loop, without walking it.
         if (
-            isinstance(expr, prim.Product) and len(expr.children) == 2
-            and all(isinstance(c, prim.Variable) for c in expr.children)
+            isinstance(expr, PRODUCT_TYPES) and len(expr.children) == 2
+            and all(isinstance(c, VAR_TYPES) for c in expr.children)
             and expr.children[0].name == expr.children[1].name
         ):
             text = expr.children[0].name
@@ -2417,7 +2442,7 @@ def _operation_message(
 ) -> str:
     """Why the compiled run refuses loop arithmetic beside ``dtype``, and the fix."""
     shown = _shown(value)
-    bracketed = shown if isinstance(value, prim.Variable) else f"({shown})"
+    bracketed = shown if isinstance(value, VAR_TYPES) else f"({shown})"
     article = "an" if dtype.name.startswith("int") else "a"
     double = " (in double beside a uint64)" if dtype == np.uint64 else ""
     return (

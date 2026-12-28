@@ -19,6 +19,14 @@ from pymbolic.mapper.stringifier import PREC_NONE
 from loopty import Schedule
 from loopty.backends.executor import emit_code
 from loopty.backends.lower import ExecutableCCode, InProcessCTarget
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType
 from loopty.schedule.recipes._common import c_float_hex, check_bool
 from loopty.verify.named import as_isl_set
@@ -105,7 +113,7 @@ def vectorize(
             raise ValueError("output must advance along its last axis")
 
     for dep in DependencyMapper(include_calls="descend_args")(expression):
-        if isinstance(dep, p.Subscript):
+        if isinstance(dep, SUBSCRIPT_TYPES):
             _contiguous(entry, axis, dep)
 
     grouped = schedule if reduction else schedule.split(loop, width).simd(loop.inner)
@@ -124,7 +132,7 @@ def vectorize(
 
 
 def _contiguous(entry, axis, expr):
-    if not isinstance(expr, p.Subscript):
+    if not isinstance(expr, SUBSCRIPT_TYPES):
         raise ValueError("expected array elements")
     if axis not in get_dependencies(expr):
         return False
@@ -235,8 +243,8 @@ def _reduce(state, lane, width, lo, hi, inner, masked):
     update = updates[0]
     expr = update.expression
     if (
-        not isinstance(update.assignee, p.Variable)
-        or not isinstance(expr, p.Sum)
+        not isinstance(update.assignee, VAR_TYPES)
+        or not isinstance(expr, ADD_TYPES)
         or len(expr.children) != 2
         or expr.children[0] != update.assignee
         or str(inner.lvalue) != update.assignee.name
@@ -289,11 +297,11 @@ def _body(state, lane, width, expression, masked, *, mode):
         return mapper(expr, PREC_NONE, "d")
 
     def emit(expr):
-        if isinstance(expr, p.Variable):
+        if isinstance(expr, VAR_TYPES):
             arg = state.kernel.arg_dict.get(expr.name)
             if isinstance(arg, lp.ValueArg) and arg.dtype.numpy_dtype == np.float64:
                 return str(mapper(expr, PREC_NONE, "d"))
-        if isinstance(expr, p.Subscript):
+        if isinstance(expr, SUBSCRIPT_TYPES):
             if expr not in seen:
                 name = seen[expr] = f"ltv_x{len(seen)}"
                 if mode == "guarded" and lane in get_dependencies(expr):
@@ -323,12 +331,12 @@ def _body(state, lane, width, expression, masked, *, mode):
                 else:
                     code.append(f"double {name} = {element(expr)};")
             return seen[expr]
-        if isinstance(expr, p.Sum | p.Product):
-            op = " + " if isinstance(expr, p.Sum) else " * "
+        if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
+            op = " + " if isinstance(expr, ADD_TYPES) else " * "
             return "(" + op.join(map(emit, expr.children)) + ")"
-        if isinstance(expr, p.Quotient):
+        if isinstance(expr, QUOTIENT_TYPES):
             return f"({emit(expr.numerator)} / {emit(expr.denominator)})"
-        if isinstance(expr, p.Call) and len(expr.parameters) == 1:
+        if isinstance(expr, CALL_TYPES) and len(expr.parameters) == 1:
             fn = expr.function.name
             if fn in {"sqrt", "abs", "sin", "cos", "exp", "log", "sinh", "cosh"}:
                 fn = "fabs" if fn == "abs" else fn

@@ -1471,8 +1471,6 @@ def _bind_wasm_arguments(
     sig: WasmKernelSig, term: Any, lowering: Any, supplied: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Bind caller arrays/scalars + inferred dimension sizes + scratch buffers."""
-    from pymbolic import evaluate
-
     from loopty.backends.executor import require_cells
     from loopty.ir.contract import (
         argument_array,
@@ -1481,6 +1479,7 @@ def _bind_wasm_arguments(
         shape_checks,
         stored_number,
     )
+    from loopty.ir.expr import eval_expr
 
     for p in sig.params:
         if p.is_pointer and p.name in supplied:
@@ -1525,7 +1524,7 @@ def _bind_wasm_arguments(
             if not p.shape_exprs:
                 raise KeyError(f"kernel {sig.name!r} missing array argument {p.name!r}")
             bound[p.name] = np.zeros(
-                tuple(int(evaluate(ext, dict(sizes))) for ext in p.shape_exprs),
+                tuple(int(eval_expr(ext, dict(sizes))) for ext in p.shape_exprs),
                 dtype=p.dtype,
             )
         else:

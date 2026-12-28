@@ -9,10 +9,18 @@ from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
-from pymbolic.mapper.substitutor import substitute
 
 from loopty.ir import flow, idx
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+    eval_expr,
+)
 from loopty.ir.term import Stmt, Term
+from loopty.ir.visitor import substitute_expr
 
 __all__ = [
     "Access",
@@ -117,7 +125,7 @@ class Placement:
     def at(self, indices: Sequence[Any]) -> tuple[Any, ...]:
         """The slot of the cell ``indices``, as terms in what they are in."""
         mapping = {name: index for name, index in zip(self.names, indices, strict=True)}
-        return tuple(substitute(slot, mapping) for slot in self.slots)
+        return tuple(substitute_expr(slot, mapping) for slot in self.slots)
 
     def slot_text(self, indices: Sequence[Any] | None = None) -> str:
         """``j % 3``, or ``(a, b)``: the slot of a cell, in words for a message."""
@@ -129,11 +137,13 @@ class Placement:
     def isl_map(self) -> isl.Map:
         """``{ [c0, c1] -> [slot0] }``: the placement as an isl map."""
         cells = [f"c{k}'" for k in range(len(self.names))]
+        from lanky.ir import Var
+
         renaming = {
-            name: prim.Variable(cell)
+            name: Var(cell)
             for name, cell in zip(self.names, cells, strict=True)
         }
-        texts = [idx.isl_expr(substitute(slot, renaming)) for slot in self.slots]
+        texts = [idx.isl_expr(substitute_expr(slot, renaming)) for slot in self.slots]
         return isl.Map(f"{{ [{', '.join(cells)}] -> [{', '.join(texts)}] }}")
 
 
@@ -181,7 +191,9 @@ def placement_of(
         )
     names = tuple(parameter.name for parameter in parameters)
     try:
-        result = given(*(prim.Variable(name) for name in names))
+        from lanky.ir import Var
+
+        result = given(*(Var(name) for name in names))
     except Exception as exc:  # noqa: BLE001 - said in the author's words
         raise WindowError(
             f"{text}: the placement could not be computed on symbolic indices: "
@@ -197,7 +209,7 @@ def placement_of(
                 f"{text}: the slot {slot} is not a sum of the indices times "
                 "numbers with // and % by a number, which isl and Lean can state"
             )
-        free = {node.name for node in _walk(slot) if isinstance(node, prim.Variable)}
+        free = {node.name for node in _walk(slot) if isinstance(node, VAR_TYPES)}
         if not free <= set(names):
             stray = ", ".join(sorted(free - set(names)))
             raise WindowError(
@@ -220,12 +232,12 @@ def _walk(expr: Any) -> list[Any]:
         if isinstance(node, tuple | list):
             stack.extend(node)
             continue
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, EXPR_NODE_TYPES):
             continue
         out.append(node)
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             stack.extend((node.aggregate, node.index))
-        elif isinstance(node, prim.Variable):
+        elif isinstance(node, VAR_TYPES):
             continue
         else:
             stack.extend(init_args(node))
@@ -287,8 +299,8 @@ def _in(expr: Any, array: str) -> bool:
     if expr is None:
         return False
     return any(
-        isinstance(node, prim.Subscript)
-        and isinstance(node.aggregate, prim.Variable)
+        isinstance(node, SUBSCRIPT_TYPES)
+        and isinstance(node.aggregate, VAR_TYPES)
         and node.aggregate.name == array
         for node in _walk(expr)
     )
@@ -361,14 +373,14 @@ def point_update(term: Term, array: str) -> Stmt | None:
     # The trace spells += as the previous value plus its operand. Additional
     # reads are treated as ordinary versioned reads by the lifetime check.
     e = writer.expr
-    if not isinstance(e, prim.Sum) or len(e.children) != 2:
+    if not isinstance(e, ADD_TYPES) or len(e.children) != 2:
         return None
     old = e.children[0]
     if not (
-        isinstance(old, prim.Subscript)
-        and isinstance(old.aggregate, prim.Variable)
+        isinstance(old, SUBSCRIPT_TYPES)
+        and isinstance(old.aggregate, VAR_TYPES)
         and old.aggregate.name == array
-        and isinstance(old.index, prim.Variable)
+        and isinstance(old.index, VAR_TYPES)
         and old.index.name == writer.inames[0]
     ):
         return None
@@ -638,14 +650,16 @@ def infer(
             moduli[axis] = None
             continue
         moduli[axis] = modulus
+    from lanky.ir import Remainder, Var
+
     slots: list[Any] = []
     for axis, name in enumerate(names):
         modulus = moduli[axis]
-        variable = prim.Variable(name)
+        variable = Var(name)
         if modulus is None:
             slots.append(variable)
         elif modulus > 1:
-            slots.append(prim.Remainder(variable, modulus))
+            slots.append(Remainder(variable, modulus))
     return Placement(tuple(names), tuple(slots) if slots else (0,))
 
 
@@ -676,7 +690,7 @@ def extents_of(
                 f"{text}: the slot {_render(slot)} of {array} is below zero for some "
                 "cells; a slot is counted from zero"
             )
-        if isinstance(slot, prim.Variable) and slot.name in placement.names:
+        if isinstance(slot, VAR_TYPES) and slot.name in placement.names:
             out.append(sizes[placement.names.index(slot.name)])
             continue
         bounded = _without_params(values)
@@ -711,14 +725,12 @@ def window_name(array: str, taken: set[str]) -> str:
 
 def _offset(index: Any, loop: str) -> int | None:
     """``d`` where ``index`` is ``loop + d``, and ``None`` where it is not."""
-    from pymbolic import evaluate
-
-    free = {node.name for node in _walk(index) if isinstance(node, prim.Variable)}
+    free = {node.name for node in _walk(index) if isinstance(node, VAR_TYPES)}
     if not free <= {loop}:
         return None
     try:
-        at_zero = evaluate(index, {loop: 0})
-        at_one = evaluate(index, {loop: 1})
+        at_zero = eval_expr(index, {loop: 0})
+        at_one = eval_expr(index, {loop: 1})
     except Exception:  # noqa: BLE001 - not an expression of the loop alone
         return None
     if not isinstance(at_zero, int) or at_one - at_zero != 1:
@@ -743,8 +755,8 @@ def register_plan(
     windowed = [
         (k, slot)
         for k, slot in enumerate(placement.slots)
-        if isinstance(slot, prim.Remainder)
-        and isinstance(slot.numerator, prim.Variable)
+        if isinstance(slot, REMAINDER_TYPES)
+        and isinstance(slot.numerator, VAR_TYPES)
         and slot.numerator.name in placement.names
         and isinstance(slot.denominator, int)
     ]
@@ -765,8 +777,8 @@ def register_plan(
     def indices_of(expr: Any) -> tuple[Any, ...] | None:
         """The index of ``expr`` if it is a subscript of the array."""
         if (
-            isinstance(expr, prim.Subscript)
-            and isinstance(expr.aggregate, prim.Variable)
+            isinstance(expr, SUBSCRIPT_TYPES)
+            and isinstance(expr.aggregate, VAR_TYPES)
             and expr.aggregate.name == array
         ):
             return expr.index if isinstance(expr.index, tuple) else (expr.index,)
@@ -793,7 +805,7 @@ def register_plan(
             index = indices_of(assignee)
             if index is not None:
                 found.append((insn, index, True))
-            if isinstance(assignee, prim.Subscript):
+            if isinstance(assignee, SUBSCRIPT_TYPES):
                 inner = assignee.index
                 for part in inner if isinstance(inner, tuple) else (inner,):
                     reads(part)
@@ -901,14 +913,16 @@ def windowed_kernel(
         class _Window(IdentityMapper):
             def map_subscript(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
                 if (
-                    isinstance(expr.aggregate, prim.Variable)
+                    isinstance(expr.aggregate, VAR_TYPES)
                     and expr.aggregate.name == array
                 ):
                     index = (
                         expr.index if isinstance(expr.index, tuple) else (expr.index,)
                     )
                     index = tuple(self.rec(i, *args, **kwargs) for i in index)
-                    slots = slot(index)
+                    from loopty.ir.expr import loopty_to_pymbolic
+
+                    slots = tuple(loopty_to_pymbolic(s) for s in slot(index))
                     return prim.Subscript(
                         prim.Variable(name),
                         slots if len(slots) > 1 else slots[0],

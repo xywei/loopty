@@ -4,8 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-import pymbolic.primitives as prim
-
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.handles import Expression, _Arithmetic
 from loopty.ir.term import Difference, Stmt
 from loopty.verify.hypotheses import structural_key
@@ -19,7 +26,7 @@ def _operands(op: str | None, node: Any) -> tuple[Any, Any] | None:
     """Return the two operands if the traced operator matches exactly."""
     from loopty.ir.promotion import _subtrahend
 
-    if isinstance(node, prim.Sum) and len(node.children) == 2:
+    if isinstance(node, ADD_TYPES) and len(node.children) == 2:
         a, b = node.children
         if op == "+" and not isinstance(node, Difference):
             return a, b
@@ -27,12 +34,12 @@ def _operands(op: str | None, node: Any) -> tuple[Any, Any] | None:
             rhs = _subtrahend(b)
             if rhs is not None:
                 return a, rhs
-    if op == "*" and isinstance(node, prim.Product) and len(node.children) == 2:
+    if op == "*" and isinstance(node, PRODUCT_TYPES) and len(node.children) == 2:
         if _subtrahend(node) is None:
             return node.children
-    if op == "/" and isinstance(node, prim.Quotient):
+    if op == "/" and isinstance(node, QUOTIENT_TYPES):
         return node.numerator, node.denominator
-    if op == "**" and isinstance(node, prim.Power):
+    if op == "**" and isinstance(node, POWER_TYPES):
         return node.base, node.exponent
     return None
 
@@ -55,8 +62,8 @@ def resolve(selector: Expression, stmt: Stmt, text: str) -> tuple[Any, ...]:
 
         def reads_source(item: Any) -> bool:
             return (
-                isinstance(item, prim.Subscript)
-                and isinstance(item.aggregate, prim.Variable)
+                isinstance(item, SUBSCRIPT_TYPES)
+                and isinstance(item.aggregate, VAR_TYPES)
                 and pattern.reading is not None
                 and item.aggregate.name == pattern.reading.name
             )
@@ -64,8 +71,8 @@ def resolve(selector: Expression, stmt: Stmt, text: str) -> tuple[Any, ...]:
         if pattern.function is None:
             return reads_source(node)
         return (
-            isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
+            isinstance(node, CALL_TYPES)
+            and isinstance(node.function, VAR_TYPES)
             and node.function.name == pattern.function
             and (pattern.reading is None or any(map(reads_source, walk(node))))
         )

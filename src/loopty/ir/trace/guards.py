@@ -11,8 +11,13 @@ if TYPE_CHECKING:
     from loopty.ir.trace import Tracer
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.prelude import FinType, Refined
+
+from loopty.ir.expr import (
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    LOGICAL_AND_TYPES,
+)
 
 try:
     from lanky.terms import Dim as _DIM_TYPE
@@ -85,13 +90,13 @@ def _conjuncts(
         # A guard the trace computed, from values it knows: true leaves every
         # instance of the loop nest writing, which is what the domain says.
         return [] if condition else [(condition, None, _FALSE)]
-    if isinstance(condition, prim.LogicalAnd):
+    if isinstance(condition, LOGICAL_AND_TYPES):
         return [
             piece
             for child in condition.children
             for piece in _conjuncts(child, tracer, bound)
         ]
-    if not isinstance(condition, prim.Comparison):
+    if not isinstance(condition, COMPARISON_TYPES):
         return [(condition, None, _NOT_AFFINE)]
     try:
         left = expr_text(condition.left, None, None)
@@ -164,7 +169,7 @@ def asked_first(reduction: Reduction) -> list[tuple[Any, str | None]]:
 
 def _conditions(condition: Any) -> list[Any]:
     """The conditions that ``and`` joins, from the left."""
-    if isinstance(condition, prim.LogicalAnd):
+    if isinstance(condition, LOGICAL_AND_TYPES):
         return [part for child in condition.children for part in _conditions(child)]
     return [condition]
 
@@ -173,7 +178,7 @@ def _past_64_bits(expr: Any) -> bool:
     """Whether ``expr`` holds an integer literal loopy cannot type, past ``int64``."""
     if isinstance(expr, int) and not isinstance(expr, bool):
         return not -(2**63) <= expr < 2**63
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return any(_past_64_bits(arg) for arg in init_args(expr))
     if isinstance(expr, tuple | list):
         return any(_past_64_bits(item) for item in expr)

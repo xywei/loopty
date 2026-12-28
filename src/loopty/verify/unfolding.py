@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
 from lanky.prelude import FinType, FnType, Real
 from lanky.terms import (
     Comparison,
@@ -22,6 +21,13 @@ from lanky.terms import (
 from lanky.terms import Sum as LankySum
 
 from loopty.ir.description import Unstatable, conjunction, description_of
+from loopty.ir.expr import (
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Hypothesis, Reduction, Term
 from loopty.verify.hypotheses import (
     _BINDING,
@@ -47,7 +53,7 @@ def as_sums(expr: Any, outer: frozenset[str] = frozenset()) -> Any:
     """``expr`` with each of loopty's sums a lanky sum, which Mathlib states."""
     if isinstance(expr, Reduction):
         return _as_sum(expr, outer)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(as_sums(arg, outer) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):
@@ -108,15 +114,15 @@ def _as_sum(reduction: Reduction, outer: frozenset[str]) -> Any:
 def _bound(part: Any, iname: str) -> tuple[str, Any] | None:
     """``("lower", 0)`` for ``0 <= a``, ``("upper", n)`` for ``a < n``, else ``None``.
     """
-    if not isinstance(part, prim.Comparison):
+    if not isinstance(part, COMPARISON_TYPES):
         return None
     left, operator, right = part.left, part.operator, part.right
     mirrored = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
-    if isinstance(right, prim.Variable) and right.name == iname:
-        if not (isinstance(left, prim.Variable) and left.name == iname):
+    if isinstance(right, VAR_TYPES) and right.name == iname:
+        if not (isinstance(left, VAR_TYPES) and left.name == iname):
             left, right = right, left
             operator = mirrored.get(operator, operator)
-    if not (isinstance(left, prim.Variable) and left.name == iname):
+    if not (isinstance(left, VAR_TYPES) and left.name == iname):
         return None
     if iname in _names(right):
         return None
@@ -211,14 +217,14 @@ def _unfoldable(equation: Any) -> tuple[str, tuple[str, ...], Any] | None:
         return None
     cell = body.left
     if not (
-        isinstance(cell, prim.Subscript) and isinstance(cell.aggregate, prim.Variable)
+        isinstance(cell, SUBSCRIPT_TYPES) and isinstance(cell.aggregate, VAR_TYPES)
     ):
         return None
     array = cell.aggregate.name
     names = tuple(var.name for var, _ in equation.binders)
     indices = _indices(cell)
     if len(indices) != len(names) or not all(
-        isinstance(index, prim.Variable) and index.name == name
+        isinstance(index, VAR_TYPES) and index.name == name
         for index, name in zip(indices, names, strict=True)
     ):
         return None
@@ -230,15 +236,15 @@ def _unfoldable(equation: Any) -> tuple[str, tuple[str, ...], Any] | None:
 def _unfold(expr: Any, array: str, names: tuple[str, ...], value: Any) -> Any:
     """``expr`` with every cell of ``array`` it reads replaced by ``value`` there."""
     if (
-        isinstance(expr, prim.Subscript)
-        and isinstance(expr.aggregate, prim.Variable)
+        isinstance(expr, SUBSCRIPT_TYPES)
+        and isinstance(expr.aggregate, VAR_TYPES)
         and expr.aggregate.name == array
     ):
         indices = _indices(expr)
         if len(indices) == len(names):
             indices = tuple(_unfold(index, array, names, value) for index in indices)
             return substitute(value, dict(zip(names, indices, strict=True)))
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(_unfold(arg, array, names, value) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):
@@ -254,11 +260,11 @@ def _read(expr: Any) -> set[str]:
     out: set[str] = set()
 
     def visit(node: Any) -> None:
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             out.add(node.aggregate.name)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):
@@ -280,7 +286,7 @@ class _Sections(_Matcher):
         self, pattern: Any, target: Any, sigma: dict[str, Any], bound: dict[str, str]
     ) -> bool:
         if (
-            isinstance(pattern, prim.Variable)
+            isinstance(pattern, VAR_TYPES)
             and pattern.name in self.functions
             and pattern.name not in bound
         ):
@@ -288,13 +294,13 @@ class _Sections(_Matcher):
             if section is None or _names(section) & self._bound(bound):
                 return False
             return _bind(pattern.name, section, sigma)
-        if isinstance(pattern, prim.Call | prim.Subscript):
+        if isinstance(pattern, CALL_TYPES | SUBSCRIPT_TYPES):
             spine = _call_spine(pattern)
             if spine is not None and spine[0] in self.functions:
                 name, parameters = spine
                 if not (
-                    isinstance(target, prim.Subscript)
-                    and isinstance(target.aggregate, prim.Variable)
+                    isinstance(target, SUBSCRIPT_TYPES)
+                    and isinstance(target.aggregate, VAR_TYPES)
                 ):
                     return False
                 indices = _indices(target)
@@ -318,11 +324,11 @@ class _Sections(_Matcher):
 
 def _section(target: Any, arguments: int) -> Any:
     """``target``, an array read, with its last ``arguments`` indices taken off."""
-    if isinstance(target, prim.Variable):
+    if isinstance(target, VAR_TYPES):
         return target if arguments == 0 else None
     if not (
-        isinstance(target, prim.Subscript)
-        and isinstance(target.aggregate, prim.Variable)
+        isinstance(target, SUBSCRIPT_TYPES)
+        and isinstance(target.aggregate, VAR_TYPES)
     ):
         return None
     indices = _indices(target)
@@ -341,7 +347,7 @@ def _bind(name: str, section: Any, sigma: dict[str, Any]) -> bool:
 
 def _applied(section: Any, arguments: tuple[Any, ...]) -> Any:
     """A section applied: ``Fr[3*x + 0]`` at ``(i, a)`` is ``Fr[3*x + 0, i, a]``."""
-    if isinstance(section, prim.Subscript):
+    if isinstance(section, SUBSCRIPT_TYPES):
         fixed = _indices(section)
         aggregate = section.aggregate
     else:
@@ -362,13 +368,13 @@ def _instantiate(expr: Any, sigma: dict[str, Any], functions: set[str]) -> Any:
     scalars = {name: value for name, value in sigma.items() if name not in functions}
 
     def visit(node: Any) -> Any:
-        if isinstance(node, prim.Call | prim.Subscript):
+        if isinstance(node, CALL_TYPES | SUBSCRIPT_TYPES):
             spine = _call_spine(node)
             if spine is not None and spine[0] in functions and spine[0] in sigma:
                 return _applied(sigma[spine[0]], tuple(visit(arg) for arg in spine[1]))
-        if isinstance(node, prim.Variable) and node.name in functions:
+        if isinstance(node, VAR_TYPES) and node.name in functions:
             return sigma.get(node.name, node)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             return type(node)(*(visit(arg) for arg in args))
         if isinstance(node, tuple):
@@ -396,7 +402,7 @@ def _apart(expr: Any, taken: set[str]) -> Any:
         if guard is not None:
             guard = _apart(substitute(guard, renames), taken)
         return type(expr)(tuple(binders), body, guard)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         return type(expr)(*(_apart(arg, taken) for arg in args))
     if isinstance(expr, tuple):
@@ -409,7 +415,7 @@ def _replace(expr: Any, old: Any, new: Any) -> Any:
     key = structural_key(old)
 
     def visit(node: Any) -> Any:
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             if structural_key(node) == key:
                 return new
             args = init_args(node)
@@ -433,7 +439,7 @@ def _instances(
     goal_of = getattr(theorem, "goal", None)
     if not variables or not isinstance(statement, Forall) or goal_of is None:
         return []
-    if not (isinstance(goal_of, prim.Comparison) and goal_of.operator == "=="):
+    if not (isinstance(goal_of, COMPARISON_TYPES) and goal_of.operator == "=="):
         return []
     functions = {name for name, sort in variables.items() if isinstance(sort, FnType)}
     scalars = set(variables) - functions
@@ -447,7 +453,7 @@ def _instances(
     seen: set[Any] = set()
 
     def visit(node: Any, outside: frozenset[str]) -> None:
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             matcher = _Sections(functions, scalars, outside)
             sigma: dict[str, Any] = {}
             if matcher.match(pattern, node, sigma, {}) and set(sigma) == set(variables):
@@ -482,7 +488,7 @@ def plan(
 ) -> Plan | None:
     """The steps that take ``conjunct`` to a goal ``ring`` closes, or ``None``."""
     body = conjunct.body if isinstance(conjunct, Forall) else conjunct
-    if not (isinstance(body, prim.Comparison) and body.operator == "=="):
+    if not (isinstance(body, COMPARISON_TYPES) and body.operator == "=="):
         return None
     unfolds: dict[str, tuple[Any, tuple[str, ...], Any]] = {}
     for equation in equations:

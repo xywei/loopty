@@ -6,9 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as p
-from pymbolic.mapper.dependency import DependencyMapper
-from pymbolic.mapper.substitutor import substitute
+from lanky.ir import Var
 
 from loopty.ir.description import MapText, _fresh_stem, describe
 from loopty.ir.handles import (
@@ -22,6 +20,7 @@ from loopty.ir.handles import (
     _call_statements,
 )
 from loopty.ir.idx import is_affine, isl_expr
+from loopty.ir.visitor import expr_vars, substitute_expr
 
 
 def statements(schedule, selector, text):
@@ -98,9 +97,7 @@ def _piece(schedule, coordinates, text):
             resolved.update(
                 (path, schedule._loop(handle, text)) for path, handle in handles.items()
             )
-            sizes.update(
-                v.name for v in DependencyMapper()(expr) if v.name not in handles
-            )
+            sizes.update(name for name in expr_vars(expr) if name not in handles)
         elif isinstance(value, int) and not isinstance(value, bool):
             expr = value
         else:
@@ -126,15 +123,15 @@ def _piece(schedule, coordinates, text):
     onames = [f"{b}{n}" for n in range(len(outputs))]
     pnames = [f"param{n}" for n in range(len(params))]
     loops = {
-        path: p.Variable(inames[inputs.index(name)]) for path, name in resolved.items()
+        path: Var(inames[inputs.index(name)]) for path, name in resolved.items()
     }
     parameters = {
-        name: p.Variable(alias) for name, alias in zip(params, pnames, strict=True)
+        name: Var(alias) for name, alias in zip(params, pnames, strict=True)
     }
 
     def constraints(names):
         return tuple(
-            f"{out} = {isl_expr(substitute(expr, names))}"
+            f"{out} = {isl_expr(substitute_expr(expr, names))}"
             for out, expr in zip(onames, expressions, strict=True)
         )
 

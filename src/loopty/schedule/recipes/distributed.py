@@ -11,12 +11,17 @@ from threading import Lock
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as p
 from lanky.terms import structurally_equal
 
 from loopty import Schedule
 from loopty.backends.lower import expr_children
 from loopty.ir.contract import check_arguments, compiled_storage, resolve_sizes
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.kernel import Kernel
 from loopty.ir.term import ArrType, Reduction
 from loopty.schedule.recipes._common import (
@@ -29,9 +34,9 @@ from loopty.schedule.recipes._common import (
 
 def _formula(expr, axes, names, *, projections=None):
     """Accept translated subscripts, never the index or global size as data."""
-    if isinstance(expr, p.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         if (
-            not isinstance(expr.aggregate, p.Variable)
+            not isinstance(expr.aggregate, VAR_TYPES)
             or expr.aggregate.name not in names
         ):
             raise ValueError("expected a direct input read")
@@ -46,7 +51,7 @@ def _formula(expr, axes, names, *, projections=None):
             if structurally_equal(index, axis):
                 continue
             if (
-                isinstance(index, p.Sum)
+                isinstance(index, ADD_TYPES)
                 and len(index.children) == 2
                 and structurally_equal(index.children[0], axis)
                 and type(index.children[1]) is int
@@ -55,7 +60,7 @@ def _formula(expr, axes, names, *, projections=None):
             label = "row" if d == 0 else "column"
             raise ValueError(f"expected {label} index plus a constant offset")
         return
-    if isinstance(expr, p.Variable | Reduction | p.Call):
+    if isinstance(expr, VAR_TYPES | Reduction | CALL_TYPES):
         raise ValueError("cannot translate index or extent values, calls or reductions")
     for child in expr_children(expr):
         _formula(child, axes, names, projections=projections)
@@ -82,14 +87,14 @@ def _describe(kernel):
     t = s.term
     stmt = t.stmts[0]
     typ = dict(t.params)[output]
-    if not isinstance(typ, ArrType) or not isinstance(typ.axes[0], p.Variable):
+    if not isinstance(typ, ArrType) or not isinstance(typ.axes[0], VAR_TYPES):
         raise ValueError("the row count must be a symbolic extent")
     count = typ.axes[0].name
     if any(
         not is_dense_arr(a, no_layout=True) or not structurally_equal(a.axes, typ.axes)
         for _, a in t.params
     ) or any(
-        not (type(x) is int or (isinstance(x, p.Variable) and x.name != count))
+        not (type(x) is int or (isinstance(x, VAR_TYPES) and x.name != count))
         for x in typ.axes[1:]
     ):
         raise ValueError("expected equal dense shapes with a separate row extent")

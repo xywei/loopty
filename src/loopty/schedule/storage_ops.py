@@ -103,6 +103,10 @@ else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     lp: Any = _lazy_module("loopy", globals(), "lp")
     isl_oracle: Any = _lazy_module("loopty.verify.oracle", globals(), "isl_oracle")
+from loopty.ir.expr import (
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
@@ -437,10 +441,10 @@ class _ScheduleStorageMixin:
             insn = entry.id_to_insn[insn_id]
             if insn.reduction_inames():
                 return False
-            if not isinstance(insn.assignee, prim.Subscript):
+            if not isinstance(insn.assignee, SUBSCRIPT_TYPES):
                 return False
             if (
-                not isinstance(insn.assignee.aggregate, prim.Variable)
+                not isinstance(insn.assignee.aggregate, VAR_TYPES)
                 or insn.assignee.aggregate.name != next_tname
             ):
                 return False
@@ -454,7 +458,7 @@ class _ScheduleStorageMixin:
                 def map_subscript(self, expr: Any) -> None:
                     nonlocal found_read, mismatch
                     if (
-                        isinstance(expr.aggregate, prim.Variable)
+                        isinstance(expr.aggregate, VAR_TYPES)
                         and expr.aggregate.name == prev_tname
                     ):
                         if expr.index != write_idx:
@@ -1747,7 +1751,7 @@ class _ScheduleStorageMixin:
             insn = entry.id_to_insn.get(self._lowering.insn_ids[statement])
             lhs = getattr(insn, "assignee", None)
             if (
-                len(coords) != 1 or not isinstance(lhs, prim.Subscript)
+                len(coords) != 1 or not isinstance(lhs, SUBSCRIPT_TYPES)
                 or lhs.aggregate != prim.Variable(array) or len(lhs.index_tuple) != 1
             ):
                 raise win.WindowError(refuse)
@@ -2003,7 +2007,7 @@ class _ScheduleStorageMixin:
                     pairs = pairs.union(live)
             found = win.infer(pairs, rank, sizes, names)
             if all(
-                isinstance(slot, prim.Variable) for slot in found.slots
+                isinstance(slot, VAR_TYPES) for slot in found.slots
             ) and len(found.slots) == rank:
                 return None
             return found
@@ -2318,14 +2322,14 @@ class _ScheduleStorageMixin:
             theirs = _cell_text(by_id[writer].assignee.indices, other, params)
             slot = "its slot"
             try:
-                from pymbolic import evaluate
+                from loopty.ir.expr import eval_expr
 
                 values = [
-                    evaluate(_lower._plain(index), {**params, **stored})
+                    eval_expr(index, {**params, **stored})
                     for index in producer.assignee.indices
                 ]
                 found_slot = [
-                    evaluate(expr, {}) for expr in window.placement.at(values)
+                    eval_expr(expr, {}) for expr in window.placement.at(values)
                 ]
                 slot = "slot " + _slot_index(found_slot)
             except Exception:  # noqa: BLE001 - the slot is said in words then

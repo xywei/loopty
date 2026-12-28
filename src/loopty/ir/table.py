@@ -9,9 +9,10 @@ from numbers import Integral
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.prelude import FinType
 from lanky.terms import Var
+
+from loopty.ir.expr import EXPR_NODE_TYPES
 
 __all__ = ["Table", "table", "table_type"]
 
@@ -118,7 +119,7 @@ class Table:
         if proxy is not None:
             return proxy[key]
         parts = key if isinstance(key, tuple) else (key,)
-        if any(isinstance(part, prim.ExpressionNode) for part in parts):
+        if any(isinstance(part, EXPR_NODE_TYPES) for part in parts):
             from loopty.ir.trace import _table_name
 
             if len(parts) != self.ndim:

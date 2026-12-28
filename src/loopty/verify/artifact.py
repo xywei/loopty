@@ -396,15 +396,17 @@ def _accumulations(term: Any) -> tuple[bool, bool]:
 
 def _library_calls(term: Any) -> list[str]:
     """The C library's functions the term calls, by the names the C library has."""
-    import pymbolic.primitives as prim
-
     from loopty.backends.lower import C_LIBRARY_FUNCTIONS, walk
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.library import registered
 
     names = set()
     for stmt in term.stmts:
         for node in walk((stmt.expr, stmt.guard)):
-            if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+            if isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
                 name = node.function.name
                 entry = registered(name)
                 if entry is not None:

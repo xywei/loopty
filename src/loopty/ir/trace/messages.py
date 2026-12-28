@@ -12,9 +12,13 @@ if TYPE_CHECKING:
     from loopty.ir.trace import _Loop
     from loopty.ir.trace.proxies import SymDom
 
-import pymbolic.primitives as prim
 from lanky.terms import (
     render,
+)
+
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
 )
 
 try:
@@ -238,7 +242,7 @@ def _numbers_message(exc: BaseException) -> str | None:
     if isinstance(exc, AttributeError):
         name = getattr(exc, "name", None)
         value = getattr(exc, "obj", None)
-        if name not in _NUMPY_NAMES or not isinstance(value, prim.ExpressionNode):
+        if name not in _NUMPY_NAMES or not isinstance(value, EXPR_NODE_TYPES):
             return None
         shown = _shown(value)
         math_name = _NUMPY_NAMES[name]
@@ -350,7 +354,7 @@ def _shown(value: Any) -> str:
         return value.name
     if isinstance(value, SymDom):
         return _domain_text(value)
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, EXPR_NODE_TYPES):
         try:
             return render(value)
         except Exception:  # pragma: no cover - a node lanky cannot print
@@ -373,7 +377,7 @@ def _shown(value: Any) -> str:
 def _written(value: Any) -> str:
     """A sum the way the body wrote it, ``u[i] + -1`` or ``u[i] - -7``."""
 
-    if not isinstance(value, prim.Sum):
+    if not isinstance(value, ADD_TYPES):
         return _shown(value)
     from loopty.ir.trace.proxies import _negated
     texts: list[str] = []
@@ -385,12 +389,12 @@ def _written(value: Any) -> str:
             elif subtrahend is None:
                 subtrahend = child
             text = _shown(subtrahend)
-            if isinstance(subtrahend, prim.Sum):
+            if isinstance(subtrahend, ADD_TYPES):
                 text = f"({text})"
             texts.append(f" - {text}")
             continue
         text = _shown(child)
-        if position and isinstance(child, prim.Sum):
+        if position and isinstance(child, ADD_TYPES):
             text = f"({text})"
         texts.append(f" + {text}" if position else text)
     return "".join(texts)

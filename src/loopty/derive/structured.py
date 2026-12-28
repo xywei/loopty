@@ -2060,7 +2060,6 @@ def sparsify_table(
     import dataclasses
 
     import islpy as isl
-    import pymbolic.primitives as prim
     from lanky.terms import Comparison, Var, render, structurally_equal
 
     from loopty.derive.accuracy import (
@@ -2071,6 +2070,14 @@ def sparsify_table(
         _refuse_reads_left,
         _resolve_target_name,
         _resolve_term,
+    )
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        EXPR_NODE_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
     )
     from loopty.ir.table import Table, table
     from loopty.ir.term import Binder, Reduction
@@ -2141,7 +2148,7 @@ def sparsify_table(
     )
 
     def _mentions_var(node: Any, var_name: str) -> bool:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return node.name == var_name
         if isinstance(node, Reduction):
             if var_name in node.inames:
@@ -2151,11 +2158,11 @@ def sparsify_table(
             )
         if isinstance(node, tuple | list):
             return any(_mentions_var(item, var_name) for item in node)
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             return _mentions_var(node.aggregate, var_name) or _mentions_var(
                 node.index, var_name
             )
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             from lanky.terms import init_args
 
             return any(_mentions_var(arg, var_name) for arg in init_args(node))
@@ -2173,18 +2180,18 @@ def sparsify_table(
         return [
             sub
             for sub in _nodes(node)
-            if isinstance(sub, prim.Subscript)
-            and isinstance(sub.aggregate, prim.Variable)
+            if isinstance(sub, SUBSCRIPT_TYPES)
+            and isinstance(sub.aggregate, VAR_TYPES)
             and sub.aggregate.name == tbl_name
         ]
 
     def _zero_with(node: Any, read: Any) -> bool:
         """Whether ``node`` is 0 where ``read`` is, if all else is finite."""
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             return any(_zero_with(child, read) for child in node.children)
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             return all(_zero_with(child, read) for child in node.children)
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             return _zero_with(node.numerator, read)
         return structurally_equal(node, read)
 
@@ -2238,22 +2245,26 @@ def sparsify_table(
         used_names.add(k_name)
         extra_binders.append(Binder(name=k_name, binder=k_name, where=stmt_where))
         k_var = Var(k_name)
-        col_read = prim.Subscript(Var(col_name), (row_expr, k_var))
-        val_read = prim.Subscript(Var(val_name), (row_expr, k_var))
+        from lanky.ir import Subscript
+
+        from loopty.ir.expr import Select
+
+        col_read = Subscript(Var(col_name), (row_expr, k_var))
+        val_read = Subscript(Var(val_name), (row_expr, k_var))
 
         def _packed(node: Any) -> Any:
             if structurally_equal(node, read):
                 return val_read
-            if isinstance(node, prim.Variable) and node.name == j_name:
+            if isinstance(node, VAR_TYPES) and node.name == j_name:
                 return col_read
             return _rebuild_children(node, _packed)
 
-        stored = Comparison(k_var, "<", prim.Subscript(Var(nnz_name), row_expr))
+        stored = Comparison(k_var, "<", Subscript(Var(nnz_name), row_expr))
         return dataclasses.replace(
             red,
             inames=(k_name,),
             domain=_over(k_name, width),
-            body=prim.If(stored, _packed(red.body), zero_lit),
+            body=Select(stored, _packed(red.body), zero_lit),
         )
 
     def _rewrite_expr(node: Any, stmt_where: str) -> Any:
@@ -2263,7 +2274,7 @@ def sparsify_table(
         if isinstance(node, Reduction):
             for read in reads:
                 column = read.index[1]
-                if isinstance(column, prim.Variable) and column.name in node.inames:
+                if isinstance(column, VAR_TYPES) and column.name in node.inames:
                     return _rewrite_reduction(node, [read, *reads], stmt_where)
         if structurally_equal(node, reads[0]):
             raise _refused(f"{render(node)} is read outside a sum over its column")

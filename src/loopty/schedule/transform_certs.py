@@ -56,6 +56,13 @@ from loopty.schedule.rewrites import Added, Rewrite
 
 if TYPE_CHECKING:
     from loopty.ir.term import Term
+from loopty.ir.expr import (
+    ADD_TYPES,
+    FLOORDIV_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = [
     "BatchCertificate",
@@ -145,19 +152,19 @@ def _slot_to_node(expr: Any, env: Mapping[str, _Node]) -> _Node:
     """Translate a window placement slot expression into a Lean ``Ix`` AST node."""
     if _integer_literal(expr):
         return ("const", int(expr))
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         if expr.name not in env:
             raise NoRule(
                 f"window slot uses {expr.name}, which is not an index or size"
             )
         return env[expr.name]
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         nodes = [_slot_to_node(c, env) for c in expr.children]
         out = nodes[0]
         for child in nodes[1:]:
             out = ("add", out, child)
         return out
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         coeff = 1
         rest: list[_Node] = []
         for c in expr.children:
@@ -170,11 +177,11 @@ def _slot_to_node(expr: Any, env: Mapping[str, _Node]) -> _Node:
         if len(rest) > 1:
             raise NoRule(f"window slot multiplies non-constants: {expr}")
         return rest[0] if coeff == 1 else ("mul", coeff, rest[0])
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, FLOORDIV_TYPES | REMAINDER_TYPES):
         denom = expr.denominator
         if not (_integer_literal(denom) and int(denom) > 0):
             raise NoRule(f"window slot divides by non-positive-literal {denom}")
-        op = "div" if isinstance(expr, prim.FloorDiv) else "mod"
+        op = "div" if isinstance(expr, FLOORDIV_TYPES) else "mod"
         return (op, _slot_to_node(expr.numerator, env), int(denom))
     if isinstance(expr, Extremum | prim.Min | prim.Max):
         if isinstance(expr, Extremum):

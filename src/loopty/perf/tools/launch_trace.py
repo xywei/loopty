@@ -116,7 +116,7 @@ def extract_grid_sizes(
     if kernel is None:
         return None, None
     try:
-        from pymbolic import evaluate
+        from loopty.ir.expr import eval_expr
 
         g_exprs, l_exprs = (
             kernel.default_entrypoint.get_grid_size_upper_bounds_as_exprs(
@@ -132,7 +132,7 @@ def extract_grid_sizes(
             if not exprs:
                 return None
             return tuple(
-                int(e) if isinstance(e, int | np.integer) else int(evaluate(e, env))
+                int(e) if isinstance(e, int | np.integer) else int(eval_expr(e, env))
                 for e in exprs
             )
 

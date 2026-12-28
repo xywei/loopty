@@ -310,11 +310,14 @@ def _subst_int_expr(expr: Any, int_consts: Mapping[str, int]) -> Any:
     """
     if not int_consts:
         return expr
-    import pymbolic.primitives as prim
     from lanky.prelude import Refined, SumType
     from lanky.terms import evaluate, free_variables
 
     from loopty.ir.domain import Polyhedron, Union
+    from loopty.ir.expr import (
+        EXPR_NODE_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.idx import FinType
 
     if isinstance(expr, FinType):
@@ -322,7 +325,7 @@ def _subst_int_expr(expr: Any, int_consts: Mapping[str, int]) -> Any:
         if new_bound is expr.bound:
             return expr
         # Fin[2 * tile_b] is Fin[16], which every check reads as a number.
-        if isinstance(new_bound, prim.ExpressionNode) and not free_variables(new_bound):
+        if isinstance(new_bound, EXPR_NODE_TYPES) and not free_variables(new_bound):
             new_bound = evaluate(new_bound, {})
         return type(expr)(new_bound)
     if isinstance(expr, Refined):
@@ -334,9 +337,9 @@ def _subst_int_expr(expr: Any, int_consts: Mapping[str, int]) -> Any:
         return SumType(_subst_int_expr(expr.pieces, int_consts))
     if isinstance(expr, Polyhedron | Union):
         return expr.at_sizes(int_consts)
-    if isinstance(expr, prim.Variable) and expr.name in int_consts:
+    if isinstance(expr, VAR_TYPES) and expr.name in int_consts:
         return int_consts[expr.name]
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         from loopty.verify.hypotheses import substitute
 
         return substitute(expr, dict(int_consts))

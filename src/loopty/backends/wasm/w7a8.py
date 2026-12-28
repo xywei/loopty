@@ -925,8 +925,11 @@ def _expr_contains_tanh(expr: Any) -> bool:
             return True
         if hasattr(cur, "body"):
             stack.append(cur.body)
-        if hasattr(cur, "children"):
-            stack.extend(cur.children)
+        kids = getattr(cur, "children", None)
+        if isinstance(kids, tuple):
+            stack.extend(kids)
+        elif callable(kids):
+            stack.extend(kids())
         elif hasattr(cur, "parameters"):
             stack.extend(cur.parameters)
         elif hasattr(cur, "child"):

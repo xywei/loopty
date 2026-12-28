@@ -45,6 +45,28 @@ from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import Bool, Complex, Int, Nat, Real
 from pymbolic.mapper import IdentityMapper
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_NOT_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.schedule import IllegalCast
 from loopty.schedule.rewrites import Origin, decided, kept, rewritten
 
@@ -244,7 +266,7 @@ class _ExprSubstitutor(IdentityMapper):
             size_map = {
                 k: v.name
                 for k, v in inner_map.items()
-                if isinstance(v, prim.Variable)
+                if isinstance(v, VAR_TYPES)
             }
             return Reduction(
                 op=expr.op,
@@ -301,9 +323,9 @@ def _collect_buffer_reads(
     found: list[tuple[tuple[Any, ...], bool]] = []
 
     def walk(node: Any, in_red: bool) -> None:
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             if (
-                isinstance(node.aggregate, prim.Variable)
+                isinstance(node.aggregate, VAR_TYPES)
                 and node.aggregate.name == buffer
             ):
                 found.append((_subscript_indices(node), in_red))
@@ -315,44 +337,48 @@ def _collect_buffer_reads(
             if node.clause is not None:
                 walk(node.clause, True)
             return
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             for p in node.parameters:
                 walk(p, in_red)
             return
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             walk(node.condition, in_red)
             walk(node.then, in_red)
             walk(node.else_, in_red)
             return
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             walk(node.left, in_red)
             walk(node.right, in_red)
             return
-        if isinstance(node, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(
+            node, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
+        ):
             for c in node.children:
                 walk(c, in_red)
             return
-        if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             walk(node.numerator, in_red)
             walk(node.denominator, in_red)
             return
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             walk(node.base, in_red)
             walk(node.exponent, in_red)
             return
-        if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+        if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
             walk(node.child, in_red)
             return
         if isinstance(
             node,
-            prim.BitwiseAnd
-            | prim.BitwiseOr
-            | prim.BitwiseXor
-            | prim.LeftShift
-            | prim.RightShift,
+            BITWISE_AND_TYPES
+            | BITWISE_OR_TYPES
+            | BITWISE_XOR_TYPES
+            | LEFT_SHIFT_TYPES
+            | RIGHT_SHIFT_TYPES,
         ):
-            for c in getattr(node, "children", ()):
-                walk(c, in_red)
+            kids = getattr(node, "children", None)
+            if isinstance(kids, tuple):
+                for c in kids:
+                    walk(c, in_red)
             if hasattr(node, "shiftee"):
                 walk(node.shiftee, in_red)
                 walk(node.shift, in_red)
@@ -380,27 +406,29 @@ def _contains_reduction(expr: Any) -> bool:
 
     if isinstance(expr, Reduction):
         return True
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         return any(_contains_reduction(i) for i in _subscript_indices(expr))
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         return any(_contains_reduction(p) for p in expr.parameters)
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         return (
             _contains_reduction(expr.condition)
             or _contains_reduction(expr.then)
             or _contains_reduction(expr.else_)
         )
-    if isinstance(expr, prim.Comparison):
+    if isinstance(expr, COMPARISON_TYPES):
         return _contains_reduction(expr.left) or _contains_reduction(expr.right)
-    if isinstance(expr, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(
+        expr, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
+    ):
         return any(_contains_reduction(c) for c in expr.children)
-    if isinstance(expr, prim.Quotient | prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
         return _contains_reduction(expr.numerator) or _contains_reduction(
             expr.denominator
         )
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         return _contains_reduction(expr.base) or _contains_reduction(expr.exponent)
-    if isinstance(expr, prim.LogicalNot | prim.BitwiseNot):
+    if isinstance(expr, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
         return _contains_reduction(expr.child)
     cls_name = type(expr).__name__
     if cls_name == "Abs":
@@ -429,11 +457,11 @@ def _invert_write_indices(
     inv: dict[str, Any] = {}
     for axis, widx in enumerate(write_indices):
         cell_var = prim.Variable(f"__cell_{axis}")
-        if isinstance(widx, prim.Variable) and widx.name in p_inames:
+        if isinstance(widx, VAR_TYPES) and widx.name in p_inames:
             inv[widx.name] = cell_var
-        elif isinstance(widx, prim.Sum):
+        elif isinstance(widx, ADD_TYPES):
             # Support v + const or const + v
-            vars_in = [c for c in widx.children if isinstance(c, prim.Variable)]
+            vars_in = [c for c in widx.children if isinstance(c, VAR_TYPES)]
             consts = [c for c in widx.children if isinstance(c, numbers.Integral)]
             if (
                 len(vars_in) == 1
@@ -526,21 +554,23 @@ def _alpha_rename_reductions(expr: Any, avoid_names: set[str]) -> Any:
                 outer=node.outer,
                 dtype=node.dtype,
             )
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             return type(node)(node.aggregate, walk(node.index))
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             return type(node)(node.function, tuple(walk(p) for p in node.parameters))
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             return type(node)(walk(node.condition), walk(node.then), walk(node.else_))
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             return type(node)(walk(node.left), node.operator, walk(node.right))
-        if isinstance(node, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(
+            node, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
+        ):
             return type(node)(tuple(walk(c) for c in node.children))
-        if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             return type(node)(walk(node.numerator), walk(node.denominator))
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             return type(node)(walk(node.base), walk(node.exponent))
-        if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+        if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
             return type(node)(walk(node.child))
         if isinstance(node, tuple):
             return tuple(walk(x) for x in node)
@@ -580,7 +610,7 @@ class _BufferReplacer(IdentityMapper):
 
     def map_subscript(self, expr: prim.Subscript) -> Any:
         if (
-            isinstance(expr.aggregate, prim.Variable)
+            isinstance(expr.aggregate, VAR_TYPES)
             and expr.aggregate.name == self._buffer
         ):
             indices = tuple(self.rec(i) for i in _subscript_indices(expr))
@@ -856,17 +886,17 @@ def _render_expr(
     def rec(node: Any) -> str:
         if isinstance(node, numbers.Number | bool | np.bool_ | np.generic):
             return _render_dtype_literal(node)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name in sz_lkp:
                 return sz_lkp[node.name]
             return node.name
         if isinstance(node, Access):
             idx_s = ", ".join(rec(i) for i in node.indices)
             return f"{node.array}[{idx_s}]"
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             agg = (
                 node.aggregate.name
-                if isinstance(node.aggregate, prim.Variable)
+                if isinstance(node.aggregate, VAR_TYPES)
                 else rec(node.aggregate)
             )
             idx_s = ", ".join(rec(i) for i in _subscript_indices(node))
@@ -903,7 +933,7 @@ def _render_expr(
             # Loopty's tracer stores `a - b` as Difference((a, -1 * b)) or
             # Difference((a, -const)); strip the embedded negation before `-`.
             if (
-                isinstance(last, prim.Product)
+                isinstance(last, PRODUCT_TYPES)
                 and len(last.children) >= 2
                 and isinstance(last.children[0], numbers.Integral)
                 and int(last.children[0]) == -1
@@ -925,12 +955,12 @@ def _render_expr(
             if len(head_parts) == 1:
                 return f"({head_parts[0]} - {last_s})"
             return f"({' + '.join(head_parts)} - {last_s})"
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             parts: list[str] = []
             for idx_c, c in enumerate(node.children):
                 if (
                     idx_c > 0
-                    and isinstance(c, prim.Product)
+                    and isinstance(c, PRODUCT_TYPES)
                     and len(c.children) >= 2
                     and isinstance(c.children[0], numbers.Integral)
                     and int(c.children[0]) == -1
@@ -945,7 +975,7 @@ def _render_expr(
                     rendered = rec(c)
                     parts.append(rendered if idx_c == 0 else f"+ {rendered}")
             return "(" + " ".join(parts) + ")"
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             if (
                 len(node.children) == 2
                 and isinstance(node.children[0], numbers.Integral)
@@ -953,43 +983,43 @@ def _render_expr(
             ):
                 return f"(-{rec(node.children[1])})"
             return "(" + " * ".join(rec(c) for c in node.children) + ")"
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             return f"({rec(node.numerator)} / {rec(node.denominator)})"
-        if isinstance(node, prim.FloorDiv):
+        if isinstance(node, FLOORDIV_TYPES):
             return f"({rec(node.numerator)} // {rec(node.denominator)})"
-        if isinstance(node, prim.Remainder):
+        if isinstance(node, REMAINDER_TYPES):
             return f"({rec(node.numerator)} % {rec(node.denominator)})"
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             return f"({rec(node.base)} ** {rec(node.exponent)})"
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             return f"({rec(node.left)} {node.operator} {rec(node.right)})"
-        if isinstance(node, prim.LogicalAnd):
+        if isinstance(node, LOGICAL_AND_TYPES):
             return "(" + " & ".join(rec(c) for c in node.children) + ")"
-        if isinstance(node, prim.LogicalOr):
+        if isinstance(node, LOGICAL_OR_TYPES):
             return "(" + " | ".join(rec(c) for c in node.children) + ")"
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             return f"(~({rec(node.child)}))"
-        if isinstance(node, prim.BitwiseAnd):
+        if isinstance(node, BITWISE_AND_TYPES):
             return "(" + " & ".join(rec(c) for c in node.children) + ")"
-        if isinstance(node, prim.BitwiseOr):
+        if isinstance(node, BITWISE_OR_TYPES):
             return "(" + " | ".join(rec(c) for c in node.children) + ")"
-        if isinstance(node, prim.BitwiseXor):
+        if isinstance(node, BITWISE_XOR_TYPES):
             return "(" + " ^ ".join(rec(c) for c in node.children) + ")"
-        if isinstance(node, prim.LeftShift):
+        if isinstance(node, LEFT_SHIFT_TYPES):
             return f"({rec(node.shiftee)} << {rec(node.shift)})"
-        if isinstance(node, prim.RightShift):
+        if isinstance(node, RIGHT_SHIFT_TYPES):
             return f"({rec(node.shiftee)} >> {rec(node.shift)})"
-        if isinstance(node, prim.BitwiseNot):
+        if isinstance(node, BITWISE_NOT_TYPES):
             return f"(~({rec(node.child)}))"
         if type(node) is prim.If:  # not of a trace: one value, and no path of a body
             parts = (node.condition, node.then, node.else_)
             return f"where({', '.join(rec(part) for part in parts)})"
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             return f"({rec(node.then)} if {rec(node.condition)} else {rec(node.else_)})"
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             fname = (
                 node.function.name
-                if isinstance(node.function, prim.Variable)
+                if isinstance(node.function, VAR_TYPES)
                 else str(node.function)
             )
             args_s = ", ".join(rec(p) for p in node.parameters)
@@ -1347,8 +1377,8 @@ def _infer_safe_size_unification(
 
     for p_ax, c_ax in zip(p_buf.axes, c_buf.axes, strict=True):
         if (
-            isinstance(p_ax, prim.Variable)
-            and isinstance(c_ax, prim.Variable)
+            isinstance(p_ax, VAR_TYPES)
+            and isinstance(c_ax, VAR_TYPES)
             and p_ax.name != c_ax.name
             and c_ax.name not in p_sizes
             and p_ax.name not in c_sizes

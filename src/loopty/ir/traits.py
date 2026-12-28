@@ -23,6 +23,20 @@ from typing import Any
 import lanky.terms as lt
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    PRODUCT_TYPES,
+    VAR_TYPES,
+    BitwiseAnd,
+    BitwiseNot,
+    BitwiseOr,
+    Cast,
+    Select,
+)
+
 __all__ = [
     "OpTrait",
     "commutativity_family",
@@ -431,13 +445,13 @@ def _is_positive_int(value: Any) -> bool:
 
 
 def _call_target_name(fn: Any) -> str | None:
-    if isinstance(fn, prim.Variable):
+    if isinstance(fn, VAR_TYPES):
         return fn.name
     if isinstance(fn, str):
         return fn
     # Support Loopy ResolvedFunction without importing loopy.
     inner = getattr(fn, "function", None)
-    if isinstance(inner, prim.Variable):
+    if isinstance(inner, VAR_TYPES):
         return inner.name
     if isinstance(inner, str):
         return inner
@@ -753,17 +767,17 @@ def _stmt_update_family(stmt: Any) -> str | None:
         return "max"
     if isinstance(expr, prim.Min):
         return "min"
-    if isinstance(expr, prim.BitwiseOr):
+    if isinstance(expr, BITWISE_OR_TYPES):
         return "bit_or"
-    if isinstance(expr, prim.BitwiseAnd):
+    if isinstance(expr, BITWISE_AND_TYPES):
         return "bit_and"
-    if isinstance(expr, prim.BitwiseXor):
+    if isinstance(expr, BITWISE_XOR_TYPES):
         return "bit_xor"
     if exactness in ("reassoc", "approx"):
         # Includes Add and Difference (abelian additive update).
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             return "add"
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             return "mul"
     return None
 
@@ -884,7 +898,9 @@ def _populate_builtin_traits() -> None:
 
     # Bitwise & shifts
     register_op_traits(prim.BitwiseAnd, _bool_lattice)
+    register_op_traits(BitwiseAnd, _bool_lattice)
     register_op_traits(prim.BitwiseOr, _bool_lattice)
+    register_op_traits(BitwiseOr, _bool_lattice)
     register_op_traits(
         prim.BitwiseXor, OpTrait.PURE | OpTrait.COMMUTATIVE | OpTrait.ASSOCIATIVE
     )
@@ -892,12 +908,13 @@ def _populate_builtin_traits() -> None:
         lt.BitwiseXor, OpTrait.PURE | OpTrait.COMMUTATIVE | OpTrait.ASSOCIATIVE
     )
     register_op_traits(prim.BitwiseNot, OpTrait.PURE)
+    register_op_traits(BitwiseNot, OpTrait.PURE)
     register_op_traits(prim.LeftShift, OpTrait.PURE)
     register_op_traits(lt.LeftShift, OpTrait.PURE)
     register_op_traits(prim.RightShift, OpTrait.PURE)
     register_op_traits(lt.RightShift, OpTrait.PURE)
 
-    # Extrema, abs, elementary, conditional
+    # Extrema, abs, elementary, conditional, cast
     _semilattice = (
         OpTrait.PURE
         | OpTrait.COMMUTATIVE
@@ -910,6 +927,8 @@ def _populate_builtin_traits() -> None:
     register_op_traits(lt.Abs, OpTrait.PURE | OpTrait.IDEMPOTENT)
     register_op_traits(lt.Elementary, OpTrait.PURE)
     register_op_traits(prim.If, OpTrait.PURE | OpTrait.CONTROL_FLOW)
+    register_op_traits(Select, OpTrait.PURE | OpTrait.CONTROL_FLOW)
+    register_op_traits(Cast, OpTrait.PURE)
 
     # Memory reads & calls
     register_op_traits(prim.Subscript, OpTrait.MEMORY_READ)
@@ -1034,11 +1053,15 @@ def _populate_builtin_traits() -> None:
     register_commutativity_family(prim.Min, "min")
     register_commutativity_family(lt.Extremum, _extremum_family)
     register_commutativity_family(prim.BitwiseOr, "bit_or")
+    register_commutativity_family(BitwiseOr, "bit_or")
     register_commutativity_family(prim.BitwiseAnd, "bit_and")
+    register_commutativity_family(BitwiseAnd, "bit_and")
     register_commutativity_family(prim.BitwiseXor, "bit_xor")
     register_commutativity_family(lt.BitwiseXor, "bit_xor")
     register_commutativity_family(prim.LogicalAnd, "logical_and")
+    register_commutativity_family(lt.LogicalAnd, "logical_and")
     register_commutativity_family(prim.LogicalOr, "logical_or")
+    register_commutativity_family(lt.LogicalOr, "logical_or")
     register_commutativity_family(prim.Call, _expr_call_family)
     register_commutativity_family(lt.Call, _expr_call_family)
     register_commutativity_family(lt.Sum, "add")

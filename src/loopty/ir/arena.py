@@ -827,70 +827,86 @@ class TermArena:
             return self.const(expr)
 
         import lanky.terms as lt
-        import pymbolic.primitives as prim
 
-        if isinstance(expr, prim.Variable):
+        from loopty.ir.expr import (
+            ADD_TYPES,
+            CALL_TYPES,
+            COMPARISON_TYPES,
+            FLOORDIV_TYPES,
+            IF_TYPES,
+            LOGICAL_AND_TYPES,
+            LOGICAL_NOT_TYPES,
+            LOGICAL_OR_TYPES,
+            POWER_TYPES,
+            PRODUCT_TYPES,
+            QUOTIENT_TYPES,
+            REMAINDER_TYPES,
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
+
+        if isinstance(expr, VAR_TYPES):
             return self.var(expr.name)
 
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             return self.add(*(self.intern_expr(c) for c in expr.children))
 
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             kids = expr.children
             if len(kids) == 2 and _is_exact_int(kids[0], -1):
                 return self.neg(self.intern_expr(kids[1]))
             return self.mul(*(self.intern_expr(c) for c in kids))
 
-        if isinstance(expr, prim.Quotient):
+        if isinstance(expr, QUOTIENT_TYPES):
             return self.div(
                 self.intern_expr(expr.numerator),
                 self.intern_expr(expr.denominator),
             )
 
-        if isinstance(expr, prim.FloorDiv):
+        if isinstance(expr, FLOORDIV_TYPES):
             return self.floordiv(
                 self.intern_expr(expr.numerator),
                 self.intern_expr(expr.denominator),
             )
 
-        if isinstance(expr, prim.Remainder):
+        if isinstance(expr, REMAINDER_TYPES):
             return self.mod(
                 self.intern_expr(expr.numerator),
                 self.intern_expr(expr.denominator),
             )
 
-        if isinstance(expr, prim.Power):
+        if isinstance(expr, POWER_TYPES):
             return self.pow(
                 self.intern_expr(expr.base),
                 self.intern_expr(expr.exponent),
             )
 
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             return self.select(
                 self.intern_expr(expr.condition),
                 self.intern_expr(expr.then),
                 self.intern_expr(expr.else_),
             )
 
-        if isinstance(expr, prim.Comparison):
+        if isinstance(expr, COMPARISON_TYPES):
             return self.cmp(
                 expr.operator,
                 self.intern_expr(expr.left),
                 self.intern_expr(expr.right),
             )
 
-        if isinstance(expr, prim.LogicalAnd):
+        if isinstance(expr, LOGICAL_AND_TYPES):
             return self.logical_and(*(self.intern_expr(c) for c in expr.children))
 
-        if isinstance(expr, prim.LogicalOr):
+        if isinstance(expr, LOGICAL_OR_TYPES):
             return self.logical_or(*(self.intern_expr(c) for c in expr.children))
 
-        if isinstance(expr, prim.LogicalNot):
+        if isinstance(expr, LOGICAL_NOT_TYPES):
             return self.logical_not(self.intern_expr(expr.child))
 
-        if isinstance(expr, prim.Subscript):
+        if isinstance(expr, SUBSCRIPT_TYPES):
             agg = expr.aggregate
-            if not isinstance(agg, prim.Variable):
+            if not isinstance(agg, VAR_TYPES):
                 raise TypeError(
                     f"Subscript aggregate must be a Variable, got {type(agg).__name__}"
                 )
@@ -912,9 +928,9 @@ class TermArena:
                 return self.max_(*args)
             return self.call(expr.function, *args)
 
-        if isinstance(expr, prim.Call):
+        if isinstance(expr, CALL_TYPES):
             fn = expr.function
-            fn_name = fn.name if isinstance(fn, prim.Variable) else str(fn)
+            fn_name = fn.name if isinstance(fn, VAR_TYPES) else str(fn)
             return self.call(fn_name, *(self.intern_expr(p) for p in expr.parameters))
 
         raise TypeError(
@@ -993,7 +1009,13 @@ class TermArena:
                     else prim.Product((-1, kids[0]))
                 )
             elif op is OpTag.SELECT:
-                val = prim.If(kids[0], kids[1], kids[2])
+                from loopty.ir.expr import Select
+
+                val = (
+                    Select(kids[0], kids[1], kids[2])
+                    if use_lanky
+                    else prim.If(kids[0], kids[1], kids[2])
+                )
             elif op is OpTag.CMP:
                 val = (
                     lt.Comparison(kids[0], lit, kids[1])

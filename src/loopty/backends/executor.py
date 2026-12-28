@@ -424,23 +424,19 @@ def _check_assumptions(obj: Any, term: Any, supplied: dict[str, Any]) -> None:
     assumed = getattr(obj, "assumptions", ())
     if not assumed:
         return
-    from pymbolic import evaluate
-    from pymbolic.mapper.dependency import DependencyMapper
+    from loopty.ir.expr import eval_expr
+    from loopty.ir.visitor import expr_vars
 
     sizes = resolve_sizes(dict(term.params), supplied)
     for expr in assumed:
-        names = {
-            dep.name
-            for dep in DependencyMapper(composite_leaves=False)(expr)
-            if hasattr(dep, "name")
-        }
+        names = set(expr_vars(expr))
         missing = sorted(names - set(sizes))
         if missing:
             raise ValueError(
                 f"{obj!r} assumes {expr} of its sizes, and {', '.join(missing)} is "
                 "not read off the arguments, so the assumption cannot be checked"
             )
-        if not evaluate(expr, sizes):
+        if not eval_expr(expr, sizes):
             at = ", ".join(f"{name} = {sizes[name]}" for name in sorted(names))
             raise ValueError(
                 f"{obj!r} assumes {expr} of its sizes, and here {at}: its casts "
@@ -545,8 +541,8 @@ def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
     """Whether ``kernel`` has a sum that PoCL 7.x is known to get wrong."""
     import islpy as isl
     import loopy as lp
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import SUBSCRIPT_TYPES
     from loopty.verify.named import domains_of
 
     entry = lowering.kernel.default_entrypoint
@@ -577,7 +573,7 @@ def _pocl_needs_opt_disable(kernel: Any, lowering: Lowering) -> bool:
     for insn in entry.instructions:
         if not (
             isinstance(insn, lp.Assignment)
-            and isinstance(insn.assignee, prim.Subscript)
+            and isinstance(insn.assignee, SUBSCRIPT_TYPES)
             and insn.reduction_inames() & ragged_inames
         ):
             continue
@@ -601,8 +597,12 @@ def _adapt_vectorized_opencl_call(
     sizes: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, tuple[int, ...]]]:
     """Zero-copy reshape arrays for OpenCL ``GlobalArg``s with ``VectorArrayDimTag``."""
-    import pymbolic.primitives as prim
     from loopy.kernel.array import VectorArrayDimTag
+
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        VAR_TYPES,
+    )
 
     if not hasattr(kernel, "default_entrypoint"):
         return dict(call), {}
@@ -655,15 +655,15 @@ def _adapt_vectorized_opencl_call(
         adapted[arg.name] = val.reshape((*shape[:-1], last // width, width))
         for axis_idx, dim_expr in enumerate(arg.shape[:-2]):
             if (
-                isinstance(dim_expr, prim.Variable)
+                isinstance(dim_expr, VAR_TYPES)
                 and dim_expr.name in value_arg_names
                 and dim_expr.name not in adapted
             ):
                 adapted[dim_expr.name] = shape[axis_idx]
         last_outer = arg.shape[-2]
         if (
-            isinstance(last_outer, prim.FloorDiv)
-            and isinstance(last_outer.numerator, prim.Variable)
+            isinstance(last_outer, FLOORDIV_TYPES)
+            and isinstance(last_outer.numerator, VAR_TYPES)
             and last_outer.denominator == width
             and last_outer.numerator.name in value_arg_names
             and last_outer.numerator.name not in adapted

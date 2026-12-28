@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from lanky.ir import Subscript as _lanky_Subscript
+from lanky.ir import Var as _lanky_Var
 
 __all__ = [
     "WaterfallSchedule",
@@ -305,15 +307,30 @@ def _resolve_loop_name(loop: Any) -> str:
 
 def _expr_uses_var(expr: Any, var: str) -> bool:
     """Return True if ``var`` appears free anywhere inside ``expr``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        BITWISE_NOT_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Reduction
 
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return expr.name == var
     if isinstance(expr, Access):
         return any(_expr_uses_var(i, var) for i in expr.indices)
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         idx = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         return _expr_uses_var(expr.aggregate, var) or any(
             _expr_uses_var(i, var) for i in idx
@@ -324,25 +341,27 @@ def _expr_uses_var(expr: Any, var: str) -> bool:
         return _expr_uses_var(expr.body, var) or (
             expr.clause is not None and _expr_uses_var(expr.clause, var)
         )
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         return any(_expr_uses_var(p, var) for p in expr.parameters)
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         return (
             _expr_uses_var(expr.condition, var)
             or _expr_uses_var(expr.then, var)
             or _expr_uses_var(expr.else_, var)
         )
-    if isinstance(expr, prim.Comparison):
+    if isinstance(expr, COMPARISON_TYPES):
         return _expr_uses_var(expr.left, var) or _expr_uses_var(expr.right, var)
-    if isinstance(expr, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(
+        expr, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
+    ):
         return any(_expr_uses_var(c, var) for c in expr.children)
-    if isinstance(expr, prim.Quotient | prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
         return _expr_uses_var(expr.numerator, var) or _expr_uses_var(
             expr.denominator, var
         )
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         return _expr_uses_var(expr.base, var) or _expr_uses_var(expr.exponent, var)
-    if isinstance(expr, prim.LogicalNot | prim.BitwiseNot):
+    if isinstance(expr, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
         return _expr_uses_var(expr.child, var)
     if isinstance(expr, tuple):
         return any(_expr_uses_var(x, var) for x in expr)
@@ -360,18 +379,33 @@ def _collect_hoistable_subscripts(
     A read of ``written``, the array the statement stores, is not one: a lane may
     store the cell that the next one reads.
     """
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        BITWISE_NOT_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     found: list[Any] = []
     seen: set[str] = set()
 
     def walk(node: Any) -> None:
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             arr_name = (
                 node.aggregate.name
-                if isinstance(node.aggregate, prim.Variable)
+                if isinstance(node.aggregate, VAR_TYPES)
                 else None
             )
             if (
@@ -387,32 +421,34 @@ def _collect_hoistable_subscripts(
         if isinstance(node, Reduction):
             # Do not hoist reads that depend on reduction binders outside the reduction
             return
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             for p in node.parameters:
                 walk(p)
             return
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             walk(node.condition)
             walk(node.then)
             walk(node.else_)
             return
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             walk(node.left)
             walk(node.right)
             return
-        if isinstance(node, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(
+            node, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
+        ):
             for c in node.children:
                 walk(c)
             return
-        if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             walk(node.numerator)
             walk(node.denominator)
             return
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             walk(node.base)
             walk(node.exponent)
             return
-        if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+        if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
             walk(node.child)
 
     walk(expr)
@@ -447,13 +483,12 @@ def _split_top_level_sum_reduction(
     expr: Any,
 ) -> tuple[Any | None, Any | None]:
     """Detect ``init_expr + Reduction(op='sum')`` or bare ``Reduction(op='sum')``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import ADD_TYPES
     from loopty.ir.term import Reduction
 
     if isinstance(expr, Reduction) and expr.op == "sum":
         return expr, None
-    if isinstance(expr, prim.Sum) and len(expr.children) == 2:
+    if isinstance(expr, ADD_TYPES) and len(expr.children) == 2:
         c0, c1 = expr.children
         if isinstance(c0, Reduction) and c0.op == "sum":
             return c0, c1
@@ -536,8 +571,11 @@ def _emit_waterfall_body(
     The last value has, for each statement of the body in order, its line, the
     statement of ``term`` it runs, the strip and lane, and which part of it.
     """
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        VAR_TYPES,
+    )
     from loopty.schedule import IllegalCast
     from loopty.schedule.fusion import (
         _ExprSubstitutor,
@@ -613,9 +651,9 @@ def _emit_waterfall_body(
             hoist_defs: list[tuple[str, Any]] = []
             for h_i, sub_node in enumerate(hoist_subs):
                 hvar = f"_hoist_{s_idx}_{h_i}"
-                hoist_repl[repr(sub_node)] = prim.Variable(hvar)
+                hoist_repl[repr(sub_node)] = _lanky_Var(hvar)
                 hoist_defs.append((hvar, sub_node))
-                if isinstance(sub_node.aggregate, prim.Variable):
+                if isinstance(sub_node.aggregate, VAR_TYPES):
                     _note_hoist(sub_node.aggregate.name)
 
             red_body_hoisted = _replace_subscripts(red.body, hoist_repl)
@@ -656,7 +694,7 @@ def _emit_waterfall_body(
                 ]
                 # 1. Initialize all `w` lanes
                 for l_expr in lane_exprs:
-                    l_var = prim.Variable(l_expr)
+                    l_var = _lanky_Var(l_expr)
                     lhs_idx = ", ".join(
                         _render_expr(
                             _ExprSubstitutor({stmt_loop_var: l_var}).rec(idx_e),
@@ -680,7 +718,7 @@ def _emit_waterfall_body(
                     )
                     body_lines.append(f"{k_indent}{hvar} = let({sub_s})")
                 for l_expr in lane_exprs:
-                    l_var = prim.Variable(l_expr)
+                    l_var = _lanky_Var(l_expr)
                     lhs_idx = ", ".join(
                         _render_expr(
                             _ExprSubstitutor({stmt_loop_var: l_var}).rec(idx_e),
@@ -721,9 +759,9 @@ def _emit_waterfall_body(
         hoist_defs_b: list[tuple[str, Any]] = []
         for h_i, sub_node in enumerate(hoist_subs):
             hvar = f"_h{s_idx}_{h_i}"
-            hoist_repl_b[repr(sub_node)] = prim.Variable(hvar)
+            hoist_repl_b[repr(sub_node)] = _lanky_Var(hvar)
             hoist_defs_b.append((hvar, sub_node))
-            if isinstance(sub_node.aggregate, prim.Variable):
+            if isinstance(sub_node.aggregate, VAR_TYPES):
                 _note_hoist(sub_node.aggregate.name)
 
         expr_for_unroll = (
@@ -734,10 +772,10 @@ def _emit_waterfall_body(
         # If stmt is an accumulate (`out[...] = out[...] + inc`), emit `+=` cleanly
         is_acc = stmt.kind == "accumulate"
         acc_inc_expr: Any = None
-        if is_acc and isinstance(stmt.expr, prim.Sum) and len(stmt.expr.children) == 2:
+        if is_acc and isinstance(stmt.expr, ADD_TYPES) and len(stmt.expr.children) == 2:
             # Strip self-read `out[...]` from `out[...] + inc`
-            target_sub = prim.Subscript(
-                prim.Variable(stmt.assignee.array),
+            target_sub = _lanky_Subscript(
+                _lanky_Var(stmt.assignee.array),
                 stmt.assignee.indices[0]
                 if len(stmt.assignee.indices) == 1
                 else stmt.assignee.indices,
@@ -782,8 +820,8 @@ def _emit_waterfall_body(
                 if strip.width == 1 and acc_inc_expr is not None:
                     # Re-extract un-hoisted increment when width == 1
                     c0, c1 = stmt.expr.children
-                    target_sub = prim.Subscript(
-                        prim.Variable(stmt.assignee.array),
+                    target_sub = _lanky_Subscript(
+                        _lanky_Var(stmt.assignee.array),
                         stmt.assignee.indices[0]
                         if len(stmt.assignee.indices) == 1
                         else stmt.assignee.indices,
@@ -792,7 +830,7 @@ def _emit_waterfall_body(
 
             for lane in range(strip.width):
                 l_expr = _lane_index_str(strip, g_var, lane)
-                l_var = prim.Variable(l_expr)
+                l_var = _lanky_Var(l_expr)
                 l_sub = _ExprSubstitutor({stmt_loop_var: l_var})
                 at_lane = {stmt_loop_var: l_expr}
                 cur_indent = s_indent

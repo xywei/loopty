@@ -27,6 +27,12 @@ if TYPE_CHECKING:
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     lp: Any = _lazy_module("loopy", globals(), "lp")
+from loopty.ir.expr import (
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    LOGICAL_AND_TYPES,
+    VAR_TYPES,
+)
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
@@ -463,11 +469,11 @@ def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
     """An assumption as isl text, or a ``ValueError`` saying why it cannot be one."""
     from loopty.ir.flow import NonAffine, expr_text
 
-    if isinstance(expr, prim.LogicalAnd):
+    if isinstance(expr, LOGICAL_AND_TYPES):
         return " and ".join(
             _assumption_text(child, sizes, condition) for child in expr.children
         )
-    if not isinstance(expr, prim.Comparison) or expr.operator == "!=":
+    if not isinstance(expr, COMPARISON_TYPES) or expr.operator == "!=":
         raise ValueError(
             f"assume({condition}): an assumption is a comparison of sizes, "
             "==, <, <=, > or >=, or several joined with &"
@@ -495,9 +501,9 @@ def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
 
 def _variables(expr: Any) -> list[Any]:
     """Every variable of a pymbolic expression."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return [expr]
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         from lanky.terms import init_args
 
         return [found for arg in init_args(expr) for found in _variables(arg)]
@@ -635,13 +641,13 @@ def _cell_text(
     indices: Sequence[Any], coords: dict[str, int], params: dict[str, int]
 ) -> str:
     """The array cell an instance touches, evaluated where it can be."""
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     context = {**params, **coords}
     out = []
     for index in indices:
         try:
-            out.append(str(evaluate(_lower._plain(index), context)))
+            out.append(str(eval_expr(_lower._plain(index), context)))
         except Exception:
             out.append(str(index))
     return ", ".join(out)
@@ -752,14 +758,14 @@ def _slot_pair_text(
 
 def _slot_text(dep: _Dep, coords: dict[str, int], params: dict[str, int]) -> str:
     """``slot 0``: the slot of the window the source of ``dep`` touches."""
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     try:
         values = [
-            evaluate(_lower._plain(index), {**params, **coords})
+            eval_expr(_lower._plain(index), {**params, **coords})
             for index in dep.source_indices
         ]
-        slot = [evaluate(expr, {}) for expr in dep.window.at(values)]
+        slot = [eval_expr(expr, {}) for expr in dep.window.at(values)]
     except Exception:  # noqa: BLE001 - a binder of a sum, say: no number
         return "a slot"
     return "slot " + _slot_index(slot)
@@ -778,7 +784,7 @@ def _cell_names(
     producer = producers[0]
     indices = producer.assignee.indices
     names = [
-        index.name if isinstance(index, prim.Variable) else None for index in indices
+        index.name if isinstance(index, VAR_TYPES) else None for index in indices
     ]
     if None in names or len(set(names)) != len(names) or len(names) != rank:
         return tuple(f"i{k}" for k in range(rank))
@@ -807,7 +813,7 @@ def _not_pointwise(
     said = named(stmt.id)
     indices = stmt.assignee.indices
     names = [
-        index.name if isinstance(index, prim.Variable) else None for index in indices
+        index.name if isinstance(index, VAR_TYPES) else None for index in indices
     ]
     if stmt.kind != "assign":
         return (

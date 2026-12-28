@@ -182,24 +182,25 @@ def _same(name: str) -> str:
 def _nodes(expr: Any) -> Iterator[Any]:
     """Every node of an expression, parents before their children, in order."""
     from lanky.terms import init_args
-    from pymbolic.primitives import ExpressionNode
+
+    from loopty.ir.expr import EXPR_NODE_TYPES
 
     if isinstance(expr, tuple | list):
         for item in expr:
             yield from _nodes(item)
         return
     yield expr
-    if isinstance(expr, ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         for arg in init_args(expr):
             yield from _nodes(arg)
 
 
 def checked_array(stmt: Stmt) -> str:
     """The array a checked point loopty puts before a call reads, or ``""``."""
-    from pymbolic.primitives import Subscript, Variable
+    from loopty.ir.expr import SUBSCRIPT_TYPES, VAR_TYPES
 
     for node in _nodes(stmt.guard):
-        if isinstance(node, Subscript) and isinstance(node.aggregate, Variable):
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(node.aggregate, VAR_TYPES):
             return node.aggregate.name
     return ""
 
@@ -208,7 +209,7 @@ def as_spelled(
     stmt: Stmt, *exprs: Any, binders: Iterable[Binder] = ()
 ) -> tuple[Any, ...]:
     """``exprs`` with ``stmt``'s loops named as the source names them."""
-    from pymbolic.primitives import Variable
+    from loopty.ir.expr import VAR_TYPES
 
     spellings = {
         binder.name: binder.binder
@@ -217,7 +218,7 @@ def as_spelled(
     }
     if stmt.spelled:
         spellings.update(zip(stmt.inames, stmt.spelled, strict=False))
-    used = {node.name for node in _nodes(exprs) if isinstance(node, Variable)}
+    used = {node.name for node in _nodes(exprs) if isinstance(node, VAR_TYPES)}
     names = {
         name: spelling
         for name, spelling in spellings.items()

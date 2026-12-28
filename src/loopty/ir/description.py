@@ -9,8 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-import pymbolic.primitives as prim
-from lanky.terms import (
+from lanky.ir import (
     Add,
     Comparison,
     FloorDiv,
@@ -20,6 +19,8 @@ from lanky.terms import (
     Remainder,
     Var,
 )
+
+from loopty.ir.expr import EXPR_NODE_TYPES, VAR_TYPES, eval_expr
 
 __all__ = [
     "Description",
@@ -95,7 +96,7 @@ class Description:
         for keyed in reversed(self.renamings):
             original = next(
                 (old for old, value in keyed
-                 if isinstance(value, prim.Variable) and value.name == original),
+                 if isinstance(value, VAR_TYPES) and value.name == original),
                 original,
             )
         return replace(self, disjuncts=tuple(
@@ -197,9 +198,9 @@ def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
     """``expr`` with every variable named in ``mapping`` replaced, by name."""
     if not mapping:
         return expr
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return mapping.get(expr.name, expr)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(substitute(arg, mapping) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):
@@ -223,9 +224,6 @@ class MapText:
     def part(self, inputs: Sequence[str], outputs: Sequence[str]) -> MapText | None:
         """The original conjuncts on these coordinates, if they describe the projection.
         """
-        from pymbolic.mapper.evaluator import EvaluationMapper
-
-        evaluate = EvaluationMapper({})
         renaming: dict[str, str] = {}
         discarded: set[str] = set()
         for stem, full, kept in zip(
@@ -242,8 +240,8 @@ class MapText:
             for constraint in self.constraints:
                 names = _names(constraint)
                 if names & discarded:
-                    if names - discarded or not evaluate(
-                        parse(constraint, lambda _: 0)
+                    if names - discarded or not eval_expr(
+                        parse(constraint, lambda _: 0), {}
                     ):
                         return None
                 else:
@@ -371,9 +369,9 @@ def variables_in(expr: Any) -> set[str]:
     stack = [expr]
     while stack:
         node = stack.pop()
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             out.add(node.name)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             stack.extend(fast_init_args(node))
         elif isinstance(node, tuple | list):
             stack.extend(node)

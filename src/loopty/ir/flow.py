@@ -20,6 +20,17 @@ from loopty.ir.description import (
     variables_in,
 )
 from loopty.ir.description import fast_init_args as init_args
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    LOGICAL_AND_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.idx import Reflections
 from loopty.ir.names import check_names
 from loopty.ir.term import (
@@ -75,7 +86,7 @@ def expr_text(
         return "1" if expr else "0"
     if isinstance(expr, int):
         return str(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return rename.get(expr.name, expr.name)
     if isinstance(expr, Extremum | prim.Min | prim.Max):
         if isinstance(expr, Extremum):
@@ -85,10 +96,10 @@ def expr_text(
             arguments = expr.children
         parts = [expr_text(arg, rename, reflected, table) for arg in arguments]
         return f"{operation}({', '.join(parts)})"
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         parts = [expr_text(c, rename, reflected, table) for c in expr.children]
         return "(" + " + ".join(parts) + ")"
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         constants = [c for c in expr.children if isinstance(c, int)]
         others = [c for c in expr.children if not isinstance(c, int)]
         if len(others) <= 1:
@@ -96,11 +107,11 @@ def expr_text(
                 expr_text(c, rename, reflected, table) for c in others
             ]
             return "(" + " * ".join(parts) + ")"
-    elif isinstance(expr, prim.FloorDiv | prim.Remainder):
+    elif isinstance(expr, FLOORDIV_TYPES | REMAINDER_TYPES):
         denominator = expr.denominator
         if isinstance(denominator, int) and denominator > 0:
             numerator = expr_text(expr.numerator, rename, reflected, table)
-            if isinstance(expr, prim.FloorDiv):
+            if isinstance(expr, FLOORDIV_TYPES):
                 return f"floord({numerator}, {denominator})"
             return f"(({numerator}) % {denominator})"
     if reflected is None:
@@ -151,9 +162,9 @@ def holds_over(guard: Any, inames: Sequence[str], domain: isl.Set) -> bool:
     """
     if guard is None:
         return True
-    if isinstance(guard, prim.LogicalAnd):
+    if isinstance(guard, LOGICAL_AND_TYPES):
         return all(holds_over(part, inames, domain) for part in guard.children)
-    if not isinstance(guard, prim.Comparison):
+    if not isinstance(guard, COMPARISON_TYPES):
         return False
     try:
         left, right = (
@@ -182,11 +193,11 @@ def _linear_coeffs(
     def walk(node: Any, scale: int) -> int | None:
         if type(node) is int:
             return node * scale
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             name = rename.get(node.name, node.name) if rename else node.name
             coeffs[name] = coeffs.get(name, 0) + scale
             return 0
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             total = 0
             for child in node.children:
                 part = walk(child, scale)
@@ -194,7 +205,7 @@ def _linear_coeffs(
                     return None
                 total += part
             return total
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             factor = scale
             other = None
             for child in node.children:
@@ -571,13 +582,15 @@ def cell_set(
         if not ragged:
             bounds.append(size)
             continue
-        counts = size.name if isinstance(size, prim.Variable) else size
+        counts = size.name if isinstance(size, VAR_TYPES) else size
         row: Any
+        from lanky.ir import Subscript, Var
+
         if indices is not None and axis >= 1:
             row = indices[axis - 1]
         else:
-            row = prim.Variable(names[axis - 1]) if axis >= 1 else 0
-        bounds.append(prim.Subscript(prim.Variable(str(counts)), row))
+            row = Var(names[axis - 1]) if axis >= 1 else 0
+        bounds.append(Subscript(Var(str(counts)), row))
     return domain_set(
         tuple(names), bounds, names=tuple(names), reflections=reflections
     )
@@ -653,14 +666,14 @@ def index_coordinates(
     for index in indices:
         if isinstance(index, Access):
             name, at = index.array, index.indices
-        elif isinstance(index, prim.Subscript) and isinstance(
-            index.aggregate, prim.Variable
+        elif isinstance(index, SUBSCRIPT_TYPES) and isinstance(
+            index.aggregate, VAR_TYPES
         ):
             name, at = index.aggregate.name, index.index_tuple
         else:
             name, at = None, ()
         if name in distinct and all(
-            isinstance(k, int) or (isinstance(k, prim.Variable) and k.name in inames)
+            isinstance(k, int) or (isinstance(k, VAR_TYPES) and k.name in inames)
             for k in at
         ):
             sources.append(name)
@@ -946,7 +959,7 @@ def _index_reads(term: Term, access: _Access) -> tuple[_Access, ...]:
     if axis is None or axis == 0 or axis > len(indices):
         return ()
     counts = typ.axes[axis]
-    if not isinstance(counts, prim.Variable):
+    if not isinstance(counts, VAR_TYPES):
         return ()
     offsets = term.offsets_of(counts.name)
     if offsets is None:
@@ -961,7 +974,7 @@ def counts_families(term: Term) -> tuple[str, ...]:
         if not isinstance(typ, ArrType):
             continue
         for size, ragged in zip(typ.axes, typ.ragged, strict=True):
-            if ragged and isinstance(size, prim.Variable) and size.name not in names:
+            if ragged and isinstance(size, VAR_TYPES) and size.name not in names:
                 names.append(size.name)
     return tuple(names)
 
@@ -970,9 +983,9 @@ def _counts_subscript(
     expr: Any, families: Collection[str], inames: Collection[str]
 ) -> tuple[str, str] | None:
     """``(counts, iname)`` if ``expr`` is ``cnt[r]`` for a counts array and iname."""
-    if not isinstance(expr, prim.Subscript):
+    if not isinstance(expr, SUBSCRIPT_TYPES):
         return None
-    if not isinstance(expr.aggregate, prim.Variable):
+    if not isinstance(expr.aggregate, VAR_TYPES):
         return None
     if expr.aggregate.name not in families:
         return None
@@ -981,7 +994,7 @@ def _counts_subscript(
         if len(index) != 1:
             return None
         index = index[0]
-    if not isinstance(index, prim.Variable) or index.name not in inames:
+    if not isinstance(index, VAR_TYPES) or index.name not in inames:
         return None
     return (expr.aggregate.name, index.name)
 
@@ -1050,9 +1063,9 @@ def _bound_rows(term: Term) -> dict[str, tuple[str, Any]]:
         for param, (counts, iname) in ragged_bound_params(term).items()
     }
     for symbol, expr in term.reflected:
-        if symbol in out or not isinstance(expr, prim.Subscript):
+        if symbol in out or not isinstance(expr, SUBSCRIPT_TYPES):
             continue
-        if not isinstance(expr.aggregate, prim.Variable):
+        if not isinstance(expr.aggregate, VAR_TYPES):
             continue
         if expr.aggregate.name not in families:
             continue
@@ -1325,7 +1338,7 @@ def implicit_rows(term: Term) -> dict[str, ArrType]:
         if len(typ.axes) < 2 or not typ.ragged[1]:
             continue
         family = typ.axes[1]
-        if not isinstance(family, prim.Variable) or family.name in out:
+        if not isinstance(family, VAR_TYPES) or family.name in out:
             continue
         if family.name in params or term.offsets_of(family.name) is not None:
             continue
@@ -1352,11 +1365,11 @@ def _lengths_in(expr: Any, lengths: Collection[str]) -> list[str]:
     def walk(node: Any) -> None:
         if isinstance(node, Reduction):
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name in lengths and node.name not in out:
                 out.append(node.name)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 walk(arg)
         elif isinstance(node, tuple | list):

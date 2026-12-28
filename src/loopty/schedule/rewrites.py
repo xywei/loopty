@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING, Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
+from lanky.ir import Subscript as _lanky_Subscript
+from lanky.ir import Var as _lanky_Var
 from lanky.terms import init_args, structurally_equal
 
 from loopty.ir.flow import (
@@ -45,6 +47,12 @@ from loopty.schedule.nest import Nest, settled_nest_of
 
 if TYPE_CHECKING:
     from loopty.schedule import Schedule
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 #: The one lane that coverage looks at, any of them.
 _LANE = "_lane"
@@ -233,9 +241,9 @@ def _loops_of(source: Stmt, stmt: Stmt, renamed: Mapping[str, str]) -> tuple:
         renamed.get(name, name) in stmt.inames for name in source.inames
     ):
         pairs = zip(source.inames, stmt.inames, strict=True)
-        return tuple((name, prim.Variable(made)) for name, made in pairs)
+        return tuple((name, _lanky_Var(made)) for name, made in pairs)
     return tuple(
-        (name, prim.Variable(renamed.get(name, name)))
+        (name, _lanky_Var(renamed.get(name, name)))
         for name in source.inames
         if renamed.get(name, name) in stmt.inames
     )
@@ -390,7 +398,7 @@ def _restated(term: Term, record: Rewrite) -> Term:
             )
         if isinstance(expr, tuple):
             return tuple(moved(part) for part in expr)
-        if not isinstance(expr, prim.ExpressionNode | Access):
+        if not isinstance(expr, EXPR_NODE_TYPES | Access):
             return expr
         array = _array_of(expr)
         if array in laid:
@@ -648,7 +656,7 @@ class _Check:
             return isl.Set(f"[{sizes}] -> {{ [{', '.join(loops)}] : {within} }}")
 
         was = cells(old)
-        loops = {n: prim.Variable(f"_at{k}") for k, n in enumerate(names)}
+        loops = {n: _lanky_Var(f"_at{k}") for k, n in enumerate(names)}
         at = [_substituted(index, loops) for index in _indices_of(read)]
         place = _loops_map([v.name for v in loops.values()], was, at)
         if not place.is_injective():
@@ -696,7 +704,7 @@ class _Check:
                 f"it added {stmt.id}, which stores into {stmt.assignee.array}, an "
                 "array it did not make"
             )
-        if said.copy and not isinstance(stmt.expr, prim.Subscript):
+        if said.copy and not isinstance(stmt.expr, SUBSCRIPT_TYPES):
             raise self.refuse(f"{stmt.id} is no copy: it stores {stmt.expr}")
 
     def placed(self, stmt: Stmt, origins: Sequence[Origin]) -> list[isl.Map]:
@@ -716,7 +724,7 @@ class _Check:
             except NonAffine as exc:
                 raise self.refuse(f"where {stmt.id} comes from is not affine") from exc
             there = _loops_map(
-                source.inames, _set_over(source), [prim.Variable(i) for i in given]
+                source.inames, _set_over(source), [_lanky_Var(i) for i in given]
             )
             mapping = here.apply_range(there.reverse()).coalesce()
             if not mapping.is_single_valued():
@@ -758,7 +766,7 @@ class _Check:
         if not indices:
             return None
         lane = indices[self.record.lane_axis]
-        if not isinstance(lane, prim.Variable) or lane.name != self.lanes.get(stmt):
+        if not isinstance(lane, VAR_TYPES) or lane.name != self.lanes.get(stmt):
             return None
         return indices[1:] if self.record.lane_axis == 0 else indices[:-1]
 
@@ -843,8 +851,8 @@ class _Check:
     ) -> None:
         """A step adds one term of the sum it comes from to the cell."""
         at = stmt.assignee
-        cell = prim.Subscript(prim.Variable(at.array), at.indices)
-        parts = stmt.expr.children if isinstance(stmt.expr, prim.Sum) else ()
+        cell = _lanky_Subscript(_lanky_Var(at.array), at.indices)
+        parts = stmt.expr.children if isinstance(stmt.expr, ADD_TYPES) else ()
         if (
             stmt.kind != "accumulate"
             or len(parts) != 2
@@ -886,7 +894,7 @@ class _Check:
             )
             if matches:
                 body.update(
-                    (name, prim.Variable(made))
+                    (name, _lanky_Var(made))
                     for name, made in zip(left, inner.inames, strict=True)
                 )
                 names = (*stmt.inames, *inner.inames)
@@ -999,13 +1007,13 @@ class _Check:
         names: Sequence[str],
     ) -> bool:
         """Whether ``new`` is ``old`` with its loops read from ``env``."""
-        if isinstance(old, prim.Variable):
+        if isinstance(old, VAR_TYPES):
             if old.name in env:
                 return _equal_index(env[old.name], new)
-            if isinstance(new, prim.Variable) and new.name == old.name:
+            if isinstance(new, VAR_TYPES) and new.name == old.name:
                 return old.name not in self.names and old.name not in self.made
             return (
-                isinstance(new, prim.Variable)
+                isinstance(new, VAR_TYPES)
                 and new.name in self.names.get(old.name, ())
                 and new.name not in self.contracted
             )
@@ -1020,7 +1028,7 @@ class _Check:
             inside = {
                 **env,
                 **{
-                    a: prim.Variable(b)
+                    a: _lanky_Var(b)
                     for a, b in zip(old.inames, new.inames, strict=True)
                 },
             }
@@ -1064,10 +1072,12 @@ class _Check:
                     for a, b in zip(old, new, strict=True)
                 )
             )
-        if isinstance(old, prim.ExpressionNode):
+        if isinstance(old, EXPR_NODE_TYPES):
+            from loopty.ir.expr import node_kind
+
             if (
-                isinstance(new, prim.ExpressionNode)
-                and old.mapper_method == new.mapper_method
+                isinstance(new, EXPR_NODE_TYPES)
+                and node_kind(old) == node_kind(new)
                 and self.same(_parts(old), _parts(new), env, stmt, names)
             ):
                 return True
@@ -1092,11 +1102,11 @@ class _Check:
         seen = [env[name] for name in _dims(was)[len(_dims(old.domain)):]]
         now = _with_loops(new.domain, [
             *(name for name in _params(new.domain) if name in names),
-            *(at.name for at in seen if isinstance(at, prim.Variable)),
+            *(at.name for at in seen if isinstance(at, VAR_TYPES)),
         ])
         dims, made = _dims(was), _dims(now)
         if old.domain is new.domain and all(
-            isinstance(env.get(name), prim.Variable) and env[name].name == name
+            isinstance(env.get(name), VAR_TYPES) and env[name].name == name
             for name in dims
         ):
             return True
@@ -1112,7 +1122,7 @@ class _Check:
         running = _loops_map(
             made,
             everywhere,
-            [prim.Variable(name) for name in stmt.inames if name in made],
+            [_lanky_Var(name) for name in stmt.inames if name in made],
         )
         keep = [name in made for name in stmt.inames]
         domain = _set_over(stmt)
@@ -1331,7 +1341,7 @@ class _Check:
                 _loops_map(
                     self.after[name].inames,
                     _set_over(self.after[name]),
-                    [prim.Variable(loop)],
+                    [_lanky_Var(loop)],
                 )
             )
             for name, loop in self.lanes.items()
@@ -1745,13 +1755,13 @@ def _array_of(expr: Any) -> str | None:
 
     if isinstance(expr, Access):
         return expr.array
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         return expr.aggregate.name
     return None
 
 
 def _indices_of(expr: Any) -> tuple[Any, ...]:
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         return expr.index if isinstance(expr.index, tuple) else (expr.index,)
     return tuple(expr.indices)
 

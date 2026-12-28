@@ -239,6 +239,11 @@ if TYPE_CHECKING:
     from loopty.ir.term import Term
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
+from loopty.ir.expr import (
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 _FORCE_LOOPY_CTX: ContextVar[bool] = ContextVar("_loopty_force_loopy", default=False)
@@ -936,9 +941,9 @@ class Schedule(
                     str(node.domain),
                     _expr_key(node.body),
                 )
-            if isinstance(node, prim.Variable):
+            if isinstance(node, VAR_TYPES):
                 return ("Var", node.name)
-            if isinstance(node, prim.ExpressionNode):
+            if isinstance(node, EXPR_NODE_TYPES):
                 return (
                     type(node).__qualname__,
                     tuple(_expr_key(arg) for arg in _fast_init_args(node)),
@@ -967,11 +972,11 @@ class Schedule(
                     stack.extend(cur.indices)
                 elif isinstance(cur, _TermReduction):
                     stack.append(cur.body)
-                elif isinstance(cur, prim.Subscript):
-                    if isinstance(cur.aggregate, prim.Variable):
+                elif isinstance(cur, SUBSCRIPT_TYPES):
+                    if isinstance(cur.aggregate, VAR_TYPES):
                         reads.add(cur.aggregate.name)
                     stack.append(cur.index)
-                elif isinstance(cur, prim.ExpressionNode):
+                elif isinstance(cur, EXPR_NODE_TYPES):
                     stack.extend(_fast_init_args(cur))
                 elif isinstance(cur, tuple | list):
                     stack.extend(cur)

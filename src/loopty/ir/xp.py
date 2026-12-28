@@ -14,6 +14,18 @@ from pathlib import Path
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.library import refuse_in_array_function
 from loopty.math import _PUBLIC_NAME, FUNCTIONS
 
@@ -106,7 +118,7 @@ def scalar_cast(dtype, value):
     from loopty.ir.contract import conversion_name, convert_scalar
 
     dtype = np.dtype(dtype)
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, EXPR_NODE_TYPES):
         return Call(Var(conversion_name(dtype)), (value,))
     return convert_scalar(dtype, value)
 
@@ -116,8 +128,12 @@ def gather_index(value, extent):
     # Advanced integer arrays are read as signed platform indices by NumPy.
     # Thus an array containing uint64's maximum selects -1 on 64-bit hosts.
     index = scalar_cast(np.intp, value)
-    if isinstance(index, prim.ExpressionNode):
-        return prim.If(prim.Comparison(index, "<", 0), index + extent, index)
+    if isinstance(index, EXPR_NODE_TYPES):
+        from lanky.ir import Comparison
+
+        from loopty.ir.expr import Select
+
+        return Select(Comparison(index, "<", 0), index + extent, index)
     index = int(index)
     return index + extent if index < 0 else index
 
@@ -160,7 +176,7 @@ def _reduction_extent(bounds, sizes):
     if low == 0:
         if isinstance(high, int | np.integer):
             return str(int(high))
-        if isinstance(high, prim.Variable) and high.name in sizes:
+        if isinstance(high, VAR_TYPES) and high.name in sizes:
             return sizes[high.name]
     raise TypeError("a reduction needs zero-based concrete or named bounds")
 
@@ -180,26 +196,26 @@ def _expression(expr, bindings, indices, sizes):
         return repr(expr)
     if isinstance(expr, TypeCast):
         return f"scalar_cast({_dtype_name(expr.dtype)}, {read(expr.inner_expr)})"
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         if expr.name in indices:
             return indices[expr.name]
         if expr.name in sizes:
             return sizes[expr.name]
         return f"{bindings[expr.name]}[0]"
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         if expr.aggregate.name in sizes and not expr.index_tuple:
             return sizes[expr.aggregate.name]
         coords = ", ".join(read(i) for i in expr.index_tuple) or "0"
         return f"{bindings[expr.aggregate.name]}[{coords}]"
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         value = read(expr.children[0])
         for child in expr.children[1:]:
-            if isinstance(child, prim.Product) and child.children[0] == -1:
+            if isinstance(child, PRODUCT_TYPES) and child.children[0] == -1:
                 value += " - " + read(prim.flattened_product(child.children[1:]))
             else:
                 value += " + " + read(child)
         return "(" + value + ")"
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         if expr.children[0] == -1:
             return "(-" + read(prim.flattened_product(expr.children[1:])) + ")"
         return "(" + " * ".join(map(read, expr.children)) + ")"
@@ -210,9 +226,9 @@ def _expression(expr, bindings, indices, sizes):
     ]:
         if isinstance(expr, cls):
             return f"({read(expr.numerator)} {symbol} {read(expr.denominator)})"
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         return f"({read(expr.base)} ** {read(expr.exponent)})"
-    if isinstance(expr, prim.Comparison) and expr.operator in {
+    if isinstance(expr, COMPARISON_TYPES) and expr.operator in {
         "==",
         "!=",
         "<",
@@ -221,9 +237,9 @@ def _expression(expr, bindings, indices, sizes):
         ">=",
     }:
         return f"({read(expr.left)} {expr.operator} {read(expr.right)})"
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         return f"({read(expr.then)} if {read(expr.condition)} else {read(expr.else_)})"
-    if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
+    if isinstance(expr, CALL_TYPES) and isinstance(expr.function, VAR_TYPES):
         name = expr.function.name.removeprefix("loopty.math.").removeprefix(
             "pytato.c99."
         )
@@ -255,7 +271,7 @@ def _gather(node, access, bindings, indices, sizes):
         if isinstance(value, Array):
             if value.dtype.kind not in "iu" or not isinstance(size, int | np.integer):
                 raise TypeError("a gather needs an integer array and a concrete axis")
-            if isinstance(key, prim.Remainder):
+            if isinstance(key, REMAINDER_TYPES):
                 key = key.numerator
             index = _expression(key, bindings, indices, sizes)
             keys.append(f"gather_index({index}, {int(size)})")
@@ -495,7 +511,7 @@ def program_source(function, /, **examples):
         nonempty = {}
         if isinstance(expr, Reduce) and isinstance(expr.op, MaxReductionOperation):
             for _low, high in expr.bounds.values():
-                if isinstance(high, prim.Variable) and high.name in size_names:
+                if isinstance(high, VAR_TYPES) and high.name in size_names:
                     size = size_names[high.name]
                     less = f"{size}_less_one"
                     while less in symbols:

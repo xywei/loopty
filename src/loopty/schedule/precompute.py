@@ -8,10 +8,20 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from lanky.terms import Subscript, Var, init_args, render
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.handles import Expression
 from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term
 from loopty.verify.oracle import settle
@@ -126,19 +136,24 @@ def _computes(node: Any) -> bool:
     """Whether ``node`` computes something: not a load, a scalar, or a negation of..."""
     from loopty.ir.promotion import _subtrahend
 
-    negated = _subtrahend(node) if isinstance(node, prim.Product) else None
+    negated = _subtrahend(node) if isinstance(node, PRODUCT_TYPES) else None
     if negated is not None:
         return _computes(negated)
     return isinstance(
         node,
-        prim.Sum | prim.Product | prim.Quotient | prim.Power | prim.Call | prim.If,
+        ADD_TYPES
+        | PRODUCT_TYPES
+        | QUOTIENT_TYPES
+        | POWER_TYPES
+        | CALL_TYPES
+        | IF_TYPES,
     )
 
 
 def _holds_a_sum(expr: Any) -> bool:
     if isinstance(expr, Reduction):
         return True
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return any(_holds_a_sum(arg) for arg in init_args(expr))
     if isinstance(expr, tuple | list):
         return any(_holds_a_sum(item) for item in expr)
@@ -166,7 +181,7 @@ def _sum_class(node: Any) -> type:
 
     if isinstance(node, Difference):
         for base in type(node).__mro__[1:]:
-            if issubclass(base, prim.Sum) and not issubclass(base, Difference):
+            if issubclass(base, ADD_TYPES) and not issubclass(base, Difference):
                 return base
     return type(node)
 
@@ -343,8 +358,8 @@ class _Selection:
         out = _Reads()
 
         def visit(item: Any) -> None:
-            if isinstance(item, prim.Subscript) and isinstance(
-                item.aggregate, prim.Variable
+            if isinstance(item, SUBSCRIPT_TYPES) and isinstance(
+                item.aggregate, VAR_TYPES
             ):
                 name = item.aggregate.name
                 if name in self.index_axes:
@@ -359,11 +374,11 @@ class _Selection:
                     return
                 visit(item.index)
                 return
-            if isinstance(item, prim.Call):
+            if isinstance(item, CALL_TYPES):
                 for parameter in item.parameters:
                     visit(parameter)
                 return
-            if isinstance(item, prim.Variable):
+            if isinstance(item, VAR_TYPES):
                 name = item.name
                 if name in loops:
                     if name in self.loop_axes:
@@ -377,7 +392,7 @@ class _Selection:
             if isinstance(item, Reduction):
                 out.bad.append("a sum")
                 return
-            if isinstance(item, prim.ExpressionNode):
+            if isinstance(item, EXPR_NODE_TYPES):
                 for arg in init_args(item):
                     visit(arg)
             elif isinstance(item, tuple | list):
@@ -391,7 +406,7 @@ class _Selection:
         """What ``node`` reads, where it is a part; ``None`` where it is not."""
         # A load is a candidate only by explicit request. Ordinary searches
         # still stop at computations, even when a load alone fits the axes.
-        load = self.target is not None and isinstance(node, prim.Subscript)
+        load = self.target is not None and isinstance(node, SUBSCRIPT_TYPES)
         if not load and not _computes(node):
             return None
         if _holds_a_sum(node) or not self.floating(node):
@@ -427,7 +442,7 @@ class _Selection:
         # A leading prefix alone would silently change the explicit selection.
         if self.target is not None:
             return node
-        if isinstance(node, prim.Sum | prim.Product) and self.real(node):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES) and self.real(node):
             led = self.leading(node, sums)
             if led is not None:
                 return led
@@ -464,7 +479,7 @@ class _Selection:
 
     def children(self, node: Any, sums: tuple[Reduction, ...]) -> Any:
         """``node`` with its operands walked, those evaluated where they stand."""
-        if isinstance(node, prim.Sum | prim.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             children = tuple(
                 self.operand(node, child, position, sums)
                 for position, child in enumerate(node.children)
@@ -473,7 +488,7 @@ class _Selection:
                 return node
             return type(node)(children)
         dtype = self.dtype(node)
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             numerator, denominator = node.numerator, node.denominator
             if self.dtype(numerator) == dtype:
                 numerator = self.visit(numerator, sums, True)
@@ -482,12 +497,12 @@ class _Selection:
             if numerator is node.numerator and denominator is node.denominator:
                 return node
             return type(node)(numerator, denominator)
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             base = node.base
             if self.dtype(base) == dtype:
                 base = self.visit(base, sums, True)
             return node if base is node.base else type(node)(base, node.exponent)
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             parameters = tuple(
                 self.visit(parameter, sums, True)
                 if self.dtype(parameter) == dtype
@@ -547,22 +562,22 @@ def _filled(
     indexed = {axis.name: loops[axis.name] for axis in axes if axis.kind == "index"}
 
     def visit(node: Any) -> Any:
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             name = node.aggregate.name
             if name in indexed and occurrence.get(name) == _key(node):
                 return Var(indexed[name])
             index = visit(node.index)
             return node if index is node.index else type(node)(node.aggregate, index)
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             parameters = tuple(visit(parameter) for parameter in node.parameters)
             if all(a is b for a, b in zip(parameters, node.parameters, strict=True)):
                 return node
             return type(node)(node.function, parameters)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return Var(names[node.name]) if node.name in names else node
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             new = tuple(visit(arg) for arg in args)
             if all(a is b for a, b in zip(new, args, strict=True)):
@@ -847,8 +862,8 @@ def fresh_names(term: Term, stem: str, count: int) -> tuple[str, ...]:
 
 def _table_read(expr: Any, tables: Mapping[str, Table]) -> Table | None:
     if (
-        isinstance(expr, prim.Subscript)
-        and isinstance(expr.aggregate, prim.Variable)
+        isinstance(expr, SUBSCRIPT_TYPES)
+        and isinstance(expr.aggregate, VAR_TYPES)
         and expr.aggregate.name in tables
     ):
         return tables[expr.aggregate.name]
@@ -862,11 +877,11 @@ def _inlined(expr: Any, tables: Mapping[str, Table]) -> Any:
     if isinstance(expr, Reduction):
         body = _inlined(expr.body, tables)
         return expr if body is expr.body else dataclasses.replace(expr, body=body)
-    if isinstance(expr, prim.Sum | prim.Product) and expr.children:
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES) and expr.children:
         table = _table_read(expr.children[0], tables)
         if table is not None and table.leading:
             lead = _inlined(expr.children[0], tables)
-            if isinstance(lead, prim.Sum | prim.Product):
+            if isinstance(lead, ADD_TYPES | PRODUCT_TYPES):
                 rest = tuple(_inlined(child, tables) for child in expr.children[1:])
                 return type(expr)((*lead.children, *rest))
     if _table_read(expr, tables) is not None:
@@ -876,7 +891,7 @@ def _inlined(expr: Any, tables: Mapping[str, Table]) -> Any:
             return expr
         values = [_inlined(index, tables) for index in indices]
         return substitute(table.fill, dict(zip(table.loops, values, strict=True)))
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(_inlined(arg, tables) for arg in args)
         if all(a is b for a, b in zip(new, args, strict=True)):
@@ -940,7 +955,7 @@ def same(a: Any, b: Any) -> str | None:
             if not equal:
                 return f"the sum over {', '.join(a.inames)} runs over another domain"
         return same(a.body, b.body)
-    if isinstance(a, prim.ExpressionNode) or isinstance(b, prim.ExpressionNode):
+    if isinstance(a, EXPR_NODE_TYPES) or isinstance(b, EXPR_NODE_TYPES):
         if type(a) is not type(b):
             return f"{_shown(a)} where it had {_shown(b)}"
         left, right = init_args(a), init_args(b)
@@ -1195,12 +1210,12 @@ def _subscript_nodes(expr: Any) -> list[Any]:
     def visit(node: Any) -> None:
         if isinstance(node, Reduction):
             visit(node.body)
-        elif isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             out.append(node)
             visit(node.index)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):

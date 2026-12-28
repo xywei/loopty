@@ -81,6 +81,8 @@ def _expr_vars(expr: Any) -> set[str]:
     import pymbolic.primitives as prim
     from pymbolic.mapper import WalkMapper
 
+    from loopty.ir.expr import EXPR_NODE_TYPES
+
     found: set[str] = set()
 
     class _VarCollector(WalkMapper):
@@ -90,7 +92,7 @@ def _expr_vars(expr: Any) -> set[str]:
         def map_reduction(self, node: Any) -> None:
             self.rec(node.expr)
 
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         _VarCollector()(expr)
     return found
 
@@ -98,8 +100,9 @@ def _expr_vars(expr: Any) -> set[str]:
 def _collect_reductions(expr: Any) -> list[Any]:
     """Return all ``loopy.Reduction`` nodes inside ``expr`` in pre-order."""
     import loopy as lp
-    import pymbolic.primitives as prim
     from pymbolic.mapper import WalkMapper
+
+    from loopty.ir.expr import EXPR_NODE_TYPES
 
     found: list[Any] = []
 
@@ -108,7 +111,7 @@ def _collect_reductions(expr: Any) -> list[Any]:
             found.append(node)
             self.rec(node.expr)
 
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         _RedCollector()(expr)
     return found
 
@@ -160,9 +163,11 @@ def _project_single_set_dim(dset: Any, keep_idx: int) -> Any:
 def _add_one_pymbolic(expr: Any) -> Any:
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import ADD_TYPES
+
     if isinstance(expr, int):
         return expr + 1
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         children: list[Any] = []
         const_acc = 1
         for ch in expr.children:
@@ -284,16 +289,21 @@ def _unsplit_expr(expr: Any, splits: Sequence[_SplitInfo]) -> Any:
     import pymbolic.primitives as prim
     from pymbolic.mapper import IdentityMapper
 
+    from loopty.ir.expr import (
+        PRODUCT_TYPES,
+        VAR_TYPES,
+    )
+
     split_by_inner = {sp.inner: sp for sp in splits}
 
     def _scaled_var(node: Any) -> tuple[str, int] | None:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return node.name, 1
-        if isinstance(node, prim.Product) and len(node.children) == 2:
+        if isinstance(node, PRODUCT_TYPES) and len(node.children) == 2:
             a, b = node.children
-            if (ca := _const_int(a)) is not None and isinstance(b, prim.Variable):
+            if (ca := _const_int(a)) is not None and isinstance(b, VAR_TYPES):
                 return b.name, ca
-            if (cb := _const_int(b)) is not None and isinstance(a, prim.Variable):
+            if (cb := _const_int(b)) is not None and isinstance(a, VAR_TYPES):
                 return a.name, cb
         return None
 
@@ -304,7 +314,7 @@ def _unsplit_expr(expr: Any, splits: Sequence[_SplitInfo]) -> Any:
             while changed:
                 changed = False
                 for i, ch in enumerate(children):
-                    if isinstance(ch, prim.Variable) and ch.name in split_by_inner:
+                    if isinstance(ch, VAR_TYPES) and ch.name in split_by_inner:
                         sp = split_by_inner[ch.name]
                         for j, other in enumerate(children):
                             if i != j and _scaled_var(other) == (sp.outer, sp.factor):
@@ -339,6 +349,19 @@ def _emit_py_expr(
     import loopy as lp
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        IF_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
+
     bin_ops: tuple[tuple[type, str, int, int], ...] = (
         (prim.Quotient, "/", 30, 35),
         (prim.FloorDiv, "//", 30, 35),
@@ -365,21 +388,21 @@ def _emit_py_expr(
             return repr(float(node))
         if isinstance(node, complex | np.complexfloating):
             return repr(complex(node))
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return node.name
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             agg, idx = rec(node.aggregate, 100), node.index
             idx_s = (
                 ", ".join(rec(it) for it in idx) if isinstance(idx, tuple) else rec(idx)
             )
             return f"{agg}[{idx_s}]"
 
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             parts: list[str] = []
             for i, ch in enumerate(node.children):
                 if (
                     i > 0
-                    and isinstance(ch, prim.Product)
+                    and isinstance(ch, PRODUCT_TYPES)
                     and len(ch.children) >= 2
                     and _const_int(ch.children[0]) == -1
                 ):
@@ -398,7 +421,7 @@ def _emit_py_expr(
             out = "".join(parts)
             return f"({out})" if p > 20 else out
 
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             if len(node.children) >= 2 and _const_int(node.children[0]) == -1:
                 rest = (
                     node.children[1]
@@ -417,19 +440,19 @@ def _emit_py_expr(
                 out = f"{rec(lhs, lprec)} {sym} {rec(rhs, rprec)}"
                 return f"({out})" if p > lprec else out
 
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             out = f"{rec(node.left, 10)} {node.operator} {rec(node.right, 10)}"
             return f"({out})" if p > 10 else out
-        if isinstance(node, prim.LogicalAnd):
+        if isinstance(node, LOGICAL_AND_TYPES):
             out = " and ".join(rec(c, 5) for c in node.children)
             return f"({out})" if p > 5 else out
-        if isinstance(node, prim.LogicalOr):
+        if isinstance(node, LOGICAL_OR_TYPES):
             out = " or ".join(rec(c, 3) for c in node.children)
             return f"({out})" if p > 3 else out
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             out = f"not {rec(node.child, 8)}"
             return f"({out})" if p > 8 else out
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             math_imports.add("where")
             return f"where({rec(node.condition)}, {rec(node.then)}, {rec(node.else_)})"
 
@@ -447,10 +470,10 @@ def _emit_py_expr(
             )
             return f"{red_fn}({rec(node.expr)} {clauses})"
 
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             fn_name = (
                 node.function.name
-                if isinstance(node.function, prim.Variable)
+                if isinstance(node.function, VAR_TYPES)
                 else str(node.function)
             )
             if (mapped := LOOPY_MATH_FUNCS.get(fn_name)) is not None:
@@ -566,11 +589,11 @@ def _choose_domain_expr(
 
 
 def _format_shape_dim(dim: Any) -> str:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
     if isinstance(dim, int | np.integer):
         return str(int(dim))
-    return dim.name if isinstance(dim, prim.Variable) else str(dim)
+    return dim.name if isinstance(dim, VAR_TYPES) else str(dim)
 
 
 def _reconstruct_loopy_schedule(
@@ -676,6 +699,10 @@ def from_loopy(
     import loopy as lp
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.verify.named import domains_of
 
     if isinstance(tunit, lp.TranslationUnit):
@@ -761,11 +788,11 @@ def from_loopy(
             expr = _unsplit_expr(ins.expression, splits)
             for red in _collect_reductions(expr):
                 reduction_inames.update(red.inames)
-            if isinstance(assignee, prim.Subscript) and isinstance(
-                assignee.aggregate, prim.Variable
+            if isinstance(assignee, SUBSCRIPT_TYPES) and isinstance(
+                assignee.aggregate, VAR_TYPES
             ):
                 written_arrays.add(assignee.aggregate.name)
-            elif isinstance(assignee, prim.Variable):
+            elif isinstance(assignee, VAR_TYPES):
                 written_arrays.add(assignee.name)
             processed_insns.append((ins, assignee, expr))
         elif isinstance(ins, lp.BarrierInstruction):
@@ -826,7 +853,7 @@ def from_loopy(
 
     def _order_inames(inames_list: list[str], assignee: Any) -> list[str]:
         ordered: list[str] = []
-        if isinstance(assignee, prim.Subscript):
+        if isinstance(assignee, SUBSCRIPT_TYPES):
             idx = assignee.index
             for item in idx if isinstance(idx, tuple) else (idx,):
                 for v in sorted(_expr_vars(item)):
@@ -849,8 +876,8 @@ def from_loopy(
         temp_idx_vars: set[str] = set()
         for _ins, assignee, _expr in processed_insns:
             if (
-                isinstance(assignee, prim.Subscript)
-                and isinstance(assignee.aggregate, prim.Variable)
+                isinstance(assignee, SUBSCRIPT_TYPES)
+                and isinstance(assignee.aggregate, VAR_TYPES)
                 and assignee.aggregate.name == tname
             ):
                 idx = assignee.index

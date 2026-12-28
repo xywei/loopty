@@ -18,7 +18,6 @@ from typing import Any, NoReturn
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.prelude import FinType, Nat, Refined
 from lanky.terms import (
     Comparison,
@@ -42,6 +41,13 @@ from loopty.ir.contract import (
     storage_wanted,
 )
 from loopty.ir.description import conjunction, describe, description_of
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.flow import NonAffine, domain_set, expr_text, free_names
 from loopty.ir.idx import Reflections
 from loopty.ir.names import rename
@@ -119,11 +125,11 @@ def rename_expr(expr: Any, names: Mapping[str, str], exprs: Mapping[str, Any]) -
             ),
             dtype=expr.dtype,
         )
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         if expr.name in exprs:
             return exprs[expr.name]
         return type(expr)(names[expr.name]) if expr.name in names else expr
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(rename_expr(arg, names, exprs) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):
@@ -258,12 +264,12 @@ def _is_int_leaf(node: Any) -> bool:
 
 
 def _tidy(expr: Any) -> Any:
-    if not isinstance(expr, prim.Sum):
+    if not isinstance(expr, ADD_TYPES):
         return expr
     leaves: list[Any] = []
 
     def flatten(node: Any) -> None:
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             for child in node.children:
                 flatten(child)
         else:
@@ -272,7 +278,7 @@ def _tidy(expr: Any) -> Any:
     flatten(expr)
     others = [leaf for leaf in leaves if not _is_int_leaf(leaf)]
     constant = sum(int(leaf) for leaf in leaves if _is_int_leaf(leaf))
-    if not all(isinstance(leaf, prim.Variable) for leaf in others):
+    if not all(isinstance(leaf, VAR_TYPES) for leaf in others):
         return expr
     if not others:
         return constant
@@ -286,9 +292,9 @@ def _variables(expr: Any) -> list[Any]:
     out: list[Any] = []
 
     def visit(node: Any) -> None:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             out.append(node)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):
@@ -318,7 +324,7 @@ def _same(left: Any, right: Any) -> bool:
 
 
 def _scaled(expr: Any) -> tuple[str, int] | None:
-    if not isinstance(expr, prim.Product) or len(expr.children) != 2:
+    if not isinstance(expr, PRODUCT_TYPES) or len(expr.children) != 2:
         return None
     left, right = expr.children
     if isinstance(right, int) and not isinstance(right, bool):
@@ -327,18 +333,18 @@ def _scaled(expr: Any) -> tuple[str, int] | None:
         isinstance(left, int)
         and not isinstance(left, bool)
         and left > 0
-        and isinstance(right, prim.Variable)
+        and isinstance(right, VAR_TYPES)
     ):
         return right.name, left
     return None
 
 
 def _shifted(expr: Any) -> tuple[str, int] | None:
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return expr.name, 0
-    if not isinstance(expr, prim.Sum):
+    if not isinstance(expr, ADD_TYPES):
         return None
-    names = [c for c in expr.children if isinstance(c, prim.Variable)]
+    names = [c for c in expr.children if isinstance(c, VAR_TYPES)]
     constants = [c for c in expr.children if _is_int_leaf(c)]
     if len(names) != 1 or len(names) + len(constants) != len(expr.children):
         return None
@@ -358,7 +364,7 @@ def _plus(expr: Any, constant: int) -> Any:
 
 
 def _shown(value: Any) -> str:
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, EXPR_NODE_TYPES):
         return render(value)
     if isinstance(value, type) and issubclass(value, np.generic):
         return np.dtype(value).name
@@ -915,7 +921,7 @@ def _own_names(term: Term) -> list[str]:
             collect_reductions(node.body, sets)
         elif isinstance(node, Access):
             collect_reductions(node.indices, sets)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 collect_reductions(arg, sets)
         elif isinstance(node, tuple | list):
@@ -995,8 +1001,8 @@ def _theorem_standing(theorem: Any) -> str | None:
 
 
 def _reflected_spelling(expr: Any) -> str | None:
-    if not isinstance(expr, prim.Subscript) or not isinstance(
-        expr.aggregate, prim.Variable
+    if not isinstance(expr, SUBSCRIPT_TYPES) or not isinstance(
+        expr.aggregate, VAR_TYPES
     ):
         return None
     index = expr.index
@@ -1004,7 +1010,7 @@ def _reflected_spelling(expr: Any) -> str | None:
         if len(index) != 1:
             return None
         index = index[0]
-    if not isinstance(index, prim.Variable):
+    if not isinstance(index, VAR_TYPES):
         return None
     return f"nl_{expr.aggregate.name}_{index.name}"
 
@@ -1101,7 +1107,7 @@ class _Composer:
         candidates = [
             (self.sizes.index(alone.name), alone.name, other)
             for alone, other in ((first, second), (second, first))
-            if isinstance(alone, prim.Variable)
+            if isinstance(alone, VAR_TYPES)
             and alone.name in self.sizes
             and alone.name not in _names_in(other)
         ]
@@ -1206,7 +1212,7 @@ class _Composer:
     def size_value(self, value: Any, made: _Made) -> Any:
         if _is_int_leaf(value):
             return int(value)
-        if not isinstance(value, prim.ExpressionNode):
+        if not isinstance(value, EXPR_NODE_TYPES):
             raise TraceError(
                 f"{self.program} gives Arr.zeros at {made.where} the size "
                 f"{value!r}, which is neither a number nor a size of its arrays "
@@ -1574,7 +1580,7 @@ class _Composer:
             if not isinstance(typ, ArrType):
                 continue
             for size, ragged in zip(typ.axes, typ.ragged, strict=True):
-                if not ragged or not isinstance(size, prim.Variable):
+                if not ragged or not isinstance(size, VAR_TYPES):
                     continue
                 if size.name in arrays:
                     counts.setdefault(size.name, owner)
@@ -1924,7 +1930,7 @@ class _Composer:
             )
         mine = self.resolve(rename_expr(mine, {}, bound))
         loose = [f for f in _names_in(mine) if f.startswith(_CALLEE)]
-        if isinstance(mine, prim.Variable) and loose:
+        if isinstance(mine, VAR_TYPES) and loose:
             bound[mine.name] = theirs
             return True
         if loose:
@@ -1952,7 +1958,7 @@ class _Composer:
             if not isinstance(typ, ArrType):
                 continue
             for size, ragged in zip(typ.axes, typ.ragged, strict=True):
-                if not ragged or not isinstance(size, prim.Variable):
+                if not ragged or not isinstance(size, VAR_TYPES):
                     continue
                 counts = arrays.get(size.name)
                 if counts is None:
@@ -2343,7 +2349,7 @@ class _Composer:
             return
         mutable = self.arrays_in(bound) if bound is not None else set()
         for axis, ragged in zip(typ.axes, typ.ragged, strict=True):
-            if ragged and isinstance(axis, prim.Variable):
+            if ragged and isinstance(axis, VAR_TYPES):
                 mutable.add(axis.name)
                 offsets = self.layout.get(axis.name)
                 if offsets is not None:
@@ -2523,7 +2529,7 @@ class _Composer:
         binders = []
         for k, (axis, ragged) in enumerate(zip(typ.axes, typ.ragged, strict=True)):
             if ragged:
-                if k == 0 or not isinstance(axis, prim.Variable):
+                if k == 0 or not isinstance(axis, VAR_TYPES):
                     return None
                 bound = Subscript(Var(axis.name), Var(names[k - 1]))
                 mentions = {*mentions, axis.name}

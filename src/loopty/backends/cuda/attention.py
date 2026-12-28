@@ -324,8 +324,11 @@ def _classify_fused_attention_domain(
 ) -> tuple[str, int | None, int, dict[str, Any]]:
     """Classify a fused WMMA attention kernel's ``s`` domain via ``tcb_gate``."""
     import islpy as isl
-    import pymbolic.primitives as p
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.verify.isl_reading import declining
     from loopty.verify.named import as_isl_set
     from loopty.verify.tcb_gate import (
@@ -395,11 +398,11 @@ def _classify_fused_attention_domain(
         )
     assignee = getattr(s_insn, "assignee", None)
     if (
-        not isinstance(assignee, p.Subscript)
-        or not isinstance(assignee.aggregate, p.Variable)
+        not isinstance(assignee, SUBSCRIPT_TYPES)
+        or not isinstance(assignee.aggregate, VAR_TYPES)
         or assignee.aggregate.name != "s"
         or len(assignee.index_tuple) != 4
-        or not all(isinstance(idx, p.Variable) for idx in assignee.index_tuple)
+        or not all(isinstance(idx, VAR_TYPES) for idx in assignee.index_tuple)
     ):
         raise ValueError(
             "lower_cuda_fused_wmma_stages requires score assignment "

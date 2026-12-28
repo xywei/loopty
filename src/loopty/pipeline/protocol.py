@@ -996,9 +996,9 @@ def _value(given: Callable[[Any], Any], at: int) -> int:
     expr = given(prim.Variable("_k"))
     if isinstance(expr, int):
         return expr
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
-    return int(evaluate(expr, {"_k": at}))
+    return int(eval_expr(expr, {"_k": at}))
 
 
 def _covering_row(model: _Model, render: _Renderer, g: int, sentence: str) -> _Row:

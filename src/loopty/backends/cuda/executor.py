@@ -186,9 +186,9 @@ def _signature(t_unit: Any, name: str,
 
 
 def _evaluate(expr: Any, sizes: Mapping[str, int]) -> int:
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
-    return int(evaluate(expr, dict(sizes)))
+    return int(eval_expr(expr, dict(sizes)))
 
 
 def _solve(expr: Any, extent: int) -> tuple[str, int] | None:
@@ -196,15 +196,15 @@ def _solve(expr: Any, extent: int) -> tuple[str, int] | None:
 
     A size the extent is not a whole multiple of comes back as ``(name, -1)``.
     """
-    from pymbolic.primitives import Product, Variable
+    from loopty.ir.expr import PRODUCT_TYPES, VAR_TYPES
 
-    if isinstance(expr, Variable):
+    if isinstance(expr, VAR_TYPES):
         return expr.name, extent
-    if isinstance(expr, Product) and len(expr.children) == 2:
+    if isinstance(expr, PRODUCT_TYPES) and len(expr.children) == 2:
         factor, variable = expr.children
         if isinstance(variable, numbers.Integral):
             factor, variable = variable, factor
-        if isinstance(factor, numbers.Integral) and isinstance(variable, Variable):
+        if isinstance(factor, numbers.Integral) and isinstance(variable, VAR_TYPES):
             factor = int(factor)
             if factor > 0 and extent % factor == 0:
                 return variable.name, extent // factor

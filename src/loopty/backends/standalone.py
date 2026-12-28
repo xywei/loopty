@@ -347,18 +347,18 @@ def run(given):
 
 def _in_c_order(arg: Any, value: np.ndarray, sizes: Mapping[str, int]) -> bool:
     """Whether the code reads ``arg`` in the order numpy keeps ``value``."""
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     if arg.shape is None or not arg.dim_tags or value.size == 0:
         return True
     step = 1
-    shape = [int(evaluate(extent, dict(sizes))) for extent in arg.shape]
+    shape = [int(eval_expr(extent, dict(sizes))) for extent in arg.shape]
     for tag, extent in reversed(list(zip(arg.dim_tags, shape, strict=True))):
         stride = getattr(tag, "stride", None)
         if stride is None:  # the lanes of a vector lie side by side
             step *= extent
             continue
-        if extent > 1 and int(evaluate(stride, dict(sizes))) != step:
+        if extent > 1 and int(eval_expr(stride, dict(sizes))) != step:
             return False
         step *= extent
     return True

@@ -30,6 +30,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from lanky.ir import Subscript as _lanky_Subscript
+from lanky.ir import Var as _lanky_Var
+
 if TYPE_CHECKING:
     import islpy as isl
 
@@ -350,10 +353,10 @@ def _loop_upper_extent(stmt: Stmt, loop: str) -> Any | None:
         return None
     max_expr = aff_to_expr(pieces[0][1])
     # Exclusive extent = max_val + 1
-    from pymbolic.mapper.evaluator import evaluate
+    from loopty.ir.expr import eval_expr
 
     try:
-        return int(evaluate(max_expr + 1, {}))
+        return int(eval_expr(max_expr + 1, {}))
     except Exception:  # noqa: BLE001
         return max_expr + 1
 
@@ -801,9 +804,13 @@ def _rewrite_expr_array(
     replace_sub: Any,
 ) -> Any:
     """Walk ``expr`` and apply ``replace_sub(subscript_or_access)`` on ``old_array``."""
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
 
+    from loopty.ir.expr import (
+        EXPR_NODE_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Reduction
 
     if expr is None:
@@ -820,20 +827,20 @@ def _rewrite_expr_array(
         )
         cur = Access(expr.array, new_idx)
         return replace_sub(cur) if expr.array == old_array else cur
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         agg = expr.aggregate
         new_idx = tuple(
             _rewrite_expr_array(i, old_array, replace_sub)
             for i in expr.index_tuple
         )
         idx_arg = new_idx[0] if len(new_idx) == 1 else new_idx
-        sub_cur = prim.Subscript(agg, idx_arg)
-        if isinstance(agg, prim.Variable) and agg.name == old_array:
+        sub_cur = _lanky_Subscript(agg, idx_arg)
+        if isinstance(agg, VAR_TYPES) and agg.name == old_array:
             return replace_sub(sub_cur)
         return sub_cur
     if isinstance(expr, tuple):
         return tuple(_rewrite_expr_array(item, old_array, replace_sub) for item in expr)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new_args = tuple(
             _rewrite_expr_array(arg, old_array, replace_sub) for arg in args
@@ -854,7 +861,6 @@ def _expand_scratch_along(
     recipe: tuple[str, tuple, dict],
 ) -> Schedule:
     """Expand scratch ``array`` along enclosing loop(s) ``along_loops``."""
-    import pymbolic.primitives as prim
 
     from loopty.ir.flow import statement_accesses
     from loopty.ir.term import Access, ArrType
@@ -911,14 +917,14 @@ def _expand_scratch_along(
         dtype=old_type.dtype,
         ragged=(*(False for _ in extents), *old_type.ragged),
     )
-    prefix_vars = tuple(prim.Variable(lp) for lp in along_loops)
+    prefix_vars = tuple(_lanky_Var(lp) for lp in along_loops)
 
     def _replace_sub(node: Any) -> Any:
         if isinstance(node, Access):
             return Access(new_name, (*prefix_vars, *node.indices))
         new_idx = (*prefix_vars, *node.index_tuple)
-        return prim.Subscript(
-            prim.Variable(new_name), new_idx[0] if len(new_idx) == 1 else new_idx
+        return _lanky_Subscript(
+            _lanky_Var(new_name), new_idx[0] if len(new_idx) == 1 else new_idx
         )
 
     new_stmts = []
@@ -946,7 +952,7 @@ def _expand_scratch_along(
         else:
             new_stmt = stmt
         new_stmts.append(new_stmt)
-        origin_at = tuple((iname, prim.Variable(iname)) for iname in stmt.inames)
+        origin_at = tuple((iname, _lanky_Var(iname)) for iname in stmt.inames)
         origins.append((stmt.id, (rewrites.Origin(stmt.id, origin_at),)))
 
     new_temps = tuple(
@@ -989,7 +995,6 @@ def _split_write_groups(
 ) -> Schedule:
     """Give disjoint write groups of ``array`` separate arrays."""
     import islpy as isl
-    import pymbolic.primitives as prim
     from lanky.terms import structurally_equal
 
     from loopty.ir.flow import statement_accesses
@@ -1115,7 +1120,7 @@ def _split_write_groups(
                 ):
                     if target == array:
                         return node
-                    return prim.Subscript(prim.Variable(target), node.index)
+                    return _lanky_Subscript(_lanky_Var(target), node.index)
             return node
 
         new_assignee = stmt.assignee
@@ -1139,7 +1144,7 @@ def _split_write_groups(
             path=new_path,
         )
         new_stmts.append(new_stmt)
-        origin_at = tuple((iname, prim.Variable(iname)) for iname in stmt.inames)
+        origin_at = tuple((iname, _lanky_Var(iname)) for iname in stmt.inames)
         origins.append((stmt.id, (rewrites.Origin(stmt.id, origin_at),)))
 
     made_names = tuple(dict.fromkeys([array, *(n for n, _ in new_arrays)]))

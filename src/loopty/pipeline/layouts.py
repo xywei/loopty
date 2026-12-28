@@ -22,6 +22,7 @@ from loopty.pipeline.stage_rewrites import label, source_term, with_stages, with
 if TYPE_CHECKING:
     from loopty.ir.term import Stmt, Term
     from loopty.pipeline.arena import Pipeline, _FlatStage
+from loopty.ir.expr import SUBSCRIPT_TYPES
 
 __all__ = ["propagate"]
 
@@ -121,7 +122,7 @@ def _copied(flat: _FlatStage) -> tuple[str, str] | None:
         written.add(stmt.assignee.array)
         if _is_zero(stmt.expr):
             continue
-        if not isinstance(stmt.expr, prim.Subscript):
+        if not isinstance(stmt.expr, SUBSCRIPT_TYPES):
             return None
         read.add(stmt.expr.aggregate.name)
     params = dict(term.params)

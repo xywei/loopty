@@ -61,20 +61,23 @@ class _Matcher:
 
     def loops(self, indices: Sequence[Any], what: str) -> tuple[str, ...]:
         """The names of ``indices``, which are loops of their own."""
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import VAR_TYPES
 
-        names = [ix.name for ix in indices if isinstance(ix, prim.Variable)]
+        names = [ix.name for ix in indices if isinstance(ix, VAR_TYPES)]
         if len(names) != len(indices) or len(set(names)) != len(names):
             raise self.no(f"{what} is not indexed by loops alone")
         return tuple(names)
 
     def access(self, expr: Any, what: str) -> tuple[str, tuple[Any, ...]]:
         """The array and the indices of ``expr``, stored in the plain order."""
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import (
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
 
         if not (
-            isinstance(expr, prim.Subscript)
-            and isinstance(expr.aggregate, prim.Variable)
+            isinstance(expr, SUBSCRIPT_TYPES)
+            and isinstance(expr.aggregate, VAR_TYPES)
             and expr.aggregate.name in self.types
         ):
             raise self.no(f"{what} is {self.text(expr)}, not a cell of an array")
@@ -99,11 +102,14 @@ class _Matcher:
 
     def exponent(self, expr: Any, what: str) -> tuple[str, tuple[Any, ...]]:
         """The cell ``x`` of ``exp(x)``."""
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import (
+            CALL_TYPES,
+            VAR_TYPES,
+        )
 
         if not (
-            isinstance(expr, prim.Call)
-            and isinstance(expr.function, prim.Variable)
+            isinstance(expr, CALL_TYPES)
+            and isinstance(expr.function, VAR_TYPES)
             and expr.function.name == "exp"
             and len(expr.parameters) == 1
         ):
@@ -177,6 +183,12 @@ def match_attention(
     """
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        QUOTIENT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.schedule.algebraic import _flatten_product
 
     m = _Matcher(term_or_sched, template_name)
@@ -196,9 +208,9 @@ def match_attention(
     factors = _flatten_product(score.expr)
     scalars = {name for name, kind in term.params if not hasattr(kind, "axes")}
     scales = [
-        f.name for f in factors if isinstance(f, prim.Variable) and f.name in scalars
+        f.name for f in factors if isinstance(f, VAR_TYPES) and f.name in scalars
     ]
-    rest = [f for f in factors if not isinstance(f, prim.Variable)]
+    rest = [f for f in factors if not isinstance(f, VAR_TYPES)]
     if len(factors) != 2 or len(scales) != 1 or len(rest) != 1:
         raise m.no(f"{s} is not one scalar argument times one sum")
     dot = m.total(rest[0], f"{s}")
@@ -221,14 +233,14 @@ def match_attention(
     # {{{ the output
 
     b2, h2, i2, e2 = _four(m, out.assignee.indices, f"{o}")
-    if not isinstance(out.expr, prim.Quotient):
+    if not isinstance(out.expr, QUOTIENT_TYPES):
         raise m.no(f"{o} is not divided by the sum of its weights")
     above = m.total(out.expr.numerator, f"the numerator of {o}")
     (j2,) = above.inames
     weighted = _flatten_product(above.body)
     if len(weighted) != 2:
         raise m.no(f"{o} does not sum products of a weight and a value")
-    if isinstance(weighted[1], prim.Call):
+    if isinstance(weighted[1], CALL_TYPES):
         weighted.reverse()
     _same_cell(m, m.exponent(weighted[0], "the weight"), s, (b2, h2, i2, j2))
     v, v_index = m.access(weighted[1], "the value")
@@ -236,9 +248,9 @@ def match_attention(
         raise m.no(f"{k} and {v} are shared by different numbers of heads")
 
     below = out.expr.denominator
-    terms = list(below.children) if isinstance(below, prim.Sum) else [below]
-    sinks = [x for x in terms if isinstance(x, prim.Call)]
-    sums = [x for x in terms if not isinstance(x, prim.Call)]
+    terms = list(below.children) if isinstance(below, ADD_TYPES) else [below]
+    sinks = [x for x in terms if isinstance(x, CALL_TYPES)]
+    sums = [x for x in terms if not isinstance(x, CALL_TYPES)]
     if len(sums) != 1 or len(sinks) > 1:
         raise m.no(f"the denominator of {o} is {m.text(below)}")
     norm = m.total(sums[0], f"the denominator of {o}")
@@ -299,10 +311,10 @@ def match_attention(
 
 def _at(index: Sequence[Any], loops: Sequence[str]) -> bool:
     """Whether ``index`` is these loops, in this order."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
     return len(index) == len(loops) and all(
-        isinstance(ix, prim.Variable) and ix.name == loop
+        isinstance(ix, VAR_TYPES) and ix.name == loop
         for ix, loop in zip(index, loops, strict=True)
     )
 
@@ -326,7 +338,7 @@ def _group_of(
     m: _Matcher, name: str, index: Sequence[Any], loops: Sequence[str]
 ) -> int:
     """``group`` where ``index`` is ``[b, h // group, j, e]``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import FLOORDIV_TYPES
 
     b, h, j, e = loops
     if len(index) == 4 and _at((index[0], *index[2:]), (b, j, e)):
@@ -334,7 +346,7 @@ def _group_of(
         if _at((head,), (h,)):
             return 1
         if (
-            isinstance(head, prim.FloorDiv)
+            isinstance(head, FLOORDIV_TYPES)
             and _at((head.numerator,), (h,))
             and isinstance(head.denominator, int)
             and head.denominator > 0

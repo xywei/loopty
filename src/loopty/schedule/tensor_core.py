@@ -26,6 +26,12 @@ import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.handles import Statement
 from loopty.verify.isl_bridge import (
     as_isl_set,
@@ -147,7 +153,7 @@ def _factor(
         if isinstance(expr, TypeCast):
             taken.append(expr.type.numpy_dtype)
             expr = expr.child
-        elif isinstance(expr, prim.Sum):
+        elif isinstance(expr, ADD_TYPES):
             zeros = [c for c in expr.children if isinstance(c, zero)]
             rest = [c for c in expr.children if not isinstance(c, zero)]
             if len(rest) != 1 or any(z != 0 for z in zeros):
@@ -156,7 +162,7 @@ def _factor(
             expr = rest[0]
         else:
             break
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         return expr, tuple(taken)
     return None, ()
 
@@ -307,7 +313,7 @@ def apply_use_tensor_core(schedule: Any, handle: Any, *, isa: str) -> Any:
         body = body.child
     factors = (
         [_factor(child) for child in body.children]
-        if isinstance(body, prim.Product) and len(body.children) == 2
+        if isinstance(body, PRODUCT_TYPES) and len(body.children) == 2
         else [(None, ())]
     )
     if any(element is None for element, _taken in factors):
@@ -373,7 +379,7 @@ def apply_use_tensor_core(schedule: Any, handle: Any, *, isa: str) -> Any:
     helper, source = dot_helper(*(str(t) for t in types))
     # loopy declares a name for each expression that is not a name already.
     at = [
-        (expr.name if isinstance(expr, prim.Variable) else name, expr)
+        (expr.name if isinstance(expr, VAR_TYPES) else name, expr)
         for name, expr in (
             ("dot_out", target[0]), ("dot_x", places[0]), ("dot_y", places[1]),
             ("dot_n", length),

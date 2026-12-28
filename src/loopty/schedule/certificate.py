@@ -1320,29 +1320,33 @@ def _dtype_name(dtype: Any) -> str | None:
 
 def _classify_sum_body(body: Any, types: dict[str, Any]) -> tuple[str, set[str]]:
     """Classify a reduction body as ``'sum'``, ``'dot'``, or ``'other'``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Product as LankyProduct
     from lanky.terms import Subscript as LankySubscript
     from lanky.terms import Var as LankyVar
 
+    from loopty.ir.expr import (
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import ArrType, ExplicitProduct
 
     def leaf_dtypes(node: Any) -> set[str] | None:
         if (
-            isinstance(node, prim.Product | LankyProduct | ExplicitProduct)
+            isinstance(node, PRODUCT_TYPES | LankyProduct | ExplicitProduct)
             and len(node.children) == 2
             and type(node.children[0]) in (int, float)
             and node.children[0] in (-1, -1.0)
         ):
             return leaf_dtypes(node.children[1])
-        if isinstance(node, prim.Subscript | LankySubscript) and isinstance(
-            node.aggregate, prim.Variable | LankyVar
+        if isinstance(node, SUBSCRIPT_TYPES | LankySubscript) and isinstance(
+            node.aggregate, VAR_TYPES | LankyVar
         ):
             typ = types.get(node.aggregate.name)
             if isinstance(typ, ArrType):
                 name = _dtype_name(typ.dtype)
                 return {name} if name is not None else None
-        if isinstance(node, prim.Variable | LankyVar):
+        if isinstance(node, VAR_TYPES | LankyVar):
             typ = types.get(node.name)
             if typ is not None and not isinstance(typ, ArrType):
                 name = _dtype_name(typ)
@@ -1353,7 +1357,7 @@ def _classify_sum_body(body: Any, types: dict[str, Any]) -> tuple[str, set[str]]
     if plain is not None:
         return "sum", plain
     if (
-        isinstance(body, prim.Product | LankyProduct | ExplicitProduct)
+        isinstance(body, PRODUCT_TYPES | LankyProduct | ExplicitProduct)
         and len(body.children) == 2
     ):
         left = leaf_dtypes(body.children[0])
@@ -1390,11 +1394,15 @@ def _rounding_bounds_for(
     term: Term, arrays: Sequence[str], flags: Sequence[str] | str
 ) -> tuple[RoundingBound, ...]:
     """Build proved :class:`RoundingBound` entries for regrouped ``arrays``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Add as LankyAdd
     from lanky.terms import Subscript as LankySubscript
     from lanky.terms import Var as LankyVar
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import ArrType, Reduction
 
     if not arrays:
@@ -1420,7 +1428,7 @@ def _rounding_bounds_for(
             red = None
             if isinstance(stmt.expr, Reduction) and stmt.expr.op == "sum":
                 red = stmt.expr
-            elif isinstance(stmt.expr, prim.Sum | LankyAdd):
+            elif isinstance(stmt.expr, ADD_TYPES | LankyAdd):
                 for child in stmt.expr.children:
                     if isinstance(child, Reduction) and child.op == "sum":
                         red = child
@@ -1435,15 +1443,15 @@ def _rounding_bounds_for(
                 terms_text = _reduction_terms_text(red_stmt, red.inames)
                 break
             if stmt.kind == "accumulate" and isinstance(
-                stmt.expr, prim.Sum | LankyAdd
+                stmt.expr, ADD_TYPES | LankyAdd
             ):
                 # Expanded accumulation `arr[...] = arr[...] + term`.
                 added = [
                     c
                     for c in stmt.expr.children
                     if not (
-                        isinstance(c, prim.Subscript | LankySubscript)
-                        and isinstance(c.aggregate, prim.Variable | LankyVar)
+                        isinstance(c, SUBSCRIPT_TYPES | LankySubscript)
+                        and isinstance(c.aggregate, VAR_TYPES | LankyVar)
                         and c.aggregate.name == array
                     )
                 ]

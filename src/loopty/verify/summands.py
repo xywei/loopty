@@ -7,11 +7,16 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import Complex, FnType, Nat, Real, Refined, Sort
 from lanky.terms import Call, Comparison, Forall, Var, conjuncts, init_args, render
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Reduction, Stmt, Term
 
 __all__ = ["Series", "SeriesTerms", "series_applications", "series_facts"]
@@ -66,14 +71,14 @@ def _series_theorem(theorem: Any) -> _SeriesTheorem | None:
         return None
     ((var, sort),) = goal.binders
     body = goal.body
-    if not (isinstance(body, prim.Comparison) and body.operator == "=="):
+    if not (isinstance(body, COMPARISON_TYPES) and body.operator == "=="):
         return None
     for left, right in ((body.left, body.right), (body.right, body.left)):
         spine = _call_spine(left)
         if spine is None or spine[0] not in families or len(spine[1]) != 1:
             continue
         (argument,) = spine[1]
-        if not (isinstance(argument, prim.Variable) and argument.name == var.name):
+        if not (isinstance(argument, VAR_TYPES) and argument.name == var.name):
             continue
         if _names(right) & families:
             # a term the family itself gives is no closed form
@@ -86,7 +91,7 @@ def _identity(theorem: Any) -> _Identity | None:
     """``theorem`` read as an identity of its scalar variables, or ``None``."""
     goal = getattr(theorem, "goal", None)
     if _families(theorem) or not (
-        isinstance(goal, prim.Comparison) and goal.operator == "=="
+        isinstance(goal, COMPARISON_TYPES) and goal.operator == "=="
     ):
         return None
     return _Identity(theorem, goal.left, goal.right)
@@ -139,7 +144,7 @@ def _nodes(expr: Any) -> list[Any]:
             # a kernel's sum, whose body holds what it adds
             stack.append(node.body)
             continue
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, EXPR_NODE_TYPES):
             continue
         out.append(node)
         stack.extend(reversed(init_args(node)))
@@ -161,10 +166,10 @@ def _addends(expr: Any) -> list[tuple[Any, Reduction | None]]:
                 out.append((node.body, node))
             stack.append((node.body, node))
             continue
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, EXPR_NODE_TYPES):
             continue
         seen += 1
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             out.extend((child, reduction) for child in node.children)
         stack.extend((child, reduction) for child in reversed(init_args(node)))
     return out
@@ -227,7 +232,7 @@ def _replaced(expr: Any, found: Any, by: Any) -> Any:
     if isinstance(expr, tuple):
         items = tuple(_replaced(item, found, by) for item in expr)
         return expr if all(a is b for a, b in zip(items, expr, strict=True)) else items
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         items = tuple(_replaced(arg, found, by) for arg in args)
         if all(a is b for a, b in zip(items, args, strict=True)):
@@ -300,7 +305,7 @@ def _symbolic_order(
 
     if (
         reduction is None or reduction.op != "sum"
-        or not isinstance(value, prim.Variable) or value.name not in reduction.inames
+        or not isinstance(value, VAR_TYPES) or value.name not in reduction.inames
     ):
         return None
     description = description_of(reduction.domain)

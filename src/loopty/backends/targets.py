@@ -34,6 +34,14 @@ from loopty.backends.names import unless_declared
 from loopty.backends.toolchain import compiler_workarounds
 from loopty.backends.widths import WideAddresses, WideDeclarations, argument_dtype
 from loopty.ir.contract import array_storage, compiled_storage
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_OR_TYPES,
+    CALL_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.operations import (
     NumpyArithmetic,
     for_device,
@@ -147,7 +155,7 @@ class _CText(CExpressionToCodeMapper):
         parts = [rec(children[0], PREC_SUM)]
         for child in children[1:]:
             rendered = rec(child, PREC_SUM)
-            parts.append(f"({rendered})" if isinstance(child, prim.Sum) else rendered)
+            parts.append(f"({rendered})" if isinstance(child, ADD_TYPES) else rendered)
         return self.parenthesize_if_needed(" + ".join(parts), enclosing_prec, PREC_SUM)
 
     def map_product(self, expr: Any, enclosing_prec: int) -> str:
@@ -317,23 +325,23 @@ def _simd_reduction_op(kernel: Any, iname: str, var_name: str) -> str | None:
         expr = insn.expression
         op: str | None = None
         rest: tuple[Any, ...] = ()
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             children = expr.children
             matches = [c for c in children if c == prim.Variable(var_name)]
             if len(matches) == 1:
                 op = "+"
                 rest = tuple(c for c in children if c != prim.Variable(var_name))
-        elif isinstance(expr, prim.Product):
+        elif isinstance(expr, PRODUCT_TYPES):
             children = expr.children
             matches = [c for c in children if c == prim.Variable(var_name)]
             if len(matches) == 1:
                 op = "*"
                 rest = tuple(c for c in children if c != prim.Variable(var_name))
-        elif isinstance(expr, prim.Call):
+        elif isinstance(expr, CALL_TYPES):
             fn = expr.function
             fn_name = (
                 fn.name
-                if isinstance(fn, prim.Variable | ResolvedFunction)
+                if isinstance(fn, VAR_TYPES | ResolvedFunction)
                 else None
             )
             if fn_name in ("fmax", "max", "fmin", "min") and len(expr.parameters) == 2:
@@ -349,7 +357,7 @@ def _simd_reduction_op(kernel: Any, iname: str, var_name: str) -> str | None:
         if any(
             var_name
             in {
-                v.name if isinstance(v, prim.Variable) else str(v)
+                v.name if isinstance(v, VAR_TYPES) else str(v)
                 for v in get_dependencies(r)
             }
             for r in rest
@@ -381,7 +389,7 @@ def _temp_partitioned_by_iname(kernel: Any, iname: str, var_name: str) -> bool:
             continue
         saw_write = True
         assignee = getattr(insn, "assignee", None)
-        if not isinstance(assignee, prim.Subscript):
+        if not isinstance(assignee, SUBSCRIPT_TYPES):
             return False
         idx = assignee.index
         axes = idx if isinstance(idx, tuple) else (idx,)
@@ -820,7 +828,7 @@ def _c_direct_atomic_op(
     lhs_expr: Any, rhs_expr: Any, np_dtype: np.dtype
 ) -> tuple[str, Any] | None:
     """Detect ``lhs += delta`` or ``lhs |= delta`` for ``#pragma omp atomic``."""
-    if isinstance(rhs_expr, prim.Sum):
+    if isinstance(rhs_expr, ADD_TYPES):
         matches = [
             k
             for k, child in enumerate(rhs_expr.children)
@@ -833,7 +841,7 @@ def _c_direct_atomic_op(
             return None
         delta = rest[0] if len(rest) == 1 else prim.Sum(rest)
         return "+=", delta
-    if isinstance(rhs_expr, prim.BitwiseOr) and np_dtype in (np.int32, np.int64):
+    if isinstance(rhs_expr, BITWISE_OR_TYPES) and np_dtype in (np.int32, np.int64):
         matches = [
             k
             for k, child in enumerate(rhs_expr.children)

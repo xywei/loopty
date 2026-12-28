@@ -3,15 +3,39 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import islpy as isl
-import pymbolic.primitives as prim
-from lanky.terms import Add, Product
+from lanky.ir import (
+    Add,
+    Comparison,
+    ExprTerm,
+    LogicalAnd,
+    OpKind,
+    Product,
+    Subscript,
+    Var,
+    render,
+    structurally_equal,
+)
+from lanky.traits import OpTrait as LankyOpTrait
+from lanky.traits import register_op_traits as register_lanky_op_traits
 
 from loopty import _lazy_module
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_OR_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+    Select,
+    structural_value_key,
+)
 
 if TYPE_CHECKING:
     import numpy as np
@@ -117,7 +141,7 @@ def declared_layout(
             continue
         axis = typ.ragged.index(True)
         size = typ.axes[axis]
-        if axis != 1 or len(typ.axes) != 2 or not isinstance(size, prim.Variable):
+        if axis != 1 or len(typ.axes) != 2 or not isinstance(size, VAR_TYPES):
             continue
         counts = size.name if isinstance(types.get(size.name), ArrType) else None
         if size.name in overrides:
@@ -130,10 +154,12 @@ def declared_layout(
     return out
 
 
+@dataclass(frozen=True, eq=False, repr=False, slots=True)
 class ExplicitProduct(Product):
     """A written multiplication by -1, distinct from a symbolic negation."""
 
 
+@dataclass(frozen=True, eq=False, repr=False, slots=True)
 class Difference(Add):
     """``a - b`` as a kernel's body wrote it: a sum whose last term is subtracted."""
 
@@ -147,29 +173,77 @@ def subtracted(expr: Any, position: int) -> bool:
     )
 
 
-class FiberSelector(prim.If):
+@dataclass(frozen=True, eq=False, repr=False, slots=True)
+class FiberSelector(Select):
     """A source coordinate if it selects an existing row, or the empty row -1."""
 
     @classmethod
     def at(cls, index: Any, extent: Any) -> FiberSelector:
-        return cls(prim.LogicalAnd((
-            prim.Comparison(index, ">=", 0), prim.Comparison(index, "<", extent),
-        )), index, -1)
+        return cls(
+            LogicalAnd((
+                Comparison(index, ">=", 0),
+                Comparison(index, "<", extent),
+            )),
+            index,
+            -1,
+        )
 
 
-@dataclass(frozen=True)
-class Access:
+@dataclass(frozen=True, eq=False, repr=False)
+class Access(ExprTerm):
     """One array reference."""
+
+    op: ClassVar[OpKind] = OpKind.CUSTOM
+    op_trait: ClassVar[LankyOpTrait] = LankyOpTrait.PURE
 
     array: str
     indices: tuple[Expression, ...]
 
+    def children(self) -> tuple[Any, ...]:
+        return tuple(self.indices)
 
-@dataclass(frozen=True)
-class Reduction:
+    def with_children(self, new_children: Sequence[Any]) -> Self:
+        old = self.indices
+        if len(old) == len(new_children) and all(
+            a is b for a, b in zip(old, new_children, strict=True)
+        ):
+            return self
+        return type(self)(self.array, tuple(new_children))
+
+    def structural_key(self) -> tuple[Any, ...]:
+        return (
+            OpKind.CUSTOM,
+            type(self),
+            self.array,
+            tuple(structural_value_key(i) for i in self.indices),
+        )
+
+    def render_term(self, outer: int = 0) -> str:
+        idx = ", ".join(render(i) for i in self.indices)
+        return f"{self.array}[{idx}]"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Access):
+            return NotImplemented
+        return self.array == other.array and structurally_equal(
+            self.indices, other.indices
+        )
+
+    def __ne__(self, other: object) -> bool:
+        res = self.__eq__(other)
+        return NotImplemented if res is NotImplemented else not res
+
+    def __hash__(self) -> int:
+        return self._structural_hash()
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class Reduction(ExprTerm):
     """A reduction over ``inames``, the term ``lanky.sum`` and friends lower to."""
 
-    op: str
+    op_trait: ClassVar[LankyOpTrait] = LankyOpTrait.PURE
+
+    op: str = field()
     inames: tuple[str, ...]
     domain: isl.Set
     body: Expression
@@ -183,6 +257,72 @@ class Reduction:
     def __post_init__(self) -> None:
         binders = ", ".join(self.inames)
         _check_domains(self.domain, self.loop_domain, f"the sum over {binders}")
+
+    def children(self) -> tuple[Any, ...]:
+        if self.clause is not None:
+            return (self.body, self.clause)
+        return (self.body,)
+
+    def with_children(self, new_children: Sequence[Any]) -> Self:
+        expected = 2 if self.clause is not None else 1
+        if len(new_children) != expected:
+            raise ValueError(
+                f"Reduction expects {expected} child(ren), got {len(new_children)}"
+            )
+        new_body = new_children[0]
+        new_clause = None if expected == 1 else new_children[1]
+        if new_body is self.body and new_clause is self.clause:
+            return self
+        return replace(self, body=new_body, clause=new_clause)
+
+    def structural_key(self) -> tuple[Any, ...]:
+        return (
+            OpKind.CUSTOM,
+            type(self),
+            self.op,
+            self.inames,
+            str(self.domain),
+            structural_value_key(self.body),
+            self.exactness,
+            None if self.loop_domain is None else str(self.loop_domain),
+            self.unnarrowed,
+            structural_value_key(self.clause),
+            None if self.outer is None else str(self.outer),
+            getattr(self.dtype, "str", repr(self.dtype)),
+        )
+
+    def render_term(self, outer: int = 0) -> str:
+        binders = ", ".join(self.inames)
+        clause = f" if {render(self.clause)}" if self.clause is not None else ""
+        return f"{self.op}({render(self.body)} for {binders}{clause})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Reduction):
+            return NotImplemented
+        return (
+            self.op == other.op
+            and self.inames == other.inames
+            and self.domain == other.domain
+            and structurally_equal(self.body, other.body)
+            and self.exactness == other.exactness
+            and self.loop_domain == other.loop_domain
+            and self.unnarrowed == other.unnarrowed
+            and structurally_equal(self.clause, other.clause)
+            and self.outer == other.outer
+            and structurally_equal(self.dtype, other.dtype)
+        )
+
+    def __ne__(self, other: object) -> bool:
+        res = self.__eq__(other)
+        return NotImplemented if res is NotImplemented else not res
+
+    def __hash__(self) -> int:
+        return self._structural_hash()
+
+
+register_lanky_op_traits(FiberSelector, LankyOpTrait.PURE)
+register_lanky_op_traits(Access, LankyOpTrait.PURE)
+register_lanky_op_traits(Reduction, LankyOpTrait.PURE)
 
 
 @dataclass(frozen=True)
@@ -381,9 +521,9 @@ def commuting_op(stmt: Stmt, term: Term | None = None) -> str | None:
     from lanky.terms import Extremum
 
     expr = stmt.expr
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return "sum"
-    if isinstance(expr, prim.BitwiseOr):
+    if isinstance(expr, BITWISE_OR_TYPES):
         return "or"
     if isinstance(expr, Extremum) and expr.function in ("min", "max"):
         return expr.function
@@ -762,7 +902,7 @@ class Term:
                 named.update(
                     node.name
                     for node in _nodes(source)
-                    if isinstance(node, prim.Variable)
+                    if isinstance(node, VAR_TYPES)
                 )
         return frozenset(name for name in rows if name in named)
 
@@ -874,7 +1014,7 @@ def free_name_sorts(params: Iterable[tuple[str, Any]]) -> tuple[tuple[str, str],
     out: list[tuple[str, str]] = []
     for name, typ in params:
         sort = typ.dtype if isinstance(typ, ArrType) else typ
-        if isinstance(sort, prim.Variable):
+        if isinstance(sort, VAR_TYPES):
             out.append((name, sort.name))
     return tuple(out)
 
@@ -991,7 +1131,7 @@ def _same_expr(a: Any, b: Any) -> bool:
     """Structural equality on pymbolic/lanky expressions without symbolic bool."""
     if type(a) is not type(b):
         return False
-    if isinstance(a, prim.Variable):
+    if isinstance(a, VAR_TYPES):
         return a.name == b.name
     if isinstance(a, int | float | complex | str | bool | np.generic):
         return a == b
@@ -999,7 +1139,7 @@ def _same_expr(a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(
             _same_expr(x, y) for x, y in zip(a, b, strict=True)
         )
-    if isinstance(a, prim.ExpressionNode):
+    if isinstance(a, EXPR_NODE_TYPES):
         import dataclasses
 
         if dataclasses.is_dataclass(a):
@@ -1012,9 +1152,9 @@ def _same_expr(a: Any, b: Any) -> bool:
 
 
 def _same_subscript(node: Any, assignee: Access) -> bool:
-    if not isinstance(node, prim.Subscript):
+    if not isinstance(node, SUBSCRIPT_TYPES):
         return False
-    if not isinstance(node.aggregate, prim.Variable):
+    if not isinstance(node.aggregate, VAR_TYPES):
         return False
     if node.aggregate.name != assignee.array:
         return False
@@ -1032,7 +1172,7 @@ def _has_reduction(node: Any) -> bool:
             return True
         if isinstance(cur, tuple | list):
             stack.extend(cur)
-        elif isinstance(cur, prim.ExpressionNode):
+        elif isinstance(cur, EXPR_NODE_TYPES):
             if dataclasses.is_dataclass(cur):
                 for fld in dataclasses.fields(cur):
                     stack.append(getattr(cur, fld.name))
@@ -1046,7 +1186,7 @@ def _extract_top_sum(stmt: Stmt) -> tuple[Reduction, bool, Any]:
     if stmt.kind == "assign":
         if isinstance(stmt.expr, Reduction) and stmt.expr.op == "sum":
             return stmt.expr, False, 0
-        if isinstance(stmt.expr, prim.Sum) and len(stmt.expr.children) == 2:
+        if isinstance(stmt.expr, ADD_TYPES) and len(stmt.expr.children) == 2:
             left, right = stmt.expr.children
             if (
                 isinstance(right, Reduction)
@@ -1064,7 +1204,7 @@ def _extract_top_sum(stmt: Stmt) -> tuple[Reduction, bool, Any]:
             f"expand_reduction requires a statement assigning a top-level "
             f"reduce_sum(...), not {stmt.text or stmt.id}"
         )
-    if stmt.kind == "accumulate" and isinstance(stmt.expr, prim.Sum):
+    if stmt.kind == "accumulate" and isinstance(stmt.expr, ADD_TYPES):
         children = stmt.expr.children
         if len(children) == 2:
             left, right = children
@@ -1085,19 +1225,21 @@ def _extract_top_sum(stmt: Stmt) -> tuple[Reduction, bool, Any]:
 
 def _expr_var_names(expr: Any) -> set[str]:
     """Collect all variable names referenced anywhere inside ``expr``."""
+    from loopty.ir.description import fast_init_args
+
     out: set[str] = set()
     stack: list[Any] = [expr]
     while stack:
         node = stack.pop()
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             out.add(node.name)
-        elif isinstance(node, prim.Subscript):
+        elif isinstance(node, SUBSCRIPT_TYPES):
             stack.append(node.aggregate)
             stack.append(node.index)
         elif isinstance(node, tuple | list):
             stack.extend(node)
-        elif isinstance(node, prim.ExpressionNode):
-            for arg in node.__getinitargs__():
+        elif isinstance(node, EXPR_NODE_TYPES):
+            for arg in fast_init_args(node):
                 stack.append(arg)
     return out
 
@@ -1138,11 +1280,13 @@ def plain_sums(expr: Any) -> tuple[Reduction, ...]:
 
     if isinstance(expr, Reduction):
         return (expr,) if expr.op == "sum" else ()
-    if isinstance(expr, prim.Subscript | prim.If | prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(
+        expr, SUBSCRIPT_TYPES | IF_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
+    ):
         return ()
     if isinstance(expr, tuple | list):
         return tuple(red for child in expr for red in plain_sums(child))
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return plain_sums(init_args(expr))
     return ()
 
@@ -1157,7 +1301,7 @@ def _with_node(expr: Any, old: Any, new: Any) -> Any:
         parts = [_with_node(child, old, new) for child in expr]
         same = all(a is b for a, b in zip(parts, expr, strict=True))
         return expr if same else type(expr)(parts)
-    if isinstance(expr, prim.ExpressionNode) and not isinstance(expr, Reduction):
+    if isinstance(expr, EXPR_NODE_TYPES) and not isinstance(expr, Reduction):
         args = tuple(init_args(expr))
         parts = _with_node(args, old, new)
         return expr if parts is args else type(expr)(*parts)
@@ -1229,7 +1373,7 @@ def held_sum_term(
         raise ValueError(f"{why}{term.name} has something of that name already")
     array = into or _fresh_term_name(f"{target.array}_sum", taken)
     made = _fresh_term_name(f"{stmt.id}_sum", taken)
-    cell = prim.Subscript(prim.Variable(array), target.indices)
+    cell = Subscript(Var(array), target.indices)
     summed = replace(
         stmt,
         id=made,
@@ -1319,7 +1463,7 @@ def _sums_in_loops(expr: Any, old: tuple[str, ...], new: tuple[str, ...]) -> Any
         )
     if isinstance(expr, tuple | list):
         return type(expr)([_sums_in_loops(child, old, new) for child in expr])
-    if isinstance(expr, prim.ExpressionNode) and _has_reduction(expr):
+    if isinstance(expr, EXPR_NODE_TYPES) and _has_reduction(expr):
         return type(expr)(*_sums_in_loops(tuple(init_args(expr)), old, new))
     return expr
 
@@ -1556,7 +1700,7 @@ def expand_reduction_term(
         if exp_rename
         else stmt.assignee
     )
-    lhs = prim.Subscript(prim.Variable(acc_assignee.array), acc_assignee.indices)
+    lhs = Subscript(Var(acc_assignee.array), acc_assignee.indices)
     red_body = _sums_in_loops(red.body, stmt.inames, raw_acc_inames)
     if exp_rename:
         red_body = rename_expr(red_body, exp_rename, {})

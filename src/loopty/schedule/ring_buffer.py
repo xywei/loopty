@@ -33,6 +33,24 @@ if TYPE_CHECKING:
     from loopty.ir.term import Stmt, Term
     from loopty.schedule import Schedule
 
+
+def _lanky_Var(name: str) -> Any:
+    from lanky.ir import Var
+
+    return Var(name)
+
+
+def _lanky_Subscript(aggregate: Any, index: Any) -> Any:
+    from lanky.ir import Subscript
+
+    return Subscript(aggregate, index)
+
+
+def _lanky_Remainder(numerator: Any, denominator: Any) -> Any:
+    from lanky.ir import Remainder
+
+    return Remainder(numerator, denominator)
+
 __all__ = [
     "RingBufferAnalysis",
     "RingBufferMeta",
@@ -128,9 +146,13 @@ def _resolve_axis_name(axis: Any) -> str:
 
 def _collect_reads(expr: Any, target: str) -> list[tuple[Any, ...]]:
     """Collect every subscript index tuple reading ``target`` inside ``expr``."""
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
 
+    from loopty.ir.expr import (
+        EXPR_NODE_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     found: list[tuple[Any, ...]] = []
@@ -147,18 +169,18 @@ def _collect_reads(expr: Any, target: str) -> list[tuple[Any, ...]]:
             if node.clause is not None:
                 _walk(node.clause)
             return
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             if (
-                isinstance(node.aggregate, prim.Variable)
+                isinstance(node.aggregate, VAR_TYPES)
                 and node.aggregate.name == target
             ):
                 idx = node.index if isinstance(node.index, tuple) else (node.index,)
                 found.append(idx)
             _walk(node.index)
-            if not isinstance(node.aggregate, prim.Variable):
+            if not isinstance(node.aggregate, VAR_TYPES):
                 _walk(node.aggregate)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 _walk(arg)
 
@@ -390,8 +412,8 @@ def analyze_ring_buffer(
 ) -> RingBufferAnalysis:
     """Run ISL dependence-distance and liveness analysis for ``buf`` along ``axis``."""
     import islpy as isl
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import VAR_TYPES
     from loopty.ir.term import ArrType
     from loopty.schedule.helpers import IllegalCast
     from loopty.verify.isl_bridge import (
@@ -492,7 +514,7 @@ def analyze_ring_buffer(
                 f"in {w.id!r} has non-unit stride {coeff} along {axis!r}"
             )
         # c0 = w_a - coeff * axis
-        axis_aff = aff_from_expr(w_space, prim.Variable(axis))
+        axis_aff = aff_from_expr(w_space, _lanky_Var(axis))
         c0_aff = aff.sub(axis_aff.scale_val(coeff))
         c0_expr = aff_to_expr(c0_aff)
         if buf_axis is None:
@@ -572,7 +594,7 @@ def analyze_ring_buffer(
         ok = True
         for w in all_writers:
             idx_d = w.assignee.indices[d]
-            if isinstance(idx_d, prim.Variable) and idx_d.name in shared_outer_set:
+            if isinstance(idx_d, VAR_TYPES) and idx_d.name in shared_outer_set:
                 if candidate is None:
                     candidate = idx_d.name
                 elif candidate != idx_d.name:
@@ -586,7 +608,7 @@ def analyze_ring_buffer(
                 for r_idx in _collect_stmt_reads(r, buf):
                     idx_d = r_idx[d]
                     if not (
-                        isinstance(idx_d, prim.Variable) and idx_d.name == candidate
+                        isinstance(idx_d, VAR_TYPES) and idx_d.name == candidate
                     ):
                         ok = False
                         break
@@ -638,7 +660,7 @@ def analyze_ring_buffer(
                 kw_aff = kw_aff.neg()
 
             if in_axis:
-                kr_aff = aff_from_expr(r_space, prim.Variable(axis))
+                kr_aff = aff_from_expr(r_space, _lanky_Var(axis))
                 delta_aff = kr_aff.sub(kw_aff)
                 min_d, max_d = _isl_pw_aff_bounds(r_dom, delta_aff)
             elif in_front:
@@ -868,9 +890,13 @@ def _rewrite_expr_subscripts(
     replace_fn: Any,
 ) -> Any:
     """Replace every ``target[indices]`` inside ``expr`` via ``replace_fn(indices)``."""
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
 
+    from loopty.ir.expr import (
+        EXPR_NODE_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     def _walk(node: Any) -> Any:
@@ -887,10 +913,10 @@ def _rewrite_expr_subscripts(
             if new_body is node.body and new_clause is node.clause:
                 return node
             return dataclasses.replace(node, body=new_body, clause=new_clause)
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             new_idx = _walk(node.index)
             if (
-                isinstance(node.aggregate, prim.Variable)
+                isinstance(node.aggregate, VAR_TYPES)
                 and node.aggregate.name == target
             ):
                 idx_tuple = new_idx if isinstance(new_idx, tuple) else (new_idx,)
@@ -898,8 +924,8 @@ def _rewrite_expr_subscripts(
             new_agg = _walk(node.aggregate)
             if new_agg is node.aggregate and new_idx is node.index:
                 return node
-            return prim.Subscript(new_agg, new_idx)
-        if isinstance(node, prim.ExpressionNode):
+            return _lanky_Subscript(new_agg, new_idx)
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             new_args = tuple(_walk(a) for a in args)
             if all(a is b for a, b in zip(new_args, args, strict=True)):
@@ -915,7 +941,6 @@ def _lower_modulo_term(
     analysis: RingBufferAnalysis,
 ) -> tuple[Term, str]:
     """Rewrite ``term`` compacting ``analysis.buffer`` to a modulo ring buffer."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
     from loopty.ir.term import Access, ArrType, ScopedTemp, Term
@@ -967,7 +992,7 @@ def _lower_modulo_term(
             step = step.neg()
         ahead = int(step.get_constant_val().to_python())
         step = step.set_constant_val(ahead % w)
-        return ahead % w if step.is_cst() else prim.Remainder(aff_to_expr(step), w)
+        return ahead % w if step.is_cst() else _lanky_Remainder(aff_to_expr(step), w)
 
     def _compact_indices(stmt: Stmt, idx_tuple: tuple[Any, ...]) -> tuple[Any, ...]:
         out: list[Any] = []
@@ -985,7 +1010,7 @@ def _lower_modulo_term(
 
         def _replace_sub(idx_tuple: tuple[Any, ...], stmt: Stmt = stmt) -> Any:
             cidx = _compact_indices(stmt, idx_tuple)
-            return prim.Subscript(Var(ring_name), cidx if len(cidx) > 1 else cidx[0])
+            return _lanky_Subscript(Var(ring_name), cidx if len(cidx) > 1 else cidx[0])
 
         new_assignee = stmt.assignee
         if stmt.assignee.array == buf:
@@ -1098,7 +1123,6 @@ def _lower_registers_term(
     analysis: RingBufferAnalysis,
 ) -> tuple[Term, tuple[str, ...]]:
     """Rewrite ``term`` lowering ``analysis.buffer`` into explicit shift registers."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
     from loopty.ir.flow import holds_over
@@ -1235,7 +1259,7 @@ def _lower_registers_term(
                     inames=(*around, axis),
                     domain=loop_dom,
                     assignee=Access(dst, coord),
-                    expr=prim.Subscript(Var(src), sub_idx),
+                    expr=_lanky_Subscript(Var(src), sub_idx),
                     kind="assign",
                     guard=None,
                     where=term.where,
@@ -1262,7 +1286,7 @@ def _lower_registers_term(
         w0 = axis_writers[0]
         w0_space = _over_sizes(w0.domain, term).get_space()
         w0_aff = aff_from_expr(w0_space, w0.assignee.indices[analysis.buf_axis])
-        axis_aff = aff_from_expr(w0_space, prim.Variable(axis))
+        axis_aff = aff_from_expr(w0_space, _lanky_Var(axis))
         from loopty.verify.isl_bridge import aff_to_expr
 
         c0_expr = aff_to_expr(w0_aff.sub(axis_aff.scale_val(analysis.stride)))
@@ -1344,7 +1368,7 @@ def _lower_registers_term(
             def _repl(idx_tuple: tuple[Any, ...]) -> Any:
                 d = site_dist[(current_sid, tuple(str(ix) for ix in idx_tuple))]
                 sidx = _slice_indices(idx_tuple)
-                return prim.Subscript(
+                return _lanky_Subscript(
                     Var(reg_names[d]),
                     sidx if len(sidx) > 1 else sidx[0],
                 )
@@ -1570,9 +1594,8 @@ def _with_window_copy(term: Term, buf: str, axis: str) -> tuple[Term, str]:
     ids = set(at)
 
     def read(idx_tuple: tuple[Any, ...]) -> Any:
-        import pymbolic.primitives as prim
 
-        return prim.Subscript(
+        return _lanky_Subscript(
             Var(copy), idx_tuple if len(idx_tuple) > 1 else idx_tuple[0]
         )
 

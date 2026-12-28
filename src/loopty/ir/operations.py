@@ -19,6 +19,11 @@ from loopy.types import NumpyType
 from pymbolic import var
 from pymbolic.primitives import Power, expr_dataclass
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    VAR_TYPES,
+)
+
 __all__ = [
     "CODE_DIGEST",
     "OPERATIONS",
@@ -825,7 +830,7 @@ class ScalarLiteral(TypeCast):
     def value(self) -> Any:
         dtype = self.type.numpy_dtype
         child = self.child
-        words = child.children if isinstance(child, prim.Sum) else (child,)
+        words = child.children if isinstance(child, ADD_TYPES) else (child,)
         size = min(dtype.itemsize, 8)
         bits = b"".join(
             int(word).to_bytes(size, "little", signed=True) for word in words
@@ -864,7 +869,7 @@ class NumpyArithmetic:
 
     def map_call(self, expr: Any, type_context: Any) -> Any:
         if (
-            isinstance(expr.function, prim.Variable)
+            isinstance(expr.function, VAR_TYPES)
             and expr.function.name in _ZERO_ARG_INTRINSICS
             and not expr.parameters
         ):
@@ -875,7 +880,7 @@ class NumpyArithmetic:
             )
             return var(name)()
         if (
-            isinstance(expr.function, prim.Variable)
+            isinstance(expr.function, VAR_TYPES)
             and expr.function.name in _INTRINSIC_NAMES
             and len(expr.parameters) == 1
         ):

@@ -15,6 +15,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from lanky.ir import Subscript
+
 if TYPE_CHECKING:
     from loopty.ir.term import Term
     from loopty.schedule import Schedule
@@ -357,9 +359,9 @@ def _normalize_size_sym(
     size_sym: Any, *, forbidden_names: set[str]
 ) -> tuple[str | int, Any, str | None]:
     """Return ``(canonical_key, axis_expr, symbolic_name_or_None)``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
+    from loopty.ir.expr import VAR_TYPES
     from loopty.ir.flow import is_isl_keyword
 
     if isinstance(size_sym, bool):
@@ -368,7 +370,7 @@ def _normalize_size_sym(
         if size_sym <= 0:
             raise ValueError(f"size_sym must be a positive integer, got {size_sym}")
         return int(size_sym), int(size_sym), None
-    if isinstance(size_sym, prim.Variable):
+    if isinstance(size_sym, VAR_TYPES):
         sname = size_sym.name
     elif isinstance(size_sym, str):
         sname = size_sym.strip()
@@ -408,8 +410,7 @@ def _validate_axis_name(axis_name: Any, *, forbidden_names: set[str]) -> str:
 
 def _structural_arrays(term: Term) -> set[str]:
     """The arrays that say how many times a loop runs, or where a row starts."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import VAR_TYPES
     from loopty.ir.flow import layout_reads
     from loopty.ir.term import ArrType
     from loopty.ir.trace import accesses_in
@@ -417,7 +418,7 @@ def _structural_arrays(term: Term) -> set[str]:
     out = {array for _family, array in term.offsets if array is not None}
     for name, typ in (*term.params, *term.temporaries):
         if isinstance(typ, ArrType) and any(typ.ragged):
-            out |= {axis.name for axis in typ.axes if isinstance(axis, prim.Variable)}
+            out |= {axis.name for axis in typ.axes if isinstance(axis, VAR_TYPES)}
     for _name, bound in term.reflected:
         out |= {access.array for access in accesses_in(bound)}
     for stmt in term.stmts:
@@ -579,50 +580,72 @@ def _rebuild_expr_children(node: Any, map_fn: Any) -> Any:
     """Recursively rebuild a pymbolic/lanky expression node with ``map_fn``."""
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        BITWISE_AND_TYPES,
+        BITWISE_NOT_TYPES,
+        BITWISE_OR_TYPES,
+        BITWISE_XOR_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        LEFT_SHIFT_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        RIGHT_SHIFT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Difference, ExplicitProduct, FiberSelector
 
     if node is None or isinstance(node, int | float | complex | bool | str | bytes):
         return node
     if isinstance(node, tuple):
         return tuple(map_fn(x) for x in node)
-    if isinstance(node, prim.Variable):
+    if isinstance(node, VAR_TYPES):
         return node
-    if isinstance(node, prim.Subscript):
-        return prim.Subscript(map_fn(node.aggregate), map_fn(node.index))
+    if isinstance(node, SUBSCRIPT_TYPES):
+        return Subscript(map_fn(node.aggregate), map_fn(node.index))
     if isinstance(node, Difference):
         return Difference(tuple(map_fn(c) for c in node.children))
     if isinstance(node, ExplicitProduct):
         return ExplicitProduct(tuple(map_fn(c) for c in node.children))
     if isinstance(
         node,
-        prim.Sum
-        | prim.Product
-        | prim.LogicalAnd
-        | prim.LogicalOr
-        | prim.BitwiseAnd
-        | prim.BitwiseOr
-        | prim.BitwiseXor
+        ADD_TYPES
+        | PRODUCT_TYPES
+        | LOGICAL_AND_TYPES
+        | LOGICAL_OR_TYPES
+        | BITWISE_AND_TYPES
+        | BITWISE_OR_TYPES
+        | BITWISE_XOR_TYPES
         | prim.Min
         | prim.Max,
     ):
         return type(node)(tuple(map_fn(c) for c in node.children))
-    if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+    if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
         return type(node)(map_fn(node.numerator), map_fn(node.denominator))
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         return type(node)(map_fn(node.base), map_fn(node.exponent))
-    if isinstance(node, prim.LeftShift | prim.RightShift):
+    if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         return type(node)(map_fn(node.shiftee), map_fn(node.shift))
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return type(node)(map_fn(node.left), node.operator, map_fn(node.right))
     if isinstance(node, FiberSelector):
         return FiberSelector(
             map_fn(node.condition), map_fn(node.then), map_fn(node.else_)
         )
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return type(node)(map_fn(node.condition), map_fn(node.then), map_fn(node.else_))
-    if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+    if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
         return type(node)(map_fn(node.child))
-    if isinstance(node, prim.Call):
+    if isinstance(node, CALL_TYPES):
         return type(node)(node.function, tuple(map_fn(p) for p in node.parameters))
 
     cls_name = type(node).__name__
@@ -632,12 +655,15 @@ def _rebuild_expr_children(node: Any, map_fn: Any) -> Any:
         inner = getattr(node, "operand", getattr(node, "child", None))
         return type(node)(map_fn(inner))
     if cls_name == "NumpyArithmetic":
+        kids = getattr(node, "children", None)
         return (
-            dataclasses.replace(node, children=tuple(map_fn(c) for c in node.children))
-            if hasattr(node, "children")
+            dataclasses.replace(node, children=tuple(map_fn(c) for c in kids))
+            if isinstance(kids, tuple)
             else node
         )
-    if hasattr(node, "child") and not hasattr(node, "children"):
+    if hasattr(node, "child") and not isinstance(
+        getattr(node, "children", None), tuple
+    ):
         try:
             return type(node)(map_fn(node.child))
         except Exception:  # noqa: BLE001
@@ -657,8 +683,11 @@ def _lift_expr(
     stmt_orig_ndim: int,
 ) -> Any:
     """Rewrite subscripts and reduction domains inside ``expr`` for batching."""
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     def _walk(node: Any) -> Any:
@@ -691,18 +720,18 @@ def _lift_expr(
                 outer=new_outer,
                 dtype=node.dtype,
             )
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             new_index = _walk(node.index)
             if (
-                isinstance(node.aggregate, prim.Variable)
+                isinstance(node.aggregate, VAR_TYPES)
                 and node.aggregate.name in batched_arrays
             ):
                 idx_t = new_index if isinstance(new_index, tuple) else (new_index,)
                 lifted_idx = (
                     (*idx_t, axis_var) if layout == "trailing" else (axis_var, *idx_t)
                 )
-                return prim.Subscript(node.aggregate, lifted_idx)
-            return prim.Subscript(node.aggregate, new_index)
+                return Subscript(node.aggregate, lifted_idx)
+            return Subscript(node.aggregate, new_index)
         return _rebuild_expr_children(node, _walk)
 
     return _walk(expr)

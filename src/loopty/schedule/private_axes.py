@@ -13,6 +13,12 @@ if TYPE_CHECKING:
     import loopy as lp
 else:
     lp: Any = _lazy_module("loopy", globals(), "lp")
+from loopty.ir.expr import (
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = [
     "_collapse_private_hw_axes",
@@ -26,9 +32,9 @@ def _linear_terms(expr: Any) -> tuple[dict[str, int], int] | None:
     """Decompose an integer linear expression into ``({var: coeff}, const)``."""
     if isinstance(expr, int | np.integer) and not isinstance(expr, bool):
         return {}, int(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return {expr.name: 1}, 0
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         terms: dict[str, int] = {}
         const = 0
         for child in expr.children:
@@ -44,7 +50,7 @@ def _linear_terms(expr: Any) -> tuple[dict[str, int], int] | None:
                 else:
                     terms.pop(k, None)
         return terms, const
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         scale = 1
         lin_child = None
         for child in expr.children:
@@ -142,7 +148,7 @@ def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
     def _project_local_index(expr: Any) -> tuple[tuple[Any, ...], Any, int] | None:
         """Return ``(signature, projected_index, new_extent)`` if local-sliced."""
         if (
-            isinstance(expr, prim.Remainder)
+            isinstance(expr, REMAINDER_TYPES)
             and isinstance(expr.denominator, int | np.integer)
             and not isinstance(expr.denominator, bool)
             and int(expr.denominator) > 0
@@ -214,7 +220,7 @@ def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
     class _CollectSubs(WalkMapper):
         def map_subscript(self, expr: Any) -> None:
             if (
-                isinstance(expr.aggregate, prim.Variable)
+                isinstance(expr.aggregate, VAR_TYPES)
                 and expr.aggregate.name in accesses
             ):
                 accesses[expr.aggregate.name].append(expr.index_tuple)
@@ -282,7 +288,7 @@ def shrink_private_axes(kernel: Any, *, mode: str = "both") -> Any:
     class _RewriteSubs(IdentityMapper):
         def map_subscript(self, expr: Any) -> Any:
             agg = self.rec(expr.aggregate)
-            if isinstance(expr.aggregate, prim.Variable):
+            if isinstance(expr.aggregate, VAR_TYPES):
                 ax_map = plan.get(expr.aggregate.name)
                 if ax_map is not None:
                     is_tup = isinstance(expr.index, tuple)

@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
+from lanky.ir import Subscript as _lanky_Subscript
+from lanky.ir import Var as _lanky_Var
 from lanky.terms import structurally_equal
 
 from loopty.ir.term import ArrType, Reduction, Stmt, Term
@@ -28,6 +30,14 @@ from loopty.pipeline.edge_scales import indices_of, shown
 
 if TYPE_CHECKING:
     from loopty.pipeline.arena import Pipeline
+from loopty.ir.expr import (
+    ADD_TYPES,
+    IF_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = ["Leaves", "Ranges", "power_text", "ranges_of"]
 
@@ -288,33 +298,33 @@ class _Stage:
         loops: dict[str, str] = {}
         for axis in bound.names:
             index = at[int(axis[1:])]
-            if isinstance(index, prim.Variable) and index.name not in loops.values():
+            if isinstance(index, VAR_TYPES) and index.name not in loops.values():
                 loops[axis] = index.name
         return bound.worst([a for a in bound.names if a not in loops]).renamed(loops)
 
     def bound(self, expr: Any) -> _Bound:
         if prim.is_constant(expr):
             return _of_values(expr)
-        if isinstance(expr, prim.Subscript):
+        if isinstance(expr, SUBSCRIPT_TYPES):
             return self.read(expr)
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             known = self.arrays.get(expr.name, f"how large {expr.name} is")
             if isinstance(known, str):
                 raise _Unknown(known)
             return known
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             out = self.bound(expr.children[0])
             for child in expr.children[1:]:
                 out = self.checked(expr, _times(out, self.bound(child)))
             return out
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             out = self.bound(expr.children[0])
             for child in expr.children[1:]:
                 out = self.checked(expr, _added(out, self.bound(child)))
             return out
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             return _either(self.bound(expr.then), self.bound(expr.else_))
-        if isinstance(expr, prim.Quotient) and prim.is_constant(expr.denominator):
+        if isinstance(expr, QUOTIENT_TYPES) and prim.is_constant(expr.denominator):
             below = float(abs(expr.denominator))
             half = math.frexp(below)[0] == 0.5
             top = self.bound(expr.numerator)
@@ -361,7 +371,7 @@ class _Stage:
         typ = self.term.array_types[stmt.assignee.array]
         names: dict[str, str] = {}
         for k, index in enumerate(stmt.assignee.indices):
-            if isinstance(index, prim.Variable) and index.name in bound.names:
+            if isinstance(index, VAR_TYPES) and index.name in bound.names:
                 extent = self.extent(typ, k)
                 if extent is None:
                     continue
@@ -385,7 +395,7 @@ class _Stage:
         size = typ.axes[axis]
         if isinstance(size, int | np.integer):
             return int(size)
-        if isinstance(size, prim.Variable):
+        if isinstance(size, VAR_TYPES):
             return self.sizes.get(size.name)
         return None
 
@@ -397,9 +407,9 @@ class _Stage:
         began: set[str] = set()
         for stmt in self.term.stmts:
             self.stmt, array = stmt, stmt.assignee.array
-            to = prim.Subscript(prim.Variable(array), stmt.assignee.indices)
+            to = _lanky_Subscript(_lanky_Var(array), stmt.assignee.indices)
             expr, grows = stmt.expr, False
-            if isinstance(expr, prim.Sum) and stmt.kind == "accumulate":
+            if isinstance(expr, ADD_TYPES) and stmt.kind == "accumulate":
                 rest = [c for c in expr.children if not self.same(c, to)]
                 grows = len(rest) == len(expr.children) - 1
                 expr = rest[0] if len(rest) == 1 else type(expr)(tuple(rest))
@@ -417,7 +427,7 @@ class _Stage:
                 if grows:
                     inner = [
                         name for name in stmt.inames
-                        if not any(self.same(i, prim.Variable(name))
+                        if not any(self.same(i, _lanky_Var(name))
                                    for i in stmt.assignee.indices)
                     ]
                     bound = self.total(bound, stmt.domain, inner)
@@ -442,7 +452,7 @@ class _Stage:
 
     @staticmethod
     def same(one: Any, other: Any) -> bool:
-        if isinstance(one, prim.Subscript) and isinstance(other, prim.Subscript):
+        if isinstance(one, SUBSCRIPT_TYPES) and isinstance(other, SUBSCRIPT_TYPES):
             return structurally_equal(one.aggregate, other.aggregate) and (
                 structurally_equal(indices_of(one), indices_of(other))
             )

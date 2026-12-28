@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import evaluate, free_variables
 
 from loopty.ir.arr import Arr, LayoutError
+from loopty.ir.expr import COMPARISON_TYPES
 from loopty.ir.interpret import CheckFailed, InterpretError, TooLarge, Touch, interpret
 from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import ArrType, Term, declared_layout
@@ -351,7 +351,7 @@ def _classes_of(post: Any, term: Term) -> dict[str, str]:
     return {
         render(node): comparison_class(term, node)
         for node in _walk(post)
-        if isinstance(node, prim.Comparison) and node.operator == "=="
+        if isinstance(node, COMPARISON_TYPES) and node.operator == "=="
     }
 
 
@@ -367,7 +367,7 @@ def _pointwise_claim(term: Term, prop: Any, context: Mapping[str, Any]) -> bool:
     local = dict(context)
 
     def comparison(node):
-        if not isinstance(node, prim.Comparison) or node.operator not in {"==", "!="}:
+        if not isinstance(node, COMPARISON_TYPES) or node.operator not in {"==", "!="}:
             return None
         if not (_names(node) & numbers):
             return None
@@ -394,7 +394,7 @@ def _at_class(post: Any, context: Mapping[str, Any], term: Term) -> str | None:
             if isinstance(part, Forall)
             else ((), part, None)
         )
-        equality = isinstance(body, prim.Comparison) and body.operator == "=="
+        equality = isinstance(body, COMPARISON_TYPES) and body.operator == "=="
         exactness = comparison_class(term, body) if equality else "exact"
         if exactness == "exact":
             if not _pointwise_claim(term, part, context):

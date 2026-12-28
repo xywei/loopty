@@ -10,12 +10,23 @@ from functools import partial
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
+from lanky.ir import Add as _lanky_Add
+from lanky.ir import Product as _lanky_Product
+from lanky.ir import Var as _lanky_Var
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import FinType, Nat
 from lanky.terms import Var, init_args, render, structurally_equal
 
 from loopty.ir import flow
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    LOGICAL_AND_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.source import Named
 from loopty.ir.term import Argument, ArrType, FiberSelector, Term, commutes
 from loopty.ir.trace import accesses_in, reductions_in
@@ -113,22 +124,22 @@ _INTRINSIC_INDEX_BOUNDS: dict[str, int] = {
 
 def _index_type(expr: Any, types: dict[str, Any]) -> Any:
     """The index type of a value used as a subscript, when its type says one."""
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         declared = types.get(expr.aggregate.name)
         if isinstance(declared, ArrType):
             return declared.dtype
         return None
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         declared = types.get(expr.name)
         return declared if isinstance(declared, FinType) else None
-    if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
+    if isinstance(expr, CALL_TYPES) and isinstance(expr.function, VAR_TYPES):
         bound = _INTRINSIC_INDEX_BOUNDS.get(expr.function.name)
         if bound is not None:
             return FinType(bound)
         if expr.function.name in ("clz", "popcount") and len(expr.parameters) == 1:
             arg = expr.parameters[0]
-            if isinstance(arg, prim.Subscript) and isinstance(
-                arg.aggregate, prim.Variable
+            if isinstance(arg, SUBSCRIPT_TYPES) and isinstance(
+                arg.aggregate, VAR_TYPES
             ):
                 declared = types.get(arg.aggregate.name)
                 if isinstance(declared, ArrType):
@@ -144,8 +155,8 @@ def _typed_by(indices: Sequence[Any], types: dict[str, Any]) -> list[str]:
     """The arrays whose element sorts the by-type rule reads for ``indices``."""
     out: list[str] = []
     for index in indices:
-        if isinstance(index, prim.Subscript) and isinstance(
-            index.aggregate, prim.Variable
+        if isinstance(index, SUBSCRIPT_TYPES) and isinstance(
+            index.aggregate, VAR_TYPES
         ):
             name = index.aggregate.name
             if isinstance(types.get(name), ArrType) and name not in out:
@@ -202,7 +213,7 @@ def _guard_conjuncts(guard: Any) -> tuple[Any, ...]:
     """Flatten top-level ``LogicalAnd`` conjuncts of ``guard``."""
     if guard is None:
         return ()
-    if isinstance(guard, prim.LogicalAnd):
+    if isinstance(guard, LOGICAL_AND_TYPES):
         out: list[Any] = []
         for child in guard.children:
             out.extend(_guard_conjuncts(child))
@@ -215,7 +226,7 @@ def _guard_bounds_axis(index: Any, size: Any, conjuncts: tuple[Any, ...]) -> str
     has_lower = False
     upper_reason: str | None = None
     for cond in conjuncts:
-        if not isinstance(cond, prim.Comparison):
+        if not isinstance(cond, COMPARISON_TYPES):
             continue
         left, op, right = cond.left, cond.operator, cond.right
         if structurally_equal(left, index):
@@ -770,10 +781,10 @@ def _holed(expr: Any, leaves: list[int]) -> Any:
         return expr
     if isinstance(expr, int):
         leaves.append(expr)
-        return prim.Variable(f"_hole{len(leaves) - 1}")
+        return _lanky_Var(f"_hole{len(leaves) - 1}")
     if isinstance(expr, tuple):
         return tuple(_holed(item, leaves) for item in expr)
-    if isinstance(expr, prim.ExpressionNode) and not isinstance(expr, prim.Variable):
+    if isinstance(expr, EXPR_NODE_TYPES) and not isinstance(expr, VAR_TYPES):
         return type(expr)(*(_holed(arg, leaves) for arg in init_args(expr)))
     return expr
 
@@ -796,16 +807,16 @@ def _progression(lists: Sequence[Sequence[int]]) -> list[tuple[int, int]] | None
 
 def _filled(holed: Any, forms: Sequence[tuple[int, int]], binder: str) -> Any:
     """``holed`` with each hole ``a * binder + b``, as :func:`_progression` read it."""
-    if isinstance(holed, prim.Variable) and holed.name.startswith("_hole"):
+    if isinstance(holed, VAR_TYPES) and holed.name.startswith("_hole"):
         step, start = forms[int(holed.name.removeprefix("_hole"))]
         if not step:
             return start
-        var = prim.Variable(binder)
-        moved = var if step == 1 else prim.Product((step, var))
-        return moved if not start else prim.Sum((moved, start))
+        var = _lanky_Var(binder)
+        moved = var if step == 1 else _lanky_Product((step, var))
+        return moved if not start else _lanky_Add((moved, start))
     if isinstance(holed, tuple):
         return tuple(_filled(item, forms, binder) for item in holed)
-    if isinstance(holed, prim.ExpressionNode) and not isinstance(holed, prim.Variable):
+    if isinstance(holed, EXPR_NODE_TYPES) and not isinstance(holed, VAR_TYPES):
         return type(holed)(*(_filled(arg, forms, binder) for arg in init_args(holed)))
     return holed
 
@@ -926,7 +937,7 @@ def _cell_bounds(
     from loopty.ir.contract import _base_sort
 
     if not (
-        isinstance(cell, prim.Subscript) and isinstance(cell.aggregate, prim.Variable)
+        isinstance(cell, SUBSCRIPT_TYPES) and isinstance(cell.aggregate, VAR_TYPES)
     ):
         return None
     name = cell.aggregate.name
@@ -1235,8 +1246,8 @@ def _masked_reads(stmt: Any) -> dict[tuple[str, str], list[tuple[str, str]]]:
                 return
             visit(body, masks)
             return
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             if masks:
                 name = node.aggregate.name
@@ -1245,7 +1256,7 @@ def _masked_reads(stmt: Any) -> dict[tuple[str, str], list[tuple[str, str]]]:
                 known.extend(mask for mask in masks if mask not in known)
             visit(node.index, masks)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg, masks)
         elif isinstance(node, tuple | list):
@@ -1276,7 +1287,7 @@ def _exact_guard_places(stmt: Any) -> set[int]:
 
 def _conjuncts_of(condition: Any) -> list[Any]:
     """The conjuncts of a path condition, as the statement lists unnarrowed ones."""
-    if isinstance(condition, prim.LogicalAnd):
+    if isinstance(condition, LOGICAL_AND_TYPES):
         return [part for child in condition.children for part in _conjuncts_of(child)]
     return [condition]
 
@@ -1396,7 +1407,7 @@ def element_sort_facts(
         reason = _justified_by_type((value,), virtual, types)
         if sort is Nat:
             value_sort = _index_type(value, types)
-            if isinstance(value, prim.Variable):
+            if isinstance(value, VAR_TYPES):
                 value_sort = types.get(value.name)
             if value_sort is Nat or isinstance(value_sort, FinType):
                 reason = f"{shown} : {value_sort}"
@@ -1480,7 +1491,7 @@ def _settled_stores(source: Term, facts: Sequence[Fact]) -> dict[str, Fact]:
         # isl's integer question describes exact arithmetic. Arithmetic on a
         # NumPy scalar can wrap even when its operands fit. A direct cell or
         # scalar copy introduces no such arithmetic.
-        if not isinstance(value, (prim.Variable, prim.Subscript)) and (
+        if not isinstance(value, (VAR_TYPES, SUBSCRIPT_TYPES)) and (
             not _weak_integers(promotion.types(value)[0])
         ):
             continue
@@ -1549,7 +1560,7 @@ def _rewritten_layouts(term: Term) -> dict[str, dict[str, Any]]:
         if not isinstance(typ, ArrType) or typ.domain is not None:
             continue
         for size, ragged in zip(typ.axes, typ.ragged, strict=True):
-            if ragged and isinstance(size, prim.Variable):
+            if ragged and isinstance(size, VAR_TYPES):
                 families.setdefault(size.name, []).append(name)
     out: dict[str, dict[str, Any]] = {}
     for counts, arrays in families.items():
@@ -1839,13 +1850,13 @@ def _restates_start(
         return False
     (cell,) = stmt.assignee.indices
     value = stmt.expr
-    if not isinstance(value, prim.Sum) or len(value.children) != 2:
+    if not isinstance(value, ADD_TYPES) or len(value.children) != 2:
         return False
     reads: dict[str, Any] = {}
     for child in value.children:
         if not (
-            isinstance(child, prim.Subscript)
-            and isinstance(child.aggregate, prim.Variable)
+            isinstance(child, SUBSCRIPT_TYPES)
+            and isinstance(child.aggregate, VAR_TYPES)
         ):
             return False
         index = child.index
@@ -3886,15 +3897,15 @@ def _reads_of(expr: Any, summed: bool = False) -> list[tuple[str, tuple, bool]]:
     """Every array read in ``expr``: the array, the indices, and whether in a sum."""
     out: list[tuple[str, tuple, bool]] = []
     aggregate = getattr(expr, "aggregate", None)
-    if isinstance(expr, prim.Subscript) and isinstance(aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(aggregate, VAR_TYPES):
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         out.append((aggregate.name, tuple(index), summed))
         for part in index:
             out.extend(_reads_of(part, summed))
-    elif hasattr(expr, "binders") and isinstance(expr, prim.ExpressionNode):
+    elif hasattr(expr, "binders") and isinstance(expr, EXPR_NODE_TYPES):
         out.extend(_reads_of(expr.body, True))
         out.extend(_reads_of(getattr(expr, "guard", None), True))
-    elif isinstance(expr, prim.ExpressionNode):
+    elif isinstance(expr, EXPR_NODE_TYPES):
         for arg in init_args(expr):
             out.extend(_reads_of(arg, summed))
     elif isinstance(expr, tuple | list):
@@ -4001,7 +4012,7 @@ def _argument_fact(
     if not (isinstance(base, FinType) or natural):
         return None
     value = argument.value
-    shown = render(value) if isinstance(value, prim.ExpressionNode) else repr(value)
+    shown = render(value) if isinstance(value, EXPR_NODE_TYPES) else repr(value)
     identifier = fact_id(
         "argument", owner, detail=f"{call.label}:{argument.param}", **key
     )
@@ -4047,7 +4058,7 @@ def _argument_fact(
                 owner=owner,
                 rests_on=_by_type_rests_on([(value,)], types, sorts, layouts),
             )
-    elif natural and isinstance(value, prim.Variable) and value.name in types:
+    elif natural and isinstance(value, VAR_TYPES) and value.name in types:
         vsort = types[value.name]
         vbase = vsort.base if isinstance(vsort, Refined) else vsort
         if getattr(vbase, "name", None) == "Nat" or isinstance(vbase, FinType):

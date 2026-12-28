@@ -16,6 +16,14 @@ from typing import Any
 import islpy as isl
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 from loopty.pipeline.expr import parse_dim
 
 __all__ = ["Difference", "compare", "parsed", "size_names"]
@@ -57,7 +65,7 @@ def size_names(length: Any) -> frozenset[str]:
     from loopty.ir.flow import variables_in
 
     length = parsed(length)
-    if not isinstance(length, prim.ExpressionNode):
+    if not isinstance(length, EXPR_NODE_TYPES):
         return frozenset()
     return frozenset(variables_in(length))
 
@@ -102,14 +110,14 @@ def _piecewise(length: Any, space: isl.Space) -> isl.PwAff:
     """``length`` as isl has it. A product of two sizes is not one it has."""
     if isinstance(length, int):
         return _constant(length, space)
-    if isinstance(length, prim.Variable):
+    if isinstance(length, VAR_TYPES):
         return isl.PwAff.from_aff(isl.Aff.var_on_domain(
             isl.LocalSpace.from_space(space), _PARAM,
             space.find_dim_by_name(_PARAM, length.name),
         ))
-    if isinstance(length, prim.Sum | prim.Product | prim.Min | prim.Max):
+    if isinstance(length, ADD_TYPES | PRODUCT_TYPES | prim.Min | prim.Max):
         parts = [_piecewise(child, space) for child in length.children]
-        if isinstance(length, prim.Product):
+        if isinstance(length, PRODUCT_TYPES):
             if sum(not part.is_cst() for part in parts) > 1:
                 raise NotImplementedError(length)
             combine = isl.PwAff.mul
@@ -118,14 +126,14 @@ def _piecewise(length: Any, space: isl.Space) -> isl.PwAff:
                 prim.Min: isl.PwAff.min, prim.Max: isl.PwAff.max,
             }.get(type(length), isl.PwAff.add)
         return functools.reduce(combine, parts)
-    if isinstance(length, prim.FloorDiv | prim.Remainder):
+    if isinstance(length, FLOORDIV_TYPES | REMAINDER_TYPES):
         by = length.denominator
         if not isinstance(by, int) or by <= 0:
             raise NotImplementedError(length)
         whole = _piecewise(length.numerator, space)
         times = _constant(by, space)
         rounded = whole.div(times).floor()
-        if isinstance(length, prim.FloorDiv):
+        if isinstance(length, FLOORDIV_TYPES):
             return rounded
         return whole.sub(rounded.mul(times))
     raise NotImplementedError(length)
@@ -201,14 +209,14 @@ def _tried(one: Any, other: Any, names: Sequence[str]) -> Difference | None:
 
 
 def _is_polynomial(length: Any) -> bool:
-    if isinstance(length, prim.Sum | prim.Product):
+    if isinstance(length, ADD_TYPES | PRODUCT_TYPES):
         return all(_is_polynomial(child) for child in length.children)
-    return isinstance(length, int | prim.Variable)
+    return isinstance(length, int | VAR_TYPES)
 
 
 def _degree(length: Any) -> int:
-    if isinstance(length, prim.Sum):
+    if isinstance(length, ADD_TYPES):
         return max(_degree(child) for child in length.children)
-    if isinstance(length, prim.Product):
+    if isinstance(length, PRODUCT_TYPES):
         return sum(_degree(child) for child in length.children)
     return 0 if isinstance(length, int) else 1

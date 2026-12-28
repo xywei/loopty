@@ -212,10 +212,10 @@ class _Atoms:
         return Variable(name)
 
     def _read(self, node: Any, how: str = "") -> Any:
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import SUBSCRIPT_TYPES
 
         name, index = getattr(node, "name", None), ()
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             name = node.aggregate.name
             index = node.index if isinstance(node.index, tuple) else (node.index,)
         if name not in self.roles:
@@ -223,8 +223,11 @@ class _Atoms:
         return self._named(self.reads, "a", (self.roles[name], index, how))
 
     def walk(self, node: Any) -> Any:
-        import pymbolic.primitives as prim
-
+        from loopty.ir.expr import (
+            CALL_TYPES,
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
         from loopty.ir.term import Reduction
         from loopty.schedule.batch_lift import _rebuild_expr_children
 
@@ -236,9 +239,9 @@ class _Atoms:
             if node.op != "sum" or node.clause is not None:
                 raise NotSo(f"{node} is no plain sum")
             return self._named(self.sums, "s", node)
-        if isinstance(node, prim.Subscript | prim.Variable):
+        if isinstance(node, SUBSCRIPT_TYPES | VAR_TYPES):
             return self._read(node)
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             name, args = getattr(node.function, "name", ""), node.parameters
             if name == "cast" and np.asarray(args[1]).dtype in (np.int32, np.int64):
                 return self.walk(args[0])  # of 8 bits, so it stays as it is

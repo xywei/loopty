@@ -7,10 +7,19 @@ from itertools import combinations
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
 from lanky.prelude import FnType, Int
 from lanky.terms import Var, conjuncts, evaluate, init_args, render
 
+from loopty.ir.expr import (
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.flow import NonAffine, expr_text
 
 
@@ -18,16 +27,16 @@ def _predicate(prop: Any, names: dict[str, str]) -> str | None:
     """The integer proposition in isl syntax, or no query if any part is unsupported."""
     if isinstance(prop, bool):
         return "1 = 1" if prop else "1 = 0"
-    if isinstance(prop, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(prop, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         parts = [_predicate(child, names) for child in prop.children]
         if None in parts:
             return None
-        joiner = " and " if isinstance(prop, prim.LogicalAnd) else " or "
+        joiner = " and " if isinstance(prop, LOGICAL_AND_TYPES) else " or "
         return "(" + joiner.join(parts) + ")"
-    if isinstance(prop, prim.LogicalNot):
+    if isinstance(prop, LOGICAL_NOT_TYPES):
         inner = _predicate(prop.child, names)
         return None if inner is None else f"(not {inner})"
-    if not isinstance(prop, prim.Comparison):
+    if not isinstance(prop, COMPARISON_TYPES):
         return None
     try:
         left = expr_text(prop.left, names)
@@ -53,14 +62,14 @@ def sample_tables(
 
     def atomize(expr: Any) -> Any:
         node, indices = expr, ()
-        while isinstance(node, prim.Subscript | prim.Call):
-            if isinstance(node, prim.Subscript):
+        while isinstance(node, SUBSCRIPT_TYPES | CALL_TYPES):
+            if isinstance(node, SUBSCRIPT_TYPES):
                 at = node.index if isinstance(node.index, tuple) else (node.index,)
                 node = node.aggregate
             else:
                 at, node = node.parameters, node.function
             indices = (*at, *indices)
-        if indices and isinstance(node, prim.Variable) and node.name in arrays:
+        if indices and isinstance(node, VAR_TYPES) and node.name in arrays:
             point = tuple(atomize(index) for index in indices)
             key = (node.name, tuple(render(index) for index in point))
             if key not in keys:
@@ -74,7 +83,7 @@ def sample_tables(
             return Var(keys[key])
         if isinstance(expr, tuple | list):
             return type(expr)(atomize(item) for item in expr)
-        if isinstance(expr, prim.ExpressionNode):
+        if isinstance(expr, EXPR_NODE_TYPES):
             return type(expr)(*(atomize(arg) for arg in init_args(expr)))
         return expr
 
@@ -84,11 +93,13 @@ def sample_tables(
         if first == second:
             if len(at) != len(there):
                 return None
+            from lanky.ir import Comparison, LogicalOr
+
             apart = [
-                prim.Comparison(a, "!=", b) for a, b in zip(at, there, strict=True)
+                Comparison(a, "!=", b) for a, b in zip(at, there, strict=True)
             ]
-            same_value = prim.Comparison(Var(one), "==", Var(other))
-            propositions.append(prim.LogicalOr((*apart, same_value)))
+            same_value = Comparison(Var(one), "==", Var(other))
+            propositions.append(LogicalOr((*apart, same_value)))
     names = [*scalars, *cells]
     # Stable dimension names also handle source names such as "min" and "or".
     renamed = {name: f"v{k}" for k, name in enumerate(names)}

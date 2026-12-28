@@ -36,7 +36,9 @@ class SizeCondition:
         came from ``dims(...)``, from an annotation or from ``x.dom.size``."""
         from pymbolic import parse
 
-        return cls(parse(_text(expr)), where)
+        from loopty.ir.expr import loopty_from_pymbolic
+
+        return cls(loopty_from_pymbolic(parse(_text(expr))), where)
 
     @property
     def text(self) -> str:
@@ -46,10 +48,9 @@ class SizeCondition:
     @property
     def names(self) -> frozenset[str]:
         """The sizes it compares."""
-        from pymbolic.mapper.dependency import DependencyMapper
+        from loopty.ir.visitor import expr_vars
 
-        found = DependencyMapper(composite_leaves=False)(self.expr)
-        return frozenset(dep.name for dep in found if hasattr(dep, "name"))
+        return expr_vars(self.expr)
 
     def constraint(self) -> str:
         """The comparison as isl text."""
@@ -155,10 +156,10 @@ def _sizes(tracer: Any) -> set[str]:
 
 
 def _comparisons(condition: Any) -> list[Any]:
-    """The comparisons ``condition`` joins, over plain pymbolic names."""
-    import pymbolic.primitives as prim
+    """The comparisons ``condition`` joins, over plain names."""
+    from loopty.ir.expr import BITWISE_AND_TYPES, LOGICAL_AND_TYPES
 
-    if isinstance(condition, prim.LogicalAnd | prim.BitwiseAnd):
+    if isinstance(condition, LOGICAL_AND_TYPES | BITWISE_AND_TYPES):
         return [part for child in condition.children for part in _comparisons(child)]
     try:
         return [SizeCondition.of(condition).expr]
@@ -167,9 +168,9 @@ def _comparisons(condition: Any) -> list[Any]:
 
 
 def _text(expr: Any) -> str:
-    from pymbolic.mapper.stringifier import StringifyMapper
+    from loopty.ir.expr import render_expr
 
-    return StringifyMapper()(expr)
+    return render_expr(expr)
 
 
 def _written(frame: Any, position: int, count: int) -> str:
@@ -199,7 +200,7 @@ def check_size_conditions(
     name: str, conditions: Iterable[SizeCondition], sizes: Mapping[str, int]
 ) -> None:
     """Refuse a call of ``name`` whose ``sizes`` break one of ``conditions``."""
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     for condition in conditions:
         names = condition.names
@@ -210,7 +211,7 @@ def check_size_conditions(
                 f"{', '.join(missing)} is, so it cannot be checked"
             )
         given = {size: int(sizes[size]) for size in names}
-        if not evaluate(condition.expr, given):
+        if not eval_expr(condition.expr, given):
             raise ValueError(_broken(name, condition.text, condition.where, given))
 
 

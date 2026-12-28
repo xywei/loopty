@@ -10,10 +10,18 @@ from fractions import Fraction
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
+from lanky.ir import Add as _lanky_Add
+from lanky.ir import LogicalAnd as _lanky_LogicalAnd
+from lanky.ir import Product as _lanky_Product
 from lanky.ledger import Fact, Status
 from lanky.terms import Comparison, init_args
 
+from loopty.ir.expr import (
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import Reduction, Term
 from loopty.verify.rewriting import IllegalRewrite
 
@@ -353,7 +361,7 @@ def _horner(u: Any, row: np.ndarray) -> Any:
     """``a_0 + u * (a_1 + u * (... + u * a_d))``, as Horner's rule writes it."""
     inner: Any = _literal(row[-1])
     for k in range(len(row) - 2, -1, -1):
-        inner = prim.Sum((_literal(row[k]), prim.Product((u, inner))))
+        inner = _lanky_Add((_literal(row[k]), _lanky_Product((u, inner))))
     return inner
 
 
@@ -361,9 +369,9 @@ def polynomial(panels: Panels, x: Any) -> Any:
     """The table at ``x`` as a term: the comparison tree, then Horner's rule."""
 
     def panel(i: int) -> Any:
-        u = prim.Product(
+        u = _lanky_Product(
             (
-                prim.Sum((x, _literal(-panels.centers[i]))),
+                _lanky_Add((x, _literal(-panels.centers[i]))),
                 _literal(panels.scales[i]),
             )
         )
@@ -389,7 +397,7 @@ def guarded(panels: Panels, call: Any) -> Any:
     from loopty.ir.trace import Select
 
     (x,) = call.parameters
-    inside = prim.LogicalAnd(
+    inside = _lanky_LogicalAnd(
         (
             Comparison(x, ">=", _literal(panels.lo)),
             Comparison(x, "<=", _literal(panels.hi)),
@@ -407,9 +415,9 @@ def _replaced(expr: Any, name: str, panels: Panels, promotion: Any) -> tuple[Any
         if isinstance(node, Reduction):
             body = visit(node.body)
             return node if body is node.body else dataclasses.replace(node, body=body)
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             return node
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             parameters = tuple(visit(parameter) for parameter in node.parameters)
             if not all(
                 a is b for a, b in zip(parameters, node.parameters, strict=True)
@@ -417,7 +425,7 @@ def _replaced(expr: Any, name: str, panels: Panels, promotion: Any) -> tuple[Any
                 node = type(node)(node.function, parameters)
             function = node.function
             if (
-                isinstance(function, prim.Variable)
+                isinstance(function, VAR_TYPES)
                 and function.name == name
                 and len(node.parameters) == 1
                 and _double(promotion, node)
@@ -425,7 +433,7 @@ def _replaced(expr: Any, name: str, panels: Panels, promotion: Any) -> tuple[Any
                 count += 1
                 return guarded(panels, node)
             return node
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             new = tuple(visit(arg) for arg in args)
             if all(a is b for a, b in zip(new, args, strict=True)):
@@ -465,7 +473,7 @@ def reached_from(term: Term, array: str) -> tuple[str, ...]:
                     node.array
                     if isinstance(node, Access)
                     else getattr(node.aggregate, "name", None)
-                    if isinstance(node, prim.Subscript)
+                    if isinstance(node, SUBSCRIPT_TYPES)
                     else None
                 )
                 if read in reached:

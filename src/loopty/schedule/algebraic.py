@@ -14,6 +14,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from lanky.ir import Comparison as _lanky_Comparison
+from lanky.ir import FloorDiv as _lanky_FloorDiv
+from lanky.ir import LogicalAnd as _lanky_LogicalAnd
+from lanky.ir import Remainder as _lanky_Remainder
+from lanky.ir import Subscript as _lanky_Subscript
+
+from loopty.ir.expr import Select as _loopty_Select
+
 if TYPE_CHECKING:
     from loopty.ir.term import Term
     from loopty.schedule import Schedule
@@ -231,12 +239,12 @@ class SymmetryGuardedCompiled:
 
 
 def _flatten_product(expr: Any) -> list[Any]:
-    import pymbolic.primitives as prim
     from lanky.terms import Product
 
+    from loopty.ir.expr import PRODUCT_TYPES
     from loopty.ir.term import ExplicitProduct
 
-    if isinstance(expr, prim.Product | Product | ExplicitProduct):
+    if isinstance(expr, PRODUCT_TYPES | Product | ExplicitProduct):
         out: list[Any] = []
         for c in expr.children:
             out.extend(_flatten_product(c))
@@ -256,22 +264,27 @@ def _make_product(factors: Sequence[Any]) -> Any:
 
 
 def _expr_uses_var(expr: Any, name: str) -> bool:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
     stack = [expr]
     while stack:
         cur = stack.pop()
         if cur is None or isinstance(cur, int | float | complex | bool | str | bytes):
             continue
-        if isinstance(cur, prim.Variable):
+        if isinstance(cur, VAR_TYPES):
             if cur.name == name:
                 return True
         elif isinstance(cur, tuple | list):
             stack.extend(cur)
-        elif isinstance(cur, prim.Subscript):
+        elif isinstance(cur, SUBSCRIPT_TYPES):
             stack.append(cur.index)
-        elif hasattr(cur, "children"):
-            stack.extend(cur.children)
+        elif isinstance(kids := getattr(cur, "children", None), tuple):
+            stack.extend(kids)
+        elif callable(kids):
+            stack.extend(kids())
         else:
             for attr in (
                 "numerator",
@@ -288,12 +301,11 @@ def _expr_uses_var(expr: Any, name: str) -> bool:
 
 
 def _replace_var_in_expr(expr: Any, old: str, repl: Any) -> Any:
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import VAR_TYPES
     from loopty.schedule.batch_lift import _rebuild_expr_children
 
     def _walk(node: Any) -> Any:
-        if isinstance(node, prim.Variable) and node.name == old:
+        if isinstance(node, VAR_TYPES) and node.name == old:
             return repl
         return _rebuild_expr_children(node, _walk)
 
@@ -309,7 +321,11 @@ def _rect_isl_set(
 ) -> Any:
     """Build an ``isl.Set`` with rectangular bounds, pinned dims, and odd checks."""
     import islpy as isl
-    import pymbolic.primitives as prim
+
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        VAR_TYPES,
+    )
 
     params: list[str] = []
     for p in extra_params:
@@ -317,13 +333,16 @@ def _rect_isl_set(
             params.append(p)
 
     def _collect_params(ext: Any) -> None:
-        if isinstance(ext, prim.Variable):
+        if isinstance(ext, VAR_TYPES):
             if ext.name not in params:
                 params.append(ext.name)
-        elif isinstance(ext, prim.FloorDiv):
+        elif isinstance(ext, FLOORDIV_TYPES):
             _collect_params(ext.numerator)
-        elif hasattr(ext, "children"):
-            for c in ext.children:
+        elif isinstance(kids := getattr(ext, "children", None), tuple):
+            for c in kids:
+                _collect_params(c)
+        elif callable(kids):
+            for c in kids():
                 _collect_params(c)
 
     for _d, ext in dim_bounds:
@@ -337,9 +356,9 @@ def _rect_isl_set(
     def _fmt_ext(ext: Any) -> str:
         if isinstance(ext, int):
             return str(ext)
-        if isinstance(ext, prim.Variable):
+        if isinstance(ext, VAR_TYPES):
             return ext.name
-        if isinstance(ext, prim.FloorDiv):
+        if isinstance(ext, FLOORDIV_TYPES):
             return f"floord({_fmt_ext(ext.numerator)}, {ext.denominator})"
         raise ValueError(f"unsupported extent expression {ext!r}")
 
@@ -362,11 +381,10 @@ def _rect_isl_set(
 
 
 def _half_extent(ext: Any) -> Any:
-    import pymbolic.primitives as prim
 
     if isinstance(ext, int):
         return ext // 2
-    return prim.FloorDiv(ext, 2)
+    return _lanky_FloorDiv(ext, 2)
 
 
 def _mirror_index(ext: Any, var: Any) -> Any:
@@ -402,8 +420,10 @@ def _match_contractions(
     axis_name: str,
 ) -> list[_MatchedContraction]:
     """Find all contraction statements in ``term`` foldable along ``axis_name``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     arr_types = term.array_types
@@ -439,14 +459,14 @@ def _match_contractions(
 
         for f_idx, fac in enumerate(factors):
             if not (
-                isinstance(fac, prim.Subscript)
-                and isinstance(fac.aggregate, prim.Variable)
+                isinstance(fac, SUBSCRIPT_TYPES)
+                and isinstance(fac.aggregate, VAR_TYPES)
                 and isinstance(fac.index, tuple)
                 and len(fac.index) == 2
             ):
                 continue
             i0, i1 = fac.index
-            if not (isinstance(i0, prim.Variable) and isinstance(i1, prim.Variable)):
+            if not (isinstance(i0, VAR_TYPES) and isinstance(i1, VAR_TYPES)):
                 continue
             n0, n1 = i0.name, i1.name
             if n0 in stmt.inames and n1 in red.inames:
@@ -490,8 +510,8 @@ def _match_contractions(
                     bad = True
                     break
                 if not (
-                    isinstance(fac, prim.Subscript)
-                    and isinstance(fac.aggregate, prim.Variable)
+                    isinstance(fac, SUBSCRIPT_TYPES)
+                    and isinstance(fac.aggregate, VAR_TYPES)
                 ):
                     bad = True
                     break
@@ -499,7 +519,7 @@ def _match_contractions(
                 j_positions = [
                     p
                     for p, ix in enumerate(idx_t)
-                    if isinstance(ix, prim.Variable) and ix.name == j_name
+                    if isinstance(ix, VAR_TYPES) and ix.name == j_name
                 ]
                 if len(j_positions) != 1 or any(
                     _expr_uses_var(ix, j_name)
@@ -521,7 +541,7 @@ def _match_contractions(
         k_positions = [
             p
             for p, ix in enumerate(y_indices)
-            if isinstance(ix, prim.Variable) and ix.name == k_name
+            if isinstance(ix, VAR_TYPES) and ix.name == k_name
         ]
         if len(k_positions) != 1 or any(
             _expr_uses_var(ix, k_name)
@@ -593,10 +613,13 @@ def _fold_symmetric_term(
 ) -> tuple[Term, tuple[SymmetryGuard, ...], tuple[Any, ...]]:
     """Apply checked even/odd symmetric folding to ``term`` along ``axis_name``."""
     import numpy as np
-    import pymbolic.primitives as prim
     from lanky.ledger import Fact, Status
     from lanky.terms import Add, Product, Var
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import (
         Access,
         ArrType,
@@ -789,21 +812,21 @@ def _fold_symmetric_term(
         found.setdefault(mc.k_name, mc.M_ext)
         y_type = arr_types[mc.stmt.assignee.array]
         for ix, ax in zip(mc.y_indices, y_type.axes, strict=True):
-            if isinstance(ix, prim.Variable) and ix.name not in found:
+            if isinstance(ix, VAR_TYPES) and ix.name not in found:
                 found[ix.name] = ax
         x_type = arr_types[mc.X_name]
         for ix, ax in zip(mc.x_indices, x_type.axes, strict=True):
-            if isinstance(ix, prim.Variable) and ix.name not in found:
+            if isinstance(ix, VAR_TYPES) and ix.name not in found:
                 found[ix.name] = ax
         for fac in mc.other_factors:
-            if isinstance(fac, prim.Subscript) and isinstance(
-                fac.aggregate, prim.Variable
+            if isinstance(fac, SUBSCRIPT_TYPES) and isinstance(
+                fac.aggregate, VAR_TYPES
             ):
                 ft = arr_types.get(fac.aggregate.name)
                 if ft is not None:
                     fidx = fac.index if isinstance(fac.index, tuple) else (fac.index,)
                     for ix, ax in zip(fidx, ft.axes, strict=True):
-                        if isinstance(ix, prim.Variable) and ix.name not in found:
+                        if isinstance(ix, VAR_TYPES) and ix.name not in found:
                             found[ix.name] = ax
         return [(nm, found[nm]) for nm in inames]
 
@@ -901,8 +924,8 @@ def _fold_symmetric_term(
                 _mirror_index(N_ext, j_var) if ax_i == mc.x_j_ax else v
                 for ax_i, v in enumerate(x_vars)
             )
-            x_lhs_sub = prim.Subscript(Var(mc.X_name), x_vars)
-            x_mir_sub = prim.Subscript(Var(mc.X_name), x_mirror_vars)
+            x_lhs_sub = _lanky_Subscript(Var(mc.X_name), x_vars)
+            x_mir_sub = _lanky_Subscript(Var(mc.X_name), x_mirror_vars)
             if need_even:
                 _before_nest(
                     Stmt(
@@ -938,7 +961,7 @@ def _fold_symmetric_term(
         # Helper to build M[k_expr, j_expr] respecting (m_k_ax, m_j_ax)
         def _m_sub(name: str, k_expr: Any, j_expr: Any) -> Any:
             idx = (k_expr, j_expr) if mc.m_k_ax == 0 else (j_expr, k_expr)
-            return prim.Subscript(Var(name), idx)
+            return _lanky_Subscript(Var(name), idx)
 
         j_v = Var(mc.j_name)
         k_v = Var(mc.k_name)
@@ -1041,8 +1064,8 @@ def _fold_symmetric_term(
             dom_out_half = _rect_isl_set(ev_out_bounds, extra_params=term.sizes)
             dom_red_half = _rect_isl_set(ev_red_bounds, extra_params=term.sizes)
 
-            u_e_sub = prim.Subscript(Var(u_e_name), mc.x_indices)
-            u_o_sub = prim.Subscript(Var(u_o_name), mc.x_indices)
+            u_e_sub = _lanky_Subscript(Var(u_e_name), mc.x_indices)
+            u_o_sub = _lanky_Subscript(Var(u_o_name), mc.x_indices)
             e_body = _make_product(
                 (_m_sub(mp_name, ev_k_v, j_v), *mc.other_factors, u_e_sub)
             )
@@ -1091,7 +1114,7 @@ def _fold_symmetric_term(
                     (
                         _m_sub(mc.M_name, _subst_em(k_v), H_j),
                         *em_other_factors,
-                        prim.Subscript(Var(mc.X_name), x_mid_idx),
+                        _lanky_Subscript(Var(mc.X_name), x_mid_idx),
                     )
                 )
                 em_out_bounds = [(em_rename[nm], ext) for nm, ext in out_bounds_half]
@@ -1121,9 +1144,9 @@ def _fold_symmetric_term(
                         inames=em_inames,
                         domain=dom_mid,
                         assignee=Access(e_name, em_y_idx),
-                        expr=Add((prim.Subscript(Var(e_name), em_y_idx), mid_expr)),
+                        expr=Add((_lanky_Subscript(Var(e_name), em_y_idx), mid_expr)),
                         kind="accumulate",
-                        guard=prim.Comparison(prim.Remainder(N_ext, 2), "==", 1),
+                        guard=_lanky_Comparison(_lanky_Remainder(N_ext, 2), "==", 1),
                         where=stmt.where,
                         order=_next_order(),
                         exactness="approx",
@@ -1180,8 +1203,8 @@ def _fold_symmetric_term(
             rec_out_bounds = [(rec_rename[nm], ext) for nm, ext in out_bounds_half]
             dom_rec = _rect_isl_set(rec_out_bounds, extra_params=term.sizes)
             rec_y_idx = tuple(_subst_rec(ix) for ix in mc.y_indices)
-            e_sub_rec = prim.Subscript(Var(e_name), rec_y_idx)
-            o_sub_rec = prim.Subscript(Var(o_name), rec_y_idx)
+            e_sub_rec = _lanky_Subscript(Var(e_name), rec_y_idx)
+            o_sub_rec = _lanky_Subscript(Var(o_name), rec_y_idx)
             rec_k_v = Var(rec_rename[mc.k_name])
             y_mir_idx = tuple(
                 _mirror_index(M_ext, rec_k_v) if ax_i == mc.y_k_ax else ix
@@ -1277,7 +1300,7 @@ def _fold_symmetric_term(
                 mrow_body = _make_product(
                     (_m_sub(mc.M_name, k_mid_v, j_v), *mr_other_factors, mrow_u)
                 )
-                m_odd_guard = prim.Comparison(prim.Remainder(M_ext, 2), "==", 1)
+                m_odd_guard = _lanky_Comparison(_lanky_Remainder(M_ext, 2), "==", 1)
                 _runs(
                     Stmt(
                         id=_fresh(f"{stmt.id}_mrow"),
@@ -1311,7 +1334,7 @@ def _fold_symmetric_term(
                         (
                             _m_sub(mc.M_name, k_mid_v, H_j),
                             *mr_other_factors,
-                            prim.Subscript(Var(mc.X_name), x_mid_idx),
+                            _lanky_Subscript(Var(mc.X_name), x_mid_idx),
                         )
                     )
                     dom_mc_out = _rect_isl_set(
@@ -1347,15 +1370,19 @@ def _fold_symmetric_term(
                             assignee=Access(stmt.assignee.array, y_mid_idx),
                             expr=Add(
                                 (
-                                    prim.Subscript(Var(stmt.assignee.array), y_mid_idx),
+                                    _lanky_Subscript(
+                                        Var(stmt.assignee.array), y_mid_idx
+                                    ),
                                     mc_expr,
                                 )
                             ),
                             kind="accumulate",
-                            guard=prim.LogicalAnd(
+                            guard=_lanky_LogicalAnd(
                                 (
                                     m_odd_guard,
-                                    prim.Comparison(prim.Remainder(N_ext, 2), "==", 1),
+                                    _lanky_Comparison(
+                                        _lanky_Remainder(N_ext, 2), "==", 1
+                                    ),
                                 )
                             ),
                             where=stmt.where,
@@ -1375,8 +1402,12 @@ def _fold_symmetric_term(
             )
             dom_out_full = _rect_isl_set(out_bounds_full, extra_params=term.sizes)
             dom_red_half = _rect_isl_set(red_bounds_half, extra_params=term.sizes)
-            u_e_sub = prim.Subscript(Var(u_e_name), mc.x_indices) if need_even else None
-            u_o_sub = prim.Subscript(Var(u_o_name), mc.x_indices) if need_odd else None
+            u_e_sub = (
+                _lanky_Subscript(Var(u_e_name), mc.x_indices) if need_even else None
+            )
+            u_o_sub = (
+                _lanky_Subscript(Var(u_o_name), mc.x_indices) if need_odd else None
+            )
 
             if parity == "even":
                 body = _make_product(
@@ -1387,8 +1418,8 @@ def _fold_symmetric_term(
                     (_m_sub(mc.M_name, k_v, j_v), *mc.other_factors, u_o_sub)
                 )
             else:
-                sel = prim.If(
-                    prim.Comparison(prim.Remainder(k_v, 2), "==", 0),
+                sel = _loopty_Select(
+                    _lanky_Comparison(_lanky_Remainder(k_v, 2), "==", 0),
                     u_e_sub,
                     u_o_sub,
                 )
@@ -1429,7 +1460,7 @@ def _fold_symmetric_term(
                     (
                         _m_sub(mc.M_name, k_v, H_j),
                         *mc.other_factors,
-                        prim.Subscript(Var(mc.X_name), x_mid_idx),
+                        _lanky_Subscript(Var(mc.X_name), x_mid_idx),
                     )
                 )
                 dom_mid = _rect_isl_set(
@@ -1471,7 +1502,7 @@ def _fold_symmetric_term(
                         assignee=stmt.assignee,
                         expr=Add(
                             (
-                                prim.Subscript(
+                                _lanky_Subscript(
                                     Var(stmt.assignee.array), stmt.assignee.indices
                                 ),
                                 mid_expr,

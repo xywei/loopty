@@ -335,8 +335,7 @@ def _analyze_term_reductions(
     reduction_len: int | None = None,
 ) -> tuple[bool, int]:
     """Return ``(has_floating_sum_reduction, max_reduction_length)`` for ``term``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import EXPR_NODE_TYPES
     from loopty.ir.term import Access, ArrType, Reduction
 
     arr_types = {
@@ -371,7 +370,7 @@ def _analyze_term_reductions(
                 continue
             elif isinstance(node, tuple | list):
                 stack.extend(node)
-            elif isinstance(node, prim.ExpressionNode):
+            elif isinstance(node, EXPR_NODE_TYPES):
                 from loopty.ir.description import fast_init_args
 
                 stack.extend(fast_init_args(node))
@@ -403,21 +402,23 @@ def _interval_hull(
 
 
 def _expr_array_name(expr: Any) -> str | None:
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access
 
     if isinstance(expr, Access):
         return expr.array
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         return expr.aggregate.name
     return None
 
 
 def _is_negated_array(expr: Any) -> str | None:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import PRODUCT_TYPES
 
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if isinstance(expr, PRODUCT_TYPES) and len(expr.children) == 2:
         c0, c1 = expr.children
         if isinstance(c0, int | float | np.number) and float(c0) == -1.0:
             return _expr_array_name(c1)
@@ -436,8 +437,15 @@ def _eval_interval(
     unit_peak_arrays: frozenset[str] = frozenset(),
 ) -> tuple[float, float, float | None] | None:
     """Conservative interval arithmetic evaluator over Loopty ``Term`` expressions."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        IF_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Reduction
 
     if isinstance(expr, bool | np.bool_):
@@ -447,9 +455,9 @@ def _eval_interval(
         return (v, v, abs(v) if v != 0.0 else None)
     if isinstance(expr, Access):
         return env.get(expr.array)
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         return env.get(expr.aggregate.name)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return env.get(expr.name)
     if isinstance(expr, Reduction):
         inner = _eval_interval(
@@ -479,7 +487,7 @@ def _eval_interval(
             mnz = lo_sum if lo_sum > 0.0 else None
             return (lo_sum, hi * k_val, mnz)
         return None
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         lo_s = hi_s = 0.0
         for child in expr.children:
             iv = _eval_interval(
@@ -506,7 +514,7 @@ def _eval_interval(
                 hi_s = min(hi_s, 0.0)
         mnz = lo_s if lo_s > 0.0 else (abs(hi_s) if hi_s < 0.0 else None)
         return (lo_s, hi_s, mnz)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         lo_p = hi_p = 1.0
         for child in expr.children:
             iv = _eval_interval(
@@ -523,7 +531,7 @@ def _eval_interval(
             lo_p, hi_p = min(cands), max(cands)
         mnz = lo_p if lo_p > 0.0 else (abs(hi_p) if hi_p < 0.0 else None)
         return (lo_p, hi_p, mnz)
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         num = _eval_interval(
             expr.numerator,
             env,
@@ -550,7 +558,7 @@ def _eval_interval(
         lo_q, hi_q = min(cands), max(cands)
         mnz = lo_q if lo_q > 0.0 else (abs(hi_q) if hi_q < 0.0 else None)
         return (lo_q, hi_q, mnz)
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         t_iv = _eval_interval(
             expr.then,
             env,
@@ -568,7 +576,7 @@ def _eval_interval(
             unit_peak_arrays=unit_peak_arrays,
         )
         return _interval_hull(t_iv, e_iv)
-    if isinstance(expr, prim.Call) and isinstance(expr.function, prim.Variable):
+    if isinstance(expr, CALL_TYPES) and isinstance(expr.function, VAR_TYPES):
         fname = expr.function.name
         if not expr.parameters:
             return None
@@ -639,8 +647,10 @@ def _propagate_term_bounds(
     reduction_len: int | None,
 ) -> dict[str, tuple[float, float, float | None]]:
     """Propagate conservative value intervals through statements of ``term``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     env = dict(init_bounds)
@@ -663,8 +673,8 @@ def _propagate_term_bounds(
             unit_peak_arrays=frozenset(unit_peak),
         )
         if (
-            isinstance(stmt.expr, prim.Call)
-            and isinstance(stmt.expr.function, prim.Variable)
+            isinstance(stmt.expr, CALL_TYPES)
+            and isinstance(stmt.expr.function, VAR_TYPES)
             and stmt.expr.function.name == "exp"
             and iv is not None
             and iv[1] == 1.0

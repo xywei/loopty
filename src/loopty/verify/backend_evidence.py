@@ -12,6 +12,7 @@ import pymbolic.primitives as p
 from loopy.symbolic import IdentityMapper
 from loopy.tools import LoopyKeyBuilder
 
+from loopty.ir.expr import VAR_TYPES
 from loopty.verify.named import as_isl_set
 
 
@@ -131,8 +132,13 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
             # Reconstruct from the input access, not from any relation the
             # lowerer supplies. All arithmetic outside these accesses remains.
             if expr.aggregate == p.Variable(request.array):
+                from loopty.ir.expr import loopty_to_pymbolic
+
                 indices = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-                slots = request.placement.at(tuple(self.rec(i) for i in indices))
+                slots = tuple(
+                    loopty_to_pymbolic(s)
+                    for s in request.placement.at(tuple(self.rec(i) for i in indices))
+                )
                 return p.Subscript(
                     p.Variable(name), slots[0] if len(slots) == 1 else slots
                 )
@@ -167,7 +173,7 @@ def _check_modulo(request: Any, output: Any, name: str, space: Any) -> None:
             if isinstance(extent, int) and logical == extent:
                 continue
             if (
-                not isinstance(extent, p.Variable)
+                not isinstance(extent, VAR_TYPES)
                 or type(logical) is not int
                 or logical < 1
             ):
