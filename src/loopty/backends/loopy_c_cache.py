@@ -147,6 +147,10 @@ class CachedLoopyCKernel:
         deferred_counts: tuple[str, ...] = (),
         contract: Any = None,
         static_inputs: frozenset[str] = frozenset(),
+        size_conditions: tuple[Any, ...] = (),
+        const_values: Mapping[str, Any] | None = None,
+        entry_check_artifact: Any = None,
+        max_layout_entries: int = 64,
         basis: Any = None,
         evidence: tuple[str, ...] = (),
         readback_report: Any = None,
@@ -177,9 +181,16 @@ class CachedLoopyCKernel:
         self._deferred_counts = tuple(deferred_counts)
         self._contract = contract
         self._static_inputs = frozenset(static_inputs)
+        self._size_conditions = tuple(size_conditions)
+        self._const_values = dict(const_values or {})
+        self._entry_check_artifact = entry_check_artifact
+        self._max_layout_entries = int(max_layout_entries)
+        self.call_count: int = 0
         self._c_param_names = frozenset(p.name for p in self._c_params)
         self._allowed_kw_names = (
-            frozenset(self._user_param_names) | self._c_param_names
+            frozenset(self._user_param_names)
+            | self._c_param_names
+            | frozenset(self._const_values)
         )
 
         fn = shared.fn
@@ -187,12 +198,88 @@ class CachedLoopyCKernel:
         fn.argtypes = self._argtypes
         self._c_fn = fn
 
+        buf_names: list[str] = []
+        buf_dtypes: list[str] = []
+        buf_c_positions: list[int] = []
+        size_scalar_user_params: list[str] = []
+        c_pos = 0
+        for cp in self._c_params:
+            dt_name = str(cp.dtype.name)
+            if cp.is_pointer:
+                buf_names.append(cp.name)
+                buf_dtypes.append(dt_name)
+                buf_c_positions.append(c_pos)
+                c_pos += 1
+            elif dt_name in ("complex64", "complex128"):
+                c_pos += 2
+            else:
+                if dt_name.startswith(("int", "uint")):
+                    size_scalar_user_params.append(cp.name)
+                c_pos += 1
+        self._buf_dtypes = tuple(buf_dtypes)
+        self._written_user_positions = tuple(
+            (pname, idx)
+            for idx, pname in enumerate(self._user_param_names)
+            if pname in self._written_names
+        )
+        self._single_written = (
+            self._written_user_positions[0]
+            if len(self._written_user_positions) == 1
+            else None
+        )
+
+        from loopty.backends.call_plan import CallPlan
+        from loopty.backends.hooks import CONTRACT_SINK
+
+        self._contract_sink = CONTRACT_SINK
+        self._call_plan = CallPlan(
+            name=name,
+            user_param_names=self._user_param_names,
+            buffer_names=tuple(buf_names),
+            term_params=self._term_params,
+            written_names=self._written_names,
+            contract=self._contract,
+            check_contract=True,
+            size_conditions=self._size_conditions,
+            const_values=self._const_values,
+            static_inputs=self._static_inputs,
+            lib=shared.lib,
+            entry_check_artifact=entry_check_artifact,
+            size_scalar_user_params=tuple(size_scalar_user_params),
+            buf_c_arg_positions=tuple(buf_c_positions),
+            max_layout_entries=self._max_layout_entries,
+        )
+        self._fast_try_call = (
+            self._call_plan._fast_plan.try_call
+            if (
+                self._call_plan._fast_plan is not None
+                and not self._call_plan._has_once_value_checks
+            )
+            else None
+        )
+
         self.__signature__ = inspect.Signature(
             [
                 inspect.Parameter(pname, inspect.Parameter.POSITIONAL_OR_KEYWORD)
                 for pname in self._user_param_names
             ]
         )
+
+    @property
+    def call_plan(self) -> Any:
+        """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
+        return self._call_plan
+
+    @property
+    def entry_check_c_source(self) -> str:
+        """Generated companion C99 entry-check source, or empty string."""
+        if self._entry_check_artifact is None:
+            return ""
+        return str(self._entry_check_artifact.c_source)
+
+    def check_report(self) -> dict[str, Any]:
+        """Structured report of classified checks and layout-table statistics."""
+        return self._call_plan.report()
 
     @property
     def static_inputs(self) -> frozenset[str]:
@@ -225,6 +312,10 @@ class CachedLoopyCKernel:
             deferred_counts=self._deferred_counts,
             contract=new_contract,
             static_inputs=self._static_inputs | frozenset(target_names),
+            size_conditions=self._size_conditions,
+            const_values=self._const_values,
+            entry_check_artifact=self._entry_check_artifact,
+            max_layout_entries=self._max_layout_entries,
             basis=self.basis,
             evidence=self.evidence,
             readback_report=self.readback_report,
@@ -259,24 +350,90 @@ class CachedLoopyCKernel:
             bound[k] = v
         return bound
 
-    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    def _build_layout_key(self, unwrapped: Mapping[str, Any]) -> tuple[Any, ...] | None:
         import numpy as np
 
+        from loopty.backends.call_plan import array_layout_key
+
+        parts: list[Any] = []
+        for cp in self._c_params:
+            pname = cp.name
+            if cp.is_pointer:
+                val = unwrapped.get(pname)
+                if val is None:
+                    return None
+                lk = array_layout_key(val)
+                if lk is None:
+                    return None
+                parts.append(lk)
+            else:
+                if pname in unwrapped:
+                    val = unwrapped[pname]
+                    dt_name = str(cp.dtype.name)
+                    if dt_name in ("float32", "float64") and type(val) in (float, int):
+                        parts.append(("f", type(val)))
+                    elif dt_name in ("complex64", "complex128") and type(val) in (
+                        complex,
+                        float,
+                        int,
+                    ):
+                        parts.append(("c", type(val)))
+                    elif isinstance(val, (int, bool, np.integer, np.bool_)):
+                        parts.append(("i", type(val), int(val)))
+                    else:
+                        return None
+                else:
+                    parts.append(("inferred",))
+        if self._const_values:
+            parts.append(
+                tuple((k, unwrapped.get(k)) for k in sorted(self._const_values))
+            )
+        return tuple(parts)
+
+    def _run_slow_validation(
+        self,
+        bound: Mapping[str, Any],
+        unwrapped: Mapping[str, Any],
+        *,
+        for_bind: bool,
+    ) -> tuple[
+        dict[str, int],
+        list[Any],
+        list[Any],
+        dict[str, Any],
+        list[Any],
+        list[tuple[int, int, int]],
+        list[int],
+        list[int],
+        list[int],
+        list[float],
+        bool,
+    ]:
+        import numpy as np
+
+        from loopty.backends.call_plan import compute_byte_span_rel
         from loopty.backends.native_c import _DTYPE_NAME_TO_CTYPES
-        from loopty.ir.contract import check_arguments, resolve_sizes
+        from loopty.ir.contract import (
+            argument_array,
+            check_arguments,
+            resolve_sizes,
+            stated_shapes,
+            stored_number,
+        )
         from loopty.ir.term import ArrType
 
-        bound = self._bind_args(args, kwargs)
-
-        # Ensure every declared user parameter is supplied before contract checks.
         for pname in self._user_param_names:
             if pname not in bound:
                 raise TypeError(
                     f"{self.name}() missing required argument {pname!r}"
                 )
+        for cname, cval in self._const_values.items():
+            if cname in bound and bound[cname] != cval:
+                raise TypeError(
+                    f"{self.name} was compiled with {cname}={cval!r}, "
+                    f"got {bound[cname]!r}"
+                )
 
-        # Validate full runtime contract (exact ndim, shape, symbolic sizes,
-        # aliasing, writeability, refined Fin/Nat/Index/Bool bounds) BEFORE C!
         supplied = {
             pname: bound[pname]
             for pname in self._term_params
@@ -290,24 +447,53 @@ class CachedLoopyCKernel:
             deferred_counts=self._deferred_counts,
             checks=self._contract,
         )
-
-        # Unwrap loopty Arr wrappers to contiguous NumPy buffers.
-        unwrapped: dict[str, Any] = {}
-        for k, v in bound.items():
-            if (
-                hasattr(v, "numpy")
-                and callable(v.numpy)
-                and not isinstance(v, np.ndarray)
-            ):
-                unwrapped[k] = v.numpy()
-            else:
-                unwrapped[k] = v
+        if self._const_values:
+            stated_shapes(self._term_params, supplied, self._const_values)
 
         sizes = resolve_sizes(self._term_params, supplied)
+        # Validate any explicitly passed C size scalar against inferred array sizes!
+        for cp in self._c_params:
+            if (
+                not cp.is_pointer
+                and cp.name not in self._term_params
+                and cp.name in unwrapped
+            ):
+                raw_sz = unwrapped[cp.name]
+                if isinstance(raw_sz, bool) or not isinstance(
+                    raw_sz, (int, np.integer)
+                ):
+                    raise ValueError(
+                        f"{self.name}(): size parameter {cp.name!r} must be "
+                        f"an integer, got {raw_sz!r}"
+                    )
+                given_sz = int(raw_sz)
+                if given_sz < 0:
+                    raise ValueError(
+                        f"{self.name}(): size parameter {cp.name!r} must be "
+                        f"non-negative, got {given_sz}"
+                    )
+                if cp.name in sizes and sizes[cp.name] != given_sz:
+                    raise ValueError(
+                        f"shape mismatch in {self.name}(): explicit "
+                        f"{cp.name}={given_sz} disagrees with array shapes "
+                        f"({cp.name}={sizes[cp.name]})"
+                    )
+                sizes[cp.name] = given_sz
+        if self._size_conditions:
+            from loopty.ir.size_conditions import check_size_conditions
+
+            check_size_conditions(self.name, self._size_conditions, sizes)
 
         c_args: list[Any] = []
         keepalive: list[Any] = []
         outputs: dict[str, Any] = {}
+        buf_arrays: list[Any] = []
+        buf_spans: list[tuple[int, int, int]] = []
+        buf_ptrs: list[int] = []
+        dummy_ptrs: list[int] = []
+        i64_vals: list[int] = []
+        f64_vals: list[float] = []
+        direct_ok = True
 
         for cp in self._c_params:
             pname = cp.name
@@ -317,36 +503,34 @@ class CachedLoopyCKernel:
                     raise TypeError(
                         f"{self.name}() missing required buffer argument {pname!r}"
                     )
-                arr = unwrapped[pname]
-                if not isinstance(arr, np.ndarray):
-                    arr = np.asarray(arr, dtype=want_dt)
-                readonly = cp.is_const or pname not in self._written_names
-                if arr.dtype != want_dt:
-                    if not readonly:
-                        raise TypeError(
-                            f"{self.name}(): output buffer {pname!r} has dtype "
-                            f"{arr.dtype}, expected {want_dt}"
-                        )
-                    arr = np.ascontiguousarray(arr, dtype=want_dt)
-                    keepalive.append(arr)
-                elif not arr.flags.c_contiguous:
-                    if not readonly:
-                        raise ValueError(
-                            f"{self.name}(): output buffer {pname!r} must be "
-                            "C-contiguous"
-                        )
-                    arr = np.ascontiguousarray(arr)
-                    keepalive.append(arr)
-                elif not readonly and not arr.flags.writeable:
-                    raise ValueError(
-                        f"{self.name}(): output buffer {pname!r} must be writeable"
+                raw_arr = unwrapped[pname]
+                written = (not cp.is_const) or (pname in self._written_names)
+                if (
+                    type(raw_arr) is np.ndarray
+                    and raw_arr.dtype == want_dt
+                    and raw_arr.flags.c_contiguous
+                    and (not written or raw_arr.flags.writeable)
+                ):
+                    arr = raw_arr
+                else:
+                    direct_ok = False
+                    arr = argument_array(
+                        self.name,
+                        pname,
+                        raw_arr,
+                        want_dt,
+                        written=written,
+                        held=for_bind,
                     )
-                ptr = (
-                    _dummy_ptr(want_dt.name)
-                    if arr.size == 0
-                    else int(arr.ctypes.data)
-                )
+                    keepalive.append(arr)
+                dptr = _dummy_ptr(want_dt.name)
+                dummy_ptrs.append(dptr)
+                span = compute_byte_span_rel(arr.shape, arr.strides, arr.itemsize)
+                ptr = dptr if span[0] == 0 else int(arr.ctypes.data)
                 c_args.append(ctypes.c_void_p(ptr))
+                buf_arrays.append(arr)
+                buf_spans.append(span)
+                buf_ptrs.append(ptr)
                 if pname in self._written_names:
                     outputs[pname] = arr
             else:
@@ -363,26 +547,389 @@ class CachedLoopyCKernel:
                     comp = ctypes.c_float if dt_name == "complex64" else ctypes.c_double
                     cval = complex(val)
                     c_args.extend((comp(cval.real), comp(cval.imag)))
+                    f64_vals.extend((float(cval.real), float(cval.imag)))
                 elif dt_name == "bool":
-                    c_args.append(ctypes.c_bool(bool(val)))
+                    bval = bool(val)
+                    c_args.append(ctypes.c_bool(bval))
+                    i64_vals.append(1 if bval else 0)
                 elif dt_name == "float16":
+                    direct_ok = False
                     bits = int(np.float16(val).view(np.uint16))
                     c_args.append(ctypes.c_uint16(bits))
                 elif want_dt.kind in ("i", "u"):
                     ctype = _DTYPE_NAME_TO_CTYPES[dt_name]
-                    c_args.append(ctype(int(val)))
+                    whole = int(stored_number(pname, val, want_dt))
+                    c_args.append(ctype(whole))
+                    i64_vals.append(whole)
                 else:
                     ctype = _DTYPE_NAME_TO_CTYPES[dt_name]
-                    c_args.append(ctype(float(val)))
+                    fval = float(val)
+                    c_args.append(ctype(fval))
+                    f64_vals.append(fval)
 
-        # Also include any written output array omitted by loopy (e.g. dead/zero-size).
         for wname in self._written_names:
             if wname not in outputs and wname in unwrapped:
                 wval = unwrapped[wname]
                 if isinstance(self._term_params.get(wname), ArrType):
                     outputs[wname] = wval
 
+        return (
+            sizes,
+            c_args,
+            keepalive,
+            outputs,
+            buf_arrays,
+            buf_spans,
+            buf_ptrs,
+            dummy_ptrs,
+            i64_vals,
+            f64_vals,
+            direct_ok,
+        )
+
+    def bind(self, *args: Any, **kwargs: Any) -> Any:
+        """Bind fixed host arrays once and return a zero-overhead callable.
+
+        Supports zero-copy same-layout buffer swaps via ``bound(rhs=new_rhs)``
+        and ``bound.replace(rhs=new_rhs)``.
+        """
+        import numpy as np
+
+        from loopty.backends._lir_call_plan import _once_tokens_for
+        from loopty.backends.call_plan import (
+            BoundCallPlan,
+            handle_entry_check_failure,
+            run_compiled_entry_check_py,
+        )
+
+        bound = self._bind_args(args, kwargs)
+        unwrapped: dict[str, Any] = {}
+        for k, v in bound.items():
+            if (
+                hasattr(v, "numpy")
+                and callable(v.numpy)
+                and not isinstance(v, np.ndarray)
+            ):
+                unwrapped[k] = v.numpy()
+            else:
+                unwrapped[k] = v
+
+        (
+            sizes,
+            c_args,
+            keepalive,
+            _outputs,
+            buf_arrays,
+            _buf_spans,
+            buf_ptrs,
+            dummy_ptrs,
+            i64_vals,
+            f64_vals,
+            _direct_ok,
+        ) = self._run_slow_validation(bound, unwrapped, for_bind=True)
+
+        plan = self._call_plan
+        art = plan.entry_check_artifact
+        extents_flat = tuple(int(d) for arr in buf_arrays for d in arr.shape)
+        strides_flat = tuple(int(s) for arr in buf_arrays for s in arr.strides)
+        ec_sizes = (
+            tuple(int(sizes.get(nm, 0)) for nm in art.size_scalar_names)
+            if art is not None
+            else ()
+        )
+        if (
+            plan._ec_ctypes_fn is not None
+            and art is not None
+            and len(extents_flat) == sum(art.buffer_ranks)
+        ):
+            rc = run_compiled_entry_check_py(
+                plan._ec_ctypes_fn, buf_ptrs, extents_flat, strides_flat, ec_sizes
+            )
+            if rc != 0:
+                handle_entry_check_failure(
+                    self.name,
+                    rc,
+                    slow_check=lambda: None,
+                    buf_names=plan.buffer_names,
+                    arrays=buf_arrays,
+                    written_indices=plan.written_indices,
+                )
+
+        scalar_snapshot = {
+            k: v for k, v in unwrapped.items() if k not in set(plan.buffer_names)
+        }
+
+        def _slow_val(buf_map: Mapping[str, Any]) -> None:
+            merged = {**scalar_snapshot, **buf_map}
+            self._run_slow_validation(merged, merged, for_bind=True)
+
+        return BoundCallPlan(
+            kernel=self,
+            call_plan=plan,
+            lib=self._shared.lib,
+            c_fn=self._c_fn,
+            buf_names=plan.buffer_names,
+            bound_arrays=tuple(buf_arrays),
+            written_names=self._written_names,
+            c_args=tuple(c_args),
+            keepalive=tuple(buf_arrays) + tuple(keepalive),
+            i64_args=tuple(i64_vals),
+            f64_args=tuple(f64_vals),
+            dummy_ptrs=tuple(dummy_ptrs),
+            extents_flat=extents_flat,
+            strides_flat=strides_flat,
+            ec_sizes=ec_sizes,
+            has_value_checks=plan._has_active_value_checks,
+            return_outputs=True,
+            slow_validator=_slow_val,
+            once_tokens=_once_tokens_for(self._contract, unwrapped),
+        )
+
+    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        fast = self._fast_try_call
+        fast_rc: int | None = None
+        if fast is not None and self._contract_sink.get() is None:
+            fast_rc = fast(*args, **kwargs) if kwargs else fast(*args)
+            if fast_rc >= 0:
+                plan = self._call_plan
+                plan.layout_table.hits += 1
+                if plan._has_active_value_checks:
+                    plan._record_value_check_runs()
+                self.call_count += 1
+                sw = self._single_written
+                if sw is not None:
+                    nm, pos = sw
+                    return {nm: args[pos] if pos < len(args) else kwargs[nm]}
+                n_pos = len(args)
+                return {
+                    nm: args[pos] if pos < n_pos else kwargs[nm]
+                    for nm, pos in self._written_user_positions
+                }
+
+        import numpy as np
+
+        from loopty.backends._fast_dispatch import (
+            FAST_DISPATCH_EC_BASE,
+            FAST_DISPATCH_POSSIBLE_OVERLAP,
+        )
+        from loopty.backends._lir_call_plan import _all_once_buffers_proven
+        from loopty.backends.call_plan import (
+            LayoutEntry,
+            check_address_overlap,
+            handle_entry_check_failure,
+            run_compiled_entry_check_py,
+        )
+        from loopty.backends.native_c import _DTYPE_NAME_TO_CTYPES
+
+        plan = self._call_plan
+        bound = self._bind_args(args, kwargs)
+        unwrapped: dict[str, Any] = {}
+        for k, v in bound.items():
+            if (
+                hasattr(v, "numpy")
+                and callable(v.numpy)
+                and not isinstance(v, np.ndarray)
+            ):
+                unwrapped[k] = v.numpy()
+            else:
+                unwrapped[k] = v
+
+        if fast_rc is not None and fast_rc <= FAST_DISPATCH_EC_BASE:
+            ec_code = -(fast_rc - FAST_DISPATCH_EC_BASE)
+            buf_list = [unwrapped.get(nm) for nm in plan.buffer_names]
+            handle_entry_check_failure(
+                self.name,
+                ec_code,
+                slow_check=lambda: self._run_slow_validation(
+                    bound, unwrapped, for_bind=False
+                ),
+                buf_names=plan.buffer_names,
+                arrays=buf_list,
+                written_indices=plan.written_indices,
+            )
+
+        # Layout lookup BEFORE layout checks!
+        layout_key = (
+            None
+            if fast_rc == FAST_DISPATCH_POSSIBLE_OVERLAP
+            else self._build_layout_key(unwrapped)
+        )
+        entry = (
+            plan.layout_table.lookup(layout_key)
+            if layout_key is not None
+            else None
+        )
+
+        if entry is not None and entry.direct_buffers_ok:
+            buf_arrays = [unwrapped[nm] for nm in plan.buffer_names]
+            check_address_overlap(
+                plan.buffer_names,
+                buf_arrays,
+                entry.buf_spans,
+                plan.written_indices,
+            )
+            supplied = {
+                pname: bound[pname]
+                for pname in self._term_params
+                if pname in bound
+            }
+            once_ok = _all_once_buffers_proven(
+                self._contract, self._term_params, supplied, entry.sizes
+            )
+            if not once_ok and self._contract is not None:
+                self._contract.check(
+                    self._term_params, supplied, {}, self._written_names
+                )
+            elif plan._has_active_value_checks:
+                if plan._ec_ctypes_fn is not None:
+                    ptrs = [
+                        _dummy_ptr(dt) if sp[0] == 0 else int(arr.ctypes.data)
+                        for arr, sp, dt in zip(
+                            buf_arrays, entry.buf_spans, self._buf_dtypes, strict=True
+                        )
+                    ]
+                    rc = run_compiled_entry_check_py(
+                        plan._ec_ctypes_fn,
+                        ptrs,
+                        entry.extents_flat,
+                        entry.strides_flat,
+                        entry.ec_sizes,
+                    )
+                    if rc != 0:
+                        handle_entry_check_failure(
+                            self.name,
+                            rc,
+                            slow_check=lambda: self._run_slow_validation(
+                                bound, unwrapped, for_bind=False
+                            ),
+                            buf_names=plan.buffer_names,
+                            arrays=buf_arrays,
+                            written_indices=plan.written_indices,
+                        )
+                    else:
+                        plan._record_value_check_runs()
+                elif self._contract is not None:
+                    self._contract.check(
+                        self._term_params, supplied, {}, self._written_names
+                    )
+
+            c_args: list[Any] = []
+            outputs: dict[str, Any] = {}
+            b_idx = 0
+            for cp in self._c_params:
+                pname = cp.name
+                dt_name = str(cp.dtype.name)
+                if cp.is_pointer:
+                    arr = buf_arrays[b_idx]
+                    ptr = (
+                        _dummy_ptr(dt_name)
+                        if entry.buf_spans[b_idx][0] == 0
+                        else int(arr.ctypes.data)
+                    )
+                    c_args.append(ctypes.c_void_p(ptr))
+                    if pname in self._written_names:
+                        outputs[pname] = arr
+                    b_idx += 1
+                elif pname in unwrapped:
+                    val = unwrapped[pname]
+                    if dt_name in ("complex64", "complex128"):
+                        comp = (
+                            ctypes.c_float
+                            if dt_name == "complex64"
+                            else ctypes.c_double
+                        )
+                        cval = complex(val)
+                        c_args.extend((comp(cval.real), comp(cval.imag)))
+                    elif dt_name == "bool":
+                        c_args.append(ctypes.c_bool(bool(val)))
+                    elif cp.dtype.kind in ("i", "u"):
+                        c_args.append(_DTYPE_NAME_TO_CTYPES[dt_name](int(val)))
+                    else:
+                        c_args.append(_DTYPE_NAME_TO_CTYPES[dt_name](float(val)))
+                else:
+                    c_args.append(entry.cached_scalars[pname])
+            self._c_fn(*c_args)
+            plan._last_entry = entry
+            self.call_count += 1
+            return outputs
+
+        # Layout MISS: run full slow check; no table entry or array write on error!
+        (
+            sizes,
+            c_args,
+            _keepalive,
+            outputs,
+            buf_arrays,
+            buf_spans,
+            buf_ptrs,
+            dummy_ptrs,
+            i64_vals,
+            f64_vals,
+            direct_ok,
+        ) = self._run_slow_validation(bound, unwrapped, for_bind=False)
+
+        art = plan.entry_check_artifact
+        extents_flat = tuple(int(d) for arr in buf_arrays for d in arr.shape)
+        strides_flat = tuple(int(s) for arr in buf_arrays for s in arr.strides)
+        ec_sizes = (
+            tuple(int(sizes.get(nm, 0)) for nm in art.size_scalar_names)
+            if art is not None
+            else ()
+        )
+        if (
+            plan._ec_ctypes_fn is not None
+            and direct_ok
+            and art is not None
+            and len(extents_flat) == sum(art.buffer_ranks)
+        ):
+            rc = run_compiled_entry_check_py(
+                plan._ec_ctypes_fn, buf_ptrs, extents_flat, strides_flat, ec_sizes
+            )
+            if rc != 0:
+                handle_entry_check_failure(
+                    self.name,
+                    rc,
+                    slow_check=lambda: None,
+                    buf_names=plan.buffer_names,
+                    arrays=buf_arrays,
+                    written_indices=plan.written_indices,
+                )
+
+        if layout_key is not None and direct_ok:
+            cached_scalars: dict[str, Any] = {}
+            for cp in self._c_params:
+                if (
+                    not cp.is_pointer
+                    and cp.name in sizes
+                    and cp.dtype.kind in ("i", "u")
+                ):
+                    cached_scalars[cp.name] = _DTYPE_NAME_TO_CTYPES[str(cp.dtype.name)](
+                        int(sizes[cp.name])
+                    )
+            new_entry = LayoutEntry(
+                key=layout_key,
+                sizes=dict(sizes),
+                cached_scalars=cached_scalars,
+                buf_spans=tuple(buf_spans),
+                direct_buffers_ok=True,
+                extents_flat=extents_flat,
+                strides_flat=strides_flat,
+                ec_sizes=ec_sizes,
+                i64_base=tuple(i64_vals),
+                f64_base=tuple(f64_vals),
+            )
+            plan.layout_table.store(layout_key, new_entry)
+            plan._last_entry = new_entry
+            key_scalar_vals = tuple(
+                int(unwrapped[nm]) if nm in unwrapped else int(sizes[nm])
+                for nm in plan._key_scalar_order
+            )
+            plan.register_fast_layout(
+                new_entry, buf_arrays, key_scalar_vals, dummy_ptrs
+            )
+
         self._c_fn(*c_args)
+        self.call_count += 1
         return outputs
 
     def launch(
@@ -444,9 +991,6 @@ def _build_loopy_contract(
         ro = {n for n in param_names if n not in written}
         static_set |= ro
         once_names |= ro
-
-    if not once_names:
-        return None, frozenset(static_set), written
 
     from loopty.backends.device_contract import CallContract
 
@@ -596,7 +1140,32 @@ def compile_loopy_c_cached(
         evidence.extend(rb_ev)
 
     symbol, shim, argtypes = _called(entry_name, c_params)
-    compiled_source = c_source + shim
+
+    contract, static_set, written = _build_loopy_contract(
+        schedule,
+        static_inputs=static_inputs,
+        checking_once=checking_once,
+        auto_check_once=auto_check_once,
+    )
+
+    from loopty.backends.entry_check import build_entry_check_from_c_params
+    from loopty.ir.size_conditions import assumed as _assumed_size_conds
+
+    size_conditions = tuple(_assumed_size_conds(term, schedule.assumptions))
+    cv_fn = getattr(getattr(schedule, "_source", None), "_effective_const_values", None)
+    const_values = dict(cv_fn() or {}) if callable(cv_fn) else {}
+
+    ec_artifact = build_entry_check_from_c_params(
+        entry_name,
+        c_params,
+        term_params=dict(term.params),
+        written_names=written,
+        size_conditions=size_conditions,
+        static_inputs=static_set,
+        call_symbol=symbol,
+        emit_trampoline=True,
+    )
+    compiled_source = c_source + shim + "\n" + ec_artifact.c_source
 
     fp_contract = allows_contraction(term)
     shared = compile_c_source_cached(
@@ -611,13 +1180,6 @@ def compile_loopy_c_cached(
         fp_contract=fp_contract,
     )
 
-    contract, static_set, written = _build_loopy_contract(
-        schedule,
-        static_inputs=static_inputs,
-        checking_once=checking_once,
-        auto_check_once=auto_check_once,
-    )
-
     return CachedLoopyCKernel(
         name=entry_name,
         c_source=c_source,
@@ -630,6 +1192,9 @@ def compile_loopy_c_cached(
         deferred_counts=tuple(getattr(term, "deferred_counts", ())),
         contract=contract,
         static_inputs=static_set,
+        size_conditions=size_conditions,
+        const_values=const_values,
+        entry_check_artifact=ec_artifact,
         basis=basis,
         evidence=tuple(evidence),
         readback_report=readback_report,

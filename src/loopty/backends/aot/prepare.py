@@ -271,6 +271,9 @@ class _PreparedKernel:
     wasm_c_source: str | None
     wat_source: str | None
     evidence: AOTKernelEvidence
+    entry_check_fn_name: str = ""
+    entry_check_c: str = ""
+    entry_check_wasm_c: str = ""
 
 
 def _collect_soundness_metrics(
@@ -555,6 +558,39 @@ def _prepare_kernel(
         plain_c99_readback_label=plain_rb_label,
         description=spec.description,
     )
+    # 5. Generate companion freestanding C99/WASM entry-check function.
+    from loopty.backends.entry_check import build_entry_check_lir
+
+    ec_term = getattr(src_for_lower, "_term", None) or getattr(
+        src_for_lower, "term", None
+    )
+    ec_term_params = dict(ec_term.params) if ec_term is not None else {}
+    ec_written = frozenset(
+        p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
+    )
+    ec_size_conds = tuple(getattr(src_for_lower, "_size_conditions", ()) or ())
+    ec_art_c = build_entry_check_lir(
+        lir_kernel.name,
+        lir_kernel,
+        term_params=ec_term_params,
+        written_names=ec_written,
+        size_conditions=ec_size_conds,
+        emit_trampoline=False,
+        wasm_compat=False,
+    )
+    ec_wasm_code = ""
+    if target == "wasm":
+        ec_art_w = build_entry_check_lir(
+            lir_kernel.name,
+            lir_kernel,
+            term_params=ec_term_params,
+            written_names=ec_written,
+            size_conditions=ec_size_conds,
+            emit_trampoline=False,
+            wasm_compat=True,
+        )
+        ec_wasm_code = ec_art_w.c_source
+
     return _PreparedKernel(
         lir=lir_kernel,
         c_source=emitted_c,
@@ -562,5 +598,8 @@ def _prepare_kernel(
         wasm_c_source=wasm_c_source,
         wat_source=wat_source,
         evidence=evidence,
+        entry_check_fn_name=ec_art_c.check_fn_name,
+        entry_check_c=ec_art_c.c_source,
+        entry_check_wasm_c=ec_wasm_code,
     )
 
