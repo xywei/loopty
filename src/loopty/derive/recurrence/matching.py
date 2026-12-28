@@ -56,21 +56,25 @@ def _resolve_name(obj: Any) -> str:
 
 
 def _call_name_and_args(node: Any) -> tuple[str | None, tuple[Any, ...]]:
-    import pymbolic.primitives as prim
     from lanky.terms import Call as LankyCall
     from lanky.terms import Elementary
 
-    if isinstance(node, prim.Call):
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        VAR_TYPES,
+    )
+
+    if isinstance(node, CALL_TYPES):
         fn = (
             node.function.name
-            if isinstance(node.function, prim.Variable)
+            if isinstance(node.function, VAR_TYPES)
             else str(node.function)
         )
         return (fn, tuple(node.parameters))
     if isinstance(node, LankyCall):
         fn = (
             node.function.name
-            if isinstance(node.function, prim.Variable)
+            if isinstance(node.function, VAR_TYPES)
             else str(node.function)
         )
         return (fn, tuple(node.arguments))
@@ -80,8 +84,13 @@ def _call_name_and_args(node: Any) -> tuple[str | None, tuple[Any, ...]]:
 
 
 def _expr_free_vars(expr: Any) -> set[str]:
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
+
+    from loopty.ir.expr import (
+        EXPR_NODE_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
     names: set[str] = set()
 
@@ -92,13 +101,13 @@ def _expr_free_vars(expr: Any) -> set[str]:
             for item in node:
                 _walk(item)
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             names.add(node.name)
             return
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             _walk(node.index)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 _walk(arg)
 
@@ -107,9 +116,12 @@ def _expr_free_vars(expr: Any) -> set[str]:
 
 
 def _substitute_var(expr: Any, var_name: str, replacement: Any) -> Any:
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
 
+    from loopty.ir.expr import (
+        EXPR_NODE_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     def _walk(node: Any) -> Any:
@@ -117,13 +129,13 @@ def _substitute_var(expr: Any, var_name: str, replacement: Any) -> Any:
             return node
         if isinstance(node, tuple):
             return tuple(_walk(item) for item in node)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return replacement if node.name == var_name else node
         if isinstance(node, Reduction):
             if var_name in node.inames:
                 return node
             return dataclasses.replace(node, body=_walk(node.body))
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             new_args = tuple(_walk(a) for a in args)
             if all(a is b for a, b in zip(new_args, args, strict=True)):
@@ -135,12 +147,12 @@ def _substitute_var(expr: Any, var_name: str, replacement: Any) -> Any:
 
 
 def _flatten_product(expr: Any) -> list[Any]:
-    import pymbolic.primitives as prim
     from lanky.terms import Product
 
+    from loopty.ir.expr import PRODUCT_TYPES
     from loopty.ir.term import ExplicitProduct
 
-    if isinstance(expr, prim.Product | Product | ExplicitProduct):
+    if isinstance(expr, PRODUCT_TYPES | Product | ExplicitProduct):
         out: list[Any] = []
         for c in expr.children:
             out.extend(_flatten_product(c))
@@ -149,9 +161,9 @@ def _flatten_product(expr: Any) -> list[Any]:
 
 
 def _flatten_sum(expr: Any) -> list[Any]:
-    import pymbolic.primitives as prim
     from lanky.terms import Add
 
+    from loopty.ir.expr import ADD_TYPES
     from loopty.ir.term import Difference
 
     if isinstance(expr, Difference):
@@ -160,7 +172,7 @@ def _flatten_sum(expr: Any) -> list[Any]:
             # Difference already carries Product((-1, b)) on the subtracted child
             out.extend(_flatten_sum(c))
         return out
-    if isinstance(expr, prim.Sum | Add):
+    if isinstance(expr, ADD_TYPES | Add):
         out = []
         for c in expr.children:
             out.extend(_flatten_sum(c))
@@ -170,22 +182,25 @@ def _flatten_sum(expr: Any) -> list[Any]:
 
 def _match_power_of_axis(node: Any, axis: str) -> Any | None:
     """If ``node`` is ``x ** axis`` / ``pow(x, axis)`` / ``ipow``, return ``x``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        POWER_TYPES,
+        VAR_TYPES,
+    )
 
-    if isinstance(node, prim.Power):
-        if isinstance(node.exponent, prim.Variable) and node.exponent.name == axis:
+    if isinstance(node, POWER_TYPES):
+        if isinstance(node.exponent, VAR_TYPES) and node.exponent.name == axis:
             if axis not in _expr_free_vars(node.base):
                 return node.base
     fn, args = _call_name_and_args(node)
     if fn in ("pow", "ipow", "monomial_power") and len(args) == 2:
         base, exp = args
-        if isinstance(exp, prim.Variable) and exp.name == axis:
+        if isinstance(exp, VAR_TYPES) and exp.name == axis:
             if axis not in _expr_free_vars(base):
                 return base
         # Also allow (axis, x) for monomial_power(k, x)
         if (
             fn == "monomial_power"
-            and isinstance(base, prim.Variable)
+            and isinstance(base, VAR_TYPES)
             and base.name == axis
         ):
             if axis not in _expr_free_vars(exp):
@@ -195,12 +210,12 @@ def _match_power_of_axis(node: Any, axis: str) -> Any | None:
 
 def _match_linear_multiple(expr: Any, axis: str) -> Any | None:
     """If ``expr`` is ``axis * phi`` with ``phi`` free of ``axis``, return ``phi``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
     factors = _flatten_product(expr)
     axis_pos = None
     for i, f in enumerate(factors):
-        if isinstance(f, prim.Variable) and f.name == axis:
+        if isinstance(f, VAR_TYPES) and f.name == axis:
             axis_pos = i
             break
     if axis_pos is None:
@@ -230,7 +245,7 @@ def _match_cos_or_sin_multiple(node: Any, axis: str) -> tuple[str, Any] | None:
 
 def _match_chebyshev_t(node: Any, axis: str) -> Any | None:
     """Match ``cos(axis * arccos(x))`` or ``chebyshev_t(axis, x)``, returning ``x``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
     fn, args = _call_name_and_args(node)
     if fn == "cos" and len(args) == 1:
@@ -241,7 +256,7 @@ def _match_chebyshev_t(node: Any, axis: str) -> Any | None:
                 if axis not in _expr_free_vars(inner_args[0]):
                     return inner_args[0]
     if fn in ("chebyshev_t", "cheb_t") and len(args) == 2:
-        if isinstance(args[0], prim.Variable) and args[0].name == axis:
+        if isinstance(args[0], VAR_TYPES) and args[0].name == axis:
             if axis not in _expr_free_vars(args[1]):
                 return args[1]
     return None
@@ -249,14 +264,17 @@ def _match_chebyshev_t(node: Any, axis: str) -> Any | None:
 
 def _match_chebyshev_u(node: Any, axis: str) -> Any | None:
     """Match ``sin((axis + 1) * arccos(x)) / sin(arccos(x))`` or ``chebyshev_u``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        QUOTIENT_TYPES,
+        VAR_TYPES,
+    )
 
     fn, args = _call_name_and_args(node)
     if fn in ("chebyshev_u", "cheb_u") and len(args) == 2:
-        if isinstance(args[0], prim.Variable) and args[0].name == axis:
+        if isinstance(args[0], VAR_TYPES) and args[0].name == axis:
             if axis not in _expr_free_vars(args[1]):
                 return args[1]
-    if isinstance(node, prim.Quotient):
+    if isinstance(node, QUOTIENT_TYPES):
         n_fn, n_args = _call_name_and_args(node.numerator)
         d_fn, d_args = _call_name_and_args(node.denominator)
         if n_fn == "sin" and d_fn == "sin" and len(n_args) == 1 and len(d_args) == 1:
@@ -271,7 +289,7 @@ def _match_family_call(
     node: Any, axis: str, family: RecurrenceFamily
 ) -> tuple[Any, Any | None] | None:
     """Match a closed-form node for ``family``, returning ``(x_expr, extra_m)``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
     if family.name == "MonomialPower":
         x = _match_power_of_axis(node, axis)
@@ -290,14 +308,14 @@ def _match_family_call(
     if fn is not None and fn in family.closed_form_names:
         if (
             len(args) == 2
-            and isinstance(args[0], prim.Variable)
+            and isinstance(args[0], VAR_TYPES)
             and args[0].name == axis
         ):
             if axis not in _expr_free_vars(args[1]):
                 return (args[1], None)
         if (
             len(args) == 3
-            and isinstance(args[0], prim.Variable)
+            and isinstance(args[0], VAR_TYPES)
             and args[0].name == axis
         ):
             if axis not in _expr_free_vars(args[2]):
@@ -421,8 +439,8 @@ def _extract_basis_product(
 def _extract_axis_bound(domain: Any, axis: str) -> tuple[Any, int | None]:
     """Extract upper bound ``P`` of ``0 <= axis < P`` from ``domain``."""
     import islpy as isl
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import VAR_TYPES
     from loopty.verify.isl_bridge import aff_to_expr, as_isl_set, find_dim_by_name
 
     dom = as_isl_set(domain).coalesce()
@@ -460,7 +478,7 @@ def _extract_axis_bound(domain: Any, axis: str) -> tuple[Any, int | None]:
             iv = int(cval.to_python())
             return (iv, iv)
     # Normalize pymbolic Variable to lanky Var for consistency in Term IR.
-    if isinstance(p_expr, prim.Variable):
+    if isinstance(p_expr, VAR_TYPES):
         from lanky.terms import Var
 
         return (Var(p_expr.name), None)

@@ -32,6 +32,20 @@ from lanky.terms import (
 )
 from lanky.terms import Sum as LankySum
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.flow import assume_sizes, free_names
 from loopty.ir.term import Hypothesis
 from loopty.verify.oracle import Empty, sample_parameters, sample_point
@@ -87,9 +101,9 @@ def linear(expr: Any) -> tuple[dict[str, int], int] | None:
         return None
     if isinstance(expr, int | np.integer):
         return {}, int(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return {expr.name: 1}, 0
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         names: dict[str, int] = {}
         constant = 0
         for child in expr.children:
@@ -100,7 +114,7 @@ def linear(expr: Any) -> tuple[dict[str, int], int] | None:
                 names[name] = names.get(name, 0) + coefficient
             constant += part[1]
         return {name: c for name, c in names.items() if c}, constant
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         factor = 1
         rest: tuple[dict[str, int], int] | None = None
         for child in expr.children:
@@ -140,8 +154,10 @@ def linear_expr(names: Mapping[str, int], constant: int) -> Any:
 
 def structural_key(expr: Any) -> Any:
     """A hashable key that two terms share exactly when they are one term."""
-    if isinstance(expr, prim.ExpressionNode):
-        kind = getattr(expr, "mapper_method", None) or type(expr).__name__
+    if isinstance(expr, EXPR_NODE_TYPES):
+        from loopty.ir.expr import node_kind
+
+        kind = node_kind(expr)
         return (kind, tuple(structural_key(arg) for arg in init_args(expr)))
     if isinstance(expr, tuple | list):
         return ("tuple", tuple(structural_key(item) for item in expr))
@@ -171,7 +187,7 @@ def _names(expr: Any) -> set[str]:
     out: set[str] = set()
 
     def visit(node: Any) -> None:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             out.add(node.name)
         elif isinstance(node, _BINDING):
             for var, domain in node.binders:
@@ -179,7 +195,7 @@ def _names(expr: Any) -> set[str]:
                 visit(_sort_terms(domain))
             visit(node.body)
             visit(node.guard)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):
@@ -195,7 +211,7 @@ def free_in(expr: Any) -> set[str]:
     out: set[str] = set()
 
     def visit(node: Any, bound: frozenset[str]) -> None:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name not in bound:
                 out.add(node.name)
         elif isinstance(node, _BINDING):
@@ -205,7 +221,7 @@ def free_in(expr: Any) -> set[str]:
                 inner.add(var.name)
             visit(node.body, frozenset(inner))
             visit(node.guard, frozenset(inner))
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg, bound)
         elif isinstance(node, tuple | list):
@@ -261,7 +277,7 @@ def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
     """``expr`` with every free name in ``mapping`` replaced, capture-avoiding."""
     if not mapping:
         return expr
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return mapping.get(expr.name, expr)
     if isinstance(expr, _BINDING):
         inner = dict(mapping)
@@ -288,7 +304,7 @@ def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
             else substitute(substitute(expr.guard, renames), inner)
         )
         return type(expr)(tuple(binders), body, guard)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(substitute(arg, mapping) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):
@@ -314,8 +330,8 @@ def cells_in(expr: Any) -> list[prim.Subscript]:
     out: list[prim.Subscript] = []
 
     def visit(node: Any, bound: frozenset[str]) -> None:
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             if not (_names(node.index) & bound):
                 out.append(node)
@@ -327,7 +343,7 @@ def cells_in(expr: Any) -> list[prim.Subscript]:
                     visit(term, inner)
             visit(node.body, inner)
             visit(node.guard, inner)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg, bound)
         elif isinstance(node, tuple | list):
@@ -361,13 +377,13 @@ def _atom_key(prop: prim.Comparison) -> Any:
 def _atoms_of(prop: Any, cells: _Cells, known: Collection[str]) -> set[Any]:
     """The keys of the equations in ``prop`` that are atoms (:meth:`_Cells.atom`)."""
     out: set[Any] = set()
-    if isinstance(prop, prim.LogicalNot):
+    if isinstance(prop, LOGICAL_NOT_TYPES):
         return _atoms_of(prop.child, cells, known)
-    if isinstance(prop, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(prop, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         for child in prop.children:
             out |= _atoms_of(child, cells, known)
         return out
-    if isinstance(prop, prim.Comparison) and prop.operator in ("==", "!="):
+    if isinstance(prop, COMPARISON_TYPES) and prop.operator in ("==", "!="):
         left = _text(prop.left, cells, known)
         if left is None or _text(prop.right, cells, known) is None:
             out.add(_atom_key(prop))
@@ -380,25 +396,25 @@ def _foreign(
     """Whether an instance says only what an atom the claim does not have says."""
     consequent = instance
     if (
-        isinstance(instance, prim.LogicalOr)
+        isinstance(instance, LOGICAL_OR_TYPES)
         and len(instance.children) == 2
-        and isinstance(instance.children[0], prim.LogicalNot)
+        and isinstance(instance.children[0], LOGICAL_NOT_TYPES)
     ):
         consequent = instance.children[1]
     found = _atoms_of(consequent, cells, known)
-    if not found or not isinstance(consequent, prim.Comparison):
+    if not found or not isinstance(consequent, COMPARISON_TYPES):
         return False
     return not (found & wanted)
 
 
 def canonical_cells(expr: Any) -> Any:
     """``expr`` with every cell it reads in its canonical spelling (:func:`_cell`)."""
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         return _cell(expr.aggregate.name, [canonical_cells(item) for item in index])
     if isinstance(expr, Forall | Exists):
         return expr
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(canonical_cells(arg) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):
@@ -498,18 +514,18 @@ def _text(expr: Any, cells: _Cells, known: Collection[str]) -> str | None:
         return None
     if isinstance(expr, int | np.integer):
         return str(int(expr))
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return expr.name if expr.name in known else None
-    if isinstance(expr, prim.Subscript):
-        if not isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES):
+        if not isinstance(expr.aggregate, VAR_TYPES):
             return None
         return cells.param(expr)
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         parts = [_text(child, cells, known) for child in expr.children]
         if any(part is None for part in parts):
             return None
         return "(" + " + ".join(parts) + ")"  # type: ignore[arg-type]
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         constants = [
             int(c)
             for c in expr.children
@@ -531,7 +547,7 @@ def _text(expr: Any, cells: _Cells, known: Collection[str]) -> str | None:
             return str(factor)
         inner = _text(others[0], cells, known)
         return None if inner is None else f"({factor} * {inner})"
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, FLOORDIV_TYPES | REMAINDER_TYPES):
         denominator = expr.denominator
         if not (
             isinstance(denominator, int | np.integer)
@@ -542,7 +558,7 @@ def _text(expr: Any, cells: _Cells, known: Collection[str]) -> str | None:
         numerator = _text(expr.numerator, cells, known)
         if numerator is None:
             return None
-        if isinstance(expr, prim.FloorDiv):
+        if isinstance(expr, FLOORDIV_TYPES):
             return f"floord({numerator}, {int(denominator)})"
         return f"(({numerator}) mod {int(denominator)})"
     return None
@@ -558,10 +574,10 @@ def _encode(
     """``prop``, or its negation, in negation normal form as isl text."""
     if isinstance(prop, bool | np.bool_):
         return "1 = 1" if bool(prop) != negate else "1 = 0"
-    if isinstance(prop, prim.LogicalNot):
+    if isinstance(prop, LOGICAL_NOT_TYPES):
         return _encode(prop.child, cells, known, not negate, dropped)
-    if isinstance(prop, prim.LogicalAnd | prim.LogicalOr):
-        conjunction = isinstance(prop, prim.LogicalAnd) != negate
+    if isinstance(prop, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
+        conjunction = isinstance(prop, LOGICAL_AND_TYPES) != negate
         parts = [
             _encode(child, cells, known, negate, dropped) for child in prop.children
         ]
@@ -569,7 +585,7 @@ def _encode(
             return "1 = 1" if conjunction else "1 = 0"
         joiner = " and " if conjunction else " or "
         return "(" + joiner.join(parts) + ")"
-    if isinstance(prop, prim.Comparison):
+    if isinstance(prop, COMPARISON_TYPES):
         operator = _FLIPPED[prop.operator] if negate else prop.operator
         left = _text(prop.left, cells, known)
         right = _text(prop.right, cells, known)
@@ -670,13 +686,13 @@ def cells_in_pattern(universal: Forall, binders: set[str]) -> list[prim.Subscrip
     out: list[prim.Subscript] = []
 
     def visit(node: Any) -> None:
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             if _names(node.index) & binders:
                 out.append(node)
             visit(node.index)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):
@@ -795,9 +811,9 @@ def _assume(
 ) -> isl.Set:
     """``found`` where ``prop`` holds, or a set that contains it."""
     if (
-        isinstance(prop, prim.LogicalOr)
+        isinstance(prop, LOGICAL_OR_TYPES)
         and len(prop.children) == 2
-        and isinstance(prop.children[0], prim.LogicalNot)
+        and isinstance(prop.children[0], LOGICAL_NOT_TYPES)
     ):
         antecedent = prop.children[0].child
         consequent = prop.children[1]
@@ -858,8 +874,8 @@ def _run(
             record.append(("claim", hypothesis, claims[-1]))
     cells = _Cells(reserved, integral, atoms)
     for name, expr in reflected.items():
-        if isinstance(expr, prim.Subscript) and isinstance(
-            expr.aggregate, prim.Variable
+        if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(
+            expr.aggregate, VAR_TYPES
         ):
             cells.adopt(name, expr)
     names = set(dims) | set(known) | set(params)
@@ -1117,10 +1133,10 @@ class _Matcher:
                 and not isinstance(target, bool | np.bool_)
                 and int(target) == int(pattern)
             )
-        if isinstance(pattern, prim.Variable):
+        if isinstance(pattern, VAR_TYPES):
             name = pattern.name
             if name in bound:
-                return isinstance(target, prim.Variable) and target.name == bound[name]
+                return isinstance(target, VAR_TYPES) and target.name == bound[name]
             if name in self.scalars:
                 if name in sigma:
                     return _same(sigma[name], target)
@@ -1129,14 +1145,14 @@ class _Matcher:
                 sigma[name] = target
                 return True
             if name in self.functions:
-                if not isinstance(target, prim.Variable):
+                if not isinstance(target, VAR_TYPES):
                     return False
                 if name in sigma:
                     return sigma[name] == target.name
                 sigma[name] = target.name
                 return True
-            return isinstance(target, prim.Variable) and target.name == name
-        if isinstance(pattern, prim.Call | prim.Subscript):
+            return isinstance(target, VAR_TYPES) and target.name == name
+        if isinstance(pattern, CALL_TYPES | SUBSCRIPT_TYPES):
             # a family applied, off(r) or off[r], matches a cell of an array
             spine = _call_spine(pattern)
             if spine is None or spine[0] not in self.functions:
@@ -1148,8 +1164,8 @@ class _Matcher:
                 arguments = [_rename_bound(p, bound) for p in parameters]
                 return _same(bound_value.apply(arguments), target)
             if not (
-                isinstance(target, prim.Subscript)
-                and isinstance(target.aggregate, prim.Variable)
+                isinstance(target, SUBSCRIPT_TYPES)
+                and isinstance(target.aggregate, VAR_TYPES)
             ):
                 return self._bind_function(function, parameters, target, sigma, bound)
             array = target.aggregate.name
@@ -1166,8 +1182,8 @@ class _Matcher:
                 sigma.update(trial)
                 return True
             return self._bind_function(function, parameters, target, sigma, bound)
-        if isinstance(pattern, prim.Comparison):
-            if not isinstance(target, prim.Comparison):
+        if isinstance(pattern, COMPARISON_TYPES):
+            if not isinstance(target, COMPARISON_TYPES):
                 return False
             if pattern.operator == target.operator:
                 trial = dict(sigma)
@@ -1207,16 +1223,25 @@ class _Matcher:
                 return False
             return self.match(pattern.body, target.body, sigma, inner)
         if isinstance(
-            pattern, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr
+            pattern, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
         ):
-            if not isinstance(target, _base_of(pattern)):
+            base = _base_of(pattern)
+            if not isinstance(target, base):
                 return False
             children = pattern.children
             targets = target.children
             if len(children) != len(targets):
-                return False
+                def _flat(node: Any) -> tuple[Any, ...]:
+                    if isinstance(node, base):
+                        return tuple(item for ch in node.children for item in _flat(ch))
+                    return (node,)
+
+                children = _flat(pattern)
+                targets = _flat(target)
+                if len(children) != len(targets):
+                    return False
             orders = [targets]
-            if len(targets) == 2 and isinstance(pattern, prim.Sum | prim.Product):
+            if len(targets) == 2 and isinstance(pattern, ADD_TYPES | PRODUCT_TYPES):
                 orders.append((targets[1], targets[0]))
             for order in orders:
                 trial = dict(sigma)
@@ -1227,8 +1252,8 @@ class _Matcher:
                     sigma.update(trial)
                     return True
             return False
-        if isinstance(pattern, prim.LogicalNot):
-            return isinstance(target, prim.LogicalNot) and self.match(
+        if isinstance(pattern, LOGICAL_NOT_TYPES):
+            return isinstance(target, LOGICAL_NOT_TYPES) and self.match(
                 pattern.child, target.child, sigma, bound
             )
         return self._match_parts(pattern, target, sigma, bound)
@@ -1254,10 +1279,12 @@ class _Matcher:
         self, pattern: Any, target: Any, sigma: dict[str, Any], bound: dict[str, str]
     ) -> bool:
         """Any other node: one of the same kind, its parts matched in order."""
-        if isinstance(pattern, prim.ExpressionNode):
+        if isinstance(pattern, EXPR_NODE_TYPES):
+            from loopty.ir.expr import node_kind
+
             if (
-                not isinstance(target, prim.ExpressionNode)
-                or pattern.mapper_method != target.mapper_method
+                not isinstance(target, EXPR_NODE_TYPES)
+                or node_kind(pattern) != node_kind(target)
             ):
                 return False
             pattern, target = init_args(pattern), init_args(target)
@@ -1318,14 +1345,14 @@ class _Matcher:
 def _call_spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
     """A family applied an argument at a time: ``R(a)(b)`` is ``R`` at ``(a, b)``."""
     arguments: tuple[Any, ...] = ()
-    while isinstance(expr, prim.Call | prim.Subscript):
-        if isinstance(expr, prim.Call):
+    while isinstance(expr, CALL_TYPES | SUBSCRIPT_TYPES):
+        if isinstance(expr, CALL_TYPES):
             arguments = (*expr.parameters, *arguments)
             expr = expr.function
         else:
             arguments = (*_indices(expr), *arguments)
             expr = expr.aggregate
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return expr.name, arguments
     return None
 
@@ -1355,7 +1382,7 @@ def _same(left: Any, right: Any) -> bool:
 
 def _apply(expr: Any, sigma: Mapping[str, Any], functions: Collection[str]) -> Any:
     """A theorem's proposition with its variables replaced by what they matched."""
-    if isinstance(expr, prim.Call | prim.Subscript):
+    if isinstance(expr, CALL_TYPES | SUBSCRIPT_TYPES):
         spine = _call_spine(expr)
         if spine is not None and spine[0] in functions:
             name, parameters = spine
@@ -1365,7 +1392,7 @@ def _apply(expr: Any, sigma: Mapping[str, Any], functions: Collection[str]) -> A
                 # the higher-order rule bound it to a function: its value here
                 return value.apply(args)
             return Subscript(Var(value), args[0] if len(args) == 1 else args)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         if expr.name in sigma and expr.name not in functions:
             return sigma[expr.name]
         return expr
@@ -1401,7 +1428,7 @@ def _apply(expr: Any, sigma: Mapping[str, Any], functions: Collection[str]) -> A
             else _apply(substitute(expr.guard, renames), inner, functions)
         )
         return type(expr)(tuple(binders), body, guard)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         new = tuple(_apply(arg, sigma, functions) for arg in args)
         if all(old is changed for old, changed in zip(args, new, strict=True)):

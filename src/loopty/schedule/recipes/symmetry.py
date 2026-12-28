@@ -15,6 +15,14 @@ from lanky.prelude import Real
 from loopy.kernel.array import FixedStrideArrayDimTag
 
 from loopty import Schedule
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.schedule.recipes._common import check_real, is_dense_arr
 from loopty.verify.named import as_isl_set
 
@@ -30,7 +38,7 @@ def _shape(schedule, entry):
         if (
             not is_dense_arr(typ)
             or len(typ.axes) != 1
-            or not isinstance(typ.axes[0], p.Variable)
+            or not isinstance(typ.axes[0], VAR_TYPES)
             or typ.axes[0].name not in term.sizes
         ):
             raise ValueError(f"{name} needs one symbolic axis")
@@ -71,32 +79,32 @@ def _full(entry, insn, axes):
 
 def _access(expr):
     if (
-        not isinstance(expr, p.Subscript)
-        or not isinstance(expr.aggregate, p.Variable)
+        not isinstance(expr, SUBSCRIPT_TYPES)
+        or not isinstance(expr.aggregate, VAR_TYPES)
         or len(expr.index_tuple) != 1
-        or not isinstance(expr.index_tuple[0], p.Variable)
+        or not isinstance(expr.index_tuple[0], VAR_TYPES)
     ):
         raise ValueError("expected a direct one-dimensional access")
     return expr.aggregate.name, expr.index_tuple[0].name
 
 
 def _sign(expr, read):
-    if isinstance(expr, p.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         return read(*_access(expr))
     if isinstance(expr, (int, float, np.integer, np.floating)) and math.isfinite(expr):
         return 1
-    if isinstance(expr, p.Sum):
+    if isinstance(expr, ADD_TYPES):
         signs = {_sign(term, read) for term in expr.children}
         if len(signs) != 1:
             raise ValueError("sum mixes odd and even terms")
         return signs.pop()
-    if isinstance(expr, p.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         return math.prod(_sign(term, read) for term in expr.children)
-    if isinstance(expr, p.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         return _sign(expr.numerator, read) * _sign(expr.denominator, read)
     if (
-        isinstance(expr, p.Call)
-        and isinstance(expr.function, p.Variable)
+        isinstance(expr, CALL_TYPES)
+        and isinstance(expr.function, VAR_TYPES)
         and len(expr.parameters) == 1
     ):
         sign = _sign(expr.parameters[0], read)
@@ -147,7 +155,7 @@ def _check(schedule, output, inputs):
                 update is not None
                 or init not in insn.depends_on
                 or len(insn.within_inames) != 2
-                or not isinstance(expr, p.Sum)
+                or not isinstance(expr, ADD_TYPES)
                 or len(expr.children) != 2
                 or expr.children[0] != insn.assignee
             ):

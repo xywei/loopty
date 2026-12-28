@@ -23,21 +23,20 @@ def parse_dim(text: str) -> Any:
 
     pymbolic's own parser takes ``2*n//3`` for ``2*(n//3)``.
     """
-    from pymbolic.primitives import Max, Min, Variable
+    from lanky.ir import Extremum, Var
 
     def read(node: ast.AST) -> Any:
         if isinstance(node, ast.Constant) and type(node.value) is int:
             return node.value
         if isinstance(node, ast.Name):
-            return Variable(node.id)
+            return Var(node.id)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -read(node.operand)
         if isinstance(node, ast.BinOp) and type(node.op) in _OPERATORS:
             return _OPERATORS[type(node.op)](read(node.left), read(node.right))
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            found = {"min": Min, "max": Max}.get(node.func.id)
-            if found is not None and node.args and not node.keywords:
-                return found(tuple(read(arg) for arg in node.args))
+            if node.func.id in ("min", "max") and node.args and not node.keywords:
+                return Extremum(node.func.id, tuple(read(arg) for arg in node.args))
         raise ValueError(f"cannot read {text!r} as a length: write it as 'n // 2 + 1'")
 
     try:
@@ -60,21 +59,20 @@ def eval_dim_expr(expr: Any, sizes: Mapping[str, int]) -> int:
         except ValueError:
             pass
         try:
-            from pymbolic import evaluate
+            from loopty.ir.expr import eval_expr
 
-            return int(evaluate(parse_dim(stripped), dict(sizes)))
+            return int(eval_expr(parse_dim(stripped), dict(sizes)))
         except Exception as exc:  # noqa: BLE001
             raise ValueError(
                 f"cannot evaluate symbolic dimension {expr!r} without "
                 f"size binding (have: {sorted(sizes)})"
             ) from exc
 
-    from pymbolic import evaluate
-
     from loopty.backends.lower import _plain
+    from loopty.ir.expr import eval_expr
 
     try:
-        val = evaluate(_plain(expr), dict(sizes))
+        val = eval_expr(_plain(expr), dict(sizes))
     except Exception as exc:
         raise ValueError(
             f"cannot evaluate symbolic extent {expr!r} with sizes {dict(sizes)}"

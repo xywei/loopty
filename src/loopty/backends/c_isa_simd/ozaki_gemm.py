@@ -71,9 +71,12 @@ def detect_c_ozaki_fp64_gemm(
       (including ``B[b, j, k]``, shared ``B[k, j]``/``B[j, k]``, or shared
       ``A[i, k]``).
     """
-    import pymbolic.primitives as prim
-
     from loopty.ir.contract import native_storage
+    from loopty.ir.expr import (
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import ArrType, Reduction
     from loopty.verify.tcb_gate import (
         UnsupportedTemplateLowering,
@@ -114,7 +117,7 @@ def detect_c_ozaki_fp64_gemm(
         return None
     if len(stmt.assignee.indices) != expected_out_ndim:
         return None
-    if not all(isinstance(n, prim.Variable) for n in stmt.assignee.indices):
+    if not all(isinstance(n, VAR_TYPES) for n in stmt.assignee.indices):
         return None
     out_idx_names = tuple(n.name for n in stmt.assignee.indices)
     if len(set(out_idx_names)) != expected_out_ndim:
@@ -127,17 +130,17 @@ def detect_c_ozaki_fp64_gemm(
     if k_name in out_idx_names:
         return None
 
-    if not isinstance(red.body, prim.Product) or len(red.body.children) != 2:
+    if not isinstance(red.body, PRODUCT_TYPES) or len(red.body.children) != 2:
         return None
     lhs, rhs = red.body.children
-    if not (isinstance(lhs, prim.Subscript) and isinstance(rhs, prim.Subscript)):
+    if not (isinstance(lhs, SUBSCRIPT_TYPES) and isinstance(rhs, SUBSCRIPT_TYPES)):
         return None
 
     def _sub_names(sub: Any) -> tuple[str, tuple[str, ...]] | None:
-        if not isinstance(sub.aggregate, prim.Variable):
+        if not isinstance(sub.aggregate, VAR_TYPES):
             return None
         idx = sub.index if isinstance(sub.index, tuple) else (sub.index,)
-        if len(idx) not in (2, 3) or not all(isinstance(v, prim.Variable) for v in idx):
+        if len(idx) not in (2, 3) or not all(isinstance(v, VAR_TYPES) for v in idx):
             return None
         return sub.aggregate.name, tuple(v.name for v in idx)
 
@@ -305,8 +308,10 @@ def detect_c_ozaki_sliced_term(
 
     # Pure Term-IR recognition directly from the Ozaki-sliced Term itself
     # (no provenance pointer required!).
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.verify.tcb_gate import (
         UnsupportedTemplateLowering,
         verify_template_domain_contract,
@@ -340,7 +345,7 @@ def detect_c_ozaki_sliced_term(
         or out_typ.ndim != expected_out_ndim
         or any(out_typ.ragged)
         or len(out_st.assignee.indices) != expected_out_ndim
-        or not all(isinstance(n, prim.Variable) for n in out_st.assignee.indices)
+        or not all(isinstance(n, VAR_TYPES) for n in out_st.assignee.indices)
     ):
         return None
     out_idx_names = tuple(n.name for n in out_st.assignee.indices)
@@ -360,16 +365,16 @@ def detect_c_ozaki_sliced_term(
     )
 
     if not (
-        isinstance(load_a.expr, prim.Subscript)
-        and isinstance(load_b.expr, prim.Subscript)
+        isinstance(load_a.expr, SUBSCRIPT_TYPES)
+        and isinstance(load_b.expr, SUBSCRIPT_TYPES)
     ):
         return None
 
     def _sub_names(sub: Any) -> tuple[str, tuple[str, ...]] | None:
-        if not isinstance(sub.aggregate, prim.Variable):
+        if not isinstance(sub.aggregate, VAR_TYPES):
             return None
         idx = sub.index if isinstance(sub.index, tuple) else (sub.index,)
-        if len(idx) not in (2, 3) or not all(isinstance(v, prim.Variable) for v in idx):
+        if len(idx) not in (2, 3) or not all(isinstance(v, VAR_TYPES) for v in idx):
             return None
         return sub.aggregate.name, tuple(v.name for v in idx)
 

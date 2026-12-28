@@ -17,6 +17,14 @@ if TYPE_CHECKING:
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     lp: Any = _lazy_module("loopy", globals(), "lp")
+from loopty.ir.expr import (
+    CALL_TYPES,
+    FLOORDIV_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
 
@@ -65,7 +73,7 @@ def _unconverted_in_subscripts(kernel: Any, rules: Mapping[str, Any]) -> Any:
             parameters = tuple(self.rec(p, *args, **kwargs) for p in expr.parameters)
             if (
                 self.depth
-                and isinstance(function, prim.Variable)
+                and isinstance(function, VAR_TYPES)
                 and function.name in rules
             ):
                 function = prim.Variable(rules[function.name])
@@ -495,10 +503,10 @@ def _first(own: Any, others: frozenset[Any]) -> frozenset[Any]:
     from loopty.backends.lower import walk
 
     def could_fault(node: Any) -> bool:
-        if isinstance(node, prim.Subscript | prim.Call):
+        if isinstance(node, SUBSCRIPT_TYPES | CALL_TYPES):
             return True
         return isinstance(
-            node, prim.FloorDiv | prim.Quotient | prim.Remainder
+            node, FLOORDIV_TYPES | QUOTIENT_TYPES | REMAINDER_TYPES
         ) and not isinstance(node.denominator, int)
 
     return frozenset(

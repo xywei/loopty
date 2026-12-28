@@ -30,12 +30,17 @@ if TYPE_CHECKING:
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.terms import (
     Exists,
     Forall,
     Sum,
     structurally_equal,
+)
+
+from loopty.ir.expr import (
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    VAR_TYPES,
 )
 
 try:
@@ -92,12 +97,12 @@ def _loop_variables(
     out: set[str] = set()
 
     def walk(node: Any, bound: frozenset[str]) -> None:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if reflections is not None and node.name in reflections:
                 walk(reflections.get(node.name), bound)
             if node.name in names and node.name not in bound:
                 out.add(node.name)
-        elif isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+        elif isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
             # ``exp(x)`` names a function, and no loop variable called ``exp``.
             walk(node.parameters, bound)
         elif isinstance(node, Reduction):
@@ -121,7 +126,7 @@ def _loop_variables(
             walk(node.guard, inner)
         elif isinstance(node, Access):
             walk(node.indices, bound)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 walk(arg, bound)
         elif isinstance(node, tuple | list):
@@ -136,8 +141,8 @@ def _same_value(before: Any, after: Any) -> bool:
     """Whether rebinding a name from ``before`` to ``after`` changed nothing."""
     if before is after:
         return True
-    if isinstance(before, prim.ExpressionNode) or isinstance(
-        after, prim.ExpressionNode
+    if isinstance(before, EXPR_NODE_TYPES) or isinstance(
+        after, EXPR_NODE_TYPES
     ):
         return structurally_equal(before, after)
     if isinstance(before, tuple) and isinstance(after, tuple):
@@ -658,7 +663,7 @@ def _outside_changes(outside: _Outside, tracer: Tracer) -> list[_Change]:
     loops = tracer._inames
 
     def exempt(after: Any) -> bool:
-        return isinstance(after, prim.Variable) and after.name in loops
+        return isinstance(after, VAR_TYPES) and after.name in loops
 
     out: list[_Change] = []
     rebound: set[tuple[str, str]] = set()

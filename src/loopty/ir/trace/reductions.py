@@ -17,6 +17,30 @@ from lanky.terms import (
     structurally_equal,
 )
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_NOT_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
+
 try:
     from lanky.terms import Dim as _DIM_TYPE
 except ImportError:  # lanky < 0.8.0
@@ -47,13 +71,13 @@ def _index_tuple(key: Any) -> tuple[Any, ...]:
 
 def _nodes(expr: Any) -> Iterator[Any]:
     """Every node of an expression, outermost first, into sums and subscripts."""
-    if isinstance(expr, prim.ExpressionNode | Reduction | Access):
+    if isinstance(expr, EXPR_NODE_TYPES | Reduction | Access):
         yield expr
     if isinstance(expr, Reduction):
         yield from _nodes(expr.body)
     elif isinstance(expr, Access):
         yield from _nodes(expr.indices)
-    elif isinstance(expr, prim.ExpressionNode):
+    elif isinstance(expr, EXPR_NODE_TYPES):
         for arg in init_args(expr):
             yield from _nodes(arg)
     elif isinstance(expr, tuple | list):
@@ -96,10 +120,10 @@ def update_operands(expr: Any, assignee: Access, guard: Any) -> tuple[Any, ...] 
     """What an update (``+=``, ``-=``, ``|=``, ``atomic_min``/``max``) combines."""
     from lanky.terms import Extremum
 
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         operands = expr.children
         check_subtracted = True
-    elif isinstance(expr, prim.BitwiseOr):
+    elif isinstance(expr, BITWISE_OR_TYPES):
         operands = expr.children
         check_subtracted = False
     elif isinstance(expr, Extremum) and expr.function in ("min", "max"):
@@ -110,7 +134,7 @@ def update_operands(expr: Any, assignee: Access, guard: Any) -> tuple[Any, ...] 
     array = assignee.array
 
     def is_cell(node: Any) -> bool:
-        if not isinstance(node, prim.Subscript | Access):
+        if not isinstance(node, SUBSCRIPT_TYPES | Access):
             return False
         found = accesses_in(node)
         return bool(found) and (
@@ -167,11 +191,11 @@ def _value_exactness(node: Any, tracer: Tracer) -> str:
     if isinstance(node, Access):
         arrtype = tracer.array_types.get(node.array)
         return "approx" if arrtype is None else _sort_exactness(arrtype.dtype)
-    if isinstance(node, prim.Subscript):
+    if isinstance(node, SUBSCRIPT_TYPES):
         name = getattr(node.aggregate, "name", None)
         arrtype = tracer.array_types.get(name) if name is not None else None
         return "approx" if arrtype is None else _sort_exactness(arrtype.dtype)
-    if isinstance(node, prim.Variable):
+    if isinstance(node, VAR_TYPES):
         if node.name in tracer.array_types:
             return _sort_exactness(tracer.array_types[node.name].dtype)
         if node.name in tracer.params:
@@ -182,15 +206,16 @@ def _value_exactness(node: Any, tracer: Tracer) -> str:
         # A scalar a called kernel is given, converted into its sort's
         # storage, np.int64(c) (loopty.ir.calls): a value of that type.
         return _sort_exactness(conversion)
-    if isinstance(node, prim.Quotient | prim.Call):
+    if isinstance(node, QUOTIENT_TYPES | CALL_TYPES):
         return "approx"
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         exponent = node.exponent
         if not (isinstance(exponent, int | np.integer) and exponent >= 0):
             return "approx"
         return _value_exactness(node.base, tracer)
     if isinstance(
-        node, prim.Comparison | prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot
+        node,
+        COMPARISON_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES | LOGICAL_NOT_TYPES,
     ):
         return "exact"
     from loopty.ir.trace import Masked
@@ -198,31 +223,31 @@ def _value_exactness(node: Any, tracer: Tracer) -> str:
     if isinstance(node, Masked):
         # The zero of a masked term adds nothing, exactly, in every type.
         return _value_exactness(node.then, tracer)
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return join_exactness(
             _value_exactness(node.then, tracer), _value_exactness(node.else_, tracer)
         )
     if isinstance(
         node,
-        prim.Sum
-        | prim.Product
+        ADD_TYPES
+        | PRODUCT_TYPES
         | prim.Min
         | prim.Max
-        | prim.BitwiseOr
-        | prim.BitwiseAnd
-        | prim.BitwiseXor,
+        | BITWISE_OR_TYPES
+        | BITWISE_AND_TYPES
+        | BITWISE_XOR_TYPES,
     ):
         return join_exactness(
             *(_value_exactness(child, tracer) for child in node.children)
         )
-    if isinstance(node, prim.LeftShift | prim.RightShift):
+    if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         return join_exactness(
             _value_exactness(node.shiftee, tracer),
             _value_exactness(node.shift, tracer),
         )
-    if isinstance(node, prim.BitwiseNot):
+    if isinstance(node, BITWISE_NOT_TYPES):
         return _value_exactness(node.child, tracer)
-    if isinstance(node, prim.FloorDiv | prim.Remainder):
+    if isinstance(node, FLOORDIV_TYPES | REMAINDER_TYPES):
         return join_exactness(
             _value_exactness(node.numerator, tracer),
             _value_exactness(node.denominator, tracer),
@@ -236,7 +261,7 @@ def _conversion_dtype(node: Any) -> np.dtype | None:
     from loopty.ir.contract import CONVERSIONS
 
     function = getattr(node, "function", None)
-    if isinstance(node, prim.Call) and isinstance(function, prim.Variable):
+    if isinstance(node, CALL_TYPES) and isinstance(function, VAR_TYPES):
         if function.name in CONVERSIONS and len(node.parameters) == 1:
             return CONVERSIONS[function.name]
         if (
@@ -454,7 +479,7 @@ def lower_reductions(
                 seen_lets.add(id(expr))
             captured_lets.append(result)
         return result
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         result = type(expr)(
             *(
                 lower_reductions(
@@ -619,7 +644,7 @@ def _sizes_not_negative(found: isl.Set, tracer: Tracer) -> isl.Set:
             sizes |= {
                 node.name
                 for node in _nodes(term)
-                if isinstance(node, prim.Variable)
+                if isinstance(node, VAR_TYPES)
             }
     for position in range(found.dim(isl.dim_type.param)):
         if found.get_dim_name(isl.dim_type.param, position) in sizes:
@@ -647,9 +672,11 @@ def _masked(body: Any, parts: Sequence[Any], tracer: Tracer) -> Any:
     zero = _zero_of(body, tracer)
     if any(part is False or isinstance(part, np.bool_) and not part for part in parts):
         return zero
+    from lanky.ir import LogicalAnd
+
     from loopty.ir.trace import Masked
 
-    condition = parts[0] if len(parts) == 1 else prim.LogicalAnd(tuple(parts))
+    condition = parts[0] if len(parts) == 1 else LogicalAnd(tuple(parts))
     return Masked(condition, body, zero)
 
 
@@ -684,8 +711,8 @@ def accesses_in(expr: Any, into_reductions: bool = True) -> tuple[Access, ...]:
     out: list[Access] = []
 
     def walk(node: Any) -> None:
-        if isinstance(node, prim.Subscript):
-            if isinstance(node.aggregate, prim.Variable):
+        if isinstance(node, SUBSCRIPT_TYPES):
+            if isinstance(node.aggregate, VAR_TYPES):
                 out.append(Access(node.aggregate.name, _index_tuple(node.index)))
             walk(node.index)
             return
@@ -697,7 +724,7 @@ def accesses_in(expr: Any, into_reductions: bool = True) -> tuple[Access, ...]:
             if into_reductions:
                 walk(node.body)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 walk(arg)
             return
@@ -718,7 +745,7 @@ def reductions_in(expr: Any) -> tuple[Reduction, ...]:
             out.append(node)
             walk(node.body)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 walk(arg)
             return

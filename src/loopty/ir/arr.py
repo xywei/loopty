@@ -141,17 +141,23 @@ Ragged: _RaggedType = _RaggedType()
 
 def _is_bare_dim_expr(axis: Any) -> bool:
     """Whether ``axis`` is bare dimension shorthand (int, Var/Dim, or term)."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        FLOORDIV_TYPES,
+        PRODUCT_TYPES,
+        REMAINDER_TYPES,
+        VAR_TYPES,
+    )
 
     if isinstance(axis, bool | np.bool_):
         return False
     if isinstance(axis, int | np.integer):
         return True
-    if isinstance(axis, prim.Variable):
+    if isinstance(axis, VAR_TYPES):
         return True
-    if isinstance(axis, prim.Sum | prim.Product):
+    if isinstance(axis, ADD_TYPES | PRODUCT_TYPES):
         return all(_is_bare_dim_expr(child) for child in axis.children)
-    if isinstance(axis, prim.FloorDiv | prim.Remainder):
+    if isinstance(axis, FLOORDIV_TYPES | REMAINDER_TYPES):
         return _is_bare_dim_expr(axis.numerator) and _is_bare_dim_expr(axis.denominator)
     return False
 
@@ -994,9 +1000,9 @@ def _resolve_native_axis(axis: Any, *, caller: str = "local()") -> int:
                 f"(must be non-negative, got {ival})"
             )
         return ival
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import EXPR_NODE_TYPES
 
-    if isinstance(size, prim.ExpressionNode):
+    if isinstance(size, EXPR_NODE_TYPES):
         from lanky.terms import evaluate, free_variables
 
         from loopty.ir.size_conditions import _CALL_SIZES

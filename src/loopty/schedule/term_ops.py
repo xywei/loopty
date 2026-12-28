@@ -87,6 +87,12 @@ else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     lp: Any = _lazy_module("loopy", globals(), "lp")
     rewrites: Any = _lazy_module("loopty.schedule.rewrites", globals(), "rewrites")
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 _named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
@@ -1073,7 +1079,7 @@ class _ScheduleTermMixin:
                     (into is not None and plain_sums(s.expr))
                     or (isinstance(s.expr, Reduction) and s.expr.op == "sum")
                     or (
-                        isinstance(s.expr, prim.Sum)
+                        isinstance(s.expr, ADD_TYPES)
                         and len(s.expr.children) == 2
                         and any(
                             isinstance(c, Reduction) and c.op == "sum"
@@ -1662,9 +1668,9 @@ class _ScheduleTermMixin:
         found_subs: list[prim.Subscript] = []
 
         def _collect_subs(node: Any) -> None:
-            if isinstance(node, prim.Subscript):
+            if isinstance(node, SUBSCRIPT_TYPES):
                 if (
-                    isinstance(node.aggregate, prim.Variable)
+                    isinstance(node.aggregate, VAR_TYPES)
                     and node.aggregate.name == input_name
                 ):
                     found_subs.append(node)
@@ -1674,7 +1680,7 @@ class _ScheduleTermMixin:
             if isinstance(node, lp.Reduction):
                 _collect_subs(node.expr)
                 return
-            if isinstance(node, prim.ExpressionNode):
+            if isinstance(node, EXPR_NODE_TYPES):
                 for f in dataclasses.fields(node):
                     _collect_subs(getattr(node, f.name))
             elif isinstance(node, tuple | list):
@@ -1849,7 +1855,7 @@ class _ScheduleTermMixin:
         # only when ISL cannot prove the fill is already within bounds.
         fill_preds: list[Any] = []
         inp_arg = entry.arg_dict.get(input_name)
-        if inp_arg is not None and isinstance(fill_expr, prim.Subscript):
+        if inp_arg is not None and isinstance(fill_expr, SUBSCRIPT_TYPES):
             arr_shape = inp_arg.shape or ()
             scope_dom = as_isl_set(
                 entry.get_inames_domain(frozenset(scope_loops))

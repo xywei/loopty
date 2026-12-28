@@ -12,10 +12,25 @@ from typing import Any
 
 import islpy as isl
 import pymbolic.primitives as prim
+from lanky.ir import Add as _lanky_Add
+from lanky.ir import Comparison as _lanky_Comparison
+from lanky.ir import FloorDiv as _lanky_FloorDiv
+from lanky.ir import Product as _lanky_Product
+from lanky.ir import Remainder as _lanky_Remainder
+from lanky.ir import Subscript as _lanky_Subscript
+from lanky.ir import Var as _lanky_Var
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import FinType
 
 from loopty.ir import flow, idx
+from loopty.ir.expr import (
+    ADD_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
+from loopty.ir.expr import Select as _loopty_Select
 
 __all__ = [
     "Int4",
@@ -73,15 +88,14 @@ class Piece:
     def run(self, args: Sequence[Any], sizes: dict[str, Any] | None = None) -> Any:
         """The function called with ``args``, ``sizes`` the sizes it computes with."""
         if isinstance(self.fn, _Named):
-            from pymbolic import evaluate
-
             from loopty.backends.lower import _plain
+            from loopty.ir.expr import eval_expr
             from loopty.verify.hypotheses import substitute
 
             values = {**(sizes or {}), **dict(zip(self.names, args, strict=True))}
             at = [substitute(a, values) for a in components(self.address)]
             if all(isinstance(value, int) for value in values.values()):
-                return _shaped([evaluate(_plain(a), {}) for a in at])
+                return _shaped([eval_expr(_plain(a), {}) for a in at])
             return _shaped(at)
         fn = _with_sizes(self.fn, sizes or {}) if self.sizes else self.fn
         return fn(*args)
@@ -93,9 +107,9 @@ class Piece:
         import numbers
 
         from lanky.terms import render
-        from pymbolic import evaluate
 
         from loopty.backends.lower import _plain
+        from loopty.ir.expr import eval_expr
         from loopty.verify.hypotheses import substitute
 
         sizes = dict(sizes or {})
@@ -106,7 +120,7 @@ class Piece:
         ):
             env = {**sizes, **dict(zip(self.names, values, strict=True))}
             stated = _shaped(
-                [evaluate(_plain(a), env) for a in components(self.address)]
+                [eval_expr(_plain(a), env) for a in components(self.address)]
             )
             if got == stated:
                 return None
@@ -156,7 +170,7 @@ def _sizes(expr: Any, names: Sequence[str]) -> set[str]:
     return {
         node.name
         for node in _walk(expr)
-        if isinstance(node, prim.Variable) and node.name not in names
+        if isinstance(node, VAR_TYPES) and node.name not in names
     }
 
 
@@ -214,9 +228,9 @@ def polynomial(expr: Any) -> Polynomial | None:
         return None
     if isinstance(expr, int):
         return {(): expr} if expr else {}
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return {((expr.name, 1),): 1}
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         out: Polynomial = {}
         for child in expr.children:
             found = polynomial(child)
@@ -225,7 +239,7 @@ def polynomial(expr: Any) -> Polynomial | None:
             for key, value in found.items():
                 out[key] = out.get(key, 0) + value
         return {key: value for key, value in out.items() if value}
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         out = {(): 1}
         for child in expr.children:
             found = polynomial(child)
@@ -233,7 +247,7 @@ def polynomial(expr: Any) -> Polynomial | None:
                 return None
             out = _times(out, found)
         return out
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         exponent = _plain(expr.exponent)
         if not isinstance(exponent, int) or isinstance(exponent, bool) or exponent < 0:
             return None
@@ -261,10 +275,10 @@ def _term(found: Polynomial) -> Any:
         elif len(factors) == 1:
             terms.append(factors[0])
         else:
-            terms.append(prim.Product(tuple(factors)))
+            terms.append(_lanky_Product(tuple(factors)))
     if not terms:
         return 0
-    return terms[0] if len(terms) == 1 else prim.Sum(tuple(terms))
+    return terms[0] if len(terms) == 1 else _lanky_Add(tuple(terms))
 
 
 def _folded(expr: Any, values: dict[str, int]) -> Any:
@@ -678,7 +692,7 @@ class Layout:
                 raise LayoutError(f"{piece.label} has no source guard for its cells")
             condition = _plain(source.predicate(indices))
             result = tuple(
-                prim.If(condition, value, fallback)
+                _loopty_Select(condition, value, fallback)
                 for value, fallback in zip(values, result, strict=True)
             )
         return result
@@ -766,7 +780,7 @@ class Layout:
             extent, size = extents[name]
             levels.append(Level(name, extent, term))
             stride = _times(stride, size)
-            term = extent if _unit(term) else prim.Product((term, extent))
+            term = extent if _unit(term) else _lanky_Product((term, extent))
             remaining.remove(name)
         if polynomial(self.buffer) != stride:
             return None
@@ -1226,7 +1240,7 @@ def dim_tags(tags: str, of: Layout) -> Layout:
         if level < len(levels) - 1:
             # the next stride is the product of the extents nested inside it
             stride = extent if _unit(stride) else stride * extent
-            product = extent if _unit(product) else prim.Product((product, extent))
+            product = extent if _unit(product) else _lanky_Product((product, extent))
     address = _sum_of_strides(piece.names, strides)
     written = _sum_of_strides(piece.names, products)
     from lanky.terms import structurally_equal
@@ -1247,8 +1261,8 @@ def dim_tags(tags: str, of: Layout) -> Layout:
         offset = address
         inner = []
         for extent in reversed(shape[1:]):
-            inner.append(prim.Remainder(offset, extent))
-            offset = prim.FloorDiv(offset, extent)
+            inner.append(_lanky_Remainder(offset, extent))
+            offset = _lanky_FloorDiv(offset, extent)
         address = (offset, *reversed(inner))
         written = None
     tagged = Piece(
@@ -1621,7 +1635,7 @@ def _rewrite_subscript_for_layout(
     """Recursively rewrite ``arg_name[r, k]`` reads in ``expr`` via ``index_fn``."""
     def _on_sub(mapper: Any, node: prim.Subscript) -> Any:
         if (
-            isinstance(node.aggregate, prim.Variable)
+            isinstance(node.aggregate, VAR_TYPES)
             and node.aggregate.name == arg_name
         ):
             raw_idx = node.index if isinstance(node.index, tuple) else (node.index,)
@@ -1754,13 +1768,13 @@ class RowBlockLayout(LayoutTransform):
     def _packed_subscript_expr(
         self, arg_name: str, r_expr: Any, k_expr: Any
     ) -> Any:
-        rt = prim.FloorDiv(r_expr, self.tile_r)
-        kb = prim.FloorDiv(k_expr, self.block_k)
-        ri = prim.Remainder(r_expr, self.tile_r)
-        ki = prim.Remainder(k_expr, self.block_k)
+        rt = _lanky_FloorDiv(r_expr, self.tile_r)
+        kb = _lanky_FloorDiv(k_expr, self.block_k)
+        ri = _lanky_Remainder(r_expr, self.tile_r)
+        ki = _lanky_Remainder(k_expr, self.block_k)
         if self.order == "rt_kb_ri_ki":
-            return prim.Subscript(prim.Variable(arg_name), (rt, kb, ri, ki))
-        return prim.Subscript(prim.Variable(arg_name), (rt, kb, ki, ri))
+            return _lanky_Subscript(_lanky_Var(arg_name), (rt, kb, ri, ki))
+        return _lanky_Subscript(_lanky_Var(arg_name), (rt, kb, ki, ri))
 
     def _packed_axes(self, m_t_expr: Any, k_b_expr: Any) -> tuple[Any, ...]:
         if self.order == "rt_kb_ri_ki":
@@ -1830,10 +1844,10 @@ class RowBlockLayout(LayoutTransform):
         size_sub: dict[str, Any] = {}
         size_str_sub: dict[str, str] = {}
 
-        if isinstance(ax0, prim.Variable):
+        if isinstance(ax0, VAR_TYPES):
             m_t_name = _fresh(f"{ax0.name}_t")
-            m_t_expr: Any = prim.Variable(m_t_name)
-            size_sub[ax0.name] = prim.Product((self.tile_r, m_t_expr))
+            m_t_expr: Any = _lanky_Var(m_t_name)
+            size_sub[ax0.name] = _lanky_Product((self.tile_r, m_t_expr))
             size_str_sub[ax0.name] = f"({self.tile_r} * {m_t_name})"
         elif isinstance(ax0, numbers.Integral):
             if int(ax0) % self.tile_r != 0:
@@ -1847,10 +1861,10 @@ class RowBlockLayout(LayoutTransform):
                 f"unsupported symbolic axis 0 expression {ax0!r} on {arg_name!r}"
             )
 
-        if isinstance(ax1, prim.Variable):
+        if isinstance(ax1, VAR_TYPES):
             k_b_name = _fresh(f"{ax1.name}_b")
-            k_b_expr: Any = prim.Variable(k_b_name)
-            size_sub[ax1.name] = prim.Product((self.block_k, k_b_expr))
+            k_b_expr: Any = _lanky_Var(k_b_name)
+            size_sub[ax1.name] = _lanky_Product((self.block_k, k_b_expr))
             size_str_sub[ax1.name] = f"({self.block_k} * {k_b_name})"
         elif isinstance(ax1, numbers.Integral):
             if int(ax1) % self.block_k != 0:
@@ -1912,12 +1926,12 @@ class RowBlockLayout(LayoutTransform):
 
         dom_lookup, size_lookup = _build_size_to_dom_expr(new_params, new_scratch)
         # Register original size expressions -> Fin.loop(tile * tiled_dim)
-        if isinstance(ax0, prim.Variable):
+        if isinstance(ax0, VAR_TYPES):
             m_t_size_ref = size_lookup.get(
                 _render_expr(m_t_expr), f"{arg_name}.dom.size"
             )
             size_lookup[ax0.name] = f"({self.tile_r} * {m_t_size_ref})"
-        if isinstance(ax1, prim.Variable):
+        if isinstance(ax1, VAR_TYPES):
             k_b_size_ref = size_lookup.get(
                 _render_expr(k_b_expr), f"{arg_name}.dom[0].size"
             )
@@ -1950,7 +1964,7 @@ class RowBlockLayout(LayoutTransform):
         )
         for stmt in term.stmts:
             if stmt.assignee.array == arg_name and not isinstance(
-                self._packed_subscript_expr(arg_name, 0, 0), prim.Subscript
+                self._packed_subscript_expr(arg_name, 0, 0), SUBSCRIPT_TYPES
             ):
                 raise LayoutError(
                     f"{term.name} stores into {arg_name}, and {self.name} holds two "
@@ -2022,7 +2036,7 @@ class RowBlockLayout(LayoutTransform):
             raise IllegalCast(
                 f"remapped kernel {remapped_name!r} failed obligation check: {details}"
             )
-        row, column = prim.Variable("_row"), prim.Variable("_column")
+        row, column = _lanky_Var("_row"), _lanky_Var("_column")
         read = self._packed_subscript_expr(arg_name, row, column)
         step = f"{self.name}.remap_kernel({term.name}, {arg_name!r})"
         if len(term.stmts) != len(remapped.term.stmts):
@@ -2038,7 +2052,7 @@ class RowBlockLayout(LayoutTransform):
                     new.id: Origin(
                         old.id,
                         tuple(
-                            (loop, prim.Variable(made))
+                            (loop, _lanky_Var(made))
                             for loop, made in zip(old.inames, new.inames, strict=True)
                         ),
                     )
@@ -2046,7 +2060,7 @@ class RowBlockLayout(LayoutTransform):
                 },
                 sizes=tuple(size_sub.items()),
                 laid=((arg_name, ("_row", "_column"), read),),
-                retyped=() if isinstance(read, prim.Subscript) else (arg_name,),
+                retyped=() if isinstance(read, SUBSCRIPT_TYPES) else (arg_name,),
             ),
         )
         remapped.layout_transform = self
@@ -2134,26 +2148,26 @@ class QuantBlockLayout(RowBlockLayout):
     def _packed_subscript_expr(
         self, arg_name: str, r_expr: Any, k_expr: Any
     ) -> Any:
-        rt = prim.FloorDiv(r_expr, self.tile_r)
-        kb = prim.FloorDiv(k_expr, self.block_k)
-        ri = prim.Remainder(r_expr, self.tile_r)
-        ki = prim.Remainder(k_expr, self.block_k)
+        rt = _lanky_FloorDiv(r_expr, self.tile_r)
+        kb = _lanky_FloorDiv(k_expr, self.block_k)
+        ri = _lanky_Remainder(r_expr, self.tile_r)
+        ki = _lanky_Remainder(k_expr, self.block_k)
         if self.pack_mode == "nibble":
-            byte_idx = prim.FloorDiv(ki, 2)
-            sel = prim.Remainder(ki, 2)
+            byte_idx = _lanky_FloorDiv(ki, 2)
+            sel = _lanky_Remainder(ki, 2)
         else:
             half = self.block_k // 2
-            byte_idx = prim.Remainder(ki, half)
-            sel = prim.FloorDiv(ki, half)
-        raw_byte = prim.Subscript(
-            prim.Variable(arg_name), (rt, kb, ri, byte_idx)
+            byte_idx = _lanky_Remainder(ki, half)
+            sel = _lanky_FloorDiv(ki, half)
+        raw_byte = _lanky_Subscript(
+            _lanky_Var(arg_name), (rt, kb, ri, byte_idx)
         )
         # Pure integer arithmetic avoids Loopty's `&` logical-connective rule
         # and lowers to single-cycle shift/mask on uint8_t in C/Wasm.
-        nibble = prim.If(
-            prim.Comparison(sel, "==", 1),
-            prim.FloorDiv(raw_byte, 16),
-            prim.Remainder(raw_byte, 16),
+        nibble = _loopty_Select(
+            _lanky_Comparison(sel, "==", 1),
+            _lanky_FloorDiv(raw_byte, 16),
+            _lanky_Remainder(raw_byte, 16),
         )
         if self.element_type.bias:
             from loopty.ir.term import Difference

@@ -28,7 +28,7 @@ def transfers(
     layouts: Mapping[Stage, Callable[..., int]],
 ) -> tuple[Transfer, ...]:
     """Resolve explicit edges and check one concrete tile before emitting code."""
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     stages = plan.stages
     if len(stages) < 2 or any(s.source is None for s in stages[1:]):
@@ -59,7 +59,7 @@ def transfers(
             slot = (
                 cell
                 if stage.placement is None
-                else tuple(evaluate(expr) for expr in stage.placement.at(cell))
+                else tuple(eval_expr(expr) for expr in stage.placement.at(cell))
             )
             offset = layouts[stage](*slot)
             if type(offset) is not int or not 0 <= offset < pool.capacity:

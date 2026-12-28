@@ -34,6 +34,11 @@ if TYPE_CHECKING:
 else:
     np: Any = _lazy_module("numpy", globals(), "np")
     prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+from loopty.ir.expr import (
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 rules: Any = _lazy_module("loopty.verify.typing", globals(), "rules")
 _arr: Any = _lazy_module("loopty.ir.arr", globals(), "_arr")
@@ -316,8 +321,8 @@ def _eval_body_arr_specs(
         val = _arr.normalize_annotation(evaluated.get(name))
         if not isinstance(val, _arr.ArrSpec):
             if (
-                isinstance(val, prim.Subscript)
-                and isinstance(val.aggregate, prim.Variable)
+                isinstance(val, SUBSCRIPT_TYPES)
+                and isinstance(val.aggregate, VAR_TYPES)
                 and val.aggregate.name == "Arr"
                 and val.aggregate.name not in merged_ns
             ):
@@ -382,7 +387,7 @@ def _extract_spec_axes(
         elif isinstance(axis, _idx.FinType):
             bound = axis.bound
             if (
-                isinstance(bound, prim.Variable)
+                isinstance(bound, VAR_TYPES)
                 and bound.name in all_specs
                 and isinstance(all_specs[bound.name], _arr.ArrSpec)
             ):
@@ -398,9 +403,9 @@ def _subst_body_size_term(expr: Any, mapping: Mapping[str, Any]) -> Any:
     """Substitute body-computed size symbols in a symbolic term."""
     if not mapping:
         return expr
-    if isinstance(expr, prim.Variable) and expr.name in mapping:
+    if isinstance(expr, VAR_TYPES) and expr.name in mapping:
         return mapping[expr.name]
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         from loopty.verify.hypotheses import substitute
 
         return substitute(expr, dict(mapping))
@@ -424,7 +429,7 @@ def _subst_arr_spec_sizes(spec: ArrSpec, mapping: Mapping[str, Any]) -> ArrSpec:
         elif isinstance(axis, _domain.Polyhedron):
             new_axes.append(axis.at_sizes(mapping))
             changed = changed or new_axes[-1] is not axis
-        elif isinstance(axis, prim.ExpressionNode):
+        elif isinstance(axis, EXPR_NODE_TYPES):
             na = _subst_body_size_term(axis, mapping)
             if na is not axis:
                 changed = True
@@ -447,7 +452,7 @@ def _spec_free_size_names(spec: ArrSpec) -> set[str]:
         elif isinstance(axis, _domain.Polyhedron):
             terms.extend(bound for _name, bound in axis.binders)
             terms.extend(axis.constraints)
-        elif isinstance(axis, prim.ExpressionNode):
+        elif isinstance(axis, EXPR_NODE_TYPES):
             terms.append(axis)
     return _free_size_names(terms)
 
@@ -1357,11 +1362,11 @@ class _Decorated:
             )
         self._annotation_tables = tables
         for name, annotation in evaluated.items():
-            if name == "return" or not isinstance(annotation, prim.Subscript):
+            if name == "return" or not isinstance(annotation, SUBSCRIPT_TYPES):
                 continue
             constructor = annotation.aggregate
             if (
-                isinstance(constructor, prim.Variable)
+                isinstance(constructor, VAR_TYPES)
                 and constructor.name not in evaluated
                 and constructor.name not in self.fn.__globals__
                 and constructor.name not in self._annotation_locals
@@ -1671,9 +1676,9 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
 
     A sum of complex numbers gets the complex dtype of that precision.
     """
-    from pymbolic.mapper import IdentityMapper
-
+    from loopty.ir.expr import EXPR_NODE_TYPES, SUBSCRIPT_TYPES, VAR_TYPES
     from loopty.ir.promotion import Promotion
+    from loopty.ir.visitor import ExprRewriter
 
     promotion = Promotion(term)
 
@@ -1709,15 +1714,15 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
                 has_any = True
                 if _is_float_sort(arr_sorts.get(node.array)):
                     has_float = True
-            elif isinstance(node, prim.Subscript) and isinstance(
-                node.aggregate, prim.Variable
+            elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+                node.aggregate, VAR_TYPES
             ):
                 has_any = True
                 if _is_float_sort(arr_sorts.get(node.aggregate.name)):
                     has_float = True
             elif isinstance(node, _term.Reduction):
                 stack.append(node.body)
-            elif isinstance(node, prim.Variable):
+            elif isinstance(node, VAR_TYPES):
                 if node.name in scalar_sorts:
                     has_any = True
                     if _is_float_sort(scalar_sorts[node.name]):
@@ -1727,7 +1732,7 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
                 has_float = True
             elif isinstance(node, tuple | list):
                 stack.extend(node)
-            elif isinstance(node, prim.ExpressionNode):
+            elif isinstance(node, EXPR_NODE_TYPES):
                 from loopty.ir.description import fast_init_args
 
                 stack.extend(fast_init_args(node))
@@ -1737,88 +1742,31 @@ def _rewrite_term_accum_dtype(term: Term, accum_dtype: Any) -> Term:
             return _is_float_sort(arr_sorts.get(assignee_name))
         return False
 
-    class _AccumRewriter(IdentityMapper):
+    class _AccumRewriter(ExprRewriter):
         def __init__(self, assignee_name: str) -> None:
-            super().__init__()
             self._assignee = assignee_name
 
-        def rec_arith(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
-            return self.rec(expr, *args, **kwargs)
+        def visit_Access(self, expr: Any) -> Any:
+            return expr
 
-        def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
-            if isinstance(expr, _term.Access):
-                return expr
-            if isinstance(expr, _term.Reduction):
-                new_body = self.rec(expr.body)
-                kept = (
-                    _sum_dtype(expr.body, self._assignee)
-                    if expr.op == "sum" and expr.dtype is None
-                    else None
-                )
-                if kept is not None:
-                    return dataclasses.replace(expr, body=new_body, dtype=kept)
-                if new_body is not expr.body:
-                    return dataclasses.replace(expr, body=new_body)
-                return expr
-            if isinstance(expr, tuple):
-                return tuple(self.rec(c) for c in expr)
-            cls_name = type(expr).__name__
-            if cls_name == "Abs":
-                operand = getattr(expr, "operand", getattr(expr, "child", None))
-                new_op = self.rec(operand)
-                return expr if new_op is operand else type(expr)(new_op)
-            if cls_name == "Extremum":
-                new_ch = tuple(self.rec(c) for c in expr.children)
-                return (
-                    expr
-                    if all(a is b for a, b in zip(new_ch, expr.children, strict=True))
-                    else type(expr)(expr.function, new_ch)
-                )
-            if isinstance(expr, prim.Sum):
-                new_ch = tuple(self.rec(c) for c in expr.children)
-                return (
-                    expr
-                    if all(a is b for a, b in zip(new_ch, expr.children, strict=True))
-                    else type(expr)(new_ch)
-                )
-            if isinstance(expr, prim.Product):
-                new_ch = tuple(self.rec(c) for c in expr.children)
-                return (
-                    expr
-                    if all(a is b for a, b in zip(new_ch, expr.children, strict=True))
-                    else type(expr)(new_ch)
-                )
-            if isinstance(expr, prim.Quotient):
-                num = self.rec(expr.numerator)
-                den = self.rec(expr.denominator)
-                return (
-                    expr
-                    if (num is expr.numerator and den is expr.denominator)
-                    else type(expr)(num, den)
-                )
-            if isinstance(expr, prim.If):
-                c = self.rec(expr.condition)
-                t = self.rec(expr.then)
-                e = self.rec(expr.else_)
-                return (
-                    expr
-                    if (c is expr.condition and t is expr.then and e is expr.else_)
-                    else type(expr)(c, t, e)
-                )
-            if isinstance(expr, prim.Call):
-                params = tuple(self.rec(p) for p in expr.parameters)
-                return (
-                    expr
-                    if all(a is b for a, b in zip(params, expr.parameters, strict=True))
-                    else type(expr)(expr.function, params)
-                )
-            return super().rec(expr, *args, **kwargs)
+        def visit_Reduction(self, expr: Any) -> Any:
+            new_body = self.visit(expr.body)
+            kept = (
+                _sum_dtype(expr.body, self._assignee)
+                if expr.op == "sum" and expr.dtype is None
+                else None
+            )
+            if kept is not None:
+                return dataclasses.replace(expr, body=new_body, dtype=kept)
+            if new_body is not expr.body:
+                return dataclasses.replace(expr, body=new_body)
+            return expr
 
     changed = False
     new_stmts = []
     for stmt in term.stmts:
         mapper = _AccumRewriter(stmt.assignee.array)
-        new_expr = mapper.rec(stmt.expr)
+        new_expr = mapper.visit(stmt.expr)
         if new_expr is not stmt.expr:
             changed = True
             new_stmts.append(dataclasses.replace(stmt, expr=new_expr))

@@ -88,14 +88,14 @@ def c_float_hex(x: Any) -> str | None:
 
 
 def check_direct_indices(stmt: Any) -> tuple[Any, ...]:
-    import pymbolic.primitives as p
+    from loopty.ir.expr import VAR_TYPES
 
     indices = stmt.assignee.indices
     if (
         not indices
         or len(indices) != len(stmt.inames)
         or any(
-            not isinstance(idx, p.Variable) or idx.name != name
+            not isinstance(idx, VAR_TYPES) or idx.name != name
             for idx, name in zip(indices, stmt.inames, strict=True)
         )
     ):

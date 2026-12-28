@@ -9,6 +9,11 @@ import numpy as np
 import pymbolic.primitives as prim
 
 from loopty.backends.exprs import _names_in
+from loopty.ir.expr import (
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    VAR_TYPES,
+)
 from loopty.verify.isl_bridge import (
     as_isl_set,
     intersect_params,
@@ -61,12 +66,12 @@ def _isl_divisible(expr: Any, width: int, assumptions: Any) -> bool:
 
 def _flatten_additive_terms(expr: Any) -> list[Any]:
     """Flatten ``expr`` into additive terms, distributing products over sums."""
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         out: list[Any] = []
         for child in expr.children:
             out.extend(_flatten_additive_terms(child))
         return out
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         acc: list[list[Any]] = [[]]
         for child in expr.children:
             sub_terms = _flatten_additive_terms(child)
@@ -78,7 +83,7 @@ def _flatten_additive_terms(expr: Any) -> list[Any]:
             for f in factors:
                 if isinstance(f, int | np.integer):
                     coeff *= int(f)
-                elif isinstance(f, prim.Product):
+                elif isinstance(f, PRODUCT_TYPES):
                     for sf in f.children:
                         if isinstance(sf, int | np.integer):
                             coeff *= int(sf)
@@ -110,7 +115,7 @@ def _exact_div_expr(expr: Any, width: int, assumptions: Any) -> Any | None:
             if ival != 0:
                 quotients.append(ival // width)
             continue
-        if isinstance(term, prim.Product):
+        if isinstance(term, PRODUCT_TYPES):
             factors = list(term.children)
             divided = False
             for idx, factor in enumerate(factors):
@@ -131,7 +136,7 @@ def _exact_div_expr(expr: Any, width: int, assumptions: Any) -> Any | None:
             else:
                 quotients.append(prim.Product(tuple(factors)))
             continue
-        if isinstance(term, prim.Variable) and _isl_divisible(
+        if isinstance(term, VAR_TYPES) and _isl_divisible(
             term, width, assumptions
         ):
             quotients.append(prim.FloorDiv(term, width))
@@ -150,7 +155,7 @@ def _split_vec_subscript(
     vec_count = 0
     base_terms: list[Any] = []
     for term in terms:
-        if isinstance(term, prim.Variable) and term.name == vec_name:
+        if isinstance(term, VAR_TYPES) and term.name == vec_name:
             vec_count += 1
         else:
             if vec_name in _names_in(term):
@@ -261,7 +266,7 @@ def lower_opencl_vector_axes(t_unit: Any) -> Any:
 
         class _SubCollector(WalkMapper):
             def map_subscript(self, expr: Any) -> None:
-                if isinstance(expr.aggregate, prim.Variable):
+                if isinstance(expr.aggregate, VAR_TYPES):
                     subscripts_by_arr.setdefault(expr.aggregate.name, []).append(
                         expr.index_tuple
                     )
@@ -371,7 +376,7 @@ def lower_opencl_vector_axes(t_unit: Any) -> Any:
         class _VecSubRewriter(IdentityMapper):
             def map_subscript(self, expr: Any) -> Any:
                 agg = self.rec(expr.aggregate)
-                if isinstance(agg, prim.Variable) and agg.name in promotions:
+                if isinstance(agg, VAR_TYPES) and agg.name in promotions:
                     vname, width, single_vec = promotions[agg.name]
                     idx = tuple(self.rec(i) for i in expr.index_tuple)
                     if single_vec:

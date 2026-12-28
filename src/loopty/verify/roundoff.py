@@ -9,12 +9,20 @@ from fractions import Fraction
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from lanky.prelude import Real
 from lanky.terms import Abs, Comparison, Var, conjuncts, init_args, render
 
 from loopty.ir.contract import native_storage
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Term
 from loopty.verify.hypotheses import structural_key
 from loopty.verify.obligations import Claim, _lanky_obligations, _split_guard
@@ -40,7 +48,7 @@ def _literal(value: Any) -> Fraction:
 
 def _binary64_operand(operand: Any, params: dict[str, Any]) -> str | None:
     """A binary64 scalar or a statically in-bounds binary64 cell."""
-    if isinstance(operand, prim.Subscript):
+    if isinstance(operand, SUBSCRIPT_TYPES):
         name = getattr(operand.aggregate, "name", None)
         typ = params.get(name)
         if not isinstance(typ, ArrType) or len(operand.index_tuple) != len(typ.axes):
@@ -51,7 +59,7 @@ def _binary64_operand(operand: Any, params: dict[str, Any]) -> str | None:
         ):
             return None
         sort = typ.dtype
-    elif isinstance(operand, prim.Variable):
+    elif isinstance(operand, VAR_TYPES):
         name = operand.name
         sort = params.get(name)
         if sort is None or isinstance(sort, ArrType):
@@ -62,7 +70,7 @@ def _binary64_operand(operand: Any, params: dict[str, Any]) -> str | None:
 
 
 def _binary64_literals(node: Any) -> bool:
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, EXPR_NODE_TYPES):
         return all(_binary64_literals(arg) for arg in init_args(node))
     if isinstance(node, tuple):
         return all(_binary64_literals(item) for item in node)
@@ -94,7 +102,7 @@ class _Enclosure:
         params = dict(term.params)
         for prop in guard:
             if not (
-                isinstance(prop, prim.Comparison)
+                isinstance(prop, COMPARISON_TYPES)
                 and prop.operator in ("<", "<=")
                 and isinstance(prop.left, Abs)
             ):
@@ -170,26 +178,26 @@ class _Enclosure:
     def _read(self, node: Any) -> _Form:
         if type(node) in (int, float, np.float64):
             return {"": _literal(node)}
-        if isinstance(node, prim.Subscript | prim.Variable):
+        if isinstance(node, SUBSCRIPT_TYPES | VAR_TYPES):
             try:
                 return self.inputs[structural_key(node)]
             except KeyError:
                 raise _Unstated("input has no finite binary64 bound") from None
         if isinstance(node, Abs):
             return self.variable("magnitude", self.magnitude(self.read(node.operand)))
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             divisor = _literal(node.denominator)
             if not divisor:
                 raise _Unstated("zero divisor")
             return self.rounded(_scale(self.read(node.numerator), 1 / divisor), "/")
-        if isinstance(node, prim.Sum | prim.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             if not node.children or all(type(child) is int for child in node.children):
                 raise _Unstated("no binary64 operand in the operation")
             values = iter(node.children)
             result = self.read(next(values))
             for child in values:
                 other = self.read(child)
-                if isinstance(node, prim.Sum):
+                if isinstance(node, ADD_TYPES):
                     result = self.rounded(_plus(result, other), "+")
                 elif set(other) <= {""}:
                     result = self.rounded(_scale(result, other.get("", 0)), "*")
@@ -240,12 +248,12 @@ def bounded_postcondition(
         for guard, equation in _guarded_equations(term.post):
             if (
                 not guard
-                or not isinstance(equation, prim.Comparison)
+                or not isinstance(equation, COMPARISON_TYPES)
                 or equation.operator != "=="
             ):
                 return None
             model = _Enclosure(term, guard)
-            if not model.inputs or not isinstance(equation.left, prim.Subscript):
+            if not model.inputs or not isinstance(equation.left, SUBSCRIPT_TYPES):
                 return None
             if _binary64_operand(equation.left, dict(term.params)) not in stored.facts:
                 return None

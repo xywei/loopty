@@ -1969,7 +1969,6 @@ def _lir_expr_to_pymbolic(
     index_mode: bool = False,
 ) -> Any:
     """Translate an :class:`LIRExpr` into a pymbolic/lanky expression."""
-    prim = importlib.import_module("pymbolic.primitives")
     lanky_terms = importlib.import_module("lanky.terms")
     term_mod = importlib.import_module("loopty.ir.term")
 
@@ -1985,13 +1984,13 @@ def _lir_expr_to_pymbolic(
         if isinstance(node, LIRVar):
             if node.name in env:
                 return env[node.name]
-            return prim.Variable(node.name)
+            return lanky_terms.Var(node.name)
         if isinstance(node, LIRUnary):
             op_val = _conv(node.operand, idx_ctx)
             if node.op == "-":
                 return -op_val if idx_ctx else lanky_terms.Product((-1, op_val))
             if node.op == "!":
-                return prim.LogicalNot(op_val)
+                return lanky_terms.LogicalNot(op_val)
             raise LIRLiftError(
                 f"Unsupported unary op {node.op!r} in lift_region_to_schedule; "
                 "use optimize_lir() or specialize_region_with_loopy()."
@@ -2007,27 +2006,29 @@ def _lir_expr_to_pymbolic(
             if op == "*":
                 return (lv * rv) if idx_ctx else lanky_terms.Product((lv, rv))
             if op == "/":
-                return prim.Quotient(lv, rv)
+                return lanky_terms.Quotient(lv, rv)
             if op == "//":
-                return prim.FloorDiv(lv, rv)
+                return lanky_terms.FloorDiv(lv, rv)
             if op == "%":
-                return prim.Remainder(lv, rv)
+                return lanky_terms.Remainder(lv, rv)
             if op == "pow":
-                return prim.Power(lv, rv)
+                return lanky_terms.Power(lv, rv)
             if op in ("==", "!=", "<", "<=", ">", ">="):
-                return prim.Comparison(lv, op, rv)
+                return lanky_terms.Comparison(lv, op, rv)
             if op == "&&":
-                return prim.LogicalAnd((lv, rv))
+                return lanky_terms.LogicalAnd((lv, rv))
             if op == "||":
-                return prim.LogicalOr((lv, rv))
+                return lanky_terms.LogicalOr((lv, rv))
             if op in ("min", "max"):
-                return prim.Call(prim.Variable(op), (lv, rv))
+                return lanky_terms.Call(lanky_terms.Var(op), (lv, rv))
             raise LIRLiftError(
                 f"Unsupported binary op {op!r} in lift_region_to_schedule; "
                 "use optimize_lir() or specialize_region_with_loopy()."
             )
         if isinstance(node, LIRSelect):
-            return prim.If(
+            from loopty.ir.expr import Select
+
+            return Select(
                 _conv(node.cond, False),
                 _conv(node.then_val, idx_ctx),
                 _conv(node.else_val, idx_ctx),
@@ -2036,13 +2037,13 @@ def _lir_expr_to_pymbolic(
             if not node.indices:
                 if node.buffer in env:
                     return env[node.buffer]
-                return prim.Variable(node.buffer)
+                return lanky_terms.Var(node.buffer)
             idxs = tuple(_conv(i, True) for i in node.indices)
             sub_idx = idxs[0] if len(idxs) == 1 else idxs
-            return prim.Subscript(prim.Variable(node.buffer), sub_idx)
+            return lanky_terms.Subscript(lanky_terms.Var(node.buffer), sub_idx)
         if isinstance(node, LIRCall):
             args = tuple(_conv(a, False) for a in node.args)
-            return prim.Call(prim.Variable(node.func), args)
+            return lanky_terms.Call(lanky_terms.Var(node.func), args)
         if isinstance(node, LIRCast):
             return _conv(node.expr, idx_ctx)
         raise LIRLiftError(
@@ -2521,7 +2522,6 @@ def _infer_bare_region_scope(
 def _lift_lir_kernel_to_term(kernel: LIRKernel) -> Term:
     """Lift a strictly affine :class:`LIRKernel` into a Loopty :class:`Term`."""
     isl = importlib.import_module("islpy")
-    prim = importlib.import_module("pymbolic.primitives")
     lanky_terms = importlib.import_module("lanky.terms")
     term_mod = importlib.import_module("loopty.ir.term")
 
@@ -2912,7 +2912,7 @@ def _lift_lir_kernel_to_term(kernel: LIRKernel) -> Term:
                     stmt.value, let_env=local_lets, index_mode=False
                 )
                 sub_idx = idx_exprs[0] if len(idx_exprs) == 1 else idx_exprs
-                lhs_sub = prim.Subscript(prim.Variable(stmt.buffer), sub_idx)
+                lhs_sub = lanky_terms.Subscript(lanky_terms.Var(stmt.buffer), sub_idx)
                 b_dtype = buf_dtypes.get(stmt.buffer, stmt.value.dtype)
                 exact = "approx" if b_dtype.is_float else "exact"
 
@@ -2934,7 +2934,7 @@ def _lift_lir_kernel_to_term(kernel: LIRKernel) -> Term:
                     stmt_exactness = None
                 elif stmt.op == "/":
                     kind = "assign"
-                    expr = prim.Quotient(lhs_sub, rhs_expr)
+                    expr = lanky_terms.Quotient(lhs_sub, rhs_expr)
                     stmt_exactness = None
                 else:
                     raise LIRLiftError(

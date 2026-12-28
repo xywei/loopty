@@ -23,11 +23,12 @@ __all__ = [
 
 def power_base(expr: Any, exponent: int) -> Any | None:
     """Return ``Var`` base if ``expr`` is ``base ** exponent``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
+    from loopty.ir.expr import POWER_TYPES
+
     if (
-        isinstance(expr, prim.Power)
+        isinstance(expr, POWER_TYPES)
         and type(expr.exponent) is int
         and expr.exponent == exponent
     ):
@@ -37,14 +38,18 @@ def power_base(expr: Any, exponent: int) -> Any | None:
 
 def packed(expr: Any, base: Any) -> tuple[Any, Any, Any] | None:
     """Read ``a + n*b + n**2*c`` without relying on coordinate names."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var, structurally_equal
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+    )
 
     addends = []
     todo = [expr]
     while todo:
         term = todo.pop()
-        if isinstance(term, prim.Sum):
+        if isinstance(term, ADD_TYPES):
             todo.extend(term.children)
         else:
             addends.append(term)
@@ -54,7 +59,7 @@ def packed(expr: Any, base: Any) -> tuple[Any, Any, Any] | None:
     for term in addends:
         if isinstance(term, Var):
             degree, digit = 0, term
-        elif isinstance(term, prim.Product) and len(term.children) == 2:
+        elif isinstance(term, PRODUCT_TYPES) and len(term.children) == 2:
             lhs, rhs = term.children
             if structurally_equal(rhs, base) or structurally_equal(
                 power_base(rhs, 2), base
@@ -78,15 +83,19 @@ def packed(expr: Any, base: Any) -> tuple[Any, Any, Any] | None:
 
 def decoded(expr: Any) -> tuple[Any, Any, int] | None:
     """The flattened value, base and coordinate of a cubic division or remainder."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var, structurally_equal
 
-    if isinstance(expr, prim.FloorDiv):
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        REMAINDER_TYPES,
+    )
+
+    if isinstance(expr, FLOORDIV_TYPES):
         base = power_base(expr.denominator, 2)
         return (expr.numerator, base, 2) if base is not None else None
-    if isinstance(expr, prim.Remainder) and isinstance(expr.denominator, Var):
+    if isinstance(expr, REMAINDER_TYPES) and isinstance(expr.denominator, Var):
         inner, base = expr.numerator, expr.denominator
-        if isinstance(inner, prim.FloorDiv) and structurally_equal(
+        if isinstance(inner, FLOORDIV_TYPES) and structurally_equal(
             inner.denominator, base
         ):
             return inner.numerator, base, 1
@@ -127,13 +136,14 @@ def bounds_term(kind: str) -> Any:
 
 
 def _walk(term: Any) -> Iterator[Any]:
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
+
+    from loopty.ir.expr import EXPR_NODE_TYPES
 
     if isinstance(term, tuple | list):
         for item in term:
             yield from _walk(item)
-    elif isinstance(term, prim.ExpressionNode):
+    elif isinstance(term, EXPR_NODE_TYPES):
         yield term
         yield from _walk(init_args(term))
 
@@ -320,7 +330,6 @@ have {name} (n : ℤ) (hn : 0 ≤ n) (f : ℤ → {scalar}) :
 
 def radix_scripts(statement: Any) -> list[Any]:
     """Generate Lean proof scripts for cubic radix reindexing and digit recovery."""
-    import pymbolic.primitives as prim
     from lanky import sums
     from lanky.induction import substitute
     from lanky.lean import lean_identifier, number_type, render_term
@@ -328,10 +337,12 @@ def radix_scripts(statement: Any) -> list[Any]:
     from lanky.prelude import FinType
     from lanky.terms import Sum, Var
 
+    from loopty.ir.expr import COMPARISON_TYPES
+
     goal = statement.goal_term
     if (
         not statement.mathlib
-        or not isinstance(goal, prim.Comparison)
+        or not isinstance(goal, COMPARISON_TYPES)
         or goal.operator != "=="
     ):
         return []
@@ -476,10 +487,11 @@ class _Identity:
 
 def _identities(statement: Any) -> Iterator[_Identity]:
     """Read hypotheses asserting value one on and value zero off the diagonal."""
-    import pymbolic.primitives as prim
     from lanky.induction import substitute
     from lanky.prelude import FinType
     from lanky.terms import Comparison, Forall, structurally_equal
+
+    from loopty.ir.expr import COMPARISON_TYPES
 
     if len(statement.hypotheses) != len(statement.hypothesis_terms):
         return
@@ -489,7 +501,7 @@ def _identities(statement: Any) -> Iterator[_Identity]:
             statement.hypotheses, statement.hypothesis_terms, strict=True
         )
         if isinstance(hypothesis, Forall)
-        and isinstance(hypothesis.body, prim.Comparison)
+        and isinstance(hypothesis.body, COMPARISON_TYPES)
         and hypothesis.body.operator == "=="
     ]
     for off_name, off in named:
@@ -582,9 +594,10 @@ def _contract(
 
 def identity_sum_scripts(statement: Any, until: float | None = None) -> list[Any]:
     """Insert identity rows on the short side and reuse normal sum-exchange proof."""
-    import pymbolic.primitives as prim
     from lanky import sums
     from lanky.induction import substitute
+
+    from loopty.ir.expr import COMPARISON_TYPES
     try:
         from lanky.lean import sum_scripts
     except ImportError:
@@ -595,7 +608,7 @@ def identity_sum_scripts(statement: Any, until: float | None = None) -> list[Any
     goal = statement.goal_term
     if (
         not statement.mathlib
-        or not isinstance(goal, prim.Comparison)
+        or not isinstance(goal, COMPARISON_TYPES)
         or goal.operator != "=="
     ):
         return []

@@ -25,7 +25,6 @@ from fractions import Fraction
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.induction import Case, Lemma, Use
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import Int, Nat, Real
@@ -43,6 +42,15 @@ from loopty import (
 )
 from loopty.derive._core import DerivationRefusal
 from loopty.derive._evidence import Checked
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import Access, ArrType, Difference, Reduction, Stmt, placed
 from loopty.math import (
     abs as l_abs,
@@ -1778,10 +1786,14 @@ def _log_add_expr(a: Any, b: Any, mode: str) -> Any:
     diff = Difference((lo, Product((-1, hi))))
     safe_exp = Call(Var("exp"), (diff,))
     lse = Add((hi, Call(Var("log1p"), (safe_exp,))))
-    return prim.If(
-        prim.Comparison(hi, "<=", _NEG_INF_FLOOR),
+    from lanky.ir import Comparison
+
+    from loopty.ir.expr import Select
+
+    return Select(
+        Comparison(hi, "<=", _NEG_INF_FLOOR),
         _NEG_INF_FLOOR,
-        prim.If(prim.Comparison(lo, "<=", _NEG_INF_FLOOR), hi, lse),
+        Select(Comparison(lo, "<=", _NEG_INF_FLOOR), hi, lse),
     )
 
 
@@ -1838,10 +1850,12 @@ def _lift_semiring_expr(
             m_name = f"_lse_max_{idx}"
             extra_temps.append((m_name, assignee_type))
             m_access = Access(m_name, stmt.assignee.indices)
+            from lanky.ir import Subscript
+
             m_sub = (
-                prim.Subscript(Var(m_name), stmt.assignee.indices[0])
+                Subscript(Var(m_name), stmt.assignee.indices[0])
                 if len(stmt.assignee.indices) == 1
-                else prim.Subscript(Var(m_name), stmt.assignee.indices)
+                else Subscript(Var(m_name), stmt.assignee.indices)
             )
             max_red = dataclasses.replace(
                 expr,
@@ -1887,7 +1901,7 @@ def _lift_semiring_expr(
         )
         return dataclasses.replace(expr, body=new_body)
 
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         lifted_children = tuple(
             _lift_semiring_expr(
                 ch,
@@ -1903,7 +1917,7 @@ def _lift_semiring_expr(
         )
         return Add(lifted_children)
 
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         num = _lift_semiring_expr(
             expr.numerator,
             mode=mode,
@@ -1926,7 +1940,7 @@ def _lift_semiring_expr(
         )
         return Difference((num, Product((-1, den))))
 
-    if isinstance(expr, prim.Sum) and not isinstance(expr, Difference):
+    if isinstance(expr, ADD_TYPES) and not isinstance(expr, Difference):
         lifted_children = [
             _lift_semiring_expr(
                 ch,
@@ -1945,8 +1959,10 @@ def _lift_semiring_expr(
             acc = _log_add_expr(acc, ch, mode)
         return acc
 
-    if isinstance(expr, prim.If):
-        return prim.If(
+    if isinstance(expr, IF_TYPES):
+        from loopty.ir.expr import Select
+
+        return Select(
             expr.condition,
             _lift_semiring_expr(
                 expr.then,
@@ -1970,13 +1986,13 @@ def _lift_semiring_expr(
             ),
         )
 
-    if isinstance(expr, (prim.Subscript, prim.Variable)):
+    if isinstance(expr, (SUBSCRIPT_TYPES, VAR_TYPES)):
         return expr
 
     if isinstance(expr, (int, float, np.floating, np.integer)):
         return _lift_scalar_constant(expr)
 
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = lanky_init_args(expr)
         mapped = tuple(
             _lift_semiring_expr(

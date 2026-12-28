@@ -485,13 +485,18 @@ def _contains_subscript_with_vars(expr: Any, target_vars: set[str]) -> bool:
 
 def _affine_stride(expr: Any, var_name: str) -> tuple[bool, int | None]:
     """Compute linear coefficient of ``var_name`` in ``expr``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        REMAINDER_TYPES,
+        VAR_TYPES,
+    )
 
     if isinstance(expr, int | float | np.number | bool):
         return True, 0
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return (True, 1) if expr.name == var_name else (True, 0)
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         total = 0
         for child in expr.children:
             ok, c = _affine_stride(child, var_name)
@@ -499,7 +504,7 @@ def _affine_stride(expr: Any, var_name: str) -> tuple[bool, int | None]:
                 return False, None
             total += c
         return True, total
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         dep_coeff: int | None = None
         const_scale = 1
         has_sym = False
@@ -518,7 +523,7 @@ def _affine_stride(expr: Any, var_name: str) -> tuple[bool, int | None]:
         if dep_coeff is None:
             return True, 0
         return (False, None) if has_sym else (True, dep_coeff * const_scale)
-    if isinstance(expr, prim.Remainder):
+    if isinstance(expr, REMAINDER_TYPES):
         return (
             (False, None)
             if var_name in _expr_vars(expr.denominator)
@@ -559,9 +564,9 @@ def _check_subscript_stride(
     label: str,
 ) -> tuple[bool, bool, str | None]:
     """Check whether ``sub_node`` has contiguous access along ``target_vars``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
-    if not target_vars or not isinstance(sub_node.aggregate, prim.Variable):
+    if not target_vars or not isinstance(sub_node.aggregate, VAR_TYPES):
         return False, True, None
     arr_name = sub_node.aggregate.name
     arg = arrays.get(arr_name)
@@ -771,10 +776,10 @@ def _analyze_wasm_subkernels(
 ) -> tuple[int, float | None, int, int, int, list[PerfDiagnostic]]:
     """Run Wasm SIMD128 / Relaxed-SIMD static analysis across ``subs``."""
     import loopy as lp
-    import pymbolic.primitives as prim
     from loopy.kernel.data import IlpBaseTag, UnrollTag, VectorizeTag
 
     from loopty.backends.lower import HostLanes
+    from loopty.ir.expr import VAR_TYPES
 
     eff_exactness = _infer_tunit_exactness(t_unit, exactness)
     mem_budget_mb = float(
@@ -857,7 +862,7 @@ def _analyze_wasm_subkernels(
                 target_arr = getattr(insn, "assignee_name", None)
                 a_vars = set().union(*(_expr_vars(s.index) for s in assignee_subs))
                 if any(
-                    isinstance(s.aggregate, prim.Variable)
+                    isinstance(s.aggregate, VAR_TYPES)
                     and s.aggregate.name == target_arr
                     for s in expr_subs
                 ):
@@ -887,7 +892,7 @@ def _analyze_wasm_subkernels(
                 {
                     s.aggregate.name
                     for s in expr_subs
-                    if isinstance(s.aggregate, prim.Variable)
+                    if isinstance(s.aggregate, VAR_TYPES)
                     and s.aggregate.name in arrays
                 }
             )
@@ -1709,9 +1714,10 @@ def _find_dynamic_private_array_indices(
 ) -> tuple[tuple[str, int, int, tuple[str, ...]], ...]:
     """Detect ``__private`` arrays (size > 2) indexed by non-unrolled loop inames."""
     import loopy as lp
-    import pymbolic.primitives as prim
     from loopy.kernel.data import UnrollTag
     from loopy.symbolic import get_dependencies
+
+    from loopty.ir.expr import VAR_TYPES
 
     hits: dict[str, tuple[int, int, set[str]]] = {}
     hmap = dict(hints or {})
@@ -1755,7 +1761,7 @@ def _find_dynamic_private_array_indices(
             ):
                 for node in _collect_subscripts(root):
                     if (
-                        not isinstance(node.aggregate, prim.Variable)
+                        not isinstance(node.aggregate, VAR_TYPES)
                         or node.aggregate.name not in priv_arrays
                     ):
                         continue

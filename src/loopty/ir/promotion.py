@@ -11,7 +11,21 @@ from typing import Any
 
 import numpy as np
 import pymbolic.primitives as prim
-from lanky.terms import Abs, Extremum
+from lanky.ir import (
+    Abs,
+    Add,
+    BitwiseXor,
+    Call,
+    Comparison,
+    Extremum,
+    FloorDiv,
+    LeftShift,
+    Power,
+    Product,
+    Quotient,
+    Remainder,
+    RightShift,
+)
 
 from loopty.ir.contract import (
     CONVERSIONS,
@@ -20,6 +34,32 @@ from loopty.ir.contract import (
     native_storage,
 )
 from loopty.ir.description import fast_init_args as init_args
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+    BitwiseAnd,
+    BitwiseNot,
+    BitwiseOr,
+    Select,
+)
 from loopty.ir.library import library_types
 from loopty.ir.quiet import ignored_warnings
 from loopty.ir.term import Access, ArrType, ExplicitProduct, Reduction, Term, subtracted
@@ -35,6 +75,17 @@ Native = tuple[Any, ...] | None
 
 #: The operator of each arithmetic node, applied to samples.
 _ARITHMETIC: dict[type, Callable[[Any, Any], Any]] = {
+    Add: operator.add,
+    Product: operator.mul,
+    Quotient: operator.truediv,
+    FloorDiv: operator.floordiv,
+    Remainder: operator.mod,
+    Power: operator.pow,
+    BitwiseAnd: operator.and_,
+    BitwiseOr: operator.or_,
+    BitwiseXor: operator.xor,
+    LeftShift: operator.lshift,
+    RightShift: operator.rshift,
     prim.Sum: operator.add,
     prim.Product: operator.mul,
     prim.Quotient: operator.truediv,
@@ -60,7 +111,14 @@ _BITWISE_CALLS: dict[str, tuple[Callable[[Any, Any], Any], str, bool]] = {
 
 #: The operations a choice between two values can be taken outside of.
 _OPERATIONS_ON_CHOICES = (
-    *_ARITHMETIC, prim.Comparison, prim.Call, prim.BitwiseNot, Abs
+    *_ARITHMETIC,
+    Comparison,
+    Call,
+    BitwiseNot,
+    prim.Comparison,
+    prim.Call,
+    prim.BitwiseNot,
+    Abs,
 )
 
 
@@ -137,16 +195,16 @@ def _operands(expr: Any) -> tuple[Any, ...]:
     """The operands of an arithmetic node, in the order both runs take them."""
     if isinstance(
         expr,
-        prim.Sum
-        | prim.Product
-        | prim.BitwiseAnd
-        | prim.BitwiseOr
-        | prim.BitwiseXor,
+        ADD_TYPES
+        | PRODUCT_TYPES
+        | BITWISE_AND_TYPES
+        | BITWISE_OR_TYPES
+        | BITWISE_XOR_TYPES,
     ):
         return tuple(expr.children)
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         return (expr.base, expr.exponent)
-    if isinstance(expr, prim.LeftShift | prim.RightShift):
+    if isinstance(expr, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         return (expr.shiftee, expr.shift)
     return (expr.numerator, expr.denominator)
 
@@ -157,14 +215,14 @@ def _is_zero(expr: Any) -> bool:
     def plain(node: Any) -> bool:
         return isinstance(node, int | float) and not isinstance(node, np.generic)
 
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         return any(map(_is_zero, expr.children)) and all(map(plain, expr.children))
     return plain(expr) and expr == 0
 
 
 def _parts(expr: Any) -> list[Any]:
     """The operands of an operation or a call, without the name of what is called."""
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         return list(expr.parameters)
     out: list[Any] = []
     for part in init_args(expr):
@@ -178,8 +236,8 @@ def _with(expr: Any, choice: Any, value: Any) -> Any:
         return value
     if isinstance(expr, tuple):
         return tuple(_with(part, choice, value) for part in expr)
-    if not isinstance(expr, prim.ExpressionNode) or isinstance(
-        expr, prim.Variable | prim.Subscript | Reduction
+    if not isinstance(expr, EXPR_NODE_TYPES) or isinstance(
+        expr, VAR_TYPES | SUBSCRIPT_TYPES | Reduction
     ):
         return expr
     old = init_args(expr)
@@ -191,7 +249,7 @@ def _with(expr: Any, choice: Any, value: Any) -> Any:
 
 def closed_constant(expr: Any) -> bool:
     """Whether ``expr`` calls :mod:`loopty.math` of numbers alone, all the way down."""
-    if not isinstance(expr, prim.Call):
+    if not isinstance(expr, CALL_TYPES):
         return False
 
     def closed(node: Any) -> bool:
@@ -199,15 +257,15 @@ def closed_constant(expr: Any) -> bool:
             return False
         if isinstance(node, int | float):
             return True
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             return (
-                isinstance(node.function, prim.Variable)
+                isinstance(node.function, VAR_TYPES)
                 and node.function.name in _MATH
                 and all(closed(parameter) for parameter in node.parameters)
             )
-        if isinstance(node, prim.Sum | prim.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             return all(closed(child) for child in node.children)
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             return closed(node.numerator) and closed(node.denominator)
         return False
 
@@ -273,7 +331,7 @@ def _literal_total(expr: Any) -> int:
     """The magnitude of the integer literals of a sum, the sums in it included."""
     if _integer_literal(expr):
         return abs(int(expr))
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return sum(_literal_total(child) for child in expr.children)
     return 0
 
@@ -286,7 +344,7 @@ def _large_literals(expr: Any) -> bool:
 def _negation(expr: Any) -> bool:
     """Whether a product is a negation, ``-i``, which pymbolic builds as ``-1 * i``."""
     return (
-        isinstance(expr, prim.Product)
+        isinstance(expr, PRODUCT_TYPES)
         and not isinstance(expr, ExplicitProduct)
         and len(expr.children) == 2
         and any(_integer_literal(child) and child == -1 for child in expr.children)
@@ -296,7 +354,7 @@ def _negation(expr: Any) -> bool:
 def _subtrahend(expr: Any) -> Any:
     """``x`` of ``-1 * x``, which pymbolic builds ``-x`` and ``a - x`` with."""
     if (
-        isinstance(expr, prim.Product)
+        isinstance(expr, PRODUCT_TYPES)
         and not isinstance(expr, ExplicitProduct)
         and len(expr.children) == 2
     ):
@@ -732,7 +790,7 @@ class Promotion:
 
     def index_sum(self, expr: Any) -> bool:
         """Whether ``expr`` is a sum the plan leaves in 32 bits as index arithmetic."""
-        if not isinstance(expr, prim.Sum):
+        if not isinstance(expr, ADD_TYPES):
             return False
         steps = self.steps(expr)
         return bool(steps) and all(
@@ -762,12 +820,12 @@ class Promotion:
 
     def _depends_on_choice(self, expr: Any, native: Native) -> bool:
         """Whether numpy's type for an operation depends on a choice in its operands."""
-        if isinstance(expr, prim.Comparison):
+        if isinstance(expr, COMPARISON_TYPES):
             sums = _apply(
                 operator.add, self.types(expr.left)[0], self.types(expr.right)[0]
             )
             return _mixed(sums)
-        if isinstance(expr, prim.Call):
+        if isinstance(expr, CALL_TYPES):
             return _mixed(native) and getattr(expr.function, "name", None) != "abs"
         if not isinstance(expr, tuple(_ARITHMETIC)):
             return False
@@ -780,7 +838,7 @@ class Promotion:
     def _holds_choice(self, expr: Any) -> bool:
         """Whether an operation is on a value that a condition chooses."""
         if not isinstance(expr, _OPERATIONS_ON_CHOICES):
-            return isinstance(expr, prim.If)
+            return isinstance(expr, IF_TYPES)
         if id(expr) not in self._choosing:
             self._seen.append(expr)
             self._choosing[id(expr)] = any(map(self._holds_choice, _parts(expr)))
@@ -807,7 +865,7 @@ class Promotion:
             formulas += 1
             if formulas > MAX_CHOICES:
                 raise _TooManyChoices
-            return prim.If(
+            return Select(
                 choice.condition,
                 settled(_with(node, choice, choice.then)),
                 settled(_with(node, choice, choice.else_)),
@@ -820,7 +878,7 @@ class Promotion:
 
     def _first_choice(self, expr: Any) -> Any:
         """A choice in an operation between values of two types, or ``None``."""
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             native = self.types(expr)[0]
             return expr if native is not None and len(native) > 1 else None
         if not isinstance(expr, _OPERATIONS_ON_CHOICES):
@@ -874,11 +932,11 @@ class Promotion:
     def _compute(self, expr: Any) -> tuple[Native, np.dtype | None]:
         if isinstance(expr, Access):
             return self._element(expr.array)
-        if isinstance(expr, prim.Subscript):
-            if isinstance(expr.aggregate, prim.Variable):
+        if isinstance(expr, SUBSCRIPT_TYPES):
+            if isinstance(expr.aggregate, VAR_TYPES):
                 return self._element(expr.aggregate.name)
             return None, None
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             return self._variable(expr.name)
         if isinstance(expr, Reduction):
             return self._summed(expr, expr.body)
@@ -893,23 +951,23 @@ class Promotion:
         for kind, function in _ARITHMETIC.items():
             if isinstance(expr, kind):
                 return self._arithmetic(expr, function)
-        if isinstance(expr, prim.Comparison):
+        if isinstance(expr, COMPARISON_TYPES):
             return self._comparison(expr)
-        if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(expr, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
             function = (
-                operator.and_ if isinstance(expr, prim.LogicalAnd) else operator.or_
+                operator.and_ if isinstance(expr, LOGICAL_AND_TYPES) else operator.or_
             )
             natives = [self.types(child)[0] for child in expr.children]
             native = natives[0]
             for other in natives[1:]:
                 native = _apply(function, native, other)
             return native, np.dtype(np.bool_)
-        if isinstance(expr, prim.LogicalNot):
+        if isinstance(expr, LOGICAL_NOT_TYPES):
             native = _apply(operator.invert, self.types(expr.child)[0])
             return native, np.dtype(np.bool_)
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             return self._choices((expr.then, expr.else_))
-        if isinstance(expr, prim.Call):
+        if isinstance(expr, CALL_TYPES):
             return self._call(expr)
         return None, None
 
@@ -999,7 +1057,7 @@ class Promotion:
     def _chosen(self, expr: Any) -> list[Any]:
         """The values one term of a sum can be, each of them of one type."""
         expr = self._outside.get(id(expr)) or expr
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             return [*self._chosen(expr.then), *self._chosen(expr.else_)]
         if isinstance(expr, Extremum):
             return [value for part in expr.arguments for value in self._chosen(part)]
@@ -1014,20 +1072,20 @@ class Promotion:
         self, expr: Any, function: Callable[[Any, Any], Any]
     ) -> tuple[Native, np.dtype | None]:
         operands = _operands(expr)
-        if isinstance(expr, prim.Power):
+        if isinstance(expr, POWER_TYPES):
             kind = "power"
-        elif isinstance(expr, prim.Sum):
+        elif isinstance(expr, ADD_TYPES):
             kind = "growing" if _large_literals(expr) else "sum"
         elif _negation(expr):
             kind = "sum"
-        elif isinstance(expr, prim.Product | prim.LeftShift):
+        elif isinstance(expr, PRODUCT_TYPES | LEFT_SHIFT_TYPES):
             kind = "growing"
         else:
             kind = "bounded"
         helper = isinstance(
             expr,
-            prim.FloorDiv | prim.Remainder | prim.LeftShift | prim.RightShift
-            | prim.Power,
+            FLOORDIV_TYPES | REMAINDER_TYPES | LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES
+            | POWER_TYPES,
         )
         accumulated = self.types(operands[0])
         literal = _literal_of(operands[0])
@@ -1048,7 +1106,7 @@ class Promotion:
                 # pymbolic builds -u as -1 * u, which numpy refuses of an
                 native = _apply(operator.neg, right[0])
             step = _plan(accumulated, right, native, native, kind, helper, literals)
-            if isinstance(expr, prim.Quotient):
+            if isinstance(expr, QUOTIENT_TYPES):
                 step = _single_quotient(step, literals)
             steps.append(step)
             accumulated = (step.native, step.compiled)
@@ -1136,7 +1194,7 @@ class Promotion:
     def _call(self, expr: prim.Call) -> tuple[Native, np.dtype | None]:
         """A library function, by the numpy function the interpreter calls."""
         function = expr.function
-        name = function.name if isinstance(function, prim.Variable) else None
+        name = function.name if isinstance(function, VAR_TYPES) else None
         if closed_constant(expr):
             native, _compiled = self._call_typed(expr, name)
             if native and all(_kind(sample)[0].kind == "f" for sample in native):
@@ -1251,11 +1309,11 @@ def roundings_to_half(
                 found.add("each partial sum")
             visit(node.body, stored and node.op in ("max", "min"))
             visit(node.clause, False)
-        elif isinstance(node, prim.If):
+        elif isinstance(node, IF_TYPES):
             visit(node.condition, False)
             visit(node.then, stored)
             visit(node.else_, stored)
-        elif isinstance(node, prim.Call):
+        elif isinstance(node, CALL_TYPES):
             chooses = getattr(node.function, "name", None) in _CHOICES
             if not chooses and not stored and is_half(node):
                 found.add("each intermediate result")
@@ -1265,18 +1323,18 @@ def roundings_to_half(
             visit(_subtrahend(node), stored)
         elif isinstance(node, tuple(_ARITHMETIC)):
             operands = _operands(node)
-            if isinstance(node, prim.Sum):
+            if isinstance(node, ADD_TYPES):
                 operands = [each for each in operands if not _is_number(each, 0)]
             if is_half(node) and len(operands) > (2 if stored else 1):
                 found.add(
                     "each product"
-                    if isinstance(node, prim.Product)
+                    if isinstance(node, PRODUCT_TYPES)
                     else "each intermediate result"
                 )
             for operand in operands:
                 visit(operand, False)
-        elif isinstance(node, prim.ExpressionNode) and not isinstance(
-            node, prim.Subscript | Access
+        elif isinstance(node, EXPR_NODE_TYPES) and not isinstance(
+            node, SUBSCRIPT_TYPES | Access
         ):
             for part in init_args(node):
                 visit(part, False)

@@ -17,6 +17,22 @@ from lanky.terms import (
     structurally_equal,
 )
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    FLOORDIV_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
+
 try:
     from lanky.terms import Dim as _DIM_TYPE
 except ImportError:  # lanky < 0.8.0
@@ -28,6 +44,13 @@ from loopty.ir.bytecode import (
 )
 from loopty.ir.description import fast_init_args as init_args
 from loopty.ir.domain import Union
+from loopty.ir.expr import (
+    BITWISE_XOR_TYPES,
+    EXPR_NODE_TYPES,
+    LEFT_SHIFT_TYPES,
+    RIGHT_SHIFT_TYPES,
+    BitwiseOr,
+)
 from loopty.ir.flow import (
     NonAffine,
     expr_text,
@@ -119,7 +142,7 @@ class SymDom:
         """The same fiber, with every outside row represented by -1."""
         prefix = []
         for axis, index in enumerate(self.prefix):
-            if isinstance(index, prim.Subscript):
+            if isinstance(index, SUBSCRIPT_TYPES):
                 table = self.array.tracer.reflections
                 extent = self.array.axis_bound(axis, self.prefix)
                 name = table.symbol(FiberSelector.at(index, extent))
@@ -481,9 +504,9 @@ class SymArr:
         size = self.type.axes[axis]
         if not self.type.ragged[axis]:
             return size
-        counts = size.name if isinstance(size, prim.Variable) else str(size)
+        counts = size.name if isinstance(size, VAR_TYPES) else str(size)
         row = prefix[axis - 1] if axis >= 1 and len(prefix) >= axis else 0
-        return prim.Subscript(Var(counts), row)
+        return Subscript(Var(counts), row)
 
     @property
     def dom(self) -> SymDom:
@@ -510,8 +533,8 @@ class SymArr:
                     f"the union {domain} has {len(domain.pieces)} pieces"
                 )
             return
-        if isinstance(index, prim.Subscript) and isinstance(
-            index.aggregate, prim.Variable
+        if isinstance(index, SUBSCRIPT_TYPES) and isinstance(
+            index.aggregate, VAR_TYPES
         ):
             from loopty.ir.contract import compiled_storage, truth_sort
 
@@ -637,7 +660,7 @@ class SymArr:
         if op in ("min", "max"):
             expr: Any = Extremum(op, (cell, value))
         elif op == "or":
-            expr = prim.BitwiseOr((cell, value))
+            expr = BitwiseOr((cell, value))
         else:
             raise TraceError(f"unknown atomic operation {op!r}")
         self._store(indices, expr, where, frame_statement_text(frame))
@@ -752,7 +775,7 @@ class SymArr:
 
         if not truth_sort(self.type.dtype):
             return
-        judged = prim.ExpressionNode | int | float | complex | np.generic
+        judged = EXPR_NODE_TYPES | int | float | complex | np.generic
         if not isinstance(value, judged):
             # A whole array, a container: refused for what it is elsewhere.
             return
@@ -1002,22 +1025,22 @@ def _truth_valued(value: Any, params: Mapping[str, Any]) -> bool:
 
     if isinstance(value, bool | np.bool_):
         return True
-    if isinstance(value, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(value, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         return all(_truth_valued(child, params) for child in value.children)
-    if isinstance(value, prim.LogicalNot):
+    if isinstance(value, LOGICAL_NOT_TYPES):
         return _truth_valued(value.child, params)
-    if isinstance(value, prim.Comparison | PropositionMixin):
+    if isinstance(value, COMPARISON_TYPES | PropositionMixin):
         return True
     if (
-        isinstance(value, prim.Call)
-        and isinstance(value.function, prim.Variable)
+        isinstance(value, CALL_TYPES)
+        and isinstance(value.function, VAR_TYPES)
         and value.function.name == "isfinite"
     ):
         return True
-    if isinstance(value, prim.Subscript) and isinstance(value.aggregate, prim.Variable):
+    if isinstance(value, SUBSCRIPT_TYPES) and isinstance(value.aggregate, VAR_TYPES):
         typ = params.get(value.aggregate.name)
         return isinstance(typ, ArrType) and _holds_truth(typ.dtype)
-    if isinstance(value, prim.Variable):
+    if isinstance(value, VAR_TYPES):
         sort = params.get(value.name)
         return sort is not None and not isinstance(sort, ArrType) and _holds_truth(sort)
     return False
@@ -1025,9 +1048,9 @@ def _truth_valued(value: Any, params: Mapping[str, Any]) -> bool:
 
 def _untruthful_operand(value: Any, params: Mapping[str, Any]) -> Any:
     """The first operand of a connective that is not a truth value, or ``None``."""
-    if isinstance(value, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(value, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         children: tuple[Any, ...] = tuple(value.children)
-    elif isinstance(value, prim.LogicalNot):
+    elif isinstance(value, LOGICAL_NOT_TYPES):
         children = (value.child,)
     else:
         return None
@@ -1041,13 +1064,13 @@ def _untruthful_operand(value: Any, params: Mapping[str, Any]) -> Any:
 
 def _connectives(expr: Any) -> Iterator[Any]:
     """Every ``and``, ``or`` and ``not`` in an expression, outermost first."""
-    if isinstance(expr, prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot):
+    if isinstance(expr, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES | LOGICAL_NOT_TYPES):
         yield expr
     if isinstance(expr, Reduction):
         yield from _connectives(expr.body)
     elif isinstance(expr, Access):
         yield from _connectives(expr.indices)
-    elif isinstance(expr, prim.ExpressionNode):
+    elif isinstance(expr, EXPR_NODE_TYPES):
         for arg in init_args(expr):
             yield from _connectives(arg)
     elif isinstance(expr, tuple | list):
@@ -1063,12 +1086,12 @@ def _numpy_valued(expr: Any, params: Mapping[str, Any]) -> bool:
         return True
     if isinstance(expr, Access):
         return isinstance(params.get(expr.array), ArrType)
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         aggregate = expr.aggregate
-        return isinstance(aggregate, prim.Variable) and isinstance(
+        return isinstance(aggregate, VAR_TYPES) and isinstance(
             params.get(aggregate.name), ArrType
         )
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         sort = params.get(expr.name)
         return (
             sort is not None
@@ -1077,18 +1100,22 @@ def _numpy_valued(expr: Any, params: Mapping[str, Any]) -> bool:
         )
     if isinstance(
         expr,
-        prim.Sum | prim.Product | prim.BitwiseXor | prim.LogicalAnd | prim.LogicalOr,
+        ADD_TYPES
+        | PRODUCT_TYPES
+        | BITWISE_XOR_TYPES
+        | LOGICAL_AND_TYPES
+        | LOGICAL_OR_TYPES,
     ):
         operands: tuple[Any, ...] = tuple(expr.children)
-    elif isinstance(expr, prim.Quotient | prim.FloorDiv | prim.Remainder):
+    elif isinstance(expr, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
         operands = (expr.numerator, expr.denominator)
-    elif isinstance(expr, prim.Power):
+    elif isinstance(expr, POWER_TYPES):
         operands = (expr.base, expr.exponent)
-    elif isinstance(expr, prim.LeftShift | prim.RightShift):
+    elif isinstance(expr, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         operands = (expr.shiftee, expr.shift)
-    elif isinstance(expr, prim.Comparison):
+    elif isinstance(expr, COMPARISON_TYPES):
         operands = (expr.left, expr.right)
-    elif isinstance(expr, prim.LogicalNot):
+    elif isinstance(expr, LOGICAL_NOT_TYPES):
         operands = (expr.child,)
     else:
         return False
@@ -1097,7 +1124,7 @@ def _numpy_valued(expr: Any, params: Mapping[str, Any]) -> bool:
 
 def _python_nots(expr: Any, params: Mapping[str, Any], truth: bool) -> Iterator[Any]:
     """Every ``~`` of a Python bool whose integer the native run computes with."""
-    if isinstance(expr, prim.LogicalNot):
+    if isinstance(expr, LOGICAL_NOT_TYPES):
         child = expr.child
         if (
             not truth
@@ -1106,14 +1133,14 @@ def _python_nots(expr: Any, params: Mapping[str, Any], truth: bool) -> Iterator[
         ):
             yield expr
         yield from _python_nots(child, params, truth)
-    elif isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+    elif isinstance(expr, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         for child in expr.children:
             yield from _python_nots(child, params, truth)
     elif isinstance(expr, Reduction):
         yield from _python_nots(expr.body, params, False)
     elif isinstance(expr, Access):
         yield from _python_nots(expr.indices, params, False)
-    elif isinstance(expr, prim.ExpressionNode):
+    elif isinstance(expr, EXPR_NODE_TYPES):
         for arg in init_args(expr):
             yield from _python_nots(arg, params, False)
     elif isinstance(expr, tuple | list):
@@ -1147,7 +1174,7 @@ def _refuse_bitwise(
     for node in _python_nots(expr, params, truth):
         child = node.child
         complement = "'i <= 0' for '~(i > 0)'"
-        if isinstance(child, prim.Comparison) and child.operator in _COMPLEMENT:
+        if isinstance(child, COMPARISON_TYPES) and child.operator in _COMPLEMENT:
             spelled = (
                 f"{_shown(child.left)} {_COMPLEMENT[child.operator]} "
                 f"{_shown(child.right)}"
@@ -1167,7 +1194,11 @@ def _refuse_bitwise(
 #: The bitwise operations, as written. A node is pymbolic's, or lanky's
 #: subclass of it, which lanky builds so that a comparison of one is a
 #: proposition.
-_BITWISE = {prim.BitwiseXor: "^", prim.LeftShift: "<<", prim.RightShift: ">>"}
+_BITWISE: dict[Any, str] = {
+    BITWISE_XOR_TYPES: "^",
+    LEFT_SHIFT_TYPES: "<<",
+    RIGHT_SHIFT_TYPES: ">>",
+}
 
 
 def _bitwise_symbol(node: Any) -> str:
@@ -1201,7 +1232,7 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
     promotion = Promotion.of_sorts(params)
     differences: set[int] = set()
     for node in _nodes(expr):
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             _refuse_truth_sum(node, promotion, where)
             _refuse_subtracted_truth(node, where)
             differences.update(
@@ -1209,21 +1240,21 @@ def _refuse_arithmetic(expr: Any, params: Mapping[str, Any], where: str) -> None
                 for position, child in enumerate(node.children)
                 if subtracted(node, position)
             )
-        elif isinstance(node, prim.Product):
+        elif isinstance(node, PRODUCT_TYPES):
             if id(node) not in differences:
                 _refuse_truth_negation(node, promotion, where)
-        elif isinstance(node, prim.Power):
+        elif isinstance(node, POWER_TYPES):
             _refuse_negative_power(node, promotion, where)
         elif isinstance(node, tuple(_BITWISE)):
             _refuse_bitwise_of_reals(node, promotion, where)
             _refuse_bitwise_of_mixed_signs(node, promotion, where)
             _refuse_python_shift(node, promotion, where)
-        elif isinstance(node, prim.FloorDiv | prim.Remainder):
+        elif isinstance(node, FLOORDIV_TYPES | REMAINDER_TYPES):
             _refuse_complex_division(node, promotion, where)
             _refuse_division_by_zero(node, promotion, where)
-        elif isinstance(node, prim.Quotient):
+        elif isinstance(node, QUOTIENT_TYPES):
             _refuse_division_by_zero(node, promotion, where)
-        elif isinstance(node, prim.Call):
+        elif isinstance(node, CALL_TYPES):
             _refuse_math_domain(node, promotion, where)
             _refuse_cast_sorts(node, promotion, where)
             _refuse_integer_power_sorts(node, promotion, where)
@@ -1238,7 +1269,7 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
     from loopty.math import _PUBLIC_NAME
 
     function = node.function
-    if not isinstance(function, prim.Variable) or function.name not in MATH_FUNCTIONS:
+    if not isinstance(function, VAR_TYPES) or function.name not in MATH_FUNCTIONS:
         return
     if len(node.parameters) not in (1, 2):
         return
@@ -1329,12 +1360,14 @@ def _refuse_math_domain(node: prim.Call, promotion: Any, where: str) -> None:
                     f"exp2(real({operand})) for its real part"
                 )
     if function.name == "pow" and len(node.parameters) == 2:
-        _refuse_negative_power(prim.Power(*node.parameters), promotion, where)
+        from lanky.ir import Power
+
+        _refuse_negative_power(Power(*node.parameters), promotion, where)
     result = _one_dtype(promotion.types(node)[0])
     if result is None or result.kind != "f" or result.itemsize > 2:
         return
     scaled = [
-        f"1.0 * ({s})" if isinstance(p, prim.Sum) else f"1.0 * {s}"
+        f"1.0 * ({s})" if isinstance(p, ADD_TYPES) else f"1.0 * {s}"
         for s, p in zip(operands, node.parameters, strict=True)
     ]
     types = " and ".join(_a(dtype) for dtype in operand_types)
@@ -1367,7 +1400,7 @@ def _refuse_integer_power_sorts(node: prim.Call, promotion: Any, where: str) -> 
     from loopty.ir.promotion import _one_dtype
 
     function = node.function
-    if not isinstance(function, prim.Variable) or function.name != "ipow":
+    if not isinstance(function, VAR_TYPES) or function.name != "ipow":
         return
     if len(node.parameters) != 2:
         return
@@ -1402,7 +1435,7 @@ def _a(dtype: Any) -> str:
 def _negated(expr: Any) -> Any:
     """``t`` of ``-1 * t``, which pymbolic builds ``-t`` as; ``None`` otherwise."""
     if (
-        isinstance(expr, prim.Product)
+        isinstance(expr, PRODUCT_TYPES)
         and not isinstance(expr, ExplicitProduct)
         and len(expr.children) == 2
     ):
@@ -1487,7 +1520,7 @@ def _refuse_truth_negation(node: prim.Product, promotion: Any, where: str) -> No
 
 def _refuse_bitwise_of_mixed_signs(node: Any, promotion: Any, where: str) -> None:
     """Refuse ``^``, ``<<`` or ``>>`` of a ``uint64`` and a signed integer."""
-    if isinstance(node, prim.BitwiseXor):
+    if isinstance(node, BITWISE_XOR_TYPES):
         operands: tuple[Any, ...] = tuple(node.children)
     else:
         operands = (node.shiftee, node.shift)
@@ -1520,13 +1553,13 @@ def _refuse_unheld_literal(node: Any, promotion: Any, where: str) -> None:
     """Refuse an integer literal beside a numpy integer that does not hold it."""
     from loopty.ir.promotion import _literal_of, _untyped
 
-    if isinstance(node, prim.Sum | prim.Product | prim.BitwiseXor):
+    if isinstance(node, ADD_TYPES | PRODUCT_TYPES | BITWISE_XOR_TYPES):
         operands: tuple[Any, ...] = tuple(node.children)
-    elif isinstance(node, prim.Power):
+    elif isinstance(node, POWER_TYPES):
         operands = (node.base, node.exponent)
-    elif isinstance(node, prim.LeftShift | prim.RightShift):
+    elif isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         operands = (node.shiftee, node.shift)
-    elif isinstance(node, prim.FloorDiv | prim.Remainder):
+    elif isinstance(node, FLOORDIV_TYPES | REMAINDER_TYPES):
         operands = (node.numerator, node.denominator)
     else:
         return
@@ -1553,7 +1586,7 @@ def _refuse_unheld_literal(node: Any, promotion: Any, where: str) -> None:
                 continue
             other = ""
             if (
-                isinstance(node, prim.Sum)
+                isinstance(node, ADD_TYPES)
                 and not first
                 and not minus
                 and value < 0
@@ -1561,7 +1594,7 @@ def _refuse_unheld_literal(node: Any, promotion: Any, where: str) -> None:
             ):
                 # u[i] + -1, whose difference numpy computes in u's type.
                 left = _written(node.children[0])
-                if isinstance(node.children[0], prim.Sum):
+                if isinstance(node.children[0], ADD_TYPES):
                     left = f"({left})"
                 other = (
                     f", or subtract it, '{left} - {-value}', which numpy "
@@ -1648,19 +1681,19 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
     from loopty.ir.promotion import _untyped
 
     def operands(node: Any) -> tuple[Any, ...] | None:
-        if isinstance(node, prim.Sum | prim.Product | prim.BitwiseXor):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES | BITWISE_XOR_TYPES):
             return tuple(node.children)
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             return (node.base, node.exponent)
-        if isinstance(node, prim.LeftShift | prim.RightShift):
+        if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
             return (node.shiftee, node.shift)
-        if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             return (node.numerator, node.denominator)
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             return (node.left, node.right)
         if (
-            isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
+            isinstance(node, CALL_TYPES)
+            and isinstance(node.function, VAR_TYPES)
             and node.function.name
             in ("bit_and", "bit_or", "bit_xor", "lshift", "rshift")
             and len(node.parameters) == 2
@@ -1706,7 +1739,7 @@ def _refuse_untyped_literals(expr: Any, promotion: Any, where: str) -> None:
             visit(node.body)
         elif isinstance(node, Access):
             visit(tuple(node.indices))
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):
@@ -1724,7 +1757,7 @@ def _refuse_negative_power(node: prim.Power, promotion: Any, where: str) -> None
     if exponent >= 0 or not _numpy_integer(promotion.types(node.base)[0]):
         return
     base = _shown(node.base)
-    if not isinstance(node.base, prim.Variable | prim.Subscript | Access):
+    if not isinstance(node.base, VAR_TYPES | SUBSCRIPT_TYPES | Access):
         base = f"({base})"
     power = base if exponent == -1 else f"{base} ** {-exponent}"
     raise TraceError(
@@ -1739,7 +1772,7 @@ def _refuse_negative_power(node: prim.Power, promotion: Any, where: str) -> None
 
 def _refuse_bitwise_of_reals(node: Any, promotion: Any, where: str) -> None:
     """Refuse ``^``, ``<<`` or ``>>`` of a real; see :func:`_refuse_arithmetic`."""
-    if isinstance(node, prim.BitwiseXor):
+    if isinstance(node, BITWISE_XOR_TYPES):
         operands: tuple[Any, ...] = tuple(node.children)
     else:
         operands = (node.shiftee, node.shift)
@@ -1763,12 +1796,12 @@ def _refuse_bitwise_of_reals(node: Any, promotion: Any, where: str) -> None:
 
 def _refuse_python_shift(node: Any, promotion: Any, where: str) -> None:
     """Refuse a shift of a Python int that Python computes and C cannot."""
-    if isinstance(node, prim.BitwiseXor):
+    if isinstance(node, BITWISE_XOR_TYPES):
         return
     shift = node.shift
     if not isinstance(shift, int) or isinstance(shift, bool):
         return
-    past = isinstance(node, prim.LeftShift) and shift >= _SHIFT_WIDTH
+    past = isinstance(node, LEFT_SHIFT_TYPES) and shift >= _SHIFT_WIDTH
     if shift >= 0 and not past:
         return
     native = promotion.types(node.shiftee)[0]
@@ -1777,7 +1810,7 @@ def _refuse_python_shift(node: Any, promotion: Any, where: str) -> None:
     symbol = _bitwise_symbol(node)
     opposite = ">>" if symbol == "<<" else "<<"
     shiftee = _shown(node.shiftee)
-    if not isinstance(node.shiftee, prim.Variable):
+    if not isinstance(node.shiftee, VAR_TYPES):
         shiftee = f"({shiftee})"
     if past:
         raise TraceError(
@@ -1811,9 +1844,9 @@ def _refuse_division_by_zero(node: Any, promotion: Any, where: str) -> None:
     native = promotion.types(node.numerator)[0]
     if not native or any(isinstance(sample, np.generic) for sample in native):
         return
-    if isinstance(node, prim.FloorDiv):
+    if isinstance(node, FLOORDIV_TYPES):
         symbol = "//"
-    elif isinstance(node, prim.Remainder):
+    elif isinstance(node, REMAINDER_TYPES):
         symbol = "%"
     else:
         symbol = "/"
@@ -1829,7 +1862,7 @@ def _refuse_division_by_zero(node: Any, promotion: Any, where: str) -> None:
 
 def _refuse_complex_division(node: Any, promotion: Any, where: str) -> None:
     """Refuse ``//`` or ``%`` of a complex value; see :func:`_refuse_arithmetic`."""
-    symbol = "//" if isinstance(node, prim.FloorDiv) else "%"
+    symbol = "//" if isinstance(node, FLOORDIV_TYPES) else "%"
     for operand in (node.numerator, node.denominator):
         native, compiled = promotion.types(operand)
         if native:

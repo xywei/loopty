@@ -16,6 +16,12 @@ from loopy.symbolic import Reduction
 
 from loopty import Schedule
 from loopty.backends.executor import emit_code
+from loopty.ir.expr import (
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.schedule.recipes._common import c_float_hex, check_int, is_dense_arr
 from loopty.verify.named import as_isl_set
 
@@ -135,7 +141,7 @@ def _inspect(schedule, i, j):
         not isinstance(insn, lp.Assignment)
         or insn.predicates
         or insn.atomicity
-        or not isinstance(insn.assignee, p.Subscript)
+        or not isinstance(insn.assignee, SUBSCRIPT_TYPES)
         or insn.assignee.index_tuple != (p.Variable(i), p.Variable(j))
         or insn.within_inames != {i, j}
         or not isinstance(insn.expression, Reduction)
@@ -169,7 +175,7 @@ def _inspect(schedule, i, j):
 
     out = insn.assignee.aggregate.name
     shape = lambda name: tuple(  # noqa: E731
-        sizes.get(d.name) if isinstance(d, p.Variable) else d
+        sizes.get(d.name) if isinstance(d, VAR_TYPES) else d
         for d in entry.arg_dict[name].shape
     )
     if shape(out) != (m, n):
@@ -177,12 +183,12 @@ def _inspect(schedule, i, j):
     strips = set()
 
     def emit(x):
-        if isinstance(x, p.Sum | p.Product):
-            op = " + " if isinstance(x, p.Sum) else " * "
+        if isinstance(x, ADD_TYPES | PRODUCT_TYPES):
+            op = " + " if isinstance(x, ADD_TYPES) else " * "
             return "(" + op.join(map(emit, x.children)) + ")"
-        if isinstance(x, p.Subscript):
+        if isinstance(x, SUBSCRIPT_TYPES):
             name = x.aggregate.name
-            if not all(isinstance(d, p.Variable) for d in x.index_tuple):
+            if not all(isinstance(d, VAR_TYPES) for d in x.index_tuple):
                 raise ValueError("expected direct axis names as indices")
             indices = tuple(d.name for d in x.index_tuple)
             if (

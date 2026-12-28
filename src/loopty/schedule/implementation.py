@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from lanky.prelude import Real
 
@@ -19,6 +18,12 @@ from loopty.verify.tolerance import TOLERANCE, element_class
 
 if TYPE_CHECKING:
     from loopty.schedule import Schedule
+from loopty.ir.expr import (
+    IF_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    SUBSCRIPT_TYPES,
+)
 
 
 class IllegalImplementation(ValueError):
@@ -38,7 +43,7 @@ class ImplementationRows:
 
 
 def _read(node: Any) -> str | None:
-    if isinstance(node, prim.Subscript):
+    if isinstance(node, SUBSCRIPT_TYPES):
         return getattr(node.aggregate, "name", None)
     if isinstance(node, Access):
         return node.array
@@ -91,7 +96,7 @@ def implement(
                 )
 
     if any(
-        isinstance(node, (Reduction, prim.If, prim.LogicalAnd, prim.LogicalOr))
+        isinstance(node, (Reduction, IF_TYPES, LOGICAL_AND_TYPES, LOGICAL_OR_TYPES))
         for node in _nodes(stmt.expr)
     ):
         raise IllegalImplementation(
@@ -109,9 +114,9 @@ def implement(
         selected = targets[0]
         # Library agreement permits rounding. Never let it affect an address.
         for node in _nodes(stmt.expr):
-            if isinstance(node, (prim.Subscript, Access)):
+            if isinstance(node, (SUBSCRIPT_TYPES, Access)):
                 indices = (
-                    node.index if isinstance(node, prim.Subscript) else node.indices
+                    node.index if isinstance(node, SUBSCRIPT_TYPES) else node.indices
                 )
                 if any(item is selected for item in _nodes(indices)):
                     raise IllegalImplementation(f"{text}: cannot implement an index")
@@ -123,7 +128,7 @@ def implement(
         reads = {
             structural_key(node): node
             for node in _nodes(selected)
-            if isinstance(node, prim.Subscript) and _read(node) == name
+            if isinstance(node, SUBSCRIPT_TYPES) and _read(node) == name
         }
         if len(reads) != 1:
             raise IllegalImplementation(

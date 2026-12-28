@@ -29,6 +29,32 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import pymbolic.primitives as prim
+from lanky.ir import Term as LankyTerm
+from lanky.ir import Var as LankyVar
+from lanky.visitor import children as lanky_children
+from lanky.visitor import rebuild as lanky_rebuild
+
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_NOT_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_BASE_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = [
     "ExprFolder",
@@ -52,19 +78,39 @@ def _is_term_node(node: Any, name: str) -> bool:
     return cls.__name__ == name and cls.__module__ == "loopty.ir.term"
 
 
+_DISPATCH_ALIASES: dict[tuple[str, str], str] = {
+    ("lanky.terms", "Add"): "visit_Sum",
+    ("lanky.terms", "Var"): "visit_Variable",
+    ("loopty.ir.expr", "Select"): "visit_If",
+    ("pymbolic.primitives", "Variable"): "visit_Var",
+    ("pymbolic.primitives", "Sum"): "visit_Add",
+    ("pymbolic.primitives", "If"): "visit_Select",
+}
+
+
 def _dispatch_names(node_cls: type[Any]) -> tuple[str, ...]:
     """Candidate ``visit_*`` method names along ``node_cls.__mro__``."""
     names: list[str] = []
+    aliases: list[str] = []
     for base in node_cls.__mro__:
         if base is object:
             continue
-        # Disambiguate loopty.ir.term.Call from pymbolic/lanky Call.
+        # Disambiguate loopty.ir.term.Call from pymbolic/lanky Call, and
+        # lanky.terms.Term from loopty.ir.term.Term.
         if base.__name__ == "Call" and base.__module__ == "loopty.ir.term":
             method = "visit_KernelCall"
+        elif base.__name__ == "Term" and base.__module__ == "lanky.terms":
+            method = "visit_LankyTerm"
         else:
             method = f"visit_{base.__name__}"
         if method not in names:
             names.append(method)
+        alias = _DISPATCH_ALIASES.get((base.__module__, base.__name__))
+        if alias is not None and alias not in aliases:
+            aliases.append(alias)
+    for alias in aliases:
+        if alias not in names:
+            names.append(alias)
     return tuple(names)
 
 
@@ -103,7 +149,7 @@ class _DispatchMixin:
 
 def iter_expr_children(node: Any) -> tuple[Any, ...]:
     """Return the direct child subexpressions of an expression / IR node."""
-    if _is_leaf_scalar(node) or isinstance(node, prim.Variable):
+    if _is_leaf_scalar(node) or isinstance(node, VAR_TYPES):
         return ()
 
     if isinstance(node, tuple | list):
@@ -117,7 +163,10 @@ def iter_expr_children(node: Any) -> tuple[Any, ...]:
             return (node.body, node.clause)
         return (node.body,)
 
-    if isinstance(node, prim.Subscript):
+    if isinstance(node, LankyTerm):
+        return lanky_children(node)
+
+    if isinstance(node, SUBSCRIPT_TYPES):
         idx = node.index
         if isinstance(idx, tuple):
             return (node.aggregate, *idx)
@@ -130,40 +179,40 @@ def iter_expr_children(node: Any) -> tuple[Any, ...]:
             *node.kw_parameters.values(),
         )
 
-    if isinstance(node, prim.Call):
+    if isinstance(node, CALL_TYPES):
         return (node.function, *node.parameters)
 
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return (node.condition, node.then, node.else_)
 
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return (node.left, node.right)
 
     if isinstance(
         node,
-        prim.Sum
-        | prim.Product
+        ADD_TYPES
+        | PRODUCT_TYPES
         | prim.Min
         | prim.Max
-        | prim.LogicalAnd
-        | prim.LogicalOr
-        | prim.BitwiseAnd
-        | prim.BitwiseOr
-        | prim.BitwiseXor
+        | LOGICAL_AND_TYPES
+        | LOGICAL_OR_TYPES
+        | BITWISE_AND_TYPES
+        | BITWISE_OR_TYPES
+        | BITWISE_XOR_TYPES
         | prim.Slice,
     ):
         return tuple(node.children)
 
-    if isinstance(node, prim.QuotientBase):
+    if isinstance(node, QUOTIENT_BASE_TYPES):
         return (node.numerator, node.denominator)
 
-    if isinstance(node, prim.Power):
+    if isinstance(node, POWER_TYPES):
         return (node.base, node.exponent)
 
-    if isinstance(node, prim.LeftShift | prim.RightShift):
+    if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         return (node.shiftee, node.shift)
 
-    if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+    if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
         return (node.child,)
 
     if isinstance(node, prim.CommonSubexpression):
@@ -178,7 +227,7 @@ def iter_expr_children(node: Any) -> tuple[Any, ...]:
     if isinstance(node, prim.Derivative):
         return (node.child,)
 
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, EXPR_NODE_TYPES):
         # Handles lanky.terms.Abs, Elementary, Extremum, Sum, Forall, Exists,
         # TypedSum, Extreme, and any custom/Loopy ExpressionNode subclasses.
         cls = type(node)
@@ -252,7 +301,7 @@ class ExprRewriter(_DispatchMixin):
 
     def generic_visit(self, node: Any) -> Any:  # noqa: C901 - central node dispatcher
         """Rewrite children of ``node``, sharing ``node`` unchanged if none changed."""
-        if _is_leaf_scalar(node) or isinstance(node, prim.Variable):
+        if _is_leaf_scalar(node) or isinstance(node, VAR_TYPES):
             return node
 
         if isinstance(node, tuple):
@@ -276,7 +325,16 @@ class ExprRewriter(_DispatchMixin):
                 return node
             return dataclasses.replace(node, body=new_body, clause=new_clause)
 
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, LankyTerm):
+            kids = lanky_children(node)
+            if not kids:
+                return node
+            new_kids = self._rewrite_tuple(kids)
+            if new_kids is kids:
+                return node
+            return lanky_rebuild(node, new_kids)
+
+        if isinstance(node, SUBSCRIPT_TYPES):
             new_agg = self.visit(node.aggregate)
             idx = node.index
             new_idx = (
@@ -307,14 +365,14 @@ class ExprRewriter(_DispatchMixin):
             kw_container = type(node.kw_parameters)(new_kw)
             return type(node)(new_fn, new_params, kw_container)
 
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             new_fn = self.visit(node.function)
             new_params = self._rewrite_tuple(node.parameters)
             if new_fn is node.function and new_params is node.parameters:
                 return node
             return type(node)(new_fn, new_params)
 
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             new_cond = self.visit(node.condition)
             new_then = self.visit(node.then)
             new_else = self.visit(node.else_)
@@ -326,7 +384,7 @@ class ExprRewriter(_DispatchMixin):
                 return node
             return type(node)(new_cond, new_then, new_else)
 
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             new_left = self.visit(node.left)
             new_right = self.visit(node.right)
             if new_left is node.left and new_right is node.right:
@@ -335,15 +393,15 @@ class ExprRewriter(_DispatchMixin):
 
         if isinstance(
             node,
-            prim.Sum
-            | prim.Product
+            ADD_TYPES
+            | PRODUCT_TYPES
             | prim.Min
             | prim.Max
-            | prim.LogicalAnd
-            | prim.LogicalOr
-            | prim.BitwiseAnd
-            | prim.BitwiseOr
-            | prim.BitwiseXor
+            | LOGICAL_AND_TYPES
+            | LOGICAL_OR_TYPES
+            | BITWISE_AND_TYPES
+            | BITWISE_OR_TYPES
+            | BITWISE_XOR_TYPES
             | prim.Slice,
         ):
             new_children = self._rewrite_tuple(node.children)
@@ -351,28 +409,28 @@ class ExprRewriter(_DispatchMixin):
                 return node
             return type(node)(new_children)
 
-        if isinstance(node, prim.QuotientBase):
+        if isinstance(node, QUOTIENT_BASE_TYPES):
             new_num = self.visit(node.numerator)
             new_den = self.visit(node.denominator)
             if new_num is node.numerator and new_den is node.denominator:
                 return node
             return type(node)(new_num, new_den)
 
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             new_base = self.visit(node.base)
             new_exp = self.visit(node.exponent)
             if new_base is node.base and new_exp is node.exponent:
                 return node
             return type(node)(new_base, new_exp)
 
-        if isinstance(node, prim.LeftShift | prim.RightShift):
+        if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
             new_shiftee = self.visit(node.shiftee)
             new_shift = self.visit(node.shift)
             if new_shiftee is node.shiftee and new_shift is node.shift:
                 return node
             return type(node)(new_shiftee, new_shift)
 
-        if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+        if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
             new_child = self.visit(node.child)
             if new_child is node.child:
                 return node
@@ -403,7 +461,7 @@ class ExprRewriter(_DispatchMixin):
                 return node
             return type(node)(new_child, node.variables)
 
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             return self._rewrite_generic_expr_node(node)
 
         return node
@@ -698,19 +756,24 @@ class _VarCollector(ExprVisitor):
         self.names: set[str] = set()
         self._include_call_targets = include_call_targets
 
-    def visit_Variable(self, node: prim.Variable) -> None:
+    def visit_Var(self, node: LankyVar | prim.Variable) -> None:
         self.names.add(node.name)
+
+    visit_Variable = visit_Var
 
     def visit_Access(self, node: Any) -> None:
         self.names.add(node.array)
         for idx in node.indices:
             self.visit(idx)
 
-    def visit_Call(self, node: prim.Call) -> None:
-        if self._include_call_targets:
-            self.visit(node.function)
-        for param in node.parameters:
-            self.visit(param)
+    def visit_Call(self, node: Any) -> None:
+        if isinstance(node, CALL_TYPES):
+            if self._include_call_targets:
+                self.visit(node.function)
+            for param in node.parameters:
+                self.visit(param)
+            return
+        self.generic_visit(node)
 
 
 def expr_vars(expr: Any, *, include_call_targets: bool = True) -> frozenset[str]:
@@ -724,8 +787,10 @@ class _Substituter(ExprRewriter):
     def __init__(self, mapping: Mapping[str, Any]) -> None:
         self._mapping = mapping
 
-    def visit_Variable(self, node: prim.Variable) -> Any:
+    def visit_Var(self, node: LankyVar | prim.Variable) -> Any:
         return self._mapping.get(node.name, node)
+
+    visit_Variable = visit_Var
 
 
 def substitute_expr(expr: Any, mapping: Mapping[str, Any]) -> Any:

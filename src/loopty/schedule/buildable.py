@@ -46,6 +46,12 @@ if TYPE_CHECKING:
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     lp: Any = _lazy_module("loopy", globals(), "lp")
+from loopty.ir.expr import (
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _flow: Any = _lazy_module("loopty.ir.flow", globals(), "_flow")
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
@@ -1237,7 +1243,7 @@ def _constant_width_offset(entry: Any, iname: str) -> tuple[Any, int] | None:
                 continue
             lo_expr = aff_to_expr(lo_aff)
             dep_names = {
-                v.name if isinstance(v, prim.Variable) else str(v)
+                v.name if isinstance(v, VAR_TYPES) else str(v)
                 for v in get_dependencies(lo_expr)
             }
             if not (dep_names <= avail):
@@ -1443,10 +1449,10 @@ def _privatized_reason(draft: _Draft) -> str | None:
                         agg = node.aggregate
                         idx = node.index_tuple
                         if (
-                            isinstance(agg, prim.Variable)
+                            isinstance(agg, VAR_TYPES)
                             and agg.name in vec_arrs
                             and len(idx) >= 1
-                            and isinstance(idx[-1], prim.Variable)
+                            and isinstance(idx[-1], VAR_TYPES)
                             and idx[-1].name == vname
                         ):
                             for axis_expr in idx[:-1]:
@@ -1489,9 +1495,9 @@ def _linear_coeff(expr: Any, var: str) -> int | None:
 
     if var not in get_dependencies(expr):
         return 0
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return 1 if expr.name == var else 0
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         total = 0
         for child in expr.children:
             coeff = _linear_coeff(child, var)
@@ -1499,7 +1505,7 @@ def _linear_coeff(expr: Any, var: str) -> int | None:
                 return None
             total += coeff
         return total
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         var_coeff: int | None = None
         const = 1
         for child in expr.children:
@@ -1594,9 +1600,9 @@ def _vectorize_stride_reason(draft: _Draft) -> str | None:
                 if root is None:
                     continue
                 for node in walk(root):
-                    if not isinstance(node, prim.Subscript):
+                    if not isinstance(node, SUBSCRIPT_TYPES):
                         continue
-                    if not isinstance(node.aggregate, prim.Variable):
+                    if not isinstance(node.aggregate, VAR_TYPES):
                         continue
                     arr_name = node.aggregate.name
                     arr = entry.arg_dict.get(

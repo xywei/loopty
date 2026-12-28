@@ -24,6 +24,15 @@ from loopty.schedule.rewrites import _equal_index
 
 if TYPE_CHECKING:
     from loopty.ir.table import Table
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = [
     "Absorber",
@@ -63,7 +72,7 @@ def indices_of(node: prim.Subscript) -> tuple[Any, ...]:
 
 
 def _name(node: Any) -> str | None:
-    if isinstance(node, prim.Subscript) and isinstance(node.aggregate, prim.Variable):
+    if isinstance(node, SUBSCRIPT_TYPES) and isinstance(node.aggregate, VAR_TYPES):
         return node.aggregate.name
     return None
 
@@ -77,8 +86,8 @@ def shown(expr: Any) -> str:
     if isinstance(expr, Reduction):
         return f"{expr.op}({shown(expr.body)} for {', '.join(expr.inames)})"
     text = render(expr)
-    if "Reduction(" in text and isinstance(expr, prim.Sum | prim.Product):
-        sign = " + " if isinstance(expr, prim.Sum) else "*"
+    if "Reduction(" in text and isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
+        sign = " + " if isinstance(expr, ADD_TYPES) else "*"
         text = sign.join(shown(child) for child in expr.children)
     return text if len(text) <= 70 else text[:67] + "..."
 
@@ -109,7 +118,7 @@ def _parts(expr: Any) -> tuple[Any, ...]:
         return expr
     if isinstance(expr, Reduction):
         return (expr.body,) if expr.clause is None else (expr.body, expr.clause)
-    return tuple(init_args(expr)) if isinstance(expr, prim.ExpressionNode) else ()
+    return tuple(init_args(expr)) if isinstance(expr, EXPR_NODE_TYPES) else ()
 
 
 def _pairs(was: Any, now: Any) -> Iterator[tuple[Any, Any]]:
@@ -130,7 +139,7 @@ def _alike(a: Any, b: Any) -> bool:
             a.domain.is_equal(b.domain) and (a.clause is None) == (b.clause is None)
         ):
             return False
-    elif not isinstance(a, tuple | prim.ExpressionNode):
+    elif not isinstance(a, tuple | EXPR_NODE_TYPES):
         return bool(a == b)
     here, there = _parts(a), _parts(b)
     return len(here) == len(there) and all(map(_alike, here, there))
@@ -191,13 +200,13 @@ class _Rewriter:
         if isinstance(expr, tuple):
             new = tuple(self.carrying(item, want) for item in expr)
             return expr if all(a is b for a, b in zip(expr, new, strict=True)) else new
-        if isinstance(expr, prim.Product | prim.Quotient) or _name(expr) is not None:
+        if isinstance(expr, PRODUCT_TYPES | QUOTIENT_TYPES) or _name(expr) is not None:
             return self._product(expr, want)
-        if isinstance(expr, prim.Sum):
+        if isinstance(expr, ADD_TYPES):
             return _rebuilt(
                 expr, (tuple(self.carrying(c, want) for c in expr.children),)
             )
-        if isinstance(expr, prim.If):
+        if isinstance(expr, IF_TYPES):
             return _rebuilt(expr, (
                 self.neutral(expr.condition),
                 self.carrying(expr.then, want),
@@ -219,7 +228,7 @@ class _Rewriter:
             return replace(expr, body=body, clause=clause)
         if want:
             raise self._no_table(expr, want)
-        if isinstance(expr, prim.ExpressionNode):
+        if isinstance(expr, EXPR_NODE_TYPES):
             return _rebuilt(expr, tuple(self.neutral(arg) for arg in init_args(expr)))
         return expr
 
@@ -232,10 +241,10 @@ class _Rewriter:
 
     def _factors(self, expr: Any) -> Iterator[Any]:
         """What ``expr`` multiplies, through nested products and numerators."""
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             for child in expr.children:
                 yield from self._factors(child)
-        elif isinstance(expr, prim.Quotient):
+        elif isinstance(expr, QUOTIENT_TYPES):
             yield from self._factors(expr.numerator)
         else:
             yield expr
@@ -268,9 +277,9 @@ class _Rewriter:
         given = iter(new)
 
         def rebuilt(node: Any) -> Any:
-            if isinstance(node, prim.Product):
+            if isinstance(node, PRODUCT_TYPES):
                 return _rebuilt(node, (tuple(rebuilt(c) for c in node.children),))
-            if isinstance(node, prim.Quotient):
+            if isinstance(node, QUOTIENT_TYPES):
                 top = rebuilt(node.numerator)
                 return _rebuilt(node, (top, self.neutral(node.denominator)))
             return next(given)
@@ -348,7 +357,7 @@ def beside(term: Term, params: Collection[str], axis: int) -> dict[int, list]:
             yield expr
         args = expr if isinstance(expr, tuple) else (
             (expr.body,) if isinstance(expr, Reduction)
-            else init_args(expr) if isinstance(expr, prim.ExpressionNode) else ()
+            else init_args(expr) if isinstance(expr, EXPR_NODE_TYPES) else ()
         )
         for arg in args:
             yield from subscripts(arg)
@@ -519,7 +528,7 @@ class _Check:
             if name in self.params:
                 return ((indices_of(was)[self.axis], 1),)
             return ()
-        if isinstance(was, prim.Product):
+        if isinstance(was, PRODUCT_TYPES):
             total: list[Power] = []
             for a, b in zip(was.children, now.children, strict=True):
                 got = self.power(a, b)
@@ -527,13 +536,13 @@ class _Check:
                     return None
                 total += got
             return _cancelled(total)
-        if isinstance(was, prim.Quotient):
+        if isinstance(was, QUOTIENT_TYPES):
             self.same(was.denominator, now.denominator)
             return self.power(was.numerator, now.numerator)
-        if isinstance(was, prim.Sum):
+        if isinstance(was, ADD_TYPES):
             pairs = list(zip(was.children, now.children, strict=True))
             return self.common(was, now, pairs)
-        if isinstance(was, prim.If):
+        if isinstance(was, IF_TYPES):
             self.same(was.condition, now.condition)
             return self.common(was, now, [(was.then, now.then), (was.else_, now.else_)])
         if isinstance(was, Reduction):
@@ -549,7 +558,7 @@ class _Check:
             if got and was.op not in _MOVES_THROUGH:
                 raise Unscalable(f"`{shown(now)}` is not linear")
             return got
-        if isinstance(was, tuple) or isinstance(was, prim.ExpressionNode):
+        if isinstance(was, tuple) or isinstance(was, EXPR_NODE_TYPES):
             olds = was if isinstance(was, tuple) else init_args(was)
             news = now if isinstance(now, tuple) else init_args(now)
             for a, b in zip(olds, news, strict=True):

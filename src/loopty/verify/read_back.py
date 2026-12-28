@@ -26,6 +26,19 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.verify import c_reader as c
 from loopty.verify.named import as_isl_set
 
@@ -294,9 +307,9 @@ class _Scheduled:
             return c.Num("int32" if small else "int64", int(node))
         if isinstance(node, float):
             return c.Num("real", node)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return self.name_of(node.name, fixed)
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             return self.cell(node, fixed)
         if type(node).__name__ == "TypeCast":
             return c.convert(_settled(value(node.child)), node.type.numpy_dtype.name)
@@ -309,12 +322,12 @@ class _Scheduled:
                 if (op == "/") == (out.type in c.RANGES):
                     raise _NotTaken(f"{node} in {out.type}")
                 return out
-        if isinstance(node, prim.LeftShift | prim.RightShift):
+        if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
             return self.shift(
-                "<<" if isinstance(node, prim.LeftShift) else ">>",
+                "<<" if isinstance(node, LEFT_SHIFT_TYPES) else ">>",
                 node.shiftee, node.shift, fixed,
             )
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             base = _settled(value(node.base))
             if isinstance(node.exponent, int | float | np.generic):
                 if node.exponent == 0:
@@ -327,18 +340,18 @@ class _Scheduled:
             kind = base.type if base.type not in c.RANGES else "float64"
             exponent = _settled(value(node.exponent))
             return c.Op(kind, "**", (c.convert(base, kind), exponent))
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             return chain(node.operator, (node.left, node.right))
-        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
-            op = "&&" if isinstance(node, prim.LogicalAnd) else "||"
+        if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
+            op = "&&" if isinstance(node, LOGICAL_AND_TYPES) else "||"
             parts = [c.truth(value(child)) for child in node.children]
             out = parts[0]
             for part in parts[1:]:
                 out = c.Op("int32", op, (out, part))
             return out
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             return c.Op("int32", "!", (c.truth(value(node.child)),))
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             then, other = _alike(value(node.then), value(node.else_))
             kind = then.type if then.type == other.type else c.usual(
                 then.type, other.type
@@ -347,7 +360,7 @@ class _Scheduled:
                 kind, c.truth(value(node.condition)),
                 c.convert(then, kind), c.convert(other, kind),
             )
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             return self.call(node, [_settled(value(p)) for p in node.parameters])
         raise _NotTaken(f"{node}, a {type(node).__name__}")
 

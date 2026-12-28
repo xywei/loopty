@@ -20,6 +20,20 @@ if TYPE_CHECKING:
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+    Select,
+    render_expr,
+)
 
 _names: Any = _lazy_module("loopty.ir.names", globals(), "_names")
 
@@ -112,7 +126,7 @@ class _TracedFin(FinType):
         if guard is not None:
             # Entering a loop in a skipped branch does not evaluate its count.
             # The bound initializer retains the source evaluation point.
-            bound = prim.If(guard, bound, 0)
+            bound = Select(guard, bound, 0)
         point = tracer.enter_loop(bound, names[0] if names else None, owner, frame)
         try:
             yield point
@@ -166,7 +180,7 @@ class _Downward:
         names = _loop_targets(frame)
         bound = self.domain.bound
         guard = tracer.guard()
-        count = bound if guard is None else prim.If(guard, bound, 0)
+        count = bound if guard is None else Select(guard, bound, 0)
         step = tracer.enter_loop(count, names[0] if names else None, self, frame)
         return bound - 1 - step
 
@@ -209,7 +223,7 @@ class _FinMeta(type):
             return plain if _open_tracer() is None else _UnrolledFin(plain.bound)
         from loopty.ir.trace import current_tracer
 
-        if current_tracer() is not None and isinstance(bound, prim.ExpressionNode):
+        if current_tracer() is not None and isinstance(bound, EXPR_NODE_TYPES):
             return _TracedFin(bound)
         return LankyFin[bound]
 
@@ -224,7 +238,7 @@ class Fin(metaclass=_FinMeta):
             if bound < 0:
                 raise ValueError("Fin.loop needs a nonnegative count")
             return _LoopFin(int(bound))
-        if isinstance(bound, prim.ExpressionNode):
+        if isinstance(bound, EXPR_NODE_TYPES):
             return Fin[bound] if _open_tracer() is None else _LoopFin(bound)
         raise TypeError("Fin.loop needs an integer or symbolic count")
 
@@ -250,10 +264,10 @@ def _eval_while_cond(cond: Any) -> Any:
     """Evaluate a ``while_bounded`` condition callable (supporting double-wrapped)."""
     val = (
         cond()
-        if callable(cond) and not isinstance(cond, prim.ExpressionNode)
+        if callable(cond) and not isinstance(cond, EXPR_NODE_TYPES)
         else cond
     )
-    if callable(val) and not isinstance(val, prim.ExpressionNode):
+    if callable(val) and not isinstance(val, EXPR_NODE_TYPES):
         val = val()
     return val
 
@@ -294,24 +308,26 @@ class _WhileBoundedIterator:
         )
         names = _loop_targets(frame)
         guard = tracer.guard()
-        count = self.max_steps if guard is None else prim.If(guard, self.max_steps, 0)
+        from lanky.ir import Comparison, LogicalAnd
+
+        count = self.max_steps if guard is None else Select(guard, self.max_steps, 0)
         step = tracer.enter_loop(count, names[0] if names else None, self, frame)
         cond_expr = _eval_while_cond(self.cond)
         if isinstance(cond_expr, bool | np.bool_):
-            cond_bool: Any = prim.Comparison(1 if cond_expr else 0, "!=", 0)
+            cond_bool: Any = Comparison(1 if cond_expr else 0, "!=", 0)
         elif isinstance(
             cond_expr,
-            prim.Comparison | prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot,
+            COMPARISON_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES | LOGICAL_NOT_TYPES,
         ):
             cond_bool = cond_expr
         else:
-            cond_bool = prim.Comparison(cond_expr, "!=", 0)
-        latch_cond = prim.LogicalAnd(
-            (prim.Comparison(wb_active[0], "!=", 0), cond_bool)
+            cond_bool = Comparison(cond_expr, "!=", 0)
+        latch_cond = LogicalAnd(
+            (Comparison(wb_active[0], "!=", 0), cond_bool)
         )
         wb_active[0] = where(latch_cond, np.int8(1), np.int8(0))
         tracer.attach_loop_guard(
-            prim.Comparison(wb_active[0], "!=", 0),
+            Comparison(wb_active[0], "!=", 0),
             _location(frame),
         )
         return step
@@ -350,7 +366,7 @@ def while_bounded(max_steps: Any, cond: Any) -> _WhileBounded:
         if int(max_steps) < 0:
             raise ValueError("while_bounded needs a nonnegative max_steps")
         bound: Any = int(max_steps)
-    elif isinstance(max_steps, prim.ExpressionNode):
+    elif isinstance(max_steps, EXPR_NODE_TYPES):
         bound = max_steps
     else:
         raise TypeError("while_bounded needs an integer or symbolic max_steps")
@@ -369,11 +385,11 @@ def translation_offset(
     """Accept only x + integer constants; no modular or scaled index is a shift."""
 
     def parts(node: Any) -> tuple[int, int]:
-        if isinstance(node, prim.Variable) and node.name == axis:
+        if isinstance(node, VAR_TYPES) and node.name == axis:
             return 1, 0
         if type(node) is int and -(2**31) <= node < 2**31:
             return 0, node
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             children = [parts(child) for child in node.children]
             return sum(x for x, _ in children), sum(k for _, k in children)
         raise error(f"index {expr} is outside translation of {axis}")
@@ -386,7 +402,7 @@ def translation_offset(
 
 def axis_size(axis: Axis) -> Any:
     """Return the size of one axis, given ``Fin[n]``, an int, or a term."""
-    if isinstance(axis, int | prim.ExpressionNode):
+    if isinstance(axis, int | EXPR_NODE_TYPES):
         return axis
     for attr in ("size", "n", "bound"):
         size = getattr(axis, attr, None)
@@ -397,7 +413,7 @@ def axis_size(axis: Axis) -> Any:
 
 def _product_factors(expr: Any) -> tuple[Any, ...]:
     """Flatten nested products into a tuple of factors."""
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         out: list[Any] = []
         for child in expr.children:
             out.extend(_product_factors(child))
@@ -432,16 +448,16 @@ def is_affine(expr: Any) -> bool:
     """Is ``expr`` quasi-affine, hence writable as an isl constraint?"""
     if isinstance(expr, int):
         return True
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return True
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return all(is_affine(child) for child in expr.children)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         non_constant = [c for c in expr.children if not isinstance(c, int)]
         if len(non_constant) > 1:
             return False
         return all(is_affine(child) for child in expr.children)
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, FLOORDIV_TYPES | REMAINDER_TYPES):
         denominator = expr.denominator
         return (
             isinstance(denominator, int)
@@ -455,28 +471,28 @@ def isl_expr(expr: Any) -> str:
     """Render a quasi-affine term in isl's input syntax."""
     if isinstance(expr, int):
         return str(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return expr.name
-    if isinstance(expr, prim.FloorDiv):
+    if isinstance(expr, FLOORDIV_TYPES):
         return f"floord({isl_expr(expr.numerator)}, {isl_expr(expr.denominator)})"
-    if isinstance(expr, prim.Remainder):
+    if isinstance(expr, REMAINDER_TYPES):
         return f"(({isl_expr(expr.numerator)}) % {isl_expr(expr.denominator)})"
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return "(" + " + ".join(isl_expr(c) for c in expr.children) + ")"
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         return "(" + " * ".join(isl_expr(c) for c in expr.children) + ")"
     raise NonAffineLayout(f"cannot render {expr!r} in isl syntax")
 
 
 def _reflected_name(expr: Any) -> str:
     """The *preferred spelling* of the parameter standing for a non-affine term."""
-    stem = re.sub(r"\W+", "_", str(expr)).strip("_") or "x"
+    stem = re.sub(r"\W+", "_", render_expr(expr)).strip("_") or "x"
     return f"nl_{stem}"
 
 
 def _structural_key(expr: Any) -> str:
     """The identity of a reflected term: two terms share a parameter iff equal."""
-    return str(expr)
+    return render_expr(expr)
 
 
 class Reflections:
@@ -541,16 +557,13 @@ class Reflections:
 
 def size_params(sizes: Iterable[Any]) -> tuple[str, ...]:
     """Free variable names occurring in a collection of sizes, sorted."""
-    names: set[str] = set()
-    from pymbolic.mapper.dependency import DependencyMapper
+    from loopty.ir.visitor import expr_vars
 
-    mapper = DependencyMapper()
+    names: set[str] = set()
     for size in sizes:
         if isinstance(size, int):
             continue
-        for dep in mapper(size):
-            if isinstance(dep, prim.Variable):
-                names.add(dep.name)
+        names.update(expr_vars(size))
     return tuple(sorted(names))
 
 
@@ -623,14 +636,18 @@ def _floordiv(a: Any, b: Any) -> Any:
     """Floor division, folded when both sides are integer literals."""
     if isinstance(a, int) and isinstance(b, int):
         return a // b
-    return prim.FloorDiv(a, b)
+    from lanky.ir import FloorDiv
+
+    return FloorDiv(a, b)
 
 
 def _mod(a: Any, b: Any) -> Any:
     """Remainder, folded when both sides are integer literals."""
     if isinstance(a, int) and isinstance(b, int):
         return a % b
-    return prim.Remainder(a, b)
+    from lanky.ir import Remainder
+
+    return Remainder(a, b)
 
 
 def strides_of(shape: Sequence[Axis], order: str = "C") -> tuple[Any, ...]:
@@ -771,7 +788,9 @@ class RaggedLayout:
 
     def flat_index(self, row: Any, column: Any) -> Any:
         """The flat address of ``(row, column)`` as a term: ``off[r] + j``."""
-        return prim.Subscript(prim.Variable(self.name), row) + column
+        from lanky.ir import Subscript, Var
+
+        return Subscript(Var(self.name), row) + column
 
     def to_set(self) -> isl.Set:
         """The isl set ``{ [r, j] : 0 <= r < nrows and 0 <= j < cnt[r] }``."""

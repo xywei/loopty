@@ -604,12 +604,16 @@ def _isl_iname_extent(domain: Any, iname: str) -> int | None:
 
 def _linear_offset_in(expr: Any, var_name: str) -> int | None:
     """If ``expr == var_name + c`` (with integer ``c``), return ``c`` else ``None``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Add, Var
 
-    if isinstance(expr, prim.Variable | Var) and expr.name == var_name:
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        VAR_TYPES,
+    )
+
+    if isinstance(expr, VAR_TYPES | Var) and expr.name == var_name:
         return 0
-    if isinstance(expr, prim.Sum | Add):
+    if isinstance(expr, ADD_TYPES | Add):
         found_var = False
         offset = 0
         for child in expr.children:
@@ -617,7 +621,7 @@ def _linear_offset_in(expr: Any, var_name: str) -> int | None:
             if c is not None:
                 offset += c
             elif (
-                isinstance(child, prim.Variable | Var)
+                isinstance(child, VAR_TYPES | Var)
                 and child.name == var_name
                 and not found_var
             ):
@@ -645,15 +649,23 @@ def _unwrap_factor(
     array_types: dict[str, Any],
 ) -> _ParsedFactor | None:
     """Parse a dot-product factor (widened subscript or nibble extract + bias)."""
-    import pymbolic.primitives as prim
     from lanky.terms import Add, Var
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        BITWISE_AND_TYPES,
+        CALL_TYPES,
+        RIGHT_SHIFT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
     bias = 0
     acc_bits: int | None = None
     cur = expr
 
     # Peel widening additive biases like (np.int32(0) + x[k]) or (np.int16(-8) + ...)
-    while isinstance(cur, Add | prim.Sum):
+    while isinstance(cur, Add | ADD_TYPES):
         non_const: list[Any] = []
         for ch in cur.children:
             c = _int_const(ch)
@@ -672,7 +684,7 @@ def _unwrap_factor(
     nibble_range: tuple[int, int] | None = None
 
     # Check bit_and(w[...], 15) / rshift(w[...], 4) or bitwise operators
-    if isinstance(cur, prim.Call):
+    if isinstance(cur, CALL_TYPES):
         fn = getattr(cur.function, "name", "")
         params = getattr(cur, "parameters", ())
         if fn == "bit_and" and len(params) == 2:
@@ -688,7 +700,7 @@ def _unwrap_factor(
                 cur = params[0]
                 nibble_range = (0, 15)
                 nibble_kind = "hi"
-    elif isinstance(cur, prim.BitwiseAnd) and len(cur.children) == 2:
+    elif isinstance(cur, BITWISE_AND_TYPES) and len(cur.children) == 2:
         c0, c1 = _int_const(cur.children[0]), _int_const(cur.children[1])
         if c1 is not None and c1 >= 0:
             cur = cur.children[0]
@@ -700,16 +712,16 @@ def _unwrap_factor(
             nibble_range = (0, c0)
             if c0 == 15:
                 nibble_kind = "lo"
-    elif isinstance(cur, prim.RightShift):
+    elif isinstance(cur, RIGHT_SHIFT_TYPES):
         shift = _int_const(cur.shift)
         if shift == 4:
             cur = cur.shiftee
             nibble_range = (0, 15)
             nibble_kind = "hi"
 
-    if not isinstance(cur, prim.Subscript):
+    if not isinstance(cur, SUBSCRIPT_TYPES):
         return None
-    if not isinstance(cur.aggregate, prim.Variable | Var):
+    if not isinstance(cur.aggregate, VAR_TYPES | Var):
         return None
     arr_name = cur.aggregate.name
     arr_type = array_types.get(arr_name)
@@ -750,10 +762,11 @@ def _parse_product_pair(
     k_name: str,
     array_types: dict[str, Any],
 ) -> tuple[_ParsedFactor, _ParsedFactor] | None:
-    import pymbolic.primitives as prim
     from lanky.terms import Product
 
-    if not isinstance(node, Product | prim.Product):
+    from loopty.ir.expr import PRODUCT_TYPES
+
+    if not isinstance(node, Product | PRODUCT_TYPES):
         return None
     if len(node.children) != 2:
         return None
@@ -770,13 +783,14 @@ def _detect_batch_row_iname(
     rhs_indices: tuple[Any, ...],
 ) -> tuple[int, str | None]:
     """Detect a 4-row batched outer loop (extent 4 indexing one operand only)."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
+
+    from loopty.ir.expr import VAR_TYPES
 
     def _var_names(idx_tuple: tuple[Any, ...]) -> set[str]:
         out: set[str] = set()
         for it in idx_tuple:
-            if isinstance(it, prim.Variable | Var):
+            if isinstance(it, VAR_TYPES | Var):
                 out.add(it.name)
         return out
 
@@ -792,8 +806,14 @@ def _detect_batch_row_iname(
 def _collect_term_reductions(expr: Any) -> list[Any]:
     """Collect all :class:`~loopty.ir.term.Reduction` nodes inside a Term expr."""
     import numpy as np
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        POWER_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     found: list[Any] = []
@@ -806,19 +826,22 @@ def _collect_term_reductions(expr: Any) -> list[Any]:
             found.append(cur)
             stack.append(cur.body)
             continue
-        if hasattr(cur, "children"):
-            stack.extend(cur.children)
+        kids = getattr(cur, "children", None)
+        if isinstance(kids, tuple):
+            stack.extend(kids)
+        elif callable(kids):
+            stack.extend(kids())
         elif hasattr(cur, "parameters"):
             stack.extend(cur.parameters)
         elif hasattr(cur, "child"):
             stack.append(cur.child)
-        elif isinstance(cur, prim.Quotient | prim.FloorDiv | prim.Remainder):
+        elif isinstance(cur, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
             stack.append(cur.numerator)
             stack.append(cur.denominator)
-        elif isinstance(cur, prim.Power):
+        elif isinstance(cur, POWER_TYPES):
             stack.append(cur.base)
             stack.append(cur.exponent)
-        elif isinstance(cur, prim.If):
+        elif isinstance(cur, IF_TYPES):
             stack.append(cur.then)
             stack.append(cur.else_)
     return found
@@ -830,8 +853,9 @@ def detect_widening_dots(
     isa: str = "wasm_simd128",
 ) -> tuple[DetectedDot, ...]:
     """Walk a Loopty ``Term``, ``Kernel``, or ``Schedule`` to detect widening dots."""
-    import pymbolic.primitives as prim
     from lanky.terms import Add
+
+    from loopty.ir.expr import ADD_TYPES
 
     norm_isa = _normalize_isa(isa)
     term = getattr(source, "term", source)
@@ -922,7 +946,7 @@ def detect_widening_dots(
 
             # Case 2: Split-half 4-bit nibble pair sum:
             # (w & 15 [+ bias]) * x[k] + (w >> 4 [+ bias]) * x[k + trip]
-            if isinstance(red.body, Add | prim.Sum) and len(red.body.children) == 2:
+            if isinstance(red.body, Add | ADD_TYPES) and len(red.body.children) == 2:
                 p0 = _parse_product_pair(red.body.children[0], k_name, array_types)
                 p1 = _parse_product_pair(red.body.children[1], k_name, array_types)
                 if p0 is None or p1 is None:

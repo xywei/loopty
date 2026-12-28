@@ -44,6 +44,10 @@ if TYPE_CHECKING:
     from loopty.verify.reduction_endpoints import ReductionEndpoints
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
+from loopty.ir.expr import (
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 _named: Any = _lazy_module("loopty.verify.named", globals(), "_named")
@@ -203,7 +207,7 @@ def _direct_axes(
     coordinates: tuple[str, ...], indices: Sequence[Any]
 ) -> tuple[int, ...] | None:
     """The padded instance axes of a direct subscript, after the statement id."""
-    if all(isinstance(i, prim.Variable) and i.name in coordinates for i in indices):
+    if all(isinstance(i, VAR_TYPES) and i.name in coordinates for i in indices):
         return tuple(1 + coordinates.index(i.name) for i in indices)
     return None
 
@@ -869,13 +873,13 @@ def _zeros_tags(
 
     def axis_of(insn: Any, position: int, rank: int) -> tuple[str, str] | None:
         """The axis of the loop ``insn`` stores along at ``position``, and its tag."""
-        if not isinstance(insn.assignee, prim.Subscript):
+        if not isinstance(insn.assignee, SUBSCRIPT_TYPES):
             return None
         index = insn.assignee.index_tuple
         if len(index) != rank:
             return None
         expr = index[position]
-        if not isinstance(expr, prim.Variable) or expr.name not in insn.within_inames:
+        if not isinstance(expr, VAR_TYPES) or expr.name not in insn.within_inames:
             return None
         tag = draft.tags.get(expr.name)
         if tag is None:
@@ -889,12 +893,12 @@ def _zeros_tags(
     out: dict[str, str] = {}
     for array, zero in zeroing.items():
         writers = storing.get(array, [])
-        if not writers or not isinstance(zero.assignee, prim.Subscript):
+        if not writers or not isinstance(zero.assignee, SUBSCRIPT_TYPES):
             continue
         loops = zero.assignee.index_tuple
         given: dict[str, tuple[str, str]] = {}
         for position, loop in enumerate(loops):
-            if not isinstance(loop, prim.Variable) or loop.name in draft.tags:
+            if not isinstance(loop, VAR_TYPES) or loop.name in draft.tags:
                 continue
             found = {axis_of(insn, position, len(loops)) for insn in writers}
             if len(found) != 1 or None in found:

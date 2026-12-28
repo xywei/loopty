@@ -5,13 +5,16 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import Int
 from lanky.terms import Forall, LogicalNot, Var
 
 from loopty.ir import flow
 from loopty.ir.description import Unstatable, conjunction, description_of
+from loopty.ir.expr import (
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import Stmt, Term
 from loopty.verify.hypotheses import substitute
 from loopty.verify.obligations import (
@@ -105,7 +108,7 @@ def _source_value(term, reader, cell, written):
         address = writer.assignee.indices
         if (
             len(address) != len(cell.index_tuple)
-            or not all(isinstance(i, prim.Variable) for i in address)
+            or not all(isinstance(i, VAR_TYPES) for i in address)
             or len(set(i.name for i in address)) != len(address)
             or set(i.name for i in address) != set(writer.inames)
         ):
@@ -122,8 +125,8 @@ def _source_value(term, reader, cell, written):
         if isinstance(value, int) and types[array].dtype == Int:
             if not -(2**63) <= value < 2**63:
                 continue
-        elif isinstance(value, prim.Subscript) and isinstance(
-            value.aggregate, prim.Variable
+        elif isinstance(value, SUBSCRIPT_TYPES) and isinstance(
+            value.aggregate, VAR_TYPES
         ):
             source = types.get(value.aggregate.name)
             if source is None or source.dtype != types[array].dtype:
@@ -207,7 +210,7 @@ def read_versions(
         )
 
     def leaf(expr: Any) -> Any:
-        if isinstance(expr, prim.Subscript):
+        if isinstance(expr, SUBSCRIPT_TYPES):
             return replacements.get(structural_key(expr))
         return None
 

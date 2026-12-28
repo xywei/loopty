@@ -6,9 +6,16 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 
 from loopty.ir.arr import Arr
+from loopty.ir.expr import (
+    ADD_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.idx import is_affine
 from loopty.ir.term import ArrType
 
@@ -101,7 +108,7 @@ def counts_family(typ: ArrType) -> str | None:
         if not ragged:
             continue
         size = typ.axes[axis]
-        return size.name if isinstance(size, prim.Variable) else None
+        return size.name if isinstance(size, VAR_TYPES) else None
     return None
 
 
@@ -290,7 +297,7 @@ def resolve_sizes(
                 _sizes_from_binders(typ.domain, value, sizes)
             continue
         for size, extent in _axis_extents_of(value, typ):
-            if isinstance(size, prim.Variable):
+            if isinstance(size, VAR_TYPES):
                 sizes.setdefault(size.name, extent)
     # Second pass, so that a bare axis always wins over a solved one.
     for size, extent in axis_extents(types, supplied):
@@ -369,7 +376,7 @@ def _parsed_length(declared: Any) -> Any:
     from loopty.ir.compose import rename_expr
     from loopty.ir.flow import variables_in
 
-    if not isinstance(declared, prim.ExpressionNode):
+    if not isinstance(declared, EXPR_NODE_TYPES):
         return declared
     return rename_expr(declared, {}, {n: Var(n) for n in variables_in(declared)})
 
@@ -392,9 +399,9 @@ def _rounds(expr: Any) -> bool:
     """Whether ``expr`` divides, takes a maximum or chooses between two values."""
     from lanky.terms import init_args
 
-    if isinstance(expr, prim.Sum | prim.Product):
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
         return any(_rounds(child) for child in expr.children)
-    if isinstance(expr, prim.ExpressionNode) and not isinstance(expr, prim.Variable):
+    if isinstance(expr, EXPR_NODE_TYPES) and not isinstance(expr, VAR_TYPES):
         return bool(init_args(expr))
     return False
 
@@ -408,7 +415,7 @@ def _solve_lengths(
     from lanky.terms import free_variables
 
     for array, _axis, declared, length in lengths:
-        if isinstance(declared, prim.Variable) and declared.name not in sizes:
+        if isinstance(declared, VAR_TYPES) and declared.name not in sizes:
             sizes[declared.name] = length
             source[declared.name] = f"{array} gives {declared.name} = {length}"
     found = True
@@ -447,7 +454,7 @@ def _length_message(
     why = ", ".join(
         source[name] for name in sorted(free_variables(declared)) if name in source
     )
-    is_name = isinstance(declared, prim.Variable)
+    is_name = isinstance(declared, VAR_TYPES)
     declared = render(declared)
     return (
         f"{text}, declared as {declared}, but {why}"
@@ -490,13 +497,13 @@ def _sizes_from_piece(
             extent = int(evaluate(theirs, dict(at)))
         except Exception:  # noqa: BLE001 - a bound that cannot be read fixes nothing
             continue
-        if isinstance(mine, prim.Variable):
+        if isinstance(mine, VAR_TYPES):
             sizes.setdefault(mine.name, extent)
-        elif isinstance(mine, prim.Sum) and len(mine.children) == 2:
+        elif isinstance(mine, ADD_TYPES) and len(mine.children) == 2:
             name, constant = mine.children
-            if isinstance(constant, prim.Variable):
+            if isinstance(constant, VAR_TYPES):
                 name, constant = constant, name
-            if isinstance(name, prim.Variable) and isinstance(constant, int):
+            if isinstance(name, VAR_TYPES) and isinstance(constant, int):
                 sizes.setdefault(name.name, extent - constant)
 
 
@@ -504,9 +511,9 @@ def _variables_of(expr: Any) -> list[Any]:
     """The variable nodes of an expression."""
     from lanky.terms import init_args
 
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return [expr]
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return [found for arg in init_args(expr) for found in _variables_of(arg)]
     return []
 
@@ -532,7 +539,7 @@ def axis_extents(
         for name, typ in types.items()
         if isinstance(typ, ArrType) and supplied.get(name) is not None
         for size, extent in _axis_extents_of(supplied[name], typ)
-        if not isinstance(size, prim.Variable | int | np.integer)
+        if not isinstance(size, VAR_TYPES | int | np.integer)
     )
 
 
@@ -547,7 +554,7 @@ def sizes_not_negative(
         if not isinstance(typ, ArrType) or value is None:
             continue
         for size, extent in _axis_extents_of(value, typ):
-            if isinstance(size, prim.Variable | int | np.integer):
+            if isinstance(size, VAR_TYPES | int | np.integer):
                 continue
             try:
                 free = free_variables(size)
@@ -1105,9 +1112,9 @@ def _shown_sort(sort: Any) -> str:
 
 def _linear(expr: Any) -> bool:
     """Whether ``expr`` is an integer combination of names plus a constant."""
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
+    if isinstance(expr, FLOORDIV_TYPES | REMAINDER_TYPES):
         return False
-    if isinstance(expr, prim.Sum | prim.Product):
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
         return is_affine(expr) and all(_linear(child) for child in expr.children)
     return is_affine(expr)
 
@@ -1167,7 +1174,7 @@ def sort_bound(
         bound = sort.bound
         if isinstance(bound, int | np.integer):
             return (0, int(bound))
-        if isinstance(bound, prim.Variable) and bound.name in sizes:
+        if isinstance(bound, VAR_TYPES) and bound.name in sizes:
             return (0, int(sizes[bound.name]))
         # ``Fin[n + 1]``: an affine bound is evaluated under the resolved sizes.
         # When a size is missing the upper end is unknown, not absent: a point
@@ -1679,7 +1686,7 @@ def shared_sizes(
         for expr, extent in _axis_extents_of(supplied[name], typ):
             if isinstance(expr, int | np.integer):
                 continue
-            if not isinstance(expr, prim.Variable):
+            if not isinstance(expr, VAR_TYPES):
                 expected = _length_at(expr, sizes)
                 if expected is not None and extent != max(expected, 0):
                     named = sorted(free_variables(expr))

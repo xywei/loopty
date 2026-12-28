@@ -40,6 +40,7 @@ import pymbolic.primitives as prim
 from loopy.kernel.instruction import CInstruction
 from loopy.symbolic import IdentityMapper, TaggedVariable, WalkMapper
 
+from loopty.ir.expr import EXPR_NODE_TYPES
 from loopty.ir.library import called_symbols
 from loopty.ir.names import rename
 from loopty.verify.named import as_isl, domains_of, to_named_set, with_domains
@@ -507,7 +508,7 @@ def renamed(kernel: Any, names: Mapping[str, str]) -> Any:
         offset = getattr(declared, "offset", None)
         if isinstance(offset, str):
             changes["offset"] = of(offset)
-        elif isinstance(offset, prim.ExpressionNode):
+        elif isinstance(offset, EXPR_NODE_TYPES):
             changes["offset"] = apply(offset)
         if getattr(declared, "base_storage", None) is not None:
             changes["base_storage"] = of(declared.base_storage)

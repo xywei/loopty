@@ -12,6 +12,15 @@ import numpy as np
 import pymbolic.primitives as p
 from loopy.tools import LoopyKeyBuilder
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    LOGICAL_AND_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.idx import translation_offset as _offset
 from loopty.ir.term import ArrType
 from loopty.verify.backend_evidence import InvalidStorageEvidence, _versions
@@ -52,6 +61,17 @@ class _SourceKey(LoopyKeyBuilder):
         # are all loopy 2025.2's key builder hashes; loopy main's hashes both.
         update_for_Set = LoopyKeyBuilder.update_for_BasicSet
     update_for__Names = LoopyKeyBuilder.update_for_frozenset
+    update_for__ChildTuple = LoopyKeyBuilder.update_for_tuple
+
+    def rec(self, key_hash: Any, key: Any) -> Any:
+        from lanky.ir import Term as LankyTerm
+
+        if isinstance(key, LankyTerm):
+            return super().rec(
+                key_hash,
+                (type(key).__module__, type(key).__qualname__, key.structural_key()),
+            )
+        return super().rec(key_hash, key)
 
 
 def _require(valid: bool, message: str) -> None:
@@ -102,7 +122,7 @@ def _source_fragment(source: Any, *, typed: bool = False) -> None:
         if not (
             isinstance(array, ArrType)
             and len(array.axes) == 1
-            and isinstance(array.axes[0], p.Variable)
+            and isinstance(array.axes[0], VAR_TYPES)
             and array.axes[0].name == size
             and not any(array.ragged)
             and array.domain is None
@@ -142,10 +162,10 @@ def composed_source(source: Any, arrays: tuple[str, ...]) -> Any:
 def _expand_source_array(source: Any, effective: Any, array: str) -> Any:
     from loopy.symbolic import TypeCast
     from loopy.types import NumpyType
-    from pymbolic.mapper import IdentityMapper
 
     from loopty.ir.compose import rename_expr
     from loopty.ir.trace import accesses_in
+    from loopty.ir.visitor import ExprRewriter
     from loopty.schedule import _computed_in, _not_pointwise
 
     writers = [
@@ -162,18 +182,18 @@ def _expand_source_array(source: Any, effective: Any, array: str) -> Any:
         raise UnsupportedInput(f"the stored conversion of {array} needs a rule")
     (axis,) = producer.inames
 
-    class Reads(IdentityMapper):
-        def map_subscript(self, expr):
-            if isinstance(expr.aggregate, p.Variable) and expr.aggregate.name == array:
+    class Reads(ExprRewriter):
+        def visit_Subscript(self, expr: Any) -> Any:
+            if isinstance(expr.aggregate, VAR_TYPES) and expr.aggregate.name == array:
                 index = _one_index(expr.index, UnsupportedInput)
                 value = rename_expr(producer.expr, {}, {axis: index})
                 if stored != computed:
                     value = TypeCast(NumpyType(stored), value)
                 return value
-            return super().map_subscript(expr)
+            return self.generic_visit(expr)
 
-        def map_type_cast(self, expr):
-            return TypeCast(expr.type, self.rec(expr.child))
+        def visit_TypeCast(self, expr: Any) -> Any:
+            return TypeCast(expr.type, self.visit(expr.child))
 
     expand = Reads()
     stmts = []
@@ -339,12 +359,12 @@ def _integer(expr: Any, legal: isl.Set, error: type[ValueError]) -> isl.Aff:
 
     if type(expr) is int:
         return bounded(zero + expr)
-    if isinstance(expr, p.Variable):
+    if isinstance(expr, VAR_TYPES):
         slot = legal.space.get_var_dict().get(expr.name)
         if slot is None:
             raise error(f"unbound integer variable {expr.name}")
         return bounded(isl.Aff.var_on_domain(local, *slot))
-    if isinstance(expr, p.Sum):
+    if isinstance(expr, ADD_TYPES):
         value = zero
         for child in expr.children:
             value = bounded(value + _integer(child, legal, error))
@@ -355,7 +375,7 @@ def _integer(expr: Any, legal: isl.Set, error: type[ValueError]) -> isl.Aff:
 def _guard(
     expr: Any, domain: isl.Set, legal: isl.Set, error: type[ValueError]
 ) -> isl.Set:
-    if isinstance(expr, p.LogicalAnd):
+    if isinstance(expr, LOGICAL_AND_TYPES):
         for child in expr.children:
             # Each conjunct must be safe even when another conjunct is false.
             domain = _guard(child, domain, legal, error)
@@ -367,7 +387,7 @@ def _guard(
         ">=": isl.Aff.ge_set,
         "==": isl.Aff.eq_set,
     }
-    if not isinstance(expr, p.Comparison) or expr.operator not in operators:
+    if not isinstance(expr, COMPARISON_TYPES) or expr.operator not in operators:
         raise error(f"unsupported input guard {expr}")
     left = _integer(expr.left, legal, error)
     right = _integer(expr.right, legal, error)
@@ -408,19 +428,19 @@ def _value(
         return ("float64", np.float64(expr).tobytes())
     if type(expr) is np.float32:
         return ("float32", expr.tobytes())
-    if isinstance(expr, p.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         if (
-            not isinstance(expr.aggregate, p.Variable)
+            not isinstance(expr.aggregate, VAR_TYPES)
             or expr.aggregate.name not in arrays
         ):
             raise error("read does not name a declared dense array")
         index = _one_index(expr.index, error)
         offset = _cell(index, axis, legal, error)
         return ("read", expr.aggregate.name, offset + shift)
-    if isinstance(expr, p.Sum | p.Product):
-        operator = "add" if isinstance(expr, p.Sum) else "multiply"
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
+        operator = "add" if isinstance(expr, ADD_TYPES) else "multiply"
         children = expr.children
-    elif isinstance(expr, p.Quotient):
+    elif isinstance(expr, QUOTIENT_TYPES):
         operator, children = "divide", (expr.numerator, expr.denominator)
     else:
         raise error(f"unsupported value operation {type(expr).__name__}")
@@ -648,8 +668,8 @@ def _check(source: Any, request: Any, record: InputEvidence) -> None:
             f"{iid}: assignment axis or kind differs",
         )
         _require(
-            isinstance(insn.assignee, p.Subscript)
-            and isinstance(insn.assignee.aggregate, p.Variable)
+            isinstance(insn.assignee, SUBSCRIPT_TYPES)
+            and isinstance(insn.assignee.aggregate, VAR_TYPES)
             and insn.assignee.aggregate.name == stmt.assignee.array,
             f"{iid}: writes a different source array",
         )

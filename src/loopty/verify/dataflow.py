@@ -8,7 +8,7 @@ from functools import partial
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
+from lanky.ir import LogicalAnd as _lanky_LogicalAnd
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import FinType, Int, Real, Refined, Sort
 from lanky.terms import (
@@ -29,6 +29,16 @@ from loopty.ir.description import (
     Unstatable,
     describe,
     description_of,
+)
+from loopty.ir.expr import (
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
 )
 from loopty.ir.handles import statement_names
 from loopty.ir.source import as_spelled
@@ -372,7 +382,7 @@ class LastWriterPiece:
         by_cell = Forall(tuple((x, Int) for x in self.cell), body, self.guard)
         direct = {
             index.name for index in stmt.assignee.indices
-            if isinstance(index, prim.Variable)
+            if isinstance(index, VAR_TYPES)
         }
         if set(stmt.inames) <= direct:
             return (by_cell,)
@@ -675,7 +685,7 @@ def scoped_real_postcondition(
         getattr(t, "fact_id", None) in decided.rests_on for t in theorems
     )
     orders = any(
-        isinstance(node, prim.Comparison)
+        isinstance(node, COMPARISON_TYPES)
         and node.operator not in {"==", "!="}
         and reals.intersection(_names(node))
         for node in _walk(term.post)
@@ -890,7 +900,7 @@ def _claim(
     )
     goal = claims[0]
     if under:
-        guard = under[0] if len(under) == 1 else prim.LogicalAnd(tuple(under))
+        guard = under[0] if len(under) == 1 else _lanky_LogicalAnd(tuple(under))
         goal = LogicalOr((LogicalNot(guard), goal))
     return domain, goal, reflected
 
@@ -942,14 +952,14 @@ def exact(prop: Any, reals: set[str], families: Collection[str] = ()) -> bool:
             return False
         if isinstance(expr, int | float):
             return True
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             return True
-        if isinstance(expr, prim.Subscript):
-            return isinstance(expr.aggregate, prim.Variable)
-        if isinstance(expr, prim.Call):
+        if isinstance(expr, SUBSCRIPT_TYPES):
+            return isinstance(expr.aggregate, VAR_TYPES)
+        if isinstance(expr, CALL_TYPES):
             spine = _call_spine(expr)
             return spine is not None and spine[0] in families
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, PRODUCT_TYPES):
             # -x, which pymbolic writes as a product with -1
             rest = [child for child in expr.children if not isinstance(child, int)]
             signs = [child for child in expr.children if isinstance(child, int)]
@@ -961,11 +971,11 @@ def exact(prop: Any, reals: set[str], families: Collection[str] = ()) -> bool:
     def visit(node: Any) -> bool:
         if isinstance(node, Forall):
             return visit(node.body) and (node.guard is None or visit(node.guard))
-        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
             return all(visit(child) for child in node.children)
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             return visit(node.child)
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             if not (_names(node.left) | _names(node.right)) & reals:
                 return True
             return value(node.left) and value(node.right)
@@ -1053,7 +1063,7 @@ def _real_value(expr: Any, scalars: Collection[str]) -> bool:
         return False
     if isinstance(expr, int | float):
         return True
-    return isinstance(expr, prim.Variable) and expr.name in scalars
+    return isinstance(expr, VAR_TYPES) and expr.name in scalars
 
 
 def applicable(term: Term, written: set[str], array: str, codomain: Any) -> str | None:
@@ -1167,8 +1177,8 @@ def _match_on_subdomain(term, matcher, hypothesis, given, bindings):
     body_trial = dict(trial)
     same_body = matcher.match(hypothesis.body, given.body, body_trial, bound)
     if not same_body:
-        if not isinstance(hypothesis.body, prim.Comparison) or not isinstance(
-            given.body, prim.Comparison
+        if not isinstance(hypothesis.body, COMPARISON_TYPES) or not isinstance(
+            given.body, COMPARISON_TYPES
         ):
             return False
         # Infer the operands first. The discharge below must establish the
@@ -1199,7 +1209,7 @@ def _match_on_subdomain(term, matcher, hypothesis, given, bindings):
         mapping, conditions = instance
         if prop.guard is not None:
             conditions.append(substitute(prop.guard, mapping))
-        sides.append(prim.LogicalAnd(tuple(conditions)))
+        sides.append(_lanky_LogicalAnd(tuple(conditions)))
         bodies.append(substitute(prop.body, mapping))
     domain = isl.Set("{ [" + ", ".join(p.name for p in points) + "] }")
     sizes = set(flow.size_names(term))
@@ -1626,7 +1636,7 @@ def _applied_claim(
         return goal, goal, names
     guard = None
     if rest:
-        guard = rest[0] if len(rest) == 1 else prim.LogicalAnd(tuple(rest))
+        guard = rest[0] if len(rest) == 1 else _lanky_LogicalAnd(tuple(rest))
     return Forall(tuple(binders), goal, guard), goal, names
 
 

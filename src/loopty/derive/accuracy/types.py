@@ -211,9 +211,9 @@ class DerivedResult(NamedTuple):
 
 def _is_symbolic(val: Any) -> bool:
     """Return True if ``val`` is a Loopty/pymbolic/lanky symbolic node."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import EXPR_NODE_TYPES
 
-    return isinstance(val, prim.ExpressionNode)
+    return isinstance(val, EXPR_NODE_TYPES)
 
 
 def _resolve_term(kernel_or_term: Any) -> tuple[Any, Any]:
@@ -300,8 +300,8 @@ def _matches_target(stmt: Any, target_name: str | None) -> bool:
 def _domain_iname_extent(dom: Any, iname: str) -> Any:
     """Return the exact symbolic extent ``max(iname) + 1`` for ``iname`` in ``dom``."""
     import islpy as isl
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import ADD_TYPES
     from loopty.verify.isl_bridge import find_dim_by_name, pw_aff_to_expr
 
     pos = find_dim_by_name(dom, isl.dim_type.set, iname)
@@ -316,7 +316,7 @@ def _domain_iname_extent(dom: Any, iname: str) -> Any:
     )
     extent = pw_aff_to_expr(pw_max.add(one))
     # Collapse trivial (-1 + n) + 1 if ISL returned a Sum
-    if isinstance(extent, prim.Sum) and len(extent.children) == 2:
+    if isinstance(extent, ADD_TYPES) and len(extent.children) == 2:
         c0, c1 = extent.children
         if c0 == 0:
             return c1
@@ -368,10 +368,9 @@ def _outer_temp_spec(
 
 def _make_sub(name: str, sub_idx: Any) -> Any:
     """Create ``Subscript(Var(name), sub_idx)``."""
-    import pymbolic.primitives as prim
-    from lanky.terms import Var
+    from lanky.ir import Subscript, Var
 
-    return prim.Subscript(Var(name), sub_idx)
+    return Subscript(Var(name), sub_idx)
 
 
 def _make_add(a: Any, b: Any) -> Any:
@@ -424,9 +423,39 @@ def _make_where(cond: Any, then_expr: Any, else_expr: Any) -> Any:
 
 def _rebuild_children(node: Any, map_fn: Callable[[Any], Any]) -> Any:
     """Recursively rebuild a Loopty/pymbolic/lanky expression node."""
-    import pymbolic.primitives as prim
-    from lanky.terms import Abs, Add, Call, Comparison, Product, Quotient
+    from lanky.ir import (
+        Abs,
+        Add,
+        Call,
+        Comparison,
+        Power,
+        Product,
+        Quotient,
+        Subscript,
+    )
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        BITWISE_AND_TYPES,
+        BITWISE_NOT_TYPES,
+        BITWISE_OR_TYPES,
+        BITWISE_XOR_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        LEFT_SHIFT_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        RIGHT_SHIFT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Difference, ExplicitProduct, FiberSelector, Reduction
 
     if node is None or isinstance(
@@ -435,10 +464,10 @@ def _rebuild_children(node: Any, map_fn: Callable[[Any], Any]) -> Any:
         return node
     if isinstance(node, tuple):
         return tuple(map_fn(x) for x in node)
-    if isinstance(node, prim.Variable):
+    if isinstance(node, VAR_TYPES):
         return node
-    if isinstance(node, prim.Subscript):
-        return prim.Subscript(map_fn(node.aggregate), map_fn(node.index))
+    if isinstance(node, SUBSCRIPT_TYPES):
+        return Subscript(map_fn(node.aggregate), map_fn(node.index))
     if isinstance(node, Difference):
         return Difference(tuple(map_fn(c) for c in node.children))
     if isinstance(node, ExplicitProduct):
@@ -449,40 +478,40 @@ def _rebuild_children(node: Any, map_fn: Callable[[Any], Any]) -> Any:
         return Product(tuple(map_fn(c) for c in node.children))
     if isinstance(
         node,
-        prim.Sum
-        | prim.Product
-        | prim.LogicalAnd
-        | prim.LogicalOr
-        | prim.BitwiseAnd
-        | prim.BitwiseOr
-        | prim.BitwiseXor,
+        ADD_TYPES
+        | PRODUCT_TYPES
+        | LOGICAL_AND_TYPES
+        | LOGICAL_OR_TYPES
+        | BITWISE_AND_TYPES
+        | BITWISE_OR_TYPES
+        | BITWISE_XOR_TYPES,
     ):
         return type(node)(tuple(map_fn(c) for c in node.children))
     if isinstance(node, Quotient):
         return Quotient(map_fn(node.numerator), map_fn(node.denominator))
-    if isinstance(node, prim.Quotient | prim.FloorDiv | prim.Remainder):
+    if isinstance(node, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
         return type(node)(map_fn(node.numerator), map_fn(node.denominator))
-    if isinstance(node, prim.Power):
-        return prim.Power(map_fn(node.base), map_fn(node.exponent))
-    if isinstance(node, prim.LeftShift | prim.RightShift):
+    if isinstance(node, POWER_TYPES):
+        return Power(map_fn(node.base), map_fn(node.exponent))
+    if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
         return type(node)(map_fn(node.shiftee), map_fn(node.shift))
     if isinstance(node, Comparison):
         return Comparison(map_fn(node.left), node.operator, map_fn(node.right))
-    if isinstance(node, prim.Comparison):
-        return prim.Comparison(map_fn(node.left), node.operator, map_fn(node.right))
+    if isinstance(node, COMPARISON_TYPES):
+        return Comparison(map_fn(node.left), node.operator, map_fn(node.right))
     if isinstance(node, FiberSelector):
         return FiberSelector(
             map_fn(node.condition), map_fn(node.then), map_fn(node.else_)
         )
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return type(node)(map_fn(node.condition), map_fn(node.then), map_fn(node.else_))
     if isinstance(node, Abs):
         return Abs(map_fn(node.operand))
     if isinstance(node, Call):
         return Call(node.function, tuple(map_fn(p) for p in node.parameters))
-    if isinstance(node, prim.Call):
-        return prim.Call(node.function, tuple(map_fn(p) for p in node.parameters))
-    if isinstance(node, prim.LogicalNot | prim.BitwiseNot):
+    if isinstance(node, CALL_TYPES):
+        return Call(node.function, tuple(map_fn(p) for p in node.parameters))
+    if isinstance(node, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
         return type(node)(map_fn(node.child))
     if isinstance(node, Reduction):
         return dataclasses.replace(node, body=map_fn(node.body))
@@ -504,9 +533,9 @@ def _walk_bottom_up(expr: Any, transform: Callable[[Any], Any]) -> Any:
 
 
 def _is_call(node: Any, *names: str) -> bool:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import CALL_TYPES
 
-    if not isinstance(node, prim.Call):
+    if not isinstance(node, CALL_TYPES):
         return False
     fn_name = getattr(node.function, "name", None)
     return fn_name in names
@@ -522,7 +551,7 @@ def _is_const_number(node: Any, value: float, *, tol: float = 0.0) -> bool:
 
 def _extract_negated(node: Any) -> Any | None:
     """If ``node`` represents ``-u`` (``-1 * u`` or negative const), return ``u``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import PRODUCT_TYPES
 
     if isinstance(node, int | float | np.integer | np.floating) and not isinstance(
         node, bool
@@ -530,7 +559,7 @@ def _extract_negated(node: Any) -> Any | None:
         if float(node) < 0:
             return -node
         return None
-    if isinstance(node, prim.Product) and node.children:
+    if isinstance(node, PRODUCT_TYPES) and node.children:
         first = node.children[0]
         if _is_const_number(first, -1.0):
             rest = node.children[1:]
@@ -548,11 +577,10 @@ def _extract_negated(node: Any) -> Any | None:
 
 def _split_signed_sum_terms(node: Any) -> list[tuple[int, Any]]:
     """Split an ``Add``/``Sum``/``Difference`` into ``[(+1|-1, term), ...]``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import ADD_TYPES
     from loopty.ir.term import subtracted
 
-    if not isinstance(node, prim.Sum):
+    if not isinstance(node, ADD_TYPES):
         return [(1, node)]
     terms: list[tuple[int, Any]] = []
     for pos, child in enumerate(node.children):
@@ -580,9 +608,9 @@ def _struct_eq(a: Any, b: Any) -> bool:
 
 def _split_product_factors(node: Any) -> list[Any]:
     """Flatten a product node into its multiplicative factors."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import PRODUCT_TYPES
 
-    if isinstance(node, prim.Product):
+    if isinstance(node, PRODUCT_TYPES):
         out: list[Any] = []
         for child in node.children:
             out.extend(_split_product_factors(child))
@@ -592,14 +620,17 @@ def _split_product_factors(node: Any) -> list[Any]:
 
 def _is_square_of(node: Any) -> Any | None:
     """Return ``u`` if ``node`` is ``u * u`` or ``u ** 2``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        POWER_TYPES,
+        PRODUCT_TYPES,
+    )
 
-    if isinstance(node, prim.Power) and _is_const_number(node.exponent, 2.0):
+    if isinstance(node, POWER_TYPES) and _is_const_number(node.exponent, 2.0):
         return node.base
     if _is_call(node, "pow", "ipow") and len(node.parameters) == 2:
         if _is_const_number(node.parameters[1], 2.0):
             return node.parameters[0]
-    if isinstance(node, prim.Product) and len(node.children) == 2:
+    if isinstance(node, PRODUCT_TYPES) and len(node.children) == 2:
         a, b = node.children
         if _struct_eq(a, b):
             return a
@@ -941,10 +972,11 @@ def _higham_gamma(n: int, u: float) -> float:
 
 def _split_dot_factors(expr: Any) -> tuple[Any, Any] | None:
     """Split a product expression ``a * b`` into two factors ``(a, b)``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Product
 
-    if isinstance(expr, prim.Product) and len(expr.children) >= 2:
+    from loopty.ir.expr import PRODUCT_TYPES
+
+    if isinstance(expr, PRODUCT_TYPES) and len(expr.children) >= 2:
         if len(expr.children) == 2:
             return expr.children[0], expr.children[1]
         return expr.children[0], Product(expr.children[1:])

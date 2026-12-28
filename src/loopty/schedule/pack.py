@@ -34,6 +34,11 @@ from loopty.verify.tcb_gate import verify_template_domain_contract
 
 if TYPE_CHECKING:
     from loopty.schedule import Schedule
+from loopty.ir.expr import (
+    PRODUCT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = [
     "PackProof",
@@ -392,7 +397,7 @@ def _default_micro_tile(
 def _c_dim_expr(dim: Any) -> str:
     if isinstance(dim, int):
         return f"((int64_t){dim})"
-    if isinstance(dim, prim.Variable):
+    if isinstance(dim, VAR_TYPES):
         return f"((int64_t){dim.name})"
     return f"((int64_t)({dim}))"
 
@@ -416,12 +421,12 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
         not isinstance(insn, lp.Assignment)
         or insn.predicates
         or insn.atomicity
-        or not isinstance(insn.assignee, prim.Subscript)
+        or not isinstance(insn.assignee, SUBSCRIPT_TYPES)
     ):
         return None
 
     idx_out = insn.assignee.index_tuple
-    if len(idx_out) != 2 or not all(isinstance(v, prim.Variable) for v in idx_out):
+    if len(idx_out) != 2 or not all(isinstance(v, VAR_TYPES) for v in idx_out):
         return None
     i_var, j_var = idx_out[0].name, idx_out[1].name
     if i_var == j_var or insn.within_inames != frozenset({i_var, j_var}):
@@ -429,7 +434,7 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
 
     expr = insn.expression
     scale_expr: str | None = None
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if isinstance(expr, PRODUCT_TYPES) and len(expr.children) == 2:
         c0, c1 = expr.children
         is_scalar = (int, float, prim.Variable)
         if isinstance(c0, LpReduction) and isinstance(c1, is_scalar):
@@ -448,14 +453,14 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
         return None
 
     body = expr.expr
-    if not isinstance(body, prim.Product):
+    if not isinstance(body, PRODUCT_TYPES):
         return None
     subs: list[prim.Subscript] = []
     scalars: list[Any] = []
     for ch in body.children:
-        if isinstance(ch, prim.Subscript):
+        if isinstance(ch, SUBSCRIPT_TYPES):
             subs.append(ch)
-        elif isinstance(ch, int | float | prim.Variable):
+        elif isinstance(ch, int | float | VAR_TYPES):
             scalars.append(ch)
         else:
             return None
@@ -492,7 +497,7 @@ def _detect_gemm_structure(schedule: Schedule) -> _GemmSpec | None:
         ):
             return None
         t_idx = sub.index_tuple
-        if len(t_idx) != 2 or not all(isinstance(v, prim.Variable) for v in t_idx):
+        if len(t_idx) != 2 or not all(isinstance(v, VAR_TYPES) for v in t_idx):
             return None
         ax0, ax1 = t_idx[0].name, t_idx[1].name
         if (ax0, ax1) == (i_var, k_var):

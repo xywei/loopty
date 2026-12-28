@@ -9,10 +9,16 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky import terms
 from lanky.terms import Call, Elementary, Product, Quotient, Var, init_args
 
+from loopty.ir.expr import (
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.library import asinh, bessel_j, bessel_y, expm1, hypot, log1p
 
 __all__ = [
@@ -318,7 +324,7 @@ def _applied(name: str, value: Any, *other: Any) -> Any:
             stated = _loopty_statement(name, value)
         if stated is not None:
             return stated(value)
-    if any(isinstance(operand, prim.ExpressionNode) for operand in operands):
+    if any(isinstance(operand, EXPR_NODE_TYPES) for operand in operands):
         return Call(Var(name), operands)
     return FUNCTIONS[name](*operands)
 
@@ -327,7 +333,7 @@ def _statements_function(name: str, value: Any) -> Any:
     """lanky's ``name`` where a statement's annotation is read or rerun, or ``None``."""
     if name not in getattr(terms, "ELEMENTARY_FUNCTIONS", ()):
         return None
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, EXPR_NODE_TYPES):
         asked = getattr(terms, "reading_annotation", None)
     else:
         asked = getattr(terms, "rerunning", None)
@@ -346,7 +352,7 @@ def _loopty_statement(name: str, value: Any) -> Any:
     """
     if name not in _STATED_HERE:
         return None
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, EXPR_NODE_TYPES):
         asked = getattr(terms, "reading_annotation", None)
         if asked is None or not asked():
             return None
@@ -389,7 +395,7 @@ def _stated_back(node: Any) -> tuple[str, Any] | None:
     if (
         isinstance(node, Elementary)
         and node.function == "exp"
-        and isinstance(node.argument, prim.Product)
+        and isinstance(node.argument, PRODUCT_TYPES)
         and len(node.argument.children) >= 2
         and _is_log_of_two(node.argument.children[-1])
     ):
@@ -397,7 +403,7 @@ def _stated_back(node: Any) -> tuple[str, Any] | None:
         exponent = factors[0] if len(factors) == 1 else type(node.argument)(factors)
         return "exp2", exponent
     if (
-        isinstance(node, prim.Quotient)
+        isinstance(node, QUOTIENT_TYPES)
         and _is_log_of_two(node.denominator)
         and isinstance(node.numerator, Elementary)
         and node.numerator.function == "log"
@@ -422,7 +428,7 @@ def _mapped(expr: Any, leaf: Callable[[Any], Any]) -> Any:
         mapped = tuple(_mapped(item, leaf) for item in expr)
         same = all(a is b for a, b in zip(mapped, expr, strict=True))
         return expr if same else mapped
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         mapped = tuple(_mapped(arg, leaf) for arg in args)
         if all(a is b for a, b in zip(mapped, args, strict=True)):
@@ -452,8 +458,8 @@ def as_stated(expr: Any) -> Any:
 
     def leaf(node: Any) -> Any:
         if (
-            isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
+            isinstance(node, CALL_TYPES)
+            and isinstance(node.function, VAR_TYPES)
             and node.function.name in FUNCTIONS
             and len(node.parameters) == 1
         ):
@@ -637,7 +643,7 @@ def ipow(x: Any, n: Any) -> Any:
             f"loopty.math.ipow takes a real base of a floating type, not {x!r}: "
             "for an integer or a complex number, write x ** n"
         )
-    if isinstance(x, prim.ExpressionNode) or isinstance(n, prim.ExpressionNode):
+    if isinstance(x, EXPR_NODE_TYPES) or isinstance(n, EXPR_NODE_TYPES):
         return Call(Var("ipow"), (x, n))
     return integer_power(x, n)
 
@@ -654,7 +660,7 @@ def where(condition: Any, then: Any, otherwise: Any) -> Any:
                 "where(x[i] > 0, x[i], 0.0), and not an array: a kernel "
                 "computes cell by cell"
             )
-    if isinstance(condition, prim.ExpressionNode):
+    if isinstance(condition, EXPR_NODE_TYPES):
         from loopty.ir.trace import Chosen
 
         return Chosen(condition, then, otherwise)
@@ -670,9 +676,9 @@ def _applied_bitwise(name: str, *operands: Any) -> Any:
                 f"loopty.math.{name} takes one value per operand, such as "
                 f"{name}({cells}), and not an array: a kernel computes cell by cell"
             )
-        if not isinstance(operand, prim.ExpressionNode):
+        if not isinstance(operand, EXPR_NODE_TYPES):
             _check_integer_value(name, operand)
-    if any(isinstance(operand, prim.ExpressionNode) for operand in operands):
+    if any(isinstance(operand, EXPR_NODE_TYPES) for operand in operands):
         return Call(Var(name), operands)
     return FUNCTIONS[name](*operands)
 
@@ -793,7 +799,7 @@ def cast(x: Any, dtype: Any) -> Any:
             "and not an array: a kernel computes cell by cell"
         )
     target = _normalize_cast_dtype(dtype)
-    if isinstance(x, prim.ExpressionNode):
+    if isinstance(x, EXPR_NODE_TYPES):
         return Call(Var("cast"), (x, target.type(0)))
     if np.iscomplexobj(x) and target.kind != "c":
         raise TypeError(
@@ -819,7 +825,7 @@ def let(x: Any) -> Any:
             "loopty.let takes a scalar value, such as let(reduce_sum(...)) "
             "or let(x[i] * y[i]), and not an array: a kernel computes cell by cell"
         )
-    if isinstance(x, prim.ExpressionNode):
+    if isinstance(x, EXPR_NODE_TYPES):
         from loopty.ir.trace import current_tracer
 
         tracer = current_tracer()

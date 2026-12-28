@@ -45,6 +45,12 @@ if TYPE_CHECKING:
     from loopty.ir.term import Stmt
 
 
+def _lanky_Subscript(aggregate: Any, index: Any) -> Any:
+    from lanky.ir import Subscript
+
+    return Subscript(aggregate, index)
+
+
 # ---------------------------------------------------------------------------
 # 5. Derivation.to_recurrence(target, axis, *, family=None, direction="auto", ...)
 # ---------------------------------------------------------------------------
@@ -61,9 +67,9 @@ def apply_to_recurrence(
     domain: Mapping[str, Any] | tuple[float, float] | None = None,
 ) -> Derivation:
     """Lower a closed-form indexed family evaluation into a recurrence."""
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
+    from loopty.ir.expr import VAR_TYPES
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt
 
     if direction not in ("up", "down", "auto"):
@@ -206,7 +212,7 @@ def apply_to_recurrence(
         write_indices = stmt.assignee.indices
         buf_axis_pos = None
         for d, ix in enumerate(write_indices):
-            if isinstance(ix, prim.Variable) and ix.name == axis_name:
+            if isinstance(ix, VAR_TYPES) and ix.name == axis_name:
                 buf_axis_pos = d
                 break
         if buf_axis_pos is None:
@@ -230,7 +236,9 @@ def apply_to_recurrence(
 
     def _ref_at(k_val: Any) -> Any:
         idx_t = _at_k(k_val)
-        return prim.Subscript(Var(rec_buf_name), idx_t if len(idx_t) > 1 else idx_t[0])
+        return _lanky_Subscript(
+            Var(rec_buf_name), idx_t if len(idx_t) > 1 else idx_t[0]
+        )
 
     # Special case: SphericalBesselI downward Miller ratio recurrence!
     if family.name == "SphericalBesselI" and chosen_dir == "down":
@@ -251,7 +259,7 @@ def apply_to_recurrence(
         s_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
         extra_temps.append((r_cur_name, s_type))
         extra_scoped.append(ScopedTemp(r_cur_name, s_type, outer_inames, "private"))
-        r_cur_ref = prim.Subscript(Var(r_cur_name), 0)
+        r_cur_ref = _lanky_Subscript(Var(r_cur_name), 0)
 
         outer_extents_m: list[Any] = []
         for oname in outer_inames:
@@ -269,7 +277,7 @@ def apply_to_recurrence(
 
         def _r_arr_ref(k_v: Any) -> Any:
             ix = _r_arr_idx(k_v)
-            return prim.Subscript(Var(r_arr_name), ix if len(ix) > 1 else ix[0])
+            return _lanky_Subscript(Var(r_arr_name), ix if len(ix) > 1 else ix[0])
 
         # 1. Initialize r_cur = 0.0
         new_stmts.append(
@@ -415,7 +423,7 @@ def apply_to_recurrence(
         s_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
         extra_temps.append((r_cur_name, s_type))
         extra_scoped.append(ScopedTemp(r_cur_name, s_type, outer_inames, "private"))
-        r_cur_ref = prim.Subscript(Var(r_cur_name), 0)
+        r_cur_ref = _lanky_Subscript(Var(r_cur_name), 0)
 
         outer_extents_q: list[Any] = []
         for oname in outer_inames:
@@ -433,7 +441,7 @@ def apply_to_recurrence(
 
         def _q_r_arr_ref(k_v: Any) -> Any:
             ix = _q_r_arr_idx(k_v)
-            return prim.Subscript(Var(r_arr_name), ix if len(ix) > 1 else ix[0])
+            return _lanky_Subscript(Var(r_arr_name), ix if len(ix) > 1 else ix[0])
 
         # 1. Asymptotic ratio seed: r_{M+1} = sign(x) / (|x| + sqrt(x^2 - 1))
         ax_expr = _call_expr("fabs", x_expr)
@@ -569,8 +577,8 @@ def apply_to_recurrence(
             cphi_name = _fresh_name("c_phi", taken)
             twoc_name = _fresh_name("two_c", taken)
             s_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
-            cphi_ref = prim.Subscript(Var(cphi_name), 0)
-            twoc_ref = prim.Subscript(Var(twoc_name), 0)
+            cphi_ref = _lanky_Subscript(Var(cphi_name), 0)
+            twoc_ref = _lanky_Subscript(Var(twoc_name), 0)
             extra_temps.extend([(cphi_name, s_type), (twoc_name, s_type)])
             extra_scoped.extend(
                 [
@@ -611,7 +619,7 @@ def apply_to_recurrence(
                 extra_scoped.append(
                     ScopedTemp(sphi_name, s_type, outer_inames, "private")
                 )
-                sphi_ref = prim.Subscript(Var(sphi_name), 0)
+                sphi_ref = _lanky_Subscript(Var(sphi_name), 0)
                 new_stmts.append(
                     Stmt(
                         id=f"{stmt.id}_rec_sphi",
@@ -651,8 +659,8 @@ def apply_to_recurrence(
                     ScopedTemp(pmm_name, s_type, outer_inames, "private"),
                 ]
             )
-            s_ref = prim.Subscript(Var(s_name), 0)
-            pmm_ref = prim.Subscript(Var(pmm_name), 0)
+            s_ref = _lanky_Subscript(Var(s_name), 0)
+            pmm_ref = _lanky_Subscript(Var(pmm_name), 0)
             sect_dom = _extend_domain_with_axis(outer_dom, j_sect, 1, _add(m_expr, 1))
             new_stmts.extend(
                 [
@@ -765,7 +773,7 @@ def apply_to_recurrence(
         s_type = ArrType(axes=(1,), dtype=dtype, ragged=(False,))
         extra_temps.append((acc_name, s_type))
         extra_scoped.append(ScopedTemp(acc_name, s_type, outer_inames, "private"))
-        acc_ref = prim.Subscript(Var(acc_name), 0)
+        acc_ref = _lanky_Subscript(Var(acc_name), 0)
         new_stmts.insert(
             0,
             Stmt(

@@ -15,7 +15,6 @@ import pymbolic.primitives as prim
 from lanky.terms import (
     Abs,
     Extremum,
-    evaluate,
     init_args,
     render,
     structurally_equal,
@@ -32,6 +31,30 @@ from loopty.ir.contract import (
     read_storage,
     resolve_sizes,
     stored_row_counts,
+)
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_NOT_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+    Cast,
 )
 from loopty.ir.flow import _bound_rows, bounds_dimension, ragged_bound_params
 from loopty.ir.library import native_function
@@ -165,16 +188,16 @@ _COMPARISONS = {
 }
 
 _BINARY = (
-    (prim.Quotient, operator.truediv),
-    (prim.FloorDiv, operator.floordiv),
-    (prim.Remainder, operator.mod),
+    (QUOTIENT_TYPES, operator.truediv),
+    (FLOORDIV_TYPES, operator.floordiv),
+    (REMAINDER_TYPES, operator.mod),
 )
 
 
 def _is_row(expr: Any, counts: str, row: Any) -> bool:
     """Whether ``expr`` is ``counts[row]``, compared as syntax trees."""
     if not (
-        isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable)
+        isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES)
     ):
         return False
     index = expr.index
@@ -344,8 +367,10 @@ class _Run:
             if isinstance(typ, ArrType) and any(typ.ragged)
         }
         bounds = ragged_bound_params(term) if families else {}
+        from lanky.ir import Subscript, Var
+
         rows = {
-            symbol: (counts, prim.Variable(iname))
+            symbol: (counts, Var(iname))
             for symbol, (counts, iname) in bounds.items()
         }
         #: The row lengths the body reads as values, ``val.dom[r].size``,
@@ -361,7 +386,7 @@ class _Run:
         for symbol, (counts, row) in rows.items():
             # Built and compared as trees: a row the body spells, r + 1, is a
             # lanky term, whose == is a proposition and not a bool.
-            entry = prim.Subscript(prim.Variable(counts), row)
+            entry = Subscript(Var(counts), row)
             if symbol in self.reflected and (
                 counts in self.arrays
                 or not _is_row(self.reflected[symbol], counts, row)
@@ -372,8 +397,8 @@ class _Run:
             if counts in self.arrays:
                 length = entry
             elif offsets is not None:
-                starts = prim.Variable(offsets)
-                length = prim.Subscript(starts, row + 1) - prim.Subscript(starts, row)
+                starts = Var(offsets)
+                length = Subscript(starts, row + 1) - Subscript(starts, row)
             elif self.arrays[array].is_ragged:
                 self.arrays[counts] = Arr(self.arrays[array].counts)
                 length = entry
@@ -411,7 +436,9 @@ class _Run:
             storage = dict(self.term.temporary_storage).get(name, typ.layout or "box")
             return Arr.zeros(typ.domain, dtype=dtype, storage=storage, **sizes)
         try:
-            shape = tuple(int(evaluate(axis, dict(self.sizes))) for axis in typ.axes)
+            from loopty.ir.expr import eval_expr
+
+            shape = tuple(int(eval_expr(axis, dict(self.sizes))) for axis in typ.axes)
         except Exception as exc:  # noqa: BLE001 - said as the reason
             raise InterpretError(
                 f"the temporary {name} has no shape at the sizes "
@@ -721,8 +748,8 @@ class _Run:
         return [
             node
             for node in walk(expr)
-            if isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
+            if isinstance(node, CALL_TYPES)
+            and isinstance(node.function, VAR_TYPES)
             and node.function.name == "subgroup_ballot"
             and len(node.parameters) == 1
         ]
@@ -1108,15 +1135,19 @@ class _Run:
             rule = _RULES[kind] = _rule_of(node)
         if rule is not None:
             return rule(self, node, env)
-        if isinstance(node, prim.BitwiseAnd):
+        if isinstance(node, BITWISE_AND_TYPES):
             return _fold(operator.and_, [self.value(c, env) for c in node.children])
-        if isinstance(node, prim.BitwiseOr):
+        if isinstance(node, BITWISE_OR_TYPES):
             return _fold(operator.or_, [self.value(c, env) for c in node.children])
-        if isinstance(node, prim.BitwiseXor):
+        if isinstance(node, BITWISE_XOR_TYPES):
             return _fold(operator.xor, [self.value(c, env) for c in node.children])
-        if isinstance(node, prim.LeftShift | prim.RightShift):
+        if isinstance(node, BITWISE_NOT_TYPES):
+            return operator.invert(self.value(node.child, env))
+        if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
             shift = (
-                operator.lshift if isinstance(node, prim.LeftShift) else operator.rshift
+                operator.lshift
+                if isinstance(node, LEFT_SHIFT_TYPES)
+                else operator.rshift
             )
             return shift(self.value(node.shiftee, env), self.value(node.shift, env))
         for kind, apply in _BINARY:
@@ -1124,22 +1155,24 @@ class _Run:
                 return apply(
                     self.value(node.numerator, env), self.value(node.denominator, env)
                 )
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             return self.value(node.base, env) ** self.value(node.exponent, env)
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             compare = _COMPARISONS.get(node.operator)
             if compare is None:
                 raise InterpretError(f"no meaning for the comparison {node.operator}")
             return compare(self.value(node.left, env), self.value(node.right, env))
-        if isinstance(node, prim.LogicalAnd):
+        if isinstance(node, LOGICAL_AND_TYPES):
             return all(self.truth(child, env) for child in node.children)
-        if isinstance(node, prim.LogicalOr):
+        if isinstance(node, LOGICAL_OR_TYPES):
             return any(self.truth(child, env) for child in node.children)
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             return not self.truth(node.child, env)
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             branch = node.then if self.truth(node.condition, env) else node.else_
             return self.value(branch, env)
+        if isinstance(node, Cast):
+            return convert_scalar(np.dtype(node.dtype), self.value(node.operand, env))
         if isinstance(node, Extremum):
             pick = builtins.min if node.function == "min" else builtins.max
             return pick(self.value(child, env) for child in node.arguments)
@@ -1148,7 +1181,7 @@ class _Run:
             return pick(self.value(child, env) for child in node.children)
         if isinstance(node, Abs):
             return builtins.abs(self.value(node.operand, env))
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             return self.call(node, env)
         if isinstance(node, tuple):
             return tuple(self.value(item, env) for item in node)
@@ -1202,7 +1235,7 @@ class _Run:
     def call(self, node: prim.Call, env: Mapping[str, Any]) -> Any:
         """A call of a library function, by the name the term gives it."""
         function = node.function
-        name = function.name if isinstance(function, prim.Variable) else None
+        name = function.name if isinstance(function, VAR_TYPES) else None
         if name == "subgroup_lane_id" and not node.parameters:
             return np.int32(self._subgroup_lane & 31)
         if name == "subgroup_size" and not node.parameters:
@@ -1331,17 +1364,17 @@ def _access(run: _Run, node: Access, env: Mapping[str, Any]) -> Any:
     return run.read(node.array, node.indices, env)
 
 
-def _subscript(run: _Run, node: prim.Subscript, env: Mapping[str, Any]) -> Any:
+def _subscript(run: _Run, node: Any, env: Mapping[str, Any]) -> Any:
     """A subscript's value: the element of the array it names."""
     aggregate = node.aggregate
-    if not isinstance(aggregate, prim.Variable):
+    if not isinstance(aggregate, VAR_TYPES):
         raise InterpretError(f"cannot subscript {render(aggregate)}")
     index = node.index
     indices = index if isinstance(index, tuple) else (index,)
     return run.read(aggregate.name, indices, env)
 
 
-def _variable(run: _Run, node: prim.Variable, env: Mapping[str, Any]) -> Any:
+def _variable(run: _Run, node: Any, env: Mapping[str, Any]) -> Any:
     """A variable's value (:meth:`_Run.variable`)."""
     return run.variable(node.name, env)
 
@@ -1354,13 +1387,13 @@ def _rule_of(node: Any) -> Any:
         return _Run.reduction
     if isinstance(node, Access):
         return _access
-    if isinstance(node, prim.Subscript):
+    if isinstance(node, SUBSCRIPT_TYPES):
         return _subscript
-    if isinstance(node, prim.Variable):
+    if isinstance(node, VAR_TYPES):
         return _variable
-    if isinstance(node, prim.Sum):
+    if isinstance(node, ADD_TYPES):
         return _Run.sum
-    if isinstance(node, prim.Product):
+    if isinstance(node, PRODUCT_TYPES):
         return _Run.product
     return None
 
@@ -1471,7 +1504,7 @@ def _with_domains(node: Any, rewrite: Any) -> Any:
         return replace(
             node, domain=rewrite(node), body=_with_domains(node.body, rewrite)
         )
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, EXPR_NODE_TYPES):
         args = init_args(node)
         rebuilt = tuple(_with_domains(arg, rewrite) for arg in args)
         if all(new is old for new, old in zip(rebuilt, args, strict=True)):

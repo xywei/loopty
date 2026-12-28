@@ -578,24 +578,29 @@ def _subscript_indices(node: Any) -> tuple[Any, ...]:
 
 
 def _find_reduction_and_bias(expr: Any) -> tuple[Any | None, Any | None]:
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        SUBSCRIPT_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     if isinstance(expr, Reduction):
         return expr, None
-    if isinstance(expr, prim.Sum) and len(expr.children) == 2:
+    if isinstance(expr, ADD_TYPES) and len(expr.children) == 2:
         c0, c1 = expr.children
-        if isinstance(c0, Reduction) and isinstance(c1, prim.Subscript):
+        if isinstance(c0, Reduction) and isinstance(c1, SUBSCRIPT_TYPES):
             return c0, c1
-        if isinstance(c1, Reduction) and isinstance(c0, prim.Subscript):
+        if isinstance(c1, Reduction) and isinstance(c0, SUBSCRIPT_TYPES):
             return c1, c0
     return None, None
 
 
 def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import ArrType
     from loopty.schedule.helpers import runs_over
 
@@ -623,18 +628,18 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
             f"in {term.name!r}"
         )
     red_iname = red.inames[0]
-    if not isinstance(red.body, prim.Product) or len(red.body.children) != 2:
+    if not isinstance(red.body, PRODUCT_TYPES) or len(red.body.children) != 2:
         raise ValueError(
             f"expected binary product W[...] * X[...] inside reduce_sum "
             f"in {term.name!r}"
         )
     lhs, rhs = red.body.children
-    if not (isinstance(lhs, prim.Subscript) and isinstance(rhs, prim.Subscript)):
+    if not (isinstance(lhs, SUBSCRIPT_TYPES) and isinstance(rhs, SUBSCRIPT_TYPES)):
         raise ValueError(
             f"expected array subscript product inside reduce_sum in {term.name!r}"
         )
-    lhs_name = lhs.aggregate.name if isinstance(lhs.aggregate, prim.Variable) else None
-    rhs_name = rhs.aggregate.name if isinstance(rhs.aggregate, prim.Variable) else None
+    lhs_name = lhs.aggregate.name if isinstance(lhs.aggregate, VAR_TYPES) else None
+    rhs_name = rhs.aggregate.name if isinstance(rhs.aggregate, VAR_TYPES) else None
     if lhs_name == weight_arg:
         w_sub, x_sub, act_name = lhs, rhs, rhs_name
     elif rhs_name == weight_arg:
@@ -658,7 +663,7 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
         )
     bias_name: str | None = None
     if bias_sub is not None:
-        if not isinstance(bias_sub.aggregate, prim.Variable):
+        if not isinstance(bias_sub.aggregate, VAR_TYPES):
             raise ValueError(f"the bias of {term.name!r} is not an array")
         bias_name = bias_sub.aggregate.name
     for name in filter(None, (out_name, bias_name)):
@@ -675,8 +680,8 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
     out_idx = stmt.assignee.indices
     if len(w_idx) != 2:
         raise ValueError(f"expected 2D subscript on {weight_arg!r}")
-    w0_k = isinstance(w_idx[0], prim.Variable) and w_idx[0].name == red_iname
-    w1_k = isinstance(w_idx[1], prim.Variable) and w_idx[1].name == red_iname
+    w0_k = isinstance(w_idx[0], VAR_TYPES) and w_idx[0].name == red_iname
+    w1_k = isinstance(w_idx[1], VAR_TYPES) and w_idx[1].name == red_iname
     if w1_k == w0_k:
         raise ValueError(
             f"reduction variable {red_iname!r} must index one axis of {weight_arg!r}"
@@ -696,7 +701,7 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
     # The kernel synthesized below is the plain product, so every index has to
     # be the loop it is taken for, and every loop has to run over the whole axis
     if len(stmt.inames) != x_type.ndim or not (
-        isinstance(out_idx[-1], prim.Variable) and out_idx[-1].name in stmt.inames
+        isinstance(out_idx[-1], VAR_TYPES) and out_idx[-1].name in stmt.inames
     ):
         raise ValueError(
             f"{out_name!r} must be indexed by the {x_type.ndim} loop(s) of "
@@ -719,7 +724,7 @@ def _analyze_linear_kernel(term: Any, weight_arg: str) -> _LinearPattern:
         wanted.append(("bias", bias_name, _subscript_indices(bias_sub), (row,)))
     for role, name, indices, loops in wanted:
         plain = tuple(
-            index.name if isinstance(index, prim.Variable) else None
+            index.name if isinstance(index, VAR_TYPES) else None
             for index in indices
         )
         if plain != loops:

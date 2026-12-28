@@ -294,6 +294,7 @@ def quantize_storage(
     from lanky.terms import Subscript, Var
 
     from loopty.ir.contract import compiled_storage
+    from loopty.ir.expr import SUBSCRIPT_TYPES
     from loopty.ir.term import ArrType, Reduction
     from loopty.ir.trace import accesses_in
     from loopty.math import cast, from_bf16
@@ -392,7 +393,7 @@ def quantize_storage(
                 clause=None if node.clause is None else walk(node.clause),
             )
         if (
-            isinstance(node, prim.Subscript)
+            isinstance(node, SUBSCRIPT_TYPES)
             and getattr(node.aggregate, "name", None) == name
         ):
             index = node.index if isinstance(node.index, tuple) else (node.index,)
@@ -484,9 +485,12 @@ def quantize_storage(
 
 def _asks(node: Any, reads: Any) -> bool:
     """Whether a condition inside an expression reads the array."""
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
 
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        EXPR_NODE_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     if isinstance(node, tuple):
@@ -495,9 +499,9 @@ def _asks(node: Any, reads: Any) -> bool:
         return (node.clause is not None and reads(node.clause)) or _asks(
             node.body, reads
         )
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return reads(node)
-    if not isinstance(node, prim.ExpressionNode):
+    if not isinstance(node, EXPR_NODE_TYPES):
         return False
     return _asks(init_args(node), reads)
 

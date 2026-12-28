@@ -10,6 +10,7 @@ import islpy as isl
 import loopy as lp
 import pymbolic.primitives as p
 
+from loopty.ir.expr import VAR_TYPES
 from loopty.verify import window as win
 from loopty.verify.named import as_isl, as_isl_set, domains_of, with_domains
 
@@ -56,7 +57,7 @@ def bounded_extents(
             # OpenCL C has no zero-sized array, including an always-empty row.
             shape.append(max(1, extent))
             continue
-        if isinstance(extent, p.Variable):
+        if isinstance(extent, VAR_TYPES):
             axis = assumed.find_dim_by_name(isl.dim_type.param, extent.name)
             if axis < 0:
                 return None
@@ -744,7 +745,7 @@ def lower_native_exp2(
             fn = expr.function
             fn_name = (
                 fn.name
-                if isinstance(fn, p.Variable | ResolvedFunction)
+                if isinstance(fn, VAR_TYPES | ResolvedFunction)
                 else None
             )
             if fn_name in ("exp2", "exp2f") and len(params) == 1:

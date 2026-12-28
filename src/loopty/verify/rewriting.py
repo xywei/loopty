@@ -25,6 +25,19 @@ from lanky.terms import (
 )
 from lanky.terms import Sum as LankySum
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Reduction, Stmt, Term, sequenced
 
 __all__ = [
@@ -107,7 +120,7 @@ def identity_of(theorem: Any, text: str, *, cite: bool = False) -> Identity:
             f"what it should compute', and {theorem!r} is not one; decorate it "
             "with @claim"
         )
-    if not (isinstance(goal, prim.Comparison) and goal.operator == "=="):
+    if not (isinstance(goal, COMPARISON_TYPES) and goal.operator == "=="):
         raise IllegalRewrite(
             f"{text}: {name} concludes {render(goal)}, which is no equation; a "
             "rewrite turns the left side of an equation into its right side"
@@ -118,7 +131,7 @@ def identity_of(theorem: Any, text: str, *, cite: bool = False) -> Identity:
     )
     scalars = frozenset(var for var, _ in variables) - functions
     left, right = goal.left, goal.right
-    if isinstance(left, prim.Variable) and left.name in functions | scalars:
+    if isinstance(left, VAR_TYPES) and left.name in functions | scalars:
         raise IllegalRewrite(
             f"{text}: the left side of {name} is the variable {left.name}, which "
             "matches every term; state the claim so that its left side says "
@@ -393,7 +406,7 @@ class _Walk:
                 node.body, (*within, *bounds), outer | _reduction_parts(node)
             )
             return node if body is node.body else dataclasses.replace(node, body=body)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             if not isinstance(self.pattern, LankySum):
                 found = self.attempt(node, as_stated(node), within)
                 if found is not None:
@@ -492,8 +505,8 @@ def _of_its_sorts(
         if name in identity.functions:
             array = (
                 value.aggregate.name
-                if isinstance(value, prim.Subscript)
-                else (value.name if isinstance(value, prim.Variable) else None)
+                if isinstance(value, SUBSCRIPT_TYPES)
+                else (value.name if isinstance(value, VAR_TYPES) else None)
             )
             typ = term.array_types.get(array) if array else None
             if not isinstance(typ, ArrType):
@@ -503,8 +516,8 @@ def _of_its_sorts(
                 )
             fixed = (
                 len(value.index)
-                if isinstance(value, prim.Subscript) and isinstance(value.index, tuple)
-                else (1 if isinstance(value, prim.Subscript) else 0)
+                if isinstance(value, SUBSCRIPT_TYPES) and isinstance(value.index, tuple)
+                else (1 if isinstance(value, SUBSCRIPT_TYPES) else 0)
             )
             if typ.ndim - fixed != _arity(sort):
                 return (
@@ -588,7 +601,7 @@ def _as_kernel(expr: Any, stmt: Stmt, within: tuple, exactness: str, term: Term)
                 body,
                 exactness,
             )
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             new = tuple(visit(arg, enclosing) for arg in args)
             if all(a is b for a, b in zip(new, args, strict=True)):
@@ -884,9 +897,9 @@ def _named(term: Term) -> set[str]:
         if isinstance(node, Reduction):
             out.update(node.domain.get_var_names(isl.dim_type.param))
             visit(node.body)
-        elif isinstance(node, prim.Variable):
+        elif isinstance(node, VAR_TYPES):
             out.add(node.name)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):
@@ -1162,9 +1175,9 @@ def _reappears(left: Any, right: Any) -> bool:
     def head(node: Any) -> Any:
         if isinstance(node, Elementary):
             return ("elementary", node.function)
-        if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+        if isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
             return ("call", node.function.name)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             return (type(node).__name__,)
         return None
 
@@ -1175,7 +1188,7 @@ def _reappears(left: Any, right: Any) -> bool:
     def visit(node: Any) -> bool:
         if head(node) == wanted:
             return True
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             return any(visit(arg) for arg in init_args(node))
         if isinstance(node, tuple):
             return any(visit(item) for item in node)
@@ -1602,16 +1615,16 @@ def _magnitude(expr: Any) -> Any:
         return abs(expr)
     if isinstance(expr, LankySum):
         return LankySum(expr.binders, _magnitude(expr.body), expr.guard)
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return type(expr)(tuple(_magnitude(child) for child in expr.children))
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         return type(expr)(tuple(_magnitude(child) for child in expr.children))
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         from lanky.terms import Abs
 
         return type(expr)(_magnitude(expr.numerator), Abs(expr.denominator))
     if (
-        isinstance(expr, prim.Power)
+        isinstance(expr, POWER_TYPES)
         and isinstance(expr.exponent, int | np.integer)
         and not isinstance(expr.exponent, bool)
         and expr.exponent >= 0
@@ -1628,11 +1641,11 @@ def _magnitude(expr: Any) -> Any:
 
 def _reads(expr: Any) -> int:
     """How many cells of arrays ``expr`` writes it reads, counted as written."""
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         return 1 + _reads(expr.index)
     if isinstance(expr, LankySum):
         return _reads(expr.body)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return sum(_reads(arg) for arg in init_args(expr))
     if isinstance(expr, tuple | list):
         return sum(_reads(item) for item in expr)
@@ -1660,11 +1673,11 @@ class _AtTheDigits:
             isinstance(sort, FinType) for _var, sort in claim.binders
         ):
             return self._every(claim, list(claim.binders), env)
-        if isinstance(claim, prim.LogicalAnd):
+        if isinstance(claim, LOGICAL_AND_TYPES):
             return all(self.held(child, env) for child in claim.children)
-        if isinstance(claim, prim.LogicalOr):
+        if isinstance(claim, LOGICAL_OR_TYPES):
             return any(self.held(child, env) for child in claim.children)
-        if isinstance(claim, prim.Comparison) and claim.operator == "==":
+        if isinstance(claim, COMPARISON_TYPES) and claim.operator == "==":
             return self._equal(claim, env)
         return _true(evaluate(claim, env))
 
@@ -1899,7 +1912,7 @@ def _decided_by_isl(condition: Condition, term: Term) -> tuple[bool | None, str]
             pieces.append(f"0 <= {name} < {expr_text(bound)}")
         negated = []
         for part in conjuncts(condition.claim):
-            if not isinstance(part, prim.Comparison):
+            if not isinstance(part, COMPARISON_TYPES):
                 return None, f"{render(part)} is no comparison isl reads"
             operator = {
                 "==": "!=",
@@ -2226,7 +2239,7 @@ class Rows:
             if condition.kind != "data":
                 continue
             claim = condition.claim
-            if not (isinstance(claim, prim.Comparison) and claim.operator == "!="):
+            if not (isinstance(claim, COMPARISON_TYPES) and claim.operator == "!="):
                 continue
             subject = claim.left
             stmt = self.rewritten.before.stmt(condition.stmt)
@@ -2415,7 +2428,7 @@ def _cost_notes(rewritten: Rewritten) -> list[str]:
 def _nesting(expr: Any, kind: type) -> int:
     if isinstance(expr, kind):
         return 1 + _nesting(expr.body, kind)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return max((_nesting(arg, kind) for arg in init_args(expr)), default=0)
     if isinstance(expr, tuple):
         return max((_nesting(item, kind) for item in expr), default=0)
@@ -2444,7 +2457,7 @@ def _fold(exprs: Sequence[Any], binder: str) -> Any:
                 return _NO_FOLD
             out = tuple(visit([item[k] for item in items]) for k in range(len(first)))
             return _NO_FOLD if any(part is _NO_FOLD for part in out) else out
-        if all(isinstance(item, prim.ExpressionNode) for item in items):
+        if all(isinstance(item, EXPR_NODE_TYPES) for item in items):
             if len({type(item) for item in items}) != 1:
                 return _NO_FOLD
             args = [init_args(item) for item in items]
@@ -2480,7 +2493,7 @@ def _chain(expr: Any, depth: int) -> list[Any] | None:
 
 def _factors(expr: Any) -> list[Any]:
     """The factors of a product, nested products flattened; ``[expr]`` otherwise."""
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         return [f for child in expr.children for f in _factors(child)]
     return [expr]
 
@@ -2492,7 +2505,7 @@ def _replaced_node(expr: Any, old: Any, new: Any) -> Any:
     if isinstance(expr, LankySum):
         body = _replaced_node(expr.body, old, new)
         return expr if body is expr.body else LankySum(expr.binders, body, expr.guard)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         items = tuple(_replaced_node(arg, old, new) for arg in args)
         if all(a is b for a, b in zip(items, args, strict=True)):
@@ -2515,8 +2528,8 @@ def _kept_indices(
     cells = [
         factor
         for factor in _factors(inner.body)
-        if isinstance(factor, prim.Subscript)
-        and isinstance(factor.aggregate, prim.Variable)
+        if isinstance(factor, SUBSCRIPT_TYPES)
+        and isinstance(factor.aggregate, VAR_TYPES)
         and binder.name in names_of(factor.index)
     ]
     if not cells:
@@ -2534,7 +2547,7 @@ def _kept_indices(
     indices = _index_tuple(cell)
     placed: list[str] = []
     for index in indices:
-        if isinstance(index, prim.Variable):
+        if isinstance(index, VAR_TYPES):
             placed.append(index.name)
         elif not (isinstance(index, int) and not isinstance(index, bool)):
             return None
@@ -2563,7 +2576,7 @@ def _extent(name: str, stmt: Stmt, term: Term, bounds: Mapping[str, Any]) -> Any
         if not isinstance(typ, ArrType) or typ.domain is not None:
             continue
         for position, index in enumerate(access.indices):
-            if isinstance(index, prim.Variable) and index.name == name:
+            if isinstance(index, VAR_TYPES) and index.name == name:
                 return typ.axes[position]
     return None
 
@@ -2742,7 +2755,9 @@ def keep_term(rewritten: Rewritten, keep: Any, text: str, at: str) -> Rewritten:
             )
         binders.append(Binder(summed, binder_var.name, where, sum=True, scope=(name,)))
         callsites.append(Callsite((name,), name, where))
-        cell = prim.Subscript(Var(name), tuple(Var(index) for index in indices))
+        from lanky.ir import Subscript
+
+        cell = Subscript(Var(name), tuple(Var(index) for index in indices))
         outer = _replaced_node(outer, inner, cell)
     # A theorem can spell the surviving reduction differently from its
     if (
@@ -2891,8 +2906,8 @@ def _templated(
 
     def visit(node: Any) -> Any:
         nonlocal failed
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             name = node.aggregate.name
             typ = types.get(name)
@@ -2922,10 +2937,10 @@ def _templated(
                     return node
                 out.append(Var(f"_p{parameters[key]}"))
             return Subscript(node.aggregate, tuple(out) if len(out) > 1 else out[0])
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             failed = True
             return node
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             return type(node)(*(visit(arg) for arg in args))
         if isinstance(node, tuple):
@@ -2967,7 +2982,7 @@ def _keep_sums(
         # each loop as the source names the index it stands for, at its first
         stems = [
             spelled.get(item.name, item.name)
-            if isinstance(item, prim.Variable)
+            if isinstance(item, VAR_TYPES)
             else None
             for item in first
         ]
@@ -3099,7 +3114,7 @@ def _replaced_identity(expr: Any, old: Any, new: Any) -> Any:
     if isinstance(expr, Reduction):
         body = _replaced_identity(expr.body, old, new)
         return expr if body is expr.body else dataclasses.replace(expr, body=body)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         items = tuple(_replaced_identity(arg, old, new) for arg in args)
         if all(a is b for a, b in zip(items, args, strict=True)):
@@ -3161,7 +3176,9 @@ def statement_claims(term: Term, arrays: Sequence[str]) -> list[Any]:
         if stmt.assignee.array not in arrays:
             continue
         binders = tuple((Var(iname), _int()) for iname in stmt.inames)
-        cell = prim.Subscript(Var(stmt.assignee.array), stmt.assignee.indices)
+        from lanky.ir import Subscript
+
+        cell = Subscript(Var(stmt.assignee.array), stmt.assignee.indices)
         body = Comparison(cell, "==", _stated_statement(stmt, term))
         guard = _conjunction(_domain_conditions(stmt))
         out.append(Forall(binders, body, None if guard is True else guard))
@@ -3487,12 +3504,12 @@ def _subscripts(expr: Any) -> list[Any]:
     def visit(node: Any) -> None:
         if isinstance(node, Reduction):
             visit(node.body)
-        elif isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             out.append(node)
             visit(node.index)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple | list):

@@ -47,9 +47,9 @@ from .types import (
 
 def _match_diff_of_products(node: Any) -> tuple[Any, Any, Any, Any] | None:
     """Match ``a * b - c * d`` and return ``(a, b, c, d)``, or ``None``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
-    if not isinstance(node, prim.Sum):
+    if not isinstance(node, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(node)
     if len(signed) != 2:
@@ -214,9 +214,9 @@ _CANCELLATION_RULES = frozenset(
 
 def _match_expm1(node: Any) -> Any | None:
     """Match ``exp(x) - 1`` -> ``expm1(x)`` or ``1 - exp(x)`` -> ``-expm1(x)``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
-    if not isinstance(node, prim.Sum):
+    if not isinstance(node, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(node)
     if len(signed) != 2:
@@ -235,12 +235,12 @@ def _match_expm1(node: Any) -> Any | None:
 
 def _match_log_add_exp(node: Any) -> Any | None:
     """Match ``log(exp(a) + exp(b))`` -> ``fmax(a, b) + log1p(exp(-abs(a - b)))``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
     if not _is_call(node, "log") or len(node.parameters) != 1:
         return None
     arg = node.parameters[0]
-    if not isinstance(arg, prim.Sum):
+    if not isinstance(arg, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(arg)
     if len(signed) != 2:
@@ -259,12 +259,12 @@ def _match_log_add_exp(node: Any) -> Any | None:
 
 def _match_softplus(node: Any) -> Any | None:
     """Match ``log(1 + exp(x))`` -> ``fmax(x, 0.0) + log1p(exp(-abs(x)))``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
     if not _is_call(node, "log") or len(node.parameters) != 1:
         return None
     arg = node.parameters[0]
-    if not isinstance(arg, prim.Sum):
+    if not isinstance(arg, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(arg)
     if len(signed) != 2:
@@ -285,12 +285,12 @@ def _match_softplus(node: Any) -> Any | None:
 
 def _match_log1p(node: Any) -> Any | None:
     """Match ``log(1 + x)`` -> ``log1p(x)`` and ``log(1 - x)`` -> ``log1p(-x)``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
     if not _is_call(node, "log") or len(node.parameters) != 1:
         return None
     arg = node.parameters[0]
-    if not isinstance(arg, prim.Sum):
+    if not isinstance(arg, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(arg)
     if len(signed) != 2:
@@ -305,12 +305,12 @@ def _match_log1p(node: Any) -> Any | None:
 
 def _match_hypot(node: Any) -> Any | None:
     """Match ``sqrt(x*x + y*y)`` -> ``hypot(x, y)``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
     if not _is_call(node, "sqrt") or len(node.parameters) != 1:
         return None
     arg = node.parameters[0]
-    if not isinstance(arg, prim.Sum):
+    if not isinstance(arg, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(arg)
     if len(signed) != 2:
@@ -327,9 +327,9 @@ def _match_hypot(node: Any) -> Any | None:
 
 def _match_half_angle(node: Any) -> Any | None:
     """Match ``1 - cos(x)`` -> ``2.0 * sin(0.5 * x) * sin(0.5 * x)``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import ADD_TYPES
 
-    if not isinstance(node, prim.Sum):
+    if not isinstance(node, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(node)
     if len(signed) != 2:
@@ -348,10 +348,11 @@ def _match_half_angle(node: Any) -> Any | None:
 
 def _match_rationalize(node: Any) -> Any | None:
     """Match ``sqrt(x*x + c) - x`` (c > 0) -> rationalized form for ``x >= 0``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient
 
-    if not isinstance(node, prim.Sum):
+    from loopty.ir.expr import ADD_TYPES
+
+    if not isinstance(node, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(node)
     if len(signed) != 2:
@@ -367,7 +368,7 @@ def _match_rationalize(node: Any) -> Any | None:
     if sqrt_term is None or not _is_call(sqrt_term, "sqrt"):
         return None
     inner = sqrt_term.parameters[0]
-    if not isinstance(inner, prim.Sum):
+    if not isinstance(inner, ADD_TYPES):
         return None
     in_terms = _split_signed_sum_terms(inner)
     if len(in_terms) != 2:
@@ -394,10 +395,11 @@ def _match_rationalize(node: Any) -> Any | None:
 
 def _match_discriminant(expr: Any) -> tuple[Any, Any, Any] | None:
     """Match ``b*b - 4*a*c`` inside ``sqrt(...)`` and return ``(a, b, c)``."""
-    import pymbolic.primitives as prim
     from lanky.terms import Product
 
-    if not isinstance(expr, prim.Sum):
+    from loopty.ir.expr import ADD_TYPES
+
+    if not isinstance(expr, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(expr)
     if len(signed) != 2:
@@ -433,13 +435,17 @@ def _match_discriminant(expr: Any) -> tuple[Any, Any, Any] | None:
 
 def _match_citardauq(node: Any) -> Any | None:
     """Match ``(-b +/- sqrt(b*b - 4*a*c)) / (2*a)`` and rewrite via Citardauq."""
-    import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient
 
-    if not isinstance(node, prim.Quotient):
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        QUOTIENT_TYPES,
+    )
+
+    if not isinstance(node, QUOTIENT_TYPES):
         return None
     num, den = node.numerator, node.denominator
-    if not isinstance(num, prim.Sum):
+    if not isinstance(num, ADD_TYPES):
         return None
     signed = _split_signed_sum_terms(num)
     if len(signed) != 2:

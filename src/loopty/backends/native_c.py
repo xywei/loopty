@@ -618,7 +618,11 @@ def _parse_affine_extent(
     if isinstance(expr, int):
         return (), int(expr)
 
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        VAR_TYPES,
+    )
 
     def _walk(node: Any) -> tuple[dict[str, int], int] | None:
         if isinstance(node, bool):
@@ -630,9 +634,9 @@ def _parse_affine_extent(
             if isinstance(val, int) and not isinstance(val, bool):
                 return {}, int(val)
             return None
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return {node.name: 1}, 0
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             coeffs: dict[str, int] = {}
             const = 0
             for child in node.children:
@@ -648,7 +652,7 @@ def _parse_affine_extent(
                     else:
                         coeffs[sym] = new_val
             return coeffs, const
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             coeffs = {}
             const = 1
             for child in node.children:
@@ -821,9 +825,9 @@ def _eval_axis_extent(axis_expr: Any, sizes: Mapping[str, int]) -> int:
     name = getattr(axis_expr, "name", None)
     if isinstance(name, str) and name in sizes:
         return int(sizes[name])
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
-    return int(evaluate(axis_expr, dict(sizes)))
+    return int(eval_expr(axis_expr, dict(sizes)))
 
 
 def _strides_compatible(
@@ -2788,11 +2792,11 @@ def _pickled(values: Any) -> bytes:
     """
     import io
 
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import EXPR_NODE_TYPES
 
     class Pickler(pickle.Pickler):
         def reducer_override(self, obj: Any) -> Any:
-            if isinstance(obj, prim.ExpressionNode) and is_dataclass(obj):
+            if isinstance(obj, EXPR_NODE_TYPES) and is_dataclass(obj):
                 return type(obj), tuple(getattr(obj, f.name) for f in fields(obj))
             return NotImplemented
 

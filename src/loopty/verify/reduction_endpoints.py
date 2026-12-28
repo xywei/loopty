@@ -13,6 +13,10 @@ from loopy.kernel.data import LocalInameTag
 from loopy.kernel.tools import get_hw_axis_base_for_codegen
 from loopy.symbolic import ArrayAccessFinder, Reduction
 
+from loopty.ir.expr import (
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.verify.named import as_isl
 
 
@@ -79,7 +83,7 @@ def _constant_base(entry: Any, loop: str) -> int | None:
 
 
 def _subscript(expr: Any) -> tuple[str, tuple] | None:
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         return expr.aggregate.name, expr.index_tuple
     return None
 

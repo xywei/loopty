@@ -77,22 +77,26 @@ _PURE_MATH_FUNCS: frozenset[str] = frozenset(
 
 def _eval_const_int(expr: Any, hints: Mapping[str, int]) -> int | None:
     """Evaluate a constant or hint-resolvable integer expression."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        VAR_TYPES,
+    )
 
     if isinstance(expr, bool | np.bool_):
         return int(expr)
     if isinstance(expr, int | np.integer):
         return int(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return hints.get(expr.name)
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         vals = [_eval_const_int(c, hints) for c in expr.children]
         return (
             None
             if any(v is None for v in vals)
             else sum(v for v in vals if v is not None)
         )
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         vals = [_eval_const_int(c, hints) for c in expr.children]
         return (
             None
@@ -104,13 +108,17 @@ def _eval_const_int(expr: Any, hints: Mapping[str, int]) -> int | None:
 
 def _affine_coeff(expr: Any, var_name: str) -> int | None:
     """Return the constant integer coefficient of ``var_name`` in affine ``expr``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        VAR_TYPES,
+    )
 
     if isinstance(expr, int | float | np.integer | np.floating):
         return 0
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return 1 if expr.name == var_name else 0
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         total = 0
         for child in expr.children:
             c = _affine_coeff(child, var_name)
@@ -118,7 +126,7 @@ def _affine_coeff(expr: Any, var_name: str) -> int | None:
                 return None
             total += c
         return total
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         const_prod = 1
         var_coeff: int | None = None
         for child in expr.children:
@@ -239,8 +247,10 @@ def _check_cache_set_aliasing(
     l1_set_stride_bytes: int,
 ) -> list[PerfAdvice]:
     """Detect non-unit inner-loop strides that alias cache sets (e.g. 4096 B)."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Reduction
 
     array_strides = _resolve_array_strides(term, sched, hints)
@@ -318,8 +328,8 @@ def _check_cache_set_aliasing(
             red_inner = node.inames[-1] if node.inames else inner_var
             _visit(node.body, red_inner, location)
             return
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             idx = node.index if isinstance(node.index, tuple) else (node.index,)
             if inner_var is not None:
@@ -350,8 +360,10 @@ def _check_cache_set_aliasing(
 
 def _check_indirect_accesses(term: Any, sched: Any | None) -> list[PerfAdvice]:
     """Detect indirect gather/scatter lookups ``A[idx[...]]`` inside loops."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     advice: list[PerfAdvice] = []
@@ -365,7 +377,7 @@ def _check_indirect_accesses(term: Any, sched: Any | None) -> list[PerfAdvice]:
         return [
             n
             for n in _walk_term_expr(expr)
-            if isinstance(n, prim.Subscript) and isinstance(n.aggregate, prim.Variable)
+            if isinstance(n, SUBSCRIPT_TYPES) and isinstance(n.aggregate, VAR_TYPES)
         ]
 
     def _visit(
@@ -379,8 +391,8 @@ def _check_indirect_accesses(term: Any, sched: Any | None) -> list[PerfAdvice]:
             sub_inner = node.inames[-1] if node.inames else inner_var
             _visit(node.body, sub_active, sub_inner, location)
             return
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             idx = node.index if isinstance(node.index, tuple) else (node.index,)
             if active_inames:
@@ -568,15 +580,14 @@ def _check_uncached_contract_overhead(term: Any, *, is_gpu: bool) -> list[PerfAd
     if not is_gpu:
         return []
 
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import SUBSCRIPT_TYPES
     from loopty.ir.term import ArrType
 
     written = {stmt.assignee.array for stmt in term.stmts}
     index_used: set[str] = set()
     for stmt in term.stmts:
         for node in _walk_term_expr(stmt.expr):
-            if isinstance(node, prim.Subscript):
+            if isinstance(node, SUBSCRIPT_TYPES):
                 idx = node.index if isinstance(node.index, tuple) else (node.index,)
                 for ix in idx:
                     index_used.update(_arrays_read_in(ix))
@@ -621,31 +632,40 @@ def _check_uncached_contract_overhead(term: Any, *, is_gpu: bool) -> list[PerfAd
 
 def _is_nontrivial_pure_expr(expr: Any, written_in_loop: set[str]) -> bool:
     """True if ``expr`` is a pure computing subexpression worth hoisting."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        FLOORDIV_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     # Must be a computing node (not a bare leaf or bare array load)
     is_compute = isinstance(
         expr,
-        prim.Sum
-        | prim.Product
-        | prim.Quotient
-        | prim.FloorDiv
-        | prim.Remainder
-        | prim.Power
-        | prim.Call,
+        ADD_TYPES
+        | PRODUCT_TYPES
+        | QUOTIENT_TYPES
+        | FLOORDIV_TYPES
+        | REMAINDER_TYPES
+        | POWER_TYPES
+        | CALL_TYPES,
     )
     if not is_compute:
         return False
 
     # Ignore bare unary negation `-x` or `-x[i]`
     if (
-        isinstance(expr, prim.Product)
+        isinstance(expr, PRODUCT_TYPES)
         and len(expr.children) == 2
         and isinstance(expr.children[0], int | float | np.integer | np.floating)
         and expr.children[0] == -1
-        and isinstance(expr.children[1], prim.Variable | prim.Subscript)
+        and isinstance(expr.children[1], VAR_TYPES | SUBSCRIPT_TYPES)
     ):
         return False
 
@@ -654,7 +674,7 @@ def _is_nontrivial_pure_expr(expr: Any, written_in_loop: set[str]) -> bool:
     for node in _walk_term_expr(expr):
         if isinstance(node, Reduction):
             return False
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             fn = getattr(node.function, "name", "")
             if (
                 fn
@@ -663,13 +683,13 @@ def _is_nontrivial_pure_expr(expr: Any, written_in_loop: set[str]) -> bool:
                 and not fn.startswith("np.")
             ):
                 return False
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             if node.aggregate.name in written_in_loop:
                 return False
             has_non_const = True
-        elif isinstance(node, prim.Variable):
+        elif isinstance(node, VAR_TYPES):
             has_non_const = True
 
     return has_non_const
@@ -682,8 +702,11 @@ def _find_maximal_invariants(
     written_in_loop: set[str],
 ) -> list[Any]:
     """Find maximal pure computing subexpressions independent of ``inner_vars``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     found: list[Any] = []
@@ -703,7 +726,7 @@ def _find_maximal_invariants(
                 found.append(node)
                 return
         # Special case: product/sum with >=2 invariant operands alongside variant ones
-        if isinstance(node, prim.Product | prim.Sum):
+        if isinstance(node, PRODUCT_TYPES | ADD_TYPES):
             inv_children = []
             var_children = []
             for c in node.children:
@@ -723,7 +746,7 @@ def _find_maximal_invariants(
                     for vc in var_children:
                         _rec(vc)
                     return
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             # Do not hoist trivial index arithmetic inside subscripts unless expensive
             return
         from loopty.backends.exprs import expr_children

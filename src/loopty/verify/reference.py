@@ -154,11 +154,11 @@ class _Lifted(_Run):
         return super().value(node, env)
 
     def call(self, node: Any, env: Mapping[str, Any]) -> Any:
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import VAR_TYPES
 
         mpmath = _mpmath()
         function = node.function
-        name = function.name if isinstance(function, prim.Variable) else None
+        name = function.name if isinstance(function, VAR_TYPES) else None
         arguments = [self.value(arg, env) for arg in node.parameters]
         if name in _MPMATH:
             return getattr(mpmath, _MPMATH[name])(*arguments)

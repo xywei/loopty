@@ -113,8 +113,16 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
     ``2.0*m - 1.0`` can also be decided via ISL sign checks.
     """
     import islpy as isl
-    import pymbolic.primitives as prim
     from loopy.symbolic import TypeCast
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        FLOORDIV_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        VAR_TYPES,
+    )
 
     ctx = space.get_ctx()
     ls = isl.LocalSpace.from_space(space)
@@ -150,7 +158,7 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
             if abs(float(frac) - val) <= 1e-12 * max(1.0, abs(val)):
                 return _const(frac.numerator), frac.denominator
             return None
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name in set_pos:
                 return (
                     isl.Aff.var_on_domain(ls, isl.dim_type.set, set_pos[node.name]),
@@ -167,14 +175,14 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
             if _unsigned_dtype_name(node.type) is not None:
                 return None
             return _rec(node.child)
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             fn = getattr(node.function, "name", "")
             if fn == "cast" and len(node.parameters) == 2:
                 if _unsigned_dtype_name(node.parameters[1]) is not None:
                     return None
                 return _rec(node.parameters[0])
             return None
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             converted = [_rec(c) for c in node.children]
             if any(c is None for c in converted):
                 return None
@@ -188,7 +196,7 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
                 aff, d = item
                 acc = acc.add(_scale(aff, denom // d))
             return acc, denom
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             const_num = 1
             const_den = 1
             linear_aff: Any = None
@@ -218,7 +226,7 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
             if linear_aff is None:
                 return _const(const_num), const_den
             return _scale(linear_aff, const_num), linear_den * const_den
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             num = _rec(node.numerator)
             den = _rec(node.denominator)
             if num is None or den is None:
@@ -234,7 +242,7 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
                 _scale(num[0], sign * den[1]),
                 num[1] * abs(den_val),
             )
-        if isinstance(node, prim.FloorDiv):
+        if isinstance(node, FLOORDIV_TYPES):
             num = _rec(node.numerator)
             if num is None or num[1] != 1:
                 return None
@@ -254,13 +262,19 @@ def _expr_to_scaled_isl_aff(expr: Any, space: Any) -> tuple[Any, int] | None:
 def _refine_domain_with_cond(domain: Any, cond: Any, *, truth: bool) -> Any:
     """Intersect ``domain`` with affine comparison ``cond`` (or its negation)."""
     import islpy as isl
-    import pymbolic.primitives as prim
+
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+    )
 
     if cond is None:
         return domain
-    if isinstance(cond, prim.LogicalNot):
+    if isinstance(cond, LOGICAL_NOT_TYPES):
         return _refine_domain_with_cond(domain, cond.child, truth=not truth)
-    if isinstance(cond, prim.LogicalAnd):
+    if isinstance(cond, LOGICAL_AND_TYPES):
         if truth:
             for c in cond.children:
                 domain = _refine_domain_with_cond(domain, c, truth=True)
@@ -273,7 +287,7 @@ def _refine_domain_with_cond(domain: Any, cond: Any, *, truth: bool) -> Any:
         for p in pieces[1:]:
             acc = acc.union(p)
         return acc
-    if isinstance(cond, prim.LogicalOr):
+    if isinstance(cond, LOGICAL_OR_TYPES):
         if truth:
             pieces = [
                 _refine_domain_with_cond(domain, c, truth=True) for c in cond.children
@@ -285,7 +299,7 @@ def _refine_domain_with_cond(domain: Any, cond: Any, *, truth: bool) -> Any:
         for c in cond.children:
             domain = _refine_domain_with_cond(domain, c, truth=False)
         return domain
-    if isinstance(cond, prim.Comparison):
+    if isinstance(cond, COMPARISON_TYPES):
         op = cond.operator
         if not truth:
             flip = {
@@ -407,8 +421,16 @@ def _is_obviously_nonneg(
     domain_vars: set[str],
 ) -> bool:
     """Fast structural non-negativity prover for non-affine expressions."""
-    import pymbolic.primitives as prim
     from lanky.terms import Abs, Extremum
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
     if isinstance(expr, bool | np.bool_):
         return True
@@ -421,14 +443,14 @@ def _is_obviously_nonneg(
             _is_obviously_nonneg(c, array_types, scalar_types, domain_vars)
             for c in expr.arguments
         )
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         if expr.name in scalar_types and _is_nonneg_sort(scalar_types[expr.name]):
             return True
         return False
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         arr = array_types.get(expr.aggregate.name)
         return arr is not None and _is_nonneg_sort(arr.dtype)
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         fn = getattr(expr.function, "name", "")
         if fn in ("abs", "fabs", "sqrt", "exp", "exp2", "hypot", "popcount", "clz"):
             return True
@@ -441,7 +463,7 @@ def _is_obviously_nonneg(
             return _unsigned_dtype_name(expr.parameters[1]) is not None
         if fn in _UNSIGNED_DTYPE_ALIASES:
             return True
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         if (
             isinstance(expr.exponent, int | np.integer)
             and int(expr.exponent) >= 0
@@ -449,7 +471,7 @@ def _is_obviously_nonneg(
         ):
             return True
         return _is_obviously_nonneg(expr.base, array_types, scalar_types, domain_vars)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         # x * x is always non-negative
         from lanky.terms import structurally_equal
 
@@ -461,7 +483,7 @@ def _is_obviously_nonneg(
             _is_obviously_nonneg(c, array_types, scalar_types, domain_vars)
             for c in expr.children
         )
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return all(
             _is_obviously_nonneg(c, array_types, scalar_types, domain_vars)
             for c in expr.children
@@ -471,14 +493,18 @@ def _is_obviously_nonneg(
 
 def _guard_proves_ge(guards: Sequence[Any], lhs: Any, rhs: Any) -> bool:
     """Return True if any active guard syntactically establishes ``lhs >= rhs``."""
-    import pymbolic.primitives as prim
     from lanky.terms import structurally_equal
 
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        LOGICAL_AND_TYPES,
+    )
+
     for g in guards:
-        if isinstance(g, prim.LogicalAnd):
+        if isinstance(g, LOGICAL_AND_TYPES):
             if _guard_proves_ge(g.children, lhs, rhs):
                 return True
-        elif isinstance(g, prim.Comparison):
+        elif isinstance(g, COMPARISON_TYPES):
             if (
                 g.operator in (">=", ">", "==")
                 and structurally_equal(g.left, lhs)
@@ -496,14 +522,18 @@ def _guard_proves_ge(guards: Sequence[Any], lhs: Any, rhs: Any) -> bool:
 
 def _guard_proves_nonneg(guards: Sequence[Any], expr: Any) -> bool:
     """Return True if any active guard syntactically establishes ``expr >= 0``."""
-    import pymbolic.primitives as prim
     from lanky.terms import structurally_equal
 
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        LOGICAL_AND_TYPES,
+    )
+
     for g in guards:
-        if isinstance(g, prim.LogicalAnd):
+        if isinstance(g, LOGICAL_AND_TYPES):
             if _guard_proves_nonneg(g.children, expr):
                 return True
-        elif isinstance(g, prim.Comparison):
+        elif isinstance(g, COMPARISON_TYPES):
             if (
                 g.operator in (">=", ">")
                 and structurally_equal(g.left, expr)
@@ -649,11 +679,14 @@ def _audit_nonneg_expr(
 
 def _split_subtraction(node: Any) -> tuple[Any, Any] | None:
     """Split ``lhs - rhs`` (``Difference`` or sum with negated term) into operands."""
-    import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+    )
     from loopty.ir.term import Difference
 
-    if not isinstance(node, prim.Sum):
+    if not isinstance(node, ADD_TYPES):
         return None
     children = node.children
     if len(children) < 2:
@@ -661,15 +694,17 @@ def _split_subtraction(node: Any) -> tuple[Any, Any] | None:
     last = children[-1]
     is_diff = isinstance(node, Difference)
     if (
-        isinstance(last, prim.Product)
+        isinstance(last, PRODUCT_TYPES)
         and len(last.children) >= 2
         and isinstance(last.children[0], int | float | np.integer | np.floating)
         and last.children[0] == -1
     ):
+        from lanky.ir import Product
+
         rhs = (
             last.children[1]
             if len(last.children) == 2
-            else prim.Product(last.children[1:])
+            else Product(last.children[1:])
         )
         lhs = children[0] if len(children) == 2 else type(node)(children[:-1])
         return lhs, rhs
@@ -689,19 +724,24 @@ def _expr_unsigned_dtype(
     scalar_types: Mapping[str, Any],
 ) -> str | None:
     """Infer whether ``expr`` directly holds an unsigned or ``Nat`` value."""
-    import pymbolic.primitives as prim
     from loopy.symbolic import TypeCast
 
-    if isinstance(expr, prim.Variable):
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
+
+    if isinstance(expr, VAR_TYPES):
         return _unsigned_dtype_name(scalar_types.get(expr.name))
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         arr = array_types.get(expr.aggregate.name)
         return _unsigned_dtype_name(arr.dtype) if arr is not None else None
     if isinstance(expr, np.unsignedinteger):
         return _unsigned_dtype_name(expr.dtype)
     if isinstance(expr, TypeCast):
         return _unsigned_dtype_name(expr.type)
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         fn = getattr(expr.function, "name", "")
         if fn == "cast" and len(expr.parameters) == 2:
             return _unsigned_dtype_name(expr.parameters[1])
@@ -725,9 +765,12 @@ def check_cast_safety(
         When ``True`` (default), include findings statically proven ``"SAFE"``
         alongside ``"POTENTIAL_NEGATIVE"`` and ``"UNPROVEN"`` findings.
     """
-    import pymbolic.primitives as prim
     from loopy.symbolic import TypeCast
 
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        IF_TYPES,
+    )
     from loopty.ir.term import ArrType, Reduction
     from loopty.verify.named import as_isl_set
 
@@ -762,15 +805,17 @@ def check_cast_safety(
             _inspect_expr(node.body, red_dom, guards, f"{location} (reduction)")
             return
 
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             _inspect_expr(node.condition, domain, guards, location)
             then_dom = _refine_domain_with_cond(domain, node.condition, truth=True)
             else_dom = _refine_domain_with_cond(domain, node.condition, truth=False)
             _inspect_expr(node.then, then_dom, (*guards, node.condition), location)
+            from lanky.ir import LogicalNot
+
             _inspect_expr(
                 node.else_,
                 else_dom,
-                (*guards, prim.LogicalNot(node.condition)),
+                (*guards, LogicalNot(node.condition)),
                 location,
             )
             return
@@ -778,7 +823,7 @@ def check_cast_safety(
         # Explicit unsigned cast: loopty.math.cast(x, np.uint64), np.uint64(x), TypeCast
         cast_target: str | None = None
         cast_child: Any = None
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             fn = getattr(node.function, "name", "")
             if fn == "cast" and len(node.parameters) == 2:
                 cast_target = _unsigned_dtype_name(node.parameters[1])

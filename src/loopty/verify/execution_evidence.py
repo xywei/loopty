@@ -7,7 +7,6 @@ from typing import Any
 
 import islpy as isl
 import loopy as lp
-import pymbolic.primitives as prim
 from lanky.ledger import Fact, Status
 from loopy.kernel import KernelState
 from loopy.kernel.instruction import HappensAfter
@@ -20,6 +19,7 @@ from loopy.schedule import (
 )
 from loopy.tools import LoopyKeyBuilder
 
+from loopty.ir.expr import SUBSCRIPT_TYPES
 from loopty.verify.backend_evidence import InvalidStorageEvidence, _versions
 from loopty.verify.named import guarded_domain
 from loopty.verify.storage_input import UnsupportedInput
@@ -83,14 +83,14 @@ def _window_edge(checkpoint, axis, order):
         return access_map(domain, expr.index_tuple)
 
     _require(
-        isinstance(writer.assignee, prim.Subscript)
+        isinstance(writer.assignee, SUBSCRIPT_TYPES)
         and writer.assignee.aggregate.name == array,
         "the logical writer differs",
     )
     writes = cells(writer, writer.assignee)
     required = None
     for expr in _walk(reader.expression):
-        if isinstance(expr, prim.Subscript) and expr.aggregate.name == array:
+        if isinstance(expr, SUBSCRIPT_TYPES) and expr.aggregate.name == array:
             pairs = writes.apply_range(cells(reader, expr).reverse())
             required = pairs if required is None else required.union(pairs)
     _require(required is not None, "the reader has no logical window access")

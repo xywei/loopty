@@ -18,6 +18,12 @@ import numpy as np
 import pymbolic.primitives as prim
 
 from loopty.ir.description import fast_init_args
+from loopty.ir.expr import (
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import Access, ArrType, Reduction, Stmt, Term, count_param_names
 from loopty.ir.visitor import ExprVisitor
 
@@ -94,7 +100,7 @@ class _Check:
             size.name
             for typ in self.arrays.values()
             for size, ragged in zip(typ.axes, typ.ragged, strict=True)
-            if ragged and isinstance(size, prim.Variable)
+            if ragged and isinstance(size, VAR_TYPES)
         }
         self.reflected = dict(term.reflected)
         #: The variables each reflected name needs, worked out once.
@@ -268,7 +274,7 @@ class _Check:
         stack: list[tuple[Any, frozenset[str]]] = [(expr, bound)]
         while stack:
             node, bound = stack.pop()
-            if isinstance(node, prim.Variable):
+            if isinstance(node, VAR_TYPES):
                 name = node.name
                 if not self.known(name, bound):
                     typ = self.arrays.get(name)
@@ -280,8 +286,8 @@ class _Check:
                             stmt,
                         )
                     self.access(name, (), bound, stmt)
-            elif isinstance(node, prim.Subscript):
-                if not isinstance(node.aggregate, prim.Variable):
+            elif isinstance(node, SUBSCRIPT_TYPES):
+                if not isinstance(node.aggregate, VAR_TYPES):
                     self.refuse("arrays", f"{node.aggregate} is no array", stmt)
                 self.access(node.aggregate.name, node.index_tuple, bound, stmt)
                 stack.append((node.index_tuple, bound))
@@ -292,9 +298,9 @@ class _Check:
                 inside = self.reduction(node, bound, stmt)
                 sums |= frozenset(node.inames)
                 stack.append((node.body, inside))
-            elif isinstance(node, prim.Call):
+            elif isinstance(node, CALL_TYPES):
                 stack.append((node.parameters, bound))
-            elif isinstance(node, prim.ExpressionNode):
+            elif isinstance(node, EXPR_NODE_TYPES):
                 stack.append((fast_init_args(node), bound))
             elif isinstance(node, tuple | list):
                 stack.extend((item, bound) for item in node)

@@ -9,6 +9,10 @@ import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    PRODUCT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.handles import Statement
 from loopty.schedule.helpers import _joined
 from loopty.verify.isl_bridge import (
@@ -61,7 +65,7 @@ def _tile_operands(
 
     def is_at(array: str, indices: Any, loops: tuple[str, ...]) -> bool:
         plain = tuple(
-            index.name if isinstance(index, prim.Variable) else None
+            index.name if isinstance(index, VAR_TYPES) else None
             for index in indices
         )
         axes = getattr(schedule._term.array_types.get(array), "axes", ())
@@ -86,7 +90,7 @@ def _tile_operands(
     if (
         stmt.expr is red_node
         and is_at(out.array, out.indices, stmt.inames)
-        and isinstance(body, prim.Product)
+        and isinstance(body, PRODUCT_TYPES)
         and len(body.children) == 2
     ):
         first, second = (_factor(child, np.floating)[0] for child in body.children)
@@ -197,7 +201,7 @@ def apply_mma_tile(
     red_node: Reduction | None = None
     if isinstance(stmt.expr, Reduction) and stmt.expr.op == "sum":
         red_node = stmt.expr
-    elif isinstance(stmt.expr, prim.Product):
+    elif isinstance(stmt.expr, PRODUCT_TYPES):
         for ch in stmt.expr.children:
             if isinstance(ch, Reduction) and ch.op == "sum":
                 red_node = ch
@@ -491,7 +495,7 @@ def apply_mma_tile(
     lengths = {
         size.name
         for size in (m_ext_expr, n_ext_expr, k_ext_expr, batch_ext_expr)
-        if isinstance(size, prim.Variable)
+        if isinstance(size, VAR_TYPES)
     }
     loops = (*batched, "wmma_bm", "wmma_bn", "wmma_lane")
     outer = f"0 <= wmma_batch < {batch_ext_expr} and " if is_batched else ""

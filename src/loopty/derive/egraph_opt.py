@@ -965,6 +965,10 @@ def _egraph_expr_to_dialect(
                 else prim.Comparison(a, str(val), b)
             )
         if op == "select":
+            if use_lanky:
+                from loopty.ir.expr import Select
+
+                return Select(_conv(kids[0]), _conv(kids[1]), _conv(kids[2]))
             return prim.If(_conv(kids[0]), _conv(kids[1]), _conv(kids[2]))
         if op == "subscript":
             agg = _conv(kids[0])

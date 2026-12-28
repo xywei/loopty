@@ -12,8 +12,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    POWER_TYPES,
+    QUOTIENT_TYPES,
+)
 from loopty.ir.interpret import TooLarge
 from loopty.verify.reference import _Lifted, _mpmath, reference
 
@@ -83,11 +86,11 @@ class _AsWritten(_Lifted):
             return mpmath.mpf(np.format_float_scientific(node, unique=True))
         if isinstance(node, complex | np.complexfloating):
             return mpmath.mpc(self.value(node.real, env), self.value(node.imag, env))
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             # (b + 1) / (b + 2) of two integers is a double in Python.
             top = self.value(node.numerator, env)
             return _wide(top) / _wide(self.value(node.denominator, env))
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             base = self.value(node.base, env)
             exponent = self.value(node.exponent, env)
             if isinstance(exponent, int | np.integer) and exponent < 0:

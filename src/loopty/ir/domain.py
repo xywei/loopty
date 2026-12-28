@@ -25,6 +25,15 @@ else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     np: Any = _lazy_module("numpy", globals(), "np")
     prim: Any = _lazy_module("pymbolic.primitives", globals(), "prim")
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    PRODUCT_TYPES,
+    VAR_TYPES,
+)
 
 _lanky_prelude: Any = _lazy_module("lanky.prelude", globals(), "_lanky_prelude")
 _lanky_terms: Any = _lazy_module("lanky.terms", globals(), "_lanky_terms")
@@ -68,9 +77,9 @@ def _names(expr: Any) -> set[str]:
 
 def substitute(expr: Any, mapping: Mapping[str, Any]) -> Any:
     """``expr`` with every variable ``mapping`` names replaced, node types kept."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return mapping.get(expr.name, expr)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = _desc.fast_init_args(expr)
         return type(expr)(*(substitute(arg, mapping) for arg in args))
     if isinstance(expr, tuple):
@@ -82,11 +91,11 @@ def linear(expr: Any) -> bool:
     """Whether ``expr`` is an integer combination of names plus a constant."""
     if isinstance(expr, bool):
         return False
-    if isinstance(expr, int | np.integer | prim.Variable):
+    if isinstance(expr, int | np.integer | VAR_TYPES):
         return True
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         return all(linear(child) for child in expr.children)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         unknown = [c for c in expr.children if not isinstance(c, int | np.integer)]
         return len(unknown) <= 1 and all(linear(child) for child in expr.children)
     return False
@@ -104,9 +113,9 @@ def _isl_text(expr: Any, rename: Mapping[str, str]) -> str:
 
 def conjuncts(prop: Any) -> list[Any]:
     """The comparisons a constraint is the conjunction of, or :class:`TypeError`."""
-    if isinstance(prop, prim.LogicalAnd):
+    if isinstance(prop, LOGICAL_AND_TYPES):
         return [piece for child in prop.children for piece in conjuncts(child)]
-    if isinstance(prop, prim.Comparison):
+    if isinstance(prop, COMPARISON_TYPES):
         if prop.operator not in _OPERATORS:
             raise TypeError(
                 f"the constraint {_shown(prop)} compares with {prop.operator!r}, and "
@@ -115,7 +124,7 @@ def conjuncts(prop: Any) -> list[Any]:
                 "one on each side: Where[..., a < b] + Where[..., a > b]"
             )
         return [prop]
-    if isinstance(prop, prim.LogicalOr):
+    if isinstance(prop, LOGICAL_OR_TYPES):
         raise TypeError(
             f"the constraint {_shown(prop)} is a disjunction, and a domain is one "
             "conjunction of comparisons, which is what isl states exactly. Write "
@@ -129,7 +138,7 @@ def conjuncts(prop: Any) -> list[Any]:
 
 def _shown(value: Any) -> str:
     """A term the way a message prints it."""
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, EXPR_NODE_TYPES):
         try:
             return _lanky_terms.render(value)
         except Exception:  # pragma: no cover - a node lanky cannot print
@@ -151,7 +160,7 @@ def _binder(part: slice, family: str) -> tuple[str, Any]:
             f"a binder of {family}[...] is written 'name: Fin[bound]', and "
             f"{_shown(name)}: {_shown(domain)}: {_shown(part.step)} has a third part"
         )
-    if not isinstance(name, prim.Variable):
+    if not isinstance(name, VAR_TYPES):
         raise TypeError(
             f"a binder of {family}[...] is written 'name: Fin[bound]' with a "
             f"fresh name, and {name!r} is not a name. A name the module defines "
@@ -351,8 +360,10 @@ class _ProductIterator:
                     bound = int(bound)
                     if bound < 0:
                         raise ValueError(f"Fin[{bound}] has a negative bound")
-                elif guard is not None and isinstance(bound, prim.ExpressionNode):
-                    bound = prim.If(guard, bound, 0)
+                elif guard is not None and isinstance(bound, EXPR_NODE_TYPES):
+                    from loopty.ir.expr import Select
+
+                    bound = Select(guard, bound, 0)
                 var = tracer.enter_loop(
                     bound,
                     hint,

@@ -8,6 +8,13 @@ import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.verify.backend_evidence import InvalidStorageEvidence
 from loopty.verify.named import guarded_domain
 from loopty.verify.storage_input import UnsupportedInput
@@ -96,20 +103,20 @@ def _accesses(entry, instruction, array, *, write=False):
     return tuple(
         access_map(domain, node.index_tuple)
         for node in nodes
-        if isinstance(node, prim.Subscript) and node.aggregate.name == array
+        if isinstance(node, SUBSCRIPT_TYPES) and node.aggregate.name == array
     )
 
 
 def _value_operation(expr, storage):
     """Keep grouping and literal types; address relations are checked separately."""
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         name = expr.aggregate.name
         return ("stage",) if name == storage else ("input", name)
-    if isinstance(expr, prim.Sum | prim.Product):
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
         return type(expr), tuple(
             _value_operation(arg, storage) for arg in expr.children
         )
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         return (
             prim.Quotient,
             _value_operation(expr.numerator, storage),
@@ -162,7 +169,7 @@ def compare_sequential_window(checkpoint, candidate, storage_name):
     sw, sr = endpoints(source, logical)
     aw, ar = endpoints(actual, storage_name)
     if any(
-        isinstance(node, prim.Subscript) and node.aggregate.name != storage
+        isinstance(node, SUBSCRIPT_TYPES) and node.aggregate.name != storage
         for reader, storage in ((sr, logical), (ar, storage_name))
         for node in _walk(reader.expression)
     ):

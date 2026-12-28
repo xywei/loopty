@@ -17,6 +17,13 @@ from typing import Any
 import numpy as np
 import pymbolic.primitives as prim
 
+from loopty.ir.expr import (
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
+
 __all__ = [
     "LibraryError",
     "LibraryFunction",
@@ -257,7 +264,7 @@ class LibraryFunction:
         bound.apply_defaults()
         values = tuple(bound.arguments[name] for name in self.parameters)
         self._refuse_arrays(values)
-        if any(isinstance(value, prim.ExpressionNode) for value in values):
+        if any(isinstance(value, EXPR_NODE_TYPES) for value in values):
             return self._traced(values)
         return self._number(*values)
 
@@ -267,7 +274,7 @@ class LibraryFunction:
             if type(value).__module__.split(".", 1)[0] == "pytato":
                 raise LibraryError(refused_in_array_function(self.name))
             whole = isinstance(value, np.ndarray) and value.ndim
-            if not whole and not isinstance(value, prim.ExpressionNode):
+            if not whole and not isinstance(value, EXPR_NODE_TYPES):
                 from loopty.ir.arr import Arr
 
                 whole = isinstance(value, Arr)
@@ -292,7 +299,7 @@ class LibraryFunction:
                 "kernel's outputs"
             )
         for name, kind, value in zip(self.parameters, self.kinds, values, strict=True):
-            if not isinstance(value, prim.ExpressionNode):
+            if not isinstance(value, EXPR_NODE_TYPES):
                 self._check(name, kind, _sort_of_value(value), repr(value))
         return terms.Call(terms.Var(self.name), tuple(values))
 
@@ -499,7 +506,7 @@ def registered(name: Any) -> LibraryFunction | None:
 
 def _called(node: Any) -> LibraryFunction | None:
     """The library function ``node`` calls, if it is a call of one."""
-    if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+    if isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
         return registered(node.function.name)
     return None
 
@@ -609,7 +616,7 @@ def _reached(term: Any) -> frozenset[str]:
                     node.array
                     if isinstance(node, Access)
                     else getattr(node.aggregate, "name", None)
-                    if isinstance(node, prim.Subscript)
+                    if isinstance(node, SUBSCRIPT_TYPES)
                     else None
                 )
                 if _called(node) is not None or read in reached:

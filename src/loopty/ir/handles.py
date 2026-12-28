@@ -430,31 +430,49 @@ class _IndexArithmetic:
         raise NotImplementedError
 
     def __add__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((a, b)))
+        from lanky.ir import Add
+
+        return self._binary(other, lambda a, b: Add((a, b)))
 
     def __radd__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((b, a)))
+        from lanky.ir import Add
+
+        return self._binary(other, lambda a, b: Add((b, a)))
 
     def __sub__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((a, prim.Product((-1, b)))))
+        from lanky.ir import Add, Product
+
+        return self._binary(other, lambda a, b: Add((a, Product((-1, b)))))
 
     def __rsub__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Sum((b, prim.Product((-1, a)))))
+        from lanky.ir import Add, Product
+
+        return self._binary(other, lambda a, b: Add((b, Product((-1, a)))))
 
     def __mul__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Product((a, b)))
+        from lanky.ir import Product
+
+        return self._binary(other, lambda a, b: Product((a, b)))
 
     def __rmul__(self, other: Any) -> Any:
-        return self._binary(other, lambda a, b: prim.Product((b, a)))
+        from lanky.ir import Product
+
+        return self._binary(other, lambda a, b: Product((b, a)))
 
     def __floordiv__(self, other: Any) -> Any:
-        return self._binary(other, prim.FloorDiv)
+        from lanky.ir import FloorDiv
+
+        return self._binary(other, FloorDiv)
 
     def __mod__(self, other: Any) -> Any:
-        return self._binary(other, prim.Remainder)
+        from lanky.ir import Remainder
+
+        return self._binary(other, Remainder)
 
     def __neg__(self) -> Any:
-        return self._binary(-1, lambda a, b: prim.Product((b, a)))
+        from lanky.ir import Product
+
+        return self._binary(-1, lambda a, b: Product((b, a)))
 
 
 @dataclass(frozen=True)
@@ -1326,8 +1344,10 @@ class SizeExpression(_IndexArithmetic):
         value = self._other(other)
         if value is NotImplemented:
             return NotImplemented
+        from lanky.ir import Comparison
+
         return Condition(
-            self._index, (prim.Comparison(self._expression, operator, value),)
+            self._index, (Comparison(self._expression, operator, value),)
         )
 
     def __eq__(self, other: Any) -> Any:  # type: ignore[override]
@@ -1380,7 +1400,9 @@ class LoopExpression(_IndexArithmetic):
 
     @classmethod
     def from_loop(cls, loop: Loop) -> LoopExpression:
-        return cls(loop._index, prim.Variable(loop.path), {loop.path: loop})
+        from lanky.ir import Var
+
+        return cls(loop._index, Var(loop.path), {loop.path: loop})
 
     def _binary(self, other: Any, build: Any) -> Any:
         if isinstance(other, Loop):
@@ -1404,13 +1426,15 @@ class LoopExpression(_IndexArithmetic):
         raise TypeError("a loop coordinate depends on the current iteration")
 
     def __repr__(self) -> str:
-        from pymbolic.mapper.substitutor import substitute
+        from lanky.ir import Var
+
+        from loopty.ir.visitor import substitute_expr
 
         sizes = {
-            name: prim.Variable(self._index.size_path(name))
+            name: Var(self._index.size_path(name))
             for name in self._index.term.sizes
         }
-        return _python(substitute(self.expression, sizes))
+        return _python(substitute_expr(self.expression, sizes))
 
 
 class Size(SizeExpression, Handle):
@@ -1418,7 +1442,9 @@ class Size(SizeExpression, Handle):
 
 
     def __init__(self, index: _Index, name: str) -> None:
-        SizeExpression.__init__(self, index, prim.Variable(name))
+        from lanky.ir import Var
+
+        SizeExpression.__init__(self, index, Var(name))
         self._name = name
 
     def _key(self) -> tuple:
@@ -1498,28 +1524,32 @@ class Condition:
 
 def _python(expression: Any, bracketed: bool = False) -> str:
     """An expression of sizes as Python, in the term's names."""
-    from pymbolic.mapper.stringifier import StringifyMapper
+    from loopty.ir.expr import render_expr
 
-    text = StringifyMapper()(expression)
+    text = render_expr(expression)
     return f"({text})" if bracketed else text
 
 
 def _shown(expression: Any, index: _Index, bracketed: bool = False) -> str:
     """An expression of sizes as Python, each size by its path."""
-    from pymbolic.mapper.substitutor import substitute
+    from lanky.ir import Var
+
+    from loopty.ir.visitor import substitute_expr
 
     paths = {
-        name: prim.Variable(index.size_path(name))
+        name: Var(index.size_path(name))
         for name in {var.name for var in _variables(expression)}
     }
-    return _python(substitute(expression, paths), bracketed)
+    return _python(substitute_expr(expression, paths), bracketed)
 
 
 def _variables(expression: Any) -> list[Any]:
-    """The variables of a pymbolic expression."""
-    from pymbolic.mapper.dependency import DependencyMapper
+    """The variables of a symbolic size expression."""
+    from lanky.ir import Var
 
-    return list(DependencyMapper()(expression))
+    from loopty.ir.visitor import expr_vars
+
+    return [Var(name) for name in sorted(expr_vars(expression))]
 
 
 # }}}

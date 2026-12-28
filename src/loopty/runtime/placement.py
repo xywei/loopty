@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 import islpy as isl
-from pymbolic import evaluate
 
 from loopty import Schedule
+from loopty.ir.expr import eval_expr
 from loopty.ir.handles import Array, Loop
 from loopty.ir.term import ArrType
 from loopty.pipeline.effects import Event
@@ -214,7 +214,7 @@ def regions(schedule: Schedule, *, at: tuple[Loop, ...]) -> Regions:
 
 def _fixed(schedule, at, sizes):
     check_sizes(sizes, schedule.term.sizes)
-    if any(not evaluate(condition, sizes) for condition in schedule.assumptions):
+    if any(not eval_expr(condition, sizes) for condition in schedule.assumptions):
         raise ValueError("sizes violate a schedule assumption")
     effects = regions(schedule, at=at)
 

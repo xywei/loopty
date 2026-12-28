@@ -288,7 +288,7 @@ def _axis_expr_to_lir(axis: Any, scalar_vars: set[str]) -> LIRExpr:
         vname = str(getattr(axis, "name", axis))
         scalar_vars.add(vname)
         return LIRVar(vname, I64)
-    if cls_name in ("Sum",):
+    if cls_name in ("Sum", "Add", "Difference"):
         children = tuple(getattr(axis, "children", ()))
         if not children:
             return LIRConst(0, I64)
@@ -296,7 +296,7 @@ def _axis_expr_to_lir(axis: Any, scalar_vars: set[str]) -> LIRExpr:
         for ch in children[1:]:
             acc = LIRBinary("+", acc, _axis_expr_to_lir(ch, scalar_vars), I64)
         return acc
-    if cls_name in ("Product",):
+    if cls_name in ("Product", "ExplicitProduct"):
         children = tuple(getattr(axis, "children", ()))
         if not children:
             return LIRConst(1, I64)

@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import pymbolic.primitives as prim
-
 from loopty.ir.handles import Array, Statement
 from loopty.ir.term import _expr_var_names, bounds_need, plain_sums
 from loopty.schedule.buildable import _full_simd_lanes
 
 if TYPE_CHECKING:
     from loopty.schedule.schedule import Schedule
+from loopty.ir.expr import VAR_TYPES
 
 
 def tile_sums(schedule: Schedule, loop: Any, width: int, text: str) -> Schedule:
@@ -151,9 +150,11 @@ def _lane_of(indices: tuple[Any, ...], axis: int, width: int) -> Any:
     from loopty.verify.window import Placement
 
     names = tuple(
-        x.name if isinstance(x, prim.Variable) else f"i{at}"
+        x.name if isinstance(x, VAR_TYPES) else f"i{at}"
         for at, x in enumerate(indices)
     )
     if len(set(names)) < len(names):
         names = tuple(f"i{at}" for at in range(len(names)))
-    return Placement(names, (prim.Variable(names[axis]) % width,))
+    from lanky.ir import Var
+
+    return Placement(names, (Var(names[axis]) % width,))

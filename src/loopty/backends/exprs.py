@@ -11,6 +11,72 @@ import islpy as isl
 import loopy as lp
 import numpy as np
 import pymbolic.primitives as prim
+from lanky.ir import (
+    Abs as LankyAbs,
+)
+from lanky.ir import (
+    Add as LankyAdd,
+)
+from lanky.ir import (
+    BitwiseXor as LankyBitwiseXor,
+)
+from lanky.ir import (
+    Call as LankyCall,
+)
+from lanky.ir import (
+    Comparison as LankyComparison,
+)
+from lanky.ir import (
+    Elementary as LankyElementary,
+)
+from lanky.ir import (
+    Extremum as LankyExtremum,
+)
+from lanky.ir import (
+    FloorDiv as LankyFloorDiv,
+)
+from lanky.ir import (
+    LeftShift as LankyLeftShift,
+)
+from lanky.ir import (
+    LogicalAnd as LankyLogicalAnd,
+)
+from lanky.ir import (
+    LogicalNot as LankyLogicalNot,
+)
+from lanky.ir import (
+    LogicalOr as LankyLogicalOr,
+)
+from lanky.ir import (
+    OpaqueCall as LankyOpaqueCall,
+)
+from lanky.ir import (
+    Power as LankyPower,
+)
+from lanky.ir import (
+    Product as LankyProduct,
+)
+from lanky.ir import (
+    Quotient as LankyQuotient,
+)
+from lanky.ir import (
+    Remainder as LankyRemainder,
+)
+from lanky.ir import (
+    RightShift as LankyRightShift,
+)
+from lanky.ir import (
+    Subscript as LankySubscript,
+)
+from lanky.ir import (
+    Sum as LankySum,
+)
+from lanky.ir import (
+    Term as LankyTerm,
+)
+from lanky.ir import (
+    Var as LankyVar,
+)
 from loopy.symbolic import IdentityMapper, TypeCast
 from loopy.symbolic import Reduction as LoopyReduction
 from pymbolic.mapper import Mapper
@@ -21,6 +87,20 @@ from loopty.backends.targets import (
     is_cuda_target,
 )
 from loopty.ir.contract import CONVERSIONS, compiled_storage
+from loopty.ir.description import fast_init_args
+from loopty.ir.expr import (
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+    BitwiseAnd,
+    BitwiseNot,
+    BitwiseOr,
+    Cast,
+    Select,
+)
 from loopty.ir.library import lowered_call
 from loopty.ir.operations import ScalarLiteral
 from loopty.ir.promotion import MATH_FUNCTIONS, Promotion
@@ -35,6 +115,12 @@ from loopty.verify.isl_reading import affine_form
 
 if TYPE_CHECKING:
     from loopty.backends.lower import _Builder, _NullBuilder
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+)
 
 #: The functions of :mod:`loopty.math` that loopty defines in the generated code.
 _INTRINSICS = (
@@ -61,7 +147,7 @@ _BITWISE_LOWER: dict[str, Any] = {
 
 def _names_in(expr: Any) -> set[str]:
     """Free variable names of a size expression."""
-    return {node.name for node in walk(expr) if isinstance(node, prim.Variable)}
+    return {node.name for node in walk(expr) if isinstance(node, VAR_TYPES)}
 
 
 def _same_set(left: isl.Set, right: isl.Set) -> bool:
@@ -80,10 +166,12 @@ def expr_children(expr: Any) -> tuple[Any, ...]:
         return tuple(expr.indices)
     if isinstance(expr, Reduction):
         return (expr.body,)
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         index = expr.index
         return (expr.aggregate, *(index if isinstance(index, tuple) else (index,)))
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, LankyTerm):
+        return fast_init_args(expr)
+    if isinstance(expr, EXPR_NODE_TYPES):
         if dataclasses.is_dataclass(expr):
             return tuple(getattr(expr, f.name) for f in dataclasses.fields(expr))
         return tuple(expr.__getinitargs__())
@@ -120,7 +208,7 @@ def _distinguish_scalars(insns: list[Any]) -> list[Any]:
     for insn in insns:
         exprs = (insn.assignee, insn.expression, tuple(insn.predicates))
         for node in walk(exprs):
-            if not isinstance(node, prim.ExpressionNode):
+            if not isinstance(node, EXPR_NODE_TYPES):
                 continue
             values = tuple(scalars(_children(node)))
             if not values:
@@ -166,13 +254,13 @@ def _outermost_loopy_sums(expr: Any) -> list[tuple[Any, _Path]]:
         if isinstance(node, LoopyReduction):
             found.append((node, path))
             continue
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             stack.append((node.else_, (*path, (node.condition, False))))
             stack.append((node.then, (*path, (node.condition, True))))
             stack.append((node.condition, path))
             continue
-        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
-            holds = isinstance(node, prim.LogicalAnd)
+        if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
+            holds = isinstance(node, LOGICAL_AND_TYPES)
             operands = tuple(node.children)
             for position in reversed(range(len(operands))):
                 asked = tuple((before, holds) for before in operands[:position])
@@ -229,7 +317,7 @@ class _Keys:
                     repr(node.clause),
                     self._of[id(node.body)][1],
                 )
-            elif children or isinstance(node, prim.ExpressionNode | tuple | list):
+            elif children or isinstance(node, EXPR_NODE_TYPES | tuple | list):
                 shape = (
                     type(node),
                     tuple(self._of[id(child)][1] for child in children),
@@ -381,13 +469,13 @@ def _expr_paths(body: Any, target_key: int, key: _Keys) -> list[_Path]:
         if isinstance(node, LoopyReduction):
             stack.append((node.expr, path))
             continue
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             stack.append((node.else_, (*path, (node.condition, False))))
             stack.append((node.then, (*path, (node.condition, True))))
             stack.append((node.condition, path))
             continue
-        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
-            holds = isinstance(node, prim.LogicalAnd)
+        if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
+            holds = isinstance(node, LOGICAL_AND_TYPES)
             operands = tuple(node.children)
             for position in reversed(range(len(operands))):
                 asked = tuple((before, holds) for before in operands[:position])
@@ -421,7 +509,7 @@ class _ReplaceExprByKey(IdentityMapper):
 
 def _is_trivial_let(expr: Any) -> bool:
     """Whether ``expr`` is already a leaf variable or literal."""
-    return _is_literal(expr) or isinstance(expr, prim.Variable | ScalarLiteral)
+    return _is_literal(expr) or isinstance(expr, VAR_TYPES | ScalarLiteral)
 
 
 def _arrays_read_in_loopy_expr(expr: Any, builder: _Builder) -> frozenset[str]:
@@ -618,21 +706,21 @@ def _scalar_dag(
     pending = [expr]
     while pending:
         node = pending.pop()
-        if isinstance(node, prim.Subscript):
-            if not isinstance(node.aggregate, prim.Variable):
+        if isinstance(node, SUBSCRIPT_TYPES):
+            if not isinstance(node.aggregate, VAR_TYPES):
                 return ()
             name = node.aggregate.name
             if (
                 name in written or name not in builder.arr_types
                 or compiled_storage(builder.arr_types[name].dtype) != np.float64
-                or not all(isinstance(i, prim.Variable | int) for i in node.index_tuple)
+                or not all(isinstance(i, VAR_TYPES | int) for i in node.index_tuple)
             ):
                 return ()
-        elif isinstance(node, prim.Sum | prim.Product | prim.Quotient):
+        elif isinstance(node, ADD_TYPES | PRODUCT_TYPES | QUOTIENT_TYPES):
             group = uses.setdefault(key(node), [])
             group.append(node)
             if len(group) == 1:
-                if isinstance(node, prim.Quotient):
+                if isinstance(node, QUOTIENT_TYPES):
                     pending.extend((node.numerator, node.denominator))
                 else:
                     pending.extend(node.children)
@@ -662,9 +750,9 @@ def _share_scalars(
         for node in walk(insn.expression):
             if isinstance(node, skip):
                 break
-            if isinstance(node, prim.Call):
+            if isinstance(node, CALL_TYPES):
                 if not (
-                    isinstance(node.function, prim.Variable)
+                    isinstance(node.function, VAR_TYPES)
                     and node.function.name in MATH_FUNCTIONS
                 ):
                     break
@@ -680,7 +768,7 @@ def _share_scalars(
     for uses in [*calls.values(), *groups]:
         if len(uses) < 2:
             continue
-        kind = "call" if isinstance(uses[0][0], prim.Call) else "scalar"
+        kind = "call" if isinstance(uses[0][0], CALL_TYPES) else "scalar"
         name = builder.fresh_argument(f"shared_{kind}_{len(definitions)}")
         while name in taken:
             name = builder.fresh_argument(name + "_")
@@ -791,8 +879,8 @@ class ExpressionLowerer(Mapper):
         """Lower a statement's guard."""
         lengths = getattr(self.lowering, "row_lengths", {})
         reads = any(
-            isinstance(node, Access | prim.Subscript)
-            or (isinstance(node, prim.Variable) and node.name in lengths)
+            isinstance(node, Access | SUBSCRIPT_TYPES)
+            or (isinstance(node, VAR_TYPES) and node.name in lengths)
             for node in walk(guard)
         )
         self._in_guard = True
@@ -842,8 +930,9 @@ class ExpressionLowerer(Mapper):
             self._subscripts -= 1
             self._widened_index = outer
 
-    # The dispatcher: two of our node types are not pymbolic nodes at all, so
-    # they are recognized before the mapper method lookup.
+    # The dispatcher: native lanky.ir.Term + Loopty plugin nodes are lowered
+    # directly here at the Loopy boundary, while raw pymbolic nodes fall through
+    # to pymbolic's Mapper.rec.
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
         if isinstance(expr, Access):
             result = self.map_access(expr)
@@ -851,6 +940,8 @@ class ExpressionLowerer(Mapper):
             result = self.map_term_reduction(expr)
         elif (chosen := self._chosen_outside(expr)) is not None:
             result = self.rec(chosen, *args, **kwargs)
+        elif isinstance(expr, LankyTerm):
+            result = self._lower_lanky_term(expr)
         else:
             result = super().rec(expr, *args, **kwargs)
         if (
@@ -863,14 +954,74 @@ class ExpressionLowerer(Mapper):
                 self._captured_lets[idx] = result
         return result
 
+    def _lower_lanky_term(self, expr: LankyTerm) -> Any:
+        """Lower a native ``lanky.ir.Term`` or Loopty plugin node to pymbolic."""
+        if isinstance(expr, LankyVar):
+            return self.map_variable(expr)
+        if isinstance(expr, LankyAdd):
+            return self.map_sum(expr)
+        if isinstance(expr, LankyProduct):
+            return self.map_product(expr)
+        if isinstance(expr, LankySubscript):
+            return self.map_subscript(expr)
+        if isinstance(expr, LankyCall):
+            return self.map_call(expr)
+        if isinstance(expr, LankyComparison):
+            return self.map_comparison(expr)
+        if isinstance(expr, LankyQuotient):
+            return self.map_quotient(expr)
+        if isinstance(expr, LankyFloorDiv):
+            return self.map_floor_div(expr)
+        if isinstance(expr, LankyRemainder):
+            return self.map_remainder(expr)
+        if isinstance(expr, LankyPower):
+            return self.map_power(expr)
+        if isinstance(expr, LankyLogicalAnd):
+            return self.map_logical_and(expr)
+        if isinstance(expr, LankyLogicalOr):
+            return self.map_logical_or(expr)
+        if isinstance(expr, LankyLogicalNot):
+            return self.map_logical_not(expr)
+        if isinstance(expr, Select):
+            return self.map_if(expr)
+        if isinstance(expr, Cast):
+            return self._conversion(np.dtype(expr.dtype), expr.operand)
+        if isinstance(expr, BitwiseAnd):
+            return self.map_bitwise_and(expr)
+        if isinstance(expr, BitwiseOr):
+            return self.map_bitwise_or(expr)
+        if isinstance(expr, LankyBitwiseXor):
+            return self.map_bitwise_xor(expr)
+        if isinstance(expr, BitwiseNot):
+            return self.map_bitwise_not(expr)
+        if isinstance(expr, LankyLeftShift):
+            return self.map_left_shift(expr)
+        if isinstance(expr, LankyRightShift):
+            return self.map_right_shift(expr)
+        if isinstance(expr, LankyAbs):
+            return self.map_lanky_abs(expr)
+        if isinstance(expr, LankyExtremum):
+            return self.map_extremum(expr)
+        if isinstance(expr, LankyElementary):
+            return self._math(expr, expr.function, expr.argument)
+        if isinstance(expr, LankySum):
+            return self.map_lanky_sum(expr)
+        if isinstance(expr, LankyOpaqueCall):
+            return prim.Call(
+                prim.Variable(expr.symbol.name),
+                tuple(self.rec(a) for a in expr.arguments),
+            )
+        return self.handle_unsupported_expression(expr)
+
     __call__ = rec
 
     def _chosen_outside(self, expr: Any) -> Any:
         """See :meth:`~loopty.ir.promotion.Promotion.outside`; an address keeps ints."""
         promotion = self.lowering.promotion
         if (
-            promotion is None or self.in_subscript
-            or not isinstance(expr, prim.ExpressionNode)
+            promotion is None
+            or self.in_subscript
+            or not isinstance(expr, EXPR_NODE_TYPES)
         ):
             return None
         try:
@@ -990,7 +1141,7 @@ class ExpressionLowerer(Mapper):
         return prim.Variable(self.lowering.rename(expr.name))
 
     def map_subscript(self, expr: Any) -> prim.Expression:
-        if not isinstance(expr.aggregate, prim.Variable):
+        if not isinstance(expr.aggregate, VAR_TYPES):
             raise LoweringError(f"cannot lower a subscript of {expr.aggregate!r}")
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         return self.lowering.access(expr.aggregate.name, self._indices(index))
@@ -1149,13 +1300,13 @@ class ExpressionLowerer(Mapper):
             return library
         function = expr.function
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name == "subgroup_lane_id"
             and not expr.parameters
         ):
             return prim.Call(prim.Variable("loopty_subgroup_lane_id"), ())
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name == "subgroup_ballot"
             and len(expr.parameters) == 1
         ):
@@ -1164,13 +1315,13 @@ class ExpressionLowerer(Mapper):
                 (self.rec(expr.parameters[0]),),
             )
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name == "abs"
             and len(expr.parameters) == 1
         ):
             return self._absolute(expr, expr.parameters[0])
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name in _BITWISE_LOWER
             and len(expr.parameters) == 2
         ):
@@ -1178,7 +1329,7 @@ class ExpressionLowerer(Mapper):
                 expr, expr.parameters, _BITWISE_LOWER[function.name]
             )
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name in MATH_FUNCTIONS
             and len(expr.parameters) in (1, 2)
         ):
@@ -1186,20 +1337,20 @@ class ExpressionLowerer(Mapper):
                 return self._binary_math(expr, function.name, *expr.parameters)
             return self._math(expr, function.name, expr.parameters[0])
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name in CONVERSIONS
             and len(expr.parameters) == 1
         ):
             return self._conversion(CONVERSIONS[function.name], expr.parameters[0])
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name == "cast"
             and len(expr.parameters) == 2
             and isinstance(expr.parameters[1], np.generic)
         ):
             return self._conversion(expr.parameters[1].dtype, expr.parameters[0])
         if (
-            isinstance(function, prim.Variable)
+            isinstance(function, VAR_TYPES)
             and function.name == "ipow"
             and len(expr.parameters) == 2
         ):
@@ -1217,7 +1368,7 @@ class ExpressionLowerer(Mapper):
             # pymbolic takes no truth value for a number; C's is 0 or 1.
             return int(bool(np.real(operand)))
         is_index_var = (
-            isinstance(operand, prim.Variable)
+            isinstance(operand, VAR_TYPES)
             and promotion is not None
             and operand.name not in promotion.scalars
             and operand.name not in promotion.arrays

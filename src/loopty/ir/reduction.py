@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import inspect
 import linecache
 import math
 import sys
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 import numpy as np
-import pymbolic.primitives as prim
 from lanky import sum as _lanky_sum
-from lanky.terms import Sum as _LankySum
-from pymbolic.primitives import expr_dataclass
+from lanky.ir import Add as _LankyAdd
+from lanky.ir import Call as _LankyCall
+from lanky.ir import Sum as _LankySum
+from lanky.ir import render as _lanky_render
+from lanky.traits import OpTrait as LankyOpTrait
+from lanky.traits import register_op_traits as register_lanky_op_traits
+
+from loopty.ir.expr import EXPR_NODE_TYPES, structural_value_key
 
 __all__ = [
     "ArgMax",
@@ -29,11 +35,49 @@ __all__ = [
 ]
 
 
-@expr_dataclass(eq=False)
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
 class TypedSum(_LankySum):
     """``reduce_sum(..., dtype=...)`` over a symbolic domain with explicit dtype."""
 
+    op_trait: ClassVar[LankyOpTrait] = (
+        LankyOpTrait.PURE | LankyOpTrait.LINEAR | LankyOpTrait.MONOTONE
+    )
     acc_dtype: Any = None
+
+    def with_children(self, new_children: Sequence[Any]) -> Self:
+        expected = 1 if self.guard is None else 2
+        if len(new_children) != expected:
+            raise ValueError(
+                f"{type(self).__name__} expects {expected} child(ren), "
+                f"got {len(new_children)}"
+            )
+        body = new_children[0]
+        guard = None if expected == 1 else new_children[1]
+        if body is self.body and guard is self.guard:
+            return self
+        return type(self)(self.binders, body, guard, acc_dtype=self.acc_dtype)
+
+    def structural_key(self) -> tuple[Any, ...]:
+        dtype_key = getattr(self.acc_dtype, "str", repr(self.acc_dtype))
+        return (
+            type(self),
+            structural_value_key(self.binders),
+            structural_value_key(self.body),
+            structural_value_key(self.guard),
+            dtype_key,
+        )
+
+    def render_term(self, outer: int = 0) -> str:
+        binders = ", ".join(f"{var.name} in {dom}" for var, dom in self.binders)
+        guard = f" if {_lanky_render(self.guard)}" if self.guard is not None else ""
+        dtype_name = getattr(self.acc_dtype, "name", self.acc_dtype)
+        return (
+            f"reduce_sum({_lanky_render(self.body)} for {binders}{guard}, "
+            f"dtype={dtype_name})"
+        )
+
+
+register_lanky_op_traits(TypedSum, TypedSum.op_trait)
 
 
 def _resolve_reduction_dtype(dtype: Any, name: str) -> np.dtype:
@@ -53,7 +97,7 @@ def reduce_sum(gen: Iterable[Any], *, dtype: Any | None = None) -> Any:
     unrolled = _over_a_number(gen)
     if dtype is None:
         value = _lanky_sum(gen)
-        if unrolled is not None and isinstance(value, prim.ExpressionNode):
+        if unrolled is not None and isinstance(value, EXPR_NODE_TYPES):
             from loopty.ir.trace import current_tracer
 
             tracer = current_tracer()
@@ -71,14 +115,14 @@ def reduce_sum(gen: Iterable[Any], *, dtype: Any | None = None) -> Any:
     values = list(driven.values)
     if not values:
         return target.type(0)
-    if any(isinstance(v, prim.ExpressionNode) for v in values):
+    if any(isinstance(v, EXPR_NODE_TYPES) for v in values):
         from loopty.ir.contract import conversion_name
         from loopty.ir.trace import current_tracer
 
         conv_fn = Var(conversion_name(target))
-        casted = [prim.Call(conv_fn, (v,)) for v in values]
-        value: Any = casted[0] if len(casted) == 1 else prim.Sum(tuple(casted))
-        if unrolled is not None and isinstance(value, prim.ExpressionNode):
+        casted = [_LankyCall(conv_fn, (v,)) for v in values]
+        value: Any = casted[0] if len(casted) == 1 else _LankyAdd(tuple(casted))
+        if unrolled is not None and isinstance(value, EXPR_NODE_TYPES):
             tracer = current_tracer()
             if tracer is not None:
                 tracer.unrolled_sum(value, *unrolled)
@@ -112,34 +156,51 @@ def _over_a_number(gen: Any) -> tuple[str, int] | None:
     return names[0], iterator.__length_hint__()
 
 
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
 class Extreme(_LankySum):
     """The largest or the smallest of a generator's terms, before it is traced."""
 
-    op: ClassVar[str] = ""
+    op: ClassVar[str] = ""  # type: ignore[assignment]
+    op_trait: ClassVar[LankyOpTrait] = LankyOpTrait.PURE
+
+    def render_term(self, outer: int = 0) -> str:
+        binders = ", ".join(f"{var.name} in {dom}" for var, dom in self.binders)
+        guard = f" if {_lanky_render(self.guard)}" if self.guard is not None else ""
+        fn = self.op if self.op in ("argmin", "argmax") else f"reduce_{self.op}"
+        return f"{fn}({_lanky_render(self.body)} for {binders}{guard})"
 
 
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
 class Maximum(Extreme):
     """``reduce_max(... for j in D)`` over a symbolic domain."""
 
     op: ClassVar[str] = "max"
 
 
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
 class Minimum(Extreme):
     """``reduce_min(... for j in D)`` over a symbolic domain."""
 
     op: ClassVar[str] = "min"
 
 
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
 class ArgMin(Extreme):
     """``argmin(dom, body)`` over a 1-D finite domain."""
 
     op: ClassVar[str] = "argmin"
 
 
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
 class ArgMax(Extreme):
     """``argmax(dom, body)`` over a 1-D finite domain."""
 
     op: ClassVar[str] = "argmax"
+
+
+for _ext_cls in (Extreme, Maximum, Minimum, ArgMin, ArgMax):
+    register_lanky_op_traits(_ext_cls, LankyOpTrait.PURE)
+del _ext_cls
 
 
 def argmin(dom_or_gen: Any, body: Callable[[Any], Any] | None = None) -> Any:
@@ -214,7 +275,7 @@ def _arg_extreme_gen(gen: Any, node: type[Extreme]) -> Any:
     if not values:
         raise ValueError(f"{name}{where} over empty domain has no value")
 
-    if any(isinstance(v, prim.ExpressionNode) for v in values):
+    if any(isinstance(v, EXPR_NODE_TYPES) for v in values):
         return _unrolled_arg_extreme(values, node, unrolled, where)
 
     is_min = node.op == "argmin"
@@ -263,7 +324,7 @@ def _unrolled_arg_extreme(
             kind = "b"
         elif isinstance(value, complex | np.complexfloating):
             kind = "c"
-        elif tracer is not None and isinstance(value, prim.ExpressionNode):
+        elif tracer is not None and isinstance(value, EXPR_NODE_TYPES):
             kind = _extreme_kind(value, tracer)
         if kind in ("b", "c"):
             given = "truth values" if kind == "b" else "complex numbers"
@@ -285,7 +346,7 @@ def _unrolled_arg_extreme(
     if (
         unrolled is not None
         and len(values) == unrolled[1]
-        and isinstance(best_idx, prim.ExpressionNode)
+        and isinstance(best_idx, EXPR_NODE_TYPES)
         and tracer is not None
     ):
         tracer.unrolled_sum(best_idx, *unrolled)
@@ -467,7 +528,7 @@ def _extreme(gen: Iterable[Any], node: type[Extreme]) -> Any:
             "statement where the domain has a point, under an if that says so "
             "(if n > 0:)"
         )
-    if any(isinstance(value, prim.ExpressionNode) for value in values):
+    if any(isinstance(value, EXPR_NODE_TYPES) for value in values):
         return _unrolled_extreme(values, node, unrolled, where)
     return _folded(values, node.op, name)
 
@@ -491,7 +552,7 @@ def _unrolled_extreme(
             kind = "b"
         elif isinstance(value, complex | np.complexfloating):
             kind = "c"
-        elif tracer is not None and isinstance(value, prim.ExpressionNode):
+        elif tracer is not None and isinstance(value, EXPR_NODE_TYPES):
             kind = _extreme_kind(value, tracer)
         if kind in ("b", "c"):
             given = "truth values" if kind == "b" else "complex numbers"
@@ -514,7 +575,7 @@ def _unrolled_extreme(
     if (
         unrolled is not None
         and len(values) == unrolled[1]
-        and isinstance(result, prim.ExpressionNode)
+        and isinstance(result, EXPR_NODE_TYPES)
         and tracer is not None
     ):
         tracer.unrolled_sum(result, *unrolled)

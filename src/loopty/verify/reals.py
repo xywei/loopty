@@ -21,6 +21,16 @@ from lanky.terms import (
     render,
 )
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Reduction, Term
 from loopty.verify.typing import AfterCall
 
@@ -96,7 +106,7 @@ def _classes(term: Term, prop: Any) -> list[str]:
     """The classes of the equations of ``prop`` that are compared within one."""
     out = []
     for node in _walk(prop):
-        if isinstance(node, prim.Comparison) and node.operator == "==":
+        if isinstance(node, COMPARISON_TYPES) and node.operator == "==":
             exactness = comparison_class(term, node)
             if exactness != "exact":
                 out.append(exactness)
@@ -110,7 +120,7 @@ def _walk(expr: Any) -> list[Any]:
         node = stack.pop()
         if isinstance(node, tuple | list):
             stack.extend(node)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             out.append(node)
             stack.extend(init_args(node))
     return out
@@ -121,7 +131,7 @@ def at_the_class(term: Term, prop: Any) -> Any:
     from loopty.math import _mapped
 
     def leaf(node: Any) -> Any:
-        if isinstance(node, prim.Comparison) and node.operator == "==":
+        if isinstance(node, COMPARISON_TYPES) and node.operator == "==":
             exactness = comparison_class(term, node)
             if exactness != "exact":
                 return _within(node.left, node.right, exactness)
@@ -244,8 +254,8 @@ def _expanded(
             for piece in pieces[1:]:
                 total = total + piece
             return total
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             index = node.index if isinstance(node.index, tuple) else (node.index,)
             index = tuple(walk(item) for item in index)
@@ -259,7 +269,7 @@ def _expanded(
             return Subscript(node.aggregate, index if len(index) > 1 else index[0])
         if isinstance(node, tuple):
             return tuple(walk(item) for item in node)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             mapped = tuple(walk(arg) for arg in args)
             if all(a is b for a, b in zip(mapped, args, strict=True)):
@@ -296,7 +306,7 @@ def _cell_value(
         values: dict[str, int] = {}
         stored_here = True
         for item, value in zip(indices, at, strict=True):
-            if isinstance(item, prim.Variable) and item.name in stmt.inames:
+            if isinstance(item, VAR_TYPES) and item.name in stmt.inames:
                 if values.setdefault(item.name, value) != value:
                     stored_here = False
             elif _concrete(item) is not None:
@@ -337,8 +347,8 @@ def _cells(prop: Any, written: set[str]) -> list[Any]:
     out: dict[str, Any] = {}
     for node in _walk(prop):
         if (
-            isinstance(node, prim.Subscript)
-            and isinstance(node.aggregate, prim.Variable)
+            isinstance(node, SUBSCRIPT_TYPES)
+            and isinstance(node.aggregate, VAR_TYPES)
             and node.aggregate.name in written
         ):
             out.setdefault(render(node), node)
@@ -381,7 +391,7 @@ def _quantified_claim(
     if prop.guard is not None:
         claim.hypotheses.append(substitute(prop.guard, mapping))
     goal = substitute(prop.body, mapping)
-    if not isinstance(goal, prim.Comparison):
+    if not isinstance(goal, COMPARISON_TYPES):
         raise _Unstated(f"{render(goal)} is not a comparison")
     instances = []
     for cell in _cells(goal, written):
@@ -394,7 +404,7 @@ def _quantified_claim(
             indices = stmt.assignee.indices
             if (
                 len(indices) != len(index)
-                or not all(isinstance(i, prim.Variable) for i in indices)
+                or not all(isinstance(i, VAR_TYPES) for i in indices)
                 or {i.name for i in indices} != set(stmt.inames)
                 or len(indices) != len(stmt.inames)
             ):
@@ -452,7 +462,7 @@ class AtTheClass(AfterCall):
                 if isinstance(conjunct, Forall):
                     closed, hints = _quantified_claim(claim, conjunct, term, written)
                 else:
-                    if not isinstance(conjunct, prim.Comparison):
+                    if not isinstance(conjunct, COMPARISON_TYPES):
                         raise _Unstated(f"{render(conjunct)} is not a comparison")
                     for cell in _cells(conjunct, written):
                         _array, value = _cell_value(term, cell, written)
@@ -556,7 +566,7 @@ def _written_out(expr: Any) -> Any:
         for piece in pieces[1:]:
             total = total + piece
         return total
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         mapped = tuple(_written_out(arg) for arg in args)
         if all(a is b for a, b in zip(mapped, args, strict=True)):
@@ -569,8 +579,8 @@ def _written_out(expr: Any) -> Any:
 
 def _flat(expr: Any) -> Any:
     """``expr`` with nested sums and products flat, and a sum's zero terms left out."""
-    if isinstance(expr, prim.Sum | prim.Product):
-        kind = prim.Sum if isinstance(expr, prim.Sum) else prim.Product
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
+        kind = prim.Sum if isinstance(expr, ADD_TYPES) else prim.Product
         children: list[Any] = []
         for child in expr.children:
             child = _flat(child)
@@ -589,7 +599,7 @@ def _flat(expr: Any) -> Any:
         if len(children) == 1:
             return children[0]
         return type(expr)(tuple(children))
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         mapped = tuple(_flat(arg) for arg in args)
         if all(a is b for a, b in zip(mapped, args, strict=True)):
@@ -636,7 +646,7 @@ class ByTheorem(AfterCall):
         parts = []
         try:
             for k, conjunct in enumerate(conjuncts(self.claim)):
-                if not isinstance(conjunct, prim.Comparison):
+                if not isinstance(conjunct, COMPARISON_TYPES):
                     raise _Unstated(f"{render(conjunct)} is not a comparison")
                 claim = Claim(term, sorts=sorts)
                 for cell in _cells(conjunct, written):
@@ -674,7 +684,7 @@ def _unfolding(lanky: Any, closed: Any, statement: str) -> Any:
     steps = tuple(
         rewrite(position)
         for position, part in enumerate(conjuncts(closed.guard))
-        if isinstance(part, prim.Comparison)
+        if isinstance(part, COMPARISON_TYPES)
         and part.operator == "=="
         and render(part) != statement
     )
@@ -701,11 +711,11 @@ def _concluded(
     equations = [
         part
         for part in conjuncts(_written_out(goal))
-        if isinstance(part, prim.Comparison) and part.operator == "=="
+        if isinstance(part, COMPARISON_TYPES) and part.operator == "=="
     ]
     sigma: dict[str, Any] = {}
     for conjunct in conjuncts(claim):
-        if not (isinstance(conjunct, prim.Comparison) and conjunct.operator == "=="):
+        if not (isinstance(conjunct, COMPARISON_TYPES) and conjunct.operator == "=="):
             return None
         cells = _cells(conjunct.left, written)
         if len(cells) != 1 or cells[0] is not conjunct.left:
@@ -774,23 +784,23 @@ def _polynomial(expr: Any) -> dict[tuple, Any]:
         if not math.isfinite(float(expr)):
             raise _Unstated(f"{expr} is not finite")
         return {(): Fraction(float(expr))} if expr else {}
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         out: dict[tuple, Any] = {}
         for child in expr.children:
             out = _added(out, _polynomial(child))
         return out
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         out = {(): Fraction(1)}
         for child in expr.children:
             out = _multiplied(out, _polynomial(child))
         return out
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         denominator = _polynomial(expr.denominator)
         if set(denominator) == {()}:
             inverse = {(): 1 / denominator[()]}
             return _multiplied(_polynomial(expr.numerator), inverse)
     if (
-        isinstance(expr, prim.Power)
+        isinstance(expr, POWER_TYPES)
         and isinstance(expr.exponent, int | np.integer)
         and not isinstance(expr.exponent, bool | np.bool_)
         and 0 <= int(expr.exponent) <= 16
@@ -805,14 +815,16 @@ def _polynomial(expr: Any) -> dict[tuple, Any]:
 
 def _indeterminate(expr: Any) -> str:
     """The key of a subterm read as an indeterminate: its kind, its parts read so."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return f"var {expr.name}"
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, EXPR_NODE_TYPES):
         return repr(expr)
-    kind = getattr(expr, "mapper_method", None) or type(expr).__name__
+    from loopty.ir.expr import node_kind
+
+    kind = node_kind(expr)
 
     def part(item: Any) -> str:
-        if isinstance(item, prim.ExpressionNode | int | float | np.number):
+        if isinstance(item, EXPR_NODE_TYPES | int | float | np.number):
             return repr(sorted(_polynomial(item).items()))
         if isinstance(item, tuple):
             return "(" + ", ".join(part(inner) for inner in item) + ")"

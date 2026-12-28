@@ -9,7 +9,11 @@ from functools import partial
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
+from lanky.ir import Add as _lanky_Add
+from lanky.ir import FloorDiv as _lanky_FloorDiv
+from lanky.ir import Product as _lanky_Product
+from lanky.ir import Remainder as _lanky_Remainder
+from lanky.ir import Var as _lanky_Var
 from lanky.prelude import FinType, FnType, Int
 from lanky.terms import (
     Comparison,
@@ -30,6 +34,14 @@ from loopty.ir.description import (
     conjunction,
     description_of,
     disjunction,
+)
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
 )
 from loopty.ir.source import as_spelled, is_check, is_zeros
 from loopty.ir.term import Stmt, Term
@@ -105,25 +117,25 @@ def _names(expr: Any, out: dict[str, int], bound: frozenset[str] = frozenset()) 
         if expr.guard is not None:
             _names(expr.guard, out, frozenset(inner))
         return
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-        if isinstance(expr.aggregate, prim.Variable):
+        if isinstance(expr.aggregate, VAR_TYPES):
             note(expr.aggregate.name, len(index))
         else:
             _names(expr.aggregate, out, bound)
         _names(index, out, bound)
         return
-    if isinstance(expr, prim.Call):
-        if isinstance(expr.function, prim.Variable):
+    if isinstance(expr, CALL_TYPES):
+        if isinstance(expr.function, VAR_TYPES):
             note(expr.function.name, len(expr.parameters))
         else:
             _names(expr.function, out, bound)
         _names(tuple(expr.parameters), out, bound)
         return
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         note(expr.name, 0)
         return
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         from lanky.terms import init_args
 
         for child in init_args(expr):
@@ -1541,14 +1553,14 @@ def _statable(
             if isinstance(node, complex) or type(node).__name__ in ("Sum", "Reduction"):
                 return False
         elif isinstance(node, float | complex) or (
-            type(node).__name__ in _UNPRINTABLE and not isinstance(node, prim.Sum)
+            type(node).__name__ in _UNPRINTABLE and not isinstance(node, ADD_TYPES)
         ):
             return False
         if isinstance(node, tuple | list):
             return all(plain(item) for item in node)
         if isinstance(node, Forall) or type(node).__name__ == "Exists":
             return plain(node.body) and (node.guard is None or plain(node.guard))
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             from lanky.terms import init_args
 
             return all(plain(child) for child in init_args(node))
@@ -1728,9 +1740,9 @@ def _linear_text(prop: Any, names: Sequence[str], atoms: dict[str, Any]) -> str 
     if isinstance(prop, LogicalAnd):
         parts = [_linear_text(child, names, atoms) for child in prop.children]
         return None if None in parts else " and ".join(f"({p})" for p in parts)
-    if not isinstance(prop, prim.Comparison) or prop.operator == "!=":
+    if not isinstance(prop, COMPARISON_TYPES) or prop.operator == "!=":
         return None
-    difference = prim.Sum((prop.left, prim.Product((-1, prop.right))))
+    difference = _lanky_Add((prop.left, _lanky_Product((-1, prop.right))))
     difference = _atomized(difference, atoms)
     form = linear(difference)
     if form is None:
@@ -1749,14 +1761,14 @@ def _linear_text(prop: Any, names: Sequence[str], atoms: dict[str, Any]) -> str 
 
 def _atomized(expr: Any, atoms: dict[str, Any]) -> Any:
     """``expr`` with each array cell a variable named after its text."""
-    if isinstance(expr, prim.Subscript | prim.Call):
+    if isinstance(expr, SUBSCRIPT_TYPES | CALL_TYPES):
         key = f"__cell_{len(atoms)}"
         for name, cell in atoms.items():
             if render(cell) == render(expr):
                 return Var(name)
         atoms[key] = expr
         return Var(key)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         from lanky.terms import init_args
 
         return type(expr)(*(_atomized(arg, atoms) for arg in init_args(expr)))
@@ -1879,7 +1891,7 @@ def _floor_term(argument: Any, inputs: Sequence[Any], params: Mapping[str, Any])
         [(c * scale, v) for c, v in zip(coefficients, values, strict=True)],
         constant * scale,
     )
-    return prim.FloorDiv(numerator, scale) if scale != 1 else numerator
+    return _lanky_FloorDiv(numerator, scale) if scale != 1 else numerator
 
 
 def _set_term(obj: Any, inputs: Sequence[Any], params: Mapping[str, Any]) -> Any:
@@ -1925,12 +1937,14 @@ def _linear(parts: Sequence[tuple[Any, Any]], constant: Any) -> Any:
         coefficient = int(coefficient)
         if coefficient == 0:
             continue
-        terms.append(value if coefficient == 1 else prim.Product((coefficient, value)))
+        terms.append(
+            value if coefficient == 1 else _lanky_Product((coefficient, value))
+        )
     if constant.denominator != 1:
         raise Unstatable(f"a rational constant {constant} in isl's function")
     if int(constant) or not terms:
         terms.append(int(constant))
-    return terms[0] if len(terms) == 1 else prim.Sum(tuple(terms))
+    return terms[0] if len(terms) == 1 else _lanky_Add(tuple(terms))
 
 
 def _functional_form(
@@ -2076,10 +2090,10 @@ def _copy(
         return None
     for new, old in ((part.left, part.right), (part.right, part.left)):
         if (
-            isinstance(new, prim.Variable)
+            isinstance(new, VAR_TYPES)
             and new.name in fresh
             and new.name not in table
-            and isinstance(old, prim.Variable)
+            and isinstance(old, VAR_TYPES)
             and old.name not in fresh
         ):
             return new.name, old
@@ -2134,8 +2148,8 @@ def _same_cell(
     params = set(origin._params) | set(origin._term.sizes)
     names_a = origin._origin_layout.coords[a.id]
     names_b = origin._origin_layout.coords[b.id]
-    renaming_a = {name: prim.Variable(f"x{k}'") for k, name in enumerate(names_a)}
-    renaming_b = {name: prim.Variable(f"y{k}'") for k, name in enumerate(names_b)}
+    renaming_a = {name: _lanky_Var(f"x{k}'") for k, name in enumerate(names_a)}
+    renaming_b = {name: _lanky_Var(f"y{k}'") for k, name in enumerate(names_b)}
     allowed_a = {f"x{k}'" for k in range(len(names_a))} | params
     allowed_b = {f"y{k}'" for k in range(len(names_b))} | params
     parts = []
@@ -3318,7 +3332,7 @@ def _product_of(factors: Sequence[Any]) -> Any:
     """``a * b * c``, nested from the left, as a stride is."""
     out = factors[0]
     for factor in factors[1:]:
-        out = prim.Product((out, factor))
+        out = _lanky_Product((out, factor))
     return out
 
 
@@ -3403,9 +3417,9 @@ def _radix_onto_hints(layout: Any, address: Any) -> Any:
         return _ring()
     quotients: list[Any] = [address]
     for level in levels[:-1]:
-        quotients.append(prim.FloorDiv(quotients[-1], level.extent))
+        quotients.append(_lanky_FloorDiv(quotients[-1], level.extent))
     digits = {
-        level.name: prim.Remainder(quotients[d], level.extent)
+        level.name: _lanky_Remainder(quotients[d], level.extent)
         for d, level in enumerate(levels[:-1])
     }
     top = levels[-1]
@@ -3451,7 +3465,7 @@ def _radix_onto_hints(layout: Any, address: Any) -> Any:
             continue
         stride = level.stride
         q, nxt = quotients[d], quotients[d + 1]
-        written = prim.Remainder(q, level.extent) + nxt * level.extent
+        written = _lanky_Remainder(q, level.extent) + nxt * level.extent
         in_cases += [
             lanky.Product(stride, q - written, in_cases=True),
             lanky.Product(stride, written - q, in_cases=True),

@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import (
     Exists,
@@ -20,6 +19,14 @@ from lanky.terms import (
 
 from loopty.ir import flow
 from loopty.ir.contract import integral_sort
+from loopty.ir.expr import (
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Term
 from loopty.verify.obligations import in_bounds_obligation
 from loopty.verify.oracle import Subset, decide
@@ -136,25 +143,25 @@ def _reads(expr, arrays, binders, guards):
             yield from _reads(expr.guard, arrays, binders, guards)
             guards = (*guards, expr.guard)
         yield from _reads(expr.body, arrays, binders, guards)
-    elif isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+    elif isinstance(expr, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         for item in expr.children:
             yield from _reads(item, arrays, binders, guards)
             guards = (
                 *guards,
-                item if isinstance(expr, prim.LogicalAnd) else LogicalNot(item),
+                item if isinstance(expr, LOGICAL_AND_TYPES) else LogicalNot(item),
             )
-    elif isinstance(expr, prim.If):
+    elif isinstance(expr, IF_TYPES):
         yield from _reads(expr.condition, arrays, binders, guards)
         yield from _reads(expr.then, arrays, binders, (*guards, expr.condition))
         yield from _reads(
             expr.else_, arrays, binders, (*guards, LogicalNot(expr.condition))
         )
-    elif isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    elif isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         indices = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         if expr.aggregate.name in arrays:
             yield expr.aggregate.name, indices, binders, guards
         yield from _reads(indices, arrays, binders, guards)
-    elif isinstance(expr, prim.ExpressionNode):
+    elif isinstance(expr, EXPR_NODE_TYPES):
         yield from _reads(init_args(expr), arrays, binders, guards)
     elif isinstance(expr, tuple | list):
         for child in expr:

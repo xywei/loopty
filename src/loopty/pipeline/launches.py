@@ -11,7 +11,6 @@ from typing import Any
 import islpy as isl
 import loopy as lp
 import numpy as np
-import pymbolic.primitives as prim
 from loopy.schedule import (
     Barrier,
     CallKernel,
@@ -28,6 +27,10 @@ from loopty.backends.lower import (
     LaunchWithoutConditionals,
 )
 from loopty.backends.protocol import get_target_caps
+from loopty.ir.expr import (
+    EXPR_NODE_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.handles import Array, Call, _call_statements
 from loopty.ir.term import ArrType, Reduction, Term
 from loopty.schedule import Schedule
@@ -105,7 +108,7 @@ def _names_in_expr(expr: Any, out: set[str]) -> None:
     """Collect every variable / array name occurring anywhere in ``expr``."""
     from lanky.terms import init_args
 
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         out.add(expr.name)
         return
     if isinstance(expr, Reduction):
@@ -113,7 +116,7 @@ def _names_in_expr(expr: Any, out: set[str]) -> None:
             out.add(name)
         _names_in_expr(expr.body, out)
         return
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         for child in init_args(expr):
             _names_in_expr(child, out)
     elif isinstance(expr, tuple | list):

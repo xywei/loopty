@@ -2378,8 +2378,23 @@ class _TermLowerer:
         target_type: LIRType | None = None,
     ) -> LIRExpr:
         import lanky.terms as lt
-        import pymbolic.primitives as prim
 
+        from loopty.ir.expr import (
+            ADD_TYPES,
+            CALL_TYPES,
+            COMPARISON_TYPES,
+            FLOORDIV_TYPES,
+            IF_TYPES,
+            LOGICAL_AND_TYPES,
+            LOGICAL_NOT_TYPES,
+            LOGICAL_OR_TYPES,
+            POWER_TYPES,
+            PRODUCT_TYPES,
+            QUOTIENT_TYPES,
+            REMAINDER_TYPES,
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
         from loopty.ir.term import Reduction
 
         # Constants (Python or NumPy scalars).
@@ -2395,9 +2410,9 @@ class _TermLowerer:
             res = LIRConst(item, ty)
         elif isinstance(expr, Reduction):
             res = self._lower_reduction(expr, outer_inames, prelude)
-        elif isinstance(expr, prim.Variable):
+        elif isinstance(expr, VAR_TYPES):
             res = LIRVar(expr.name, self.var_types.get(expr.name, I64))
-        elif isinstance(expr, prim.Sum):
+        elif isinstance(expr, ADD_TYPES):
             # Covers both lanky.terms.Add and loopty.ir.term.Difference.
             kids = [self._lower_expr(c, outer_inames, prelude) for c in expr.children]
             acc = kids[0]
@@ -2405,7 +2420,7 @@ class _TermLowerer:
                 a, b, ty = _promote_numeric(acc, nxt)
                 acc = LIRBinary("+", a, b, ty)
             res = acc
-        elif isinstance(expr, prim.Product):
+        elif isinstance(expr, PRODUCT_TYPES):
             kids = expr.children
             if len(kids) == 2 and type(kids[0]) is int and kids[0] == -1:
                 inner = self._lower_expr(kids[1], outer_inames, prelude)
@@ -2417,7 +2432,7 @@ class _TermLowerer:
                     a, b, ty = _promote_numeric(acc, nxt)
                     acc = LIRBinary("*", a, b, ty)
                 res = acc
-        elif isinstance(expr, prim.Quotient):
+        elif isinstance(expr, QUOTIENT_TYPES):
             num = self._lower_expr(expr.numerator, outer_inames, prelude)
             den = self._lower_expr(expr.denominator, outer_inames, prelude)
             a, b, ty = _promote_numeric(num, den)
@@ -2426,50 +2441,50 @@ class _TermLowerer:
                 b = LIRCast(b, F64)
                 ty = F64
             res = LIRBinary("/", a, b, ty)
-        elif isinstance(expr, prim.FloorDiv):
+        elif isinstance(expr, FLOORDIV_TYPES):
             num = self._lower_expr(expr.numerator, outer_inames, prelude)
             den = self._lower_expr(expr.denominator, outer_inames, prelude)
             a, b, ty = _promote_numeric(num, den)
             res = LIRBinary("//", a, b, ty)
-        elif isinstance(expr, prim.Remainder):
+        elif isinstance(expr, REMAINDER_TYPES):
             num = self._lower_expr(expr.numerator, outer_inames, prelude)
             den = self._lower_expr(expr.denominator, outer_inames, prelude)
             a, b, ty = _promote_numeric(num, den)
             res = LIRBinary("%", a, b, ty)
-        elif isinstance(expr, prim.Power):
+        elif isinstance(expr, POWER_TYPES):
             base = self._lower_expr(expr.base, outer_inames, prelude)
             exp = self._lower_expr(expr.exponent, outer_inames, prelude)
             a, b, ty = _promote_numeric(base, exp)
             res = LIRBinary("pow", a, b, ty)
-        elif isinstance(expr, prim.Comparison):
+        elif isinstance(expr, COMPARISON_TYPES):
             lhs = self._lower_expr(expr.left, outer_inames, prelude)
             rhs = self._lower_expr(expr.right, outer_inames, prelude)
             a, b, _ = _promote_numeric(lhs, rhs)
             res = LIRBinary(expr.operator, a, b, BOOL)
-        elif isinstance(expr, prim.LogicalAnd):
+        elif isinstance(expr, LOGICAL_AND_TYPES):
             kids = [self._lower_expr(c, outer_inames, prelude) for c in expr.children]
             acc = kids[0]
             for nxt in kids[1:]:
                 acc = LIRBinary("&&", acc, nxt, BOOL)
             res = acc
-        elif isinstance(expr, prim.LogicalOr):
+        elif isinstance(expr, LOGICAL_OR_TYPES):
             kids = [self._lower_expr(c, outer_inames, prelude) for c in expr.children]
             acc = kids[0]
             for nxt in kids[1:]:
                 acc = LIRBinary("||", acc, nxt, BOOL)
             res = acc
-        elif isinstance(expr, prim.LogicalNot):
+        elif isinstance(expr, LOGICAL_NOT_TYPES):
             child = self._lower_expr(expr.child, outer_inames, prelude)
             res = LIRUnary("!", child, BOOL)
-        elif isinstance(expr, prim.If):
+        elif isinstance(expr, IF_TYPES):
             cond = self._lower_expr(expr.condition, outer_inames, prelude)
             tv = self._lower_expr(expr.then, outer_inames, prelude)
             ev = self._lower_expr(expr.else_, outer_inames, prelude)
             t_val, e_val, ty = _promote_numeric(tv, ev)
             res = LIRSelect(cond, t_val, e_val, ty)
-        elif isinstance(expr, prim.Subscript):
+        elif isinstance(expr, SUBSCRIPT_TYPES):
             agg = expr.aggregate
-            if not isinstance(agg, prim.Variable):
+            if not isinstance(agg, VAR_TYPES):
                 raise TypeError(
                     f"Expected Variable in Subscript, got {type(agg).__name__}"
                 )
@@ -2498,10 +2513,10 @@ class _TermLowerer:
                 a, b, ty = _promote_numeric(acc, nxt)
                 acc = LIRBinary(expr.function, a, b, ty)
             res = acc
-        elif isinstance(expr, prim.Call):
+        elif isinstance(expr, CALL_TYPES):
             fn_name = (
                 expr.function.name
-                if isinstance(expr.function, prim.Variable)
+                if isinstance(expr.function, VAR_TYPES)
                 else str(expr.function)
             )
             args = tuple(
@@ -2951,8 +2966,10 @@ def _extract_dim_bounds(
 
 def _stmt_referenced_arrays(stmt: Any) -> set[str]:
     """Return every array name read or written by ``stmt``."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Reduction
 
     found: set[str] = {stmt.assignee.array}
@@ -2960,10 +2977,10 @@ def _stmt_referenced_arrays(stmt: Any) -> set[str]:
     def _walk(node: Any) -> None:
         if node is None or isinstance(node, (bool, int, float, str)):
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return
-        if isinstance(node, prim.Subscript):
-            if isinstance(node.aggregate, prim.Variable):
+        if isinstance(node, SUBSCRIPT_TYPES):
+            if isinstance(node.aggregate, VAR_TYPES):
                 found.add(node.aggregate.name)
             idx = node.index
             for sub in (idx if isinstance(idx, tuple) else (idx,)):
@@ -3122,15 +3139,19 @@ class _TransformedTermLowerer(_TermLowerer):
         *,
         target_type: LIRType | None = None,
     ) -> LIRExpr:
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import (
+            REMAINDER_TYPES,
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
 
-        if isinstance(expr, prim.Variable) and expr.name in self._var_subst:
+        if isinstance(expr, VAR_TYPES) and expr.name in self._var_subst:
             res = self._var_subst[expr.name]
             if target_type is not None and res.dtype.scalar != target_type.scalar:
                 res = LIRCast(res, target_type)
             return res
 
-        if isinstance(expr, prim.Remainder):
+        if isinstance(expr, REMAINDER_TYPES):
             num = self._lower_expr(expr.numerator, outer_inames, prelude)
             den = self._lower_expr(expr.denominator, outer_inames, prelude)
             a, b, ty = _promote_numeric(num, den)
@@ -3154,9 +3175,9 @@ class _TransformedTermLowerer(_TermLowerer):
                 res = LIRCast(res, target_type)
             return res
 
-        if isinstance(expr, prim.Subscript):
+        if isinstance(expr, SUBSCRIPT_TYPES):
             agg = expr.aggregate
-            if not isinstance(agg, prim.Variable):
+            if not isinstance(agg, VAR_TYPES):
                 raise TypeError(
                     f"Expected Variable in Subscript, got {type(agg).__name__}"
                 )
@@ -3539,10 +3560,11 @@ class _TransformedTermLowerer(_TermLowerer):
     ) -> Any:
         """Intersect a cache-fill domain with ``0 <= idx < dim`` on ``src_arr``."""
         import islpy as isl
-        import pymbolic.primitives as prim
+
+        from loopty.ir.expr import SUBSCRIPT_TYPES
 
         raw_axes = self._param_raw_axes.get(src_arr)
-        if raw_axes is None or not isinstance(stmt.expr, prim.Subscript):
+        if raw_axes is None or not isinstance(stmt.expr, SUBSCRIPT_TYPES):
             return dom_nest
         raw_idx = stmt.expr.index
         idx_tuple = raw_idx if isinstance(raw_idx, tuple) else (raw_idx,)
@@ -3979,7 +4001,10 @@ class _TransformedTermLowerer(_TermLowerer):
         # Register read-only input cache windows introduced by Schedule.cache_private
         # / cache_local (whose array is not in term.temporaries and whose producer
         # fills live in window.producers).
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import (
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
 
         term_temp_names = {tn for tn, _ in self.term.temporaries}
         extra_window_allocs: list[tuple[str, LIRAlloc, set[str], AddressSpace]] = []
@@ -3992,8 +4017,8 @@ class _TransformedTermLowerer(_TermLowerer):
                 continue
             prod0 = producers[0]
             if not (
-                isinstance(prod0.expr, prim.Subscript)
-                and isinstance(prod0.expr.aggregate, prim.Variable)
+                isinstance(prod0.expr, SUBSCRIPT_TYPES)
+                and isinstance(prod0.expr.aggregate, VAR_TYPES)
             ):
                 continue
             src_arr = prod0.expr.aggregate.name
@@ -4018,7 +4043,7 @@ class _TransformedTermLowerer(_TermLowerer):
             fill_vars = tuple(
                 v.name
                 for v in prod0.assignee.indices
-                if isinstance(v, prim.Variable)
+                if isinstance(v, VAR_TYPES)
             )
             raw_fill_idx = prod0.expr.index
             fill_idx_tuple = (
@@ -4245,14 +4270,19 @@ def lower_transformed_term_to_lir(
 def _pymbolic_to_isl_aff(expr: Any, space: Any) -> Any | None:
     """Convert a simple affine pymbolic expression into ``isl.Aff`` on ``space``."""
     import islpy as isl
-    import pymbolic.primitives as prim
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        PRODUCT_TYPES,
+        VAR_TYPES,
+    )
 
     ls = isl.LocalSpace.from_space(space)
     if isinstance(expr, bool):
         return None
     if isinstance(expr, int):
         return isl.Aff.val_on_domain(ls, isl.Val.int_from_si(space.get_ctx(), expr))
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         pos = space.find_dim_by_name(isl.dim_type.set, expr.name)
         if pos >= 0:
             return isl.Aff.var_on_domain(ls, isl.dim_type.set, pos)
@@ -4260,7 +4290,7 @@ def _pymbolic_to_isl_aff(expr: Any, space: Any) -> Any | None:
         if ppos >= 0:
             return isl.Aff.var_on_domain(ls, isl.dim_type.param, ppos)
         return None
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         acc = None
         for ch in expr.children:
             sub = _pymbolic_to_isl_aff(ch, space)
@@ -4268,7 +4298,7 @@ def _pymbolic_to_isl_aff(expr: Any, space: Any) -> Any | None:
                 return None
             acc = sub if acc is None else acc.add(sub)
         return acc
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         coeff = 1
         aff_part = None
         for ch in expr.children:

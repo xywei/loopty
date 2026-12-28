@@ -189,6 +189,17 @@ from loopty.verify.named import to_named_set
 
 if TYPE_CHECKING:
     from loopty.ir.layout import Layout
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    IF_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 __all__ = [
     "COUNT_PARAM",
@@ -412,7 +423,7 @@ class _OpenCLExpressions(
         dtype = self.infer_type(expr).numpy_dtype
         if dtype.kind != "i":
             return None
-        identity = 0 if isinstance(expr, prim.Sum) else 1
+        identity = 0 if isinstance(expr, ADD_TYPES) else 1
         children = tuple(
             child for child in expr.children
             if not (isinstance(child, int | np.integer) and child == identity)
@@ -423,7 +434,7 @@ class _OpenCLExpressions(
             return self.rec(children[0], "i")
         if all(isinstance(child, int | np.integer) for child in children):
             # OpenCL array dimensions at file scope must be integer constant
-            combine = sum if isinstance(expr, prim.Sum) else math.prod
+            combine = sum if isinstance(expr, ADD_TYPES) else math.prod
             value = combine(int(child) for child in children)
             half = 1 << (8 * dtype.itemsize - 1)
             signed = (value + half) % (2 * half) - half
@@ -484,7 +495,7 @@ class _OpenCLExpressions(
             else expr.function
         )
         if (
-            isinstance(fn_var, prim.Variable)
+            isinstance(fn_var, VAR_TYPES)
             and fn_var.name == "loopty_subgroup_ballot"
             and len(expr.parameters) == 1
         ):
@@ -510,7 +521,7 @@ class _OpenCLExpressions(
                 self.infer_type(operand).is_complex() for operand in expr.parameters
             )
         result = super().map_call(expr, type_context)
-        if isinstance(result, prim.Call) and isinstance(result.function, prim.Variable):
+        if isinstance(result, CALL_TYPES) and isinstance(result.function, VAR_TYPES):
             function = result.function.name
             if function in ("cfloat_sqrt", "cdouble_sqrt"):
                 typ = self.infer_type(expr)
@@ -697,7 +708,7 @@ class _OpenCLCode(WideDeclarations, PyOpenCLCASTBuilder):
             lhs_c_expr = ecm.rec(insn.assignee, None)
         finally:
             ecm._in_half_lhs = prev_flag
-        if isinstance(lhs_c_expr, prim.Subscript):
+        if isinstance(lhs_c_expr, SUBSCRIPT_TYPES):
             code_mapper = self.get_c_expression_to_code_mapper()
             base_code = code_mapper(lhs_c_expr.aggregate, PREC_NONE)
             idx = (
@@ -859,7 +870,7 @@ def _reads_assignee(stmt: Stmt) -> bool:
     """Does the statement's expression read the very cell the statement writes?"""
     target = _render(stmt.assignee)
     for node in walk(stmt.expr):
-        if isinstance(node, Access | prim.Subscript) and _render(node) == target:
+        if isinstance(node, Access | SUBSCRIPT_TYPES) and _render(node) == target:
             return True
     return False
 
@@ -869,8 +880,8 @@ def _render(reference: Any) -> str:
     if isinstance(reference, Access):
         indices = tuple(_plain(index) for index in reference.indices)
         return f"{reference.array}{indices!r}"
-    if isinstance(reference, prim.Subscript) and isinstance(
-        reference.aggregate, prim.Variable
+    if isinstance(reference, SUBSCRIPT_TYPES) and isinstance(
+        reference.aggregate, VAR_TYPES
     ):
         index = reference.index
         indices = tuple(
@@ -992,14 +1003,14 @@ def _called_functions(term: Term) -> frozenset[str]:
     for stmt in term.stmts:
         sources = (stmt.expr, stmt.guard, tuple(stmt.assignee.indices))
         for node in walk(sources):
-            if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+            if isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
                 names |= forms(node.function.name)
                 names |= called_symbols(node.function.name)
                 if node.function.name == "abs":
                     names |= forms("fabs")
             elif isinstance(node, Abs):
                 names |= forms("abs") | forms("fabs")
-            elif isinstance(node, prim.Power):
+            elif isinstance(node, POWER_TYPES):
                 names |= forms("pow")
     return frozenset(names)
 
@@ -1187,7 +1198,7 @@ class _Builder:
         axis = self.ragged_axis(name)
         assert axis is not None
         size = typ.axes[axis]
-        if isinstance(size, prim.Variable):
+        if isinstance(size, VAR_TYPES):
             return size.name
         raise LoweringError(
             f"the ragged axis of {name} is bounded by {size!r}; a ragged bound "
@@ -1281,8 +1292,8 @@ class _Builder:
         # or checked. Combining it with signed strides otherwise gives float64.
         indices = tuple(
             _converted(index, np.dtype(np.int64))
-            if isinstance(index, prim.Subscript)
-            and isinstance(index.aggregate, prim.Variable)
+            if isinstance(index, SUBSCRIPT_TYPES)
+            and isinstance(index.aggregate, VAR_TYPES)
             and (source := self.arr_types.get(index.aggregate.name)) is not None
             and numpy_dtype(source.dtype) == np.dtype(np.uint64) else index
             for index in indices
@@ -1418,8 +1429,8 @@ class _Builder:
             for node in walk(red.body):
                 if isinstance(node, Access):
                     reads.add(node.array)
-                elif isinstance(node, prim.Subscript) and isinstance(
-                    node.aggregate, prim.Variable
+                elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+                    node.aggregate, VAR_TYPES
                 ):
                     reads.add(node.aggregate.name)
             for arr_name in list(reads):
@@ -1436,8 +1447,8 @@ class _Builder:
                         for node in walk(reflected[param]):
                             if isinstance(node, Access):
                                 reads.add(node.array)
-                            elif isinstance(node, prim.Subscript) and isinstance(
-                                node.aggregate, prim.Variable
+                            elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+                                node.aggregate, VAR_TYPES
                             ):
                                 reads.add(node.aggregate.name)
                     for counts, arrs in counts_to_arrays.items():
@@ -1453,7 +1464,7 @@ class _Builder:
             domains: list[isl.Set],
             depth: int = 0,
         ) -> Any:
-            if isinstance(expr, prim.Variable):
+            if isinstance(expr, VAR_TYPES):
                 return ("var", mapping.get(expr.name, expr.name))
             if isinstance(expr, Access):
                 return (
@@ -1497,7 +1508,7 @@ class _Builder:
                 )
             if _is_literal(expr):
                 return ("lit", key(expr))
-            if isinstance(expr, prim.ExpressionNode):
+            if isinstance(expr, EXPR_NODE_TYPES):
                 return (
                     type(expr),
                     tuple(
@@ -1517,9 +1528,9 @@ class _Builder:
 
         def has_reduction_in_condition(expr: Any) -> bool:
             for node in walk(expr):
-                if isinstance(node, prim.If) and reductions_of(node.condition):
+                if isinstance(node, IF_TYPES) and reductions_of(node.condition):
                     return True
-                if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+                if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
                     if any(reductions_of(child) for child in node.children[:-1]):
                         return True
             return False
@@ -1534,8 +1545,8 @@ class _Builder:
                         found.append((node, uncond))
                     continue
                 if (
-                    isinstance(node, prim.Call)
-                    and isinstance(node.function, prim.Variable)
+                    isinstance(node, CALL_TYPES)
+                    and isinstance(node.function, VAR_TYPES)
                     and node.function.name == "imag"
                     and len(node.parameters) == 1
                 ):
@@ -1544,12 +1555,12 @@ class _Builder:
                         # imag of a real expression lowers to 0 without emitting
                         # the operand, so its reductions are never evaluated.
                         continue
-                if isinstance(node, prim.If):
+                if isinstance(node, IF_TYPES):
                     stack.append((node.else_, False))
                     stack.append((node.then, False))
                     stack.append((node.condition, uncond))
                     continue
-                if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+                if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
                     operands = tuple(node.children)
                     for pos in reversed(range(len(operands))):
                         stack.append((operands[pos], uncond and pos == 0))
@@ -3283,7 +3294,7 @@ def _power_preambles(term: Term, target: str | None) -> tuple[tuple[str, str], .
         for node in walk((stmt.assignee, stmt.expr, stmt.guard))
     ]
     if not any(
-        isinstance(node, prim.Power)
+        isinstance(node, POWER_TYPES)
         and not _written_as_product(node)
         or _integer_power_call(node)
         for node in nodes
@@ -3304,8 +3315,8 @@ def _power_preambles(term: Term, target: str | None) -> tuple[tuple[str, str], .
 def _integer_power_call(node: Any) -> bool:
     """Whether ``node`` is ``ipow(x, n)``, which loopy writes as its own power."""
     return (
-        isinstance(node, prim.Call)
-        and isinstance(node.function, prim.Variable)
+        isinstance(node, CALL_TYPES)
+        and isinstance(node.function, VAR_TYPES)
         and node.function.name in ("ipow", "pow")
         and not (
             len(node.parameters) == 2
@@ -3809,9 +3820,9 @@ def _used_names(domains: Sequence[isl.Set], insns: Sequence[Any]) -> set[str]:
         stack += (insn.assignee, insn.expression, *getattr(insn, "predicates", ()))
     while stack:
         node = stack.pop()
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             names.add(node.name)
-        elif isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+        elif isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
             # The callee is a function the target provides, whatever array has
             # the same name.
             stack += node.parameters
@@ -4235,10 +4246,10 @@ def _stack_bytes_of(
         return static, shape
     if sizes is None:
         return None, None
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     try:
-        shape = tuple(int(evaluate(extent, dict(sizes))) for extent in temporary.shape)
+        shape = tuple(int(eval_expr(extent, dict(sizes))) for extent in temporary.shape)
     except Exception:  # noqa: BLE001 - a size the call does not give
         return None, None
     if any(extent < 0 for extent in shape):
@@ -4273,7 +4284,7 @@ def _plan_heap_moves(
     int,
 ]:
     """Choose temporaries to promote off the C stack and detect stack-limit breaches."""
-    from pymbolic import evaluate
+    from loopty.ir.expr import eval_expr
 
     _kernel, _term, movable, scoped_stack, _made = _heap_entry(kernel, term)
     limit = max_stack_bytes()
@@ -4285,7 +4296,7 @@ def _plan_heap_moves(
         if sizes is not None:
             try:
                 shape = tuple(
-                    int(evaluate(extent, dict(sizes))) for extent in temporary.shape
+                    int(eval_expr(extent, dict(sizes))) for extent in temporary.shape
                 )
             except Exception:  # noqa: BLE001 - a size the call does not give
                 continue

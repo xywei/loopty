@@ -265,17 +265,28 @@ def _dtype_itemsize(dtype_obj: Any) -> int | None:
 
 def _expr_str(expr: Any) -> str:
     """Compact readable string representation of a Term/pymbolic expression."""
-    import pymbolic.primitives as prim
+
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        FLOORDIV_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
     if isinstance(expr, int | float | np.integer | np.floating):
         return str(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return str(expr.name)
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         agg = _expr_str(expr.aggregate)
         idx = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         return f"{agg}[{', '.join(_expr_str(i) for i in idx)}]"
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         parts: list[str] = []
         for pos, child in enumerate(expr.children):
             if isinstance(child, int | float | np.integer | np.floating) and child < 0:
@@ -284,17 +295,19 @@ def _expr_str(expr: Any) -> str:
                 else:
                     parts.append(f"- {-child}")
             elif (
-                isinstance(child, prim.Product)
+                isinstance(child, PRODUCT_TYPES)
                 and len(child.children) >= 2
                 and isinstance(
                     child.children[0], int | float | np.integer | np.floating
                 )
                 and child.children[0] == -1
             ):
+                from lanky.ir import Product
+
                 rest = (
                     child.children[1]
                     if len(child.children) == 2
-                    else prim.Product(child.children[1:])
+                    else Product(child.children[1:])
                 )
                 if pos == 0:
                     parts.append(f"-{_expr_str(rest)}")
@@ -304,23 +317,23 @@ def _expr_str(expr: Any) -> str:
                 s = _expr_str(child)
                 parts.append(s if pos == 0 else f"+ {s}")
         return " ".join(parts)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         rendered = []
         for child in expr.children:
             s = _expr_str(child)
-            if isinstance(child, prim.Sum):
+            if isinstance(child, ADD_TYPES):
                 s = f"({s})"
             rendered.append(s)
         return " * ".join(rendered)
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         return f"{_expr_str(expr.numerator)} / {_expr_str(expr.denominator)}"
-    if isinstance(expr, prim.FloorDiv):
+    if isinstance(expr, FLOORDIV_TYPES):
         return f"{_expr_str(expr.numerator)} // {_expr_str(expr.denominator)}"
-    if isinstance(expr, prim.Remainder):
+    if isinstance(expr, REMAINDER_TYPES):
         return f"{_expr_str(expr.numerator)} % {_expr_str(expr.denominator)}"
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, POWER_TYPES):
         return f"{_expr_str(expr.base)} ** {_expr_str(expr.exponent)}"
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         fn = _expr_str(expr.function)
         args = ", ".join(_expr_str(p) for p in expr.parameters)
         return f"{fn}({args})"
@@ -336,31 +349,35 @@ def _walk_term_expr(expr: Any) -> Iterable[Any]:
 
 def _free_vars(expr: Any) -> set[str]:
     """All variable names (excluding subscript array bases and call functions)."""
-    import pymbolic.primitives as prim
-
+    from loopty.ir.expr import (
+        CALL_TYPES,
+        EXPR_NODE_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Reduction
 
     out: set[str] = set()
     stack: list[Any] = [expr]
     while stack:
         node = stack.pop()
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             out.add(node.name)
-        elif isinstance(node, prim.Subscript):
+        elif isinstance(node, SUBSCRIPT_TYPES):
             idx = node.index if isinstance(node.index, tuple) else (node.index,)
             stack.extend(idx)
-            if not isinstance(node.aggregate, prim.Variable):
+            if not isinstance(node.aggregate, VAR_TYPES):
                 stack.append(node.aggregate)
         elif isinstance(node, Access):
             stack.extend(node.indices)
-        elif isinstance(node, prim.Call):
+        elif isinstance(node, CALL_TYPES):
             stack.extend(node.parameters)
         elif isinstance(node, Reduction):
             inner_vars = _free_vars(node.body) - set(node.inames)
             out.update(inner_vars)
         elif isinstance(node, tuple | list):
             stack.extend(node)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             from loopty.backends.exprs import expr_children
 
             stack.extend(expr_children(node))
@@ -369,12 +386,15 @@ def _free_vars(expr: Any) -> set[str]:
 
 def _arrays_read_in(expr: Any) -> set[str]:
     """Array names read via ``Subscript`` inside ``expr``."""
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
     names: set[str] = set()
     for node in _walk_term_expr(expr):
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             names.add(node.aggregate.name)
     return names

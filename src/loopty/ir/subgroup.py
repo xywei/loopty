@@ -20,6 +20,14 @@ import numpy as np
 import pymbolic.primitives as prim
 from lanky.terms import Call, Var
 
+from loopty.ir.expr import (
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import Term
 from loopty.ir.visitor import walk_expr
 
@@ -104,8 +112,8 @@ def _expr_uses_subgroup(expr: Any) -> bool:
         return False
     for node in walk_expr(expr):
         if (
-            isinstance(node, prim.Call)
-            and isinstance(node.function, prim.Variable)
+            isinstance(node, CALL_TYPES)
+            and isinstance(node.function, VAR_TYPES)
             and node.function.name in ("subgroup_ballot", "subgroup_lane_id")
         ):
             return True
@@ -138,7 +146,7 @@ def _call_name(fn: Any) -> str | None:
 
     if isinstance(fn, ResolvedFunction):
         fn = fn.function
-    if isinstance(fn, prim.Variable):
+    if isinstance(fn, VAR_TYPES):
         return fn.name
     return None
 
@@ -146,7 +154,7 @@ def _call_name(fn: Any) -> str | None:
 def _expr_uses_subgroup_ir(expr: Any) -> bool:
     for node in walk_expr(expr):
         if (
-            isinstance(node, prim.Call)
+            isinstance(node, CALL_TYPES)
             and _call_name(node.function) in _SUBGROUP_IR_NAMES
         ):
             return True
@@ -165,7 +173,7 @@ def _predicate_cond(pred: Any) -> Any:
     """Convert ``pred`` to a boolean condition expression suitable for Loopy."""
     if isinstance(
         pred,
-        prim.Comparison | prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot,
+        COMPARISON_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES | LOGICAL_NOT_TYPES,
     ):
         return pred
     return prim.Comparison(pred, "!=", 0)

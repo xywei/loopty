@@ -15,6 +15,7 @@ from lanky.terms import structurally_equal
 
 from loopty import Schedule
 from loopty.ir.contract import compiled_storage
+from loopty.ir.expr import VAR_TYPES
 from loopty.ir.kernel import Kernel
 from loopty.ir.term import Reduction
 from loopty.schedule.recipes._common import (
@@ -140,7 +141,7 @@ def _stage(kernel):
     rank = len(source.axes)
     if (
         not rank
-        or any(not isinstance(a, p.Variable) for a in source.axes)
+        or any(not isinstance(a, VAR_TYPES) for a in source.axes)
         or len({a.name for a in source.axes}) != rank
     ):
         raise ValueError("use a distinct symbolic extent per axis")
@@ -149,7 +150,7 @@ def _stage(kernel):
     for name in names:
         typ = params[name]
         if not typ.axes or any(
-            not isinstance(a, p.Variable) or a.name not in axes for a in typ.axes
+            not isinstance(a, VAR_TYPES) or a.name not in axes for a in typ.axes
         ):
             raise ValueError("all inputs must use axes of a full-shaped input")
         positions = tuple(axes[a.name] for a in typ.axes)

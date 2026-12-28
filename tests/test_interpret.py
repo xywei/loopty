@@ -262,8 +262,12 @@ def test_an_index_array_stored_as_floats_is_read_as_integers() -> None:
 
 def _mystery(value):
     """A call the interpreter has no numpy counterpart for."""
-    if isinstance(value, prim.ExpressionNode):
-        return prim.Call(prim.Variable("mystery"), (value,))
+    from lanky.ir import Call, Var
+
+    from loopty.ir.expr import is_expr_node
+
+    if is_expr_node(value):
+        return Call(Var("mystery"), (value,))
     return value
 
 

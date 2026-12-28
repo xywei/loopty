@@ -28,6 +28,27 @@ import numpy as np
 import pymbolic.primitives as prim
 from lanky.terms import Abs, Extremum, render
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    BITWISE_AND_TYPES,
+    BITWISE_OR_TYPES,
+    BITWISE_XOR_TYPES,
+    CALL_TYPES,
+    COMPARISON_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LEFT_SHIFT_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    POWER_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    REMAINDER_TYPES,
+    RIGHT_SHIFT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.promotion import _integer_literal, _subtrahend
 from loopty.ir.term import Access, Reduction, Stmt, Term, subtracted
 from loopty.ir.trace import Masked
@@ -111,15 +132,15 @@ _Scope = Mapping[str, int | _Affine]
 _COMPARED = ("==", "!=", "<", "<=", ">", ">=")
 
 _BINARY = (
-    (prim.Quotient, "/"),
-    (prim.FloorDiv, "//"),
-    (prim.Remainder, "%"),
+    (QUOTIENT_TYPES, "/"),
+    (FLOORDIV_TYPES, "//"),
+    (REMAINDER_TYPES, "%"),
 )
 
 _CHAINED = (
-    (prim.BitwiseAnd, "&"),
-    (prim.BitwiseOr, "|"),
-    (prim.BitwiseXor, "^"),
+    (BITWISE_AND_TYPES, "&"),
+    (BITWISE_OR_TYPES, "|"),
+    (BITWISE_XOR_TYPES, "^"),
 )
 
 
@@ -506,14 +527,14 @@ class _Export:
         """An integer expression of the sizes and the loops."""
         if _integer_literal(node):
             return {"": int(node)} if node else {}
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return _in_scope(node.name, scope, what)
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             out: _Affine = {}
             for child in node.children:
                 out = _plus(out, self.integer(child, scope, what))
             return out
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             out = {"": 1}
             for child in node.children:
                 factor = self.integer(child, scope, what)
@@ -523,17 +544,17 @@ class _Export:
                     raise NotExpressible(f"{what} multiplies {_shown(node)}")
                 out = _plus({}, out, factor.get("", 0))
             return out
-        if isinstance(node, prim.FloorDiv | prim.Remainder):
+        if isinstance(node, FLOORDIV_TYPES | REMAINDER_TYPES):
             divisor = node.denominator
             if _integer_literal(divisor) and divisor > 0:
-                word = "div" if isinstance(node, prim.FloorDiv) else "mod"
+                word = "div" if isinstance(node, FLOORDIV_TYPES) else "mod"
                 inside = _ix(self.integer(node.numerator, scope, what))
                 return {f"(.{word} {inside} {int(divisor)})": 1}
         if isinstance(node, Extremum | prim.Min | prim.Max):
             word, arguments = _extremum(node)
             parts = [_ix(self.integer(child, scope, what)) for child in arguments]
             return {_joined(word, parts): 1}
-        if isinstance(node, Access | prim.Subscript):
+        if isinstance(node, Access | SUBSCRIPT_TYPES):
             raise NotExpressible(f"{what} depends on data, {_shown(node)}")
         raise NotExpressible(f"{what} computes {_shown(node)}")
 
@@ -542,7 +563,7 @@ class _Export:
         what = f"the condition {_shown(node)} of {self.said(stmt)}"
         if isinstance(node, bool | np.bool_):
             return f"(.le (.const {0 if node else 1}) (.const 0))"
-        if isinstance(node, prim.Comparison) and node.operator in _COMPARED:
+        if isinstance(node, COMPARISON_TYPES) and node.operator in _COMPARED:
             left = self.integer(node.left, scope, what)
             right = self.integer(node.right, scope, what)
             op = node.operator
@@ -554,11 +575,11 @@ class _Export:
                 return f"(.le {_ix(left)} {_ix(right)})"
             equal = f"(.eq {_ix(left)} {_ix(right)})"
             return equal if op == "==" else f"(.not {equal})"
-        if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
-            word = "and" if isinstance(node, prim.LogicalAnd) else "or"
+        if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
+            word = "and" if isinstance(node, LOGICAL_AND_TYPES) else "or"
             parts = [self.condition(child, scope, stmt) for child in node.children]
             return _joined(word, parts)
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             return f"(.not {self.condition(node.child, scope, stmt)})"
         raise NotExpressible(f"{what} is not one on sizes and loops")
 
@@ -589,7 +610,7 @@ class _Export:
             return f"(.index {_constant(node)})"
         if isinstance(node, bool | int | float | complex | np.generic):
             return f"(.lit {_quoted(repr(node))})"
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name in scope:
                 return f"(.index {_ix(_in_scope(node.name, scope, node.name))})"
             if node.name in self.scalars:
@@ -599,14 +620,14 @@ class _Export:
             )
         if isinstance(node, Access):
             return f"(.read {self.access(node.array, node.indices, scope, stmt)})"
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             index = node.index if isinstance(node.index, tuple) else (node.index,)
             return f"(.read {self.access(node.aggregate.name, index, scope, stmt)})"
         if isinstance(node, Reduction):
             return self.reduction(node, scope, stmt, point, before, indent)
-        if isinstance(node, prim.Sum):
+        if isinstance(node, ADD_TYPES):
             out = value(node.children[0])
             for k, child in enumerate(node.children[1:], start=1):
                 op = "+"
@@ -619,7 +640,7 @@ class _Export:
                         op, child = "-", -child
                 out = f"(.bin {_quoted(op)} {out} {value(child)})"
             return out
-        if isinstance(node, prim.Product):
+        if isinstance(node, PRODUCT_TYPES):
             negated = _subtrahend(node)
             if negated is not None:
                 return f'(.un "-" {value(negated)})'
@@ -630,27 +651,27 @@ class _Export:
         for kind, op in _BINARY:
             if isinstance(node, kind):
                 return chain(op, (node.numerator, node.denominator))
-        if isinstance(node, prim.LeftShift | prim.RightShift):
-            op = "<<" if isinstance(node, prim.LeftShift) else ">>"
+        if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
+            op = "<<" if isinstance(node, LEFT_SHIFT_TYPES) else ">>"
             return chain(op, (node.shiftee, node.shift))
-        if isinstance(node, prim.Power):
+        if isinstance(node, POWER_TYPES):
             return chain("**", (node.base, node.exponent))
-        if isinstance(node, prim.Comparison) and node.operator in _COMPARED:
+        if isinstance(node, COMPARISON_TYPES) and node.operator in _COMPARED:
             return chain(node.operator, (node.left, node.right))
-        if isinstance(node, prim.LogicalAnd):
+        if isinstance(node, LOGICAL_AND_TYPES):
             return chain("&&", node.children)
-        if isinstance(node, prim.LogicalOr):
+        if isinstance(node, LOGICAL_OR_TYPES):
             return chain("||", node.children)
-        if isinstance(node, prim.LogicalNot):
+        if isinstance(node, LOGICAL_NOT_TYPES):
             return f'(.un "!" {value(node.child)})'
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             parts = map(value, (node.condition, node.then, node.else_))
             return f'(.tern "?:" {" ".join(parts)})'
         if isinstance(node, Extremum | prim.Min | prim.Max):
             return chain(*_extremum(node))
         if isinstance(node, Abs):
             return f'(.un "abs" {value(node.operand)})'
-        if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable):
+        if isinstance(node, CALL_TYPES) and isinstance(node.function, VAR_TYPES):
             word = {1: "un", 2: "bin", 3: "tern"}.get(len(node.parameters))
             if word is None:
                 raise NotExpressible(

@@ -10,6 +10,10 @@ from lanky.terms import Comparison, render
 
 from loopty.ir import flow
 from loopty.ir.domain import linear
+from loopty.ir.expr import (
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import ArrType, Stmt, Term
 from loopty.verify.hypotheses import structural_key
 from loopty.verify.oracle import _sample_full
@@ -32,7 +36,7 @@ def compare_reads(
     if not any(s is stmt for s in term.stmts) or stmt.unnarrowed:
         return ReadComparison(False, "need the term's exact statement domain")
     if not all(
-        isinstance(read, prim.Subscript) and isinstance(read.aggregate, prim.Variable)
+        isinstance(read, SUBSCRIPT_TYPES) and isinstance(read.aggregate, VAR_TYPES)
         for read in (left, right)
     ):
         return ReadComparison(False, "need two direct array reads")
@@ -103,13 +107,13 @@ class ScopedSections(_Sections):
             return True
         if (
             bound
-            or not isinstance(pattern, prim.Variable)
+            or not isinstance(pattern, VAR_TYPES)
             or pattern.name not in self.scalars
-            or not isinstance(target, prim.Subscript)
+            or not isinstance(target, SUBSCRIPT_TYPES)
         ):
             return False
         previous = sigma.get(pattern.name)
-        if not isinstance(previous, prim.Subscript):
+        if not isinstance(previous, SUBSCRIPT_TYPES):
             return False
         result = compare_reads(self.term, self.stmt, previous, target)
         if not result.equal:

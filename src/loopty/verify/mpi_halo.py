@@ -30,6 +30,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from lanky.ir import Add as _lanky_Add
+from lanky.ir import Var as _lanky_Var
+
 __all__ = [
     "CarriedDependenceViolation",
     "HaloViolation",
@@ -565,7 +568,6 @@ def _resolve_owned_expr(
     arr_type: Any,
 ) -> Any | None:
     """Return the owned coordinate expression along ``ax`` for ``stmt``."""
-    import pymbolic.primitives as prim
 
     from loopty.ir.term import ArrType
 
@@ -590,12 +592,12 @@ def _resolve_owned_expr(
             # dimensions align, otherwise match single reduction iname.
             pos = axes.index(ax) if ax in axes else ax
             if pos < len(red_inames):
-                return prim.Variable(red_inames[pos])
+                return _lanky_Var(red_inames[pos])
             if len(red_inames) == 1:
-                return prim.Variable(red_inames[0])
+                return _lanky_Var(red_inames[0])
 
     if ax < len(stmt.inames):
-        return prim.Variable(stmt.inames[ax])
+        return _lanky_Var(stmt.inames[ax])
     return None
 
 
@@ -652,7 +654,6 @@ def check_mpi_halo_soundness(
         return None
 
     import islpy as isl
-    import pymbolic.primitives as prim
     from lanky.ledger import Fact, Status, fact_id
 
     from loopty.ir import flow
@@ -801,7 +802,7 @@ def check_mpi_halo_soundness(
                 dom = dom_base
                 center_expr = owned_expr
                 if halo_offset_arg is not None and is_halo_arr and len(axes_t) == 1:
-                    center_expr = prim.Sum((owned_expr, prim.Variable(halo_offset_arg)))
+                    center_expr = _lanky_Add((owned_expr, _lanky_Var(halo_offset_arg)))
                     in_ext_txt, _ = (
                         _try_expr_text(arr_type.axes[ax], reflected_names)
                         if ax < arr_type.ndim

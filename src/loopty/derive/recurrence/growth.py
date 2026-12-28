@@ -176,6 +176,22 @@ def _run_tangent_analysis(
     import pymbolic.primitives as prim
     from lanky.terms import Abs, Extremum
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.interpret import _COMPARISONS, _FUNCTIONS, InterpretError, _key, _Run
     from loopty.ir.promotion import _integer_literal, _subtrahend
     from loopty.ir.term import Access, Reduction, subtracted
@@ -251,7 +267,7 @@ def _run_tangent_analysis(
         ) -> tuple[Any, Any, float]:
             if isinstance(node, bool | int | float | complex | np.generic):
                 return (node, None, abs(float(np.real(node))))
-            if isinstance(node, prim.Variable):
+            if isinstance(node, VAR_TYPES):
                 v = self.variable(node.name, env)
                 av = (
                     abs(float(np.real(v)))
@@ -261,14 +277,14 @@ def _run_tangent_analysis(
                 return (v, None, av)
             if isinstance(node, Access):
                 return self._read_tangent(node.array, node.indices, env)
-            if isinstance(node, prim.Subscript):
+            if isinstance(node, SUBSCRIPT_TYPES):
                 agg = node.aggregate
-                if not isinstance(agg, prim.Variable):
+                if not isinstance(agg, VAR_TYPES):
                     return (self.value(node, env), None, 0.0)
                 idx = node.index
                 indices = idx if isinstance(idx, tuple) else (idx,)
                 return self._read_tangent(agg.name, indices, env)
-            if isinstance(node, prim.Sum):
+            if isinstance(node, ADD_TYPES):
                 children = node.children
                 val, tang, op_s = self._eval_tangent(children[0], env)
                 max_term = max(op_s, abs(float(np.real(val))))
@@ -291,7 +307,7 @@ def _run_tangent_analysis(
                     tang = _add_tangents(tang, ct, 1.0, 1.0)
                     max_term = max(max_term, cs, abs(float(np.real(cv))))
                 return (val, tang, max_term)
-            if isinstance(node, prim.Product):
+            if isinstance(node, PRODUCT_TYPES):
                 negated = _subtrahend(node)
                 if negated is not None:
                     cv, ct, cs = self._eval_tangent(negated, env)
@@ -305,7 +321,7 @@ def _run_tangent_analysis(
                     val = val * cv
                     tang = new_tang
                 return (val, tang, abs(float(np.real(val))))
-            if isinstance(node, prim.Quotient):
+            if isinstance(node, QUOTIENT_TYPES):
                 nv, nt, _ = self._eval_tangent(node.numerator, env)
                 dv, dt, _ = self._eval_tangent(node.denominator, env)
                 val = nv / dv
@@ -317,7 +333,7 @@ def _run_tangent_analysis(
                     inv_d2 = 1.0 / (fdv * fdv) if fdv != 0.0 else 0.0
                     tang = _add_tangents(nt, dt, fdv * inv_d2, -fnv * inv_d2)
                 return (val, tang, abs(float(np.real(val))))
-            if isinstance(node, prim.Power):
+            if isinstance(node, POWER_TYPES):
                 bv, bt, _ = self._eval_tangent(node.base, env)
                 ev, et, _ = self._eval_tangent(node.exponent, env)
                 val = bv**ev
@@ -332,7 +348,7 @@ def _run_tangent_analysis(
                 )
                 tang = _add_tangents(bt, et, db_coeff, de_coeff)
                 return (val, tang, abs(float(np.real(val))))
-            if isinstance(node, prim.If):
+            if isinstance(node, IF_TYPES):
                 branch = node.then if self.truth(node.condition, env) else node.else_
                 return self._eval_tangent(branch, env)
             if isinstance(node, Abs):
@@ -355,7 +371,7 @@ def _run_tangent_analysis(
                 return best
             if isinstance(node, Reduction):
                 return self._reduction_tangent(node, env)
-            if isinstance(node, prim.Call):
+            if isinstance(node, CALL_TYPES):
                 return self._call_tangent(node, env)
             # Non-differentiable / integer / boolean expressions
             val = self.value(node, env)
@@ -392,7 +408,7 @@ def _run_tangent_analysis(
             self, node: prim.Call, env: Mapping[str, Any]
         ) -> tuple[Any, Any, float]:
             fn = node.function
-            name = fn.name if isinstance(fn, prim.Variable) else None
+            name = fn.name if isinstance(fn, VAR_TYPES) else None
             evaled = [self._eval_tangent(arg, env) for arg in node.parameters]
             arg_vals = [e[0] for e in evaled]
             if all(e[1] is None for e in evaled):
@@ -620,7 +636,7 @@ def _run_tangent_analysis(
                     return int(node)
                 if isinstance(node, float | np.floating):
                     return to_hp(node)
-                if isinstance(node, prim.Variable):
+                if isinstance(node, VAR_TYPES):
                     name = node.name
                     if name in env:
                         return env[name]
@@ -632,9 +648,9 @@ def _run_tangent_analysis(
                 if isinstance(node, Access):
                     idxs = tuple(int(run.index(i, env)) for i in node.indices)
                     return hp_arrays.get(node.array, {}).get(idxs, zero_hp)
-                if isinstance(node, prim.Subscript):
+                if isinstance(node, SUBSCRIPT_TYPES):
                     agg = node.aggregate
-                    if isinstance(agg, prim.Variable):
+                    if isinstance(agg, VAR_TYPES):
                         raw = (
                             node.index
                             if isinstance(node.index, tuple)
@@ -642,7 +658,7 @@ def _run_tangent_analysis(
                         )
                         idxs = tuple(int(run.index(i, env)) for i in raw)
                         return hp_arrays.get(agg.name, {}).get(idxs, zero_hp)
-                if isinstance(node, prim.Sum):
+                if isinstance(node, ADD_TYPES):
                     ch = node.children
                     acc = _hp_eval(ch[0], env)
                     for pos, c in enumerate(ch[1:], start=1):
@@ -656,7 +672,7 @@ def _run_tangent_analysis(
                                 continue
                         acc = acc + _hp_eval(c, env)
                     return acc
-                if isinstance(node, prim.Product):
+                if isinstance(node, PRODUCT_TYPES):
                     neg = _subtrahend(node)
                     if neg is not None:
                         return -_hp_eval(neg, env)
@@ -664,44 +680,44 @@ def _run_tangent_analysis(
                     for c in node.children[1:]:
                         acc = acc * _hp_eval(c, env)
                     return acc
-                if isinstance(node, prim.Quotient):
+                if isinstance(node, QUOTIENT_TYPES):
                     return _hp_num(_hp_eval(node.numerator, env)) / _hp_num(
                         _hp_eval(node.denominator, env)
                     )
-                if isinstance(node, prim.FloorDiv):
+                if isinstance(node, FLOORDIV_TYPES):
                     return operator.floordiv(
                         _hp_eval(node.numerator, env),
                         _hp_eval(node.denominator, env),
                     )
-                if isinstance(node, prim.Remainder):
+                if isinstance(node, REMAINDER_TYPES):
                     return operator.mod(
                         _hp_eval(node.numerator, env),
                         _hp_eval(node.denominator, env),
                     )
-                if isinstance(node, prim.Power):
+                if isinstance(node, POWER_TYPES):
                     return hp_pow(
                         _hp_eval(node.base, env), _hp_eval(node.exponent, env)
                     )
-                if isinstance(node, prim.Comparison):
+                if isinstance(node, COMPARISON_TYPES):
                     return _COMPARISONS[node.operator](
                         _hp_eval(node.left, env), _hp_eval(node.right, env)
                     )
-                if isinstance(node, prim.LogicalAnd):
+                if isinstance(node, LOGICAL_AND_TYPES):
                     return all(bool(_hp_eval(c, env)) for c in node.children)
-                if isinstance(node, prim.LogicalOr):
+                if isinstance(node, LOGICAL_OR_TYPES):
                     return any(bool(_hp_eval(c, env)) for c in node.children)
-                if isinstance(node, prim.LogicalNot):
+                if isinstance(node, LOGICAL_NOT_TYPES):
                     return not bool(_hp_eval(node.child, env))
-                if isinstance(node, prim.If):
+                if isinstance(node, IF_TYPES):
                     branch = (
                         node.then if bool(_hp_eval(node.condition, env)) else node.else_
                     )
                     return _hp_eval(branch, env)
                 if isinstance(node, Abs):
                     return abs(_hp_eval(node.operand, env))
-                if isinstance(node, prim.Call):
+                if isinstance(node, CALL_TYPES):
                     fn = node.function
-                    fname = fn.name if isinstance(fn, prim.Variable) else None
+                    fname = fn.name if isinstance(fn, VAR_TYPES) else None
                     args = [_hp_eval(a, env) for a in node.parameters]
                     if fname in hp_map:
                         return hp_map[fname](*args)

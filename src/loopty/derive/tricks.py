@@ -122,9 +122,12 @@ def online_softmax(
     followed by normalized output ``out_j = exp(x_j - m) / d``. Completely
     overflow-free even for logits like ``1000.0``.
     """
-    import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient, Var
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
@@ -155,8 +158,8 @@ def online_softmax(
                     nonlocal input_arr, input_indices
                     if (
                         input_arr is None
-                        and isinstance(n, prim.Subscript)
-                        and isinstance(n.aggregate, prim.Variable)
+                        and isinstance(n, SUBSCRIPT_TYPES)
+                        and isinstance(n.aggregate, VAR_TYPES)
                         and n.aggregate.name in dict(term.params)
                         and n.aggregate.name != out_stmt.assignee.array
                     ):
@@ -391,9 +394,12 @@ def welford_variance(
     data, and the source leaves the constants out, so there is no ``max_error_bound``.
     """
     import islpy as isl
-    import pymbolic.primitives as prim
     from lanky.terms import Quotient, Var
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, Stmt
 
     if ddof < 0:
@@ -428,8 +434,8 @@ def welford_variance(
                     nonlocal input_arr
                     if (
                         input_arr is None
-                        and isinstance(sub, prim.Subscript)
-                        and isinstance(sub.aggregate, prim.Variable)
+                        and isinstance(sub, SUBSCRIPT_TYPES)
+                        and isinstance(sub.aggregate, VAR_TYPES)
                         and sub.aggregate.name in dict(term.params)
                     ):
                         input_arr = sub.aggregate.name
@@ -795,9 +801,8 @@ def gauss_3m(
 
     Reports explicit Higham (1992) stability comparison vs 4M in ``higham_report``.
     """
-    import pymbolic.primitives as prim
-
     from loopty.derive.accuracy import _match_diff_of_products, _split_dot_factors
+    from loopty.ir.expr import ADD_TYPES
     from loopty.ir.term import Access, Stmt
 
     term, origin = _resolve_term(kernel)
@@ -817,7 +822,7 @@ def gauss_3m(
         for jdx, stmt2 in enumerate(term.stmts):
             if jdx == idx or stmt2.inames != stmt.inames:
                 continue
-            if not isinstance(stmt2.expr, prim.Sum):
+            if not isinstance(stmt2.expr, ADD_TYPES):
                 continue
             signed = _split_signed_sum_terms(stmt2.expr)
             if len(signed) == 2 and signed[0][0] == 1 and signed[1][0] == 1:
@@ -1023,9 +1028,12 @@ def winograd_conv1d(
     assert _verify_winograd_f23_exact()
 
     import islpy as isl
-    import pymbolic.primitives as prim
     from lanky.terms import Var
 
+    from loopty.ir.expr import (
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.ir.term import Access, ArrType, Binder, Stmt
 
     term, origin = _resolve_term(kernel)
@@ -1053,7 +1061,7 @@ def winograd_conv1d(
     in_arrays: list[str] = []
 
     def _collect_arrs(n: Any) -> Any:
-        if isinstance(n, prim.Subscript) and isinstance(n.aggregate, prim.Variable):
+        if isinstance(n, SUBSCRIPT_TYPES) and isinstance(n.aggregate, VAR_TYPES):
             nm = n.aggregate.name
             if nm != out_arr and nm not in in_arrays:
                 in_arrays.append(nm)
@@ -1081,7 +1089,7 @@ def winograd_conv1d(
     # Determine output length symbol from stmt.domain
     orig_iname = stmt.inames[0]
     n_expr = _domain_iname_extent(stmt.domain, orig_iname)
-    n_sym = n_expr.name if isinstance(n_expr, prim.Variable) else str(n_expr)
+    n_sym = n_expr.name if isinstance(n_expr, VAR_TYPES) else str(n_expr)
 
     tile_iname = _fresh_name(used, "t")
     used.add(tile_iname)
@@ -1094,7 +1102,7 @@ def winograd_conv1d(
     # 1. scalar filter transform: { [] } (with param n >= 0)
     # 2. full 2-output tiles: [n] -> { [t] : n >= 0 and 0 <= t and 2*t + 1 < n }
     # 3. odd tail: [n] -> { [i_tail] : n >= 1, i_tail = n - 1, n odd }
-    params_str = f"[{n_sym}] -> " if isinstance(n_expr, prim.Variable) else ""
+    params_str = f"[{n_sym}] -> " if isinstance(n_expr, VAR_TYPES) else ""
     scalar_dom = isl.Set(f"{params_str}{{ [] : {n_sym} >= 0 }}")
     tile_dom = isl.Set(
         f"{params_str}{{ [{tile_iname}] : {n_sym} >= 0 "
@@ -2940,9 +2948,9 @@ def erfcx_tail_safe(
     largest error of the approximant at sample points, in fp64. The first branch rounds
     ``x * x`` before ``exp``, which alone can cost about ``x * x`` units of roundoff.
     """
-    import pymbolic.primitives as prim
     from lanky.terms import Comparison, Quotient
 
+    from loopty.ir.expr import PRODUCT_TYPES
     from loopty.ir.term import Access, Stmt
 
     if crossover < 2.0 or crossover > 20.0:
@@ -2990,7 +2998,7 @@ def erfcx_tail_safe(
         if not _matches_target(stmt, target_name):
             continue
         # Match exp(x*x) * erfc(x)
-        if isinstance(stmt.expr, prim.Product) and len(stmt.expr.children) == 2:
+        if isinstance(stmt.expr, PRODUCT_TYPES) and len(stmt.expr.children) == 2:
             c0, c1 = stmt.expr.children
             if _is_call(c0, "exp") and _is_call(c1, "erfc"):
                 match_idx = idx

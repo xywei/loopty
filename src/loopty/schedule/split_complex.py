@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from lanky.ir import Subscript as _lanky_Subscript
+from lanky.ir import Var as _lanky_Var
 
 from loopty.ir.interpret import InterpretError, _Run
 
@@ -134,8 +136,18 @@ class _Splitter:
         return self.done[id(node)][1]
 
     def split(self, node: Any) -> tuple[Any | None, Any | None]:
-        import pymbolic.primitives as prim
-
+        from loopty.ir.expr import (
+            ADD_TYPES,
+            CALL_TYPES,
+            COMPARISON_TYPES,
+            EXPR_NODE_TYPES,
+            IF_TYPES,
+            POWER_TYPES,
+            PRODUCT_TYPES,
+            QUOTIENT_TYPES,
+            SUBSCRIPT_TYPES,
+            VAR_TYPES,
+        )
         from loopty.ir.term import Reduction
 
         if isinstance(node, complex | np.complexfloating):
@@ -147,31 +159,31 @@ class _Splitter:
             return node, None
         if isinstance(node, Reduction):
             return self.reduction(node)
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, EXPR_NODE_TYPES):
             return node, None
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name in self.names:
                 return tuple(type(node)(f"{node.name}{part}") for part in _PARTS)
             return node, None
-        if isinstance(node, prim.Subscript):
+        if isinstance(node, SUBSCRIPT_TYPES):
             index = self.real(node.index)
             array = node.aggregate
-            if isinstance(array, prim.Variable) and array.name in self.names:
+            if isinstance(array, VAR_TYPES) and array.name in self.names:
                 return tuple(
                     type(node)(type(array)(f"{array.name}{part}"), index)
                     for part in _PARTS
                 )
             return (node if index is node.index else type(node)(array, index)), None
-        if isinstance(node, prim.Comparison):
+        if isinstance(node, COMPARISON_TYPES):
             return self.comparison(node), None
-        if isinstance(node, prim.If):
+        if isinstance(node, IF_TYPES):
             return self.choice(node)
-        if isinstance(node, prim.Sum | prim.Product | prim.Quotient | prim.Power):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES | QUOTIENT_TYPES | POWER_TYPES):
             return self.arithmetic(node)
         if type(node).__name__ == "Abs":
             re, im = self(node.operand)
             return (self.rebuilt(node) if im is None else _length(re, im)), None
-        if isinstance(node, prim.Call):
+        if isinstance(node, CALL_TYPES):
             return self.call(node)
         return self.rebuilt(node), None
 
@@ -208,18 +220,22 @@ class _Splitter:
         return type(node)(*made)
 
     def arithmetic(self, node: Any) -> tuple[Any | None, Any | None]:
-        import pymbolic.primitives as prim
+        from loopty.ir.expr import (
+            ADD_TYPES,
+            PRODUCT_TYPES,
+            QUOTIENT_TYPES,
+        )
 
-        if isinstance(node, prim.Sum | prim.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             parts = [self(child) for child in node.children]
             if all(im is None and re is not None for re, im in parts):
                 return self.rebuilt(node), None
-            combine = _sum if isinstance(node, prim.Sum) else _product
+            combine = _sum if isinstance(node, ADD_TYPES) else _product
             done = parts[0]
             for part in parts[1:]:
                 done = combine(done, part)
             return done
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             above, below = self(node.numerator), self(node.denominator)
             if above[1] is None and below[1] is None:
                 return self.rebuilt(node), None
@@ -293,8 +309,7 @@ class _Splitter:
 
     def said(self, condition: Any, unnarrowed: Any) -> Any:
         """The text of the conditions isl does not state, for the new ones."""
-        import pymbolic.primitives as prim
-
+        from loopty.ir.expr import LOGICAL_AND_TYPES
         from loopty.ir.trace.guards import _shown
 
         if condition is None or not unnarrowed:
@@ -304,17 +319,17 @@ class _Splitter:
         while pending:
             part = pending.pop()
             texts[_shown(part)] = _shown(self.real(part))
-            if isinstance(part, prim.LogicalAnd):
+            if isinstance(part, LOGICAL_AND_TYPES):
                 pending.extend(part.children)
         return tuple((texts.get(text, text), why) for text, why in unnarrowed)
 
     def call(self, node: Any) -> tuple[Any | None, Any | None]:
-        import pymbolic.primitives as prim
         from lanky.terms import Call, LogicalAnd, Var
 
         from loopty.ir.contract import CONVERSIONS
+        from loopty.ir.expr import VAR_TYPES
 
-        name = node.function.name if isinstance(node.function, prim.Variable) else ""
+        name = node.function.name if isinstance(node.function, VAR_TYPES) else ""
         target = CONVERSIONS.get(name)
         given = node.parameters
         if name == "cast" and len(given) == 2 and isinstance(given[1], np.generic):
@@ -521,9 +536,9 @@ def _renamed_type(typ: Any, dtype: Any) -> Any:
 
 
 def _has_complex_number(node: Any) -> bool:
-    import pymbolic.primitives as prim
     from lanky.terms import init_args
 
+    from loopty.ir.expr import EXPR_NODE_TYPES
     from loopty.ir.term import Reduction
 
     if isinstance(node, tuple):
@@ -532,7 +547,7 @@ def _has_complex_number(node: Any) -> bool:
         return _has_complex_number(node.body)
     if type(node).__name__ == "ScalarLiteral":
         node = node.value
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, EXPR_NODE_TYPES):
         return _has_complex_number(init_args(node))
     return isinstance(node, complex | np.complexfloating)
 
@@ -541,9 +556,9 @@ def _split_complex_term(
     term: Term, schedule: Schedule | None = None
 ) -> tuple[Term, SplitComplexMeta]:
     """``term`` with two real arrays for each complex one, checked."""
-    import pymbolic.primitives as prim
     from lanky.ledger import Fact, Status
 
+    from loopty.ir.expr import EXPR_NODE_TYPES
     from loopty.ir.term import Access, ArrType, ScopedTemp, Stmt, Term, placed
     from loopty.ir.trace import accesses_in
     from loopty.schedule import rewrites
@@ -639,7 +654,7 @@ def _split_complex_term(
                     part
                     for item in stmt.lets
                     for part in splitter(item)
-                    if isinstance(part, prim.ExpressionNode)
+                    if isinstance(part, EXPR_NODE_TYPES)
                 ),
             )
         except _Unsplit as error:
@@ -656,7 +671,7 @@ def _split_complex_term(
             close(stmt, stmt.guard, (guard, None))
         origin = rewrites.Origin(
             stmt.id,
-            tuple((loop, prim.Variable(loop)) for loop in stmt.inames),
+            tuple((loop, _lanky_Var(loop)) for loop in stmt.inames),
             law,
             guard=law,
         )
@@ -727,7 +742,7 @@ def _split_complex_term(
             second,
             dataclasses.replace(
                 first,
-                expr=prim.Subscript(prim.Variable(kept), (0,)),
+                expr=_lanky_Subscript(_lanky_Var(kept), (0,)),
                 kind="assign",
                 exactness=None,
                 lets=(),

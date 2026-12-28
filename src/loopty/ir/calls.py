@@ -7,12 +7,25 @@ from typing import Any, NoReturn
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as prim
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import Var, current_trace, render
 
 from loopty.ir.compose import _names_in, _plus, _same, _shifted, rename_expr
 from loopty.ir.description import fast_init_args as init_args
+from loopty.ir.expr import (
+    ADD_TYPES,
+    COMPARISON_TYPES,
+    EXPR_NODE_TYPES,
+    FLOORDIV_TYPES,
+    IF_TYPES,
+    LOGICAL_AND_TYPES,
+    LOGICAL_NOT_TYPES,
+    LOGICAL_OR_TYPES,
+    PRODUCT_TYPES,
+    REMAINDER_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.flow import domain_set
 from loopty.ir.term import Argument, ArrType, Call
 from loopty.ir.trace import (
@@ -281,7 +294,9 @@ class _Inlining:
             here = _tidy(rename_expr(condition.expr, {}, values))
             loose = _unknown(here, values, self.sizes())
             guard = self.tracer.path_guard()
-            both = here if guard is None else prim.LogicalAnd((guard, here))
+            from lanky.ir import LogicalAnd
+
+            both = here if guard is None else LogicalAnd((guard, here))
             if not loose and not _unstated(here, self.tracer, self._binders()):
                 now, then = isl.align_two(points(guard)[0], points(both)[0])
                 if now.is_subset(then):
@@ -382,7 +397,7 @@ class _Inlining:
         from loopty.ir.contract import integral_sort
 
         if _function_sort(sort):
-            if isinstance(value, prim.ExpressionNode | SymArr | SymDom) or not callable(
+            if isinstance(value, EXPR_NODE_TYPES | SymArr | SymDom) or not callable(
                 value
             ):
                 self.refuse(
@@ -399,7 +414,7 @@ class _Inlining:
             )
         if not isinstance(
             value,
-            bool | int | float | complex | np.number | np.bool_ | prim.ExpressionNode,
+            bool | int | float | complex | np.number | np.bool_ | EXPR_NODE_TYPES,
         ):
             self.refuse(
                 f"its scalar parameter {param} is given {value!r}, which is neither "
@@ -433,7 +448,7 @@ class _Inlining:
                 f"natively is a {want}, and the compiled kernel has no {want}; "
                 f"declare {param} np.float32 or Real"
             )
-        if not isinstance(value, prim.ExpressionNode):
+        if not isinstance(value, EXPR_NODE_TYPES):
             self.literal(param, sort, value, want)
             # Put there as a call, so that the callee computes with it as
             # with a numpy scalar of the type: a numpy scalar left of a term
@@ -790,7 +805,7 @@ class _Inlining:
                 f"{what} is {render(expr)} long there, and {name}, which it is "
                 f"given, has {_shown(theirs)}; nothing says the two agree"
             )
-        if isinstance(expr, prim.Variable):
+        if isinstance(expr, VAR_TYPES):
             values[expr.name] = theirs
             return "ok"
         shifted = _shifted(expr)
@@ -1004,7 +1019,9 @@ class _Inlining:
 
 #: The integer arithmetic through which :func:`exact` leaves out a conversion
 #: into int64.
-_INTEGER_ARITHMETIC = (prim.Sum, prim.Product, prim.FloorDiv, prim.Remainder)
+_INTEGER_ARITHMETIC = (
+    ADD_TYPES | PRODUCT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES
+)
 
 _INT64 = np.dtype(np.int64)
 
@@ -1022,11 +1039,11 @@ def _has_conversion(expr: Any) -> bool:
         return True
     if isinstance(expr, tuple | list):
         return any(_has_conversion(item) for item in expr)
-    if hasattr(expr, "binders") and isinstance(expr, prim.ExpressionNode):
+    if hasattr(expr, "binders") and isinstance(expr, EXPR_NODE_TYPES):
         return _has_conversion(expr.body) or _has_conversion(
             getattr(expr, "guard", None)
         )
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         return any(_has_conversion(arg) for arg in init_args(expr))
     return False
 
@@ -1055,7 +1072,7 @@ def exact_key(key: Any, tracer: Any) -> Any:
 
 def _exact_index(part: Any, promotion: Any) -> Any:
     """One index of a subscript, with the conversions it does not need left out."""
-    if not isinstance(part, prim.ExpressionNode):
+    if not isinstance(part, EXPR_NODE_TYPES):
         return part
     return _exact_unit(_exact(part, promotion, False), promotion)
 
@@ -1072,35 +1089,35 @@ def _exact(node: Any, promotion: Any, truth: bool) -> Any:
         if kinds and all(isinstance(k, bool | np.bool_) for k in kinds):
             return _exact(operand, promotion, truth)
         return node
-    if isinstance(node, prim.Subscript):
+    if isinstance(node, SUBSCRIPT_TYPES):
         index = node.index if isinstance(node.index, tuple) else (node.index,)
         parts = tuple(_exact_index(part, promotion) for part in index)
         return type(node)(node.aggregate, parts[0] if len(parts) == 1 else parts)
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         compared = type(node)(
             _exact(node.left, promotion, False),
             node.operator,
             _exact(node.right, promotion, False),
         )
         return _exact_unit(compared, promotion)
-    if isinstance(node, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(node, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
         return type(node)(tuple(_exact(c, promotion, truth) for c in node.children))
-    if isinstance(node, prim.LogicalNot):
+    if isinstance(node, LOGICAL_NOT_TYPES):
         return type(node)(_exact(node.child, promotion, truth))
-    if isinstance(node, prim.If):
+    if isinstance(node, IF_TYPES):
         return type(node)(
             _exact(node.condition, promotion, True),
             _exact(node.then, promotion, truth),
             _exact(node.else_, promotion, truth),
         )
-    if hasattr(node, "binders") and isinstance(node, prim.ExpressionNode):
+    if hasattr(node, "binders") and isinstance(node, EXPR_NODE_TYPES):
         guard = getattr(node, "guard", None)
         return type(node)(
             node.binders,
             _exact(node.body, promotion, truth),
             None if guard is None else _exact(guard, promotion, True),
         )
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, EXPR_NODE_TYPES):
         return type(node)(*(_exact(arg, promotion, False) for arg in init_args(node)))
     return node
 
@@ -1132,7 +1149,7 @@ def _without_int64(node: Any) -> Any:
     """``node`` with each conversion into int64 its arithmetic reaches left out."""
     if _conversion(node, "np.int64"):
         return _without_int64(node.parameters[0])
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return type(node)(
             _without_int64(node.left), node.operator, _without_int64(node.right)
         )
@@ -1145,7 +1162,7 @@ def _without_int64(node: Any) -> Any:
 
 def _integer_leaves(node: Any) -> list[Any]:
     """The operands of the integer arithmetic of ``node``, which :func:`exact` asks."""
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, COMPARISON_TYPES):
         return _integer_leaves(node.left) + _integer_leaves(node.right)
     if isinstance(node, _INTEGER_ARITHMETIC):
         out: list[Any] = []
@@ -1186,7 +1203,7 @@ def _restated(
     where: str,
 ) -> Any:
     """``expr`` with the callee's names replaced by the caller's."""
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         name = expr.aggregate.name
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         indices = tuple(
@@ -1197,11 +1214,11 @@ def _restated(
         if name in functions or name in values:
             raise _Refused(name)
         return type(expr)(expr.aggregate, indices[0] if len(indices) == 1 else indices)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         if expr.name in arrays or expr.name in functions:
             raise _Refused(expr.name)
         return values.get(expr.name, expr)
-    if hasattr(expr, "binders") and isinstance(expr, prim.ExpressionNode):
+    if hasattr(expr, "binders") and isinstance(expr, EXPR_NODE_TYPES):
         inner = dict(values)
         binders = []
         for var, domain in expr.binders:
@@ -1225,7 +1242,7 @@ def _restated(
             else _restated(expr.guard, arrays, inner, functions, avoid, where)
         )
         return type(expr)(tuple(binders), body, guard)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         return type(expr)(
             *(_restated(arg, arrays, values, functions, avoid, where) for arg in args)
@@ -1350,13 +1367,13 @@ def _arrays_read(expr: Any) -> set[str]:
 
     def walk(node: Any) -> None:
         aggregate = getattr(node, "aggregate", None)
-        if isinstance(node, prim.Subscript) and isinstance(aggregate, prim.Variable):
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(aggregate, VAR_TYPES):
             out.add(aggregate.name)
             walk(node.index)
-        elif hasattr(node, "binders") and isinstance(node, prim.ExpressionNode):
+        elif hasattr(node, "binders") and isinstance(node, EXPR_NODE_TYPES):
             walk(node.body)
             walk(getattr(node, "guard", None))
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 walk(arg)
         elif isinstance(node, tuple | list):

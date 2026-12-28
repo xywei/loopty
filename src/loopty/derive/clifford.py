@@ -1041,13 +1041,21 @@ def _as_poly(
     """
     import pymbolic.primitives as p
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        VAR_TYPES,
+    )
+
     max_terms = 512
 
     if _is_numeric(expr):
         v = float(expr)
         return {} if v == 0.0 else {(): v}
 
-    if isinstance(expr, p.Sum):
+    if isinstance(expr, ADD_TYPES):
         acc: dict[tuple[str, ...], float] = {}
         for child in expr.children:
             sub = _as_poly(child, atoms)
@@ -1063,7 +1071,7 @@ def _as_poly(
                 return None
         return acc
 
-    if isinstance(expr, p.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         acc = {(): 1.0}
         for child in expr.children:
             sub = _as_poly(child, atoms)
@@ -1085,7 +1093,7 @@ def _as_poly(
             acc = nxt
         return acc
 
-    if isinstance(expr, p.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         num = _simplify_expr(expr.numerator)
         den = _simplify_expr(expr.denominator)
         if _is_exact_zero(num):
@@ -1116,11 +1124,11 @@ def _as_poly(
         atoms[q_key] = q_node
         return {(q_key,): 1.0}
 
-    if isinstance(expr, p.Call):
+    if isinstance(expr, CALL_TYPES):
         new_params = tuple(_simplify_expr(arg) for arg in expr.parameters)
         fn = (
             p.Variable(expr.function.name)
-            if isinstance(expr.function, p.Variable)
+            if isinstance(expr.function, VAR_TYPES)
             else expr.function
         )
         rebuilt = p.Call(fn, new_params)
@@ -1128,7 +1136,7 @@ def _as_poly(
         atoms[key] = rebuilt
         return {(key,): 1.0}
 
-    if isinstance(expr, p.Variable):
+    if isinstance(expr, VAR_TYPES):
         node = p.Variable(expr.name)
         key = _expr_key(node)
         atoms[key] = node
@@ -1186,11 +1194,18 @@ def _simplify_expr(expr: Any) -> Any:
 
 def _count_ops(expr: Any) -> tuple[int, int]:
     """Return ``(scalar_muls, scalar_adds)`` in an expression tree."""
-    import pymbolic.primitives as p
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
 
-    if _is_numeric(expr) or isinstance(expr, p.Variable | p.Subscript):
+    if _is_numeric(expr) or isinstance(expr, VAR_TYPES | SUBSCRIPT_TYPES):
         return (0, 0)
-    if isinstance(expr, p.Sum):
+    if isinstance(expr, ADD_TYPES):
         muls = 0
         adds = max(0, len(expr.children) - 1)
         for ch in expr.children:
@@ -1198,7 +1213,7 @@ def _count_ops(expr: Any) -> tuple[int, int]:
             muls += cm
             adds += ca
         return (muls, adds)
-    if isinstance(expr, p.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         # Don't count unary negation `(-1) * x` as a multiply.
         non_neg_one = [ch for ch in expr.children if not _is_exact_neg_one(ch)]
         muls = max(0, len(non_neg_one) - 1)
@@ -1208,11 +1223,11 @@ def _count_ops(expr: Any) -> tuple[int, int]:
             muls += cm
             adds += ca
         return (muls, adds)
-    if isinstance(expr, p.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         m1, a1 = _count_ops(expr.numerator)
         m2, a2 = _count_ops(expr.denominator)
         return (m1 + m2 + 1, a1 + a2)
-    if isinstance(expr, p.Call):
+    if isinstance(expr, CALL_TYPES):
         muls, adds = 0, 0
         for arg in expr.parameters:
             cm, ca = _count_ops(arg)
@@ -1230,30 +1245,39 @@ def _extract_cse(
     """
     import pymbolic.primitives as p
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
+
     counts: dict[str, int] = {}
     nodes_by_key: dict[str, Any] = {}
     order: list[str] = []
 
     def _is_hoistable(node: Any) -> bool:
-        if isinstance(node, p.Call | p.Quotient):
+        if isinstance(node, CALL_TYPES | QUOTIENT_TYPES):
             return True
-        if isinstance(node, p.Sum) and len(node.children) >= 2:
+        if isinstance(node, ADD_TYPES) and len(node.children) >= 2:
             return True
-        if isinstance(node, p.Product):
+        if isinstance(node, PRODUCT_TYPES):
             real_factors = [c for c in node.children if not _is_exact_neg_one(c)]
             return len(real_factors) >= 2
         return False
 
     def _visit(node: Any) -> None:
-        if _is_numeric(node) or isinstance(node, p.Variable | p.Subscript):
+        if _is_numeric(node) or isinstance(node, VAR_TYPES | SUBSCRIPT_TYPES):
             return
-        if isinstance(node, p.Sum | p.Product):
+        if isinstance(node, ADD_TYPES | PRODUCT_TYPES):
             for ch in node.children:
                 _visit(ch)
-        elif isinstance(node, p.Quotient):
+        elif isinstance(node, QUOTIENT_TYPES):
             _visit(node.numerator)
             _visit(node.denominator)
-        elif isinstance(node, p.Call):
+        elif isinstance(node, CALL_TYPES):
             for arg in node.parameters:
                 _visit(arg)
         if _is_hoistable(node):
@@ -1280,13 +1304,13 @@ def _extract_cse(
         key = repr(node)
         if key != skip_key and key in key_to_var:
             return key_to_var[key]
-        if isinstance(node, p.Sum):
+        if isinstance(node, ADD_TYPES):
             return p.Sum(tuple(_subst(ch) for ch in node.children))
-        if isinstance(node, p.Product):
+        if isinstance(node, PRODUCT_TYPES):
             return p.Product(tuple(_subst(ch) for ch in node.children))
-        if isinstance(node, p.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             return p.Quotient(_subst(node.numerator), _subst(node.denominator))
-        if isinstance(node, p.Call):
+        if isinstance(node, CALL_TYPES):
             return p.Call(
                 node.function, tuple(_subst(arg) for arg in node.parameters)
             )
@@ -1310,7 +1334,13 @@ def _render_python_expr(
 
     Returns ``(code_str, math_fns_used)``.
     """
-    import pymbolic.primitives as p
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        VAR_TYPES,
+    )
 
     used_math: set[str] = set()
 
@@ -1320,23 +1350,23 @@ def _render_python_expr(
             if val == 0.0:
                 return "0.0"
             return repr(val)
-        if isinstance(node, p.Variable):
+        if isinstance(node, VAR_TYPES):
             return var_map.get(node.name, node.name)
-        if isinstance(node, p.Sum):
+        if isinstance(node, ADD_TYPES):
             parts = [_rec(ch) for ch in node.children]
             return "(" + " + ".join(parts) + ")"
-        if isinstance(node, p.Product):
+        if isinstance(node, PRODUCT_TYPES):
             ch = node.children
             if len(ch) == 2 and _is_exact_neg_one(ch[0]):
                 return f"(-{_rec(ch[1])})"
             parts = [_rec(c) for c in ch]
             return "(" + " * ".join(parts) + ")"
-        if isinstance(node, p.Quotient):
+        if isinstance(node, QUOTIENT_TYPES):
             return f"({_rec(node.numerator)} / {_rec(node.denominator)})"
-        if isinstance(node, p.Call):
+        if isinstance(node, CALL_TYPES):
             fn_name = (
                 node.function.name
-                if isinstance(node.function, p.Variable)
+                if isinstance(node.function, VAR_TYPES)
                 else str(node.function)
             )
             used_math.add(fn_name)

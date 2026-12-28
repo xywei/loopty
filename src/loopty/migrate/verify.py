@@ -197,13 +197,14 @@ def _inline_scalar_temps(
     insns: Sequence[Any], scalar_temp_names: set[str]
 ) -> list[Any]:
     import loopy as lp
-    import pymbolic.primitives as prim
+
+    from loopty.ir.expr import VAR_TYPES
 
     write_counts: dict[str, int] = {}
     for ins in insns:
         if (
             isinstance(ins, lp.Assignment)
-            and isinstance(ins.assignee, prim.Variable)
+            and isinstance(ins.assignee, VAR_TYPES)
             and ins.assignee.name in scalar_temp_names
         ):
             write_counts[ins.assignee.name] = write_counts.get(ins.assignee.name, 0) + 1
@@ -215,7 +216,7 @@ def _inline_scalar_temps(
         if not isinstance(ins, lp.Assignment):
             continue
         new_expr = _subst_vars(ins.expression, subs) if subs else ins.expression
-        if isinstance(ins.assignee, prim.Variable) and ins.assignee.name in inlineable:
+        if isinstance(ins.assignee, VAR_TYPES) and ins.assignee.name in inlineable:
             subs[ins.assignee.name] = new_expr
             continue
         out.append(ins.copy(expression=new_expr))
@@ -227,6 +228,16 @@ def _canonicalize_expr(expr: Any) -> Any:
     import loopy.library.reduction as lp_red
     import pymbolic.primitives as prim
 
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        CALL_TYPES,
+        COMPARISON_TYPES,
+        IF_TYPES,
+        PRODUCT_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
+
     if isinstance(expr, bool):
         return expr
     if isinstance(expr, int | np.integer):
@@ -234,15 +245,15 @@ def _canonicalize_expr(expr: Any) -> Any:
     if isinstance(expr, float | np.floating):
         val = float(expr)
         return int(val) if (val.is_integer() and abs(val) < (1 << 53)) else val
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, VAR_TYPES):
         return ("var", expr.name)
-    if isinstance(expr, prim.Subscript):
+    if isinstance(expr, SUBSCRIPT_TYPES):
         idx = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         c_idx = tuple(_canonicalize_expr(i) for i in idx)
         return ("sub", _canonicalize_expr(expr.aggregate), c_idx)
 
-    if isinstance(expr, prim.Sum | prim.Product):
-        is_mul = isinstance(expr, prim.Product)
+    if isinstance(expr, ADD_TYPES | PRODUCT_TYPES):
+        is_mul = isinstance(expr, PRODUCT_TYPES)
         tag = "prod" if is_mul else "sum"
         flat: list[Any] = []
         const_acc = 1.0 if is_mul else 0.0
@@ -280,21 +291,21 @@ def _canonicalize_expr(expr: Any) -> Any:
             rhs = expr.exponent if cls is prim.Power else expr.denominator
             return (tag, _canonicalize_expr(lhs), _canonicalize_expr(rhs))
 
-    if isinstance(expr, prim.Comparison):
+    if isinstance(expr, COMPARISON_TYPES):
         return (
             "cmp",
             expr.operator,
             _canonicalize_expr(expr.left),
             _canonicalize_expr(expr.right),
         )
-    if isinstance(expr, prim.If):
+    if isinstance(expr, IF_TYPES):
         return (
             "if",
             _canonicalize_expr(expr.condition),
             _canonicalize_expr(expr.then),
             _canonicalize_expr(expr.else_),
         )
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, CALL_TYPES):
         fn_obj = expr.function
         while hasattr(fn_obj, "function"):
             fn_obj = fn_obj.function
@@ -385,9 +396,13 @@ def _check_symbolic_equivalence_loopy(
 ) -> tuple[EquivalenceStatus, str]:
     import islpy as isl
     import loopy as lp
-    import pymbolic.primitives as prim
 
     from loopty.backends.lower import lower
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        SUBSCRIPT_TYPES,
+        VAR_TYPES,
+    )
     from loopty.migrate.loopy_lifter import (
         _as_isl_set,
         _collect_reductions,
@@ -478,8 +493,8 @@ def _check_symbolic_equivalence_loopy(
         writes: dict[str, list[Any]] = {}
         for ins in insns:
             if (
-                isinstance(ins.assignee, prim.Subscript)
-                and isinstance(ins.assignee.aggregate, prim.Variable)
+                isinstance(ins.assignee, SUBSCRIPT_TYPES)
+                and isinstance(ins.assignee.aggregate, VAR_TYPES)
                 and ins.assignee.aggregate.name in arr_names
             ):
                 writes.setdefault(ins.assignee.aggregate.name, []).append(ins)
@@ -510,9 +525,9 @@ def _check_symbolic_equivalence_loopy(
         for p in preds:
             rp = _rename_vars(p, ren)
             if (
-                isinstance(rp, prim.Comparison)
+                isinstance(rp, COMPARISON_TYPES)
                 and rp.operator in (">", ">=")
-                and isinstance(rp.left, prim.Variable)
+                and isinstance(rp.left, VAR_TYPES)
                 and isinstance(rp.right, int)
                 and domain_set is not None
             ):
@@ -555,7 +570,7 @@ def _check_symbolic_equivalence_loopy(
         cand_to_leg = {
             ci.name: li.name
             for li, ci in zip(l_idx, c_idx, strict=True)
-            if isinstance(li, prim.Variable) and isinstance(ci, prim.Variable)
+            if isinstance(li, VAR_TYPES) and isinstance(ci, VAR_TYPES)
         }
         if _canonicalize_expr(lw.assignee) != _canonicalize_expr(
             _rename_vars(cw.assignee, cand_to_leg)
@@ -692,11 +707,11 @@ def _default_size_cases(
 
 
 def _eval_axis_size(axis: Any, sizes: Mapping[str, int]) -> int:
-    import pymbolic.primitives as prim
+    from loopty.ir.expr import VAR_TYPES
 
     if isinstance(axis, int | np.integer):
         return int(axis)
-    if isinstance(axis, prim.Variable):
+    if isinstance(axis, VAR_TYPES):
         return int(sizes[axis.name])
     from loopty.perf.cost_model import _eval_int_expr
 

@@ -7,8 +7,6 @@ import itertools
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-import pymbolic.primitives as prim
-
 from loopty import _lazy_module
 from loopty.ir.description import describe, map_text_of
 from loopty.ir.handles import Loop, LoopExpression, SizeExpression, _Several
@@ -45,6 +43,10 @@ if TYPE_CHECKING:
 else:
     isl: Any = _lazy_module("islpy", globals(), "isl")
     lp: Any = _lazy_module("loopy", globals(), "lp")
+from loopty.ir.expr import (
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
@@ -942,13 +944,13 @@ class _ScheduleLoopMixin:
 
         def positions(insn):
             assignee = getattr(insn, "assignee", None)
-            if not isinstance(assignee, prim.Subscript):
+            if not isinstance(assignee, SUBSCRIPT_TYPES):
                 return ()
             index = assignee.index_tuple
             # Require each transformed input loop to appear uniquely as a
             direct: dict[str, list[int]] = {}
             for pos, expr in enumerate(index):
-                if isinstance(expr, prim.Variable):
+                if isinstance(expr, VAR_TYPES):
                     direct.setdefault(expr.name, []).append(pos)
             slots: list[int] = []
             for inp in inputs:
@@ -963,7 +965,7 @@ class _ScheduleLoopMixin:
             if sid in self._gone or sid in pieces:
                 continue
             zero = entry.id_to_insn.get(self._lowering.insn_ids[sid])
-            if not isinstance(getattr(zero, "assignee", None), prim.Subscript):
+            if not isinstance(getattr(zero, "assignee", None), SUBSCRIPT_TYPES):
                 continue
             writers = [
                 insn
@@ -976,7 +978,7 @@ class _ScheduleLoopMixin:
             slots = axes.pop()
             index = zero.assignee.index_tuple
             if max(slots) >= len(index) or any(
-                not isinstance(index[i], prim.Variable) for i in slots
+                not isinstance(index[i], VAR_TYPES) for i in slots
             ):
                 continue
             own = tuple(index[i].name for i in slots)
