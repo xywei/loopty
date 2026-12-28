@@ -18,7 +18,6 @@ import re
 import warnings
 
 import numpy as np
-import pymbolic.primitives as prim
 import pytest
 from lanky.prelude import Int, Nat, Real
 from lanky.terms import Abs
@@ -419,7 +418,9 @@ def test_a_call_to_abs_reads_its_argument_not_its_name():
 
     term = absolute.term
     span = next(span for span in term.subscript_spans if isinstance(span.expr, Abs))
-    called = prim.Call(prim.Variable("abs"), (span.expr.operand,))
+    from lanky.ir import Call, Var
+
+    called = Call(Var("abs"), (span.expr.operand,))
     by_hand = Span(called, span.dtypes, span.points, span.stmt)
     given = {"b": np.array([-128, 3], np.int8), "x": np.arange(200.0), "y": np.zeros(2)}
     said = _span_fault(term, by_hand, resolve_sizes(dict(term.params), given))

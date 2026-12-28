@@ -41,6 +41,8 @@ from typing import Any
 import islpy as isl
 import numpy as np
 import pymbolic.primitives as prim
+from lanky.ir import Term as LankyTerm
+from lanky.ir import Var
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import Bool, Complex, Int, Nat, Real
 from pymbolic.mapper import IdentityMapper
@@ -66,6 +68,7 @@ from loopty.ir.expr import (
     RIGHT_SHIFT_TYPES,
     SUBSCRIPT_TYPES,
     VAR_TYPES,
+    Select,
 )
 from loopty.schedule import IllegalCast
 from loopty.schedule.rewrites import Origin, decided, kept, rewritten
@@ -193,7 +196,7 @@ def _rename_term_sizes_expr(expr: Any, mapping: Mapping[str, str]) -> Any:
     """Substitute size variable names inside a pymbolic/lanky expression."""
     if not mapping:
         return expr
-    sub = {k: prim.Variable(v) for k, v in mapping.items()}
+    sub = {k: Var(v) for k, v in mapping.items()}
     return _ExprSubstitutor(sub)(expr)
 
 
@@ -293,11 +296,31 @@ class _ExprSubstitutor(IdentityMapper):
             operand = getattr(expr, "operand", getattr(expr, "child", None))
             return type(expr)(self.rec(operand))
         if cls_name == "Cast":
+            if isinstance(expr, LankyTerm):
+                return expr.with_children((self.rec(expr.child),))
             return type(expr)(self.rec(expr.child), expr.dtype)
         if cls_name == "Extremum":
             return type(expr)(
                 expr.function, tuple(self.rec(c) for c in expr.children)
             )
+        if isinstance(expr, LankyTerm):
+            if isinstance(expr, VAR_TYPES):
+                return self._mapping.get(expr.name, expr)
+            if isinstance(expr, SUBSCRIPT_TYPES):
+                return type(expr)(self.rec(expr.aggregate), self.rec(expr.index))
+            if isinstance(expr, CALL_TYPES):
+                return type(expr)(
+                    expr.function, tuple(self.rec(p) for p in expr.parameters)
+                )
+            if isinstance(expr, IF_TYPES):
+                return type(expr)(
+                    self.rec(expr.condition),
+                    self.rec(expr.then),
+                    self.rec(expr.else_),
+                )
+            kids = expr.children()
+            new_kids = tuple(self.rec(c) for c in kids)
+            return expr.with_children(new_kids)
         return super().rec(expr)
 
 
@@ -456,7 +479,7 @@ def _invert_write_indices(
         )
     inv: dict[str, Any] = {}
     for axis, widx in enumerate(write_indices):
-        cell_var = prim.Variable(f"__cell_{axis}")
+        cell_var = Var(f"__cell_{axis}")
         if isinstance(widx, VAR_TYPES) and widx.name in p_inames:
             inv[widx.name] = cell_var
         elif isinstance(widx, ADD_TYPES):
@@ -527,7 +550,7 @@ def _alpha_rename_reductions(expr: Any, avoid_names: set[str]) -> Any:
             for idx_i, old in enumerate(node.inames):
                 if old in avoid_names:
                     nw = fresh(old)
-                    rename[old] = prim.Variable(nw)
+                    rename[old] = Var(nw)
                     new_inames.append(nw)
                     if 0 <= offset + idx_i < n_total:
                         new_dom = new_dom.set_dim_name(
@@ -616,7 +639,7 @@ class _BufferReplacer(IdentityMapper):
             indices = tuple(self.rec(i) for i in _subscript_indices(expr))
             key = repr(indices)
             if not self._in_reduction and key in self._hoisted:
-                return prim.Variable(self._hoisted[key])
+                return Var(self._hoisted[key])
             return self._inline_fn(indices)
         return type(expr)(self.rec(expr.aggregate), self.rec(expr.index))
 
@@ -662,6 +685,22 @@ class _BufferReplacer(IdentityMapper):
             return type(expr)(
                 expr.function, tuple(self.rec(c) for c in expr.children)
             )
+        if isinstance(expr, LankyTerm):
+            if isinstance(expr, SUBSCRIPT_TYPES):
+                return self.map_subscript(expr)
+            if isinstance(expr, CALL_TYPES):
+                return type(expr)(
+                    expr.function, tuple(self.rec(p) for p in expr.parameters)
+                )
+            if isinstance(expr, IF_TYPES):
+                return type(expr)(
+                    self.rec(expr.condition),
+                    self.rec(expr.then),
+                    self.rec(expr.else_),
+                )
+            kids = expr.children()
+            new_kids = tuple(self.rec(c) for c in kids)
+            return expr.with_children(new_kids)
         return super().rec(expr)
 
 
@@ -1011,7 +1050,8 @@ def _render_expr(
             return f"({rec(node.shiftee)} >> {rec(node.shift)})"
         if isinstance(node, BITWISE_NOT_TYPES):
             return f"(~({rec(node.child)}))"
-        if type(node) is prim.If:  # not of a trace: one value, and no path of a body
+        if type(node) in (prim.If, Select):
+            # not of a trace: one value, and no path of a body
             parts = (node.condition, node.then, node.else_)
             return f"where({', '.join(rec(part) for part in parts)})"
         if isinstance(node, IF_TYPES):
@@ -1842,7 +1882,7 @@ def fuse_kernels(
         if not ren:
             return expr
         sub = {
-            old: prim.Variable(new)
+            old: Var(new)
             for old, new in ren.items()
             if old not in inames
         }
@@ -1888,7 +1928,7 @@ def fuse_kernels(
         body_lines.append(f"{indent}{lhs_arr}[{lhs_idx}] {op_s} {rhs_s}")
 
     # --- Synthesize fused kernel body statements ---
-    renamed_sizes = {k: prim.Variable(v) for k, v in c_size_rename.items()}
+    renamed_sizes = {k: Var(v) for k, v in c_size_rename.items()}
     body_lines: list[str] = [
         *_format_local_decls(fused_scratch),
         *_format_conditions([(p_term, {}), (c_term, renamed_sizes)], size_lookup),
@@ -2058,7 +2098,7 @@ def fuse_kernels(
         new.id: Origin(
             old.id,
             tuple(
-                (name, prim.Variable(made))
+                (name, Var(made))
                 for name, made in zip(old.inames, new.inames, strict=True)
             ),
             decided(f"writing out {buffer} where it is read"),

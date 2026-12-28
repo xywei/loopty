@@ -357,8 +357,13 @@ def _shown(value: Any) -> str:
     if isinstance(value, EXPR_NODE_TYPES):
         try:
             return render(value)
-        except Exception:  # pragma: no cover - a node lanky cannot print
-            return str(value)
+        except Exception:  # pragma: no cover - mixed pymbolic/lanky or unprintable node
+            try:
+                from loopty.ir.expr import loopty_from_pymbolic
+
+                return render(loopty_from_pymbolic(value))
+            except Exception:
+                return str(value)
     if isinstance(value, dict):
         items = itertools.islice(value.items(), _SHOWN_ITEMS)
         shown = [f"{_shown(key)}: {_shown(item)}" for key, item in items]

@@ -210,8 +210,10 @@ def test_natively_each_function_is_numpys() -> None:
 
 
 def test_traced_each_is_a_call_the_term_keeps() -> None:
+    from loopty.ir.expr import CALL_TYPES
+
     (stmt, *_rest) = of_reals.term.stmts
-    assert isinstance(stmt.expr, prim.Call)
+    assert isinstance(stmt.expr, CALL_TYPES)
     assert stmt.expr.function.name == "sqrt"
 
 
@@ -480,12 +482,14 @@ def test_a_kernels_postcondition_keeps_the_calls_its_trace_makes() -> None:
 def _nodes(expr):
     from lanky.terms import init_args
 
+    from loopty.ir.expr import EXPR_NODE_TYPES
+
     out, stack = [], [expr]
     while stack:
         node = stack.pop()
         if isinstance(node, tuple):
             stack.extend(node)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             out.append(node)
             stack.extend(init_args(node))
     return out

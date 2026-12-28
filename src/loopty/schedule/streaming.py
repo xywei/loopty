@@ -9,11 +9,28 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import islpy as isl
-import pymbolic.primitives as prim
+from lanky.ir import (
+    Add,
+    Call,
+    Comparison,
+    FloorDiv,
+    Product,
+    Subscript,
+    Var,
+)
 from lanky.ledger import Fact, Status
 from lanky.rewrites import RewriteTerm
-from lanky.terms import Var, init_args, render
+from lanky.terms import init_args, render
 
+from loopty.ir.expr import (
+    ADD_TYPES,
+    CALL_TYPES,
+    EXPR_NODE_TYPES,
+    PRODUCT_TYPES,
+    QUOTIENT_TYPES,
+    SUBSCRIPT_TYPES,
+    VAR_TYPES,
+)
 from loopty.ir.term import (
     Access,
     ArrType,
@@ -192,7 +209,7 @@ def _walked(expr: Any) -> list[Any]:
         out.append(node)
         if isinstance(node, Reduction):
             stack.append(node.body)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, EXPR_NODE_TYPES):
             stack.extend(reversed(init_args(node)))
         elif isinstance(node, tuple):
             stack.extend(reversed(node))
@@ -207,7 +224,7 @@ def _top_reductions(expr: Any) -> list[Reduction]:
         if isinstance(node, Reduction):
             out.append(node)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg)
         elif isinstance(node, tuple):
@@ -226,11 +243,11 @@ def _free(expr: Any) -> set[str]:
         if isinstance(node, Reduction):
             visit(node.body, bound | frozenset(node.inames))
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             if node.name not in bound:
                 found.add(node.name)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             for arg in init_args(node):
                 visit(arg, bound)
         elif isinstance(node, tuple):
@@ -246,8 +263,8 @@ def _reads(expr: Any) -> set[str]:
     return {
         node.aggregate.name
         for node in _walked(expr)
-        if isinstance(node, prim.Subscript)
-        and isinstance(node.aggregate, prim.Variable)
+        if isinstance(node, SUBSCRIPT_TYPES)
+        and isinstance(node.aggregate, VAR_TYPES)
     }
 
 
@@ -258,7 +275,7 @@ def _replaced(expr: Any, old: Any, new: Any) -> Any:
     if isinstance(expr, Reduction):
         body = _replaced(expr.body, old, new)
         return expr if body is expr.body else dataclasses.replace(expr, body=body)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         items = tuple(_replaced(arg, old, new) for arg in args)
         if all(a is b for a, b in zip(items, args, strict=True)):
@@ -387,23 +404,23 @@ def _union_hull(first: isl.Set, second: isl.Set) -> isl.Set:
     return hull if hull.is_subset(u) else u
 
 
-def _sub(name: str, indices: Sequence[Any]) -> prim.Subscript:
-    return prim.Subscript(Var(name), tuple(indices))
+def _sub(name: str, indices: Sequence[Any]) -> Subscript:
+    return Subscript(Var(name), tuple(indices))
 
 
 def _minus(first: Any, second: Any) -> Any:
     """``first - second`` as a kernel's body writes it (:class:`Difference`)."""
-    return Difference((first, prim.Product((-1, second))))
+    return Difference((first, Product((-1, second))))
 
 
 def _exp(arg: Any) -> Any:
-    return prim.Call(Var("exp"), (arg,))
+    return Call(Var("exp"), (arg,))
 
 
 def _is_exp(node: Any) -> bool:
     return (
-        isinstance(node, prim.Call)
-        and isinstance(node.function, prim.Variable)
+        isinstance(node, CALL_TYPES)
+        and isinstance(node.function, VAR_TYPES)
         and node.function.name == "exp"
         and len(node.parameters) == 1
     )
@@ -419,7 +436,7 @@ def _is_number(value: Any, number: float) -> bool:
 
 
 def _factors(expr: Any) -> list[Any]:
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         out: list[Any] = []
         for child in expr.children:
             out.extend(_factors(child))
@@ -433,7 +450,7 @@ def _product(factors: Sequence[Any]) -> Any:
         return 1
     if len(factors) == 1:
         return factors[0]
-    return prim.Product(tuple(factors))
+    return Product(tuple(factors))
 
 
 def _joined_spelled(names: Sequence[str], spelled: Mapping[str, str]) -> str:
@@ -622,7 +639,7 @@ def split_sums(
             _to_param(domain, t),
             reduction.body,
             reduction.exactness,
-            clause=prim.Comparison(prim.FloorDiv(Var(j), factor), "==", Var(t)),
+            clause=Comparison(FloorDiv(Var(j), factor), "==", Var(t)),
             dtype=reduction.dtype,
         )
         outer = Reduction(
@@ -653,7 +670,7 @@ def _addends(expr: Any, targets: Sequence[Reduction]) -> tuple[dict[int, Any], A
     def visit(node: Any) -> Any:
         if isinstance(node, Reduction):
             return node
-        if isinstance(node, prim.Sum) and not isinstance(node, Difference):
+        if isinstance(node, ADD_TYPES) and not isinstance(node, Difference):
             children = list(node.children)
             mine = [child for child in children if id(child) in ids]
             if mine:
@@ -663,10 +680,10 @@ def _addends(expr: Any, targets: Sequence[Reduction]) -> tuple[dict[int, Any], A
                     return type(node)(tuple([*mine, *others]))
                 if others:
                     addends[id(mine[0])] = (
-                        others[0] if len(others) == 1 else prim.Sum(tuple(others))
+                        others[0] if len(others) == 1 else Add(tuple(others))
                     )
-                return mine[0] if len(mine) == 1 else prim.Sum(tuple(mine))
-        if isinstance(node, prim.ExpressionNode):
+                return mine[0] if len(mine) == 1 else Add(tuple(mine))
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             items = tuple(visit(arg) for arg in args)
             if all(a is b for a, b in zip(items, args, strict=True)):
@@ -706,8 +723,10 @@ def _block_extent(blocks: isl.Set, t: str) -> Any:
     largest = blocks.dim_max(position)
     pieces = largest.get_pieces()
     if len(pieces) == 1:
-        expr = pw_aff_to_expr(largest)
-        return prim.Sum((expr, 2))
+        from loopty.ir.expr import loopty_from_pymbolic
+
+        expr = loopty_from_pymbolic(pw_aff_to_expr(largest))
+        return Add((expr, 2))
     return None
 
 
@@ -742,15 +761,15 @@ def _block_axis_extent(
     if arrtype is not None:
         for node in _walked(exponent):
             if (
-                isinstance(node, prim.Subscript)
-                and isinstance(node.aggregate, prim.Variable)
+                isinstance(node, SUBSCRIPT_TYPES)
+                and isinstance(node.aggregate, VAR_TYPES)
                 and node.aggregate.name == array
             ):
                 indices = (
                     node.index if isinstance(node.index, tuple) else (node.index,)
                 )
                 for axis, idx in enumerate(indices):
-                    if isinstance(idx, prim.Variable) and idx.name == binder:
+                    if isinstance(idx, VAR_TYPES) and idx.name == binder:
                         if arrtype.domain is None and axis < len(arrtype.axes):
                             return arrtype.axes[axis]
                         if arrtype.domain is not None and axis < arrtype.domain.ndim:
@@ -762,7 +781,9 @@ def _block_axis_extent(
         largest = domain.dim_max(position)
         pieces = largest.get_pieces()
         if len(pieces) == 1:
-            return prim.Sum((pw_aff_to_expr(largest), 1))
+            from loopty.ir.expr import loopty_from_pymbolic
+
+            return Add((loopty_from_pymbolic(pw_aff_to_expr(largest)), 1))
     return None
 
 
@@ -899,7 +920,7 @@ def running_term(
             )
         cell = [Var(loop) for loop in index]
         after_cell = [
-            prim.Sum((Var(t), 1)) if loop == t else Var(loop) for loop in index
+            Add((Var(t), 1)) if loop == t else Var(loop) for loop in index
         ]
         shown_index = ", ".join(spelled_walk.get(loop, loop) for loop in index)
         shown_after = ", ".join(
@@ -936,7 +957,7 @@ def running_term(
                 inames=walk,
                 domain=at_blocks,
                 assignee=Access(name, tuple(after_cell)),
-                expr=prim.Sum((_sub(name, cell), body)),
+                expr=Add((_sub(name, cell), body)),
                 kind="assign",
                 guard=None,
                 where=where,
@@ -974,7 +995,7 @@ def running_term(
         read = _sub(
             name,
             [
-                prim.Sum((Var(t), 1)) if loop == t else Var(loop)
+                Add((Var(t), 1)) if loop == t else Var(loop)
                 for loop in state.indices
             ],
         )
@@ -1165,7 +1186,7 @@ def _in_walk(body: Any, binder: str, t: str, walk: Sequence[str], at: isl.Set) -
                 domain = domain.set_dim_name(isl.dim_type.param, position, t)
             domain = _meet(_over(domain, names), _over(at, names))
             return dataclasses.replace(node, domain=domain, loop_domain=None)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             items = tuple(visit(arg) for arg in args)
             if all(a is b for a, b in zip(items, args, strict=True)):
@@ -1195,19 +1216,19 @@ def _exponent(body: Any, array: str, text: str, what: str) -> tuple[Any, Any]:
 
 def _degree(expr: Any, states: set[str]) -> int | None:
     """How many state reads each term of ``expr`` multiplies; ``None`` if not one."""
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
+    if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(expr.aggregate, VAR_TYPES):
         if expr.aggregate.name in states:
             return 1
         return 0 if not (_reads(expr) & states) else None
     if not (_reads(expr) & states):
         return 0
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, PRODUCT_TYPES):
         degrees = [_degree(child, states) for child in expr.children]
         return None if None in degrees else sum(degrees)  # type: ignore[arg-type]
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, QUOTIENT_TYPES):
         top, bottom = _degree(expr.numerator, states), _degree(expr.denominator, states)
         return None if top is None or bottom is None else top - bottom
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, ADD_TYPES):
         degrees = {_degree(child, states) for child in expr.children}
         return degrees.pop() if len(degrees) == 1 else None
     return None
@@ -1215,8 +1236,8 @@ def _degree(expr: Any, states: set[str]) -> int | None:
 
 def _is_log(node: Any) -> bool:
     return (
-        isinstance(node, prim.Call)
-        and isinstance(node.function, prim.Variable)
+        isinstance(node, CALL_TYPES)
+        and isinstance(node.function, VAR_TYPES)
         and node.function.name == "log"
         and len(node.parameters) == 1
     )
@@ -1230,10 +1251,10 @@ def _logged(expr: Any, states: set[str], offset: Any) -> tuple[Any, bool] | None
         nonlocal found
         if _is_log(node) and _degree(node.parameters[0], states) == 1:
             found = True
-            return Var("_log_") if hole else prim.Sum((offset, node))
+            return Var("_log_") if hole else Add((offset, node))
         if isinstance(node, Reduction):
             return node
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             items = tuple(visit(arg, hole) for arg in args)
             if all(a is b for a, b in zip(items, args, strict=True)):
@@ -1351,7 +1372,7 @@ def offset_term(
     first_any = stmts[walk.states[0].start[0]]
     spelled = dict(zip(first_any.inames, first_any.spelled, strict=False))
     cell = [Var(loop) for loop in index]
-    after_cell = [prim.Sum((Var(t), 1)) if loop == t else Var(loop) for loop in index]
+    after_cell = [Add((Var(t), 1)) if loop == t else Var(loop) for loop in index]
     shown_index = ", ".join(spelled.get(loop, loop) for loop in index)
     shown_after = ", ".join(
         "t + 1" if loop == t else spelled.get(loop, loop) for loop in index
@@ -1400,7 +1421,7 @@ def offset_term(
     if own_start:
         start_exponent: Any = distinct[0]
         for other in distinct[1:]:
-            start_exponent = prim.Call(Var("fmax"), (start_exponent, other))
+            start_exponent = Call(Var("fmax"), (start_exponent, other))
     elif block_domain is not None:
         inames, domain = block_domain
         names_m = (*row_loops, *inames)
@@ -1419,7 +1440,7 @@ def offset_term(
         elif kind == "exp":
             starts.append((state, _product([_exp(_minus(x0, m_old)), value])))
         else:
-            starts.append((state, _product([value, _exp(prim.Product((-1, m_old)))])))
+            starts.append((state, _product([value, _exp(Product((-1, m_old)))])))
     new_starts: list[Stmt] = []
     made: list[tuple[str, str]] = list(walk.made)
     m_start_ids: list[str] = []
@@ -1492,7 +1513,7 @@ def offset_term(
         inames=row_loops,
         domain=step_domain,
         assignee=Access(keep, tuple(after_cell)),
-        expr=prim.Call(Var("fmax"), (m_old, largest)),
+        expr=Call(Var("fmax"), (m_old, largest)),
         kind="assign",
         guard=None,
         where=where,
@@ -1684,7 +1705,7 @@ def offset_term(
         rescale_factor = (
             _sub(rescale, cell) if rescale is not None else _exp(_minus(m_old, m_new))
         )
-        expr = prim.Sum((prim.Product((rescale_factor, step.expr.children[0])), added))
+        expr = Add((Product((rescale_factor, step.expr.children[0])), added))
         scale_text = f"{rescale}[{shown_index}]" if rescale is not None else "exp(...)"
         if drop_rest:
             replaced[state.step] = dataclasses.replace(
@@ -1817,17 +1838,17 @@ def _sub_t_to_pq(expr: Any, t: str, p: str, q: str, parts: int) -> Any:
     from loopty.verify.hypotheses import substitute
 
     t_expr = (
-        prim.Sum((prim.Product((parts, Var(q))), Var(p)))
+        Add((Product((parts, Var(q))), Var(p)))
         if parts > 1
-        else prim.Sum((Var(q), Var(p)))
+        else Add((Var(q), Var(p)))
     )
 
     def visit(node: Any) -> Any:
         if isinstance(node, Reduction):
             return dataclasses.replace(node, body=visit(node.body))
-        if isinstance(node, prim.Variable) and node.name == t:
+        if isinstance(node, VAR_TYPES) and node.name == t:
             return t_expr
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             items = tuple(visit(arg) for arg in args)
             if all(a is b for a, b in zip(items, args, strict=True)):
@@ -2120,8 +2141,8 @@ def split_reduce_term(
             return dataclasses.replace(
                 expr, body=_rewrite_state_reads(expr.body, state_idx_map, t_var)
             )
-        if isinstance(expr, prim.Subscript) and isinstance(
-            expr.aggregate, prim.Variable
+        if isinstance(expr, SUBSCRIPT_TYPES) and isinstance(
+            expr.aggregate, VAR_TYPES
         ):
             aname = expr.aggregate.name
             if aname in state_idx_map:
@@ -2131,15 +2152,15 @@ def split_reduce_term(
                 for lp_name, ix in zip(old_idx, cur, strict=True):
                     if lp_name == t_var:
                         new_cur.append(Var(p))
-                        if isinstance(ix, prim.Variable) and ix.name == t_var:
+                        if isinstance(ix, VAR_TYPES) and ix.name == t_var:
                             new_cur.append(Var(q))
                         else:
-                            new_cur.append(prim.Sum((Var(q), 1)))
+                            new_cur.append(Add((Var(q), 1)))
                     else:
                         new_cur.append(ix)
-                return prim.Subscript(expr.aggregate, tuple(new_cur))
+                return Subscript(expr.aggregate, tuple(new_cur))
             return expr
-        if isinstance(expr, prim.ExpressionNode):
+        if isinstance(expr, EXPR_NODE_TYPES):
             args = init_args(expr)
             items = tuple(
                 _rewrite_state_reads(arg, state_idx_map, t_var) for arg in args
@@ -2173,7 +2194,7 @@ def split_reduce_term(
         m_shape_s1 = (*row_shapes, parts, q_extent)
         updated_temps[m_name] = _dense_arr(m_shape_s1, m_dtype)
         m_cell = tuple(Var(n) for n in (*rows, p, q))
-        m_after = (*(Var(n) for n in (*rows, p)), prim.Sum((Var(q), 1)))
+        m_after = (*(Var(n) for n in (*rows, p)), Add((Var(q), 1)))
         m_old_expr = _sub(m_name, m_cell)
 
         # Extract the block reduction / exponent from original m_step.
@@ -2229,7 +2250,7 @@ def split_reduce_term(
                 inames=row_loops_s1,
                 domain=at_blocks_row,
                 assignee=Access(m_name, m_after),
-                expr=prim.Call(Var("fmax"), (m_old_expr, m_step_rhs)),
+                expr=Call(Var("fmax"), (m_old_expr, m_step_rhs)),
                 kind="assign",
                 guard=None,
                 where=where,
@@ -2383,7 +2404,7 @@ def split_reduce_term(
         updated_temps[sname] = _dense_arr(st_shape_s1, st_dtype)
         st_cell = tuple(Var(n) for n in st_index)
         st_after = tuple(
-            prim.Sum((Var(q), 1)) if n == q else Var(n) for n in st_index
+            Add((Var(q), 1)) if n == q else Var(n) for n in st_index
         )
         shown_st_cell = ", ".join(spelled_s1.get(n, n) for n in st_index)
         shown_st_after = ", ".join(
@@ -2425,7 +2446,7 @@ def split_reduce_term(
         # orig_step.expr is Sum((prev_term, added_term))
         prev_term = _rewrite_step_expr(orig_step.expr.children[0])
         added_term = _rewrite_step_expr(orig_step.expr.children[1])
-        step_expr_s1 = prim.Sum((prev_term, added_term))
+        step_expr_s1 = Add((prev_term, added_term))
         step_sid = _fresh(f"{sname}_step", taken)
         stage1_stmts.append(
             Stmt(
@@ -2525,7 +2546,7 @@ def split_reduce_term(
             m_global_expr: Any = raw_max
             for x0 in start_exps:
                 x0_s2 = substitute(x0, rename_s2)
-                m_global_expr = prim.Call(Var("fmax"), (x0_s2, m_global_expr))
+                m_global_expr = Call(Var("fmax"), (x0_s2, m_global_expr))
         else:
             m_global_expr = raw_max
         m_global_ref = _sub(merge_temp, tuple(Var(r) for r in rows_2))
@@ -2589,7 +2610,7 @@ def split_reduce_term(
                 "sum",
                 (p_2,),
                 merge_slice_out_dom,
-                prim.Product((weight, part_read)),
+                Product((weight, part_read)),
                 "approx",
                 dtype=st_dtype,
             )
@@ -2597,11 +2618,11 @@ def split_reduce_term(
                 x0_s2 = substitute(start_x0, rename_s2)
                 c_s2 = substitute(start_val, rename_s2)
                 sink_term = _product([_exp(_minus(x0_s2, m_global_ref)), c_s2])
-                merged = prim.Sum((sink_term, merged))
+                merged = Add((sink_term, merged))
             elif start_kind == "plain":
                 v_s2 = substitute(start_val, rename_s2)
-                sink_term = _product([v_s2, _exp(prim.Product((-1, m_global_ref)))])
-                merged = prim.Sum((sink_term, merged))
+                sink_term = _product([v_s2, _exp(Product((-1, m_global_ref)))])
+                merged = Add((sink_term, merged))
         else:
             merged = Reduction(
                 "sum",
@@ -2612,12 +2633,12 @@ def split_reduce_term(
                 dtype=st_dtype,
             )
             if start_kind != "zero":
-                merged = prim.Sum((substitute(state.start_value, rename_s2), merged))
+                merged = Add((substitute(state.start_value, rename_s2), merged))
         merged_state_exprs[sname] = merged
 
     def _replace_out_states(node: Any) -> Any:
-        if isinstance(node, prim.Subscript) and isinstance(
-            node.aggregate, prim.Variable
+        if isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+            node.aggregate, VAR_TYPES
         ):
             aname = node.aggregate.name
             if aname in merged_state_exprs:
@@ -2626,11 +2647,11 @@ def split_reduce_term(
                 assert m_global_ref is not None
                 return m_global_ref
             return substitute(node, rename_s2)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, VAR_TYPES):
             return rename_s2.get(node.name, node)
         if isinstance(node, Reduction):
             return dataclasses.replace(node, body=_replace_out_states(node.body))
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             items = tuple(_replace_out_states(arg) for arg in args)
             if all(a is b for a, b in zip(items, args, strict=True)):
@@ -2829,7 +2850,7 @@ def _expr_text(expr: Any, spelled: Mapping[str, str], around: isl.Set | None) ->
             key = f"_sum{len(holes)}_"
             holes[key] = _reduction_text(node, spelled, around)
             return Var(key)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, EXPR_NODE_TYPES):
             args = init_args(node)
             items = tuple(visit(arg) for arg in args)
             if all(a is b for a, b in zip(items, args, strict=True)):
@@ -2911,7 +2932,7 @@ def listing(
             else:
                 where = role or (f"if {condition}" if condition else "")
             cell = _shown(
-                prim.Subscript(Var(stmt.assignee.array), stmt.assignee.indices)
+                Subscript(Var(stmt.assignee.array), stmt.assignee.indices)
                 if stmt.assignee.indices
                 else Var(stmt.assignee.array),
                 mine,
@@ -3189,7 +3210,7 @@ def _describe_if_statable_expr(expr: Any) -> Any:
             outer=outer,
             body=_describe_if_statable_expr(expr.body),
         )
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         items = tuple(_describe_if_statable_expr(arg) for arg in args)
         if all(a is b for a, b in zip(items, args, strict=True)):
@@ -3244,7 +3265,7 @@ def _described_expr(expr: Any, what: str) -> Any:
             domain=_described_set(expr.domain, what),
             body=_described_expr(expr.body, what),
         )
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, EXPR_NODE_TYPES):
         args = init_args(expr)
         items = tuple(_described_expr(arg, what) for arg in args)
         if all(a is b for a, b in zip(items, args, strict=True)):
@@ -3302,7 +3323,7 @@ def _store_equation(
     fresh = {loop: claim.fresh(f"{loop}_") for loop in stmt.inames}
     renamed = {old: Var(new) for old, new in renames.items()}
     guard = _predicate(stmt.domain, fresh)
-    cell = prim.Subscript(
+    cell = Subscript(
         Var(renames.get(stmt.assignee.array, stmt.assignee.array)),
         tuple(substitute(index, fresh) for index in stmt.assignee.indices),
     )

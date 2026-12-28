@@ -2134,7 +2134,6 @@ def _same_cell(
 ) -> Any:
     """The two accesses touch one cell, axis by axis, as the checker reads it."""
     schedule = _schedule_module()
-    plain = schedule._plain
     scope_vars = (
         tuple(Var(iname) for iname in origin._term.scope_of(array))
         if array is not None
@@ -2663,8 +2662,10 @@ def _within_parts(
 
 
 def plain(expr: Any) -> Any:
-    """``expr`` with the casts of the trace taken off, as the checker reads it."""
-    return _schedule_module()._plain(expr)
+    """``expr`` with the casts of the trace taken off, as native Lanky TermIR."""
+    from loopty.ir.expr import loopty_from_pymbolic
+
+    return loopty_from_pymbolic(_schedule_module()._plain(expr))
 
 
 def _stage_time(

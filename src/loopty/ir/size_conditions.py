@@ -22,13 +22,28 @@ _CALL_SIZES: ContextVar[Callable[[], Mapping[str, int]] | None] = ContextVar(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class SizeCondition:
     """One comparison of sizes a kernel needs, and the line that states it."""
 
-    #: The comparison as a pymbolic expression over the size names.
+    #: The comparison as a term over the size names.
     expr: Any
     where: str = ""
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SizeCondition):
+            return NotImplemented
+        from loopty.ir.expr import structural_value_key
+
+        return (
+            structural_value_key(self.expr) == structural_value_key(other.expr)
+            and self.where == other.where
+        )
+
+    def __hash__(self) -> int:
+        from loopty.ir.expr import structural_value_key
+
+        return hash((structural_value_key(self.expr), self.where))
 
     @classmethod
     def of(cls, expr: Any, where: str = "") -> SizeCondition:

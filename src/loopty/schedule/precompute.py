@@ -126,10 +126,12 @@ def _short(text: str, most: int = _SHOWN) -> str:
 
 
 def _shown(expr: Any) -> str:
+    from loopty.ir.expr import render_expr
+
     try:
-        return _short(render(expr))
+        return _short(render_expr(expr))
     except Exception:  # noqa: BLE001 - a part is shown as well as it can be
-        return _short(str(expr))
+        return _short(repr(expr))
 
 
 def _computes(node: Any) -> bool:

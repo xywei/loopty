@@ -193,8 +193,8 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
     from lanky.prelude import Real
     from lanky.terms import Add, Comparison, Var, structurally_equal
     from lanky.terms import Product as Multiply
-    from pymbolic.primitives import Subscript
 
+    from loopty.ir.expr import SUBSCRIPT_TYPES
     from loopty.ir.term import Reduction
     from loopty.ir.trace import Chosen
 
@@ -236,7 +236,7 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
             total, read = total.children
             if (
                 len(stmt.inames) != 2
-                or not isinstance(read, Subscript)
+                or not isinstance(read, SUBSCRIPT_TYPES)
                 or type(read.aggregate) is not Var
                 or not structurally_equal(read.index_tuple, (Var(stmt.inames[1]),))
                 or shape_of(read.aggregate.name, 1) != shape_of(output)[1:]
@@ -270,7 +270,7 @@ def match_gemms(term: Term, **sizes: int) -> tuple[Product, ...]:
         reads = {}
         for read in total.body.children:
             if (
-                not isinstance(read, Subscript)
+                not isinstance(read, SUBSCRIPT_TYPES)
                 or type(read.aggregate) is not Var
                 or read.aggregate.name == output
                 or len(read.index_tuple) != 2

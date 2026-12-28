@@ -223,7 +223,9 @@ def _index_functions(copy: _Copy) -> list[Any]:
                 raise _Needed(
                     f"no one formula says where in {copy.new} a cell of {copy.old} is"
                 )
-            expr = pw_aff_to_expr(pieces, int_ok=True)
+            from loopty.ir.expr import loopty_from_pymbolic
+
+            expr = loopty_from_pymbolic(pw_aff_to_expr(pieces, int_ok=True))
         found.append(expr)
     return found
 

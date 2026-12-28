@@ -24,10 +24,10 @@ from typing import Any
 
 import islpy as isl
 import numpy as np
-import pymbolic.primitives as prim
 
 from loopty import Arr
 from loopty.ir.contract import native_storage
+from loopty.ir.expr import SUBSCRIPT_TYPES
 from loopty.ir.interpret import interpret
 from loopty.ir.term import ArrType
 from loopty.ir.trace import accesses_in
@@ -339,9 +339,9 @@ def _subscripts(expr: Any) -> list[tuple[str, tuple[Any, ...]]]:
 
 
 def _integer(expr: Any, known: Mapping[str, int]) -> int:
-    from pymbolic.mapper.evaluator import evaluate
+    from loopty.ir.expr import eval_expr
 
-    return int(evaluate(expr, dict(known)))
+    return int(eval_expr(expr, dict(known)))
 
 
 def work_group(
@@ -441,7 +441,7 @@ def work_group(
                 raise CannotModel(f"{run} reads its windows less often than its term")
             writes = set()
             target = insn.assignee
-            if isinstance(target, prim.Subscript) and target.aggregate.name in local:
+            if isinstance(target, SUBSCRIPT_TYPES) and target.aggregate.name in local:
                 cell = address(target.aggregate.name, target.index_tuple, known)
                 writes.add((cell, run))
             if not reads and not writes:
@@ -817,7 +817,7 @@ def ring(
             pairs["writes"] = frozenset((cell, run.name) for cell in writes)
         elif not reads:
             pairs["writes"] = frozenset((cell, "zero") for cell in writes)
-        elif len(reads) == 1 and isinstance(run.stmt.expr, prim.Subscript):
+        elif len(reads) == 1 and isinstance(run.stmt.expr, SUBSCRIPT_TYPES):
             pairs["copies"] = frozenset((cell, reads[0]) for cell in writes)
         else:
             raise CannotModel(f"{run.name} is neither a shift nor a start")

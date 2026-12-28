@@ -127,7 +127,7 @@ def bounded(by: str) -> Law:
     return Law("bounded", by)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Origin:
     """The old instance each instance of a new statement runs, or a part of it.
 
@@ -152,6 +152,26 @@ class Origin:
     def __post_init__(self) -> None:
         if self.part not in ("whole", "start", "step"):
             raise ValueError(f"{self.part!r} is no part of a statement")
+
+    def _key(self) -> tuple[Any, ...]:
+        from loopty.ir.expr import structural_value_key
+
+        return (
+            self.stmt,
+            tuple((k, structural_value_key(v)) for k, v in self.at),
+            self.law,
+            self.part,
+            tuple((k, structural_value_key(v)) for k, v in self.over),
+            self.guard,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Origin):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
 
 
 @dataclass(frozen=True)

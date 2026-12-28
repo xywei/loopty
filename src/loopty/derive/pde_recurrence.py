@@ -55,7 +55,6 @@ from fractions import Fraction
 from typing import Any, Literal
 
 import numpy as np
-import pymbolic.primitives as prim
 import sympy as sp
 
 from loopty.derive._evidence import Checked, refuted_facts
@@ -128,17 +127,26 @@ def _to_sympy(value: Any) -> sp.Expr:
         return sp.nsimplify(float(value), rational=False)
     if isinstance(value, complex | np.complexfloating):
         return _to_sympy(value.real) + sp.I * _to_sympy(value.imag)
-    if isinstance(value, prim.Variable):
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        FLOORDIV_TYPES,
+        POWER_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        VAR_TYPES,
+    )
+
+    if isinstance(value, VAR_TYPES):
         return sp.Symbol(value.name)
-    if isinstance(value, prim.Sum):
+    if isinstance(value, ADD_TYPES):
         return sp.Add(*(_to_sympy(child) for child in value.children))
-    if isinstance(value, prim.Product):
+    if isinstance(value, PRODUCT_TYPES):
         return sp.Mul(*(_to_sympy(child) for child in value.children))
-    if isinstance(value, prim.Quotient):
+    if isinstance(value, QUOTIENT_TYPES):
         return _to_sympy(value.numerator) / _to_sympy(value.denominator)
-    if isinstance(value, prim.Power):
+    if isinstance(value, POWER_TYPES):
         return sp.Pow(_to_sympy(value.base), _to_sympy(value.exponent))
-    if isinstance(value, prim.FloorDiv):
+    if isinstance(value, FLOORDIV_TYPES):
         return sp.floor(_to_sympy(value.numerator) / _to_sympy(value.denominator))
     return sp.sympify(value)
 

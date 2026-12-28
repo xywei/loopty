@@ -30,6 +30,7 @@ from loopty.ir.expr import (
     REMAINDER_TYPES,
     SUBSCRIPT_TYPES,
     VAR_TYPES,
+    structural_value_key,
 )
 from loopty.ir.idx import Reflections
 from loopty.ir.names import check_names
@@ -837,7 +838,6 @@ def source_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
     hit = cache.get(key)
     if hit is not None and hit[0] is stmt:
         return hit[1]
-    from lanky.terms import structurally_equal
 
     from loopty.ir.trace import accesses_in, reductions_in
 
@@ -869,7 +869,8 @@ def source_accesses(stmt: Stmt, term: Term) -> tuple[_Access, ...]:
                 source is stmt.expr
                 and stmt.kind == "accumulate"
                 and access.array == written.array
-                and structurally_equal(access.indices, written.indices)
+                and structural_value_key(access.indices)
+                == structural_value_key(written.indices)
             ):
                 continue
             out.append((access.array, access.indices, "read", stmt.inames, domain))

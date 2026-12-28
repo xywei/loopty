@@ -17,7 +17,6 @@ from __future__ import annotations
 import sys
 
 import numpy as np
-import pymbolic.primitives as prim
 import pytest
 from lanky.ledger import Status
 from lanky.prelude import Complex, Int, Real
@@ -386,8 +385,10 @@ def test_the_reference_run_without_scipy_says_so(monkeypatch) -> None:
 
 
 def test_traced_a_call_is_a_term_of_the_functions_name() -> None:
+    from loopty.ir.expr import CALL_TYPES
+
     first, second = bessels.term.stmts
-    assert isinstance(first.expr, prim.Call)
+    assert isinstance(first.expr, CALL_TYPES)
     assert first.expr.function.name == "bessel_j"
     assert second.expr.function.name == "bessel_y"
     (power,) = [s for s in small.term.stmts if s.assignee.indices[-1] == 2]

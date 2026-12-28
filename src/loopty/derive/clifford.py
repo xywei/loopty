@@ -1482,7 +1482,7 @@ def lower_clifford_expr(
     cse:
         Whether to hoist repeated subexpressions into ``let`` bindings.
     """
-    import pymbolic.primitives as p
+    from lanky.ir import Var
 
     if not inputs:
         raise ValueError("inputs must be a nonempty mapping")
@@ -1495,11 +1495,11 @@ def lower_clifford_expr(
         masks = _resolve_input_masks(algebra, spec)
         input_masks[arg_name] = masks
         if isinstance(spec, str) and spec.lower() == "scalar":
-            sym_args[arg_name] = p.Variable(f"{arg_name}__s")
+            sym_args[arg_name] = Var(f"{arg_name}__s")
         else:
             sym_args[arg_name] = Multivector(
                 algebra,
-                {m: p.Variable(f"{arg_name}__b{idx}") for idx, m in enumerate(masks)},
+                {m: Var(f"{arg_name}__b{idx}") for idx, m in enumerate(masks)},
             )
 
     result = expr_fn(**sym_args)
